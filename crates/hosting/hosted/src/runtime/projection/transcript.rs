@@ -230,14 +230,20 @@ impl Presentations {
                 .items()
                 .iter()
                 .filter(|(key, row)| {
-                    row.call_id().is_none_or(|id| !committed_calls.contains(id))
-                        && !snapshot
-                            .items
-                            .iter()
-                            .any(|item| item.key == **key || item.row == **row)
+                    if provisional(**key) {
+                        row.call_id().is_none_or(|id| !committed_calls.contains(id))
+                            && !snapshot
+                                .items
+                                .iter()
+                                .any(|item| item.key == **key || item.row == **row)
+                    } else {
+                        !snapshot.items.iter().any(|item| item.key == **key)
+                    }
                 })
-                .filter(|(_, row)| match row {
-                    TranscriptRow::Notice(notice) => notices.insert(notice.text.as_str()),
+                .filter(|(key, row)| match row {
+                    TranscriptRow::Notice(notice) if provisional(**key) => {
+                        notices.insert(notice.text.as_str())
+                    }
                     _ => true,
                 })
                 .map(|(key, row)| TranscriptItem {

@@ -151,6 +151,39 @@ fn committed_product_rows_replace_only_their_own_previews_in_repair() {
 }
 
 #[test]
+fn the_first_projection_preserves_distinct_committed_rows_with_identical_content() {
+    let (sink, events) = observation_channel::<Core>();
+    let mut publisher = Presentations::keyed_root();
+    let row = TranscriptRow::info(NoticeScope::Session, "same wording");
+    let earlier = RowKey::new(9, Lane::Product, 0);
+    let later = RowKey::new(9, Lane::Product, 1);
+    assert!(publisher.observe_product_row("later", later, &row, &sink));
+    assert!(publisher.snapshot(
+        PresentationSnapshot {
+            items: vec![TranscriptItem {
+                key: earlier,
+                row: row.clone(),
+            }],
+            ..PresentationSnapshot::default()
+        },
+        &sink,
+    ));
+    let HostEvent::PresentationSnapshot(snapshot) = events.try_recv().unwrap() else {
+        panic!("initial baseline");
+    };
+    assert_eq!(
+        snapshot.items,
+        [
+            TranscriptItem {
+                key: earlier,
+                row: row.clone()
+            },
+            TranscriptItem { key: later, row }
+        ]
+    );
+}
+
+#[test]
 fn keyed_runs_open_before_streaming_and_reconcile_at_interleaving() {
     let (channel, events) = observation_channel();
     let (sender, root) = Sender::over_keyed_root(channel);

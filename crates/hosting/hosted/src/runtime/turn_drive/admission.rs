@@ -400,7 +400,7 @@ pub(in crate::runtime) async fn drive_one_turn<P: plakous_host_protocol::Protoco
                 })?;
             *session = candidate;
             emit_queue_snapshot(events, session);
-            let _ = events.announce_stored_product_row(store, &session.id, &notice_id, row);
+            let _ = events.announce_stored_product_row(store, &session.id, &notice_id, &row);
             return Ok(DrivenTurn::continuing(
                 super::TurnHostOutcome::ConsumedDelivery,
             ));

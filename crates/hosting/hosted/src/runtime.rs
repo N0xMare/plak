@@ -19,7 +19,6 @@ pub(crate) const STEERING_NOT_APPLIED_CLAUSE: &str =
 use crate::CliResult;
 use crate::sessions::queue::{drop_last_mutable, edit_mutable, move_mutable, remove_mutable};
 use plakous_host_protocol::status::{DetachedReason, HostPhase, HostTransitionStage};
-use plakous_host_protocol::views::transcript::RowKey;
 
 use crate::session_home::SessionHome;
 
@@ -354,6 +353,12 @@ pub(crate) struct PendingNoticeIntent {
     pub(crate) row: TranscriptRow,
 }
 
+struct ObservedProductRow<'a> {
+    id: &'a str,
+    key: plakous_host_protocol::views::transcript::RowKey,
+    row: &'a TranscriptRow,
+}
+
 /// Authored notice intents the host has not committed yet; the oldest drop past this,
 /// so a sender no host drains stays bounded.
 const MAX_PENDING_NOTICE_INTENTS: usize = 256;
@@ -404,7 +409,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> Sender<P> {
     fn send_observation(
         &self,
         value: ContentEvent<P>,
-        product_row: Option<(&str, RowKey, &TranscriptRow)>,
+        product_row: Option<ObservedProductRow<'_>>,
     ) -> bool {
         #[cfg(test)]
         if let Some(recorded) = &self.recorded {
@@ -505,11 +510,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> Sender<P> {
             .clone()
     }
 
-    fn publish(
-        &self,
-        value: HostEvent<P>,
-        product_row: Option<(&str, RowKey, &TranscriptRow)>,
-    ) -> bool {
+    fn publish(&self, value: HostEvent<P>, product_row: Option<ObservedProductRow<'_>>) -> bool {
         let mut cleared_processes = false;
         if matches!(value, HostEvent::ClearView | HostEvent::SessionOpening) {
             self.presentations
@@ -577,7 +578,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> Sender<P> {
                 running: 0,
             });
         }
-        if let Some((id, key, row)) = product_row {
+        if let Some(ObservedProductRow { id, key, row }) = product_row {
             let _ = presentations.observe_product_row(id, key, row, &self.inner);
         } else {
             let _ = presentations.observe(
@@ -727,7 +728,11 @@ impl<P: plakous_host_protocol::ProtocolExtension> Sender<P> {
     fn preview_product_row(&self, id: &str, row: &TranscriptRow) -> bool {
         self.send_observation(
             ContentEvent::Row(row.clone()),
-            Some((id, sessions::provisional_key(), row)),
+            Some(ObservedProductRow {
+                id,
+                key: sessions::provisional_key(),
+                row,
+            }),
         )
     }
 
@@ -751,7 +756,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> Sender<P> {
             .ok()
             .and_then(|keys| keys.into_iter().next().map(|(_, key)| key));
         let key = canonical.unwrap_or_else(sessions::provisional_key);
-        let sent = self.send_observation(event, Some((id, key, row)));
+        let sent = self.send_observation(event, Some(ObservedProductRow { id, key, row }));
         if canonical.is_none() {
             // Keep a named preview if the key read is temporarily unavailable,
             // so the same settlement pass as for unsaved intents can retry it.
@@ -765,9 +770,9 @@ impl<P: plakous_host_protocol::ProtocolExtension> Sender<P> {
         store: &dyn SessionRecordStore,
         session: &str,
         id: &str,
-        row: TranscriptRow,
+        row: &TranscriptRow,
     ) -> bool {
-        self.send_stored_product_row(store, session, id, &row, ContentEvent::Row(row.clone()))
+        self.send_stored_product_row(store, session, id, row, ContentEvent::Row(row.clone()))
     }
     /// Notice intents authored since the last call, oldest
     /// first.
