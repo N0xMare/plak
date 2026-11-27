@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -130,6 +131,14 @@ class ShippingArtifacts(unittest.TestCase):
         self.assertEqual(first.returncode, 0, first.stderr)
         snapshot = Path(first.stdout.strip())
         self.assertEqual(snapshot.name, self.data["snapshot_id"])
+        for path, mode in (
+            (snapshot, 0o700),
+            (snapshot / "binary-id", 0o444),
+            (snapshot / "state-key", 0o600),
+            (snapshot / "export-version", 0o600),
+        ):
+            with self.subTest(path=path.name):
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode)
         observed = {
             name: ((snapshot / name).stat().st_ino, (snapshot / name).read_text().strip())
             for name in ("binary-id", "state-key", "export-version")

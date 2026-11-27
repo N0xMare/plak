@@ -1036,7 +1036,8 @@ the longest existing prefix of each installation root, so linked home or
 physical ancestors still refuse; symlinked snapshot and worker digest
 directories are not followed. A
 rebuild that changes only a sidecar is a new snapshot (staged then renamed into
-place; a concurrent build of the same bytes keeps one copy). The
+place; a concurrent build of the same bytes keeps one copy). New snapshot
+directories and state markers are owner-only regardless of the user's umask. The
 `~/.local/bin/plakd` symlink points at the snapshot, while
 `~/.local/bin/plakous-js-host` and `~/.local/bin/plakous-py-host` point at the worker artifacts;
 corresponding existing paths under `${CARGO_HOME:-~/.cargo}/bin` are repaired

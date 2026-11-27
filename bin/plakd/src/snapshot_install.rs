@@ -243,7 +243,12 @@ impl Layout {
         ensure(&root)?;
         owned(&root)?;
         let snapshot = self.snapshot(id);
-        let stage = tempfile::tempdir_in(&root).map_err(io)?;
+        let permissions = fs::Permissions::from_mode(0o700);
+        let stage = tempfile::Builder::new()
+            .permissions(permissions.clone())
+            .tempdir_in(&root)
+            .map_err(io)?;
+        fs::set_permissions(stage.path(), permissions).map_err(io)?;
         immutable(
             &verified.join("plakd"),
             &stage.path().join("plakd"),
@@ -260,16 +265,11 @@ impl Layout {
             shipping::open(&stage.path().join("plakd"))?,
         )
         .map_err(io)?;
-        fs::write(
-            stage.path().join("state-key"),
-            format!("{}\n", crate::home::state::state_key()),
-        )
-        .map_err(io)?;
-        fs::write(
-            stage.path().join("export-version"),
-            format!("{}\n", crate::carry::VERSION),
-        )
-        .map_err(io)?;
+        state_marker(
+            &stage.path().join("state-key"),
+            crate::home::state::state_key(),
+        )?;
+        state_marker(&stage.path().join("export-version"), crate::carry::VERSION)?;
         if let Some(raw) = deploy_manifest {
             immutable_bytes(&stage.path().join(maintainer::MANIFEST), raw)?;
         }
@@ -431,6 +431,14 @@ fn immutable(source: &Path, dest: &Path, facts: &FileFacts) -> CliResult<()> {
 fn immutable_bytes(dest: &Path, raw: &[u8]) -> CliResult<()> {
     let mut output = create_file(dest, 0o444)?;
     output.write_all(raw).map_err(io)
+}
+
+fn state_marker(dest: &Path, value: impl std::fmt::Display) -> CliResult<()> {
+    let mut output = create_file(dest, 0o600)?;
+    writeln!(output, "{value}").map_err(io)?;
+    output
+        .set_permissions(fs::Permissions::from_mode(0o600))
+        .map_err(io)
 }
 
 fn publish_directory(stage: &Path, dest: &Path) -> CliResult<()> {
