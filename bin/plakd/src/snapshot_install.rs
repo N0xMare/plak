@@ -243,12 +243,7 @@ impl Layout {
         ensure(&root)?;
         owned(&root)?;
         let snapshot = self.snapshot(id);
-        let permissions = fs::Permissions::from_mode(0o700);
-        let stage = tempfile::Builder::new()
-            .permissions(permissions.clone())
-            .tempdir_in(&root)
-            .map_err(io)?;
-        fs::set_permissions(stage.path(), permissions).map_err(io)?;
+        let stage = private_stage(&root)?;
         immutable(
             &verified.join("plakd"),
             &stage.path().join("plakd"),
@@ -271,7 +266,7 @@ impl Layout {
         )?;
         state_marker(&stage.path().join("export-version"), crate::carry::VERSION)?;
         if let Some(raw) = deploy_manifest {
-            immutable_bytes(&stage.path().join(maintainer::MANIFEST), raw)?;
+            write_deploy_manifest(&stage.path().join(maintainer::MANIFEST), raw)?;
         }
         publish_directory(stage.path(), &snapshot)?;
         self.verify_snapshot(&snapshot, id)?;
@@ -289,7 +284,7 @@ impl Layout {
         let category = parent(directory)?;
         ensure(category)?;
         owned(category)?;
-        let stage = tempfile::tempdir_in(category).map_err(io)?;
+        let stage = private_stage(category)?;
         let name = dest
             .file_name()
             .ok_or_else(|| fail("invalid sidecar name"))?;
@@ -428,9 +423,22 @@ fn immutable(source: &Path, dest: &Path, facts: &FileFacts) -> CliResult<()> {
         .map_err(io)
 }
 
-fn immutable_bytes(dest: &Path, raw: &[u8]) -> CliResult<()> {
-    let mut output = create_file(dest, 0o444)?;
-    output.write_all(raw).map_err(io)
+fn private_stage(root: &Path) -> CliResult<tempfile::TempDir> {
+    let permissions = fs::Permissions::from_mode(0o700);
+    let stage = tempfile::Builder::new()
+        .permissions(permissions.clone())
+        .tempdir_in(root)
+        .map_err(io)?;
+    fs::set_permissions(stage.path(), permissions).map_err(io)?;
+    Ok(stage)
+}
+
+fn write_deploy_manifest(dest: &Path, raw: &[u8]) -> CliResult<()> {
+    let mut output = create_file(dest, 0o400)?;
+    output.write_all(raw).map_err(io)?;
+    output
+        .set_permissions(fs::Permissions::from_mode(0o400))
+        .map_err(io)
 }
 
 fn state_marker(dest: &Path, value: impl std::fmt::Display) -> CliResult<()> {

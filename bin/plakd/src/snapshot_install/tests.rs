@@ -2,12 +2,17 @@ use std::sync::Barrier;
 
 use super::*;
 
-pub(crate) fn publish_fixture(home: &Path, binary: &[u8]) -> (PathBuf, String) {
+fn fixture_source(binary: &[u8]) -> tempfile::TempDir {
     let source = tempfile::tempdir().unwrap();
     fs::write(source.path().join("plakd"), binary).unwrap();
     for name in NAMES.into_iter().skip(1) {
         fs::write(source.path().join(name), name).unwrap();
     }
+    source
+}
+
+pub(crate) fn publish_fixture(home: &Path, binary: &[u8]) -> (PathBuf, String) {
+    let source = fixture_source(binary);
     let files = shipping::collect(source.path()).unwrap();
     let id = shipping::snapshot_id(&files);
     let path = Layout::from_home(home, Flavor::Release)
@@ -15,6 +20,38 @@ pub(crate) fn publish_fixture(home: &Path, binary: &[u8]) -> (PathBuf, String) {
         .publish(source.path(), &files, &id, None)
         .unwrap();
     (path, id)
+}
+
+#[test]
+fn maintainer_snapshot_publishes_an_owner_read_only_deploy_manifest() {
+    const CHILD_HOME: &str = "PLAK_TEST_SNAPSHOT_MANIFEST_HOME";
+    const MANIFEST: &[u8] = b"deploy manifest fixture\n";
+    if let Some(home) = std::env::var_os(CHILD_HOME) {
+        let source = fixture_source(b"candidate");
+        let files = shipping::collect(source.path()).unwrap();
+        let id = shipping::snapshot_id(&files);
+        Layout::from_home(Path::new(&home), Flavor::Maintainer)
+            .unwrap()
+            .publish(source.path(), &files, &id, Some(MANIFEST))
+            .unwrap();
+        return;
+    }
+
+    let home = tempfile::tempdir().unwrap();
+    let output = std::process::Command::new("sh")
+        .args(["-c", "umask 022 && exec \"$@\"", "sh"])
+        .arg(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg("snapshot_install::tests::maintainer_snapshot_publishes_an_owner_read_only_deploy_manifest")
+        .env(CHILD_HOME, home.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let root = home.path().join(".local/lib/plak/maintainer");
+    let snapshot = fs::read_dir(root).unwrap().next().unwrap().unwrap().path();
+    let manifest = snapshot.join(maintainer::MANIFEST);
+    assert_eq!(fs::read(&manifest).unwrap(), MANIFEST);
+    assert_eq!(fs::metadata(&manifest).unwrap().mode() & 0o7777, 0o400);
 }
 
 #[test]

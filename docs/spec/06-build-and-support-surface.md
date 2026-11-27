@@ -1025,20 +1025,23 @@ unchanged evaluator remains identical across parent-only rebuilds. Cached
 artifacts with changed bytes or permissions, or symlinked cache directories,
 are refused rather than overwritten. Workers and cache directories must belong
 to the installing user; directories must not be group- or world-writable.
-New owned installation ancestors, cache roots and engine directories use mode
-0755 regardless of the user's umask. Existing physical owned ancestors are
-checked for ownership and group/world writability, including through linked
-homes; unsafe entries are refused, never silently repaired. Root-owned system
-ancestors must be non-writable or sticky temporary roots; other owners are refused.
+New owned installation ancestors, including snapshot roots and sidecar cache
+and worker-name roots, use mode 0755. New snapshot and worker digest
+directories are owner-only. Neither rule depends on the user's umask.
+Existing physical owned ancestors are checked for ownership and group/world
+writability, including through linked homes; unsafe entries are refused, never
+silently repaired. Root-owned system ancestors must be non-writable or sticky
+temporary roots; other owners are refused.
 Concurrent identical installs retain one artifact. The installer canonicalizes
 the longest existing prefix of each installation root, so linked home or
 `.local` ancestors preserve canonical executable paths. Writable or foreign
 physical ancestors still refuse; symlinked snapshot and worker digest
 directories are not followed. A
 rebuild that changes only a sidecar is a new snapshot (staged then renamed into
-place; a concurrent build of the same bytes keeps one copy). New snapshot
-directories and state markers are owner-only regardless of the user's umask. The
-`~/.local/bin/plakd` symlink points at the snapshot, while
+place; a concurrent build of the same bytes keeps one copy). The installer
+publishes `state-key` and `export-version` as owner-only files and the maintainer
+deploy manifest, when present, as owner-read-only, regardless of the user's
+umask. The `~/.local/bin/plakd` symlink points at the snapshot, while
 `~/.local/bin/plakous-js-host` and `~/.local/bin/plakous-py-host` point at the worker artifacts;
 corresponding existing paths under `${CARGO_HOME:-~/.cargo}/bin` are repaired
 without creating new Cargo links. A safe root-owned Cargo directory is allowed.

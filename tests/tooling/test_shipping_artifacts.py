@@ -139,6 +139,10 @@ class ShippingArtifacts(unittest.TestCase):
         ):
             with self.subTest(path=path.name):
                 self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode)
+        for name in manifests.NAMES[1:]:
+            with self.subTest(worker=name):
+                digest_dir = (snapshot / name).readlink().parent
+                self.assertEqual(stat.S_IMODE(digest_dir.stat().st_mode), 0o700)
         observed = {
             name: ((snapshot / name).stat().st_ino, (snapshot / name).read_text().strip())
             for name in ("binary-id", "state-key", "export-version")
