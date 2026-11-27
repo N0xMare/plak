@@ -15,6 +15,8 @@ EXPLICIT = {
     ".config/nextest.toml": "durability and serial profile definitions",
     ".config/nextest-install.toml": "shared platform test and durability settings",
     "tools/gate/": "gate execution and Mac test selection",
+    "crates/runtimes/runner/tests/operator_terminal.rs": "serial PTY supervision fixtures",
+    "crates/plakous/src/subscriptions/custody/tests/durability.rs": "credential custody durability",
     "tests/support/plakous-test-support/": "shared process and durability fixtures",
     "bin/plakd/tests/integration/support/": "shared host and runner test fixtures",
     "bin/plakd/tests/integration/crash_sweep/": "durability crash harness and shapes",

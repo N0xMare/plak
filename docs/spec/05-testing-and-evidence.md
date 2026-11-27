@@ -112,7 +112,7 @@ Runner-side platform tests distinguish a live process from a PID or stream
 terminal. A missed observation cannot authorize a signal; exact session/group
 proof, lost-instance receipts, bounded cleanup scans and explicit acknowledged
 loss are different evidence. Serial PTY and durability host/runner cuts stay
-outside offline parallel. They require both supported operating systems;
+outside offline parallel. They exercise both supported operating systems;
 Linux cannot qualify macOS supervision.
 Operator-terminal, Files, account and console evidence is grouped in §6.4.
 

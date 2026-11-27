@@ -6012,12 +6012,13 @@ source's own `check-binding --all` audit, and a row the source verified
 that the candidate no longer can is a refusal. A typed `unsettled_work`
 verdict is not a refusal for a root whose tree has an identified
 interrupted child and no admitted root turn. The operator records, with each
-root's verdict, a cheap stamp of that root's tree (its session heads, their
-branch revisions and the tree revision) and its placement, and requires every
-stamp unchanged immediately before the stop; only a root whose stamp changed,
-or that has no verdict, is probed again, still before the stop. The planned
-stop itself writes handoff records, so a stamp is never compared after the
-stop and nothing is probed while the host is down.
+root's verdict or deferral, a cheap stamp of that root's tree (its session
+heads, their branch revisions and the tree revision) and its placement.
+Every stamp must be unchanged immediately before the stop. Only a root
+whose stamp changed or has no verdict is probed again before the stop,
+unless its runner is deferred. The planned stop writes handoff records,
+so a stamp is never compared after the stop and nothing is probed while
+the host is down.
 
 The stop is the unit's planned SIGTERM (`systemctl --user stop` or
 `restart`, `launchctl kill SIGTERM`), bounded as **Stopping** describes:
@@ -6062,7 +6063,7 @@ these hold, each checked at recovery time:
   `*.pre-revision-*`, `runtime.pre-codec-bootstrap*` or pre-admission
   revision copy has appeared in the state directory.
 - The client wire is unchanged, or its clients have been moved back.
-- Every paired runner's dedicated link is moved back to its source snapshot.
+- Every advanced runner link is moved back to its source snapshot.
   A paired daemon binds only its exact version, so a source left with runner
   links on the candidate reaches no paired runner.
 - Roots whose runner line the candidate has already taken over are left to
@@ -6130,9 +6131,12 @@ start dials the advanced link and finds its daemon already running. Operator
 tooling checks each advanced link with the candidate's `plakd runner ps
 <name>`, since the incumbent can no longer bind it, and that the candidate
 qualifies the runner with its installed command, exact revision, flavor,
-protocol and pinned identity and roots. An unreachable enrolled runner without a durable
-placement reference may be skipped with a warning; repair its link before
-using that placement.
+protocol and pinned identity and roots. A runner on another platform can be
+deferred when the cut does not deploy its binary (chapter 06 §8). The tooling
+leaves its link untouched and records the runner and affected roots without
+probing their exact reopen. Its absence does not fail rollout verification,
+and the binding audit still covers every gating head. The runner must qualify
+and deploy a matching binary before its placement is available again.
 
 On every host stop the host closes its MCP pool and stops spawning
 source-owned SSH transports, runner launcher helpers, evaluator sidecars and
