@@ -34,6 +34,7 @@ pub(super) struct LiveRows {
     last_issued: Option<RowKey>,
 }
 
+#[derive(Default)]
 pub(super) struct LiveChange {
     pub(super) upserts: Vec<TranscriptItem>,
     pub(super) deletes: Vec<RowKey>,
@@ -65,15 +66,21 @@ impl LiveRows {
         key
     }
 
-    pub(super) fn notice(&mut self, key: RowKey, row: &TranscriptRow) -> LiveChange {
+    pub(super) fn product_boundary(&mut self, key: RowKey) {
         self.last_issued = self.last_issued.max(Some(key));
         self.assistant = None;
-        LiveChange {
-            upserts: vec![TranscriptItem {
-                key,
-                row: crate::sessions::bound_row(row.clone()),
-            }],
-            deletes: Vec::new(),
+    }
+
+    pub(super) fn track_product_rows(&mut self, items: &[TranscriptItem]) {
+        for item in items {
+            if !updatable(item.key)
+                && let Some(id) = item.row.call_id()
+            {
+                let keys = self.settled.entry(id.to_owned()).or_default();
+                if !keys.contains(&item.key) {
+                    keys.push(item.key);
+                }
+            }
         }
     }
 

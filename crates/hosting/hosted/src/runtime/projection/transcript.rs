@@ -122,7 +122,7 @@ impl Presentations {
         Some(super::super::RootHistoryCapture {
             applied: *applied,
             revision: state.revision(),
-            notice_ids: self.root_notice_ids(),
+            pending_product_rows: self.root_notices.clone(),
             items: items
                 .into_iter()
                 .map(|(&key, row)| TranscriptItem {
@@ -229,9 +229,12 @@ impl Presentations {
             let carry: Vec<_> = pending
                 .items()
                 .iter()
-                .filter(|(_, row)| {
+                .filter(|(key, row)| {
                     row.call_id().is_none_or(|id| !committed_calls.contains(id))
-                        && !snapshot.items.iter().any(|item| item.row == **row)
+                        && !snapshot
+                            .items
+                            .iter()
+                            .any(|item| item.key == **key || item.row == **row)
                 })
                 .filter(|(_, row)| match row {
                     TranscriptRow::Notice(notice) => notices.insert(notice.text.as_str()),
@@ -466,7 +469,7 @@ impl Presentations {
         }
     }
 
-    pub(in crate::runtime) fn observe_notice<P: ProtocolExtension>(
+    pub(in crate::runtime) fn observe_product_row<P: ProtocolExtension>(
         &mut self,
         id: &str,
         key: RowKey,
@@ -475,11 +478,36 @@ impl Presentations {
     ) -> bool {
         let scope = TranscriptScope::Root;
         self.states.entry(scope.clone()).or_default();
-        let change = self.live.entry(scope.clone()).or_default().notice(key, row);
-        if self.keyed_root {
-            self.root_notices.insert(id.to_owned(), key);
-        }
+        let key = if self.keyed_root && provisional(key) {
+            *self.root_notices.entry(id.to_owned()).or_insert(key)
+        } else {
+            key
+        };
+        self.live
+            .entry(scope.clone())
+            .or_default()
+            .product_boundary(key);
+        let mut change = live::LiveChange::default();
+        self.stage_product_row(id, key, row, &mut change);
         self.apply_live_change(scope, change, sink)
+    }
+
+    fn stage_product_row(
+        &self,
+        id: &str,
+        key: RowKey,
+        row: &TranscriptRow,
+        change: &mut live::LiveChange,
+    ) {
+        if !provisional(key)
+            && let Some(&pending) = self.root_notices.get(id)
+        {
+            change.deletes.push(pending);
+        }
+        change.upserts.push(TranscriptItem {
+            key,
+            row: crate::sessions::bound_row(row.clone()),
+        });
     }
 
     pub(in crate::runtime) fn root_notice_ids(&self) -> Vec<String> {
@@ -518,10 +546,7 @@ impl Presentations {
         notices: Vec<(String, RowKey)>,
         sink: &HostEventSender<P>,
     ) {
-        let mut change = live::LiveChange {
-            upserts: Vec::new(),
-            deletes: Vec::new(),
-        };
+        let mut change = live::LiveChange::default();
         let Some(state) = self.states.get(&TranscriptScope::Root) else {
             return;
         };
@@ -529,11 +554,7 @@ impl Presentations {
             if let Some(&key) = self.root_notices.get(&notice_id)
                 && let Some(row) = state.items().get(&key)
             {
-                change.deletes.push(key);
-                change.upserts.push(TranscriptItem {
-                    key: canonical,
-                    row: row.clone(),
-                });
+                self.stage_product_row(&notice_id, canonical, row, &mut change);
             }
         }
         if !change.deletes.is_empty() {
@@ -687,12 +708,11 @@ impl Presentations {
                 self.root_overrides.remove(key);
             }
         }
+        let live = self.live.entry(scope.clone()).or_default();
         if !patch.deletes.is_empty() {
-            self.live
-                .entry(scope.clone())
-                .or_default()
-                .retain(state.items());
+            live.retain(state.items());
         }
+        live.track_product_rows(&patch.upserts);
         if !attached {
             let baseline = PresentationSnapshot {
                 scope,

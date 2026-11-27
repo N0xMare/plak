@@ -29,7 +29,7 @@ pub(crate) struct LiveTail {
     pub(crate) applied: Option<FeedSeq>,
     pub(crate) upserts: Vec<TranscriptItem>,
     pub(crate) lengths: BTreeMap<RowKey, u64>,
-    pub(super) notice_ids: Vec<String>,
+    pub(super) pending_product_rows: BTreeMap<String, RowKey>,
 }
 
 impl LiveTail {
@@ -43,7 +43,7 @@ impl LiveTail {
             applied: Some(capture.applied),
             upserts: capture.items,
             lengths,
-            notice_ids: capture.notice_ids,
+            pending_product_rows: capture.pending_product_rows,
         }
     }
 }
@@ -71,12 +71,13 @@ pub(super) fn baseline(
         .into_iter()
         .map(|item| (item.key, item.row))
         .collect();
+    let named: HashSet<_> = live.pending_product_rows.into_values().collect();
     for item in live
         .upserts
         .into_iter()
         .filter(|item| item.key.anchor >= page.from)
     {
-        if RootTranscript::is_provisional(item.key) {
+        if RootTranscript::is_provisional(item.key) && !named.contains(&item.key) {
             if let TranscriptRow::User {
                 text,
                 sent_at_ms: Some(sent_at_ms),

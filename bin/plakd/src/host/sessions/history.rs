@@ -276,7 +276,8 @@ fn first_with_live(
     let mut page = first(history, turns)?;
     // A store commit can land before the captured revision's replacement
     // patch. Keep the provisional identity at this revision, not both keys.
-    let settled: std::collections::BTreeSet<_> = history.notice_keys(&live.notice_ids)?.collect();
+    let ids: Vec<_> = live.pending_product_rows.keys().cloned().collect();
+    let settled: std::collections::BTreeSet<_> = history.notice_keys(&ids)?.collect();
     page.items.retain(|item| !settled.contains(&item.key));
     Ok(page)
 }

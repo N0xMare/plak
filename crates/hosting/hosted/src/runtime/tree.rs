@@ -619,7 +619,7 @@ fn observe_tree_notices<P: plakous_host_protocol::ProtocolExtension>(
         ));
         // A tree row is a product notice intent (spec 02 §2.6), recorded
         // once per mail: a restored transcript already holds it.
-        let row = crate::sessions::ToolItem {
+        let row = TranscriptRow::Tool(crate::sessions::ToolItem {
             wire_operation: None,
             call_id: call_id.clone(),
             name: "child_result".into(),
@@ -633,22 +633,22 @@ fn observe_tree_notices<P: plakous_host_protocol::ProtocolExtension>(
             parent_call_id: None,
             cell_id: None,
             wait: None,
-        };
+        });
         if !recorded {
             let committed =
                 super::admission::commit_session_update(store, home, session, |candidate| {
                     candidate
                         .transcript
-                        .record_named_notice(notice_id.clone(), TranscriptRow::Tool(row));
+                        .record_named_notice(notice_id.clone(), row.clone());
                     true
                 });
             if committed != Ok(true) {
                 settled = false;
                 continue;
             }
-            notice_ids.insert(notice_id);
+            notice_ids.insert(notice_id.clone());
         }
-        if events.send(ContentEvent::ToolLine {
+        let event = ContentEvent::ToolLine {
             call_id: Some(call_id),
             parent_call_id: None,
             cell_id: None,
@@ -661,7 +661,8 @@ fn observe_tree_notices<P: plakous_host_protocol::ProtocolExtension>(
             started_at_ms: None,
             finished_at_ms: None,
             wait: None,
-        }) {
+        };
+        if events.send_stored_product_row(store, &session.id, &notice_id, &row, event) {
             notified_results.insert(mail.message_id);
         } else {
             settled = false;
@@ -696,7 +697,7 @@ pub(super) fn publish_notice_once<P: plakous_host_protocol::ProtocolExtension>(
     })?;
     if committed {
         notice_ids.insert(id.into());
-        let _ = events.send_committed_notice(id, row);
+        let _ = events.announce_stored_product_row(store, &session.id, id, row);
     }
     Ok(committed)
 }

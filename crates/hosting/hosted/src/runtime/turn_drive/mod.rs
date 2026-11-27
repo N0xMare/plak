@@ -83,8 +83,11 @@ impl<P: plakous_host_protocol::ProtocolExtension> TurnHost<'_, P> {
             if running {
                 let text = "background jobs were kept across quit; a local daemon or paired runner still owns them";
                 let row = sessions::TranscriptRow::info(sessions::NoticeScope::Session, text);
-                self.session.record_notice(row.clone());
-                let _ = self.events.send(ContentEvent::Row(row));
+                let notice_id = uuid::Uuid::new_v4().to_string();
+                self.session
+                    .transcript
+                    .record_named_notice(notice_id.clone(), row.clone());
+                let _ = self.events.preview_product_row(&notice_id, &row);
             }
             return;
         }

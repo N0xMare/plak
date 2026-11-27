@@ -202,11 +202,12 @@ impl<P: plakous_host_protocol::ProtocolExtension> EventApplier<'_, P> {
                         cause: notice.cause.clone(),
                     });
                 let _ = events.send(ContentEvent::ModelRetry(notice));
-                let _ = commit_session_update(store, home, session, |candidate| {
-                    candidate.record_notice(row.clone());
-                    true
-                });
-                let _ = events.send(ContentEvent::Row(row));
+                let notice_id = uuid::Uuid::new_v4().to_string();
+                session
+                    .transcript
+                    .record_named_notice(notice_id.clone(), row.clone());
+                let _ = commit_session_update(store, home, session, |_| true);
+                let _ = events.announce_stored_product_row(store, &session.id, &notice_id, row);
             }
             // Diagnostics never authorize replay or change canonical history.
             ModelEvent::Diagnostic(diagnostic) => {

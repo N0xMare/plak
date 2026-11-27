@@ -59,7 +59,7 @@ fn a_baseline_captured_before_notice_settlement_keeps_its_provisional_key_only()
     let preview = RowKey::new(1 << 63, Lane::Product, 0);
     let live = LiveTail {
         upserts: vec![TranscriptItem { key: preview, row }],
-        notice_ids: vec![committing.notice_id.clone()],
+        pending_product_rows: [(committing.notice_id.clone(), preview)].into(),
         ..LiveTail::default()
     };
     transcript_history::read(&fixture.paths, &fixture.id, |history| {

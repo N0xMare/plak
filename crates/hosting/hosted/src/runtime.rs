@@ -19,6 +19,7 @@ pub(crate) const STEERING_NOT_APPLIED_CLAUSE: &str =
 use crate::CliResult;
 use crate::sessions::queue::{drop_last_mutable, edit_mutable, move_mutable, remove_mutable};
 use plakous_host_protocol::status::{DetachedReason, HostPhase, HostTransitionStage};
+use plakous_host_protocol::views::transcript::RowKey;
 
 use crate::session_home::SessionHome;
 
@@ -403,7 +404,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> Sender<P> {
     fn send_observation(
         &self,
         value: ContentEvent<P>,
-        notice: Option<(&str, plakous_host_protocol::views::transcript::RowKey)>,
+        product_row: Option<(&str, RowKey, &TranscriptRow)>,
     ) -> bool {
         #[cfg(test)]
         if let Some(recorded) = &self.recorded {
@@ -417,12 +418,12 @@ impl<P: plakous_host_protocol::ProtocolExtension> Sender<P> {
         match &value {
             HostEvent::IntentStarted(started) => {
                 *window = Some(Started(started.clone()));
-                return self.publish(value, notice);
+                return self.publish(value, product_row);
             }
             // A reset closes the window: what follows answers no intent.
             HostEvent::PromptCorrelationReset => {
                 *window = None;
-                return self.publish(value, notice);
+                return self.publish(value, product_row);
             }
             _ => {}
         }
@@ -439,7 +440,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> Sender<P> {
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(view.clone());
         }
         let Some(answers) = self.answers.as_ref() else {
-            return self.publish(value, notice);
+            return self.publish(value, product_row);
         };
         // An answer to a named intent goes out marked as that intent's
         // answer, in a window of its own, so it reaches its requester and
@@ -449,10 +450,10 @@ impl<P: plakous_host_protocol::ProtocolExtension> Sender<P> {
         let reopen = match &answers.0 {
             Some(correlation) => Some(format!("{}{correlation}", crate::host_service::ANSWER)),
             None if window.as_ref() != Some(answers) => None,
-            None => return self.publish(value, notice),
+            None => return self.publish(value, product_row),
         };
         let _ = self.publish(HostEvent::IntentStarted(reopen), None);
-        let sent = self.publish(value, notice);
+        let sent = self.publish(value, product_row);
         let open = window.as_ref().and_then(|open| open.0.clone());
         let _ = self.publish(HostEvent::IntentStarted(open), None);
         sent
@@ -507,7 +508,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> Sender<P> {
     fn publish(
         &self,
         value: HostEvent<P>,
-        notice: Option<(&str, plakous_host_protocol::views::transcript::RowKey)>,
+        product_row: Option<(&str, RowKey, &TranscriptRow)>,
     ) -> bool {
         let mut cleared_processes = false;
         if matches!(value, HostEvent::ClearView | HostEvent::SessionOpening) {
@@ -576,8 +577,8 @@ impl<P: plakous_host_protocol::ProtocolExtension> Sender<P> {
                 running: 0,
             });
         }
-        if let (Some((id, key)), HostEvent::Row(row)) = (notice, &value) {
-            let _ = presentations.observe_notice(id, key, row, &self.inner);
+        if let Some((id, key, row)) = product_row {
+            let _ = presentations.observe_product_row(id, key, row, &self.inner);
         } else {
             let _ = presentations.observe(
                 plakous_host_protocol::views::transcript::TranscriptScope::Root,
@@ -697,25 +698,37 @@ impl<P: plakous_host_protocol::ProtocolExtension> Sender<P> {
     pub(crate) fn notice(&self, row: TranscriptRow) -> bool {
         if let TranscriptRow::Notice(notice) = &row
             && notice.scope.persisted()
-            && let Ok(mut notices) = self.notices.lock()
         {
-            if notices.len() >= MAX_PENDING_NOTICE_INTENTS
-                && let Some(dropped) = notices.pop_front()
-            {
-                self.forget_notice(&dropped.id);
-            }
-            let id = uuid::Uuid::new_v4().to_string();
-            let key = sessions::provisional_key();
-            let sent = self.send_observation(ContentEvent::Row(row.clone()), Some((&id, key)));
-            notices.push_back(PendingNoticeIntent {
-                session_id: self.session_id.clone(),
-                id,
-                row,
-            });
-            self.notice_ready.notify_one();
-            return sent;
+            return self.product_row(row);
         }
         self.send(ContentEvent::Row(row))
+    }
+
+    fn product_row(&self, row: TranscriptRow) -> bool {
+        let Ok(mut notices) = self.notices.lock() else {
+            return self.send(ContentEvent::Row(row));
+        };
+        if notices.len() >= MAX_PENDING_NOTICE_INTENTS
+            && let Some(dropped) = notices.pop_front()
+        {
+            self.forget_notice(&dropped.id);
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let sent = self.preview_product_row(&id, &row);
+        notices.push_back(PendingNoticeIntent {
+            session_id: self.session_id.clone(),
+            id,
+            row,
+        });
+        self.notice_ready.notify_one();
+        sent
+    }
+
+    fn preview_product_row(&self, id: &str, row: &TranscriptRow) -> bool {
+        self.send_observation(
+            ContentEvent::Row(row.clone()),
+            Some((id, sessions::provisional_key(), row)),
+        )
     }
 
     fn forget_notice(&self, id: &str) {
@@ -725,13 +738,36 @@ impl<P: plakous_host_protocol::ProtocolExtension> Sender<P> {
             .forget_root_notice(id);
     }
 
-    fn send_committed_notice(&self, id: &str, row: TranscriptRow) -> bool {
-        let sent = self.send_observation(
-            ContentEvent::Row(row),
-            Some((id, sessions::provisional_key())),
-        );
-        self.notice_ready.notify_one();
+    fn send_stored_product_row(
+        &self,
+        store: &dyn SessionRecordStore,
+        session: &str,
+        id: &str,
+        row: &TranscriptRow,
+        event: ContentEvent<P>,
+    ) -> bool {
+        let canonical = store
+            .load_notice_keys(session, &[id.to_owned()])
+            .ok()
+            .and_then(|keys| keys.into_iter().next().map(|(_, key)| key));
+        let key = canonical.unwrap_or_else(sessions::provisional_key);
+        let sent = self.send_observation(event, Some((id, key, row)));
+        if canonical.is_none() {
+            // Keep a named preview if the key read is temporarily unavailable,
+            // so the same settlement pass as for unsaved intents can retry it.
+            self.notice_ready.notify_one();
+        }
         sent
+    }
+
+    fn announce_stored_product_row(
+        &self,
+        store: &dyn SessionRecordStore,
+        session: &str,
+        id: &str,
+        row: TranscriptRow,
+    ) -> bool {
+        self.send_stored_product_row(store, session, id, &row, ContentEvent::Row(row.clone()))
     }
     /// Notice intents authored since the last call, oldest
     /// first.

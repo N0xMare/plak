@@ -587,9 +587,10 @@ fn is_stop_notice(row: &TranscriptRow) -> bool {
     matches!(row, TranscriptRow::Notice(notice) if notice.text.starts_with("stopped:"))
 }
 
-fn stop_notice_keys(
+fn root_baseline_keys(
     attachment: u64,
     mut next: impl FnMut() -> HostFrame<PlakExtension>,
+    matches_row: impl Fn(&TranscriptRow) -> bool,
 ) -> Vec<RowKey> {
     let mut keys = Vec::new();
     loop {
@@ -600,7 +601,7 @@ fn stop_notice_keys(
             keys.extend(
                 page.items
                     .into_iter()
-                    .filter(|item| is_stop_notice(&item.row))
+                    .filter(|item| matches_row(&item.row))
                     .map(|item| item.key),
             );
             if page.last {
@@ -721,10 +722,10 @@ fn a_stopped_session_has_one_canonical_notice_in_the_fresh_wire_baseline() {
             blobs: Vec::new(),
         },
     });
-    let resync = stop_notice_keys(attachment, || bridge.next());
+    let resync = root_baseline_keys(attachment, || bridge.next(), is_stop_notice);
     let mut fresh = Client::connect(&host);
     let fresh_attachment = fresh.attach(1, &node);
-    let attach = stop_notice_keys(fresh_attachment, || fresh.next());
+    let attach = root_baseline_keys(fresh_attachment, || fresh.next(), is_stop_notice);
     let live: Vec<_> = live.into_iter().collect();
     assert_eq!(
         resync.len(),
@@ -739,6 +740,125 @@ fn a_stopped_session_has_one_canonical_notice_in_the_fresh_wire_baseline() {
         live, resync,
         "live stop notice did not settle before resync"
     );
+    drop(fresh);
+    bridge.finish();
+    stop(&mut host);
+}
+
+#[test]
+fn a_child_finishing_after_root_idle_has_one_durable_key_live_and_in_baselines() {
+    use plakous_host_protocol::SessionObservation;
+    use plakous_host_protocol::views::transcript::{Lane, MilestoneEvent};
+    use plakous_hosted::runtime::RootTranscript;
+
+    let Some(fixture) = fixture() else { return };
+    crash::client_control::script(&fixture, true);
+    let release = fixture.root.join("release-child");
+    std::fs::write(
+        fixture.root.join("child.json"),
+        json!({"version": 1, "steps": [{
+            "stream": [{"gate": {"file": release}}],
+            "output": {"text": "child done"}
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    let mut host = start(&fixture);
+    let mut bridge = Bridge::start(&fixture);
+    bridge.hello(WIRE_VERSION);
+    assert!(matches!(bridge.next(), HostFrame::Welcome(_)));
+    let Outcome::Ok(Answer::Created { node, .. }) =
+        bridge.request(1, new_session(&fixture.workspace()))
+    else {
+        panic!("no created session");
+    };
+    let Outcome::Ok(Answer::Attached { attachment }) =
+        bridge.request(2, Op::Attach { node: node.clone() })
+    else {
+        panic!("not attached");
+    };
+    let finished = |row: &TranscriptRow| matches!(row, TranscriptRow::Milestone(row) if row.event == MilestoneEvent::Finished);
+    assert!(root_baseline_keys(attachment, || bridge.next(), finished).is_empty());
+    bridge.send(&ClientFrame::Request {
+        id: 3,
+        op: Op::Intent {
+            attachment,
+            client_id: Some(uuid::Uuid::new_v4().to_string().parse().unwrap()),
+            intent: SessionIntent::Prompt(Draft::from("delegate to the child")),
+            blobs: Vec::new(),
+        },
+    });
+    let deadline = Instant::now() + WAIT;
+    let mut saw_answer = false;
+    loop {
+        if let HostFrame::Event { observation, .. } = bridge.next_before(deadline).unwrap() {
+            match observation {
+                SessionObservation::TranscriptPatch(patch) => {
+                    saw_answer |= patch
+                        .upserts
+                        .iter()
+                        .any(|item| item.row.text() == Some(ANSWER));
+                }
+                SessionObservation::SetBusy(false) if saw_answer => break,
+                _ => {}
+            }
+        }
+    }
+    std::fs::write(release, "").unwrap();
+    let deadline = Instant::now() + WAIT;
+    let live_key = loop {
+        if let HostFrame::Event {
+            observation: SessionObservation::TranscriptPatch(patch),
+            ..
+        } = bridge.next_before(deadline).unwrap()
+            && let Some(item) = patch.upserts.iter().find(|item| finished(&item.row))
+        {
+            break item.key;
+        }
+    };
+
+    bridge.send(&ClientFrame::Request {
+        id: 4,
+        op: Op::Intent {
+            attachment,
+            client_id: None,
+            intent: SessionIntent::ResyncTranscript {
+                scope: TranscriptScope::Root,
+            },
+            blobs: Vec::new(),
+        },
+    });
+    let mut live = std::collections::BTreeSet::from([live_key]);
+    let resync = root_baseline_keys(
+        attachment,
+        || {
+            let frame = bridge.next();
+            if let HostFrame::Event {
+                observation: SessionObservation::TranscriptPatch(patch),
+                ..
+            } = &frame
+            {
+                live.retain(|key| !patch.deletes.contains(key));
+                live.extend(
+                    patch
+                        .upserts
+                        .iter()
+                        .filter(|item| finished(&item.row))
+                        .map(|item| item.key),
+                );
+            }
+            frame
+        },
+        finished,
+    );
+    let mut fresh = Client::connect(&host);
+    let fresh_attachment = fresh.attach(1, &node);
+    let attach = root_baseline_keys(fresh_attachment, || fresh.next(), finished);
+    assert_eq!(resync, [live_key]);
+    assert_eq!(attach, resync);
+    assert_eq!(live.into_iter().collect::<Vec<_>>(), resync);
+    assert_eq!(live_key.lane, Lane::Product);
+    assert!(!RootTranscript::is_provisional(live_key));
     drop(fresh);
     bridge.finish();
     stop(&mut host);

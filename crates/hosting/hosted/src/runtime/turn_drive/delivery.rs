@@ -191,7 +191,10 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootTurn<'_, P> {
                 NoticeScope::Queue,
                 "queued prompt already ran; its result is no longer kept",
             );
-            candidate.record_notice(row.clone());
+            let notice_id = uuid::Uuid::new_v4().to_string();
+            candidate
+                .transcript
+                .record_named_notice(notice_id.clone(), row.clone());
             match RootLedger::new(self.host.rows, self.host.store, &mut candidate, &item)
                 .settle(&intent.command_id, Settlement::Consumed)
                 .await
@@ -199,7 +202,12 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootTurn<'_, P> {
             {
                 Ok(()) => {
                     *self.host.session = candidate;
-                    let _ = self.host.events.send(ContentEvent::Row(row));
+                    let _ = self.host.events.announce_stored_product_row(
+                        self.host.store,
+                        &self.host.session.id,
+                        &notice_id,
+                        row,
+                    );
                 }
                 Err(error) => report_queue_persist_failed(
                     self.host.events,

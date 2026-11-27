@@ -63,8 +63,8 @@ fn settling_an_operator_notice_replaces_only_its_provisional_identity() {
     let row = TranscriptRow::info(NoticeScope::Session, "same wording");
     let pending = crate::sessions::provisional_key();
     let other = crate::sessions::provisional_key();
-    assert!(publisher.observe_notice("committing", pending, &row, &sink));
-    assert!(publisher.observe_notice("unsaved", other, &row, &sink));
+    assert!(publisher.observe_product_row("committing", pending, &row, &sink));
+    assert!(publisher.observe_product_row("unsaved", other, &row, &sink));
     folded.apply(patch(events.try_recv().unwrap())).unwrap();
     let key = RowKey::new(9, Lane::Product, 0);
     publisher.settle_root_notices(vec![("committing".into(), key)], &sink);
@@ -96,6 +96,58 @@ fn settling_an_operator_notice_replaces_only_its_provisional_identity() {
         folded.items().keys().copied().collect::<Vec<_>>(),
         [key, other]
     );
+}
+
+#[test]
+fn committed_product_rows_replace_only_their_own_previews_in_repair() {
+    use plakous_host_protocol::views::transcript::{AgentMilestone, MilestoneEvent};
+
+    let (sink, events) = observation_channel::<Core>();
+    let mut publisher = Presentations::keyed_root();
+    let scope = TranscriptScope::Root;
+    assert!(publisher.snapshot(snapshot(scope.clone(), &[]), &sink));
+    let _ = events.try_recv().unwrap();
+    publisher.mark_root_publication("session", Some(FeedSeq::new(9)));
+
+    let row = TranscriptRow::Milestone(AgentMilestone {
+        agent_id: "c1".into(),
+        event: MilestoneEvent::Finished,
+        template: None,
+        text: Some("child finished".into()),
+        duration_ms: Some(1),
+        candidate: None,
+        files: None,
+        paths: Vec::new(),
+    });
+    let pending = crate::sessions::provisional_key();
+    let other = crate::sessions::provisional_key();
+    assert!(publisher.observe_product_row("committing", pending, &row, &sink));
+    assert!(publisher.observe_product_row("unrelated", other, &row, &sink));
+    let _ = events.try_recv().unwrap();
+
+    let canonical = |ordinal| RowKey::new(9, Lane::Product, ordinal);
+    assert!(publisher.observe_product_row("committing", canonical(0), &row, &sink));
+    let replacement = patch(events.try_recv().unwrap());
+    assert_eq!(replacement.deletes, [pending]);
+    assert_eq!(replacement.upserts[0].key, canonical(0));
+    // The recipient can miss the replacement patch when the repair supersedes
+    // it. The baseline must still hold the post-settlement keys.
+    assert!(publisher.observe_product_row("already-stored", canonical(1), &row, &sink));
+    assert!(publisher.resync(&scope, &sink));
+    let HostEvent::PresentationSnapshot(repaired) = events.try_recv().unwrap() else {
+        panic!("repair baseline");
+    };
+    let key_set = |items: &[TranscriptItem]| items.iter().map(|item| item.key).collect::<Vec<_>>();
+    assert_eq!(
+        key_set(&repaired.items),
+        [canonical(0), canonical(1), other]
+    );
+    let capture = publisher.capture_root("session").unwrap();
+    assert_eq!(
+        capture.pending_product_rows,
+        [("unrelated".into(), other)].into()
+    );
+    assert_eq!(key_set(&capture.items), key_set(&repaired.items));
 }
 
 #[test]

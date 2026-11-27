@@ -382,7 +382,10 @@ pub(in crate::runtime) async fn drive_one_turn<P: plakous_host_protocol::Protoco
             candidate
                 .pending_queue
                 .retain(|queued| queued.id != item.id || queued.revision != item.revision);
-            candidate.record_notice(row.clone());
+            let notice_id = uuid::Uuid::new_v4().to_string();
+            candidate
+                .transcript
+                .record_named_notice(notice_id.clone(), row.clone());
             RootLedger::new(rows, store, &mut candidate, item)
                 .settle(&command_text, Settlement::Consumed)
                 .await
@@ -397,7 +400,7 @@ pub(in crate::runtime) async fn drive_one_turn<P: plakous_host_protocol::Protoco
                 })?;
             *session = candidate;
             emit_queue_snapshot(events, session);
-            let _ = events.send(ContentEvent::Row(row));
+            let _ = events.announce_stored_product_row(store, &session.id, &notice_id, row);
             return Ok(DrivenTurn::continuing(
                 super::TurnHostOutcome::ConsumedDelivery,
             ));

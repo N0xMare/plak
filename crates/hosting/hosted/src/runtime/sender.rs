@@ -6,6 +6,7 @@ use plakous::sessions::feed::FeedSeq;
 use plakous_host_protocol::views::PresentationSnapshot;
 use plakous_host_protocol::views::transcript::TranscriptScope;
 use plakous_host_protocol::views::transcript::{RowKey, TranscriptItem};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// A read-only view of the keyed root transcript, with no producer authority.
@@ -26,8 +27,8 @@ pub struct RootHistoryCapture {
     pub revision: u64,
     /// Provisional rows and live overrides of durable rows.
     pub items: Vec<TranscriptItem>,
-    /// Durable intent identities of any provisional operator notices still shown.
-    pub notice_ids: Vec<String>,
+    /// Durable intent identities and provisional keys of pending product rows.
+    pub pending_product_rows: BTreeMap<String, RowKey>,
 }
 
 /// The requested slice of one provisional row's rendered text.
