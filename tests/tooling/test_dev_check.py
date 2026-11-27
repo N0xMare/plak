@@ -597,6 +597,7 @@ os.execv(real, [real, *sys.argv[1:]])
         self.env['GATE_PYTHON_FAILURES'] = json.dumps(
             {
                 'check_workspace.py': 5,
+                'mac_sensitive.py': 8,
                 'check_features.py': 6,
                 'run_tooling_tests.py': 7,
             }
@@ -611,13 +612,14 @@ os.execv(real, [real, *sys.argv[1:]])
             [Path(s[0]).name for s in scripts if s[0].endswith('.py')],
             [
                 'check_workspace.py',
+                'mac_sensitive.py',
                 'check_features.py',
                 'check_public_compile.py',
                 'run_tooling_tests.py',
             ],
         )
         self.assertIn(
-            'failed static steps: fmt workspace features clippy',
+            'failed static steps: fmt workspace mac-sensitive features clippy',
             result.stdout,
         )
         self.assertIn('failed groups: static tooling', result.stdout)
@@ -1190,6 +1192,7 @@ os.execv(real, [real, *sys.argv[1:]])
             [row['python'] for row in after_fetch if 'python' in row],
             [
                 ['tools/gate/check_workspace.py'],
+                ['tools/gate/mac_sensitive.py', '--check'],
                 ['tools/gate/check_features.py'],
             ],
         )
