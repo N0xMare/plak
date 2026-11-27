@@ -697,7 +697,7 @@ pub(super) fn publish_notice_once<P: plakous_host_protocol::ProtocolExtension>(
     })?;
     if committed {
         notice_ids.insert(id.into());
-        let _ = events.announce_stored_product_row(store, &session.id, id, &row);
+        let _ = events.announce_stored_product_row(store, &session.id, id, row);
     }
     Ok(committed)
 }

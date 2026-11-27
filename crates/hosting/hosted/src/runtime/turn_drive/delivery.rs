@@ -206,7 +206,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootTurn<'_, P> {
                         self.host.store,
                         &self.host.session.id,
                         &notice_id,
-                        &row,
+                        row,
                     );
                 }
                 Err(error) => report_queue_persist_failed(

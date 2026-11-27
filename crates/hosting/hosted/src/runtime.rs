@@ -353,6 +353,7 @@ pub(crate) struct PendingNoticeIntent {
     pub(crate) row: TranscriptRow,
 }
 
+#[derive(Clone, Copy)]
 struct ObservedProductRow<'a> {
     id: &'a str,
     key: plakous_host_protocol::views::transcript::RowKey,
@@ -770,9 +771,10 @@ impl<P: plakous_host_protocol::ProtocolExtension> Sender<P> {
         store: &dyn SessionRecordStore,
         session: &str,
         id: &str,
-        row: &TranscriptRow,
+        row: TranscriptRow,
     ) -> bool {
-        self.send_stored_product_row(store, session, id, row, ContentEvent::Row(row.clone()))
+        let projection = row.clone();
+        self.send_stored_product_row(store, session, id, &projection, ContentEvent::Row(row))
     }
     /// Notice intents authored since the last call, oldest
     /// first.

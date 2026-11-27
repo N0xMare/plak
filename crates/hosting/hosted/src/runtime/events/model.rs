@@ -207,7 +207,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> EventApplier<'_, P> {
                     .transcript
                     .record_named_notice(notice_id.clone(), row.clone());
                 let _ = commit_session_update(store, home, session, |_| true);
-                let _ = events.announce_stored_product_row(store, &session.id, &notice_id, &row);
+                let _ = events.announce_stored_product_row(store, &session.id, &notice_id, row);
             }
             // Diagnostics never authorize replay or change canonical history.
             ModelEvent::Diagnostic(diagnostic) => {
