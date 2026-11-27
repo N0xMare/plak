@@ -21,6 +21,11 @@ class MuslCheckTests(unittest.TestCase):
         script = ROOT / 'tools/musl/musl-check.sh'
         shutil.copyfile(script, self.root / 'tools/musl/musl-check.sh')
         (self.root / 'tools/gate').mkdir()
+        (self.root / 'tools/gate/mac_sensitive.py').write_text(
+            "import os, sys\n"
+            "assert sys.argv[1:] == ['--check']\n"
+            "sys.exit(int(os.environ.get('MUSL_INVENTORY_EXIT', '0')))\n"
+        )
         (self.root / 'tools/gate/build_predecessor.py').write_text(
             "import sys\nfrom pathlib import Path\n"
             "assert sys.argv[1] == '--write-archive'\n"
@@ -123,6 +128,12 @@ raise SystemExit(int(os.environ.get('MUSL_EXIT', '0')))
         self.assertNotIn('PLAK_QUAL_CONTAINER', command)
         self.assertEqual(args[-2:], ['sh', '--full'])
         self.assertIn('EXIT 0', result.stdout)
+
+    def test_invalid_mac_path_inventory_refuses_before_docker(self):
+        self.env['MUSL_INVENTORY_EXIT'] = '2'
+        result, call = self.run_gate()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIsNone(call)
 
     def test_export_preserves_diff_and_excludes_deleted_ignored_and_git_files(self):
         result, call = self.run_gate()
