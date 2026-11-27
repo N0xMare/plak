@@ -567,7 +567,7 @@ fn cached_terminal_publication_matches_the_stored_projection_and_preserves_pendi
         );
         host.role.config.session = records.load(&id).unwrap();
         host.block(async |host| host.project().await);
-        host.commit_notice_intents();
+        host.commit_product_row_intents();
         host.role
             .config
             .session

@@ -372,7 +372,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
             return;
         }
         let _ = self.role.events.notice(row);
-        let _ = crate::runtime::events::commit_notice_intents(
+        let _ = crate::runtime::events::commit_product_row_intents(
             &self.role.events,
             &*self.role.config.store,
             &self.role.config.home,

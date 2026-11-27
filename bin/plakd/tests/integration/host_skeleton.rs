@@ -373,43 +373,56 @@ impl Client {
     }
 
     fn read_frame(&mut self) -> HostFrame<PlakExtension> {
+        self.try_read_frame()
+            .unwrap_or_else(|error| self.read_failed(&error))
+    }
+
+    fn try_read_frame(&mut self) -> std::io::Result<HostFrame<PlakExtension>> {
         loop {
-            if let Some(frame) = self.read_served_frame() {
-                return frame;
+            let line = self.try_read_wire_line()?;
+            let frame = if self.protocol == WIRE_VERSION {
+                crate::protocol_13::decode(line.trim_end())
+            } else {
+                decode_line(line.trim_end()).map(Some)
+            };
+            if let Some(frame) = frame.unwrap_or_else(|error| panic!("{error}: {line}")) {
+                return Ok(frame);
             }
         }
     }
 
-    fn read_served_frame(&mut self) -> Option<HostFrame<PlakExtension>> {
-        let line = self.read_wire_line();
-        let frame = if self.protocol == WIRE_VERSION {
-            crate::protocol_13::decode(line.trim_end())
-        } else {
-            decode_line(line.trim_end()).map(Some)
-        };
-        frame.unwrap_or_else(|error| panic!("{error}: {line}"))
+    fn read_wire_line(&mut self) -> String {
+        self.try_read_wire_line()
+            .unwrap_or_else(|error| self.read_failed(&error))
     }
 
-    fn read_wire_line(&mut self) -> String {
+    fn try_read_wire_line(&mut self) -> std::io::Result<String> {
+        use std::io::{Error, ErrorKind};
+
         let mut line = String::new();
-        let timeout = self.read_deadline.map_or(WAIT, |deadline| {
-            deadline
+        let timeout = match self.read_deadline {
+            Some(deadline) => deadline
                 .checked_duration_since(std::time::Instant::now())
                 .filter(|remaining| !remaining.is_zero())
-                .expect("host observation deadline expired")
-        });
-        crate::socket_timeout::allow_closed_peer(self.stream.set_read_timeout(Some(timeout)))
-            .unwrap();
-        let read = self.reader.read_line(&mut line).unwrap_or_else(|error| {
-            panic!(
-                "host client read failed: {error}; buffered bytes={}; reader {}; writer {}",
-                self.reader.buffer().len(),
-                socket_state(self.reader.get_ref()),
-                socket_state(&self.stream),
-            )
-        });
-        assert_ne!(read, 0, "the host closed");
-        line
+                .ok_or_else(|| {
+                    Error::new(ErrorKind::TimedOut, "host observation deadline expired")
+                })?,
+            None => WAIT,
+        };
+        crate::socket_timeout::allow_closed_peer(self.stream.set_read_timeout(Some(timeout)))?;
+        if self.reader.read_line(&mut line)? == 0 {
+            return Err(Error::new(ErrorKind::UnexpectedEof, "the host closed"));
+        }
+        Ok(line)
+    }
+
+    fn read_failed(&self, error: &std::io::Error) -> ! {
+        panic!(
+            "host client read failed: {error}; buffered bytes={}; reader {}; writer {}",
+            self.reader.buffer().len(),
+            socket_state(self.reader.get_ref()),
+            socket_state(&self.stream),
+        )
     }
 
     /// Sends request `id` and returns its outcome, skipping what comes

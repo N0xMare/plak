@@ -51,7 +51,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
             Ok(step) => {
                 // The recovery reported on this session; store that before an
                 // action can switch to another.
-                self.commit_notice_intents();
+                self.commit_product_row_intents();
                 Ok(step)
             }
             Err(failure) => {
@@ -343,7 +343,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
                         Ok(_) => {
                             // The recovery reported on this session; store
                             // that before the action can switch to another.
-                            self.commit_notice_intents();
+                            self.commit_product_row_intents();
                             Ok(action)
                         }
                         Err(failure) => {
@@ -1261,7 +1261,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
                 drop(acknowledgement);
                 // Preserve the iteration boundary: action notices precede
                 // any pause/wake notice the automatic check may commit.
-                self.commit_notice_intents();
+                self.commit_product_row_intents();
                 #[cfg(test)]
                 crate::runtime::test_seams::after_idle_read(&self.role.config.session.id);
                 InterruptWatch::deferring(self.role.actions, &self.role.interrupt_state).poll();

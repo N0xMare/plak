@@ -63,7 +63,7 @@ pub(super) fn event_timestamp_ms(event: &AgentEvent) -> u64 {
 /// projector can render those rows on rebuild (spec 02 §5.4). A row kept
 /// for another session is dropped and logged: that session is no longer
 /// shown, and this one never showed it.
-pub(super) fn commit_notice_intents<P: plakous_host_protocol::ProtocolExtension>(
+pub(super) fn commit_product_row_intents<P: plakous_host_protocol::ProtocolExtension>(
     events: &Sender<P>,
     store: &dyn SessionRecordStore,
     home: &SessionHome,

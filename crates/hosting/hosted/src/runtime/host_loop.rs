@@ -381,7 +381,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
     /// announcing idle. This also includes provider-hosted calls, which have
     /// no local ToolStarted/ToolCompleted observations.
     async fn publish_projected_transcript(&mut self, one_shot: bool) {
-        self.commit_notice_intents();
+        self.commit_product_row_intents();
         let target = self.live_target();
         let deadline = self.projection_deadline(one_shot);
         // The task keeps its views and the rows it has shown for the next
@@ -541,7 +541,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
         );
     }
 
-    fn commit_notice_intents(&mut self) {
+    fn commit_product_row_intents(&mut self) {
         // A new construction (this session, a fork, a spawn) queued what its
         // skills discovery left out; each distinct notice is shown once per
         // root session.
@@ -559,7 +559,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
         if self.role.storage_interrupted && self.role.config.store.storage_unavailable() {
             return;
         }
-        super::events::commit_notice_intents(
+        super::events::commit_product_row_intents(
             &self.role.events,
             &*self.role.config.store,
             &self.role.config.home,
@@ -653,7 +653,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
             passive_checkpoint_scheduled: false,
         })
         .await?;
-        self.commit_notice_intents();
+        self.commit_product_row_intents();
         self.finish_projection(one_shot.is_some()).await
     }
 
@@ -702,7 +702,7 @@ impl<'a, 'o, P: plakous_host_protocol::ProtocolExtension> crate::node::Role<Root
         } else {
             actor.role.storage_interrupted = false;
         }
-        actor.commit_notice_intents();
+        actor.commit_product_row_intents();
         actor.project().await;
         if !cx.passive_checkpoint_scheduled && actor.role.actions.is_promptable() {
             actor

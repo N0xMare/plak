@@ -698,7 +698,7 @@ fn reopening_a_paused_queue_does_not_grow_the_transcript() {
         };
         for _ in 0..3 {
             reopen(host, |restored| {
-                restored.commit_notice_intents();
+                restored.commit_product_row_intents();
             });
         }
         let stored = host
@@ -729,7 +729,7 @@ fn reopening_an_unchanged_paused_session_stores_nothing_new() {
             .pending_queue
             .push(crate::sessions::QueueItem::new("held prompt"));
         reopen(host, |restored| {
-            restored.commit_notice_intents();
+            restored.commit_product_row_intents();
         });
         let first = host
             .role
@@ -739,7 +739,7 @@ fn reopening_an_unchanged_paused_session_stores_nothing_new() {
             .unwrap();
         for _ in 0..2 {
             reopen(host, |restored| {
-                restored.commit_notice_intents();
+                restored.commit_product_row_intents();
             });
         }
         let stored = host
@@ -1273,7 +1273,7 @@ fn an_unfit_wake_pause_is_one_row_live_and_after_reopen() {
     with_tree(0, |host, runtime, _, _| {
         spawn_child(runtime);
         host.pause_unfit_child_wake().unwrap();
-        host.commit_notice_intents();
+        host.commit_product_row_intents();
         host.publish_pending_continuation();
         host.publish_pending_continuation();
         let rows = |session: &crate::sessions::SessionRecord| {
@@ -1305,7 +1305,7 @@ fn a_failed_wake_pause_is_one_row_live_and_after_reopen() {
                 .await
         })
         .unwrap();
-        host.commit_notice_intents();
+        host.commit_product_row_intents();
         let rows = |session: &crate::sessions::SessionRecord| {
             session
                 .transcript

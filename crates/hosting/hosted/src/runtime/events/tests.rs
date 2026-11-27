@@ -8,7 +8,7 @@ use crate::runtime::test_kit::TestExtension;
 type HostEvent = crate::surface_protocol::HostEvent<TestExtension>;
 type Sender = crate::runtime::Sender<TestExtension>;
 
-use crate::runtime::events::{apply_event, commit_notice_intents};
+use crate::runtime::events::{apply_event, commit_product_row_intents};
 use crate::runtime::test_support::host_event_sink;
 use crate::runtime::usage::record_operation_prepared_input;
 use crate::runtime::{ToolSubjectStash, TreeSnapshotPush, TurnProjection, test_kit};
@@ -676,7 +676,7 @@ fn notice_intents_commit_by_scope_and_session_not_by_observation() {
         NoticeScope::Tree,
         "this session's background pass",
     ));
-    commit_notice_intents(
+    commit_product_row_intents(
         &events,
         &store,
         &SessionHome::new(root.path().join("sessions")),
@@ -725,7 +725,7 @@ fn storage_notice_operator_path_never_reaches_session_log_or_exportable_transcri
     events.notice(TranscriptRow::info(NoticeScope::Settings,
         format!("storage unavailable · {private_path}; existing work retained; retrying writes every 5 s")));
     assert!(format!("{:?}", receiver.try_iter().collect::<Vec<_>>()).contains(private_path));
-    commit_notice_intents(&events, &store, &home, Some(&log), &mut session, false);
+    commit_product_row_intents(&events, &store, &home, Some(&log), &mut session, false);
     let stored = store.load(&session.id).unwrap();
     let exported_rows =
         serde_json::to_string(&stored.transcript.iter().collect::<Vec<_>>()).unwrap();

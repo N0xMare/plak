@@ -234,6 +234,8 @@ impl Presentations {
                     if snapshot.items.iter().any(|item| item.key == **key) {
                         return false;
                     }
+                    // If the key read fails after commit, the first projection can
+                    // show a named row at both keys until settlement removes the preview.
                     if !provisional(**key)
                         || (snapshot.scope == TranscriptScope::Root && named_pending.contains(key))
                     {

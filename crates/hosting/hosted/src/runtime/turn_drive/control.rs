@@ -394,7 +394,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootTurn<'_, P> {
                         // quit must not depend on whether an event arrives.
                         #[cfg(test)]
                         let revision = self.host.session.store_revision;
-                        crate::runtime::events::commit_notice_intents(
+                        crate::runtime::events::commit_product_row_intents(
                             self.host.events,
                             self.host.store,
                             self.host.home,

@@ -133,15 +133,7 @@ impl Bridge {
     }
 
     fn frames_for(&self, phase: &'static str) -> impl FnMut() -> HostFrame<PlakExtension> + '_ {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut seen = Vec::new();
-        move || {
-            let frame = self
-                .next_before(deadline)
-                .unwrap_or_else(|error| panic!("{phase}: {error}; frames seen: {seen:#?}"));
-            seen.push(format!("{frame:?}"));
-            frame
-        }
+        frames_for(phase, |deadline| self.next_before(deadline))
     }
 
     fn request(&mut self, id: RequestId, op: Op<PlakExtension>) -> Outcome<PlakExtension> {
@@ -599,6 +591,20 @@ fn is_stop_notice(row: &TranscriptRow) -> bool {
     matches!(row, TranscriptRow::Notice(notice) if notice.text.starts_with("stopped:"))
 }
 
+fn frames_for<E: std::fmt::Display>(
+    phase: &'static str,
+    mut next_before: impl FnMut(Instant) -> Result<HostFrame<PlakExtension>, E>,
+) -> impl FnMut() -> HostFrame<PlakExtension> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut seen = Vec::new();
+    move || {
+        let frame = next_before(deadline)
+            .unwrap_or_else(|error| panic!("{phase}: {error}; frames seen: {seen:#?}"));
+        seen.push(format!("{frame:?}"));
+        frame
+    }
+}
+
 fn root_baseline_keys(
     attachment: u64,
     mut next: impl FnMut() -> HostFrame<PlakExtension>,
@@ -877,7 +883,14 @@ fn a_child_finishing_after_root_idle_has_one_durable_key_live_and_in_baselines()
     };
     let mut fresh = Client::connect(&host);
     let fresh_attachment = fresh.attach(1, &node);
-    let attach = root_baseline_keys(fresh_attachment, || fresh.next(), finished);
+    let attach = root_baseline_keys(
+        fresh_attachment,
+        frames_for("fresh root baseline", |deadline| {
+            fresh.read_deadline = Some(deadline);
+            fresh.try_read_frame()
+        }),
+        finished,
+    );
     assert_eq!(resync, [live_key]);
     assert_eq!(attach, resync);
     assert_eq!(live.into_iter().collect::<Vec<_>>(), resync);

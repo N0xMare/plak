@@ -81,7 +81,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootTurn<'_, P> {
         if retry.is_some_and(|at| at > now) {
             return;
         }
-        let settled = super::super::events::commit_notice_intents(
+        let settled = super::super::events::commit_product_row_intents(
             self.host.events,
             self.host.store,
             self.host.home,
