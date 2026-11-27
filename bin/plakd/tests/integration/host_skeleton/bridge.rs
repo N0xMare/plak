@@ -778,7 +778,7 @@ fn a_child_finishing_after_root_idle_has_one_durable_key_live_and_in_baselines()
         panic!("not attached");
     };
     let finished = |row: &TranscriptRow| matches!(row, TranscriptRow::Milestone(row) if row.event == MilestoneEvent::Finished);
-    assert!(root_baseline_keys(attachment, || bridge.next(), finished).is_empty());
+    assert_eq!(root_baseline_keys(attachment, || bridge.next(), finished), []);
     bridge.send(&ClientFrame::Request {
         id: 3,
         op: Op::Intent {
