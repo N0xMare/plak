@@ -25,14 +25,11 @@ EXPLICIT = {
     "bin/plakd/tests/integration/host_skeleton/runner/placement_durability.rs": "runner placement durability",
 }
 
-MAC_CFG = r'target_os[[:space:]]*=[[:space:]]*"macos"|target_vendor[[:space:]]*=[[:space:]]*"apple"'
-
-
+MAC_SOURCE = (
+    r"(^|[^[:alnum:]_])(target_(os|vendor)|consts[[:space:]]*::[[:space:]]*OS)([^[:alnum:]_]|$)"
+)
 LAUNCHD_PATH = re.compile(r"(^|[/_.-])launchd(?=$|[/_.-])")
 SOURCE_PATHS = ("*.rs", "*.toml", "*.sh", "*.py")
-OTHER_PLATFORM = re.compile(r'\bnot\s*\(\s*(?:any\s*\([^)]*?)?target_os\s*=\s*"linux"')
-OS_CONSTANT = r"\bconsts\s*::\s*OS\b"
-OS_ALIAS = re.compile(r"\blet\s+(?:mut\s+)?(\w+)\s*=\s*(?:\w+\s*::\s*)*" + OS_CONSTANT)
 
 
 def git(*args, statuses=(0,)):
@@ -55,31 +52,13 @@ def paths(raw):
     return [os.fsdecode(path) for path in raw.split(b"\0") if path]
 
 
-def grep_paths(rev, expression):
+def platform_paths(rev):
     return {
         item.split(":", 1)[1]
         for item in paths(
-            git("grep", "-Ilz", "-E", "-e", expression, rev, "--", *SOURCE_PATHS, statuses=(0, 1))
+            git("grep", "-Ilz", "-E", "-e", MAC_SOURCE, rev, "--", *SOURCE_PATHS, statuses=(0, 1))
         )
     }
-
-
-def mac_comparison(source):
-    operands = "|".join(
-        [OS_CONSTANT, *(rf"\b{re.escape(name)}\b" for name in OS_ALIAS.findall(source))]
-    )
-    return re.search(rf'(?:{operands})\s*[!=]=\s*"macos"|"macos"\s*[!=]=\s*(?:{operands})', source)
-
-
-def cfg_paths(rev, changed):
-    matched = grep_paths(rev, MAC_CFG) & changed
-    # Git grep finds candidate files; the negation and runtime checks can span lines.
-    candidates = grep_paths(rev, r'target_os|consts[[:space:]]*::') & (changed - matched)
-    for path in candidates:
-        source = git("show", f"{rev}:{path}").decode(errors="replace")
-        if OTHER_PLATFORM.search(source) or mac_comparison(source):
-            matched.add(path)
-    return matched
 
 
 def explicit(path):
@@ -93,10 +72,10 @@ def sensitive_paths(base, rev):
     changed = set(paths(git("diff", "--name-only", "--no-renames", "-z", base, rev, "--")))
     if not changed:
         return []
-    # Scan both snapshots so a deletion or removal of the last Mac cfg still counts.
-    cfg = cfg_paths(base, changed) | cfg_paths(rev, changed)
+    # Scan both snapshots so removing the last platform condition still counts.
+    platform = platform_paths(base) | platform_paths(rev)
     return sorted(
-        path for path in changed if path in cfg or explicit(path) or LAUNCHD_PATH.search(path)
+        path for path in changed if path in platform or explicit(path) or LAUNCHD_PATH.search(path)
     )
 
 

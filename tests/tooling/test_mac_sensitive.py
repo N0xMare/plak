@@ -50,7 +50,17 @@ class MacSensitiveTests(unittest.TestCase):
             )
             write("runtime.rs", 'if consts::OS != "macos" {}\n')
             write("runtime_alias.rs", 'let os = std::env::consts::OS;\nif os == "macos" {}\n')
-            write("linux_only.rs", '#[cfg(target_os = "linux")]\n')
+            write("linux_branch.rs", 'if cfg!(target_os = "linux") { linux() } else { other() }\n')
+            write("vendor_attr.rs", '#[cfg_attr(target_vendor = "unknown", allow(unused))]\n')
+            write(
+                "composition.rs",
+                '#[cfg_attr(\n    not(all(target_os = "linux", target_arch = "x86_64")),\n    allow(unused)\n)]\n',
+            )
+            write(
+                "platform_match.rs",
+                'match (std::env::consts::OS, std::env::consts::ARCH) { _ => () }\n',
+            )
+            write("platform_arch.rs", "let arch = std::env::consts::ARCH;\n")
             write("tests/harnesses/offline-crash/driver.rs", "fn fixture() {}\n")
             rev = snapshot()
             result = subprocess.check_output(
@@ -61,18 +71,22 @@ class MacSensitiveTests(unittest.TestCase):
                 [
                     ".cargo/config.toml",
                     "Cargo.lock",
+                    "composition.rs",
                     "host_install_launchd.rs",
                     "launchd/tests.rs",
+                    "linux_branch.rs",
                     "negated.rs",
                     "negated_any.rs",
                     "new.rs",
                     "old.rs",
+                    "platform_match.rs",
                     "rename:from.rs",
                     "rename:to.rs",
                     "runtime.rs",
                     "runtime_alias.rs",
                     "tests/harnesses/offline-crash/driver.rs",
                     "tools/gate/driver.py",
+                    "vendor_attr.rs",
                 ],
             )
 

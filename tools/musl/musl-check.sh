@@ -13,6 +13,7 @@ if [[ ! -x "$tools/cargo-nextest" || ! -x "$tools/ruff" ]]; then
   exit 2
 fi
 tools="$(cd "$tools" && pwd -P)"
+python3 tools/gate/mac_sensitive.py --check
 target="${PLAK_MUSL_TARGET_DIR:-$root/target/musl-gate}"
 mkdir -p "$target" "$root/target"
 target="$(cd "$target" && pwd -P)"
@@ -23,7 +24,6 @@ mkdir -p "$cargo_home"
 source="$(mktemp -d "$root/target/musl-source.XXXXXX")"
 
 # Keep the working-tree diff but never mount ignored host tools or artifacts.
-python3 tools/gate/mac_sensitive.py --check
 git ls-files --cached --others --exclude-standard --deduplicate -z |
   while IFS= read -r -d '' path; do
     if [[ -e "$path" || -L "$path" ]]; then printf '%s\0' "$path"; fi

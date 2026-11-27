@@ -134,6 +134,7 @@ raise SystemExit(int(os.environ.get('MUSL_EXIT', '0')))
         result, call = self.run_gate()
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIsNone(call)
+        self.assertEqual(list((self.root / 'target').glob('musl-source.*')), [])
 
     def test_export_preserves_diff_and_excludes_deleted_ignored_and_git_files(self):
         result, call = self.run_gate()
