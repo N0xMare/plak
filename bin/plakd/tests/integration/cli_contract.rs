@@ -1244,6 +1244,80 @@ fn doctor_accepts_current_config_without_a_hypothetical_downgrade_warning() {
 }
 
 #[test]
+fn doctor_json_reports_runtime_store_admission() {
+    use serde_json::{Value, json};
+
+    let home = isolated_home_dir();
+    let _gateway = local_gateway(home.path());
+    let paths = plakd::home::paths::PlakPaths::explicit(home.path().to_path_buf());
+    std::fs::write(
+        home.path().join("config.toml"),
+        "[runtime_store]\nmax_sessions = 2\nmax_checkpoints = 80\nmax_objects = 80\nmax_object_bytes = 80\n",
+    )
+    .unwrap();
+    let doctor = |result: &str| {
+        let out = run_plak(home.path(), &["doctor", "--json"]);
+        assert_eq!(out.status.success(), result != "full", "{}", stderr(&out));
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["version"], 1);
+        let rows = report["checks"].as_array().unwrap();
+        assert!(
+            rows.iter()
+                .filter(|row| row["check"] != "runtime_store")
+                .all(|row| row.get("admission").is_none())
+        );
+        let row = rows
+            .iter()
+            .find(|row| row["check"] == "runtime_store")
+            .unwrap();
+        assert_eq!(row["result"], result, "{row}");
+        row.clone()
+    };
+    assert!(doctor("empty").get("admission").is_none());
+
+    std::fs::create_dir_all(paths.state_dir()).unwrap();
+    plakous::sessions::SessionBackend::sqlite(paths.runtime_database()).unwrap();
+    let connection = rusqlite::Connection::open(paths.runtime_database()).unwrap();
+    connection
+        .execute("UPDATE store_meta SET checkpoints=60 WHERE id=1", [])
+        .unwrap();
+    let child = doctor("nearly_full");
+    assert_eq!(child["admission"]["percent"], 85);
+    assert_eq!(child["admission"]["held"], json!(["child"]));
+
+    connection
+        .execute(
+            "UPDATE store_meta SET sessions=2, checkpoints=75, objects=60 WHERE id=1",
+            [],
+        )
+        .unwrap();
+    let thresholds = json!({"ordinary": 70, "child": 60, "settlement": 75});
+    let full = doctor("full");
+    assert_eq!(
+        full["admission"],
+        json!({
+            "percent": 107,
+            "held": ["child", "ordinary", "settlement"],
+            "bounds": [
+                {"name": "sessions", "used": 2, "limit": 2, "thresholds": null,
+                 "held": ["ordinary"]},
+                {"name": "checkpoints", "used": 75, "limit": 80, "thresholds": thresholds,
+                 "held": ["child", "ordinary", "settlement"]},
+                {"name": "objects", "used": 60, "limit": 80, "thresholds": thresholds,
+                 "held": ["child"]},
+                {"name": "object_bytes", "used": 0, "limit": 80, "thresholds": thresholds,
+                 "held": []},
+            ],
+        })
+    );
+    assert!(
+        full["detail"].as_str().unwrap().contains(
+            ": 107% of where new work stops; sessions 2/2 (no reserve); checkpoints 75/80 (new work stops at 70, child agents' at 60, settlement at 75)"
+        )
+    );
+}
+
+#[test]
 fn doctor_json_distinguishes_missing_and_refused_runtime_audits() {
     let home = isolated_home_dir();
     let _gateway = local_gateway(home.path());
@@ -1256,9 +1330,13 @@ fn doctor_json_distinguishes_missing_and_refused_runtime_audits() {
         let out = run_plak(home.path(), &["doctor", "--json", "--audit-runtime"]);
         assert_eq!(out.status.success(), severity == "ok", "{}", stderr(&out));
         let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-        let row = report["checks"]
-            .as_array()
-            .unwrap()
+        let checks = report["checks"].as_array().unwrap();
+        let store = checks
+            .iter()
+            .find(|row| row["check"] == "runtime_store")
+            .unwrap();
+        assert!(store.get("admission").is_none());
+        let row = checks
             .iter()
             .find(|row| row["check"] == "runtime_audit")
             .unwrap();

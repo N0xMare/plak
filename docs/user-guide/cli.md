@@ -89,6 +89,16 @@ check-binding --gating` and `plakd session check-reopen <id>` check a new build
 against a serving home without writing its stores; `plakd doctor --json` and
 `plakd gateway check --json` print their reports as JSON.
 
+To check runtime-store headroom in a script, find the `runtime_store` row in
+`doctor --json` and read its `result` and `admission` fields rather than parsing
+`detail`. The `admission` object has `percent` (whole percent of where ordinary
+new work stops, which can exceed 100), `held` (the classes held on any bound),
+and `bounds`. Each bound has a `name`, `used`, `limit`, `held`, and `thresholds`
+for `ordinary`, `child`, and `settlement`. The `sessions` bound has no reserve:
+its `thresholds` is null and reaching its limit holds `ordinary` only.
+The row omits `admission` when the store is missing or its usage is unavailable;
+older binaries also omit it.
+
 ## Exit codes
 
 | Code | Meaning |

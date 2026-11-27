@@ -14,6 +14,7 @@ pub(crate) use refresh::last_failed_refresh;
 #[cfg(test)]
 use refresh::refresh_row_is_current;
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
@@ -22,8 +23,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::commands::application::{AccountCommand, CredentialVerdict};
 use crate::presentation::{CliStatus, CompatibilityState, CredentialState};
 use crate::telemetry_sink::TelemetryHealth;
+use plakous::sessions::{SessionStoreBoundUsage, SessionStoreUsage};
 use plakous::subscriptions::NativeProvider;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Stable identity of a doctor check, independent of its presentation.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -116,6 +118,7 @@ pub struct DoctorCheck {
     pub result: String,
     pub detail: String,
     pub remediation: Option<String>,
+    pub(crate) admission: Option<RuntimeStoreAdmission>,
 }
 
 impl DoctorCheck {
@@ -134,6 +137,7 @@ impl DoctorCheck {
             result: result.into(),
             detail: detail.into(),
             remediation: remediation.map(str::to_owned),
+            admission: None,
         }
     }
 }
@@ -601,6 +605,105 @@ pub(crate) fn inspect_runtime_store_with_bounds(
 
 const RUNTIME_STORE_REMEDY: &str = "reclaim superseded history with `plakd session gc --all`, then free sessions with `plakd session delete <id>`; /new and compaction do not reclaim it";
 
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub(crate) struct RuntimeStoreAdmission {
+    percent: u64,
+    held: BTreeSet<AdmissionClass>,
+    bounds: [AdmissionBound; 4],
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum AdmissionClass {
+    Child,
+    Ordinary,
+    Settlement,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+struct AdmissionBound {
+    name: &'static str,
+    used: u64,
+    limit: u64,
+    thresholds: Option<AdmissionThresholds>,
+    held: Vec<AdmissionClass>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+struct AdmissionThresholds {
+    ordinary: u64,
+    child: u64,
+    settlement: u64,
+}
+
+impl AdmissionBound {
+    fn new(
+        name: &'static str,
+        used: u64,
+        limit: u64,
+        thresholds: Option<AdmissionThresholds>,
+    ) -> Self {
+        use AdmissionClass::{Child, Ordinary, Settlement};
+        let stops = match thresholds {
+            Some(stops) => [
+                Some(stops.child),
+                Some(stops.ordinary),
+                Some(stops.settlement),
+            ],
+            None => [None, Some(limit), None],
+        };
+        let held = [Child, Ordinary, Settlement]
+            .into_iter()
+            .zip(stops)
+            .filter_map(|(class, stop)| stop.filter(|&stop| used >= stop).map(|_| class))
+            .collect();
+        Self {
+            name,
+            used,
+            limit,
+            thresholds,
+            held,
+        }
+    }
+
+    fn aggregate(name: &'static str, bound: &SessionStoreBoundUsage) -> Self {
+        Self::new(
+            name,
+            bound.used(),
+            bound.limit(),
+            Some(AdmissionThresholds {
+                ordinary: bound.ordinary_threshold(),
+                child: bound.subordinate_threshold(),
+                settlement: bound.settlement_threshold(),
+            }),
+        )
+    }
+}
+
+impl RuntimeStoreAdmission {
+    fn new(usage: &SessionStoreUsage) -> Self {
+        let [checkpoints, objects, object_bytes] = usage.bounds();
+        let (sessions, session_limit) = usage.session_capacity();
+        let bounds = [
+            AdmissionBound::new("sessions", sessions, session_limit, None),
+            AdmissionBound::aggregate("checkpoints", checkpoints),
+            AdmissionBound::aggregate("objects", objects),
+            AdmissionBound::aggregate("object_bytes", object_bytes),
+        ];
+        Self {
+            percent: StorePressure::fill_percent(bounds.iter().map(|bound| {
+                let ordinary = bound.thresholds.map_or(bound.limit, |stops| stops.ordinary);
+                (bound.used, ordinary)
+            })),
+            held: bounds
+                .iter()
+                .flat_map(|bound| bound.held.iter().copied())
+                .collect(),
+            bounds,
+        }
+    }
+}
+
 fn runtime_store_check(
     path: &Path,
     status: RuntimeStoreStatus,
@@ -630,15 +733,11 @@ fn runtime_store_check(
         }
         RuntimeStoreStatus::Usage(usage) => usage,
     };
-    let bounds = usage.bounds();
+    let admission = RuntimeStoreAdmission::new(&usage);
+    let percent = admission.percent;
     let (sessions, session_limit) = usage.session_capacity();
-    let percent = StorePressure::fill_percent(
-        bounds
-            .iter()
-            .map(|bound| (bound.used(), bound.ordinary_threshold()))
-            .chain([(sessions, session_limit)]),
-    );
-    let detail = bounds
+    let detail = usage
+        .bounds()
         .iter()
         .map(|bound| {
             format!(
@@ -669,13 +768,8 @@ fn runtime_store_check(
         None => detail,
     };
     let detail = runtime_cap_detail(detail, &usage);
-    let pressure = bounds
-        .iter()
-        .map(|bound| StorePressure::of(bound.used(), bound.ordinary_threshold()))
-        .chain([StorePressure::of(sessions, session_limit)])
-        .max()
-        .unwrap_or(StorePressure::Available);
-    match pressure {
+    let pressure = StorePressure::of(percent, admission.held.contains(&AdmissionClass::Ordinary));
+    let mut check = match pressure {
         StorePressure::Full => DoctorCheck::new(
             kind,
             "storage",
@@ -695,7 +789,9 @@ fn runtime_store_check(
         StorePressure::Available => {
             DoctorCheck::new(kind, "storage", Severity::Ok, "available", detail, None)
         }
-    }
+    };
+    check.admission = Some(admission);
+    check
 }
 
 fn runtime_cap_detail(mut detail: String, usage: &plakous::sessions::SessionStoreUsage) -> String {
@@ -717,10 +813,10 @@ enum StorePressure {
 }
 
 impl StorePressure {
-    fn of(used: u64, ordinary_threshold: u64) -> Self {
-        if used >= ordinary_threshold {
+    fn of(percent: u64, ordinary_held: bool) -> Self {
+        if ordinary_held {
             Self::Full
-        } else if Self::percent(used, ordinary_threshold) >= 70 {
+        } else if percent >= 70 {
             Self::NearlyFull
         } else {
             Self::Available

@@ -8455,11 +8455,13 @@ Twenty-three checks are always emitted, in a fixed order, grouped as product,
 storage, config, environment, terminal, composition, provider, and OAuth:
 version; the home; its volume's free space (`home_free_space`, §2.2); the config
 file; the product and runtime databases; the
-runtime store's retained usage (`runtime_store`: per aggregate bound used/limit
-and where new work stops, read-only against the default limits from the
-store's recorded counters in one row read, never a scan of retained history; the
-detail starts with the store file and its fill as a percentage of where new
-work stops, and each bound also names where child agents' new work stops; `full` is an
+runtime store's retained usage (`runtime_store`: per bound used/limit and
+admission thresholds, read-only from the store's recorded counters in one
+row read, never a scan of retained history; the detail starts with the store
+file and its fill as a percentage of where new work stops; the version 1 JSON
+row provides the same admission facts as a structured field when usage is
+available, including the held admission classes per bound and across the
+store; `full` is an
 error once new work is refused, `nearly_full` a warning from 70% of it (section 2.2), both with the remedy `plakd session gc --all`, then
 `plakd session delete <id>`; the detail also shows the database file size and
 free bytes, the change feed's retained rows and encoded bytes summed from the

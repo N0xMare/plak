@@ -287,14 +287,9 @@ fn telemetry_doctor_reports_unavailable_reason() {
 
 #[test]
 fn summary_counts_are_stable() {
-    let healthy = DoctorReport::from_checks(vec![product_doctor::DoctorCheck {
-        kind: CheckKind::Version,
-        group: "product",
-        severity: Severity::Ok,
-        result: "available".to_owned(),
-        detail: "test".to_owned(),
-        remediation: None,
-    }]);
+    let temp = TempDir::new().unwrap();
+    let report = diagnose(input(&temp));
+    let healthy = DoctorReport::from_checks(vec![check(&report, CheckKind::Version).clone()]);
     assert_eq!(healthy.summary.ok, 1);
 }
 

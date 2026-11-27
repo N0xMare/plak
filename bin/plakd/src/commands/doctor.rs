@@ -313,6 +313,7 @@ fn write_json(
                 result: &check.result,
                 detail: &check.detail,
                 remediation: check.remediation.as_deref(),
+                admission: check.admission.as_ref(),
             })
             .collect(),
         gateway: match &gateway {
@@ -357,6 +358,8 @@ struct JsonCheck<'a> {
     result: &'a str,
     detail: &'a str,
     remediation: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    admission: Option<&'a product_doctor::RuntimeStoreAdmission>,
 }
 
 #[derive(serde::Serialize)]
