@@ -195,7 +195,7 @@ pub enum DatabaseStatus {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RuntimeStoreStatus {
     Missing,
-    Usage(plakous::sessions::SessionStoreUsage),
+    Usage(SessionStoreUsage),
     Unavailable(String),
 }
 
@@ -794,7 +794,7 @@ fn runtime_store_check(
     check
 }
 
-fn runtime_cap_detail(mut detail: String, usage: &plakous::sessions::SessionStoreUsage) -> String {
+fn runtime_cap_detail(mut detail: String, usage: &SessionStoreUsage) -> String {
     use std::fmt::Write as _;
     for issue in crate::runtime_headroom::cap_issues(usage) {
         let _ = write!(detail, "; {issue}");
