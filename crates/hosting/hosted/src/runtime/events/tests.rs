@@ -695,7 +695,7 @@ fn notice_intents_commit_by_scope_and_session_not_by_observation() {
     ));
     assert_eq!(store.load(&session.id).unwrap().transcript, expected);
     assert!(
-        events.take_notice_intents().is_empty(),
+        events.take_product_row_intents().is_empty(),
         "each notice persists once"
     );
 }
@@ -709,7 +709,7 @@ fn row_observations_never_author_notice_intents() {
         receiver.try_iter().collect::<Vec<_>>(),
         [HostEvent::Row(row)]
     );
-    assert!(events.take_notice_intents().is_empty());
+    assert!(events.take_product_row_intents().is_empty());
 }
 
 #[test]

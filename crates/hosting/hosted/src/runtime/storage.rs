@@ -135,7 +135,7 @@ mod tests {
         assert!(
             matches!(recovered, crate::surface_protocol::HostEvent::Row(TranscriptRow::Notice(ref notice)) if notice.text.contains("storage writes resumed"))
         );
-        assert!(events.take_notice_intents().is_empty());
+        assert!(events.take_product_row_intents().is_empty());
     }
 
     #[tokio::test(start_paused = true)]
@@ -200,6 +200,6 @@ mod tests {
             [Some(71), Some(72), Some(86), Some(96), Some(97), None],
             "below 70% the facts carry no fill"
         );
-        assert!(events.take_notice_intents().is_empty());
+        assert!(events.take_product_row_intents().is_empty());
     }
 }

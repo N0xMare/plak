@@ -59,11 +59,10 @@ pub(super) fn event_timestamp_ms(event: &AgentEvent) -> u64 {
     timestamp_ms(event.timestamp())
 }
 
-/// Commits separately authored notice intents for the session the host owns
-/// now, so the projector can render the same notices on rebuild
-/// (spec 02 §5.4). A notice a background publisher kept for another session
-/// (the host has since cleared, resumed, forked or rebound) is dropped and
-/// logged: that session is no longer shown, and this one never showed it.
+/// Commits product row intents for the session the host owns now, so the
+/// projector can render those rows on rebuild (spec 02 §5.4). A row kept
+/// for another session is dropped and logged: that session is no longer
+/// shown, and this one never showed it.
 pub(super) fn commit_notice_intents<P: plakous_host_protocol::ProtocolExtension>(
     events: &Sender<P>,
     store: &dyn SessionRecordStore,
@@ -73,10 +72,10 @@ pub(super) fn commit_notice_intents<P: plakous_host_protocol::ProtocolExtension>
     retry_pending: bool,
 ) -> bool {
     let mut rows = Vec::new();
-    for kept in events.take_notice_intents() {
+    for kept in events.take_product_row_intents() {
         match kept.session_id {
             Some(published_for) if *published_for != *session.id => {
-                events.forget_notice(&kept.id);
+                events.forget_product_row(&kept.id);
                 log_event(
                     log,
                     &session.id,
@@ -95,22 +94,21 @@ pub(super) fn commit_notice_intents<P: plakous_host_protocol::ProtocolExtension>
     if save && commit_session_update(store, home, session, |_| true).is_err() {
         return false;
     }
-    // Uncommitted intents queue up to MAX_PENDING_NOTICE_INTENTS; the tracked
-    // keys self-prune as notices settle or leave the bounded presentation.
-    let notice_ids = events
+    // Tracked keys self-prune as product rows settle or leave the bounded presentation.
+    let product_row_ids = events
         .presentations
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .root_notice_ids();
-    if !notice_ids.is_empty() && session.store_revision != 0 {
-        let Ok(keys) = store.load_notice_keys(&session.id, &notice_ids) else {
+        .pending_product_row_ids();
+    if !product_row_ids.is_empty() && session.store_revision != 0 {
+        let Ok(keys) = store.load_notice_keys(&session.id, &product_row_ids) else {
             return false;
         };
         events
             .presentations
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .settle_root_notices(keys, &events.inner);
+            .settle_pending_product_rows(keys, &events.inner);
     }
     true
 }

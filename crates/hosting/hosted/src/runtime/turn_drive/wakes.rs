@@ -195,7 +195,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootTurn<'_, P> {
                 );
                 state.usage_not_before = Instant::now() + std::time::Duration::from_secs(1);
             }
-            RootWake::Notice
+            RootWake::ProductRows
             | RootWake::Jobs
             | RootWake::Cancel
             | RootWake::AccountRead

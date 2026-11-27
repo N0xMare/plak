@@ -115,7 +115,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
                         None => std::future::pending::<()>().await,
                     }
                 }, if quiet => return Ok(None),
-                () = self.role.events.notice_ready.notified(), if quiet => return Ok(None),
+                () = self.role.events.product_rows_ready.notified(), if quiet => return Ok(None),
                 () = jobs.notified(), if quiet => return Ok(None),
                 () = changed(&mut tree), if quiet => return Ok(None),
                 () = changed(&mut projected), if quiet => return Ok(None),

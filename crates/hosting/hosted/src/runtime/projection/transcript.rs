@@ -62,7 +62,7 @@ pub(in crate::runtime) struct Presentations {
     keyed_root: bool,
     root_applied: Option<(String, FeedSeq)>,
     root_overrides: BTreeSet<RowKey>,
-    root_notices: BTreeMap<String, RowKey>,
+    pending_product_rows: BTreeMap<String, RowKey>,
     // One root and at most the one agent this face serves. Revisions remain
     // monotonic across replacements, so a retired serve cannot share a baseline.
     states: BTreeMap<TranscriptScope, TranscriptState>,
@@ -122,7 +122,7 @@ impl Presentations {
         Some(super::super::RootHistoryCapture {
             applied: *applied,
             revision: state.revision(),
-            pending_product_rows: self.root_notices.clone(),
+            pending_product_rows: self.pending_product_rows.clone(),
             items: items
                 .into_iter()
                 .map(|(&key, row)| TranscriptItem {
@@ -226,25 +226,28 @@ impl Presentations {
                     _ => None,
                 })
                 .collect();
+            let named_pending: BTreeSet<_> = self.pending_product_rows.values().copied().collect();
             let carry: Vec<_> = pending
                 .items()
                 .iter()
                 .filter(|(key, row)| {
-                    if provisional(**key) {
-                        row.call_id().is_none_or(|id| !committed_calls.contains(id))
-                            && !snapshot
-                                .items
-                                .iter()
-                                .any(|item| item.key == **key || item.row == **row)
-                    } else {
-                        !snapshot.items.iter().any(|item| item.key == **key)
+                    if snapshot.items.iter().any(|item| item.key == **key) {
+                        return false;
                     }
-                })
-                .filter(|(key, row)| match row {
-                    TranscriptRow::Notice(notice) if provisional(**key) => {
-                        notices.insert(notice.text.as_str())
+                    if !provisional(**key)
+                        || (snapshot.scope == TranscriptScope::Root && named_pending.contains(key))
+                    {
+                        return true;
                     }
-                    _ => true,
+                    if row.call_id().is_some_and(|id| committed_calls.contains(id))
+                        || snapshot.items.iter().any(|item| item.row == **row)
+                    {
+                        return false;
+                    }
+                    match row {
+                        TranscriptRow::Notice(notice) => notices.insert(notice.text.as_str()),
+                        _ => true,
+                    }
                 })
                 .map(|(key, row)| TranscriptItem {
                     key: *key,
@@ -285,7 +288,7 @@ impl Presentations {
             .or_default()
             .reset(state.items());
         if scope == TranscriptScope::Root {
-            self.root_notices
+            self.pending_product_rows
                 .retain(|_, key| state.items().contains_key(key));
         }
         self.states.insert(scope, state);
@@ -340,7 +343,7 @@ impl Presentations {
             .or_default()
             .reset(state.items());
         if snapshot.scope == TranscriptScope::Root {
-            self.root_notices
+            self.pending_product_rows
                 .retain(|_, key| state.items().contains_key(key));
         }
         // A refusal is remembered by the mailbox. Keep the current source
@@ -394,7 +397,7 @@ impl Presentations {
 
     pub(in crate::runtime) fn clear(&mut self) {
         self.mark_root_publication("", None);
-        self.root_notices.clear();
+        self.pending_product_rows.clear();
         self.states.clear();
         self.live.clear();
         self.repairs.clear();
@@ -485,7 +488,10 @@ impl Presentations {
         let scope = TranscriptScope::Root;
         self.states.entry(scope.clone()).or_default();
         let key = if self.keyed_root && provisional(key) {
-            *self.root_notices.entry(id.to_owned()).or_insert(key)
+            *self
+                .pending_product_rows
+                .entry(id.to_owned())
+                .or_insert(key)
         } else {
             key
         };
@@ -506,7 +512,7 @@ impl Presentations {
         change: &mut live::LiveChange,
     ) {
         if !provisional(key)
-            && let Some(&pending) = self.root_notices.get(id)
+            && let Some(&pending) = self.pending_product_rows.get(id)
         {
             change.deletes.push(pending);
         }
@@ -516,25 +522,25 @@ impl Presentations {
         });
     }
 
-    pub(in crate::runtime) fn root_notice_ids(&self) -> Vec<String> {
-        self.root_notices.keys().cloned().collect()
+    pub(in crate::runtime) fn pending_product_row_ids(&self) -> Vec<String> {
+        self.pending_product_rows.keys().cloned().collect()
     }
 
-    pub(in crate::runtime) fn forget_root_notice(&mut self, id: &str) {
-        self.root_notices.remove(id);
+    pub(in crate::runtime) fn forget_pending_product_row(&mut self, id: &str) {
+        self.pending_product_rows.remove(id);
     }
 
-    pub(in crate::runtime) fn align_root_notices<'a>(
+    pub(in crate::runtime) fn align_pending_product_rows<'a>(
         &self,
         snapshot: &mut PresentationSnapshot,
         pending: impl Iterator<Item = (RowKey, &'a str)>,
     ) {
-        if self.root_notices.is_empty() {
+        if self.pending_product_rows.is_empty() {
             return;
         }
         let mut changed = false;
         for (internal, id) in pending {
-            if let Some(&live) = self.root_notices.get(id)
+            if let Some(&live) = self.pending_product_rows.get(id)
                 && internal != live
                 && let Some(item) = snapshot.items.iter_mut().find(|item| item.key == internal)
             {
@@ -547,20 +553,20 @@ impl Presentations {
         }
     }
 
-    pub(in crate::runtime) fn settle_root_notices<P: ProtocolExtension>(
+    pub(in crate::runtime) fn settle_pending_product_rows<P: ProtocolExtension>(
         &mut self,
-        notices: Vec<(String, RowKey)>,
+        rows: Vec<(String, RowKey)>,
         sink: &HostEventSender<P>,
     ) {
         let mut change = live::LiveChange::default();
         let Some(state) = self.states.get(&TranscriptScope::Root) else {
             return;
         };
-        for (notice_id, canonical) in notices {
-            if let Some(&key) = self.root_notices.get(&notice_id)
+        for (id, canonical) in rows {
+            if let Some(&key) = self.pending_product_rows.get(&id)
                 && let Some(row) = state.items().get(&key)
             {
-                self.stage_product_row(&notice_id, canonical, row, &mut change);
+                self.stage_product_row(&id, canonical, row, &mut change);
             }
         }
         if !change.deletes.is_empty() {
@@ -702,7 +708,7 @@ impl Presentations {
             return false;
         }
         if self.keyed_root && scope == TranscriptScope::Root {
-            self.root_notices
+            self.pending_product_rows
                 .retain(|_, key| state.items().contains_key(key));
             self.root_overrides.extend(
                 patch

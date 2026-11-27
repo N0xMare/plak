@@ -141,7 +141,8 @@ impl<P: plakous_host_protocol::ProtocolExtension> Sender<P> {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if let Some(transcript) = transcript {
-            presentations.align_root_notices(&mut snapshot, transcript.pending_notice_keys());
+            presentations
+                .align_pending_product_rows(&mut snapshot, transcript.pending_notice_keys());
         }
         let published = if replace {
             presentations.snapshot(snapshot, &self.inner)
@@ -160,8 +161,8 @@ impl<P: plakous_host_protocol::ProtocolExtension> Sender<P> {
     pub fn over(inner: crate::surface_protocol::HostEventSender<P>) -> Self {
         Self {
             inner,
-            notices: Arc::default(),
-            notice_ready: Arc::default(),
+            product_row_intents: Arc::default(),
+            product_rows_ready: Arc::default(),
             presentations: Arc::default(),
             request_tools: Arc::default(),
             session_id: None,
@@ -188,13 +189,13 @@ impl<P: plakous_host_protocol::ProtocolExtension> Sender<P> {
         (sender, root)
     }
     /// A clone for a publisher that outlives the host's current step (a
-    /// background recovery pass, a source finalization): the notices it keeps
+    /// background recovery pass, a source finalization): the product rows it keeps
     /// are appended only while the host still owns `session_id`.
     pub(crate) fn pinned_to(&self, session_id: &str) -> Self {
         Self {
             inner: self.inner.clone(),
-            notices: Arc::clone(&self.notices),
-            notice_ready: Arc::clone(&self.notice_ready),
+            product_row_intents: Arc::clone(&self.product_row_intents),
+            product_rows_ready: Arc::clone(&self.product_rows_ready),
             presentations: Arc::clone(&self.presentations),
             request_tools: Arc::clone(&self.request_tools),
             session_id: Some(Arc::from(session_id)),

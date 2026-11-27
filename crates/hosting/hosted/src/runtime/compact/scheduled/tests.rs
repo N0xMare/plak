@@ -405,7 +405,7 @@ fn a_definite_scheduled_failure_sends_a_fitting_prompt_and_parks_one_that_does_n
                 [COMPACT_FAILED_DETAIL, SCHEDULED_COMPACT_FAILED_FITS_NOTE]
             );
         }
-        assert!(events.take_notice_intents().iter().all(|intent| {
+        assert!(events.take_product_row_intents().iter().all(|intent| {
             !matches!(&intent.row, TranscriptRow::Notice(notice) if notice.text.contains(COMPACT_FAILED_DETAIL))
         }), "a recorded failure is presentation only, not another notice intent");
     }

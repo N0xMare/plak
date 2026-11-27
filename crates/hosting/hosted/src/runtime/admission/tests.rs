@@ -298,7 +298,7 @@ fn a_paused_queue_is_named_in_the_status_row_and_in_an_attach_note() {
     let events = Sender::over(tx);
     emit_queue_pause_note(&events, &session);
     assert!(
-        events.take_notice_intents().is_empty(),
+        events.take_product_row_intents().is_empty(),
         "every attach re-announces the note, so it is never stored"
     );
     drop(events);

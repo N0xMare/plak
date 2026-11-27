@@ -313,7 +313,7 @@ enum RootWake {
     ChildProgress,
     NoticeReply,
     AccountRead,
-    Notice,
+    ProductRows,
     Jobs,
     Cancel,
     Projection(bool),
@@ -418,7 +418,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> crate::node::TurnPort for Root
         let actions = self.host.actions;
         let control = &self.control;
         let cancel_pending = self.cancel_pending && self.cancel_unsettled.is_none();
-        let notice_ready = &self.host.events.notice_ready;
+        let product_rows_ready = &self.host.events.product_rows_ready;
         // Events outrank this whole wake, so `Drained` comes only once every
         // event delivered before the result has been applied.
         let drained = self.turn_result.is_some();
@@ -431,7 +431,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> crate::node::TurnPort for Root
                 () = control.wait_until_settled(), if cancel_pending => RootWake::Cancel,
                 () = wait_deadline(cancel_at) => RootWake::Cancel,
                 () = wait_deadline(flush) => RootWake::Flush,
-                () = notice_ready.notified() => RootWake::Notice,
+                () = product_rows_ready.notified() => RootWake::ProductRows,
                 () = state.jobs.notified() => RootWake::Jobs,
                 open = changed(state.tree.as_mut()) => RootWake::Tree(open),
                 children = wait_children(state.resync_children.as_deref()) => RootWake::ChildTable(children),

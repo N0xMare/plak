@@ -132,6 +132,18 @@ impl Bridge {
         }
     }
 
+    fn frames_for(&self, phase: &'static str) -> impl FnMut() -> HostFrame<PlakExtension> + '_ {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut seen = Vec::new();
+        move || {
+            let frame = self
+                .next_before(deadline)
+                .unwrap_or_else(|error| panic!("{phase}: {error}; frames seen: {seen:#?}"));
+            seen.push(format!("{frame:?}"));
+            frame
+        }
+    }
+
     fn request(&mut self, id: RequestId, op: Op<PlakExtension>) -> Outcome<PlakExtension> {
         self.send(&ClientFrame::Request { id, op });
         loop {
@@ -779,7 +791,11 @@ fn a_child_finishing_after_root_idle_has_one_durable_key_live_and_in_baselines()
     };
     let finished = |row: &TranscriptRow| matches!(row, TranscriptRow::Milestone(row) if row.event == MilestoneEvent::Finished);
     assert_eq!(
-        root_baseline_keys(attachment, || bridge.next(), finished),
+        root_baseline_keys(
+            attachment,
+            bridge.frames_for("initial root baseline"),
+            finished
+        ),
         []
     );
     bridge.send(&ClientFrame::Request {
@@ -791,10 +807,10 @@ fn a_child_finishing_after_root_idle_has_one_durable_key_live_and_in_baselines()
             blobs: Vec::new(),
         },
     });
-    let deadline = Instant::now() + WAIT;
+    let mut next = bridge.frames_for("root answer and idle");
     let mut saw_answer = false;
     loop {
-        if let HostFrame::Event { observation, .. } = bridge.next_before(deadline).unwrap() {
+        if let HostFrame::Event { observation, .. } = next() {
             match observation {
                 SessionObservation::TranscriptPatch(patch) => {
                     saw_answer |= patch
@@ -807,18 +823,20 @@ fn a_child_finishing_after_root_idle_has_one_durable_key_live_and_in_baselines()
             }
         }
     }
+    drop(next);
     std::fs::write(release, "").unwrap();
-    let deadline = Instant::now() + WAIT;
+    let mut next = bridge.frames_for("child finished milestone");
     let live_key = loop {
         if let HostFrame::Event {
             observation: SessionObservation::TranscriptPatch(patch),
             ..
-        } = bridge.next_before(deadline).unwrap()
+        } = next()
             && let Some(item) = patch.upserts.iter().find(|item| finished(&item.row))
         {
             break item.key;
         }
     };
+    drop(next);
 
     bridge.send(&ClientFrame::Request {
         id: 4,
@@ -832,28 +850,31 @@ fn a_child_finishing_after_root_idle_has_one_durable_key_live_and_in_baselines()
         },
     });
     let mut live = std::collections::BTreeSet::from([live_key]);
-    let resync = root_baseline_keys(
-        attachment,
-        || {
-            let frame = bridge.next();
-            if let HostFrame::Event {
-                observation: SessionObservation::TranscriptPatch(patch),
-                ..
-            } = &frame
-            {
-                live.retain(|key| !patch.deletes.contains(key));
-                live.extend(
-                    patch
-                        .upserts
-                        .iter()
-                        .filter(|item| finished(&item.row))
-                        .map(|item| item.key),
-                );
-            }
-            frame
-        },
-        finished,
-    );
+    let resync = {
+        let mut next = bridge.frames_for("resynced root baseline");
+        root_baseline_keys(
+            attachment,
+            || {
+                let frame = next();
+                if let HostFrame::Event {
+                    observation: SessionObservation::TranscriptPatch(patch),
+                    ..
+                } = &frame
+                {
+                    live.retain(|key| !patch.deletes.contains(key));
+                    live.extend(
+                        patch
+                            .upserts
+                            .iter()
+                            .filter(|item| finished(&item.row))
+                            .map(|item| item.key),
+                    );
+                }
+                frame
+            },
+            finished,
+        )
+    };
     let mut fresh = Client::connect(&host);
     let fresh_attachment = fresh.attach(1, &node);
     let attach = root_baseline_keys(fresh_attachment, || fresh.next(), finished);

@@ -1251,7 +1251,7 @@ async fn the_held_after_loss_notice_is_live_and_never_stored() {
     .await;
     assert!(found.is_ok(), "the held notice reached the face");
     assert!(
-        events.take_notice_intents().iter().all(|intent| !matches!(&intent.row,
+        events.take_product_row_intents().iter().all(|intent| !matches!(&intent.row,
             TranscriptRow::Notice(row) if row.remedy == Some(plakous_host_protocol::notice_remedy::NoticeRemedy::ResumeAfterLoss {}))),
         "the held notice is never a notice intent"
     );

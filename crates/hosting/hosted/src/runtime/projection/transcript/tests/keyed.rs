@@ -67,7 +67,7 @@ fn settling_an_operator_notice_replaces_only_its_provisional_identity() {
     assert!(publisher.observe_product_row("unsaved", other, &row, &sink));
     folded.apply(patch(events.try_recv().unwrap())).unwrap();
     let key = RowKey::new(9, Lane::Product, 0);
-    publisher.settle_root_notices(vec![("committing".into(), key)], &sink);
+    publisher.settle_pending_product_rows(vec![("committing".into(), key)], &sink);
     let replacement = patch(events.try_recv().unwrap());
     assert_eq!(replacement.deletes, [pending]);
     assert_eq!(
@@ -151,13 +151,15 @@ fn committed_product_rows_replace_only_their_own_previews_in_repair() {
 }
 
 #[test]
-fn the_first_projection_preserves_distinct_committed_rows_with_identical_content() {
+fn the_first_projection_preserves_distinct_product_rows_with_identical_content() {
     let (sink, events) = observation_channel::<Core>();
     let mut publisher = Presentations::keyed_root();
     let row = TranscriptRow::info(NoticeScope::Session, "same wording");
     let earlier = RowKey::new(9, Lane::Product, 0);
     let later = RowKey::new(9, Lane::Product, 1);
+    let pending = crate::sessions::provisional_key();
     assert!(publisher.observe_product_row("later", later, &row, &sink));
+    assert!(publisher.observe_product_row("pending", pending, &row, &sink));
     assert!(publisher.snapshot(
         PresentationSnapshot {
             items: vec![TranscriptItem {
@@ -178,9 +180,21 @@ fn the_first_projection_preserves_distinct_committed_rows_with_identical_content
                 key: earlier,
                 row: row.clone()
             },
-            TranscriptItem { key: later, row }
+            TranscriptItem {
+                key: later,
+                row: row.clone()
+            },
+            TranscriptItem {
+                key: pending,
+                row: row.clone()
+            },
         ]
     );
+    let settled = RowKey::new(9, Lane::Product, 2);
+    publisher.settle_pending_product_rows(vec![("pending".into(), settled)], &sink);
+    let replacement = patch(events.try_recv().unwrap());
+    assert_eq!(replacement.deletes, [pending]);
+    assert_eq!(replacement.upserts, [TranscriptItem { key: settled, row }]);
 }
 
 #[test]

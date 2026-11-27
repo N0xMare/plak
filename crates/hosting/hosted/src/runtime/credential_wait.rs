@@ -137,7 +137,7 @@ mod tests {
         tokio::time::advance(std::time::Duration::from_secs(10)).await;
         tokio::task::yield_now().await;
         assert!(rx.try_recv().is_err());
-        assert!(events.take_notice_intents().is_empty());
+        assert!(events.take_product_row_intents().is_empty());
         flag.store(false, Ordering::Release);
         tokio::time::advance(std::time::Duration::from_millis(100)).await;
         tokio::task::yield_now().await;

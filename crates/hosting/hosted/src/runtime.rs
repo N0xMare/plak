@@ -309,8 +309,8 @@ const IDLE_OBSERVE_POLL_INTERVAL: Duration = Duration::from_millis(100);
 #[derive(Clone)]
 pub struct Sender<P: plakous_host_protocol::ProtocolExtension = plakous_host_protocol::Core> {
     inner: crate::surface_protocol::HostEventSender<P>,
-    notices: Arc<std::sync::Mutex<VecDeque<PendingNoticeIntent>>>,
-    notice_ready: Arc<tokio::sync::Notify>,
+    product_row_intents: Arc<std::sync::Mutex<VecDeque<PendingProductRowIntent>>>,
+    product_rows_ready: Arc<tokio::sync::Notify>,
     presentations: Arc<std::sync::Mutex<projection::transcript::Presentations>>,
     /// Configured tool names from the last prepared request of this attachment.
     /// Process memory only: a clear, resume, rebind or new process drops them.
@@ -342,12 +342,12 @@ pub struct Sender<P: plakous_host_protocol::ProtocolExtension = plakous_host_pro
 #[derive(Clone, Eq, PartialEq)]
 struct Started(Option<String>);
 
-/// An authored notice intent the host has not committed yet.
+/// An authored product row the host has not committed yet.
 ///
 /// `session_id` is the session a background publisher was started for; the
 /// host's own sender leaves it unset because it only ever publishes for the
 /// session it owns at that moment.
-pub(crate) struct PendingNoticeIntent {
+pub(crate) struct PendingProductRowIntent {
     pub(crate) session_id: Option<Arc<str>>,
     pub(crate) id: String,
     pub(crate) row: TranscriptRow,
@@ -360,9 +360,8 @@ struct ObservedProductRow<'a> {
     row: &'a TranscriptRow,
 }
 
-/// Authored notice intents the host has not committed yet; the oldest drop past this,
-/// so a sender no host drains stays bounded.
-const MAX_PENDING_NOTICE_INTENTS: usize = 256;
+/// Drop the oldest intent on overflow so an undrained sender stays bounded.
+const MAX_PENDING_PRODUCT_ROW_INTENTS: usize = 256;
 
 impl<P: plakous_host_protocol::ProtocolExtension> Sender<P> {
     /// Publish producer content; false when the driver has gone. Keyed
@@ -707,22 +706,22 @@ impl<P: plakous_host_protocol::ProtocolExtension> Sender<P> {
     }
 
     fn product_row(&self, row: TranscriptRow) -> bool {
-        let Ok(mut notices) = self.notices.lock() else {
+        let Ok(mut intents) = self.product_row_intents.lock() else {
             return self.send(ContentEvent::Row(row));
         };
-        if notices.len() >= MAX_PENDING_NOTICE_INTENTS
-            && let Some(dropped) = notices.pop_front()
+        if intents.len() >= MAX_PENDING_PRODUCT_ROW_INTENTS
+            && let Some(dropped) = intents.pop_front()
         {
-            self.forget_notice(&dropped.id);
+            self.forget_product_row(&dropped.id);
         }
         let id = uuid::Uuid::new_v4().to_string();
         let sent = self.preview_product_row(&id, &row);
-        notices.push_back(PendingNoticeIntent {
+        intents.push_back(PendingProductRowIntent {
             session_id: self.session_id.clone(),
             id,
             row,
         });
-        self.notice_ready.notify_one();
+        self.product_rows_ready.notify_one();
         sent
     }
 
@@ -737,11 +736,11 @@ impl<P: plakous_host_protocol::ProtocolExtension> Sender<P> {
         )
     }
 
-    fn forget_notice(&self, id: &str) {
+    fn forget_product_row(&self, id: &str) {
         self.presentations
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .forget_root_notice(id);
+            .forget_pending_product_row(id);
     }
 
     fn send_stored_product_row(
@@ -761,7 +760,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> Sender<P> {
         if canonical.is_none() {
             // Keep a named preview if the key read is temporarily unavailable,
             // so the same settlement pass as for unsaved intents can retry it.
-            self.notice_ready.notify_one();
+            self.product_rows_ready.notify_one();
         }
         sent
     }
@@ -776,12 +775,11 @@ impl<P: plakous_host_protocol::ProtocolExtension> Sender<P> {
         let projection = row.clone();
         self.send_stored_product_row(store, session, id, &projection, ContentEvent::Row(row))
     }
-    /// Notice intents authored since the last call, oldest
-    /// first.
-    pub(crate) fn take_notice_intents(&self) -> Vec<PendingNoticeIntent> {
-        self.notices
+    /// Product row intents authored since the last call, oldest first.
+    pub(crate) fn take_product_row_intents(&self) -> Vec<PendingProductRowIntent> {
+        self.product_row_intents
             .lock()
-            .map_or_default(|mut notices| notices.drain(..).collect())
+            .map_or_default(|mut intents| intents.drain(..).collect())
     }
     fn resync_transcript_gaps(&self) {
         self.presentations
