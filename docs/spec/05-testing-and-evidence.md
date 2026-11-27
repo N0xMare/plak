@@ -113,7 +113,7 @@ terminal. A missed observation cannot authorize a signal; exact session/group
 proof, lost-instance receipts, bounded cleanup scans and explicit acknowledged
 loss are different evidence. Serial PTY and durability host/runner cuts stay
 outside offline parallel. They require both supported operating systems;
-Linux cannot qualify macOS supervision or the browser/client scheduler.
+Linux cannot qualify macOS supervision.
 Operator-terminal, Files, account and console evidence is grouped in §6.4.
 
 ### The Harbor bakeoff plane
@@ -169,7 +169,7 @@ tools/gate/dev-check.sh --steps GROUP,... # just steps GROUP,...
 | --- | --- |
 | fast | `static`, scoped `tests-parallel` if any package is touched |
 | batch | `static`, `standalone`, `contracts`, path-scoped `tooling`, scoped `tests-parallel`, core `tests-durability` and `tests-serial` |
-| batch-mac | Workspace clippy, a shared test build and three platform-sensitive passes: parallel, durability, serial |
+| batch-mac | Required for macOS-sensitive landings (chapter 06 §8): workspace clippy, a shared test build and three platform-sensitive passes: parallel, durability, serial |
 | install | `builds`, `rustdoc`, full `tooling`, full `tests-parallel`, `tests-install`. The named `just install-checks` supplement runs all four Mac test lanes, without batch scoping |
 | full | Every group and both ignored retirement soaks |
 

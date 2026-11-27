@@ -810,8 +810,9 @@ It sets `CARGO_BUILD_TARGET=x86_64-unknown-linux-musl` and forwards the tier to
 offline test lanes. `--batch` and `--install` select the corresponding
 integration and installation groups instead. This is genuine
 musl build-and-test evidence on a GNU host, not Alpine container qualification.
-Apple Silicon batch evidence is `just batch-mac`; a production install adds
-`just install-checks` on that exact tree (§8). The shared checks run once per
+Apple Silicon landings require `just batch-mac` only for macOS-sensitive
+changes. Mac runner deployments and release candidates require
+`just install-checks` on the exact tree (§8). The shared checks run once per
 integration batch, and `just full` retains every group (chapter 05 §1).
 
 For release candidates, run the full offline musl qualification on a Linux
@@ -1757,7 +1758,8 @@ A change to an install-family test or code it exercises, including crash-sweep
 shapes, requires `just steps tests-install` before handoff.
 The integrator merges each reviewed branch with current main before the
 integration batch gate. Push exactly the tree that passed that gate as main's
-new tip. If main moves first, re-merge and re-gate. The Linux and Mac runs are concurrent:
+new tip. If main moves first, re-merge and re-gate. When both runs are
+required, they run concurrently:
 
 - Linux x86_64 musl runs workspace and standalone lint, the test build, and
   the rdeps-scoped parallel, core serial and core durability lanes
@@ -1767,10 +1769,14 @@ new tip. If main moves first, re-merge and re-gate. The Linux and Mac runs are c
 - Shared formatting, workspace/feature structure, public compile contracts
   and path-scoped tooling run once per batch. The dependency audit runs when `Cargo.lock`
   or `.config/deny.toml` changes and at RC.
-- Apple Silicon macOS runs `just batch-mac`: workspace all-features clippy,
-  the workspace test build, and three platform-sensitive passes, each
-  intersected with the change scope (chapter 05 §1). It does not repeat the
-  shared checks or build install artifacts.
+- When any changed path is macOS-sensitive, Apple Silicon macOS runs
+  `just batch-mac`: workspace all-features clippy, the workspace test build,
+  and three platform-sensitive passes intersected with the change scope
+  (chapter 05 §1). It does not repeat the shared checks or build install
+  artifacts. The gate classifier checks Mac-specific cfgs in both snapshots
+  and explicit build and test inputs. Other landings record "Mac evidence
+  deferred"; the next cut that deploys a Mac runner or the next release
+  candidate closes that gap with exact-tree Mac installation checks.
 
 Every integration batch runs the `standalone` step: each non-repository-only
 crate is linted alone in its default resolution
@@ -1783,10 +1789,13 @@ Commits inside a branch are not gated individually.
 The cut deploys the
 resulting main tip, not a separately integrated branch. Main can carry an
 install-profile failure that the install tier catches before production.
-A production install requires the batch gate **and** the install tier on the
-exact tree: the complete macOS suite (`just install-checks`), the full Linux
-parallel and install profiles, full tooling, workspace rustdoc, the release-resolution and
-maintainer builds with the linkage check. The
+A production install always requires the Linux batch gate **and** the Linux
+install tier on the exact tree: the full parallel and install profiles, full
+tooling, workspace rustdoc, and the release-resolution and maintainer builds
+with the linkage check. It also requires the complete macOS suite
+(`just install-checks`) on that tree if the cut deploys a new Mac runner binary
+or is a release candidate. A cut can proceed while a Mac runner is offline;
+the runner stays disconnected until separately qualified and deployed. The
 Linux batch supplies core serial and durability; the Linux install profile
 runs unconditionally, including the two exclusive indexed crash-sweep
 campaigns (chapter 05 §2.3). Run the Linux install groups with `just install` or
