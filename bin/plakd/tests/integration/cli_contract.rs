@@ -1287,6 +1287,19 @@ fn doctor_json_reports_runtime_store_admission() {
 
     connection
         .execute(
+            "UPDATE store_meta SET sessions=2, checkpoints=0 WHERE id=1",
+            [],
+        )
+        .unwrap();
+    let sessions_full = doctor("full");
+    assert_eq!(sessions_full["admission"]["percent"], 100);
+    assert_eq!(
+        sessions_full["admission"]["held"],
+        json!(["child", "ordinary"])
+    );
+
+    connection
+        .execute(
             "UPDATE store_meta SET sessions=2, checkpoints=75, objects=60 WHERE id=1",
             [],
         )
@@ -1300,7 +1313,7 @@ fn doctor_json_reports_runtime_store_admission() {
             "held": ["child", "ordinary", "settlement"],
             "bounds": [
                 {"name": "sessions", "used": 2, "limit": 2, "thresholds": null,
-                 "held": ["ordinary"]},
+                 "held": ["child", "ordinary"]},
                 {"name": "checkpoints", "used": 75, "limit": 80, "thresholds": thresholds,
                  "held": ["child", "ordinary", "settlement"]},
                 {"name": "objects", "used": 60, "limit": 80, "thresholds": thresholds,

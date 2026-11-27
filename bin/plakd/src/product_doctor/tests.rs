@@ -130,12 +130,15 @@ fn doctor_labels_newer_telemetry_files_without_warning_or_removal_advice()
 }
 
 #[test]
-fn store_pressure_is_full_at_the_ordinary_threshold_and_warns_from_seventy_percent() {
+fn store_pressure_prioritizes_ordinary_holds_over_the_fill_warning() {
     assert_eq!(StorePressure::of(69, false), StorePressure::Available);
     assert_eq!(StorePressure::of(70, false), StorePressure::NearlyFull);
     assert_eq!(StorePressure::of(99, false), StorePressure::NearlyFull);
-    assert_eq!(StorePressure::of(100, true), StorePressure::Full);
-    assert_eq!(StorePressure::of(120, true), StorePressure::Full);
+    assert_eq!(StorePressure::of(0, true), StorePressure::Full);
+}
+
+#[test]
+fn store_fill_uses_the_largest_whole_percentage_across_bounds() {
     assert_eq!(StorePressure::percent(3_221_225_472, 3_758_096_384), 85);
     // The detail's fill is the bound nearest its stop, not the largest count.
     assert_eq!(
@@ -143,7 +146,6 @@ fn store_pressure_is_full_at_the_ordinary_threshold_and_warns_from_seventy_perce
         87
     );
     assert_eq!(StorePressure::fill_percent([]), 0);
-    assert!(StorePressure::Full > StorePressure::NearlyFull);
 }
 #[test]
 fn last_failed_refresh_fixture_ignores_began_and_clears_on_completed()

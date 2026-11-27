@@ -95,7 +95,8 @@ To check runtime-store headroom in a script, find the `runtime_store` row in
 new work stops, which can exceed 100), `held` (the classes held on any bound),
 and `bounds`. Each bound has a `name`, `used`, `limit`, `held`, and `thresholds`
 for `ordinary`, `child`, and `settlement`. The `sessions` bound has no reserve:
-its `thresholds` is null and reaching its limit holds `ordinary` only.
+its `thresholds` is null. Reaching its limit blocks creation of both ordinary
+and child sessions, but does not block settlement of existing sessions.
 The row omits `admission` when the store is missing or its usage is unavailable;
 older binaries also omit it.
 

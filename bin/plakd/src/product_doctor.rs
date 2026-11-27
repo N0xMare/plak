@@ -23,7 +23,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::commands::application::{AccountCommand, CredentialVerdict};
 use crate::presentation::{CliStatus, CompatibilityState, CredentialState};
 use crate::telemetry_sink::TelemetryHealth;
-use plakous::sessions::{SessionStoreBoundUsage, SessionStoreUsage};
+use plakous::sessions::{SessionStoreBound, SessionStoreBoundUsage, SessionStoreUsage};
 use plakous::subscriptions::NativeProvider;
 use serde::{Deserialize, Serialize};
 
@@ -609,7 +609,7 @@ const RUNTIME_STORE_REMEDY: &str = "reclaim superseded history with `plakd sessi
 pub(crate) struct RuntimeStoreAdmission {
     percent: u64,
     held: BTreeSet<AdmissionClass>,
-    bounds: [AdmissionBound; 4],
+    bounds: Vec<AdmissionBound>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -620,9 +620,18 @@ enum AdmissionClass {
     Settlement,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum AdmissionBoundName {
+    Sessions,
+    Checkpoints,
+    Objects,
+    ObjectBytes,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 struct AdmissionBound {
-    name: &'static str,
+    name: AdmissionBoundName,
     used: u64,
     limit: u64,
     thresholds: Option<AdmissionThresholds>,
@@ -637,59 +646,59 @@ struct AdmissionThresholds {
 }
 
 impl AdmissionBound {
-    fn new(
-        name: &'static str,
-        used: u64,
-        limit: u64,
-        thresholds: Option<AdmissionThresholds>,
-    ) -> Self {
-        use AdmissionClass::{Child, Ordinary, Settlement};
-        let stops = match thresholds {
-            Some(stops) => [
-                Some(stops.child),
-                Some(stops.ordinary),
-                Some(stops.settlement),
-            ],
-            None => [None, Some(limit), None],
-        };
-        let held = [Child, Ordinary, Settlement]
-            .into_iter()
-            .zip(stops)
-            .filter_map(|(class, stop)| stop.filter(|&stop| used >= stop).map(|_| class))
-            .collect();
+    fn sessions(used: u64, limit: u64) -> Self {
+        use AdmissionClass::{Child, Ordinary};
         Self {
-            name,
+            name: AdmissionBoundName::Sessions,
             used,
             limit,
-            thresholds,
-            held,
+            thresholds: None,
+            held: if used >= limit {
+                vec![Child, Ordinary]
+            } else {
+                Vec::new()
+            },
         }
     }
 
-    fn aggregate(name: &'static str, bound: &SessionStoreBoundUsage) -> Self {
-        Self::new(
+    fn aggregate(bound: &SessionStoreBoundUsage) -> Option<Self> {
+        use AdmissionClass::{Child, Ordinary, Settlement};
+        let name = match bound.bound() {
+            SessionStoreBound::Checkpoints => AdmissionBoundName::Checkpoints,
+            SessionStoreBound::Objects => AdmissionBoundName::Objects,
+            SessionStoreBound::ObjectBytes => AdmissionBoundName::ObjectBytes,
+            _ => return None,
+        };
+        let used = bound.used();
+        let thresholds = AdmissionThresholds {
+            ordinary: bound.ordinary_threshold(),
+            child: bound.subordinate_threshold(),
+            settlement: bound.settlement_threshold(),
+        };
+        let held = [
+            (Child, used >= thresholds.child),
+            (Ordinary, bound.ordinary_exhausted()),
+            (Settlement, used >= thresholds.settlement),
+        ]
+        .into_iter()
+        .filter_map(|(class, held)| held.then_some(class))
+        .collect();
+        Some(Self {
             name,
-            bound.used(),
-            bound.limit(),
-            Some(AdmissionThresholds {
-                ordinary: bound.ordinary_threshold(),
-                child: bound.subordinate_threshold(),
-                settlement: bound.settlement_threshold(),
-            }),
-        )
+            used,
+            limit: bound.limit(),
+            thresholds: Some(thresholds),
+            held,
+        })
     }
 }
 
 impl RuntimeStoreAdmission {
     fn new(usage: &SessionStoreUsage) -> Self {
-        let [checkpoints, objects, object_bytes] = usage.bounds();
         let (sessions, session_limit) = usage.session_capacity();
-        let bounds = [
-            AdmissionBound::new("sessions", sessions, session_limit, None),
-            AdmissionBound::aggregate("checkpoints", checkpoints),
-            AdmissionBound::aggregate("objects", objects),
-            AdmissionBound::aggregate("object_bytes", object_bytes),
-        ];
+        let bounds: Vec<_> = std::iter::once(AdmissionBound::sessions(sessions, session_limit))
+            .chain(usage.bounds().iter().filter_map(AdmissionBound::aggregate))
+            .collect();
         Self {
             percent: StorePressure::fill_percent(bounds.iter().map(|bound| {
                 let ordinary = bound.thresholds.map_or(bound.limit, |stops| stops.ordinary);
@@ -802,13 +811,13 @@ fn runtime_cap_detail(mut detail: String, usage: &SessionStoreUsage) -> String {
     detail
 }
 
-/// How close one aggregate bound is to the point where new work stops.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+/// The store's closest approach to an ordinary admission stop across all bounds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum StorePressure {
     Available,
     /// At or past 70% of the ordinary threshold, at the warning threshold.
     NearlyFull,
-    /// New work is refused; only settlement and recovery still write.
+    /// At least one bound holds ordinary admission.
     Full,
 }
 
