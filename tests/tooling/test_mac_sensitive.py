@@ -1,4 +1,5 @@
 import json
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -39,7 +40,18 @@ class MacSensitiveTests(unittest.TestCase):
             write(".cargo/config.toml", "# target flags\n")
             write("Cargo.lock", "# lock\n")
             write("tools/gate/driver.py", "# gate\n")
-            write("docs/guide.md", "neutral\n")
+            write("docs/guide.md", 'Example: cfg(target_os = "macos")\n')
+            write("host_install_launchd.rs", "fn fixture() {}\n")
+            write("launchd/tests.rs", "fn fixture() {}\n")
+            write("negated.rs", '#[cfg(not(\n    target_os = "linux"\n))]\n')
+            write(
+                "negated_any.rs",
+                '#[cfg(not(any(\n    target_os = "linux", target_os = "windows"\n)))]\n',
+            )
+            write("runtime.rs", 'if consts::OS != "macos" {}\n')
+            write("runtime_alias.rs", 'let os = std::env::consts::OS;\nif os == "macos" {}\n')
+            write("linux_only.rs", '#[cfg(target_os = "linux")]\n')
+            write("tests/harnesses/offline-crash/driver.rs", "fn fixture() {}\n")
             rev = snapshot()
             result = subprocess.check_output(
                 [sys.executable, str(CLASSIFIER), base, rev], cwd=repo, text=True
@@ -49,10 +61,37 @@ class MacSensitiveTests(unittest.TestCase):
                 [
                     ".cargo/config.toml",
                     "Cargo.lock",
+                    "host_install_launchd.rs",
+                    "launchd/tests.rs",
+                    "negated.rs",
+                    "negated_any.rs",
                     "new.rs",
                     "old.rs",
                     "rename:from.rs",
                     "rename:to.rs",
+                    "runtime.rs",
+                    "runtime_alias.rs",
+                    "tests/harnesses/offline-crash/driver.rs",
                     "tools/gate/driver.py",
                 ],
             )
+
+    def test_check_rejects_an_untracked_explicit_entry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+
+            def git(*args):
+                subprocess.run(["git", *args], cwd=repo, check=True)
+
+            git("init", "-q")
+            for entry in runpy.run_path(str(CLASSIFIER))["EXPLICIT"]:
+                path = repo / (entry + "fixture" if entry.endswith("/") else entry)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            git("add", "-A", "-f")
+            cmd = [sys.executable, str(CLASSIFIER), "--check"]
+            subprocess.run(cmd, cwd=repo, check=True)
+            git("rm", "--cached", "-f", "Cargo.lock")
+            result = subprocess.run(cmd, cwd=repo, capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("missing explicit Mac-sensitive paths: Cargo.lock", result.stderr)

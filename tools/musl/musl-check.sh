@@ -23,6 +23,7 @@ mkdir -p "$cargo_home"
 source="$(mktemp -d "$root/target/musl-source.XXXXXX")"
 
 # Keep the working-tree diff but never mount ignored host tools or artifacts.
+python3 tools/gate/mac_sensitive.py --check
 git ls-files --cached --others --exclude-standard --deduplicate -z |
   while IFS= read -r -d '' path; do
     if [[ -e "$path" || -L "$path" ]]; then printf '%s\0' "$path"; fi

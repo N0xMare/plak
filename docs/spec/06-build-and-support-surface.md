@@ -810,7 +810,7 @@ It sets `CARGO_BUILD_TARGET=x86_64-unknown-linux-musl` and forwards the tier to
 offline test lanes. `--batch` and `--install` select the corresponding
 integration and installation groups instead. This is genuine
 musl build-and-test evidence on a GNU host, not Alpine container qualification.
-Apple Silicon landings require `just batch-mac` only for macOS-sensitive
+Landings require Apple Silicon `just batch-mac` only for macOS-sensitive
 changes. Mac runner deployments and release candidates require
 `just install-checks` on the exact tree (§8). The shared checks run once per
 integration batch, and `just full` retains every group (chapter 05 §1).
@@ -1773,8 +1773,8 @@ required, they run concurrently:
   `just batch-mac`: workspace all-features clippy, the workspace test build,
   and three platform-sensitive passes intersected with the change scope
   (chapter 05 §1). It does not repeat the shared checks or build install
-  artifacts. The gate classifier checks Mac-specific cfgs in both snapshots
-  and explicit build and test inputs. Other landings record "Mac evidence
+  artifacts. `tools/gate/mac_sensitive.py` defines macOS-sensitive paths
+  and checks both snapshots. Other landings record "Mac evidence
   deferred"; the next cut that deploys a Mac runner or the next release
   candidate closes that gap with exact-tree Mac installation checks.
 

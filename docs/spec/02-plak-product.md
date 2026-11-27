@@ -6131,12 +6131,9 @@ start dials the advanced link and finds its daemon already running. Operator
 tooling checks each advanced link with the candidate's `plakd runner ps
 <name>`, since the incumbent can no longer bind it, and that the candidate
 qualifies the runner with its installed command, exact revision, flavor,
-protocol and pinned identity and roots. A runner on another platform can be
-deferred when the cut does not deploy its binary (chapter 06 §8). The tooling
-leaves its link untouched and records the runner and affected roots without
-probing their exact reopen. Its absence does not fail rollout verification,
-and the binding audit still covers every gating head. The runner must qualify
-and deploy a matching binary before its placement is available again.
+protocol and pinned identity and roots. A Mac runner can be deferred when the cut
+does not deploy its binary (chapter 06 §8). Its absence does not fail verification,
+and its placements remain unavailable until a matching build qualifies and deploys.
 
 On every host stop the host closes its MCP pool and stops spawning
 source-owned SSH transports, runner launcher helpers, evaluator sidecars and

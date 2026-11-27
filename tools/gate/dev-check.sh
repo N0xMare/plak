@@ -577,7 +577,11 @@ run_static_tree_checks() {
   echo "== structure: workspace =="
   python3 tools/gate/check_workspace.py || failed="${failed:+$failed }workspace"
   echo "== structure: Mac-sensitive paths =="
-  python3 tools/gate/mac_sensitive.py --check || failed="${failed:+$failed }mac-sensitive"
+  if [[ "$qual_container" == true ]]; then
+    echo "skip Mac-sensitive path inventory: source export checked before mounting"
+  else
+    python3 tools/gate/mac_sensitive.py --check || failed="${failed:+$failed }mac-sensitive"
+  fi
   if [[ "$tier" != fast ]]; then
     echo "== structure: features (static) =="
     CARGO_TARGET_DIR="$feature_target" python3 tools/gate/check_features.py ${worker_features[@]+"${worker_features[@]}"} \
