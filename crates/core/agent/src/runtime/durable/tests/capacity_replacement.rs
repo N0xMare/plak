@@ -276,16 +276,21 @@ async fn recurring_capacity_pressure_rearms_after_the_paid_fold() -> TestResult 
         1,
         "paid and offline compaction share the one summary segment"
     );
-    let committed_folds = manifest.ledger().operations().into_iter().filter(|record| {
-        matches!(record.kind(), DurableOperationKind::Compaction { .. })
-            && matches!(
-                record.state(),
-                DurableOperationState::Finalized(evidence)
-                    if serde_json::from_slice::<crate::runtime::compaction::DurableCompactionPublicationEvidence>(
-                        evidence.bytes(),
-                    ).is_ok()
-            )
-    }).count();
+    let committed_folds = manifest
+        .ledger()
+        .operations()
+        .into_iter()
+        .filter(|record| {
+            matches!(record.kind(), DurableOperationKind::Compaction { .. })
+                && matches!(
+                    record.state(),
+                    DurableOperationState::Finalized(evidence)
+                        if serde_json::from_slice::<DurableCompactionPublicationEvidence>(
+                            evidence.bytes(),
+                        ).is_ok()
+                )
+        })
+        .count();
     assert!(
         committed_folds >= 2,
         "later capacity pressure commits a new paid fold"
