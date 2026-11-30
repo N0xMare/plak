@@ -12,6 +12,7 @@ use super::*;
 mod cuts;
 mod directory_tests;
 mod legal_reads;
+mod recovery_attach;
 pub(super) mod transcript;
 
 const STOP_NOTICE: (&str, &str) = (
@@ -338,6 +339,20 @@ impl Connection {
         writeln!(writer, "{frame}")
     }
 
+    fn send_recovery(&mut self, frame: &Value) -> io::Result<()> {
+        if frame["frame"] != "request" || frame["op"]["op"] != "attach" {
+            return self.send(frame);
+        }
+        // Recovery captures attach the root and wait for its response before
+        // sending the next request. Keep the settled response in capture order.
+        let response = recovery_attach::response(frame, |request| {
+            self.send(request)?;
+            self.control()
+        })?;
+        self.controls.push_back(response);
+        Ok(())
+    }
+
     fn closed(&mut self, mode: ReplayMode<'_>) -> io::Result<()> {
         drop(self.writer.take());
         let until = Instant::now() + WAIT;
@@ -505,10 +520,13 @@ fn replay(
                     .map(|trace| notice_trace_ordinal(trace, STOP_NOTICE.0))
                     .transpose()?;
             }
-            connections
-                .get_mut(&id)
-                .unwrap()
-                .send(&serde_json::to_value(frame)?)?;
+            let connection = connections.get_mut(&id).unwrap();
+            let frame = serde_json::to_value(frame)?;
+            if before.is_some() {
+                connection.send_recovery(&frame)?;
+            } else {
+                connection.send(&frame)?;
+            }
         } else if entry["direction"] == "host" {
             let actual = connections
                 .get_mut(&id)
