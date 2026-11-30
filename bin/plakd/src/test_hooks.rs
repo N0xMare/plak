@@ -259,10 +259,10 @@ pub(crate) mod client_fixtures;
 mod host;
 pub(crate) mod lifetime;
 mod runner;
-mod stop_notice;
+mod transcript_notice;
 mod upgrade_runner;
 pub(crate) use host::OfflineFace;
-pub(crate) use stop_notice::{commit_session, is_stop_notice};
+pub(crate) use transcript_notice::{commit_session, notice_trace_label};
 pub(crate) use upgrade_runner::{
     upgrade_runner_environment, upgrade_runner_protocol, upgrade_runner_revision,
 };

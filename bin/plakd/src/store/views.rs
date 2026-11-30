@@ -1189,12 +1189,12 @@ pub(super) fn write_notices(
     connection: &Connection,
     session: &plakous_hosted::sessions::SessionRecord,
     first_commit: bool,
-) -> Result<bool, RecordStoreError> {
+) -> Result<Option<&'static str>, RecordStoreError> {
     if first_commit && session.carried_forward_from().is_some() {
         write_import_intents(connection, &session.id, session.transcript.imported_rows())?;
     }
     if session.transcript.pending_notices().is_empty() {
-        return Ok(false);
+        return Ok(None);
     }
     let anchor: i64 = connection
         .query_row(
@@ -1212,7 +1212,7 @@ pub(super) fn write_notices(
             |row| row.get(0),
         )
         .map_err(|error| super::write_error(error, "product store write failed"))?;
-    let mut wrote_stop_notice = false;
+    let mut notice_label = None;
     for (id, row) in session.transcript.pending_notice_entries() {
         if let Some(id) = id {
             let prior: Option<String> = connection
@@ -1245,10 +1245,10 @@ pub(super) fn write_notices(
                 row: row.clone(),
             },
         )?;
-        wrote_stop_notice |= crate::test_hooks::is_stop_notice(row);
+        notice_label = notice_label.or_else(|| crate::test_hooks::notice_trace_label(row));
         next = next.saturating_add(1);
     }
-    Ok(wrote_stop_notice)
+    Ok(notice_label)
 }
 
 /// The persisted transcript of one session: its views' rows merged with its

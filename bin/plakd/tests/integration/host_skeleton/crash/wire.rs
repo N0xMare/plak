@@ -14,6 +14,15 @@ mod directory_tests;
 mod legal_reads;
 pub(super) mod transcript;
 
+const STOP_NOTICE: (&str, &str) = (
+    "stop_notice",
+    "stopped: the session's work ended, and nothing continues it until it is prompted again",
+);
+const WAKE_PAUSE_NOTICE: (&str, &str) = (
+    "wake_pause_notice",
+    "auto-continue paused until the next prompt",
+);
+
 #[derive(Clone, Copy)]
 enum ReplayMode<'a> {
     Journey,
@@ -453,7 +462,7 @@ fn replay(
                     std::thread::sleep(Duration::from_millis(5));
                 }
             } else if barrier == "stopped" {
-                wait_stopped_notice(fixture, host, session, mode, notices_before_stop)?;
+                wait_stop_publications(fixture, host, session, mode, notices_before_stop, child)?;
                 if !mode.cut() {
                     wait_stopped_tree(fixture, host, session, child);
                 }
@@ -491,7 +500,10 @@ fn replay(
                     ..
                 }
             ) {
-                notices_before_stop = mode.trace().map(notice_trace_ordinal).transpose()?;
+                notices_before_stop = mode
+                    .trace()
+                    .map(|trace| notice_trace_ordinal(trace, STOP_NOTICE.0))
+                    .transpose()?;
             }
             connections
                 .get_mut(&id)
@@ -523,54 +535,64 @@ fn replay(
     Ok(())
 }
 
-fn wait_stopped_notice(
+fn wait_stop_publications(
     fixture: &Fixture,
     host: &mut Host,
     session: &str,
     mode: ReplayMode<'_>,
     notices_before_stop: Option<u64>,
+    child: bool,
 ) -> io::Result<()> {
     let until = Instant::now() + WAIT;
-    if let Some(trace) = mode.trace() {
-        loop {
-            let next = host
-                .lines
-                .recv_timeout(until.saturating_duration_since(Instant::now()));
-            match next {
-                Ok(line) if line == "commit-trace: stop_notice" => {
-                    let before = notices_before_stop.expect("recorded stop request");
-                    assert!(
-                        notice_trace_ordinal(trace)? > before,
-                        "missing stop trace receipt"
-                    );
-                    assert!(
-                        stopped_notice_committed(fixture, session),
-                        "missing durable notice"
-                    );
-                    return Ok(());
+    let mut before = notices_before_stop;
+    // The stopped reply certifies suppression, not the following idle
+    // observation that explains it. The child journey covers both writes.
+    let notices: &[(&str, &str)] = if child {
+        &[STOP_NOTICE, WAKE_PAUSE_NOTICE]
+    } else {
+        &[STOP_NOTICE]
+    };
+    for &(label, text) in notices {
+        if let Some(trace) = mode.trace() {
+            let receipt = format!("commit-trace: {label}");
+            loop {
+                match host
+                    .lines
+                    .recv_timeout(until.saturating_duration_since(Instant::now()))
+                {
+                    Ok(line) if line == receipt => break,
+                    Ok(_) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) if mode.cut() => {
+                        return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+                    }
+                    Err(error) => panic!("{label} was not committed and traced: {error}"),
                 }
-                Ok(_) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) if mode.cut() => {
-                    return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
-                }
-                Err(error) => panic!("the stop notice was not committed and traced: {error}"),
+            }
+            let ordinal = notice_trace_ordinal(trace, label)?;
+            assert!(
+                ordinal > before.expect("recorded stop request"),
+                "missing new {label} trace receipt"
+            );
+            before = Some(ordinal);
+            assert!(
+                notice_committed(fixture, session, text),
+                "missing durable {label} in the stopped session"
+            );
+        } else {
+            while !notice_committed(fixture, session, text) {
+                assert!(Instant::now() < until, "{label} was not committed");
+                std::thread::sleep(Duration::from_millis(10));
             }
         }
     }
-    loop {
-        if stopped_notice_committed(fixture, session) {
-            return Ok(());
-        }
-        assert!(Instant::now() < until, "the stop notice was not committed");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    Ok(())
 }
 
-fn notice_trace_ordinal(trace: &Path) -> io::Result<u64> {
+fn notice_trace_ordinal(trace: &Path, label: &str) -> io::Result<u64> {
     Ok(indexed_trace_rows(&std::fs::read_to_string(trace)?)
         .filter(|row| {
             row["store"] == "product"
-                && row["label"] == "stop_notice"
+                && row["label"] == label
                 && row["tables"]
                     .as_array()
                     .unwrap()
@@ -592,6 +614,7 @@ fn the_stop_trace_requires_a_complete_indexed_product_notice() {
         ("product", 3, false, "stop_notice", "operator_notices"),
         ("product", 4, true, "stop_notice", "sessions"),
         ("product", 5, true, "unlabelled", "operator_notices"),
+        ("product", 6, true, "wake_pause_notice", "operator_notices"),
     ] {
         writeln!(
             file,
@@ -604,13 +627,17 @@ fn the_stop_trace_requires_a_complete_indexed_product_notice() {
     write!(
         file,
         "{}",
-        json!({"store": "product", "store_ordinal": 6,
+        json!({"store": "product", "store_ordinal": 7,
         "indexed": true, "label": "stop_notice", "tables": ["sessions", "operator_notices"]})
     )
     .unwrap();
-    assert_eq!(notice_trace_ordinal(&trace).unwrap(), 1);
+    assert_eq!(notice_trace_ordinal(&trace, STOP_NOTICE.0).unwrap(), 1);
+    assert_eq!(
+        notice_trace_ordinal(&trace, WAKE_PAUSE_NOTICE.0).unwrap(),
+        6
+    );
     writeln!(file).unwrap();
-    assert_eq!(notice_trace_ordinal(&trace).unwrap(), 6);
+    assert_eq!(notice_trace_ordinal(&trace, STOP_NOTICE.0).unwrap(), 7);
 }
 
 #[test]

@@ -498,7 +498,7 @@ impl ProductStore {
         if submission.is_some() && expected > 0 {
             lifecycle::admit_work(&transaction, &session.id)?;
         }
-        let (next, wrote_stop_notice) = commit_in_transaction(
+        let (next, notice_label) = commit_in_transaction(
             &transaction,
             session,
             expected,
@@ -538,7 +538,7 @@ impl ProductStore {
                 |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, bool>(1)?)),
             )
             .map_err(|error| write_error(error, "could not read operator metadata"))?;
-        crate::test_hooks::commit_session(transaction, wrote_stop_notice).map_err(|error| {
+        crate::test_hooks::commit_session(transaction, notice_label).map_err(|error| {
             write_error(error, "could not durably commit product session".to_owned())
         })?;
         session.store_revision = next;
@@ -1117,7 +1117,7 @@ fn commit_in_transaction(
     session: &SessionRecord,
     expected: u64,
     baseline: Option<&StoreBaseline>,
-) -> Result<(u64, bool), RecordStoreError> {
+) -> Result<(u64, Option<&'static str>), RecordStoreError> {
     // Validate before any identity claim or revision change.
     session.validate_for_store()?;
     let next = if expected == 0 {
@@ -1148,11 +1148,11 @@ fn commit_in_transaction(
     if moved(baseline.is_some_and(|b| b.pending_queue == session.pending_queue)) {
         sync_queue(tx, session)?;
     }
-    let wrote_stop_notice = views::write_notices(tx, session, expected == 0)?;
+    let notice_label = views::write_notices(tx, session, expected == 0)?;
     if moved(baseline.is_some_and(|b| b.prompt_history == session.prompt_history)) {
         sync_prompt_history(tx, session)?;
     }
-    Ok((next, wrote_stop_notice))
+    Ok((next, notice_label))
 }
 
 fn update_session(

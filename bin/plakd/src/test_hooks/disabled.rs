@@ -148,12 +148,14 @@ pub(crate) fn runner_ready_result(
     _result: &Result<(), plakous::runner::PlacementFailure>,
 ) {
 }
-pub(crate) const fn is_stop_notice(_row: &plakous_hosted::sessions::TranscriptRow) -> bool {
-    false
+pub(crate) const fn notice_trace_label(
+    _row: &plakous_hosted::sessions::TranscriptRow,
+) -> Option<&'static str> {
+    None
 }
 pub(crate) fn commit_session(
     transaction: rusqlite::Transaction<'_>,
-    _wrote_stop_notice: bool,
+    _notice_label: Option<&'static str>,
 ) -> rusqlite::Result<()> {
     transaction.commit()
 }
