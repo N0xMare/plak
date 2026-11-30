@@ -26,13 +26,16 @@ pub use execution::{
     ToolDispatchObserver, ToolDispatchObserverFuture, ToolDispatchPermit, ToolExecutionControl,
 };
 pub use report::{ToolDispatchReport, ToolDispatchState};
+#[cfg(not(target_arch = "wasm32"))]
+pub use scheduler::TokioToolTimer;
 pub use scheduler::{
-    TokioToolTimer, ToolRuntimeConfig, ToolScheduler, ToolSchedulerStatus, ToolTimer,
-    ToolTimerFuture,
+    ToolRuntimeConfig, ToolScheduler, ToolSchedulerStatus, ToolTimer, ToolTimerFuture,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use task::TokioToolTaskOwner;
 pub use task::{
-    TokioToolTaskOwner, ToolTask, ToolTaskDrain, ToolTaskFuture, ToolTaskHandle, ToolTaskJoin,
-    ToolTaskOwner, ToolTaskOwnerStatus, ToolTaskStatus,
+    ToolTask, ToolTaskDrain, ToolTaskFuture, ToolTaskHandle, ToolTaskJoin, ToolTaskOwner,
+    ToolTaskOwnerStatus, ToolTaskStatus,
 };
 
 pub(crate) use self::scheduler::resource_keys_conflict;
@@ -113,9 +116,67 @@ impl Default for RuntimeServices {
         Self {
             scheduler: default_scheduler(),
             config: ToolRuntimeConfig::default(),
-            timer: Arc::new(TokioToolTimer::new()),
-            tasks: Arc::new(TokioToolTaskOwner::new()),
+            timer: default_tool_timer(),
+            tasks: default_tool_tasks(),
         }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn default_tool_timer() -> Arc<dyn ToolTimer> {
+    Arc::new(TokioToolTimer::new())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn default_tool_tasks() -> Arc<dyn ToolTaskOwner> {
+    Arc::new(TokioToolTaskOwner::new())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn default_tool_timer() -> Arc<dyn ToolTimer> {
+    Arc::new(NoToolServices)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn default_tool_tasks() -> Arc<dyn ToolTaskOwner> {
+    Arc::new(NoToolServices)
+}
+
+#[cfg(target_arch = "wasm32")]
+struct NoToolServices;
+
+#[cfg(target_arch = "wasm32")]
+impl ToolTimer for NoToolServices {
+    fn sleep_until(&self, _: Instant) -> ToolTimerFuture {
+        // No admitted tool operation can wait on this timer.
+        Box::pin(std::future::pending())
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl ToolTaskOwner for NoToolServices {
+    fn spawn(&self, _: ToolTaskFuture) -> Result<ToolTaskHandle, ToolRuntimeError> {
+        Err(ToolDispatchError::new(
+            ToolRuntimeErrorKind::Execution,
+            "host has no tool task authority",
+        )
+        .into_portable())
+    }
+
+    fn status(&self) -> ToolTaskOwnerStatus {
+        ToolTaskOwnerStatus::default().with_closed(true)
+    }
+
+    fn request_abort_all(&self) -> usize {
+        0
+    }
+
+    fn drain(&self) -> ToolTaskDrain {
+        Box::pin(std::future::ready(self.status()))
+    }
+
+    fn shutdown(&self) -> ToolTaskDrain {
+        self.drain()
     }
 }
 
@@ -335,7 +396,7 @@ impl ToolRuntime {
             policy,
             scheduler,
             config,
-            Arc::new(TokioToolTimer::new()),
+            default_tool_timer(),
         )
     }
 
@@ -356,7 +417,7 @@ impl ToolRuntime {
             scheduler,
             config,
             timer,
-            Arc::new(TokioToolTaskOwner::new()),
+            default_tool_tasks(),
         )
     }
 

@@ -173,6 +173,7 @@ impl RunnerSessions {
     /// The sessions of a home-local runner, which starts each process in the
     /// context `process` resolves to when it is started.
     #[must_use]
+    #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::environment) fn with_local_process(
         mut self,
         process: Arc<HostProcessContext>,

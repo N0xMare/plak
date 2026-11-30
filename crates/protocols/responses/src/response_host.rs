@@ -506,7 +506,7 @@ impl ResponsesProviderError {
             return None;
         }
         let time = std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(seconds))?;
-        (time > std::time::SystemTime::now()).then_some(time)
+        (time > plakous_exchange::time::wall_now()?).then_some(time)
     }
 
     /// Provider-neutral usage-limit advice with an optional validated reset date.

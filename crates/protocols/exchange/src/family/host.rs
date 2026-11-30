@@ -2,8 +2,8 @@
 
 use std::{future::Future, time::Duration};
 
+use crate::time::FamilyInstant as Instant;
 use plakous_model::{CancellationToken, ModelRetry};
-use tokio::time::Instant;
 
 use crate::attempt::{PhysicalRequestLedger, TerminalFacts};
 
@@ -202,20 +202,20 @@ impl FamilyExchange {
                 tokio::select! {
                     biased;
                     () = cancellation.cancelled() => Reauthorization::Cancelled,
-                    () = tokio::time::sleep(delay) => Reauthorization::Send(None),
+                    () = crate::time::sleep(delay) => Reauthorization::Send(None),
                 }
             }
             RetryDelivery::DuringDelay => {
                 let discards = retry.output_discarded();
                 let resume = Instant::now() + delay;
                 let pause = async {
-                    let announced = tokio::time::timeout(
+                    let announced = crate::time::timeout(
                         delay.max(Duration::from_secs(1)),
                         hooks.announce_retry(retry),
                     )
                     .await
                     .is_ok_and(|sent| sent);
-                    tokio::time::sleep_until(resume).await;
+                    crate::time::sleep_until(resume).await;
                     if announced || !discards {
                         Reauthorization::Send(None)
                     } else {
@@ -235,7 +235,7 @@ impl FamilyExchange {
 
 pub(super) async fn wait_deadline(deadline: Option<Instant>) {
     match deadline {
-        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        Some(deadline) => crate::time::sleep_until(deadline).await,
         None => std::future::pending().await,
     }
 }

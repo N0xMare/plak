@@ -22,8 +22,12 @@
 pub mod attempt;
 pub mod catalog;
 pub mod family;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod lookup;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod side_request;
+#[doc(hidden)]
+pub mod time;
 
 use std::future::Future;
 use std::time::Duration;
@@ -31,10 +35,10 @@ use std::time::Duration;
 use crate::attempt::{
     FailurePoint, LongStreamReplayBudget, ProviderRefusal, ReplaySafety, TerminalFacts,
 };
+use family::ResponseBody;
 use futures_util::future::{Either, select};
 use plakous_http::{
-    CancellationToken as HttpCancellationToken, ErrorKind, Failure, Phase, ResponseBody,
-    TransmissionFact,
+    CancellationToken as HttpCancellationToken, ErrorKind, Failure, Phase, TransmissionFact,
 };
 use plakous_model::{
     CancellationToken, ModelNetworkFailure, ModelNetworkTransmission, ModelRetryCause,

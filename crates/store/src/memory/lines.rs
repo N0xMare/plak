@@ -302,6 +302,7 @@ pub(super) fn record(
     state: &mut StoreState,
     request: &RecordLineJobTerminals,
     now: plakous_agent::internal::LeaseInstant,
+    committed_at_ms: u64,
 ) -> Result<LineTerminalsReceipt, SessionStoreError> {
     let head = request.lease().session();
     let session = state
@@ -348,6 +349,7 @@ pub(super) fn record(
         })
         .collect::<Vec<_>>();
     let record = memory_feed::prepare(
+        committed_at_ms,
         &state.feeds,
         head.session_id(),
         head.branch_id(),

@@ -10,11 +10,14 @@
 //! lists. `ultra` is Codex-client-only and is not an API effort. `none` is
 //! an explicit effort; an omitted effort stays refused.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
 
+#[cfg(not(target_arch = "wasm32"))]
 use plakous_http::{Client, HeaderMap, HeaderName, HeaderValue, Origin, sensitive_header_value};
 use plakous_model::{ModelErrorKind, ReasoningEffort};
 use serde::Deserialize;
+#[cfg(not(target_arch = "wasm32"))]
 use serde_json::Value;
 
 use crate::{
@@ -23,6 +26,7 @@ use crate::{
 };
 
 /// Exact Models API path on the Platform origin.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const OPENAI_MODELS_PATH: &str = "/v1/models";
 /// Output limit the reviewed GPT-5.x and GPT-6 profiles are admitted under.
 pub(crate) const REVIEWED_OUTPUT_BOUND: u32 = 128_000;
@@ -30,7 +34,9 @@ pub(crate) const REVIEWED_OUTPUT_BOUND: u32 = 128_000;
 const BUNDLED_TABLE: &str = include_str!("api_models.json");
 const MAX_MODELS: usize = 2048;
 const MAX_ID_BYTES: usize = 128;
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+#[cfg(not(target_arch = "wasm32"))]
 const LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 const EFFORT_LADDER: &[(&str, ReasoningEffort)] = &[
     ("none", ReasoningEffort::None),
@@ -77,6 +83,7 @@ pub struct OpenAiListedModel {
 /// Returns a protocol error for malformed JSON, a missing id, or a duplicate id.
 /// An id that is not a safe token is skipped: fine-tune ids must not fail the
 /// whole list.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn parse_openai_models_page(body: &[u8]) -> Result<Vec<OpenAiListedModel>, OpenAiError> {
     let value: Value = serde_json::from_slice(body).map_err(|_| list_error("is not JSON"))?;
     let rows = value
@@ -138,6 +145,7 @@ fn table_error() -> OpenAiError {
     )
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn transport_error() -> OpenAiError {
     list_error("request failed")
 }
@@ -164,6 +172,7 @@ pub fn openai_api_key_fingerprint(
 /// # Errors
 /// Returns the credential, transport, status or parse failure; the caller
 /// keeps its cache or the bundled table.
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn list_openai_api_models(
     reference: &CredentialReference,
     source: &OpenAiKeySource,
@@ -199,6 +208,7 @@ async fn list_via(
     parse_openai_models_page(&body)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn platform_credential(
     reference: &CredentialReference,
     source: &OpenAiKeySource,
@@ -211,6 +221,7 @@ fn platform_credential(
         .map_err(|_| list_error("credential is unavailable"))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn get_models(
     client: &Client,
     origin: Origin,
@@ -239,6 +250,7 @@ async fn get_models(
     .map_err(|error| list_error(&error.to_string()))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn deadline_instant() -> Result<Instant, OpenAiError> {
     Instant::now()
         .checked_add(LIST_TIMEOUT)

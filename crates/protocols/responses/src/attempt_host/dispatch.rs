@@ -4,7 +4,7 @@ use plakous_exchange::family::{
     AuthorizedHead, BodyPull, Generation, GenerationTransport, RetryFailure, TransportRejection,
     pull_body, read_complete_error_body,
 };
-use plakous_http::Response;
+use plakous_exchange::{family::Response, time};
 
 use super::{
     Client, Digest, DigestDomain, FailurePoint, FamilyCoreError, HeaderName, HttpCancellationToken,
@@ -17,14 +17,15 @@ use super::{
     ResponsesObservation, ResponsesOutputItem, ResponsesPhysicalDispatchBinding,
     ResponsesPreflightFn, ResponsesPreflightRequest, ResponsesPreparedPhysicalRequest,
     ResponsesProjectError, ResponsesProviderError, ResponsesProviderErrorClass,
-    ResponsesProviderErrorPolicy, ResponsesProviderRequestBinding, ResponsesReplayProjection,
-    ResponsesResponse, ResponsesResponseLimits, ResponsesRevalidationRequest, ResponsesStorageMode,
-    ResponsesStreamDialectData, ResponsesStreamEventKind, ResponsesStreamLimits, RetryPolicy,
-    StatusCode, TERMINAL_RESPONSE_DIGEST_REVISION, monotonic_now, mpsc,
-    parse_provider_error_with_policy, physical_request_digest,
-    project_terminal_response_with_model_binding, provider_error_object, request_body_digest,
-    retry_after_seconds,
+    ResponsesProviderRequestBinding, ResponsesReplayProjection, ResponsesResponse,
+    ResponsesRevalidationRequest, ResponsesStorageMode, ResponsesStreamDialectData,
+    ResponsesStreamEventKind, ResponsesStreamLimits, RetryPolicy, StatusCode,
+    TERMINAL_RESPONSE_DIGEST_REVISION, monotonic_now, mpsc, parse_provider_error_with_policy,
+    physical_request_digest, project_terminal_response_with_model_binding, provider_error_object,
+    request_body_digest, retry_after_seconds,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use super::{ResponsesProviderErrorPolicy, ResponsesResponseLimits};
 
 pub(super) fn admit_attempt(attempt: &ResponsesAttempt) -> Result<(), FamilyCoreError> {
     attempt.core.mark_admitted()?;
@@ -602,7 +603,7 @@ where
     tokio::select! {
         biased;
         () = cancellation.cancelled() => Err(PreflightFailure::Cancelled),
-        () = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
+        () = time::sleep_until(time::from_model(deadline)) => {
             Err(PreflightFailure::Deadline)
         }
         result = future => result.map_err(PreflightFailure::Rejected),
@@ -1026,6 +1027,7 @@ fn wraps_upstream_overload(error: &ResponsesProviderError) -> bool {
 /// copy. Parsing uses the OpenAI-compatible policy: a body that does not
 /// parse, or any other 401, is not this overload.
 #[must_use]
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn body_wraps_upstream_overload(body: &[u8]) -> bool {
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(body) else {
         return false;

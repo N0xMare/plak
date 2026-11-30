@@ -68,11 +68,13 @@ pub(crate) use stream::{
 
 mod attempt_host;
 mod canonical_host;
+#[cfg(not(target_arch = "wasm32"))]
 mod images;
 mod model_host;
 mod project_host;
 mod request_host;
 mod response_host;
+#[cfg(not(target_arch = "wasm32"))]
 mod retrieval;
 mod stream_host;
 mod wire_accounting;
@@ -103,15 +105,18 @@ pub use canonical_host::{
     ResponsesHostedProgramContext, project_canonical_terminal,
     project_canonical_terminal_with_hosted_programs,
 };
+#[cfg(not(target_arch = "wasm32"))]
 pub use images::{
     RESPONSES_IMAGE_EXCHANGE_TIMEOUT, RESPONSES_IMAGE_MAX_IMAGE_BYTES,
     RESPONSES_IMAGE_MAX_RESPONSE_BYTES, ResponsesImageAuthorization, ResponsesImageEndpoint,
     ResponsesImageFlavor, ResponsesImageRequest, ResponsesImageSource, ResponsesImageTransport,
     decode_responses_image, run_responses_image,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use model_host::bind_reachability_probe;
 pub use model_host::{
     PreparedResponsesModelExecution, ResponsesModelBuildError, ResponsesModelErrorHook, api_key,
-    bind_reachability_probe, start_prepared_responses_model_call,
+    start_prepared_responses_model_call,
 };
 use plakous_auth::api_key::CredentialGenerationFingerprint;
 #[cfg(test)]
@@ -149,6 +154,7 @@ pub use response_host::{
     parse_provider_error_with_policy,
 };
 pub(crate) use response_host::{output_item_status, parse_unique_json_value};
+#[cfg(not(target_arch = "wasm32"))]
 pub use retrieval::{
     RESPONSES_RETRIEVAL_MAX_OUTPUT_TOKENS, RESPONSES_WEB_SEARCH_SOURCES_INCLUDE,
     RESPONSES_WEB_SEARCH_TOOL_TYPE, RESPONSES_X_SEARCH_TOOL_TYPE, ResponsesCredentialRefresh,

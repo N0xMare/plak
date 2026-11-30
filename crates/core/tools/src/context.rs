@@ -34,6 +34,20 @@ pub struct WorkspacePolicy {
 }
 
 impl WorkspacePolicy {
+    /// A logical root for a host that grants no workspace or tool authority.
+    #[cfg(target_arch = "wasm32")]
+    #[must_use]
+    pub fn without_workspace() -> Self {
+        let root = Arc::new(PathBuf::from("/"));
+        Self {
+            root: Arc::clone(&root),
+            cwd: root,
+            isolation: IsolationLevel::Host,
+            generation: Arc::new(AtomicU64::new(0)),
+            stamp_generation: false,
+        }
+    }
+
     /// Builds lexical policy from paths freshly resolved by their owning
     /// runner. No same-spelled host path is inspected.
     ///

@@ -1,9 +1,13 @@
 //! Explicit, caller-owned physical exchange observation without header access.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::panic::{AssertUnwindSafe, catch_unwind};
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 
-use crate::{ConnectionUse, ErrorKind, Failure, Phase, TransmissionFact};
+use crate::{ConnectionUse, Failure};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::{ErrorKind, Phase, TransmissionFact};
 
 /// Opt-in diagnostic observer. Receives body bytes only, never HTTP headers.
 ///
@@ -72,12 +76,14 @@ pub enum ExchangeTerminal {
 }
 
 #[derive(Default)]
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct Observation {
     sink: Option<Box<dyn ExchangeObservation>>,
     required: bool,
     failed: bool,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Observation {
     pub(crate) fn start(
         observer: Option<&Arc<dyn ExchangeObserver>>,
@@ -157,6 +163,7 @@ impl Observation {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for Observation {
     fn drop(&mut self) {
         self.finish(ExchangeTerminal::Abandoned);

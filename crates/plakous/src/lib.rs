@@ -391,6 +391,7 @@ pub mod agent {
 ///
 /// Re-exported from `plakous-prompts`, which owns the profiles and the base
 /// instructions they name.
+#[cfg(not(target_arch = "wasm32"))]
 pub mod profiles {
     pub use plakous_prompts::profiles::{claude, codex, grok, neutral_coding};
 }
@@ -400,6 +401,7 @@ pub mod profiles {
 /// Tool descriptions are not here: a tool's text travels with its pack
 /// in the harness layer. This module owns single-agent instruction assembly
 /// and bounded `AGENTS.md` and Agent Skills discovery (spec 01 §12).
+#[cfg(not(target_arch = "wasm32"))]
 pub mod prompts {
     pub use plakous_prompts::{
         bases, content_filter, identity, instructions, pins, plan, ptc, skills, vocabulary,
@@ -416,6 +418,7 @@ pub mod construction;
 /// Unsupported runner ends for official hosting (spec 01 §8.4): the runner
 /// service and its daemon, the host's link, and the wire protocol.
 #[doc(hidden)]
+#[cfg(not(target_arch = "wasm32"))]
 pub mod runner {
     pub use plakous_runner::*;
     pub use plakous_runner_protocol as protocol;
@@ -434,6 +437,7 @@ pub mod runner {
     feature = "gateway"
 ))]
 #[doc(hidden)]
+#[cfg(not(target_arch = "wasm32"))]
 pub mod custody;
 
 /// Unsupported credential gateway seam for official hosting (spec 01 §7.1,
@@ -470,6 +474,7 @@ mod openrouter_retrieval;
     feature = "codex",
     feature = "grok"
 ))]
+#[cfg(not(target_arch = "wasm32"))]
 mod responses_images;
 #[cfg(any(
     feature = "openai",
@@ -477,6 +482,7 @@ mod responses_images;
     feature = "codex",
     feature = "grok"
 ))]
+#[cfg(not(target_arch = "wasm32"))]
 mod responses_retrieval;
 #[cfg(any(
     feature = "anthropic",
@@ -487,12 +493,15 @@ mod responses_retrieval;
     feature = "openrouter",
     feature = "xai"
 ))]
+#[cfg(not(target_arch = "wasm32"))]
 mod retrieval_outcome;
 #[cfg(test)]
 mod test_model;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub mod application;
 pub mod runtime;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod subscriptions;
 
 /// Curated Anthropic integration configuration.
@@ -777,11 +786,15 @@ pub mod mcp;
 /// ```
 #[cfg(feature = "openai")]
 pub mod openai {
+    #[cfg(not(target_arch = "wasm32"))]
     pub use crate::responses_images::OpenAiImagePort;
     #[cfg(feature = "codex")]
     pub use crate::responses_retrieval::CodexRetrievalPort;
+    #[cfg(not(target_arch = "wasm32"))]
     pub use crate::responses_retrieval::OpenAiRetrievalPort;
     pub use plakous_openai::OPENAI_PLATFORM_MODEL_MANIFEST_REVIEW_DUE_AT_UNIX_SECONDS;
+    #[cfg(not(target_arch = "wasm32"))]
+    pub use plakous_openai::list_openai_api_models;
     pub use plakous_openai::{
         AccessMode as OpenAiAccessMode, ApiKey, AuthError as OpenAiAuthError,
         CodexSubscriptionRouteConfig, ConfigError as OpenAiConfigError, CredentialAuthorityId,
@@ -790,15 +803,21 @@ pub mod openai {
         OpenAiError, OpenAiKeyGeneration, OpenAiKeySource, OpenAiListedModel, OpenAiPlatformModel,
         OpenAiPlatformModelBuilder, OpenAiPlatformModelFacts, OpenAiRoute, OpenAiTarget,
         PlatformProjectPolicy, PlatformStoragePolicy, RetryClass as OpenAiRetryClass,
-        StaticOpenAiKeySource, accept_openai_listed_models, list_openai_api_models,
-        openai_api_bundled_listing, openai_api_key_fingerprint, openai_api_models,
-        static_openai_api_key_source,
+        StaticOpenAiKeySource, accept_openai_listed_models, openai_api_bundled_listing,
+        openai_api_key_fingerprint, openai_api_models, static_openai_api_key_source,
     };
     pub use plakous_openai::{CODEX_HOSTED_RETRIEVAL, OPENAI_API_HOSTED_RETRIEVAL};
+    #[cfg(not(target_arch = "wasm32"))]
     pub use plakous_openai::{
         CODEX_IMAGE_EDITS_PATH, CODEX_IMAGE_GENERATIONS_PATH, CODEX_IMAGE_MODEL,
         OPENAI_IMAGE_MODEL, OpenAiImages,
     };
+    #[cfg(target_arch = "wasm32")]
+    pub use plakous_openai::{
+        OPENAI_RESPONSES_ADAPTER_REVISION, OpenAiPlatformBuildError,
+        OpenAiPlatformConfigurationAuthority,
+    };
+    #[cfg(not(target_arch = "wasm32"))]
     pub use plakous_openai::{OpenAiRetrieval, lowest_responses_effort};
 
     #[cfg(feature = "codex")]
@@ -1382,6 +1401,7 @@ pub mod openrouter {
 /// );
 /// ```
 pub mod tools {
+    #[cfg(not(target_arch = "wasm32"))]
     pub use plakous_compose::{
         CellDescriptor, CodexMinimalLocalCodeModeDescriptorV1, CodexMinimalLocalCodeModeV1,
         CodexNativeLocalCodeModeDescriptorV1, CodexNativeLocalCodeModeV1, CodingPresentationExt,
@@ -1392,17 +1412,22 @@ pub mod tools {
         standard_coding_packs, standard_coding_packs_in_memory, standard_coding_packs_with_files,
         validate_process_presentation_candidate_v2,
     };
+    #[cfg(not(target_arch = "wasm32"))]
     pub use plakous_tool_files::{
         FilesToolPack, InMemoryPlanState, PlanItem, PlanItemStatus, PlanReplacement, PlanSnapshot,
         PlanState, PlanStateFuture, PlanToolPack, SearchToolPack, plan_restoration_note,
     };
+    #[cfg(not(target_arch = "wasm32"))]
     pub use plakous_tool_process::{
         PROCESS_PROJECTION_FAMILY, ProcessPackConfig, ProcessSessionTools, ProcessToolPack,
         ProcessToolProjectionKind,
     };
+    #[cfg(unix)]
+    pub use plakous_tools::HostExecutionBackend;
 
     /// Hosted retrieval: the neutral port a route implements and the local
     /// wrapper tools that call it, one isolated side request per call.
+    #[cfg(not(target_arch = "wasm32"))]
     pub mod web {
         /// The Plak-run `fetch_url` tool, selected independently of providers.
         #[cfg(feature = "web-fetch")]
@@ -1472,26 +1497,26 @@ pub mod tools {
         ExecutionEnvironmentDescriptor, ExecutionEnvironmentError, ExecutionEnvironmentErrorKind,
         ExecutionEnvironmentLimits, ExecutionEnvironmentScope, ExecutionWorkspace,
         FilesystemContainment, FrozenToolExposureDescriptor, FrozenToolRegistry,
-        FrozenToolRegistryDescriptor, HostExecutionBackend, HostPathFormat, HostProcessOptions,
-        IsolationLevel, JobConfig, JobHost, JobHostCapacity, JobOutputRoot, JobOwner, JobStatus,
-        JobStopReason, JobView, JoinedProcessCommand, JoinedProcessInputDisposition,
-        JoinedProcessSessionId, JoinedProcessSessions, JoinedProcessShellProfile,
-        JoinedProcessStartRequest, JoinedProcessStatus, JoinedProcessTerminalMode,
-        JoinedSessionsPort, LineOwner, LiteralProcessIntent, LiteralProcessRequest,
-        LiteralProcessResult, LocalJobHost, LocalWorkspaceProbe, MAX_MCP_SERVER_NAME_BYTES,
-        McpServerName, MenuBinding, MenuEntry, MenuOperation, MenuOrdinal, MenuOutput, MenuShape,
-        NamespaceClash, NamespaceClashReason, NamespacePresentation, NetworkContainment,
-        OperationClass, OperationContext, PROCESS_OBSERVATION_BYTES,
-        PROCESS_SESSION_CAPABILITY_NAME, PROCESS_TOOL_PROJECTION_REVISION,
-        PRODUCT_JAVASCRIPT_DRIVER_MARKER_EXECUTOR_ID_V1, PRODUCT_JAVASCRIPT_RUN_NAME_V1,
-        PRODUCT_JAVASCRIPT_WAIT_NAME_V1, PYTHON_PTC_DRIVER_MARKER_EXECUTOR_ID_V1,
-        PYTHON_PTC_RUN_NAME_V1, PYTHON_PTC_WAIT_NAME_V1, PassthroughPack, PlanStateIdentity,
-        PreparedLiteralProcess, PresentationProvider, PresentationRoute, PresentationRouteTuple,
-        PresentationRoutes, ProbeError, ProcessContainment, ProjectionCandidateAdmission,
-        PromptContribution, PromptDigest, PromptPin, ProviderModelProjectionIdentityV2,
-        ReadOnlyToolPolicy, RecordedLiteralProcess, RegisteredToolId, RegisteredToolIdentity,
-        RepositoryMatchCase, RepositoryQuery, RepositoryQueryLimits, RepositoryQueryMatch,
-        RepositoryQueryResult, RepositoryQueryStopReason, RunnerId, SafeErrorMessage, SchemaLimits,
+        FrozenToolRegistryDescriptor, HostPathFormat, HostProcessOptions, IsolationLevel,
+        JobConfig, JobHost, JobHostCapacity, JobOutputRoot, JobOwner, JobStatus, JobStopReason,
+        JobView, JoinedProcessCommand, JoinedProcessInputDisposition, JoinedProcessSessionId,
+        JoinedProcessSessions, JoinedProcessShellProfile, JoinedProcessStartRequest,
+        JoinedProcessStatus, JoinedProcessTerminalMode, JoinedSessionsPort, LineOwner,
+        LiteralProcessIntent, LiteralProcessRequest, LiteralProcessResult, LocalJobHost,
+        LocalWorkspaceProbe, MAX_MCP_SERVER_NAME_BYTES, McpServerName, MenuBinding, MenuEntry,
+        MenuOperation, MenuOrdinal, MenuOutput, MenuShape, NamespaceClash, NamespaceClashReason,
+        NamespacePresentation, NetworkContainment, OperationClass, OperationContext,
+        PROCESS_OBSERVATION_BYTES, PROCESS_SESSION_CAPABILITY_NAME,
+        PROCESS_TOOL_PROJECTION_REVISION, PRODUCT_JAVASCRIPT_DRIVER_MARKER_EXECUTOR_ID_V1,
+        PRODUCT_JAVASCRIPT_RUN_NAME_V1, PRODUCT_JAVASCRIPT_WAIT_NAME_V1,
+        PYTHON_PTC_DRIVER_MARKER_EXECUTOR_ID_V1, PYTHON_PTC_RUN_NAME_V1, PYTHON_PTC_WAIT_NAME_V1,
+        PassthroughPack, PlanStateIdentity, PreparedLiteralProcess, PresentationProvider,
+        PresentationRoute, PresentationRouteTuple, PresentationRoutes, ProbeError,
+        ProcessContainment, ProjectionCandidateAdmission, PromptContribution, PromptDigest,
+        PromptPin, ProviderModelProjectionIdentityV2, ReadOnlyToolPolicy, RecordedLiteralProcess,
+        RegisteredToolId, RegisteredToolIdentity, RepositoryMatchCase, RepositoryQuery,
+        RepositoryQueryLimits, RepositoryQueryMatch, RepositoryQueryResult,
+        RepositoryQueryStopReason, RunnerId, SafeErrorMessage, SchemaLimits,
         SemanticToolRegistration, ToolBindingError, ToolContext, ToolDescriptorError, ToolExecutor,
         ToolExecutorBindingIdentity, ToolExecutorBindings, ToolExecutorBindingsBuilder,
         ToolExecutorId, ToolExposure, ToolExposureBinding, ToolExposureMap, ToolFuture,

@@ -137,6 +137,10 @@ impl JoinedProcessSessions {
     /// Marks consumed jobs' files and runs the retention sweep on the blocking
     /// pool when a runtime is present (inline otherwise), never under the
     /// outputs lock; the lock is retaken only to forget deleted files.
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn release_job_outputs(&self, _: Vec<u32>) {}
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn release_job_outputs(&self, numbers: Vec<u32>) {
         if numbers.is_empty() {
             return;

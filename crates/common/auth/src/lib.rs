@@ -27,6 +27,7 @@ pub mod custody;
 mod jwt_crypto;
 #[doc(hidden)]
 pub mod native_auth;
+#[cfg(not(target_arch = "wasm32"))]
 mod private_store;
 #[cfg(unix)]
 #[doc(hidden)]
@@ -53,6 +54,7 @@ pub mod subscription_limit;
 pub use binding::*;
 pub use compatibility::CompatibilityDrift;
 pub use credential::*;
+#[cfg(not(target_arch = "wasm32"))]
 pub use private_store::*;
 pub use secret::*;
 pub use single_flight::*;

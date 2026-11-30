@@ -33,6 +33,10 @@ install-checks:
 steps GROUPS:
     tools/gate/dev-check.sh --steps {{quote(GROUPS)}}
 
+[doc("opt-in offline wasm Worker memory-session smoke")]
+wasm-worker:
+    sh examples/wasm-worker/tests/smoke.sh
+
 [doc("compatibility no-op (placement ceilings retired)")]
 tighten-ceilings:
     python3 tools/gate/check_workspace.py --tighten-ceilings

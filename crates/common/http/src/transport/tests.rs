@@ -173,6 +173,7 @@ async fn stalled_and_absolute_write_failures_keep_phase_and_transmission() {
 }
 
 use super::response_wait_deadline;
+use crate::STREAMING_IDLE_TIMEOUT;
 
 fn expired_response_deadline(
     last_write_progress: Instant,
@@ -431,9 +432,9 @@ fn one_shot_http1_client_pins_alpn_without_fallback() -> Result<(), super::Confi
 fn streaming_inference_limits_wait_the_idle_bound_not_the_rest_stall() {
     let limits = Limits::for_streaming_inference();
     let defaults = Limits::default();
-    assert_eq!(limits.response_head_timeout, super::STREAMING_IDLE_TIMEOUT);
-    assert_eq!(limits.response_body_timeout, super::STREAMING_IDLE_TIMEOUT);
-    assert_eq!(super::STREAMING_IDLE_TIMEOUT, Duration::from_secs(180));
+    assert_eq!(limits.response_head_timeout, STREAMING_IDLE_TIMEOUT);
+    assert_eq!(limits.response_body_timeout, STREAMING_IDLE_TIMEOUT);
+    assert_eq!(STREAMING_IDLE_TIMEOUT, Duration::from_secs(180));
     assert_eq!(limits.connect_timeout, defaults.connect_timeout);
     assert_eq!(limits.tls_timeout, defaults.tls_timeout);
     assert_eq!(
@@ -455,7 +456,7 @@ fn with_limits_keeps_tls_and_policy_and_recomputes_identity() -> Result<(), supe
     );
     assert_eq!(
         rebuilt.limits().response_body_timeout,
-        super::STREAMING_IDLE_TIMEOUT
+        STREAMING_IDLE_TIMEOUT
     );
     assert_ne!(rebuilt.behavior_identity(), client.behavior_identity());
     let same = client.with_limits(defaults)?;

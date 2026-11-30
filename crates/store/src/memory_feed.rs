@@ -105,6 +105,7 @@ pub(crate) struct PendingRecord {
 /// Encodes the next record of `session_id`, refusing one above the record
 /// bound before anything is published.
 pub(crate) fn prepare(
+    committed_at_ms: u64,
     feeds: &BTreeMap<SessionId, SessionFeed>,
     session_id: SessionId,
     branch_id: BranchId,
@@ -112,6 +113,7 @@ pub(crate) fn prepare(
     facts: &[FeedFact],
 ) -> Result<PendingRecord, SessionStoreError> {
     prepare_after(
+        committed_at_ms,
         feed_tail(feeds, session_id),
         session_id,
         branch_id,
@@ -129,6 +131,7 @@ fn feed_tail(feeds: &BTreeMap<SessionId, SessionFeed>, session_id: SessionId) ->
 /// Prepares several changes as one batch without appending any: a later change for the same
 /// session takes the sequence after the earlier one, so the caller can append all or none.
 pub(crate) fn prepare_changes(
+    unix_ms: &dyn Fn() -> u64,
     feeds: &BTreeMap<SessionId, SessionFeed>,
     changes: Vec<(SessionRef, FeedChange)>,
 ) -> Result<Vec<PendingRecord>, SessionStoreError> {
@@ -139,7 +142,14 @@ pub(crate) fn prepare_changes(
         let tail = *tails
             .entry(session_id)
             .or_insert_with(|| feed_tail(feeds, session_id));
-        let record = prepare_after(tail, session_id, session.branch_id(), change, &[])?;
+        let record = prepare_after(
+            unix_ms(),
+            tail,
+            session_id,
+            session.branch_id(),
+            change,
+            &[],
+        )?;
         tails.insert(session_id, record.seq());
         pending.push(record);
     }
@@ -147,6 +157,7 @@ pub(crate) fn prepare_changes(
 }
 
 fn prepare_after(
+    committed_at_ms: u64,
     tail: FeedSeq,
     session_id: SessionId,
     branch_id: BranchId,
@@ -161,7 +172,7 @@ fn prepare_after(
             session_id,
             seq,
             branch_id,
-            committed_at_ms: wall_clock_ms(),
+            committed_at_ms,
             change,
         },
         facts.to_vec(),
@@ -192,11 +203,13 @@ pub(crate) fn encode(record: &FeedRecord) -> Result<Vec<u8>, SessionStoreError> 
 
 /// [`prepare`] for a store-originated change, which carries no facts.
 pub(crate) fn prepare_change(
+    committed_at_ms: u64,
     feeds: &BTreeMap<SessionId, SessionFeed>,
     session: SessionRef,
     change: FeedChange,
 ) -> Result<PendingRecord, SessionStoreError> {
     prepare(
+        committed_at_ms,
         feeds,
         session.session_id(),
         session.branch_id(),

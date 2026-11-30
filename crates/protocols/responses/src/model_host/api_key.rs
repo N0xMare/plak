@@ -3,8 +3,9 @@
 //! The skeleton never reads a bearer and never selects an origin. Each route
 //! passes its own label, revisions, replay kinds, authorization header and extras.
 
+use plakous_exchange::time::Instant;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use plakous_auth::api_key::CredentialGenerationFingerprint;
 use plakous_http::{

@@ -2,10 +2,13 @@ use super::{
     Arc, CapacityRule, Clock, ConfigError, CredentialReference, EndpointOrigin,
     ModelAdapterProfileId, OPENAI_PLATFORM_ORIGIN, OPENAI_RESPONSES_ADAPTER_REVISION,
     OpenAiKeySource, OpenAiPlatformConfigurationAuthority, OpenAiPlatformModelBuilder,
-    OpenAiPlatformModelFacts, OpenAiPlatformResolveError, OpenAiPlatformRouteConfig, OpenAiTarget,
-    PlatformStoragePolicy, ResolvedModelDescriptor, SelectedProviderConfiguration,
-    StandardOpenAiHttpConfig, SystemClock, admit_reviewed_platform_model,
+    OpenAiPlatformModelFacts, OpenAiPlatformRouteConfig, OpenAiTarget, PlatformStoragePolicy,
+    ResolvedModelDescriptor, SelectedProviderConfiguration, StandardOpenAiHttpConfig, SystemClock,
+    admit_reviewed_platform_model,
 };
+
+#[cfg(not(target_arch = "wasm32"))]
+use crate::OpenAiPlatformResolveError;
 
 impl OpenAiPlatformModelBuilder {
     /// Captures exact official-Platform facts before constructing an executor.
@@ -141,6 +144,7 @@ impl OpenAiPlatformModelBuilder {
     }
 
     /// Constructs exact production Platform execution with the selected behavior.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn resolve(
         self,
         selected: SelectedProviderConfiguration,

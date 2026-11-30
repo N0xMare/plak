@@ -672,7 +672,28 @@ impl AgentBuilder {
 
     /// The executor this builder's agent runs on.
     pub(crate) fn executor(&self) -> Result<crate::executor::Executor, AgentError> {
+        #[cfg(target_arch = "wasm32")]
+        if !self.tools.is_empty()
+            || self.local_composition.is_some()
+            || self.job_host.is_some()
+            || self.runner_backend.is_some()
+            || self.local_daemon.is_some()
+            || !self
+                .provider_configuration
+                .effective()
+                .behavior()
+                .hosted_tools
+                .is_empty()
+        {
+            return Err(AgentError::new(
+                AgentErrorKind::InvalidInput,
+                "this host supports text sessions without tools only",
+            ));
+        }
         match &self.runtime {
+            #[cfg(target_arch = "wasm32")]
+            Some(executor) => Ok(executor.clone().with_clock(self.clock.clone())),
+            #[cfg(not(target_arch = "wasm32"))]
             Some(executor) => Ok(executor.clone()),
             None => crate::executor::Executor::native().ok_or_else(|| {
                 AgentError::new(
@@ -1319,10 +1340,12 @@ fn attach_job_environment(
         builder.job_config,
         builder.runner_backend.as_ref(),
     )?;
+    #[cfg(not(target_arch = "wasm32"))]
     let environment = match &builder.runner_runtime {
         Some(runtime) => environment.with_runner_runtime(runtime.clone()),
         None => environment,
     };
+    #[cfg(not(target_arch = "wasm32"))]
     let environment = match &builder.local_daemon {
         Some(daemon) => daemon
             .attach(environment)
@@ -1344,12 +1367,16 @@ fn attach_job_environment(
     let inspection = bootstrap.is_some_and(|bootstrap| bootstrap.inspection);
     // Verification has no process custody. In particular, a paired runner's
     // qualification link permits neither job reads nor job-watch streams.
+    #[cfg(target_arch = "wasm32")]
+    let fresh_sessions = plakous_tools::internal::inspection_process_sessions(&environment);
+    #[cfg(not(target_arch = "wasm32"))]
     let fresh_sessions = if inspection {
         plakous_tools::internal::inspection_process_sessions(&environment)
     } else {
         environment.joined_process_sessions()
-    }
-    .map_err(|error| AgentError::from_tool(&plakous_tools::backend_runtime_error(error)))?;
+    };
+    let fresh_sessions = fresh_sessions
+        .map_err(|error| AgentError::from_tool(&plakous_tools::backend_runtime_error(error)))?;
     // A session on another runner holds the runner port: its processes and
     // job events are that runner's.
     let fresh = if builder.runner_backend.is_some() || builder.local_daemon.is_some() {

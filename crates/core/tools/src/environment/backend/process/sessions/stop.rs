@@ -332,6 +332,16 @@ impl JoinedProcessSessions {
     /// Returns the first join failure after attempting every active session.
     /// A worker panic is resumed after the others have been joined; it is not
     /// a retryable `CleanupUnresolved`.
+    #[cfg(target_arch = "wasm32")]
+    pub fn join_all(&self) -> Result<(), ExecutionBackendError> {
+        if self.is_drained() {
+            Ok(())
+        } else {
+            Err(cleanup_unresolved_error())
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn join_all(&self) -> Result<(), ExecutionBackendError> {
         if let Some(arm) = self.runner_arm() {
             let stopped = arm.stop_foreground();
@@ -385,6 +395,7 @@ impl JoinedProcessSessions {
         failure.map_or(Ok(()), Err)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn terminate_until(
         &self,
         id: JoinedProcessSessionId,

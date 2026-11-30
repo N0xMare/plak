@@ -12,7 +12,9 @@ use crate::{
     SteeringStatus, SubscriptionLimits, TurnCommand, UsageAggregationError, ViewError,
 };
 use plakous_model::{Digest, DigestDomain, ModelResponse, RunId, ValidatedRequestPlan};
-use plakous_tools::internal::runner::{RunnerBackend, runner_environment};
+use plakous_tools::internal::runner::RunnerBackend;
+#[cfg(not(target_arch = "wasm32"))]
+use plakous_tools::internal::runner::runner_environment;
 use plakous_tools::{
     EffectAuthorizationGrantSource, ExecutionEnvironment, ExecutionEnvironmentConfig,
     ExecutionEnvironmentScope, WorkspacePolicy,
@@ -46,7 +48,13 @@ pub(super) fn run_environment(
         )
     })?;
     let scope = ExecutionEnvironmentScope::Run(run_id);
-    match runner {
+    #[cfg(target_arch = "wasm32")]
+    let result = {
+        let _ = (workspace, host_process_options, runner);
+        ExecutionEnvironment::without_tools(scope, config)
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let result = match runner {
         Some(backend) => runner_environment(
             scope,
             workspace.root(),
@@ -60,8 +68,8 @@ pub(super) fn run_environment(
             config,
             host_process_options,
         ),
-    }
-    .map_err(|_| {
+    };
+    result.map_err(|_| {
         AgentError::new(
             AgentErrorKind::InvalidInput,
             "execution environment could not be initialized",

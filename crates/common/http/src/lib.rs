@@ -1,8 +1,8 @@
 //! Provider-blind, bounded HTTP transport and SSE framing.
 //!
-//! Each [`Client::execute`] call submits exactly one HTTP request to an HTTPS
-//! origin or a plain-HTTP loopback origin ([`Origin::loopback_http`]), on a fresh
-//! DNS/TCP/TLS connection or, for a [`Client::pooled`] client, on an idle one
+//! On native targets, each `Client::execute` call submits exactly one HTTP request to an HTTPS
+//! origin or a plain-HTTP loopback origin (`Origin::loopback_http`), on a fresh
+//! DNS/TCP/TLS connection or, for a `Client::pooled` client, on an idle one
 //! a clean earlier exchange left. The crate deliberately has no redirect,
 //! proxy, decompression, retry, authentication, provider, model, or JSON
 //! semantics; the one exception is that a reused connection that fails before
@@ -14,21 +14,29 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(not(target_arch = "wasm32"))]
 mod address;
 mod control;
+#[cfg(not(target_arch = "wasm32"))]
 mod custodied;
 mod error;
 #[cfg(any(feature = "gateway-client", feature = "gateway-server"))]
+#[cfg(not(target_arch = "wasm32"))]
 mod gateway_wire;
+mod limits;
 mod observation;
 #[cfg(feature = "gateway-client")]
+#[cfg(not(target_arch = "wasm32"))]
 pub mod relay;
 #[cfg(feature = "gateway-server")]
+#[cfg(not(target_arch = "wasm32"))]
 pub mod relay_server;
 mod request;
+#[cfg(not(target_arch = "wasm32"))]
 mod route_transport;
 mod sensitive;
 pub mod sse;
+#[cfg(not(target_arch = "wasm32"))]
 mod transport;
 
 /// Whether provider advice forbids replay; `true` never grants permission.
@@ -42,6 +50,7 @@ pub fn retry_disabled(headers: &Headers) -> bool {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use address::AddressPolicy;
 pub use bytes::Bytes;
 pub use control::{CancellationToken, ExchangeControl};
@@ -50,18 +59,21 @@ pub use error::{
     RequestError, TlsCause, TransmissionFact, WireProtocol,
 };
 pub use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Version};
+pub use limits::{Limits, STREAMING_IDLE_TIMEOUT};
 pub use observation::{ExchangeObservation, ExchangeObserver, ExchangeTerminal};
 pub use request::{Headers, Origin, Request};
+#[cfg(not(target_arch = "wasm32"))]
 pub use route_transport::RouteTransport;
 pub use sensitive::{SensitiveBytes, sensitive_header_value};
 pub use sse::{SseDecoder, SseError, SseLimits, SseMessage};
 #[cfg(feature = "fault-injection")]
+#[cfg(not(target_arch = "wasm32"))]
 pub use transport::fault::{
     FAULTS_ENV, FaultHop, FaultPlacement, FaultPlan, FaultSpecError, PLAK_TEST_GATEWAY,
 };
+#[cfg(not(target_arch = "wasm32"))]
 pub use transport::{
-    Client, Limits, Response, ResponseBody, STREAMING_IDLE_TIMEOUT, TlsConfigIdentity,
-    TransportBehaviorIdentity, TransportPolicy,
+    Client, Response, ResponseBody, TlsConfigIdentity, TransportBehaviorIdentity, TransportPolicy,
 };
 
 #[cfg(test)]

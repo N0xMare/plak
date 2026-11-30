@@ -225,6 +225,7 @@ impl MemoryStoreLimits {
 pub struct MemorySessionStore {
     state: Arc<Mutex<StoreState>>,
     clock: Arc<dyn LeaseClock>,
+    wall_clock: Arc<dyn Fn() -> u64 + Send + Sync>,
     domain: LeaseDomain,
     limits: MemoryStoreLimits,
 }
@@ -246,10 +247,23 @@ impl MemorySessionStore {
         limits: MemoryStoreLimits,
         clock: Arc<dyn LeaseClock>,
     ) -> Result<Self, SessionStoreError> {
+        Self::with_clocks(limits, clock, memory_feed::wall_clock_ms)
+    }
+
+    /// Creates an empty store with a fixed lease domain and independent UTC stamps.
+    ///
+    /// # Errors
+    /// Returns the injected lease clock's initialization error.
+    pub fn with_clocks(
+        limits: MemoryStoreLimits,
+        clock: Arc<dyn LeaseClock>,
+        unix_ms: impl Fn() -> u64 + Send + Sync + 'static,
+    ) -> Result<Self, SessionStoreError> {
         let domain = clock.now()?.domain();
         Ok(Self {
             state: Arc::new(Mutex::new(StoreState::default())),
             clock,
+            wall_clock: Arc::new(unix_ms),
             domain,
             limits,
         })
@@ -338,6 +352,7 @@ impl MemorySessionStore {
             candidate.checkpoint.checkpoint_commit_identity(),
         );
         let record = memory_feed::prepare(
+            (self.wall_clock)(),
             &state.feeds,
             request.session().session_id(),
             request.session().branch_id(),
@@ -516,7 +531,12 @@ impl MemorySessionStore {
             head,
             fence: lease.fence().get(),
         };
-        let record = memory_feed::prepare_change(&state.feeds, lease.session(), change)?;
+        let record = memory_feed::prepare_change(
+            (self.wall_clock)(),
+            &state.feeds,
+            lease.session(),
+            change,
+        )?;
         let branch = mutable_branch(state, lease.session())?;
         branch.active_lease = None;
         branch.previous_renewal = None;
@@ -553,7 +573,8 @@ impl MemorySessionStore {
             ));
             releasing.push(lease);
         }
-        let records = memory_feed::prepare_changes(&state.feeds, changes)?;
+        let records =
+            memory_feed::prepare_changes(self.wall_clock.as_ref(), &state.feeds, changes)?;
         for lease in releasing {
             let branch = mutable_branch(state, lease.session())?;
             branch.active_lease = None;
@@ -626,6 +647,7 @@ impl MemorySessionStore {
             candidate.checkpoint.checkpoint_commit_identity(),
         );
         let record = memory_feed::prepare(
+            (self.wall_clock)(),
             &state.feeds,
             request.expected().session().session_id(),
             request.expected().session().branch_id(),
@@ -743,7 +765,8 @@ impl MemorySessionStore {
             head: head.checkpoint().checkpoint_id(),
             horizon: horizon_revision,
         };
-        let record = memory_feed::prepare_change(&state.feeds, selector, change)?;
+        let record =
+            memory_feed::prepare_change((self.wall_clock)(), &state.feeds, selector, change)?;
         memory_feed::append(&mut state.feeds, record);
         state.commits.retain(|_, committed| {
             let receipt = committed.receipt();
@@ -885,6 +908,7 @@ impl MemorySessionStore {
         );
         let source = request.source();
         let record = memory_feed::prepare(
+            (self.wall_clock)(),
             &state.feeds,
             target.session_id(),
             target.branch_id(),
@@ -1051,6 +1075,7 @@ impl MemorySessionStore {
         );
         let receipt = ArchiveReceipt::from_store(request, previous, archived);
         let record = memory_feed::prepare_change(
+            (self.wall_clock)(),
             &state.feeds,
             SessionRef::new(previous.session_id(), previous.initial_branch()),
             FeedChange::Archived { revision },
@@ -1375,7 +1400,7 @@ impl SessionStore for MemorySessionStore {
             let now = self.lease_now()?;
             let mut state = self.lock()?;
             require_open(&state)?;
-            let receipt = lines::record(&mut state, &request, now)?;
+            let receipt = lines::record(&mut state, &request, now, (self.wall_clock)())?;
             drop(state);
             self.trim_feed(request.lease().session().session_id());
             Ok(receipt)

@@ -1,18 +1,18 @@
 //! One-exchange HTTP/SSE host for one protocol family.
 
+use crate::time::FamilyInstant as Instant;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
-use tokio::time::Instant;
 
 use crate::attempt::{ExchangeBreak, FailurePoint, PhysicalRequestOutcome};
 use crate::{cancellable, read_bounded_body, retry_phase, time_until};
 use plakous_http::{
-    CancellationToken as HttpCancellationToken, Client, Failure as HttpFailure, Origin,
-    Request as HttpRequest, Response, ResponseBody, StatusCode,
+    CancellationToken as HttpCancellationToken, Failure as HttpFailure, Origin,
+    Request as HttpRequest, StatusCode,
 };
 use plakous_model::ModelRetryDeclineReason as Decline;
 use plakous_model::{
@@ -22,10 +22,10 @@ use plakous_model::{
 use tower_service::Service;
 
 use super::{
-    FamilyAttempt, FamilyAttemptError, FamilyAttemptProtocolError, FamilyAttemptResponse,
+    Client, FamilyAttempt, FamilyAttemptError, FamilyAttemptProtocolError, FamilyAttemptResponse,
     FamilyExchange, FamilyExchangeHooks, FamilyOperationBinding, FamilyWire, Generation,
-    GenerationEnd, GenerationTransport, Reauthorization, RetryDelivery, RetryFailure,
-    TransportRejection, transport_fault,
+    GenerationEnd, GenerationTransport, Reauthorization, Response, ResponseBody, RetryDelivery,
+    RetryFailure, TransportRejection, transport_fault,
 };
 
 /// Credential-free, exact input to one family HTTP operation.
@@ -369,7 +369,7 @@ impl<W: FamilyWire, H: FamilyHttpHooks<W>> FamilyExchangeHooks for HttpGeneratio
         tokio::select! {
             biased;
             () = cancellation.cancelled() => Reauthorization::Cancelled,
-            () = tokio::time::sleep(bound) => Reauthorization::End,
+            () = crate::time::sleep(bound) => Reauthorization::End,
             result = hook(&service.hooks) => match result {
                 Ok(refreshed) if !cancellation.is_cancelled() => {
                     service.hooks = refreshed;

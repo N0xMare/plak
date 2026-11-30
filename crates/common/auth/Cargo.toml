@@ -24,7 +24,6 @@ ring = { workspace = true, optional = true }
 plakous-gateway-protocol = { workspace = true, optional = true }
 plakous-http = { workspace = true, optional = true }
 plakous-model.workspace = true
-rustix = { workspace = true, features = ["fs", "process"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
@@ -40,6 +39,9 @@ tokio = { workspace = true, optional = true, features = [
 secrecy.workspace = true
 url.workspace = true
 zeroize.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rustix = { workspace = true, features = ["fs", "process"] }
 
 [features]
 # external-compat removed from product path (owner lock 2026-08-04):

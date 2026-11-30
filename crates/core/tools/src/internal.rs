@@ -751,6 +751,18 @@ pub fn visual_read(environment: &ExecutionEnvironment) -> Option<&VisualReadSess
 ///
 /// Cancellation returns `Cancelled` at once and drops the handle: the work
 /// already on the pool runs to completion and its result is discarded.
+#[cfg(target_arch = "wasm32")]
+pub async fn join_blocking<T: Send + 'static>(
+    _: &CancellationToken,
+    _: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, ToolRuntimeError> {
+    Err(ToolRuntimeError::new(
+        ToolRuntimeErrorKind::Execution,
+        "host has no blocking tool authority",
+    ))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn join_blocking<T: Send + 'static>(
     cancellation: &CancellationToken,
     work: impl FnOnce() -> T + Send + 'static,

@@ -34,6 +34,67 @@ impl SessionBackend {
         (self.store, self.durability, self.drivers)
     }
 
+    /// Creates a bounded heap-only backend using a construction-bound lease
+    /// timeline and the supplied UTC clock. Its lease domain dies with the store.
+    ///
+    /// # Errors
+    /// Returns a typed storage failure if secure domain entropy is unavailable.
+    #[cfg(target_arch = "wasm32")]
+    pub fn memory_with_clocks(
+        runtime: Arc<dyn plakous_model::Runtime + Send + Sync>,
+        clock: Arc<dyn plakous_model::Clock>,
+    ) -> Result<Self, AgentSessionsError> {
+        use plakous_agent::internal::{LeaseClock, LeaseDomain, LeaseInstant, SessionStoreError};
+        struct MemoryClock {
+            runtime: Arc<dyn plakous_model::Runtime + Send + Sync>,
+            domain: LeaseDomain,
+        }
+        impl LeaseClock for MemoryClock {
+            fn now(&self) -> Result<LeaseInstant, SessionStoreError> {
+                let now = self.runtime.now();
+                LeaseInstant::new(self.domain, now.as_secs(), now.subsec_nanos())
+            }
+        }
+        let mut epoch = [0; 16];
+        getrandom::fill(&mut epoch)
+            .map_err(|_| store_error(SessionStoreError::BackendUnavailable))?;
+        let lease_clock = Arc::new(MemoryClock {
+            runtime,
+            domain: LeaseDomain::new(epoch, [0; 32]),
+        });
+        use std::num::NonZeroUsize;
+        const fn bound(value: usize) -> NonZeroUsize {
+            match NonZeroUsize::new(value) {
+                Some(value) => value,
+                None => unreachable!(),
+            }
+        }
+        let limits = MemoryStoreLimits::new(
+            bound(1),
+            bound(4),
+            bound(256),
+            bound(4096),
+            bound(8 * 1024 * 1024),
+            bound(32),
+        )
+        .with_feed_limits(plakous_store::MemoryFeedLimits::new(
+            256,
+            256 * 1024,
+            bound(32),
+        ));
+        let store = MemorySessionStore::with_clocks(limits, lease_clock, move || {
+            let now = clock.now();
+            now.seconds()
+                .saturating_mul(1000)
+                .saturating_add(u64::from(now.nanoseconds() / 1_000_000))
+        })
+        .map_err(store_error)?;
+        Ok(Self::from_store(
+            Arc::new(store),
+            RuntimeDurability::Disabled,
+        ))
+    }
+
     /// Creates one bounded process-memory backend.
     ///
     /// Its exact session semantics match the durable backend, but its

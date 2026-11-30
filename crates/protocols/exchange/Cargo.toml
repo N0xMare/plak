@@ -25,10 +25,13 @@ plakous-http.workspace = true
 plakous-model.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["macros", "time"] }
+tokio = { workspace = true, features = ["macros", "sync"] }
 tower.workspace = true
 tower-service.workspace = true
 zeroize.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { workspace = true, features = ["time"] }
 
 [dev-dependencies]
 futures = { workspace = true, features = ["executor", "std"] }

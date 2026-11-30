@@ -90,6 +90,10 @@ pub trait Runtime: MaybeSend + MaybeSync + 'static {
     fn now(&self) -> Duration;
 }
 
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod local;
+
 /// One outgoing HTTP request for an [`HttpTransport`].
 #[derive(Clone, PartialEq, Eq)]
 pub struct HttpRequest {

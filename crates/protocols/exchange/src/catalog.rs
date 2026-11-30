@@ -1,14 +1,18 @@
 //! Bounded catalog transport and ordered reviewed-table projection.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::fmt;
 
+#[cfg(not(target_arch = "wasm32"))]
 use plakous_http::{Client, HeaderMap, Method, Origin, Request, SensitiveBytes, StatusCode};
 use plakous_model::ReasoningEffort;
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::lookup::{LookupBudget, LookupError};
 
 /// A catalog GET failed before its provider-specific parser ran.
 #[derive(Debug)]
+#[cfg(not(target_arch = "wasm32"))]
 pub enum CatalogFetchError {
     /// Request construction failed without dispatch.
     Request,
@@ -18,6 +22,7 @@ pub enum CatalogFetchError {
     Status(u16),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl fmt::Display for CatalogFetchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -29,6 +34,7 @@ impl fmt::Display for CatalogFetchError {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl std::error::Error for CatalogFetchError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
@@ -42,6 +48,7 @@ impl std::error::Error for CatalogFetchError {
 ///
 /// # Errors
 /// Returns bounded lookup, construction or status errors without parsing rows.
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn get_page(
     client: &Client,
     origin: Origin,

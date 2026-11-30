@@ -206,13 +206,20 @@ BANNED_NATIVE_CRATES = frozenset(
         "mio",
         "nix",
         "notify",
+        "plakous-prompts",
+        "plakous-runner",
+        "plakous-tool-files",
+        "plakous-tool-process",
         "portable-pty",
         "redox_syscall",
         "reqwest",
+        "ring",
         "rusqlite",
         "rustix",
+        "rustls",
         "serial2",
         "socket2",
+        "tokio-rustls",
     }
 )
 _TREE_LINE = re.compile(
@@ -1660,6 +1667,11 @@ def portable_closure_errors(workspace: Workspace) -> list[str]:
             jobs.append(
                 (package, resolution, portable_tree_args(package, all_features=all_features))
             )
+
+    example_name = "plakous-wasm-worker"
+    example_args = portable_tree_args(example_name, all_features=False)
+    example_args.extend(["--manifest-path", "examples/wasm-worker/Cargo.toml"])
+    jobs.append((example_name, "example", example_args))
 
     def run_one(job: tuple[str, str, list[str]]) -> list[str]:
         package, resolution, args = job

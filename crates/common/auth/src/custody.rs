@@ -584,6 +584,7 @@ pub enum CustodyError {
     Internal,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl From<crate::PrivateStoreError> for CustodyError {
     fn from(error: crate::PrivateStoreError) -> Self {
         use crate::PrivateStoreError as Store;

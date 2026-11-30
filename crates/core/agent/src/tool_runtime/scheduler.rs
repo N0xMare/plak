@@ -599,10 +599,12 @@ pub trait ToolTimer: Send + Sync + 'static {
 
 /// Tokio-backed monotonic timer for the supported runtime foundation.
 #[derive(Clone, Copy, Debug, Default)]
+#[cfg(not(target_arch = "wasm32"))]
 pub struct TokioToolTimer {
     _private: (),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl TokioToolTimer {
     /// Creates a Tokio timer. Polling sleeps requires an active Tokio runtime.
     #[must_use]
@@ -611,6 +613,7 @@ impl TokioToolTimer {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl ToolTimer for TokioToolTimer {
     fn sleep_until(&self, deadline: Instant) -> ToolTimerFuture {
         Box::pin(tokio::time::sleep_until(tokio::time::Instant::from_std(

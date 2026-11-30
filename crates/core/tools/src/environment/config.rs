@@ -732,6 +732,28 @@ impl ExecutionEnvironment {
         Self::host_with_policy_and_process_options(scope, workspace, config, options)
     }
 
+    /// Constructs a logical, heap-only environment that refuses all effects.
+    ///
+    /// # Errors
+    /// Returns an identity error when a live allocation cannot be minted.
+    #[cfg(target_arch = "wasm32")]
+    pub fn without_tools(
+        scope: ExecutionEnvironmentScope,
+        config: ExecutionEnvironmentConfig,
+    ) -> Result<Self, ExecutionEnvironmentError> {
+        use super::backend::denied::DeniedBackend;
+        Self::from_workspace_backend_and_identity(
+            scope,
+            WorkspacePolicy::without_workspace(),
+            config,
+            Arc::new(DeniedBackend(ExecutionBackendIdentity::without_tools()?)),
+            Some(HostFilesystemObjectIdentity {
+                device: 0,
+                inode: 0,
+            }),
+        )
+    }
+
     /// Constructs host authority with an explicit required process prefix.
     /// Ambient PATH/HOME are never durable descriptor material.
     ///
@@ -1088,6 +1110,10 @@ impl ExecutionEnvironment {
                 .ok_or_else(remote_root_unavailable)?
                 .filesystem_identity(self.workspace.root())
                 .map_err(|_| remote_root_unavailable());
+        }
+        #[cfg(target_arch = "wasm32")]
+        if self.backend().kind() == super::ExecutionBackendKind::NoTools {
+            return Ok(self.descriptor.root_object);
         }
         filesystem_object_identity(self.workspace.root())
     }

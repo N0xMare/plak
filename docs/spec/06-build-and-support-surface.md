@@ -31,7 +31,8 @@ toolchain file, so offline toolchain entry does not try to download it.
 
 Anything else is unsupported: it may compile, and compiling is not support.
 `wasm32-unknown-unknown` is not a supported product target. The `standalone` group
-checks it for the portable crates.
+checks it for the portable crates and the external Worker example. The
+example is not a product target or an install artifact.
 
 The ordinary release commands use the selected Cargo target (the host target
 by default); a Linux build without `--target` produces GNU/Linux binaries, and
@@ -408,8 +409,10 @@ exactly in Cargo.
 
 ### 7.5 Portable crates
 
-Portable wasm libraries are checked standalone; static fences their
-closures against native-only dependencies. Missing wasm support fails
+The portable wasm libraries and the locked external Worker's exact
+`openai,store` facade selection are checked standalone. Static fences those
+closures against native-only dependencies. The Worker example supplies its
+own scheduling and time and does not require a native Tokio runtime. Missing wasm support fails
 except a recorded qualification-container skip. Wasm is not a product
 platform.
 

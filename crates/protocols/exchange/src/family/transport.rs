@@ -1,22 +1,36 @@
 use std::future::{Future, poll_fn};
 use std::task::Poll;
 
+use crate::time::FamilyInstant as Instant;
 use plakous_http::{
-    Bytes, CancellationToken as HttpCancellationToken, Client, ErrorKind, ExchangeControl, Failure,
-    Request, Response, ResponseBody,
+    Bytes, CancellationToken as HttpCancellationToken, ErrorKind, Failure, Request,
 };
 use plakous_model::CancellationToken;
-use tokio::time::Instant;
 
 use crate::{Cancellable, cancellable};
 
-use super::Generation;
 use super::host::wait_deadline;
+use super::{Client, Generation, Response, ResponseBody};
+#[cfg(not(target_arch = "wasm32"))]
+use plakous_http::ExchangeControl;
+
+#[cfg(not(target_arch = "wasm32"))]
+type Control = ExchangeControl;
+#[cfg(target_arch = "wasm32")]
+type Control = LocalControl;
+
+#[cfg(target_arch = "wasm32")]
+pub(super) struct LocalControl {
+    pub(super) head_deadline: Instant,
+    pub(super) body_deadline: Option<Instant>,
+    pub(super) fresh_connection: bool,
+    pub(super) cancellation: HttpCancellationToken,
+}
 
 /// One physical HTTP dispatch and its joined cancellation token.
 pub struct GenerationTransport {
     deadline: Instant,
-    control: ExchangeControl,
+    control: Control,
     cancellation: HttpCancellationToken,
 }
 
@@ -27,6 +41,14 @@ impl GenerationTransport {
         let cancellation = HttpCancellationToken::new();
         Self {
             deadline: generation.deadline,
+            #[cfg(target_arch = "wasm32")]
+            control: LocalControl {
+                head_deadline: generation.deadline,
+                body_deadline,
+                fresh_connection: generation.fresh_connection,
+                cancellation: cancellation.clone(),
+            },
+            #[cfg(not(target_arch = "wasm32"))]
             control: ExchangeControl::streaming(
                 generation.deadline.into_std(),
                 cancellation.clone(),

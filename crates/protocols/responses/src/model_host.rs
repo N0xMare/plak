@@ -12,12 +12,13 @@
 //! from complete terminal family authority, is self-validating, and is the
 //! only model-result authority.
 
+use plakous_exchange::time::Instant;
 use std::collections::VecDeque;
 use std::future::poll_fn;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::{CanonicalIdSources, ResponsesArtifactBinding};
 use futures_core::Stream;
@@ -1021,6 +1022,7 @@ fn covered_projection_after_output(
 
 /// Binds a credential-free probe to the executor's exact origin and route.
 #[must_use]
+#[cfg(not(target_arch = "wasm32"))]
 pub fn bind_reachability_probe(
     client: plakous_http::Client,
     origin: plakous_http::Origin,

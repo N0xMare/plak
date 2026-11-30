@@ -100,26 +100,31 @@ plakous-agent.workspace = true
 plakous-anthropic = { workspace = true, optional = true }
 plakous-auth = { workspace = true, optional = true }
 plakous-cell = { workspace = true, optional = true }
-plakous-compose.workspace = true
 plakous-mcp.workspace = true
 plakous-model.workspace = true
-plakous-tool-files.workspace = true
-plakous-tool-process.workspace = true
-plakous-tool-web.workspace = true
-plakous-prompts.workspace = true
 plakous-openai = { workspace = true, optional = true }
 plakous-openrouter = { workspace = true, optional = true }
-plakous-runner.workspace = true
-plakous-runner-protocol.workspace = true
 plakous-store = { workspace = true, optional = true }
 plakous-http = { workspace = true, optional = true }
-rustix = { workspace = true, features = ["fs", "process"], optional = true }
 serde = { workspace = true, features = ["derive"], optional = true }
 serde_json.workspace = true
 sha2 = { workspace = true, optional = true }
 plakous-tools.workspace = true
 plakous-xai = { workspace = true, optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+plakous-compose.workspace = true
+plakous-tool-files.workspace = true
+plakous-tool-process.workspace = true
+plakous-tool-web.workspace = true
+plakous-prompts.workspace = true
+plakous-runner.workspace = true
+plakous-runner-protocol.workspace = true
+rustix = { workspace = true, features = ["fs", "process"], optional = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { workspace = true, features = ["wasm_js"] }
 
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }

@@ -174,6 +174,9 @@ impl JoinedProcessSessions {
     }
 
     pub(super) fn runner_arm(&self) -> Option<&Arc<RunnerArm>> {
+        #[cfg(target_arch = "wasm32")]
+        return None;
+        #[cfg(not(target_arch = "wasm32"))]
         self.inner.runner.get()
     }
 

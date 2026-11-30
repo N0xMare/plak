@@ -115,13 +115,17 @@ paperwork or source-size quota. Canonical groups:
 | builds | plakd default (release) and maintainer resolutions, both sidecars and linkage proof, warnings denied |
 | rustdoc | workspace all-features, warnings denied |
 | rustdoc-alone | each supported default package, isolated target, warnings denied |
-| standalone | each non-repository-only package lints alone in its default resolution, warnings denied; all targets for supported packages; portable wasm check |
+| standalone | each non-repository-only package lints alone in its default resolution, warnings denied; all targets for supported packages; portable wasm libraries and the Worker example compile with warnings denied |
 | contracts | positive and negative external compile contracts |
 | tooling | Python tests including real isolated socket/hello/directory/attach transcript and exact version refusal |
 | tests-parallel | offline nextest profile |
 | tests-durability | core crash and SQLite SIGKILL profile |
 | tests-serial | wall-clock bounded profile |
 | tests-install | complete install profile including exclusive indexed campaigns |
+
+The opt-in `just wasm-worker` smoke links and runs the fixture-backed
+Responses API-key memory session under local workerd. It is not live-provider
+or product-platform evidence.
 
 Tiers are not nested. Fast is static and scoped parallel for touched
 packages; batch is static, standalone, contracts, scoped tooling/parallel,

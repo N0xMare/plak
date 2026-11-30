@@ -37,7 +37,8 @@ impl CancellationToken {
         self.inner.cancelled.load(Ordering::Acquire)
     }
 
-    pub(crate) async fn cancelled(&self) {
+    /// Waits for cancellation, including cancellation before this call.
+    pub async fn cancelled(&self) {
         loop {
             let notified = self.inner.notify.notified();
             if self.is_cancelled() {
@@ -118,6 +119,7 @@ impl ExchangeControl {
         self
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) const fn fresh_connection(&self) -> bool {
         self.fresh_connection
     }

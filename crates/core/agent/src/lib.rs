@@ -293,12 +293,14 @@ pub mod internal {
     };
     pub use crate::tool_runtime::{
         AuthorizedToolInvocation, ClaimedToolInvocation, EffectAuthorization, EffectDispatchIntent,
-        PendingEffectDecision, TokioToolTaskOwner, TokioToolTimer, ToolDispatchObserver,
-        ToolDispatchObserverFuture, ToolDispatchPermit, ToolDispatchReport, ToolDispatchState,
-        ToolExecutionControl, ToolRuntime, ToolRuntimeConfig, ToolScheduler, ToolSchedulerStatus,
-        ToolTask, ToolTaskDrain, ToolTaskFuture, ToolTaskHandle, ToolTaskJoin, ToolTaskOwner,
+        PendingEffectDecision, ToolDispatchObserver, ToolDispatchObserverFuture,
+        ToolDispatchPermit, ToolDispatchReport, ToolDispatchState, ToolExecutionControl,
+        ToolRuntime, ToolRuntimeConfig, ToolScheduler, ToolSchedulerStatus, ToolTask,
+        ToolTaskDrain, ToolTaskFuture, ToolTaskHandle, ToolTaskJoin, ToolTaskOwner,
         ToolTaskOwnerStatus, ToolTaskStatus, ToolTimer, ToolTimerFuture,
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    pub use crate::tool_runtime::{TokioToolTaskOwner, TokioToolTimer};
     pub use crate::usage::{TurnUsage, UsageAggregationError, UsageTotals};
     pub use plakous_model::{
         Actor, AttemptId, BranchId, CallId, CapabilityRequirement, CheckpointId, Clock,

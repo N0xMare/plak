@@ -422,7 +422,14 @@ pub fn value_reports_usage_limit(value: &serde_json::Value) -> bool {
 /// Parses a `Retry-After` delay in whole seconds or HTTP-date form.
 #[must_use]
 pub fn retry_after_seconds(value: &str) -> Option<Duration> {
-    retry_after_at(value, std::time::SystemTime::now())
+    if let Some(now) = crate::time::wall_now() {
+        return retry_after_at(value, now);
+    }
+    let value = value.trim();
+    if value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return value.parse::<u64>().ok().map(Duration::from_secs);
+    }
+    None
 }
 
 fn retry_after_at(value: &str, now: std::time::SystemTime) -> Option<Duration> {

@@ -28,10 +28,12 @@
 )]
 
 mod api_models;
+#[cfg(not(target_arch = "wasm32"))]
 mod codex_search;
 mod config;
 mod error;
 mod hosted_support;
+#[cfg(not(target_arch = "wasm32"))]
 mod images;
 mod manifest;
 mod model;
@@ -40,17 +42,21 @@ mod native_auth;
 #[cfg(feature = "native-auth")]
 mod oauth_pins;
 mod platform_local;
+#[cfg(not(target_arch = "wasm32"))]
 mod retrieval;
 mod subscription_usage;
+#[cfg(not(target_arch = "wasm32"))]
 mod upstream_pins;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use api_models::list_openai_api_models;
 pub use api_models::{
     OpenAiApiModel, OpenAiApiModelStatus, OpenAiListedModel, accept_openai_listed_models,
-    list_openai_api_models, openai_api_bundled_listing, openai_api_key_fingerprint,
-    openai_api_models,
+    openai_api_bundled_listing, openai_api_key_fingerprint, openai_api_models,
 };
 #[cfg(feature = "native-auth")]
 pub use codex_search::CodexRetrieval;
+#[cfg(not(target_arch = "wasm32"))]
 pub use codex_search::{
     CODEX_SEARCH_PATH, CodexSearchRequest, classify_codex_search_body, decode_codex_search_response,
 };
@@ -73,6 +79,7 @@ pub use error::{ErrorPhase, MAX_PROVIDER_REQUEST_ID_BYTES, OpenAiError, RetryCla
 pub use hosted_support::{CODEX_HOSTED_RETRIEVAL, OPENAI_API_HOSTED_RETRIEVAL};
 #[cfg(feature = "native-auth")]
 pub use images::CodexImages;
+#[cfg(not(target_arch = "wasm32"))]
 pub use images::{
     CODEX_IMAGE_EDITS_PATH, CODEX_IMAGE_GENERATIONS_PATH, CODEX_IMAGE_MODEL,
     OPENAI_IMAGE_EDITS_PATH, OPENAI_IMAGE_GENERATIONS_PATH, OPENAI_IMAGE_MODEL, OpenAiImages,
@@ -97,15 +104,21 @@ pub use native_auth::{
     release_enrolled_codex_tool_mode,
 };
 pub use plakous_responses::ResponsesProviderConfigurationError;
+#[cfg(not(target_arch = "wasm32"))]
 pub use plakous_responses::{ResponsesImageFlavor, ResponsesImageRequest, ResponsesImageSource};
+#[cfg(not(target_arch = "wasm32"))]
 pub use plakous_responses::{
     ResponsesRetrievalError, ResponsesRetrievalErrorKind, ResponsesRetrievalLimits,
     ResponsesRetrievalOutcome, ResponsesRetrievalQuery, ResponsesRetrievalSource,
     ResponsesRetrievalUsage, lowest_responses_effort,
 };
-pub use platform_local::{OpenAiPlatformBuildError, OpenAiPlatformLocalModel, OpenAiPlatformModel};
+#[cfg(not(target_arch = "wasm32"))]
+pub use platform_local::OpenAiPlatformLocalModel;
+pub use platform_local::{OpenAiPlatformBuildError, OpenAiPlatformModel};
+#[cfg(not(target_arch = "wasm32"))]
 pub use retrieval::OpenAiRetrieval;
 pub use subscription_usage::decode_codex_subscription_usage;
+#[cfg(not(target_arch = "wasm32"))]
 pub use upstream_pins::{
     CODEX_CREDENTIAL_HEADERS, CODEX_UPSTREAM_PINS, OPENAI_API_CREDENTIAL_HEADERS,
     OPENAI_API_UPSTREAM_PINS,

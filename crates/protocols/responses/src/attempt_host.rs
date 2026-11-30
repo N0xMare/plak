@@ -5,6 +5,8 @@
 //! an asynchronous credential/route preflight and a synchronous revalidation
 //! fence.
 
+use plakous_exchange::family::{Client, ResponseBody};
+use plakous_exchange::time::Instant;
 use std::fmt;
 use std::future::Future;
 #[cfg(test)]
@@ -12,7 +14,7 @@ use std::future::poll_fn;
 use std::num::NonZeroU32;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::{ResponsesSemanticRevisions, ResponsesStorageMode, ResponsesStreamLimits};
 pub use authority::{
@@ -20,6 +22,7 @@ pub use authority::{
     ResponsesHeaderBinding,
 };
 use authority::{header_name_requires_secret, validate_auth_slots, validate_header_authority};
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use dispatch::body_wraps_upstream_overload;
 #[cfg(test)]
 use dispatch::{
@@ -40,8 +43,8 @@ use plakous_exchange::attempt::{
 };
 use plakous_exchange::family::{FamilyExchange, RetryDelivery};
 use plakous_http::{
-    Bytes, CancellationToken as HttpCancellationToken, Client, ErrorKind as HttpErrorKind,
-    Failure as HttpFailure, HeaderName, Request, ResponseBody, StatusCode,
+    Bytes, CancellationToken as HttpCancellationToken, ErrorKind as HttpErrorKind,
+    Failure as HttpFailure, HeaderName, Request, StatusCode,
 };
 use plakous_model::{
     AttemptId, CancellationToken, Digest, DigestDomain, ModelOperationRoot, ModelProviderRequestId,
@@ -573,7 +576,7 @@ fn milliseconds(duration: Duration) -> u64 {
 }
 
 fn monotonic_now() -> Instant {
-    tokio::time::Instant::now().into_std()
+    plakous_exchange::time::to_model(plakous_exchange::time::FamilyInstant::now())
 }
 
 /// One credential-free logical Responses attempt.
@@ -1286,7 +1289,9 @@ where
             LifecycleLedgerAdmission::new(attempt.core.lifecycle(), attempt.core.observations());
         let host = FamilyExchange {
             timeout: attempt.dispatch_timeout,
-            hard_deadline: attempt.hard_deadline.map(tokio::time::Instant::from_std),
+            hard_deadline: attempt
+                .hard_deadline
+                .map(plakous_exchange::time::from_model),
             turn_rooted: attempt.retry_permitted,
             redispatch_available: true,
             retry_delivery: RetryDelivery::DuringDelay,

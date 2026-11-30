@@ -502,6 +502,9 @@ pub trait ExecutionBackend: sealed::Sealed + Send + Sync + 'static {
     ) -> ExecutionBackendFuture<ServiceProcess>;
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(super) mod denied;
+
 impl ExecutionEnvironment {
     /// Fixed operator-only VCS reads through the exact live backend.
     #[doc(hidden)]

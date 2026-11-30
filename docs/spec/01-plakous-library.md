@@ -288,14 +288,23 @@ with any HTTP-capable feature, `http::NativeHttpTransport`, over one bounded
 `plakous-http` client for absolute `https` URLs. `TokioRuntime` is defined in
 `plakous-agent` (native targets only) and `spawn_blocking` runs on Tokio's
 blocking pool. The interfaces compile for `wasm32-unknown-unknown`;
-the native implementations are not portable.
+the native implementations are not portable. The example-only OpenAI
+Responses API-key lane accepts a host `HttpTransport`. The ordinary family
+driver still owns admission, dispatch, retry, SSE framing and usage. The
+bridge pulls at most one host-local body chunk at a time, abandons the host
+exchange on drop, and does not infer an unsent request from a failed Fetch.
+A host that cannot force a new connection refuses generations that require
+one. That lane has no reachability probe or hosted side request.
 
 An agent runs on one `Runtime`. `AgentBuilder::runtime` supplies the host's;
 without it the agent runs on the Tokio runtime current at `build`, held by
 handle, so construction outside a Tokio runtime fails as before and a host
 thread outside it can still start the agent's job stop. The handle is `Send`
 and `Sync` on every target, because the agent's own futures are; on `wasm32` a
-sleep runs as a runtime task that signals a `Send` waiter. Through that
+sleep runs as a runtime task that signals a `Send` waiter. Dropping the waiter
+aborts the local timer task. On that target the facade's `runtime::scope`
+binds the supplied runtime and UTC clock to host-side session workflows; there
+is no native fallback. Through that
 runtime go the driver task, the durable lease heartbeat, every job-stop and
 cleanup blocking call, every sleep, deadline and store or model timeout, and
 every monotonic reading (operation deadlines, queue and telemetry durations).
@@ -314,8 +323,8 @@ replaces the wall clock alone (`SystemClock` by default);
 `AgentBuilder::identity_sources` still replaces the clock and the identity
 source together. Hosted task sets start every task through `Runtime::spawn`.
 The tool runtime keeps its own injectable `ToolTimer` (whose deadlines are
-`std::time::Instant`) and `ToolTaskOwner`, Tokio-backed by default; moving it
-onto `Runtime` changes that public API and is later work.
+`std::time::Instant`) and `ToolTaskOwner`, Tokio-backed by default on native targets. The limited
+wasm lane admits no tools; its task owner refuses dispatch.
 
 ## 3. The agent loop and turn lifecycle
 
@@ -12947,8 +12956,11 @@ Configuration parsing, named-secret storage, the credential store's location
 and operator views stay with the product.
 `store` compiles `plakous::sessions` (the session workflows, the feed, portable
 histories and `SessionBackend::memory`) and links `plakous-store`, whose
-memory backend also compiles for `wasm32-unknown-unknown`,
-though its lease clock refuses there. Without it the
+native memory constructor needs the OS lease clock. The example-only wasm
+path uses `SessionBackend::memory_with_clocks`: lease time comes from the
+injected monotonic runtime in a fresh, store-local domain, while the supplied
+UTC clock stamps its feed. The domain does not survive the heap store.
+Without `store` the
 facade links no session store. `sessions-sqlite` implies `store` and enables
 `SessionBackend::sqlite`. `full` is all of the above.
 

@@ -8,8 +8,8 @@ use plakous_exchange::family::{
     TransportRejection, transport_fault,
 };
 use plakous_exchange::retry_phase;
+use plakous_exchange::time::{self, FamilyInstant as Instant};
 use plakous_model::{ModelRetry, ModelRetryDeclineReason, ModelRetryPhase, ModelTransportFault};
-use tokio::time::Instant;
 
 use super::dispatch::{AttemptResult, execute_admitted, refusal_status, status_outcome};
 use super::{
@@ -37,8 +37,8 @@ impl<D: Send + Sync + 'static, G: Send + 'static> FamilyExchangeHooks for Respon
 
     async fn exchange(&mut self, generation: Generation) -> GenerationEnd<Self::Terminal> {
         let attempt = &mut self.attempt;
-        attempt.deadline = generation.deadline.into_std();
-        attempt.stream.physical_started = Some(generation.started.into_std());
+        attempt.deadline = time::to_model(generation.deadline);
+        attempt.stream.physical_started = Some(time::to_model(generation.started));
         let (terminal, request_log) = execute_admitted(
             &self.client,
             self.dialect.as_ref(),
@@ -113,11 +113,11 @@ impl<D: Send + Sync + 'static, G: Send + 'static> FamilyExchangeHooks for Respon
             .unwrap_or(started);
         let deadline = attempt
             .hard_deadline
-            .map_or(deadline, |hard| deadline.min(Instant::from_std(hard)));
+            .map_or(deadline, |hard| deadline.min(time::from_model(hard)));
         tokio::select! {
             biased;
             () = attempt.cancellation.cancelled() => Reauthorization::Cancelled,
-            () = tokio::time::sleep_until(deadline) => Reauthorization::Deadline,
+            () = time::sleep_until(deadline) => Reauthorization::Deadline,
             refreshed = hook(self.dialect.as_ref()) => match refreshed {
                 Ok(()) => Reauthorization::Send(Some(started)),
                 Err(_) => Reauthorization::End,

@@ -6,11 +6,14 @@
 
 use std::sync::Arc;
 
-use super::{RunnerLink, RunnerSessions};
+use super::RunnerLink;
+#[cfg(not(target_arch = "wasm32"))]
+use super::RunnerSessions;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::{ExecutionBackendError, JoinedProcessSessions};
 use crate::{
-    ExecutionBackendError, ExecutionEnvironment, ExecutionEnvironmentConfig,
-    ExecutionEnvironmentError, ExecutionEnvironmentErrorKind, ExecutionEnvironmentScope,
-    HostProcessOptions, JoinedProcessSessions, WorkspacePolicy,
+    ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentError,
+    ExecutionEnvironmentErrorKind, ExecutionEnvironmentScope, HostProcessOptions, WorkspacePolicy,
 };
 
 /// The home-local runner an environment's process sessions run on, and the
@@ -18,6 +21,7 @@ use crate::{
 #[derive(Clone)]
 pub(in crate::environment) struct LocalDaemon {
     link: Arc<dyn RunnerLink>,
+    #[cfg(not(target_arch = "wasm32"))]
     runtime: tokio::runtime::Handle,
 }
 
@@ -50,8 +54,14 @@ impl LocalDaemonBackend {
         path: String,
         home: Option<std::path::PathBuf>,
     ) -> Self {
+        #[cfg(target_arch = "wasm32")]
+        drop(runtime);
         Self {
-            daemon: LocalDaemon { link, runtime },
+            daemon: LocalDaemon {
+                link,
+                #[cfg(not(target_arch = "wasm32"))]
+                runtime,
+            },
             path,
             home,
         }
@@ -135,7 +145,13 @@ pub fn local_daemon_environment(
     let mut environment = ExecutionEnvironment::host_with_policy_and_process_options(
         scope, workspace, config, options,
     )?;
-    environment.local_daemon = Some(LocalDaemon { link, runtime });
+    #[cfg(target_arch = "wasm32")]
+    drop(runtime);
+    environment.local_daemon = Some(LocalDaemon {
+        link,
+        #[cfg(not(target_arch = "wasm32"))]
+        runtime,
+    });
     Ok(environment)
 }
 
@@ -143,6 +159,7 @@ impl ExecutionEnvironment {
     /// The process-session service of an environment on the home-local
     /// runner: its line's sessions there, started in this environment's own
     /// process context. Without a line owner it refuses every start.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::environment) fn local_daemon_sessions(
         &self,
         daemon: &LocalDaemon,

@@ -28,6 +28,9 @@ mod prompts;
 pub mod redaction;
 mod request;
 mod runtime;
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub use runtime::local as local_runtime;
 mod semantic_json;
 mod subscription_usage;
 

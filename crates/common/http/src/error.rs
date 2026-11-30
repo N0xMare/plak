@@ -80,7 +80,7 @@ pub enum ErrorKind {
     LimitExceeded(LimitKind),
     /// DNS resolution failed or returned no address.
     Resolution,
-    /// The client's [`AddressPolicy`](crate::AddressPolicy) refused the origin
+    /// The client's `AddressPolicy` refused the origin
     /// host name or every address it resolved to; nothing was connected.
     AddressRefused,
     /// TCP I/O failed.
@@ -123,6 +123,7 @@ pub enum TlsCause {
 }
 
 impl TlsCause {
+    #[cfg(not(target_arch = "wasm32"))]
     fn from_rustls(error: &rustls::Error) -> Self {
         match error {
             rustls::Error::AlertReceived(alert) => Self::AlertReceived(u8::from(*alert)),
@@ -239,13 +240,16 @@ pub struct Failure {
 }
 
 /// Only the closed facts read from an I/O error, not the error itself.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct IoDetail {
     cause: &'static str,
     os_error: Option<i32>,
     tls: Option<TlsCause>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl IoDetail {
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn from_error(io: &std::io::Error) -> Self {
         Self {
             cause: io_cause(io.kind()),
@@ -274,6 +278,7 @@ pub struct ConnectAttempts {
 }
 
 impl ConnectAttempts {
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn record(&mut self, address: std::net::SocketAddr) {
         if address.is_ipv4() {
             self.ipv4 = self.ipv4.saturating_add(1);
@@ -284,7 +289,9 @@ impl ConnectAttempts {
 }
 
 impl Failure {
-    pub(crate) const fn new(phase: Phase, transmission: TransmissionFact, kind: ErrorKind) -> Self {
+    /// Constructs a failure from closed, redaction-safe transport facts.
+    #[must_use]
+    pub const fn new(phase: Phase, transmission: TransmissionFact, kind: ErrorKind) -> Self {
         Self {
             phase,
             transmission,
@@ -304,11 +311,13 @@ impl Failure {
     }
 
     /// Names a closed cause category the transport itself decided.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) const fn with_cause(mut self, cause: &'static str) -> Self {
         self.cause = Some(cause);
         self
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) const fn with_connect_attempts(mut self, attempts: ConnectAttempts) -> Self {
         self.connect_attempts = Some(attempts);
         self
@@ -321,6 +330,7 @@ impl Failure {
         self.connect_attempts
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn with_protocol_cause(mut self, error: &hyper::Error) -> Self {
         use std::error::Error as _;
         let mut source = error.source();
@@ -350,12 +360,14 @@ impl Failure {
     }
 
     /// Records the I/O kind, OS error number and any Rustls error behind `io`.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn with_io_cause(self, io: &std::io::Error) -> Self {
         self.with_io_cause_and_dial_proof(io, false)
     }
 
     /// Records diagnostics and separately carries the gateway dial's proof
     /// of unavailability before send, if the dial established it.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn with_io_cause_and_dial_proof(
         mut self,
         io: &std::io::Error,
@@ -374,6 +386,7 @@ impl Failure {
             && matches!(self.transmission, TransmissionFact::NotStarted)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     const fn with_io_detail(mut self, io: &IoDetail) -> Self {
         self.cause = Some(io.cause);
         self.os_error = io.os_error;
@@ -384,6 +397,7 @@ impl Failure {
     /// Hyper can report only that its response channel closed. Preserve the
     /// stream's own observation in that case, without replacing a specific
     /// HTTP/2 reason, parse error, or the TLS record-rejection proof.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn with_io_fallback(self, observed: Option<&IoDetail>) -> Self {
         if self.kind == ErrorKind::Protocol
             && matches!(
@@ -399,6 +413,7 @@ impl Failure {
         self
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) const fn with_peer_rejected_record(mut self) -> Self {
         self.transmission = TransmissionFact::RequestIncomplete;
         self.cause = Some("peer_rejected_record");
@@ -406,12 +421,14 @@ impl Failure {
         self
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) const fn with_wire_protocol(mut self, protocol: WireProtocol) -> Self {
         self.protocol = Some(protocol);
         self
     }
 
     /// Names the connection the failure happened on; `None` leaves it unset.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn with_connection_use(
         mut self,
         connection: impl Into<Option<ConnectionUse>>,
@@ -422,6 +439,7 @@ impl Failure {
         self
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) const fn with_idle_age(mut self, age: Option<std::time::Duration>) -> Self {
         self.idle_age = age;
         self
@@ -433,6 +451,7 @@ impl Failure {
         self.idle_age
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) const fn with_request_body_bytes_written(mut self, bytes: Option<u64>) -> Self {
         self.request_body_bytes_written = bytes;
         self
@@ -611,6 +630,7 @@ impl fmt::Display for Failure {
 
 impl std::error::Error for Failure {}
 
+#[cfg(not(target_arch = "wasm32"))]
 fn hyper_cause(error: &hyper::Error) -> &'static str {
     if error.is_parse() {
         "http_parse"
@@ -629,6 +649,7 @@ fn hyper_cause(error: &hyper::Error) -> &'static str {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn io_cause(kind: std::io::ErrorKind) -> &'static str {
     match kind {
         std::io::ErrorKind::ConnectionRefused => "connection_refused",

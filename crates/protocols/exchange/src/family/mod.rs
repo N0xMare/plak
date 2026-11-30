@@ -9,8 +9,14 @@ use plakous_model::{Clock, IdGenerator, ModelEvent, ModelProviderRequestId, Mode
 mod attempt;
 mod host;
 mod http;
+#[cfg(target_arch = "wasm32")]
+mod local_http;
 mod retry;
 mod transport;
+#[cfg(target_arch = "wasm32")]
+pub use local_http::{Client, Response, ResponseBody};
+#[cfg(not(target_arch = "wasm32"))]
+pub use plakous_http::{Client, Response, ResponseBody};
 
 #[cfg(test)]
 mod test_wire;

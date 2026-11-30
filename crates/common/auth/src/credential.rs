@@ -4,6 +4,7 @@ use std::fmt;
 
 use thiserror::Error;
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::SecretBytes;
 
 /// Maximum length of a subscription-integration profile identifier in bytes.
@@ -406,6 +407,7 @@ impl fmt::Debug for CredentialFence {
 /// One provider-opaque credential record.
 ///
 /// The payload is never interpreted by this crate and is not cloneable.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct CredentialRecord {
     profile_id: SubscriptionIntegrationProfileId,
     account_binding: AccountBinding,
@@ -414,6 +416,7 @@ pub struct CredentialRecord {
     payload: SecretBytes,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl CredentialRecord {
     /// Constructs a bounded provider-opaque credential record.
     ///
@@ -503,6 +506,7 @@ impl CredentialRecord {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl fmt::Debug for CredentialRecord {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter

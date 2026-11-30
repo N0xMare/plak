@@ -921,6 +921,9 @@ impl ExecutionEnvironment {
         // An environment whose operations run on another runner holds a
         // service whose processes run there, on the selected runner's
         // runtime; without a line owner or a runtime it refuses every start.
+        #[cfg(target_arch = "wasm32")]
+        let created = JoinedProcessSessions::refusing(self)?;
+        #[cfg(not(target_arch = "wasm32"))]
         let created = if let Some(daemon) = &self.local_daemon {
             self.local_daemon_sessions(daemon)?
         } else if self.backend().kind() == ExecutionBackendKind::Runner

@@ -1,17 +1,27 @@
 //! Object-safe, agent-owned supervision for dispatched executor futures.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::collections::BTreeMap;
 use std::future::Future;
+#[cfg(not(target_arch = "wasm32"))]
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
+use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Mutex;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+#[cfg(not(target_arch = "wasm32"))]
 use std::task::{Context, Poll};
 
+#[cfg(not(target_arch = "wasm32"))]
 use tokio::sync::watch;
 
-use plakous_tools::{ToolOutcome, ToolRuntimeError, ToolRuntimeErrorKind};
+#[cfg(not(target_arch = "wasm32"))]
+use plakous_tools::ToolRuntimeErrorKind;
+use plakous_tools::{ToolOutcome, ToolRuntimeError};
 
+#[cfg(not(target_arch = "wasm32"))]
 use super::dispatch_error::{DispatchFailure, ToolDispatchError};
 
 /// Owned executor task accepted by a [`ToolTaskOwner`].
@@ -134,29 +144,34 @@ pub trait ToolTaskOwner: Send + Sync + 'static {
 
 /// Tokio-backed tracked task owner.
 #[derive(Clone, Debug)]
+#[cfg(not(target_arch = "wasm32"))]
 pub struct TokioToolTaskOwner {
     inner: Arc<TokioTaskOwnerInner>,
 }
 
 #[derive(Debug)]
+#[cfg(not(target_arch = "wasm32"))]
 struct TokioTaskOwnerInner {
     state: Mutex<OwnerState>,
     updates: watch::Sender<u64>,
 }
 
 #[derive(Debug, Default)]
+#[cfg(not(target_arch = "wasm32"))]
 struct OwnerState {
     next_id: u64,
     active: BTreeMap<u64, Arc<TokioTask>>,
     closed: bool,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Default for TokioToolTaskOwner {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl TokioToolTaskOwner {
     /// Creates an empty Tokio task owner. Dispatch requires an active runtime.
     #[must_use]
@@ -171,6 +186,7 @@ impl TokioToolTaskOwner {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl ToolTaskOwner for TokioToolTaskOwner {
     fn spawn(&self, future: ToolTaskFuture) -> Result<ToolTaskHandle, ToolRuntimeError> {
         let handle = tokio::runtime::Handle::try_current().map_err(|_| {
@@ -270,6 +286,7 @@ impl ToolTaskOwner for TokioToolTaskOwner {
 }
 
 #[derive(Debug)]
+#[cfg(not(target_arch = "wasm32"))]
 struct TokioTask {
     state: Mutex<TaskState>,
     abort_requested: AtomicBool,
@@ -278,11 +295,13 @@ struct TokioTask {
 }
 
 #[derive(Debug, Default)]
+#[cfg(not(target_arch = "wasm32"))]
 struct TaskState {
     result: Option<Result<ToolOutcome, ToolRuntimeError>>,
     abort: Option<tokio::task::AbortHandle>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl TokioTask {
     fn new() -> Self {
         let (completion, _) = watch::channel(false);
@@ -316,6 +335,7 @@ impl TokioTask {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl TokioTask {
     fn request_abort(&self) {
         if self.completed.load(Ordering::Acquire) {
@@ -340,10 +360,12 @@ impl TokioTask {
 }
 
 #[derive(Debug)]
+#[cfg(not(target_arch = "wasm32"))]
 struct TokioTaskHandle {
     task: Arc<TokioTask>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl ToolTask for TokioTaskHandle {
     fn join(&self) -> ToolTaskJoin {
         task_join(Arc::clone(&self.task))
@@ -358,6 +380,7 @@ impl ToolTask for TokioTaskHandle {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn task_join(task: Arc<TokioTask>) -> ToolTaskJoin {
     let mut completion = task.completion.subscribe();
     Box::pin(async move {
@@ -386,6 +409,7 @@ fn task_join(task: Arc<TokioTask>) -> ToolTaskJoin {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn owner_drain(owner: Arc<TokioTaskOwnerInner>) -> ToolTaskDrain {
     let mut updates = owner.updates.subscribe();
     Box::pin(async move {
@@ -401,6 +425,7 @@ fn owner_drain(owner: Arc<TokioTaskOwnerInner>) -> ToolTaskDrain {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl TokioTaskOwnerInner {
     fn status(&self) -> ToolTaskOwnerStatus {
         let owner = lock(&self.state);
@@ -427,6 +452,7 @@ impl TokioTaskOwnerInner {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct CompletionGuard {
     task: Arc<TokioTask>,
     owner: Arc<TokioTaskOwnerInner>,
@@ -434,12 +460,14 @@ struct CompletionGuard {
     result: Option<Result<ToolOutcome, ToolRuntimeError>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl CompletionGuard {
     fn finish(mut self, result: Result<ToolOutcome, ToolRuntimeError>) {
         self.result = Some(result);
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for CompletionGuard {
     fn drop(&mut self) {
         let result = self.result.take().unwrap_or_else(|| {
@@ -454,10 +482,12 @@ impl Drop for CompletionGuard {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct AbortOnDropJoin {
     worker: tokio::task::JoinHandle<Result<ToolOutcome, ToolRuntimeError>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Future for AbortOnDropJoin {
     type Output = Result<Result<ToolOutcome, ToolRuntimeError>, tokio::task::JoinError>;
 
@@ -466,6 +496,7 @@ impl Future for AbortOnDropJoin {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for AbortOnDropJoin {
     fn drop(&mut self) {
         if !self.worker.is_finished() {
@@ -474,12 +505,14 @@ impl Drop for AbortOnDropJoin {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn spawn_error() -> ToolRuntimeError {
     ToolDispatchError::new(
         ToolRuntimeErrorKind::Execution,
@@ -494,4 +527,5 @@ fn spawn_error() -> ToolRuntimeError {
     clippy::unwrap_used,
     reason = "unit tests may assert with expect/unwrap"
 )]
+#[cfg(not(target_arch = "wasm32"))]
 mod tests;

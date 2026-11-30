@@ -3,11 +3,10 @@
 use plakous_auth::custody::CredentialField;
 use std::sync::Arc;
 
-use plakous_exchange::attempt::LedgerPolicy;
-use plakous_http::{
-    Client, HeaderMap, HeaderName, HeaderValue, Method, Origin, Request, SensitiveBytes,
-    sensitive_header_value,
-};
+use plakous_exchange::{attempt::LedgerPolicy, family::Client};
+#[cfg(not(target_arch = "wasm32"))]
+use plakous_http::{HeaderMap, HeaderValue, Method, Request, SensitiveBytes};
+use plakous_http::{HeaderName, Origin, sensitive_header_value};
 use plakous_model::{
     Clock, CompiledProviderConfiguration, LanguageModel, ModelPreparationContext,
     ModelPreparationError, ModelPreparationErrorKind, PreparedModelCall, ProviderSemanticEvidence,
@@ -45,8 +44,11 @@ const PREFLIGHT_REVISION: u32 = 1;
 const FINAL_AUTHORIZATION_REVISION: u32 = 1;
 const PLATFORM_PROJECTION_REVISION: &str = "responses-canonical-openai-platform-v1";
 const PLATFORM_ACCOUNTING_REVISION: &str = "responses-wire-bytes-openai-platform-v1";
+#[cfg(not(target_arch = "wasm32"))]
 const HEADER_ACCEPT: HeaderName = HeaderName::from_static("accept");
+#[cfg(not(target_arch = "wasm32"))]
 const HEADER_CONTENT_TYPE: HeaderName = HeaderName::from_static("content-type");
+#[cfg(not(target_arch = "wasm32"))]
 const HEADER_AUTHORIZATION: HeaderName = HeaderName::from_static("authorization");
 const HEADER_PROJECT: HeaderName = HeaderName::from_static("openai-project");
 const HEADER_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
@@ -64,6 +66,7 @@ struct PlatformDispatchGuard {
 
 /// Exact Platform API-key model using stateless Responses and local replay.
 pub struct OpenAiPlatformModel {
+    #[cfg(not(target_arch = "wasm32"))]
     probe: plakous_model::ReachabilityProbe,
     authority: OpenAiPlatformConfigurationAuthority,
     config: StandardOpenAiHttpConfig,
@@ -73,12 +76,15 @@ pub struct OpenAiPlatformModel {
     configuration: CompiledProviderConfiguration,
     generation: OpenAiKeyGeneration,
     clock: Arc<dyn Clock>,
+    #[cfg(not(target_arch = "wasm32"))]
     client: Client,
+    #[cfg(not(target_arch = "wasm32"))]
     dial_origin: Origin,
 }
 
 impl OpenAiPlatformModel {
     /// Constructs the official Platform executor. Caller context bounds must be explicit.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn new(
         authority: OpenAiPlatformConfigurationAuthority,
         selected: SelectedProviderConfiguration,
@@ -93,6 +99,7 @@ impl OpenAiPlatformModel {
 
     /// Constructs official execution with the existing header-free exchange
     /// observer, its client taking `transport`.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn with_exchange_observer(
         authority: OpenAiPlatformConfigurationAuthority,
         selected: SelectedProviderConfiguration,
@@ -119,6 +126,7 @@ impl OpenAiPlatformModel {
     /// Runs the production executor against explicitly sealed HTTPS loopback transport.
     /// Credential resolution remains bound to the official Platform origin.
     #[doc(hidden)]
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn with_local_transport(
         authority: OpenAiPlatformConfigurationAuthority,
         selected: SelectedProviderConfiguration,
@@ -142,6 +150,33 @@ impl OpenAiPlatformModel {
             return Err(OpenAiPlatformBuildError::Configuration);
         }
         Self::assemble(authority, selected, client, Some(dial_origin))
+    }
+
+    /// Binds the official Responses route to a host-supplied HTTP port.
+    /// Reachability probes and hosted side requests are not available.
+    #[cfg(target_arch = "wasm32")]
+    pub fn with_http_transport(
+        authority: OpenAiPlatformConfigurationAuthority,
+        selected: SelectedProviderConfiguration,
+        port: Arc<dyn plakous_model::HttpTransport + Send + Sync>,
+        transport_identity: [u8; 32],
+    ) -> Result<Self, OpenAiPlatformBuildError> {
+        if authority.is_local_fixture()
+            || authority.target().route().origin().as_str() != crate::OPENAI_PLATFORM_ORIGIN
+        {
+            return Err(OpenAiPlatformBuildError::NonProductionAuthority);
+        }
+        if authority.descriptor().context_contract().is_none()
+            || !selected.behavior().hosted_tools.is_empty()
+        {
+            return Err(OpenAiPlatformBuildError::Configuration);
+        }
+        Self::assemble(
+            authority,
+            selected,
+            Client::new(port, transport_identity),
+            None,
+        )
     }
 
     /// Binds exact authority to the shared HTTP executor.
@@ -176,6 +211,7 @@ impl OpenAiPlatformModel {
         let checked_at = clock.now();
         let runtime = fresh_runtime_authority(&authority, &descriptor, checked_at)?;
         let account_binding = runtime.account_binding();
+        #[cfg(not(target_arch = "wasm32"))]
         let client = client.with_credential_scope(
             "openai.platform.responses",
             account_binding.bytes(),
@@ -254,12 +290,15 @@ impl OpenAiPlatformModel {
             authority: authority.clone(),
             client: client.clone(),
         });
+        #[cfg(not(target_arch = "wasm32"))]
         let probe = plakous_responses::bind_reachability_probe(
             client.clone(),
             execution.dial_origin.clone(),
             descriptor.route().clone(),
         );
+        #[cfg(not(target_arch = "wasm32"))]
         let side_client = client.clone();
+        #[cfg(not(target_arch = "wasm32"))]
         let side_origin = execution.dial_origin.clone();
         let service = Arc::new(
             ResponsesAttemptService::new(client, execution, attempt_data.clone(), authorization)
@@ -271,6 +310,7 @@ impl OpenAiPlatformModel {
             .platform_generation_grant()
             .map_err(|_| OpenAiPlatformBuildError::Configuration)?;
         Ok(Self {
+            #[cfg(not(target_arch = "wasm32"))]
             probe,
             authority,
             config,
@@ -280,7 +320,9 @@ impl OpenAiPlatformModel {
             configuration,
             generation,
             clock,
+            #[cfg(not(target_arch = "wasm32"))]
             client: side_client,
+            #[cfg(not(target_arch = "wasm32"))]
             dial_origin: side_origin,
         })
     }
@@ -289,6 +331,7 @@ impl OpenAiPlatformModel {
     /// route, key generation, model and client, at `effort` (pass the lowest
     /// effort the model's ladder admits).
     #[must_use]
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn retrieval(self: &Arc<Self>, effort: Option<&'static str>) -> crate::OpenAiRetrieval {
         crate::OpenAiRetrieval::new(Arc::clone(self), effort)
     }
@@ -296,20 +339,24 @@ impl OpenAiPlatformModel {
     /// The session's image generation executor on this exact route, key
     /// and client.
     #[must_use]
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn images(self: &Arc<Self>) -> crate::OpenAiImages {
         crate::OpenAiImages::new(Arc::clone(self))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) const fn client(&self) -> &Client {
         &self.client
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn requested_model(&self) -> &str {
         self.descriptor.requested_model().as_str()
     }
 
     /// Revalidates admission exactly as before a model round, then builds
     /// the authorized Platform request carrying `body`.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) async fn side_request(
         self: &Arc<Self>,
         body: &[u8],
@@ -319,6 +366,7 @@ impl OpenAiPlatformModel {
     }
 
     /// [`Self::side_request`] to another `path` of the same origin.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) async fn side_request_to(
         self: &Arc<Self>,
         path: &'static str,
@@ -381,6 +429,7 @@ impl OpenAiPlatformModel {
 }
 
 impl LanguageModel for OpenAiPlatformModel {
+    #[cfg(not(target_arch = "wasm32"))]
     fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
         Some(self.probe.clone())
     }
@@ -500,11 +549,13 @@ impl LanguageModel for OpenAiPlatformModel {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Explicit sealed HTTPS loopback fixture using the production Platform executor.
 #[doc(hidden)]
 pub struct OpenAiPlatformLocalModel {
     inner: Arc<OpenAiPlatformModel>,
 }
+#[cfg(not(target_arch = "wasm32"))]
 impl OpenAiPlatformLocalModel {
     /// Constructs an injected-client fixture without granting production-origin authority.
     pub fn new(
@@ -527,7 +578,9 @@ impl OpenAiPlatformLocalModel {
         self.inner.configuration()
     }
 }
+#[cfg(not(target_arch = "wasm32"))]
 impl LanguageModel for OpenAiPlatformLocalModel {
+    #[cfg(not(target_arch = "wasm32"))]
     fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
         self.inner.reachability_probe()
     }

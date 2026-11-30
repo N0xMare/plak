@@ -60,6 +60,8 @@ impl<R: Runtime + Send + Sync + ?Sized> Runtime for HostRuntime<R> {
 #[derive(Clone)]
 pub(crate) struct Executor {
     runtime: SharedRuntime,
+    #[cfg(target_arch = "wasm32")]
+    clock: Option<Arc<dyn plakous_model::Clock>>,
 }
 
 impl fmt::Debug for Executor {
@@ -148,7 +150,15 @@ impl Executor {
     pub(crate) fn new<R: Runtime + Send + Sync + ?Sized>(runtime: Arc<R>) -> Self {
         Self {
             runtime: Arc::new(HostRuntime(runtime)),
+            #[cfg(target_arch = "wasm32")]
+            clock: plakous_model::local_runtime::clock(),
         }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn with_clock(mut self, clock: Arc<dyn plakous_model::Clock>) -> Self {
+        self.clock = Some(clock);
+        self
     }
 
     /// The native default: the Tokio runtime the caller runs on.
@@ -185,11 +195,20 @@ impl Executor {
     pub(crate) fn current() -> Self {
         CURRENT
             .try_with(Clone::clone)
-            .unwrap_or_else(|_| panic!("agent code ran outside its runtime's scope"))
+            .unwrap_or_else(|_| Self::new(plakous_model::local_runtime::current()))
     }
 
     /// Runs `future` with this executor as [`Self::current`].
     pub(crate) async fn scope<F: Future>(&self, future: F) -> F::Output {
+        #[cfg(target_arch = "wasm32")]
+        let future = {
+            let clock = self
+                .clock
+                .clone()
+                .or_else(plakous_model::local_runtime::clock)
+                .unwrap_or_else(|| panic!("host runtime scope requires a UTC clock"));
+            plakous_model::local_runtime::scope(self.runtime.clone(), clock, future)
+        };
         CURRENT.scope(self.clone(), future).await
     }
 
@@ -204,16 +223,7 @@ impl Executor {
 
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn sleep(&self, duration: Duration) -> Sleep {
-        let (elapsed, waiter) = oneshot::channel();
-        let sleep = self.runtime.sleep(duration);
-        // Detached: a dropped waiter only leaves the timer to finish alone.
-        drop(self.runtime.spawn(Box::pin(async move {
-            sleep.await;
-            let _ = elapsed.send(());
-        })));
-        Box::pin(async move {
-            let _ = waiter.await;
-        })
+        plakous_model::local_runtime::sleep_on(self.runtime.clone(), duration)
     }
 
     pub(crate) fn sleep_until(&self, deadline: Instant) -> Sleep {
@@ -256,7 +266,13 @@ impl Executor {
     {
         let (sender, output) = oneshot::channel();
         let (abort, registration) = AbortHandle::new_pair();
+        #[cfg(not(target_arch = "wasm32"))]
         let scoped = CURRENT.scope(self.clone(), Abortable::new(future, registration));
+        #[cfg(target_arch = "wasm32")]
+        let scoped = {
+            let executor = self.clone();
+            async move { executor.scope(Abortable::new(future, registration)).await }
+        };
         // The handle detaches: abort goes through `Abortable`, which drops
         // the future at its next poll on every runtime.
         drop(self.runtime.spawn(Box::pin(async move {

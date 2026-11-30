@@ -111,6 +111,7 @@ impl Origin {
         self.authority.as_str()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn authority(&self) -> &Authority {
         &self.authority
     }
@@ -122,6 +123,7 @@ impl Origin {
     }
 
     /// The host as name resolution takes it: an IPv6 literal without brackets.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn resolution_host(&self) -> &str {
         self.host
             .strip_prefix('[')
@@ -129,6 +131,7 @@ impl Origin {
             .unwrap_or(&self.host)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) const fn port(&self) -> u16 {
         self.port
     }
@@ -148,7 +151,9 @@ impl fmt::Debug for Origin {
 pub struct Headers(HeaderMap<HeaderValue>);
 
 impl Headers {
-    pub(crate) fn new(mut headers: HeaderMap<HeaderValue>) -> Self {
+    /// Wraps a header map and marks every value as sensitive.
+    #[must_use]
+    pub fn new(mut headers: HeaderMap<HeaderValue>) -> Self {
         for value in headers.values_mut() {
             value.set_sensitive(true);
         }
@@ -178,6 +183,7 @@ impl Headers {
         self.0.iter()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn into_inner(self) -> HeaderMap<HeaderValue> {
         self.0
     }
@@ -269,6 +275,7 @@ impl Request {
         &self.body
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn validate(&self, limits: &Limits) -> Result<(), RequestError> {
         validate_headers(&self.headers.0, &self.origin, self.body.len(), limits)?;
         if self.body.len() > limits.max_request_body_bytes {
@@ -277,6 +284,7 @@ impl Request {
         Ok(())
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn into_parts(self) -> (Origin, Method, PathAndQuery, Headers, Bytes) {
         (
             self.origin,

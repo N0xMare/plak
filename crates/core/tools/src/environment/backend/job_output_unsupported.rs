@@ -45,6 +45,7 @@ impl JobOutputRoot {
 }
 
 #[derive(Clone)]
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) enum IssuedJobOutput {}
 
 pub(super) struct JobOutputs;
@@ -63,6 +64,7 @@ impl JobOutputs {
         JobOutputScope
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) const fn issued(&self, _numbers: &[u32]) -> Vec<IssuedJobOutput> {
         Vec::new()
     }
@@ -95,6 +97,7 @@ impl JobOutputScope {
         (Vec::new(), Vec::new(), false)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) const fn release(
         &self,
         _numbers: &[u32],
