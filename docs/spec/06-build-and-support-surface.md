@@ -8,56 +8,26 @@ constrain them.
 
 ## 1. Distribution
 
-**plakd and Plakous release as one exact cohort.** Every workspace package has
-the workspace version `0.0.4`; internal dependencies are declared once in the
-root `[workspace.dependencies]` as `{ version = "0.0.4", path = ... }` and
-inherited with `.workspace = true`, so each packaged manifest requires exactly
-its siblings' version (Cargo's caret on a `0.0.x` version admits only that
-version). The vendored `plakous-codex-code-mode-protocol` keeps its upstream
-version and is required exactly.
+plakd and Plakous release as one exact cohort. Workspace packages inherit
+the workspace version and internal dependencies; each packaged manifest
+selects its exact cohort. The vendored Code Mode protocol keeps its upstream
+version and is pinned exactly. Only supported and published-internal
+packages are publishable (§3); test fixtures and fuzz targets do not publish.
+Registry publication is deferred (§6.5); a checkout is a complete build.
+Compatibility is limited to the [persisted-version rules](00-overview.md#persisted-versions).
 
-A package's class decides publication (§3): supported and published-internal
-packages, the vendored Code Mode protocol snapshot among them, are publishable
-to crates.io; repository-only packages, the compile fixtures under
-`tests/fixtures/`, and the `crates/core/model/fuzz` crate set `publish = false`.
-Registry publication is deferred (§6.5); a source checkout is a complete build.
-The `0.0.x` cohort carries no API, wire, or persisted-format compatibility
-obligation across versions beyond the export-document rule of chapter 02 §2.5.1.
-
-Each `v<version>` tag has a GitHub Release carrying one tarball per
-supported target and `SHA256SUMS`, installed by the repository's `install.sh`
-(section 6.6). There is no `plakd update` verb and no self-update path. Updating means
-rerunning the installer or pulling the source and rebuilding (§6.3).
-
-Support classes describe which surfaces a consumer is entitled to rely on, and
-which inventories are pinned so that entitlement is checkable (§3).
-
-The product's facade dependency enables the three direct API providers as well
-as subscriptions and OpenRouter. Each provider feature exposes the same
-header-free exchange observer through the facade; it grants no retry or
-credential authority. The xAI TLS fixtures require Tokio's `io-util` only as a
-dev dependency. No new runtime dependency or platform is introduced by the
-API execution surface.
+Each release tag carries one tarball per supported target and
+`SHA256SUMS` (§6.6). There is no self-update or `plakd update` verb (§6.3).
+Provider feature selection grants neither retry nor credential authority;
+the header-free exchange observer is shared across those routes.
 
 ## 2. Platforms
 
-The workspace is Rust edition 2024. MSRV is 1.100.0 and `rust-toolchain.toml`
-pins channel `1.100.0` with the `minimal` profile plus `clippy` and `rustfmt`, so
-the ordinary development build is the MSRV build and there is no separate MSRV
-job. `.clippy.toml` repeats the MSRV so lint suggestions stay inside it.
-The pinned stable release is dated 2026-11-12, with rustc
-`1.100.0 (0ef1bc386 2026-11-09)`.
-This adopts the standard library's Unicode 18 tables and its changed
-`str::escape_debug` behavior: grapheme extenders are always escaped, including
-after a printable character. These are toolchain behavior changes, not wire or
-persisted-format changes.
-`.cargo/config.toml` sets `resolver.incompatible-rust-versions = "fallback"`.
-`rust-toolchain.toml` lists no extra targets. `wasm32-unknown-unknown` is
-installed by `just dev-tools install`, not by that file: listing
-it there would make rustup try to download it on every toolchain entry,
-including the offline musl qualification image.
-
-Two targets are supported, and one near neighbour is explicitly not:
+`Cargo.toml` owns the workspace edition and MSRV; `rust-toolchain.toml`
+pins the MSRV toolchain and lint/format components. Ordinary development
+builds exercise that MSRV; Clippy suggestions and Cargo resolution honor it.
+The wasm check target is installed by the tools recipe, not listed in the
+toolchain file, so offline toolchain entry does not try to download it.
 
 | Target | Status |
 | --- | --- |
@@ -86,84 +56,27 @@ provider qualification, recovery certification, or source compatibility.
 | Published internal | A necessary dependency and deliberate advanced-use implementation surface, released in the exact cohort, with no direct-use compatibility, qualification, or support promise |
 | Repository-only | Test, fixture, and crash-harness packages, kept outside the production dependency closure entirely and never published |
 
-The workspace holds 39 packages: five supported, 31 published internal, three
-repository-only.
+Root `Cargo.toml` and each package's `package.metadata.plakous` own the
+package inventory, layer, class, layout and legal production edges.
+`tools/gate/check_workspace.py` enforces them. Directory placement grants
+no dependency permission; additions, moves and reclassification are reviewed.
+The workspace excludes `.plak` (operator state and fork worktrees), not
+arbitrary nested packages. The supported packages are L0 plus `plakd`,
+whose library and executable have the same name. No legacy `plak` alias or
+shim ships; retired packages are not yanked.
 
-The root `[workspace].exclude` includes `.plak`, the local operator-state and
-fork-worktree directory. Cargo must not treat packages in that directory as
-members of the enclosing workspace. The workspace checker requires this
-exclusion and continues to reject other unreviewed nested-package exclusions.
+`plakd-wire-types` is serialized product vocabulary over
+`plakous-host-protocol`, not a command SDK. It depends on no hosted, store,
+configuration or runtime package. Reload probes stay in the product. DTO
+placement does not change serialized bytes or require a protocol cut by
+itself. The external host-protocol compile fixture verifies both typed
+extension envelopes and extension-free Core, not a support promise.
 
-**Supported (5)**
-
-`plakous`, `plakous-agent`, `plakous-model`, `plakous-tools`, `plakd`.
-
-`plakd` is the supported product package; its library target and executable
-use the same name. The `plak` package is retired; this tree provides no
-package alias or executable shim.
-
-**Published internal (31)**
-
-`plakd-wire-types`, `plakous-host-protocol`, `plakous-workspace`, `plakous-recursive-subagents`,
-`plakous-recursive-subagents-store`, `plakous-hosted`,
-`plakous-anthropic`, `plakous-auth`,
-`plakous-chat-completions`, `plakous-codex-code-mode-protocol`,
-`plakous-compose`, `plakous-exchange`, `plakous-gateway-protocol`,
-`plakous-http`, `plakous-image`, `plakous-cell`, `plakous-mcp`, `plakous-js-runtime`, `plakous-py-worker`, `plakous-messages`, `plakous-openai`,
-`plakous-openrouter`, `plakous-prompts`,
-`plakous-responses`, `plakous-runner`, `plakous-runner-protocol`, `plakous-store`,
-`plakous-tool-files`, `plakous-tool-process`,
-`plakous-tool-web`, `plakous-xai`.
-
-A retired package stops at its last published version; that version is not yanked.
-
-`plakd-wire-types` is the product's serialized extension vocabulary over
-`plakous-host-protocol`, not a command-layer SDK. It has no hosted, store,
-configuration or runtime dependency. Executable reload probes remain in the
-product. For a given exact client protocol version
-(currently 10), DTO extraction preserves frame bytes, schema and serialized
-reload values byte-for-byte; the move itself adds no version cut.
-The external `tests/fixtures/host-protocol-consumer` compile fixture pins
-non-`Never` host payloads and an extension-free `Core` consumer with explicit
-generic envelopes. It verifies accessibility, not an additional support claim.
-
-**Repository-only (3)**
-
-`plakous-test-support`, `plakous-offline-crash-harness`,
-`plakous-mcp-fake-server`.
-
-`plakous-runner-protocol` (layer `common`) is the runner protocol, and
-`plakous-runner` (layer `engine`) its host and runner ends, the runner daemon
-and the in-process loopback (chapter 01 §8.4). The facade reaches them only
-through its hidden `plakous::runner` module, which carries no support promise;
-`plakd runner` is their product consumer (chapter 02 section 1).
-
-Every one of these declares its `layer` and `class` in `[package.metadata.plakous]`,
-and `tools/gate/check_workspace.py` (via `tools/gate/plakous_policy.py`) checks each
-against the workspace policy in `[workspace.metadata.plakous]` in the root
-`Cargo.toml` — the layer list, the legal production edges, the directory
-template and the legal classes per layer — so a package cannot be added, moved,
-or reclassified silently.
-
-Library directories group related responsibilities; architectural layers remain
-explicit metadata. Directory placement never grants dependency permission.
-
-| Directory | Contents | Layer |
-| --- | --- | --- |
-| `crates/core/` | model, tools, agent | core |
-| `crates/common/` | http, auth, runner-protocol, gateway-protocol, image | common |
-| `crates/runtimes/` | cell, js-runtime, py-worker, runner | engine |
-| `crates/protocols/` | Responses (with its shared dialect hosts), exchange (including the attempt lifecycle), Messages, Chat | protocol |
-| `crates/providers/` | OpenAI, Anthropic, xAI, OpenRouter | provider |
-| `crates/store/` | session-store implementations | store |
-| `crates/harness/` | prompts, compose, files/search/plan packs, and other tool packs | harness |
-| `crates/plakous/` | complete-workflow public entrypoint | facade |
-| `crates/hosting/` | host protocol and hosted runtime | host |
-| `crates/orchestration/` | workspace, recursive subagents and their store | host |
-| `bin/plakd/` | Host server, operator CLI and JSONL product | bin |
-| `tests/` | repository support, fixtures and harnesses | test |
-| `vendor/` | the reviewed Code Mode protocol snapshot | vendor |
-| `eval/` | Opt-in, paid Harbor / Terminal-Bench harness bakeoff; linux/amd64 or linux/arm64 GNU agent packaging selected by `HARBOR_ARCH`, not musl qualification; ARM cells are rebuilt from task definitions rather than the published amd64 images; an eval lane is not product support; paid runs are not in the daily gate | (none) |
+The common runner protocol and engine's daemon/client/loopback are
+implementation packages, exposed through the doc-hidden facade runner
+module to `plakd runner`, not a stable embedder API (chapter 01 §8.4).
+Paid Harbor packaging does not qualify musl or extend product support
+(chapter 05, Harbor bakeoff).
 
 The `harness` layer sits under the facade and depends on `core`, `common`,
 `engine`, and itself: a composition crate may depend on a pack. One rule
@@ -267,10 +180,6 @@ compose against it. `#[doc(hidden)]` is not a support boundary, and the lasting
 proof is the supported-root inventory plus the compile-negative pins described
 in chapter 05.
 
-The obsolete xAI bearer/grant-method negative fixtures are retired with those
-methods. API-key compile contracts instead pin private built-in request
-construction, metadata-only request refusal and the absence of facade bearer
-text access for all four provider aliases.
 
 ### 3.3 Package contents
 
@@ -324,101 +233,44 @@ read the working directory for path resolution. Only the composition root calls
 may call `PlakPaths::from_env`, and host/bin production sources reach L0 only
 through `plakous` (outside explicit layer edge exceptions).
 
-`plakous-hosted::capabilities` owns the complete current route metadata in
-per-route modules and one ordered registry. plakd's private product registry
-adds its labels, recommendation aliases, doctor probe and bundled preset for
-each hosted identity. All seven routes and the JavaScript and Python
-compositions, MCP, image decoding, local web fetch and Git are always built
-into both the product and its hosted library. This is not a claim that an
-account is signed in or that a worker sidecar is present. The default product
-is the only shipped and supported build. Serialized binding enums, the complete
-template-account vocabulary and credential-store directory names still describe
-records, not runtime readiness.
+Hosted owns route metadata; the product adds labels, recommendations, doctor
+probes and presets. Routes, supported compositions, MCP, image decoding,
+local fetch and Git are built in; that does not prove login, sidecar
+presence or admission. Record vocabularies do not report readiness.
+Installed-build probes stay product-owned, independent of terminal re-exec.
 
-Installed-build probes remain product-owned and independent of terminal
-re-exec. Feature-dependent lookup and publication helpers belong in their
-own capability modules.
+Manifest features own the closure inventory. `web` is the default
+product's HTTP/WebSocket endpoint, independent of local fetch; `maintainer`
+adds JJ and web only at the product. Without JJ, colocated repositories use
+Git with doctor/new-session notices and JJ-only repositories refuse.
+Hosted defaults enable JJ, but plakd disables those defaults and forwards
+JJ only by its feature. With defaults off, backend consumers select Git,
+JJ, both or neither. `images` normalization adds the decoder, not L0 sniffing.
+`composition` and `composition-python` select the engine-free cell client, not
+providers or interpreters. MCP and web fetch are independently selected.
 
-`plakous` facade features are listed in chapter 00. The host and product
-features and the evaluator selection are summarized here; backend defaults are
-called out explicitly.
+Test features are repository seams, never default/maintainer/release
+authority. In particular: scripted enrollment does not relax Code Mode
+admission; fault injection and worker delivery cuts compile out; native-auth
+fixtures do not enable native auth; host-protocol, workspace, tree and tool
+doubles are test-only. The all-store sweep requires `plakd/test-support`:
+the dev edge alone traces only runtime. The tree-to-store trace edge is
+test-only and adds no facade API (§2.6 in chapter 05). The hidden SQLite
+inspector and hosted restore/child-page helpers confer no embedder authority.
 
-| Crate | Feature | Effect |
-| --- | --- | --- |
-| `plakous-image` | `normalize` | Default on for direct use; decoding, downscaling and re-encoding through the `image` crate, and the image-file reader, in its `normalize` module. Without it sniffing, the bounds, the message budget, the dropped-path check and the error vocabulary remain; `plakous-tools` uses it that way |
-| `plakous-mcp` | `client` | Internal runtime closure, default on for direct use. The facade disables this dependency's defaults and selects the client explicitly through `mcp`; without it only frozen record vocabulary, naming and errors remain |
-| `plakous` | `web-fetch` | Explicit local `fetch_url` implementation and HTML converter, independent of providers in the facade |
-| `plakd` | `web` | Default on; HTTP and WebSocket host serving. Kept separate from the always-available local fetch tool |
-| `plakd` | `maintainer` | Adds `jj` and ensures `web`; gates maintainer verbs, the offline reload rehearsal and its test target, explicit processing-tier selection and automatic private inference capture (§4.1, §6.2) |
-| `plakd` | `test-support` | Repository-only scripted model, transport fault injection, isolated fixtures, crash tracing and cuts, and web enqueue timing stamp; retains the binary's `; test-hooks` label |
-| `plakous` | `composition`, `composition-python` | Code Mode and JavaScript through the engine-free cell client; Python profiles additionally require `composition-python`. Neither links credential, HTTP, subscription, or interpreter machinery |
-| `plakous-compose` | `scripted-code-mode-enrolment` | One extra enrolled local Code Mode target whose every field is a `scripted`/`offline` identifier, so the repository's offline harness can compile Code Mode against a scripted model. Off by default, reached only through the harness, and it leaves the enrolment gate's own conditions unchanged. See chapter 05 §2.6 |
-| `plakous` (`test-support`), `plakous-cell` | `test-hooks` on the cell | Deadline overrides for the repository gate: `PLAK_TEST_SESSION_LEASE_SECONDS` or the thread-scoped `plakous::test_session_lease::with_test_session_lease_seconds` (1 through 30 seconds; the scoped override also requires `store`), and `PLAK_TEST_CELL_HELLO_MS` (1 through 30 000 milliseconds). Absent from `default` and `full`. `plakd/test-support` enables the facade feature, which enables the cell feature only when the cell client is already linked. Other builds do not compile the environment reads or the scoped override |
-| `plakous-http` | `fault-injection` | `PLAK_TEST_FAULTS` transport fault injection (spec 05 section 2.8). Enabled only by the repository harness crate, so `plakd/test-support` is its one product edge; `check_features.py` refuses it in a default `plakd` |
-| `plakous-http` | `gateway-client`, `gateway-server` | The credential gateway relay client and the provider-blind relay server core (chapter 01 §7.5), each linking `plakous-gateway-protocol`; the server adds hyper's server half. Off by default; the facade's `gateway` enables both |
-| `plakous-auth` | `gateway` | The remote credential custodian over the relay client; implies `http-refresh` and `plakous-http/gateway-client` |
-| `plakous-py-worker` | `test-hooks` | Real-worker result-delivery crash cuts for the durability tests (spec 05 §2). Never enabled by a product dependency or ordinary worker build; without it the worker reads no cut environment and writes no sentinel. The interpreter and type checker remain worker-only. |
-| `plakous-store` | `test-support` | Benchmark instrumentation plus repository-only process-wide durable SQLite commit tracing and indexed `SIGKILL` cuts (spec 05 section 2.6, commit trace contract). Enables `sqlite`, `rusqlite/hooks`, `nix/signal`, and optional JSON encoding. Inert without `PLAK_TEST_COMMIT_TRACE`; reached by plakd through the offline-crash harness under `test-support` and through its harness dev-dependency in test builds, never a default or maintainer/release product build. The dev edge gives runtime-only tracing without `plakd/test-support`; a sweep must require `plakd/test-support` for all three stores. |
-| `plakous-recursive-subagents-store` | `test-support` | Tree fixtures plus an optional direct `plakous-store` edge solely to share that process-wide tracer. This explicit test-only host-to-store exception is pinned by the workspace checker; `plakd/test-support` directly forwards it over the existing product-to-tree dependency, avoiding a harness-to-tree dev-dependency cycle. No facade feature or API is added. Feature checks and tooling tests prove the edge absent from the tree's default direct dependencies and both tracing features absent from default and maintainer/release plakd closures. |
-| `plakous-openai` | `test-support` | Test clocks and, when `native-auth` is already linked, the doc-hidden ephemeral Codex callback and catalog origin fixtures. The seam does not activate `native-auth`. |
-| `plakous-hosted` | `test-support` | Test-only session doubles, host-loop drivers, scripted `RuntimeFactory` registrations, and the host crash cuts (`test_support_runner::HostCut`, chapter 05 §2.6); selected for product tests and by `plakd/test-support`, never by a shipping build |
-| `plakous-host-protocol` | `test-support` | Test-only view constructors; a dev-dependency of `plakous-hosted` and `plakd`, never a production edge |
-| `plakous-tools` | `test-support` | A process promotion fixture without the background join monitor, so `plakous-runner` can test the native and retention answers before owner join. Enabled by the runner's dev-dependency, not its normal dependency. |
-| `plakd` | `jj` | Forwards the native JJ backend, off in release tarballs. Without JJ, colocated repositories use Git copies with a doctor row and one new-session notice; JJ-only repositories refuse with an instruction to use the `jj` feature |
-| `plakous-hosted` | `jj-lib` | Optional JJ backend, on by default for standalone hosted builds. plakd disables hosted defaults and forwards this feature only through `jj` |
-| `plakous-recursive-subagents`, `plakous-recursive-subagents-store`, `plakous-workspace` | `git-cli`, `jj-lib` | Explicit backend forwarding with both on by library default. With defaults disabled, library consumers may select either or neither |
-| `plakous-workspace` | `test-support` | `FakeVcs` and the real-`git`/`jj` repository fixtures; a dev-dependency of `plakous-recursive-subagents`, never a production edge |
-| `plakous-recursive-subagents` | `test-support` | `MemoryTreeStore`, the tree's bootstrap and mutation fixtures, and the hub's; forwards `plakous-host-protocol/test-support` and `plakous-workspace/test-support`, never a production edge |
-| `plakous-recursive-subagents-store` | `test-support` | The store conformance suite's tree fixtures; never a production edge |
+Product and hosted production dependencies follow the recorded Cargo
+metadata edges (§3); each explicitly declares its own facade and backend
+selection. Both enable Git. The product reaches workspace only through the
+tree layer, and owns the typed product wire vocabulary. Persisted route and
+tool records remain readable without linking their implementations.
 
-Neither `plakous` nor `plakous-hosted` exposes a `maintainer` feature.
-The facade's unsupported doc-hidden offline inspector compiles under
-`sessions-sqlite` (chapter 01 §12.1). Hosted root-restore and bounded child-page
-presentation helpers are doc-hidden repository seams without a feature gate,
-not supported embedder authority. plakd's maintainer feature enables its `jj` feature.
-
-`plakd` depends on exactly `plakous`, `plakous-hosted`,
-`plakous-recursive-subagents`, `plakous-recursive-subagents-store`, and
-`plakous-host-protocol` in production, and on no other package in the tree —
-`plakous-workspace` in particular is reached only through the tree crate. The
-product and hosted crate each declare the facade route, evaluator, MCP, local
-web fetch and durable session dependency features they use. plakd also
-declares the facade's `gateway`; the tree declares only `store`. Hosted
-directly requests `plakous-image/normalize`. Both product manifests enable Git
-on their workspace or orchestration dependency edges. Embedders using
-`plakous` can still choose providers and tools independently, and its
-persisted route and tool vocabulary remains readable without an implementation.
-Every package must declare the dependency features its own Rust targets use;
-features enabled only by another workspace member are not evidence that the
-package builds on its own. plakd declares the signal feature used by same-user
-host discovery directly; shared console setup detection and MCP adapters
-are gated by their actual consuming surfaces, not the default feature set.
-The gate's `builds` group therefore also builds each
-supported package alone, `cargo build -p <package>` with its own default
-features, rustc warnings denied (chapter 05 section 1); for `plakd` that is the release
-build's resolution. The `static` group runs clippy on the same per-package
-resolutions with all targets in batch and full gates. Worker `just fast`
-lints only the touched packages and their conservative reverse dependencies,
-with all features and targets; workspace Cargo inputs retain full linting.
-The `rustdoc` group documents the all-features workspace, then each supported
-package alone with default features whenever selected outside `--fast`,
-including every integration batch and explicit `just steps rustdoc`; both
-resolutions deny rustdoc warnings (§8). The feature checker scans UUID generation
-constructors in package source, tests, benches, examples and build scripts
-(including inline test modules, excluding comments and literals), and requires
-the matching `v1` through `v8` feature in that package's UUID dependency
-declarations. Workspace-inherited features and local additions are additive.
-In particular, the facade's dev-dependency and the offline-crash harness's
-dependency explicitly enable `uuid/v4`; both support standalone
-`cargo check -p <package> --all-targets --locked`.
-
-The facade's portable-history named-state JSON API is always available.
-`serde_json` is therefore a normal facade dependency, not an optional edge
-enabled by `composition`. The reviewed dependency-surface pin records that
-change; default-feature consumers still link no worker, provider or HTTP
-implementation through this neutral carrier.
-Native facade routes do not imply composition. The product selects its
-evaluators explicitly; its default execution behavior is unchanged.
+Every package declares the features its own targets use, including UUID
+constructor features in production and test targets. Workspace unification
+cannot prove a standalone build. Chapter 05 §1 owns the per-package build,
+lint and rustdoc gates; supported-package lint includes all targets under
+the standalone default resolution. The facade's portable named-state JSON
+is always on; it activates no workers, provider or HTTP implementation.
+Native facade routes do not imply composition.
 
 The reviewed public-feature sanity cap in `tools/gate/check_features.py`
 is **24 per package**; growth requires an amendment here. `mcp` is independent:
@@ -452,34 +304,19 @@ terminal/clipboard libraries. The default closure excludes `micro-monty`,
 evaluator's engine.
 A build without `web` also excludes the WebSocket dependencies.
 
-The checker reports hits/misses and atomically caches Cargo tree/metadata
-outputs in `${CARGO_TARGET_DIR:-$ROOT/target}/feature-closure-cache.json` by a
-SHA-256 of `cargo --version`, Cargo.lock, tracked Cargo.toml files,
-`.cargo/config*`, rust-toolchain.toml, and the checker/policy sources (also
-checkout identity because metadata embeds absolute paths); validation still
-runs on hits, missing/corrupt caches recompute, and `--build`/`--no-cache`
-bypass the cache. When `git ls-files` fails (including a container source
-export without `.git`), the checker reports a cache bypass and queries Cargo
-directly; no cache is read or written.
+The Cargo closure cache is checkout- and input-specific, validates hits,
+and recomputes invalid entries. Build and no-cache modes bypass it. Without
+a Git file list, query Cargo directly and do not read or write the cache
+(`tools/gate/check_features.py`).
 
 Closures prove dependency edges, not that the code compiles. The checker
 normally also runs `cargo check --lib` on thirteen profiles. Eleven are
 facade resolutions, each without workspace feature unification:
 
-- no features: the always-on facade, with no optional route or evaluator;
-- `full`: every public facade feature together;
-- `composition` alone: the Code Mode and JavaScript cell client, and no provider;
-- `claude` alone: one native subscription route (Anthropic native auth);
-- `openai` alone: the OpenAI API route, including the `cfg(feature = "openai")`
-  paths in `responses_retrieval.rs`, without a native-auth route beside it;
-- `gateway` alone: the custody seam, the relay client and the relay server
-  core over local custody, with no provider route;
-- API-only: `openai,xai,anthropic,openrouter,gateway,sessions-sqlite`, with
-  no native subscriptions;
-- `xai` alone: the Responses retrieval and image paths without OpenAI or
-  native subscriptions;
-- `openrouter`, `mcp` and `web-fetch` alone: the independent OpenRouter route,
-  MCP client and local fetch tool.
+The checker owns the named representative compile selections: minimal,
+all-public, composition-only, individual provider and independent tool
+selections, gateway without providers, and APIs without subscriptions.
+No selected profile may rely on unification with another package.
 
 `plakous-hosted` is compiled without optional features and with
 `--all-features`. Both profiles include every product route and tool; only the
@@ -503,48 +340,21 @@ crate. Every other positive in that checker selects a session backend
 alongside the evaluator or the whole product closure, so without this check
 the minimal evaluator manifest would never be compiled.
 
-`tools/gate/check_workspace.py` checks the same split at the artifact level,
-not only in the manifests. It lists the symbols of the `plakd`,
-`plakous-js-host`, and `plakous-py-host` executables and requires that only the
-JavaScript worker contains QuickJS engine symbols, only the Python worker
-contains micro-monty interpreter symbols, and that the three are
-separate files by digest. The checker runs uncached on every invocation against
-the live tree (`--full-scan` is accepted as an alias for the default scan, and
-`--tighten-ceilings` is retained as a compatibility no-op). It enforces
-workspace layering and layout, package shape and `plakous` facade feature pins,
-external consumer-fixture contracts, `plakous-image` leaf purity, neutral-crate
-isolation, SQLite commit-trace boundaries, Claude OAuth constant-time state
-comparison, host/bin security and facade-only boundaries, package-local
-includes, workspace excludes, fixture loop/sleep bounds, tracked-file hygiene,
-portable `wasm32` closures, and `atomic-polyfill` exclusion on supported
-targets. Receipt-file caching (`workspace-check-cache.json`,
-`workspace-policy-receipts.json`), `Cargo.toml` placement debt ceilings
-(`cfg.*` / `modules.*.may-use-ceiling`), double-entry `production-dependencies`
-/ `facade-features` manifest pins, and per-file facade-symbol / macro-call
-allowlist tables are retired.
+The workspace checker runs live and uncached, enforcing manifest/layer and
+source boundaries, package isolation, portability, file hygiene, offline
+fixture bounds and traced SQLite write boundaries. Compatibility scan flags
+do not change the check. Ceilings are not raised without review.
 
-Two details make that check sound. Host-side adapters are not interpreters,
-so the check matches the engine's v0-mangled crate names and C entry points
-rather than a substring. And it reads only
-`${CARGO_TARGET_DIR:-$ROOT/target}/release`, the product build: gate runs
-build `target/debug` with
-`--all-features`, a different feature selection. Without a release build the
-checker says the linkage was not checked rather than passing quietly.
+Linkage evidence inspects the release product and both workers, not the
+all-features test artifacts. Each engine's actual symbols appear only in its
+own worker; host-side adapters do not count as engines. The three executables
+must be distinct by digest, and the evidence records each digest. Missing or
+stale release artifacts cannot satisfy linkage proof; the symbol rules
+apply on both supported object formats.
 
-Two further rules bind the check to the tree it is evidence for. A release
-executable older than `Cargo.lock` or than the newest tracked Rust source is
-refused as a stale release build and reported as not checked, so a binary from
-an earlier commit cannot satisfy the current one. And the note the checker
-prints carries the sha256 of all three executables, so a build receipt names
-the exact artifacts that run read. The marker set covers both supported
-platforms: the Rust v0-mangled crate names are platform-independent, and the
-engine's C entry points are listed in both the Mach-O underscored and the ELF
-bare spelling.
-
-plakd forwards the server capabilities `images`, `js`, `python`, `mcp` and
-`web-fetch` to hosted, independently of provider routes. Terminal and clipboard
-features are absent from both packages. External clients own appearance; the
-server still admits image attachments and owns settings/catalog metadata.
+Neither product nor hosted owns an application client, terminal UI or
+clipboard feature. The server still owns settings/catalog data and
+attachment admission.
 
 Hosted child startup uses the public `TurnCommand::Start` submission to retain
 its original typed rejection acknowledgement. Recovery learns what became of a
@@ -661,52 +471,18 @@ change and focused review before the workspace policy changes.
 
 ## 6. Building, installing, and updating
 
-Install the pinned verification tools once, which the gates require:
+Gates require the verified tools in `tools/gate/dev-tools.pins`.
+`just dev-tools install` installs the pins outside Cargo's target tree,
+adds the wasm check target and prefills locked compile-contract dependencies
+for offline checks. The prefix wins over PATH. Nextest and cargo-deny accept
+a newer version; Ruff requires the exact pin. Manual nextest/coverage
+require nextest, not Ruff.
 
-```sh
-just dev-tools install
-```
-
-`tools/gate/dev-tools.pins` is the one record of developer tool versions,
-release archive URLs and SHA-256 checksums: one line per archive, with
-cargo-nextest 0.9.100, cargo-deny 0.19.0, ruff 0.17.3, just 1.58.0 and jj 0.44.0
-to 0.46.0. `tools/gate/dev-tools.sh install` installs exactly the pinned
-cargo-nextest, cargo-deny and ruff into the repository-local `.dev-tools/bin`,
-which the gate puts first on `PATH`; it builds them with `cargo install --locked`
-and keeps a prefix binary that already reports its pinned version, because
-cargo refuses to replace a binary it did not install. It also adds the
-`wasm32-unknown-unknown` rustc target for the pinned toolchain
-and does not put that target in `rust-toolchain.toml`. `just nextest` and
-`tools/dev/coverage.sh` prepend that same prefix and run
-`dev-tools.sh check-nextest` before cargo nextest. That check does not require
-ruff. It prefers the pinned cargo-nextest from the prefix; without one, a newer
-cargo-nextest on PATH is accepted. The prefix sits outside `target/` so
-`cargo clean` does not remove it; its install build artifacts go to
-`.dev-tools/build`. Installation also prefetches all locked public
-compile-contract fixture dependencies (chapter 05 §1.1), so subsequent contract
-gates can stay offline. Every `tools/gate/dev-check.sh` tier requires at least
-the pinned cargo-nextest version before it runs anything, and
-`just dev-tools deny` requires at least the pinned cargo-deny; a newer
-cargo-nextest or cargo-deny already on `PATH` is accepted. Ruff is the
-exception: `pyproject.toml` sets `required-version = "==0.17.3"` and
-`dev-tools.sh check` requires that exact ruff, because a newer formatter
-can rewrite the tree the pin does not. The same check requires a working jj,
-any version: `PLAK_TEST_JJ` when set (an empty value fails), else `jj` on
-`PATH`, else the newest pinned jj that installation unpacks under
-`.dev-tools/jj/<version>/jj` (§7). Without one the jj tests return early and
-pass, so its absence fails the tier before it runs anything, naming jj.
-`tools/gate/test-env.sh` puts a directory holding only a `jj` link to the jj the
-check found first on `PATH`: `PLAK_TEST_JJ` when set, else the installed one when
-no `jj` is on `PATH`. The tests also run jj by name through the product's shims,
-so they all run that jj, and no other tool moves ahead of the pinned ones
-(chapter 05 §1).
-
-A cloud agent VM prepares the same prerequisites from `.agents/setup`: the pinned
-toolchain with the musl and `wasm32-unknown-unknown` targets, the Linux release
-archives of just and the newest pinned jj in `~/.local/bin`, and those of
-cargo-nextest, cargo-deny and ruff in `.dev-tools/bin`, each verified against
-its checksum. `.agents/resume` runs `dev-tools.sh check`, so a VM that lacks a
-tool fails when it resumes, not partway through a tier.
+Every gate requires a working jj before tests can silently skip it.
+`PLAK_TEST_JJ` wins (set-but-empty fails), then PATH, then the newest pinned
+local installation. The isolated gate makes that same jj visible to
+name-based tests without changing other tools' precedence. Cloud setup and
+resume install/check the same prerequisites, including the appropriate targets.
 
 ### 6.1 Cargo-native product build
 
@@ -729,39 +505,15 @@ Chapter 02 §4 owns the service contract; `docs/user-guide/host-service.md`
 gives setup and removal steps. Updating the stable link needs no service-file
 rewrite; host/runner revision and sidecar matching still apply.
 
-From the repository root, the newcomer path is:
-
-```sh
-just install release
-```
-
-`just` is then a prerequisite (the getting-started guide states it).
-`just install release` runs `tools/build/build-plakd.sh --install`: exactly the two
-plain (non-`maintainer`) release Cargo invocations below, the artifact linkage
-check, and the snapshot install described after the maintainer recipes, under
-the release snapshot root `~/.local/lib/plak/release/<id>/` instead of the
-maintainer root. Without `just`, the equivalent build is:
-
-```sh
-cargo build --release --locked -p plakd
-cargo build --release --locked -p plakous-js-runtime -p plakous-py-worker
-```
-
-The bare Cargo commands above build the same package selections but are not
-the shipping recipe. `build-plakd.sh --install` (plain release) and
-`--artifacts` first require a clean Git checkout, refusing tracked changes
-and untracked, nonignored files. They set `PLAK_SOURCE_REVISION` only from `git rev-parse HEAD`;
-an exported value is ignored. They recheck the clean revision before
-manifest emission. They map the physical Cargo home, checkout and target
-directory to `/cargo`, `/plakd` and `/target`, respectively, with the most
-specific overlapping prefix last. Rust uses `--remap-path-prefix` in
-`CARGO_ENCODED_RUSTFLAGS`; native C/C++ uses `-ffile-prefix-map` in the
-target-scoped `CFLAGS_<triple>` and `CXXFLAGS_<triple>`. Extra Rust flags
-belong in the encoded variable; ambient `RUSTFLAGS` is refused. After stripping,
-the recipe checks all three files for physical build paths. This applies only
-to shipping builds, not ordinary builds or maintainer installation.
-`--artifacts` works from a clean linked worktree; source installation still
-refuses linked worktrees before building or relinking.
+`just install release` builds and installs the default release artifacts
+with linkage proof. Bare Cargo can build the same package selections but is
+not shipping evidence. Shipping installs and artifact builds require a clean
+Git checkout (including nonignored untracked files), derive the source
+revision only from Git and recheck it before manifest emission. They remap
+physical Cargo, checkout and target paths for Rust and native compilation,
+refuse ambient `RUSTFLAGS`, and check all three stripped outputs for build
+paths. Artifact staging allows a clean linked worktree; source installation
+does not. Ordinary/maintainer builds do not claim those shipping guarantees.
 
 The workspace default member is only `plakd`. The parent and evaluator workers
 are built in separate Cargo invocations to keep product features off the
@@ -782,111 +534,34 @@ Cargo defaults to the host target; the supported Linux musl build requires
 `--target x86_64-unknown-linux-musl` and a musl C compiler/linker as described
 in the getting-started guide. A GNU host build is not musl qualification.
 
-For complete native musl platform evidence on a Linux x86_64 host:
+Native Linux qualification explicitly selects x86_64 musl, a musl C compiler
+and static-PIE linker. Validate prerequisites before Cargo; caller compiler
+and linker selections win. Record linker/flag overrides. A wrapper that
+injects a dynamic loader does not qualify. Native build and test on a GNU
+host are musl evidence, not Alpine container evidence. The selected native
+tier follows chapter 05 §1 and §8 below.
 
-```sh
-rustup target add x86_64-unknown-linux-musl
-just musl native          # complete native build and offline test evidence
-just musl native --fast plakd  # optional targeted iteration
-```
+Release candidates also require the maintainer qualification container on
+Linux x86_64. Use the pinned preloaded image and matching executable musl
+tools, never a pull, online tool install or GNU host substitute. Container
+source contains the current tracked and nonignored untracked inputs, not
+Git metadata or ignored tools/artifacts. Offline caches must cover both
+candidate and predecessor dependencies and the compile fixtures; refresh
+and repin the image on toolchain/dependency changes. Cache seed publication
+is complete and per-image. The image supplies its own stable synthetic
+machine identity and a named account matching the caller UID/GID; do not
+copy an operator machine identity or qualify as an unnamed UID.
 
-`tools/musl/musl-native.sh`, through `tools/musl/musl-toolchain.sh` (shared with
-release packaging, §6.6), requires the installed rustup musl target and an
-executable musl C compiler/linker. It takes the compiler from
-`CC_x86_64_unknown_linux_musl` (default `musl-gcc` on `PATH`) and the linker from
-`CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER` (default `rust-lld`). Rustc adds
-its toolchain's linker directory to the linker `PATH`, so the bare name works
-without a host-specific path. This links static PIE, the same layout as the
-release musl binary, while musl-gcc compiles the C dependencies. Nix musl-gcc's
-specs inject a dynamic loader for `-static-pie`: the binary can link successfully
-but fail before even listing tests, so that compiler wrapper is unsupported as
-the native linker. Caller-supplied compiler/linker values always win; the lane
-sets no `RUSTFLAGS` default. Record any linker or Rust flag override with the
-evidence. The Alpine qualification retains its own toolchain defaults.
-No host-specific paths are embedded. Missing host, target, compiler or linker
-prerequisites fail before Cargo with a message naming what is missing.
-It sets `CARGO_BUILD_TARGET=x86_64-unknown-linux-musl` and forwards the tier to
-`dev-check.sh`; by default it runs static, install builds and the full
-offline test lanes. `--batch` and `--install` select the corresponding
-integration and installation groups instead. This is genuine
-musl build-and-test evidence on a GNU host, not Alpine container qualification.
-Landings require Apple Silicon `just batch-mac` only for macOS-sensitive
-changes. Mac runner deployments and release candidates require
-`just install-checks` on the exact tree (§8). The shared checks run once per
-integration batch, and `just full` retains every group (chapter 05 §1).
+Keep source and writable build output caller-owned, tools read-only and
+scratch isolated; use the image Rust toolchain, explicit musl target and
+bounded concurrency and low priority inside the container. The wasm check
+uses its separately pinned target; only `--qual-container` may record
+an explicit missing-target skip (§7.5). Cargo resolution errors fail
+closed with diagnostics. Evidence names the source revision/diff, image,
+result and nextest counts, not merely the image tag.
 
-For release candidates, run the full offline musl qualification on a Linux
-x86_64 Docker host:
-
-```sh
-just musl container          # full tier, including default/maintainer checks
-just musl container --fast plakd  # optional targeted iteration
-```
-
-`just musl container` is a maintainer-only gate. `tools/musl/musl-check.sh` uses the
-preloaded image `plak-qual-base:86ab9e67` (image ID `86ab9e67a545`), which is
-not published; without that image on a Linux x86_64 Docker host the gate cannot
-run, and the native gates above remain the public evidence. The image holds Alpine 3.24.4,
-Rust 1.100.0 with a musl host toolchain, clippy, rustfmt, the
-`wasm32-unknown-unknown` target and C/C++ tools, Python 3.14,
-curl, git, jj, just, and the registry sources for cargo-deny (not its executable),
-the workspace and compile-contract fixture lockfiles. It never pulls an image or installs tools.
-Provide the executable musl cargo-nextest 0.9.100 and ruff 0.17.3 in
-`~/plak-musl/bin` (override with `PLAK_MUSL_TOOLS`); GNU-host tools cannot
-substitute for them. The image's `nextest` target exports both binaries.
-The container has no network and sets `CARGO_NET_OFFLINE=true`. A dependency
-change requires refreshing the image's registry before qualification.
-The pinned image includes the `wasm32-unknown-unknown` rustc target, so the
-`standalone` group's wasm check runs there. `musl-check.sh` passes
-`--qual-container` to the gate, under which an image without the target skips
-that check instead of failing the tier; such a run names the skip in its final
-summary.
-`tools/musl/image.Dockerfile` is the recipe: built from a `git archive` of a
-commit, its default target is the image, tagged `plak-qual-base:` plus the first
-eight hex digits of its image ID, and its `nextest` target exports the musl
-cargo-nextest and ruff at the versions `tools/gate/dev-tools.pins` records. A toolchain or
-dependency change rebuilds the image under a new tag and updates the tag in
-`tools/musl/musl-check.sh`.
-Image-build Cargo commands run at nice 19, with at most 16 jobs by default
-(`CARGO_BUILD_JOBS` is a build argument).
-The image generates its own synthetic `/etc/machine-id` at build time; this
-test-only identity stays stable across runs of the pinned image and is never
-copied from a lane host. Its `plak-qual` passwd/group entries use UID/GID 1000,
-with `/home/plak-qual` and executable `/bin/bash`, matching the qualification
-lane accounts. This supplies the OS identity/account prerequisites for remote
-pin admission and operator-console tests without weakening their separate
-missing-machine-id and missing-passwd fail-closed coverage. A different caller
-UID needs a corresponding image account; an unnamed numeric UID is not a
-complete qualification environment.
-
-The script exports tracked and nonignored untracked source, including the
-working-tree diff and excluding deleted files, into a fresh retained
-`target/musl-source.*` directory. Neither `.git` nor ignored host `.dev-tools`
-or build artifacts enter the container. Its target cache defaults to
-`target/musl-gate` (override with `PLAK_MUSL_TARGET_DIR`); musl tools are
-mounted read-only, and test scratch uses an executable 16 GiB `/dev/shm`.
-The container runs with the caller's UID/GID, so exported source and target
-artifacts remain caller-owned.
-The gate runs at nice 19 inside the container as well as on the lane host;
-nicing only the Docker client does not set the daemon-created process priority.
-Cargo artifacts use `/qual/target/artifacts` inside the writable target mount,
-not under the root-owned `/qual` directory. Cargo-tree structure checks fail
-closed and report the failed command, exit status and Cargo stderr, including
-offline registry resolution errors.
-A temporary writable `HOME` is separate from the persistent writable
-`CARGO_HOME` under the target cache's `cargo-home-<tag>/`,
-one directory per pinned image tag, so a bumped image never reuses an older
-image's crates. The image's offline registry and git caches are copied only on
-the first run for that image, with the seed marker written only after copying
-succeeds; subsequent runs reuse them. `RUSTUP_HOME` uses the image's
-preinstalled toolchain. No root-owned build or test files land in the checkout.
-Build parallelism defaults to the host's online core count, or the caller's
-`CARGO_BUILD_JOBS`.
-`CARGO_BUILD_TARGET=x86_64-unknown-linux-musl` selects the explicit `--target`
-arguments in the gate and the inherited target for helper Cargo invocations.
-Output streams to the caller and ends with `EXIT <status>`; the script returns
-that same status. Record the source revision/diff and both nextest lane counts
-with the result; the image name alone is not evidence for the current tree.
+`tools/musl/musl-toolchain.sh`, `musl-native.sh`, `musl-check.sh` and
+`image.Dockerfile` own the toolchain and container pins and mechanics.
 
 `plakous-cell` contains only the cell protocol, worker client and session.
 `plakous-js-runtime` owns QuickJS and the JavaScript worker. Selecting that
@@ -896,201 +571,83 @@ exact `micro-monty` dependency. It preserves the 256 MiB charged interpreter hea
 656 MiB hard allocator ceiling (2.5 times the charged limit plus 16 MiB), and a best-effort loss
 frame on panic. It does not ship the upstream `mm-cell-worker` binary.
 
-For maintainer installation:
+Before upgrading or explicitly reopening, qualify the candidate with
+`tools/build/reload-rehearsal.sh`. It builds maintainer and workers offline,
+stages them privately and normally never installs. Its build ID names the
+same build inputs as installation. Back up committed WAL state read-only
+to a disposable home, selecting the source state key by session membership.
+Never mutate the live session or workspace. Each store is a separate
+snapshot; disagreement can refuse, so retry idle rather than suppress it.
 
-Before a host upgrade or explicit session reopen, run from the candidate checkout:
+For the same key, rehearse the copied runtime/product/tree and inspect
+the live home's exact reopen from the recorded workspace read-only,
+without taking a lease. Distinguish exact, carry required and refused.
+For another key, the installed source exports from a source copy and
+the staged candidate validates config, imports and rehearses in a fresh
+destination home. A missing/non-absolute recorded workspace refuses,
+with no build-directory fallback. Only missing isolated-home credential
+or native acceptance evidence permits an explicitly partial passing
+rehearsal; it never certifies authenticated import.
 
-```sh
-just dev reload-rehearsal <full-session-uuid> [--installed <path>] [--config-overlay <dir>]
-PLAK_HOME=/absolute/home just dev reload-rehearsal <full-session-uuid> [--installed <path>] [--config-overlay <dir>]
-# From a live turn, detach the wait and optionally install after a passing run:
-just dev reload-rehearsal <full-session-uuid> --wait-idle --timeout 300 --detach --log <new-log-path> --install
-```
+Copy only non-secret configuration/reference inputs, refusing links and
+special files; an explicit overlay replaces config/templates/profiles.
+Never copy credentials, subscription state, holder locks or event logs
+or inherit credential/provider/telemetry/test overrides. Check historical
+workers at recorded physical paths, not staged substitutes. Backup and
+inspection are bounded; cleanup runs on success, failure and handled
+signals. Report distinct busy versus staging/backup refusal categories
+without leaking paths, SQL or config.
 
-`tools/build/reload-rehearsal.sh` builds the maintainer binary and both workers
-offline into Cargo output using the same separate parent/worker invocations and
-`plakd/maintainer` feature selection as `tools/build/build-plakd.sh --maintainer`,
-then copies them into a disposable staging directory,
-and by default never invokes the installer or changes installed links. SQLite's backup
-API reads committed WAL state through read-only source connections into a
-private temporary `PLAK_HOME`. The staged version/build ID is printed even if backup is refused; for the same
-source, toolchain, target, build environment and same checkout path it matches what
-`just install maintainer` installs (`build-plakd.sh` refuses linked worktrees).
-The requested session's source key is located
-by read-only sessions-table ID membership. When it matches the staged key, only
-that key's runtime, product and tree are backed up and `plakd session rehearse`
-runs there; when that passes, the staged build then answers the exact-reopen
-binding verdict used by installed-build inspection (`version --reopen-probe <id>`,
-chapter 02 §2.5.1) against the live home, from the session's workspace, with
-only `PATH`, `HOME`, `TMPDIR`, locale and the XDG state/config locations
-inherited: it reads the session and its login read-only, takes no lease and
-writes no session state. It prints `reopen=exact`, `reopen=carries: <change>`
-(carry is required, exit 0) or `reopen=refused: <reason>` (exit 1); this is
-the reopen check to run before an install handoff. When it differs, the report says `state key changed <old> -> <new>:
-rehearsing carry-forward` and the tool rehearses carry-forward in disposable
-homes: the installed `plakd` on `PATH` (or `--installed <path>`) exports the
-session from a copy of the source key (`plakd session export <id> --out <tmp>`);
-export runs from the session record's `workspace_root`, read from the copied
-product database through a read-only connection, not from the build checkout.
-A missing record or missing/non-absolute workspace refuses with
-`export refused: session_workspace_unavailable`; there is no checkout fallback.
-A second home receives the non-secret allowlist and no state for the new key;
-`--config-overlay <dir>` replaces `config.toml`, `agents/` and `profiles/` with
-that directory. The staged build then runs `plakd config show` and
-`version --reload-probe`. A config error is printed verbatim with filesystem
-paths removed, and import does not run. Otherwise the staged build imports the
-document and runs `plakd session rehearse <new-id>`. The report prints the new
-id, the carried-from line, and the root and child rehearse verdicts. Exit 0
-requires export, config validation, import and rehearse to succeed, except an
-import whose only refusal is the disposable home's missing credential state:
-`plakd: session has no exact effort binding` (an API route: the home has no
-credentials, so the Ready catalog cannot admit the binding) or
-`plakd: resolve <account>/<model>: exact native compatibility acceptance is
-required — check ...` for `claude`, `codex` or `grok` (a native subscription
-route: subscription state is never copied, so resolution stops at the missing
-acceptance). That reports `import=not rehearsed: credentials unavailable in the
-disposable home (export, config and document conversion rehearsed)` and exits 0
-without rehearse.
-The allowlist copies
-`config.toml`, `trusted-projects.toml`, `agents/`, `profiles/` and `references/`;
-links and special files in these inputs are refused. Secrets, subscription/XDG
-state, holder locks and event logs are never copied. Credential, provider,
-telemetry and test-hook environment overrides are not inherited by the installed
-or staged command. Historical recorded evaluators are checked at their original physical
-paths, not replaced by the staged workers. The temp homes and staged executables
-are removed on success, failure, SIGHUP, SIGINT or SIGTERM. No live session or workspace is mutated.
-Backup operations have a deadline; the inspector has a process timeout.
-Databases are separate snapshots: concurrent publication can produce an exact
-head refusal; retry while the session is idle rather than ignoring it.
-`--wait-idle` retries only the exact installed-build export refusals for a
-running or parked turn, a runtime ahead of its session record, or unsettled
-background-process outcomes.
-It takes new read-only backups on every attempt, with a fixed 15-second delay
-between attempts to avoid thrashing large stores, until export
-succeeds or the idle-wait deadline expires (`export refused: wait_idle_timeout`).
-`--timeout S` is a positive finite number of seconds, defaults to 300, and
-requires `--wait-idle`; build/staging time is outside this idle-wait deadline.
-`--interval S` overrides the delay, is positive and finite, and also requires
-`--wait-idle`. Detached runs retain the selected timeout and interval.
-Every other export refusal fails immediately, without import or installation.
-`--detach --log <path>` requires `--wait-idle`, starts a new POSIX session
-(`setsid`) with no input terminal, and redirects output to a newly created
-mode-0600 log outside the live home. Existing logs/links are refused rather than
-overwritten. The caller receives the child PID and may end its turn; the
-detached run retains the build checkout and absolute installed/overlay paths.
-`--install` runs `just install maintainer` from that checkout only after a passing
-rehearsal, after disposable copies are removed; the installer's linked-worktree
-guard still applies. It never interrupts a running session; host upgrade
-remains the operator's explicit action. The existing credential-unavailable import exception is still
-a passing, explicitly partial rehearsal, not proof of an authenticated import.
-A live-session race — a database busy or locked, the source changing during
-capture, or a carry already in progress — prints only
-`reload rehearsal refused: session_busy_retry_when_idle`. Any other staging or
-backup exception prints only
-`reload rehearsal refused: staging_or_backup_unavailable`. Neither line
-includes paths, SQL, or config.
+An explicit idle wait retries only a running/parked turn, an ahead
+runtime or unsettled job outcomes, using fresh backups until the bounded
+idle window expires; other export refusals fail immediately. Build time
+is outside that window. Detached waits require that mode and an exclusive
+private log outside the live home, and retain the selected checkout,
+absolute input paths and timing. Optional install runs only after a
+passing rehearsal and disposal of copies, with the same linked-worktree
+refusal. It never interrupts the live session; host restart is separate.
 
-Then, after the offline gate and ordinary checks:
+Builds do not install or change PATH and may use linked worktrees.
+Release install selects the default parent; ordinary debug/release/
+maintainer dev builds and maintainer install select the maintainer
+feature. Profiling builds only the default parent. Worker-skipping builds
+do not prove linkage. `tools/build/build-plakd.sh` owns recipe switches.
 
-```sh
-just build debug        # maintainer features into target/debug; no install
-just build release      # maintainer features into target/release; no install
-just build maintainer   # dogfood profile into target/maintainer; no install
-just build profiling    # target/profiling/plakd; no install
-just install release    # plain release snapshot under ~/.local/lib/plak/release
-just install maintainer # dogfood snapshot under ~/.local/lib/plak/maintainer
-```
+The snapshot id hashes the ordered three executable digests. The
+immutable snapshot links each worker at its own canonical content
+address, so an unchanged worker survives a parent rebuild at the
+same path and changing only a worker changes the snapshot id. Identical
+concurrent installs retain one artifact; publish by staged rename.
+Canonicalize existing installation prefixes. Owned, non-group/world-
+writable physical ancestors are checked even through linked homes;
+system ancestors must be safe. Never follow a symlinked digest directory,
+replace a foreign or tampered cache entry, or fix unsafe ownership/modes
+implicitly. Snapshot and worker digest directories are owner-only;
+executables are immutable and markers/manifests private regardless of umask.
 
-`just build` writes Cargo output only. It does not install a snapshot or change
-`PATH`, and it may run from a linked worktree. `build-plakd.sh` with no flag,
-`--release` or `--maintainer` is that build: linkage check, no snapshot.
-`just install release`
-(`build-plakd.sh --install`) and `just install maintainer`
-(`build-plakd.sh --install-maintainer`) copy `plakd` into an immutable snapshot directory
-`~/.local/lib/plak/release/<id>/` or `~/.local/lib/plak/maintainer/<id>/`.
-`just build debug`, `just build release`, `just build maintainer` and
-`just install maintainer` pass `--features plakd/maintainer`. `just install release`
-does not, and `just build profiling` builds only `plakd` at its default features.
-Live `test-support` builds, the offline performance smoke, a soak rebuild and the
-reload rehearsal's offline maintainer build call the same script. `--features`
-replaces the parent feature set, `--plakd-only` skips workers and the linkage
-check, `--profiling` is the plakd-only profiling profile, and `--offline` passes
-Cargo `--offline`.
-`<id>` is the SHA-256 of a manifest of all three executables' SHA-256 digests.
-Each worker is installed
-independently at `~/.local/lib/plak/sidecars/<name>/<sha256>/<name>`; the
-snapshot contains symlinks to those immutable mode-0555 artifacts. Their
-canonical paths depend on their own bytes, not the parent plakd build, so an
-unchanged evaluator remains identical across parent-only rebuilds. Cached
-artifacts with changed bytes or permissions, or symlinked cache directories,
-are refused rather than overwritten. Workers and cache directories must belong
-to the installing user; directories must not be group- or world-writable.
-New owned installation ancestors, including snapshot roots and sidecar cache
-and worker-name roots, use mode 0755. New snapshot and worker digest
-directories are owner-only. Neither rule depends on the user's umask.
-Existing physical owned ancestors are checked for ownership and group/world
-writability, including through linked homes; unsafe entries are refused, never
-silently repaired. Root-owned system ancestors must be non-writable or sticky
-temporary roots; other owners are refused.
-Concurrent identical installs retain one artifact. The installer canonicalizes
-the longest existing prefix of each installation root, so linked home or
-`.local` ancestors preserve canonical executable paths. Writable or foreign
-physical ancestors still refuse; symlinked snapshot and worker digest
-directories are not followed. A
-rebuild that changes only a sidecar is a new snapshot (staged then renamed into
-place; a concurrent build of the same bytes keeps one copy). The installer
-publishes `state-key` and `export-version` as owner-only files and the maintainer
-deploy manifest, when present, as owner-read-only, regardless of the user's
-umask. The `~/.local/bin/plakd` symlink points at the snapshot, while
-`~/.local/bin/plakous-js-host` and `~/.local/bin/plakous-py-host` point at the worker artifacts;
-corresponding existing paths under `${CARGO_HOME:-~/.cargo}/bin` are repaired
-without creating new Cargo links. A safe root-owned Cargo directory is allowed.
-An existing
-link is replaced only when it already resolves under the maintainer or release
-snapshot root, the shared sidecar cache, or the Cargo target directory; any
-other file or link is refused. A rebuild never
-rewrites a file a running session executes. Host upgrade remains an explicit
-operator workflow (chapter 02 section 4.6). For a new evaluator binding,
-`plakd` uses an explicit worker override or finds the worker beside the
-snapshot file it executes, not beside the `PATH` symlink. An exact reopen
-uses the recorded worker, including after a same-key upgrade (chapter 01
-§9.4). Installation and state pruning do not remove cached workers. Full
-uninstall removes the cache (§6.6), so retain each recorded worker at its
-canonical path as long as its sessions must reopen.
+Update stable links only into the installation/cache/target roots.
+Repair corresponding existing Cargo-bin links but create no new ones.
+Never overwrite a foreign/unrelated file or change the binary a running
+session executes. For new bindings use the explicit worker override or
+the sibling beside the physical snapshot executable, not the PATH link;
+exact reopen uses the worker recorded in that session (chapter 01 §9.4).
+Pruning state does not delete workers; full uninstall does.
 
-Each snapshot holds a mode-0444 `binary-id` manifest (`id dev ino size mtime_ns`). After the
-executable's final chmod and before renaming the staging directory, the
-native snapshot installer hashes and stats the same open staged executable.
-Directory rename preserves those identity
-fields; a matching manifest avoids hashing on startup (chapter 02 §1). This
-manifest is trusted like the private installation directory, not as a signature.
-It is generated at installation, not shipped in the release tarball. An older
-snapshot without it still hashes its executable as before. A
-development or test build, which has no manifest, records its hash in the
-product home's `binary-ids` identity cache keyed by the same fields plus the
-inode-change time, so later processes of the same build skip the hash; only
-commands that use product state write it (chapter 02 §1).
-Each new snapshot also holds `state-key` and `export-version` markers emitted
-by the installing binary. The state key is how a later build
-finds the build that can export an old key's sessions (chapter 02 §2.5.1).
-The matching snapshot, rather than the new build, creates the bounded restart
-checkpoint and readable archive; the new build never carries an unbounded set
-of historical decoders or opens the old snapshot's state directly. If the
-matching snapshot is unavailable, reference creation and incompatible reload
-fail explicitly and leave the old state untouched.
-That discovery searches both the maintainer and release snapshot roots and
-only considers directories named by 64 lowercase hex digits whose directory and `plakd` are owned by the current user and not group- or
-world-writable. All snapshots, parent binaries, manifests and worker artifacts
-are retained until explicit operator cleanup, including legacy snapshots with
-physical workers and snapshots without manifests. There is no automatic pruning
-or process-probe retention policy: a stale listing must not delete a snapshot
-another installer has just reused, and historical producers remain available
-for carry and recovery. Abandoned staging directories likewise require explicit
-cleanup; an installer removes only its own duplicate staging copy. Cleanup must
-preserve binaries and canonical worker paths needed by running or historical
-sessions. Use a release
-or maintainer build for daily work because debug binaries are large and slow
-to start.
+The installer's read-only binary-id manifest records the digest and
+attributes of the same finalized open executable. A matching manifest
+saves startup hashing; it trusts the private installation, not a
+signature. An absent manifest falls back to hashing. Build-only identities
+can reuse the product state's stat-fenced hash cache; commands without
+product state do not write it (chapter 02 §1).
+
+State-key and export-version markers select the old producer for a
+bounded restart checkpoint/readable archive; the new reader does not
+open an incompatible state directly or carry every historical decoder.
+Search approved owner-verified release and maintainer snapshots by full
+digest directory. Missing producers refuse without touching old state.
+Keep snapshots, workers and abandoned staging until explicit cleanup;
+an installer removes only its own duplicate stage. Cleanup must preserve
+all identities needed by running sessions, exact reopen and carry.
 
 At run time, js-ptc and Codex native-ptc locate `PLAK_JS_HOST` or a sibling
 `plakous-js-host`, and py-ptc/py-sdk locate `PLAK_PY_HOST` or a sibling `plakous-py-host`.
@@ -1150,50 +707,16 @@ other harness packages cannot depend on the vendor layer.
 
 #### Runnable external examples
 
-Two fixtures are their own Cargo workspaces, import only the supported facade,
-and need no `test-support` feature or crate:
-
-```sh
-cargo run --manifest-path tests/fixtures/js-embedder-consumer/Cargo.toml --locked --offline
-cargo run --manifest-path tests/fixtures/facade-consumer/Cargo.toml --locked --offline
-```
-
-`facade-consumer` is the broad public inventory contract and selects every
-feature. `js-embedder-consumer` is the JavaScript-only workflow. Neither carries
-a `[patch]` section; `check_public_compile.py` fails if one appears in the
-workflow fixture.
-
-Five copyable examples cover one workflow each. Each names its exact features,
-and none depends on a repository test-support crate:
-
-| Example | Features | Workflow |
-| --- | --- | --- |
-| `cancellation_shutdown` | none | Cancelling one turn, then terminal shutdown |
-| `direct_custom_tool` | `sessions-sqlite` | A caller-owned tool exposed directly to a Custom model, streamed turn events, and reopening from a persisted locator string |
-| `durable_session` | `sessions-sqlite` | Create, release, and reopen by locator |
-| `provider_direct` | `openrouter` | A built-in provider on Direct, with the API key read from a file path |
-| `worker_js_sidecar` | `composition`, `sessions-sqlite` | A caller-owned nested tool called from JavaScript in `plakous-js-host` |
-
-```sh
-cargo run -p plakous --example durable_session --features sessions-sqlite
-```
-
-`provider_direct` takes a key-file **path**, never the key text, and with no
-arguments it says what it needs and exits: it discovers no credential.
-`worker_js_sidecar` takes the built worker path as an explicit argument, so the
-offline gate compiles it and the operator runs it against a built worker. The
-other four run to completion offline in the gate. The standard coding packs
-contain mutating tools, which require a required-durability session store, so
-the composition example also selects a session backend.
-
-`crates/plakous/tests/agent_scripted_quickstart.rs` is a repository offline test that drives
-`plakous-test-support`; it is not an external example and chapter 05 owns it.
-
-Retain a downstream lockfile and fetch its dependency closure before using
-`--locked --offline`. Each fixture's checked-in manifest and lockfile pin the
-complete example, including utility dependencies. No registry publication or
-independent binary distribution is established by these examples.
-
+The standalone facade and JavaScript fixtures use only the supported
+facade, locked offline manifests, and no patch or repository test support.
+The broad fixture pins the public inventory; the JavaScript fixture pins
+the single-language workflow. Each supported example declares just its
+required features. `provider_direct` takes a key-file path, never the key
+text, and discovers no credential. The JS sidecar example requires an
+explicit built-worker path; the offline gate compiles it and runs the other
+examples. Mutating packs require a durable session backend. The scripted
+quickstart is repository evidence, not a downstream example (§1.1 in
+chapter 05). None establishes registry publication or binary distribution.
 Three profiles beyond the Cargo defaults exist. `release` uses
 `codegen-units = 16`, speed-focused `opt-level = 3`, thin LTO (`lto = "thin"`), and
 `strip = "symbols"`. Panic unwinding remains enabled: stripping retains unwind
@@ -1209,48 +732,9 @@ attributable; `just build profiling` produces `target/profiling/plakd`, and
 
 #### Release size and speed qualification
 
-Linux x86_64 GNU measurements qualify the release profile's size/build-time
-tradeoff; these are non-publication rehearsals, not musl or macOS evidence.
-Both columns are historical measurements made with Git-only defaults,
-AWS-LC-backed JWT verification (before the ring change), and separate
-parent/worker Cargo resolutions. They are not current ring-build size evidence.
-Sizes are bytes; raw means the
-symbol-bearing Cargo output used for strict linkage proof. Staged copies have
-all symbols stripped. The tarball includes all three executables and licenses.
-
-| Artifact | Thin raw | Thin stripped | Fat raw | Fat stripped |
-| --- | ---: | ---: | ---: | ---: |
-| `plakd` | 81,903,112 | 67,232,472 | 71,031,984 | 61,277,272 |
-| `plakous-js-host` | 2,500,000 | 2,080,016 | 2,298,784 | 1,988,720 |
-| GNU rehearsal `.tar.gz` | - | 41,632,982 | - | 40,392,040 |
-
-| Wall time | Thin | Fat |
-| --- | ---: | ---: |
-| Parent Cargo build | 7m 14s | 8m 47s |
-| Worker Cargo build | 5m 55s | 6m 34s |
-| Complete `--artifacts` build, linkage proof and staging | 812s | 928s |
-| Tarball packing | 12s | 10s |
-| Complete build and packing | 824s | 938s |
-
-Thin LTO with `codegen-units = 16` is the active release profile: it keeps
-release link times low while staying within 2.5 ms of fat LTO on warm launch
-latency. These are sequential shared-host measurements with warm dependency
-caches, not a clean-build benchmark. The maintainer profile continues to
-override LTO off, so this tradeoff does not change its codegen.
-
-Warm process-launch medians (11 samples) are 52.47ms for the original
-symbol-bearing default build, 42.31ms after stripping that same executable,
-37.09ms for Git-only thin LTO, and 34.64ms for Git-only fat LTO. The original
-build is 90,227,472 bytes raw / 73,734,584 stripped: stripping and omitting JJ
-account for the reductions before LTO. No global or per-dependency size-oriented
-optimization level is selected.
-
-The deterministic offline `test-support` fixture, measured separately with seven
-runs per variant, compares the original default build with Git-only, stripped
-thin LTO. Offline `run` medians are 54.84ms / 33.88ms and `session show` medians
-are 7.80ms / 5.03ms. Their `--version` medians (11 samples) are 59.38ms / 40.43ms.
-These instrumented sizes and timings are not shipped-artifact measurements;
-fat-LTO offline-turn and session-show timings are not established by this table.
+GNU/Linux size and launch rehearsals establish neither musl nor macOS
+qualification. Instrumented offline tests are not measurements of shipped
+artifacts. Use the qualifying release target and selection for such claims.
 
 ### 6.2 Isolated playground
 
@@ -1349,74 +833,33 @@ Crates.io publication is deferred until a registry release is planned.
 
 ### 6.6 Release artifacts and the installer
 
-`tools/release/package-release.sh [--untagged | --tag TAG] [--out DIR]` builds a release
-on the host's supported target: `x86_64-unknown-linux-musl` on Linux x86_64,
-with the compiler, linker and prerequisite checks of `just musl native`
-(`tools/musl/musl-toolchain.sh`), and `aarch64-apple-darwin` on Apple Silicon. It
-refuses a dirty tree and, unless `--untagged` (a rehearsal), a `HEAD` without
-the tag `v<version>` of the workspace version, or without the tag `--tag`
-names. `--tag` accepts `v<version>` or a release candidate `v<version>-rc.<n>`
-(`n` from 1); a candidate's tarball is named `plakd-<version>-rc.<n>-<triple>`
-while its executables still report `<version>`, so the final tag can name the
-same qualified commit. The build is
-`tools/build/build-plakd.sh --artifacts`: the `just install release` Cargo invocations
-and artifact linkage check, without installing. The shipping recipe in §6.1
-owns path remapping for both modes. On Linux, `--artifacts` sources the pinned
-native musl recipe and refuses a requested target other than
-`x86_64-unknown-linux-musl`. The native GNU target is allowed only for
-`just install release` from source, not for shipping or local artifact import.
-`tools/release/release_tarball.py` writes
-`plakd-<version>-<triple>.tar.gz` and rewrites `SHA256SUMS` over every release
-tarball and wire schema in the output directory (default `<target dir>/release-dist`).
-The packaging script also runs the built target's supported `plakd wire schema`
-and writes `plakd-<version>-<triple>-wire-schema.json`. This standalone asset
-names that binary and its exact wire version; target-qualified names avoid
-conflating different binary identities. No wire negotiation is introduced. The
-tarball holds one directory `plakd-<version>-<triple>/` with `plakd`,
-`plakous-js-host`, `plakous-py-host`, `manifest.json`, the repository `LICENSE`, `THIRD-PARTY` (each
-package outside this repository, vendored ones included, that the three
-executables reach through normal dependency edges for the target, with its
-`cargo metadata` license and repository) and `licenses/<name>-<version>/`
-holding the license, copying and NOTICE files those packages ship. Entries are
-sorted, owned by 0:0 and stamped with the release commit's time, so the archive
-bytes depend only on the packed files. The Linux executables must be
-static: an ELF program interpreter fails packaging.
+Release packaging requires a clean revision and its matching version tag
+(or a matching numbered RC tag); untagged packaging is rehearsal only.
+RC archive names include the RC suffix without changing the executable's
+workspace version. Ship only the two supported targets, with the pinned
+musl/linkage recipe on Linux and no ELF program interpreter. A GNU release
+source install is not a shipping or local-import artifact. Packaging stages
+from the same remapped release build as §6.1 without installing.
 
-The stripped artifact directory holds a closed schema-1 `manifest.json`;
-release packaging includes it in the archive and copies it to
-`plakd-<version>-<triple>-manifest.json` for local use. It is compact
-UTF-8 JSON with sorted keys, one final newline, no timestamps, local paths
-or environment values. The fields are `schema`, `revision`, `platform`,
-`flavor` (plain `release`), `product_version`, `lock_sha256` (the full
-`Cargo.lock` hash), `toolchain`, `files`, `snapshot_id` and `build_info`.
-`toolchain` records Rust release, commit hash, host triple and LLVM version
-from `rustc -vV`, and Cargo release and commit hash from `cargo -V`.
-Shipping builds use the pinned recipe. Ambient overrides, including
-`CARGO_PROFILE_*`, `RUSTC_WRAPPER`, `CC`/`CFLAGS` and Cargo configuration,
-are not captured in the manifest; builds with overrides need not be
-byte-identical to the pinned recipe.
-`files` has exactly `plakd`, `plakous-js-host` and `plakous-py-host`,
-each with `length` in bytes, full lowercase `sha256` and 12-hex `display_id`.
-`snapshot_id` remains the §6.1 hash of the three lines in that order.
+The tarball contains the three executables, their closed manifest, the
+project license and notices/licenses for all reached third-party packages,
+including vendored ones. Sorted entries with fixed ownership and commit
+timestamps make the archive deterministic for a fixed input. Publish
+target-specific exact wire schemas and SHA-256 sums over tarballs and
+schemas, not a negotiated schema.
 
-`build_info` is the closed canonical object printed by the private, hidden
-`plakd version --build-info` probe, which conflicts with the other hidden
-version flags and neither opens a store nor contacts a service. It reports
-`flavor`, `revision`, `product_version`, `state_key`, `export` read/write
-versions, `runner` protocol
-and retention served/spoken versions, `gateway` served/spoken versions,
-the exact `wire` number and schema pin (chapter 02 §4.4), whether `test_hooks`
-are compiled in, and `omitted_features`, which is always empty in the
-only supported build. The field remains part of the probe contract.
-Shipping manifests require `test_hooks: false` and `omitted_features: []`.
-Missing or inconsistent facts fail manifest emission. To compare the full
-digests of two native builds from separately checked out copies of the same
-clean revision, run `tools/build/compare-shipping-builds.sh NEW_EVIDENCE_DIRECTORY`
-with locked dependencies already cached. The recipe seeds separate Cargo
-homes with cached registry inputs and uses separate target directories.
-It checks both outputs for either checkout's physical path.
-The comparison is report-only,
-not a gate or a guarantee across toolchains or SDKs.
+The closed canonical release manifest binds revision, target, plain
+release flavor, product/toolchain/lock identities and the exact length
+and digest of all three executables, plus the ordered snapshot id. It
+contains no timestamps, local paths or environment values. Its build-info
+probe is hidden and read-only, mutually exclusive with other hidden version
+probes; it binds state, export, runner/retention, gateway and wire/schema
+identities. Require no test-hooks and no omitted features; inconsistent
+or missing build facts refuse. These schemas belong to
+`tools/release/release_tarball.py` and the native manifest/build-info
+producers. Ambient overrides are not captured; independent clean-build
+comparison is diagnostic, not a cross-toolchain or SDK reproducibility
+guarantee.
 
 When preparing the next stable release, run
 `python3 tools/release/pin_installer.py <version>` on the release candidate
@@ -1538,115 +981,36 @@ make the reverse appear to work.
 
 ## 7. Dependency and supply-chain policy
 
-JWT identity verification uses `jsonwebtoken =11.1.0` without either built-in
-backend. `plakous-auth/jwt` supplies a verification-only ring provider for
-RS256 and ES256, sharing the TLS crypto stack; signing and other algorithms
-refuse. An embedder needing another provider must explicitly call
-`CryptoProvider::install_default` before the first Plakous identity verification
-(chapter 01 §7.2). Otherwise the first decode installs the ring process provider;
-later installation and `jsonwebtoken` crate-feature defaults cannot replace it.
-No aws-lc or `rsa` crate
-is linked and no RUSTSEC-2023-0071 exception is needed. Closure exclusions pin
-aws-lc absent from default plakd and every subscription singleton; dependency
-bans additionally reject aws-lc-rs, aws-lc-sys and rsa anywhere in the graph.
+Accept a dependency only for clear correctness, interoperability or
+maintenance benefit. Review maintenance, correctness, MSRV, license,
+security and feature cost, including default features.
 
-A dependency is taken only when it provides a clear correctness,
-interoperability, or maintenance benefit over a small local implementation. Each
-material choice records its maintenance, correctness, MSRV, license, security,
-and feature-cost reasoning. Default features are reviewed rather than accepted.
+JWT identity verification is verification-only RS256/ES256 by default, with
+the shared ring TLS stack. An embedder must install an alternative provider
+before the first Plakous verification; otherwise the default is installed
+process-wide and later installation cannot replace it (chapter 01 §7.2).
+AWS-LC and RSA crates are forbidden by closure and dependency checks.
 
-Native JJ uses crates.io `jj-lib =0.46.0` (Apache-2.0, upstream MSRV 1.97.1),
-with default features disabled and only `git` enabled; Watchman is excluded.
-Its Git backend uses `gix =0.88.0` in process; a matching direct dependency
-with defaults disabled accesses immutable candidate refs in that existing Git
-backend, without importing Git types into the workspace port. `pollster =1.0.1` drives the library's
-async local operations without a nested Tokio runtime or detached worker.
-The workspace's own unsafe ban is unchanged; as with other dependencies it
-is not a blanket claim that transitive upstream crates contain no unsafe.
-Repository types remain private to `plakous-workspace`. Compatibility with
-installed external JJ 0.44 through 0.46 executables is covered by real
-repository tests. The supported CLI range is the library minor and its two
-previous minors; a newer CLI is unsupported until the library is bumped.
-Each bump updates `JJ_LIB_VERSION`, `JJ_CLI_SUPPORTED`, the user guide and
-reruns JJ tests against the lowest and highest supported binaries. The opt-in
-`just dev jj-compat` lane (not a gate tier) tests all three pinned minors;
-`just dev-tools install` installs the checksummed release archives that
-`tools/gate/dev-tools.pins` records under `.dev-tools/jj/<version>/jj`.
-Fixtures honor `PLAK_TEST_JJ`;
-this is not a promise of compatibility with arbitrary custom backends or
-future repository formats.
+Native JJ enables Git without Watchman. Its repository types stay private
+to the workspace port; no nested async runtime or detached worker. Supported
+external jj CLI minors match the library minor and its two predecessors, not
+future formats or custom backends. On a bump update both compatibility pins
+and the guide, and retest the lowest and highest. The opt-in compatibility
+lane tests all three pinned binaries; fixtures honor `PLAK_TEST_JJ`.
 
-The MCP client (`plakous-mcp`) uses crates.io `rmcp =3.9.0` (Apache-2.0,
-upstream MSRV 1.88, edition 2024), the reference Rust SDK of the protocol, so
-protocol-revision negotiation, the `initialize` and no-initialize lifecycles,
-cancellation and progress correlation are not re-implemented. Default features
-(`base64`, `macros`, `server`) are off; the product graph enables only
-`client` and `transport-async-rw`, which add no crate beyond `rmcp` itself to
-the lock graph (`chrono`, `futures`, `indexmap`, `pin-project-lite`, `thiserror`,
-`tokio-stream`, `tokio-util` and `tracing` were already present). The
-streamable HTTP client runs over `plakous-http` through rmcp's
-`transport-streamable-http-client` feature (`client-side-sse` and
-`transport-worker`), never `transport-streamable-http-client-reqwest`: reqwest
-would add a second TLS and proxy stack (it reads system proxy variables) to the
-product graph for one client. That feature adds `sse-stream` 0.2 (MIT OR
-Apache-2.0; `plakous-mcp` names it only for rmcp's event type and frames bytes
-with `plakous_http::sse`), plus `base64` 0.23, `http` and `bytes`. `base64` 0.23
-was already locked beside the workspace's 0.22 (through `hyper-util` and
-`reqwest`); rmcp requires 0.23 and the workspace's own users stay on 0.22, so
-the duplicate is accepted under `multiple-versions = "warn"`. Not taken:
-`transport-child-process` (`process-wrap`; servers start through the execution
-backend's service-process seam), `which-command`, the `reqwest` HTTP clients,
-`auth`/`oauth2` (MCP OAuth is built on `plakous-auth` and `plakous-http`
-instead, adding no crate to the lock graph), `macros` and `schemars`. The
-resource and prompt requests are part of the `client` feature already
-enabled. The repository-only scripted server
-`plakous-mcp-fake-server` enables `server`, `transport-io` and
-`transport-streamable-http-server` (serving through `hyper` directly), which
-pull `schemars`, `pastey`, `dyn-clone`, `async-trait`, `rand`, `tower-service`
-and `uuid` into the test graph only.
+The MCP SDK handles MCP lifecycle and correlation but does not own process
+launch, HTTP, OAuth or tool schema policy. Use the execution backend for
+stdio and the single `plakous-http` stack for streamable HTTP, not reqwest,
+SDK OAuth, proxy defaults or an in-product MCP server. The scripted server
+is test-only. Chapter 01 §8.5 owns transport bounds; oversized stdio lines
+are discarded without closing the connection.
 
-The reviewed SDK fixes the OAuth resolved-address checks, removes the HTTP
-server's unbounded tool-schema cache, and bounds its built-in HTTP clients'
-JSON responses to 16 MiB and error bodies to 64 KiB. Those HTTP clients and
-the SDK OAuth implementation are not enabled here: the product's custom
-transport retains its 64 MiB response-body and 4 MiB SSE-event limits
-(chapter 01 §8.5). The SDK's stdio transport bounds each incoming JSON-RPC
-line to 16 MiB, discarding oversized lines without closing the connection.
-
-The plakd-run `fetch_url` (`plakous-tool-web`, feature `fetch`) converts HTML to
-Markdown with crates.io `htmd` 0.5.6 (Apache-2.0, edition 2024, no stated MSRV;
-builds on the pinned toolchain). Markdown keeps the headings, links, lists and
-code blocks a model reads, which a text renderer such as `html2text` flattens.
-It parses with `html5ever` 0.38 into `markup5ever_rcdom` 0.38.0+unofficial
-(both MIT OR Apache-2.0, MSRV 1.71; the rcdom release is the one htmd
-publishes against html5ever 0.38) and adds `markup5ever`, `xml5ever`,
-`tendril`, `string_cache`, `string_cache_codegen`, `web_atoms`,
-`precomputed-hash`, `new_debug_unreachable` and the `phf` 0.13 family (all
-MIT or MIT OR Apache-2.0) to the lock graph. The converter walks the tree
-recursively, so `fetch_url` bounds the parsed depth at 512 elements and
-converts on a thread with its own 32 MiB stack. URL parsing and IDNA use the
-already locked `url` crate. The facade selects it only through `web-fetch`
-(chapter 01 section 12.1), independently of providers, subscriptions, auth
-and MCP; no composition-only closure reaches the converter.
-
-The supported web endpoint (`plakd` feature `web`, enabled by default) speaks
-WebSocket with crates.io `tokio-tungstenite =0.29.0` over `tungstenite
-=0.29.0` (both MIT OR Apache-2.0, MSRV 1.63), default features off: no TLS
-(Tailscale Serve terminates it), no client connector and no handshake module,
-so neither `sha1` 0.10, `http`'s handshake glue nor `data-encoding` is linked;
-the upgrade itself is hyper's, and the accept digest is `ring`'s SHA-1. The
-two crates are the only additions to the lock graph (`bytes`, `log`, `rand`
-0.9, `thiserror` and `futures-util` were present). `plakd`'s offline
-integration test drives the endpoint with `tungstenite` as a dev-dependency.
-
-`plakous-host-protocol` derives `schemars =1.2.2` `JsonSchema` on every wire
-type unconditionally (default features off, `derive`, `std` and `uuid1`), so
-`plakd wire schema` prints the exact build's schema (chapter 02 section 4.4). It adds
-no crate to the lock graph (`schemars`, `schemars_derive`, `dyn-clone`,
-`ref-cast` and `serde_derive_internals` were already locked through `rmcp`),
-but it is in every product closure. A feature-gated derive was
-not taken: each `cfg_attr` is a feature site, and the protocol crate carries
-about 160 wire types.
+Local fetch's optional HTML converter keeps structure, bounds tree depth
+and uses a bounded dedicated stack. Only the facade's independent
+`web-fetch` feature selects it. Web serving uses the WebSocket protocol over
+the HTTP upgrade without adding TLS/client connector/handshake machinery;
+Tailscale Serve terminates TLS. The build's schema comes from unconditional
+derives on the host protocol wire types (chapter 02 §4.4).
 
 ### 7.1 Rules
 
@@ -1857,16 +1221,8 @@ the ignored 5,000-call
 and full indexed retirement soaks. `just soak` selects only that long test
 evidence (chapter 05 §2.3).
 
-The test lanes remain sequential. Serial uses four threads on Linux and one
-on macOS. The durability and install pools have
-`N = max(1, min(16, available_parallelism))`
-slots, using Rust's host, affinity and quota count. Internally parallel crash
-campaigns in the install profile reserve the whole pool at late priority -50;
-other tests cannot overlap that reservation. Ledger and restart/recovery groups reserve
-`ceil(N/4)` slots, and the signature-sensitive closed-cell campaign reserves
-the whole pool at early priority. The gate pins reviewed thread counts
-against environment overrides. Ignored soaks run one at a time
-(chapter 05 §2.3).
+Test lanes are sequential; chapter 05 §2.3 and `.config/nextest.toml` own
+their pinned thread counts, weighted reservations and exclusive soak rules.
 
 This does not weaken release requirements, nor claim that an unprotected branch
 is suitable for public collaboration. The desired remote settings are:
