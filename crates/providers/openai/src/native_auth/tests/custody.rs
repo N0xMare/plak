@@ -53,8 +53,10 @@ mod conformance {
         suite::moving_snapshots_are_busy(active, &slot, active.store()?).await?;
         suite::rejection_names_current_selection(active, &slot).await?;
         suite::rejection_waits_for_peer_refresh(active, &slot, active.store()?).await?;
-        Arc::get_mut(&mut manager).ok_or("shared manager")?.clock =
-            Arc::new(FixedClock::new(Timestamp::new(PROFILE_REVIEW_DUE_AT, 0)?));
+        Arc::get_mut(&mut manager)
+            .ok_or("shared manager")?
+            .acceptance
+            .accepted_at = u64::MAX;
         suite::inactive_profile_refuses_fields(manager.as_ref(), &slot).await
     }
 

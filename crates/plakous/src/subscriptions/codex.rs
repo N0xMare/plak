@@ -803,7 +803,7 @@ impl NativeVertical for Vertical {
                     dialect: descriptor.protocol().as_str().to_owned(),
                     adapter_revision: resolution.adapter_revision().to_owned(),
                     catalog_observed_at: resolution.catalog_observed_at(),
-                    catalog_expires_at: Some(resolution.catalog_expires_at()),
+                    catalog_expires_at: resolution.catalog_expires_at(),
                     runtime_admission_witness: None,
                     profile_revision: resolution.profile_revision().to_owned(),
                     exact: Some(Arc::new(resolution)),

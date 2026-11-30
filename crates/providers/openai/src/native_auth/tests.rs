@@ -1151,11 +1151,15 @@ async fn expire_ready_generation(
 }
 
 fn metadata(attempt_id: &str) -> TestResult<RequestMetadata> {
+    metadata_at(attempt_id, review_timestamp())
+}
+
+fn metadata_at(attempt_id: &str, at: Timestamp) -> TestResult<RequestMetadata> {
     Ok(RequestMetadata::for_turn(
         "00000000-0000-7000-8000-000000000201".parse::<RunId>()?,
         "00000000-0000-7000-8000-000000000202".parse::<TurnId>()?,
         attempt_id.parse::<AttemptId>()?,
-        review_timestamp(),
+        at,
     ))
 }
 
@@ -2627,7 +2631,7 @@ async fn resolution_evidence_is_exact_after_the_review_is_due() -> TestResult {
         selected,
         effective,
         ConversationView::from_items(vec![user_item()?])?,
-        metadata(attempt)?,
+        metadata_at(attempt, observed_at)?,
     )
     .resolved_harness_plan_identity(resolved_harness_plan()?)
     .build()?;

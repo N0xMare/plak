@@ -44,7 +44,7 @@ impl CodexSubscriptionCredentialManager {
     ///
     /// # Errors
     ///
-    /// Rejects a relative/unsafe path, profile drift, expiry, kill switch, or
+    /// Rejects a relative/unsafe path, profile drift, kill switch, or
     /// malformed existing record.
     pub fn new(
         slot_path: impl Into<PathBuf>,

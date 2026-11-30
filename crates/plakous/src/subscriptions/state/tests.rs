@@ -1544,7 +1544,7 @@ fn exact_receipt_round_trip_and_drift_rejection() -> Result<(), Box<dyn Error>> 
     );
     assert_eq!(
         load_acceptance(&paths, later_review, 1_800_000_001),
-        Err(NativeSubscriptionError::ProfileInactive)
+        Ok(1_800_000_001)
     );
     let metadata = fs::metadata(paths.receipt_path(NativeProvider::Codex))?;
     assert_eq!(metadata.permissions().mode() & 0o7777, 0o600);
@@ -2289,7 +2289,7 @@ async fn turn_scoped_prepare_without_root_does_not_start_inference() -> Result<(
                 dialect: "test.protocol".to_owned(),
                 adapter_revision: "fixture-adapter".to_owned(),
                 catalog_observed_at: observed,
-                catalog_expires_at: Some(observed),
+                catalog_expires_at: observed,
                 runtime_admission_witness: None,
                 profile_revision: "fixture-profile".to_owned(),
                 exact: None,

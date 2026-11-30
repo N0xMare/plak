@@ -53,7 +53,7 @@ impl ClaudeNativeAuthManager {
     ///
     /// # Errors
     ///
-    /// Fails for an unaccepted/expired profile or unsafe explicit store path.
+    /// Fails for invalid compatibility acceptance or unsafe explicit store path.
     pub fn open_selected_slot(
         path: impl Into<PathBuf>,
         slot: CredentialSlotId,
@@ -93,7 +93,7 @@ impl ClaudeNativeAuthManager {
     ///
     /// # Errors
     ///
-    /// Fails for an unaccepted or expired profile, an unreachable custodian,
+    /// Fails for invalid compatibility acceptance, an unreachable custodian,
     /// or a login that is not Ready with its account identity.
     pub async fn custodied(
         custodian: Arc<dyn plakous_auth::custody::CredentialCustodian>,

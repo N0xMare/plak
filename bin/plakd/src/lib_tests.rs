@@ -264,7 +264,7 @@ fn compatibility_prompt_states_its_dates_and_a_closed_stdin_refuses_with_the_rem
         "codex uses an experimental revision-pinned compatibility integration.\n\
              profile: fixture-profile\n\
              reviewed: 2026-07-31 UTC\n\
-             expires: 2026-10-29T00:00:00Z; after that this build refuses codex until a newer build replaces the profile\n\
+             review due (advisory): 2026-10-29T00:00:00Z\n\
              Continue? [y/N] \n"
     );
     assert_eq!(backend.calls, vec![Call::Status(NativeProvider::Codex)]);

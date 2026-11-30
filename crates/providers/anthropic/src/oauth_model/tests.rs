@@ -721,6 +721,9 @@ fn enrolled_oauth_descriptor_keeps_route_evidence_after_the_review_is_due() {
     let resolved = oauth_resolved_target(route, "claude-sonnet-5", test_context_authority(), now)
         .expect("enrolled sonnet-5 descriptor");
     assert!(resolved.ensure_current_admission(now).is_ok());
+    let expires_at = reference_admission_expires_at(now).expect("reference evidence expiry");
+    assert!(expires_at > now);
+    assert!(resolved.ensure_current_admission(expires_at).is_err());
     let descriptor = resolved.descriptor();
     assert_eq!(descriptor.requested_model().as_str(), "claude-sonnet-5");
     assert_eq!(
@@ -741,7 +744,7 @@ fn enrolled_oauth_descriptor_keeps_route_evidence_after_the_review_is_due() {
         assert_eq!(fact.support(), Support::Native);
         assert_eq!(fact.provenance().source(), FactSource::RouteEvidence);
         assert_eq!(fact.provenance().observed_at(), now);
-        assert_eq!(fact.provenance().expires_at(), None);
+        assert_eq!(fact.provenance().expires_at(), Some(expires_at));
     }
     let contract = descriptor.context_contract().expect("context contract");
     assert_eq!(contract.projection_revision(), "messages.projection.v3");
@@ -795,7 +798,10 @@ fn enrolled_oauth_descriptor_keeps_route_evidence_after_the_review_is_due() {
         resolved.dialect().beta_header().as_deref(),
         Some(crate::claude_oauth_beta_header("claude-sonnet-5"))
     );
-    assert_eq!(contract.capacity().freshness().expires_at(), None);
+    assert_eq!(
+        contract.capacity().freshness().expires_at(),
+        Some(expires_at)
+    );
 }
 
 #[test]

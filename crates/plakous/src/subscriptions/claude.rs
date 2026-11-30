@@ -588,6 +588,18 @@ impl NativeVertical for Vertical {
                         )
                     })?;
                 drop(permit);
+                let catalog_expires_at = authority.valid_until().ok_or_else(|| {
+                    NativeModelResolutionError::after_selection(
+                        selected_model.clone(),
+                        NativeSubscriptionError::ResolutionEvidenceRejected,
+                    )
+                })?;
+                if authority.observed_at() >= catalog_expires_at {
+                    return Err(NativeModelResolutionError::after_selection(
+                        selected_model.clone(),
+                        NativeSubscriptionError::ResolutionEvidenceRejected,
+                    ));
+                }
                 let evidence = SubscriptionResolutionEvidence {
                     account_fingerprint: authority.account_binding().to_string(),
                     credential_authority_binding: authority
@@ -613,7 +625,7 @@ impl NativeVertical for Vertical {
                     dialect: descriptor.protocol().as_str().to_owned(),
                     adapter_revision: plakous_anthropic::CLAUDE_OAUTH_ADAPTER_REVISION.to_owned(),
                     catalog_observed_at: authority.observed_at(),
-                    catalog_expires_at: None,
+                    catalog_expires_at,
                     runtime_admission_witness: None,
                     profile_revision: plakous_anthropic::CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID
                         .to_owned(),

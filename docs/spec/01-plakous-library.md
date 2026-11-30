@@ -5543,7 +5543,8 @@ An enrolled Claude OAuth target carries its pinned source revision and review
 time as reviewed subscription admission through preparation and every physical
 dispatch. It is not a caller-authored target. Retry revalidation checks the
 reviewed admission and current selected credential authority before reserving
-its inference permit. The compiled facts carry no calendar expiry. The selected credential authority is checked
+its inference permit. Its authenticated reference evidence has a finite lifetime from
+observation, independent of the compiled review date. The selected credential authority is checked
 after the reservation and before dispatch, when credential material is
 available; a failed check abandons that permit without authorizing it.
 An Anthropic API-key target instead carries reviewed API admission: its

@@ -38,6 +38,7 @@ use plakous_model::SystemClock;
 const WIRE_DOMAIN: &[u8] = b"plakous-anthropic/claude-oauth-messages-wire-v1";
 const LOWERING_REVISION: &str = "anthropic.claude.oauth.lowering.2026-10-09.v12";
 const PROJECTION_REVISION: &str = "messages.projection.v3";
+const REFERENCE_ADMISSION_TTL_SECONDS: u64 = 90 * 86_400;
 const ACCOUNTING_REVISION: &str = "messages.accounting.v1";
 // Linux aarch64 is admitted so the Harbor eval plane can build the same
 // product for native arm64 cells; it is an eval build target, not a supported
@@ -686,6 +687,8 @@ impl ClaudeNativeAuthManager {
             }
         };
         let now = SystemClock.now();
+        let expires_at = reference_admission_expires_at(now)
+            .map_err(|_| ClaudeNativeAuthError::CompatibilityInactive)?;
         let (account_binding, credential_authority_binding) =
             claude_route_bindings(identity.account_uuid(), self.credential_source_scope())?;
         let client = client.with_credential_scope(
@@ -708,7 +711,7 @@ impl ClaudeNativeAuthManager {
             credential_authority_binding,
             generation,
             now,
-            None,
+            Some(expires_at),
         )
         .map_err(|_| ClaudeNativeAuthError::InvalidStoredCredential)?;
         let descriptor = resolved.descriptor().clone();
@@ -929,6 +932,18 @@ fn digest_binding(label: &[u8], value: &[u8]) -> Result<Digest, ClaudeNativeAuth
         .map_err(|_| ClaudeNativeAuthError::InvalidStoredCredential)
 }
 
+// The authenticated reference envelope requires finite evidence independent of the pin review.
+fn reference_admission_expires_at(
+    observed_at: Timestamp,
+) -> Result<Timestamp, plakous_model::IdentityError> {
+    Timestamp::new(
+        observed_at
+            .seconds()
+            .saturating_add(REFERENCE_ADMISSION_TTL_SECONDS),
+        0,
+    )
+}
+
 fn oauth_resolved_target(
     route: AnthropicPlatformRoute,
     model_id: &str,
@@ -957,7 +972,8 @@ fn oauth_resolved_target(
         ModelAdapterProfileId::new(CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID)
             .map_err(configuration_identity)?,
     );
-    let provenance = FactProvenance::new(FactSource::RouteEvidence, now, None);
+    let expires_at = reference_admission_expires_at(now).map_err(configuration_identity)?;
+    let provenance = FactProvenance::new(FactSource::RouteEvidence, now, Some(expires_at));
     let native = |feature: &str| {
         FeatureSupport::new(
             Support::Native,
@@ -1005,6 +1021,7 @@ fn oauth_resolved_target(
         context_window,
         context_authority_binding,
         now,
+        expires_at,
     )?);
     let dialect = AnthropicMessagesDialect::claude_oauth_for(model_id);
     ResolvedAnthropicMessages::new_reviewed_admission(
@@ -1017,6 +1034,7 @@ fn oauth_resolved_target(
             revision: CLAUDE_OAUTH_SOURCE_REVISION,
             reviewed_at: Timestamp::new(CLAUDE_OAUTH_REVIEWED_AT_UNIX, 0)
                 .map_err(configuration_identity)?,
+            expires_at,
         },
         Arc::new(SystemClock),
     )
@@ -1027,6 +1045,7 @@ fn reference_client_context_contract(
     reported_context_window: u64,
     authority_binding: Digest,
     observed_at: Timestamp,
+    expires_at: Timestamp,
 ) -> Result<ContextContract, AnthropicError> {
     let maximum_projected_input = reported_context_window
         .checked_mul(REFERENCE_INPUT_PERCENT)
@@ -1039,7 +1058,8 @@ fn reference_client_context_contract(
         reported_context_window,
         maximum_projected_input,
     )?;
-    let freshness = EvidenceFreshness::new(observed_at, None).map_err(configuration_identity)?;
+    let freshness =
+        EvidenceFreshness::new(observed_at, Some(expires_at)).map_err(configuration_identity)?;
     let capacity = CapacityCertificate::reference_client_envelope(
         &plakous_model::StandardIntegrationAuthority::release_owned(),
         "claude-authenticated-reference-input-envelope",
