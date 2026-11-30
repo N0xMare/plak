@@ -547,10 +547,19 @@ fn the_stdio_bridge_relays_the_client_handshake_and_leaves_a_busy_root_running_o
     else {
         panic!("no created session")
     };
-    let Outcome::Ok(Answer::Attached { attachment }) =
-        bridge.request(2, Op::Attach { node: node.clone() })
-    else {
-        panic!("not attached")
+    // The socket client retries this same refusal while the first viewport
+    // cut is pending. The stdio transport has the same attach contract.
+    let until = Instant::now() + WAIT;
+    let attachment = loop {
+        match bridge.request(2, Op::Attach { node: node.clone() }) {
+            Outcome::Ok(Answer::Attached { attachment }) => break attachment,
+            Outcome::Refused(plakous_host_protocol::wire::RequestRefusal::Backpressure)
+                if Instant::now() < until =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            other => panic!("not attached: {other:?}"),
+        }
     };
     assert_eq!(
         bridge.request(
