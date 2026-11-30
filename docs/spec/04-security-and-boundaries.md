@@ -1,8 +1,5 @@
 # Security and boundaries
 
-This section states what plakd and Plakous defend, what is actually enforced,
-and what is convention. It is written so a reader can tell the two apart
-without reading code.
 
 **plakd is an agent harness, not a sandbox.** A workspace root and a process
 policy are controls, not containment. Process tools run with the operator's
@@ -32,25 +29,19 @@ that mode or its subscription credential as an OpenAI Platform fallback.
 | Child copy → parent checkout | one sealed candidate, adopted explicitly | three-way, no commit, never destroys the only copy |
 | Consumer → Plakous | typed facade calls only | product read models never authorize runtime mutation |
 
-An acknowledged child-recovery followup is parent-authorized new work, not
-operator authority or evidence that uncertain effects did not happen. Only the
-direct parent with message permission may acknowledge the exact current
-attempt. The host settles that attempt through ordinary exact recovery, never
-replays its uncertain turn or effects, and revalidates the acknowledgement
-before fresh-attempt admission. Live ownership, unsupported effect evidence and
-ambiguous workspace operations still refuse. A settled held continuation may
-be superseded only without a live owner, owed recovery or pending continuation;
-it is not rejoined. Receipts retain the workspace-change warning. Ordinary
-followups do not grant this acknowledgement, and `recover_agent` stays
-operator-only (chapter 03 sections 5.3 and 14.2).
+An acknowledged recovery followup admits new work, not operator recovery or
+proof of no prior effects. The authorized direct parent acknowledges the
+exact current attempt; the host settles it without replay and revalidates
+before fresh admission. Live ownership, unresolved effect/workspace
+evidence and owed recovery or continuation still refuse; the old attempt is
+not rejoined. Receipts retain the workspace-change warning. Ordinary
+followups cannot acknowledge recovery; `recover_agent` remains operator-only
+(chapter 03 §§5.3, 14.2).
 
-The hosted `RuntimeFactory` construction port is sealed, not an embedder
-extension point. Only the production factory and the cfg'd scripted test kit
-implement it. Registered scripted authority requires a private token that only
-the test kit constructs. A published-internal consumer cannot replace exact-URL
-subscription authentication or rebind revalidation by supplying its own
-factory or forging registered authority. Enabling `test-support` is an explicit
-repository-only test seam, not a supported credential bypass in product builds.
+Hosted runtime construction is sealed; only the production factory and
+repository test kit implement it. Scripted registration requires a private
+token. Neither a factory nor `test-support` is a published credential or
+rebind override.
 
 Protected assets are credentials, prompts and responses, reasoning and
 family-native continuation material, tool requests and outcomes, approvals,
@@ -58,18 +49,12 @@ canonical checkpoints, account and route bindings, workspace content, capacity
 evidence, cache affinities, compaction inputs and results, spending authority,
 and release evidence.
 
-For Responses-family SSE, the default count bound is 100,000 decoded JSON
-events per operation, including the typed terminal event. The 2 MiB frame
-and 16 MiB total stream byte bounds are independent, and exceeding any bound
-fails the operation without accepting partial canonical output. Count capacity
-does not relax JSON validation, sequence or lifecycle correlation, cancellation,
-or the operation deadline.
-
-Chat Completions SSE has the same shape of bounds: by default 100,000 data
-events, a 1 MiB line, a 4 MiB event, 16 MiB of retained output, 128 tool calls
-of at most 16 MiB of arguments each, and 64 MiB of total wire bytes. The total
-counts every pushed byte, SSE comments included, so it also bounds the
-aggregate output and arguments retained across all calls.
+Responses and Chat SSE have independent wire, decoded-event and retained
+payload limits; the provider protocol decoders own their exact dimensions.
+Responses counts the terminal event; Chat's wire byte bound includes
+comments and bounds aggregate output and arguments. Capacity does not relax
+structural or lifecycle validation, cancellation or deadlines. A limit
+failure does not accept partial canonical output (chapter 01 §6).
 
 An explicit Responses `end_turn: false` is validated as a boolean terminal
 signal before projection. It cannot grant a tool or another root turn. The
@@ -82,72 +67,30 @@ interpretation, so a prepared attempt from another execution revision is
 rejected before preflight. This in-memory consistency guard does not enter the
 frozen session binding or itself refuse an existing session's exact reopen.
 
-The threat register is eighteen entries. Each names the threat, the control
-that answers it, and the section here that states that control in full.
-
-| # | Threat | Control | Section |
-| --- | --- | --- | --- |
-| 1 | Credentials leak through debug, events, persistence, redirects, or endpoint confusion | Non-serializing secret wrappers, redacted errors and debug, exact audience and origin binding, an explicit environment allowlist | §3, §5 |
-| 2 | Malformed or oversized provider data exhausts memory or smuggles invalid state | Bounded structural decoders, byte/depth/count limits, strict canonical assembly, unknown-event policy | §1 (provider → runtime) |
-| 3 | Model-requested tools escape filesystem, process, or network policy, or inherit ambient secrets | Frozen execution environment, least-authority registry, descriptor-relative file-tool confinement, an empty-then-curated process environment; process tools keep host authority by design | §2.1–§2.3, §2.5 |
-| 4 | Crash, cancellation, or retry duplicates an external effect or invents its outcome | Intent before dispatch, stable operation identity, `OutcomeUnknown`, explicit reconciliation, fencing | §4.1 |
-| 5 | Events, transcripts, or product logs become terminal or recovery authority | Exactly one turn result, immutable checkpoint authority, events bounded and observational | §4.2 |
-| 6 | Persisted state is corrupted, rolled back, or reopened under a different binding | Versioned canonical codecs, content identity, lease fencing, atomic semantic commit, fail-closed open | §4.1, §4.2 |
-| 7 | Family-native replay or managed cache crosses account, model, route, or epoch boundaries | One sole aggregate family artifact, bounded redacted cache affinity, exact-binding validation, rotation at fork/rebind fences | §3.4 |
-| 8 | Config, profile, or workspace text mints routes, capabilities, credentials, or effect authority | Strict bounded data, deterministic plan compilation, exact admission evidence revalidated before dispatch | §4.4 |
-| 9 | Subscription and separately billed API routes silently share credentials, origins, quotas, or fallback | Distinct typed routes and stores, exact account generation, no automatic fallback | §3.4 |
-| 10 | Concurrent refresh or stale writers lose or reuse rotating credentials | Account-scoped locking, reload under lock, monotonic generations, atomic durable replacement, ambiguous-refresh quarantine | §3.3 |
-| 11 | Queues or streams grow without bound, starve cancellation, or deadlock shutdown | Bounded queues, typed backpressure, joined tasks, cancellation deadlines | §4.1 |
-| 12 | A consumer bypasses Plakous, rebuilds history from display text, or rewrites a binding in place | Facade-only dependency, no second runtime, exact resume, confirmed fork and rebind | §1 (consumer → Plakous), §4.2 |
-| 13 | An editable product queue dispatches after restart or loses an item | plakd owns the durable queue; restored queues pause, live queues drain serially, dequeue is atomic | section 4.2 |
-| 14 | Dependencies, fixtures, or release inputs are compromised or license-incompatible | Locked dependencies, source/license/advisory policy, sanitized fixtures, no copied credentials | §7 |
-| 15 | Skills or MCP work bypasses core policy or amplifies authority and cost | MCP: frozen host-built server definitions, a per-process pool supervising each server's process group, tool listings frozen at bind with closed lowered schemas validated before dispatch, every MCP tool serial and mutating under the write-ahead claim (never replayed), including the opt-in `read_resource` tool, untrusted-data framing of every result and prompt expansion, prompts invoked only by the user, MCP OAuth tokens bound to the exact server URI and refreshed without resending a call; skills are not implemented | §1.1, §2.5, §9 |
-| 15a | Multi-agent work amplifies authority or cost beyond the root turn | Tier ceilings, grants, spawn and capacity budgets, sealed candidates, per-cell budgets | chapter 03 |
-| 16 | Guessed, stale, or cross-scope capacity evidence admits an oversized request | Exact-scope capacity certificate, full prepared-projection measurement, enforced output maximum, pre-dispatch refusal | §4.4 |
-| 17 | Paid compaction publishes a partial transition, loses its receipt, or repeats a paid call | Exact source and operation binding, recovery-only checkpoint before ambiguous paid work, one lease-fenced atomic publication, never redispatch after possible acceptance (an unapplied fold is abandoned, never re-sent), and at most one paid fold per root turn after one fails to commit | §4.1, §4.3 |
-| 18 | A model-chosen URL reaches loopback, private or cloud-metadata services (SSRF) through `fetch_url` | One public-only `AddressPolicy` client checked on the exact address connected for every hop, local and metadata host names refused before resolution, at most five re-checked redirects with no https-to-http downgrade, no cookies or credentials sent, bounded body and deadline; exfiltration through the URL itself is residual | §2.8, §9 |
+The controls below cover untrusted provider input, effects, credentials,
+configuration, deployment and observation. Authority amplification by
+delegation is bounded by chapter 03's grants, tiers, capacity/spawn and cell
+budgets and sealed-candidate rules. Product queue recovery, versioned
+history and compaction follow §§4.1–4.4; process and destination limits are
+distinct (§§2.2, 2.7–2.8). The declared skill roots and read-only exception
+are in §2.1; MCP admission and effect rules follow §1.1.
 
 ### 1.1 Shells are the widest boundary
 
-A shell started inside a copy runs with the host process's authority. It can
-read anything the operator can read, write anywhere the operator can write, and
-reach the network. Nothing in the tier system changes that:
+Process tools retain full host authority, even inside a copy. The
+`read_only` and `execute` tiers fence file-writing tools, not shells;
+process-enabled read-only may run on a shared checkout. A fork separates
+work from that checkout by convention, not containment. Real isolation
+requires an external boundary such as a container or VM (§2.3).
 
-- `read_only` means no plakd file-tool writes. Process/shell tools are allowed
-  on a shared checkout. It is not a sandbox.
-- `execute` and `mutate` allow processes, and the shell is unconstrained.
-
-The occupancy process-name allowlist includes `TaskStop`,
-`get_command_or_subagent_output`, `kill_command_or_subagent` and `stop`; names
-do not change effect tags or grant authority beyond the existing process fence.
-On a Grok node granted agent tools the Grok output and kill tools, and on a pi
-(OpenRouter) node pi's `wait` (read-only) and `stop`, are the tree's
-capabilities over children and own processes; the allowlist admits them under
-the same fence, and their child half needs the agent grant the node already
-holds.
-`TaskOutput` is not an enrolled tool and is not allowlisted. The execute
-occupancy identity is `plak.occupancy.execute.v5`; process-enabled read-only is
-`plak.occupancy.read-only.v8`. The root-only SDK does not enter these child
-occupancy fences; its `process_session_exec` is not allowlisted. Both tiers
-still deny `edit_files` and other file-tool writes.
-Both tiers compile without file-writing presentations. Plan tools are allowed
-by canonical name (`update_plan`, `merge_plan`) without changing their mutating
-effects; Grok presents `merge_plan` as `todo_write`, not as a separate canonical
-capability. Execution still denies other workspace-writing tools. These policy
-identities and the native exec descriptor text are identity-bearing: a session
-recorded under a different one is not exactly reopenable by this build and
-moves by export/carry (chapter 02 §6.7).
-Claude TaskStop and the Grok output/stop tools currently accept process ids
-only, so none of these names adds agent-interruption authority to L0.
-
-The enforceable form of "a reviewer can run checks without writing files" is
-the **file-write fence** on `read_only` / `execute`, not isolation. Pass
-`workspace=fork` when the work should stay off the shared checkout. The shell
-is still unconstrained.
-
-This is the same on Linux and macOS: there is no OS sandbox for process tools
-on either platform (section 2.3). A container or VM around plakd is the only hard
-boundary.
+Occupancy admits only enrolled process presentations and the canonical
+plan tools; presentation names do not change effect tags, child grants or
+the execution fence. Grok's `todo_write` presents `merge_plan`.
+Root-only SDK execution is not a child occupancy capability;
+`TaskOutput` is not enrolled. Process-only lowerings do not grant agent
+interruption in L0. The occupancy policy and native exec descriptor are
+identity-bearing: mismatched sessions need export/carry, not exact reopen
+(chapter 02 §6.7).
 
 Long-lived service processes (stdio MCP servers, chapter 01 §8.5) are
 host-authority processes too. Their argv comes only from frozen configuration,
@@ -322,123 +265,56 @@ component that exists and is not a directory is the same pre-effect
 `NotADirectory` (`a parent component is not a directory: {path}`); a component
 that is absent stays `NotFound`.
 
-**The job-output read exception.** One of the two kinds of path a file tool may
-read outside the workspace is a job output file (chapter 01 §8.5) that the process service of
-the **same agent** (its runtime session and branch) issued in this process. The
-canonical read executor, which Claude `Read`, Grok `read_file` and the
-OpenRouter `read` lower onto, admits a path only if it byte-equals an issued
-path; nothing is normalized. Claude `Read` of a PNG, JPEG, GIF or WebP,
-and Codex `view_image`, use the same workspace path admission for ordinary
-files. Job-output paths and skill-root paths (below) stay on the text read.
-`view_image` has neither exception. Any other path that lexically starts with
-`<jobs root>/` (a sibling, a parent spelling, another agent's or another
-session's file, or a path issued by an earlier process before a restart) is refused without any I/O as `WorkspacePolicy`: `job output file
-<path> was issued by an earlier process or another agent and cannot be read
-with this tool`. It is not re-issued. Every other spelling falls through to
-ordinary containment. Admission is process-local: issued paths are never
-persisted or exported as admissions, although the path text is part of the
-tool-result and notice history. When the workspace contains the state
-directory, containment still admits job files through spellings outside the
-root prefix (for example a workspace-relative path), exactly as it admits any
-workspace file; the exception adds nothing there. An admitted read never
-opens the path: it walks from
-the jobs-root descriptor the host opened once (`O_DIRECTORY|O_NOFOLLOW`,
-mode 0700, owned by the effective user) through exactly two fixed
-components, the session directory (`O_DIRECTORY|O_NOFOLLOW`, private and
-owned by the effective user) and the file (`O_RDONLY|O_NOFOLLOW|O_NONBLOCK`),
-the same per-component walk on Linux and macOS. `fstat` must then show a
-regular file with one link, owned by the effective user, with the device and
-inode recorded when the file was exclusively created. Every slice repeats the
-walk and the checks. The refusals are typed and name the path, and all map to
-the tool's `WorkspacePolicy` kind: `NotFound` (`job output file <path> no
-longer exists`, while the path is still issued and the file was deleted, and
-for a path this service's own retention sweep or budget eviction deleted, also
-when that happens between two slices of one read), `SymlinkEscape` (`...
-crosses a symlink; refusing to read it`), `IdentityMismatch` (`... was
-replaced, relinked or changed owner; refusing to read it`) and `Denied` for a
-session directory that is not private. A read counts lines while streaming
-slices, drops the bytes before the requested line and keeps at most one page
-(256 KiB) from it on, so it holds at most one 768 KiB slice plus one page in
-memory however deep the offset; a page cut by that bound ends at its last
-whole line. A read never goes past the 64 MiB content bound plus its trailing
-line, and a file longer than that never reads as complete. A page cut inside
-a line drops the incomplete UTF-8 sequence (at most three bytes) the cut left
-at its end before decoding, so `lossy` reports only invalid file bytes. The
-exception grants reads and searches only. Canonical `search_repository` and
-Grok `grep` admit a path with the same check as read (`read_job_output`: a
-byte-equal issued path, or a typed refusal for any other spelling under the
-jobs root, with every other spelling falling through to containment) and search
-that one file with the ordinary repository matcher. The search streams the file
-through `read_job_output` in 768 KiB slices up to the same 64 MiB content bound
-(plus its trailing line) a read has, under the 256 MiB scanned-byte bound, so
-the 1 MiB per-file search bound for workspace files does not apply; a line that
-spans two slices is matched whole, and the match bound (`head_limit` plus
-`offset`) and retained-result bound stop the stream early. Context lines are
-read back the same way. A line holding invalid UTF-8 is matched with U+FFFD in
-place of the invalid bytes and counted in a `lines with invalid UTF-8 were
-matched with U+FFFD` header note, so a stray byte neither hides the log nor
-drops matches already found. NUL is different: when a scanned line contains
-it, the file is reported as one skipped binary file and earlier text matches
-from that file are withdrawn. If an early match bound stopped before that
-line, a context reread replaces it with `[binary context line omitted: contains NUL]`
-and keeps reading subsequent context lines. Workspace files with invalid
-UTF-8 or NUL remain skipped as binary. Every row, match or context, keeps at most 4 KiB of its
-line and is marked ` …` when cut, so a long neighbouring line cannot fill the
-page before its match. A match from the stream is not identified: its content
-identity is that of empty content, which names no file and is not an edit or
-read precondition. They do not walk the jobs root. Write, edit and listing tools still refuse these paths. Process tools can
-read the same files anyway (§2.2); the exception exists so a pack without a
-shell-read habit can follow the `full output: <path>` line its own tools print.
-The Claude `Read` description, Grok `read_file`, Grok `grep`, and the canonical
-`read_file` and `search_repository` descriptions state the exception and its
-earlier-process refusal.
+**Job-output exception.** Text read and single-file search accept only the
+byte-exact path issued in this process to the same agent session and branch.
+A different spelling under the job prefix refuses as `WorkspacePolicy` before
+I/O: the file was issued by an earlier process or another agent and cannot
+be read with this tool. Admissions are not persisted, exported or reissued.
+Other paths, including workspace-relative spellings, use ordinary containment.
+Image, listing and mutation tools get no exception.
 
-**The skill-root read exception.** The other is a regular file under the
-session's user skill root, `~/.agents/skills` (chapter 02 §6.1.1). The project
-skill root never enters the exception: its files are workspace files, read
-through ordinary containment, and discovery refuses a project root whose
-canonical path leaves the canonical workspace (a repository may commit
-`.agents/skills` as a link to anywhere) and any link inside it. A node placed
-on a remote runner uses the runner process's user skill root, never the host's
-home. Both discovery and the read exception run on that runner. Its instruction
-extension reports its own process home and serves user-skill reads outside
-the workspace roots, never VCS operations, writes, arbitrary home files or a
-host-supplied user root. Every file read rechecks the runner-owned canonical root
-and refuses a link escaping it; links within that root are permitted, with the
-same file and discovery bounds as local skills. An unavailable runner refuses
-with its reason, without falling back to the host filesystem. The user root
-is admitted only if it existed as a directory when the node's tools were
-built (session construction, and again at each reopen or attach; an exact reopen
-admits it only when the session froze a skills listing or the `Skill` tool,
-and a fork or rebind successor only when the source's skills are on),
-canonicalized then and fixed for that runtime; a root created later is not
-readable until the next attach. The canonical read executor admits an
-absolute path without `..` or `.` components that lexically lies strictly
-under that root and outside the workspace. It canonicalizes the path and
-refuses, as a pre-effect `WorkspacePolicy`, one that resolves outside the same
-root (`path resolves outside the skills directory: <path>`), so a link never
-reads out of the root. It then requires a regular file before opening it,
-opens it without following a link and without blocking (`O_NOFOLLOW |
-O_NONBLOCK`), and checks the descriptor again, so a FIFO or device is refused
-(`path is not a regular file: <path>`) and never read; missing paths and
-directories get the same messages as workspace reads. The read keeps the
-workspace read's page, slice, line and 16 MiB file bounds. It publishes no
-partial page when the runner file changes between slices, and pins the file's
-device, inode, size and nanosecond modification time before and after each
-slice and across the page. A model's runner read carries its operation owner,
-budget, cancellation and preempt controls; Stop returns without waiting for a
-stalled peer to answer. It records no
-text-read observation (it never authorizes `Write`), and grants nothing else:
-no write, edit, search or listing tool accepts these paths. The canonical
-check and the open are separate steps, not a descriptor walk, so a rename
-inside the root between them is not excluded; the user root is a directory
-under the operator's own home, which a repository cannot place a link into,
-and process tools can read it anyway (§2.2). Discovery applies the same rules
-to every `SKILL.md` it reads, so a skill that links out of its root, or a
-FIFO, is not listed. The read tool descriptions do not change; each family's
-skill listing states that the listed paths are readable (chapter 02 §6.1.1).
-With `skills.enabled = false` a new construction admits no root, and a
-session whose skills are off never gains one on a fork or rebind.
+On both platforms, open beneath the retained private, owned jobs-root
+descriptor through the fixed session directory and file components, without
+following links or blocking. Each slice rechecks private directory ownership
+and a single-link regular file with the originally issued owner/device/inode.
+Missing (including eviction during a read), symlink, replacement/relink/owner
+change and nonprivate-directory refusals are typed, name the path and map to
+`WorkspacePolicy`.
+
+Read streams bounded slices to the requested line, keeps a bounded page and
+reports incomplete output at the file-content bound. Page cuts retain whole
+lines where possible and omit incomplete UTF-8 tails rather than treating
+them as invalid file bytes. Search streams the same content with whole-line
+matching across slices, early match/result bounds and bounded rows marked
+when clipped. It does not enumerate job files or enforce the ordinary
+workspace per-file search ceiling. Invalid UTF-8 matches as U+FFFD and is
+reported; a scanned NUL withdraws previous matches from that file, whereas
+a NUL first seen on a context reread only omits that context line. Workspace
+binary handling is unchanged. Streamed matches carry no edit/read content
+precondition. Text tool descriptions state the exception and refusal.
+
+**Skill-root exception.** Project skills are ordinary workspace files;
+discovery refuses a project root escaping the workspace and links inside it.
+The read exception is only for the fixed canonical user skill directory
+that existed at tool construction/attachment. Exact reopen requires the
+frozen skills listing or Skill tool; fork and rebind preserve source
+enablement. With skills off, no root is admitted. Remote discovery and
+reads use the selected runner's own process home, never the host's; an
+unavailable runner refuses. Its instruction port grants no VCS, write or
+arbitrary home access.
+
+The path must be absolute, strictly below that root, outside the workspace
+and without dot or parent components. Recheck canonical containment on each
+read; in-root links are allowed, escaping ones refuse. Check regular-file
+kind before and after no-follow/nonblocking open. Discovery applies the same
+rules to SKILL.md. The canonical check and open are separate, not a race-free
+descriptor walk. Reads use the workspace file/page/line bounds; each remote
+slice and the whole page are identity/size/mtime-fenced, with no partial
+page on change. The runner read carries owner, budget, cancellation and
+preempt; Stop need not wait for a stalled runner. The read creates no
+observation that authorizes writing and grants no search, list or edit
+authority. Skill listings, not the general read descriptions, advertise
+those paths (chapter 02 §6.1.1).
 
 The opt-in `edit_files` capability preflights every operation and submits one
 workspace mutation transaction with original-content/absence comparisons.
@@ -562,18 +438,10 @@ It reports **process-group cleanup, never hostile process-tree containment**.
 
 ### 2.3 What the containment descriptor says
 
-Execution isolation is reported truthfully rather than aspirationally. The
-coarse classification has exactly one variant, `Host`: execution occurs with
-the embedding host process's authority. The plakd Host uses it, and there is no
-other choice today.
-
-A finer descriptor reports three independent axes:
-
-| Axis | Linux | Elsewhere |
-| --- | --- | --- |
-| Filesystem | descriptor-relative resolution beneath a verified root, refusing symlinks | host path policy only, validated at check time |
-| Process | inherits host authority | inherits host authority |
-| Network | inherits host authority | inherits host authority |
+The only execution class is `Host`. File resolution is descriptor-relative
+on Linux and checked host path policy on macOS. Process and network axes
+inherit the executor user's authority on both; neither platform sandboxes
+process tools.
 
 For a remote runner, these axes describe the runner's OS and authority, not
 the receiving host's. A runner's `operating_system` is `linux` or `macos`, the
@@ -621,25 +489,13 @@ boundary.
 
 ### 2.5 What the harness does not promise
 
-These are the known limits of the security model:
-
-- No OS sandbox for process tools on any platform: a model-launched process
-  carries the operator's full host authority, including filesystem, process
-  and network access (§2.3).
-- No approval gates by default: nothing pauses a model-requested tool call for
-  operator confirmation. Coordination-effect decisions are the only approvals
-  (chapter 02 §4.3.2).
-- Credentials are plaintext files protected by ownership and mode (`0600`
-  files in `0700` directories, §3.1, §3.2); there is no OS keychain
-  integration, so any process running as the operator, including a process
-  tool, can read them.
-- No containment of a hostile process tree under the host backend.
-- No race-free filesystem containment where the kernel does not provide it.
-- No protection against native Rust extensions, which execute with the host
-  process's full authority.
-- No sandboxing of a `mutate` or `execute` shell.
-- No guarantee against a malicious same-uid writer, or a coherent restore of
-  the whole home directory, filesystem, or VM.
+There is no hostile process-tree sandbox (§§2.2–2.3), nor race-free
+filesystem claim without kernel support (§2.1). Model-requested tools do
+not pause for an approval by default; coordination-effect decisions are
+the approval surface (chapter 02 §4.3.2). Credentials are private plaintext
+files, not an OS keychain (§3); the same user can read them. Native Rust
+extensions, malicious same-UID writers and coherent whole-home/VM restores
+are outside the protection boundary.
 
 ### 2.6 plakd's own git steps
 
@@ -662,101 +518,60 @@ whenever present, and `info/attributes` must be absent or an empty regular file.
 Changes also protects the default `$HOME/.plak` product home when `PLAK_HOME`
 selects a different directory, in addition to the selected product and state homes.
 
-Git must be at least 2.44 and pass known-fixture empty-tree attribute-source
-and no-lazy-fetch probes; the latter permits only disposable local-file
-transport and proves that a known missing object is not fetched. An unsupported
-version/build or the existing compile-time
-`GIT_CLI_ENABLED=false` gate answers `vcs_unavailable`. This is the `git-cli`
-build feature, not an environment escape or client-selected switch. The
-official host API receives that build gate explicitly, and paired dispatch
-checks the runner build's gate independently. The empty tree is never written
-into the user's repository.
-Git is resolved once, before changing directory, to an absolute canonical
-executable using only absolute PATH entries. An executable beneath the
-workspace or containing repository is refused. Empty and relative PATH entries
-are never searched or passed to children.
-The child environment starts empty, retaining only the sanitized PATH and fixed settings:
-system/global config disabled, fsmonitor off, hooks and attributes files at
-`/dev/null`, system attributes off, empty credential helper, all protocols
-disabled, quotePath false, no terminal prompt or askpass, empty-tree attributes,
-no lazy fetch, an empty protocol allowlist (including per-protocol overrides),
-literal pathspecs, no pager and no optional locks. `diff.autoRefreshIndex=false`
-also prevents diff's unconditional index refresh and replacement. Diff fixes
-`--no-ext-diff --no-textconv --ignore-submodules=all --no-renames`. No `jj`
-process runs: non-colocated repositories answer `vcs_unsupported`, and colocated
-repositories are labelled a Git view. Untracked entries are listed with
-porcelain v2 `-z --untracked-files=normal`, never diffed with `--no-index`.
+Operator Changes requires Git 2.44 or later and a successful empty-tree
+attribute-source and no-lazy-fetch probe. Unsupported builds, including
+disabled `git-cli`, refuse as `vcs_unavailable`; the paired runner checks its
+own build. The probe never writes the caller's repository. Resolve Git once
+to an absolute canonical executable outside the workspace and containing
+repository, using only absolute PATH entries.
 
-Each request has a five-second execution deadline. Byte-capped stdout/stderr
-pipes are drained incrementally, never spooled or read whole without a bound.
-Cap, deadline, cancellation and dropped futures kill the owned process group.
-The leader is not reaped until pipe draining finishes; after reaping it, cleanup
-never signals a potentially reused group identifier.
-Status is at most 2,000 entries. Its raw porcelain and internal serialized
-answer each have a separate 12 MiB budget (`MAX_CHANGES_STATUS_BYTES`), enough
-for 2,000 entries with maximum-length 4,096-byte paths and full object/content
-witnesses, with 4 MiB reserved below the runner's 16 MiB frame ceiling. JSON
-escaping counts against the internal byte budget. An internal limit violation
-is a refusal, never clean. The host separately projects status into the client's
-256 KiB budget and labels any omitted entries honestly; the client budget does
-not truncate execution identities. Diff rejects old, index or worktree inputs over 1 MiB before
-diffing and caps output at 256 KiB. Binary output is bounded numstat.
-Unmerged entries size-check HEAD and every index-stage object before diffing.
-Status returns repository, observed HEAD/index and per-entry identities binding both
-worktree bytes and file mode;
-before/after checks discard changing inputs with `conflict`, rather than
-splicing versions. These are observations for a host's opaque token map, not
-client-authorized paths or revisions.
+Start from an empty environment and a sanitized PATH. Disable system/global
+config, hooks, fsmonitor, credential helpers, prompts, external diff/textconv,
+attributes other than the empty tree, all network/protocol and lazy fetch,
+submodules, rename heuristics, pagers and index refresh/write. Use literal
+pathspecs. No jj process runs: non-colocated JJ is unsupported; a colocated
+view is labelled Git. Status includes untracked entries; it does not diff
+them through `--no-index`.
+
+Stream bounded stdout/stderr with a request deadline. Limits, cancellation
+or drop kill the owned group; keep the leader until pipes drain and never
+signal its group after reaping. Status and its encoded runner answer each
+have an internal bound independent of the smaller client projection,
+which reports omissions. Escape expansion counts; internal overflow
+refuses, never presents clean. Bound all diff inputs, including each
+unmerged index stage, and diff output; binary output is bounded numstat.
+Bind observed repo, HEAD, index and entry identities to both content and
+mode. Changing inputs conflict rather than splicing versions. Status
+identities feed the host's opaque token map, not client paths/revisions.
 
 Mint, seal, adopt, unpin and unmint run `git` as plakd itself, against the
 operator's repository, so repository-controlled code must not run inside them.
 Every such step is built by one constructor that:
 
-- removes the inherited `GIT_*` variables git reads to relocate the
-  repository, inject configuration, run an external program, or change
-  identity, refs, attributes or tracing (`GIT_DIR`, `GIT_WORK_TREE`,
-  `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`, `GIT_EXTERNAL_DIFF`,
-  `GIT_SSH_COMMAND`, ...; a fixed list, because the CLI boundary forbids
-  ambient environment iteration) and sets only the ones the step needs
-  (`GIT_TERMINAL_PROMPT=0`, an empty `GIT_ASKPASS`, a fallback
-  `EMAIL=plak@local` when the environment has none, and per step a private
-  `GIT_INDEX_FILE`, `GIT_OPTIONAL_LOCKS=0`, or fixed snapshot dates);
-- passes `-c core.fsmonitor=false -c core.hooksPath=/dev/null`, so no
-  repository hook or fsmonitor daemon command runs, whatever the repository
-  configures;
-- writes its scratch files (the snapshot index, the adopt patch, captured
-  output) as `0600` files inside a fresh `0700` directory removed when the step
-  ends.
+These operations remove the fixed inherited Git relocation, configuration,
+external-program, identity/ref, attribute and tracing controls. They disable
+prompts, hooks and fsmonitor, and keep private per-operation index/patch/
+output scratch, removed at operation end. Adoption disables external diff
+and text conversion so neither changes the landed bytes.
 
-The adopt diff passes `--no-ext-diff --no-textconv`, so a configured external
-diff driver or textconv filter neither runs nor alters the landed bytes.
-Git-backed workspace filter preflight requires Git 2.44 or later. Before a
-snapshot, mint or adopt can use a filter, its preflight inspects
-the common `info/attributes`, configured attribute files, the index,
-all regular `.gitattributes` blobs in both `HEAD` and any candidate tree,
-and working-tree attribute files along paths that are tracked or not
-excluded by Git. Ignored-only directory trees and submodule interiors
-are outside the superproject scan. With a system or global driver configured,
-preflight also inspects Git's system and global attribute files. Any configured
-`attr.tree` is refused. Listings are streamed under per-entry and time limits,
-not a total pathname byte limit. Attribute files and distinct blobs also have
-inspection limits; a limit or an unreadable
-required source is a refusal, never evidence that no filter applies.
-Worktree dirt and divergence reads refuse repository-configured drivers and
-check effective worktree and index attributes when a system or global driver
-could be invoked; they do not enumerate committed trees.
-They do not inspect submodule worktree dirt. Superproject operations do not
-recurse into submodules.
-Tree namespace ownership markers live under the repository's
-`.git/plak-namespaces/<16-hex tree digest>` (the common Git directory for linked
-worktrees); they are reclaimed with the namespace's final recorded artifacts.
-Candidate pins (`refs/plak/<16-hex tree digest>/candidates/<id>`) are removed when the copy that
-sealed them is removed. Explicit discard gives up unadopted candidates; automatic
-cleanup retains their copies and pins; an adopted candidate whose copy is gone is no longer a
-spawn input. A crash between `git worktree add` and the tree recording the copy
-leaves an unrecorded worktree under a tree-scoped copy id; the next mint of that
-id removes its registration, directory and `plak/<copy_id>` branch first
-(chapter 03 §12).
+Git-backed filter preflight requires Git 2.44 or later. Before snapshot,
+mint or adopt, inspect effective repository and configured attribute
+sources, including common info/attributes, index, HEAD, candidate trees
+and tracked or nonignored worktree files; inspect system/global attributes
+when their driver is configured. Refuse attr.tree. Inspection is streamed
+and bounded by entry, time and source/blob limits; an unreadable required
+source or exhausted bound refuses rather than proves no filter. Ignore
+ignored-only trees and submodule interiors. Dirt/divergence reads deny
+repository-configured drivers and check effective worktree/index attributes
+for potential system/global drivers, not committed trees. Superproject
+operations never recurse into submodules or inspect their worktree dirt.
+
+Namespace markers are repository-common, tree-scoped, and removed with
+the last recorded artifact. Pins survive automatic cleanup for unadopted
+candidates; explicit discard relinquishes them. Removing a recorded copy
+removes its pin and an adopted candidate with no copy is not spawn input.
+The next mint of the same id cleans an unrecorded copy's registration,
+directory and branch before reusing it (chapter 03 §12).
 
 These steps are not a boundary against the model: a process tool in a copy
 runs its own `git` with the operator's authority (§2.4).
@@ -888,78 +703,36 @@ quota and workspace pins; a vanished table after runner restart is not death
 evidence. Arbitrary daemonized escape is still the ordinary unsandboxed-shell
 residual, not a promise of descendant containment.
 
-Session scans obtain POSIX session ids from the kernel on macOS, never from
-`ps sess`; its `lstart` identity has one-second resolution. Construction probes
-the runner's session and group against a fresh independent PTY child that
-remains alive through the check, and disables the operator capability if
-isolation cannot be verified. The targeted reads cover those two identities:
-on Linux it reads each PID's procfs `stat` record for start, session and group;
-on macOS it selects each PID with `ps -p` for its start record and checks
-membership with kernel `getsid` and `getpgid`. With the child still unreaped,
-the probe also requires one complete cleanup scan to match both live PIDs'
-start, session and group. It may retry an incomplete scan within the startup
-attempt bound, discarding partial rows. A complete scan that does not match
-refuses without retry. The child must still be alive afterward. This capability check is not absence evidence
-and does not change cleanup's scan or escalation rules.
-Before each group signal,
-one complete fresh scan must put every group member in the anchored leader's
-session; current kernel session/group membership is checked again. Each stage
-checks every live member before signaling a deduplicated group. Successful PTY
-spawn returns only after setsid/pre_exec and exec succeeded: the leader's pid,
-sid and pgid are known by construction. On Darwin, the owned unreaped Child
-handle anchors them even if the child exited before any observation, ps omits
-it, getsid/getpgid return ESRCH, or waitid reports no ready child. Start time is
-recorded when observable; otherwise it is unobserved, not invented evidence.
-Darwin never requires waitid for capture, signal authority or exit observation.
-The handle cannot be reaped before the final group signal. Every clone shares
-an anchor retired before any reap attempt, so no remembered identity can later
-authorize a signal. A changed recorded start still refuses. Linux retains its
-full scanned SID/start requirement and has no missing-row fallback. An anchored
-Darwin leader is not live membership evidence: live members still require fresh
-kernel getsid/getpgid verification against that SID before each group signal.
-Master EOF/hangup or the owned child's kernel disappearance may trigger cleanup,
-never replace the two complete absence scans. Cleanup skips the remaining
-escalation stages only after two fresh, complete pre-signal scans find no
-live session member and the kernel reports the still-anchored leader has
-exited after each scan. A member seen in either scan still proceeds to
-escalation. Neither scan counts as a post-reap absence proof.
-On Linux a `waitid` failure, including `ECHILD`, cannot authorize a signal
-or reaping the leader in cleanup even when the scanned PID and start match.
-On Linux a complete scan reads a bounded `stat` record per visible PID,
-including other groups and sessions, so it can still recognize tracked
-escapees and reject inconsistent membership. A nonempty incomplete record
-invalidates the scan. Cleanup
-deduplicates groups. KILL repeats for newly forked members before reaping the
-leader and proving absence twice. Live observation failures retry without
-closing shells. Escalation and the post-reap absence proof have separate
-windows. Each allows one whole-table pass bound for every complete scan the
-phase needs, plus its fixed spacing: five for escalation (one before each of
-HUP, TERM and KILL, two before reaping) and two for the proof. Time spent
-confirming the anchored leader and stopping groups cannot consume the proof's
-window. Incomplete cleanup scans retry within their phase's window, then
-retain unknown. An escape observed before cleanup or an unconfirmed group
-signal retains unknown after reaping without spending the proof window; an
-escapee first seen during escalation must be absent from the proof's scans.
-The cleanup bound is both windows, one in-flight observation pass, and one
-pass that may finish after each window: about 20 s with the 2 s pass bound.
-A single stalled stat read remains unbounded. Runner shutdown closes every
-terminal and joins their cleanup results for at most that bound from the
-close, alongside its other shutdown joins. The join ends once every terminal
-has a result, so an unknown result does not extend it; when the bound passes
-first it logs that cleanup remains unknown and the process exits with
-cleanup unfinished. Only idle exit, endpoint loss and a fatal accept error
-on either listener reach this join; idle exit already requires that no
-terminal is pinned, while the other two can occur with live terminals. A
-terminating signal does not run it, and no host stop or upgrade drain waits
-for it. Host-side waits are deliberately shorter (chapter 02 §4.4): a release
-refusal there is not a cleanup result.
-Linux bounds each whole-table pass by record size and entry count, and rejects
-a pass that ends after its elapsed-time bound; it does not interrupt a stalled
-stat read. A stat
-read of another busy process can stall, so a loaded host can spend more than a
-second on one pass. Linux scans assume visibility of the runner user's
-processes: hidepid and privilege-changing descendants can restrict evidence,
-not establish containment or grant kill authority over invisible processes.
+PTY capability requires a live isolation probe on a fresh child. A complete
+scan must agree with both live PIDs' start/session/group identities and the
+child must remain alive. Incomplete scans can retry within the bound;
+complete mismatch disables the capability. The probe does not prove absence.
+
+Each cleanup signal requires a fresh complete scan and kernel membership
+recheck of every member of the anchored session's deduplicated group.
+Escalation repeats KILL for new members. Unreaped ownership anchors the
+leader through the final signal and is retired before reap; no remembered
+identity authorizes later signals. A changed start identity refuses. Linux
+requires scanned SID/start and valid wait status even if procfs identity
+matches; malformed visible PID records invalidate the scan. Darwin obtains
+SID from the kernel, not `ps sess`; its unreaped child handle may anchor an
+exited or unobserved leader without waitid, but never substitutes for fresh
+kernel checks of live members. Missing start time is not invented.
+
+EOF/hangup or disappearance triggers cleanup, not proof. Two fresh complete
+empty scans plus exited-leader evidence before each are needed to skip
+escalation, and do not count toward post-reap proof. Escalation and absence
+proof have independent windows. Incomplete scans retry within their phase;
+identity/signal uncertainty or observed escape retains unknown, except an
+escape first seen during escalation may be proven absent. The Linux scan
+bounds work and rejects late passes, but cannot time out a stalled stat
+read. Limited procfs visibility is not positive evidence or kill authority.
+
+Observation errors retry without closing shells. Orderly runner shutdown
+on idle exit, endpoint loss or fatal accept closes and boundedly joins
+terminals; expiry leaves unfinished cleanup unknown. Terminating signals
+do not run that join. Host-side waits are shorter, and host stop or upgrade
+drain never waits for runner cleanup proof (chapter 02 §4.4).
 
 Unknown cleanup is not an unrecoverable pin: close requests a fresh two-scan
 absence proof of the old session and tracked escaped `(pid,start)` identities,
@@ -1685,38 +1458,21 @@ environment-variable, or provider discovery of its own.
 
 ### 3.3 Refresh is claim-based and crash-safe
 
-Atomic private writers using temporary sibling names reserve those names for
-staging. A subsequent publication can sweep old stages in the same directory,
-within fixed entry and removal bounds. The sweep uses a retained directory
-descriptor, skips directories not owned by the effective user or writable
-by others, and only unlinks matching private regular files of that owner
-whose modification and status-change times have both aged past the grace
-period, unless an exclusive publication lock already excludes all writers.
-It never follows links, reads staged data or removes published names.
-A failed or incomplete sweep does not block publication.
-Each pass starts at the beginning of the directory; stale files beyond the
-entry bound can remain if earlier entries keep filling the inspection window.
+Private writers reserve staging names. A bounded best-effort sweep may
+remove only private, owned regular stages, without following links,
+reading data or touching published names. Both change times must age
+unless an exclusive publication lock excludes writers. Stages outside
+the scan bound may remain; sweep failure does not block publication.
 
-The native subscription dialects share the local custody retry, Ready-lease
-and refresh-settlement loops in `plakous-auth`. Refresh eligibility reads the
-fence and judges the Ready payload in one shared-lock inspection. The claimed
-HTTP ladder consumes that exact fence. Dialects own payload formats, account
-and selection evidence, request and response validation, and refusal mapping.
-
-For all three dialects, a snapshot that still moves after the bounded rereads
-reports retryable `Busy` (`AccountBusy` at the facade), not `Store` or
-`UnsafeStorage`. A genuine storage failure is not contention. An inactive
-profile cannot hand out a Ready field lease. Rejection refresh waits
-asynchronously up to 30 seconds for an observed claim to settle; if it is
-still refreshing, no new claim is attempted. A different login selection
-for the same account returns `FenceMoved` with current facts and does not
-authorize a claim on the new login.
-
-Confirmed host refresh enters this same claimed workflow. Host login workers
-retain the same ArmedLoginRecovery drop behavior: cancel before exchange
-creates no credential; cancellation or process loss during exchange leaves
-the existing recovery/quarantine evidence, not a new rollback protocol.
-No pending-login/grant namespace survives host restart.
+Native refresh uses one common custody, Ready-lease and exact-fence
+settlement path. Dialects own payload, selection and wire validation.
+Exhausted moving snapshots give retryable Busy, not storage failure;
+inactive profiles cannot lease Ready fields. After bounded waiting on a
+peer claim, an in-flight refresh does not admit a second; changing the
+login selection gives FenceMoved, not authority over the new login.
+Confirmed host refresh has no alternate path. Cancelling a login before
+exchange leaves no credential; loss during exchange follows the ordinary
+armed-marker policy. Pending grants do not survive restart.
 
 Before any refresh network call, the store durably writes
 `RefreshOutcomeUnknown` at the next generation and mints a non-cloneable claim.
@@ -1779,58 +1535,27 @@ says so in one line, because this build cannot revoke it remotely and the old
 grant may remain active. `plakd logout <account>` also retires it locally.
 Quarantined records keep their rule: login retires them silently.
 
-**The subscription store is shared by every build.** Native subscription
-records live under the XDG state home (`plak/subscriptions/<account>/`), not
-under a build's state-key directory, so every installed build reads and writes
-the same files. Each record kind is therefore versioned and refused, never
-converted, when it is not current: the selected-slot credential record is bound
-to its compatibility profile id (another profile reads as profile-changed on
-every vertical, and `plakd login` replaces it); the
-SuperGrok and Claude payloads carry an explicit version (3; earlier versions
-are retired format); the Codex payload is identified by its exact shape
-(a payload without the current login selection reads as login-required); the
-compatibility receipt carries schema 2 and the login-recovery marker version 2
-(an older one is not accepted and requires a fresh acceptance or login). A
-refused record never authorizes a request.
+All installed builds share the version-independent subscription store.
+Envelope, payload, compatibility receipt, recovery marker and epoch are
+versioned; decode refuses unsupported shapes, never converts and never
+authorizes a request from them. An unversioned Codex payload is the current
+shape; its first versioned successor starts at 2. Profile order is contract
+date then revision within the same integration, never review date;
+unorderable profiles count as newer (chapter 01 §7.2).
 
-Every reader also tells an older record from a newer one, so two installed
-builds never replace each other's login silently. Against what this build
-writes, a record is older, current or newer: the credential envelope by its
-`format_version` (2), the SuperGrok and Claude payloads by `version` (3), the
-Codex payload by an optional top-level `version` (its current shape has none
-and counts as 1; the next build that changes the Codex payload writes
-`"version": 2`, and a present version of 1 or less is malformed), the
-compatibility profile id `<vendor>.<product>.compat.<YYYY-MM-DD>.r<N>` by date
-then revision for the same `<vendor>.<product>` (an id this build cannot place
-in that order is newer; its date is the contract pin date, never a review
-date, so a review that changes no contract keeps the id; builds that bind
-consent to the contract read each other's state as current whatever their
-review dates, while an older build that compares review dates (0.0.2) asks
-once for acceptance and writes a receipt that stays current for newer builds,
-chapter 01 §7.2),
-the receipt by its schema and profile id, and the
-recovery marker and epoch by version. A newer one is *written by a newer
-build*: status, the usage read, refresh, model runs and remote logout refuse it
-before any lease, claim, quarantine, tombstone or receipt write, leaving every
-file byte-identical, and name the repair (use that build, or replace it here
-with `plakd login <account>`, after which that build must log in again). A newer
-build's revoked tombstone holds no login and is replaced like an older record.
-`plakd login` over newer state asks `Continue? [y/N]` before anything is
-written; any answer but yes, or no terminal at all, leaves it untouched. Only
-that confirmed replacement removes a newer receipt or recovery marker;
-`plakd logout --local` (and logout of an unusable record) still retires a newer
-record, removing an envelope it cannot decode. Nothing is converted and no
-stored format changes.
+Recognized newer-build state refuses status, usage, refresh, dispatch and
+remote logout before leases, claims or any writes. Recommend that build or
+an explicitly confirmed replacement login. A newer revoked tombstone holds
+no login and can be replaced normally. Without positive confirmation on
+newer live state, login leaves bytes unchanged; only confirmed replacement
+removes newer receipts/recovery markers. Local logout and logout of an
+unusable record can retire an unreadable envelope without conversion.
 
-An MCP server login is versioned the same way: the envelope by its
-`format_version` (2), the payload by its `version` (1), and the profile id by
-date then revision. Its refresh is the same claimed refresh: a definite
-rejection (`invalid_grant`) retires it locally, an outcome that may
-have reached the token endpoint (including HTTP 408, 429 or 5xx) quarantines it,
-and a returned refresh token
-replaces the stored one in the claimed generation, so a rotated token is
-never sent twice. A quarantined or login-required MCP login fails that
-server's calls without sending them and names `plakd mcp login <id>`.
+MCP envelope, payload and profile are likewise versioned. Its claimed
+refresh retires a definite invalid_grant, quarantines possibly transmitted
+failure (including retryable HTTP statuses), and publishes any rotated
+token in the claimed generation. Quarantine/login-required refuses the
+server call unsent and points to `plakd mcp login <id>`.
 
 One classification of a stored credential (signed out, usable, refreshing,
 needs refresh, quarantined, needs login with its reason, written by a newer build, profile
@@ -2733,32 +2458,13 @@ so a credential cut by the window is not shown in part. A JSON result past 64 Ki
 is parsed with each string leaf and key cut to that window as it is read, so the
 JSON key rule still redacts every leaf under a credential-named key.
 
-The text rules run in this order (each whole match becomes `[redacted]`
-unless a replacement is shown):
-
-- `(?s)-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----.*?-----END (?:[A-Z]+ )?PRIVATE KEY-----`.
-- `(?s)-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----.*`: a key a cut or a bound left
-  without its END, to the end of the text.
-- `(?im)(\b(?:Authorization|Proxy-Authorization|X-Api-Key|Plak-Gateway-Key|Cookie|Set-Cookie)[ \t]*:[ \t]*)([^\s"'\[\r\n][^\r\n"']*)` -> `${1}[redacted]`.
-- `((?i:\bBearer|\bBasic)[ \t]+)[A-Za-z0-9._~+/-]{16,}=*` -> `${1}[redacted]`.
-- `\bsk-[A-Za-z0-9_-]{20,}`.
-- `\bAKIA[0-9A-Z]{16}\b`.
-- `\b(?:gh[posur]_|github_pat_|glpat-|AIza|xox[abprs]-)[A-Za-z0-9_-]{20,}`.
-- `\bplakgw1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`.
-- `\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`.
-- `(\b[A-Za-z][A-Za-z0-9+.-]*://[^\s/:@]+:)[^\s@/\[]+(@)` -> `${1}[redacted]${2}`.
-- `(?i)([?&](?:token|key|api_key|access_token|refresh_token|client_secret|code|password|secret|sig)=)[^\s&#"'\[\]]+` -> `${1}[redacted]`.
-- `(?im)((?:^|[\s&])(?:refresh_token|client_secret)=)[^\s&#"'\[\]]+` -> `${1}[redacted]`.
-- `(?im)(^code=)[^\s&#"'\[\]]+(&)` -> `${1}[redacted]${2}`.
-- `(?i)(\b[A-Za-z0-9_.-]*(?:api[_-]?key|token|secret|password|passwd|credential)\b)(["']?)(\s*[:=]\s*)(?:(\\["'])([^\s"'\[\]]{8,})(\\["'])|(["'])([^\s"'\[\]]{8,})(["'])|([^\s"'\[\]]{8,}))`
-
-The body of the match becomes `[redacted]`; the name, the separator and any
-quotes stay. A quote after the separator is its own alternative, either a
-JSON-escaped quote (`\"` or `\'`) or a plain quote, so the backslash stays
-on the quote and is not part of the value. A quote before the separator is
-the closing quote of a JSON key and is kept. An unquoted value, backslashes
-included, is the last alternative. The regex crate matches the rule in
-linear time.
+The ordered text rules in the redactor replace whole private key blocks
+(including unterminated tails), known credential headers and token
+prefixes, URL credentials and sensitive query/form assignments.
+Credential assignments preserve names, separators and plain or escaped
+quotes, including their backslashes. URL redaction preserves non-secret
+fields. The matcher remains linear; detection is a safety net, not
+credential custody.
 
 JSON keeps object and array layout. Every string and number leaf at any depth
 under a key matching
@@ -2845,14 +2551,9 @@ normal shutdown stops and joins it before reading the lease to release.
 
 ## 7. Unsafe code and supply chain
 
-JWT signature verification and TLS share ring. The JWT backend accepts only
-RS256 and ES256 verification and refuses signing; provider header, key-family
-and claim checks remain in force. An embedder's JWT provider is authoritative
-only when explicitly installed with `CryptoProvider::install_default` before
-the first Plakous identity verification (chapter 01 §7.2). Otherwise the auth
-decode boundary lazily installs the reviewed verification-only process provider;
-later installation and crate-feature defaults cannot replace it. Neither aws-lc nor the `rsa` crate
-is part of this closure, and there is no Marvin advisory exception.
+JWT backend selection, signature restrictions and the shared TLS crypto
+closure follow chapter 06 §7; provider header, key-family and claim checks
+remain in force.
 
 The workspace JJ backend runs `jj-lib` in process. Host JJ operations do not
 spawn the JJ CLI, read its user configuration, or invoke an editor. Native
@@ -2861,14 +2562,9 @@ locks and explicit recovery refusals protect stale child files. Cancellation
 of a caller does not terminate in-process repository work or surrender its
 mutation ownership. The Git CLI backend remains independently build-selectable.
 
-The workspace **forbids** unsafe Rust: `unsafe_code = "forbid"` at the
-workspace lint level, restated per crate across tools, model, agent, store,
-http, attempt, auth, compose, cell, every provider, and every protocol crate.
-
-The JavaScript evaluation crate also forbids unsafe code, including embedded
-builds. Calling rquickjs's safe API does not require weakening the local lint;
-upstream bindings may use unsafe internally. The evaluator's heap and stack
-limits are construction-time bounds, **not an OS sandbox**.
+The workspace forbids unsafe Rust (chapter 06 §5), including the JS worker
+and embedded builds. Upstream dependencies are not covered by that lint.
+Allocator and stack bounds are not OS sandboxing.
 
 JavaScript's Rust-side callback payloads, event queues, accumulated output and
 cell protocol frames (`plakous-cell-protocol.v2`) have the independent hard
@@ -2905,16 +2601,10 @@ No dependency resolves from a Git source. The pinned Code Mode grammar is
 not an override: `plakous-compose` consumes a reviewed vendor snapshot by
 path, with its license and per-file provenance.
 
-The vendored snapshot (package `plakous-codex-code-mode-protocol`, upstream
-`codex-code-mode-protocol`) is upstream version 0.153.3
-at an exact Git revision. Plakous uses its protocol and presentation types;
-there is no vendored remote-session client or upstream evaluator host. Code Mode
-execution uses the `plakous-cell` protocol/client and `plakous-js-runtime`
-worker or optional embedded runtime.
-
-Dependencies are locked, and source, license, and advisory policy is enforced
-by `cargo deny`. Fixtures are sanitized: no copied credentials and no live
-payloads.
+The reviewed vendor snapshot contains protocol and presentation types, not
+the upstream evaluator or remote-session client. Execution uses Plakous's
+cell client and JS runtime. Chapter 06 §7 owns locked dependency/source,
+license and advisory checks. Fixtures contain no live payload or credential.
 
 ## 8. Reporting a vulnerability
 
