@@ -1,104 +1,44 @@
 # Configuration reference
 
-Every key `plakd` reads from disk, its type, its default, its constraint, and
-what it does. Code is the authority: the tables below are transcribed from
-`CONFIG_KEYS` and `CONFIG_SECTION_DOCS` in
-`bin/plakd/src/product_config/keys.rs`, and `TEMPLATE_FIELD_DOCS` in
-`bin/plakd/src/product_config/templates.rs`, the same tables that render
-`docs/reference-config/**` and the commentary in a saved `config.toml`. A key that
-is not in that table does not exist.
-
-Operator-facing instructions live in
-[`../user-guide/configuration.md`](../user-guide/configuration.md).
+Code owns the schema and rendering: see `CONFIG_KEYS` and `CONFIG_SECTION_DOCS`
+in `bin/plakd/src/product_config/keys.rs` and `TEMPLATE_FIELD_DOCS` in
+`bin/plakd/src/product_config/templates.rs`. The pinned tables below match
+code. Usage belongs in the [configuration guide](../user-guide/configuration.md).
 
 ## 1. Files and discovery
 
-Host operators may edit a home template through confirmed, typed
-`template_put`. This is the explicit exception to file-authored template
-bodies: ordinary config saves and `config_patch` still refuse body changes.
-User-profile writes use root/working_set only; built-ins are read-only. No
-console operation accepts a filesystem destination or raw TOML.
+Console publication is closed and typed (§5), never raw TOML or an arbitrary
+path. `template_put` and `profile_put` are explicit exceptions to file-authored
+definitions; ordinary saves and `config_patch` cannot change template bodies.
+Built-in profiles are read-only; user profiles contain only root and working set.
 
-`plakd host install --web unix:<absolute socket> --ui <absolute dir>
-[--dry-run]` writes `$HOME/.config/systemd/user/plakd-host.service` on Linux,
-or `$HOME/Library/LaunchAgents/com.plakd.host.plist` on macOS (chapter 02 §4.6).
-Linux installation reloads the user manager without enabling or starting the
-service; macOS installation prepares private logs and prints the commands to
-load/start the LaunchAgent, never calling `launchctl` itself.
-The required socket and UI paths have no defaults;
-relative paths, TCP listeners and `--dev-login` are refused. This adds no
-configuration keys. The unit uses `$HOME/.local/bin/plakd` and pins the
-resolved `PLAK_HOME` selected at installation, independently of the invoking
-shell on later starts. On Linux, if XDG_CONFIG_HOME is set, it must resolve to
-`$HOME/.config`; a different unit search path is refused. HOME may contain
-neither `=` nor `:`. A missing or non-executable stable link produces a warning,
-not a refusal.
-Dry run prints without writing or contacting a manager. Exact re-installation
-is a no-op; edited, unrelated or symlinked units are never overwritten.
+Host installation, same-user discovery, home-wide exclusion and explicit
+auto-start follow chapter 02 §4.6 and chapter 04 §§4.6–4.7. They add no
+configuration keys. Web install requires explicit absolute Unix socket and
+UI paths, not TCP or development login. It pins the selected public home
+and stable binary in the user unit; dry run performs no writes or manager
+calls, identical reinstallation is a no-op, and edited, unrelated or symlinked
+units are not overwritten. Linux reloads the user manager without enabling or
+starting the unit; macOS prepares private logs and leaves loading to the operator.
+Linux refuses a nonstandard resolved XDG unit path; HOME cannot contain `=` or
+`:`. A missing or non-executable stable link only warns.
 
-Runner job-retention endpoint v1 has fixed limits, not configuration keys:
-1 MiB frames, 64 KiB data controls, byte-bounded pages of at most 64 rows,
-one-second poll/watch waits and five-second stop grace. Retained running or
-unsettled original jobs count once against job_bound even while disconnected.
-Drainers block idle exit until terminals are consumed, or 24 hours after their
-last terminal with no unsettled jobs; expiry never kills running work. A
-retention-only host/line cannot regain native control by downgrade/reinstall. Native
-lease expiry does not revoke retention authority. Bare connection errors do not
-release retained capacity without positive original-instance/process-loss proof.
+Bare `plakd` prints help. The stdio relay discovers the selected home, not the
+client cwd, and never starts or embeds a host implicitly. Explicit auto-start
+requires proven absence and no installed user service; ambiguous relative
+`SYSTEMD_UNIT_PATH` entries refuse. The starter uses the resolved home as cwd
+and passes only its fixed environment allowlist, not credential, proxy,
+manager or product overrides; test builds add only isolated fixture inputs.
+Discovery uses recent workspace parents, not the service cwd. Its private
+bounded log and empty-service exit are specific to auto-start, not normal
+foreground or unit hosts.
 
-The current state directory is `state/r28.e39.p39.t11/`: runtime SQLite
-schema 28, runtime format epoch 39, product generation 39, and tree generation 11
-(current product store revision 40 and tree store revision 13).
-These are format identities, not configuration keys. Client wire protocol 13
-and runner protocol 9 require separate exact matches, with no negotiation.
-The product store records `sessions.account_choices`. Runtime
-epoch 39 removes the credential-store path from Codex and SuperGrok
-credential-authority digests and retains context codec 4, with imported
-compaction strategy/count facts and no stale execution grants. Session export uses
-version 14; imports admit versions 14 and 13 and refuse version 12 and older.
-The host's private terminal registry renews namespaces every thirty seconds and
-joins shutdown for up to four seconds. Live and retained unknown/lost-instance
-pins prevent idle exit while host memory survives. Unresolved shutdown leaves
-runner-owned pins for discovery or owner loss resolution; simultaneous state loss
-is unlocalized unknown loss, never a global first-use barrier. These fixed bounds add no configuration keys.
-
-Host process coordination is outside the wire and configuration vocabulary:
-`host/host.lock` serializes the whole home, while each
-`state/<key>/host.lock` remains a per-key liveness diagnostic. The host inspects
-all state-key sockets and kernel-held locks before starting; it does not infer
-absence from a missing socket or a pid line. Only one state-key host may run
-per home, including direct and unit starts. These private process locks are
-not session authority or an export carrier and introduce no format version.
-
-`plakd host connect --stdio` uses the selected public home, not the client's
-working directory, for host discovery. It is a transparent wire relay with no
-separate handshake and no implicit host start or embedded fallback. Its
-same-user checks are independent of web authentication and static-UI options.
-Bare `plakd` prints help and starts no host or session.
-
-The explicit local `--auto-start` flag permits a detached service only after
-absence is proved and no `plakd-host.service` is installed in the user/runtime
-or standard system user-unit directories. The starter's fixed environment
-allowlist is `HOME`, `PATH` (default `/usr/bin:/bin` when unset), `SHELL`,
-`TMPDIR`, `LANG`, `LC_ALL`, `LC_CTYPE`, `LC_MESSAGES`, `LC_TIME`, `LC_NUMERIC`,
-`LC_COLLATE`, `LC_MONETARY`, `TZ`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`,
-`XDG_STATE_HOME`, `XDG_CONFIG_DIRS`, `XDG_DATA_DIRS`, `XDG_CACHE_HOME`,
-`XDG_RUNTIME_DIR`, `SSH_AUTH_SOCK`, `DBUS_SESSION_BUS_ADDRESS`, `USER`,
-`LOGNAME`, `SSL_CERT_FILE` and `SSL_CERT_DIR`.
-`PLAK_HOME` is the resolved public home. No other caller environment reaches
-the service, including API-key variables and reload/product overrides.
-Proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY`, including
-lowercase spellings) are excluded because they can contain credentials. To
-use them, run the host in the foreground, or set them in the unit's environment.
-Unit detection also checks `SYSTEMD_UNIT_PATH` when set, without passing that
-manager override to the unmanaged host; ambiguous relative unit paths refuse.
-Test-hooks builds additionally carry only the isolated model/script/evidence
-and detached-runner fixture inputs, never arbitrary test knobs or credentials.
-The service cwd is the protected public home, not an implicit workspace;
-recent workspace parents seed discovery and no default workspace is invented.
-`host/auto-start.log` is a private bounded diagnostic, not configuration.
-Five-minute empty-service exit applies only to explicitly auto-started hosts;
-normal foreground and unit hosts persist (chapter 02 §4.6).
+State identities and import compatibility follow [chapter 00](00-overview.md#persisted-versions);
+client and runner wire versions match exactly and independently, without
+negotiation. Retained job custody, terminal pins, cleanup and idle-exit rules
+follow chapter 01 §8.4 and [chapter 04 §2.9](04-security-and-boundaries.md#29-runners),
+not configuration. In particular, there is no native downgrade from retention
+authority and a bare disconnect is not cleanup proof.
 
 Accounts accept a canonical `vertical[/name]` reference. A named selection uses
 only its own credential. Named aliases normalize before slot selection; bare
@@ -114,26 +54,13 @@ selected bindings. MCP server definitions alone enable no tools. Admission
 does not substitute a composition. Doctor scans all templates for its config
 verdict.
 
-`plakd store backup` defaults its online SQLite backup step budget to `600`
-seconds (raised from `120` s for multi-gigabyte stores). Operators may override
-the budget per invocation with `--budget-secs <secs>` or the environment
-variable `PLAK_STORE_BACKUP_BUDGET_SECS` (positive integer seconds; invalid
-values exit 2). This is a command/environment bound, not a `config.toml` key.
+The online backup step budget is a positive integer command/environment
+override, not a config key; invalid values exit 2 (chapter 02 §2).
 
-A plakd home holds one `config.toml` plus one file per agent template:
-
-```
-$PLAK_HOME/            # default ~/.plak
-  config.toml          # preferences; never secrets
-  agents/<name>.toml   # one template per file
-  secrets/             # credentials; never in config.toml
-    named/<name>.secret  # `plakd secret set`; config names these, never holds them
-    mcp-oauth/<id>/      # `plakd mcp login`; the server's OAuth login (spec 04 section 3.1)
-```
-
-`PLAK_HOME` MUST be absolute when set; otherwise the home is `$HOME/.plak`
-(`PlakPaths::resolve`). `plakd config init` writes a commented reference template that pins no keys when
-`config.toml` is absent and reports the path either way; it never overwrites.
+`PLAK_HOME` MUST be absolute when set and defaults to `$HOME/.plak`. The
+home holds `config.toml` and `agents/<name>.toml`; credentials and named secrets
+stay separate (chapter 04 §3.1). `config init` reports the path and only
+creates a defaults-following commented template if absent.
 
 Product config publications, including project-scoped settings and MCP edits,
 serialize on the home's `config.lock` sidecar. The lock is held through the
@@ -164,16 +91,14 @@ registry trusts nothing. An untrusted project's configuration is skipped
 entirely: the load still succeeds on the global files and reports the blocked
 source as a warning.
 
-**Merge semantics.** The global file loads and validates alone first: a
-global `root.agent` or `working_set` name must name a **global** template — a
-project file can never satisfy a reference the global home made. A trusted
-`project/.plak/config.toml` then overrides only the keys it carries, except
-`[orchestration]`, `turn.auto_continue`, `host.reload_requests`,
-`mcp.client_id_metadata_url`, `[host]`, `[runners.<name>]` and `[web]`: those
-controls are home-scoped. Project values for them are ignored with a warning,
-and their displayed origins remain user or default. The entire file still
-must satisfy TOML syntax and schema validation; invalid values are load errors
-even in a home-scoped section.
+**Merge semantics.** Validate the global file on its own first:
+`root.agent` and `working_set` must resolve to global templates there. A
+trusted project overrides only the values it supplies; it cannot supply
+a home-scoped value. This includes orchestration, auto-continue, the
+MCP client metadata URL, host, runner, runtime-store, web and gateway
+controls. Home-scoped entries still parse and validate but warn and
+retain user/default provenance. The field matrix is owned by
+`bin/plakd/src/product_config/keys.rs` and `forward.rs`.
 
 When deciding whether to announce a hosted session for reload requests, the
 service reuses its last `host.reload_requests` decision while the source
@@ -221,32 +146,12 @@ session retains its frozen epoch until an explicit profile transition.
 
 ## 2. Grammar
 
-`config.toml` and `agents/*.toml` are TOML. The `toml` crate parses the
-document and `serde` deserializes it into the closed schema of §3 and §4; the
-whole of TOML's own vocabulary is available, including basic and literal
-strings, multi-line strings and escapes, multi-line arrays, dotted keys and
-comments anywhere a comment is legal.
-
-The schema is what narrows it. Each section is a table of the keys §3 lists and
-no others, each key takes exactly the TOML type its row names, and a template
-is one flat object plus an optional `[env]` table. Booleans are TOML booleans:
-`true` and `false`, never `1`, `yes`, `0` or `no`.
-
-Four things fail the load, all of them named:
-
-- **malformed syntax** and **a duplicate key or table**, reported by the
-  document parser with the line and column it stopped at;
-- **an unknown section or key**, reported with the migration hint §5 lists when
-  the name was once something else;
-- **a wrong TOML type**, reported with the key and the line and column of the
-  value;
-- **an invalid semantic choice** — a value outside a key's range or outside its
-  closed value set -- reported by the same rule set `plakd config set` runs, with
-  the line and column of the value.
-
-Nothing is skipped silently and there is no second, more forgiving reader:
-`plakd` refuses to start rather than run on a file it did not fully understand.
-A load error names the file it came from.
+`config.toml` and `agents/*.toml` accept TOML syntax but only the closed
+schema in §§3–4. The declared TOML type is exact; a boolean is `true` or
+`false`. Syntax and duplicate keys/tables, unknown sections/keys, wrong types
+and invalid semantic values all refuse the command. A load error identifies
+its source file and location; known obsolete names give a migration hint (§5).
+No fallback reader skips invalid input.
 
 Session policy and live topology admission distinguish admitted, disabled, and
 unreadable configuration. Unreadable configuration refuses creation or a fresh
@@ -270,12 +175,11 @@ never in it.
 
 ## 3. `config.toml`
 
-Protocol 7 introduces `web.credentials_write` and `web.config_write`, both
-default off and captured at host startup. Each requires its matching read
-switch or loading fails. Neither console may edit `[web]` itself. These
-switches apply only to web principals; verified same-user socket writes are
-trusted by default with the same validation/consent/quota rules. No later
-console switch is accepted ahead of its introducing protocol.
+`web.credentials_write` and `web.config_write` default off and each
+requires its matching read switch. Neither console can edit `[web]`.
+Verified same-user socket writes do not need web switches but have the same
+validation, consent and quota requirements. Wire features require their
+introducing protocol.
 
 A session-binding problem never edits configuration. An invalid stored
 account/model selection is refused with the remedy
@@ -284,33 +188,18 @@ remain unchanged. Only explicit configuration actions (including Settings and
 profile application) publish configuration changes; an incomplete bind cannot
 silently clear `[root] agent`.
 
-Fourteen key sections, in render order: `[root] [roster] [orchestration] [turn]
-[jobs] [api] [compaction] [runtime_store] [skills] [telemetry] [mcp] [host] [web] [gateway]`, plus
-three families of named tables, `[tools.<name>]` (§3.4), `[mcp_servers.<id>]`
-(§3.5) and `[runners.<name>]` (§3.6), seventeen in all. Any other section is an error.
-The families are not `plakd config set` keys: they are authored in the file, a
-save leaves them exactly as written, and `plakd config show` prints the
-canonical rendering of the tool and server tables after the keys.
+The scalar sections and their render order are pinned below. The only named
+table families are §§3.4–3.6. They are file-authored, not `config set` keys;
+scalar saves preserve them and `config show` renders tool/server tables after
+the keys. Runner aliases cover creation, reopen, reconnect and pre-stop
+reopen probes; pair and ps dial, while doctor inspects SSH without connecting.
 
-`[host] resume_after_loss` decides whether the root and the sub-agents a lost
-host interrupted hold for the operator's Resume or continue once by themselves;
-unset, `plakd host` continues and embedded faces hold (chapter 03 §14.1); `[mcp_servers.<id>] placement` places a server (§3.5);
-`[runners.<name>]` configures the host's runner registry for placed-session
-creation, reopen and reconnect, as well as a candidate's pre-stop reopen
-probe before a host restart. `plakd runner pair` and `plakd runner ps` dial the configured
-runner; `plakd doctor` inspects its SSH resolution without connecting (section 3.6).
-`[web] allow` and `[web] origin` are
-read by `plakd host` when it serves its web endpoint (`--web`, chapter 02 §4.5,
-chapter 04 §2.10) and by nothing else.
-`plakd` writes these opt-in settings only when the operator sets them: `plakd config
-init` and a fresh save write the `[host]` and `[web]` headers commented out, a
-save of another key never adds one, and a save that clears the last key of
-`[host]` or `[web]` removes the empty table. `plakd doctor` names each one the
-home file or a trusted project file carries, and a `[host]`, `[runners]` or
-`[web]` table present even empty (chapter 02 §7.3). `[host]
-resume_after_loss`, `[runners.<name>]` and `[web]` are home-scoped: a project
-file that sets them is loaded with a warning and its values are ignored, so a
-repository can never grant web access.
+`[host]`, `[runners.<name>]` and `[web]` are home-scoped (§1). Only a host
+serving `--web` uses `web.allow` and `web.origin`. Fresh init/save comments out
+unset host/web headers; an unrelated save does not add them, and clearing
+their last key removes the empty table. Doctor reports present host, runner
+and web tables even when empty, as well as their configured keys, including
+in a trusted project.
 
 `[runtime_store]` is home-scoped and applies to the current runtime database.
 A trusted project may not change it. The serving host captures the caps when
@@ -399,39 +288,27 @@ directory, the same files the host reads. Its `state_root`, when set, must be
 the host state home byte for byte (chapter 02 §2.3); `plakd gateway serve`
 refuses any other path.
 
-The gateway service's `max_inflight` is capped by the combined connection cap
-of its enabled listeners. Loading a higher value warns and uses the cap.
-Each listener retains its own separate connection limit, so either listener
-can reach capacity and return `busy` before the shared limit is reached.
+Gateway inflight capacity cannot exceed the summed enabled-listener caps;
+larger values warn and clamp, and individual listeners can return busy first.
 
-`console.workspace_limits` advertises protocol-8 inspection bounds, independent
-of account/configuration limits: 256 KiB page/output, 16 MiB file ceiling,
-two reads/principal, 10 requests/s (burst 20), 4 MiB/s returned raw bytes
-(burst 8 MiB), 32 MiB/s hash work (burst 64 MiB), 16 in flight process-wide,
-one search/principal and six starts per rolling minute, 2 s file and 5 s
-Changes execution deadlines. The 256 KiB Changes bound applies to the client
-projection, which marks omitted entries. Execution and runner-wire status have
-a separate fixed 12 MiB budget, below the 16 MiB runner frame limit, and retain
-at most 2,000 entries independently of the client projection. JSON escaping
-counts against that internal budget. Changes retains at most 2,000 entries/target,
-four targets/principal, for 60 s. These are fixed implementation bounds,
-not configurable keys. Viewer requests do not change session bindings.
+Workspace inspection uses fixed limits, not config or account settings;
+`console.workspace_limits` advertises them. Changes bounds its runner
+execution/wire independently from the smaller client projection, which
+reports omissions; escaped bytes count internally. Inspection does not
+change session bindings.
 
-Telemetry retention applies to schema 22's frozen terminal facts as well as
-diagnostic rows. Recorded console values are measured retained subtotals,
-with `complete:false` whenever whole-home producer coverage is unproved,
-including apparently empty windows. Null is unknown, not zero; unavailable
-stores are reported explicitly. Recording and loss evidence is best effort,
-not an admission dependency or a home-wide coverage mechanism. Later proof
-of whole-home coverage can advance the same flag without changing the wire.
-Console allowance reuse is 30 s and one-way from exact-fenced legacy reads;
-legacy reads remain fresh and retain their separate 60 s session-aging law.
-Provider reads have a 5 s deadline inside the 10 s console request budget.
+Telemetry retention covers terminal facts and diagnostics. Console subtotals
+come from retained data; unproved whole-home coverage gives `complete:false`
+even for empty windows. Null means unknown and unavailable stores are
+reported explicitly. Recording and loss evidence are best effort, not
+admission evidence. Proven coverage can change the flag without a new schema.
+Allowance reuse is one-way from exact-fenced legacy reads, which stay fresh
+with separate session aging. Provider reads have a shorter deadline inside
+the console deadline.
 
-OpenRouter input admission uses the discovered context window minus the reserved
-output bound, lowered by eligible endpoint limits. It has no fixed 65,536-token
-input ceiling or implicit cost cap; `api.full_window` applies only to the direct
-API routes named above.
+OpenRouter input admission uses discovered context less reserved output and
+eligible endpoint limits, with no fixed input ceiling or implicit cost cap.
+`api.full_window` applies only to the named direct API routes.
 
 ### 3.1 Bounds are closed ranges
 
@@ -623,41 +500,23 @@ them on each command. Compaction is captured in `HostConfig` by
 | `telemetry.max_age_days` | `host_restart` | Per-home writer start; CLI per command. |
 | `host.resume_after_loss` | `next_attach` | Root attach/open and host start scan. |
 
-The attachment-free console's initial host limits are product defaults, not
-user configuration keys: 64 KiB per request before product payload decoding,
-2 requests in flight per connection, 4 per transport principal and 32 per
-host, a 10 s whole-request deadline, and 20 console messages/s with burst 60
-per principal across all its connections. Welcome and admission use the same
-immutable limits. Capacity/rate refusal keeps the connection open; expiry is
-`deadline_exceeded` and never causes an automatic retry. Session traffic keeps
-its separate existing transport budget.
+Welcome advertises the same immutable limits admission enforces. Capacity
+and rate refusals keep the connection open. Expiry is `deadline_exceeded`
+and does not retry; session traffic has a separate transport budget.
 
 ### 3.2 A turn has no wall clock
 
-Tool observations have a built-in, model-window-relative per-round byte cap,
-not another `config.toml` key: 8% of the effective input capacity at four text
-bytes per token, clamped to 32-256 KiB. Each round receives the smaller of this
-cap and the runtime's headroom-derived allowance (spec 01 observation policy).
-The cap is derived when a hosted session is constructed or rebound. Large
-process pages keep a `full output: <path>` line pointing into the private jobs
-root, including foreground commands; clipping or withholding in L0 preserves
-that line. Small untruncated foreground commands create no output file.
+There is no root-turn deadline. A turn ends at the answer, interruption or
+bounded-operation failure. Model and tool operations keep their own bounds.
+The model-round cap ends runaway work with a visible note and one tool-free
+wrap-up round (chapter 01 §3.3). Children inherit their parent's cap; admitted
+turns keep theirs across attachment and restart.
 
-A root turn ends when the model answers, when the round cap's wrap-up round
-answers, when the operator interrupts it (wire interrupt, SIGINT for `plakd
-run`), or when one bounded operation fails: a model operation has its own
-five-minute bound, and each tool call has its own execution bound. There is no
-turn-level deadline, so a turn that polls a long build runs as long as the
-build does. `turn.max_model_rounds` is the only runaway stop. When a turn
-reaches it, the runtime appends a visible note and runs one more round with
-tool selection withdrawn, so the operator gets a summary of the progress made
-instead of a silent cut (spec 01 §3.3). The default, 512, is twice the former
-256 cap, which had been sized at about four times the observed polling burn
-(66 rounds on one 40-second `cargo check`) while a 20-minute deadline also
-bounded the turn. The ceiling, 1024, is the runtime's own bound, and the
-subscription gate's per-turn allowance is sized for it. A child agent inherits
-its parent's cap. Each turn keeps the cap it was admitted under, including a
-turn resumed after a restart.
+Hosted construction and rebind derive a fixed, window-relative observation cap,
+not a config key; each round uses the smaller of that cap and remaining
+headroom (chapter 01 observation policy). Large process pages preserve the
+private job output path even when clipped or withheld; untruncated small
+foreground commands need no output file.
 
 ### 3.4 `[tools.<name>]`
 
@@ -880,13 +739,6 @@ error; on a direct API account both `effort` and `model` are checked when the
 file is read. The file stem alone is the template's name; there is no `name`
 key.
 
-`claude-fable-5-2` is enrolled independently for `claude` subscription and
-`anthropic` API templates. Both admit low/medium/high/xhigh/max effort and
-require adaptive thinking; the model is never selected by an alias
-migration. `claude-mythos-5-2` remains unreviewed. Subscription availability and
-whether Fable consumes usage credits remain provider/account facts, not a
-template guarantee (chapter 01 §7.2).
-
 The hook receives tree-supplied `PLAK_LAUNCH_CHECKOUT`, `PLAK_PARENT_PATH`, and
 `PLAK_COPY_ID` values, overriding same-named `[env]` entries. Chapter 03 §13
 defines their meanings and the hook's cleared-environment lifecycle.
@@ -924,74 +776,18 @@ Cross-field rules, all checked at load and again before any save:
 
 ## 5. Named load and save errors
 
-The loader never fails anonymously. A name that used to mean something else
-names its replacement; every other failure carries the line and column it
-happened at, and a load names the file it read.
+Errors distinguish parse/type problems, unknown or retired names, invalid
+semantic choices and scoped-write refusals. The loader identifies the file;
+config parse/schema diagnostics give line and column and template diagnostics
+identify the template. For retired syntax the diagnostic gives its
+replacement or says to delete it; no retired name is accepted as an alias.
+Exact diagnostics live in `bin/plakd/src/product_config/load.rs`,
+`toml_file.rs`, `templates.rs` and `tool_sections/` in that module.
 
-Every message below is exact as the loader writes it. Config messages, including
-unknown names, are followed by ` (line <l>, column <c>)`,
-and a template message is prefixed `template <name>: `.
-
-| input | message |
-| --- | --- |
-| `[agent.<name>]` in config.toml | `[agent.<name>] in config.toml is no longer a template; move it to ~/.plak/agents/<name>.toml` |
-| `[default]` | `unknown config section [default]; tuple fields moved to template files under ~/.plak/agents with [root] agent, and subagents moved to [orchestration]` |
-| `[roster.<x>]` | `unknown config section [roster.<x>]; [roster] holds only working_set = ["<template>", ...]` |
-| `[tui]` or its subtables | `the [tui] section was removed with the public terminal client in 0.0.4; delete it` |
-| any other unknown section | `unknown config section [<name>]` |
-| a template `account` naming an account (`codex/work`) | `account must name a provider kind such as codex, not a named account (codex/work)` |
-| any other `[roster]` key | `[roster] only accepts working_set; move <key> into agents/<name>.toml` |
-| any other unknown key | `unknown config key: <section>.<key>` |
-| a duplicate key or table | `duplicate key` |
-| malformed syntax | the document parser's own sentence, such as `unclosed table, expected \`]\`` |
-| a string key given another type | `[<section>] <key> must be a string` |
-| a bool key given another type | `boolean config values must be true or false` |
-| `working_set` that is not an array of strings | `[roster] working_set must be an array like ["a", "b"]` |
-| template `spawns` that is not an array of strings | `template <name>: spawns must be an array of template names` |
-| template `spawns` with an invalid name | `template <name>: spawns: <name grammar error>` |
-| unknown template key | `template <name>: unknown key <key>` |
-| template `tools` written as the old string ceiling | `template <name>: tools is now a list of tool names; the edit ceiling moved to access` |
-| template `access` outside its set | `template <name>: access must be full\|read-execute` |
-| template `tools` that is not an array of strings | `template <name>: tools must be an array of tool names` |
-| template `tools` entry refused by the grammar | `template <name>: tools: ` followed by `unknown tool "<x>"; expected one of …`, `tool "<x>" is listed twice`, `tool "<x>" is already included by mcp:<id>; list one or the other`, or the invalid server-id / tool-name sentence |
-| `mcp:<id>` with no table | `template <name>: tools names mcp:<id>, and config.toml has no [mcp_servers.<id>]` |
-| `mcp:<id>/<tool>` outside the allowlist | `template <name>: tools names mcp:<id>/<tool>, which [mcp_servers.<id>] tools does not allow` |
-| `[tools.<x>]` for another name | `unknown config section [tools.<x>]; [tools.<name>] takes fetch_url, web_search or x_search` |
-| a `[tools.*]` or `[mcp_servers.*]` value out of range or of the wrong shape | `[<table>] <key> must be an integer in <a>..=<b>` / `must be an array of at most <n> <what>` / `must be a string` / `must be a table of strings` / `must be an array of strings` |
-| both domain lists set | `[tools.web_search] allowed_domains and blocked_domains cannot both be set; list one or the other` |
-| invalid server id | `[mcp_servers.<id>] is not a valid MCP server id; an id matches [a-z][a-z0-9]{0,15}(_[a-z0-9]+)* within 32 bytes` |
-| missing or unknown transport | `[mcp_servers.<id>] needs transport = "stdio" or "http"` / `[mcp_servers.<id>] transport must be "stdio" or "http"` |
-| missing command or url | `[mcp_servers.<id>] needs command for transport = "stdio"` / `needs url for transport = "http"` |
-| a key of the other transport | `[mcp_servers.<id>] <key> does not apply to transport = "<transport>"` |
-| a url outside the rule | `[mcp_servers.<id>] url must be https://, or http:// to a loopback literal (127.0.0.1 or [::1])`; with userinfo, `url cannot carry credentials; name a secret with bearer_secret` |
-| a secret reference that is not a name | `[mcp_servers.<id>] <key> names a secret: secret name "<x>" must match [a-z][a-z0-9-]{0,31}` |
-| a literal `Authorization` or `Proxy-Authorization` header | `[mcp_servers.<id>] headers cannot carry <header>; name a secret with bearer_secret or secret_headers` |
-| a template field of the wrong type | `template <name>: <key> must be a string` / `a boolean` / `an integer` |
-| direct API template whose model is not a usable listed row, or whose effort is missing or off the model's published ladder | `template <name>: ` followed by the API admission refusal: the model is not listed (with up to three closest ids), is listed but not usable (with its status and reason), or `requires --effort <ladder>` |
-| a template `[env]` value that is not a string | `template <name>: env <key> must be a string` |
-| template section other than `[env]` | `template <name>: unknown section [<x>]; a template is one flat object plus an optional [env] table` |
-| `[root] agent` naming no file | `[root] agent names no template file <name>.toml under ~/.plak/agents or .plak/agents` |
-| `working_set` naming no file | `[roster] working_set names no template file <name>.toml under ~/.plak/agents or .plak/agents` |
-| working-set member with no description | `[roster] working_set template <name> needs a description for its spawn card` |
-| `spawns` naming no file | `template <name> spawns <child>, and no template file <child>.toml exists under ~/.plak/agents or .plak/agents` |
-| `spawns` naming a template with no description | `template <child> is in template <name>'s spawns and needs a description for its spawn card` |
-| `spawns` with a duplicate or more than 5 names | `template <name> spawns names "<child>" more than once` / `template <name> spawns names <n> templates; the maximum is 5` |
-| `may_adopt` without `spawns` naming another template | `template <name> may_adopt requires spawns naming another template` |
-| `telemetry.*` of zero | `telemetry.<key> must be a positive integer` |
-| project-scope write to an untrusted root | ``project <root> is not trusted; run `plakd config trust` before writing project configuration`` |
-| project-scope save changing an on-disk project template | `template <name> is defined by the project (<path>); edit it there` |
-| project config clearing `root.agent` | `a project config cannot clear root.agent; override it with a template name or clear it globally` |
-| user-scope `config set` on a project-decided key | `<key> is set by the project config <path>; use --scope project to change it there` |
-
-An untrusted project is a warning, not an error: `project <home> is not
-trusted; its <config.toml and/or agents/> not applied (run `plakd config trust`
-to enable it)`. `plakd config show` prints it as `project=<home> (untrusted --
-ignored)` and still resolves the global configuration.
-
-The boolean spellings `1`, `yes`, `0` and `no` were accepted by the removed
-grammar and are not values any more, in a file or on the command line. A file
-that still carries one gets *boolean config values must be true or false* with
-the line it is on.
+An untrusted project is a warning and is shown as ignored. A project cannot
+clear `root.agent`; it may override it with a valid template, or the operator
+may clear it globally. A user write to a project-decided key refuses and
+points to project scope.
 
 Config publication has one commit point: the atomic replacement of
 `config.toml`. What is published is the file that was already there with only
@@ -1104,22 +900,10 @@ Every other immediate key saves immediately.
 
 ## 7. `plakd config` commands
 
-```
-plakd config show
-plakd config init
-plakd config edit
-plakd config set <key> <value> [--scope user|project]
-plakd config trust
-plakd config untrust
-```
-
-`--scope` defaults to `user` (`global` is an accepted spelling of the same
-scope) and chooses which file a trusted project context writes (§5). With no
-project resolved, or an untrusted one, only `user` exists: `project` fails
-with the trust message in section 5's table. `plakd config trust` records the
-discovered project root in `$PLAK_HOME/trusted-projects.toml` and fails when
-no project is resolved; `plakd config untrust` revokes it. Trust is recorded
-per canonical root, never per `.plak` directory or session.
+`config set` defaults to user scope (`global` is a synonym). Project scope
+requires a resolved trusted project (§§1, 5). `config trust` fails if no project
+is resolved; trust and untrust address the canonical root, never the session
+or the `.plak` directory.
 
 `plakd config edit` opens the raw user file without first loading it, so it
 remains usable when strict parsing refuses startup. Doctor checks the effective
@@ -1133,17 +917,9 @@ home and its trust state, each `warning=`, and an `origin.<key>` /
 `origin.template.<name>` line per value saying which file decided it —
 `default`, `user`, or `project`.
 
-`<key>` is the dotted `section.key` from §3. Values are unquoted on the command
-line (`plakd config set compaction.trigger 0.8`); a bool key takes `true` or
-`false` and nothing else. A rejected key or value leaves the file byte
-identical: the same rule set the file load runs is run on a candidate copy
-first, and nothing is written unless it validates. An accepted value rewrites
-its one key and leaves the rest of the file as the operator wrote it. An unknown key exits with the usage
-message *unknown config key: `<key>`; run `plakd config show` for the valid
-keys*.
-
-Only dotted configuration keys are accepted. Invalid command-line values
-exit 2; an invalid configuration file remains exit 1.
+`config set` accepts only dotted §3 keys and validates a candidate before
+publishing (§5). Boolean values are only `true` and `false`. Invalid CLI keys
+or values exit 2; invalid configuration files exit 1.
 `config edit` selects nonempty `VISUAL`, then `EDITOR`, as a shell command with
 the config path passed separately. It uses `vi` only with interactive stdin and
 stdout; without a terminal or explicit editor it refuses with exit 2 before
@@ -1164,43 +940,15 @@ Two keys take a value spelling the file grammar cannot:
 
 ## 8. Shipped presets
 
-| path | what it is |
-| --- | --- |
-| `docs/reference-config/` | Every key and every template field, each with its meaning, type, default and constraint as a comment. It is the approved Codex provider preset annotated by the product's own renderer (`just regenerate reference`), so it cannot describe a key the loader does not have or carry values the preset does not approve. It is a working home: `root-agent` bound as root, `worker`, `reviewer` and `researcher` in the working set. |
-| `bin/plakd/presets/` | The default role set, one home per built-in profile: `codex`, `claude`, `grok`, and `multi` (root and reviewer on `claude`, worker on `codex`, researcher on `grok`). They live inside the `plakd` package because the binary embeds their agent files; the host profile catalog exposes these four as `codex-default`, `claude-default`, `grok-default` and `multi-default`. |
-| `tests/fixtures/config-scenarios/` | Complete scenario homes — single-agent, mixed-account trees, direct and PTC compositions, OpenRouter-only. |
+`bin/plakd/presets/` owns the embedded profiles. Each has a root, worker,
+reviewer and researcher; only the root delegates by default. Reviewers
+have the file-write ceiling, not a process sandbox. Researcher tools use the
+route's enabled retrieval plus `fetch_url` without per-tool overrides;
+the card states its scope and the capability line names the tools.
+The default roster is one level deep independently of the depth ceiling.
 
-Every built-in profile has the same four roles:
-
-The Codex profile uses `gpt-6.2-astra` at `medium` for root and reviewer,
-`gpt-6.2-sol` at `medium` for worker, and `gpt-6-luna` at `xhigh` with
-`service_tier = "fast"` for researcher (there is no enrolled 6.2 Luna successor).
-The mixed profile's Codex worker uses `gpt-6.2-sol` at `medium` with the same tier. Other
-providers' defaults are unchanged. The annotated reference home uses the
-same Codex assignments.
-
-| role | `access` | `spawns` | `tools` |
-| --- | --- | --- | --- |
-| root (`root-agent`) | `full` | `[]` | none: core tools only; its menu is the working set |
-| `worker` | `full` | `[]` | none |
-| `reviewer` | `read-execute` | `[]` | none |
-| `researcher` | `full` | `[]` | hosted retrieval the route serves plus `fetch_url`: `web_search, web_fetch, fetch_url` on `claude`, `web_search, fetch_url` on `codex`, `web_search, x_search, fetch_url` on `grok` |
-
-The researcher's card names what it researches with its tools (the workspace
-and the web, and posts on X (x.com) where it has `x_search`), asks for grounded findings
-with their sources, and asks it to edit files only when the brief asks. The
-capability line after the card lists the tools themselves. The root orchestrates; the worker, reviewer
-and researcher are leaves, so the default role graph is one level deep
-whatever a larger `max_depth` allows. A deeper tree is user configuration: a
-template whose `spawns` names other templates (for example a worker with
-`spawns = ["researcher"]`) and `[orchestration] max_depth` raised to admit it.
-In a built-in profile each role is the template `<profile>-<role>`. No shipped preset or scenario carries a `[tools.*]` or
-`[mcp_servers.*]` table: the researchers run their tools on the table
-defaults. The reference `config.toml` ends with a fully commented example of
-both table families.
-
-Every preset under `docs/reference-config/`, `tests/fixtures/config-scenarios/` and `bin/plakd/presets/` is loadable as a
-`PLAK_HOME`; `bin/plakd/tests/integration/product_config_fixtures.rs` and the
-`plakd` unit tests load them offline, so a schema change breaks them rather than letting them rot. They are
-ordinary TOML files: copy one, edit it by hand, and a `plakd config set` later
-keeps the comments you left in it.
+`docs/reference-config/` is the approved Codex preset annotated by the
+product renderer; its examples leave tool/server options commented out.
+These homes, the built-in profiles and `tests/fixtures/config-scenarios/`
+must load offline as ordinary `PLAK_HOME` configurations; the
+`product_config_fixtures` integration tests and plakd unit tests check them.
