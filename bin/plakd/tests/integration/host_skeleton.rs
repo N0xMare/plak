@@ -306,6 +306,78 @@ fn fixture() -> Option<Fixture> {
     (socket.as_os_str().len() < 100).then_some(fixture)
 }
 
+#[test]
+fn many_resident_sessions_run_concurrent_turns_and_drain_together() {
+    const SESSIONS: usize = 20;
+    let Some(fixture) = fixture() else { return };
+    let release = fixture.root.join("release-turns");
+    fixture.write_script(&json!({
+        "version": 1,
+        "repeat_last_step": true,
+        "steps": [{
+            "gate": {"file": release},
+            "output": {"text": ANSWER}
+        }]
+    }));
+    let mut host = start(&fixture);
+    let mut directory = Client::connect(&host);
+    let sessions: Vec<_> = (0..SESSIONS)
+        .map(|index| {
+            let request = new_session_request(
+                &fixture.workspace(),
+                None,
+                &uuid::Uuid::new_v4().to_string(),
+            );
+            let Outcome::Ok(Answer::Created { node, .. }) =
+                directory.request(index as u64 + 1, request)
+            else {
+                panic!("session was not created");
+            };
+            node
+        })
+        .collect();
+    std::thread::scope(|scope| {
+        // Release the provider gate on failure too: scoped clients must be
+        // able to finish before a directory assertion can unwind.
+        let release_on_exit = ReleaseTurns(&release);
+        let clients: Vec<_> = sessions
+            .iter()
+            .map(|node| {
+                let mut client = Client::connect(&host);
+                scope.spawn(move || {
+                    let attachment = client.attach(1, node);
+                    client.prompt(2, attachment, "concurrent turn", ANSWER);
+                    client
+                })
+            })
+            .collect();
+        directory.rows_until(100, |rows| {
+            rows.len() == SESSIONS
+                && rows.iter().all(|row| {
+                    row.residency == SessionResidency::Resident
+                        && row.activity == SessionActivity::Busy
+                })
+        });
+        drop(release_on_exit);
+        let _attachments: Vec<_> = clients
+            .into_iter()
+            .map(|client| client.join().unwrap())
+            .collect();
+        directory.rows_until(101, |rows| {
+            rows.len() == SESSIONS && rows.iter().all(|row| row.activity == SessionActivity::Idle)
+        });
+    });
+    stop(&mut host);
+}
+
+struct ReleaseTurns<'a>(&'a std::path::Path);
+
+impl Drop for ReleaseTurns<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::write(self.0, []);
+    }
+}
+
 /// One connection to the host's socket.
 struct Client {
     protocol: u32,

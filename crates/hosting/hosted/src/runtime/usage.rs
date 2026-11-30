@@ -877,6 +877,60 @@ pub(super) struct SubscriptionUsageRequest {
 }
 
 impl<P: plakous_host_protocol::ProtocolExtension> SubscriptionUsageRefresh<P> {
+    pub(super) fn on(
+        tasks: &crate::TaskSet,
+        events: &Sender<P>,
+        credentials: Arc<dyn crate::openrouter::OpenRouterCredentials>,
+        held: HeldUsage,
+        ledger: SessionLedger,
+    ) -> Self {
+        let (requests, mut receiver) = tokio::sync::mpsc::channel::<SubscriptionUsageRequest>(1);
+        let in_flight = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_in_flight = Arc::clone(&in_flight);
+        let worker_events = events.clone();
+        tasks.spawn(async move {
+            while let Some(request) = receiver.recv().await {
+                let SubscriptionUsageRequest {
+                    subscriptions,
+                    account,
+                    _read,
+                } = request;
+                let native =
+                    if let Some(selected) = account.as_ref().filter(|account| account.is_named()) {
+                        read_named_subscription_usage(subscriptions, selected).await
+                    } else {
+                        read_native_subscription_usage(subscriptions).await
+                    };
+                let credentials = credentials.clone();
+                let held = held.clone();
+                let ledger = ledger.clone();
+                if let Ok((projected, limits)) = tokio::task::spawn_blocking(move || {
+                    project_refreshed_usage(
+                        native,
+                        account.as_ref(),
+                        credentials.as_ref(),
+                        &held,
+                        &ledger,
+                    )
+                })
+                .await
+                {
+                    let _ = worker_events.send(ContentEvent::SubscriptionUsage(projected));
+                    let _ = worker_events.send(ContentEvent::UsageLimits(limits));
+                }
+                worker_in_flight.store(false, std::sync::atomic::Ordering::Release);
+            }
+        });
+        Self {
+            requests: Some(requests),
+            worker: None,
+            events: events.clone(),
+            in_flight,
+            reads: super::surface::UsageReads::default(),
+            last_request: std::sync::Mutex::new(None),
+        }
+    }
+
     pub(super) fn new(
         events: &Sender<P>,
         credentials: Arc<dyn crate::openrouter::OpenRouterCredentials>,
@@ -893,15 +947,8 @@ impl<P: plakous_host_protocol::ProtocolExtension> SubscriptionUsageRefresh<P> {
                     } else {
                         refresh_native_subscription_usage(executor, subscriptions)
                     };
-                    let projected = project_subscription_usage(native.clone());
-                    // The complete four-vertical projection is the product
-                    // surface; the legacy overlay view is derived alongside it.
-                    let mut limits = account.as_ref().filter(|account| account.is_named()).map_or_else(
-                        || project_usage_limits(native.clone(), credentials.as_ref()),
-                        |account| project_named_usage_limits(native.clone(), credentials.as_ref(), account),
-                    );
-                    limits.session = ledger.project();
-                    let limits = held.preserve_and_store(limits);
+                    let (projected, limits) =
+                        project_refreshed_usage(native, account.as_ref(), credentials.as_ref(), &held, &ledger);
                     (projected, Some(limits))
                 }
                 Err(_) => (
@@ -927,7 +974,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> SubscriptionUsageRefresh<P> {
         ) + Send
         + 'static,
     ) -> Self {
-        let (requests, receiver) = std::sync::mpsc::sync_channel(1);
+        let (requests, mut receiver) = tokio::sync::mpsc::channel::<SubscriptionUsageRequest>(1);
         let in_flight = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_in_flight = Arc::clone(&in_flight);
         let reads = super::surface::UsageReads::default();
@@ -936,7 +983,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> SubscriptionUsageRefresh<P> {
             .name("plak-subscription-usage".to_owned())
             .spawn(move || {
                 // The read's guard settles it once its projection is published.
-                while let Ok(request) = receiver.recv() {
+                while let Some(request) = receiver.blocking_recv() {
                     let SubscriptionUsageRequest {
                         subscriptions,
                         account,
@@ -1079,8 +1126,8 @@ impl<P: plakous_host_protocol::ProtocolExtension> SubscriptionUsageRefresh<P> {
             account,
             _read: self.reads.begin(),
         }) {
-            Ok(()) | Err(std::sync::mpsc::TrySendError::Full(_)) => {}
-            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+            Ok(()) | Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {}
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
                 self.in_flight
                     .store(false, std::sync::atomic::Ordering::Release);
                 let _ = self.events.send(ContentEvent::SubscriptionUsage(
@@ -1130,26 +1177,63 @@ impl NativeSubscriptionRefresh {
 const SUBSCRIPTION_USAGE_TIMEOUT_REASON: &str =
     "provider allowance refresh timed out; retry to refresh";
 
+fn project_refreshed_usage(
+    native: NativeSubscriptionRefresh,
+    account: Option<&crate::account::AccountRef>,
+    credentials: &dyn crate::openrouter::OpenRouterCredentials,
+    held: &HeldUsage,
+    ledger: &SessionLedger,
+) -> (
+    plakous_host_protocol::views::presentation::SubscriptionUsageView,
+    plakous_host_protocol::views::presentation::UsageLimitsView,
+) {
+    let projected = project_subscription_usage(native.clone());
+    // The complete product surface and its legacy overlay share one read.
+    let mut limits = if let Some(account) = account.filter(|account| account.is_named()) {
+        project_named_usage_limits(native, credentials, account)
+    } else {
+        project_usage_limits(native, credentials)
+    };
+    limits.session = ledger.project();
+    (projected, held.preserve_and_store(limits))
+}
+
 pub(super) fn refresh_native_subscription_usage(
     executor: &ApplicationExecutor,
+    subscriptions: Option<NativeSubscriptions>,
+) -> NativeSubscriptionRefresh {
+    executor
+        .block_on(read_native_subscription_usage(subscriptions))
+        .unwrap_or(NativeSubscriptionRefresh::TimedOut)
+}
+
+async fn read_native_subscription_usage(
     subscriptions: Option<NativeSubscriptions>,
 ) -> NativeSubscriptionRefresh {
     const REFRESH_TIMEOUT: Duration = Duration::from_secs(5);
     let Some(subscriptions) = subscriptions else {
         return NativeSubscriptionRefresh::NoSubscriptionStore;
     };
-    executor
-        .block_on(concurrent_native_subscription_refresh(
-            REFRESH_TIMEOUT,
-            subscription_usage_after_busy_retries(&subscriptions, NativeProvider::Codex),
-            subscription_usage_after_busy_retries(&subscriptions, NativeProvider::Xai),
-            subscription_usage_after_busy_retries(&subscriptions, NativeProvider::Claude),
-        ))
-        .unwrap_or(NativeSubscriptionRefresh::TimedOut)
+    concurrent_native_subscription_refresh(
+        REFRESH_TIMEOUT,
+        subscription_usage_after_busy_retries(&subscriptions, NativeProvider::Codex),
+        subscription_usage_after_busy_retries(&subscriptions, NativeProvider::Xai),
+        subscription_usage_after_busy_retries(&subscriptions, NativeProvider::Claude),
+    )
+    .await
 }
 
 fn refresh_named_subscription_usage(
     executor: &ApplicationExecutor,
+    subscriptions: Option<NativeSubscriptions>,
+    account: &crate::account::AccountRef,
+) -> NativeSubscriptionRefresh {
+    executor
+        .block_on(read_named_subscription_usage(subscriptions, account))
+        .unwrap_or(NativeSubscriptionRefresh::TimedOut)
+}
+
+async fn read_named_subscription_usage(
     subscriptions: Option<NativeSubscriptions>,
     account: &crate::account::AccountRef,
 ) -> NativeSubscriptionRefresh {
@@ -1165,14 +1249,12 @@ fn refresh_named_subscription_usage(
     let Ok(subscriptions) = subscriptions.for_named_account(provider, name.as_str()) else {
         return NativeSubscriptionRefresh::NoSubscriptionStore;
     };
-    let read = executor.block_on(async {
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            subscription_usage_after_busy_retries(&subscriptions, provider),
-        )
-        .await
-    });
-    let Ok(Ok(read)) = read else {
+    let read = tokio::time::timeout(
+        Duration::from_secs(5),
+        subscription_usage_after_busy_retries(&subscriptions, provider),
+    )
+    .await;
+    let Ok(read) = read else {
         return NativeSubscriptionRefresh::TimedOut;
     };
     let mut reads = (None, None, None);

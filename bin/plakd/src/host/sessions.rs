@@ -18,7 +18,9 @@ use plakous_host_protocol::wire::{
 use plakous_hosted::error::{CliFailure, CliResult};
 use plakous_hosted::host_service::AttachmentCount;
 use plakous_hosted::host_service::wire::{Created, HostSessions, OpenedSession, session_root_of};
-use plakous_hosted::runtime::{IDLE_RELEASE, IdleRelease, RootStanding, spawn_keyed_host_worker};
+use plakous_hosted::runtime::{
+    IDLE_RELEASE, IdleRelease, RootStanding, SharedSessionWorkers, spawn_keyed_host_worker,
+};
 use plakous_recursive_subagents::tree::{
     ContinuationCause, CustodyHost, LossContinuationState, ProductAgentTree, holder_elsewhere,
 };
@@ -45,6 +47,7 @@ use placement::Placement;
 pub(super) struct ProductSessions {
     console: Arc<super::console::Console>,
     runtime: Option<tokio::runtime::Handle>,
+    workers: Option<SharedSessionWorkers>,
     services: Services,
     idle_release: Option<std::time::Duration>,
     product: Mutex<Option<ProductStore>>,
@@ -102,6 +105,7 @@ impl ProductSessions {
                 services.clock(),
             ),
             runtime: runtime.clone(),
+            workers: runtime.clone().map(SharedSessionWorkers::new),
             placement: Box::new(placement::RegistryPlacement {
                 services: services.clone(),
                 runtime: runtime.clone(),
@@ -121,6 +125,12 @@ impl ProductSessions {
     pub(super) fn with_startup(mut self, startup: Arc<super::startup::Startup>) -> Self {
         self.startup = startup;
         self
+    }
+
+    pub(super) fn close_workers(&self) {
+        if let Some(workers) = &self.workers {
+            workers.close();
+        }
     }
 
     /// Waits for the startup inventories before work that depends on them.
@@ -715,6 +725,9 @@ impl HostSessions<PlakExtension> for ProductSessions {
             &self.services,
             session,
             self.idle_release.unwrap_or(IDLE_RELEASE),
+            self.workers
+                .as_ref()
+                .ok_or_else(|| CliFailure::new("the host executor is unavailable"))?,
         )
     }
 
@@ -764,15 +777,21 @@ impl HostSessions<PlakExtension> for ProductSessions {
                 .map_or("local", |runner| runner.runner_id.as_str()),
         )?;
         let roots = self.stop_roots(&record)?;
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|error| CliFailure::new(error.to_string()))?;
-        runtime.block_on(plakous_hosted::runtime::stop_dormant_session(
-            &roots,
-            store.as_ref(),
-            &mut record,
-        ))
+        let stop =
+            plakous_hosted::runtime::stop_dormant_session(&roots, store.as_ref(), &mut record);
+        if let Some(runtime) = &self.runtime {
+            return runtime.block_on(stop);
+        }
+        #[cfg(test)]
+        {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| CliFailure::new(error.to_string()))?;
+            runtime.block_on(stop)
+        }
+        #[cfg(not(test))]
+        Err(CliFailure::new("the host executor is unavailable"))
     }
 
     fn runner_pending(&self, session: &str) -> bool {
@@ -1189,6 +1208,7 @@ fn open_session(
     services: &Services,
     session: &str,
     idle_release: std::time::Duration,
+    workers: &SharedSessionWorkers,
 ) -> CliResult<OpenedSession<PlakExtension>> {
     let record = services
         .session_records()?
@@ -1239,7 +1259,7 @@ fn open_session(
     let state_roots = host.state_roots.clone();
     let pending_roots = state_roots.clone();
     let pending_tree = host.session.node.tree_id.clone();
-    let (actions, events, worker) = spawn_keyed_host_worker(host)?;
+    let (actions, events, worker) = spawn_keyed_host_worker(host, workers)?;
     eprintln!("plakd host: opened session {session}");
     Ok(OpenedSession {
         runner_pending: Some(Arc::new(move || {

@@ -569,12 +569,23 @@ impl<'a, P: plakous_host_protocol::ProtocolExtension> RootActor<'a, P> {
             });
         let held_usage = HeldUsage::default();
         let session_ledger = SessionLedger::default();
-        let subscription_usage_refresh = SubscriptionUsageRefresh::new(
-            &events,
-            config.state_roots.openrouter_credentials(),
-            held_usage.clone(),
-            session_ledger.clone(),
-        );
+        let credentials = config.state_roots.openrouter_credentials();
+        let subscription_usage_refresh = if let Some(tasks) = executor.shared_tasks() {
+            SubscriptionUsageRefresh::on(
+                tasks,
+                &events,
+                credentials,
+                held_usage.clone(),
+                session_ledger.clone(),
+            )
+        } else {
+            SubscriptionUsageRefresh::new(
+                &events,
+                credentials,
+                held_usage.clone(),
+                session_ledger.clone(),
+            )
+        };
         if config.session.store_revision != 0 {
             persist(&*config.store, &mut config.session);
         }

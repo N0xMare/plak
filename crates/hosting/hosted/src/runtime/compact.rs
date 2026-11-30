@@ -34,6 +34,7 @@ use plakous::sessions::{
 use plakous_host_protocol::notice_remedy::NoticeRemedy;
 use plakous_host_protocol::status::HostPhase;
 use std::{sync::Arc, time::Instant};
+use tracing::Instrument as _;
 
 mod scheduled;
 mod views;
@@ -100,6 +101,35 @@ pub(super) async fn handle_compact<P: plakous_host_protocol::ProtocolExtension>(
     reason: sessions::ProductCompactReason,
     scheduled_command: Option<&UserInput>,
 ) -> CliResult<CompactPass> {
+    let span = tracing::info_span!(
+        "compact",
+        session_id = config.session.id.as_str(),
+        reason = compact_reason_label(reason),
+    );
+    compact(
+        watch,
+        config,
+        opened,
+        stderr_buf,
+        events,
+        log,
+        reason,
+        scheduled_command,
+    )
+    .instrument(span)
+    .await
+}
+
+async fn compact<P: plakous_host_protocol::ProtocolExtension>(
+    watch: InterruptWatch<'_, P>,
+    config: &mut HostConfig<P>,
+    opened: &AttachedCodingSession,
+    stderr_buf: &mut Vec<u8>,
+    events: &Sender<P>,
+    log: Option<&SessionLog>,
+    reason: sessions::ProductCompactReason,
+    scheduled_command: Option<&UserInput>,
+) -> CliResult<CompactPass> {
     watch.begin();
     let _credential_notices = if let (Some(agent), Some(account)) =
         (opened.agent().cloned(), config.session.account.clone())
@@ -113,12 +143,6 @@ pub(super) async fn handle_compact<P: plakous_host_protocol::ProtocolExtension>(
     } else {
         None
     };
-    let _compact_span = tracing::info_span!(
-        "compact",
-        session_id = config.session.id.as_str(),
-        reason = compact_reason_label(reason),
-    )
-    .entered();
     let compact_started_at = Instant::now();
     let operation = format!(
         "plak:{}compact:{}",

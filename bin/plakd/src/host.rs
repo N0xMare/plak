@@ -90,6 +90,8 @@ fn startup_runtime() -> CliResult<(
     let workers = std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(workers.clamp(4, 16))
+        .thread_name("plak-host")
+        .thread_stack_size(plakous::agent::RUNTIME_EXECUTOR_STACK_BYTES)
         .enable_all()
         .build()
         .map_err(|_| CliFailure::new("plakd host could not start its runtime"))?;
@@ -293,7 +295,7 @@ impl RunningHost {
         lifecycle::starting(&host);
         let completing = complete_startup(StartupWork {
             services: services.clone(),
-            product,
+            product: Arc::clone(&product),
             host: Arc::clone(&host),
             startup: Arc::clone(&startup),
             environment,
@@ -341,6 +343,7 @@ impl RunningHost {
         // The start checks for a stop between its steps; none of its steps
         // may run on a runtime that has shut down.
         join_startup(&completing);
+        product.close_workers();
         eprintln!(
             "plakd host: stopped in {} ms",
             stopping.elapsed().as_millis()

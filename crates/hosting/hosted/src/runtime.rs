@@ -265,7 +265,7 @@ pub use topology_state::{
     durable_tree_id as durable_topology_tree_id, epoch_rebind_refusal, install_successor_epoch,
     settle_switch_epoch_on_open, withdraw_stale_switch_epochs,
 };
-pub use worker::{HostQuitOutcome, HostWorkerHandle};
+pub use worker::{HostQuitOutcome, HostWorkerHandle, SharedSessionWorkers};
 
 /// Product read-model bounds. Canonical conversation authority remains in
 /// Plakous; these limits only bound Plak's editable queue and UI projections.
@@ -1163,7 +1163,7 @@ struct SessionLedgerTotals {
 }
 
 struct SubscriptionUsageRefresh<P: plakous_host_protocol::ProtocolExtension> {
-    requests: Option<std::sync::mpsc::SyncSender<usage::SubscriptionUsageRequest>>,
+    requests: Option<tokio::sync::mpsc::Sender<usage::SubscriptionUsageRequest>>,
     worker: Option<thread::JoinHandle<()>>,
     events: Sender<P>,
     in_flight: Arc<AtomicBool>,

@@ -27,10 +27,11 @@ use crate::sessions::SessionRecord;
 use crate::{CliFailure, CliResult};
 
 use super::HostWorkerHandle;
-use super::host_loop::run_host_loop;
+use super::host_loop::{SessionExecutor, drive_shared, run_host_loop};
 use super::info::plan_state_authority;
 use super::models::effort_from_record;
 use super::rebind::durable_tree_id;
+use super::worker::{SharedSessionWorkers, run_session_task};
 use super::{
     HostConfig, HostLaunchMode, HostLaunchPreparation, HostLifecyclePhase, HostTargetAuthority,
     OpenRouterHostEvidence, RuntimeRole, Sender, ShellHostConfig,
@@ -81,7 +82,7 @@ pub type HostWorker<P = plakous_host_protocol::Core> = (
 pub fn spawn_host_worker<P: plakous_host_protocol::ProtocolExtension>(
     config: HostConfig<P>,
 ) -> CliResult<HostWorker<P>> {
-    spawn_worker(config, false)
+    spawn_worker(config, None)
 }
 
 /// Spawn the protocol host's worker with keyed root transcript publication.
@@ -90,52 +91,79 @@ pub fn spawn_host_worker<P: plakous_host_protocol::ProtocolExtension>(
 /// The worker did not complete startup.
 pub fn spawn_keyed_host_worker<P: plakous_host_protocol::ProtocolExtension>(
     config: HostConfig<P>,
+    workers: &SharedSessionWorkers,
 ) -> CliResult<HostWorker<P>> {
-    spawn_worker(config, true)
+    spawn_worker(config, Some(workers))
 }
 
 fn spawn_worker<P: plakous_host_protocol::ProtocolExtension>(
     config: HostConfig<P>,
-    keyed: bool,
+    workers: Option<&SharedSessionWorkers>,
 ) -> CliResult<HostWorker<P>> {
     let (action_tx, action_rx) = crate::surface_protocol::user_action_channel();
     let (event_tx, event_rx) = crate::surface_protocol::host_event_channel();
     let (startup_tx, startup_rx) = std::sync::mpsc::sync_channel(1);
-    let (event_tx, root) = if keyed {
+    let (event_tx, root) = if workers.is_some() {
         let (sender, root) = Sender::over_keyed_root(event_tx);
         (sender, Some(root))
     } else {
         (Sender::over(event_tx), None)
     };
-    let mut handle = HostWorkerHandle::spawn_with_receipt(move |receipt| {
-        let mut event_tx = event_tx;
-        event_tx.quit_receipt = receipt;
-        let result = run_host_loop(
-            config,
-            &action_rx,
-            event_tx.clone(),
-            Some(startup_tx.clone()),
-        );
-        if let Err(err) = &result {
-            let _ = startup_tx.send(Err(err.clone()));
-            // A notice, not an error row: the failure itself is the worker's
-            // result, which every surface reports once as its terminal error.
-            let _ = event_tx.notice(
-                TranscriptRow::info(NoticeScope::Host, format!("host error: {}", err.message()))
-                    .with_optional_remedy(err.remedy()),
+    let mut handle = match workers {
+        Some(workers) => HostWorkerHandle::spawn_task(workers, move |receipt| async move {
+            let mut event_tx = event_tx;
+            event_tx.quit_receipt = receipt;
+            let executor = std::rc::Rc::new(SessionExecutor::shared());
+            let result = run_session_task(drive_shared(
+                config,
+                action_rx,
+                event_tx.clone(),
+                startup_tx.clone(),
+                executor.clone(),
+            ))
+            .await;
+            executor.end_tasks().await;
+            report_worker_failure(&result, &startup_tx, &event_tx);
+            result
+        })?,
+        None => HostWorkerHandle::spawn_with_receipt(move |receipt| {
+            let mut event_tx = event_tx;
+            event_tx.quit_receipt = receipt;
+            let result = run_host_loop(
+                config,
+                &action_rx,
+                event_tx.clone(),
+                Some(startup_tx.clone()),
             );
-            let _ = event_tx.send(ContentEvent::Status {
-                phase: HostPhase::Error,
-                queue_len: 0,
-                detail: Some(HostStatusDetail::Failure {
-                    failure: err.host_failure(),
-                }),
-            });
-        }
-        result
-    });
+            report_worker_failure(&result, &startup_tx, &event_tx);
+            result
+        }),
+    };
     handle.root_transcript = root;
     await_host_startup(startup_rx, action_tx, event_rx, handle)
+}
+
+fn report_worker_failure<P: plakous_host_protocol::ProtocolExtension>(
+    result: &CliResult<()>,
+    startup: &std::sync::mpsc::SyncSender<CliResult<()>>,
+    events: &Sender<P>,
+) {
+    if let Err(err) = result {
+        let _ = startup.try_send(Err(err.clone()));
+        // A notice, not an error row: the failure itself is the worker's
+        // result, which every surface reports once as its terminal error.
+        let _ = events.notice(
+            TranscriptRow::info(NoticeScope::Host, format!("host error: {}", err.message()))
+                .with_optional_remedy(err.remedy()),
+        );
+        let _ = events.send(ContentEvent::Status {
+            phase: HostPhase::Error,
+            queue_len: 0,
+            detail: Some(HostStatusDetail::Failure {
+                failure: err.host_failure(),
+            }),
+        });
+    }
 }
 
 #[allow(

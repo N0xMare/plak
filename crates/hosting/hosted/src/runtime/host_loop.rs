@@ -84,7 +84,7 @@ pub(super) fn run<P: plakous_host_protocol::ProtocolExtension>(
     one_shot: Option<&mut super::oneshot::OneShotState>,
 ) -> CliResult<()> {
     let executor = std::rc::Rc::new(
-        session_executor::SessionExecutor::new()
+        SessionExecutor::new()
             .map_err(|_| CliFailure::new("application executor construction failed"))?,
     );
     let (result, actor) = executor
@@ -105,6 +105,26 @@ pub(super) fn run<P: plakous_host_protocol::ProtocolExtension>(
         .map_err(|_| CliFailure::new("application execution failed"))?;
     drop(actor);
     result
+}
+
+pub(super) use session_executor::SessionExecutor;
+
+pub(super) async fn drive_shared<P: plakous_host_protocol::ProtocolExtension>(
+    config: HostConfig<P>,
+    actions: crate::surface_protocol::UserActionReceiver<P>,
+    events: Sender<P>,
+    startup: std::sync::mpsc::SyncSender<CliResult<()>>,
+    executor: std::rc::Rc<SessionExecutor>,
+) -> CliResult<()> {
+    let mut actor = Box::pin(RootActor::open(
+        config,
+        &actions,
+        events,
+        Some(startup),
+        executor,
+    ))
+    .await?;
+    actor.run(None).await
 }
 
 /// Where the root stands after a turn that ended recovery-required, or an
@@ -146,7 +166,7 @@ struct RootRole<'a, P: plakous_host_protocol::ProtocolExtension> {
     events: Sender<P>,
     /// The attachment's executor, shared with the thread that drives the
     /// actor; the actor spawns only onto its task set.
-    executor: std::rc::Rc<session_executor::SessionExecutor>,
+    executor: std::rc::Rc<SessionExecutor>,
     log: Option<SessionLog>,
     stderr_buf: Vec<u8>,
     /// Shared, so a watched step can observe the mailbox while it borrows the
@@ -797,7 +817,7 @@ impl<'a, P: plakous_host_protocol::ProtocolExtension> RootActor<'a, P> {
         startup: Option<std::sync::mpsc::SyncSender<Result<(), CliFailure>>>,
     ) -> CliResult<Self> {
         let executor = std::rc::Rc::new(
-            session_executor::SessionExecutor::new()
+            SessionExecutor::new()
                 .map_err(|_| CliFailure::new("application executor construction failed"))?,
         );
         executor
@@ -811,7 +831,7 @@ impl<'a, P: plakous_host_protocol::ProtocolExtension> RootActor<'a, P> {
             .map_err(|_| CliFailure::new("application execution failed"))?
     }
 
-    fn test_executor(&self) -> std::rc::Rc<session_executor::SessionExecutor> {
+    fn test_executor(&self) -> std::rc::Rc<SessionExecutor> {
         std::rc::Rc::clone(&self.role.executor)
     }
 

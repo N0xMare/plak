@@ -6300,13 +6300,16 @@ settles asynchronously after endpoint binding, before local admission.
   and attachment output can enter the same batch in order.
   An intent whose answer is lost or timed out has unknown outcome, not
   permission to mint another submission id. Other connections remain
-  independent. The host sizes the asynchronous worker pool from available
-  parallelism (four to sixteen workers). Synchronous connection work and
-  gateway account-key status do not occupy async workers.
+  independent. The host uses one shared Tokio runtime for its connections
+  and sessions, with a bounded asynchronous worker pool. SQLite and other
+  synchronous work do not occupy asynchronous workers.
 - **Sessions.** A session opens in its own workspace's product context
   (section 1), as `plakd agent` opens it with no overrides, when a client first
-  attaches it, and stays resident while anything keeps it (§4.4, residency
-  in a host); it releases after the idle release, 300 s (the hidden
+  attaches it. Each resident session has its own task and lifecycle on the
+  shared runtime: a session panic fails that worker without stopping other
+  sessions, and the host drains session workers before stopping the runtime.
+  A session stays resident while anything keeps it (§4.4, residency in a
+  host); it releases after the idle release, 300 s (the hidden
   `--idle-release <seconds>` sets it), and the next attach opens it again.
   An open refused because another live process holds the session is
   `tree_hosted_elsewhere` with that process's machine, binary (when it

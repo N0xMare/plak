@@ -139,9 +139,10 @@ impl SqliteSessionStore {
                 }
                 !self.storage_wait_cancelled()
             };
-            let retry = if tokio::runtime::Handle::try_current().is_ok_and(|handle| {
-                handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
-            }) {
+            let retry = if !plakous_hosted::runtime::SharedSessionWorkers::is_running_session()
+                && tokio::runtime::Handle::try_current().is_ok_and(|handle| {
+                    handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
+                }) {
                 tokio::task::block_in_place(wait)
             } else {
                 wait()

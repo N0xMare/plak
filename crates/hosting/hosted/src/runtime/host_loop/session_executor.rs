@@ -1,34 +1,40 @@
-//! The host loop's executor, and the session tasks that end with it.
+//! Session-owned tasks, with an executor only at the standalone application edge.
 
 use std::time::Duration;
 
 use plakous::application::{ApplicationExecutor, ApplicationExecutorError};
 
-/// How long the end of a session waits for its aborted tasks to drop. A task
-/// that does not yield in time is left to the executor's own bounded shutdown.
+/// How long the end of a session waits for its aborted tasks to drop.
 const SESSION_TASKS_JOIN_BOUND: Duration = Duration::from_millis(250);
 
-/// One attachment's executor and the tasks its session owns on it.
-///
-/// Dropping it — at the end of release, or on any failed open — aborts and
-/// joins every session task before the executor itself shuts down, so no
-/// task the session spawned outlives it.
+/// One attachment's task set. Standalone callers also own their executor;
+/// shared workers close and join their set before reporting completion.
 pub(in crate::runtime) struct SessionExecutor {
     tasks: crate::TaskSet,
-    executor: ApplicationExecutor,
+    executor: Option<ApplicationExecutor>,
 }
 
 impl SessionExecutor {
     pub(in crate::runtime) fn new() -> Result<Self, ApplicationExecutorError> {
         Ok(Self {
             tasks: crate::TaskSet::new(),
-            executor: ApplicationExecutor::new()?,
+            executor: Some(ApplicationExecutor::new()?),
         })
     }
 
-    /// Ends the session's tasks from inside the actor at release: aborts each
-    /// and waits for them within the join bound. Dropping the executor does
-    /// the same for an actor that never reached release.
+    pub(in crate::runtime) fn shared() -> Self {
+        Self {
+            tasks: crate::TaskSet::new(),
+            executor: None,
+        }
+    }
+
+    pub(super) fn shared_tasks(&self) -> Option<&crate::TaskSet> {
+        self.executor.is_none().then_some(&self.tasks)
+    }
+
+    /// Aborts the session's tasks and waits for them within the join bound,
+    /// including when a shared worker never reaches release.
     pub(in crate::runtime) async fn end_tasks(&self) {
         let _ = self.tasks.close(SESSION_TASKS_JOIN_BOUND).await;
     }
@@ -39,20 +45,22 @@ impl SessionExecutor {
     }
 }
 
-impl std::ops::Deref for SessionExecutor {
-    type Target = ApplicationExecutor;
-
-    fn deref(&self) -> &ApplicationExecutor {
-        &self.executor
+impl SessionExecutor {
+    pub(in crate::runtime) fn block_on<F: Future>(
+        &self,
+        future: F,
+    ) -> Result<F::Output, ApplicationExecutorError> {
+        self.executor
+            .as_ref()
+            .ok_or(ApplicationExecutorError::AlreadyRunning)?
+            .block_on(future)
     }
 }
 
 impl Drop for SessionExecutor {
     fn drop(&mut self) {
-        let joined = self
-            .executor
-            .block_on(self.tasks.close(SESSION_TASKS_JOIN_BOUND));
-        // Dropped inside a runtime: abort only; the executor's shutdown joins.
+        let joined = self.block_on(self.tasks.close(SESSION_TASKS_JOIN_BOUND));
+        // The shared worker joins explicitly; this is the fallback on drop.
         if joined.is_err() {
             self.tasks.abort_all();
         }
