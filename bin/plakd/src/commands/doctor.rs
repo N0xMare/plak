@@ -292,7 +292,7 @@ mod review_tests {
     use super::*;
     use crate::commands::application::{AccountOps, PlakousApplication};
     use plakous::model::{FixedClock, Timestamp};
-    use plakous::subscriptions::NativeSubscriptions;
+    use plakous::subscriptions::{CompatibilityNotice, NativeSubscriptions};
     use std::sync::Arc;
 
     #[test]
@@ -308,7 +308,7 @@ mod review_tests {
         let due = providers
             .into_iter()
             .map(|provider| {
-                NativeSubscriptions::notice(provider).map(|notice| notice.review_due_at())
+                NativeSubscriptions::notice(provider).map(CompatibilityNotice::review_due_at)
             })
             .collect::<Result<Vec<_>, _>>()?
             .into_iter()

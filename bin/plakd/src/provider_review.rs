@@ -82,12 +82,13 @@ pub(crate) fn write_warnings(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use plakous_hosted::capabilities::RouteCapability;
 
     #[test]
     fn each_route_reports_a_typed_advisory_across_its_review_date() {
         for (route, _) in SURFACES {
             let Some(due) = plakous_hosted::capabilities::for_account(route)
-                .and_then(|capability| capability.review_deadline())
+                .and_then(RouteCapability::review_deadline)
             else {
                 panic!("missing review date for {route}");
             };
