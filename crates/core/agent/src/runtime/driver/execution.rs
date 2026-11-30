@@ -318,7 +318,7 @@ async fn execute_tool(
                 (tools.execute(*authorized, control).await, None)
             }
             IndexedToolAuthority::Claimed(claimed) => {
-                let report = tools.execute_claimed(*claimed, control).await;
+                let report = Box::pin(tools.execute_claimed(*claimed, control)).await;
                 let dispatched = report.state() == ToolDispatchState::Started;
                 if report.outcome().is_some_and(|outcome| {
                     outcome.kind() == plakous_tools::ToolOutcomeKind::OutcomeUnknown

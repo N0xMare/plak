@@ -409,7 +409,7 @@ fn edit_paths(invocation: &ToolInvocation) -> Option<Vec<PathBuf>> {
     for op in args.ops {
         match serde_json::from_value(op).ok()? {
             EditOp::Patch { patch, .. } => {
-                paths.extend(crate::codex_patch::codex_patch_paths(&patch)?)
+                paths.extend(crate::codex_patch::codex_patch_paths(&patch)?);
             }
             EditOp::Move { path, to, .. } => paths.extend([path, to]),
             EditOp::Replace { path, .. }

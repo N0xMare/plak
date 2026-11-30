@@ -44,12 +44,12 @@ impl Driver {
         recoverable_input: Option<Vec<u8>>,
         segment: Option<HistorySegment>,
     ) -> Result<OperationId, AgentError> {
-        self.publish_prepared_operations(
+        Box::pin(self.publish_prepared_operations(
             admission,
             turn_id,
             [(operation_id, kind, binding, recoverable_input)],
             segment,
-        )
+        ))
         .await?;
         Ok(operation_id)
     }
@@ -66,8 +66,13 @@ impl Driver {
             ids.push(id);
             records.push((id, kind, binding, Some(input)));
         }
-        self.publish_prepared_operations(StoreAdmission::Ordinary, turn_id, records, None)
-            .await?;
+        Box::pin(self.publish_prepared_operations(
+            StoreAdmission::Ordinary,
+            turn_id,
+            records,
+            None,
+        ))
+        .await?;
         Ok(ids)
     }
 
