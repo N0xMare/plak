@@ -66,24 +66,11 @@ parses or a route that renders is not a support or correctness promise.
 
 ### Provider wire and continuity evidence
 
-The compiled Codex review compares official `rust-v0.166.0` and
-`rust-v0.169.0` and public API documentation, not live 0.169.0 acceptance.
-A rotated binding needs fresh catalog/refresh and HTTP/SSE qualification,
-including tools, encrypted replay, Lite Code Mode and single-dispatch
-compaction. The Platform review requires listing and stateless multi-turn,
-tool and compaction checks on `api-openai`. Terra, Cyber and Rosalind remain
-`NeedsReview`; offline fail-closed classification needs no paid request.
-
-[Anthropic Platform refusal guidance](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback)
-requires discarding partial output, not retrying unchanged context or falling
-back. It does not qualify Claude OAuth. The pinned native interactive
-Claude Code 2.1.284 macOS arm64 executable (SHA-256
-`50a14c2f50f56668380fdda490167f1d3630d5cc18fb8aed3073c2c7ea7314fe`)
-lists Sonnet 5.5 and low–max effort. First-turn captures at low, medium and max
-and short authenticated interactive turns do not prove server-side effective
-effort, multi-turn thinking replay or native PTC. Native costume/attribution
-uses separately pinned, synthetic interactive captures; source-derived and
-native-executed checksum evidence are distinct (§6).
+Compiled provider reviews pin upstream request, streaming and auth
+contracts; version pairs and review dates belong to provider metadata, not
+offline test admission. Preserve provider-native refusal, continuation and
+replay semantics; an endpoint being reachable does not qualify its decoder
+or its exact route tuple (chapter 01 §§6–7).
 
 Refusal fixtures distinguish a physically closed malformed client proposal
 from an open block or a possible hosted effect. Closed, undispatched local
@@ -272,24 +259,10 @@ The install builds cover code generation and linkage that clippy cannot
 prove. Standalone checks the portable target; only the preloaded musl
 qualification container may skip it if its rustc target is absent.
 
-`-D warnings` is appended to the rustflags Cargo will actually pass. Cargo
-keeps one source, in order: `CARGO_ENCODED_RUSTFLAGS`, `RUSTFLAGS`, then all
-matching `target.<triple>` and `target.<cfg>` rustflags including
-`CARGO_TARGET_<triple>_RUSTFLAGS`, then `build.rustflags`.
-`CARGO_ENCODED_RUSTFLAGS`, when set, is extended with the encoded flag.
-Otherwise `RUSTFLAGS`, when set, is extended and still replaces configured
-rustflags, matching Cargo. Otherwise `CARGO_TARGET_<triple>_RUSTFLAGS`, when
-set, is extended; it merges with the file's matching target rustflags and
-ranks below those two variables. When none of those variables is set, that
-build's `RUSTFLAGS` are the configured `target.<triple>.rustflags` and
-matching `target.<cfg>.rustflags`, or else `build.rustflags` (the file value plus
-`CARGO_BUILD_RUSTFLAGS`, which Cargo merges after it), plus
-`-D warnings`. The addition is not exported to later steps, so the
-all-features test artifacts are not rebuilt. A linker configured in Cargo's
-rustflags therefore stays on the builds group.
-Registry dependencies stay `--cap-lints allow`. A
-warning that exists only in a default or maintainer closure, and is hidden from
-`--all-features` clippy, fails this group.
+The builds gate denies warnings in each selected resolution. Preserve
+Cargo's effective rustflags precedence and linker configuration when
+adding `-D warnings`; keep registry dependencies cap-linted and do
+not leak the flags into the later all-features test build.
 
 Shared checks run once per integration batch, on Linux. Workspace rustdoc
 runs at install, and full also runs standalone rustdoc. The native musl
@@ -303,68 +276,29 @@ the exception: it sets `CARGO_BUILD_TARGET` and `--target` to
 `wasm32-unknown-unknown` for that command only. A GNU-host
 gate does not qualify the supported musl platform.
 
-`tools/gate/test-env.sh` is the one test environment. It exports `TMPDIR` from
-`tools/gate/test-tmpdir.sh`, `PLAK_HOME` (`$TMPDIR/plak-isolated-home`, mode
-0700), an empty `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_NOSYSTEM=1`. Its shell and
-command forms also unset the test-hook overrides `PLAK_TEST_SESSION_LEASE_SECONDS`,
-`PLAK_TEST_CELL_HELLO_MS`, `PLAK_TEST_HOST_IDLE_EXIT_SECONDS` and
-`PLAK_TEST_OWNER_LOCK` and the provider keys `OPENAI_API_KEY`,
-`XAI_API_KEY`, `ANTHROPIC_API_KEY` and `OPENROUTER_API_KEY`, so an operator's
-exported key never reaches an offline test. Every form also puts
-`$TMPDIR/plak-test-jj`, which holds only a `jj` link to the jj the tools check
-uses (chapter 06 §6), first on `PATH`: `PLAK_TEST_JJ` when set, else, with no
-`jj` on `PATH`, the newest pinned jj that `just dev-tools install` unpacked. Its `--json` form names only the variables it
-exports, `PATH` included when it changed; the live drivers keep their real keys. Its
-`--unset-names` form prints the names the other forms unset, and the offline
-drivers that take `--json` (`crash-sweep.py`, `jj-tools.py compat`,
-`weighted-lanes.py`) drop exactly
-those, so no driver keeps a list of its own. `dev-check.sh`
-(with `--fresh`), `just dev coverage`, `perf-smoke.sh`, `crash-sweep.py`,
-`jj-tools.py compat` and the live drivers use it. `just nextest` runs the
-pinned cargo-nextest under it and passes recipe arguments as positional
-parameters, so a filter expression reaches nextest as one argument. On Linux
-the selector is a per-checkout
-directory under `/dev/shm`; on macOS a per-checkout directory under
-`/private/tmp`, so neither lies under the operator's `HOME`, where a spawned
-binary's project discovery could reach the real `~/.plak`. The directory is
-named `plak-test-<uid>-<cksum of the checkout path>`, must be owned by the
-caller and mode `0700`, and must resolve to itself with no symlinked
-component; `dev-check.sh` empties it at the start of each run. When the shared
-root or the directory fails those checks, or on another system, the selector
-falls back to `target/plak-test-tmp` in the checkout. Linux `fsync` is a real
-device flush that can exceed the stop, cancel and quit bounds under gate load.
-macOS `fsync` does not flush the device, so the two platforms only agree when
-the Linux scratch is RAM-backed. Maintainers may select another disposable
-filesystem with `PLAK_TEST_TMPDIR`; the selector resolves its physical path
-before `TMPDIR` is exported. This changes test storage placement, not
-deadlines or assertions, and must be recorded when interpreting
-filesystem-sensitive results. On macOS `/tmp` and `/var` are symlinks, the
-SQLite stores open with `SQLITE_OPEN_NOFOLLOW`, and the credential store walks
-refuse symlinked parents, so a default temporary root makes every host test
-that opens `runtime.sqlite3` fail with `SQLITE_CANTOPEN_SYMLINK`. `just nextest`
-selects that physical, non-symlinked `TMPDIR` outside `HOME`.
+`tools/gate/test-env.sh` owns hermetic environment setup for the gate,
+manual nextest, tooling, coverage, offline sweeps, perf and live drivers.
+Use a per-checkout private physical scratch path with no symlink
+components, outside the operator's home where possible. Linux prefers
+RAM-backed scratch to avoid real device flushes in deadline tests; macOS
+must avoid symlinked temp paths for SQLite and credential stores. Fall
+back to checked target scratch if the normal root fails checks. A
+disposable override changes storage, not deadlines/assertions; record it
+for filesystem-sensitive evidence. A fresh gate clears its own scratch.
 
-The gate applies `PLAK_HOME` on nextest lanes only, so other cargo commands do
-not inherit a product home. Offline tests must not create the operator's
-`~/.plak`. Product home resolution consults `PLAK_HOME` before `$HOME/.plak`,
-so a test, or a `plakd` it spawns, that forgets to choose a home writes that
-scratch directory instead of the real one. `HOME` stays the operator's, because
-Cargo reads it.
+Set the isolated product home on test invocations, not unrelated Cargo
+commands. Keep the operator's HOME for Cargo but never let a fixture
+create its real product home or inherit provider keys or latent test
+overrides. Offline drivers use the helper's canonical unset list; live
+drivers keep real keys only for their isolated children. They snapshot
+the launch environment so live children do not inherit a gate's cleared
+scratch or synthetic git settings, and set their own product home.
+Pin jj by the tools check's precedence (chapter 06 §6); nextest receives
+each supplied argument intact.
 
-Git in tests reads no operator or system configuration. The helper truncates
-`$TMPDIR/gitconfig` on every call. `dev-check.sh` exports the git variables for
-every group, so the nextest lanes, the crash sweep and the Python tooling
-suite inherit them. An operator's global
-`commit.gpgsign`, hooks path, aliases or identity cannot reach a fixture. A test
-that commits sets its identity on its own command (`-c user.name=...
--c user.email=...`) or in its fixture repository's local config, never through
-the global config. The live drivers give their own fixture git and scratch the same isolation.
-`isolate_test_environment` snapshots the process environment, then exports the
-helper onto the driver. A `plakd` child is built from that snapshot
-(`Env.environ`'s `source`, and the other child launches), so it does not
-inherit the per-checkout `TMPDIR` (a `--fresh` gate empties that directory)
-or the empty git config. The child still sets its own `PLAK_HOME`. `just nextest`
-exports all four for the test process.
+Fixture Git has no user or system settings; set any commit identity
+on the fixture command or in its own repository. Tooling, sweeps and
+nextest share the isolation, and live fixture Git is isolated as well.
 
 | Layer | Command | What it proves |
 | --- | --- | --- |
@@ -380,144 +314,20 @@ exports all four for the test process.
 | Feature closures | `python3 tools/gate/check_features.py` | Per-package feature closures (2n+3 witnesses: none, each singleton, full minus each feature, default and full; never a cross-product), statically, then `cargo check --lib` of thirteen standalone library profiles (eleven facade profiles, including API-only and standalone provider and tool profiles; hosted without optional features and with all features), warnings denied (spec 06), plus locally declared UUID generation features, and test-only dependency features (transport fault injection) absent from a default `plakd` and present under `test-support` |
 | Tooling tests | `python3 tools/gate/run_tooling_tests.py` | Offline tests over the gate runner, checkers, build, live-driver and measurement helpers. Up to four `python3 -m unittest` processes run at once; the mock gate-driver module is divided by test case, and other selected modules run whole |
 
-Nested-failure regressions cover exact successful string delivery, caught and
-uncaught JavaScript rejection, `Promise.allSettled`, retained earlier output,
-correlated acceptance, and joined shutdown through both embedded and sidecar
-engines, all through the `plakous-cell` client. The cell protocol has its own
-offline suite: frame round trips, lengths refused before allocation, truncated
-and unterminated frames, and scripted workers proving that every interleaving
-of nested calls, delivery verdicts, output and terminals ends a cell with
-exactly one terminal and reports `Accepted` only on the worker's own verdict.
-Both real-worker `CellSession` suites deliver a depth-40 nested result and turn
-depths 41 and 50 into catchable per-call rejections, then run another cell on
-the same session. The JavaScript suite carries a depth-40 stored value through
-the next prelude and refuses depths 41, 50 and 128 before terminal framing,
-preserving earlier valid writes after both caught and uncaught store errors.
-The stored-value protocol tests also reject depths 41 and 50 in preludes and
-both terminal variants in both serialization directions, retaining a typed
-`StoredValueDepthError`; JavaScript catches the corresponding `RangeError`.
-The private-driver scheduler additionally exercises failed read-only
-and partially effective mutating children, later successful mutation, rejected
-invalid arguments, finalized child records, and joined cancellation. Canonical
-projection tests distinguish ordinary tool failure from infrastructure failure.
-Every tier that runs Rust tests takes the `plakous-py-host` and
-`plakous-js-host` binaries from the workspace test build (`cargo test --no-run
---workspace --all-features`) and obtains their executable paths from Cargo's
-artifact records, respecting Cargo target-directory and build-target
-configuration. The MCP fixture server is selected from the same records and
-passed as `PLAK_MCP_SERVER`; tests never infer its location from Cargo's
-intermediate test-executable layout. The product's artifact path is passed as
-`PLAK_TEST_BINARY` for the crash harness. Explicit `PLAK_PY_HOST`, `PLAK_JS_HOST`,
-`PLAK_MCP_SERVER` and `PLAK_TEST_BINARY` overrides instead select existing
-executables (all four are required to skip the test build); missing, empty,
-directory, or non-executable paths fail the gate. All nextest lanes receive
-their absolute paths, so real Python tests
-cannot silently take their missing-worker early return. A worker that cannot
-run or speak the protocol fails those tests. Manually invoked Rust tests
-without a worker retain their existing limited, potentially skipped coverage.
-`just nextest` only isolates the environment; manual full-suite runs must set
-all four executable paths themselves. Manually invoked MCP fixture tests
-require `PLAK_MCP_SERVER` to name the built workspace fixture binary.
-Standalone product crash-harness tests likewise require `PLAK_TEST_BINARY`;
-neither fixture lookup walks the intermediate test-binary directory tree.
-Standalone crash sweeps and weighted-lane trials likewise build the workspace,
-select all four non-test executable artifacts from that one Cargo JSON capture,
-and replace any inherited fixture paths before running or listing tests. A
-missing or unusable artifact refuses the run instead of using stale siblings.
+Nested-call evidence must distinguish exact successful string delivery,
+catchable tool failure/refusal, control-plane abort and worker loss.
+Only classified delivery may settle a pending result; queue handoff is
+not a correlated worker acknowledgement. Verify crash cuts on either side
+of delivery, preservation of earlier committed effects, no replay, and
+joined teardown even when delivery/cleanup panics. JS, Python and hosted
+drivers exercise real boundaries, not mock-only success paths. The
+repository quickstart uses scripted support and is not a public embedder
+contract (§1.1).
 
-Python regressions distinguish queue handoff from correlated worker
-acceptance, lost receipts from successful delivery, and rejected values
-from a delivered Python exception. Offline conformance adapts micro-monty's
-parallel weather, retry/permanent-error and stop-early pagination tasks to
-the real worker and cell protocol. It holds replies until the whole gather
-batch is admitted, exercises typed errors and a retry, and verifies
-structured values and unparsed text. Additional real worker cases exercise
-typed record/byte results, ordered and capped print output, persistent versus
-fresh globals, SDK named state, catchable memory errors, the compute watchdog,
-and termination with joined process cleanup. The worker tests also hold a
-result until its future is awaited or the terminal declines it, cross the
-cumulative print cap at a UTF-8 boundary, and keep 200 MiB live while a
-native copy hits the charged heap limit. A debug-only allocator crash cut
-forces a hard-cap refusal before handing a nested reply to the engine.
-Real-worker exception cases
-check deterministic cell ordinals, chained causes and notes, the size and
-tail of a mutual-recursion report, and the source line, class and message of
-a rejected tool. The worker must omit the exact generated prelude frame
-without changing any other traceback text.
-The durability profile's `cell_worker_delivery_crash_cuts_preserve_only_proven_acceptance`
-kills both real workers at test-only boundaries before result handoff and
-after their acceptance receipts but before terminal publication. The first leaves
-delivery unknown, the second retains acceptance, neither produces a cell terminal
-or permits source/nested-call replay, and cleanup cannot relabel loss as joined.
-Both workers expose `PLAK_TEST_CELL_CUT=before_delivery|after_accepted` and
-`PLAK_TEST_CELL_CUT_READY=<sentinel>` only with `test-hooks` and debug
-assertions enabled; ordinary and release builds do not read those variables
-or create sentinels. The boundary parks after reading `NestedResult` but
-before interpreter handoff, or after flushing `Delivery{Accepted}` and before
-publishing `CellDone`. The durability test
-`real_cell_worker_crash_recovery_boundaries` kills each real interpreter at
-both boundaries, reopens its SQLite session, and requires no source or nested
-tool replay, exactly one root terminal, and the persisted honest
-`RecoveryRequired` diagnostic rather than a fabricated successful cell result.
-The reopened canonical history has no successful outer exec result; the exact
-nested effect remains completed without replay at both cuts. Canonical child
-completion precedes delivery and is not evidence of interpreter acceptance.
-The direct real-worker receipt tests separately prove unknown delivery before
-handoff and acceptance after the correlated receipt. Both worker paths come
-from the gate's Cargo artifact manifest or
-explicit overrides, and a debug-only `--test-cell-hooks` probe refuses workers
-without the required hooks before the crash test starts.
-These interpreter cuts are in the durability lane, not the indexed SQLite
-commit sweep. The private-driver
-scheduler also withholds its first delivery receipt until the second result
-arrives, while checking canonical child finalization and joined cancellation.
-Owner-transfer regressions cover a committed tool terminal followed by refused
-child-edge publication, preserving definite evidence without result delivery,
-sibling effects, or replay. Injected panics before source admission, after
-source admission, and after cell acknowledgement preserve explicit recovery
-obligations when the extracted resource pair is lost. Nested read-only and
-mutating permit waits recheck an expired store clock before executor entry,
-including exact duplicate responders. Persistent-interpreter coverage runs a
-successful compaction between cells, retaining the same generation and stored
-value while joining final session cleanup once. These deterministic fixtures
-complement the real process-nested stack and cancellation witnesses; they do
-not claim real-engine injected lease timing.
-
-The repository's `crates/plakous/tests/agent_scripted_quickstart.rs` is an offline
-integration test:
-it constructs through the curated facade, completes its scripted turn and joins
-shutdown. This verifies the executable example, not only its imports or syntax;
-it does not claim live-provider embedding qualification.
-
-Lease-domain regressions exercise store authority time directly and refuse
-equality, unavailable clocks and mismatched domains at final admission,
-and preserve exact historical receipts after a simulated reboot while requiring
-higher replacement fences. SQLite tests reject established same-boot foreign scopes without
-changing database/WAL bytes and prevent an old handle from adopting the new
-binding. Independent child processes exercise the default host clock against a
-shared database. The lingering-owner process test excludes the product WAL
-writer while suspending the owner and waits for its stopped acknowledgement
-before releasing that exclusion: a stopped SQLite writer would retain its lock
-indefinitely, which is not lease-fencing behavior. A separate contention test
-requires binding writes to refuse without partial state and succeed after the
-writer releases; no timeout or stale-owner oracle is relaxed.
-These deterministic and process tests do not simulate a real
-host suspend, privileged namespace transition or reboot; Apple Silicon execution
-remains a separate platform qualification step.
-
-`nested_delivery_panics_preserve_remaining_shutdown_stages_and_prior_failures`
-queues one result and an exact duplicate. The original responder panics during
-execution; the duplicate waits for integration shutdown before panicking during
-final settlement. The fixture proves one recovery terminal and executor entry,
-no accepted result or replay, later lease release, store flush and event closure,
-and preservation of a prior integration-shutdown failure. Tool-task shutdown and
-heartbeat-join ordering are source-audited on this path.
-
-Runtime organization checks preserve public compile contracts, test basenames,
-wire identities and golden assertions. Private durable fixtures live beneath
-the durable owner so tests can inspect its nonce and compatibility state without
-exposing live fields. The full agent suite and real executor-stack witness remain
-required after runtime module moves.
+Lease regressions prove final admission on the store authority clock,
+including stale or foreign-domain evidence, not a guessed local clock
+(§6.2). Runtime reorganization preserves public compile contracts and
+does not create a second runtime or move production logic into tests.
 
 `just fmt` is the formatter: `cargo fmt --all`, then `ruff format` over
 `tools/`, `tests/tooling`, `tests/live` and `eval/`. `just clippy` lints the
@@ -527,169 +337,25 @@ the supported packages' default-resolution docs.
 `cargo-nextest` is required by every tier: if it is absent the gate exits 2 rather than falling back to `cargo test`, because a plain
 workspace `cargo test` would skip the serial budget lane and the nextest test groups.
 
-The file-read regression suite checks exact empty, LF, CRLF, unterminated,
-Unicode, and metadata-looking content; selected-line pagination; Claude Direct
-cat-n projection with byte-exact round trips for empty, LF, CRLF, no-final-LF,
-mixed-ending, and Unicode content while nested JSON stays unchanged; and
-structured observation-budget truncation. Local
-composition must receive neutral JSON rather than a Direct display header.
+Regression oracles use the product faces and durable state they claim:
 
-Product-store ownership evidence drives the real session-list command and
-attach configuration constructor across separate state-root requests and a
-worker thread, checking that they use one lazily opened connection. Replacement
-coverage drives the command after replacing the product home. SQLite contract
-tests cover failed-open retry and rollback after interruption between branch
-writes, including continued use of the same service. The identical Memory/SQLite
-conformance cases also reject cross-session and retired queue identities,
-require consecutive queue edits, and prove failed save/prepare and interrupted
-branch publication reserve no identities and advance no caller revisions.
-Shared load cases cover every delivery and workflow state, queue-only and empty
-records, and both valid stored drain modes. They require paused recovery only for
-outstanding work, stable repeated loads and listings, and an unchanged CAS token
-until an explicit save. Terminal delivery tests persist nonempty command bodies
-through both stores and compare their complete loaded records, reject a body
-that contradicts its digest before compaction on save and both prepare paths,
-including unchanged rows, revisions, and caller records after refusal and valid
-retries by either the original owner or a different owner of the new identities, and prove exact terminal replay
-survives receipt eviction while changed replay is refused.
+- File reads compare exact bytes, line boundaries and clipping, not only
+  decoded text.
+- Session-list and account dispatch test product ownership and named
+  decisions without substituting a credential writer. Result delivery
+  distinguishes busy/idle admission, held continuations and committed
+  observations; it never invents a terminal or duplicates delivery.
+- Workspace removal retains authority until acknowledged; loss or an
+  unjoined worker does not certify deletion. Child startup accounts for
+  reservations before acknowledgement and does not replay uncertain work.
+- Retirement proves result consumption, pin protection, exact admission,
+  recoverable interrupted publication and convergence across reopen.
+  Recovery evidence distinguishes omitted, lost, held, refused and
+  settled attempts; it verifies that a fresh authorized attempt does not
+  replay the interrupted attempt.
 
-Result-delivery tests cover quiet-window idle admission on results and questions,
-coalescing, non-waking findings, disabled and interrupted hosts, queued-prompt
-precedence, 30 consecutive wakes with fresh mail and process completions, and
-post-terminal delivery of two jobs finishing 10 s apart followed by a child
-result after 24 consecutive wakes, including quiet-window coalescing and no
-leftovers for user admission. They cover interrupt suppression until a user prompt,
-run continuation beyond 24 host-authored turns, and exact-once delivery after
-clean close and reopen. They also cover bounded
-prompt backpressure with unread results retained, and cuts after journal
-preparation and after accepted admission but before tree acknowledgement.
-Nested-parent context replay includes newer mail arriving between preparation
-and retry, exact prompt conflicts, blocked competing commands, reconstructed
-tree state, and repeated acknowledgement. A real SQLite child reopen covers the cut
-after durable turn binding but before result acknowledgement, verifies the production
-recovery path consumes the exact batch, and proves provider evidence remains unchanged.
-Real hosted one-shot and authorized submit-harness turns verify context reaches admitted
-commands. SQLite product-store coverage binds
-result batches into immutable delivery identity and refuses changed message ids.
-Mailbox tests cover unread-only listing and bounded read history, full 2048-byte
-steer and followup bodies, exact mail returned and acknowledged by waits,
-non-repeating mail wakes, wake reasons, omitted running usage, and unread mail
-retained after a failed receipt publish. They preserve numeric arrival order
-across reopen and retain terminal attempt output when the global queued-mail
-byte ceiling refuses a result push.
-
-Account workflow tests drive command dispatch with a writer-free `AccountOps`
-double and injected terminal-machine effects. Automatic completion leaves
-stdin unread even when browser launch fails; paste completion follows the
-challenge's exact mode. Failed, cancelled, timed-out, and SSH-refused attempts
-never retry or switch routes. Owned-PTY subprocess tests verify hidden paste,
-retained cooked editing and signals, and exact terminal/file-flag restoration
-after success, oversized input, Ctrl-C, and panic. A refusing reader proves the
-raw byte bound stops consumption even for endless whitespace; injected
-clipboard doubles cover both `c` and `copy`, unavailable clipboard guidance,
-and subsequent paste without launching a platform clipboard process. One-shot
-execution has no fake method on the account port; its evidence comes from the
-hosted driver and actual one-shot adapter.
-
-Workspace-cleanup regressions withhold removal acknowledgement, reopen the
-prepared `discarding` row, and refuse duplicate dispatch. Injected unmint and
-unpin failures retain the copy or pin, publish recovery rather than discarded
-success, and prevent disposal of unresolved seal/session work. Both memory and
-SQLite persistence paths verify the pending row and exact terminal receipt.
-
-Child-startup regressions exercise reservation before command acknowledgement,
-close/shutdown joining, cancellation before and after live ownership transfer,
-late release, a lost acknowledgement deadline, and failed release. They assert
-that unresolved work remains reserved and unsealed, durable recovery survives
-reload, and exact spawn replay never invokes the binder again. A composed
-hosted regression creates a real SQLite-backed session, admits and physically
-dispatches one offline provider request, withholds acknowledgement delivery,
-and crosses the caller deadline. It then proves close cannot seal the active
-copy, late acknowledgement releases the owned attachment, and exact reopen
-admits no replacement dispatch. Caller deadlines bound observation; they do not
-qualify termination of an uncooperative session operation.
-
-Child-retirement regressions use deterministic release barriers through the
-normal completion, concurrent cancel, navigator close, repeated close, stop-all,
-and shutdown paths. They assert that cancellation of a caller does not abandon
-its owned release, a panic after the caller is aborted still publishes a
-recovery-required fault before completion, overlapping operations join the same retirement, no live
-mutex is held during release, and no copy seals while cancellation is unsettled. Repeated close during an already
-queued terminal seal preserves one ticket and one candidate without emitting a result for closed work,
-and the existing completion retains the close intent. Composed retirement-fault
-regressions hold an already dispatched effect across repeated close/stop, run one
-VCS snapshot, and retain recovery evidence after both seal success and refusal.
-A cloned old completion cannot consume a later same-attempt reseal; durable
-reconstruction drops transient ownership and refuses the old completion.
-Actual child-watcher fixtures drive canonical failed/recovery-required model
-outcomes after submitted output, with and without a prior close; quota and
-rate-limit classification stay intact, no submit harness runs, and exact release
-still joins. A dispatched-provider barrier plus SQLite publication refusal covers
-terminal recovery after failed checkpoint publication. Composed recovery tests retain existing candidates
-through seal success/refusal, adoption, close/stop, binding replay, and repeated
-release failure without losing the original canonical cause.
-Failed normal release retains its exact-turn reservation and makes subsequent
-close fail with recovery-required evidence. Shutdown tests join both existing
-retirements and newly released active children concurrently, then cover the
-bounded abort-and-join path and its retained fault. A two-child barrier proves
-batch cancellation starts both releases before joining either, joins an overlapping
-cancel, and preserves input-order reports despite reversed completion. Existing stale-turn tests
-continue to exclude replacement retirement and terminal mutations. Exact-operation
-replays are driven while release is blocked, after release success or refusal,
-after caller cancellation, and with a replacement occupying the slot; none can
-dispatch a second cancellation. Refusal to persist cancellation preparation is
-also checked to leave both node state and the live canceller untouched.
-
-Child-recovery regressions (`agent::recovery::tests` in `plakous-hosted`, the
-tree's `tree::recovery` unit tests, the operator-retry tests, and one
-host-loop recovery test) reproduce the stranding failure mode: a real
-unknown-outcome child turn on a real runtime database, a fixture binding with
-a real projected tool catalog, and a SQLite trigger that refuses the turn
-waiter's own recycle reopen, so the node is left `recovery_required` and its
-turn is never abandoned. Every settlement goes through the product reopen
-(`reopen_spawned_child`) with the spawn's real create identity and a parked
-rejoin spec. They prove that the operator's retry (JSONL `invoke_tool` of
-`recover_agent`, on the host's operator port; no model catalog has it)
-and a `recover_node` run each interrupt the child (law L, attempt kept, no
-failure) with no additional provider dispatch, that close frees the slot, and
-that a recovery operation shows the user which child it recovered. Parent-followup
-regressions start with the same deterministic `OutcomeUnknown` child: plain
-followup refuses, while `acknowledge_recovery` naming its exact attempt settles
-recovery and admits a fresh attempt/token. Only the fresh task and its bounded
-submission nudges dispatch; the unknown turn is never redispatched, and the
-receipt retains the workspace-change warning. Refused recovery admits no new
-attempt. Tree tests pin direct-parent/grant/attempt checks, persisted receipt
-replay, stale consent, and refusal while ownership, recovery or a continuation
-is pending. A lease another
-session holds is refused `recovery_lease_held` exactly, by the operator's retry
-after a short injected lease wait, with the child not held between its polls,
-and by a run at once. Hub unit tests prove that a recovery claim excludes a
-second run and a recycling child, that a run tracked on a closed hub is
-aborted, and that shutdown aborts a run that overruns its allowance and still
-returns. A refused tree publish changes nothing and its retry still interrupts
-the child; a refusal records nothing on the node. Mail for an owed child
-before its `recover_node` starts nothing and stays durable; an owed child whose
-exact open restores its turn has it cancelled and is marked `owner_lost`, never
-rejoined. Recovery racing the
-turn waiter settles the attempt once, and a real turn waiter whose recycle is
-waiting out a held lease makes the operator's retry answer `recovery_owner_live`
-and the pass skip the child at once, without either waiting behind it. A
-terminal refusal lets `close_agent` settle the attempt with the refusal's code
-and end the node. An interrupted adopt behind an unknown
-outcome settles its session first and then closes to a free slot. Startup
-uncertainty is settled by replaying the spawn's create: the session is bound
-and the child interrupted with its attempt open, never `completed`. Reopen errors map to exact
-`recovery_*` codes from their typed kind, a live owner is never reopened
-under, and a leaf caller is refused before any reopen because the tool is not
-compiled for it.
-The unit tests pin the settlement kinds, first-settlement-wins, attempt
-fencing, close authority (`grant_denied` for a caller that does not manage the
-node), that a failed copy removal is not a session recovery, that a
-terminal refusal for a stale attempt is ignored, and that a
-`recovery_required` node holds its tree node slot until it is closed. A
-`plakous-agent` unit test pins that a turn result handle returns a published
-terminal failure even when both of its channels close before the waiter reads
-them.
+The exact schedules and cuts are the in-tree tool, product, hosted and
+tree tests (§§2.1, 2.6; chapter 03 §§5, 14).
 
 ### 1.1 The public compile contracts
 
@@ -704,40 +370,14 @@ fixture or rewrites its lockfile, is repeatable, and fails installation if any
 fetch fails. Ordinary prerequisite checks and compile-contract gates remain
 locked and offline; they never fetch dependencies implicitly.
 
-Positive pins compile five external consumer fixtures. Four cover the supported
-roots: `tests/fixtures/agent-consumer` (`plakous-agent`),
-`tests/fixtures/facade-consumer` (`plakous`), `tests/fixtures/model-consumer`
-(`plakous-model`), and `tests/fixtures/tools-consumer` (`plakous-tools`). The
-fifth is `tests/fixtures/js-embedder-consumer`, the JavaScript-only workflow
-that must carry no `[patch]` section. The first two are excluded from the
-workspace precisely so they resolve as genuine downstream crates. These
-fixtures are the inventory: a direct-package symbol outside them is nameable,
-not supported.
-
-Negative pins compile 28 external binaries under
-`tests/fixtures/authority-negative` and require each one to fail with the exact
-expected error code, message, and line. One locked, offline `cargo check
---keep-going --message-format=json` selects every requested negative binary;
-each diagnostic must belong to that binary's Cargo target and still match its
-pinned primary source span. A missing diagnostic (including an unexpectedly
-compiling binary) fails the batch even when another binary fails as expected.
-They cover the tool runtime and
-scheduler (from `plakous-tools`, `plakous::tools`, and `plakous-agent`), the
-internal process-dispatch seam, runtime checkpoints and codecs, the session
-store, the durable session runtime and driver endpoint, opaque invocation and
-turn-result construction, credential byte exposure, family transports, Standard
-integration authority, family-artifact sealing, the raw Anthropic transport,
-the OpenRouter model lane, xAI Platform authority, the local composition
-session, and tree custody liveness, whose external implementation must fail the
-sealed `CustodyLiveness` bound with E0277 so no crate outside the tree can mint
-a `HolderGone`. The hosted construction pins provide every required factory method
-but must fail the sealed `RuntimeFactory` bound with E0277, and must fail direct
-`RegisteredRuntimeAuthority(())` construction with E0423. Their dependency
-probe first proves the hosted types remain nameable without test support;
-unrelated dependency, import, or type errors cannot satisfy the negative pins.
-A separate documentation pin runs the curated `plakous-agent` and
-`plakous` doctests, which include compile-fail assertions for withdrawn
-prototypes.
+Positive fixtures build the supported external inventories and standalone
+workflows without repository seams or patch tables. Negative fixtures
+must fail for the intended inaccessible/private capability, using the
+expected diagnostic rather than any compiler failure. They cover runtime
+driving and store mutation, secret/route authority, unforgeable effect
+and refresh claims, and unsupported embedder edges. The exact cases and
+target selections belong to `tools/gate/check_public_compile.py` and
+`tests/fixtures`.
 
 Identical positive compile/build and lifecycle commands for one fixture or
 example feature set share the stronger `cargo run`; different fixtures and
@@ -1111,21 +751,10 @@ not prove admission, quiescence or unchanged persistence boundaries.
 | Reusable deterministic doubles and fixtures | `tests/support/plakous-test-support` |
 | Cross-crate, crash, product, protocol, and performance procedures | Workspace consumer packages under `tests/` |
 
-The `tests/` tree holds the consumer packages:
-
-| Path | Package | Role |
-| --- | --- | --- |
-| `tests/support/plakous-test-support` | `plakous-test-support` | Scripted models and tools, scenario and barrier helpers, conformance drivers. Reachable only through the public `plakous-model` and `plakous-tools` contracts; never reexported by the facade |
-| `tests/harnesses/offline-crash` | `plakous-offline-crash-harness` | Public-facade SQLite `SIGKILL`/reopen matrices, and the declarative offline model script (section 2.6). Depends on `plakous` with `sessions-sqlite` and exports narrow loopback builders to `plakd` as a dev-dependency, and as a `test-support`-only optional dependency. Its finalization-debt fixture uses `plakous-agent` and `plakous-store` to commit a real debt-only checkpoint for hosted recovery tests without exposing checkpoint internals to the hosted crate |
-| `tests/fixtures/{agent,facade,model,tools}-consumer` | not workspace members for the first two | The supported external workflow inventories driven by `check_public_compile.py` |
-| `tests/fixtures/authority-negative` | — | The 28 compile-fail pins |
-| `tests/performance/baselines` | — | The perf-smoke seed rows and the allocation probe |
-| `tests/live` | — | The live drivers, the status page, and the pre-release bar (§3.2, §3.4) |
-
-The annotated reference plakd home lives in `docs/reference-config/`. Scenario
-homes live in `tests/fixtures/config-scenarios/` and are loaded by an offline
-`plakd` test so they cannot rot (section 4). Built-in provider homes live in
-`bin/plakd/presets/`.
+External consumer contracts, fixture homes and the offline crash harness
+live under `tests/`. The annotated reference home is
+`docs/reference-config/` (§4). Package names and their verification recipes
+are pinned by the manifests and the gate.
 
 Every path above is repository-only. Test-support, crash-harness, and fixture
 packages are never publication candidates.
@@ -1155,15 +784,9 @@ and portable-schema compilation, reconstruction and instance validation.
 From that directory, use a pinned `cargo-fuzz` installation and an explicit
 run bound, for example:
 
-```sh
-cargo fuzz run model_response_assembler -- -runs=10000
-cargo fuzz run semantic_json -- -runs=10000
-cargo fuzz run portable_schema -- -runs=10000
-```
-
-The local `.cargo/config.toml` puts build output under the repository's
-`target/plakous-model-fuzz/`. These opt-in campaigns are not ordinary gate
-evidence.
+Run fuzz targets from that nested workspace, with its toolchain and
+repo-local target directory; do not include its dependencies in the
+ordinary workspace feature or release closure.
 
 ### 2.2 nextest profiles
 
@@ -1237,24 +860,11 @@ timestamps; without them, the longest test as a lower bound), then the
 slowest tests and the per-binary and per-package totals. It is informational:
 no gate reads it.
 
-`just dev weighted-lanes [--serial-threads N] [--durability-threads N] [LANE...]`
-(`tools/dev/weighted-lanes.py`) trials a multi-thread layout for the two
-wall-clock lanes without changing their gate settings. The ordinary durability
-lane is already weighted; the trial varies pool sizes and serial concurrency.
-On every run it writes
-`<target>/nextest-weighted.toml`: `.config/nextest.toml` plus `weighted-serial`
-and `weighted-durability` profiles with the `serial` and `durability`
-membership and settings, 4 and at most 16 threads by default.
-Restart reservations scale to one quarter rounded up.
-The trial reuses the
-gate's scaling implementation and caps its width by the host. It refuses a
-weight filter that matches no test, builds the workers as the gate does, runs
-the lanes through `--config-file` in a scratch directory of its own (the
-per-checkout one plus `-w`), so it leaves a gate's files in the same checkout
-alone, and ends with `test-timing` over its profiles. Its load is not isolated:
-beside a gate on one machine, timing-sensitive tests fail in both, so it runs
-when no gate does or with lower thread counts. No gate tier runs it; a failing
-lane exits non-zero.
+The opt-in weighted-lanes trial uses the gate's serial and durability
+membership and scaled reservations without changing gate settings. It
+refuses empty selection and uses separate scratch, the same worker build,
+and timing output. Its load is not isolated; run away from a gate or
+lower concurrency. A failing lane fails the trial; no tier runs it.
 
 Standalone runner fixture requirements are:
 
@@ -1751,52 +1361,21 @@ from route, composition, packs, topology and prompts together. The
 tests render in memory and compare digests. They read no file, so a fresh clone
 passes with no artifacts present.
 
-The human-readable render is a local review artifact:
+Human-readable prompt renders are local, ignored review artifacts; only
+the structural assertions and reviewed digests are checked in.
 
-```text
-just prompts render  # PLAK_UPDATE_GOLDENS=1 cargo test -p plakous-hosted --lib rendered_
-just prompts diff    # copy the previous render aside, re-render, diff -ru
-just regenerate prompts  # replace the in-code pin tables
-```
+Structural tests pin supported route coverage, current enrollment
+exclusions, kernel-lowered JSON and rendered wire equality, route-native
+costume, and verbatim tool descriptions in their admitted presentation.
+Footprint counts only harness instructions and tools, not enrolled
+workspace text, skills or the scenario assignment. Apply chapter 02
+§6.7's basic/expanded and Codex family budgets and native-PTC headroom;
+report instruction/tool splits on every route, fail any over-budget route,
+and preserve unaffected route and source-base pins.
 
-Output goes to the git-ignored `target/prompt-renders/`, overridable with
-`PLAK_PROMPT_ARTIFACT_DIR`. Without `PLAK_UPDATE_GOLDENS` the same test still
-performs the full render and checks the pins; it just writes nothing.
-
-Beyond the digests, the tests assert file-free structural facts: the route
-matrix is exactly 95 included routes plus two documented exclusions
-(`native-ptc` is enrolled only as Codex Code Mode, and direct API routes render
-only the single-agent root); the rendered wire JSON equals the
-kernel-lowered request and the Markdown `## Request` fence equals the jsonc
-formatter's output; the harness footprint excludes the enrolled `AGENTS.md`, the
-skills listing and the scenario assignment, subtracts enrolled source bytes, and keeps the Claude
-costume identity on Claude routes; and every product tool extension's name and
-description reaches the model verbatim, either as a lowered `tools[]` entry or
-in the harness instruction text.
-
-The same suite holds the two normative harness-footprint budgets (chapter 02
-§6.7): a basic single node under 4,000 approximate tokens, the fullest surface
-at or under 8,000. GPT-6 Codex Direct/native Code Mode instead has an explicit
-family budget under 5,500 for a single node and at or under 8,000 for the
-fullest surface/children. Codex native-PTC single-agent leaves at least 150
-tokens of headroom under the applicable family budget (5,350 for GPT-6,
-3,850 for the GPT-5 base). `view_image` is not on the native Code Mode
-outer surface. Other routes' budgets do not change. The suite also checks
-GPT-6 versus GPT-5.6 base selection and pins the source and approved derived
-bases; unaffected routes retain their rendered digests.
-`rendered_prompt_footprints_stay_within_budget` fails the
-build for any route over its budget, naming the route and its instruction and
-tool split, and prints a table of every route's footprint whether it passes or
-not, so the cost of a wording change is read rather than re-derived.
-
-A prompt change is meant to fail the test with the list of routes whose digest
-moved. Review the model-visible changes with `just prompts diff`, run
-`just regenerate prompts`, and re-run the test in its normal pin-checking
-mode. `just prompts pins` prints the rows without updating the tables. Both
-commands use print mode, which skips comparing the old pins and checking the
-old route pin table's size. Gates unset the print and update overrides before
-running the tests. A rendered artifact is never edited — `just prompts render`
-overwrites it from Rust.
+Review changed model-visible text and regenerate the pins from Rust, then
+rerun comparison mode. Print/update modes bypass old-pin comparison and do
+not run in the gate. Never edit generated renders by hand.
 
 Vendor CLI captures under a gitignored local capture directory come from
 `just prompts native-compare`. Installed binaries run with isolated configuration
@@ -1980,15 +1559,9 @@ test cannot prove these. There is no provider network or credential authority.
   ordinary interrupt/deadline path; without `--timeout` it does nothing.
   These are scheduling controls, not product policy.
 
-| Fixture control | Effect or witness |
-| --- | --- |
-| ScriptPlan `fold` | Answers or refuses a semantic-summary request. A refusal takes the offline placeholder rung. |
-| ScriptPlan `effect_decision_timeout_ms` | Overrides the scripted runtime's effect-decision deadline for expiry/refusal cases, never the production default. |
-| ScriptPlan `child_hold_ms` / `child_hold_after` | Hold a scripted child for the given milliseconds after publishing its locator, once that many earlier children have bound. A count of zero holds the first child; a zero duration disables the hold. |
-| ScriptPlan `fail_child_after_successes` | Children whose zero-based bind ordinal is at least the configured threshold N return recovery-required; earlier children complete. |
-| ScriptPlan `stall_ignores_cancellation` | Opts a scripted stall out of its normal cancellation observation. |
-| `plakous-mcp-fake-server --call-log PATH` / `--list-log PATH` | Append the called tool's name before it runs, or one `list` line per `tools/list` request, respectively. These cross-process witnesses distinguish dispatch from listing and recovery from replay. |
-| `PLAK_TEST_ASSISTANT_DONE_RELEASE` | Only applies with the offline model. Gates the face after writing `assistant_done`, before checking stdin. Atomically release with `quit` to wait for the already-sent input, `release` to continue without input, or `idle` to drain through the real `busy:false` observation first. |
+Fixture control names, bounds and exact witness shapes belong to the
+`test-support` parser and the corresponding spawned-product tests.
+No fixture control is a production selector.
 
 Two explicit client-test producers require `test-support`. The setup-only
 `plakd --test-seed-abandoned-open without-submission|with-submission` command
@@ -2265,32 +1838,17 @@ ownership fence, not a shortened timer.
 Artifacts are `target/crash-sweep/<run>/sweep.jsonl` and `table.md` with
 per-shape/repeat outcome counts and refusal signatures/cuts.
 
-Compare two artifacts with `python3 tools/dev/compare_crash_sweeps.py
-BASE.jsonl TIP.jsonl [--json]`. The cut key is `(shape, store, store_ordinal)`;
-repeat numbers are samples, not identities. Within a key, comparison also
-requires equal recorded pre-cut inputs: the exact indexed per-store prefixes
-from `global_order` (labels and changed tables, ignoring cross-store order),
-and the `before` ledger states and available phase, verdict, revision,
-obligations and turn/tool counts. Random checkpoint identities and post-recovery
-output are not inputs. An artifact with only ledger evidence can be compared
-to another ledger-only artifact; absent evidence is never an equal input.
-Matching outcomes and invariants are reported separately from genuine changes
-under equal inputs. Samples at the same ordinal with different inputs are
-floating cuts, not by themselves outcome regressions. Unequal sampling of an equal input,
-missing cut keys and rows without input evidence are reported separately. Equal outcomes
-are paired before differing outcomes so repeat reordering is inert. JSON output
-includes the input fingerprints for floating cuts and genuine changes. Exit 1
-means genuine changes or worsening tip failures, exit 2 means invalid input,
-and exit 0 does not certify floating or missing cuts. Every tip sample whose
-invariants are not exactly true, or whose outcome is `DIVERGENT`, `UNCLASSIFIED`
-or starts with `REFUSED`, is also reported as `regressed`, irrespective of
-its input evidence or pairing. For each cut key, failing samples are counted
-by their exact outcome string. Each baseline failure covers at most one tip
-failure of the same kind, irrespective of the input fingerprint. An additional
-failure or a new failure kind makes the exit status 1 even when the base
-already failed that key. Covered pre-existing samples remain visible with
-`baseline_failed: true`; unmatched samples have it false. Fewer failures of
-the same kinds do not themselves make the exit status 1.
+Compare sweep artifacts by shape/cut key and equal recorded pre-cut
+per-store indexed prefixes and ledger facts, not repeat number, random
+checkpoints, cross-store interleaving or recovered output. Missing inputs
+never compare equal; unequal inputs are floating cuts, not outcome
+regressions. Pair equal outcomes first. Report genuine changes, unmatched
+samples and floating/missing cuts separately, with input fingerprints.
+Every invalid, divergent, unclassified or refused tip sample also counts
+against the same cut key and exact outcome in the baseline, one-for-one,
+independently of the equal-input comparison. A worsening failure or changed
+outcome fails; invalid evidence is a separate exit. Success does not certify
+floating/missing cuts (`tools/dev/compare_crash_sweeps.py`).
 
 **Commit trace contract.** The repository-only `plakous-store/test-support`
 feature explicitly forwards `plakous-agent/test-hooks` for its read-only,
@@ -2360,35 +1918,18 @@ ROWID tables and schema changes can have an empty array. Tables are observationa
 touches, not an authoritative mutation inventory; rollback clears the pending
 set, while savepoint rollback may leave touched names in it.
 
-A process-global binary semaphore spans commit-hook admission through the WAL
-callback, trace fsync and optional PASSIVE checkpoint. SQLite executes both
-callbacks synchronously on the committing thread; thread-local pending context
-bridges rusqlite's non-capturing WAL callback. At the target store's indexed
-`store_ordinal=k`, the process
-raises `SIGKILL` after the line is fsynced and before any later traced connection
-can commit. A separate external `SIGKILL` can interrupt an append before its
-newline. Only a reader that joined such a killed process may discard one
-unterminated final JSON object prefix; preceding complete rows remain strict.
-Clean pilots and indexed self-kills still require complete rows.
-At operation completion, `settle()` releases any remaining
-thread-local claim as frameless, without emitting a line or advancing an ordinal.
-Commit and WAL callbacks for a fully stepped framed commit run inside the same
-SQLite call, so its claim cannot survive to that boundary. Runtime settles at
-the outer actor operation completion, including errors and unwind, with a Drop
-guard before replying. Tree store uses the same guard at both database-helper
-completion boundaries. The guards are declared before work so transaction rollback
-precedes settlement during unwind. Product transaction
-operations and the two implicit acknowledgement mutations settle with a guard
-declared before their transactions, so rollback/drop precedes settlement on
-early returns too. A later commit hook on the same thread releases and reclaims
-an outstanding claim; owning-connection acquisition is idempotent for BUSY retry.
-Rollback releases only its own semaphore claim. A 5-second semaphore
-timeout, invalid controls, trace I/O failure or inconsistent callback ownership
-reports `DIVERGENT commit-trace` to stderr and exits 86, never an apparent clean
-pilot. The WAL hook replaces autocheckpoint, so non-killing commits perform a
-best-effort PASSIVE checkpoint at 1000 or more WAL pages, ignoring its result
-just as SQLite's default autocheckpointer does.
-The trace is evidence instrumentation, not a persisted product format.
+The process-wide claim spans commit admission through WAL callback and
+durable trace append. A selected indexed self-kill occurs after publish and
+before the next traced commit. Only a reader that joined an externally
+killed process may ignore one unterminated last object prefix; clean pilots,
+self-kills and all complete rows remain strict.
+
+Frameless commits release their own claim at completion without a row.
+Operation completion settles outside SQLite, after transaction commit or
+rollback even on errors or unwind, and before replying. BUSY retry does not
+duplicate a claim. Invalid controls, trace I/O, ownership mismatch or
+semaphore timeout fail the run as divergent, never a clean pilot. Trace
+checkpointing is best effort. This is test evidence, not a product format.
 
 ### 2.7 The offline performance smoke
 
@@ -2490,56 +2031,11 @@ Archived v10 retains its 18-profile contract, including `attempt` for
 Campaign validation selects the exact profile set and fixture revision
 belonging to its schema.
 
-**Benchmark workloads.** Three deterministic offline `cargo bench` executables
-are outside every gate (§1.2). `perf_core` (`-p plakous`) times
-`Agent::prompt` to the authoritative result handle on a fresh agent, asserts
-public pointer-identity sharing of pre-turn history into the prepared request
-and committed result, and proves the configured root prompt-queue bound by
-asserting `Backpressure` on the first prompt past it. `perf_project`
-(`-p plakous`) times `CanonicalHistory` append, `ModelRequest` construction
-and clones, synthetic `ActiveFamilyArtifact` envelopes and tool-schema
-validation over the provider-neutral model API, with exact-scope accounting
-on a synthetic wire body. `perf_store` (`-p plakous-store --features sqlite`;
-`-- --small`, `-- --long` or `-- --dry-run`) runs the same commit trace on the
-memory and SQLite backends, then a separately instrumented SQLite trace, a
-process-isolated reopen with Linux RSS, and a bounded-actor saturation
-fixture that requires typed `BackendBusy` backpressure. Each emits JSON Lines
-(`plakous.perf-core.v5`, `plakous.perf-project.v6`, `plakous.perf-store.v6`)
-whose metadata binds toolchain, target, feature closure, declared profile,
-commit, dirty state and a tracked-content closure; the caller supplies
-`PLAKOUS_PERF_HOST_ID`, `PLAKOUS_PERF_FEATURE_FLAGS` and
-`PLAKOUS_PERF_RUSTFLAGS_ID`, because the workload never reads a hostname.
-No numeric baseline is ratified: every latency, RSS, size and growth value is
-a raw, host-qualified observation, and a primary timing never includes the
-instrumented or isolated probes. Allocation counts are unavailable in process
-because the workspace forbids an `unsafe` global allocator wrapper; instead
-`tools/perf/perf_allocations.py` runs the
-`--isolated-probe` entry points of `perf_core` and `perf_project` under
-Linux glibc `memusage` and emits that evidence as separate JSONL.
-`tools/perf/perf-check.sh --quick` (or `--full`) runs and schema-validates all
-workloads into `target/perf-check.*`.
-
-The instrumented event-history sample measures atomic attach and clone time,
-retained turn count, and serialized cursor bytes before and after its measured
-turn. It does not serialize or retain an L0 conversation-presentation cache;
-canonical item count is a separate authoritative-history workload fact.
-
-The opt-in hosted test
-`runtime::child_projection::perf::streaming_children_and_faces_cost` emits
-`plakous.perf-child-observation.v1` rows for eight streaming children with
-0, 1 and 3 faces per child, 8,192 events per row and 64 text bytes per event.
-Every live child reduces even with no face attached, including headless
-`plakd run`; zero-face reduction is not free. One Linux x86_64 debug/test run
-measured respectively 4,757, 4,879 and 5,045 ns/event, with 520,576, 520,832
-and 521,344 accounted retained bytes across all eight children. These are raw
-observations, not thresholds or a cross-host baseline. Timing includes source
-delivery, reduction, snapshot reads and face-tail reads, not providers, stores
-or terminal rendering. Retained-byte accounting covers state, inline reducer,
-ring capacity, shared update allocations, text payload capacities and tail
-values; allocator overhead, task stacks and process RSS are excluded. Tail
-reads share Arc-backed updates; the open overlay clones the ops it emits. Run
-this ignored test explicitly
-with `PLAKOUS_PERF_HOST_ID` set; ordinary gates never enforce its timings.
+Deterministic offline workload benches and hosted run/projection sampling
+are opt-in diagnostics, not gate or live evidence. They label build/profile,
+fixture selection and measured phase; instrumented timings do not establish
+uninstrumented release throughput. Code owns the workloads and output
+fields.
 
 ### 2.8 Transport fault injection
 
@@ -3754,100 +3250,19 @@ only. The headless soak's intentional rebuild to a byte-distinct `plakd` is part
 of that scenario: both digests are recorded, and any other digest change is not
 a qualification.
 
-Route names are the keys of `ROUTES` in `tests/live/live.py`. Account, model,
-effort and protocol are that route's fields. The routes are the owner's
-catalog and nothing else:
+`tests/live/live.py` owns the exact `ROUTES` tuples, depth classes and spend
+rungs. Subscriptions and OpenRouter carry the deep rows; direct API rows
+are light, not best-effort, and use a cheapest first-rung tuple. Paid
+OpenRouter rows are not best-effort. Run rungs in spend order and fix
+lower-rung harness outcomes before spending on higher rungs. Sparing rows
+run only at light depth for a named, targeted maintainer confirmation; they
+are omitted from default sweeps and estimates and are not required if no
+confirmation names them. A light row does not qualify long-session or soak.
 
-- Codex: `gpt-6-luna` at low (`codex`) and medium (`codex-luna-medium`),
-  `gpt-6.1-sol` at low (`codex-sol`), `gpt-6-astra` at low (`codex-astra`).
-  GPT-6.2 Sol at low and medium (`codex-sol62-low`, `codex-sol62-medium`)
-  and GPT-6.2 Astra at low and medium (`codex-astra62-low`,
-  `codex-astra62-medium`) are light smoke rows only, not long-session or soak
-  qualification. Sol is rung 2; Astra is rung 3 (sparing).
-- SuperGrok: `grok-4.6` at low (`grok-46`), `grok-4.7` at low (`grok`).
-- Claude: `claude-haiku-5-5`, `claude-sonnet-5-5` and `claude-opus-5-5` at low
-  and medium (`claude-haiku55-low`, `claude-haiku55-medium`,
-  `claude-sonnet55-low`, `claude-sonnet55-medium`, `claude-opus-low`,
-  `claude-opus-medium`), `claude-fable-5-2` at low (`claude-fable`, adaptive
-  thinking at the selected effort).
-- OpenRouter free, best effort: `nvidia/nemotron-3-ultra-550b-a55b:free`
-  (`or-nemotron-free`), `nvidia/nemotron-3.5-super-vl:free`
-  (`or-nemotron-vl-free`) and `recursive/flint-v1.0:free` (`or-flint-free`).
-- OpenRouter paid, not best-effort: `deepseek/deepseek-v4-flash-0731` on Chat
-  (`deepseek`, no protocol) and on Messages (`deepseek-messages`, protocol
-  `messages`), `z-ai/glm-5.3-flash` (`or-glm`).
-- API keys: OpenAI `gpt-6-luna` at low (`api-openai`), Anthropic
-  `claude-haiku-5-5` at low (`api-anthropic`), xAI API `grok-4.6` at low
-  (`api-xai`). OpenAI also has `gpt-6.2-sol` at low (`api-openai-sol62-low`,
-  rung 2) and `gpt-6.2-astra` at low (`api-openai-astra62-low`, rung 3, sparing):
-  light smokes only, with no long-session or soak requirement.
-
-Depth follows the account. The Codex, SuperGrok and Claude subscriptions and
-OpenRouter are tested deep: they carry every `full` row. API keys are very
-light: each has a `light` row on its cheapest first-rung tuple; OpenAI also
-has the two explicit GPT-6.2 light smoke rows.
-
-- `full`: `codex-sol`, `grok`, `claude-sonnet55-low`, `deepseek`,
-  `deepseek-messages` (both DeepSeek rows' long-session lanes are
-  informational, below).
-- `light`: `codex`, `codex-luna-medium`, `codex-astra`, `grok-46`,
-  `claude-sonnet55-medium`, `claude-haiku55-low`, `claude-haiku55-medium`,
-  `claude-opus-low`, `claude-opus-medium`, `claude-fable`, `or-glm`,
-  `api-openai`, `api-anthropic`, `api-xai`, `codex-sol62-low`,
-  `codex-sol62-medium`, `codex-astra62-low`, `codex-astra62-medium`,
-  `api-openai-sol62-low`, `api-openai-astra62-low`.
-- `informational`: the three free OpenRouter rows; also the `deepseek` and
-  `deepseek-messages` long-session lanes.
-
-Each route has a `rung` on the testing ladder. A qualification cycle runs the
-rungs in order, cheapest first, and a `harness` outcome on a lower rung is
-fixed before a higher rung spends.
-
-1. `FIRST`: the free OpenRouter rows, `codex`, `claude-haiku55-low`,
-   `grok-46`, and the three API rows.
-2. `THEN`: `codex-sol`, `claude-sonnet55-low`, `grok`, `deepseek`,
-   `deepseek-messages`, `or-glm`, and the medium-effort rows
-   `codex-luna-medium`, `claude-haiku55-medium` and `claude-sonnet55-medium`.
-3. `CONFIRM`: `claude-opus-low`, `claude-opus-medium`, `codex-astra` and
-   `claude-fable`. These rows are sparing: they run only for a targeted
-   confirmation, the maintainer naming the row and the change it confirms,
-   and are left out of default sweeps and the default estimate. A confirmation
-   runs at `light` depth and scores like a `light` cell. The bar does not wait
-   for a sparing row that no confirmation named.
-
-`codex-sol` (`gpt-6.1-sol` at low) is the full Codex row. `gpt-6-luna` at low
-and at medium ended long growth turns early ("I can't finish paging ...
-within this turn", after 37 to 41 of 52 pages) and skipped a page after the
-child's compaction in every long-session cell of a qualification cycle, with
-plakd's requests verified against this chapter; `gpt-6.1-sol` paged all 69
-growth pages through compaction under the derived round cap and passed
-in-turn compaction, the child (10 of 10 pages) and kill-reopen. Its overflow
-attempt in that diagnostic was a model runaway (one tool call's input
-repeated until the 8 MiB capture bound), which the runaway rule in §3.2
-scores `model`. `codex`, `codex-luna-medium` and `codex-astra` stay `light`.
-
-A route may mark single lanes informational (`informational_lanes` in
-`ROUTES`). Such a lane still runs at its row's depth and is scored like an
-informational row; the row's other lanes keep its class. `deepseek` and
-`deepseek-messages` mark long-session, so no OpenRouter row has a blocking
-long-session lane. The marking carries from the DeepSeek flash model these
-rows ran before (`deepseek/deepseek-v4.1-flash-1017`) until
-`deepseek/deepseek-v4-flash-0731` has its own long-session evidence. The
-earlier model's own compaction summary lost the earlier turn's fact: replaying plakd's
-captured summary request through OpenRouter, on Chat and on Messages, the
-summary dropped that fact once one or two large tool results followed it, at
-about 34k to 70k tokens as well as at about 826k (none of 18 kept it from 100k
-to 826k; three of three kept it with no bulk; with tool definitions present it
-kept the fact at about 38k and lost it at about 71k). plakd's summary input was
-complete and byte-equal to the request before the fold, and Grok and Claude
-pass the same lane. Deep into long tool loops, that model over OpenRouter
-Messages also sent `read` calls with only a path, even given an argument
-example, while the same model and upstream on Chat paged correctly with the
-same tool schema. Both are model or provider translation limits, not product
-behavior. Smoke, jobs and the headless soak stay blocking on both rows and
-cover the Chat and Messages dialects.
-
-The three API rows are `light` and are not best-effort.
+A row's `informational_lanes` in `ROUTES` still run at the row's depth and
+use informational scoring; its other lanes keep their class. Both paid
+DeepSeek dialect rows treat long-session as informational; smoke, jobs and
+soak stay blocking. Neither dialect qualifies the other.
 
 Apple Silicon runs every row at the depth of its class, sparing rows only when
 a confirmation names them. Linux x86_64 musl runs only the eleven-scenario
@@ -3865,21 +3280,8 @@ On Apple Silicon, §3.2 names the oracles:
   `model` or `provider` outcome does not block the bar. A `harness` outcome
   does. An informational lane of a `full` row is scored the same way.
 
-On Apple Silicon the full cell of a `full` row, with `<route>` that row's
-name, is these commands; the soak line belongs only to the least-used row.
-On `deepseek` and `deepseek-messages` the long-session line is informational:
-it runs and is recorded, a `model` or `provider` outcome does not block, and a
-`harness` outcome does. The cell driver records the scored class as `lane_class` in its
-binding.
-
-```text
-python3 tests/live/qualification.py smoke <route>
-python3 tests/live/qualification.py long-session <route> --all
-python3 tests/live/qualification.py jobs <route>
-python3 tests/live/qualification.py jobs <route> --only crash_jobs  # twice more: three crash_jobs runs
-python3 tests/live/qualification.py soak <route> --hours 1          # least-used full row only
-```
-
+The cell driver records `lane_class` in its binding and uses the suite's
+same scenario oracles. The three crash-job samples are individually scored.
 On the OpenRouter `full` rows (`deepseek`, `deepseek-messages`) the
 long-session line runs with `PLAK_LIVE_INPUT_CEILING` set to the session's
 admitted input ceiling: run a short session on the same route and protocol
