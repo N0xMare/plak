@@ -789,6 +789,20 @@ fn a_standalone_jj_repo_in_a_minted_copy_is_refused_by_name() {
         "{}",
         error.detail
     );
+    let error = SystemVcs
+        .seal(
+            &copy.path,
+            &fixture_namespace("c1"),
+            "candidate",
+            &base.commit,
+        )
+        .unwrap_err();
+    assert_eq!(error.kind, VcsErrorKind::MintUnavailable);
+    assert!(
+        error.detail.contains("not a workspace of the launch repo") && error.detail.contains("c1"),
+        "{}",
+        error.detail
+    );
 }
 
 #[test]

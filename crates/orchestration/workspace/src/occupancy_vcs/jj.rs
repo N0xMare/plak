@@ -22,7 +22,7 @@ pub(super) fn jj_detached_copy(path: &Path) -> Option<PathBuf> {
 }
 
 /// Typed refusal for a copy that stopped being a workspace of the launch repo.
-fn jj_require_workspace(path: &Path) -> Result<(), VcsError> {
+pub(super) fn jj_require_workspace(path: &Path) -> Result<(), VcsError> {
     match jj_detached_copy(path) {
         Some(pointer) => Err(mint_error(&format!(
             "the copy is not a workspace of the launch repo: `{}` is a standalone jj repo",

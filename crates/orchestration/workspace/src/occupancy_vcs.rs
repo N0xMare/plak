@@ -448,6 +448,7 @@ pub(crate) fn seal_candidate(
 ) -> Result<VcsSnapshot, VcsError> {
     let vcs = SessionVcs::of_copy(child_path)?;
     if vcs == SessionVcs::Jj {
+        jj::jj_require_workspace(child_path)?;
         return crate::native_jj::seal(child_path, namespace, candidate_id, base_commit);
     }
     let namespace_guard = {
