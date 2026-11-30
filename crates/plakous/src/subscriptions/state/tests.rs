@@ -1374,28 +1374,31 @@ async fn pending_login_revalidates_exact_consent_before_and_after_completion()
 
     store_acceptance(&paths, notice, accepted_at)?;
     let exact = load_acceptance_exact(&paths, notice, accepted_at + 1)?;
-    let expiry_consent = PendingCompatibilityConsent {
+    let overdue_consent = PendingCompatibilityConsent {
         effects: NativeLoginEffects(Arc::default()),
         state: SubscriptionState::new(paths.clone()),
         notice,
         exact_receipt: exact.exact_bytes,
         generation: exact.generation,
     };
-    let mut times = [accepted_at + 2, notice.expires_at()].into_iter();
-    let expiry_calls = Arc::clone(&calls);
+    let after_review = notice.review_due_at() + 1;
+    let mut times = [accepted_at + 2, after_review, after_review].into_iter();
+    let credential_path = paths.provider_record(notice.provider());
+    let overdue_calls = Arc::clone(&calls);
     assert_eq!(
         complete_pending_with_consent(
-            &expiry_consent,
+            &overdue_consent,
             || times.next().ok_or(NativeSubscriptionError::Internal),
             move || async move {
-                expiry_calls.fetch_add(1, AtomicOrdering::SeqCst);
+                overdue_calls.fetch_add(1, AtomicOrdering::SeqCst);
+                write_private_atomic(&credential_path, br#"{"generation":1}"#)?;
                 Ok(NativeAuthStatus::Ready)
             },
         )
         .await,
-        Err(NativeSubscriptionError::ProfileInactive)
+        Ok(NativeAuthStatus::Ready)
     );
-    assert_eq!(calls.load(AtomicOrdering::SeqCst), 1);
+    assert_eq!(calls.load(AtomicOrdering::SeqCst), 2);
 
     assert!(
         !consent.effects.may_have_started(),
@@ -1412,8 +1415,8 @@ async fn pending_login_revalidates_exact_consent_before_and_after_completion()
     assert!(ambiguous_commit_consent.effects.may_have_started());
     assert!(post_consent.effects.may_have_started());
     assert!(
-        expiry_consent.effects.may_have_started(),
-        "expiry after recovery arming is not a pre-I/O refusal"
+        overdue_consent.effects.may_have_started(),
+        "an overdue review does not abort the login"
     );
 
     fs::remove_dir_all(root)?;
@@ -1476,8 +1479,8 @@ fn inactive_profile_precedes_missing_receipt() -> Result<(), Box<dyn Error>> {
         Err(NativeSubscriptionError::ProfileInactive)
     );
     assert_eq!(
-        load_acceptance(&paths, notice, notice.expires_at()),
-        Err(NativeSubscriptionError::ProfileInactive)
+        load_acceptance(&paths, notice, notice.review_due_at()),
+        Err(NativeSubscriptionError::AcceptanceRequired)
     );
     assert!(!paths.receipt_path(NativeProvider::Codex).exists());
 
@@ -1523,7 +1526,7 @@ fn exact_receipt_round_trip_and_drift_rejection() -> Result<(), Box<dyn Error>> 
     // of the same contract keeps the earlier acceptance current.
     let re_reviewed = CompatibilityNotice {
         reviewed_at: 1_800_000_001,
-        expires_at: 1_800_020_000,
+        review_due_at: 1_800_020_000,
         ..notice
     };
     assert_eq!(
@@ -1814,12 +1817,12 @@ fn receipt_rejects_unsafe_mode_and_future_time() -> Result<(), Box<dyn Error>> {
         Err(NativeSubscriptionError::AcceptanceRequired)
     );
     assert_eq!(
-        validate_notice_time(notice, notice.reviewed_at(), notice.expires_at()),
-        Err(NativeSubscriptionError::ProfileInactive)
+        validate_notice_time(notice, notice.reviewed_at(), notice.review_due_at()),
+        Ok(())
     );
     assert_eq!(
-        validate_notice_time(notice, notice.expires_at(), notice.expires_at()),
-        Err(NativeSubscriptionError::ProfileInactive)
+        validate_notice_time(notice, notice.review_due_at(), notice.review_due_at()),
+        Ok(())
     );
     fs::remove_dir_all(root)?;
     Ok(())
@@ -2208,7 +2211,7 @@ fn fixture_notice() -> CompatibilityNotice {
         notice_revision: "fixture-notice",
         provenance: "pinned_compatibility",
         reviewed_at: 1_800_000_000,
-        expires_at: 1_800_010_000,
+        review_due_at: 1_800_010_000,
         kill_switch_revision: "fixture-kill",
         killed: false,
     }
@@ -2286,7 +2289,7 @@ async fn turn_scoped_prepare_without_root_does_not_start_inference() -> Result<(
                 dialect: "test.protocol".to_owned(),
                 adapter_revision: "fixture-adapter".to_owned(),
                 catalog_observed_at: observed,
-                catalog_expires_at: observed,
+                catalog_expires_at: Some(observed),
                 runtime_admission_witness: None,
                 profile_revision: "fixture-profile".to_owned(),
                 exact: None,

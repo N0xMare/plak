@@ -95,7 +95,7 @@ pub(in crate::subscriptions) fn resolved(fixture: &Fixture) -> TestResult<Resolv
                 dialect: "test.protocol".to_owned(),
                 adapter_revision: "fixture-adapter".to_owned(),
                 catalog_observed_at: observed,
-                catalog_expires_at: expires,
+                catalog_expires_at: Some(expires),
                 runtime_admission_witness: None,
                 profile_revision: "fixture-profile".to_owned(),
                 exact: None,

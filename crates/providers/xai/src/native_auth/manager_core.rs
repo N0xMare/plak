@@ -1,24 +1,21 @@
 //! The shared manager core: admission, refresh, catalog and resolution.
 
 use super::RefreshForce;
-#[cfg(test)]
-use super::ensure_compatibility;
 use super::{
     ACCESS_REFRESH_LEAD_SECONDS, AccountBinding, Arc, AuthTransportError, Bytes, CATALOG_PATH,
-    CATALOG_TTL_SECONDS, COMPATIBILITY_EXPIRES_UNIX, CatalogReceiptCore, CatalogResponse,
-    CredentialFence, CredentialGeneration, CredentialRefreshDetail, CredentialStatus, Duration,
-    Endpoint, ExchangeControl, Failure, HEADER_ACCEPT, HEADER_AUTHORIZATION, HeaderValue, Instant,
-    LoginHttpStage, MAX_AUTH_BODY_BYTES, MAX_TOKEN_BYTES, ManagerCore, Method, Ordering, Origin,
-    PkceS256, PrivateCredentialStore, REQUEST_TIMEOUT, ReadyCredentialLease, Request, SecretBytes,
+    CATALOG_TTL_SECONDS, CatalogReceiptCore, CatalogResponse, CredentialFence,
+    CredentialGeneration, CredentialRefreshDetail, CredentialStatus, Duration, Endpoint,
+    ExchangeControl, Failure, HEADER_ACCEPT, HEADER_AUTHORIZATION, HeaderValue, Instant,
+    LoginHttpStage, MAX_AUTH_BODY_BYTES, MAX_TOKEN_BYTES, ManagerCore, Method, Origin, PkceS256,
+    PrivateCredentialStore, REQUEST_TIMEOUT, ReadyCredentialLease, Request, SecretBytes,
     SecretString, SensitiveBytes, StatusCode, StoredTokens, Timestamp, TokenResponse,
     XAI_GROK_COMPATIBILITY_PROFILE, XAI_PUBLIC_CLIENT_ID, XaiNativeAuthError,
     XaiNativeCatalogReceipt, XaiRefreshCancelGuard, XaiRefreshHooks, XaiRevokeHooks,
     XaiSubscriptionStatus, Zeroizing, access_needs_refresh, authorization_code_token_form,
     bearer_header, catalog_subject_header, credential_record, decode_json, fixed_headers,
     headers_are_json, insert_subscription_catalog_headers, network_failure, remaining_until,
-    run_claimed_refresh, run_claimed_revoke, status_error, system_unix_elapsed,
-    system_unix_seconds, urlencoded_form, valid_admitted_catalog_entries,
-    valid_login_selection_epoch, validate_acceptance_until,
+    run_claimed_refresh, run_claimed_revoke, status_error, system_unix_seconds, urlencoded_form,
+    valid_admitted_catalog_entries, valid_login_selection_epoch, validate_acceptance,
 };
 use plakous_auth::oauth_orchestrator::pull_auth_body;
 
@@ -53,15 +50,7 @@ impl ManagerCore {
     }
 
     pub(super) fn ensure_active(&self) -> Result<(), XaiNativeAuthError> {
-        validate_acceptance_until(
-            &self.acceptance,
-            system_unix_seconds()?,
-            self.compatibility_expires_unix(),
-        )
-    }
-
-    pub(super) fn compatibility_expires_unix(&self) -> u64 {
-        self.compatibility_expires_unix.load(Ordering::Relaxed)
+        validate_acceptance(&self.acceptance, system_unix_seconds()?)
     }
 
     pub(super) fn ensure_flow_active(&self, deadline: Instant) -> Result<(), XaiNativeAuthError> {
@@ -72,15 +61,8 @@ impl ManagerCore {
 
     pub(super) fn flow_deadline(&self, maximum: Duration) -> Result<Instant, XaiNativeAuthError> {
         self.ensure_active()?;
-        let monotonic_now = Instant::now();
-        let now = system_unix_elapsed()?;
-        let expiry = Duration::from_secs(self.compatibility_expires_unix());
-        let remaining = expiry
-            .checked_sub(now)
-            .filter(|remaining| !remaining.is_zero())
-            .ok_or(XaiNativeAuthError::CompatibilityInactive)?;
-        monotonic_now
-            .checked_add(maximum.min(remaining))
+        Instant::now()
+            .checked_add(maximum)
             .ok_or(XaiNativeAuthError::LoginExpired)
     }
 
@@ -217,10 +199,9 @@ impl ManagerCore {
         let observed = renewal.map_or(now, |renewal| renewal.observed_seconds(requested_at));
         let expires = observed
             .checked_add(CATALOG_TTL_SECONDS)
-            .ok_or(XaiNativeAuthError::CatalogUnavailable)?
-            .min(COMPATIBILITY_EXPIRES_UNIX);
+            .ok_or(XaiNativeAuthError::CatalogUnavailable)?;
         if expires <= now {
-            return Err(XaiNativeAuthError::CompatibilityInactive);
+            return Err(XaiNativeAuthError::CatalogUnavailable);
         }
         let public = XaiNativeCatalogReceipt {
             entries: admitted_entries,
@@ -286,7 +267,12 @@ impl ManagerCore {
             || receipt.public.account != *receipt.fence.account_binding()
             || receipt.public.observed_at.seconds() > now
             || receipt.public.expires_at.seconds() <= now
-            || receipt.public.expires_at.seconds() > COMPATIBILITY_EXPIRES_UNIX
+            || receipt.public.expires_at.seconds()
+                > receipt
+                    .public
+                    .observed_at
+                    .seconds()
+                    .saturating_add(CATALOG_TTL_SECONDS)
             || !valid_login_selection_epoch(&receipt.selection_epoch)
             || !self.authority_is(&receipt.authority_id)
         {
@@ -327,7 +313,12 @@ impl ManagerCore {
             || !self.authority_is(&receipt.authority_id)
             || receipt.public.observed_at.seconds() > now
             || receipt.public.expires_at.seconds() <= now
-            || receipt.public.expires_at.seconds() > COMPATIBILITY_EXPIRES_UNIX
+            || receipt.public.expires_at.seconds()
+                > receipt
+                    .public
+                    .observed_at
+                    .seconds()
+                    .saturating_add(CATALOG_TTL_SECONDS)
         {
             return Err(XaiNativeAuthError::CatalogUnavailable);
         }
@@ -631,15 +622,6 @@ impl ManagerCore {
 
     pub(super) async fn revoke(&self) -> Result<CredentialGeneration, XaiNativeAuthError> {
         self.ensure_active()?;
-        self.revoke_current().await
-    }
-
-    #[cfg(test)]
-    pub(super) async fn revoke_at(
-        &self,
-        now: u64,
-    ) -> Result<CredentialGeneration, XaiNativeAuthError> {
-        ensure_compatibility(now)?;
         self.revoke_current().await
     }
 

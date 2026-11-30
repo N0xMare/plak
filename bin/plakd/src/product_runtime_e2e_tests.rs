@@ -961,8 +961,7 @@ fn profile_home(
     let gateway_state = root.path().join("gateway-state");
     {
         let provider = NativeProvider::Codex;
-        let expiry = plakous::subscriptions::NativeSubscriptions::notice(provider)?.expires_at();
-        crate::gateway::gateway_seed::seed(&gateway_state, provider, None, expiry);
+        crate::gateway::gateway_seed::seed(&gateway_state, provider, None, 4_000_000_000);
     }
     let gateway = GatewayFixture::start(&paths, &gateway_state);
     Ok((root, paths, workspace, gateway))

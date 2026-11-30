@@ -237,8 +237,11 @@ pub(crate) fn run_doctor(
         writeln!(stdout, "Store revision copies: {revision_copies} retained in the current state directory for manual disaster recovery.")
             .map_err(|_| CliFailure::new("stdout failed"))?;
     }
-    let expiry_warnings = crate::review_expiry::write_warnings(stdout, services.now_unix_seconds())
-        .map_err(|_| CliFailure::new("stdout failed"))?;
+    let review_warnings = crate::provider_review::write_warnings(
+        stdout,
+        crate::provider_review::notices(services.now_unix_seconds(), None),
+    )
+    .map_err(|_| CliFailure::new("stdout failed"))?;
     // A gateway that does not answer, or that holds some other store, is a
     // failure: this host's credentials go nowhere else.
     let gateway_failures = match crate::gateway::doctor_line(services) {
@@ -256,7 +259,7 @@ pub(crate) fn run_doctor(
         stdout,
         "\nResult: {} passed · {} warnings · {} failures\nProvider credentials: run `plakd status`",
         report.summary.ok,
-        report.summary.warnings + legacy_warnings + expiry_warnings,
+        report.summary.warnings + legacy_warnings + review_warnings,
         errors
     )
     .map_err(|_| CliFailure::new("stdout failed"))?;
@@ -284,6 +287,65 @@ fn doctor_outcome(errors: usize) -> CliResult<ProcessOutcome> {
     }
 }
 
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+    use crate::commands::application::{AccountOps, PlakousApplication};
+    use plakous::model::{FixedClock, Timestamp};
+    use plakous::subscriptions::NativeSubscriptions;
+    use std::sync::Arc;
+
+    #[test]
+    fn overdue_reviews_warn_without_fencing_ready_host_accounts()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (directory, paths) = home::paths::PlakPaths::isolated_test_home();
+        let state = directory.path().join("credentials");
+        let providers = [
+            NativeProvider::Codex,
+            NativeProvider::Xai,
+            NativeProvider::Claude,
+        ];
+        let due = providers
+            .into_iter()
+            .map(|provider| {
+                NativeSubscriptions::notice(provider).map(|notice| notice.review_due_at())
+            })
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .max()
+            .ok_or("missing OAuth reviews")?;
+        let after = Timestamp::new(due + 1, 0)?;
+        let clock: Arc<dyn plakous::model::Clock> = Arc::new(FixedClock::new(after));
+        let mut application =
+            PlakousApplication::for_test_accounts_with_clock(state.clone(), clock.clone())?;
+        for (provider, account) in providers.into_iter().zip(["codex", "grok", "claude"]) {
+            crate::gateway::gateway_seed::seed(&state, provider, None, after.seconds() + 3_600);
+            let status = application.offline_status(&account.parse()?)?;
+            assert_eq!(
+                status.compatibility,
+                presentation::CompatibilityState::Current
+            );
+            assert_eq!(status.credential, presentation::CredentialState::Ready);
+        }
+
+        let services = Services::for_home(paths).with_test_clock(clock);
+        let report = product_doctor::DoctorReport::from_checks(Vec::new());
+        let mut output = Vec::new();
+        // The isolated home has no gateway; the overdue reviews must not add
+        // to that independent failure.
+        let _outcome = write_json(&services, &report, &mut output);
+        let value: serde_json::Value = serde_json::from_slice(&output)?;
+        assert_eq!(value["summary"]["failures"], 1);
+        for route in ["codex", "grok", "claude"] {
+            assert!(value["provider_reviews"].as_array().is_some_and(|rows| {
+                rows.iter()
+                    .any(|row| row["route"] == route && row["state"] == "overdue")
+            }));
+        }
+        Ok(())
+    }
+}
+
 /// `plakd doctor --json`: the same checks and exit status as the table, as
 /// one object keyed by stable check names rather than display labels.
 fn write_json(
@@ -295,9 +357,8 @@ fn write_json(
     let mut notes = Vec::new();
     let legacy_warnings = home::state::report_legacy_state(paths, &mut notes)
         .map_err(|_| CliFailure::new("doctor report failed"))?;
-    let expiry_warnings =
-        crate::review_expiry::write_warnings(&mut notes, services.now_unix_seconds())
-            .map_err(|_| CliFailure::new("doctor report failed"))?;
+    let provider_reviews: Vec<_> =
+        crate::provider_review::notices(services.now_unix_seconds(), None).collect();
     let gateway = crate::gateway::doctor_line(services);
     let errors = report.summary.errors + usize::from(gateway.is_err());
     let value = JsonReport {
@@ -330,9 +391,10 @@ fn write_json(
         notes: String::from_utf8_lossy(&notes),
         summary: JsonSummary {
             ok: report.summary.ok,
-            warnings: report.summary.warnings + legacy_warnings + expiry_warnings,
+            warnings: report.summary.warnings + legacy_warnings + provider_reviews.len(),
             failures: errors,
         },
+        provider_reviews,
     };
     serde_json::to_writer(&mut *stdout, &value).map_err(|_| CliFailure::new("stdout failed"))?;
     writeln!(stdout).map_err(|_| CliFailure::new("stdout failed"))?;
@@ -347,6 +409,7 @@ struct JsonReport<'a> {
     gateway: JsonGateway<'a>,
     revision_copies: usize,
     notes: std::borrow::Cow<'a, str>,
+    provider_reviews: Vec<crate::provider_review::ReviewNotice>,
     summary: JsonSummary,
 }
 

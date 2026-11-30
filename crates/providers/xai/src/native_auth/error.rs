@@ -17,7 +17,7 @@ pub enum XaiNativeAuthError {
     /// The caller did not explicitly accept the exact pinned revision.
     #[error("the exact xAI compatibility profile was not accepted")]
     CompatibilityNotAccepted,
-    /// The pinned compatibility profile expired or was killed in code.
+    /// The pinned compatibility profile is inactive or the clock is invalid.
     #[error("the pinned xAI compatibility profile is inactive")]
     CompatibilityInactive,
     /// Required local randomness was unavailable.

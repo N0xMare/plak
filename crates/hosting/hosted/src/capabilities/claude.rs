@@ -25,5 +25,5 @@ fn hosted_retrieval() -> Option<plakous::model::HostedRetrievalTable> {
 fn review_deadline() -> Option<u64> {
     NativeSubscriptions::notice(NativeProvider::Claude)
         .ok()
-        .map(plakous::subscriptions::CompatibilityNotice::expires_at)
+        .map(plakous::subscriptions::CompatibilityNotice::review_due_at)
 }

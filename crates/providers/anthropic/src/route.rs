@@ -857,8 +857,7 @@ pub(crate) enum AnthropicResolutionTrust {
         revision: &'static str,
         reviewed_at: plakous_model::Timestamp,
     },
-    /// A subscription compatibility profile, current from its review until
-    /// its exclusive expiry.
+    /// A reviewed subscription admission; the review date is advisory.
     #[allow(
         dead_code,
         reason = "constructed only by the native-auth Claude OAuth target"
@@ -866,7 +865,6 @@ pub(crate) enum AnthropicResolutionTrust {
     ReviewedSubscriptionAdmission {
         revision: &'static str,
         reviewed_at: plakous_model::Timestamp,
-        expires_at: plakous_model::Timestamp,
     },
 }
 
@@ -1010,22 +1008,11 @@ impl ResolvedAnthropicMessages {
 
     pub(crate) fn ensure_current_admission(
         &self,
-        now: plakous_model::Timestamp,
+        _now: plakous_model::Timestamp,
     ) -> Result<(), AnthropicError> {
         match self.resolution_trust {
-            AnthropicResolutionTrust::ReviewedApiAdmission { .. } => Ok(()),
-            AnthropicResolutionTrust::ReviewedSubscriptionAdmission {
-                reviewed_at,
-                expires_at,
-                ..
-            } if reviewed_at <= now && now < expires_at => Ok(()),
-            AnthropicResolutionTrust::ReviewedSubscriptionAdmission { .. } => {
-                Err(AnthropicError::new(
-                    AnthropicErrorKind::InvalidConfiguration,
-                    AnthropicErrorPhase::Prepare,
-                    "Anthropic reviewed admission is expired or not yet valid",
-                ))
-            }
+            AnthropicResolutionTrust::ReviewedApiAdmission { .. }
+            | AnthropicResolutionTrust::ReviewedSubscriptionAdmission { .. } => Ok(()),
             AnthropicResolutionTrust::CallerAuthored => Err(AnthropicError::new(
                 AnthropicErrorKind::InvalidConfiguration,
                 AnthropicErrorPhase::Prepare,

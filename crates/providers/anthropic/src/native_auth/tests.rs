@@ -1,4 +1,5 @@
 use super::*;
+use crate::oauth::{CLAUDE_OAUTH_REVIEW_DUE_AT_UNIX, CLAUDE_OAUTH_REVIEWED_AT_UNIX};
 use plakous_auth::CredentialRecord;
 
 #[tokio::test]
@@ -198,9 +199,9 @@ fn write_retired(path: PathBuf, payload: Vec<u8>) -> PrivateCredentialStore {
 }
 
 #[test]
-fn acceptance_binds_the_contract_and_expires_ninety_days_after_review() {
+fn acceptance_binds_the_contract_without_a_calendar_fence() {
     assert_eq!(
-        CLAUDE_OAUTH_EXPIRES_AT_UNIX,
+        CLAUDE_OAUTH_REVIEW_DUE_AT_UNIX,
         CLAUDE_OAUTH_REVIEWED_AT_UNIX + 90 * 86_400
     );
     let before_review = ClaudeCompatibilityAcceptance::accept_exact(
@@ -212,17 +213,11 @@ fn acceptance_binds_the_contract_and_expires_ninety_days_after_review() {
     )
     .unwrap();
     assert!(validate_acceptance(&before_review, CLAUDE_OAUTH_REVIEWED_AT_UNIX).is_ok());
-    assert!(validate_acceptance(&before_review, CLAUDE_OAUTH_EXPIRES_AT_UNIX - 1).is_ok());
-    for now in [
-        CLAUDE_OAUTH_REVIEWED_AT_UNIX - 1,
-        CLAUDE_OAUTH_EXPIRES_AT_UNIX,
-        CLAUDE_OAUTH_REVIEWED_AT_UNIX - 2,
-    ] {
-        assert!(matches!(
-            validate_acceptance(&before_review, now),
-            Err(ClaudeNativeAuthError::CompatibilityInactive)
-        ));
-    }
+    assert!(validate_acceptance(&before_review, CLAUDE_OAUTH_REVIEW_DUE_AT_UNIX + 1).is_ok());
+    assert!(matches!(
+        validate_acceptance(&before_review, CLAUDE_OAUTH_REVIEWED_AT_UNIX - 2),
+        Err(ClaudeNativeAuthError::CompatibilityInactive)
+    ));
 }
 
 #[test]

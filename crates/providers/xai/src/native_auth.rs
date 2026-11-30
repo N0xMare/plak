@@ -60,7 +60,6 @@ use std::fmt;
 use std::future::Future;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -302,7 +301,7 @@ const CATALOG_PATH: &str = crate::responses_dialect::SUPERGROK_MODELS_PATH;
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const USER_AGENT: &str = concat!("plak/", env!("CARGO_PKG_VERSION"));
 const COMPATIBILITY_REVIEWED_UNIX: u64 = XAI_PROFILE.reviewed_at_unix;
-const COMPATIBILITY_EXPIRES_UNIX: u64 = XAI_PROFILE.expires_at_unix;
+const COMPATIBILITY_REVIEW_DUE_UNIX: u64 = XAI_PROFILE.review_due_at_unix;
 const COMPATIBILITY_KILLED: bool = XAI_PROFILE.killed;
 #[cfg(not(test))]
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -409,7 +408,6 @@ struct ManagerCore {
     catalog_observer: Option<Arc<dyn plakous_http::ExchangeObserver>>,
     acceptance: XaiCompatibilityAcceptance,
     endpoints: AuthEndpoints,
-    compatibility_expires_unix: AtomicU64,
     jwks: JwksCache<Jwk>,
     refresh_flight: AsyncMutex<()>,
     catalog: Mutex<Option<CatalogReceiptCore>>,
@@ -865,43 +863,16 @@ fn retired_or_quarantined(error: XaiNativeAuthError) -> BuildRequestFailure<XaiN
     }
 }
 
-#[cfg(test)]
-fn ensure_compatibility(now: u64) -> Result<(), XaiNativeAuthError> {
-    ensure_compatibility_state(now, COMPATIBILITY_KILLED)
-}
-
-#[cfg(test)]
-fn ensure_compatibility_state(now: u64, killed: bool) -> Result<(), XaiNativeAuthError> {
-    if killed || now >= COMPATIBILITY_EXPIRES_UNIX {
-        Err(XaiNativeAuthError::CompatibilityInactive)
-    } else {
-        Ok(())
-    }
-}
-
 fn validate_acceptance(
     acceptance: &XaiCompatibilityAcceptance,
     now: u64,
 ) -> Result<(), XaiNativeAuthError> {
-    validate_acceptance_until(acceptance, now, COMPATIBILITY_EXPIRES_UNIX)
-}
-
-fn validate_acceptance_until(
-    acceptance: &XaiCompatibilityAcceptance,
-    now: u64,
-    expires_unix: u64,
-) -> Result<(), XaiNativeAuthError> {
-    // Preserve distinct dialect errors: acceptance from the future vs
-    // kill/expiry/clock before the review. Consent binds the contract
-    // revisions, so an acceptance made before the review stays current.
     if acceptance.accepted_at > now {
         return Err(XaiNativeAuthError::CompatibilityNotAccepted);
     }
-    if XAI_PROFILE.killed || now < COMPATIBILITY_REVIEWED_UNIX || now >= expires_unix {
+    if XAI_PROFILE.killed {
         return Err(XaiNativeAuthError::CompatibilityInactive);
     }
-    // Matches CompatibilityProfilePins::is_acceptance_current_until with
-    // error-class split retained for dialect callers.
     Ok(())
 }
 
@@ -919,55 +890,10 @@ fn map_oauth_workflow_error(error: OAuthWorkflowError) -> XaiNativeAuthError {
 }
 
 fn system_unix_seconds() -> Result<u64, XaiNativeAuthError> {
-    system_unix_elapsed().map(|value| value.as_secs())
-}
-
-/// The clock the Grok compatibility profile, its credentials and its catalog
-/// receipts are checked against.
-///
-/// Supported builds read the system clock. Offline tests and `test-clock`
-/// builds read a clock that starts one minute after the compiled review and
-/// advances with elapsed monotonic time, so they never change with the
-/// calendar (spec 05 sec. 2).
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct SubscriptionClock;
-
-impl plakous_model::Clock for SubscriptionClock {
-    fn now(&self) -> Timestamp {
-        system_unix_elapsed()
-            .ok()
-            .and_then(|elapsed| Timestamp::new(elapsed.as_secs(), elapsed.subsec_nanos()).ok())
-            .unwrap_or_else(|| plakous_model::Clock::now(&plakous_model::SystemClock))
-    }
-}
-
-fn system_unix_elapsed() -> Result<Duration, XaiNativeAuthError> {
-    subscription_time::now()
+    std::time::SystemTime::now()
         .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
         .map_err(|_| XaiNativeAuthError::CompatibilityInactive)
-}
-
-/// Supported builds: the system clock.
-#[cfg(not(any(test, feature = "test-clock")))]
-mod subscription_time {
-    pub(super) fn now() -> std::time::SystemTime {
-        std::time::SystemTime::now()
-    }
-}
-
-/// Offline tests and `test-clock` builds: one minute after the compiled
-/// review, advancing with elapsed monotonic time.
-#[cfg(any(test, feature = "test-clock"))]
-mod subscription_time {
-    use std::sync::OnceLock;
-    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-
-    pub(super) fn now() -> SystemTime {
-        static START: OnceLock<Instant> = OnceLock::new();
-        UNIX_EPOCH
-            + Duration::from_secs(super::COMPATIBILITY_REVIEWED_UNIX + 60)
-            + START.get_or_init(Instant::now).elapsed()
-    }
 }
 
 #[cfg(test)]

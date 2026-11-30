@@ -1,8 +1,10 @@
 //! Product host configuration over the selected offline transport.
 
+use plakous::subscriptions::NativeProvider;
+
 use super::{
-    Arc, AtomicBool, BoundaryController, CrashBoundary, NativeProvider, OfflineSelection, Path,
-    PathBuf, ReasoningEffort, RootTools, SELECTOR, attach_product_children, prepare_scripted_tree,
+    Arc, AtomicBool, BoundaryController, CrashBoundary, OfflineSelection, Path, PathBuf,
+    ReasoningEffort, RootTools, SELECTOR, attach_product_children, prepare_scripted_tree,
     product_agent, product_child_binding, product_config, product_host, product_paths,
     product_sessions, profile_ready_catalog, provider_release, scripted_artifact_runtime_binding,
     scripted_code_mode_runtime_binding_with_extensions, scripted_compaction_runtime_binding,

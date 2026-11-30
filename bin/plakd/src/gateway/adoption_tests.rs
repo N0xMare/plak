@@ -112,8 +112,7 @@ mod equal_binding {
         let gateway_state = super::super::tests::state_for(&paths);
         let state = gateway_state.config.state_root.clone();
         for provider in [NativeProvider::Codex, NativeProvider::Xai] {
-            let notice = NativeSubscriptions::notice(provider).unwrap();
-            seed(&state, provider, None, notice.reviewed_at() + 3_600);
+            seed(&state, provider, None, 4_000_000_000);
         }
 
         let body = call::encode(&FactsRequest {

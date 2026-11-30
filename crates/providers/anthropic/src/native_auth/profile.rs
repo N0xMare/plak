@@ -1,12 +1,14 @@
 //! The compiled compatibility profile, its acceptance and subscription status.
 
 use super::{
-    CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID, CLAUDE_OAUTH_EXPIRES_AT_UNIX,
-    CLAUDE_OAUTH_KILL_SWITCH_REVISION, CLAUDE_OAUTH_NOTICE_REVISION, CLAUDE_OAUTH_REVIEWED_AT_UNIX,
-    CLAUDE_OAUTH_SOURCE_REVISION, ClaudeNativeAuthError, CredentialGeneration, CredentialSlotId,
-    CredentialStatus, OfflineCredentialLifecycle, PathBuf, PrivateCredentialStore,
-    PrivateStoreError, Timestamp, auth_profile_id, fmt, validate_current_ready_record,
+    CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID, CLAUDE_OAUTH_KILL_SWITCH_REVISION,
+    CLAUDE_OAUTH_NOTICE_REVISION, CLAUDE_OAUTH_SOURCE_REVISION, ClaudeNativeAuthError,
+    CredentialGeneration, CredentialSlotId, CredentialStatus, OfflineCredentialLifecycle, PathBuf,
+    PrivateCredentialStore, PrivateStoreError, Timestamp, auth_profile_id, fmt,
+    validate_current_ready_record,
 };
+
+use crate::oauth::{CLAUDE_OAUTH_REVIEW_DUE_AT_UNIX, CLAUDE_OAUTH_REVIEWED_AT_UNIX};
 
 /// Credential-free immutable facts for the built-in Claude OAuth integration.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -37,10 +39,10 @@ impl ClaudeSubscriptionIntegrationProfile {
         CLAUDE_OAUTH_REVIEWED_AT_UNIX
     }
 
-    /// Returns the hard compatibility expiry.
+    /// Returns the advisory review due date in Unix seconds.
     #[must_use]
-    pub const fn expires_at(self) -> u64 {
-        CLAUDE_OAUTH_EXPIRES_AT_UNIX
+    pub const fn review_due_at(self) -> u64 {
+        CLAUDE_OAUTH_REVIEW_DUE_AT_UNIX
     }
 
     /// Returns the locally reviewable kill-switch revision.

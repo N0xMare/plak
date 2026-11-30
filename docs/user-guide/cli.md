@@ -211,13 +211,10 @@ unknown refresh outcome still requires credential recovery rather than replay.
 
 ### `plakd status [account]`
 
-Local credential readiness, with no provider request and no secrets. Both
-status forms warn within 14 days of a subscription profile's expiry, or after
-it, and note within 14 days of an API route's review-due date, or after it,
-naming the surface and UTC date even if that account is not configured. An
-expired subscription profile refuses its route; an API route past its review
-date keeps working. Install a newly reviewed build before expiry; the warning
-does not extend a route's lifetime. Bare `plakd status` groups every account:
+Local credential readiness, with no provider request and no secrets. Bare
+status warns within 14 days of a compiled provider review due date or when
+it is overdue, even for routes without configured accounts. The date does
+not disable the route. Bare `plakd status` groups every account:
 
 ```
 $ plakd status
@@ -235,13 +232,6 @@ PROVIDER            KIND     PROFILE   CREDENTIAL
 Anthropic API       API key  —         Missing
 OpenAI API          API key  —         Missing
 xAI API             API key  —         Missing
-
-Subscription compatibility profiles
-PROVIDER            REVIEW VALID UNTIL (UTC)
-Codex Subscription  …
-Grok Subscription   …
-Claude Subscription …
-An expired profile requires a newly reviewed build; logging in again does not renew it.
 
 OAuth credentials live in <XDG_STATE_HOME>/plak/subscriptions, outside the product home, so emptying it does not log you out. API keys live in <PLAK_HOME>/secrets.
 Local credential state only; no provider request was made.
@@ -489,13 +479,13 @@ correctly.
 The first time you use a subscription account -- `plakd login`, `plakd refresh`,
 `plakd logout <account>`, `plakd models` or `plakd run` -- and again when the notice
 revision or consent identity changes, plakd prints a notice on stderr and asks
-once. Renewing only a profile's review and expiry dates does not ask again:
+once. Renewing only a profile's review dates does not ask again:
 
 ```
 codex uses an experimental revision-pinned compatibility integration.
 profile: <profile id>
 reviewed: 2026-11-15 UTC
-expires: 2027-02-13T00:00:00Z; after that this build refuses codex until a newer build replaces the profile
+review due (advisory): 2027-02-13T00:00:00Z
 Continue? [y/N]
 ```
 
@@ -510,19 +500,17 @@ nothing.
 Consent binds the provider, profile id, primary and secondary source revisions,
 provenance and kill-switch revision, together with the notice revision. An
 existing valid acceptance survives a later review when those pins are unchanged:
-the stored `reviewed_at` and `expires_at` are not compared. The current compiled
-profile's active window and kill switch are still checked. If the notice
+the dates shown on the receipt are not compared. The current compiled
+profile's kill switch is still checked. If the notice
 revision or consent identity changes, reaccept it through, for example,
 `plakd models <account>`; reacceptance does not itself replace or refresh the
 existing login credentials.
 
-`plakd status` lists the UTC expiry of each compiled subscription compatibility
-profile. These dates govern this build's integration review, independently of
-credential expiry. Once a profile expires, obtain a build whose profile was
-renewed after native client protocol review and regression testing. Logging in
-again cannot renew a compiled profile. Maintainers must not extend dates without
-that review. OpenRouter's static dialect review provenance is separate from the
-fresh endpoint/model authority used for request admission.
+`plakd status` warns when a provider review is near or past due. The compiled
+review date does not disable any route, extend a credential, or renew catalog
+evidence. Check for a newly reviewed build; logging in again cannot change
+what was reviewed. OpenRouter's static dialect review provenance is separate
+from the fresh endpoint/model authority used for request admission.
 
 ## Running an agent
 
@@ -676,10 +664,10 @@ session.
 
 Local health checks. Everything is offline except one OpenRouter probe: when a
 key and a default model are both set, plakd probes catalog keys with discovery
-GETs only, never inference. Compiled provider reviews within 14 days of a
-subscription expiry or an API review-due date (or past it) produce local
-warnings naming the surface and UTC date. They count in the warning total;
-warnings alone do not change the exit code.
+GETs only, never inference. Reviews due within 14 days or overdue produce
+local warnings naming the route and UTC date. They count in the warning total
+but do not change the exit code. The JSON report includes the typed notices in
+`provider_reviews`.
 
 ```
 $ plakd doctor

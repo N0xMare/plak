@@ -137,6 +137,12 @@ impl Services {
     }
 
     #[cfg(test)]
+    pub(crate) fn with_test_clock(mut self, clock: Arc<dyn plakous::model::Clock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    #[cfg(test)]
     pub(crate) fn with_test_custody(mut self, custody: crate::gateway::HostCustody) -> Self {
         self.custody = Arc::new(OnceLock::from(custody));
         self

@@ -1,12 +1,13 @@
 //! The compiled compatibility profile, its acceptance and subscription status.
 
 use super::{
-    AccountBinding, COMPATIBILITY_EXPIRES_UNIX, COMPATIBILITY_KILLED, COMPATIBILITY_REVIEWED_UNIX,
-    CredentialGeneration, CredentialSlotId, CredentialStatus, OfflineCredentialLifecycle, PathBuf,
-    PrivateCredentialStore, PrivateStoreError, ReasoningEffort, Timestamp,
-    XAI_GROK_BUILD_SOURCE_REVISION, XAI_GROK_COMPATIBILITY_NOTICE_REVISION,
-    XAI_GROK_COMPATIBILITY_PROFILE, XAI_GROK_KILL_SWITCH_REVISION, XAI_OPENCODE_SOURCE_REVISION,
-    XaiNativeAuthError, auth_profile_id, fmt, grok_enrollment, refuse_retired_payload,
+    AccountBinding, COMPATIBILITY_KILLED, COMPATIBILITY_REVIEW_DUE_UNIX,
+    COMPATIBILITY_REVIEWED_UNIX, CredentialGeneration, CredentialSlotId, CredentialStatus,
+    OfflineCredentialLifecycle, PathBuf, PrivateCredentialStore, PrivateStoreError,
+    ReasoningEffort, Timestamp, XAI_GROK_BUILD_SOURCE_REVISION,
+    XAI_GROK_COMPATIBILITY_NOTICE_REVISION, XAI_GROK_COMPATIBILITY_PROFILE,
+    XAI_GROK_KILL_SWITCH_REVISION, XAI_OPENCODE_SOURCE_REVISION, XaiNativeAuthError,
+    auth_profile_id, fmt, grok_enrollment, refuse_retired_payload,
 };
 
 /// Provenance of the fixed compatibility facts.
@@ -52,10 +53,10 @@ impl XaiSubscriptionIntegrationProfile {
         COMPATIBILITY_REVIEWED_UNIX
     }
 
-    /// Returns the hard compatibility expiry.
+    /// Returns the advisory review due date in Unix seconds.
     #[must_use]
-    pub const fn expires_at(self) -> u64 {
-        COMPATIBILITY_EXPIRES_UNIX
+    pub const fn review_due_at(self) -> u64 {
+        COMPATIBILITY_REVIEW_DUE_UNIX
     }
 
     /// Returns the exact operator notice revision.
@@ -153,7 +154,7 @@ pub type XaiOfflineCredentialStatus = OfflineCredentialLifecycle;
 ///
 /// This handle owns no HTTP client, accepts no compatibility capability, and
 /// never exposes account, generation, access-token, or refresh-token data. It
-/// remains available after profile expiry or local kill-switch activation.
+/// remains available after local kill-switch activation.
 ///
 /// ```compile_fail
 /// # use plakous_xai::XaiOfflineSelectedSlot;

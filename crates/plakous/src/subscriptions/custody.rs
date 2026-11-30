@@ -173,7 +173,7 @@ impl SubscriptionCustodian {
                 CompatibilityStatus::Required => Consent::Required,
                 CompatibilityStatus::Inactive => Consent::Inactive,
             },
-            review_expires_at_unix_ms: Some(notice.expires_at.saturating_mul(1000)),
+            review_expires_at_unix_ms: None,
         })
     }
 

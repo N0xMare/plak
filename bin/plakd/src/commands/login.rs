@@ -100,8 +100,8 @@ fn read_exact_compatibility_response(
     .and_then(|()| {
         writeln!(
             stderr,
-            "expires: {}; after that this build refuses {account} until a newer build replaces the profile",
-            crate::presentation::format_unix_seconds(notice.expires_at)
+            "review due (advisory): {}",
+            crate::presentation::format_unix_seconds(notice.review_due_at)
         )
     })
     .and_then(|()| write!(stderr, "Continue? [y/N] "))
@@ -223,7 +223,7 @@ pub fn print_compatibility_notice(
         .and_then(|()| writeln!(output, "notice_revision={}", notice.notice_revision()))
         .and_then(|()| writeln!(output, "provenance={}", notice.provenance()))
         .and_then(|()| writeln!(output, "reviewed_at={}", notice.reviewed_at()))
-        .and_then(|()| writeln!(output, "expires_at={}", notice.expires_at()))
+        .and_then(|()| writeln!(output, "review_due_at={}", notice.review_due_at()))
         .and_then(|()| {
             writeln!(
                 output,

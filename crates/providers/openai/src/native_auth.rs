@@ -193,7 +193,7 @@ const RESPONSES_FAMILY_ID: &str = "responses-family";
 const RESPONSES_CANONICAL_PROJECTION_REVISION: &str = "responses-canonical-projection-v4";
 const RESPONSES_EXACT_WIRE_ACCOUNTING_REVISION: &str = "responses-exact-wire-accounting-v3";
 const PROFILE_REVIEWED_AT: u64 = CODEX_PROFILE.reviewed_at_unix;
-const PROFILE_EXPIRES_AT: u64 = CODEX_PROFILE.expires_at_unix;
+const PROFILE_REVIEW_DUE_AT: u64 = CODEX_PROFILE.review_due_at_unix;
 const PROFILE_KILLED: bool = CODEX_PROFILE.killed;
 const USER_AGENT: &str = concat!("plak/", env!("CARGO_PKG_VERSION"));
 /// Exact native-option namespace for Codex OAuth remote compact.

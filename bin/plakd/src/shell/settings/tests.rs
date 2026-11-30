@@ -1330,10 +1330,7 @@ fn an_unattached_empty_session_binds_the_profile_and_reattaches() {
     let paths = profile_paths(dir.path());
     let gateway_state = dir.path().join("gateway-state");
     let provider = plakous::subscriptions::NativeProvider::Codex;
-    let expiry = plakous::subscriptions::NativeSubscriptions::notice(provider)
-        .unwrap()
-        .expires_at();
-    crate::gateway::gateway_seed::seed(&gateway_state, provider, None, expiry);
+    crate::gateway::gateway_seed::seed(&gateway_state, provider, None, 4_000_000_000);
     let gateway = crate::gateway::test_service::GatewayFixture::start(&paths, &gateway_state);
     let session = SessionRecord::new(dir.path().to_path_buf());
     let (tx, rx, join) = crate::shell::host::spawn_shell_host(ShellHostConfig {
@@ -1615,10 +1612,7 @@ fn use_now_keeps_a_loadable_home_default() {
     std::fs::write(paths.config_file(), "[root]\nagent = \"kept-root\"\n").unwrap();
     let gateway_state = dir.path().join("gateway-state");
     let provider = plakous::subscriptions::NativeProvider::Codex;
-    let expiry = plakous::subscriptions::NativeSubscriptions::notice(provider)
-        .unwrap()
-        .expires_at();
-    crate::gateway::gateway_seed::seed(&gateway_state, provider, None, expiry);
+    crate::gateway::gateway_seed::seed(&gateway_state, provider, None, 4_000_000_000);
     let gateway = crate::gateway::test_service::GatewayFixture::start(&paths, &gateway_state);
     let session = SessionRecord::new(dir.path().to_path_buf());
     let (tx, rx, join) = crate::shell::host::spawn_shell_host(ShellHostConfig {

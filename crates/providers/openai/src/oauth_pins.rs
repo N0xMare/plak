@@ -45,7 +45,7 @@ pub(crate) const CODEX_PROFILE: CompatibilityProfilePins = CompatibilityProfileP
     notice_revision: "openai.codex.compat.notice.2026-07-31.r1",
     kill_switch_revision: "openai.codex.compat.kill.2026-07-31.r1",
     reviewed_at_unix: CODEX_REVIEWED_AT_UNIX,
-    expires_at_unix: CODEX_REVIEWED_AT_UNIX + SUBSCRIPTION_REVIEW_WINDOW_SECONDS,
+    review_due_at_unix: CODEX_REVIEWED_AT_UNIX + SUBSCRIPTION_REVIEW_WINDOW_SECONDS,
     killed: false,
 };
 
@@ -116,7 +116,7 @@ mod tests {
                 notice_revision: "openai.codex.compat.notice.2026-07-31.r1",
                 kill_switch_revision: "openai.codex.compat.kill.2026-07-31.r1",
                 reviewed_at_unix: CODEX_REVIEWED_AT_UNIX,
-                expires_at_unix: CODEX_REVIEWED_AT_UNIX + 90 * 86_400,
+                review_due_at_unix: CODEX_REVIEWED_AT_UNIX + 90 * 86_400,
                 killed: false,
             }
         );

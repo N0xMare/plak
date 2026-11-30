@@ -690,7 +690,7 @@ fn assert_profile_revision_rejections(accepted_at: Timestamp) {
 }
 
 #[test]
-fn profile_is_exact_expiring_and_truthfully_attributed() -> TestResult {
+fn profile_is_exact_and_truthfully_attributed() -> TestResult {
     let profile = XaiSubscriptionIntegrationProfile;
     assert_eq!(profile.id(), XAI_GROK_COMPATIBILITY_PROFILE);
     assert_eq!(profile.source_revision(), XAI_OPENCODE_SOURCE_REVISION);
@@ -703,7 +703,7 @@ fn profile_is_exact_expiring_and_truthfully_attributed() -> TestResult {
         XaiCompatibilityProvenance::PinnedCompatibility
     );
     assert_eq!(profile.reviewed_at(), COMPATIBILITY_REVIEWED_UNIX);
-    assert_eq!(profile.expires_at(), COMPATIBILITY_EXPIRES_UNIX);
+    assert_eq!(profile.review_due_at(), COMPATIBILITY_REVIEW_DUE_UNIX);
     assert_eq!(
         profile.notice_revision(),
         XAI_GROK_COMPATIBILITY_NOTICE_REVISION
@@ -739,19 +739,13 @@ fn profile_is_exact_expiring_and_truthfully_attributed() -> TestResult {
         validate_acceptance(&before_review, COMPATIBILITY_REVIEWED_UNIX - 2),
         Err(XaiNativeAuthError::CompatibilityNotAccepted)
     ));
-    assert!(matches!(
-        validate_acceptance(&before_review, COMPATIBILITY_REVIEWED_UNIX - 1),
-        Err(XaiNativeAuthError::CompatibilityInactive)
-    ));
+    assert!(validate_acceptance(&before_review, COMPATIBILITY_REVIEWED_UNIX - 1).is_ok());
     assert_eq!(
-        COMPATIBILITY_EXPIRES_UNIX,
+        COMPATIBILITY_REVIEW_DUE_UNIX,
         COMPATIBILITY_REVIEWED_UNIX + 90 * 86_400
     );
-    assert!(validate_acceptance(&before_review, COMPATIBILITY_EXPIRES_UNIX - 1).is_ok());
-    assert!(matches!(
-        validate_acceptance(&before_review, COMPATIBILITY_EXPIRES_UNIX),
-        Err(XaiNativeAuthError::CompatibilityInactive)
-    ));
+    assert!(validate_acceptance(&before_review, COMPATIBILITY_REVIEW_DUE_UNIX - 1).is_ok());
+    assert!(validate_acceptance(&before_review, COMPATIBILITY_REVIEW_DUE_UNIX + 1).is_ok());
     let pkce = PkceS256::generate()?;
     let callback = CallbackBinding::generate()?;
     let url = authorization_url(
@@ -780,15 +774,6 @@ fn profile_is_exact_expiring_and_truthfully_attributed() -> TestResult {
         XaiCompatibilityProvenance::PinnedCompatibility,
         XaiCompatibilityProvenance::PinnedCompatibility
     );
-    assert!(ensure_compatibility(COMPATIBILITY_EXPIRES_UNIX - 1).is_ok());
-    assert!(matches!(
-        ensure_compatibility(COMPATIBILITY_EXPIRES_UNIX),
-        Err(XaiNativeAuthError::CompatibilityInactive)
-    ));
-    assert!(matches!(
-        ensure_compatibility_state(COMPATIBILITY_REVIEWED_UNIX, true),
-        Err(XaiNativeAuthError::CompatibilityInactive)
-    ));
     Ok(())
 }
 
@@ -1611,49 +1596,6 @@ async fn successful_device_poll_at_deadline_never_validates_or_persists() -> Tes
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn device_completion_rechecks_profile_after_userinfo_before_persistence() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let peer = mock_peer().await?;
-    let manager = Arc::new(manager(&temp, &peer)?);
-    peer.responses
-        .send(response(&json!({
-            "device_code":"device-expiry", "user_code":"EXP-1234",
-            "verification_uri":"https://x.ai/device", "expires_in":60, "interval":1
-        })))
-        .await?;
-    let login = manager.begin_device_login().await?;
-    peer.responses
-        .send(response(&token_response(
-            "expiry-access",
-            "expiry-refresh",
-            &id_token("expiry-subject", None)?,
-        )))
-        .await?;
-    peer.responses.send(response(&jwks(TEST_KID))).await?;
-    let (userinfo, release_userinfo) = gated_response(&json!({"sub":"expiry-subject"}));
-    peer.responses.send(userinfo).await?;
-    let completion = tokio::spawn(async move { login.complete().await });
-    wait_until_request_count(&peer, 4).await?;
-    manager
-        .core
-        .compatibility_expires_unix
-        .store(system_unix_seconds()?, Ordering::Relaxed);
-    release_userinfo
-        .send(())
-        .map_err(|()| std::io::Error::other("userinfo gate receiver was lost"))?;
-    // A liveness bound only: generous, so load never trips it.
-    let result = tokio::time::timeout(Duration::from_secs(30), completion).await??;
-    assert!(matches!(
-        result,
-        Err(XaiNativeAuthError::CompatibilityInactive)
-    ));
-    assert!(manager.status()?.is_none());
-    peer.shutdown().await?;
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn browser_login_correlates_pkce_state_and_signed_nonce() -> TestResult {
     let _serial = AUTH_TEST_GATE.lock().await;
     let temp = tempdir()?;
@@ -1910,61 +1852,6 @@ async fn browser_callback_silent_after_fragment_is_bounded_by_one_deadline() -> 
     assert!(manager.status()?.is_none());
     assert!(peer.requests.lock().await.is_empty());
     drop(callback);
-    peer.shutdown().await?;
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn browser_completion_rechecks_profile_after_userinfo_before_persistence() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let peer = mock_peer().await?;
-    let manager = Arc::new(manager(&temp, &peer)?);
-    let login = manager.begin_browser_login().await?;
-    let port = login.listener.local_addr()?.port();
-    let parsed = Url::parse(login.authorization_url())?;
-    let pairs = parsed.query_pairs().collect::<BTreeMap<_, _>>();
-    let state = required(pairs.get("state"), "browser state")?.to_string();
-    let nonce = required(pairs.get("nonce"), "browser nonce")?.to_string();
-    peer.responses
-        .send(response(&token_response(
-            "browser-expiry-access",
-            "browser-expiry-refresh",
-            &id_token("browser-expiry-subject", Some(&nonce))?,
-        )))
-        .await?;
-    peer.responses.send(response(&jwks(TEST_KID))).await?;
-    let (userinfo, release_userinfo) = gated_response(&json!({"sub":"browser-expiry-subject"}));
-    peer.responses.send(userinfo).await?;
-
-    let completion = tokio::spawn(async move { login.complete().await });
-    let mut callback = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
-    callback
-        .write_all(
-            format!(
-                "GET /callback?code=browser-expiry-code&state={state} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
-            )
-            .as_bytes(),
-        )
-        .await?;
-    wait_until_request_count(&peer, 3).await?;
-    manager
-        .core
-        .compatibility_expires_unix
-        .store(system_unix_seconds()?, Ordering::Relaxed);
-    release_userinfo
-        .send(())
-        .map_err(|()| std::io::Error::other("userinfo gate receiver was lost"))?;
-    let mut callback_response = Vec::new();
-    callback.read_to_end(&mut callback_response).await?;
-    assert!(String::from_utf8_lossy(&callback_response).starts_with("HTTP/1.1 400"));
-    // A liveness bound only: generous, so load never trips it.
-    let result = tokio::time::timeout(Duration::from_secs(30), completion).await??;
-    assert!(matches!(
-        result,
-        Err(XaiNativeAuthError::CompatibilityInactive)
-    ));
-    assert!(manager.status()?.is_none());
     peer.shutdown().await?;
     Ok(())
 }
@@ -5389,35 +5276,7 @@ async fn cancelled_renewal_restores_the_claim_and_installs_nothing() -> TestResu
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn expired_profile_blocks_remote_revoke_but_local_logout_remains_available() -> TestResult {
-    let _serial = AUTH_TEST_GATE.lock().await;
-    let temp = tempdir()?;
-    let peer = mock_peer().await?;
-    let manager = manager(&temp, &peer)?;
-    install_stored(
-        &manager,
-        "expiry-subject",
-        "expiry-access",
-        "expiry-refresh",
-        system_unix_seconds()? + 3_600,
-    )?;
-    assert!(matches!(
-        manager.core.revoke_at(COMPATIBILITY_EXPIRES_UNIX).await,
-        Err(XaiNativeAuthError::CompatibilityInactive)
-    ));
-    assert!(peer.requests.lock().await.is_empty());
-    assert_eq!(manager.logout()?.get(), 2);
-    assert_eq!(
-        required(manager.status()?, "local expiry tombstone")?.status(),
-        CredentialStatus::Revoked
-    );
-    peer.shutdown().await?;
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn offline_explicit_slot_status_and_tombstone_ignore_expiry_and_kill_without_network()
--> TestResult {
+async fn offline_explicit_slot_status_and_tombstone_need_no_network() -> TestResult {
     let _serial = AUTH_TEST_GATE.lock().await;
     let temp = tempdir()?;
     let path = private_store(&temp)?;
@@ -5436,14 +5295,6 @@ async fn offline_explicit_slot_status_and_tombstone_ignore_expiry_and_kill_witho
     let offline =
         XaiOfflineSelectedSlot::open_explicit(path, CredentialSlotId::new("test-selected")?)?;
     assert_eq!(offline.status()?, XaiOfflineCredentialStatus::Ready);
-    assert!(matches!(
-        ensure_compatibility(COMPATIBILITY_EXPIRES_UNIX),
-        Err(XaiNativeAuthError::CompatibilityInactive)
-    ));
-    assert!(matches!(
-        ensure_compatibility_state(COMPATIBILITY_REVIEWED_UNIX, true),
-        Err(XaiNativeAuthError::CompatibilityInactive)
-    ));
     assert_eq!(offline.logout_local()?, XaiOfflineCredentialStatus::Revoked);
     assert_eq!(offline.status()?, XaiOfflineCredentialStatus::Revoked);
     assert!(!format!("{offline:?}").contains("offline-subject"));
@@ -8036,6 +7887,8 @@ mod retrieval;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn catalog_observation_never_observes_credential_exchange_bodies() -> TestResult {
+    use std::sync::atomic::Ordering;
+
     struct CatalogStarts(std::sync::atomic::AtomicUsize);
     impl plakous_http::ExchangeObserver for CatalogStarts {
         fn start(&self, _body: &[u8]) -> Option<Box<dyn plakous_http::ExchangeObservation>> {

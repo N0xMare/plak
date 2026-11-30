@@ -117,7 +117,7 @@ pub struct CompatibilityNotice {
     pub(super) notice_revision: &'static str,
     pub(super) provenance: &'static str,
     pub(super) reviewed_at: u64,
-    pub(super) expires_at: u64,
+    pub(super) review_due_at: u64,
     pub(super) kill_switch_revision: &'static str,
     pub(super) killed: bool,
 }
@@ -166,10 +166,10 @@ impl CompatibilityNotice {
         self.reviewed_at
     }
 
-    /// Returns the hard Unix expiry of this compatibility profile.
+    /// Returns the advisory review due date in Unix seconds.
     #[must_use]
-    pub const fn expires_at(self) -> u64 {
-        self.expires_at
+    pub const fn review_due_at(self) -> u64 {
+        self.review_due_at
     }
 
     /// Returns the local kill-switch revision.

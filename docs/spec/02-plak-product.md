@@ -2946,7 +2946,7 @@ version. There is no top-level prompt positional or terminal resume command.
 | `run [--account\|--provider <id>] [--account <kind>=<ref>]... [--model <id>] [--effort <level>] [--composition <sel>] [--protocol <wire>] [--session <uuid>] [--print-session-id] [--max-turns <1..100>] [--timeout <seconds>] [--leave-jobs-running] -- <prompt…>` | runs until idle, including continuation turns, bounded by `--max-turns` (default 25); each turn can be billable |
 | `agent [--account\|--provider <id>] [--account <kind>=<ref>]... [--model <id>] [--effort <level>] [--composition <sel>] [--protocol <wire>] [--session <uuid>]` | the long-lived JSONL host client |
 | `config show\|set <key> <value> [--scope user\|project]\|edit\|init\|trust\|untrust` | product configuration |
-| `doctor [--json] [--audit-runtime]` | local health diagnosis (§7.3), gateway status and compiled review warnings within 14 days of a subscription expiry or an API review-due date (§8.6); opt in to a full read-only runtime audit |
+| `doctor [--json] [--audit-runtime]` | local health diagnosis (§7.3), gateway status and advisory compiled provider review warnings (§8.6); opt in to a full read-only runtime audit |
 | `store backup <dir> [--stopped] [--budget-secs <secs>]` | read-only snapshot of the three current stores and a SHA-256 manifest (§2.5); retry `store_backup_busy` (exit 8), investigate `store_backup_destination` or `store_backup_source` (exit 1) |
 | `gateway init [--tcp <ip:port>]` | writes `<home>/gateway.toml` and creates `<home>/gateway/`; does not open the credential store. The file names no key directory |
 | `gateway serve` | foreground service; exclusive holder lock, then listeners |
@@ -3206,9 +3206,8 @@ completion names the account it was for. Credential, compatibility and storage
 failures are class 3. A model, effort or composition the provider refuses when
 `plakd run` resolves its turn is class 2, like a model absent from the catalog;
 catalog-contract, resolution-evidence, transport and internal failures stay
-class 1 on every command but `plakd login`, whose failures are all class 3. An inactive compiled compatibility profile names its
-review expiry date in UTC (or that it was withdrawn) and says that only a newer
-build repairs it.
+class 1 on every command but `plakd login`, whose failures are all class 3. An inactive compiled compatibility profile reports withdrawal when applicable
+and advises checking the system clock or using a newer build with an active profile.
 
 The facade reports an unsafe credential store without a location, so the
 product re-inspects it read-only, following no link, against the store rules
@@ -3361,10 +3360,8 @@ a process opens it or writes past that size; a process whose log another process
 already rotated follows the path to the new file. A diagnostics failure prints one line to stderr and the
 command continues.
 
-`plakd status` also prints the compiled subscription profile expiry timestamps
-in UTC and explains that an expired profile requires a newly reviewed build.
-Credential readiness is independent of this deadline; reauthentication does
-not extend a compiled compatibility review.
+`plakd status` reports advisory compiled provider review dates near or past due
+(§8.6). Credential readiness is independent of these dates.
 
 ## 4. The run loop
 
@@ -8630,8 +8627,7 @@ plakd owns subscription auth end to end. It mints the PKCE, holds the
 credential, and never hands a login to another tool; no other CLI is a runtime
 dependency. Every subscription manager and route is constructed from one
 immutable, revision-pinned integration profile that binds the endpoints, client
-id, redirect or grant, scopes, truthful client identity, dialect, and a
-compatibility expiry. Missing, expired, mismatched, or unreviewed profile
+id, redirect or grant, scopes, truthful client identity, and dialect. Missing, withdrawn, mismatched, or unreviewed profile
 evidence fails **before** credential use or network dispatch, and no
 caller-supplied endpoint, discovered client id, or copied token can promote a
 profile's provenance.
@@ -8901,24 +8897,12 @@ implying the grant is gone.
 
 ### 8.6 Status
 
-Both status forms and doctor write one line for each of the seven compiled
-surfaces within 14 days (inclusive) of its deadline or past it, naming the
-surface and exact UTC deadline. The surfaces fall into two classes:
-
-- Hard expiry, for the subscription profiles Codex OAuth, Grok OAuth and
-  Claude OAuth: `Warning: Codex OAuth review expires <UTC>; this build refuses
-  Codex after it. Install a newly reviewed build.`, and once it has passed,
-  `... review expired <UTC>; this build refuses Codex. ...`.
-- Review due, for the documented API surfaces OpenRouter Chat, xAI Platform
-  API, OpenAI Platform API and Anthropic API, which never refuse on the
-  calendar: `Note: OpenAI Platform API facts are due for review on <UTC>; the
-  route keeps working. A newer build carries re-reviewed facts.`, and `were
-  due` once it has passed.
-
-Both classes count toward doctor's warning total. Warnings are independent of
-configured accounts and credentials, require no network call, and neither
-extend an expiry nor admit an expired subscription route. Product command tests
-inject a fixed clock; warning boundary tests supply time explicitly.
+Human-readable status and doctor warn when a compiled provider review is near
+or past its due date, naming the route and the UTC date. Doctor counts them
+as warnings, not failures, and its JSON report returns typed provider review
+notices. A warning does not require an account, credential or provider request.
+Neither API nor OAuth routes refuse on the calendar review date; credentials
+and authenticated runtime evidence retain their independent validity checks.
 
 `plakd status` first prints any sessions needing
 operator attention for durably visible pending mail or wakes, by id, with the

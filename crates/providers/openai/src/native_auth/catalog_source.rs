@@ -12,9 +12,9 @@ use super::{
     FactSource, FeatureSupport, HeaderName, Instant, MAX_CATALOG_MODELS, MAX_MODEL_ID_BYTES,
     Method, ModelAdapterProfileId, ModelFamilyId, ModelId, NamespaceId, NativeCodexAuthError,
     OPENAI_CODEX_COMPATIBILITY_PROFILE_ID, OPENAI_CODEX_MODELS_PATH, OpenAiRoute,
-    PROFILE_EXPIRES_AT, RESPONSES_FAMILY_ID, ReasoningEffort, RefreshForce, ResolvedCatalog,
-    ResolvedModelDescriptor, RouteId, RuntimeModelAuthority, StatusCode, Support, Timestamp,
-    WitnessedDescriptor, bearer_headers, catalog_content_filter_guidance, catalog_enum_fingerprint,
+    RESPONSES_FAMILY_ID, ReasoningEffort, RefreshForce, ResolvedCatalog, ResolvedModelDescriptor,
+    RouteId, RuntimeModelAuthority, StatusCode, Support, Timestamp, WitnessedDescriptor,
+    bearer_headers, catalog_content_filter_guidance, catalog_enum_fingerprint,
     catalog_service_tiers, credential_selection_epoch, executable_codex_catalog_model,
     execute_catalog_bounded, parse_catalog_json, parse_stored,
     reference_client_envelope_context_contract, require_json_media_type, require_status,
@@ -211,10 +211,7 @@ impl CodexCatalogSource {
             || Ok(self.clock.now()),
             |renewal| renewal.observed_at(requested_at),
         )?;
-        let expiry_seconds = observed
-            .seconds()
-            .saturating_add(CATALOG_TTL_SECONDS)
-            .min(PROFILE_EXPIRES_AT);
+        let expiry_seconds = observed.seconds().saturating_add(CATALOG_TTL_SECONDS);
         let expires =
             Timestamp::new(expiry_seconds, 0).map_err(|_| NativeCodexAuthError::Catalog)?;
         if expires <= self.clock.now() {

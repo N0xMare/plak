@@ -187,7 +187,6 @@ fn native_picker_uses_cached_models_inside_the_host_runtime() {
         .build()
         .unwrap();
     let claude = NativeProvider::Claude;
-    let notice = NativeSubscriptions::notice(claude).unwrap();
     let clock = crate::commands::application::test_clock();
     {
         let (root, paths) = PlakPaths::isolated_test_home();
@@ -196,7 +195,7 @@ fn native_picker_uses_cached_models_inside_the_host_runtime() {
         std::fs::create_dir(&workspace).unwrap();
         let host_state = root.path().join("host-state");
         let credential_state = root.path().join("gateway-state");
-        crate::gateway::gateway_seed::seed(&credential_state, claude, None, notice.expires_at());
+        crate::gateway::gateway_seed::seed(&credential_state, claude, None, 4_000_000_000);
         let local = NativeSubscriptions::new(
             SubscriptionPaths::from_xdg_state_home(&credential_state).unwrap(),
         )

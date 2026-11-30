@@ -27,7 +27,7 @@ pub fn resolved_provider(
         dialect: route.protocol().as_str().to_owned(),
         adapter_revision: "binding-fixture-adapter".into(),
         catalog_observed_at: Timestamp::new(1, 0)?,
-        catalog_expires_at: Timestamp::new(u64::MAX / 4, 0)?,
+        catalog_expires_at: Some(Timestamp::new(u64::MAX / 4, 0)?),
         runtime_admission_witness: None,
         profile_revision: route.integration_profile().as_str().to_owned(),
         exact: None,

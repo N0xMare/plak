@@ -10,7 +10,7 @@
 pub const DAY_SECONDS: u64 = 86_400;
 
 /// Hard window of every subscription compatibility profile: a profile
-/// expires, exclusive, at 00:00Z this long after its review.
+/// is due for re-review this long after its review.
 pub const SUBSCRIPTION_REVIEW_WINDOW_SECONDS: u64 = 90 * DAY_SECONDS;
 
 /// Pure OAuth client, endpoint, and loopback pins for a subscription dialect.
@@ -171,7 +171,7 @@ pub(crate) const fn oidc_test_pins() -> SubscriptionOAuthPins {
 /// Pure compatibility-profile identity and lifecycle pins.
 ///
 /// Consent binds the contract revision (profile, source, notice and
-/// kill-switch revisions), never the review or expiry dates: a re-review that
+/// kill-switch revisions), never the review or review-due dates: a re-review that
 /// changes no contract keeps every earlier acceptance current.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CompatibilityProfilePins {
@@ -187,32 +187,17 @@ pub struct CompatibilityProfilePins {
     pub kill_switch_revision: &'static str,
     /// UTC review timestamp (Unix seconds).
     pub reviewed_at_unix: u64,
-    /// Hard compatibility expiry (Unix seconds, exclusive).
-    pub expires_at_unix: u64,
+    /// Advisory compatibility review due date (Unix seconds).
+    pub review_due_at_unix: u64,
     /// Compiled local kill-switch state.
     pub killed: bool,
 }
 
 impl CompatibilityProfilePins {
-    /// Returns whether the profile is active (not kill-switched, before hard expiry).
-    #[must_use]
-    pub const fn is_active(self, now_unix: u64) -> bool {
-        !self.killed && now_unix < self.expires_at_unix
-    }
-
-    /// Returns whether an acceptance is current against this profile at `now_unix`.
+    /// Returns whether an acceptance is current against this profile.
     ///
-    /// Fail-closed when killed, past hard expiry, when the clock reads before
-    /// the review, or when `accepted_at_unix` is in the future relative to
-    /// `now_unix`. An acceptance made before the review stays current.
-    #[must_use]
-    pub const fn is_acceptance_current(self, accepted_at_unix: u64, now_unix: u64) -> bool {
-        self.is_acceptance_current_at(accepted_at_unix, now_unix, self.killed)
-    }
-
-    /// Like [`Self::is_acceptance_current`] with an explicit kill-switch override.
-    ///
-    /// Dialects use this for test injection without mutating pin tables.
+    /// The review date is advisory. A withdrawn profile or an acceptance
+    /// from the future is not current.
     #[must_use]
     pub const fn is_acceptance_current_at(
         self,
@@ -220,27 +205,7 @@ impl CompatibilityProfilePins {
         now_unix: u64,
         killed: bool,
     ) -> bool {
-        !killed
-            && now_unix < self.expires_at_unix
-            && now_unix >= self.reviewed_at_unix
-            && accepted_at_unix <= now_unix
-    }
-
-    /// Returns whether an acceptance is current with an explicit hard expiry.
-    ///
-    /// Used when a manager may shorten the compiled expiry (test injection or
-    /// operator policy) without changing pin table values.
-    #[must_use]
-    pub const fn is_acceptance_current_until(
-        self,
-        accepted_at_unix: u64,
-        now_unix: u64,
-        expires_at_unix: u64,
-    ) -> bool {
-        !self.killed
-            && now_unix < expires_at_unix
-            && now_unix >= self.reviewed_at_unix
-            && accepted_at_unix <= now_unix
+        !self.killed && !killed && accepted_at_unix <= now_unix
     }
 }
 
@@ -261,45 +226,19 @@ mod tests {
             notice_revision: "test-notice-r1",
             kill_switch_revision: "test-kill-r1",
             reviewed_at_unix: 100,
-            expires_at_unix: 200,
+            review_due_at_unix: 200,
             killed: false,
         }
     }
 
     #[test]
-    fn profile_acceptance_current_checks_kill_expiry_clock_and_future() {
+    fn review_date_does_not_fence_consent_but_kill_and_future_acceptance_do() {
         let pins = profile_pins();
-        let now = pins.reviewed_at_unix + 1;
-        assert!(pins.is_active(now));
-        assert!(pins.is_acceptance_current(pins.reviewed_at_unix, now));
-        assert!(!pins.is_acceptance_current(now + 1, now));
-        assert!(!pins.is_acceptance_current(pins.reviewed_at_unix, pins.expires_at_unix));
-        assert!(!pins.is_acceptance_current_at(pins.reviewed_at_unix, now, true));
-        assert!(!pins.is_acceptance_current_until(
-            pins.reviewed_at_unix,
-            now,
-            now.saturating_sub(1).max(1)
-        ));
-        assert!(pins.is_acceptance_current_until(pins.reviewed_at_unix, now, pins.expires_at_unix));
-    }
-
-    #[test]
-    fn acceptance_made_before_the_review_stays_current() {
-        let pins = profile_pins();
-        let earlier = pins.reviewed_at_unix - 50;
-        let now = pins.reviewed_at_unix + 1;
-        assert!(pins.is_acceptance_current(earlier, now));
-        assert!(pins.is_acceptance_current_at(earlier, now, false));
-        assert!(pins.is_acceptance_current_until(earlier, now, pins.expires_at_unix));
-    }
-
-    #[test]
-    fn clock_before_the_review_is_not_current() {
-        let pins = profile_pins();
-        let now = pins.reviewed_at_unix - 1;
-        assert!(!pins.is_acceptance_current(now, now));
-        assert!(!pins.is_acceptance_current_at(now, now, false));
-        assert!(!pins.is_acceptance_current_until(now, now, pins.expires_at_unix));
+        let accepted_at = pins.reviewed_at_unix;
+        let now = pins.review_due_at_unix + 1;
+        assert!(pins.is_acceptance_current_at(accepted_at, now, false));
+        assert!(!pins.is_acceptance_current_at(now + 1, now, false));
+        assert!(!pins.is_acceptance_current_at(accepted_at, now, true));
     }
 
     #[test]

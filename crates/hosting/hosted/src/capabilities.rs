@@ -61,7 +61,7 @@ pub struct RouteCapability {
 }
 
 impl RouteCapability {
-    /// Compiled review-window deadline as Unix seconds, absent when the route
+    /// Advisory review due date as Unix seconds, absent when the route
     /// supplies no review deadline. Reading it neither refreshes nor admits it.
     #[must_use]
     pub fn review_deadline(&self) -> Option<u64> {

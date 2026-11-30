@@ -4297,9 +4297,8 @@ dispatch. The backend keys prompt caching on this header, not the body field.
 A missing, non-string, or header-invalid key is refused. This Plak-owned affinity
 does not borrow client identity: `originator=plak` and the truthful Plak user
 agent remain unchanged. Its compiled compatibility
-profile was reviewed on 2026-11-15 and expires at 2027-02-13T00:00:00Z, 90 days
-after the review (§7.1); a re-review that changes no contract keeps every
-earlier acceptance current (§7.2).
+profile carries an advisory review due date; a re-review that changes no
+contract keeps earlier acceptances current (§7.2).
 
 The 2026-11-17 sanitized authenticated capture with `client_version=0.169.0`
 also enrolls exact server-delivered `gpt-6.2-sol` and `gpt-6.2-astra` rows.
@@ -4319,11 +4318,7 @@ and `NativeSubscriptions` clock seams for offline fixtures; it is not a
 supported facade API. Consent, catalog, side requests and token time checks
 share that test clock. Refresh-lead fixtures advance from a fixed review
 epoch using monotonic elapsed time. Production constructors remain clock-free
-and use the system clock. The Grok and Claude native-auth managers read a
-crate-private subscription clock that their own `test-clock` features and unit
-tests, anchor at the compiled review (spec 05 §2). OpenAI and xAI Platform
-fixtures use each surface's own review window; the Anthropic API surface has no
-calendar expiry, so its hosted fixtures may use the system clock.
+and use the system clock.
 Authenticated catalog
 `use_responses_lite` evidence selects the request mode and binds its identity.
 No Codex request carries a top-level `instructions` string: instructions travel
@@ -4903,9 +4898,9 @@ expiry. The test-only `test-clock` feature permits a route clock shared by
 discovery, target construction, side retrieval and runtime revalidation.
 Offline fixtures use an instant after the review and test construction and
 revalidation long past the review-due date. Supported builds always use the
-system clock for subscription expiry and credential time checks.
+system clock for credential time checks.
 
-Compiled review-due and expiry metadata is available for local product warnings
+Compiled review-due metadata is available for local product warnings
 and maintainer packaging checks (chapters 02 and 06); it confers no credential
 or route authority.
 
@@ -5186,14 +5181,8 @@ The credential authority also binds the immutable URL/API profile used for
 catalog and inference. The built-in subscription routes use immutable
 revision-pinned provider-owned profiles. Codex and SuperGrok expose
 `PinnedCompatibility` provenance: observed compatibility, not provider
-authorization or endorsement. Claude's profile carries its exact source,
-review, expiry and notice revisions (§7.2). Every subscription profile has
-one hard window: it expires, exclusive, at 00:00Z exactly 90 days after its
-review date (`SUBSCRIPTION_REVIEW_WINDOW_SECONDS` in `plakous-auth`), and at
-or after that instant, or while the clock reads before the review date, the
-route refuses construction, refresh and every revalidation. The documented
-public API surfaces (OpenAI Platform, xAI Platform, Anthropic API, OpenRouter
-Chat) have no such window; their review-due dates only warn (§6).
+authorization or endorsement. Compiled provider reviews carry advisory due
+dates. These dates confer no authority over a credential or admission (§7.2).
 
 Credential custody is the seam between a route and whoever holds its
 credential (`plakous_auth::custody`). A route prepares its request and sends
@@ -5327,7 +5316,7 @@ refresh-detail copying and their exact semantic projections; the shared layer
 does not choose pins or failure reasons.
 The provider crates retain header multiplicity rules, request construction,
 signed-claim validation, account binding, token payload encodings, compatibility
-review checks and consent pins. Sharing scaffolding does not change their wire
+drift checks and consent pins. Sharing scaffolding does not change their wire
 bytes, stored credentials or compiled identities.
 
 JWT identity verification uses a process-wide `jsonwebtoken` provider. An
@@ -5344,7 +5333,7 @@ recovery markers, their locks and quarantine, and offline catalog persistence. L
 workflows call named state operations; the catalog codec performs no I/O.
 A cleared login-recovery marker binds the login to the consent generation of
 the acceptance receipt it was made under. A receipt that is no longer current
-(a changed contract revision, an expired or a killed profile) is reported as compatibility state
+(a changed contract revision or a withdrawn profile) is reported as compatibility state
 only: the login is still judged against the stored receipt's generation and
 is not quarantined. Explicitly accepting the current notice mints a new
 generation and, under the same compatibility lock, moves a cleared marker
@@ -5354,10 +5343,12 @@ mismatched or ambiguous marker is never moved and stays fail-closed.
 
 Consent binds the profile's contract revision: the tuple of profile id, source
 revision, secondary source revision, notice revision, provenance and kill-switch
-revision. The receipt (schema 2) still records the review and expiry dates the
+revision. The receipt (schema 2) still records the review and review-due dates the
 operator was shown, but they are informational and are not compared; an
-acceptance is current while the profile is active, the tuple matches and the
-acceptance time is not after the clock. Each provider applies the same law to
+acceptance is current when the profile is not withdrawn, the tuple matches and
+the acceptance time is not after the clock. Compiled review dates are advisory
+and do not fence login, refresh, catalog admission, or dispatch. Credential,
+login flow and authenticated catalog evidence still enforce their own expiry. Each provider applies the same law to
 the acceptance it is handed. Because no review date forces a new acceptance,
 each vertical's pin tests hash a canonical encoding of its consent-bearing
 OAuth facts (the shared OAuth pin table, or Claude's client id, origins, paths,
@@ -5379,12 +5370,8 @@ follows from that:
 - An inference wire fact (the Codex reference client version and catalog
   contract, the Claude costume and betas, the Grok client version) changes
   adapter or reference revisions only, never consent.
-- A review that changes only the review date changes nothing the operator sees:
-  the profile id, notice and receipt stay current. Installed builds that apply
-  this law read each other's receipts for one profile as current whatever their
-  review dates. An older build that still compares review dates (0.0.2) asks
-  once to accept the notice for a receipt a newer build wrote, and the receipt
-  it then writes stays current for the newer builds.
+- A review that changes only the dates does not ask the operator to reaccept:
+  the profile id, notice revision and acceptance receipt stay current.
 
 `NativeSubscriptions::status` reports a provider without storage as signed out
 without creating anything. Once the layout exists it takes the provider's
@@ -5421,7 +5408,7 @@ supply only pins, key shapes and error mapping.
 
 | Vertical | Grant | Pins |
 | --- | --- | --- |
-| Codex (ChatGPT) | Authorization code + PKCE S256 against `https://auth.openai.com`, client id `app_EMoamEEZ73f0CkXaXp7hrann`, scopes `openid profile email offline_access api.connectors.read api.connectors.invoke` | Loopback on the first free of ports 1455 and 1457, redirect `http://localhost:<port>/auth/callback`. Token exchange verifies the RS256 `id_token` against JWKS and cross-checks `sub` against `/oauth/userinfo`. Remote revoke exists. Authenticated catalog evidence lasts 6 h from its observation and never past the profile expiry, independent of the access token; runtime authority is separately bounded by the access expiry less the 5-minute refresh skew, and a running model renews its receipt inside the catalog window (§7.4). Each login stores a random login selection epoch in the private credential payload that refresh preserves |
+| Codex (ChatGPT) | Authorization code + PKCE S256 against `https://auth.openai.com`, client id `app_EMoamEEZ73f0CkXaXp7hrann`, scopes `openid profile email offline_access api.connectors.read api.connectors.invoke` | Loopback on the first free of ports 1455 and 1457, redirect `http://localhost:<port>/auth/callback`. Token exchange verifies the RS256 `id_token` against JWKS and cross-checks `sub` against `/oauth/userinfo`. Remote revoke exists. Authenticated catalog evidence lasts 6 h from its observation, independent of the access token; runtime authority is separately bounded by the access expiry less the 5-minute refresh skew, and a running model renews its receipt inside the catalog window (§7.4). Each login stores a random login selection epoch in the private credential payload that refresh preserves |
 | SuperGrok (xAI) | Authorization code + PKCE S256 + OIDC nonce against `https://auth.x.ai`, client id `b1a00492-073a-47ea-816f-4c329264a828`, scopes `openid profile email offline_access grok-cli:access api:access` | Paste-completed in both local and remote modes; no loopback socket is ever bound. Remote revoke exists. Authenticated catalog evidence lasts 6 h. Every revalidation (each model operation's preparation and dispatch check, compaction, the next turn) refreshes the access token when it is inside the 5-minute lead, and a running model renews its receipt after any refresh of the shared store (§7.4). A still-current catalog receipt is not a session-ending event |
 | Claude (Max) | Authorization code + PKCE S256 at `https://claude.com/cai/oauth/authorize`, client id `9d1c250a-e61b-44d9-88ed-5944d1962f5e`, redirect `https://platform.claude.com/oauth/code/callback` | Always paste-completed; no loopback listener at all. **No remote revoke exists**; logout retires the local credential only |
 
@@ -5458,10 +5445,8 @@ redirect and truthful `referrer=plak`; the current official OIDC discovery
 still advertises all six and the pinned endpoints. An isolated expired-token
 refresh sends the same `client_id`, `grant_type=refresh_token` and
 `refresh_token` form to the token endpoint; no extra scopes are requested.
-The same 2026-11-15 verification renews the existing subscription profile's
-review to 2026-11-15 and expiry to 2027-02-13T00:00:00Z. Only its review clock
-changes: the six consent scopes, client, redirects, endpoints, profile id,
-notice and kill-switch revisions remain unchanged; the new cloud scopes are
+The profile review dates do not change the consent scopes, client, redirects,
+endpoints, profile id, notice or kill-switch revisions. The cloud scopes are
 not adopted. Existing acceptance and credentials remain current.
 
 The release artifact is
@@ -5492,7 +5477,6 @@ These identify the inference review, not a new context-envelope certificate.
 Primary sources are the [official release](https://github.com/anthropics/claude-code/releases/tag/v2.1.325),
 [npm package metadata](https://registry.npmjs.org/@anthropic-ai/claude-code/2.1.325)
 and its exact-version `@anthropic-ai/claude-code-linux-x64` dependency.
-The review expires 2027-02-13T00:00:00Z.
 
 The [official model configuration guide](https://code.claude.com/docs/en/model-config)
 describes Fable 5.2 selection on Pro, Max, Ultra, Team and Enterprise plans;
@@ -5555,12 +5539,11 @@ before dispatch; it never invents a session identity. Offline placeholder
 successor measurements retain the source session affinity for this purpose,
 without attaching the source response's family artifact to changed history.
 API-key Anthropic and OpenRouter semantics are unchanged.
-An enrolled Claude OAuth target carries its pinned source revision, review time,
-and exclusive expiry as reviewed subscription admission through preparation and
-every physical dispatch. It is not a caller-authored target. Retry
-revalidation uses that same review window and the current selected credential
-authority; a missing or expired admission refuses the second dispatch before
-reserving its inference permit. The selected credential authority is checked
+An enrolled Claude OAuth target carries its pinned source revision and review
+time as reviewed subscription admission through preparation and every physical
+dispatch. It is not a caller-authored target. Retry revalidation checks the
+reviewed admission and current selected credential authority before reserving
+its inference permit. The compiled facts carry no calendar expiry. The selected credential authority is checked
 after the reservation and before dispatch, when credential material is
 available; a failed check abandons that permit without authorizing it.
 An Anthropic API-key target instead carries reviewed API admission: its
@@ -5777,8 +5760,7 @@ advances credential generation without changing session identity; live authority
 rejects generation rollback and retains its resolution-time admission observation
 floor. Revalidation checks use the maximum of that floor and the caller's time,
 so an older concurrent clock sample does not turn call ordering into authority.
-Admission expiry still refuses dispatch. The
-next dispatch emits `Claude login renewed; continuing on the same account`.
+The next dispatch emits `Claude login renewed; continuing on the same account`.
 Model resolution refreshes through the existing credential manager and hydrates missing
 UUID metadata under a Ready lease, then persists it using generation CAS. A stale
 writer cannot replace a concurrent login or refresh. Missing or invalid profile

@@ -11,5 +11,5 @@ USAGE:
   Bare `xai` is ambiguous and refused; use grok or xai-api.
   All verticals also accept /<name>, such as claude/work or openai/work.
 
-  Warns within 14 days of a subscription profile's expiry, or after it, and notes
-  when documented API facts are within 14 days of their review-due date, or past it.
+  Warns when a provider review is due within 14 days or is overdue. The review
+  date does not disable the route.

@@ -101,10 +101,7 @@ impl NativeSubscriptions {
         let paths = self.state.clone();
         if !run_blocking(move || paths.layout_exists()).await?? {
             return Ok(NativeSubscriptionStatus {
-                compatibility: SubscriptionState::absent_compatibility(
-                    Self::notice(provider)?,
-                    self.state.now()?,
-                ),
+                compatibility: SubscriptionState::absent_compatibility(Self::notice(provider)?),
                 credential: NativeAuthStatus::SignedOut,
             });
         }
@@ -134,10 +131,9 @@ impl NativeSubscriptions {
         }
         let paths = self.state.clone();
         if !run_blocking(move || paths.layout_exists()).await?? {
-            return Ok(SubscriptionState::absent_compatibility(
-                Self::notice(provider)?,
-                self.state.now()?,
-            ));
+            return Ok(SubscriptionState::absent_compatibility(Self::notice(
+                provider,
+            )?));
         }
         let lock = self.acquire_compatibility_lock(provider).await?;
         let compatibility = self.compatibility_status_unlocked(provider).await?;

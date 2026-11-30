@@ -410,27 +410,20 @@ pub(crate) fn profile_date(seconds: u64) -> String {
         .map_or_else(|| seconds.to_string(), |at| at.date().to_string())
 }
 
-/// The compiled compatibility profile is no longer active: say until when it
-/// was reviewed and that only a newer build repairs it.
+/// Keep profile withdrawal distinct from invalid clock or consent timing.
 pub(crate) fn profile_inactive_failure(account: Option<NativeProvider>) -> CliFailure {
     let detail = account.map_or_else(String::new, |provider| {
-        let Ok(notice) = plakous::subscriptions::NativeSubscriptions::notice(provider) else {
-            return String::new();
-        };
-        if notice.is_killed() {
-            format!(" ({} profile withdrawn)", cli_provider_name(provider))
-        } else {
-            format!(
-                " ({} profile review expired {} UTC)",
-                cli_provider_name(provider),
-                profile_date(notice.expires_at())
-            )
+        match plakous::subscriptions::NativeSubscriptions::notice(provider) {
+            Ok(notice) if notice.is_killed() => {
+                format!(" ({} profile withdrawn)", cli_provider_name(provider))
+            }
+            _ => format!(" ({})", cli_provider_name(provider)),
         }
     });
     CliFailure::classified(
         CliFailureKind::Auth,
         format!(
-            "native compatibility profile compiled into this build is inactive{detail}; build a newer plakd whose profile was reviewed again (`plakd status` lists the dates); logging in again cannot renew it"
+            "native compatibility profile compiled into this build is inactive{detail}; check the system clock, or build a newer plakd with an active profile"
         ),
     )
 }

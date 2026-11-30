@@ -27,7 +27,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use plakous::agent::ReasoningEffort;
-use plakous::subscriptions::NativeProvider;
 use plakous_offline_crash_harness::protocol::CrashBoundary;
 use plakous_offline_crash_harness::script::ScriptPlan;
 use plakous_offline_crash_harness::{
@@ -53,19 +52,6 @@ pub(crate) mod soak_stamp;
 
 fn soak_enqueue() -> bool {
     requested() && std::env::var_os("PLAK_TEST_SOAK_ENQUEUE").is_some_and(|value| value == "1")
-}
-
-pub(crate) fn gateway_review_clock(
-    subscriptions: plakous::subscriptions::NativeSubscriptions,
-    provider: NativeProvider,
-) -> plakous::subscriptions::NativeSubscriptions {
-    if std::env::var("PLAK_TEST_GATEWAY_REVIEW_CLOCK").as_deref() == Ok("1")
-        && let Ok(notice) = plakous::subscriptions::NativeSubscriptions::notice(provider)
-        && let Ok(at) = plakous::model::Timestamp::new(notice.reviewed_at() + 60, 0)
-    {
-        return subscriptions.with_clock(Arc::new(plakous::model::FixedClock::new(at)));
-    }
-    subscriptions
 }
 
 pub(crate) fn gateway_loopback_anthropic<S: plakous::gateway::server::GatewayService>(

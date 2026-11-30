@@ -188,8 +188,7 @@ mod codex_login {
         subscriptions: &NativeSubscriptions,
     ) -> LocalCustody {
         let provider = NativeProvider::Codex;
-        let subscriptions =
-            crate::test_hooks::gateway_review_clock(subscriptions.clone(), provider);
+        let subscriptions = subscriptions.clone();
         let current = SubscriptionCustodian::new(subscriptions, provider);
         let v1 = current.for_gateway_v1();
         custody.with_kind_versions(
@@ -217,8 +216,7 @@ mod claude_login {
         subscriptions: &NativeSubscriptions,
     ) -> LocalCustody {
         let provider = NativeProvider::Claude;
-        let subscriptions =
-            crate::test_hooks::gateway_review_clock(subscriptions.clone(), provider);
+        let subscriptions = subscriptions.clone();
         custody.with_kind(
             "claude",
             Arc::new(SubscriptionCustodian::new(subscriptions, provider)),
@@ -243,8 +241,7 @@ mod grok_login {
         subscriptions: &NativeSubscriptions,
     ) -> LocalCustody {
         let provider = NativeProvider::Xai;
-        let subscriptions =
-            crate::test_hooks::gateway_review_clock(subscriptions.clone(), provider);
+        let subscriptions = subscriptions.clone();
         let current = SubscriptionCustodian::new(subscriptions, provider);
         let v1 = current.for_gateway_v1();
         custody.with_kind_versions(

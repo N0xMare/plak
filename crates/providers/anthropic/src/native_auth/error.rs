@@ -12,7 +12,7 @@ pub enum ClaudeNativeAuthError {
     /// The caller did not explicitly accept the exact pinned revision.
     #[error("the exact Claude OAuth compatibility profile was not accepted")]
     CompatibilityNotAccepted,
-    /// The pinned compatibility profile expired or was killed in code.
+    /// The pinned compatibility profile is inactive or the clock is invalid.
     #[error("the pinned Claude OAuth compatibility profile is inactive")]
     CompatibilityInactive,
     /// The selected slot has no credential.

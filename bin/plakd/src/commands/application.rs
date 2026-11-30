@@ -54,7 +54,7 @@ pub struct CliNotice {
     pub profile_id: &'static str,
     pub notice_revision: &'static str,
     pub reviewed_at: u64,
-    pub expires_at: u64,
+    pub review_due_at: u64,
 }
 
 /// A displayed challenge and the exact opaque authorization it came from.
@@ -476,8 +476,16 @@ impl PlakousApplication {
 
     #[cfg(test)]
     pub(crate) fn for_test_accounts(state_home: PathBuf) -> CliResult<Self> {
+        Self::for_test_accounts_with_clock(state_home, test_clock())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test_accounts_with_clock(
+        state_home: PathBuf,
+        clock: Arc<dyn plakous::model::Clock>,
+    ) -> CliResult<Self> {
         let mut application = Self::for_accounts(state_home, crate::gateway::HostCustody::Local)?;
-        application.subscriptions = application.subscriptions.with_clock(test_clock());
+        application.subscriptions = application.subscriptions.with_clock(clock);
         Ok(application)
     }
 
@@ -540,10 +548,7 @@ impl PlakousApplication {
         } else {
             self.subscriptions.clone()
         };
-        Ok(crate::test_hooks::gateway_review_clock(
-            subscriptions,
-            provider,
-        ))
+        Ok(subscriptions)
     }
 
     pub(super) fn refreshed_credential(
@@ -779,7 +784,7 @@ impl AccountOps for PlakousApplication {
             profile_id: notice.profile_id(),
             notice_revision: notice.notice_revision(),
             reviewed_at: notice.reviewed_at(),
-            expires_at: notice.expires_at(),
+            review_due_at: notice.review_due_at(),
         })
     }
 

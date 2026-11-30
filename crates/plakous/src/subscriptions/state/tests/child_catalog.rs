@@ -206,7 +206,7 @@ pub(in crate::subscriptions) fn seed_grok(paths: &SubscriptionPaths, subject: &s
         "scope": "openid profile email offline_access grok-cli:access api:access",
         "access_token": "opaque-seeded-grok-access",
         "refresh_token": "opaque-seeded-grok-refresh",
-        "expires_at": now + 3_600,
+        "expires_at": 4_000_000_000_u64,
         "selection_epoch": plakous_auth::generate_login_selection_epoch()?,
     }))?;
     store.initialize_selected(&plakous_auth::CredentialRecord::new(
@@ -293,7 +293,7 @@ pub(in crate::subscriptions) fn seed_claude(
         "scope": "user:inference",
         "access_token": access,
         "refresh_token": refresh,
-        "expires_at": now + 3_600,
+        "expires_at": 4_000_000_000_u64,
         "grant_binding": grant,
     }))?;
     store.initialize_selected(&plakous_auth::CredentialRecord::new(

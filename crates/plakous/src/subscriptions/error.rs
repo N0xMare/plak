@@ -33,7 +33,7 @@ pub enum NativeSubscriptionError {
     UnsupportedPlatform,
     /// Compatibility consent is missing or no longer matches exactly.
     AcceptanceRequired,
-    /// The pinned compatibility profile is expired, killed, or not yet valid.
+    /// The pinned compatibility profile is withdrawn.
     ProfileInactive,
     /// A private receipt was malformed, oversized, or internally inconsistent.
     InvalidReceipt,

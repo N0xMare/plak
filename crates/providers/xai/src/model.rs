@@ -703,7 +703,7 @@ mod shared_host_model {
                 config,
                 attempt_data,
                 descriptor,
-                clock: Arc::new(crate::native_auth::SubscriptionClock),
+                clock: Arc::new(plakous_model::SystemClock),
                 #[cfg(test)]
                 request_gate: None,
             })

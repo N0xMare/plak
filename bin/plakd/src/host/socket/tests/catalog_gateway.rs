@@ -213,8 +213,7 @@ fn start_gateway(
     inference: tokio::sync::mpsc::UnboundedSender<String>,
 ) -> (HostCustody, impl FnOnce()) {
     for (_, provider, _) in MODELS {
-        let notice = NativeSubscriptions::notice(provider).unwrap();
-        crate::gateway::gateway_seed::seed(gateway_state, provider, None, notice.expires_at());
+        crate::gateway::gateway_seed::seed(gateway_state, provider, None, 4_000_000_000);
     }
     let subscriptions =
         NativeSubscriptions::new(SubscriptionPaths::from_xdg_state_home(gateway_state).unwrap())

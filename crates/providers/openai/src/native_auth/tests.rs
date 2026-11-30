@@ -2283,11 +2283,41 @@ async fn resolved_evidence_fixture_with_access(
     CodexModelResolver,
     Timestamp,
 )> {
+    resolved_evidence_fixture_at(account, model_ids, access_expires_at, None).await
+}
+
+async fn resolved_evidence_fixture_at(
+    account: &str,
+    model_ids: &[&str],
+    access_expires_at: u64,
+    after_review: Option<Timestamp>,
+) -> TestResult<(
+    TempDir,
+    PathBuf,
+    Arc<CodexSubscriptionCredentialManager>,
+    CodexModelResolver,
+    Timestamp,
+)> {
     let endpoint = test_endpoint().await?;
     let client = endpoint.client.clone();
     let (directory, slot) = private_slot()?;
     seed_ready_credential(&slot, account, "resolution-subject", access_expires_at)?;
-    let manager = manager_for_endpoint(&slot, &endpoint)?;
+    let manager = if let Some(after) = after_review {
+        Arc::new(CodexSubscriptionCredentialManager::new_with_endpoints(
+            &slot,
+            CredentialSlotId::new("primary")?,
+            client.clone(),
+            acceptance()?,
+            ProfileEndpoints {
+                auth_origin: endpoint.origin.clone(),
+                chatgpt_origin: endpoint.origin.clone(),
+                loopback_ports: TEST_LOOPBACK_PORTS,
+            },
+            Arc::new(FixedClock::new(after)),
+        )?)
+    } else {
+        manager_for_endpoint(&slot, &endpoint)?
+    };
     let server = spawn_sequence(
         endpoint,
         vec![response(
@@ -2297,7 +2327,7 @@ async fn resolved_evidence_fixture_with_access(
             "",
         )],
     );
-    let observed_at = review_timestamp();
+    let observed_at = after_review.unwrap_or_else(review_timestamp);
     let resolver = CodexModelResolver::new_for_test(
         Arc::clone(&manager),
         client,
@@ -2407,10 +2437,16 @@ async fn cross_account_request_authority_is_rejected_before_codex_preflight() ->
 }
 
 #[tokio::test]
-async fn resolution_evidence_is_exact_and_deterministic() -> TestResult {
+async fn resolution_evidence_is_exact_after_the_review_is_due() -> TestResult {
     let model_id = "gpt-5.6-luna";
-    let (_directory, _slot, manager, resolver, observed_at) =
-        resolved_evidence_fixture("account-resolution-a", &[model_id]).await?;
+    let observed_at = Timestamp::new(PROFILE_REVIEW_DUE_AT + 1, 0)?;
+    let (_directory, _slot, manager, resolver, observed_at) = resolved_evidence_fixture_at(
+        "account-resolution-a",
+        &[model_id],
+        observed_at.seconds() + 3_600,
+        Some(observed_at),
+    )
+    .await?;
     let (first_model, first) = resolver.resolve_with_evidence(model_id)?;
     let (_second_model, second) = resolver.resolve_with_evidence(model_id)?;
     assert_eq!(first, second);
@@ -2428,7 +2464,7 @@ async fn resolution_evidence_is_exact_and_deterministic() -> TestResult {
     // fixture's one-hour access token.
     assert_eq!(
         first.catalog_expires_at().seconds(),
-        (observed_at.seconds() + CATALOG_TTL_SECONDS).min(PROFILE_EXPIRES_AT)
+        observed_at.seconds() + CATALOG_TTL_SECONDS
     );
     assert_eq!(first.adapter_revision(), OPENAI_RESPONSES_ADAPTER_REVISION);
     assert_eq!(
@@ -2944,10 +2980,7 @@ async fn catalog_evidence_outlives_the_former_thirty_minute_fence() -> TestResul
     let (model, evidence) = resolver.resolve_with_evidence(model_id)?;
     assert_eq!(
         evidence.catalog_expires_at(),
-        Timestamp::new(
-            (observed_at.seconds() + CATALOG_TTL_SECONDS).min(PROFILE_EXPIRES_AT),
-            0
-        )?
+        Timestamp::new(observed_at.seconds() + CATALOG_TTL_SECONDS, 0)?
     );
     let two_hours_on = Timestamp::new(observed_at.seconds() + 2 * 3_600, 0)?;
     let authority = Arc::clone(&model)
@@ -5973,7 +6006,7 @@ async fn refresh_preserves_omitted_tokens_and_uses_access_jwt_expiry() -> TestRe
 }
 
 #[tokio::test]
-async fn offline_admin_survives_expiry_and_kill_without_network() -> TestResult {
+async fn offline_admin_survives_kill_and_manager_accepts_overdue_review() -> TestResult {
     let endpoint = test_endpoint().await?;
     let (_directory, slot_path) = private_slot()?;
     seed_ready_credential(
@@ -5988,18 +6021,15 @@ async fn offline_admin_survives_expiry_and_kill_without_network() -> TestResult 
         chatgpt_origin: endpoint.origin.clone(),
         loopback_ports: TEST_LOOPBACK_PORTS,
     };
-    assert!(matches!(
-        CodexSubscriptionCredentialManager::new_with_endpoints_and_policy(
-            &slot_path,
-            CredentialSlotId::new("primary")?,
-            endpoint.client.clone(),
-            acceptance()?,
-            endpoints.clone(),
-            PROFILE_EXPIRES_AT + 1,
-            false,
-        ),
-        Err(NativeCodexAuthError::ProfileNotCurrent)
-    ));
+    CodexSubscriptionCredentialManager::new_with_endpoints_and_policy(
+        &slot_path,
+        CredentialSlotId::new("primary")?,
+        endpoint.client.clone(),
+        acceptance()?,
+        endpoints.clone(),
+        PROFILE_REVIEW_DUE_AT + 1,
+        false,
+    )?;
     assert!(matches!(
         CodexSubscriptionCredentialManager::new_with_endpoints_and_policy(
             &slot_path,
@@ -6577,8 +6607,8 @@ async fn browser_login_redirect_and_host_follow_the_bound_test_port() -> TestRes
 #[test]
 fn acceptance_jose_jwk_and_catalog_negative_matrix_is_strict() -> TestResult {
     // Consent binds the contract revisions: an acceptance made before this
-    // review stays current, a clock before the review or an acceptance from
-    // the future does not, and the profile expires at review + 90 days.
+    // review stays current, including after its due date. A future-dated
+    // acceptance is still refused.
     let before_review = CodexCompatibilityAcceptance::accept_exact(
         OPENAI_CODEX_COMPATIBILITY_PROFILE_ID,
         OPENAI_CODEX_SOURCE_REVISION,
@@ -6591,21 +6621,21 @@ fn acceptance_jose_jwk_and_catalog_negative_matrix_is_strict() -> TestResult {
     );
     assert_eq!(
         validate_profile(&before_review, PROFILE_REVIEWED_AT - 1),
-        Err(NativeCodexAuthError::ProfileNotCurrent)
+        Ok(())
     );
     assert_eq!(
         validate_profile(&before_review, PROFILE_REVIEWED_AT - 2),
         Err(NativeCodexAuthError::ProfileNotCurrent)
     );
-    assert_eq!(PROFILE_EXPIRES_AT, PROFILE_REVIEWED_AT + 90 * 86_400);
-    assert_eq!(PROFILE_EXPIRES_AT % 86_400, 0);
+    assert_eq!(PROFILE_REVIEW_DUE_AT, PROFILE_REVIEWED_AT + 90 * 86_400);
+    assert_eq!(PROFILE_REVIEW_DUE_AT % 86_400, 0);
     assert_eq!(
-        validate_profile(&before_review, PROFILE_EXPIRES_AT - 1),
+        validate_profile(&before_review, PROFILE_REVIEW_DUE_AT - 1),
         Ok(())
     );
     assert_eq!(
-        validate_profile(&before_review, PROFILE_EXPIRES_AT),
-        Err(NativeCodexAuthError::ProfileNotCurrent)
+        validate_profile(&before_review, PROFILE_REVIEW_DUE_AT + 1),
+        Ok(())
     );
 
     let mut header = Header::new(Algorithm::RS256);

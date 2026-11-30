@@ -104,7 +104,6 @@ impl GatewayFixture {
         serve
             .args(["gateway", "serve"])
             .envs([Lifetime::environment(base)])
-            .env("PLAK_TEST_GATEWAY_REVIEW_CLOCK", "1")
             .env(
                 "PLAK_TEST_FAULTS",
                 format!(

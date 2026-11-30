@@ -54,7 +54,7 @@ impl ResolvedProvider {
     pub fn admitted_until(&self) -> Option<Timestamp> {
         self.reresolution
             .as_ref()
-            .map(|_| self.model.evidence.catalog_expires_at)
+            .and(self.model.evidence.catalog_expires_at)
     }
 
     /// Resolves the same exact selected configuration afresh.

@@ -249,7 +249,6 @@ async fn start_local_model(
         "claude-sonnet-5",
         authority.authority_class_binding()?,
         now,
-        pin_expires_at(now)?,
     )?
     .with_session_lineage(SessionLineage::Root);
     assert_eq!(
@@ -441,7 +440,6 @@ async fn same_account_relogin_replays_persisted_thinking_without_reusing_stale_p
             "claude-opus-5",
             test_context_authority(),
             time,
-            pin_expires_at(time).unwrap(),
         )
         .unwrap()
     };
@@ -622,14 +620,8 @@ fn a_resumed_reasoning_block_without_its_signature_is_never_replayed_as_text() {
         AnthropicAccountIdentity::new(TEST_GRANT_BINDING).unwrap(),
     )
     .unwrap();
-    let original = oauth_resolved_target(
-        route,
-        "claude-opus-5",
-        test_context_authority(),
-        now,
-        pin_expires_at(now).unwrap(),
-    )
-    .unwrap();
+    let original =
+        oauth_resolved_target(route, "claude-opus-5", test_context_authority(), now).unwrap();
     let build = |items| {
         let (selected, effective) = configuration_ids();
         ModelRequest::builder(
@@ -718,22 +710,17 @@ fn a_resumed_reasoning_block_without_its_signature_is_never_replayed_as_text() {
 }
 
 #[test]
-fn enrolled_oauth_descriptor_uses_route_evidence_and_pin_expiry() {
-    let now = Timestamp::new(CLAUDE_OAUTH_REVIEWED_AT_UNIX, 0).expect("reviewed at");
-    let expires_at = pin_expires_at(now).expect("pin expiry");
+fn enrolled_oauth_descriptor_keeps_route_evidence_after_the_review_is_due() {
+    let now = Timestamp::new(crate::oauth::CLAUDE_OAUTH_REVIEW_DUE_AT_UNIX + 1, 0)
+        .expect("after the review due date");
     let route = AnthropicPlatformRoute::claude_oauth(
         ApiKey::new("oauth-access-token-fixture").expect("key"),
         AnthropicAccountIdentity::new(TEST_GRANT_BINDING).expect("account"),
     )
     .expect("route");
-    let resolved = oauth_resolved_target(
-        route,
-        "claude-sonnet-5",
-        test_context_authority(),
-        now,
-        expires_at,
-    )
-    .expect("enrolled sonnet-5 descriptor");
+    let resolved = oauth_resolved_target(route, "claude-sonnet-5", test_context_authority(), now)
+        .expect("enrolled sonnet-5 descriptor");
+    assert!(resolved.ensure_current_admission(now).is_ok());
     let descriptor = resolved.descriptor();
     assert_eq!(descriptor.requested_model().as_str(), "claude-sonnet-5");
     assert_eq!(
@@ -754,7 +741,7 @@ fn enrolled_oauth_descriptor_uses_route_evidence_and_pin_expiry() {
         assert_eq!(fact.support(), Support::Native);
         assert_eq!(fact.provenance().source(), FactSource::RouteEvidence);
         assert_eq!(fact.provenance().observed_at(), now);
-        assert_eq!(fact.provenance().expires_at(), Some(expires_at));
+        assert_eq!(fact.provenance().expires_at(), None);
     }
     let contract = descriptor.context_contract().expect("context contract");
     assert_eq!(contract.projection_revision(), "messages.projection.v3");
@@ -808,11 +795,7 @@ fn enrolled_oauth_descriptor_uses_route_evidence_and_pin_expiry() {
         resolved.dialect().beta_header().as_deref(),
         Some(crate::claude_oauth_beta_header("claude-sonnet-5"))
     );
-    assert!(now < expires_at);
-    assert_eq!(
-        contract.capacity().freshness().expires_at(),
-        Some(expires_at)
-    );
+    assert_eq!(contract.capacity().freshness().expires_at(), None);
 }
 
 #[test]
@@ -849,20 +832,13 @@ fn oauth_complete_wire_boundary_preserves_typed_context_denial() {
     // Preparation needs identity and authority, but no stored grant or dispatch.
     let credentials = manager(private_store(&temp));
     let now = Timestamp::new(CLAUDE_OAUTH_REVIEWED_AT_UNIX, 0).unwrap();
-    let expiry = pin_expires_at(now).unwrap();
     let route = AnthropicPlatformRoute::claude_oauth(
         ApiKey::new("offline-unused").unwrap(),
         AnthropicAccountIdentity::new(TEST_GRANT_BINDING).unwrap(),
     )
     .unwrap();
-    let resolved = oauth_resolved_target(
-        route,
-        "claude-sonnet-5",
-        test_context_authority(),
-        now,
-        expiry,
-    )
-    .unwrap();
+    let resolved =
+        oauth_resolved_target(route, "claude-sonnet-5", test_context_authority(), now).unwrap();
     let descriptor = resolved.descriptor().clone();
     let authority = RuntimeModelAuthority::new(
         &descriptor,
@@ -878,7 +854,7 @@ fn oauth_complete_wire_boundary_preserves_typed_context_denial() {
         .unwrap(),
         1,
         now,
-        Some(expiry),
+        None,
     )
     .unwrap();
     let identity = crate::ClaudeOAuthRequestIdentity::new(
@@ -967,7 +943,6 @@ fn oauth_complete_wire_boundary_preserves_typed_context_denial() {
 #[test]
 fn unknown_reference_context_row_fails_closed() {
     let now = Timestamp::new(CLAUDE_OAUTH_REVIEWED_AT_UNIX, 0).expect("reviewed at");
-    let expires_at = pin_expires_at(now).expect("pin expiry");
     let route = AnthropicPlatformRoute::claude_oauth(
         ApiKey::new("oauth-unknown-access-token-fixture").expect("key"),
         AnthropicAccountIdentity::new(TEST_GRANT_BINDING).expect("account"),
@@ -979,7 +954,6 @@ fn unknown_reference_context_row_fails_closed() {
             "claude-future-neighbor",
             test_context_authority(),
             now,
-            expires_at,
         )
         .is_err()
     );
@@ -1065,7 +1039,6 @@ async fn refreshed_session_models(
         "claude-sonnet-5",
         authority.authority_class_binding().unwrap(),
         now,
-        pin_expires_at(now).unwrap(),
     )
     .unwrap();
     let model = Arc::new(ClaudeOAuthLanguageModel::new(
@@ -1081,7 +1054,6 @@ async fn refreshed_session_models(
         "claude-sonnet-5",
         authority.authority_class_binding().unwrap(),
         later,
-        pin_expires_at(later).unwrap(),
     )
     .unwrap();
     assert_ne!(
@@ -1345,20 +1317,13 @@ async fn oauth_preparation_requires_explicit_logical_session() {
 #[test]
 fn haiku_5_5_is_enrolled_on_oauth_with_the_shared_window() {
     let now = Timestamp::new(CLAUDE_OAUTH_REVIEWED_AT_UNIX, 0).expect("reviewed at");
-    let expires_at = pin_expires_at(now).expect("pin expiry");
     let route = AnthropicPlatformRoute::claude_oauth(
         ApiKey::new("oauth-haiku-access-token-fixture").expect("key"),
         AnthropicAccountIdentity::new(TEST_GRANT_BINDING).expect("account"),
     )
     .expect("route");
-    let resolved = oauth_resolved_target(
-        route,
-        "claude-haiku-5-5",
-        test_context_authority(),
-        now,
-        expires_at,
-    )
-    .expect("enrolled haiku 5.5");
+    let resolved = oauth_resolved_target(route, "claude-haiku-5-5", test_context_authority(), now)
+        .expect("enrolled haiku 5.5");
     assert_eq!(resolved.model().remote_id().as_str(), "claude-haiku-5-5");
     assert_eq!(resolved.model().family().as_str(), "claude-5-haiku");
     assert_eq!(resolved.model().maximum_output_tokens(), 128_000);
@@ -1386,21 +1351,13 @@ fn haiku_5_5_is_enrolled_on_oauth_with_the_shared_window() {
 #[test]
 fn haiku_4_5_is_not_enrolled() {
     let now = Timestamp::new(CLAUDE_OAUTH_REVIEWED_AT_UNIX, 0).expect("reviewed at");
-    let expires_at = pin_expires_at(now).expect("pin expiry");
     let route = AnthropicPlatformRoute::claude_oauth(
         ApiKey::new("oauth-haiku-access-token-fixture").expect("key"),
         AnthropicAccountIdentity::new(TEST_GRANT_BINDING).expect("account"),
     )
     .expect("route");
     assert!(
-        oauth_resolved_target(
-            route,
-            "claude-haiku-4-5",
-            test_context_authority(),
-            now,
-            expires_at,
-        )
-        .is_err()
+        oauth_resolved_target(route, "claude-haiku-4-5", test_context_authority(), now,).is_err()
     );
 }
 
@@ -2209,20 +2166,13 @@ async fn generation_change_after_refresh_still_reserves_inference() {
 #[test]
 fn oauth_access_token_rebind_keeps_prepared_target_binding() {
     let now = Timestamp::new(CLAUDE_OAUTH_REVIEWED_AT_UNIX, 0).expect("reviewed at");
-    let expires_at = pin_expires_at(now).expect("pin expiry");
     let route = AnthropicPlatformRoute::claude_oauth(
         ApiKey::new("oauth-access-token-one").expect("key"),
         AnthropicAccountIdentity::new(TEST_GRANT_BINDING).expect("account"),
     )
     .expect("route");
-    let resolved = oauth_resolved_target(
-        route,
-        "claude-sonnet-5",
-        test_context_authority(),
-        now,
-        expires_at,
-    )
-    .expect("enrolled sonnet-5 descriptor");
+    let resolved = oauth_resolved_target(route, "claude-sonnet-5", test_context_authority(), now)
+        .expect("enrolled sonnet-5 descriptor");
     let binding =
         AnthropicMessagesTargetBinding::from_resolved(&resolved).expect("prepared binding");
     let rotated = resolved
@@ -2283,7 +2233,6 @@ fn enrolled_claude_oauth_models_pin_semantic_binding_digests() {
     ];
 
     let now = Timestamp::new(CLAUDE_OAUTH_REVIEWED_AT_UNIX, 0).expect("reviewed at");
-    let expires_at = pin_expires_at(now).expect("pin expiry");
     let route = AnthropicPlatformRoute::claude_oauth(
         ApiKey::new("oauth-pin-access-token").expect("key"),
         AnthropicAccountIdentity::new(TEST_GRANT_BINDING).expect("account"),
@@ -2294,11 +2243,8 @@ fn enrolled_claude_oauth_models_pin_semantic_binding_digests() {
         .iter()
         .filter(|entry| entry.oauth)
         .map(|entry| {
-            let resolved =
-                oauth_resolved_target(route.clone(), entry.model, authority, now, expires_at)
-                    .unwrap_or_else(|error| {
-                        panic!("enrolled {} must resolve: {error}", entry.model)
-                    });
+            let resolved = oauth_resolved_target(route.clone(), entry.model, authority, now)
+                .unwrap_or_else(|error| panic!("enrolled {} must resolve: {error}", entry.model));
             let descriptor = resolved.descriptor();
             assert_eq!(
                 descriptor

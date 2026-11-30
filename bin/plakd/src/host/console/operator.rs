@@ -90,11 +90,7 @@ impl Console {
                     ValidationCode::InvalidValue,
                 )));
             };
-            let now = u64::try_from(super::clock::now_ms()).unwrap_or(u64::MAX) / 1_000;
-            if notice.notice_revision() != notice_revision
-                || notice.is_killed()
-                || now >= notice.expires_at()
-            {
+            if notice.notice_revision() != notice_revision || notice.is_killed() {
                 return Ok(refused(validation(
                     "notice_revision",
                     ValidationCode::InvalidValue,
@@ -122,12 +118,12 @@ impl Console {
                 Ok(None) | Err(_) => "unknown or signed out".to_owned(),
             };
             Some(format!(
-                " Experimental integration {}. Provenance: {}. Source revision: {}. Reviewed: {}; expires: {}. Stored credential written by a newer build: {}. Current safe upstream identity digest: {}.",
+                " Experimental integration {}. Provenance: {}. Source revision: {}. Reviewed: {}; review due: {}. Stored credential written by a newer build: {}. Current safe upstream identity digest: {}.",
                 notice.profile_id(),
                 notice.provenance(),
                 notice.source_revision(),
                 notice.reviewed_at(),
-                notice.expires_at(),
+                notice.review_due_at(),
                 newer,
                 identity
             ))

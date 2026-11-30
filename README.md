@@ -57,19 +57,13 @@ are `openai`, `xai-api`, `anthropic` and `openrouter`. Direct API accounts
 have separate credentials and billing. Claude OAuth remains a first-class
 route; use it at your own risk. See
 [providers and accounts](docs/user-guide/providers-and-accounts.md) for login,
-review windows, exact model selection and supported compositions, and
+review notices, exact model selection and supported compositions, and
 [live status](tests/live/STATUS.md) for current qualification evidence.
 
-Each built-in provider pin carries a review date. The subscription profiles (Codex,
-Grok, Claude) expire 90 days after their review, at 00:00 UTC: all three were reviewed
-on 2026-11-15 and are valid until 2027-02-13T00:00:00Z. After its date a build refuses
-that subscription route until a newer build renews the review; see
-[troubleshooting](docs/user-guide/troubleshooting.md) ("native compatibility profile
-compiled into this build is inactive"). The documented API routes (OpenAI Platform,
-Anthropic API, xAI Platform and OpenRouter Chat) are due for review 90 days after theirs
-(2027-02-13 for every route in this build) but never refuse on the calendar. `plakd
-doctor` and `plakd status` warn within 14 days of either date. A re-review that
-changes no pinned contract does not ask you to accept the notice again.
+Each built-in provider pin carries an advisory review due date. `plakd doctor`
+and `plakd status` warn when a review is near or past due. The date does not
+disable OAuth or API routes, and a re-review that changes no pinned contract
+does not ask you to accept the notice again.
 
 ## Build your own client
 

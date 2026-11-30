@@ -54,7 +54,7 @@ mod conformance {
         suite::rejection_names_current_selection(active, &slot).await?;
         suite::rejection_waits_for_peer_refresh(active, &slot, active.store()?).await?;
         Arc::get_mut(&mut manager).ok_or("shared manager")?.clock =
-            Arc::new(FixedClock::new(Timestamp::new(PROFILE_EXPIRES_AT, 0)?));
+            Arc::new(FixedClock::new(Timestamp::new(PROFILE_REVIEW_DUE_AT, 0)?));
         suite::inactive_profile_refuses_fields(manager.as_ref(), &slot).await
     }
 

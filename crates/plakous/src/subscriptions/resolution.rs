@@ -154,7 +154,7 @@ pub(super) struct SubscriptionResolutionEvidence {
     pub(super) dialect: String,
     pub(super) adapter_revision: String,
     pub(super) catalog_observed_at: Timestamp,
-    pub(super) catalog_expires_at: Timestamp,
+    pub(super) catalog_expires_at: Option<Timestamp>,
     pub(super) runtime_admission_witness: Option<RuntimeAdmissionWitness>,
     pub(super) profile_revision: String,
     pub(super) exact: Option<Arc<dyn ExactNativeEvidence>>,

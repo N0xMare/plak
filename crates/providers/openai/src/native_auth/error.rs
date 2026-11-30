@@ -15,7 +15,7 @@ pub enum NativeCodexAuthError {
     /// The exact experimental notice was not accepted.
     #[error("native Codex compatibility profile was not accepted exactly")]
     ProfileNotAccepted,
-    /// The pinned profile is expired, killed, or accepted from the future.
+    /// The pinned profile is withdrawn or accepted from the future.
     #[error("native Codex compatibility profile is not currently admissible")]
     ProfileNotCurrent,
     /// Explicit private storage could not be opened or mutated safely.

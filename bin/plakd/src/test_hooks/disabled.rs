@@ -51,13 +51,6 @@ pub(crate) const fn product_store_schema(
     base
 }
 
-pub(crate) const fn gateway_review_clock(
-    subscriptions: plakous::subscriptions::NativeSubscriptions,
-    _provider: plakous::subscriptions::NativeProvider,
-) -> plakous::subscriptions::NativeSubscriptions {
-    subscriptions
-}
-
 #[allow(
     clippy::unnecessary_wraps,
     reason = "same seam when test hooks are disabled"

@@ -127,11 +127,11 @@ rustls = { workspace = true, features = ["ring", "std", "tls12"] }
 tokio-rustls = { workspace = true, features = ["ring", "tls12"] }
 futures-core.workspace = true
 futures-util.workspace = true
-plakous-anthropic = { workspace = true, features = ["test-clock"] }
+plakous-anthropic.workspace = true
 plakous-http = { workspace = true, features = ["fault-injection"] }
 plakous-openai = { workspace = true, features = ["native-auth", "test-support"] }
 plakous-test-support = { path = "../../tests/support/plakous-test-support" }
-plakous-xai = { workspace = true, features = ["test-clock"] }
+plakous-xai.workspace = true
 rusqlite.workspace = true
 rustix = { workspace = true, features = ["pty", "termios"] }
 serde_json.workspace = true

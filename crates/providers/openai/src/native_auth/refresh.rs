@@ -12,15 +12,14 @@ use super::{
     MAX_AUTH_BODY_BYTES, MAX_TOKEN_BYTES, Method, NativeCodexAuthError, NativeCodexAuthorization,
     NativeCodexCatalogWitness, NativeCodexCredentialAuthority, NativeCodexPreflightRequest,
     OAuthRefreshTokenResponse, OPENAI_CODEX_COMPATIBILITY_PROFILE_ID,
-    OPENAI_CODEX_NATIVE_CLIENT_ID, OPENAI_CODEX_OAUTH_SCOPES, PROFILE_EXPIRES_AT,
-    PrivateCredentialStore, PrivateStoreError, PullBodyError, REVOKE_PATH, ReadyCredentialLease,
-    RefreshClaim, Request, ResolvedModelDescriptor, RuntimeModelAuthority,
-    RuntimeModelAuthorityError, Serialize, StatusCode, StoredCredential, SubscriptionRequestClass,
-    SubscriptionRequestPermit, TOKEN_PATH, Timestamp, access_needs_refresh, claimed_request,
-    credential_selection_epoch, json_headers, local_logout, network_failure, parse_stored,
-    parse_strict_json, pull_claimed_body, pull_claimed_body_cancellable, run_blocking,
-    run_claimed_refresh, run_claimed_revoke, stored_record, validate_exact_scopes,
-    validate_profile, validate_profile_at,
+    OPENAI_CODEX_NATIVE_CLIENT_ID, OPENAI_CODEX_OAUTH_SCOPES, PrivateCredentialStore,
+    PrivateStoreError, PullBodyError, REVOKE_PATH, ReadyCredentialLease, RefreshClaim, Request,
+    ResolvedModelDescriptor, RuntimeModelAuthority, RuntimeModelAuthorityError, Serialize,
+    StatusCode, StoredCredential, SubscriptionRequestClass, SubscriptionRequestPermit, TOKEN_PATH,
+    Timestamp, access_needs_refresh, claimed_request, credential_selection_epoch, json_headers,
+    local_logout, network_failure, parse_stored, parse_strict_json, pull_claimed_body,
+    pull_claimed_body_cancellable, run_blocking, run_claimed_refresh, run_claimed_revoke,
+    stored_record, validate_exact_scopes, validate_profile, validate_profile_at,
 };
 use plakous_auth::custody::{CustodyStatus, IdentityDigest, RefreshRequest as CustodyRefresh};
 use plakous_auth::oauth_orchestrator::select_refresh_fence;
@@ -915,9 +914,7 @@ impl CodexSubscriptionCredentialManager {
         }
         let access_until = Timestamp::new(usable_until_seconds, 0)
             .map_err(|_| RuntimeModelAuthorityError::Invalid)?;
-        let profile_until = Timestamp::new(PROFILE_EXPIRES_AT, 0)
-            .map_err(|_| RuntimeModelAuthorityError::Invalid)?;
-        let valid_until = witness.expires_at().min(access_until).min(profile_until);
+        let valid_until = witness.expires_at().min(access_until);
         if valid_until <= checked_at {
             return Err(RuntimeModelAuthorityError::Stale);
         }
@@ -1111,9 +1108,7 @@ impl CodexSubscriptionCredentialManager {
         }
         let access_until = Timestamp::new(usable_until_seconds, 0)
             .map_err(|_| RuntimeModelAuthorityError::Invalid)?;
-        let profile_until = Timestamp::new(PROFILE_EXPIRES_AT, 0)
-            .map_err(|_| RuntimeModelAuthorityError::Invalid)?;
-        let valid_until = witness.expires_at().min(access_until).min(profile_until);
+        let valid_until = witness.expires_at().min(access_until);
         if valid_until <= checked_at {
             return Err(RuntimeModelAuthorityError::Stale);
         }

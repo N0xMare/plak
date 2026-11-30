@@ -40,7 +40,7 @@ pub(crate) const XAI_PROFILE: CompatibilityProfilePins = CompatibilityProfilePin
     notice_revision: "xai.grok.compat.notice.2026-07-31.r1",
     kill_switch_revision: "xai.grok.compat.kill.2026-07-31.r1",
     reviewed_at_unix: XAI_REVIEWED_AT_UNIX,
-    expires_at_unix: XAI_REVIEWED_AT_UNIX + SUBSCRIPTION_REVIEW_WINDOW_SECONDS,
+    review_due_at_unix: XAI_REVIEWED_AT_UNIX + SUBSCRIPTION_REVIEW_WINDOW_SECONDS,
     killed: false,
 };
 
@@ -109,7 +109,7 @@ mod tests {
                 notice_revision: "xai.grok.compat.notice.2026-07-31.r1",
                 kill_switch_revision: "xai.grok.compat.kill.2026-07-31.r1",
                 reviewed_at_unix: XAI_REVIEWED_AT_UNIX,
-                expires_at_unix: XAI_REVIEWED_AT_UNIX + 90 * 86_400,
+                review_due_at_unix: XAI_REVIEWED_AT_UNIX + 90 * 86_400,
                 killed: false,
             }
         );

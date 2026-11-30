@@ -138,13 +138,10 @@ fn confirmed_named_account_writes_appear_in_both_web_console_rosters() {
     fixture.write_config(&format!(
         "[web]\nallow = [\"{LOGIN}\"]\norigin = \"{ORIGIN}\"\naccounts_read = true\ncredentials_write = true\n"
     ));
-    fixture.start_gateway_with(&[
-        (
-            "PLAK_TEST_GATEWAY_OAUTH_PORT",
-            &oauth.local_addr().unwrap().port().to_string(),
-        ),
-        ("PLAK_TEST_GATEWAY_REVIEW_CLOCK", "1"),
-    ]);
+    fixture.start_gateway_with(&[(
+        "PLAK_TEST_GATEWAY_OAUTH_PORT",
+        &oauth.local_addr().unwrap().port().to_string(),
+    )]);
     let (mut web, ready) = launch_on_with_env(
         &fixture,
         &socket_dir(&fixture).join("plak.sock"),

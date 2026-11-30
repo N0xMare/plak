@@ -176,7 +176,8 @@ struct AcceptanceReceipt {
     notice_revision: String,
     provenance: String,
     reviewed_at: u64,
-    expires_at: u64,
+    #[serde(rename = "expires_at")]
+    review_due_at: u64,
     kill_switch_revision: String,
     accepted_at: u64,
     generation: String,
@@ -200,7 +201,7 @@ impl AcceptanceReceipt {
             notice_revision: notice.notice_revision.to_owned(),
             provenance: notice.provenance.to_owned(),
             reviewed_at: notice.reviewed_at,
-            expires_at: notice.expires_at,
+            review_due_at: notice.review_due_at,
             kill_switch_revision: notice.kill_switch_revision.to_owned(),
             accepted_at,
             generation,
@@ -208,7 +209,7 @@ impl AcceptanceReceipt {
     }
 
     /// Consent binds the contract revision: profile, sources, notice,
-    /// provenance and kill switch. The stored review and expiry dates record
+    /// provenance and kill switch. The stored review and review-due dates record
     /// what the operator was shown and are not compared, so a re-review that
     /// changes no contract keeps the receipt current.
     fn validate(
@@ -238,18 +239,15 @@ fn validate_notice_time(
     accepted_at: u64,
     now: u64,
 ) -> Result<(), NativeSubscriptionError> {
-    validate_profile_time(notice, now)?;
+    validate_profile(notice)?;
     if accepted_at > now {
         return Err(NativeSubscriptionError::AcceptanceRequired);
     }
     Ok(())
 }
 
-fn validate_profile_time(
-    notice: CompatibilityNotice,
-    now: u64,
-) -> Result<(), NativeSubscriptionError> {
-    if notice.killed || now < notice.reviewed_at || now >= notice.expires_at {
+fn validate_profile(notice: CompatibilityNotice) -> Result<(), NativeSubscriptionError> {
+    if notice.killed {
         return Err(NativeSubscriptionError::ProfileInactive);
     }
     Ok(())
@@ -314,7 +312,7 @@ fn load_acceptance_exact(
     now: u64,
 ) -> Result<LoadedAcceptance, NativeSubscriptionError> {
     paths.prepare()?;
-    validate_profile_time(notice, now)?;
+    validate_profile(notice)?;
     let bytes = read_private_bounded(&paths.receipt_path(notice.provider))?;
     let receipt: AcceptanceReceipt =
         serde_json::from_slice(&bytes).map_err(|_| NativeSubscriptionError::InvalidReceipt)?;
@@ -675,12 +673,9 @@ impl SubscriptionState {
         )
     }
     /// Compatibility of a provider whose storage does not exist: no receipt
-    /// can be current, so only the pinned profile's own window decides.
-    pub(super) fn absent_compatibility(
-        notice: CompatibilityNotice,
-        now: u64,
-    ) -> CompatibilityStatus {
-        match validate_profile_time(notice, now) {
+    /// can be current, so only whether the profile is withdrawn matters.
+    pub(super) fn absent_compatibility(notice: CompatibilityNotice) -> CompatibilityStatus {
+        match validate_profile(notice) {
             Ok(()) => CompatibilityStatus::Required,
             Err(_) => CompatibilityStatus::Inactive,
         }

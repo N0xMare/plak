@@ -642,26 +642,18 @@ with a closed stdin asks for the same: answer at a terminal, or
 
 ## `native compatibility profile compiled into this build is inactive`
 
-The subscription compatibility profile compiled into your build passed its
-expiry (shown in the message and by `plakd status`), 90 days after its review,
-or was withdrawn. Logging in again cannot renew it; build a newer plakd. A
-re-reviewed build that changes no pinned contract keeps your acceptance and
-your login. A build whose notice changed asks you to accept it again, without
-a new login; a build whose OAuth contract changed carries a new profile and
-needs `plakd login <account>`. This build's subscription profiles (Codex, Grok,
-Claude) are valid until 2027-02-13T00:00:00Z.
+Check the system clock. If this build withdrew the subscription profile,
+logging in again cannot restore it. A newly reviewed build that changes no pinned
+contract keeps your acceptance and login. A build whose notice changed asks
+you to accept it again; a changed OAuth contract needs a new login.
 
-The documented API routes (OpenAI and xAI Platform, Anthropic API, OpenRouter
-Chat) never refuse on the calendar. Their reviews are due 90 days after the
-review date (2027-02-13T00:00:00Z for every API route in this build); after
-that the routes keep working and a newer build carries re-reviewed facts.
-
-`plakd doctor` and both forms of `plakd status` write one line 14 days before
-each compiled deadline and after it, naming the surface and UTC date, including
-accounts you have not configured: a `Warning:` that the build will refuse or
-refuses a subscription route, or a `Note:` that API facts are or were due for
-review. Install a newly reviewed build; neither a warning nor a new login
-extends a subscription profile.
+A review-due warning is different: it does not disable any OAuth or documented
+API route. `plakd doctor` and unfiltered `plakd status` report the route and UTC
+date starting 14 days before review is due, including routes without configured
+accounts. The account-specific status reports the selected route.
+`plakd doctor --json` reports these as `provider_reviews`, with the route, due
+timestamp in Unix seconds, and state (`due_soon` or `overdue`). Check for a
+newly reviewed build; logging in again does not change the review date.
 
 ## `native subscription storage is unsafe: <path> …`
 

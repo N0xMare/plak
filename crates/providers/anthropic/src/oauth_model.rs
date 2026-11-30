@@ -21,11 +21,10 @@ use plakous_model::{
 };
 
 use crate::http::AnthropicDispatchAuthorization;
-use crate::native_auth::SubscriptionClock;
 use crate::oauth::{
     CLAUDE_OAUTH_ADAPTER_REVISION, CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID,
-    CLAUDE_OAUTH_EXPIRES_AT_UNIX, CLAUDE_OAUTH_REVIEWED_AT_UNIX, CLAUDE_OAUTH_SOURCE_REVISION,
-    claude_max_output_tokens, claude_oauth_reasoning_effort_options,
+    CLAUDE_OAUTH_REVIEWED_AT_UNIX, CLAUDE_OAUTH_SOURCE_REVISION, claude_max_output_tokens,
+    claude_oauth_reasoning_effort_options,
 };
 use crate::{
     AnthropicAccountIdentity, AnthropicError, AnthropicErrorKind, AnthropicErrorPhase,
@@ -34,6 +33,7 @@ use crate::{
     ClaudeNativeAuthError, ClaudeNativeAuthManager, ClaudeProfile, MessagesRequestTranslator,
     ResolvedAnthropicMessages, ThinkingSupport, ToolOwnership, start_anthropic_messages_model_call,
 };
+use plakous_model::SystemClock;
 
 const WIRE_DOMAIN: &[u8] = b"plakous-anthropic/claude-oauth-messages-wire-v1";
 const LOWERING_REVISION: &str = "anthropic.claude.oauth.lowering.2026-10-09.v12";
@@ -171,7 +171,7 @@ impl ClaudeOAuthLanguageModel {
         ),
         AnthropicError,
     > {
-        let checked_at = SubscriptionClock.now();
+        let checked_at = SystemClock.now();
         self.resolved
             .ensure_current_admission(checked_at)
             .map_err(|_| oauth_retry_error())?;
@@ -414,7 +414,7 @@ impl LanguageModel for ClaudeOAuthLanguageModel {
         let credentials = self.credentials.clone();
         let client = self.client.clone();
         let route = self.resolved.route().clone();
-        let clock = Arc::new(SubscriptionClock);
+        let clock = Arc::new(SystemClock);
         let ids = Arc::new(plakous_model::SystemIdGenerator);
         let input_bound = wire_size.max(1);
         let expected_account_binding = self.authority.account_binding();
@@ -491,7 +491,7 @@ impl LanguageModel for ClaudeOAuthLanguageModel {
                             let retry_model = Arc::clone(&retry_model);
                             let identity = retry_model.identity.clone();
                             Box::pin(async move {
-                                let checked_at = SubscriptionClock.now();
+                                let checked_at = SystemClock.now();
                                 retry_model
                                     .resolved
                                     .ensure_current_admission(checked_at)
@@ -504,7 +504,7 @@ impl LanguageModel for ClaudeOAuthLanguageModel {
                                     refresh_then_reserve_inference(&credentials, input_bound)
                                         .await
                                         .map_err(|_| oauth_retry_error())?;
-                                let checked_at = SubscriptionClock.now();
+                                let checked_at = SystemClock.now();
                                 retry_model
                                     .resolved
                                     .ensure_current_admission(checked_at)
@@ -685,8 +685,7 @@ impl ClaudeNativeAuthManager {
                     .map_err(|_| ClaudeNativeAuthError::InvalidStoredCredential)?
             }
         };
-        let now = SubscriptionClock.now();
-        let expires_at = pin_expires_at(now)?;
+        let now = SystemClock.now();
         let (account_binding, credential_authority_binding) =
             claude_route_bindings(identity.account_uuid(), self.credential_source_scope())?;
         let client = client.with_credential_scope(
@@ -699,22 +698,17 @@ impl ClaudeNativeAuthManager {
             credential_authority_binding,
         )
         .map_err(|_| ClaudeNativeAuthError::InvalidStoredCredential)?;
-        let resolved = oauth_resolved_target(
-            route,
-            requested_model,
-            context_authority_binding,
-            now,
-            expires_at,
-        )
-        .map_err(|_| ClaudeNativeAuthError::InvalidStoredCredential)?
-        .with_session_lineage(lineage);
+        let resolved =
+            oauth_resolved_target(route, requested_model, context_authority_binding, now)
+                .map_err(|_| ClaudeNativeAuthError::InvalidStoredCredential)?
+                .with_session_lineage(lineage);
         let authority = RuntimeModelAuthority::new(
             resolved.descriptor(),
             account_binding,
             credential_authority_binding,
             generation,
             now,
-            Some(expires_at),
+            None,
         )
         .map_err(|_| ClaudeNativeAuthError::InvalidStoredCredential)?;
         let descriptor = resolved.descriptor().clone();
@@ -780,7 +774,7 @@ impl ClaudeCredentialRenewal for ClaudeForcedRenewal {
             // target before reserving another inference request.
             self.model
                 .resolved
-                .ensure_current_admission(SubscriptionClock.now())
+                .ensure_current_admission(SystemClock.now())
                 .map_err(|_| renewal_error())?;
             let gate = self.credentials.request_gate().ok_or_else(renewal_error)?;
             let permit = gate
@@ -798,7 +792,7 @@ impl ClaudeCredentialRenewal for ClaudeForcedRenewal {
             if identity != self.identity || account_binding != self.expected_account_binding {
                 return Err(renewal_error());
             }
-            let checked_at = SubscriptionClock.now();
+            let checked_at = SystemClock.now();
             self.model
                 .resolved
                 .ensure_current_admission(checked_at)
@@ -935,21 +929,11 @@ fn digest_binding(label: &[u8], value: &[u8]) -> Result<Digest, ClaudeNativeAuth
         .map_err(|_| ClaudeNativeAuthError::InvalidStoredCredential)
 }
 
-fn pin_expires_at(now: Timestamp) -> Result<Timestamp, ClaudeNativeAuthError> {
-    let expires_at = Timestamp::new(CLAUDE_OAUTH_EXPIRES_AT_UNIX, 0)
-        .map_err(|_| ClaudeNativeAuthError::CompatibilityInactive)?;
-    if expires_at <= now {
-        return Err(ClaudeNativeAuthError::CompatibilityInactive);
-    }
-    Ok(expires_at)
-}
-
 fn oauth_resolved_target(
     route: AnthropicPlatformRoute,
     model_id: &str,
     context_authority_binding: Digest,
     now: Timestamp,
-    expires_at: Timestamp,
 ) -> Result<ResolvedAnthropicMessages, AnthropicError> {
     let row = crate::oauth::claude_enrollment(model_id)
         .filter(|row| row.oauth)
@@ -973,7 +957,7 @@ fn oauth_resolved_target(
         ModelAdapterProfileId::new(CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID)
             .map_err(configuration_identity)?,
     );
-    let provenance = FactProvenance::new(FactSource::RouteEvidence, now, Some(expires_at));
+    let provenance = FactProvenance::new(FactSource::RouteEvidence, now, None);
     let native = |feature: &str| {
         FeatureSupport::new(
             Support::Native,
@@ -1021,7 +1005,6 @@ fn oauth_resolved_target(
         context_window,
         context_authority_binding,
         now,
-        expires_at,
     )?);
     let dialect = AnthropicMessagesDialect::claude_oauth_for(model_id);
     ResolvedAnthropicMessages::new_reviewed_admission(
@@ -1034,9 +1017,8 @@ fn oauth_resolved_target(
             revision: CLAUDE_OAUTH_SOURCE_REVISION,
             reviewed_at: Timestamp::new(CLAUDE_OAUTH_REVIEWED_AT_UNIX, 0)
                 .map_err(configuration_identity)?,
-            expires_at,
         },
-        Arc::new(SubscriptionClock),
+        Arc::new(SystemClock),
     )
 }
 
@@ -1045,7 +1027,6 @@ fn reference_client_context_contract(
     reported_context_window: u64,
     authority_binding: Digest,
     observed_at: Timestamp,
-    expires_at: Timestamp,
 ) -> Result<ContextContract, AnthropicError> {
     let maximum_projected_input = reported_context_window
         .checked_mul(REFERENCE_INPUT_PERCENT)
@@ -1058,8 +1039,7 @@ fn reference_client_context_contract(
         reported_context_window,
         maximum_projected_input,
     )?;
-    let freshness =
-        EvidenceFreshness::new(observed_at, Some(expires_at)).map_err(configuration_identity)?;
+    let freshness = EvidenceFreshness::new(observed_at, None).map_err(configuration_identity)?;
     let capacity = CapacityCertificate::reference_client_envelope(
         &plakous_model::StandardIntegrationAuthority::release_owned(),
         "claude-authenticated-reference-input-envelope",

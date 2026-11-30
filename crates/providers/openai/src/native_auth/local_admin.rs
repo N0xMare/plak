@@ -11,8 +11,8 @@ use super::{
 ///
 /// This facade owns no HTTP client, endpoint, acceptance, account identifier,
 /// or credential material. It can therefore inspect credential-free state and
-/// commit a local tombstone even after the online compatibility profile expires
-/// or its kill switch is activated. The explicit path is accepted only at open
+/// commit a local tombstone even when the online compatibility profile
+/// is withdrawn. The explicit path is accepted only at open
 /// time and is never exposed again.
 pub struct CodexSubscriptionLocalAdmin {
     pub(super) store: Arc<PrivateCredentialStore>,
@@ -69,7 +69,7 @@ impl CodexSubscriptionLocalAdmin {
     /// [`Self::status`] can name it (`WrittenByNewerBuild` or
     /// `ProfileChanged`) and [`Self::logout_local`] can retire it. A foreign
     /// slot scope, malformed record or unsafe path fails before the facade is
-    /// returned. Current compatibility acceptance, expiry, and kill-switch
+    /// returned. Current compatibility acceptance and kill-switch
     /// state are deliberately irrelevant to this local cleanup authority.
     ///
     /// # Errors
@@ -127,8 +127,7 @@ impl CodexSubscriptionLocalAdmin {
     /// Commits an offline local revoked tombstone without acceptance or network I/O.
     ///
     /// This never contacts the provider and does not claim remote revocation.
-    /// It is safe to use for local cleanup after profile expiry or kill-switch
-    /// activation.
+    /// It is safe to use for local cleanup after profile withdrawal.
     ///
     /// # Errors
     ///

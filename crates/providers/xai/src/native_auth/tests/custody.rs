@@ -54,11 +54,6 @@ mod conformance {
         suite::moving_snapshots_are_busy(&manager, &slot, store).await?;
         suite::rejection_names_current_selection(&manager, &slot).await?;
         suite::rejection_waits_for_peer_refresh(&manager, &slot, store).await?;
-        manager
-            .core
-            .compatibility_expires_unix
-            .store(COMPATIBILITY_REVIEWED_UNIX, Ordering::Relaxed);
-        suite::inactive_profile_refuses_fields(&manager, &slot).await?;
         peer.shutdown().await
     }
 

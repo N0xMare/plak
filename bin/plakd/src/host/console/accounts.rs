@@ -177,6 +177,18 @@ pub(super) async fn status(
         diagnostics: Vec::new(),
         custody: custody(&application.custody),
     };
+    if let Some(notice) = crate::provider_review::notices(
+        u64::try_from(super::clock::now_ms()).unwrap_or(0) / 1_000,
+        Some(vertical.as_str()),
+    )
+    .next()
+    {
+        row.diagnostics.push(diagnostic(
+            "provider_review_due",
+            Some(account.as_str()),
+            &notice.to_string(),
+        ));
+    }
     if vertical.is_api() {
         match key_status(application, account).await {
             Ok(key) => {
@@ -203,7 +215,7 @@ pub(super) async fn status(
                 id: notice.profile_id().to_owned(),
                 notice_revision: notice.notice_revision().to_owned(),
                 reviewed_at: date(notice.reviewed_at()),
-                expires_at: date(notice.expires_at()),
+                expires_at: None,
             });
         row.native = Some(native);
         if status.credential != crate::presentation::CredentialState::Ready {

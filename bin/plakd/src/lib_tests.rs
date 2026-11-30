@@ -199,7 +199,7 @@ fn native_subscription_failures_name_their_repair_and_class() {
         native_subscription_failure(NativeSubscriptionError::ProfileInactive, codex, state);
     assert_eq!(inactive.exit_code(), 3);
     assert!(inactive.message().contains("build a newer plakd"));
-    assert!(inactive.message().contains("UTC"));
+    assert!(inactive.message().contains("system clock"));
 }
 
 #[cfg(unix)]
@@ -514,7 +514,7 @@ impl AccountOps for FakeBackend {
             profile_id: "fixture-profile",
             notice_revision: "exact-review",
             reviewed_at: 1_785_456_000,
-            expires_at: 1_793_232_000,
+            review_due_at: 1_793_232_000,
         })
     }
 
@@ -1786,7 +1786,7 @@ fn local_compatibility_notice_exposes_exact_compiled_facts_for_each_provider() {
                 "notice_revision=openai.codex.compat.notice.2026-07-31.r1\n",
                 "provenance=pinned_compatibility\n",
                 "reviewed_at={reviewed_at}\n",
-                "expires_at={expires_at}\n",
+                "review_due_at={review_due_at}\n",
                 "kill_switch_revision=openai.codex.compat.kill.2026-07-31.r1\n",
                 "killed=false\n",
             ),
@@ -1801,7 +1801,7 @@ fn local_compatibility_notice_exposes_exact_compiled_facts_for_each_provider() {
                 "notice_revision=xai.grok.compat.notice.2026-07-31.r1\n",
                 "provenance=pinned_compatibility\n",
                 "reviewed_at={reviewed_at}\n",
-                "expires_at={expires_at}\n",
+                "review_due_at={review_due_at}\n",
                 "kill_switch_revision=xai.grok.compat.kill.2026-07-31.r1\n",
                 "killed=false\n",
             ),
@@ -1811,7 +1811,7 @@ fn local_compatibility_notice_exposes_exact_compiled_facts_for_each_provider() {
         let notice = plakous::subscriptions::NativeSubscriptions::notice(provider).unwrap();
         let expected = expected
             .replace("{reviewed_at}", &notice.reviewed_at().to_string())
-            .replace("{expires_at}", &notice.expires_at().to_string());
+            .replace("{review_due_at}", &notice.review_due_at().to_string());
         let mut output = Vec::new();
         assert_eq!(
             print_compatibility_notice(&cli_provider_name(provider).parse().unwrap(), &mut output),

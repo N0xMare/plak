@@ -3,8 +3,8 @@
 use super::{
     NativeCodexAuthError, OPENAI_CODEX_COMPATIBILITY_NOTICE_REVISION,
     OPENAI_CODEX_COMPATIBILITY_PROFILE_ID, OPENAI_CODEX_KILL_SWITCH_REVISION,
-    OPENAI_CODEX_SOURCE_REVISION, OfflineCredentialLifecycle, PROFILE_EXPIRES_AT, PROFILE_KILLED,
-    PROFILE_REVIEWED_AT, Timestamp, fmt,
+    OPENAI_CODEX_SOURCE_REVISION, OfflineCredentialLifecycle, PROFILE_KILLED,
+    PROFILE_REVIEW_DUE_AT, PROFILE_REVIEWED_AT, Timestamp, fmt,
 };
 
 /// Non-coercible provenance for this integration profile.
@@ -51,10 +51,10 @@ impl CodexSubscriptionIntegrationProfile {
         PROFILE_REVIEWED_AT
     }
 
-    /// Returns the hard compatibility expiry.
+    /// Returns the advisory review due date in Unix seconds.
     #[must_use]
-    pub const fn expires_at(self) -> u64 {
-        PROFILE_EXPIRES_AT
+    pub const fn review_due_at(self) -> u64 {
+        PROFILE_REVIEW_DUE_AT
     }
 
     /// Returns the local kill-switch revision.

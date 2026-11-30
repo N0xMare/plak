@@ -48,6 +48,21 @@ pub(crate) fn try_remote_account(
         crate::session_attention::write_status(services.paths()?, stdout)
             .map_err(|_| CliFailure::new("stdout failed"))?;
     }
+    let review_scope = match command {
+        Command::StatusAll => Some(None),
+        Command::AuthStatus(account)
+        | Command::KeyStatus {
+            account: Some(account),
+        } => Some(Some(account.vertical().as_str())),
+        _ => None,
+    };
+    if let Some(route) = review_scope {
+        crate::provider_review::write_warnings(
+            stdout,
+            crate::provider_review::notices(services.now_unix_seconds(), route),
+        )
+        .map_err(|_| CliFailure::new("stdout failed"))?;
+    }
     let link = AdminLink::for_cli(services.paths()?).map_err(CliFailure::new)?;
     let address = &link.address;
     let key = link.key();
