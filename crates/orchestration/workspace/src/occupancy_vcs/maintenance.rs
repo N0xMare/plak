@@ -184,8 +184,8 @@ fn contains_repository(path: &Path) -> std::io::Result<bool> {
 /// A read-only changes probe; callers retain unresolved work on probe failure.
 pub fn dirty(path: &Path) -> Result<bool, VcsError> {
     match super::SessionVcs::of_copy(path)? {
-        // The ordinary JJ occupancy probe snapshots and publishes its working
-        // copy. Export is read-only, so uncertainty stays an inert reference.
+        // The conservative occupancy probe is not an export coverage proof.
+        // Keep an unresolved native checkout as an inert reference.
         super::SessionVcs::Jj => Err(VcsError::mint_unavailable(
             "read-only JJ changes inspection unavailable",
         )),

@@ -97,12 +97,13 @@ fn target_trim_never_follows_a_symlink_or_removes_secret_content() {
 #[test]
 fn read_only_jj_probe_refuses_without_opening_or_snapshotting() {
     let root = tempfile::tempdir().unwrap();
-    std::fs::create_dir(root.path().join(".jj")).unwrap();
-    let error = super::dirty(root.path()).unwrap_err();
+    let copy = root.path().join(".plak/workspaces/01234567-copy");
+    std::fs::create_dir_all(copy.join(".jj")).unwrap();
+    let error = super::dirty(&copy).unwrap_err();
     assert!(
         error
             .detail
             .contains("read-only JJ changes inspection unavailable")
     );
-    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    assert_eq!(std::fs::read_dir(&copy).unwrap().count(), 1);
 }

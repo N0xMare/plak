@@ -365,6 +365,7 @@ fn external_git_commit_import_and_native_adopt_preserve_staging() {
         return;
     }
     let repo = jj_repo();
+    snapshot(repo.path()).unwrap();
     let git = |args: &[&str]| {
         let output = std::process::Command::new("git")
             .args([
@@ -386,6 +387,7 @@ fn external_git_commit_import_and_native_adopt_preserve_staging() {
         );
         output.stdout
     };
+    let original_head = git(&["rev-parse", "HEAD"]);
     std::fs::write(repo.path().join("external.txt"), "external commit").unwrap();
     git(&["add", "external.txt"]);
     git(&["commit", "-m", "external"]);
@@ -420,6 +422,28 @@ fn external_git_commit_import_and_native_adopt_preserve_staging() {
     assert_eq!(
         std::fs::read_to_string(repo.path().join("staged.txt")).unwrap(),
         "unstaged remainder"
+    );
+    let original = std::str::from_utf8(&original_head).unwrap().trim();
+    git(&["branch", "external-head", original]);
+    git(&["symbolic-ref", "HEAD", "refs/heads/external-head"]);
+    snapshot(repo.path()).unwrap();
+    super::drive(async {
+        let workspace = super::JjWorkspaceHandle::admit(repo.path()).unwrap();
+        let handle = workspace.open(false).unwrap();
+        let ws = handle.workspace().unwrap();
+        let view = handle.head().await.unwrap();
+        assert_eq!(
+            super::current(&view, &ws).await.unwrap().parent_ids()[0].hex(),
+            original
+        );
+    });
+    assert_eq!(
+        git(&["symbolic-ref", "HEAD"]),
+        b"refs/heads/external-head\n"
+    );
+    assert_eq!(
+        std::fs::read(repo.path().join(".git/index")).unwrap(),
+        index
     );
 }
 #[test]

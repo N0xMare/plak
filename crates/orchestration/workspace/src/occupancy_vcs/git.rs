@@ -698,6 +698,18 @@ const STEERING_GIT_VARIABLES: &[&str] = &[
     "GIT_WORK_TREE",
 ];
 
+#[cfg(feature = "jj-lib")]
+pub(crate) fn native_git_objects_are_local() -> bool {
+    [
+        "GIT_NAMESPACE",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_OBJECT_DIRECTORY",
+    ]
+    .into_iter()
+    .all(|key| std::env::var_os(key).is_none())
+}
+
 pub(super) fn strip_git_environment(command: &mut Command) {
     for name in STEERING_GIT_VARIABLES {
         command.env_remove(name);

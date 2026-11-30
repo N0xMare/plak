@@ -18,15 +18,8 @@ pub(super) fn backend(store: &Store) -> Result<&GitBackend> {
 }
 
 pub(super) fn validate_policy(layout: &GitLayout) -> Result<()> {
-    for key in [
-        "GIT_NAMESPACE",
-        "GIT_REPLACE_REF_BASE",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_OBJECT_DIRECTORY",
-    ] {
-        if std::env::var_os(key).is_some() {
-            return Err("Git object or ref redirection is unsupported by native JJ".into());
-        }
+    if !crate::occupancy_vcs::native_git_objects_are_local() {
+        return Err("Git object or ref redirection is unsupported by native JJ".into());
     }
     for path in [
         layout.common.join("config"),

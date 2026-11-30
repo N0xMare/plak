@@ -35,6 +35,8 @@ pub mod stage;
 mod transfer;
 
 pub(crate) use git::git_query;
+#[cfg(feature = "jj-lib")]
+pub(crate) use git::native_git_objects_are_local;
 #[cfg(test)]
 use git::{
     FALLBACK_EMAIL, GIT_QUERY_TIMEOUT, STDERR_EXCERPT_BYTES, git_command, git_text, output_within,
