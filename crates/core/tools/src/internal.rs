@@ -746,11 +746,7 @@ pub fn visual_read(environment: &ExecutionEnvironment) -> Option<&VisualReadSess
     environment.visual_read()
 }
 
-/// Runs `work` on the blocking pool and waits for it without occupying an
-/// async worker. The harness calls this for image decode.
-///
-/// Cancellation returns `Cancelled` at once and drops the handle: the work
-/// already on the pool runs to completion and its result is discarded.
+/// Refuses blocking tool work on a host without tool authority.
 #[cfg(target_arch = "wasm32")]
 pub async fn join_blocking<T: Send + 'static>(
     _: &CancellationToken,
@@ -762,6 +758,11 @@ pub async fn join_blocking<T: Send + 'static>(
     ))
 }
 
+/// Runs `work` on the blocking pool and waits for it without occupying an
+/// async worker. The harness calls this for image decode.
+///
+/// Cancellation returns `Cancelled` at once and drops the handle: the work
+/// already on the pool runs to completion and its result is discarded.
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn join_blocking<T: Send + 'static>(
     cancellation: &CancellationToken,

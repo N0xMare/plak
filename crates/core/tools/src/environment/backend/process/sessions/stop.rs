@@ -318,6 +318,19 @@ impl JoinedProcessSessions {
         Ok(status)
     }
 
+    /// Confirms this host has no running sessions to join.
+    ///
+    /// # Errors
+    /// Refuses if process cleanup is not already settled.
+    #[cfg(target_arch = "wasm32")]
+    pub fn join_all(&self) -> Result<(), ExecutionBackendError> {
+        if self.is_drained() {
+            Ok(())
+        } else {
+            Err(cleanup_unresolved_error())
+        }
+    }
+
     /// Terminates and joins every active session owned by this service.
     ///
     /// The joins run concurrently under one cleanup deadline. Walking the
@@ -332,15 +345,6 @@ impl JoinedProcessSessions {
     /// Returns the first join failure after attempting every active session.
     /// A worker panic is resumed after the others have been joined; it is not
     /// a retryable `CleanupUnresolved`.
-    #[cfg(target_arch = "wasm32")]
-    pub fn join_all(&self) -> Result<(), ExecutionBackendError> {
-        if self.is_drained() {
-            Ok(())
-        } else {
-            Err(cleanup_unresolved_error())
-        }
-    }
-
     #[cfg(not(target_arch = "wasm32"))]
     pub fn join_all(&self) -> Result<(), ExecutionBackendError> {
         if let Some(arm) = self.runner_arm() {
