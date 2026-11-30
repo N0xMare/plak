@@ -9614,7 +9614,7 @@ binding refuses. The Anthropic API and Claude OAuth
 routes have one (`plakous::anthropic::AnthropicRetrievalPort` over
 `AnthropicRetrieval`): `AnthropicLanguageModel::configured_with_retrieval`
 and the Claude subscription resolution (`ResolvedProvider::retrieval_port`)
-build it from the session's own executor. The OpenRouter route has one
+build it on the runtime that drives the session. The OpenRouter route has one
 for web search only (`plakous::openrouter::OpenRouterRetrievalPort` over
 `OpenRouterRetrieval`, built by `OpenRouterChatClient::retrieval` from the
 session's discovery evidence): whatever wire the session speaks, each call is

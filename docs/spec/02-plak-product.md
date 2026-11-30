@@ -6305,9 +6305,11 @@ settles asynchronously after endpoint binding, before local admission.
   synchronous work do not occupy asynchronous workers.
 - **Sessions.** A session opens in its own workspace's product context
   (section 1), as `plakd agent` opens it with no overrides, when a client first
-  attaches it. Each resident session has its own task and lifecycle on the
-  shared runtime: a session panic fails that worker without stopping other
-  sessions, and the host drains session workers before stopping the runtime.
+  attaches it. Each resident root has a task on the shared runtime and a
+  blocking driver that does not run another root. Admission is bounded so
+  resident roots do not exhaust the blocking pool. A session panic fails
+  that worker without stopping other sessions, and the host drains session
+  workers before stopping the runtime.
   A session stays resident while anything keeps it (§4.4, residency in a
   host); it releases after the idle release, 300 s (the hidden
   `--idle-release <seconds>` sets it), and the next attach opens it again.

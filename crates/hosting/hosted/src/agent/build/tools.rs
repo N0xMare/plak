@@ -450,6 +450,45 @@ pub(in crate::agent) fn compiled_configuration_with_direct_extensions(
         .map_err(|_| CliFailure::new("extended Direct provider configuration is invalid"))
 }
 
+pub(super) async fn bind_node_tool_plan_async(
+    tools: &crate::tool_plan::NodeToolSelection,
+    route: Option<crate::tool_plan::ToolRoute>,
+    route_label: &str,
+    workspace_root: &Path,
+    state_roots: &ProductStateRoots,
+    mcp_binding: crate::mcp_binding::McpBinding,
+) -> CliResult<crate::tool_plan::ToolPlan> {
+    if mcp_binding == crate::mcp_binding::McpBinding::Lease
+        && tools.selection.mcp_servers().next().is_some()
+    {
+        let tools = tools.clone();
+        let route_label = route_label.to_owned();
+        let workspace_root = workspace_root.to_owned();
+        let state_roots = state_roots.clone();
+        // MCP startup waits synchronously for the process pool's receipt.
+        return tokio::task::spawn_blocking(move || {
+            bind_node_tool_plan(
+                &tools,
+                route,
+                &route_label,
+                &workspace_root,
+                &state_roots,
+                mcp_binding,
+            )
+        })
+        .await
+        .map_err(|_| CliFailure::new("mcp tool binding did not finish"))?;
+    }
+    bind_node_tool_plan(
+        tools,
+        route,
+        route_label,
+        workspace_root,
+        state_roots,
+        mcp_binding,
+    )
+}
+
 /// The tool plan of one node, bound before anything attaches or compiles;
 /// a refusal fails the session's creation, or the spawn, with its one line.
 /// MCP servers are started or leased in the node's workspace root.

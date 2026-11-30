@@ -31,7 +31,7 @@ use super::host_loop::{SessionExecutor, drive_shared, run_host_loop};
 use super::info::plan_state_authority;
 use super::models::effort_from_record;
 use super::rebind::durable_tree_id;
-use super::worker::{SharedSessionWorkers, run_session_task};
+use super::worker::{SharedSessionWorkers, run_session_task, worker_failed};
 use super::{
     HostConfig, HostLaunchMode, HostLaunchPreparation, HostLifecyclePhase, HostTargetAuthority,
     OpenRouterHostEvidence, RuntimeRole, Sender, ShellHostConfig,
@@ -123,7 +123,24 @@ fn spawn_worker<P: plakous_host_protocol::ProtocolExtension>(
             ))
             .await;
             executor.end_tasks().await;
-            report_worker_failure(&result, &startup_tx, &event_tx);
+            let result = match result {
+                Err(error) if error.is_panic() => {
+                    tracing::error!(panic = %error, "host session worker panicked");
+                    // Closing the startup channel without a reply lets the
+                    // join boundary distinguish a panic before readiness.
+                    Err(error.into_panic())
+                }
+                result => Ok(result.unwrap_or_else(|_| Err(worker_failed()))),
+            };
+            let panic_failure;
+            let (failure, startup) = match &result {
+                Ok(result) => (result.as_ref().err(), Some(&startup_tx)),
+                Err(_) => {
+                    panic_failure = worker_failed();
+                    (Some(&panic_failure), None)
+                }
+            };
+            report_worker_failure(failure, startup, &event_tx);
             result
         })?,
         None => HostWorkerHandle::spawn_with_receipt(move |receipt| {
@@ -135,7 +152,7 @@ fn spawn_worker<P: plakous_host_protocol::ProtocolExtension>(
                 event_tx.clone(),
                 Some(startup_tx.clone()),
             );
-            report_worker_failure(&result, &startup_tx, &event_tx);
+            report_worker_failure(result.as_ref().err(), Some(&startup_tx), &event_tx);
             result
         }),
     };
@@ -144,12 +161,14 @@ fn spawn_worker<P: plakous_host_protocol::ProtocolExtension>(
 }
 
 fn report_worker_failure<P: plakous_host_protocol::ProtocolExtension>(
-    result: &CliResult<()>,
-    startup: &std::sync::mpsc::SyncSender<CliResult<()>>,
+    failure: Option<&CliFailure>,
+    startup: Option<&std::sync::mpsc::SyncSender<CliResult<()>>>,
     events: &Sender<P>,
 ) {
-    if let Err(err) = result {
-        let _ = startup.try_send(Err(err.clone()));
+    if let Some(err) = failure {
+        if let Some(startup) = startup {
+            let _ = startup.try_send(Err(err.clone()));
+        }
         // A notice, not an error row: the failure itself is the worker's
         // result, which every surface reports once as its terminal error.
         let _ = events.notice(

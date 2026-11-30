@@ -23,7 +23,7 @@ fn escalation_is_available_before_cleanup_finishes_and_clean_completion_stays_cl
 fn a_panicked_shared_worker_settles_without_stopping_its_peer() {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
-        .max_blocking_threads(1)
+        .max_blocking_threads(2)
         .enable_all()
         .build()
         .unwrap();
@@ -34,7 +34,7 @@ fn a_panicked_shared_worker_settles_without_stopping_its_peer() {
     let (started, ready) = std::sync::mpsc::sync_channel(1);
     let (resume, parked) = tokio::sync::oneshot::channel();
     let peer = HostWorkerHandle::spawn_task(&workers, move |receipt| async move {
-        run_session_task(async move {
+        Ok(run_session_task(async move {
             assert_ne!(thread::current().id(), async_thread);
             assert!(SharedSessionWorkers::is_running_session());
             started.send(()).unwrap();
@@ -43,13 +43,16 @@ fn a_panicked_shared_worker_settles_without_stopping_its_peer() {
             Ok(())
         })
         .await
+        .unwrap())
     })
     .unwrap();
     ready
         .recv_timeout(std::time::Duration::from_secs(5))
         .unwrap();
     let failed = HostWorkerHandle::spawn_task(&workers, |_| async {
-        run_session_task(async { std::panic::resume_unwind(Box::new("test panic")) }).await
+        run_session_task(async { std::panic::resume_unwind(Box::new("test panic")) })
+            .await
+            .map_err(tokio::task::JoinError::into_panic)
     })
     .unwrap();
     let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -58,8 +61,8 @@ fn a_panicked_shared_worker_settles_without_stopping_its_peer() {
         thread::yield_now();
     }
     assert_eq!(
-        failed.join().unwrap().unwrap_err().message(),
-        "the session's host worker failed"
+        failed.join().unwrap_err().downcast_ref::<&str>(),
+        Some(&"test panic")
     );
     assert!(!peer.is_finished());
     resume.send(()).unwrap();

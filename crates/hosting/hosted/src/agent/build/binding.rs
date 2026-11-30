@@ -14,7 +14,7 @@ use super::policy::{
 };
 use super::profile::{enroll_product_instructions, selected_harness_profile};
 use super::tools::{
-    NodeSession, bind_node_tool_plan, coding_tool_registry, direct_composition_capable,
+    NodeSession, coding_tool_registry, direct_composition_capable,
     exact_process_presentation_candidate, is_codex_code_mode_candidate,
     is_exact_code_mode_attachment, node_session, projection_target,
 };
@@ -362,14 +362,15 @@ pub(crate) async fn api_session_runtime_binding_with_owner(
     parent
         .tool_selection
         .admit_composition(parent.composition)?;
-    let tool_plan = bind_node_tool_plan(
+    let tool_plan = super::tools::bind_node_tool_plan_async(
         &parent.tool_selection,
         Some(crate::tool_plan::ToolRoute::api(&parent.target)),
         parent.target.account(),
         &parent.workspace_root,
         &parent.state_roots,
         crate::mcp_binding::McpBinding::for_attach(topology_attach),
-    )?;
+    )
+    .await?;
     let spawn_parent = SpawnParent::Api(parent.clone());
     let topology_extensions = if parent.composition == CompositionSelection::PySdk {
         ProductToolExtensions::empty().with_host_facts(parent.prompt_host_facts)
@@ -672,14 +673,15 @@ pub(in crate::agent) async fn coding_session_runtime_binding_for(
         }
     }
 
-    let tool_plan = bind_node_tool_plan(
+    let tool_plan = super::tools::bind_node_tool_plan_async(
         &tool_selection,
         crate::tool_plan::ToolRoute::native(provider),
         account.as_str(),
         &workspace_root,
         &state_roots,
         crate::mcp_binding::McpBinding::for_attach(topology_attach),
-    )?;
+    )
+    .await?;
     let product_extensions = if product_sdk {
         ProductToolExtensions::empty().with_host_facts(topology_spec.prompt_host_facts)
     } else {

@@ -33,6 +33,7 @@ mod wake;
 pub(crate) use wake::wake;
 
 use crate::terminal_registry as terminals;
+use plakous_hosted::runtime::SharedSessionWorkers;
 
 #[cfg(test)]
 mod scan_tests;
@@ -90,6 +91,7 @@ fn startup_runtime() -> CliResult<(
     let workers = std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(workers.clamp(4, 16))
+        .max_blocking_threads(SharedSessionWorkers::BLOCKING_THREADS)
         .thread_name("plak-host")
         .thread_stack_size(plakous::agent::RUNTIME_EXECUTOR_STACK_BYTES)
         .enable_all()
@@ -268,11 +270,11 @@ struct RunningHost {
     binary: String,
 }
 
-struct SessionWorkerDrain<'a>(&'a sessions::ProductSessions);
+struct SessionWorkerDrain<'a>(&'a SharedSessionWorkers);
 
 impl Drop for SessionWorkerDrain<'_> {
     fn drop(&mut self) {
-        self.0.close_workers();
+        self.0.close();
     }
 }
 
@@ -296,7 +298,7 @@ impl RunningHost {
             web,
             idle_reload,
         } = opened;
-        let workers = SessionWorkerDrain(&product);
+        let workers = product.session_workers().map(SessionWorkerDrain);
         let paths = services.paths()?;
         // The start counts as a scan until its inventories are read, so an
         // auto-started host cannot go idle before it knows its debt.

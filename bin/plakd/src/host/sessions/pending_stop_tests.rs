@@ -269,7 +269,9 @@ fn dormant_stop_is_durable_without_admitting_an_unready_or_removed_runner() {
         }
         let records = services.session_records().unwrap();
         records.save(&mut record).unwrap();
-        let mut product = ProductSessions::new(&services, None, None).unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let mut product =
+            ProductSessions::new(&services, None, Some(runtime.handle().clone())).unwrap();
         product.placement = Box::new(NoAdmission);
         product.stop_dormant(&record.id).unwrap();
         assert!(product.runner_pending(&record.id));

@@ -4,12 +4,12 @@ use crate::{CliFailure, CliResult};
 use std::future::Future;
 use std::sync::{
     Arc, Mutex, PoisonError,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, Ordering},
 };
 use std::thread;
 use tokio::runtime::Handle;
-use tokio::sync::mpsc;
-use tokio::task::LocalSet;
+use tokio::sync::{Semaphore, TryAcquireError};
+use tokio::task::{JoinError, LocalSet};
 
 /// The shutdown path the single host owner actually selected.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -50,7 +50,7 @@ pub struct HostWorkerHandle {
 #[derive(Debug)]
 enum Worker {
     Thread(thread::JoinHandle<CliResult<()>>),
-    Task(std::sync::mpsc::Receiver<CliResult<()>>),
+    Task(std::sync::mpsc::Receiver<thread::Result<CliResult<()>>>),
 }
 
 #[derive(Debug, Default)]
@@ -99,7 +99,7 @@ impl HostWorkerHandle {
         }
     }
 
-    pub(super) fn spawn_task<F: Future<Output = CliResult<()>> + 'static>(
+    pub(super) fn spawn_task<F: Future<Output = thread::Result<CliResult<()>>> + 'static>(
         workers: &SharedSessionWorkers,
         work: impl FnOnce(QuitReceipt) -> F + Send + 'static,
     ) -> CliResult<Self> {
@@ -108,12 +108,11 @@ impl HostWorkerHandle {
         let completion = Arc::new(WorkerCompletion::default());
         let finishing = FinishWork(Arc::clone(&completion));
         let (send, result) = std::sync::mpsc::sync_channel(1);
-        workers.start(Box::new(move || {
-            tokio::task::spawn_local(async move {
-                let _finishing = finishing;
-                let _ = send.send(work(owned).await);
-            });
-        }))?;
+        workers.start(move |runtime| {
+            let _finishing = finishing;
+            let result = runtime.block_on(LocalSet::new().run_until(async { work(owned).await }));
+            let _ = send.send(result);
+        })?;
         Ok(Self {
             work: Worker::Task(result),
             receipt,
@@ -153,91 +152,88 @@ impl HostWorkerHandle {
     /// Joins cleanup and returns its typed quit disposition.
     ///
     /// # Errors
-    /// The outer result retains a standalone thread panic payload; a shared worker failure
-    /// and a host cleanup/release failure are returned in the inner result.
+    /// The outer result retains a worker panic payload; a host cleanup or release
+    /// failure is returned in the inner result.
     pub fn join(self) -> thread::Result<CliResult<HostQuitOutcome>> {
         let result = match self.work {
             Worker::Thread(thread) => thread.join()?,
-            Worker::Task(result) => result.recv().unwrap_or_else(|_| Err(worker_failed())),
+            Worker::Task(result) => result.recv().unwrap_or_else(|_| Ok(Err(worker_failed())))?,
         };
         Ok(result.map(|()| self.receipt.outcome()))
     }
 }
 
-fn worker_failed() -> CliFailure {
+pub(super) fn worker_failed() -> CliFailure {
     CliFailure::new("the session's host worker failed")
 }
 
-type Start = Box<dyn FnOnce() + Send>;
-
-/// A host's bounded set of local-task lanes on its Tokio blocking pool.
-///
-/// Root actors are thread-bound and call synchronous product stores. A lane
-/// drives several such actors without polling them on async runtime workers.
+/// Admits resident root drivers on the host's shared blocking pool.
 pub struct SharedSessionWorkers {
     runtime: Handle,
-    lanes: Mutex<Vec<Option<mpsc::Sender<Start>>>>,
-    next: AtomicUsize,
+    resident: Arc<Semaphore>,
 }
 
 impl SharedSessionWorkers {
-    /// Uses at most one blocking lane per async runtime worker, lazily started.
+    /// Host blocking-pool size, including capacity reserved for non-driver work.
+    pub const BLOCKING_THREADS: usize = 512;
+
+    /// The supplied runtime uses [`Self::BLOCKING_THREADS`] blocking threads.
+    /// At most half may be occupied by resident drivers: the roots can await
+    /// short-lived work on the same pool while holding their threads.
     pub fn new(runtime: Handle) -> Self {
-        let width = runtime.metrics().num_workers();
         Self {
             runtime,
-            lanes: Mutex::new(vec![None; width]),
-            next: AtomicUsize::new(0),
+            resident: Arc::new(Semaphore::new(Self::BLOCKING_THREADS / 2)),
         }
     }
 
-    /// Closes admission and stops the lanes. The host first hands off and
-    /// joins its session workers, then closes the lanes before runtime shutdown.
+    /// Closes admission without interrupting resident drivers.
     pub fn close(&self) {
-        self.lanes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
+        self.resident.close();
     }
 
-    /// Whether this call already runs on a shared session blocking lane.
+    /// Whether the host has closed admission to resident drivers.
+    pub fn is_closed(&self) -> bool {
+        self.resident.is_closed()
+    }
+
+    /// Whether this call already runs on a resident root's blocking thread.
     pub fn is_running_session() -> bool {
-        SESSION_BLOCKING_LANE.try_with(|()| ()).is_ok()
+        SESSION_BLOCKING_DRIVER.try_with(|()| ()).is_ok()
     }
 
-    fn start(&self, start: Start) -> CliResult<()> {
-        let mut lanes = self.lanes.lock().unwrap_or_else(PoisonError::into_inner);
-        if lanes.is_empty() {
-            return Err(worker_failed());
-        }
-        let index = self.next.fetch_add(1, Ordering::Relaxed) % lanes.len();
-        let lane = lanes[index].get_or_insert_with(|| {
-            let (send, mut receive) = mpsc::channel::<Start>(64);
-            let runtime = self.runtime.clone();
-            self.runtime.spawn_blocking(move || {
-                let local = LocalSet::new();
-                runtime.block_on(local.run_until(async {
-                    while let Some(start) = receive.recv().await {
-                        start();
+    fn start(&self, work: impl FnOnce(Handle) + Send + 'static) -> CliResult<()> {
+        let permit =
+            Arc::clone(&self.resident)
+                .try_acquire_owned()
+                .map_err(|error| match error {
+                    TryAcquireError::Closed => {
+                        CliFailure::new("the host is no longer opening sessions")
                     }
-                }));
-            });
-            send
+                    TryAcquireError::NoPermits => {
+                        CliFailure::new("the host has reached its resident session capacity")
+                            .with_wire_refusal(
+                                plakous_host_protocol::wire::RequestRefusal::Backpressure,
+                            )
+                    }
+                })?;
+        let runtime = self.runtime.clone();
+        self.runtime.spawn_blocking(move || {
+            let _permit = permit;
+            work(runtime);
         });
-        lane.try_send(start).map_err(|_| worker_failed())
+        Ok(())
     }
 }
 
 tokio::task_local! {
-    static SESSION_BLOCKING_LANE: ();
+    static SESSION_BLOCKING_DRIVER: ();
 }
 
 pub(super) async fn run_session_task(
     future: impl Future<Output = CliResult<()>> + 'static,
-) -> CliResult<()> {
-    tokio::task::spawn_local(SESSION_BLOCKING_LANE.scope((), future))
-        .await
-        .unwrap_or_else(|_| Err(worker_failed()))
+) -> Result<CliResult<()>, JoinError> {
+    tokio::task::spawn_local(SESSION_BLOCKING_DRIVER.scope((), future)).await
 }
 
 #[cfg(test)]

@@ -6,6 +6,186 @@ type HostConfig = crate::runtime::HostConfig<TestExtension>;
 type HostEvent = crate::surface_protocol::HostEvent<TestExtension>;
 type UserAction = crate::surface_protocol::UserAction<TestExtension>;
 
+fn edit_shared_factory(
+    config: &mut HostConfig,
+    factory: Arc<crate::runtime::test_kit::ScriptedRuntimeFactory>,
+    edit: impl FnOnce(&mut crate::runtime::test_kit::ScriptedRuntimeFactory),
+) {
+    config.runtime_factory = Arc::new(crate::runtime::ProductionRuntimeFactory);
+    let mut factory = Arc::into_inner(factory).unwrap();
+    edit(&mut factory);
+    config.runtime_factory = Arc::new(factory);
+}
+
+fn shared_runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .thread_stack_size(plakous::agent::RUNTIME_EXECUTOR_STACK_BYTES)
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn a_shared_root_releases_its_source_on_the_same_runtime() {
+    use crate::runtime::source_release::{Settlement, SourceRelease, release_source_attachment};
+    let runtime = shared_runtime();
+    let expected_runtime = runtime.handle().id();
+    let workers = SharedSessionWorkers::new(runtime.handle().clone());
+    let home = tempfile::tempdir().unwrap();
+    let (mut config, factory) = test_support::fresh_injected_attached_host(home.path());
+    let (observed, release_runtime) = std::sync::mpsc::sync_channel(1);
+    edit_shared_factory(&mut config, factory, |factory| {
+        factory.observe = Arc::new(move |workflow, boundary| {
+            if (workflow, boundary) == (HostWorkflow::SourceRelease, HostBoundary::RuntimeReturned)
+            {
+                observed
+                    .send(
+                        tokio::runtime::Handle::try_current()
+                            .ok()
+                            .map(|handle| handle.id()),
+                    )
+                    .unwrap();
+            }
+        });
+    });
+    let worker = HostWorkerHandle::spawn_task(&workers, |_| async {
+        Ok(run_session_task(async move {
+            let opened = build_session_from_config(&mut config, &mut Vec::new()).await?;
+            let (events, _) = test_support::host_event_sink();
+            let source = config.session.id.clone();
+            let release = release_source_attachment(
+                opened,
+                source.clone(),
+                events,
+                "switch",
+                SourceRelease::Shutdown,
+                config.runtime_factory.clone(),
+            );
+            config.source_releases.track(release);
+            assert_eq!(
+                config.source_releases.settle(&source, || {}),
+                Settlement::Released
+            );
+            Ok(())
+        })
+        .await
+        .unwrap())
+    })
+    .unwrap();
+    assert_eq!(
+        release_runtime
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap(),
+        Some(expected_runtime),
+    );
+    worker.join().unwrap().unwrap();
+}
+
+#[test]
+fn shared_worker_panics_keep_the_startup_diagnostic_and_publish_late_failure() {
+    use crate::runtime::recover_tests::wait_for;
+    use crate::runtime::test_support::send_attached_action;
+    let runtime = shared_runtime();
+    let workers = SharedSessionWorkers::new(runtime.handle().clone());
+
+    let home = tempfile::tempdir().unwrap();
+    let (mut config, factory) = test_support::fresh_injected_attached_host(home.path());
+    edit_shared_factory(&mut config, factory, |factory| {
+        factory.runtime = Arc::new(|_| std::panic::resume_unwind(Box::new("before readiness")));
+    });
+    let Err(error) = spawn_keyed_host_worker(config, &workers) else {
+        panic!("the panicked root opened");
+    };
+    assert_eq!(
+        error.message(),
+        "plakd product host panicked during startup"
+    );
+
+    let home = tempfile::tempdir().unwrap();
+    let (mut config, factory) = test_support::fresh_injected_attached_host(home.path());
+    edit_shared_factory(&mut config, factory, |factory| {
+        factory.observe = Arc::new(|workflow, boundary| {
+            if (workflow, boundary) == (HostWorkflow::RootDelivery, HostBoundary::TerminalReady) {
+                std::panic::resume_unwind(Box::new("after readiness"));
+            }
+        });
+    });
+    let (actions, events, worker) = spawn_keyed_host_worker(config, &workers).unwrap();
+    send_attached_action(&actions, UserAction::Prompt("deliver this".into()));
+    wait_for(&events, &mut Vec::new(), "worker error status", |event| {
+        matches!(
+            event,
+            HostEvent::Status {
+                phase: HostPhase::Error,
+                detail: Some(HostStatusDetail::Failure { .. }),
+                ..
+            }
+        )
+    });
+    assert_eq!(
+        worker.join().unwrap_err().downcast_ref::<&str>(),
+        Some(&"after readiness")
+    );
+}
+
+#[test]
+fn a_synchronously_parked_root_does_not_delay_a_peer_interrupt() {
+    use crate::runtime::recover_tests::{script, scripted_host_with, wait_for};
+    use crate::runtime::test_support::send_attached_action;
+    let runtime = shared_runtime();
+    let workers = SharedSessionWorkers::new(runtime.handle().clone());
+    let peer_home = tempfile::tempdir().unwrap();
+    let (peer, _) = scripted_host_with(
+        peer_home.path(),
+        script(&serde_json::json!([
+            {"stream": [{"reasoning": "dispatch entered"}, {"stall": 30000}]}
+        ])),
+    );
+    let (actions, events, peer) = spawn_keyed_host_worker(peer, &workers).unwrap();
+    send_attached_action(&actions, UserAction::Prompt("start a turn".into()));
+    wait_for(
+        &events,
+        &mut Vec::new(),
+        "model dispatch",
+        |event| matches!(event, HostEvent::ReasoningDelta { text, .. } if text == "dispatch entered"),
+    );
+
+    thread::scope(|scope| {
+        let (entered, parked) = std::sync::mpsc::channel();
+        let (release, resume) = std::sync::mpsc::channel();
+        let home = tempfile::tempdir().unwrap();
+        let (mut config, factory) = test_support::fresh_injected_attached_host(home.path());
+        let gate = std::sync::Mutex::new(Some(resume));
+        edit_shared_factory(&mut config, factory, |factory| {
+            let build = factory.runtime.clone();
+            factory.runtime = Arc::new(move |role| {
+                let resume = gate.lock().unwrap().take();
+                if let Some(resume) = resume {
+                    entered.send(()).unwrap();
+                    let _ = resume.recv();
+                }
+                build(role)
+            });
+        });
+        let opening = scope.spawn(|| spawn_keyed_host_worker(config, &workers));
+        parked.recv_timeout(Duration::from_secs(5)).unwrap();
+        send_attached_action(&actions, UserAction::Interrupt);
+        wait_for(
+            &events,
+            &mut Vec::new(),
+            "peer interrupt before the other root is released",
+            |event| matches!(event, HostEvent::Row(TranscriptRow::Interrupted)),
+        );
+        drop(release);
+        let (actions, _, worker) = opening.join().unwrap().unwrap();
+        send_attached_action(&actions, UserAction::Quit);
+        worker.join().unwrap().unwrap();
+    });
+    send_attached_action(&actions, UserAction::Quit);
+    peer.join().unwrap().unwrap();
+}
+
 #[test]
 fn seeded_save_failure_retains_the_committed_successor_and_its_locator() {
     let root = tempfile::tempdir().unwrap();

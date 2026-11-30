@@ -55,3 +55,12 @@ fn a_stop_ends_the_start_scan_with_an_unready_continuation() {
         "the scan admitted a driver"
     );
 }
+
+#[test]
+fn dropping_the_host_worker_guard_closes_admission_before_runtime_shutdown() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let workers = SharedSessionWorkers::new(runtime.handle().clone());
+    assert!(!workers.is_closed());
+    drop(SessionWorkerDrain(&workers));
+    assert!(workers.is_closed());
+}

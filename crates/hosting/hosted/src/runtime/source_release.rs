@@ -147,7 +147,7 @@ pub(super) fn release_source_attachment<P: plakous_host_protocol::ProtocolExtens
         let _ = done.send(());
     };
     if let Some(runtime) = runtime {
-        // Switch-back can synchronously wait on the actor's lane for this release.
+        // Switch-back can synchronously wait on the root's thread for this release.
         runtime.spawn_blocking(work);
     } else if let Err(error) = thread::Builder::new()
         .name(format!("plak-{label}-release"))

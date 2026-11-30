@@ -127,10 +127,8 @@ impl ProductSessions {
         self
     }
 
-    pub(super) fn close_workers(&self) {
-        if let Some(workers) = &self.workers {
-            workers.close();
-        }
+    pub(super) const fn session_workers(&self) -> Option<&SharedSessionWorkers> {
+        self.workers.as_ref()
     }
 
     /// Waits for the startup inventories before work that depends on them.
@@ -777,21 +775,15 @@ impl HostSessions<PlakExtension> for ProductSessions {
                 .map_or("local", |runner| runner.runner_id.as_str()),
         )?;
         let roots = self.stop_roots(&record)?;
-        let stop =
-            plakous_hosted::runtime::stop_dormant_session(&roots, store.as_ref(), &mut record);
-        if let Some(runtime) = &self.runtime {
-            return runtime.block_on(stop);
-        }
-        #[cfg(test)]
-        {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|error| CliFailure::new(error.to_string()))?;
-            runtime.block_on(stop)
-        }
-        #[cfg(not(test))]
-        Err(CliFailure::new("the host executor is unavailable"))
+        let runtime = self
+            .runtime
+            .as_ref()
+            .ok_or_else(|| CliFailure::new("the host executor is unavailable"))?;
+        runtime.block_on(plakous_hosted::runtime::stop_dormant_session(
+            &roots,
+            store.as_ref(),
+            &mut record,
+        ))
     }
 
     fn runner_pending(&self, session: &str) -> bool {

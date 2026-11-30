@@ -14,6 +14,21 @@ pub(in crate::runtime) struct SessionExecutor {
     executor: Option<ApplicationExecutor>,
 }
 
+#[derive(Debug)]
+pub(in crate::runtime) enum SessionExecutionError {
+    SharedExecutor,
+    Standalone(ApplicationExecutorError),
+}
+
+impl std::fmt::Display for SessionExecutionError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SharedExecutor => formatter.write_str("the session uses the shared host runtime"),
+            Self::Standalone(error) => error.fmt(formatter),
+        }
+    }
+}
+
 impl SessionExecutor {
     pub(in crate::runtime) fn new() -> Result<Self, ApplicationExecutorError> {
         Ok(Self {
@@ -49,11 +64,12 @@ impl SessionExecutor {
     pub(in crate::runtime) fn block_on<F: Future>(
         &self,
         future: F,
-    ) -> Result<F::Output, ApplicationExecutorError> {
+    ) -> Result<F::Output, SessionExecutionError> {
         self.executor
             .as_ref()
-            .ok_or(ApplicationExecutorError::AlreadyRunning)?
+            .ok_or(SessionExecutionError::SharedExecutor)?
             .block_on(future)
+            .map_err(SessionExecutionError::Standalone)
     }
 }
 
