@@ -9137,7 +9137,7 @@ duplex peers held by the test, records argv and environment names without
 values, and counts live services in its drain status.
 
 **MCP client.** `plakous-mcp` (harness layer; facade feature `mcp`) is the
-local MCP client over `rmcp` (chapter 06 §7). An `McpServerSpec` is a frozen
+local MCP client. An `McpServerSpec` is a frozen
 definition of a stdio server (program and arguments, declared environment,
 secret environment names with a resolver called at every spawn, and runner
 secrets: variables a runner fills from its own store by secret name,
@@ -9157,29 +9157,32 @@ as the link connection that spawned it, so the pool's entry is its owner's
 lease there: a lost link or a runner restart ends the server, the entry
 records the exit as a crash, and the next lease starts it again once the link
 is back (a lease while it is down fails at once, with nothing started). An entry starts at
-its first lease through `spawn_service`, negotiates the newest protocol
-revision the server accepts (2026-07-28 without `initialize`, else falling
-back to the `initialize` handshake at 2025-11-25 or older), and is shared by
-every lease of its key; at most 16 calls per entry are in flight and later
-calls queue. When the last lease drops the entry stops after 300 s idle. A
+its first lease. Stdio starts through `spawn_service`. The client tries
+modern discovery, and falls back to a pinned legacy `initialize` revision
+only after a complete discovery rejection consistent with a legacy peer.
+It refuses unsupported revisions and malformed or interrupted handshakes.
+Every lease of a key shares the entry; at most 16 calls per entry are in
+flight and later calls queue. When the last lease drops the entry stops after 300 s idle. A
 call on a server that exits is `OutcomeUnknown` and is never retried; the next
 call restarts the server once, and a second exit within 60 s fails the entry
 for 60 s, during which calls fail without dispatch. Shutdown closes each client
 and terminates its process group through `ServiceHandle::terminate`. On final
 product host shutdown, a bounded group reap also covers local stdio children
 whose pool close does not finish (chapter 02 §4.6). The
-client advertises exactly one root, the workspace root as a `file://` URI with
-`listChanged: false`, and ignores `notifications/tools/list_changed`, the
+client advertises legacy roots support with `listChanged: false` and answers
+legacy root requests with exactly the workspace root as a `file://` URI.
+It ignores `notifications/tools/list_changed`, the
 resource and prompt list-change notifications and
-`notifications/resources/updated` (logged only). It advertises neither
+`notifications/resources/updated`. It advertises neither
 sampling nor elicitation: no server request reaches a model, and an
 `input_required` result to any request is a definite failure "elicitation is
 not supported".
 
-Stdio accepts at most 16 MiB per incoming JSON-RPC line, including its newline.
-An oversized line is discarded and logged without closing the connection;
-without a later valid response, the request reaches its existing timeout and
-an already dispatched call settles `OutcomeUnknown`.
+Stdio uses one JSON-RPC object per newline-terminated line. An oversized line
+is discarded through the next newline; EOF does not complete a partial line.
+A malformed envelope cannot settle a request. Both transports bound retained
+wire bytes, correlation and pagination. Repeated cursors or duplicate tool
+identities refuse a listing.
 
 **MCP over HTTP.** An `McpHttpEndpoint` is an `https://` URL, or `http://` to
 exactly `127.0.0.1` or `[::1]` (`Origin::loopback_http`), with no credentials
@@ -9188,29 +9191,28 @@ or fragment; literal headers; and secret header slots (`Bearer` sends
 header) with a resolver called at every start, or OAuth instead of a `Bearer`
 slot (MCP authorization, below). `Authorization` is never a
 literal header, a header is literal or secret but not both, and the transport
-owns `Accept`, `Content-Type`, `Host`, `Mcp-Session-Id`,
-`MCP-Protocol-Version` and `Last-Event-Id`. The digest covers the URL, literal
-headers and slots, never secret values. rmcp's streamable HTTP client runs over
-`plakous-http` (no reqwest): one TLS policy, no proxy, no redirect, a pooled
-connection per entry, and the pool's transport client (`McpPool::with_http_client`,
-default WebPKI), so a `fault-injection` build's `PLAK_TEST_FAULTS` plan covers MCP
-traffic (chapter 05 §2.8). Secret headers live only in that client, marked
-sensitive and zeroized with their last clone; rmcp never sees them. Server-sent
-events are framed by `plakous_http::sse` within 4 MiB per event. Each HTTP
-response body is bounded to 64 MiB while reading, including JSON success and
-error responses; oversized bodies fail rather than truncate. The custom
-transport does not use rmcp's built-in HTTP clients' 16 MiB JSON / 64 KiB error
-limits. Event ids and retry hints are not surfaced, so a broken request stream fails its call
-instead of resuming or re-sending. The session id a legacy server issues is
-sent on every later request and deleted when the client closes; a 404 on it
-re-initializes the session and re-sends only the requests the server
-answered 404 (rmcp's recovery). HTTP failures do not count as crashes: 401 or
+owns the HTTP and standard MCP routing headers. The digest covers the URL,
+literal headers and slots, never secret values. Streamable HTTP runs over
+`plakous-http`: one TLS policy, no proxy or redirects, and the pool's
+transport client (`McpPool::with_http_client`, default WebPKI), so the fault
+plan covers MCP traffic (chapter 05 §2.8). Secret headers live only in that
+transport client as sensitive values. Modern HTTP is stateless and mirrors
+routing fields from the request and validated raw tool schema; a mirror
+cannot replace a configured header. An invalid mirror annotation omits the
+tool. The client accepts bounded JSON and complete server-sent events, not
+a partial event at EOF. Legacy Streamable HTTP may use a session and a
+same-endpoint GET stream for callbacks, and ends a session with best-effort
+DELETE. Neither legacy receive resumption nor the deprecated HTTP+SSE
+transport is supported. A session-bearing POST answered by a bare 404
+expires that generation. The original request is not replayed and an
+admitted effect settles `OutcomeUnknown`; only a later call can start a
+fresh generation, list tools and recheck the frozen binding. HTTP failures do not count as crashes: 401 or
 403 is a definite tool failure "the call did not run" naming the credentials
 remedy (at start, a startup error with the same text), after the OAuth
 handling below on an OAuth endpoint; a failure before any request byte could reach the
 server, an `AddressRefused` included, is a tool failure "the call was not
-sent"; any other HTTP failure during a call is `OutcomeUnknown`. A transport
-that closed is restarted under the crash policy at the next call.
+sent"; any other HTTP failure during a call is `OutcomeUnknown`. A closed stdio transport is restarted under the crash
+policy at the next call.
 
 **MCP authorization.** An HTTP endpoint may authenticate with OAuth
 (`McpHttpEndpoint::with_oauth`) under the MCP authorization specification
@@ -9417,8 +9419,11 @@ running server's listing (a changed or vanished tool fails without dispatch:
 "start a new session to pick up the change"), then sends one cancellable
 `tools/call` bounded by the call timeout, routing the server's progress to the
 call's progress sink as transient observations that never extend the bound.
-Turn cancellation or the timeout sends `notifications/cancelled` and settles
-`OutcomeUnknown`; so do a transport failure and a task result. A JSON-RPC error
+Cancellation or timeout after possible dispatch settles `OutcomeUnknown`;
+so does an ambiguous transport failure or a task result. Modern HTTP cancels
+by closing the exchange; legacy HTTP and stdio send best-effort
+`notifications/cancelled`. Cancellation proven to precede dispatch does not
+settle as unknown. A JSON-RPC error
 and an `input_required` result ("elicitation is not supported") are definite tool
 failures; a terminal `isError` result is a definite failure with its content.
 These failures reach the model, or reject the nested call inside a composition
@@ -12905,7 +12910,7 @@ crate consumes that one gate and owns only its HTTP-dispatch adapter. Gate
 permits, root identity, refund proof and request budgets retain their semantics.
 The frozen `plakous::mcp::McpToolRecord` vocabulary is always available so
 smaller products can decode and export existing bindings. That data-only
-closure links neither rmcp, auth nor HTTP. `mcp` selects the internal crate's
+closure links neither auth nor HTTP. `mcp` selects the internal crate's
 `client` feature and exposes the complete `plakous::mcp` client (`McpPool`, `McpServerSpec`,
 `McpToolPack`, the frozen listing and record types, the resource and prompt
 types, the OAuth settings, login and status types, `McpError`, and

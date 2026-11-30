@@ -279,6 +279,7 @@ REPOSITORY_ONLY_PACKAGES = (
     "plakous-test-support",
     "plakous-mcp-fake-server",
 )
+MCP_SERVER_FIXTURE_DEPS = ("rmcp", "sse-stream")
 EXCLUDED_CLOSURE_PACKAGES = {
     ("plakd", ("default",)): (
         "micro-monty",
@@ -296,9 +297,16 @@ EXCLUDED_CLOSURE_PACKAGES = {
         "arboard",
         "pulldown-cmark",
         *REPOSITORY_ONLY_PACKAGES,
+        *MCP_SERVER_FIXTURE_DEPS,
     ),
-    ("plakd", ("maintainer",)): REPOSITORY_ONLY_PACKAGES,
-    ("plakous", ("full",)): ("aws-lc-rs", "aws-lc-sys", "micro-monty", "rsa"),
+    ("plakd", ("maintainer",)): (*REPOSITORY_ONLY_PACKAGES, *MCP_SERVER_FIXTURE_DEPS),
+    ("plakous", ("full",)): (
+        "aws-lc-rs",
+        "aws-lc-sys",
+        "micro-monty",
+        "rsa",
+        *MCP_SERVER_FIXTURE_DEPS,
+    ),
     ("plakous", ("codex",)): (
         "aws-lc-rs",
         "aws-lc-sys",
@@ -336,7 +344,7 @@ EXCLUDED_CLOSURE_PACKAGES = {
         "plakous-anthropic",
         "plakous-openrouter",
     ),
-    ("plakous", ("mcp",)): ("jsonwebtoken",),
+    ("plakous", ("mcp",)): ("jsonwebtoken", *MCP_SERVER_FIXTURE_DEPS),
     # The gateway client and server core link no provider and no JWT crypto.
     ("plakous", ("gateway",)): (
         "jsonwebtoken",

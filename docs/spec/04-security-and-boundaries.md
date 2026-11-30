@@ -44,6 +44,8 @@ named secrets at spawn; missing required local secrets refuse at bind.
 HTTP uses only the frozen HTTPS or literal-loopback URL with no proxy
 or redirects; model destination policy does not cover operator URLs.
 Secret headers stay in the transport, not metadata or diagnostics.
+MCP routing headers cannot replace configured credentials or change the
+destination. An expired session cannot authorize replay.
 
 Freeze listings and closed lowered schemas at bind; later listing changes
 do not grant tools, and mismatched live definitions or invalid arguments

@@ -8975,6 +8975,8 @@ distribution and platform limits are chapter 06.
 MCP servers bind through template tools (section 6.3); `plakd mcp` provides
 setup, login and prompt inspection. Clients can request the read-only session
 MCP view. MCP resource subscriptions, sampling and elicitation are not supported.
+Streamable HTTP does not resume dropped legacy receive streams or support the
+separate deprecated HTTP+SSE transport.
 
 **Claude OAuth thinking has no body.** That route returns empty thinking
 blocks -- billed, with a signature and no text -- because it selects

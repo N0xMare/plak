@@ -8,11 +8,12 @@ fn tool(name: &str, schema: Value) -> Result<Tool, Box<dyn std::error::Error>> {
     let Value::Object(schema) = schema else {
         return Err("schema".into());
     };
-    Ok(Tool::new(
-        name.to_owned(),
-        format!("{name} tool"),
-        Arc::new(schema),
-    ))
+    Ok(Tool {
+        name: name.to_owned(),
+        description: Some(format!("{name} tool")),
+        input_schema: schema,
+        annotations: None,
+    })
 }
 
 fn spec() -> Result<McpServerSpec, Box<dyn std::error::Error>> {
@@ -156,7 +157,7 @@ fn enabled_resources_need_the_capability_and_their_own_name() -> TestResult {
 #[test]
 fn long_descriptions_are_cut_with_a_marker() -> TestResult {
     let mut long = tool("long", object())?;
-    long.description = Some("\u{e9}".repeat(4000).into());
+    long.description = Some("\u{e9}".repeat(4000));
     let frozen = freeze_listing(&spec()?, &[long], false, &McpToolSelection::All)?;
     let description = frozen.records()[0].description();
     assert!(description.len() <= MAX_DESCRIPTION_BYTES);

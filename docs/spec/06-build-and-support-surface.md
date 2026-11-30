@@ -363,9 +363,9 @@ and hides repo/async machinery behind its port. Support its library minor
 and two preceding CLI minors; on a bump update pins/guide and test the
 extremes. The opt-in compatibility lane covers all three.
 
-MCP uses the reference SDK for lifecycle, not execution, OAuth, schema
-policy, server, proxy or a second HTTP stack. Stdio discards oversized lines
-without closing the connection; scripted server is test-only. Local fetch
+MCP uses the service-process seam for stdio and the shared HTTP stack for
+Streamable HTTP. The independent scripted server uses `rmcp` and
+`sse-stream` only in the test graph. Local fetch
 has bounded optional HTML conversion; host web uses upgraded HTTP, not
 another TLS/client stack. Schema derives reflect the exact built protocol.
 

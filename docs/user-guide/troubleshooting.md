@@ -231,6 +231,10 @@ errors: the model can correct the arguments and continue. Definite MCP errors
 (JSON-RPC errors or `isError` results) likewise reach the model, or are catchable
 inside a Code Cell. An MCP connection failure after sending a request may still
 require recovery because the server might have acted.
+An expired legacy HTTP session (bare HTTP 404) is such a failure: the client
+does not resend that call. A later call can establish a fresh session and
+will still check the frozen tool definition. Legacy receive resumption and
+the deprecated HTTP+SSE transport are not supported.
 Output mapping or size-limit failures after execution also require recovery:
 failure to represent the result does not mean the tool had no effect.
 A mutating tool whose returned output violates its declared contract likewise

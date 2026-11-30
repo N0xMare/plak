@@ -4,31 +4,26 @@
 //! origins, or plain HTTP to a loopback literal, never a redirect and never a
 //! proxy. Configured server URLs are operator input, so no destination
 //! address policy applies to them. Secret headers live only in the client
-//! built at each server start; rmcp never sees them.
+//! built at each server start.
 
-use std::collections::{HashMap, VecDeque};
 use std::error::Error;
 use std::fmt;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use futures_util::stream::{self, BoxStream, Stream, StreamExt as _};
-use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, WWW_AUTHENTICATE};
+use http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use plakous_auth::oauth_workflow::parse_bearer_challenge;
 use plakous_http::{
     Bytes, CancellationToken, Client, ErrorKind, ExchangeControl, Failure, Limits, Origin, Request,
-    ResponseBody, SensitiveBytes, SseDecoder, SseLimits, sensitive_header_value,
+    SensitiveBytes, sensitive_header_value,
 };
 use plakous_tools::McpServerName;
-use rmcp::ServiceError;
-use rmcp::model::{ClientJsonRpcMessage, ClientRequest, ErrorData, ServerJsonRpcMessage};
-use rmcp::service::ClientInitializeError;
-use rmcp::transport::streamable_http_client::{
-    SseError, StreamableHttpClient, StreamableHttpError, StreamableHttpPostResponse,
-};
-use sse_stream::Sse;
+
+#[path = "http_transport.rs"]
+mod transport;
+pub(super) use transport::{Exchange, Http, Reply};
 
 use crate::surface::error::{McpError, McpErrorKind};
 use crate::surface::oauth::{Bearer, McpOAuthSettings, OAuthHttp, OAuthSession};
@@ -39,17 +34,18 @@ pub const MAX_SSE_EVENT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_RESPONSE_BODY_BYTES: usize = 64 * 1024 * 1024;
 
 const SESSION_ID: HeaderName = HeaderName::from_static("mcp-session-id");
-const LAST_EVENT_ID: HeaderName = HeaderName::from_static("last-event-id");
 const EVENT_STREAM: &str = "text/event-stream";
 const JSON: &str = "application/json";
 
 /// Headers the transport owns; a definition may not set them.
-const RESERVED_HEADERS: [&str; 6] = [
+const RESERVED_HEADERS: [&str; 8] = [
     "accept",
     "content-type",
     "mcp-session-id",
     "mcp-protocol-version",
     "last-event-id",
+    "mcp-method",
+    "mcp-name",
     "host",
 ];
 
@@ -389,7 +385,7 @@ fn definition(reason: &str) -> McpError {
     McpError::new(McpErrorKind::Definition, format!("mcp server {reason}"))
 }
 
-/// rmcp's [`StreamableHttpClient`] over `plakous-http`.
+/// Fixed-endpoint transport and credential custody for one generation.
 #[derive(Clone)]
 pub(crate) struct PlakousStreamableClient {
     inner: Arc<ClientState>,
@@ -418,8 +414,8 @@ pub(crate) enum McpHttpError {
     Status(StatusCode),
     /// A server-sent event broke the framing or its size bound.
     Sse(plakous_http::SseError),
-    /// The message could not be encoded; nothing was sent.
-    Encode,
+    SessionExpired,
+    StreamEnded,
     /// The OAuth credentials were missing or refused; the text names the
     /// remedy, and `renewed` says a 401 renewed them.
     Authorization {
@@ -435,7 +431,10 @@ impl fmt::Display for McpHttpError {
             Self::Transport(failure) => failure.fmt(formatter),
             Self::Status(status) => write!(formatter, "server answered HTTP {}", status.as_u16()),
             Self::Sse(error) => error.fmt(formatter),
-            Self::Encode => formatter.write_str("the mcp message could not be encoded"),
+            Self::SessionExpired => formatter.write_str("the mcp session expired"),
+            Self::StreamEnded => formatter.write_str(
+                "the mcp stream ended without a complete result; receive resumption is unsupported",
+            ),
             Self::Authorization { text, .. } => text.fmt(formatter),
         }
     }
@@ -443,36 +442,20 @@ impl fmt::Display for McpHttpError {
 
 impl Error for McpHttpError {}
 
-type HttpResult<T> = Result<T, StreamableHttpError<McpHttpError>>;
+type HttpResult<T> = Result<T, McpHttpError>;
 
 impl PlakousStreamableClient {
     fn request(
         &self,
         method: Method,
         mut headers: HeaderMap,
-        protocol_headers: HashMap<HeaderName, HeaderValue>,
-        session_id: Option<&str>,
         body: Bytes,
         bearer: Option<&Bearer>,
     ) -> HttpResult<Request> {
-        for (name, value) in protocol_headers {
-            // rmcp supplies the protocol version and standard request
-            // headers; the session and stream headers are this client's.
-            if name != "mcp-protocol-version" && RESERVED_HEADERS.contains(&name.as_str()) {
-                return Err(StreamableHttpError::ReservedHeaderConflict(
-                    name.to_string(),
-                ));
-            }
-            headers.insert(name, value);
-        }
-        if let Some(session_id) = session_id {
-            headers.insert(
-                SESSION_ID,
-                HeaderValue::from_str(session_id)
-                    .map_err(|_| StreamableHttpError::Client(McpHttpError::Request))?,
-            );
-        }
         for (name, value) in &self.inner.headers {
+            if headers.contains_key(name) {
+                return Err(McpHttpError::Request);
+            }
             headers.insert(name.clone(), value.clone());
         }
         if let Some(bearer) = bearer {
@@ -486,13 +469,12 @@ impl PlakousStreamableClient {
             body,
             self.inner.http.limits(),
         )
-        .map_err(|_| StreamableHttpError::Client(McpHttpError::Request))
+        .map_err(|_| McpHttpError::Request)
     }
 
     async fn execute(&self, request: Request) -> HttpResult<plakous_http::Response> {
         // The exchange deadline bounds the response head; each body pull is
-        // bounded by the client's idle limit. rmcp's own request timeout
-        // drops the exchange when a call runs out of time.
+        // bounded by the client's idle limit and the caller's deadline.
         let control = ExchangeControl::streaming(
             Instant::now() + self.inner.exchange_timeout,
             CancellationToken::new(),
@@ -501,18 +483,22 @@ impl PlakousStreamableClient {
             .http
             .execute(request, control)
             .await
-            .map_err(|failure| StreamableHttpError::Client(McpHttpError::Transport(failure)))
+            .map_err(McpHttpError::Transport)
     }
 
     /// The OAuth bearer of the next request, `None` without OAuth.
     async fn bearer(&self) -> HttpResult<Option<Bearer>> {
         match &self.inner.oauth {
-            Some(session) => session.bearer().await.map(Some).map_err(|text| {
-                StreamableHttpError::Client(McpHttpError::Authorization {
-                    text,
-                    renewed: false,
-                })
-            }),
+            Some(session) => {
+                session
+                    .bearer()
+                    .await
+                    .map(Some)
+                    .map_err(|text| McpHttpError::Authorization {
+                        text,
+                        renewed: false,
+                    })
+            }
             None => Ok(None),
         }
     }
@@ -551,365 +537,8 @@ impl PlakousStreamableClient {
         } else {
             (session.forbidden(challenge.as_ref()), false)
         };
-        Err(StreamableHttpError::Client(McpHttpError::Authorization {
-            text,
-            renewed,
-        }))
+        Err(McpHttpError::Authorization { text, renewed })
     }
-}
-
-impl StreamableHttpClient for PlakousStreamableClient {
-    type Error = McpHttpError;
-
-    async fn post_message(
-        &self,
-        uri: Arc<str>,
-        message: ClientJsonRpcMessage,
-        session_id: Option<Arc<str>>,
-        auth_header: Option<String>,
-        custom_headers: HashMap<HeaderName, HeaderValue>,
-    ) -> HttpResult<StreamableHttpPostResponse> {
-        self.post_message_with_max_sse_event_size(
-            uri,
-            message,
-            session_id,
-            auth_header,
-            custom_headers,
-            MAX_SSE_EVENT_BYTES,
-        )
-        .await
-    }
-
-    async fn post_message_with_max_sse_event_size(
-        &self,
-        _uri: Arc<str>,
-        message: ClientJsonRpcMessage,
-        session_id: Option<Arc<str>>,
-        _auth_header: Option<String>,
-        custom_headers: HashMap<HeaderName, HeaderValue>,
-        max_sse_event_size: usize,
-    ) -> HttpResult<StreamableHttpPostResponse> {
-        let body = serde_json::to_vec(&message)
-            .map_err(|_| StreamableHttpError::Client(McpHttpError::Encode))?;
-        let mut headers = HeaderMap::new();
-        headers.insert(CONTENT_TYPE, HeaderValue::from_static(JSON));
-        headers.insert(
-            ACCEPT,
-            HeaderValue::from_static("text/event-stream, application/json"),
-        );
-        let bearer = self.bearer().await?;
-        let request = self.request(
-            Method::POST,
-            headers,
-            custom_headers,
-            session_id.as_deref(),
-            Bytes::from(body),
-            bearer.as_ref(),
-        )?;
-        let response = self
-            .oauth_refusal(self.execute(request).await?, bearer.as_ref())
-            .await?;
-        let status = response.status();
-        if matches!(status, StatusCode::ACCEPTED | StatusCode::NO_CONTENT) {
-            return Ok(StreamableHttpPostResponse::Accepted);
-        }
-        let content_type = response
-            .headers()
-            .get(&CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .map(ToOwned::to_owned);
-        let new_session = response
-            .headers()
-            .get(&SESSION_ID)
-            .and_then(|value| value.to_str().ok())
-            .map(ToOwned::to_owned);
-        let mut body = response.into_body();
-        if !status.is_success() {
-            if (status.is_client_error() || status.is_server_error())
-                && !matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
-            {
-                let bytes = collect(&mut body).await?;
-                if content_type.as_deref().is_some_and(|value| {
-                    value
-                        .split(';')
-                        .next()
-                        .is_some_and(|kind| kind.trim().eq_ignore_ascii_case(JSON))
-                }) && let Some(error) = correlated_error(&message, &bytes)
-                {
-                    return Ok(StreamableHttpPostResponse::Json(
-                        ServerJsonRpcMessage::Error(error),
-                        new_session,
-                    ));
-                }
-                if status.is_client_error()
-                    && session_id.is_none()
-                    && let Some(rejection) = discover_rejection(&message, status, &bytes)
-                {
-                    return Ok(rejection);
-                }
-            }
-            if status == StatusCode::NOT_FOUND && session_id.is_some() {
-                return Err(StreamableHttpError::SessionExpired);
-            }
-            return Err(StreamableHttpError::Client(McpHttpError::Status(status)));
-        }
-        let answers_nothing = matches!(
-            message,
-            ClientJsonRpcMessage::Notification(_)
-                | ClientJsonRpcMessage::Response(_)
-                | ClientJsonRpcMessage::Error(_)
-        );
-        match content_type.as_deref() {
-            Some(value) if value.starts_with(EVENT_STREAM) => Ok(StreamableHttpPostResponse::Sse(
-                sse_stream(body_chunks(body), max_sse_event_size),
-                new_session,
-            )),
-            Some(value) if value.starts_with(JSON) => {
-                let bytes = collect(&mut body).await?;
-                match serde_json::from_slice::<ServerJsonRpcMessage>(&bytes) {
-                    Ok(parsed) => Ok(StreamableHttpPostResponse::Json(parsed, new_session)),
-                    Err(_) if answers_nothing => Ok(StreamableHttpPostResponse::Accepted),
-                    Err(error) => Err(StreamableHttpError::Deserialize(error)),
-                }
-            }
-            _ if answers_nothing => {
-                let _ = body.close().await;
-                Ok(StreamableHttpPostResponse::Accepted)
-            }
-            other => Err(StreamableHttpError::UnexpectedContentType(
-                other.map(ToOwned::to_owned),
-            )),
-        }
-    }
-
-    async fn delete_session(
-        &self,
-        _uri: Arc<str>,
-        session_id: Arc<str>,
-        _auth_header: Option<String>,
-        custom_headers: HashMap<HeaderName, HeaderValue>,
-    ) -> HttpResult<()> {
-        let bearer = self.bearer().await?;
-        let request = self.request(
-            Method::DELETE,
-            HeaderMap::new(),
-            custom_headers,
-            Some(&session_id),
-            Bytes::new(),
-            bearer.as_ref(),
-        )?;
-        let response = self
-            .oauth_refusal(self.execute(request).await?, bearer.as_ref())
-            .await?;
-        let status = response.status();
-        let _ = response.into_body().close().await;
-        if status.is_success() || status == StatusCode::METHOD_NOT_ALLOWED {
-            Ok(())
-        } else {
-            Err(StreamableHttpError::Client(McpHttpError::Status(status)))
-        }
-    }
-
-    async fn get_stream(
-        &self,
-        uri: Arc<str>,
-        session_id: Option<Arc<str>>,
-        last_event_id: Option<String>,
-        auth_header: Option<String>,
-        custom_headers: HashMap<HeaderName, HeaderValue>,
-    ) -> HttpResult<BoxStream<'static, Result<Sse, SseError>>> {
-        self.get_stream_with_max_sse_event_size(
-            uri,
-            session_id,
-            last_event_id,
-            auth_header,
-            custom_headers,
-            MAX_SSE_EVENT_BYTES,
-        )
-        .await
-    }
-
-    async fn get_stream_with_max_sse_event_size(
-        &self,
-        _uri: Arc<str>,
-        session_id: Option<Arc<str>>,
-        last_event_id: Option<String>,
-        _auth_header: Option<String>,
-        custom_headers: HashMap<HeaderName, HeaderValue>,
-        max_sse_event_size: usize,
-    ) -> HttpResult<BoxStream<'static, Result<Sse, SseError>>> {
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            ACCEPT,
-            HeaderValue::from_static("text/event-stream, application/json"),
-        );
-        if let Some(last_event_id) = last_event_id {
-            headers.insert(
-                LAST_EVENT_ID,
-                HeaderValue::from_str(&last_event_id)
-                    .map_err(|_| StreamableHttpError::Client(McpHttpError::Request))?,
-            );
-        }
-        let bearer = self.bearer().await?;
-        let request = self.request(
-            Method::GET,
-            headers,
-            custom_headers,
-            session_id.as_deref(),
-            Bytes::new(),
-            bearer.as_ref(),
-        )?;
-        let response = self
-            .oauth_refusal(self.execute(request).await?, bearer.as_ref())
-            .await?;
-        let status = response.status();
-        if status == StatusCode::METHOD_NOT_ALLOWED {
-            let _ = response.into_body().close().await;
-            return Err(StreamableHttpError::ServerDoesNotSupportSse);
-        }
-        if !status.is_success() {
-            let _ = response.into_body().close().await;
-            return Err(StreamableHttpError::Client(McpHttpError::Status(status)));
-        }
-        let content_type = response
-            .headers()
-            .get(&CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .map(ToOwned::to_owned);
-        if !content_type
-            .as_deref()
-            .is_some_and(|value| value.starts_with(EVENT_STREAM) || value.starts_with(JSON))
-        {
-            let _ = response.into_body().close().await;
-            return Err(StreamableHttpError::UnexpectedContentType(content_type));
-        }
-        Ok(sse_stream(
-            body_chunks(response.into_body()),
-            max_sse_event_size,
-        ))
-    }
-}
-
-// HTTP status alone cannot settle a mutating request. Only its own terminal
-// JSON-RPC error can do so; a success-shaped body on an error status cannot.
-fn correlated_error(
-    message: &ClientJsonRpcMessage,
-    bytes: &[u8],
-) -> Option<rmcp::model::JsonRpcError> {
-    let ClientJsonRpcMessage::Request(request) = message else {
-        return None;
-    };
-    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
-    if value.get("result").is_some() {
-        return None;
-    }
-    let ServerJsonRpcMessage::Error(error) = serde_json::from_value(value).ok()? else {
-        return None;
-    };
-    (error.id.as_ref() == Some(&request.id)).then_some(error)
-}
-
-/// A sessionless `server/discover` that a legacy server rejects with a 4xx
-/// becomes the JSON-RPC error the lifecycle classifies, so discovery falls
-/// back to `initialize`.
-fn discover_rejection(
-    message: &ClientJsonRpcMessage,
-    status: StatusCode,
-    body: &[u8],
-) -> Option<StreamableHttpPostResponse> {
-    let ClientJsonRpcMessage::Request(request) = message else {
-        return None;
-    };
-    if !matches!(request.request, ClientRequest::DiscoverRequest(_)) {
-        return None;
-    }
-    let error = match serde_json::from_slice::<ServerJsonRpcMessage>(body) {
-        Ok(ServerJsonRpcMessage::Error(error)) if error.id.as_ref() == Some(&request.id) => {
-            error.error
-        }
-        _ => ErrorData::invalid_request(
-            format!("server/discover rejected with HTTP {}", status.as_u16()),
-            None,
-        ),
-    };
-    Some(StreamableHttpPostResponse::Json(
-        ServerJsonRpcMessage::error(error, Some(request.id.clone())),
-        None,
-    ))
-}
-
-async fn collect(body: &mut ResponseBody) -> HttpResult<Vec<u8>> {
-    let mut bytes = Vec::new();
-    while let Some(chunk) = body.next_chunk().await {
-        let chunk = chunk
-            .map_err(|failure| StreamableHttpError::Client(McpHttpError::Transport(failure)))?;
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(bytes)
-}
-
-fn body_chunks(body: ResponseBody) -> impl Stream<Item = Result<Bytes, Failure>> + Send + 'static {
-    stream::unfold(body, |mut body| async move {
-        let chunk = body.next_chunk().await?;
-        Some((chunk, body))
-    })
-}
-
-/// Frames `chunks` as server-sent events with [`plakous_http::sse`].
-///
-/// Event ids and retry hints are not surfaced, so rmcp never resumes a
-/// request stream: a broken stream fails its call instead of re-sending
-/// anything.
-fn sse_stream<S>(chunks: S, max_event_bytes: usize) -> BoxStream<'static, Result<Sse, SseError>>
-where
-    S: Stream<Item = Result<Bytes, Failure>> + Send + 'static,
-{
-    let decoder = SseDecoder::new(SseLimits {
-        max_line_bytes: max_event_bytes,
-        max_event_bytes,
-    });
-    let state = (Box::pin(chunks), decoder, VecDeque::new(), false);
-    stream::unfold(
-        state,
-        |(mut chunks, mut decoder, mut ready, mut done)| async move {
-            loop {
-                if let Some(message) = ready.pop_front() {
-                    let message: plakous_http::SseMessage = message;
-                    let event = Sse {
-                        event: message.event().map(ToOwned::to_owned),
-                        data: Some(message.data().to_owned()),
-                        id: None,
-                        retry: None,
-                    };
-                    return Some((Ok(event), (chunks, decoder, ready, done)));
-                }
-                if done {
-                    return None;
-                }
-                let framed = match chunks.next().await {
-                    Some(Ok(bytes)) => decoder.push(&bytes),
-                    Some(Err(failure)) => {
-                        done = true;
-                        let error = SseError::Body(Box::new(McpHttpError::Transport(failure)));
-                        return Some((Err(error), (chunks, decoder, ready, done)));
-                    }
-                    None => {
-                        done = true;
-                        decoder.finish()
-                    }
-                };
-                match framed {
-                    Ok(messages) => ready.extend(messages),
-                    Err(error) => {
-                        done = true;
-                        let error = SseError::Body(Box::new(McpHttpError::Sse(error)));
-                        return Some((Err(error), (chunks, decoder, ready, done)));
-                    }
-                }
-            }
-        },
-    )
-    .boxed()
 }
 
 /// How an HTTP failure settles a call.
@@ -927,6 +556,7 @@ pub(crate) enum HttpRefusal {
     NotSent,
     /// Any other HTTP failure: the call may have reached the server.
     Unknown,
+    SessionExpired,
 }
 
 /// Classifies `error` when it is an HTTP transport failure.
@@ -940,16 +570,18 @@ pub(crate) fn classify(error: &(dyn Error + 'static)) -> Option<HttpRefusal> {
             text: text.clone(),
             renewed: *renewed,
         },
-        McpHttpError::Request | McpHttpError::Encode => HttpRefusal::NotSent,
+        McpHttpError::Request => HttpRefusal::NotSent,
         McpHttpError::Transport(failure)
             if failure.kind() == ErrorKind::AddressRefused
                 || failure.transmission().peer_cannot_have_acted() =>
         {
             HttpRefusal::NotSent
         }
-        McpHttpError::Transport(_) | McpHttpError::Status(_) | McpHttpError::Sse(_) => {
-            HttpRefusal::Unknown
-        }
+        McpHttpError::SessionExpired => HttpRefusal::SessionExpired,
+        McpHttpError::Transport(_)
+        | McpHttpError::Status(_)
+        | McpHttpError::Sse(_)
+        | McpHttpError::StreamEnded => HttpRefusal::Unknown,
     })
 }
 
@@ -965,23 +597,6 @@ fn find_http_error<'a>(error: &'a (dyn Error + 'static)) -> Option<&'a McpHttpEr
     let mut current = Some(error);
     while let Some(error) = current {
         if let Some(found) = error.downcast_ref::<McpHttpError>() {
-            return Some(found);
-        }
-        if let Some(StreamableHttpError::Client(found)) =
-            error.downcast_ref::<StreamableHttpError<McpHttpError>>()
-        {
-            return Some(found);
-        }
-        let transport = match error.downcast_ref::<ServiceError>() {
-            Some(ServiceError::TransportSend(transport)) => Some(transport),
-            _ => match error.downcast_ref::<ClientInitializeError>() {
-                Some(ClientInitializeError::TransportError { error, .. }) => Some(error),
-                _ => None,
-            },
-        };
-        if let Some(found) =
-            transport.and_then(|transport| find_http_error(transport.error.as_ref()))
-        {
             return Some(found);
         }
         current = error.source();

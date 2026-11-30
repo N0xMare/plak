@@ -259,6 +259,88 @@ async fn refused_credentials_name_the_remedy_and_nothing_runs() -> TestResult {
 }
 
 #[tokio::test]
+async fn a_bare_session_404_does_not_replay_and_a_later_call_gets_a_new_session() -> TestResult {
+    let server = FakeServer::new(Style::Initialize, Arc::new(|| {}));
+    let calls = server.observed();
+    let fixture = serve_http(server, gate()).await?;
+    let workspace = workspace()?;
+    let pool = McpPool::new();
+    let registry = registry(
+        &pool,
+        spec(&fixture, Arc::new(Mutex::new(TOKEN)))?,
+        &workspace,
+    )
+    .await?;
+    let seen = fixture.observed();
+    let posts = || {
+        seen.requests()
+            .into_iter()
+            .filter(|request| request.method == "POST")
+            .collect::<Vec<_>>()
+    };
+    let before = posts().len();
+    fixture.expire_next_session_post();
+    let original = execute(
+        &registry,
+        Arc::clone(&workspace.environment),
+        "mcp__remote__echo",
+        r#"{"text":"original"}"#,
+    )
+    .await?;
+    assert_eq!(original.kind(), ToolOutcomeKind::OutcomeUnknown);
+    assert!(
+        original
+            .joined_text()
+            .contains("lost its HTTP session (404)")
+    );
+    assert_eq!(calls.calls(), Vec::<String>::new());
+    let prior = posts();
+    assert_eq!(prior.len(), before + 1);
+    assert_eq!(prior.last().and_then(|request| request.refused), Some(404));
+    assert_eq!(
+        prior
+            .iter()
+            .filter(|request| request.issued_session.is_some())
+            .count(),
+        1
+    );
+
+    let next = execute(
+        &registry,
+        Arc::clone(&workspace.environment),
+        "mcp__remote__echo",
+        r#"{"text":"later"}"#,
+    )
+    .await?;
+    assert_eq!(next.kind(), ToolOutcomeKind::Success);
+    assert!(next.joined_text().ends_with("\nlater"));
+    assert_eq!(calls.calls(), ["echo"]);
+    let after = posts();
+    assert_eq!(
+        after
+            .iter()
+            .filter(|request| request.issued_session.is_some())
+            .count(),
+        2
+    );
+    assert_ne!(
+        prior
+            .last()
+            .and_then(|request| request.header("mcp-session-id")),
+        after
+            .last()
+            .and_then(|request| request.header("mcp-session-id")),
+    );
+    assert!(
+        seen.requests()
+            .iter()
+            .all(|request| request.header("last-event-id").is_none())
+    );
+    pool.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_injected_connect_fault_fails_the_call_before_it_is_sent() -> TestResult {
     let server = FakeServer::new(Style::Discover, Arc::new(|| {}));
     let calls = server.observed();
@@ -307,6 +389,51 @@ async fn an_injected_connect_fault_fails_the_call_before_it_is_sent() -> TestRes
     );
     assert_eq!(calls.calls(), ["echo"]);
     pool.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn reset_after_progress_does_not_replay_the_effect_or_resume_the_stream() -> TestResult {
+    let server = FakeServer::new(Style::Discover, Arc::new(|| {}));
+    let calls = server.observed();
+    let fixture = serve_http(server, gate()).await?;
+    let workspace = workspace()?;
+    let faults = FaultPlan::parse("host=127.0.0.1,path=/mcp,nth=3,fault=reset,after-events=1")?;
+    let pool = McpPool::with_http_client(Client::new(Limits::default())?.with_faults(Some(faults)));
+    let registry = registry(
+        &pool,
+        spec(&fixture, Arc::new(Mutex::new(TOKEN)))?,
+        &workspace,
+    )
+    .await?;
+    let faulted = execute(
+        &registry,
+        Arc::clone(&workspace.environment),
+        "mcp__remote__slow",
+        r#"{"steps":4}"#,
+    )
+    .await?;
+    assert_eq!(faulted.kind(), ToolOutcomeKind::OutcomeUnknown);
+    assert_eq!(calls.calls(), ["slow"]);
+    assert_eq!(fixture.observed().requests().len(), 3);
+
+    let next = execute(
+        &registry,
+        Arc::clone(&workspace.environment),
+        "mcp__remote__echo",
+        r#"{"text":"later"}"#,
+    )
+    .await?;
+    assert_eq!(next.kind(), ToolOutcomeKind::Success);
+    assert_eq!(calls.calls(), ["slow", "echo"]);
+    pool.shutdown().await;
+    let requests = fixture.observed().requests();
+    assert_eq!(requests.len(), 4);
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.method == "POST" && request.header("last-event-id").is_none())
+    );
     Ok(())
 }
 

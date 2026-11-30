@@ -1,7 +1,7 @@
 [advisories]
 yanked = "deny"
 ignore = [
-    { id = "RUSTSEC-2026-0543", reason = "Chrono 0.4.45 is unmaintained; maintenance advisory, not a known vulnerability. Reached only through jj-lib, rmcp and schemars, which offer no upgrade path. Revisit when any of them moves off chrono." },
+    { id = "RUSTSEC-2026-0543", reason = "Chrono 0.4.45 is unmaintained; maintenance advisory, not a known vulnerability. Reached through jj-lib and schemars, and through rmcp only in the MCP server fixture. Revisit when those dependencies move off chrono." },
 ]
 
 [bans]

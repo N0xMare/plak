@@ -1,33 +1,29 @@
 //! The process-wide MCP server pool: lazy start, leases, idle stop, and the
 //! crash restart policy.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use plakous_model::{CancellationToken, Digest};
-use plakous_tools::{
-    ExecutionEnvironment, McpServerName, OperationContext, SERVICE_PROCESS_TERMINATE_GRACE,
-    ServiceHandle,
-};
-use rmcp::model::{PaginatedRequestParams, ProtocolVersion, Tool};
-use rmcp::service::{ClientInitializeError, RunningService};
-use rmcp::transport::StreamableHttpClientTransport;
-use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
-use rmcp::{ClientLifecycleMode, ClientServiceExt, Peer, RoleClient};
+use plakous_tools::{ExecutionEnvironment, McpServerName, OperationContext};
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
-use crate::surface::client::{Handler, HandlerState};
+use crate::surface::client::Peer;
 use crate::surface::error::{McpError, McpErrorKind};
-use crate::surface::http::{self, HttpRefusal, MAX_SSE_EVENT_BYTES, McpHttpEndpoint};
+use crate::surface::http::{self, HttpRefusal, McpHttpEndpoint};
 use crate::surface::listing::{
     FrozenMcpListing, MAX_LISTED_TOOLS, MAX_LISTING_BYTES, McpToolSelection, freeze_listing,
     listed_tool_digest,
 };
+use crate::surface::protocol::{Error, Params, Tool, Tools};
+use crate::surface::resources::{MAX_CURSOR_BYTES, MAX_PAGES};
+use crate::surface::routing::Routing;
 use crate::surface::spec::{McpServerSpec, StdioServer, Transport};
+use crate::surface::wire_budget::Budget;
 
 /// Concurrent calls one pool entry dispatches; later calls queue.
 pub const MAX_IN_FLIGHT_CALLS: usize = 16;
@@ -49,6 +45,7 @@ pub struct McpPool {
 #[derive(Default)]
 struct PoolInner {
     entries: Mutex<HashMap<EntryKey, Arc<Entry>>>,
+    budget: Budget,
     closed: std::sync::atomic::AtomicBool,
     /// The transport client HTTP servers derive theirs from; a default
     /// `WebPKI` client when the host supplied none.
@@ -142,6 +139,7 @@ impl McpPool {
                         spec,
                         environment,
                         http: self.inner.http.clone(),
+                        budget: self.inner.budget.clone(),
                         runtime: self.inner.runtime.clone(),
                         pool: Arc::downgrade(&self.inner),
                         state: tokio::sync::Mutex::new(EntryState::Stopped),
@@ -275,7 +273,7 @@ impl McpLease {
         Ok(connection
             .listing
             .iter()
-            .map(|tool| tool.name.to_string())
+            .map(|tool| tool.name.clone())
             .collect())
     }
 
@@ -358,6 +356,7 @@ pub(crate) struct Entry {
     key: EntryKey,
     spec: McpServerSpec,
     environment: Arc<ExecutionEnvironment>,
+    budget: Budget,
     http: Option<plakous_http::Client>,
     runtime: Option<tokio::runtime::Handle>,
     pool: Weak<PoolInner>,
@@ -382,9 +381,16 @@ impl Entry {
             EntryState::Running(connection) => {
                 // The transport closed outside a call; that is a crash too.
                 let connection = Arc::clone(connection);
-                *state = self.record_crash(&connection);
+                let stdio = connection.peer.is_stdio();
+                *state = if stdio {
+                    self.record_crash(&connection)
+                } else {
+                    EntryState::Stopped
+                };
                 drop(state);
-                connection.terminate().await;
+                if stdio {
+                    connection.terminate().await;
+                }
                 return Box::pin(self.connection()).await;
             }
             EntryState::Failed { until } if *until > Instant::now() => {
@@ -402,19 +408,20 @@ impl Entry {
             EntryState::Stopped | EntryState::Failed { .. } => {}
         }
         let start = {
-            let (spec, environment, http, root) = (
+            let (spec, environment, http, root, budget) = (
                 self.spec.clone(),
                 Arc::clone(&self.environment),
                 self.http.clone(),
                 self.key.root.clone(),
+                self.budget.clone(),
             );
             async move {
                 match spec.transport() {
                     Transport::Stdio(stdio) => {
-                        Connection::start_stdio(&spec, stdio, &environment, &root).await
+                        Connection::start_stdio(&spec, stdio, &environment, &root, budget).await
                     }
                     Transport::Http(endpoint) => {
-                        Connection::start_http(&spec, endpoint, http.as_ref(), &root).await
+                        Connection::start_http(&spec, endpoint, http.as_ref(), &root, budget).await
                     }
                 }
             }
@@ -497,15 +504,12 @@ impl Entry {
     }
 }
 
-/// One running server process and its rmcp client.
+/// One negotiated generation and its frozen listing.
 pub(crate) struct Connection {
-    client: tokio::sync::Mutex<Option<RunningService<RoleClient, Handler>>>,
-    pub(crate) peer: Peer<RoleClient>,
-    pub(crate) handler: Arc<HandlerState>,
-    process: Mutex<Option<ServiceHandle>>,
-    stderr: Mutex<String>,
+    pub(super) peer: Peer,
     listing: Arc<[Tool]>,
     pub(crate) digests: BTreeMap<String, Digest>,
+    pub(super) routing: BTreeMap<String, Routing>,
     /// Whether the server advertised the `resources` capability.
     pub(crate) resources: bool,
 }
@@ -516,12 +520,16 @@ impl Connection {
         stdio: &StdioServer,
         environment: &ExecutionEnvironment,
         root: &std::path::Path,
+        budget: Budget,
     ) -> Result<Self, McpError> {
         let server = spec.name();
         let request = stdio.service_request(server)?;
-        let started = within_startup(spec, async {
+        let cancel = CancellationToken::new();
+        let _cancel_on_drop = CancelStartup(cancel.clone());
+        let deadline = Instant::now() + spec.startup_timeout();
+        within_startup(spec, deadline, async {
             let process = environment
-                .spawn_service(request, OperationContext::new(CancellationToken::new()))
+                .spawn_service(request, OperationContext::new(cancel))
                 .await
                 .map_err(|error| {
                     McpError::with_source(
@@ -530,37 +538,14 @@ impl Connection {
                         error,
                     )
                 })?;
-            let handle = process.handle;
-            let handler = HandlerState::new(server.clone(), root);
-            let client = match Handler(Arc::clone(&handler))
-                .serve_with_lifecycle((process.stdout, process.stdin), lifecycle())
+            let mut peer = Peer::stdio(process, budget, root);
+            let capabilities = peer
+                .negotiate(deadline)
                 .await
-            {
-                Ok(client) => client,
-                Err(error) => {
-                    let tail = handle.stderr_tail();
-                    let _ = handle.terminate(SERVICE_PROCESS_TERMINATE_GRACE).await;
-                    tracing::warn!(server = %server, stderr_tail = %tail, "mcp handshake failed");
-                    return Err(handshake_failed(server, error));
-                }
-            };
-            let listing = match list_tools(client.peer(), server).await {
-                Ok(listing) => listing,
-                Err(error) => {
-                    let _ = handle.terminate(SERVICE_PROCESS_TERMINATE_GRACE).await;
-                    return Err(error);
-                }
-            };
-            if handle.runner_link_is_closed() {
-                return Err(McpError::new(
-                    McpErrorKind::Startup,
-                    format!("mcp server {server} lost its runner link during startup"),
-                ));
-            }
-            Ok((client, handler, Some(handle), listing))
+                .map_err(|error| handshake_failed(server, error))?;
+            Self::new(peer, server, capabilities.resources.is_some(), deadline).await
         })
-        .await?;
-        Self::new(server, started)
+        .await
     }
 
     async fn start_http(
@@ -568,6 +553,7 @@ impl Connection {
         endpoint: &McpHttpEndpoint,
         base: Option<&plakous_http::Client>,
         root: &std::path::Path,
+        budget: Budget,
     ) -> Result<Self, McpError> {
         let server = spec.name();
         let base = match base {
@@ -582,9 +568,8 @@ impl Connection {
                 })?
             }
         };
-        let started = within_startup(spec, async {
-            // A 401 that renewed the credentials retries the start once:
-            // no effect has been requested yet.
+        let deadline = Instant::now() + spec.startup_timeout();
+        within_startup(spec, deadline, async {
             let mut retried = false;
             loop {
                 let client = endpoint.client(
@@ -592,18 +577,11 @@ impl Connection {
                     &base,
                     spec.call_timeout().max(spec.startup_timeout()),
                 )?;
-                let config = StreamableHttpClientTransportConfig::with_uri(endpoint.url())
-                    .max_concurrent_requests(MAX_IN_FLIGHT_CALLS)
-                    .max_sse_event_size(MAX_SSE_EVENT_BYTES);
-                let transport = StreamableHttpClientTransport::with_client(client, config);
-                let handler = HandlerState::new(server.clone(), root);
-                match Handler(Arc::clone(&handler))
-                    .serve_with_lifecycle(transport, lifecycle())
-                    .await
-                {
-                    Ok(client) => {
-                        let listing = list_tools(client.peer(), server).await?;
-                        return Ok((client, handler, None, listing));
+                let mut peer = Peer::http(client, budget.clone(), root);
+                match peer.negotiate(deadline).await {
+                    Ok(capabilities) => {
+                        return Self::new(peer, server, capabilities.resources.is_some(), deadline)
+                            .await;
                     }
                     Err(error)
                         if !retried
@@ -618,105 +596,89 @@ impl Connection {
                 }
             }
         })
-        .await?;
-        Self::new(server, started)
+        .await
     }
 
-    fn new(server: &McpServerName, started: Started) -> Result<Self, McpError> {
-        let (client, handler, handle, listing) = started;
-        let digests = listing
-            .iter()
-            .map(|tool| Ok((tool.name.to_string(), listed_tool_digest(server, tool)?)))
-            .collect::<Result<BTreeMap<_, _>, McpError>>()?;
-        let resources = client
-            .peer()
-            .peer_info()
-            .is_some_and(|info| info.capabilities.resources.is_some());
-        Ok(Self {
-            resources,
-            peer: client.peer().clone(),
-            client: tokio::sync::Mutex::new(Some(client)),
-            handler,
-            process: Mutex::new(handle),
-            stderr: Mutex::new(String::new()),
-            listing: listing.into(),
-            digests,
-        })
-    }
-
-    fn is_closed(&self) -> bool {
-        self.peer.is_transport_closed()
-            || lock(&self.process)
-                .as_ref()
-                .is_some_and(ServiceHandle::runner_link_is_closed)
-    }
-
-    fn stderr_tail(&self) -> String {
-        lock(&self.process)
-            .as_ref()
-            .map_or_else(|| lock(&self.stderr).clone(), ServiceHandle::stderr_tail)
-    }
-
-    /// Closes the client and terminates the process group.
-    pub(crate) async fn terminate(&self) {
-        if let Some(mut client) = self.client.lock().await.take() {
-            let _ = client
-                .close_with_timeout(SERVICE_PROCESS_TERMINATE_GRACE)
-                .await;
+    async fn new(
+        peer: Peer,
+        server: &McpServerName,
+        resources: bool,
+        deadline: Instant,
+    ) -> Result<Self, McpError> {
+        let result = async {
+            let tools = list_tools(&peer, server, deadline).await?;
+            let mut listing = Vec::new();
+            let mut digests = BTreeMap::new();
+            let mut routing = BTreeMap::new();
+            for tool in tools {
+                match peer.routing(&tool) {
+                    Err(_) => continue,
+                    Ok(Some(route)) => {
+                        routing.insert(tool.name.clone(), route);
+                    }
+                    Ok(None) => {}
+                }
+                digests.insert(tool.name.clone(), listed_tool_digest(server, &tool)?);
+                listing.push(tool);
+            }
+            if peer.is_closed() {
+                return Err(handshake_failed(server, Error::Closed));
+            }
+            Ok((listing, digests, routing))
         }
-        let handle = lock(&self.process).take();
-        if let Some(handle) = handle {
-            *lock(&self.stderr) = handle.stderr_tail();
-            if let Err(error) = handle.terminate(SERVICE_PROCESS_TERMINATE_GRACE).await {
-                tracing::warn!(%error, "mcp server process group was not joined");
+        .await;
+        match result {
+            Ok((listing, digests, routing)) => Ok(Self {
+                peer,
+                resources,
+                listing: listing.into(),
+                digests,
+                routing,
+            }),
+            Err(error) => {
+                peer.close().await;
+                Err(error)
             }
         }
     }
-}
 
-type Started = (
-    RunningService<RoleClient, Handler>,
-    Arc<HandlerState>,
-    Option<ServiceHandle>,
-    Vec<Tool>,
-);
+    fn is_closed(&self) -> bool {
+        self.peer.is_closed()
+    }
 
-/// Newest first: a server that rejects the newest revision names what it
-/// supports, and discovery retries with that.
-fn lifecycle() -> ClientLifecycleMode {
-    ClientLifecycleMode::Auto {
-        preferred_versions: vec![
-            ProtocolVersion::V_2026_07_28,
-            ProtocolVersion::V_2025_11_25,
-            ProtocolVersion::V_2025_06_18,
-            ProtocolVersion::V_2025_03_26,
-            ProtocolVersion::V_2024_11_05,
-        ],
-        legacy_version: Some(ProtocolVersion::LATEST_WITH_INITIALIZE),
+    fn stderr_tail(&self) -> String {
+        self.peer.stderr_tail()
+    }
+
+    pub(crate) async fn terminate(&self) {
+        self.peer.close().await;
     }
 }
 
 /// Bounds spawn, handshake and the first listing by the startup timeout.
 async fn within_startup(
     spec: &McpServerSpec,
-    start: impl Future<Output = Result<Started, McpError>>,
-) -> Result<Started, McpError> {
+    deadline: Instant,
+    start: impl Future<Output = Result<Connection, McpError>>,
+) -> Result<Connection, McpError> {
     let startup = spec.startup_timeout();
-    tokio::time::timeout(startup, start).await.map_err(|_| {
-        McpError::new(
-            McpErrorKind::Startup,
-            format!(
-                "mcp server {} did not start and list its tools within {} s",
-                spec.name(),
-                startup.as_secs()
-            ),
-        )
-    })?
+    tokio::time::timeout_at(deadline, start)
+        .await
+        .map_err(|_| {
+            McpError::new(
+                McpErrorKind::Startup,
+                format!(
+                    "mcp server {} did not start and list its tools within {} s",
+                    spec.name(),
+                    startup.as_secs()
+                ),
+            )
+        })?
 }
 
 /// A failed start. OAuth credentials refused without renewal are an
 /// authorization error, whose text already names the login remedy.
-fn handshake_failed(server: &McpServerName, error: ClientInitializeError) -> McpError {
+fn handshake_failed(server: &McpServerName, error: Error) -> McpError {
     let login = match http::classify(&error) {
         Some(HttpRefusal::Authorization { text, .. }) => text.login,
         _ => None,
@@ -742,15 +704,29 @@ fn handshake_failed(server: &McpServerName, error: ClientInitializeError) -> Mcp
 /// Pages through `tools/list` within [`MAX_LISTED_TOOLS`] and
 /// [`MAX_LISTING_BYTES`].
 async fn list_tools(
-    peer: &Peer<RoleClient>,
+    peer: &Peer,
     server: &McpServerName,
+    deadline: Instant,
 ) -> Result<Vec<Tool>, McpError> {
     let mut tools = Vec::new();
     let mut bytes = 0_usize;
     let mut cursor = None;
-    loop {
-        let page = peer
-            .list_tools(Some(PaginatedRequestParams::default().with_cursor(cursor)))
+    let mut cursors = HashSet::new();
+    let mut names = HashSet::new();
+    let cancel = CancellationToken::new();
+    for _ in 0..MAX_PAGES {
+        let page: Tools = peer
+            .request(
+                "tools/list",
+                Params {
+                    cursor: cursor.as_deref(),
+                    ..Params::default()
+                },
+                deadline,
+                &cancel,
+                None,
+                None,
+            )
             .await
             .map_err(|error| {
                 McpError::with_source(
@@ -760,6 +736,9 @@ async fn list_tools(
                 )
             })?;
         for tool in page.tools {
+            if !names.insert(tool.name.clone()) {
+                return Err(listing_bound(server, "repeated tool identity"));
+            }
             bytes = bytes.saturating_add(
                 serde_json::to_vec(&tool).map_or(usize::MAX, |encoded| encoded.len()),
             );
@@ -775,14 +754,34 @@ async fn list_tools(
             }
         }
         match page.next_cursor {
-            Some(next) if !next.is_empty() => cursor = Some(next),
+            Some(next) if next.is_empty() => return Ok(tools),
+            Some(next) if next.len() <= MAX_CURSOR_BYTES && cursors.insert(next.clone()) => {
+                cursor = Some(next);
+            }
+            Some(_) => return Err(listing_bound(server, "invalid or repeated cursor")),
             _ => return Ok(tools),
         }
     }
+    Err(listing_bound(server, "too many pages"))
+}
+
+fn listing_bound(server: &McpServerName, reason: &str) -> McpError {
+    McpError::new(
+        McpErrorKind::Listing,
+        format!("mcp server {server} tools/list: {reason}"),
+    )
 }
 
 fn closed() -> McpError {
     McpError::new(McpErrorKind::Closed, "the mcp pool is shut down")
+}
+
+struct CancelStartup(CancellationToken);
+
+impl Drop for CancelStartup {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {

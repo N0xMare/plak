@@ -1,7 +1,8 @@
-use std::any::TypeId;
-
 use plakous_http::{Phase, TransmissionFact};
-use rmcp::transport::DynamicTransportError;
+use std::sync::atomic::AtomicBool;
+
+use crate::surface::protocol::{Error as WireError, Params, Request as RpcRequest};
+use crate::surface::wire_budget::Budget;
 
 use super::*;
 use crate::surface::spec::McpServerSpec;
@@ -203,71 +204,9 @@ fn secrets_resolve_into_sensitive_headers_exactly_once_per_slot() -> TestResult 
     Ok(())
 }
 
-fn chunks(
-    parts: Vec<Result<&'static [u8], Failure>>,
-) -> impl Stream<Item = Result<Bytes, Failure>> + Send + 'static {
-    stream::iter(parts.into_iter().map(|part| part.map(Bytes::from_static)))
-}
-
-#[tokio::test]
-async fn sse_events_are_framed_without_ids_and_bounded_in_size() -> TestResult {
-    let mut events = sse_stream(
-        chunks(vec![
-            Ok(b"id: 7\nretry: 10\ndata: {\"a\":"),
-            Ok(b"1}\n\nevent: message\ndata: two\n\n"),
-        ]),
-        64,
-    );
-    let first = events.next().await.ok_or("no first event")??;
-    assert_eq!(
-        (first.data.as_deref(), first.id, first.retry),
-        (Some("{\"a\":1}"), None, None),
-        "ids are dropped so a broken request stream is never resumed"
-    );
-    let second = events.next().await.ok_or("no second event")??;
-    assert_eq!(
-        (second.event.as_deref(), second.data.as_deref()),
-        (Some("message"), Some("two"))
-    );
-    assert!(events.next().await.is_none());
-
-    let mut oversized = sse_stream(
-        chunks(vec![Ok(b"data: 0123456789"), Ok(b"0123456789\n\n")]),
-        16,
-    );
-    let error = oversized
-        .next()
-        .await
-        .ok_or("no error")?
-        .err()
-        .ok_or("accepted")?;
-    assert!(
-        matches!(&error, SseError::Body(body) if matches!(body.downcast_ref::<McpHttpError>(), Some(McpHttpError::Sse(_)))),
-        "{error}"
-    );
-    assert!(oversized.next().await.is_none());
-
-    let failure = Failure::for_classifier_test(
-        Phase::ResponseBody,
-        TransmissionFact::MayHaveTransmitted,
-        ErrorKind::Io,
-    );
-    let mut broken = sse_stream(chunks(vec![Ok(b"data: one\n\n"), Err(failure)]), 64);
-    assert!(broken.next().await.ok_or("no event")?.is_ok());
-    assert!(broken.next().await.ok_or("no error")?.is_err());
-    assert!(broken.next().await.is_none());
-    Ok(())
-}
-
-fn sent(error: McpHttpError) -> ServiceError {
-    ServiceError::TransportSend(DynamicTransportError::from_parts(
-        "streamable-http",
-        TypeId::of::<PlakousStreamableClient>(),
-        Box::new(StreamableHttpError::Client(error)),
-    ))
-}
-
-async fn read_request(socket: &mut tokio::net::TcpStream) -> std::io::Result<()> {
+async fn read_request(
+    socket: &mut tokio::net::TcpStream,
+) -> std::io::Result<(String, serde_json::Value)> {
     use tokio::io::AsyncReadExt as _;
 
     let mut request = Vec::new();
@@ -290,7 +229,255 @@ async fn read_request(socket: &mut tokio::net::TcpStream) -> std::io::Result<()>
         .ok_or_else(|| std::io::Error::other("missing length"))?
         .parse()
         .map_err(std::io::Error::other)?;
-    socket.read_exact(&mut vec![0; length]).await?;
+    let mut body = vec![0; length];
+    socket.read_exact(&mut body).await?;
+    Ok((
+        String::from_utf8(request).map_err(std::io::Error::other)?,
+        serde_json::from_slice(&body).map_err(std::io::Error::other)?,
+    ))
+}
+
+async fn reply(
+    socket: &mut tokio::net::TcpStream,
+    status: u16,
+    media: &str,
+    body: &[u8],
+) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt as _;
+    socket.write_all(format!(
+        "HTTP/1.1 {status} Reply\r\nContent-Type: {media}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    ).as_bytes()).await?;
+    socket.write_all(body).await
+}
+
+#[tokio::test]
+async fn configured_streamable_endpoint_negotiates_only_pinned_revisions() -> TestResult {
+    use crate::surface::client::Peer;
+    use crate::surface::protocol::{MODERN, Tools};
+    use plakous_model::CancellationToken;
+    use serde_json::json;
+    use tokio::time::Instant;
+
+    for version in [
+        "2025-11-25",
+        "2025-06-18",
+        "2025-03-26",
+        "2024-11-05",
+        MODERN,
+        "2099-01-01",
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/mcp?fake=1", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await?;
+            let (head, req) = read_request(&mut socket).await?;
+            let head = head.to_ascii_lowercase();
+            assert!(head.starts_with("post /mcp?fake=1 http/1.1\r\n"));
+            assert!(head.contains("mcp-protocol-version: 2026-07-28\r\n"));
+            assert!(head.contains("mcp-method: server/discover\r\n"));
+            assert_eq!(
+                req["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"],
+                MODERN
+            );
+            assert_eq!(
+                req["params"]["_meta"]["io.modelcontextprotocol/clientInfo"]["name"],
+                "plakous"
+            );
+            assert_eq!(
+                req["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"]["roots"]["listChanged"],
+                false
+            );
+            let id = &req["id"];
+            if version == MODERN {
+                let body = json!({"jsonrpc":"2.0","id":id,"result":{
+                    "resultType":"complete","supportedVersions":[MODERN],"ttlMs":0,"cacheScope":"private","capabilities":{}
+                }});
+                reply(
+                    &mut socket,
+                    200,
+                    "APPLICATION/JSON; charset=utf-8",
+                    body.to_string().as_bytes(),
+                )
+                .await?;
+            } else {
+                reply(&mut socket, 405, "text/plain", b"legacy endpoint").await?;
+                let (mut socket, _) = listener.accept().await?;
+                let (_, req) = read_request(&mut socket).await?;
+                assert_eq!(req["method"], "initialize");
+                assert_eq!(req["params"]["protocolVersion"], "2025-11-25");
+                let body = json!({"jsonrpc":"2.0","id":req["id"],"result":{
+                    "protocolVersion":version,"capabilities":{},"serverInfo":{"name":"fake","version":"1"}
+                }});
+                reply(
+                    &mut socket,
+                    200,
+                    "application/json",
+                    body.to_string().as_bytes(),
+                )
+                .await?;
+                if version == "2099-01-01" {
+                    return Ok::<(), std::io::Error>(());
+                }
+                let (mut socket, _) = listener.accept().await?;
+                let (head, req) = read_request(&mut socket).await?;
+                assert!(
+                    head.to_ascii_lowercase()
+                        .contains(&format!("mcp-protocol-version: {version}\r\n"))
+                );
+                assert_eq!(req["method"], "notifications/initialized");
+                reply(&mut socket, 204, "application/json", b"").await?;
+            }
+            let (mut socket, _) = listener.accept().await?;
+            let (head, req) = read_request(&mut socket).await?;
+            let head = head.to_ascii_lowercase();
+            assert!(head.contains(&format!("mcp-protocol-version: {version}\r\n")));
+            assert!(!head.contains("mcp-session-id:"));
+            assert!(!head.contains("last-event-id:"));
+            assert_eq!(req["method"], "tools/list");
+            let body = json!({"jsonrpc":"2.0","id":req["id"],"result":{"tools":[]}});
+            let event = format!("id: priming\r\ndata:\r\n\r\ndata: {body}\r\n\r\n").into_bytes();
+            reply(&mut socket, 200, "TEXT/EVENT-STREAM", &event).await
+        });
+        let client = McpHttpEndpoint::new(&url)?.client(
+            &McpServerName::new("remote")?,
+            &Client::new(Limits::default())?,
+            Duration::from_secs(5),
+        )?;
+        let mut peer = Peer::http(client, Budget::default(), std::path::Path::new("/work"));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        if version == "2099-01-01" {
+            assert!(matches!(
+                peer.negotiate(deadline).await,
+                Err(WireError::Protocol)
+            ));
+        } else {
+            peer.negotiate(deadline).await?;
+            assert_eq!(peer.version(), Some(version));
+            let reply: Tools = peer
+                .request(
+                    "tools/list",
+                    Params::default(),
+                    deadline,
+                    &CancellationToken::new(),
+                    None,
+                    None,
+                )
+                .await?;
+            assert!(reply.tools.is_empty());
+            peer.close().await;
+        }
+        server.await??;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn transport_accepts_a_complete_sse_terminal_but_not_truncated_eof_or_deceptive_media()
+-> TestResult {
+    let event = b"data: {\"jsonrpc\":\"2.0\",\"id\":42,\"result\":{}}\n";
+    let mut terminal = event.to_vec();
+    terminal.extend_from_slice(b"\ndata: \xff\n\n");
+    for (status, media, body, accepted) in [
+        (200, "text/event-stream", terminal.as_slice(), true),
+        (200, "text/event-stream", event.as_slice(), false),
+        (200, "text/event-stream-invalid", terminal.as_slice(), false),
+        (
+            200,
+            "application/json-invalid",
+            br#"{"jsonrpc":"2.0","id":42,"result":{}}"#,
+            false,
+        ),
+        (
+            202,
+            "application/json",
+            br#"{"jsonrpc":"2.0","id":42,"result":{}}"#,
+            false,
+        ),
+        (204, "application/json", b"", false),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/mcp", listener.local_addr()?);
+        let client = McpHttpEndpoint::new(&url)?.client(
+            &McpServerName::new("remote")?,
+            &Client::new(Limits::default())?,
+            Duration::from_secs(5),
+        )?;
+        let server = async {
+            let (mut socket, _) = listener.accept().await?;
+            read_request(&mut socket).await?;
+            reply(&mut socket, status, media, body).await
+        };
+        let (result, server) = tokio::join!(call_post(client, None), server);
+        server?;
+        assert_eq!(result.is_ok(), accepted, "{status} {media}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelling_modern_http_closes_the_request_without_a_control_post() -> TestResult {
+    use crate::surface::client::Peer;
+    use crate::surface::protocol::{MODERN, Tools};
+    use plakous_model::CancellationToken;
+    use serde_json::json;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::time::Instant;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/mcp", listener.local_addr()?);
+    let client = McpHttpEndpoint::new(&url)?.client(
+        &McpServerName::new("remote")?,
+        &Client::new(Limits::default())?,
+        Duration::from_secs(5),
+    )?;
+    let signal = CancellationToken::new();
+    let server = {
+        let signal = signal.clone();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await?;
+            let (_, discovery) = read_request(&mut socket).await?;
+            let discovery = json!({"jsonrpc":"2.0","id":discovery["id"],"result":{
+                "resultType":"complete","supportedVersions":[MODERN],"ttlMs":0,"cacheScope":"private","capabilities":{}
+            }});
+            reply(
+                &mut socket,
+                200,
+                "application/json",
+                discovery.to_string().as_bytes(),
+            )
+            .await?;
+            let (mut socket, _) = listener.accept().await?;
+            let (_, request) = read_request(&mut socket).await?;
+            assert_eq!(request["method"], "tools/list");
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: started\n\n").await?;
+            signal.cancel();
+            assert!(match socket.read(&mut [0]).await {
+                Ok(count) => count == 0,
+                Err(error) => error.kind() == std::io::ErrorKind::ConnectionReset,
+            });
+            listener.into_std()
+        })
+    };
+    let mut peer = Peer::http(client, Budget::default(), std::path::Path::new("/work"));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    peer.negotiate(deadline).await?;
+    let result: Result<Tools, _> = peer
+        .request(
+            "tools/list",
+            Params::default(),
+            deadline,
+            &signal,
+            None,
+            None,
+        )
+        .await;
+    assert!(matches!(result, Err(WireError::Cancelled { sent: true })));
+    peer.close().await;
+    let listener = tokio::time::timeout(Duration::from_secs(5), server).await???;
+    assert!(
+        matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+    );
     Ok(())
 }
 
@@ -298,7 +485,7 @@ async fn padded_response(
     status: u16,
     padding: usize,
     content_length: bool,
-) -> Result<HttpResult<StreamableHttpPostResponse>, Box<dyn Error>> {
+) -> Result<Result<Reply, WireError>, Box<dyn Error>> {
     use tokio::io::AsyncWriteExt as _;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -335,25 +522,17 @@ async fn padded_response(
         &Client::new(Limits::default())?,
         Duration::from_secs(30),
     )?;
-    let message = serde_json::from_value(serde_json::json!({
-        "jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"test","arguments":{}}
-    }))?;
-    let result = client
-        .post_message(url.into(), message, None, None, HashMap::new())
-        .await;
+    let result = call_post(client, None).await;
     server.await??;
     Ok(result)
 }
 
 #[tokio::test]
 async fn custom_http_limits_preserve_large_json_and_correlated_errors() -> TestResult {
+    assert!(padded_response(200, 17 * 1024 * 1024, true).await?.is_ok());
     assert!(matches!(
-        padded_response(200, 17 * 1024 * 1024, true).await??,
-        StreamableHttpPostResponse::Json(ServerJsonRpcMessage::Response(_), _)
-    ));
-    assert!(matches!(
-        padded_response(500, 128 * 1024, false).await??,
-        StreamableHttpPostResponse::Json(ServerJsonRpcMessage::Error(_), _)
+        padded_response(500, 128 * 1024, false).await?,
+        Err(WireError::Peer(_))
     ));
     Ok(())
 }
@@ -366,7 +545,7 @@ async fn custom_http_rejects_oversized_declared_and_streamed_bodies() -> TestRes
                 padded_response(status, MAX_RESPONSE_BODY_BYTES + 1, content_length).await?;
             assert!(matches!(
                 result,
-                Err(StreamableHttpError::Client(McpHttpError::Transport(failure)))
+                Err(WireError::Http(McpHttpError::Transport(failure)))
                     if failure.kind() == ErrorKind::LimitExceeded(plakous_http::LimitKind::ResponseBodyBytes)
             ));
         }
@@ -410,9 +589,9 @@ fn http_failures_classify_by_what_the_server_can_have_done() -> TestResult {
         ),
         (McpHttpError::Request, HttpRefusal::NotSent),
     ] {
-        assert_eq!(classify(&sent(error)), Some(expected));
+        assert_eq!(classify(&WireError::Http(error)), Some(expected));
     }
-    assert_eq!(classify(&ServiceError::TransportClosed), None);
+    assert_eq!(classify(&WireError::Closed), None);
     let text = credentials_text(&McpServerName::new("remote")?, StatusCode::UNAUTHORIZED);
     assert!(
         text.contains("HTTP 401") && text.contains("bearer token"),
@@ -472,27 +651,17 @@ async fn http_400_accepts_only_a_correlated_json_rpc_error() -> TestResult {
                 &Client::new(Limits::default())?,
                 Duration::from_secs(5),
             )?;
-            let message = serde_json::from_value(serde_json::json!({
-                "jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"rpc_error","arguments":{}}
-            }))?;
-            let answer = client
-                .post_message(
-                    url.into(),
-                    message,
-                    session.map(Into::into),
-                    None,
-                    HashMap::new(),
-                )
-                .await;
+            let answer = call_post(client, session).await;
             if definite && content_type != "text/plain" {
-                let StreamableHttpPostResponse::Json(ServerJsonRpcMessage::Error(error), _) =
-                    answer?
-                else {
+                let Err(WireError::Peer(error)) = answer else {
                     return Err("expected correlated JSON-RPC error".into());
                 };
-                assert_eq!(error.error.message, "elicitation capability missing");
+                assert_eq!(error.message, "elicitation capability missing");
             } else if status == 404 && session.is_some() {
-                assert!(matches!(answer, Err(StreamableHttpError::SessionExpired)));
+                assert!(matches!(
+                    answer,
+                    Err(WireError::Http(McpHttpError::SessionExpired))
+                ));
             } else {
                 assert!(
                     answer.is_err(),
@@ -503,4 +672,42 @@ async fn http_400_accepts_only_a_correlated_json_rpc_error() -> TestResult {
         }
     }
     Ok(())
+}
+
+async fn call_post(
+    client: PlakousStreamableClient,
+    session: Option<&'static str>,
+) -> Result<Reply, WireError> {
+    let budget = Budget::default();
+    let http = Arc::new(Http::new(
+        client,
+        budget.clone(),
+        String::from("file:///work"),
+    ));
+    let version = session.map(|session| {
+        http.start_legacy("2025-11-25", Some(HeaderValue::from_static(session)));
+        "2025-11-25"
+    });
+    let id = 42;
+    let method = "tools/call";
+    let params = Params {
+        name: Some("test"),
+        ..Params::default()
+    };
+    let bytes = budget.encode(&RpcRequest::new(id, method, params, version, false))?;
+    http.post(
+        bytes,
+        Exchange {
+            id,
+            method,
+            params: &params,
+            version,
+            routing: None,
+            progress: None,
+            sent: &AtomicBool::new(false),
+            cancel: &plakous_model::CancellationToken::new(),
+            deadline: tokio::time::Instant::now() + Duration::from_secs(30),
+        },
+    )
+    .await
 }

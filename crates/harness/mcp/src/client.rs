@@ -1,143 +1,319 @@
-//! The rmcp client handler: one workspace root, progress routing, and
-//! ignored tool-list changes.
+//! One negotiated MCP generation and its bounded request interface.
 
-#![allow(
-    deprecated,
-    reason = "roots are deprecated by SEP-2577 yet remain how a server learns the workspace root"
-)]
-
-use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
-use plakous_tools::{McpServerName, ProgressSink};
-use rmcp::model::{
-    ClientCapabilities, ClientConfig, Implementation, ListRootsResult, ProgressNotificationParam,
-    ProgressToken, ResourceUpdatedNotificationParam, Root, RootsCapabilities,
+use plakous_model::CancellationToken;
+use plakous_tools::{ProgressSink, ServiceProcess};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use tokio::time::Instant;
+
+use super::http::{Exchange, Http, PlakousStreamableClient, Reply};
+use super::protocol::{
+    self, Capabilities, Discover, Error, Id, Initialize, LEGACY, MODERN, Message, Params, Request,
+    Retain,
 };
-use rmcp::service::{NotificationContext, RequestContext};
-use rmcp::{ClientHandler, ErrorData, RoleClient};
+use super::routing::Routing;
+use super::stdio::Stdio;
+use super::wire_budget::{Budget, Frame};
 
-/// Shared state of one connection's handler.
-pub(crate) struct HandlerState {
-    server: McpServerName,
-    root_uri: String,
-    progress: Mutex<HashMap<ProgressToken, ProgressSink>>,
+pub(super) struct Peer {
+    transport: Transport,
+    budget: Budget,
+    next: AtomicI64,
+    version: Option<&'static str>,
 }
 
-impl HandlerState {
-    pub(crate) fn new(server: McpServerName, workspace_root: &Path) -> Arc<Self> {
-        Arc::new(Self {
-            server,
-            root_uri: file_uri(workspace_root),
-            progress: Mutex::new(HashMap::new()),
-        })
-    }
+enum Transport {
+    Stdio(Stdio),
+    Http(Arc<Http>),
+}
 
-    /// Routes progress for one in-flight call until the guard drops.
-    pub(crate) fn route_progress(
-        self: &Arc<Self>,
-        token: ProgressToken,
-        sink: ProgressSink,
-    ) -> ProgressRoute {
-        self.progress
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(token.clone(), sink);
-        ProgressRoute {
-            state: Arc::clone(self),
-            token,
+impl Peer {
+    pub(super) fn stdio(process: ServiceProcess, budget: Budget, root: &Path) -> Self {
+        Self {
+            transport: Transport::Stdio(Stdio::start(process, file_uri(root), budget.clone())),
+            budget,
+            next: AtomicI64::new(0),
+            version: None,
         }
     }
 
-    fn report(&self, params: &ProgressNotificationParam) {
-        let progress = self.progress.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(sink) = progress.get(&params.progress_token) else {
-            return;
+    pub(super) fn http(client: PlakousStreamableClient, budget: Budget, root: &Path) -> Self {
+        Self {
+            transport: Transport::Http(Arc::new(Http::new(client, budget.clone(), file_uri(root)))),
+            budget,
+            next: AtomicI64::new(0),
+            version: None,
+        }
+    }
+
+    pub(super) async fn negotiate(&mut self, deadline: Instant) -> Result<Capabilities, Error> {
+        let cancel = CancellationToken::new();
+        self.version = Some(MODERN);
+        match self
+            .request::<Discover>(
+                "server/discover",
+                Params::default(),
+                deadline,
+                &cancel,
+                None,
+                None,
+            )
+            .await
+        {
+            Ok(discovered) => {
+                if discovered.result_type != "complete"
+                    || discovered.supported_versions.len() > 32
+                    || discovered
+                        .supported_versions
+                        .iter()
+                        .any(|v| v.is_empty() || v.len() > 64)
+                    || !discovered.supported_versions.iter().any(|v| v == MODERN)
+                {
+                    return Err(Error::Protocol);
+                }
+                if let Transport::Stdio(stdio) = &self.transport {
+                    stdio.set_modern();
+                }
+                Ok(discovered.capabilities)
+            }
+            // A complete rejection naming only legacy candidates can lead to
+            // initialize, but never to a discovery probe with legacy metadata.
+            Err(error) if error.permits_initialize() => self.initialize(deadline, &cancel).await,
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn initialize(
+        &mut self,
+        deadline: Instant,
+        cancel: &CancellationToken,
+    ) -> Result<Capabilities, Error> {
+        self.version = None;
+        let (id, reply) = self
+            .exchange(
+                "initialize",
+                Params::default(),
+                deadline,
+                cancel,
+                None,
+                None,
+            )
+            .await?;
+        let initialized: Initialize = decode_reply(id, &reply.bytes)?;
+        let version = LEGACY
+            .into_iter()
+            .find(|version| *version == initialized.protocol_version)
+            .ok_or(Error::Protocol)?;
+        self.version = Some(version);
+        match &self.transport {
+            Transport::Http(http) => {
+                http.start_legacy(version, reply.session);
+                Box::pin(http.initialized()).await?;
+            }
+            Transport::Stdio(stdio) => {
+                let initialized = self.budget.encode(&serde_json::json!({
+                    "jsonrpc": "2.0", "method": "notifications/initialized"
+                }))?;
+                stdio.initialized(initialized, deadline)?;
+            }
+        }
+        Ok(initialized.capabilities)
+    }
+
+    pub(super) fn routing(&self, tool: &protocol::Tool) -> Result<Option<Routing>, Error> {
+        match &self.transport {
+            Transport::Http(http) if self.version == Some(MODERN) => http.routing(tool).map(Some),
+            _ => Ok(None),
+        }
+    }
+
+    pub(super) async fn request<T: DeserializeOwned>(
+        &self,
+        method: &'static str,
+        params: Params<'_>,
+        deadline: Instant,
+        cancel: &CancellationToken,
+        progress: Option<ProgressSink>,
+        routing: Option<&Routing>,
+    ) -> Result<T, Error> {
+        self.request_with_budget(method, params, deadline, cancel, progress, routing)
+            .await
+            .map(|(result, _budget)| result)
+    }
+
+    pub(super) async fn effect<T: DeserializeOwned + Retain>(
+        &self,
+        method: &'static str,
+        params: Params<'_>,
+        deadline: Instant,
+        cancel: &CancellationToken,
+        progress: ProgressSink,
+        routing: Option<&Routing>,
+    ) -> Result<T, Error> {
+        let (mut result, budget): (T, _) = self
+            .request_with_budget(method, params, deadline, cancel, Some(progress), routing)
+            .await?;
+        result.retain(budget);
+        Ok(result)
+    }
+
+    async fn request_with_budget<T: DeserializeOwned>(
+        &self,
+        method: &'static str,
+        params: Params<'_>,
+        deadline: Instant,
+        cancel: &CancellationToken,
+        progress: Option<ProgressSink>,
+        routing: Option<&Routing>,
+    ) -> Result<(T, tokio::sync::OwnedSemaphorePermit), Error> {
+        let (id, reply) = self
+            .exchange(method, params, deadline, cancel, progress, routing)
+            .await?;
+        let decode_budget = self.budget.reserve(reply.bytes.len())?;
+        Ok((decode_reply(id, &reply.bytes)?, decode_budget))
+    }
+
+    async fn exchange(
+        &self,
+        method: &'static str,
+        params: Params<'_>,
+        deadline: Instant,
+        cancel: &CancellationToken,
+        progress: Option<ProgressSink>,
+        routing: Option<&Routing>,
+    ) -> Result<(i64, Reply), Error> {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled { sent: false });
+        }
+        if Instant::now() >= deadline {
+            return Err(Error::Timeout { sent: false });
+        }
+        let id = self
+            .next
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .map_err(|_| Error::NotSent)?;
+        let bytes = self.budget.encode(&Request::new(
+            id,
+            method,
+            params,
+            self.version,
+            progress.is_some(),
+        ))?;
+        let reply = match &self.transport {
+            Transport::Stdio(stdio) => {
+                let bytes = stdio.request(id, bytes, deadline, cancel, progress).await?;
+                Reply {
+                    bytes,
+                    session: None,
+                }
+            }
+            Transport::Http(http) => {
+                let sent = AtomicBool::new(false);
+                let mut guard = HttpGuard {
+                    http,
+                    id,
+                    sent: &sent,
+                    done: false,
+                };
+                let exchange = Exchange {
+                    id,
+                    method,
+                    params: &params,
+                    version: self.version,
+                    routing,
+                    progress: progress.as_ref(),
+                    sent: &sent,
+                    cancel,
+                    deadline,
+                };
+                tokio::select! {
+                    biased;
+                    response = Box::pin(http.post(bytes, exchange)) => {
+                        guard.done = true;
+                        response
+                    }
+                    () = cancel.cancelled() => Err(Error::Cancelled { sent: sent.load(Ordering::Acquire) }),
+                    () = http.closing() => Err(if sent.load(Ordering::Acquire) { Error::Closed } else { Error::NotSent }),
+                    () = tokio::time::sleep_until(deadline) => Err(Error::Timeout { sent: sent.load(Ordering::Acquire) }),
+                }?
+            }
         };
-        let (message, completed, total) = progress_report(params);
-        // Progress is a transient observation; a rejected update is dropped.
-        let _ = sink.report(message, completed, total);
+        Ok((id, reply))
+    }
+
+    pub(super) fn is_closed(&self) -> bool {
+        match &self.transport {
+            Transport::Stdio(stdio) => stdio.is_closed(),
+            Transport::Http(http) => http.expired(),
+        }
+    }
+
+    pub(super) fn is_stdio(&self) -> bool {
+        matches!(self.transport, Transport::Stdio(_))
+    }
+
+    #[cfg(test)]
+    pub(super) const fn version(&self) -> Option<&'static str> {
+        self.version
+    }
+
+    pub(super) fn stderr_tail(&self) -> String {
+        match &self.transport {
+            Transport::Stdio(stdio) => stdio.stderr_tail(),
+            Transport::Http(_) => String::new(),
+        }
+    }
+
+    pub(super) async fn close(&self) {
+        match &self.transport {
+            Transport::Stdio(stdio) => stdio.close().await,
+            Transport::Http(http) => http.close().await,
+        }
     }
 }
 
-/// Unregisters a call's progress route on drop.
-pub(crate) struct ProgressRoute {
-    state: Arc<HandlerState>,
-    token: ProgressToken,
+fn decode_reply<T: DeserializeOwned>(id: i64, frame: &Frame) -> Result<T, Error> {
+    match Message::parse(frame)? {
+        Message::Terminal(Id::Number(received), terminal) if received == id => {
+            protocol::terminal(terminal.map_err(Error::Peer)?)
+        }
+        _ => Err(Error::Protocol),
+    }
 }
 
-impl Drop for ProgressRoute {
+struct HttpGuard<'a> {
+    http: &'a Http,
+    id: i64,
+    sent: &'a AtomicBool,
+    done: bool,
+}
+
+impl Drop for HttpGuard<'_> {
     fn drop(&mut self) {
-        self.state
-            .progress
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.token);
+        if !self.done && self.sent.load(Ordering::Acquire) {
+            self.http.cancel(self.id);
+        }
     }
 }
 
-/// The client side of one MCP connection.
-pub(crate) struct Handler(pub(crate) Arc<HandlerState>);
-
-impl ClientHandler for Handler {
-    fn get_info(&self) -> ClientConfig {
-        let mut roots = RootsCapabilities::default();
-        roots.list_changed = Some(false);
-        let mut capabilities = ClientCapabilities::default();
-        capabilities.roots = Some(roots);
-        ClientConfig::new(
-            capabilities,
-            Implementation::new("plakous", env!("CARGO_PKG_VERSION")),
-        )
-    }
-
-    fn list_roots(
-        &self,
-        _context: RequestContext<RoleClient>,
-    ) -> impl Future<Output = Result<ListRootsResult, ErrorData>> + Send + '_ {
-        std::future::ready(Ok(ListRootsResult::new(vec![Root::new(
-            self.0.root_uri.clone(),
-        )])))
-    }
-
-    async fn on_progress(
-        &self,
-        params: ProgressNotificationParam,
-        _context: NotificationContext<RoleClient>,
-    ) {
-        self.0.report(&params);
-    }
-
-    async fn on_resource_list_changed(&self, _context: NotificationContext<RoleClient>) {
-        tracing::info!(server = %self.0.server, "mcp server reported a resource list change");
-    }
-
-    async fn on_resource_updated(
-        &self,
-        _params: ResourceUpdatedNotificationParam,
-        _context: NotificationContext<RoleClient>,
-    ) {
-        // Nothing subscribes; an unsolicited update is logged only.
-        tracing::info!(server = %self.0.server, "mcp server reported a resource update");
-    }
-
-    async fn on_prompt_list_changed(&self, _context: NotificationContext<RoleClient>) {
-        tracing::info!(server = %self.0.server, "mcp server reported a prompt list change");
-    }
-
-    async fn on_tool_list_changed(&self, _context: NotificationContext<RoleClient>) {
-        // Running sessions keep their frozen tools for prompt-cache stability.
-        tracing::info!(
-            server = %self.0.server,
-            "mcp server reported a tool list change; running sessions keep their frozen tools"
-        );
-    }
+pub(super) fn callback(budget: &Budget, id: &Id, method: &str, root: &str) -> Result<Frame, Error> {
+    let message = match method {
+        "ping" => serde_json::json!({"jsonrpc": "2.0", "id": id, "result": {}}),
+        "roots/list" => serde_json::json!({
+            "jsonrpc": "2.0", "id": id, "result": {"roots": [{"uri": root}]}
+        }),
+        _ => serde_json::json!({
+            "jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "Method not found"}
+        }),
+    };
+    budget.encode(&message)
 }
 
-/// `file://` URI of an absolute path, percent-encoding every byte outside
-/// the unreserved set and `/`.
 pub(crate) fn file_uri(path: &Path) -> String {
     let mut uri = String::from("file://");
     for byte in path.as_os_str().as_encoded_bytes() {
@@ -150,66 +326,41 @@ pub(crate) fn file_uri(path: &Path) -> String {
     uri
 }
 
-/// Bounded progress text and integral units for one MCP progress update.
-fn progress_report(params: &ProgressNotificationParam) -> (String, Option<u64>, Option<u64>) {
-    let units = |value: f64| {
-        (0.0..=9_007_199_254_740_991.0)
-            .contains(&value)
-            .then(|| format!("{value:.0}").parse::<u64>().ok())
-            .flatten()
-    };
-    let total = params.total.and_then(units);
-    let completed = units(params.progress).map(|done| total.map_or(done, |all| done.min(all)));
-    let percent = match (completed, total) {
-        (Some(done), Some(all)) if all > 0 => Some(done.saturating_mul(100) / all),
-        _ => None,
-    };
-    let text = params.message.as_deref().unwrap_or("").trim();
-    let mut message = match percent {
-        Some(percent) if text.is_empty() => format!("{percent}%"),
-        Some(percent) => format!("{percent}% {text}"),
-        None => text.to_owned(),
-    };
-    let mut end = message.len().min(256);
-    while !message.is_char_boundary(end) {
-        end -= 1;
-    }
-    message.truncate(end);
-    (message, completed, total)
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ProgressUpdate {
+    pub(super) progress_token: Id,
+    progress: f64,
+    total: Option<f64>,
+    message: Option<String>,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn workspace_roots_are_percent_encoded_file_uris() {
-        assert_eq!(file_uri(Path::new("/w/a b/c%")), "file:///w/a%20b/c%25");
-        assert_eq!(file_uri(Path::new("/w/caf\u{e9}")), "file:///w/caf%C3%A9");
-    }
-
-    #[test]
-    fn progress_is_a_percentage_with_the_server_message() {
-        let mut params = ProgressNotificationParam::new(
-            ProgressToken(rmcp::model::NumberOrString::Number(1)),
-            42.0,
-        );
-        params.total = Some(100.0);
-        params.message = Some("indexing".into());
-        assert_eq!(
-            progress_report(&params),
-            ("42% indexing".into(), Some(42), Some(100))
-        );
-        params.progress = 150.0;
-        params.message = None;
-        assert_eq!(
-            progress_report(&params),
-            ("100%".into(), Some(100), Some(100))
-        );
-        params.total = None;
-        params.progress = f64::NAN;
-        params.message = Some("x".repeat(300));
-        let (message, completed, total) = progress_report(&params);
-        assert_eq!((message.len(), completed, total), (256, None, None));
+impl ProgressUpdate {
+    pub(super) fn report(&self, sink: &ProgressSink) {
+        let units = |value: f64| {
+            (0.0..=9_007_199_254_740_991.0)
+                .contains(&value)
+                .then(|| format!("{value:.0}").parse::<u64>().ok())
+                .flatten()
+        };
+        let total = self.total.and_then(units);
+        let completed = units(self.progress).map(|done| total.map_or(done, |all| done.min(all)));
+        let percent = match (completed, total) {
+            (Some(done), Some(all)) if all > 0 => Some(done.saturating_mul(100) / all),
+            _ => None,
+        };
+        let text = plakous_model::SafeDiagnostic::new(self.message.as_deref().unwrap_or(""));
+        let text = text.as_str().trim();
+        let mut message = match percent {
+            Some(percent) if text.is_empty() => format!("{percent}%"),
+            Some(percent) => format!("{percent}% {text}"),
+            None => text.to_owned(),
+        };
+        let mut end = message.len().min(256);
+        while !message.is_char_boundary(end) {
+            end -= 1;
+        }
+        message.truncate(end);
+        let _ = sink.report(message, completed, total);
     }
 }

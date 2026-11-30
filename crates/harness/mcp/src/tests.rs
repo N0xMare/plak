@@ -15,15 +15,11 @@ use plakous_tools::{
     ExecutionEnvironmentScope, McpServerName, NestedToolEligibility, ProgressReceiver,
     ProgressSink, ServiceSecretValue, ToolOutcome, ToolOutcomeKind, ToolOwnerClass, ToolPack as _,
 };
-use rmcp::ServiceExt as _;
 use serde_json::{Value, json};
 
 use crate::surface::pack::{CallResult, call, map_read_result, read};
 
-/// The scripted server the repository-only `plakous-mcp-fake-server` binary
-/// serves over stdio, compiled in here to serve in process: a dev-dependency
-/// on that package would close a dependency cycle through its own tests.
-#[path = "../../../../tests/fixtures/mcp-fake-server/src/lib.rs"]
+#[path = "test_peer.rs"]
 mod fake_server;
 use crate::surface::result::map_call_result;
 use crate::surface::{
@@ -42,7 +38,7 @@ struct Harness {
 /// One in-process scripted server behind a service spawn step.
 fn scripted(
     style: Style,
-    tools: Vec<rmcp::model::Tool>,
+    tools: Vec<super::protocol::Tool>,
 ) -> (DeterministicServiceStep, Arc<Observed>) {
     scripted_with(style, tools, std::convert::identity)
 }
@@ -50,26 +46,21 @@ fn scripted(
 /// [`scripted`], with the server adjusted by `configure`.
 fn scripted_with(
     style: Style,
-    tools: Vec<rmcp::model::Tool>,
+    tools: Vec<super::protocol::Tool>,
     configure: impl FnOnce(FakeServer) -> FakeServer,
 ) -> (DeterministicServiceStep, Arc<Observed>) {
     let (step, peer) = DeterministicServiceStep::duplex(b"fake stderr\n".to_vec());
-    let shutdown = tokio_util::sync::CancellationToken::new();
-    let exit = shutdown.clone();
-    let server =
-        configure(FakeServer::new(style, Arc::new(move || exit.cancel())).with_tools(tools));
+    let server = configure(FakeServer::new(style, tools));
     let observed = server.observed();
     tokio::spawn(async move {
-        if let Ok(running) = server.serve_with_ct(tokio::io::split(peer), shutdown).await {
-            let _ = running.waiting().await;
-        }
+        let _ = server.serve(peer).await;
     });
     (step, observed)
 }
 
 /// A deterministic environment whose service spawns consume `servers` in order.
 fn harness(
-    servers: Vec<(Style, Vec<rmcp::model::Tool>)>,
+    servers: Vec<(Style, Vec<super::protocol::Tool>)>,
 ) -> TestResult<(Harness, Vec<Arc<Observed>>)> {
     harness_of(
         servers
@@ -115,7 +106,7 @@ fn harness_of(
     ))
 }
 
-fn standard(style: Style, count: usize) -> Vec<(Style, Vec<rmcp::model::Tool>)> {
+fn standard(style: Style, count: usize) -> Vec<(Style, Vec<super::protocol::Tool>)> {
     vec![(style, standard_tools()); count]
 }
 
@@ -193,12 +184,11 @@ async fn both_lifecycle_styles_bind_list_and_call() -> TestResult {
             .await?;
         let frozen = lease.freeze(&McpToolSelection::All).await?;
         let connection = lease.entry.connection().await?;
-        let negotiated = connection
-            .peer
-            .peer_info()
-            .map(|info| info.protocol_version.clone())
-            .ok_or("no peer info")?;
-        assert_eq!(negotiated, style.version(), "{style:?}");
+        assert_eq!(
+            connection.peer.version(),
+            Some(style.version()),
+            "{style:?}"
+        );
         let outcome = invoke_simple(&lease, &frozen, "echo", json!({"text": "hi"})).await?;
         assert_eq!(outcome.kind(), ToolOutcomeKind::Success);
         assert_eq!(outcome.joined_text(), format!("{}hi", header("echo")));
@@ -692,6 +682,151 @@ async fn settle() {
     for _ in 0..64 {
         tokio::task::yield_now().await;
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn startup_timeout_retires_the_owned_service() -> TestResult {
+    let (step, _silent_peer) = DeterministicServiceStep::duplex(b"".to_vec());
+    let (harness, _) = harness_of(vec![(step, Arc::default())])?;
+    let pool = McpPool::new();
+    let startup = pool
+        .lease(
+            spec()?.with_startup_timeout(Duration::from_secs(1)),
+            Arc::clone(&harness.environment),
+        )
+        .await;
+    assert!(matches!(startup, Err(error) if error.kind() == McpErrorKind::Startup));
+    settle().await;
+    assert_eq!(harness.backend.status().active_services(), 0);
+    pool.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_a_queued_frame_is_unsent_and_a_partial_write_retires_the_pipe() -> TestResult {
+    use plakous_tools::{OperationContext, ServiceProcessRequest};
+    use tokio::io::AsyncReadExt as _;
+    use tokio::time::Instant;
+
+    use super::protocol::Error;
+    use super::stdio::Stdio;
+    use super::wire_budget::Budget;
+
+    let (step, mut peer) = DeterministicServiceStep::duplex(Vec::new());
+    let (harness, _) = harness_of(vec![(step, Arc::default())])?;
+    let process = harness
+        .environment
+        .spawn_service(
+            ServiceProcessRequest::new("fake", [], [], [], 32)?,
+            OperationContext::new(CancellationToken::new()),
+        )
+        .await?;
+    let budget = Budget::default();
+    let stdio = Arc::new(Stdio::start(
+        process,
+        String::from("file:///work"),
+        budget.clone(),
+    ));
+    let timeout = Instant::now() + Duration::from_secs(5);
+    let first = {
+        let large = budget.encode(&json!({"jsonrpc":"2.0", "id":0, "method":"tools/call", "params":{"data":"x".repeat(1024 * 1024)}}))?;
+        let stdio = stdio.clone();
+        tokio::spawn(async move {
+            stdio
+                .request(0, large, timeout, &CancellationToken::new(), None)
+                .await
+        })
+    };
+    let mut byte = [0];
+    peer.read_exact(&mut byte).await?;
+    assert_eq!(byte, [b'{']);
+    let cancellation = CancellationToken::new();
+    let queued = stdio.request(
+        1,
+        budget.encode(&json!({"jsonrpc":"2.0", "id":1, "method":"ping"}))?,
+        timeout,
+        &cancellation,
+        None,
+    );
+    tokio::pin!(queued);
+    let (queued, ()) = tokio::join!(biased; &mut queued, async {
+        cancellation.cancel();
+    });
+    assert!(matches!(queued, Err(Error::Cancelled { sent: false })));
+    tokio::time::advance(Duration::from_secs(6)).await;
+    assert!(matches!(
+        first.await?,
+        Err(Error::Timeout { sent: true } | Error::Closed)
+    ));
+    stdio.close().await;
+    assert_eq!(harness.backend.status().active_services(), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn stdio_discards_an_overflow_line_and_correlates_sixteen_out_of_order_terminals()
+-> TestResult {
+    use plakous_tools::{OperationContext, ServiceProcessRequest};
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+    use tokio::time::Instant;
+
+    use super::protocol::{Id, Message};
+    use super::stdio::Stdio;
+    use super::wire_budget::Budget;
+
+    let (step, peer) = DeterministicServiceStep::duplex(Vec::new());
+    let (harness, _) = harness_of(vec![(step, Arc::default())])?;
+    let process = harness
+        .environment
+        .spawn_service(
+            ServiceProcessRequest::new("fake", [], [], [], 32)?,
+            OperationContext::new(CancellationToken::new()),
+        )
+        .await?;
+    let budget = Budget::default();
+    let stdio = Arc::new(Stdio::start(
+        process,
+        String::from("file:///work"),
+        budget.clone(),
+    ));
+    let mut calls = tokio::task::JoinSet::new();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    for id in 0..16 {
+        let stdio = stdio.clone();
+        let frame = budget.encode(&json!({"jsonrpc":"2.0", "id":id, "method":"ping"}))?;
+        calls.spawn(async move {
+            (
+                id,
+                stdio
+                    .request(id, frame, deadline, &CancellationToken::new(), None)
+                    .await,
+            )
+        });
+    }
+    let (read, mut write) = tokio::io::split(peer);
+    let mut lines = BufReader::new(read).lines();
+    for _ in 0..16 {
+        assert!(lines.next_line().await?.is_some());
+    }
+    let overflowing = [b' '; 8192];
+    for _ in 0..2048 {
+        write.write_all(&overflowing).await?;
+    }
+    write.write_all(b"\n").await?;
+    for id in (0..16).rev() {
+        let mut response = json!({"jsonrpc":"2.0", "id":id, "result":{}}).to_string();
+        response.push_str("\r\n");
+        write.write_all(response.as_bytes()).await?;
+    }
+    while let Some(done) = calls.join_next().await {
+        let (expected, frame) = done?;
+        assert!(
+            matches!(Message::parse(&frame?)?, Message::Terminal(Id::Number(actual), Ok(_)) if actual == expected)
+        );
+    }
+    stdio.close().await;
+    assert_eq!(harness.backend.status().active_services(), 0);
+    Ok(())
 }
 
 async fn wait_for(mut condition: impl FnMut() -> bool) -> TestResult {

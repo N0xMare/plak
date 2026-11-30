@@ -19,14 +19,22 @@ mod pack;
 mod pool;
 #[path = "prompts.rs"]
 mod prompts;
+#[path = "protocol.rs"]
+mod protocol;
 #[path = "record.rs"]
 mod record;
 #[path = "resources.rs"]
 mod resources;
 #[path = "result.rs"]
 mod result;
+#[path = "routing.rs"]
+mod routing;
 #[path = "spec.rs"]
 mod spec;
+#[path = "stdio.rs"]
+mod stdio;
+#[path = "wire_budget.rs"]
+mod wire_budget;
 
 pub use error::{
     McpError, McpErrorKind, McpLoginRequirement, McpNamedSecretMissing, McpSecretRequirement,

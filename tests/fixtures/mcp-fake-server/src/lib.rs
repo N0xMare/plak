@@ -8,11 +8,7 @@
 
 #![forbid(unsafe_code)]
 
-// `plakous-mcp`'s unit tests include this file by path, without the HTTP
-// server dependencies; they never compile the HTTP fixture.
-#[cfg(not(test))]
 pub mod http;
-#[cfg(not(test))]
 pub mod oauth;
 
 use std::borrow::Cow;

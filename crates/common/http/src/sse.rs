@@ -78,8 +78,7 @@ pub struct SseDecoder {
     limits: SseLimits,
     line: Vec<u8>,
     event: Option<String>,
-    data_lines: Vec<String>,
-    data_bytes: usize,
+    data: Option<String>,
     /// When true, a CR was just consumed as a line ending; a following LF is ignored (CRLF).
     pending_lf: bool,
     failed: bool,
@@ -93,7 +92,7 @@ impl std::fmt::Debug for SseDecoder {
             .field("line_bytes", &self.line.len())
             .field("event", &self.event)
             .field("data", &"<redacted>")
-            .field("data_bytes", &self.data_bytes)
+            .field("data_bytes", &self.data.as_ref().map_or(0, String::len))
             .field("pending_lf", &self.pending_lf)
             .field("failed", &self.failed)
             .finish_non_exhaustive()
@@ -108,8 +107,7 @@ impl SseDecoder {
             limits,
             line: Vec::new(),
             event: None,
-            data_lines: Vec::new(),
-            data_bytes: 0,
+            data: None,
             pending_lf: false,
             failed: false,
         }
@@ -123,10 +121,28 @@ impl SseDecoder {
     ///
     /// Returns a terminal error for invalid UTF-8 or configured size limits.
     pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<SseMessage>, SseError> {
+        let mut messages = Vec::new();
+        self.push_until(bytes, |message| {
+            messages.push(message);
+            false
+        })?;
+        Ok(messages)
+    }
+
+    /// Feeds a fragment, delivering complete events in order before any
+    /// later framing error. Returning true stops at that event boundary.
+    ///
+    /// # Errors
+    ///
+    /// Returns a terminal error for invalid UTF-8 or configured size limits.
+    pub fn push_until(
+        &mut self,
+        bytes: &[u8],
+        mut event: impl FnMut(SseMessage) -> bool,
+    ) -> Result<(), SseError> {
         if self.failed {
             return Err(SseError::AlreadyFailed);
         }
-        let mut messages = Vec::new();
         for &byte in bytes {
             if self.pending_lf {
                 self.pending_lf = false;
@@ -137,29 +153,31 @@ impl SseDecoder {
                 // Lone CR was the ending; this byte begins the next line.
             }
             match byte {
-                b'\n' => {
-                    if let Err(error) = self.finish_line(&mut messages) {
-                        self.failed = true;
-                        return Err(error);
+                b'\n' | b'\r' => {
+                    self.pending_lf = byte == b'\r';
+                    match self.finish_line() {
+                        Ok(Some(message)) => {
+                            if event(message) {
+                                return Ok(());
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            self.failed = true;
+                            return Err(error);
+                        }
                     }
-                }
-                b'\r' => {
-                    if let Err(error) = self.finish_line(&mut messages) {
-                        self.failed = true;
-                        return Err(error);
-                    }
-                    self.pending_lf = true;
                 }
                 _ => {
-                    self.line.push(byte);
-                    if self.line.len() > self.limits.max_line_bytes {
+                    if self.line.len() == self.limits.max_line_bytes {
                         self.failed = true;
                         return Err(SseError::ResourceLimit("SSE line bytes"));
                     }
+                    self.line.push(byte);
                 }
             }
         }
-        Ok(messages)
+        Ok(())
     }
 
     /// Returns whether the decoder holds no unfinished line or undelivered fields.
@@ -169,7 +187,7 @@ impl SseDecoder {
     /// at EOF.
     #[must_use]
     pub fn is_idle(&self) -> bool {
-        self.line.is_empty() && self.data_lines.is_empty() && self.event.is_none()
+        self.line.is_empty() && self.data.is_none() && self.event.is_none()
     }
 
     /// Returns unfinished physical line bytes retained between newline delimiters.
@@ -181,7 +199,15 @@ impl SseDecoder {
     /// Returns whether event or data fields are staged without a blank-line dispatch.
     #[must_use]
     pub fn has_undelivered_event(&self) -> bool {
-        !self.data_lines.is_empty() || self.event.is_some()
+        self.data.is_some() || self.event.is_some()
+    }
+
+    /// Returns the buffer capacity retained between fragments.
+    #[must_use]
+    pub fn retained_bytes(&self) -> usize {
+        self.line.capacity()
+            + self.event.as_ref().map_or(0, String::capacity)
+            + self.data.as_ref().map_or(0, String::capacity)
     }
 
     /// Finishes the byte stream and dispatches a final unterminated event.
@@ -195,27 +221,29 @@ impl SseDecoder {
         }
         let mut messages = Vec::new();
         let line_result = if self.line.is_empty() {
-            Ok(())
+            Ok(None)
         } else {
-            self.finish_line(&mut messages)
+            self.finish_line()
         };
-        if let Err(error) = line_result {
-            self.failed = true;
-            return Err(error);
+        match line_result {
+            Ok(message) => messages.extend(message),
+            Err(error) => {
+                self.failed = true;
+                return Err(error);
+            }
         }
-        self.dispatch(&mut messages);
+        messages.extend(self.dispatch());
         Ok(messages)
     }
 
-    fn finish_line(&mut self, messages: &mut Vec<SseMessage>) -> Result<(), SseError> {
+    fn finish_line(&mut self) -> Result<Option<SseMessage>, SseError> {
         let line_bytes = std::mem::take(&mut self.line);
         let line = std::str::from_utf8(&line_bytes).map_err(|_| SseError::InvalidUtf8)?;
         if line.is_empty() {
-            self.dispatch(messages);
-            return Ok(());
+            return Ok(self.dispatch());
         }
         if line.starts_with(':') {
-            return Ok(());
+            return Ok(None);
         }
         let (field, mut value) = line.split_once(':').unwrap_or((line, ""));
         if let Some(stripped) = value.strip_prefix(' ') {
@@ -227,35 +255,30 @@ impl SseDecoder {
                 self.event = (!value.is_empty()).then(|| value.to_owned());
             }
             "data" => {
-                self.data_bytes = self
-                    .data_bytes
-                    .checked_add(value.len())
-                    .and_then(|total| total.checked_add(usize::from(!self.data_lines.is_empty())))
-                    .ok_or(SseError::ResourceLimit("SSE event bytes"))?;
-                if self.data_bytes > self.limits.max_event_bytes {
+                let len = self
+                    .data
+                    .as_ref()
+                    .map_or(0, |data| data.len().saturating_add(1));
+                if len.saturating_add(value.len()) > self.limits.max_event_bytes {
                     return Err(SseError::ResourceLimit("SSE event bytes"));
                 }
-                self.data_lines.push(value.to_owned());
+                match &mut self.data {
+                    Some(data) => {
+                        data.push('\n');
+                        data.push_str(value);
+                    }
+                    None => self.data = Some(value.to_owned()),
+                }
             }
             // `id`, `retry`, and unknown extension fields are ignored by framing.
             _ => {}
         }
-        Ok(())
+        Ok(None)
     }
 
-    fn dispatch(&mut self, messages: &mut Vec<SseMessage>) {
-        if self.data_lines.is_empty() {
-            self.event = None;
-            self.data_bytes = 0;
-            return;
-        }
-        let data = self.data_lines.join("\n");
-        messages.push(SseMessage {
-            event: self.event.take(),
-            data,
-        });
-        self.data_lines.clear();
-        self.data_bytes = 0;
+    fn dispatch(&mut self) -> Option<SseMessage> {
+        let event = self.event.take();
+        self.data.take().map(|data| SseMessage { event, data })
     }
 }
 
@@ -267,6 +290,29 @@ impl SseDecoder {
 )]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completed_events_precede_errors_regardless_of_fragmentation() {
+        let bytes =
+            b": ignored\r\nid: synthetic\rdata: caf\xc3\xa9\r\ndata: two\r\n\r\ndata: \xff\r\n\r\n";
+        for first in 0..=bytes.len() {
+            for second in first..=bytes.len() {
+                let mut decoder = SseDecoder::new(SseLimits::default());
+                let mut events = Vec::new();
+                let result = [&bytes[..first], &bytes[first..second], &bytes[second..]]
+                    .into_iter()
+                    .try_for_each(|part| {
+                        decoder.push_until(part, |event| {
+                            events.push(event.data().to_owned());
+                            false
+                        })
+                    });
+                assert_eq!(result, Err(SseError::InvalidUtf8));
+                assert_eq!(events, ["café\ntwo"]);
+                assert!(decoder.retained_bytes() < 128);
+            }
+        }
+    }
 
     #[test]
     fn framing_is_fragmentation_independent_and_joins_data_lines() {

@@ -1,21 +1,25 @@
 //! An MCP server's resources: bounded listings and typed reads.
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::time::Duration;
 
-use plakous_model::ImageBlock;
+use plakous_model::{CancellationToken, ImageBlock, SafeDiagnostic};
 use plakous_tools::McpServerName;
-use rmcp::ServiceError;
-use rmcp::model::{
-    PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse, ResourceContents,
-};
 use serde::Serialize;
+use tokio::time::Instant;
 
 use crate::surface::error::{McpError, McpErrorKind};
 use crate::surface::http::{self, HttpRefusal};
 use crate::surface::listing::{MAX_LISTED_TOOLS, MAX_LISTING_BYTES};
 use crate::surface::pool::McpLease;
+use crate::surface::protocol::{
+    Error, Params, ReadResourceResult, ResourceContents, Resources, Templates,
+};
 use crate::surface::result::inline_image;
+
+pub(super) const MAX_PAGES: usize = 512;
+pub(super) const MAX_CURSOR_BYTES: usize = 4096;
 
 /// The MCP-side name of the resources tool a definition with resources
 /// enabled gets, exposed as `mcp__<server>__read_resource`.
@@ -107,27 +111,23 @@ impl McpResourceContents {
         }
     }
 
-    pub(crate) fn from_wire(contents: ResourceContents) -> Option<Self> {
-        match contents {
-            ResourceContents::TextResourceContents {
-                uri,
-                mime_type,
-                text,
-                ..
-            } => Some(Self::Text {
+    pub(super) fn from_wire(contents: ResourceContents) -> Option<Self> {
+        let ResourceContents {
+            uri,
+            mime_type,
+            text,
+            blob,
+        } = contents;
+        match (text, blob) {
+            (Some(text), None) => Some(Self::Text {
                 uri,
                 mime_type,
                 text,
             }),
-            ResourceContents::BlobResourceContents {
+            (None, Some(data)) => Some(Self::Blob {
                 uri,
                 mime_type,
-                blob,
-                ..
-            } => Some(Self::Blob {
-                uri,
-                mime_type,
-                data: blob,
+                data,
             }),
             _ => None,
         }
@@ -145,20 +145,31 @@ impl McpLease {
     }
 
     /// Lists the server's resources within [`MAX_LISTED_TOOLS`] entries and
-    /// [`MAX_LISTING_BYTES`], each page bounded by the call timeout.
+    /// [`MAX_LISTING_BYTES`], with one deadline for the listing.
     ///
     /// # Errors
     ///
     /// Returns the entry's start error, or a request error when the server
     /// refuses, fails or exceeds a bound.
     pub async fn list_resources(&self) -> Result<Vec<McpResource>, McpError> {
+        let _permit = self.operator_permit().await?;
         let connection = self.entry.connection().await?;
         let (server, timeout) = (self.server(), self.spec().call_timeout());
-        paged(server, "resources/list", timeout, |cursor| {
-            let peer = connection.peer.clone();
+        paged(server, "resources/list", timeout, |cursor, deadline| {
+            let peer = &connection.peer;
             async move {
-                let page = peer
-                    .list_resources(Some(PaginatedRequestParams::default().with_cursor(cursor)))
+                let page: Resources = peer
+                    .request(
+                        "resources/list",
+                        Params {
+                            cursor: cursor.as_deref(),
+                            ..Params::default()
+                        },
+                        deadline,
+                        &CancellationToken::new(),
+                        None,
+                        None,
+                    )
                     .await?;
                 Ok((page.resources, page.next_cursor))
             }
@@ -185,19 +196,33 @@ impl McpLease {
     ///
     /// As [`Self::list_resources`].
     pub async fn list_resource_templates(&self) -> Result<Vec<McpResourceTemplate>, McpError> {
+        let _permit = self.operator_permit().await?;
         let connection = self.entry.connection().await?;
         let (server, timeout) = (self.server(), self.spec().call_timeout());
-        paged(server, "resources/templates/list", timeout, |cursor| {
-            let peer = connection.peer.clone();
-            async move {
-                let page = peer
-                    .list_resource_templates(Some(
-                        PaginatedRequestParams::default().with_cursor(cursor),
-                    ))
-                    .await?;
-                Ok((page.resource_templates, page.next_cursor))
-            }
-        })
+        paged(
+            server,
+            "resources/templates/list",
+            timeout,
+            |cursor, deadline| {
+                let peer = &connection.peer;
+                async move {
+                    let page: Templates = peer
+                        .request(
+                            "resources/templates/list",
+                            Params {
+                                cursor: cursor.as_deref(),
+                                ..Params::default()
+                            },
+                            deadline,
+                            &CancellationToken::new(),
+                            None,
+                            None,
+                        )
+                        .await?;
+                    Ok((page.resource_templates, page.next_cursor))
+                }
+            },
+        )
         .await
         .map(|templates| {
             templates
@@ -220,34 +245,42 @@ impl McpLease {
     /// Returns the entry's start error, or a request error when the server
     /// refuses, fails, times out or asks for interactive input.
     pub async fn read_resource(&self, uri: &str) -> Result<Vec<McpResourceContents>, McpError> {
+        let _permit = self.operator_permit().await?;
         let connection = self.entry.connection().await?;
         let (server, timeout) = (self.server(), self.spec().call_timeout());
         let what = "resources/read";
-        let response = tokio::time::timeout(
-            timeout,
-            connection
-                .peer
-                .read_resource_once(ReadResourceRequestParams::new(uri)),
-        )
-        .await
-        .map_err(|_| timed_out(server, what, timeout))?
-        .map_err(|error| request_failed(server, what, &error))?;
-        match response {
-            ReadResourceResponse::Complete(result) => result
-                .contents
-                .into_iter()
-                .map(|contents| {
-                    McpResourceContents::from_wire(contents).ok_or_else(|| {
-                        McpError::new(
-                            McpErrorKind::Request,
-                            format!("mcp server {server} returned unsupported resource contents"),
-                        )
-                    })
-                })
-                .collect(),
-            ReadResourceResponse::InputRequired(_) => Err(input_required(server, what)),
-            _ => Err(unexpected(server, what)),
-        }
+        let result: ReadResourceResult = connection
+            .peer
+            .request(
+                what,
+                Params {
+                    uri: Some(uri),
+                    ..Params::default()
+                },
+                Instant::now() + timeout,
+                &CancellationToken::new(),
+                None,
+                None,
+            )
+            .await
+            .map_err(|error| operator_error(server, what, timeout, &error))?;
+        result
+            .contents
+            .into_iter()
+            .map(|contents| {
+                McpResourceContents::from_wire(contents).ok_or_else(|| unexpected(server, what))
+            })
+            .collect()
+    }
+
+    pub(super) async fn operator_permit(
+        &self,
+    ) -> Result<tokio::sync::SemaphorePermit<'_>, McpError> {
+        self.entry
+            .permits
+            .acquire()
+            .await
+            .map_err(|_| McpError::new(McpErrorKind::Closed, "mcp request admission closed"))
     }
 }
 
@@ -261,17 +294,18 @@ pub(crate) async fn paged<T, F, Fut>(
 ) -> Result<Vec<T>, McpError>
 where
     T: Serialize,
-    F: FnMut(Option<String>) -> Fut,
-    Fut: Future<Output = Result<(Vec<T>, Option<String>), ServiceError>>,
+    F: FnMut(Option<String>, Instant) -> Fut,
+    Fut: Future<Output = Result<(Vec<T>, Option<String>), Error>>,
 {
     let mut items = Vec::new();
     let mut bytes = 0_usize;
     let mut cursor = None;
-    loop {
-        let (found, next) = tokio::time::timeout(timeout, page(cursor))
+    let mut cursors = HashSet::new();
+    let deadline = Instant::now() + timeout;
+    for _ in 0..MAX_PAGES {
+        let (found, next) = page(cursor, deadline)
             .await
-            .map_err(|_| timed_out(server, what, timeout))?
-            .map_err(|error| request_failed(server, what, &error))?;
+            .map_err(|error| operator_error(server, what, timeout, &error))?;
         for item in found {
             bytes = bytes.saturating_add(
                 serde_json::to_vec(&item).map_or(usize::MAX, |encoded| encoded.len()),
@@ -288,21 +322,48 @@ where
             }
         }
         match next {
-            Some(next) if !next.is_empty() => cursor = Some(next),
+            Some(next) if next.is_empty() => return Ok(items),
+            Some(next) if next.len() <= MAX_CURSOR_BYTES && cursors.insert(next.clone()) => {
+                cursor = Some(next);
+            }
+            Some(_) => {
+                return Err(McpError::new(
+                    McpErrorKind::Request,
+                    format!("mcp server {server} {what}: invalid or repeated cursor"),
+                ));
+            }
             _ => return Ok(items),
         }
     }
+    Err(McpError::new(
+        McpErrorKind::Request,
+        format!("mcp server {server} {what}: too many pages"),
+    ))
 }
 
-pub(crate) fn request_failed(server: &McpServerName, what: &str, error: &ServiceError) -> McpError {
+pub(super) fn operator_error(
+    server: &McpServerName,
+    what: &str,
+    timeout: Duration,
+    error: &Error,
+) -> McpError {
+    match error {
+        Error::InputRequired => input_required(server, what),
+        Error::Timeout { .. } => timed_out(server, what, timeout),
+        _ => request_failed(server, what, error),
+    }
+}
+
+fn request_failed(server: &McpServerName, what: &str, error: &Error) -> McpError {
     let login = match http::classify(error) {
         Some(HttpRefusal::Authorization { text, .. }) => text.login,
         _ => None,
     };
     let message = match error {
-        ServiceError::McpError(error) => format!(
+        Error::Peer(error) => format!(
             "mcp server {server} refused {what}: {} ({})",
-            error.message, error.code.0
+            SafeDiagnostic::new(&error.message),
+            error.code
         ),
         _ => match http::classify(error) {
             Some(HttpRefusal::Credentials(status)) => http::credentials_text(server, status),
@@ -313,7 +374,7 @@ pub(crate) fn request_failed(server: &McpServerName, what: &str, error: &Service
     McpError::new(McpErrorKind::Request, message).with_login(login)
 }
 
-pub(crate) fn timed_out(server: &McpServerName, what: &str, timeout: Duration) -> McpError {
+fn timed_out(server: &McpServerName, what: &str, timeout: Duration) -> McpError {
     McpError::new(
         McpErrorKind::Request,
         format!(
@@ -323,7 +384,7 @@ pub(crate) fn timed_out(server: &McpServerName, what: &str, timeout: Duration) -
     )
 }
 
-pub(crate) fn input_required(server: &McpServerName, what: &str) -> McpError {
+fn input_required(server: &McpServerName, what: &str) -> McpError {
     McpError::new(
         McpErrorKind::Request,
         format!(
@@ -332,7 +393,7 @@ pub(crate) fn input_required(server: &McpServerName, what: &str) -> McpError {
     )
 }
 
-pub(crate) fn unexpected(server: &McpServerName, what: &str) -> McpError {
+fn unexpected(server: &McpServerName, what: &str) -> McpError {
     McpError::new(
         McpErrorKind::Request,
         format!("mcp server {server} answered {what} with an unexpected result"),

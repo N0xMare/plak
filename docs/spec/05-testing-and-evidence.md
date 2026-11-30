@@ -470,7 +470,8 @@ Explicit test-only transport plans inject at the exact host/path,
 hop and occurrence; malformed plans refuse. Preserve pre-I/O,
 before-head, after-head and after-counted-event distinctions.
 SSE comments/keep-alives dispatch no event; same record assembly counts
-cut and oracle. A stall against a real endpoint is paid and not an
+cut and oracle. MCP Streamable HTTP uses the same transport fault plans.
+A stall against a real endpoint is paid and not an
 offline fixture. Match typed phase, transmission and disposition, not
 prose. Provider hints/quota can deny otherwise retryable outcomes.
 

@@ -12,12 +12,6 @@ use plakous_tools::{
     ToolInvocation, ToolOutcome, ToolOwnerClass, ToolPack, ToolRegistration, ToolRuntimeError,
     ToolRuntimeErrorKind, object_schema,
 };
-use rmcp::ServiceError;
-use rmcp::model::{
-    CallToolRequest, CallToolRequestParams, ClientRequest, ReadResourceRequest,
-    ReadResourceRequestParams, ReadResourceResult, ServerResult,
-};
-use rmcp::service::PeerRequestOptions;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -26,6 +20,7 @@ use crate::surface::http::{self, HttpRefusal};
 use crate::surface::listing::{FrozenMcpListing, McpToolRecord};
 use crate::surface::naming::exposed_tool_name;
 use crate::surface::pool::{Connection, Entry, McpLease};
+use crate::surface::protocol::{CallToolResult, Error, Params, ReadResourceResult, Retain};
 use crate::surface::resources::{McpResourceContents, READ_RESOURCE};
 use crate::surface::result::{Pieces, map_call_result, untrusted_header};
 
@@ -385,29 +380,19 @@ pub(crate) async fn read(
     cancellation: &CancellationToken,
     progress: ProgressSink,
 ) -> Result<CallResult<ReadResourceResult>, ToolRuntimeError> {
-    let request = ClientRequest::ReadResourceRequest(ReadResourceRequest::new(
-        ReadResourceRequestParams::new(uri),
-    ));
-    let response = match dispatch(
+    dispatch(
         entry,
         READ_RESOURCE,
         |connection| connection.resources,
-        request,
+        "resources/read",
+        Params {
+            uri: Some(&uri),
+            ..Params::default()
+        },
         cancellation,
         progress,
     )
-    .await?
-    {
-        Dispatched::Outcome(outcome) => return Ok(CallResult::Outcome(outcome)),
-        Dispatched::Response(response) => *response,
-    };
-    match response {
-        ServerResult::ReadResourceResult(result) => Ok(CallResult::Complete(result)),
-        _ => unknown(format!(
-            "mcp server {} answered {READ_RESOURCE} with an unexpected result; it may have acted; nothing was retried",
-            entry.spec().name()
-        )),
-    }
+    .await
 }
 
 /// Maps one completed `resources/read` result.
@@ -497,7 +482,7 @@ impl ToolExecutor for McpToolExecutor {
     }
 }
 
-pub(crate) enum CallResult<T = rmcp::model::CallToolResult> {
+pub(crate) enum CallResult<T = CallToolResult> {
     /// A settled outcome: refused before dispatch, a server error, or unknown.
     Outcome(ToolOutcome),
     /// A completed result to map.
@@ -513,41 +498,32 @@ pub(crate) async fn call(
     progress: ProgressSink,
 ) -> Result<CallResult, ToolRuntimeError> {
     let tool = record.mcp_name();
-    let request = ClientRequest::CallToolRequest(CallToolRequest::new(
-        CallToolRequestParams::new(tool.to_owned()).with_arguments(arguments),
-    ));
     let digest = record.definition_digest();
-    let response = match dispatch(
+    let result: CallResult = dispatch(
         entry,
         tool,
         |connection| connection.digests.get(tool) == Some(&digest),
-        request,
+        "tools/call",
+        Params {
+            name: Some(tool),
+            arguments: Some(&arguments),
+            ..Params::default()
+        },
         cancellation,
         progress,
     )
-    .await?
+    .await?;
+    if let CallResult::Complete(result) = &result
+        && result.content.is_none()
+        && result.structured_content.is_none()
+        && result.is_error.is_none()
     {
-        Dispatched::Outcome(outcome) => return Ok(CallResult::Outcome(outcome)),
-        Dispatched::Response(response) => response,
-    };
-    let server = record.server();
-    match *response {
-        ServerResult::CallToolResult(result) => Ok(CallResult::Complete(result)),
-        ServerResult::CreateTaskResult(_) => unknown(format!(
-            "mcp server {server} started {tool} as a background task, which is not supported; it may still act; nothing was retried"
-        )),
-        _ => unknown(format!(
-            "mcp server {server} answered {tool} with an unexpected result; it may have acted; nothing was retried"
-        )),
+        return unknown(format!(
+            "mcp server {} answered {tool} with an unexpected result; it may have acted; nothing was retried",
+            record.server()
+        ));
     }
-}
-
-/// What one dispatched request settled to.
-enum Dispatched {
-    /// A settled outcome: refused before dispatch, a server error, or unknown.
-    Outcome(ToolOutcome),
-    /// The server's result, for the caller to map.
-    Response(Box<ServerResult>),
+    Ok(result)
 }
 
 /// Admits, checks for drift, sends and awaits one cancellable request, and
@@ -555,14 +531,15 @@ enum Dispatched {
 /// transport failures after sending are unknown, a JSON-RPC error and an
 /// `input_required` result are definite failures. `tool` names the tool in
 /// every text; `current` is false when the server changed since the bind.
-async fn dispatch(
+async fn dispatch<T: serde::de::DeserializeOwned + Retain>(
     entry: &Entry,
     tool: &str,
     current: impl FnOnce(&Connection) -> bool,
-    request: ClientRequest,
+    method: &'static str,
+    params: Params<'_>,
     cancellation: &CancellationToken,
     progress: ProgressSink,
-) -> Result<Dispatched, ToolRuntimeError> {
+) -> Result<CallResult<T>, ToolRuntimeError> {
     let server = entry.spec().name();
     let _permit = tokio::select! {
         biased;
@@ -576,7 +553,11 @@ async fn dispatch(
             ToolRuntimeError::new(ToolRuntimeErrorKind::Execution, "mcp call admission closed")
         })?,
     };
-    let connection = match entry.connection().await {
+    let connection = match tokio::select! {
+        biased;
+        () = cancellation.cancelled() => return Err(cancelled()),
+        connection = entry.connection() => connection,
+    } {
         Ok(connection) => connection,
         Err(error) => {
             if let Some(secret) = error.secret_requirement() {
@@ -598,62 +579,54 @@ async fn dispatch(
         return failure(TOOL_CHANGED.to_owned());
     }
     let timeout = entry.spec().call_timeout();
-    let mut options = PeerRequestOptions::no_options();
-    options.timeout = Some(timeout);
-    options.max_total_timeout = Some(timeout);
-    let handle = match connection
+    let deadline = tokio::time::Instant::now() + timeout;
+    let routing = params.name.and_then(|name| connection.routing.get(name));
+    let response = connection
         .peer
-        .send_cancellable_request(request, options)
-        .await
-    {
-        Ok(handle) => handle,
-        Err(error) => {
-            return settle_transport_error(entry, &connection, server, tool, &error).await;
-        }
-    };
-    let request_id = handle.id.clone();
-    let _route = connection
-        .handler
-        .route_progress(handle.progress_token.clone(), progress);
-    let response = tokio::select! {
-        response = handle.await_response() => response,
-        () = cancellation.cancelled() => {
-            let _ = connection
-                .peer
-                .notify_cancelled(rmcp::model::CancelledNotificationParam::new(
-                    Some(request_id),
-                    Some(String::from("the turn was cancelled")),
-                ))
-                .await;
-            return unknown(format!(
-                "mcp call {server}/{tool} was cancelled after it was sent; it may have acted; nothing was retried"
-            ));
-        }
-    };
+        .effect(method, params, deadline, cancellation, progress, routing)
+        .await;
     match response {
-        Ok(ServerResult::InputRequiredResult(_)) => failure(String::from(
+        Ok(response) => Ok(CallResult::Complete(response)),
+        Err(Error::InputRequired) => failure(String::from(
             "server asked for interactive input; elicitation is not supported",
         )),
-        Ok(response) => Ok(Dispatched::Response(Box::new(response))),
-        Err(ServiceError::McpError(error)) => failure(format!(
+        Err(Error::Peer(error)) => failure(format!(
             "mcp server {server} refused {tool}: {} ({})",
-            error.message, error.code.0
+            plakous_model::SafeDiagnostic::new(error.message),
+            error.code
         )),
-        Err(ServiceError::Timeout { .. }) => unknown(format!(
+        Err(Error::Cancelled { sent: false }) => Err(cancelled()),
+        Err(Error::Cancelled { sent: true }) => unknown(format!(
+            "mcp call {server}/{tool} was cancelled after it was sent; it may have acted; nothing was retried"
+        )),
+        Err(Error::Timeout { sent: true }) => unknown(format!(
             "mcp call {server}/{tool} did not finish within {} s and was cancelled; it may have acted; nothing was retried",
             timeout.as_secs()
+        )),
+        Err(Error::Timeout { sent: false } | Error::NotSent) => {
+            failure(format!("mcp call {server}/{tool} was not sent"))
+        }
+        Err(Error::Task) => unknown(format!(
+            "mcp server {server} started {tool} as a background task, which is not supported; it may still act; nothing was retried"
         )),
         Err(error) => settle_transport_error(entry, &connection, server, tool, &error).await,
     }
 }
 
-async fn settle_transport_error(
+fn cancelled() -> ToolRuntimeError {
+    ToolRuntimeError::new(
+        ToolRuntimeErrorKind::Cancelled,
+        "mcp call cancelled before dispatch",
+    )
+}
+
+async fn settle_transport_error<T>(
     entry: &Entry,
     connection: &Arc<Connection>,
     server: &plakous_tools::McpServerName,
     tool: &str,
-    error: &ServiceError,
-) -> Result<Dispatched, ToolRuntimeError> {
+    error: &Error,
+) -> Result<CallResult<T>, ToolRuntimeError> {
     tracing::warn!(%server, %tool, %error, "mcp call transport failed");
     // An HTTP failure leaves the transport running; a dead transport is
     // found and restarted at the next call.
@@ -686,6 +659,11 @@ async fn settle_transport_error(
                 "mcp server {server} could not be reached ({error}); the call was not sent"
             ));
         }
+        Some(HttpRefusal::SessionExpired) => {
+            return unknown(format!(
+                "mcp call {server}/{tool} lost its HTTP session (404); it may have acted; nothing was retried"
+            ));
+        }
         Some(HttpRefusal::Unknown) => {
             return unknown(format!(
                 "mcp call {server}/{tool} failed over HTTP ({error}); it may have acted; nothing was retried"
@@ -693,15 +671,15 @@ async fn settle_transport_error(
         }
         None => {}
     }
-    entry.crashed(connection).await;
-    Ok(
-        match ToolOutcome::outcome_unknown_text(format!(
+    if connection.peer.is_stdio() && connection.peer.is_closed() {
+        entry.crashed(connection).await;
+        return unknown(format!(
             "mcp server {server} exited during the call; it may have acted; nothing was retried"
-        )) {
-            Ok(outcome) => Dispatched::Outcome(outcome),
-            Err(_) => Dispatched::Outcome(plakous_tools::internal::runtime_outcome_unknown()),
-        },
-    )
+        ));
+    }
+    unknown(format!(
+        "mcp call {server}/{tool} failed ({error}); it may have acted; nothing was retried"
+    ))
 }
 
 fn failure<T: From<ToolOutcome>>(text: String) -> Result<T, ToolRuntimeError> {
@@ -710,12 +688,6 @@ fn failure<T: From<ToolOutcome>>(text: String) -> Result<T, ToolRuntimeError> {
 
 fn unknown<T: From<ToolOutcome>>(text: String) -> Result<T, ToolRuntimeError> {
     ToolOutcome::outcome_unknown_text(text).map(T::from)
-}
-
-impl From<ToolOutcome> for Dispatched {
-    fn from(outcome: ToolOutcome) -> Self {
-        Self::Outcome(outcome)
-    }
 }
 
 impl<T> From<ToolOutcome> for CallResult<T> {

@@ -6,17 +6,16 @@
 
 use std::collections::BTreeMap;
 
-use plakous_model::ImageBlock;
+use plakous_model::{CancellationToken, ImageBlock};
 use plakous_tools::McpServerName;
-use rmcp::model::{
-    GetPromptRequestParams, GetPromptResponse, PaginatedRequestParams, PromptMessage, Role,
-};
 use serde_json::Value;
+use tokio::time::Instant;
 
 use crate::surface::error::{McpError, McpErrorKind};
 use crate::surface::listing::bounded_description;
 use crate::surface::pool::McpLease;
-use crate::surface::resources::{input_required, paged, request_failed, timed_out, unexpected};
+use crate::surface::protocol::{GetPromptResult, Params, PromptMessage, Prompts, Role};
+use crate::surface::resources::{operator_error, paged};
 use crate::surface::result::{Piece, Pieces};
 
 /// Most text one prompt expansion may carry; a larger one is refused.
@@ -84,21 +83,31 @@ pub fn prompt_header(server: &str, prompt: &str) -> String {
 }
 
 impl McpLease {
-    /// Lists the server's prompts within the listing bounds, each page
-    /// bounded by the call timeout.
+    /// Lists the server's prompts within the listing and call bounds.
     ///
     /// # Errors
     ///
     /// Returns the entry's start error, or a request error when the server
     /// refuses, fails or exceeds a bound.
     pub async fn list_prompts(&self) -> Result<Vec<McpPrompt>, McpError> {
+        let _permit = self.operator_permit().await?;
         let connection = self.entry.connection().await?;
         let (server, timeout) = (self.server(), self.spec().call_timeout());
-        let prompts = paged(server, "prompts/list", timeout, |cursor| {
-            let peer = connection.peer.clone();
+        let prompts = paged(server, "prompts/list", timeout, |cursor, deadline| {
+            let peer = &connection.peer;
             async move {
-                let page = peer
-                    .list_prompts(Some(PaginatedRequestParams::default().with_cursor(cursor)))
+                let page: Prompts = peer
+                    .request(
+                        "prompts/list",
+                        Params {
+                            cursor: cursor.as_deref(),
+                            ..Params::default()
+                        },
+                        deadline,
+                        &CancellationToken::new(),
+                        None,
+                        None,
+                    )
                     .await?;
                 Ok((page.prompts, page.next_cursor))
             }
@@ -153,27 +162,33 @@ impl McpLease {
                 )
             })?;
         check_arguments(server, &listed, arguments)?;
+        let _permit = self.operator_permit().await?;
         let connection = self.entry.connection().await?;
         let timeout = self.spec().call_timeout();
         let what = "prompts/get";
-        let mut params = GetPromptRequestParams::new(name);
-        if !arguments.is_empty() {
-            params.arguments = Some(
-                arguments
-                    .iter()
-                    .map(|(key, value)| (key.clone(), Value::String(value.clone())))
-                    .collect(),
-            );
-        }
-        let response = tokio::time::timeout(timeout, connection.peer.get_prompt_once(params))
+        let args = (!arguments.is_empty()).then(|| {
+            arguments
+                .iter()
+                .map(|(key, value)| (key.clone(), Value::String(value.clone())))
+                .collect()
+        });
+        let result: GetPromptResult = connection
+            .peer
+            .request(
+                what,
+                Params {
+                    name: Some(name),
+                    arguments: args.as_ref(),
+                    ..Params::default()
+                },
+                Instant::now() + timeout,
+                &CancellationToken::new(),
+                None,
+                None,
+            )
             .await
-            .map_err(|_| timed_out(server, what, timeout))?
-            .map_err(|error| request_failed(server, what, &error))?;
-        match response {
-            GetPromptResponse::Complete(result) => flatten_prompt(server, name, result.messages),
-            GetPromptResponse::InputRequired(_) => Err(input_required(server, what)),
-            _ => Err(unexpected(server, what)),
-        }
+            .map_err(|error| operator_error(server, what, timeout, &error))?;
+        flatten_prompt(server, name, result.messages)
     }
 }
 

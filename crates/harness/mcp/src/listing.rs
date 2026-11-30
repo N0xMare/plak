@@ -5,12 +5,12 @@ use std::sync::Arc;
 
 use plakous_model::{Digest, DigestDomain, ToolName};
 use plakous_tools::McpServerName;
-use rmcp::model::Tool;
 use serde_json::Value;
 
 use crate::surface::error::{McpError, McpErrorKind};
 use crate::surface::lowering::lower_input_schema;
 use crate::surface::naming::exposed_tool_name;
+use crate::surface::protocol::Tool;
 use crate::surface::resources::READ_RESOURCE;
 use crate::surface::spec::McpServerSpec;
 
@@ -46,13 +46,13 @@ impl FrozenMcpListing {
 /// The digest of one listed tool's name, description and input schema.
 pub(crate) fn listed_tool_digest(server: &McpServerName, tool: &Tool) -> Result<Digest, McpError> {
     let mut document = serde_json::Map::new();
-    document.insert("name".into(), Value::String(tool.name.to_string()));
+    document.insert("name".into(), Value::String(tool.name.clone()));
     if let Some(description) = &tool.description {
-        document.insert("description".into(), Value::String(description.to_string()));
+        document.insert("description".into(), Value::String(description.clone()));
     }
     document.insert(
         "inputSchema".into(),
-        Value::Object(tool.input_schema.as_ref().clone()),
+        Value::Object(tool.input_schema.clone()),
     );
     let mut canonical = Vec::new();
     write_canonical(&Value::Object(document), &mut canonical);
@@ -172,7 +172,7 @@ pub(crate) fn freeze_listing(
             }
         };
         let exposed_name = exposed_tool_name(server, &tool.name)?;
-        let mcp_name: Arc<str> = Arc::from(tool.name.as_ref());
+        let mcp_name: Arc<str> = Arc::from(tool.name.as_str());
         if spec.resources() && exposed_name == resources_tool {
             return Err(McpError::new(
                 McpErrorKind::Selection,

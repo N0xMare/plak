@@ -110,6 +110,7 @@ pub struct HttpFixture {
     address: SocketAddr,
     observed: Arc<HttpObserved>,
     revoked: Arc<AtomicBool>,
+    expire_next: Arc<AtomicBool>,
     task: JoinHandle<()>,
 }
 
@@ -129,6 +130,11 @@ impl HttpFixture {
     /// Refuses every later request with 401, as a revoked token would be.
     pub fn revoke_credentials(&self) {
         self.revoked.store(true, Ordering::Release);
+    }
+
+    /// Answers the next session-bearing POST with a bare 404.
+    pub fn expire_next_session_post(&self) {
+        self.expire_next.store(true, Ordering::Release);
     }
 }
 
@@ -153,6 +159,7 @@ pub async fn serve_http(server: FakeServer, gate: HttpGate) -> io::Result<HttpFi
         oauth.set_origin(format!("http://{address}"));
     }
     let revoked = Arc::new(AtomicBool::new(false));
+    let expire_next = Arc::new(AtomicBool::new(false));
     let service = StreamableHttpService::new(
         move || Ok(server.clone()),
         Arc::new(LocalSessionManager::default()),
@@ -162,6 +169,7 @@ pub async fn serve_http(server: FakeServer, gate: HttpGate) -> io::Result<HttpFi
         gate,
         observed: Arc::clone(&observed),
         revoked: Arc::clone(&revoked),
+        expire_next: Arc::clone(&expire_next),
         service,
     });
     let task = tokio::spawn(async move {
@@ -182,6 +190,7 @@ pub async fn serve_http(server: FakeServer, gate: HttpGate) -> io::Result<HttpFi
         address,
         observed,
         revoked,
+        expire_next,
         task,
     })
 }
@@ -190,6 +199,7 @@ struct GateState {
     gate: HttpGate,
     observed: Arc<HttpObserved>,
     revoked: Arc<AtomicBool>,
+    expire_next: Arc<AtomicBool>,
     service: StreamableHttpService<FakeServer, LocalSessionManager>,
 }
 
@@ -269,6 +279,16 @@ impl GateState {
                 hyper::header::WWW_AUTHENTICATE,
                 hyper::header::HeaderValue::from_static("Bearer"),
             );
+            return response;
+        }
+        if request.method() == hyper::Method::POST
+            && seen.header("mcp-session-id").is_some()
+            && self.expire_next.swap(false, Ordering::AcqRel)
+        {
+            seen.refused = Some(404);
+            self.observed.record(seen);
+            let mut response = Response::new(Full::new(Bytes::new()).boxed());
+            *response.status_mut() = StatusCode::NOT_FOUND;
             return response;
         }
         let response = self.service.handle(request).await;

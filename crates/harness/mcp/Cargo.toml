@@ -18,17 +18,14 @@ class = "published-internal"
 
 [dependencies]
 base64 = { workspace = true, optional = true }
-futures-util = { workspace = true, features = ["alloc"], optional = true }
 http = { workspace = true, optional = true }
 plakous-auth = { workspace = true, features = ["http-refresh"], optional = true }
 plakous-http = { workspace = true, optional = true }
 plakous-model.workspace = true
 plakous-tools.workspace = true
-rmcp = { version = "=3.9.0", default-features = false, features = ["client", "transport-async-rw", "transport-streamable-http-client"], optional = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-sse-stream = { version = "0.2.5", optional = true }
-tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"], optional = true }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"], optional = true }
 tracing = { workspace = true, optional = true }
 url = { workspace = true, optional = true }
 zeroize = { workspace = true, optional = true }
@@ -36,15 +33,13 @@ zeroize = { workspace = true, optional = true }
 [features]
 default = ["client"]
 client = [
-    "dep:base64", "dep:futures-util", "dep:http", "dep:plakous-auth",
-    "dep:plakous-http", "dep:rmcp", "dep:sse-stream", "dep:tokio",
-    "dep:tracing", "dep:url", "dep:zeroize",
+    "dep:base64", "dep:http", "dep:plakous-auth",
+    "dep:plakous-http", "dep:tokio",
+    "dep:tracing", "dep:url", "dep:zeroize", "serde_json/raw_value",
 ]
 
 [dev-dependencies]
-rmcp = { version = "=3.9.0", default-features = false, features = ["client", "server", "transport-async-rw", "transport-streamable-http-client"] }
 tempfile.workspace = true
-tokio-util.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util", "time"] }
 
 [lints]

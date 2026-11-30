@@ -1,10 +1,10 @@
 //! Mapping an MCP `tools/call` result onto a tool outcome.
 
+use crate::surface::protocol::{CallToolResult, ContentBlock};
 use plakous_model::{ImageBlock, MediaSource, TextBlock, ToolResultPart};
 use plakous_tools::{
     MAX_STANDARD_IMAGE_BYTES, ToolOutcome, ToolRuntimeError, ToolRuntimeErrorKind,
 };
-use rmcp::model::{CallToolResult, ContentBlock, ResourceContents};
 
 use crate::surface::resources::McpResourceContents;
 
@@ -43,40 +43,39 @@ impl Pieces {
     /// One content block of a tool result or a prompt message.
     pub(crate) fn push_block(&mut self, block: ContentBlock) -> Result<(), ToolRuntimeError> {
         match block {
-            ContentBlock::Text(text) => self.push_text(text.text),
-            ContentBlock::Image(image) => {
+            ContentBlock::Text { text } => self.push_text(text),
+            ContentBlock::Image { mime_type, data } => {
                 let placeholder = format!(
-                    "[image omitted: {}, {} bytes]",
-                    image.mime_type,
-                    base64_decoded_len(&image.data)
+                    "[image omitted: {mime_type}, {} bytes]",
+                    base64_decoded_len(&data)
                 );
-                self.push_image(&image.mime_type, &image.data, placeholder)?;
+                self.push_image(&mime_type, &data, placeholder)?;
             }
-            ContentBlock::Audio(audio) => self.push_text(format!(
-                "[audio omitted: {}, {} bytes]",
-                audio.mime_type,
-                base64_decoded_len(&audio.data)
+            ContentBlock::Audio { mime_type, data } => self.push_text(format!(
+                "[audio omitted: {mime_type}, {} bytes]",
+                base64_decoded_len(&data)
             )),
-            ContentBlock::ResourceLink(link) => {
-                self.push_text(format!("resource {} ({})", link.uri, link.name));
+            ContentBlock::ResourceLink { uri, name } => {
+                self.push_text(format!("resource {uri} ({name})"));
             }
-            ContentBlock::Resource(embedded) => match embedded.resource {
-                ResourceContents::TextResourceContents { uri, text, .. } => {
+            ContentBlock::Resource { resource } => match McpResourceContents::from_wire(resource) {
+                Some(McpResourceContents::Text { uri, text, .. }) => {
                     self.push_text(format!("resource {uri}:\n{text}"));
                 }
-                ResourceContents::BlobResourceContents {
+                Some(McpResourceContents::Blob {
                     uri,
                     mime_type,
-                    blob,
-                    ..
-                } => self.push_text(format!(
+                    data,
+                }) => self.push_text(format!(
                     "[resource {uri} omitted: {}, {} bytes]",
                     mime_type.as_deref().unwrap_or(OCTET_STREAM),
-                    base64_decoded_len(&blob)
+                    base64_decoded_len(&data)
                 )),
-                _ => self.push_text(String::from("[unsupported resource omitted]")),
+                None => self.push_text(String::from("[unsupported resource omitted]")),
             },
-            _ => self.push_text(String::from("[unsupported content omitted]")),
+            ContentBlock::Unsupported => {
+                self.push_text(String::from("[unsupported content omitted]"));
+            }
         }
         Ok(())
     }
@@ -184,7 +183,7 @@ pub(crate) fn map_call_result(
     spill: &mut dyn FnMut(&[u8]) -> Option<String>,
 ) -> Result<ToolOutcome, ToolRuntimeError> {
     let mut pieces = Pieces::default();
-    for block in result.content {
+    for block in result.content.unwrap_or_default() {
         pieces.push_block(block)?;
     }
     if !pieces.has_text() {
