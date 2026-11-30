@@ -8,10 +8,10 @@ type UserAction = crate::surface_protocol::UserAction<TestExtension>;
 
 fn edit_shared_factory(
     config: &mut HostConfig,
-    factory: Arc<crate::runtime::test_kit::ScriptedRuntimeFactory>,
-    edit: impl FnOnce(&mut crate::runtime::test_kit::ScriptedRuntimeFactory),
+    factory: Arc<ScriptedRuntimeFactory>,
+    edit: impl FnOnce(&mut ScriptedRuntimeFactory),
 ) {
-    config.runtime_factory = Arc::new(crate::runtime::ProductionRuntimeFactory);
+    config.runtime_factory = Arc::new(ProductionRuntimeFactory);
     let mut factory = Arc::into_inner(factory).unwrap();
     edit(&mut factory);
     config.runtime_factory = Arc::new(factory);
@@ -153,7 +153,7 @@ fn a_synchronously_parked_root_does_not_delay_a_peer_interrupt() {
 
     thread::scope(|scope| {
         let (entered, parked) = std::sync::mpsc::channel();
-        let (release, resume) = std::sync::mpsc::channel();
+        let (release, resume) = std::sync::mpsc::channel::<()>();
         let home = tempfile::tempdir().unwrap();
         let (mut config, factory) = test_support::fresh_injected_attached_host(home.path());
         let gate = std::sync::Mutex::new(Some(resume));

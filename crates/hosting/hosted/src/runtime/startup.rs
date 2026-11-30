@@ -133,12 +133,11 @@ fn spawn_worker<P: plakous_host_protocol::ProtocolExtension>(
                 result => Ok(result.unwrap_or_else(|_| Err(worker_failed()))),
             };
             let panic_failure;
-            let (failure, startup) = match &result {
-                Ok(result) => (result.as_ref().err(), Some(&startup_tx)),
-                Err(_) => {
-                    panic_failure = worker_failed();
-                    (Some(&panic_failure), None)
-                }
+            let (failure, startup) = if let Ok(result) = &result {
+                (result.as_ref().err(), Some(&startup_tx))
+            } else {
+                panic_failure = worker_failed();
+                (Some(&panic_failure), None)
             };
             report_worker_failure(failure, startup, &event_tx);
             result

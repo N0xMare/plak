@@ -52,7 +52,7 @@ fn a_panicked_shared_worker_settles_without_stopping_its_peer() {
     let failed = HostWorkerHandle::spawn_task(&workers, |_| async {
         run_session_task(async { std::panic::resume_unwind(Box::new("test panic")) })
             .await
-            .map_err(tokio::task::JoinError::into_panic)
+            .map_err(JoinError::into_panic)
     })
     .unwrap();
     let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
