@@ -11,7 +11,7 @@ use plakous::application::ApplicationExecutor;
 use crate::agent::AttachedCodingSession;
 use crate::sessions::{NoticeScope, TranscriptRow};
 
-use super::{HOST_RELEASE_DEADLINE, RuntimeFactory, Sender};
+use super::{HOST_RELEASE_DEADLINE, RuntimeFactory, Sender, SharedSessionWorkers};
 
 pub(super) const SETTLE_DEADLINE: Duration = Duration::from_secs(5);
 const EXIT_DEADLINE: Duration = Duration::from_secs(20);
@@ -116,33 +116,43 @@ pub(super) fn release_source_attachment<P: plakous_host_protocol::ProtocolExtens
 ) -> PendingRelease {
     let (done, outcome) = mpsc::sync_channel(1);
     let background_events = events.clone();
-    let spawn = thread::Builder::new()
-        .name(format!("plak-{label}-release"))
-        .spawn(move || {
-            let result = panic::catch_unwind(AssertUnwindSafe(|| {
-                let released = release(previous, mode);
-                super::factory::observe_boundary(
-                    runtime_factory.as_ref(),
-                    super::HostWorkflow::SourceRelease,
-                    super::HostBoundary::RuntimeReturned,
-                );
-                released
-            }))
-            .unwrap_or_else(|payload| {
-                Err(format!(
-                    "source release panicked: {}",
-                    panic_message(payload.as_ref())
-                ))
-            });
-            if let Err(error) = result {
-                let _ = background_events.notice(TranscriptRow::error(
-                    NoticeScope::Session,
-                    format!("{label} target is active; source attachment release failed: {error}"),
-                ));
-            }
-            let _ = done.send(());
+    let runtime = SharedSessionWorkers::is_running_session().then(tokio::runtime::Handle::current);
+    let release_runtime = runtime.clone();
+    let work = move || {
+        let result = panic::catch_unwind(AssertUnwindSafe(|| {
+            let released = if let Some(runtime) = release_runtime {
+                runtime.block_on(release(previous, mode))
+            } else {
+                release_standalone(previous, mode)
+            };
+            super::factory::observe_boundary(
+                runtime_factory.as_ref(),
+                super::HostWorkflow::SourceRelease,
+                super::HostBoundary::RuntimeReturned,
+            );
+            released
+        }))
+        .unwrap_or_else(|payload| {
+            Err(format!(
+                "source release panicked: {}",
+                panic_message(payload.as_ref())
+            ))
         });
-    if let Err(error) = spawn {
+        if let Err(error) = result {
+            let _ = background_events.notice(TranscriptRow::error(
+                NoticeScope::Session,
+                format!("{label} target is active; source attachment release failed: {error}"),
+            ));
+        }
+        let _ = done.send(());
+    };
+    if let Some(runtime) = runtime {
+        // Switch-back can synchronously wait on the actor's lane for this release.
+        runtime.spawn_blocking(work);
+    } else if let Err(error) = thread::Builder::new()
+        .name(format!("plak-{label}-release"))
+        .spawn(work)
+    {
         let _ = events.notice(TranscriptRow::error(
             NoticeScope::Session,
             format!("{label} target is active; source attachment release could not be scheduled: {error}"),
@@ -154,20 +164,23 @@ pub(super) fn release_source_attachment<P: plakous_host_protocol::ProtocolExtens
     }
 }
 
-fn release(previous: AttachedCodingSession, mode: SourceRelease) -> Result<(), String> {
+fn release_standalone(previous: AttachedCodingSession, mode: SourceRelease) -> Result<(), String> {
     let executor =
         ApplicationExecutor::new().map_err(|_| "release executor unavailable".to_owned())?;
     executor
-        .block_on(async {
-            let release = async {
-                match mode {
-                    SourceRelease::HandOff => previous.release_for_handoff().await,
-                    SourceRelease::Shutdown => previous.release().await,
-                }
-            };
-            tokio::time::timeout(HOST_RELEASE_DEADLINE, release).await
-        })
+        .block_on(release(previous, mode))
         .map_err(|_| "release join failed".to_owned())?
+}
+
+async fn release(previous: AttachedCodingSession, mode: SourceRelease) -> Result<(), String> {
+    let release = async {
+        match mode {
+            SourceRelease::HandOff => previous.release_for_handoff().await,
+            SourceRelease::Shutdown => previous.release().await,
+        }
+    };
+    tokio::time::timeout(HOST_RELEASE_DEADLINE, release)
+        .await
         .map_err(|_| "release exceeded its deadline".to_owned())?
         .map(|_| ())
         .map_err(|error| format!("release failed: {error}"))

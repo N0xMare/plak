@@ -268,6 +268,14 @@ struct RunningHost {
     binary: String,
 }
 
+struct SessionWorkerDrain<'a>(&'a sessions::ProductSessions);
+
+impl Drop for SessionWorkerDrain<'_> {
+    fn drop(&mut self) {
+        self.0.close_workers();
+    }
+}
+
 impl RunningHost {
     fn run(self, start: crate::command::HostStart) -> CliResult<ProcessOutcome> {
         let Self {
@@ -288,6 +296,7 @@ impl RunningHost {
             web,
             idle_reload,
         } = opened;
+        let workers = SessionWorkerDrain(&product);
         let paths = services.paths()?;
         // The start counts as a scan until its inventories are read, so an
         // auto-started host cannot go idle before it knows its debt.
@@ -343,7 +352,7 @@ impl RunningHost {
         // The start checks for a stop between its steps; none of its steps
         // may run on a runtime that has shut down.
         join_startup(&completing);
-        product.close_workers();
+        drop(workers);
         eprintln!(
             "plakd host: stopped in {} ms",
             stopping.elapsed().as_millis()

@@ -28,14 +28,14 @@ fn a_panicked_shared_worker_settles_without_stopping_its_peer() {
         .build()
         .unwrap();
     let async_thread = runtime
-        .block_on(runtime.spawn(async { std::thread::current().id() }))
+        .block_on(runtime.spawn(async { thread::current().id() }))
         .unwrap();
     let workers = SharedSessionWorkers::new(runtime.handle().clone());
     let (started, ready) = std::sync::mpsc::sync_channel(1);
     let (resume, parked) = tokio::sync::oneshot::channel();
     let peer = HostWorkerHandle::spawn_task(&workers, move |receipt| async move {
         run_session_task(async move {
-            assert_ne!(std::thread::current().id(), async_thread);
+            assert_ne!(thread::current().id(), async_thread);
             assert!(SharedSessionWorkers::is_running_session());
             started.send(()).unwrap();
             parked.await.unwrap();
@@ -55,7 +55,7 @@ fn a_panicked_shared_worker_settles_without_stopping_its_peer() {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while !failed.is_finished() {
         assert!(std::time::Instant::now() < until);
-        std::thread::yield_now();
+        thread::yield_now();
     }
     assert_eq!(
         failed.join().unwrap().unwrap_err().message(),
