@@ -1449,10 +1449,10 @@ impl ProductConfig {
                 }
             }
             ConfigField::OpenAiCompatReasoningField => {
-                self.openai_compat.reasoning_field = Some(value.boolean()?)
+                self.openai_compat.reasoning_field = Some(value.boolean()?);
             }
             ConfigField::OpenAiCompatStrictToolSchemas => {
-                self.openai_compat.strict_tool_schemas = Some(value.boolean()?)
+                self.openai_compat.strict_tool_schemas = Some(value.boolean()?);
             }
             ConfigField::ReloadRequests => self.reload_requests = value.boolean()?,
             ConfigField::CompactionEnabled => self.compaction_enabled = value.boolean()?,

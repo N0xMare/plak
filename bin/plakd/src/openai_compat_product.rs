@@ -322,7 +322,7 @@ strict_tool_schemas = false
             &mut output,
         )?;
         assert_eq!(outcome, ProcessOutcome::Bounded);
-        assert!(output.is_empty());
+        assert_eq!(output, [] as [u8; 0]);
         Ok(())
     }
 }
