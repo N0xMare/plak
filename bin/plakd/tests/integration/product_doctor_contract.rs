@@ -539,11 +539,11 @@ fn jj_cli_doctor_versions_and_missing_are_nonblocking() {
         "missing"
     );
     for (text, result, severity) in [
-        ("jj 0.44.0", "available", Severity::Ok),
         ("jj 0.45.0", "available", Severity::Ok),
         ("jj 0.46.0", "available", Severity::Ok),
-        ("jj 0.43.0", "untested", Severity::Warning),
-        ("jj 0.47.0", "untested", Severity::Warning),
+        ("jj 0.47.1", "available", Severity::Ok),
+        ("jj 0.44.0", "untested", Severity::Warning),
+        ("jj 0.48.0", "untested", Severity::Warning),
         ("not a version", "unavailable", Severity::Warning),
     ] {
         let binary = temp.path().join("jj");

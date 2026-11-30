@@ -70,10 +70,12 @@ def compat(prefix: Path) -> None:
     # --json keeps the overrides and provider keys the offline tests must not see.
     for name in subprocess.check_output([str(script), '--unset-names'], text=True).split():
         env.pop(name, None)
-    for version in VERSIONS:
-        binary = (prefix / 'jj' / version / 'jj').resolve()
+    binaries = [(prefix / 'jj' / version / 'jj').resolve() for version in VERSIONS]
+    for binary in binaries:
         if not binary.is_file():
             raise RuntimeError(f'missing {binary}; run just dev-tools install')
+    env['PLAK_TEST_JJ_WRITER'] = str(binaries[-2])
+    for binary in binaries:
         env['PLAK_TEST_JJ'] = str(binary)
         env['PATH'] = str(binary.parent) + os.pathsep + os.environ['PATH']
         subprocess.run(

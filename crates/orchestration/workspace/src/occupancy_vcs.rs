@@ -48,7 +48,7 @@ pub(super) use git::{is_secret_git_path, secret_fileset};
 #[cfg(test)]
 use jj::jj_detached_copy;
 pub use jj::validate_jj_copy_base;
-use jj::{jj_adopt, jj_ahead_behind, jj_mint_lock, jj_snapshot, jj_workspace_dirty};
+use jj::{jj_adopt, jj_ahead_behind, jj_snapshot, jj_workspace_dirty};
 pub(crate) use jj::{jj_copy_is_over_candidate, jj_diverged_from_base};
 pub use mint::run_mint_hook;
 #[cfg(test)]
@@ -445,7 +445,10 @@ pub(crate) fn seal_candidate(
     base_commit: &str,
 ) -> Result<VcsSnapshot, VcsError> {
     let vcs = SessionVcs::of_copy(child_path)?;
-    let namespace_guard = if vcs == SessionVcs::Git {
+    if vcs == SessionVcs::Jj {
+        return crate::native_jj::seal(child_path, namespace, candidate_id, base_commit);
+    }
+    let namespace_guard = {
         let output = git_query(child_path, &["rev-parse", "--git-common-dir"])
             .map_err(|error| VcsError::seal_failed(error.to_string()))?;
         if !output.status.success() {
@@ -454,14 +457,9 @@ pub(crate) fn seal_candidate(
             ));
         }
         let common = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
-        Some(namespace::reserve(&child_path.join(common), namespace)?)
-    } else {
-        None
+        namespace::reserve(&child_path.join(common), namespace)?
     };
-    let sealed = match vcs {
-        SessionVcs::Git => git_snapshot(child_path, candidate_id),
-        SessionVcs::Jj => jj_snapshot(child_path),
-    }?;
+    let sealed = git_snapshot(child_path, candidate_id)?;
     drop(namespace_guard);
     let refs = [
         (
@@ -469,24 +467,16 @@ pub(crate) fn seal_candidate(
             Some(sealed.commit.as_str()),
         ),
         (
-            pins::reference(namespace, "candidate-bases", candidate_id),
+            candidate_base_ref(namespace, candidate_id),
             Some(base_commit),
         ),
     ];
-    match vcs {
-        SessionVcs::Git => pins::update(
-            child_path,
-            namespace,
-            &refs,
-            candidate_id.starts_with("failed-"),
-        )?,
-        SessionVcs::Jj => crate::native_jj::pin_references(
-            child_path,
-            namespace,
-            &refs,
-            candidate_id.starts_with("failed-"),
-        )?,
-    }
+    pins::update(
+        child_path,
+        namespace,
+        &refs,
+        candidate_id.starts_with("failed-"),
+    )?;
     Ok(sealed)
 }
 
@@ -509,6 +499,19 @@ pub fn candidate_refs(namespace: &str, candidate_id: &str) -> [String; 4] {
         pins::reference(namespace, "adopted", &format!("{candidate_id}-before")),
         pins::reference(namespace, "adopted", &format!("{candidate_id}-after")),
     ]
+}
+
+pub(crate) fn candidate_base_ref(namespace: &str, candidate_id: &str) -> String {
+    pins::reference(namespace, "candidate-bases", candidate_id)
+}
+
+#[cfg(feature = "jj-lib")]
+pub(crate) fn native_adoption_pins(
+    request: &AdoptRequest<'_>,
+    before: &str,
+    after: &str,
+) -> Vec<(String, String)> {
+    pins::adoption(request, before, after)
 }
 
 /// Ref retaining the base of one live copy independently of its input record.
@@ -576,10 +579,6 @@ pub(crate) fn adopt_candidate(request: &AdoptRequest<'_>) -> Result<AdoptLanding
     let AdoptRequest {
         target_path,
         child_path,
-        base_commit,
-        base_change_id,
-        candidate,
-        expected_target,
         ..
     } = *request;
     match detect_vcs(target_path).or_else(|_| detect_parent_vcs(target_path)) {
@@ -600,49 +599,15 @@ pub(crate) fn adopt_candidate(request: &AdoptRequest<'_>) -> Result<AdoptLanding
                 "git candidate into a jj target: not yet supported".to_owned(),
             ))
         }
-        Ok(SessionVcs::Jj) => {
-            let landing = jj_adopt(
-                target_path,
-                child_path,
-                base_commit,
-                base_change_id,
-                candidate,
-                expected_target,
-            )
-            .map_err(|failure| {
-                if request.accept_conflicts && matches!(failure, AdoptFailure::Conflict { .. }) {
-                    AdoptFailure::NotApplicable(
-                        "conflict candidates are not yet available for jj".to_owned(),
-                    )
-                } else {
-                    failure
-                }
-            })?;
-            let refs = pins::adoption(
-                request,
-                landing
-                    .target_before
-                    .split(':')
-                    .next()
-                    .unwrap_or(&landing.target_before),
-                landing
-                    .target_after
-                    .split(':')
-                    .next()
-                    .unwrap_or(&landing.target_after),
-            );
-            crate::native_jj::pin_references(
-                target_path,
-                request.namespace,
-                &refs
-                    .iter()
-                    .map(|(name, value)| (name.clone(), Some(value.as_str())))
-                    .collect::<Vec<_>>(),
-                false,
-            )
-            .map_err(|error| AdoptFailure::RecoveryRequired(error.detail))?;
-            Ok(landing)
-        }
+        Ok(SessionVcs::Jj) => jj_adopt(request).map_err(|failure| {
+            if request.accept_conflicts && matches!(failure, AdoptFailure::Conflict { .. }) {
+                AdoptFailure::NotApplicable(
+                    "conflict candidates are not yet available for jj".to_owned(),
+                )
+            } else {
+                failure
+            }
+        }),
         Err(error) => Err(AdoptFailure::Unavailable(error.detail)),
     }
 }
@@ -703,21 +668,7 @@ pub(crate) fn unmint_copy(launch: &Path, path: &Path, namespace: &str) -> Result
     }
     match SessionVcs::of_copy(path)? {
         SessionVcs::Jj => {
-            crate::native_jj::forget(launch, agent_id, namespace)?;
-            std::fs::remove_dir_all(path)
-                .or_else(|error| {
-                    if error.kind() == std::io::ErrorKind::NotFound {
-                        Ok(())
-                    } else {
-                        Err(error)
-                    }
-                })
-                .map_err(|_| {
-                    VcsError::new(
-                        VcsErrorKind::RecoveryRequired,
-                        "workspace was forgotten but directory removal failed",
-                    )
-                })?;
+            crate::native_jj::forget(launch, path, namespace)?;
         }
         SessionVcs::Git => {
             let common = pins::common(launch)?;

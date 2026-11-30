@@ -9,9 +9,7 @@ use futures::StreamExt;
 use jj_lib::backend::CommitId;
 use jj_lib::commit::Commit;
 use jj_lib::config::{ConfigLayer, ConfigSource, StackedConfig};
-use jj_lib::default_backend_factories::{
-    default_backend_factories, default_working_copy_factories, default_working_copy_factory,
-};
+use jj_lib::default_backend_factories::default_working_copy_factory;
 use jj_lib::gitignore::GitIgnoreFile;
 use jj_lib::matchers::{EverythingMatcher, Matcher, NothingMatcher, Visit, VisitDirs, VisitFiles};
 use jj_lib::merge::Merge;
@@ -26,11 +24,68 @@ use jj_lib::workspace::Workspace;
 use sha2::{Digest, Sha256};
 
 use super::occupancy_vcs::{
-    AdoptFailure, AdoptLanding, ConflictPath, MintedCopy, VcsError, VcsSnapshot,
+    AdoptFailure, AdoptLanding, AdoptRequest, ConflictPath, MintedCopy, VcsError, VcsSnapshot,
 };
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 type Result<T> = std::result::Result<T, Error>;
+
+pub(crate) mod bridge;
+mod git;
+mod handles;
+mod landing;
+mod status;
+
+use bridge::drive;
+use handles::{JjRepoHandle, JjWorkspaceHandle};
+
+#[derive(Debug)]
+struct PhaseError {
+    phase: &'static str,
+    uncertain: bool,
+    source: Error,
+}
+
+impl std::fmt::Display for PhaseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.uncertain {
+            write!(f, "JJ {} outcome uncertain; recovery required", self.phase)
+        } else if is_recovery(&self.source) {
+            write!(f, "JJ {}: {}", self.phase, self.source)
+        } else {
+            write!(f, "JJ {} refused", self.phase)
+        }
+    }
+}
+
+impl std::error::Error for PhaseError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&*self.source)
+    }
+}
+
+fn phase(phase: &'static str, source: Error) -> Error {
+    Box::new(PhaseError {
+        phase,
+        uncertain: false,
+        source,
+    })
+}
+
+fn uncertain(phase: &'static str, source: Error) -> Error {
+    Box::new(PhaseError {
+        phase,
+        uncertain: true,
+        source,
+    })
+}
+
+fn is_recovery(error: &Error) -> bool {
+    error.is::<RecoveryRequired>()
+        || error
+            .downcast_ref::<PhaseError>()
+            .is_some_and(|error| error.uncertain || is_recovery(&error.source))
+}
 
 #[derive(Debug)]
 struct RecoveryRequired(String);
@@ -44,12 +99,21 @@ fn recovery(detail: impl Into<String>) -> Error {
     Box::new(RecoveryRequired(detail.into()))
 }
 fn failure(error: &Error) -> VcsError {
-    let kind = if error.is::<RecoveryRequired>() {
+    let kind = if is_recovery(error) {
         super::occupancy_vcs::VcsErrorKind::RecoveryRequired
     } else {
         super::occupancy_vcs::VcsErrorKind::SealFailed
     };
-    VcsError::new(kind, format!("JJ operation failed: {error}"))
+    VcsError::new(kind, safe_detail(format!("JJ operation failed: {error}")))
+}
+
+fn safe_detail(mut detail: String) -> String {
+    const LIMIT: usize = 1024;
+    if detail.len() > LIMIT {
+        detail.truncate(detail.floor_char_boundary(LIMIT - 3));
+        detail.push_str("...");
+    }
+    detail
 }
 
 fn settings() -> Result<UserSettings> {
@@ -58,20 +122,16 @@ fn settings() -> Result<UserSettings> {
     Ok(UserSettings::from_config_and_home_dir(config, None)?)
 }
 
+#[cfg(test)]
 fn load(path: &Path) -> Result<Workspace> {
-    Ok(Workspace::load(
-        &settings()?,
-        path,
-        &default_backend_factories(),
-        &default_working_copy_factories(),
-    )?)
+    JjWorkspaceHandle::admit(path)?.open(false)?.workspace()
 }
 
 async fn current(repo: &ReadonlyRepo, ws: &Workspace) -> Result<Commit> {
     let id = repo
         .view()
         .get_wc_commit_id(ws.workspace_name())
-        .ok_or("workspace no longer registered; recovery required")?;
+        .ok_or_else(|| recovery("workspace no longer registered; recovery required"))?;
     Ok(repo.store().get_commit_async(id).await?)
 }
 
@@ -101,7 +161,7 @@ fn tree_content(tree: &MergedTree) -> String {
 struct SnapshotPaths;
 impl Matcher for SnapshotPaths {
     fn matches(&self, path: &RepoPath) -> bool {
-        !super::occupancy_vcs::is_secret_git_path(path.as_internal_file_string())
+        !protected(path)
     }
     fn visit(&self, _: &RepoPath) -> Visit {
         Visit::Specific {
@@ -138,89 +198,55 @@ fn snapshot_options() -> Result<SnapshotOptions<'static>> {
 async fn publish_checked(
     tx: jj_lib::transaction::Transaction,
     description: &str,
+    verify: impl FnOnce() -> Result<()>,
 ) -> Result<Arc<ReadonlyRepo>> {
     let base = tx.base_repo().op_id().clone();
     let heads = tx.base_repo().op_heads_store().clone();
     if heads.name() != jj_lib::simple_op_heads_store::SimpleOpHeadsStore::NAME {
         return Err("only the locking standard JJ operation-head store is supported".into());
     }
-    let prepared = tx.write(description).await?;
-    let lock = heads.lock().await?;
+    let prepared = tx
+        .write(description)
+        .await
+        .map_err(|error| phase("prepare operation", error.into()))?;
+    let lock = heads
+        .lock()
+        .await
+        .map_err(|error| phase("lock operation heads", error.into()))?;
     if heads.get_op_heads().await? != [base.clone()] {
         prepared.leave_unpublished();
         return Err(recovery(
             "repository advanced before publication; no checkout attempted; recovery required",
         ));
     }
+    if let Err(error) = verify() {
+        prepared.leave_unpublished();
+        return Err(error);
+    }
     let result = heads
         .update_op_heads(&[base], prepared.operation().id())
         .await;
     let repo = prepared.leave_unpublished();
     drop(lock);
-    result.map_err(|_| recovery("repository publication outcome uncertain; recovery required"))?;
+    result.map_err(|error| uncertain("publish operation", error.into()))?;
     Ok(repo)
 }
 
 /// Import an externally moved Git HEAD without resetting the Git index or
 /// checking out files. The actual working files are snapshotted by the caller.
-async fn import_git_head(ws: &mut Workspace) -> Result<()> {
-    if !ws.workspace_root().join(".git").exists() {
-        return Ok(());
-    }
-    let repo = ws.repo_loader().load_at_head().await?;
-    let name = ws.workspace_name().to_owned();
-    let root = ws.workspace_root().to_owned();
-    let mut tx = repo.start_transaction();
-    jj_lib::git::import_head(tx.repo_mut(), &name, &root).await?;
-    let previous = repo.view().git_head(&name);
-    let imported = tx.repo().git_head(&name);
-    if previous == imported {
-        return Ok(());
-    }
-    let new_head = imported
-        .as_normal()
-        .ok_or_else(|| recovery("Git HEAD became unborn or ambiguous; recovery required"))?
-        .clone();
-    let old = current(&repo, ws).await?;
-    let mut locked = ws.start_working_copy_mutation().await?;
-    if WorkingCopyFreshness::check_stale(locked.locked_wc(), &old, &repo).await?
-        != WorkingCopyFreshness::Fresh
-    {
-        return Err(recovery(
-            "Git HEAD and JJ working copy both changed; files preserved; recovery required",
-        ));
-    }
-    let head = repo.store().get_commit_async(&new_head).await?;
-    let wc = tx.repo_mut().check_out(name, &head).await?;
-    locked.locked_wc().reset(&wc).await?;
-    tx.repo_mut().rebase_descendants().await?;
-    let repo = publish_checked(tx, "plak import Git HEAD")
-        .await
-        .map_err(|_| recovery("Git HEAD import publication uncertain; recovery required"))?;
-    locked.finish(repo.op_id().clone()).await.map_err(|_| {
-        recovery("Git HEAD imported but working-copy state not saved; recovery required")
-    })?;
-    Ok(())
-}
-
-/// Snapshot only a working copy whose on-disk tree agrees with the current
-/// repository view. A rewritten stale copy is left untouched, including files
-/// which have never been snapshotted. Recovery is an explicit operator action.
-async fn snapshot_workspace(ws: &mut Workspace) -> Result<(Arc<ReadonlyRepo>, Commit)> {
-    import_git_head(ws).await?;
-    let repo = ws.repo_loader().load_at_head().await?;
-    let commit = current(&repo, ws).await?;
-    let name = ws.workspace_name().to_owned();
-    let mut locked = ws.start_working_copy_mutation().await?;
-    if WorkingCopyFreshness::check_stale(locked.locked_wc(), &commit, &repo).await?
-        != WorkingCopyFreshness::Fresh
-    {
-        return Err(recovery(
-            "working copy recovery required: repository history changed; files were preserved and no checkout was attempted",
-        ));
-    }
+async fn validated_snapshot(
+    locked: &mut dyn jj_lib::working_copy::LockedWorkingCopy,
+) -> Result<MergedTree> {
+    let previous = locked.old_tree().clone();
+    // The stock scanner bypasses its start-tracking matcher for existing
+    // entries. Refuse protected tracked paths before it can write any blob.
+    // Tree state can lag reset() within this lock, so also validate afterward.
+    reject_protected_tree(&previous).await?;
     let options = snapshot_options()?;
-    let (tree, stats) = locked.locked_wc().snapshot(&options).await?;
+    let (tree, stats) = locked
+        .snapshot(&options)
+        .await
+        .map_err(|error| phase("scan working copy", error.into()))?;
     if !stats.invalid_utf8_paths.is_empty()
         || stats.untracked_paths.values().any(|reason| {
             matches!(
@@ -233,68 +259,206 @@ async fn snapshot_workspace(ws: &mut Workspace) -> Result<(Arc<ReadonlyRepo>, Co
             "snapshot incomplete: unsupported or oversized untracked files; files preserved".into(),
         );
     }
-    let previous_tree = commit.tree();
-    let mut changes = previous_tree.diff_stream(&tree, &EverythingMatcher);
+    let mut changes = previous.diff(&tree, &EverythingMatcher);
     while let Some(entry) = changes.next().await {
         entry.values?;
-        if super::occupancy_vcs::is_secret_git_path(entry.path.as_internal_file_string()) {
+        if protected(&entry.path) {
             return Err(
                 "snapshot refused changes to a tracked secret path; working files preserved".into(),
             );
         }
     }
-    if tree.tree_ids_and_labels() == commit.tree().tree_ids_and_labels() {
-        locked.finish(repo.op_id().clone()).await?;
-        return Ok((repo, commit));
+    Ok(tree)
+}
+
+fn protected(path: &RepoPath) -> bool {
+    let path = path.as_internal_file_string();
+    path.split('/')
+        .any(|name| name.eq_ignore_ascii_case(".plak"))
+        || super::occupancy_vcs::is_secret_git_path(path)
+}
+
+async fn check_fresh(
+    locked: &dyn jj_lib::working_copy::LockedWorkingCopy,
+    commit: &Commit,
+    repo: &ReadonlyRepo,
+) -> Result<()> {
+    if WorkingCopyFreshness::check_stale(locked, commit, repo).await? != WorkingCopyFreshness::Fresh
+    {
+        return Err(recovery(
+            "working copy recovery required: repository history changed; files were preserved and no checkout was attempted",
+        ));
     }
+    Ok(())
+}
+
+fn validate_locked_workspace(
+    handle: &JjRepoHandle<'_>,
+    name: &jj_lib::ref_name::WorkspaceName,
+) -> Result<()> {
+    let fresh = handle.workspace()?;
+    if fresh.workspace_name() != name {
+        return Err(recovery(
+            "JJ working-copy identity changed before the locked snapshot",
+        ));
+    }
+    let local = fresh
+        .working_copy()
+        .downcast_ref::<jj_lib::local_working_copy::LocalWorkingCopy>()
+        .ok_or("only the local JJ working-copy backend is supported")?;
+    if local.file_states()?.paths().any(protected) {
+        return Err("snapshot refused a protected tracked path; working files preserved".into());
+    }
+    Ok(())
+}
+
+async fn stage_snapshot(
+    handle: &JjRepoHandle<'_>,
+    locked: &mut dyn jj_lib::working_copy::LockedWorkingCopy,
+    tx: &mut jj_lib::transaction::Transaction,
+    name: &jj_lib::ref_name::WorkspaceName,
+    root: &Path,
+    old: Commit,
+    witness: Option<&git::Head>,
+) -> Result<Commit> {
+    let mut head = old;
+    if let Some(witness) = witness
+        && tx.repo().git_head(name).as_resolved() != Some(&witness.commit)
+    {
+        let imported = witness
+            .commit
+            .as_ref()
+            .ok_or_else(|| recovery("Git HEAD became unborn or ambiguous; recovery required"))?;
+        jj_lib::git::import_head(tx.repo_mut(), name, root)
+            .await
+            .map_err(|error| phase("import Git HEAD", error.into()))?;
+        if tx.repo().git_head(name).as_normal() != Some(imported) {
+            return Err(recovery(
+                "Git HEAD moved while importing; recovery required",
+            ));
+        }
+        let parent = tx.repo().store().get_commit_async(imported).await?;
+        head = tx.repo_mut().check_out(name.to_owned(), &parent).await?;
+        reject_protected_tree(&head.tree()).await?;
+        locked.reset(&head).await?;
+    }
+    handle.verify()?;
+    let tree = validated_snapshot(locked).await?;
+    if tree.tree_ids_and_labels() != head.tree().tree_ids_and_labels() {
+        head = tx
+            .repo_mut()
+            .rewrite_commit(&head)
+            .set_tree(tree)
+            .write()
+            .await?;
+        tx.repo_mut()
+            .set_wc_commit(name.to_owned(), head.id().clone())?;
+    }
+    Ok(head)
+}
+
+async fn reject_protected_tree(tree: &MergedTree) -> Result<()> {
+    let mut entries = tree.entries();
+    while let Some((path, value)) = entries.next().await {
+        value?;
+        if protected(&path) {
+            return Err(
+                "snapshot refused a protected tracked path; working files preserved".into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn verify_git_head(
+    handle: &JjRepoHandle<'_>,
+    root: &Path,
+    expected: Option<&git::Head>,
+) -> Result<()> {
+    handle.verify()?;
+    if git::head(handle.backend()?, root)
+        .map_err(|source| phase("observe colocated Git HEAD", source))?
+        .as_ref()
+        != expected
+    {
+        return Err(recovery(
+            "Git HEAD moved while evaluating the working copy; recovery required",
+        ));
+    }
+    Ok(())
+}
+
+/// A rewritten stale copy is left untouched, including files never scanned.
+async fn snapshot_workspace(
+    handle: &JjRepoHandle<'_>,
+    ws: &mut Workspace,
+) -> Result<(Arc<ReadonlyRepo>, Commit, bool)> {
+    let repo = handle.head().await?;
+    let commit = current(&repo, ws).await?;
+    let name = ws.workspace_name().to_owned();
+    let root = ws.workspace_root().to_owned();
+    let mut locked = ws.start_working_copy_mutation().await?;
+    validate_locked_workspace(handle, &name)?;
+    check_fresh(locked.locked_wc(), &commit, &repo).await?;
+    let git_head = git::head(handle.backend()?, &root)?;
     let mut tx = repo.start_transaction();
-    let updated = tx
-        .repo_mut()
-        .rewrite_commit(&commit)
-        .set_tree(tree)
-        .write()
-        .await?;
-    tx.repo_mut().set_wc_commit(name, updated.id().clone())?;
-    tx.repo_mut().rebase_descendants().await?;
-    let repo = publish_checked(tx, "plak snapshot")
+    tx.set_workspace_name(&name);
+    tx.set_is_snapshot(true);
+    let commit = stage_snapshot(
+        handle,
+        locked.locked_wc(),
+        &mut tx,
+        &name,
+        &root,
+        commit,
+        git_head.as_ref(),
+    )
+    .await?;
+    verify_git_head(handle, &root, git_head.as_ref())?;
+    let changed = tx.repo().has_changes();
+    let repo = if changed {
+        tx.repo_mut().rebase_descendants().await?;
+        verify_git_head(handle, &root, git_head.as_ref())?;
+        publish_checked(tx, "plak snapshot", || {
+            verify_git_head(handle, &root, git_head.as_ref())
+        })
+        .await?
+    } else {
+        handle.verify_head(repo.op_id(), true).await?;
+        repo
+    };
+    locked
+        .finish(repo.op_id().clone())
         .await
-        .map_err(|_| recovery("snapshot publication uncertain; recovery required"))?;
-    locked.finish(repo.op_id().clone()).await.map_err(|_| {
-        recovery("snapshot published but working-copy state not saved; recovery required")
-    })?;
-    Ok((repo, updated))
+        .map_err(|error| uncertain("save working-copy state", error.into()))?;
+    verify_git_head(handle, &root, git_head.as_ref())
+        .map_err(|source| uncertain("verify saved snapshot", source))?;
+    handle
+        .acknowledge(&repo)
+        .await
+        .map_err(|source| uncertain("acknowledge saved snapshot", source))?;
+    Ok((repo, commit, changed))
 }
 
 pub(super) fn snapshot(path: &Path) -> std::result::Result<VcsSnapshot, VcsError> {
-    pollster::block_on(async {
-        let mut ws = load(path)?;
-        let (_, commit) = snapshot_workspace(&mut ws).await?;
-        Ok::<_, Error>(description(&commit))
-    })
-    .map_err(|error| failure(&error))
-}
-
-fn git_common_dir(workspace: &Workspace) -> Result<std::path::PathBuf> {
-    pollster::block_on(async {
-        let repo = workspace.repo_loader().load_at_head().await?;
-        let backend = repo
-            .store()
-            .backend()
-            .downcast_ref::<jj_lib::git_backend::GitBackend>()
-            .ok_or("only Git-backed JJ repositories are supported")?;
-        Ok(backend.git_repo().common_dir().to_path_buf())
+    let path = path.to_owned();
+    bridge::run_sync(move || {
+        drive(async {
+            let ws = JjWorkspaceHandle::admit(&path)?;
+            let mutation = ws.mutation().await;
+            let handle = ws.open(false)?;
+            let (_, commit, _) = snapshot_workspace(&handle, &mut handle.workspace()?).await?;
+            mutation.settle();
+            Ok::<_, Error>(description(&commit))
+        })
+        .map_err(|error| failure(&error))
     })
 }
 
-fn install_excludes(repo: &ReadonlyRepo) -> Result<()> {
-    let backend = repo
-        .store()
-        .backend()
-        .downcast_ref::<jj_lib::git_backend::GitBackend>()
-        .ok_or("only Git-backed JJ repositories are supported")?;
-    let excludes = backend.git_repo_path().join("info/exclude");
-    if let Some(parent) = excludes.parent() {
-        std::fs::create_dir_all(parent)?;
+fn install_excludes(handle: &JjRepoHandle<'_>) -> Result<()> {
+    let excludes = handle.git_common().join("info/exclude");
+    if handles::optional(excludes.symlink_metadata())?.is_some_and(|file| !file.is_file()) {
+        return Err("unsupported Git info/exclude file".into());
     }
     super::occupancy_vcs::append_exclude_lines(&excludes).map_err(|e| e.to_string())?;
     Ok(())
@@ -320,13 +484,21 @@ pub(super) fn mint(
     }
     let id = names.dir.as_str();
     let dest = launch.join(".plak/workspaces").join(id);
-    let mut parent = load(parent_cwd).map_err(|error| failure(&error))?;
-    let common = git_common_dir(&parent).map_err(|error| failure(&error))?;
-    let namespace_guard = super::occupancy_vcs::reserve_copy_namespace(&common, namespace)?;
     let created = std::cell::Cell::new(false);
-    pollster::block_on(async {
-        let (repo, head) = snapshot_workspace(&mut parent).await?;
-        install_excludes(&repo)?;
+    drive(async {
+        let launch_workspace = JjWorkspaceHandle::admit(launch)?;
+        let parent_workspace = JjWorkspaceHandle::admit(parent_cwd)?;
+        if !parent_workspace.same_repo(&launch_workspace) {
+            return Err("mint parent belongs to a different JJ repository".into());
+        }
+        let mutation = parent_workspace.mutation().await;
+        let handle = parent_workspace.open(false)?;
+        let mut parent = handle.workspace()?;
+        let _namespace_guard = super::occupancy_vcs::reserve_copy_namespace(handle.git_common(), namespace)
+            .map_err(|error| error.detail)?;
+        let (repo, head, _) = snapshot_workspace(&handle, &mut parent).await?;
+        launch_workspace.verify_workspace()?;
+        install_excludes(&handle)?;
         let supplied_base = base.is_some();
         let base = match base {
             Some(base) => {
@@ -338,27 +510,50 @@ pub(super) fn mint(
             }
             None => head,
         };
-        let dest = launch.join(".plak/workspaces").join(id);
-        if dest.exists() {
+        reject_protected_tree(&base.tree()).await?;
+        if dest.try_exists()? {
             return Err("workspace destination already exists".into());
         }
-        std::fs::create_dir_all(&dest)?;
+        let workspaces = dest.parent().ok_or("invalid workspace destination")?;
+        let plak = workspaces.parent().ok_or("invalid workspace destination")?;
+        for directory in [plak, workspaces] {
+            match std::fs::create_dir(directory) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists
+                    && directory.symlink_metadata()?.is_dir() => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        std::fs::create_dir(&dest)?;
         created.set(true);
         let name = names.jj_workspace;
-        let expected_init_parent=repo.op_id().clone();
+        handle.verify_head(repo.op_id(), true).await?;
+        let expected_init_parent = repo.op_id().clone();
         let (mut ws, repo) = Workspace::init_workspace_with_existing_repo(
             &dest,
             parent.repo_path(),
             &repo,
             &*default_working_copy_factory(),
             WorkspaceNameBuf::from(name.clone()),
+            Some(parent.workspace_name()),
         )
         .await?;
-        if repo.operation().parent_ids() != [expected_init_parent] || repo.op_heads_store().get_op_heads().await? != [repo.op_id().clone()] {
+        if repo.operation().parent_ids() != [expected_init_parent] {
             return Err(recovery("workspace registration raced another repository operation; retained workspace needs recovery"));
         }
+        handle.verify_head(repo.op_id(), true).await?;
+        let child_workspace = JjWorkspaceHandle::admit(&dest)?;
+        if !parent_workspace.same_repo(&child_workspace) {
+            return Err(recovery("new workspace points at a different repository"));
+        }
+        let child_handle = child_workspace.open(false)?;
+        child_handle.verify_name(&ws)?;
         let old = current(&repo, &ws).await?;
+        let child_name = ws.workspace_name().to_owned();
+        let mut locked = ws.start_working_copy_mutation().await?;
+        check_fresh(locked.locked_wc(), &old, &repo).await?;
         let mut tx = repo.start_transaction();
+        tx.set_workspace_name(&child_name);
         let base = if supplied_base {
             base
         } else {
@@ -372,18 +567,22 @@ pub(super) fn mint(
             .write()
             .await?;
         tx.repo_mut()
-            .set_wc_commit(ws.workspace_name().to_owned(), child.id().clone())?;
-        let repo = publish_checked(tx, "plak mint workspace").await?;
-        let checkout=ws.check_out(repo.op_id().clone(), Some(&old.tree()), &child).await?;
+            .set_wc_commit(child_name, child.id().clone())?;
+        child_handle.verify()?;
+        let repo = publish_checked(tx, "plak mint workspace", || child_handle.verify()).await?;
+        child_handle.verify_head(repo.op_id(), true).await?;
+        let checkout = locked.locked_wc().check_out(&child).await?;
         if checkout.skipped_files != 0 { return Err(recovery("workspace checkout skipped files; retained workspace needs recovery")); }
+        locked.finish(repo.op_id().clone()).await?;
+        child_handle.acknowledge(&repo).await?;
         let base_ref = super::occupancy_vcs::copy_base_ref(namespace, agent_id);
-        pin_transaction(launch, namespace, &[(base_ref, Some(base.id().hex().as_str()))], false, true, Some(&namespace_guard))
-            .map_err(|error| recovery(error.detail))?;
-        drop(namespace_guard);
+        git::update_pins(child_handle.backend()?, &[(base_ref, Some(base.id().hex().as_str()))], git::PinMode::Replace)?;
+        child_handle.verify_head(repo.op_id(), true).await?;
         crate::git_redirect_fence::install_jj(&dest, &base.id().hex())?;
         crate::git_redirect_fence::install(&dest)?;
+        mutation.settle();
         Ok::<_, Error>(MintedCopy {
-            path: dest,
+            path: dest.clone(),
             branch: Some(name),
             base: description(&base),
         })
@@ -400,25 +599,62 @@ pub(super) fn mint(
     })
 }
 
-pub(super) fn adopt(
+#[cfg(test)]
+fn adopt(
     target: &Path,
     child: &Path,
     base: &str,
     candidate: &VcsSnapshot,
     expected: Option<&str>,
 ) -> std::result::Result<AdoptLanding, AdoptFailure> {
-    pollster::block_on(async {
-        let mut ws = load(target).map_err(|e| AdoptFailure::Unavailable(e.to_string()))?;
-        let child_ws = load(child).map_err(|e| AdoptFailure::Unavailable(e.to_string()))?;
-        if ws.repo_path() != child_ws.repo_path() {
-            return Err(AdoptFailure::Unavailable(
-                "candidate belongs to a different JJ repository".into(),
-            ));
-        }
+    adopt_with_pins(target, child, base, candidate, expected, None)
+}
+
+pub(super) fn adopt_with_pins(
+    target: &Path,
+    child: &Path,
+    base: &str,
+    candidate: &VcsSnapshot,
+    expected: Option<&str>,
+    request: Option<&AdoptRequest<'_>>,
+) -> std::result::Result<AdoptLanding, AdoptFailure> {
+    drive(async {
         let result: Result<_> = async {
-            let (repo, head) = snapshot_workspace(&mut ws).await?;
+            let target = JjWorkspaceHandle::admit(target)?;
+            let child = JjWorkspaceHandle::admit(child)?;
+            if !target.same_repo(&child) {
+                return Err("candidate belongs to a different JJ repository".into());
+            }
+            let mutation = target.mutation().await;
+            let handle = target.open(false)?;
+            let child_handle = child.open(false)?;
+            child_handle.workspace()?;
+            let _namespace_guard = request.map(|request| {
+                super::occupancy_vcs::reserve_candidate_namespace(handle.git_common(), request.namespace)
+                    .map_err(|error| error.detail)
+            }).transpose()?;
+            let mut ws = handle.workspace()?;
+            let repo = handle.head().await?;
+            let old = current(&repo, &ws).await?;
+            let name = ws.workspace_name().to_owned();
+            let root = ws.workspace_root().to_owned();
+            let mut locked = ws.start_working_copy_mutation().await?;
+            validate_locked_workspace(&handle, &name)?;
+            check_fresh(locked.locked_wc(), &old, &repo).await?;
+            if locked.locked_wc().sparse_patterns()? != [RepoPath::root().to_owned()] {
+                return Err("native JJ adoption does not cover sparse targets".into());
+            }
+            let git_head = git::head(handle.backend()?, &root)?;
+            let mut tx = repo.start_transaction();
+            tx.set_workspace_name(&name);
+            let head = stage_snapshot(&handle, locked.locked_wc(), &mut tx, &name, &root, old, git_head.as_ref()).await?;
             let before = description(&head);
             if expected.is_some_and(|e| !before.matches_expectation(e)) {
+                if validated_snapshot(locked.locked_wc()).await?.tree_ids_and_labels() != head.tree().tree_ids_and_labels() {
+                    return Err(recovery("target changed while proving its current snapshot"));
+                }
+                verify_git_head(&handle, &root, git_head.as_ref())?;
+                handle.verify_head(repo.op_id(), true).await?;
                 return Ok(Err(AdoptFailure::TargetChanged(before.token())));
             }
             let base = repo
@@ -440,62 +676,81 @@ pub(super) fn adopt(
             ))
             .await?;
             if merged.has_conflict() {
-                let paths = merged
-                    .conflicts()
-                    .map(|(path, _)| ConflictPath {
+                let mut paths = Vec::new();
+                let mut conflicts = merged.conflicts();
+                while let Some((path, value)) = conflicts.next().await {
+                    value?;
+                    paths.push(ConflictPath {
                         path: path.as_internal_file_string().to_owned(),
                         kind: "contents".to_owned(),
-                    })
-                    .collect();
+                    });
+                }
+                verify_git_head(&handle, &root, git_head.as_ref())?;
+                handle.verify_head(repo.op_id(), true).await?;
                 return Ok(Err(AdoptFailure::Conflict { paths, candidate: None }));
             }
-            let mut changes = head.tree().diff_stream(&merged, &EverythingMatcher);
-            let mut files = 0u32;
-            while let Some(entry) = changes.next().await {
-                entry.values?;
-                files = files.saturating_add(1);
-            }
-            let name = ws.workspace_name().to_owned();
-            let mut locked = ws.start_working_copy_mutation().await?;
-            if locked.locked_wc().old_tree().tree_ids_and_labels()
-                != head.tree().tree_ids_and_labels()
-            {
-                return Err(recovery(
-                    "working copy changed before adoption; recovery required",
-                ));
-            }
-            let (checked_tree, _) = locked.locked_wc().snapshot(&snapshot_options()?).await?;
+            let receipt = landing::plan(&root, &head.tree(), &merged).await?;
+            let checked_tree = validated_snapshot(locked.locked_wc()).await?;
             if checked_tree.tree_ids_and_labels() != head.tree().tree_ids_and_labels() {
                 return Err(recovery("working files changed after target snapshot; files preserved; recovery required"));
             }
-            let latest = repo.reload_at_head().await?;
-            if latest.op_id() != repo.op_id() {
-                return Err(recovery(
-                    "repository changed before adoption; recovery required",
-                ));
+            let updated = if merged.tree_ids_and_labels() == head.tree().tree_ids_and_labels() {
+                head.clone()
+            } else {
+                let updated = tx.repo_mut().rewrite_commit(&head).set_tree(merged).write().await?;
+                tx.repo_mut().set_wc_commit(name, updated.id().clone())?;
+                updated
+            };
+            let changed = tx.repo().has_changes();
+            verify_git_head(&handle, &root, git_head.as_ref())?;
+            child_handle.verify()?;
+            receipt.verify(&root)?;
+            let repo = if changed {
+                tx.repo_mut().reparent_descendants().await?;
+                verify_git_head(&handle, &root, git_head.as_ref())?;
+                receipt.verify(&root)?;
+                let repo = publish_checked(tx, "plak adopt candidate", || {
+                    verify_git_head(&handle, &root, git_head.as_ref())?;
+                    child_handle.verify()
+                }).await?;
+                handle.verify_head(repo.op_id(), true).await
+                    .map_err(|source| uncertain("verify published adoption before checkout", source))?;
+                verify_git_head(&handle, &root, git_head.as_ref())
+                    .map_err(|source| uncertain("verify Git HEAD before checkout", source))?;
+                receipt.verify(&root).map_err(|source| uncertain("checkout precondition after publication", source))?;
+                let stats = locked.locked_wc().check_out(&updated).await
+                    .map_err(|error| uncertain("checkout adopted tree", error.into()))?;
+                if stats.skipped_files != 0 {
+                    return Err(recovery("adoption published but checkout skipped files; recovery required"));
+                }
+                locked.finish(repo.op_id().clone()).await
+                    .map_err(|error| uncertain("save adopted working-copy state", error.into()))?;
+                repo
+            } else {
+                repo
+            };
+            let after_effect = |source| if changed { uncertain("acknowledge adoption", source) } else { source };
+            verify_git_head(&handle, &root, git_head.as_ref()).map_err(after_effect)?;
+            handle.acknowledge(&repo).await.map_err(after_effect)?;
+            if let Some(request) = request {
+                let refs = super::occupancy_vcs::native_adoption_pins(request, &head.id().hex(), &updated.id().hex());
+                let refs = refs.iter().map(|(name, id)| (name.clone(), Some(id.as_str()))).collect::<Vec<_>>();
+                git::update_pins(handle.backend()?, &refs, git::PinMode::Replace).map_err(|source| {
+                    if changed {
+                        uncertain("retain adoption provenance after publication", source)
+                    } else {
+                        source
+                    }
+                })?;
+                handle.verify_head(repo.op_id(), true).await
+                    .map_err(|source| uncertain("acknowledge retained adoption provenance", source))?;
             }
-            let mut tx = repo.start_transaction();
-            let updated = tx
-                .repo_mut()
-                .rewrite_commit(&head)
-                .set_tree(merged)
-                .write()
-                .await?;
-            tx.repo_mut().set_wc_commit(name, updated.id().clone())?;
-            tx.repo_mut().reparent_descendants().await?;
-            let repo = publish_checked(tx, "plak adopt candidate").await.map_err(|_| recovery("adoption publication uncertain; recovery required"))?;
-            let stats = locked.locked_wc().check_out(&updated).await.map_err(|_| {
-                recovery("adoption published but checkout failed; recovery required")
-            })?;
-            if stats.skipped_files != 0 {
-                return Err(recovery("adoption published but checkout skipped files; recovery required"));
-            }
-            locked.finish(repo.op_id().clone()).await.map_err(|_| recovery("adoption published but working-copy state could not be saved; recovery required"))?;
+            mutation.settle();
             Ok(Ok(AdoptLanding {
                 target_before: before.token(),
                 target_after: description(&updated).token(),
-                files_changed: files,
-                files: Vec::new(),
+                files_changed: receipt.count,
+                files: receipt.files,
                 child_base: None,
             }))
         }
@@ -505,44 +760,42 @@ pub(super) fn adopt(
 }
 
 fn adopt_failure(error: &Error) -> AdoptFailure {
-    if error.is::<RecoveryRequired>() {
-        AdoptFailure::RecoveryRequired(error.to_string())
+    if is_recovery(error) {
+        AdoptFailure::RecoveryRequired(safe_detail(error.to_string()))
     } else {
-        AdoptFailure::Unavailable(error.to_string())
+        AdoptFailure::Unavailable(safe_detail(error.to_string()))
     }
 }
 
 pub(super) fn diverged(path: &Path, base: &str) -> std::result::Result<bool, VcsError> {
-    pollster::block_on(async {
-        let mut ws = load(path)?;
-        let (repo, head) = snapshot_workspace(&mut ws).await?;
-        let base = repo
-            .store()
-            .get_commit_async(&CommitId::try_from_hex(base).ok_or("invalid commit identity")?)
-            .await?;
-        Ok::<_, Error>(head.tree().tree_ids() != base.tree().tree_ids())
-    })
-    .map_err(|error| failure(&error))
+    drive(status::observe(path, Some(base))).map_err(|error| failure(&error))
 }
 
 pub(super) const BUILT_LIBRARY_VERSION: Option<&str> = Some(super::JJ_LIB_VERSION);
 
 pub(super) fn validate_copy_base(path: &Path, base: &str) -> std::result::Result<(), VcsError> {
-    pollster::block_on(async {
-        let ws = load(path)?;
-        let repo = ws.repo_loader().load_at_head().await?;
+    (|| {
+        let ws = JjWorkspaceHandle::admit(path)?;
+        let handle = ws.open(true)?;
+        let copy = handle.workspace()?;
         let id = path
             .file_name()
             .and_then(std::ffi::OsStr::to_str)
             .ok_or("invalid copy path")?;
         let base = CommitId::try_from_hex(base).ok_or("invalid base")?;
-        if pinned_base(&repo, id).as_ref() != Some(&base) {
+        let (namespace, agent) =
+            super::occupancy_vcs::copy_namespace_owner(handle.git_common(), id)
+                .map_err(|error| recovery(error.detail))?;
+        let reference = super::occupancy_vcs::copy_base_ref(&namespace, &agent);
+        if git::read_pin(handle.backend()?, &reference)?.as_ref() != Some(&base) {
             return Err(recovery(
                 "jj copy base provenance is missing or differs; inspect the retained copy",
             ));
         }
+        handle.verify_name(&copy)?;
+        handle.verify()?;
         Ok::<_, Error>(())
-    })
+    })()
     .map_err(|error| failure(&error))
 }
 
@@ -551,16 +804,20 @@ pub(super) fn history_left_base(
     base: &str,
     sealed: &str,
 ) -> std::result::Result<bool, VcsError> {
-    pollster::block_on(async {
-        let ws = load(path)?;
-        let repo = ws.repo_loader().load_at_head().await?;
+    drive(async {
+        let ws = JjWorkspaceHandle::admit(path)?;
+        let handle = ws.open(true)?;
+        let repo = handle.head().await?;
         let base = CommitId::try_from_hex(base).ok_or("invalid base")?;
         let sealed = CommitId::try_from_hex(sealed).ok_or("invalid sealed commit")?;
-        Ok::<_, Error>(!repo.index().is_ancestor(&base, &sealed).await?)
+        let left = !is_ancestor(&repo, &base, &sealed).await?;
+        handle.verify_head(repo.op_id(), true).await?;
+        Ok::<_, Error>(left)
     })
     .map_err(|error| failure(&error))
 }
 
+#[cfg(test)]
 fn pinned_base(repo: &ReadonlyRepo, id: &str) -> Option<CommitId> {
     let backend = repo
         .store()
@@ -569,27 +826,23 @@ fn pinned_base(repo: &ReadonlyRepo, id: &str) -> Option<CommitId> {
     let git = backend.git_repo();
     let (namespace, agent) =
         super::occupancy_vcs::copy_namespace_owner(git.common_dir(), id).ok()?;
-    pinned_base_reference(
-        repo,
+    git::read_pin(
+        backend,
         &super::occupancy_vcs::copy_base_ref(&namespace, &agent),
     )
-}
-
-fn pinned_base_reference(repo: &ReadonlyRepo, reference: &str) -> Option<CommitId> {
-    let backend = repo
-        .store()
-        .backend()
-        .downcast_ref::<jj_lib::git_backend::GitBackend>()?;
-    let git = backend.git_repo();
-    let reference = git.try_find_reference(reference).ok()??;
-    CommitId::try_from_hex(reference.target().try_id()?.to_string())
+    .ok()
+    .flatten()
 }
 
 pub(super) fn forget(
     launch: &Path,
-    id: &str,
+    path: &Path,
     namespace: &str,
 ) -> std::result::Result<(), VcsError> {
+    let id = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| VcsError::mint_unavailable("workspace path has no identity"))?;
     let expected_dir = super::occupancy_vcs::branch_of_copy_dir(id)
         .ok_or_else(|| VcsError::mint_unavailable("unrecognized copy identity; retained"))?;
     let (tree8, agent) = expected_dir
@@ -601,26 +854,36 @@ pub(super) fn forget(
             "copy belongs to another namespace; retained",
         ));
     }
-    let names = super::occupancy_vcs::copy_names(tree8, agent);
-    pollster::block_on(async {
-        let ws = load(launch)?;
-        let repo = ws.repo_loader().load_at_head().await?;
-        let backend = repo
-            .store()
-            .backend()
-            .downcast_ref::<jj_lib::git_backend::GitBackend>()
-            .ok_or("only Git-backed JJ repositories are supported")?;
-        let namespace_guard = super::occupancy_vcs::reserve_copy_namespace(
-            backend.git_repo().common_dir(),
-            namespace,
-        )
-        .map_err(|error| recovery(error.detail))?;
+    drive(async {
+        let launch_ws = JjWorkspaceHandle::admit(launch)?;
+        let copy = JjWorkspaceHandle::admit(path)?;
+        if !launch_ws.same_repo(&copy) {
+            return Err(recovery("copy no longer belongs to the launch repository"));
+        }
+        let _mutation = launch_ws.mutation().await;
+        let handle = launch_ws.open(false)?;
+        let child = copy.open(false)?;
+        let mut child_ws = child.workspace()?;
+        if child.root() != handle.root().join(".plak/workspaces").join(id) {
+            return Err(recovery(
+                "copy path differs from the launch registration; retained",
+            ));
+        }
+        let child_name = child_ws.workspace_name().to_owned();
+        let ws = handle.workspace()?;
+        let repo = handle.head().await?;
+        let _namespace_guard =
+            super::occupancy_vcs::reserve_copy_namespace(handle.git_common(), namespace)
+                .map_err(|error| recovery(error.detail))?;
         let base_ref = super::occupancy_vcs::copy_base_ref(namespace, agent);
-        let base = pinned_base_reference(&repo, &base_ref);
+        let base = git::read_pin(handle.backend()?, &base_ref)?;
+        let locked = child_ws.start_working_copy_mutation().await?;
+        if child.workspace()?.workspace_name() != &*child_name {
+            return Err(recovery("copy name changed before forget; retained"));
+        }
         let mut tx = repo.start_transaction();
-        tx.repo_mut()
-            .remove_workspace(&WorkspaceNameBuf::from(names.jj_workspace))
-            .await?;
+        tx.set_workspace_name(ws.workspace_name());
+        tx.repo_mut().remove_workspace(&child_name).await?;
         tx.repo_mut().rebase_descendants().await?;
         if let Some(base) = base {
             let expression = jj_lib::revset::ResolvedRevsetExpression::commits(vec![base.clone()]);
@@ -628,7 +891,7 @@ pub(super) fn forget(
                 .descendants()
                 .minus(&expression)
                 .evaluate(tx.repo())?;
-            if descendants.stream().next().await.is_none() {
+            if descendants.stream().next().await.transpose()?.is_none() {
                 let base = repo.store().get_commit_async(&base).await?;
                 if base.description().starts_with("plak base ") {
                     tx.repo_mut().record_abandoned_commit(&base);
@@ -636,16 +899,30 @@ pub(super) fn forget(
                 }
             }
         }
-        publish_checked(tx, "plak forget workspace").await?;
-        pin_transaction(
-            launch,
-            namespace,
+        child.verify()?;
+        let repo = publish_checked(tx, "plak forget workspace", || {
+            handle.verify()?;
+            child.verify()
+        })
+        .await?;
+        handle.verify_head(repo.op_id(), true).await?;
+        handle
+            .loader()
+            .workspace_store()
+            .forget(&[&child_name])
+            .map_err(|error| uncertain("forget workspace registration", error.into()))?;
+        git::update_pins(
+            handle.backend()?,
             &[(base_ref, None)],
-            false,
-            true,
-            Some(&namespace_guard),
+            git::PinMode::Replace,
         )
-        .map_err(|error| recovery(error.detail))?;
+        .map_err(|source| uncertain("remove forgotten workspace base pin", source))?;
+        handle.verify_head(repo.op_id(), true).await?;
+        child.verify()?;
+        drop(locked);
+        std::fs::remove_dir_all(child.root())
+            .map_err(|error| uncertain("remove forgotten workspace directory", error.into()))?;
+        copy.invalidate();
         Ok::<_, Error>(())
     })
     .map_err(|error| failure(&error))
@@ -653,9 +930,10 @@ pub(super) fn forget(
 
 #[cfg(test)]
 pub(super) fn resolve(path: &Path, commit: &str) -> Option<String> {
-    pollster::block_on(async {
-        let ws = load(path).ok()?;
-        let repo = ws.repo_loader().load_at_head().await.ok()?;
+    drive(async {
+        let ws = JjWorkspaceHandle::admit(path).ok()?;
+        let handle = ws.open(true).ok()?;
+        let repo = handle.head().await.ok()?;
         let commit = repo
             .store()
             .get_commit_async(&CommitId::try_from_hex(commit)?)
@@ -665,39 +943,61 @@ pub(super) fn resolve(path: &Path, commit: &str) -> Option<String> {
     })
 }
 
-pub(super) fn over(path: &Path, id: &str, candidate: &VcsSnapshot) -> bool {
-    pollster::block_on(async {
-        let ws = load(path)?;
-        let repo = ws.repo_loader().load_at_head().await?;
-        let backend = repo
-            .store()
-            .backend()
-            .downcast_ref::<jj_lib::git_backend::GitBackend>()
-            .ok_or("only Git-backed JJ repositories are supported")?;
+async fn is_ancestor(repo: &ReadonlyRepo, ancestor: &CommitId, child: &CommitId) -> Result<bool> {
+    git::check_commit(repo.store(), ancestor)?;
+    git::check_commit(repo.store(), child)?;
+    let index = repo.index();
+    if !index.has_id(ancestor).await? || !index.has_id(child).await? {
+        return Err(recovery(
+            "JJ ancestry cannot be proved: commit missing from operation index",
+        ));
+    }
+    index
+        .is_ancestor(ancestor, child)
+        .await
+        .map_err(|error| phase("prove ancestry", error.into()))
+}
+
+pub(super) fn over(
+    path: &Path,
+    id: &str,
+    candidate: &VcsSnapshot,
+) -> std::result::Result<bool, VcsError> {
+    drive(async {
+        let ws = JjWorkspaceHandle::admit(path)?;
+        let copy = JjWorkspaceHandle::admit(&path.join(".plak/workspaces").join(id))?;
+        if !ws.same_repo(&copy) {
+            return Err(recovery("copy no longer belongs to the launch repository"));
+        }
+        let handle = ws.open(true)?;
+        let copy_handle = copy.open(true)?;
+        let copy_ws = copy_handle.workspace()?;
+        let repo = handle.head().await?;
         let (namespace, agent) =
-            super::occupancy_vcs::copy_namespace_owner(backend.git_repo().common_dir(), id)
+            super::occupancy_vcs::copy_namespace_owner(handle.git_common(), id)
                 .map_err(|error| error.detail)?;
         let name = WorkspaceNameBuf::from(
             super::occupancy_vcs::copy_names(&namespace[..8], &agent).jj_workspace,
         );
+        if copy_ws.workspace_name() != &*name {
+            return Err(recovery(
+                "copy workspace name differs from its namespace identity",
+            ));
+        }
         let child = repo.view().get_wc_commit_id(&name).ok_or("copy missing")?;
-        let child = repo.store().get_commit_async(child).await?;
         let ancestor =
             CommitId::try_from_hex(&candidate.commit).ok_or("invalid candidate identity")?;
-        Ok::<_, Error>(repo.index().is_ancestor(&ancestor, child.id()).await?)
+        let answer = is_ancestor(&repo, &ancestor, child).await?;
+        copy_handle.verify_name(&copy_ws)?;
+        copy_handle.verify()?;
+        handle.verify_head(repo.op_id(), true).await?;
+        Ok::<_, Error>(answer)
     })
-    .unwrap_or(false)
+    .map_err(|error| failure(&error))
 }
 
 pub(super) fn dirty(path: &Path) -> bool {
-    pollster::block_on(async {
-        let mut ws = load(path)?;
-        let (repo, head) = snapshot_workspace(&mut ws).await?;
-        let parent = head.parent_ids().first().ok_or("parent missing")?;
-        let parent = repo.store().get_commit_async(parent).await?;
-        Ok::<_, Error>(head.tree().tree_ids() != parent.tree().tree_ids())
-    })
-    .unwrap_or(true)
+    drive(status::observe(path, None)).unwrap_or(true)
 }
 
 async fn revset_count(
@@ -714,7 +1014,7 @@ async fn revset_count(
     while let Some(id) = stream.next().await {
         let id = id?;
         let commit = repo.store().get_commit_async(&id).await?;
-        if !commit.is_empty(repo).await?
+        if !commit.is_empty(repo.index()).await?
             && excluded_tree.is_none_or(|tree| {
                 tree.tree_ids_and_labels() != commit.tree().tree_ids_and_labels()
             })
@@ -725,33 +1025,38 @@ async fn revset_count(
     Ok(count)
 }
 pub(super) fn ahead_behind(child: &Path, parent: &Path, base: Option<&str>) -> Option<(u64, u64)> {
-    pollster::block_on(async {
+    drive(async {
         let base = CommitId::try_from_hex(base?)?;
-        let child = load(child).ok()?;
-        let parent = load(parent).ok()?;
-        if child.repo_path() != parent.repo_path() {
+        let child = JjWorkspaceHandle::admit(child).ok()?;
+        let parent = JjWorkspaceHandle::admit(parent).ok()?;
+        if !child.same_repo(&parent) {
             return None;
         }
-        let repo = parent.repo_loader().load_at_head().await.ok()?;
-        let child = current(&repo, &child).await.ok()?;
-        let parent = current(&repo, &parent).await.ok()?;
-        Some((
-            revset_count(&repo, child.id(), std::slice::from_ref(&base), None)
+        let parent_handle = parent.open(true).ok()?;
+        let child_handle = child.open(true).ok()?;
+        let parent = parent_handle.workspace().ok()?;
+        let child = child_handle.workspace().ok()?;
+        let repo = parent_handle.head().await.ok()?;
+        let child_commit = current(&repo, &child).await.ok()?;
+        let parent_commit = current(&repo, &parent).await.ok()?;
+        let base_commit = repo.store().get_commit_async(&base).await.ok()?;
+        let counts = (
+            revset_count(&repo, child_commit.id(), std::slice::from_ref(&base), None)
                 .await
                 .ok()?,
             revset_count(
                 &repo,
-                parent.id(),
-                repo.store()
-                    .get_commit_async(&base)
-                    .await
-                    .ok()?
-                    .parent_ids(),
-                Some(&repo.store().get_commit_async(&base).await.ok()?.tree()),
+                parent_commit.id(),
+                base_commit.parent_ids(),
+                Some(&base_commit.tree()),
             )
             .await
             .ok()?,
-        ))
+        );
+        child_handle.verify().ok()?;
+        child_handle.verify_name(&child).ok()?;
+        parent_handle.verify_head(repo.op_id(), true).await.ok()?;
+        Some(counts)
     })
 }
 
@@ -766,9 +1071,11 @@ pub(super) fn pin(
         path,
         namespace,
         &[(super::occupancy_vcs::candidate_ref(namespace, id), commit)],
-        id.starts_with("failed-"),
-        false,
-        None,
+        if id.starts_with("failed-") {
+            git::PinMode::Create
+        } else {
+            git::PinMode::Same
+        },
     )
 }
 
@@ -778,81 +1085,93 @@ pub(super) fn pin_references(
     refs: &[(String, Option<&str>)],
     create_only: bool,
 ) -> std::result::Result<(), VcsError> {
-    pin_transaction(path, namespace, refs, create_only, true, None)
+    pin_transaction(
+        path,
+        namespace,
+        refs,
+        git::PinMode::from_create_only(create_only),
+    )
 }
 
 fn pin_transaction(
     path: &Path,
     namespace: &str,
     refs: &[(String, Option<&str>)],
-    create_only: bool,
-    overwrite: bool,
-    reservation: Option<&std::fs::File>,
+    mode: git::PinMode,
 ) -> std::result::Result<(), VcsError> {
-    use gix::refs::transaction::{Change, LogChange, PreviousValue, RefEdit, RefLog};
-    pollster::block_on(async {
-        let ws = load(path)?;
-        let repo = ws.repo_loader().load_at_head().await?;
-        let backend = repo
-            .store()
-            .backend()
-            .downcast_ref::<jj_lib::git_backend::GitBackend>()
-            .ok_or("only Git-backed JJ repositories are supported")?;
-        let git = backend.git_repo();
-        let _namespace_guard = if reservation.is_none() {
-            Some(super::occupancy_vcs::reserve_candidate_namespace(git.common_dir(), namespace)
-                .map_err(|error| recovery(&error.detail))?)
-        } else { None };
-        let mut edits = Vec::new();
-        for (reference, commit) in refs {
-            let change = if let Some(commit) = commit {
-                let target = gix::refs::Target::Object(gix::ObjectId::from_hex(commit.as_bytes())?);
-                Change::Update {
-                    log: LogChange {
-                        mode: RefLog::AndReference,
-                        force_create_reflog: false,
-                        message: "plak candidate pin".into(),
-                    },
-                    expected: if create_only {
-                        // MustNotExist accepts an identical existing target in gix;
-                        // matching the impossible null target is strictly create-only.
-                        PreviousValue::ExistingMustMatch(gix::refs::Target::Object(
-                            gix::ObjectId::null(git.object_hash()),
-                        ))
-                    } else if overwrite {
-                        PreviousValue::Any
-                    } else {
-                        PreviousValue::ExistingMustMatch(target.clone())
-                    },
-                    new: target,
-                }
-            } else if let Some(existing) = git.try_find_reference(reference.as_str())? {
-                Change::Delete {
-                    expected: PreviousValue::MustExistAndMatch(existing.target().into()),
-                    log: RefLog::AndReference,
-                }
-            } else {
-                continue;
-            };
-            edits.push(RefEdit {
-                name: reference.as_str().try_into()?,
-                deref: false,
-                change,
-            });
-        }
-        let signature = gix::actor::SignatureRef {
-            name: gix::bstr::BStr::new("plak"),
-            email: gix::bstr::BStr::new("plak@local"),
-            time: "0 +0000",
-        };
-        git.edit_references_as(edits, Some(signature))
-            .map_err(|_| {
-                let names = refs.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
-                recovery(format!("provenance pins {names} update refused or publication uncertain; recovery required"))
-            })?;
+    drive(async {
+        let ws = JjWorkspaceHandle::admit(path)?;
+        let mutation = ws.mutation().await;
+        let handle = ws.open(false)?;
+        let copy = handle.workspace()?;
+        let _namespace_guard =
+            super::occupancy_vcs::reserve_candidate_namespace(handle.git_common(), namespace)
+                .map_err(|error| recovery(error.detail))?;
+        handle.verify_name(&copy)?;
+        let op = handle.sole_head(true).await?;
+        handle.verify_head(&op, true).await?;
+        git::update_pins(handle.backend()?, refs, mode)?;
+        handle.verify_head(&op, true).await?;
+        mutation.settle();
         Ok::<_, Error>(())
     })
     .map_err(|error| failure(&error))
+}
+
+pub(super) fn seal(
+    path: &Path,
+    namespace: &str,
+    candidate: &str,
+    base: &str,
+) -> std::result::Result<VcsSnapshot, VcsError> {
+    let reference = super::occupancy_vcs::candidate_ref(namespace, candidate);
+    let base_reference = super::occupancy_vcs::candidate_base_ref(namespace, candidate);
+    let create_only = candidate.starts_with("failed-");
+    drive(async {
+        let ws = JjWorkspaceHandle::admit(path)?;
+        let mutation = ws.mutation().await;
+        let handle = ws.open(false)?;
+        let mut copy = handle.workspace()?;
+        let _namespace_guard =
+            super::occupancy_vcs::reserve_candidate_namespace(handle.git_common(), namespace)
+                .map_err(|error| recovery(error.detail))?;
+        if create_only {
+            for name in [&reference, &base_reference] {
+                if git::read_pin(handle.backend()?, name)?.is_some() {
+                    return Err("create-only provenance pin already exists".into());
+                }
+            }
+        }
+        let (repo, commit, published) = snapshot_workspace(&handle, &mut copy).await?;
+        let refs = [
+            (reference.clone(), Some(commit.id().hex())),
+            (base_reference, Some(base.to_owned())),
+        ];
+        let refs = refs
+            .iter()
+            .map(|(name, value)| (name.clone(), value.as_deref()))
+            .collect::<Vec<_>>();
+        git::update_pins(
+            handle.backend()?,
+            &refs,
+            git::PinMode::from_create_only(create_only),
+        )
+        .map_err(|source| {
+            if published {
+                uncertain("retain seal provenance after snapshot publication", source)
+            } else {
+                source
+            }
+        })?;
+        handle.verify_head(repo.op_id(), true).await?;
+        mutation.settle();
+        Ok::<_, Error>(description(&commit))
+    })
+    .map_err(|error| {
+        let mut error = failure(&error);
+        error.detail = safe_detail(format!("{reference}: {}", error.detail));
+        error
+    })
 }
 
 #[cfg(test)]

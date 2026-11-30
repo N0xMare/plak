@@ -1279,7 +1279,7 @@ fn colocated_launch_keeps_all_copy_queries_and_maintenance_on_git() {
 }
 
 #[test]
-fn jj_adoption_omits_file_listing_even_when_files_changed_is_nonzero() {
+fn jj_adoption_reports_bounded_files_with_the_exact_full_count() {
     if !jj_available() {
         return;
     }
@@ -1295,7 +1295,9 @@ fn jj_adoption_omits_file_listing_even_when_files_changed_is_nonzero() {
             namespace: &fixture_namespace("c1"),
         })
         .unwrap();
-    std::fs::write(copy.path.join("WORK.txt"), "work\n").unwrap();
+    for i in 0..70 {
+        std::fs::write(copy.path.join(format!("WORK-{i:02}.txt")), "work\n").unwrap();
+    }
     let sealed = SystemVcs
         .seal(
             &copy.path,
@@ -1323,10 +1325,16 @@ fn jj_adoption_omits_file_listing_even_when_files_changed_is_nonzero() {
             candidate_id: "cand-1",
         })
         .unwrap();
-    assert_ne!(landing.files_changed, 0);
-    assert_eq!(landing.receipt_files(), (Vec::new(), false));
+    assert_eq!(landing.files_changed, 70);
     assert_eq!(
-        std::fs::read_to_string(repo.path().join("WORK.txt")).unwrap(),
+        landing.receipt_files(),
+        (
+            (0..64).map(|i| format!("A WORK-{i:02}.txt")).collect(),
+            true
+        )
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("WORK-69.txt")).unwrap(),
         "work\n"
     );
 }

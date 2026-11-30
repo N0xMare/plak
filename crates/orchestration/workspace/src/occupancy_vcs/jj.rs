@@ -32,25 +32,13 @@ fn jj_require_workspace(path: &Path) -> Result<(), VcsError> {
     }
 }
 
-/// Whether the workspace has the immutable candidate as its direct parent.
+/// Whether the immutable candidate is an ancestor of the workspace commit.
 pub(crate) fn jj_copy_is_over_candidate(
     launch: &Path,
     agent_id: &str,
     candidate: &VcsSnapshot,
-) -> bool {
+) -> Result<bool, VcsError> {
     crate::native_jj::over(launch, agent_id, candidate)
-}
-
-/// Serializes concurrent workspace creation by this process per launch repository.
-pub(super) fn jj_mint_lock(launch: &Path) -> std::sync::Arc<std::sync::Mutex<()>> {
-    use std::collections::HashMap;
-    use std::sync::{Arc, Mutex, OnceLock};
-    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
-    let locks = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut map = locks
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    Arc::clone(map.entry(launch.to_path_buf()).or_default())
 }
 
 pub(super) fn jj_snapshot(path: &Path) -> Result<VcsSnapshot, VcsError> {
@@ -69,22 +57,15 @@ pub(crate) fn jj_diverged_from_base(
     crate::native_jj::diverged(path, base_commit)
 }
 
-pub(super) fn jj_adopt(
-    target_path: &Path,
-    child_path: &Path,
-    base_commit: &str,
-    base_change_id: Option<&str>,
-    candidate: &VcsSnapshot,
-    expected_target: Option<&str>,
-) -> Result<AdoptLanding, AdoptFailure> {
-    let _ = base_change_id;
-    jj_require_workspace(child_path).map_err(|e| AdoptFailure::Unavailable(e.detail))?;
-    crate::native_jj::adopt(
-        target_path,
-        child_path,
-        base_commit,
-        candidate,
-        expected_target,
+pub(super) fn jj_adopt(request: &super::AdoptRequest<'_>) -> Result<AdoptLanding, AdoptFailure> {
+    jj_require_workspace(request.child_path).map_err(|e| AdoptFailure::Unavailable(e.detail))?;
+    crate::native_jj::adopt_with_pins(
+        request.target_path,
+        request.child_path,
+        request.base_commit,
+        request.candidate,
+        request.expected_target,
+        Some(request),
     )
 }
 
@@ -100,7 +81,7 @@ pub(super) fn jj_ahead_behind(
     crate::native_jj::ahead_behind(child, parent, base)
 }
 
-/// Refuses a JJ copy whose recorded mint base is no longer its strict ancestor.
+/// Proves the copy still owns the exact recorded base, independent of ancestry.
 pub fn validate_jj_copy_base(path: &Path, base: &str) -> Result<(), VcsError> {
     crate::native_jj::validate_copy_base(path, base)
 }

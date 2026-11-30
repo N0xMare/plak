@@ -30,7 +30,7 @@ SPEC.loader.exec_module(jj_tools)
 
 class JjToolsTests(unittest.TestCase):
     def test_every_supported_minor_and_platform_has_a_checksum(self):
-        self.assertEqual(jj_tools.VERSIONS, ('0.44.0', '0.45.0', '0.46.0'))
+        self.assertEqual(jj_tools.VERSIONS, ('0.45.0', '0.46.0', '0.47.1'))
         self.assertEqual(len(jj_tools.PINS), 6)
         for (version, triple), (checksum, url) in jj_tools.PINS.items():
             self.assertRegex(checksum, r'^[0-9a-f]{64}$')
@@ -126,6 +126,9 @@ class JjToolsTests(unittest.TestCase):
                 self.assertIn('--all-features', command)
                 self.assertEqual(command[-2:], ['-E', 'test(jj)'])
                 self.assertEqual(env['PLAK_TEST_JJ'], str(prefix / 'jj' / version / 'jj'))
+                self.assertEqual(
+                    env['PLAK_TEST_JJ_WRITER'], str(prefix / 'jj' / jj_tools.VERSIONS[-2] / 'jj')
+                )
                 self.assertNotIn('PLAK_TEST_SESSION_LEASE_SECONDS', env)
                 self.assertNotIn('PLAK_TEST_CELL_HELLO_MS', env)
                 self.assertNotIn('PLAK_TEST_HOST_IDLE_EXIT_SECONDS', env)

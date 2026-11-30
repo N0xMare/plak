@@ -4,8 +4,8 @@ use std::process::Command;
 
 use super::{
     BTreeMap, MintedCopy, Path, VcsError, WorkspaceMode, create_private, ensure_plak_mint_excludes,
-    git_run, git_snapshot, jj_mint_lock, mint_error, private_scratch, reclaim_orphan_worktree,
-    unmint_git_dest, wait_bounded,
+    git_run, git_snapshot, mint_error, private_scratch, reclaim_orphan_worktree, unmint_git_dest,
+    wait_bounded,
 };
 
 /// Ceiling on one `on_mint` hook run.
@@ -206,9 +206,5 @@ pub(super) fn mint_git_worktree(request: &super::MintRequest<'_>) -> Result<Mint
 }
 
 pub(super) fn mint_jj_workspace(request: &super::MintRequest<'_>) -> Result<MintedCopy, VcsError> {
-    let lock = jj_mint_lock(request.launch);
-    let _guard = lock
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     crate::native_jj::mint(request)
 }

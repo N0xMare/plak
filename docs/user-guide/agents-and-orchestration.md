@@ -465,14 +465,18 @@ enabled, `.jj` takes precedence over `.git`. Workspace operations use `jj-lib`
 in process and do not require the `jj` executable. See
 [custom builds](getting-started.md#build).
 
-- Harmless operation changes can be reconciled automatically. If another
-  workspace rewrites the child's base and safe recovery cannot be established,
-  plakd returns `workspace_recovery_required` and preserves the child's modified
-  and untracked files. It does not reset the copy to make it usable.
+- An operation that leaves the checkout tree unchanged need not stale the
+  copy. If the repository has divergent operation heads or a rewrite stales
+  the copy, plakd returns `workspace_recovery_required` and preserves modified
+  and untracked files. Inspect and integrate the operations with JJ; plakd does
+  not reconcile or reset the checkout automatically.
+- Dirty checks do not snapshot your files. A checkout that cannot be proved
+  clean—for example, a sparse checkout or one with unexplained files—may be
+  shown as dirty.
 - Do not run `jj git init` inside a plakd-minted copy: that creates a separate
   repository instead of a workspace of the launch repository.
-- Native operations are tested alongside external JJ CLIs in the 0.44-0.46 range (library 0.46.0). Human JJ
-  commands remain usable; immutable candidate pins do not create JJ bookmarks
+- Native operations support JJ CLI minors 0.45 through 0.47 (library 0.47.1).
+  Human JJ commands remain usable; immutable candidate pins do not create JJ bookmarks
   or tags that change normal rewrite rules.
 
 For JJ users, the recommended repository configuration is:

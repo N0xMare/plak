@@ -201,6 +201,13 @@ trees. Keep tree-scoped markers/pins until their recorded removal;
 automatic cleanup retains unadopted work, explicit discard relinquishes
 it. Recover unrecorded same-id copy/branch/registration before mint.
 
+Native JJ workspace operations are a separate in-process path (chapter 03
+§6.2). They use local objects and exact private refs, not Git subprocesses,
+network lookup, filters, hooks, signing or fsmonitor. They refuse unsupported
+Git metadata redirection, shallow or promisor objects, and filter policy.
+An unreadable object or an inconclusive ancestry query is a refusal, not
+evidence that an object or dependency is absent.
+
 ### 2.7 Network destination policy
 
 The common HTTP transport admits HTTPS and only the two literal loopback

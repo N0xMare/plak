@@ -16,7 +16,11 @@ fn mint(
 fn forget(launch: &std::path::Path, id: &str) -> Result<(), crate::occupancy_vcs::VcsError> {
     let namespace = crate::occupancy_vcs::digest_text("native-fixture");
     let names = crate::occupancy_vcs::copy_names(&namespace[..8], id);
-    super::forget(launch, &names.dir, &namespace)
+    super::forget(
+        launch,
+        &launch.join(".plak/workspaces").join(names.dir),
+        &namespace,
+    )
 }
 
 fn set_base_pin(path: &std::path::Path, agent: &str, commit: Option<&str>) {
@@ -104,9 +108,9 @@ fn stale_base_pin_is_replaced_and_unused_frozen_base_is_abandoned() {
     let child = mint(root.path(), "reused-pin", root.path(), None).unwrap();
     assert_ne!(child.base.commit, stale.commit);
     forget(root.path(), "reused-pin").unwrap();
-    pollster::block_on(async {
+    super::drive(async {
         let ws = super::load(root.path()).unwrap();
-        let repo = ws.repo_loader().load_at_head().await.unwrap();
+        let repo = ws.load_at_head().await.unwrap();
         assert!(
             super::pinned_base(&repo, child.path.file_name().unwrap().to_str().unwrap()).is_none()
         );
@@ -204,9 +208,9 @@ fn owner_describe_commit_and_new_do_not_stale_forks() {
 fn mint_base_is_a_sibling_of_parent_working_copy() {
     let root = native_repo();
     let child = mint(root.path(), "sibling-base", root.path(), None).unwrap();
-    pollster::block_on(async {
+    super::drive(async {
         let ws = super::load(root.path()).unwrap();
-        let repo = ws.repo_loader().load_at_head().await.unwrap();
+        let repo = ws.load_at_head().await.unwrap();
         let parent = super::current(&repo, &ws).await.unwrap();
         let base = repo
             .store()
@@ -230,9 +234,9 @@ fn mint_base_is_a_sibling_of_parent_working_copy() {
         assert!(git.try_find_reference(&reference).unwrap().is_some());
     });
     forget(root.path(), "sibling-base").unwrap();
-    pollster::block_on(async {
+    super::drive(async {
         let ws = super::load(root.path()).unwrap();
-        let repo = ws.repo_loader().load_at_head().await.unwrap();
+        let repo = ws.load_at_head().await.unwrap();
         let git = repo
             .store()
             .backend()
@@ -304,9 +308,10 @@ fn parent_rewrite_refuses_recovery_and_preserves_dirty_and_untracked_files() {
 }
 fn native_repo() -> tempfile::TempDir {
     let repo = tempfile::tempdir().unwrap();
-    pollster::block_on(jj_lib::workspace::Workspace::init_internal_git(
+    super::drive(jj_lib::workspace::Workspace::init_internal_git(
         &super::settings().unwrap(),
         repo.path(),
+        jj_lib::ref_name::WorkspaceName::DEFAULT,
         "sha1".parse().unwrap(),
     ))
     .unwrap();
@@ -390,9 +395,9 @@ fn external_git_commit_import_and_native_adopt_preserve_staging() {
     std::fs::write(repo.path().join("staged.txt"), "unstaged remainder").unwrap();
     let index = std::fs::read(repo.path().join(".git/index")).unwrap();
     let imported = snapshot(repo.path()).unwrap();
-    pollster::block_on(async {
+    super::drive(async {
         let ws = super::load(repo.path()).unwrap();
-        let view = ws.repo_loader().load_at_head().await.unwrap();
+        let view = ws.load_at_head().await.unwrap();
         let head = super::current(&view, &ws).await.unwrap();
         assert_eq!(
             head.parent_ids()[0].hex(),
@@ -423,21 +428,69 @@ fn publication_refuses_an_external_operation_after_evaluation() {
         return;
     }
     let repo = jj_repo();
-    pollster::block_on(async {
+    super::drive(async {
         let ws = super::load(repo.path()).unwrap();
-        let view = ws.repo_loader().load_at_head().await.unwrap();
+        let view = ws.load_at_head().await.unwrap();
         let tx = view.start_transaction();
         jj_in(repo.path(), &["describe", "-m", "external operation wins"]);
-        let error = super::publish_checked(tx, "must not overwrite external operation")
+        let error = super::publish_checked(tx, "must not overwrite external operation", || Ok(()))
             .await
             .unwrap_err();
         assert!(error.is::<super::RecoveryRequired>());
-        let after = ws.repo_loader().load_at_head().await.unwrap();
+        let after = ws.load_at_head().await.unwrap();
         assert_eq!(
             super::current(&after, &ws).await.unwrap().description(),
             "external operation wins\n"
         );
     });
+}
+
+#[test]
+fn jj_cached_view_is_reused_only_for_the_live_sole_operation() {
+    if !jj_available() {
+        return;
+    }
+    let root = jj_repo();
+    super::drive(async {
+        let workspace = super::JjWorkspaceHandle::admit(root.path()).unwrap();
+        // Migrate pre-workspace-store CLI fixtures on the materializing path.
+        let handle = workspace.open(false).unwrap();
+        let first = handle.head().await.unwrap();
+        let second = handle.head().await.unwrap();
+        assert!(std::sync::Arc::ptr_eq(&first, &second));
+        jj_in(root.path(), &["describe", "-m", "external advance"]);
+        let fresh = super::JjWorkspaceHandle::admit(root.path()).unwrap();
+        let handle = fresh.open(false).unwrap();
+        let advanced = handle.head().await.unwrap();
+        assert_ne!(advanced.op_id(), first.op_id());
+        let ws = handle.workspace().unwrap();
+        assert_eq!(
+            super::current(&advanced, &ws).await.unwrap().description(),
+            "external advance\n"
+        );
+    });
+}
+
+#[test]
+fn jj_admitted_blocking_work_outlives_the_reply_and_runtime_drives_no_io() {
+    let (entered, started) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let (finished, result) = std::sync::mpsc::channel();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let waiter = tokio::spawn(super::bridge::run(move || {
+            entered.send(()).unwrap();
+            wait.recv().unwrap();
+            super::drive(async { finished.send(()).unwrap() });
+        }));
+        started.await.unwrap();
+        waiter.abort();
+    });
+    release.send(()).unwrap();
+    drop(rt);
+    result.try_recv().unwrap();
 }
 #[test]
 fn secret_policy_allows_example_and_excludes_new_credentials() {
@@ -459,9 +512,9 @@ fn secret_policy_allows_example_and_excludes_new_credentials() {
 #[test]
 fn native_tree_identity_frames_order_and_conflict_labels() {
     let repo = native_repo();
-    pollster::block_on(async {
+    super::drive(async {
         let ws = super::load(repo.path()).unwrap();
-        let repo = ws.repo_loader().load_at_head().await.unwrap();
+        let repo = ws.load_at_head().await.unwrap();
         let ids = vec![
             jj_lib::backend::TreeId::from_bytes(&[1; 20]),
             jj_lib::backend::TreeId::from_bytes(&[2; 20]),
@@ -516,9 +569,9 @@ fn candidate_ref_stays_exact_after_rewrite_and_workspace_removal() {
         .is_err()
     );
     forget(repo.path(), "pinned").unwrap();
-    pollster::block_on(async {
+    super::drive(async {
         let ws = super::load(repo.path()).unwrap();
-        let repo = ws.repo_loader().load_at_head().await.unwrap();
+        let repo = ws.load_at_head().await.unwrap();
         let backend = repo
             .store()
             .backend()
@@ -539,4 +592,381 @@ fn candidate_ref_stays_exact_after_rewrite_and_workspace_removal() {
             candidate.commit
         );
     });
+}
+
+fn repository_bytes(
+    root: &std::path::Path,
+) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    fn collect(
+        root: &std::path::Path,
+        dir: &std::path::Path,
+        out: &mut std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>,
+    ) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let kind = entry.file_type().unwrap();
+            let path = entry.path();
+            if kind.is_dir() {
+                collect(root, &path, out);
+            } else {
+                assert!(kind.is_file(), "fixture only contains regular files");
+                out.insert(
+                    path.strip_prefix(root).unwrap().to_owned(),
+                    std::fs::read(path).unwrap(),
+                );
+            }
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    collect(root, root, &mut out);
+    out
+}
+
+fn repository_stamps(
+    root: &std::path::Path,
+) -> std::collections::BTreeMap<std::path::PathBuf, super::handles::Stamp> {
+    fn collect(
+        dir: &std::path::Path,
+        out: &mut std::collections::BTreeMap<std::path::PathBuf, super::handles::Stamp>,
+    ) {
+        let metadata = dir.symlink_metadata().unwrap();
+        out.insert(dir.to_owned(), super::handles::Stamp::of(&metadata));
+        if metadata.is_dir() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                collect(&entry.unwrap().path(), out);
+            }
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    collect(root, &mut out);
+    out
+}
+
+#[test]
+fn jj_status_proves_a_clean_copy_and_never_snapshots_unknown_bytes() {
+    let root = native_repo();
+    let copy = mint(root.path(), "status-proof", root.path(), None).unwrap();
+    let before = repository_bytes(root.path());
+    let stamps = repository_stamps(root.path());
+    assert!(!super::dirty(&copy.path));
+    assert!(!super::diverged(&copy.path, &copy.base.commit).unwrap());
+    assert_eq!(repository_bytes(root.path()), before);
+    assert_eq!(repository_stamps(root.path()), stamps);
+
+    std::fs::write(copy.path.join("SEED.txt"), "seed?\n").unwrap();
+    std::fs::write(copy.path.join("untracked"), "not a JJ object").unwrap();
+    let before = repository_bytes(root.path());
+    let stamps = repository_stamps(root.path());
+    assert!(super::dirty(&copy.path));
+    assert!(super::diverged(&copy.path, &copy.base.commit).is_err());
+    assert_eq!(repository_bytes(root.path()), before);
+    assert_eq!(repository_stamps(root.path()), stamps);
+}
+
+#[test]
+fn jj_status_never_recreates_a_missing_workspace_index() {
+    let root = native_repo();
+    let copy = mint(root.path(), "missing-index", root.path(), None).unwrap();
+    std::fs::remove_file(root.path().join(".jj/repo/workspace_store/index")).unwrap();
+    let before = repository_bytes(root.path());
+    assert!(super::dirty(&copy.path));
+    assert!(super::diverged(&copy.path, &copy.base.commit).is_err());
+    assert_eq!(repository_bytes(root.path()), before);
+}
+
+#[test]
+fn jj_status_refuses_a_missing_local_blob_without_fetching_it() {
+    let root = native_repo();
+    let copy = mint(root.path(), "missing-blob", root.path(), None).unwrap();
+    let blob = super::drive(async {
+        let ws = super::load(&copy.path).unwrap();
+        let repo = ws.load_at_head().await.unwrap();
+        let head = super::current(&repo, &ws).await.unwrap();
+        let path = jj_lib::repo_path::RepoPathBuf::from_internal_string("SEED.txt").unwrap();
+        let value = head.tree().path_value(&path).await.unwrap();
+        match value.as_normal().unwrap() {
+            jj_lib::backend::TreeValue::File { id, .. } => id.hex(),
+            _ => panic!("expected regular file"),
+        }
+    });
+    let git = root.path().join(".jj/repo/store/git");
+    std::fs::remove_file(git.join("objects").join(&blob[..2]).join(&blob[2..])).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let config = git.join("config");
+    let original = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        format!(
+            "{original}\n[remote \"fixture\"]\n\turl = http://{}/missing\n",
+            listener.local_addr().unwrap()
+        ),
+    )
+    .unwrap();
+    let before = repository_bytes(root.path());
+    assert!(super::dirty(&copy.path));
+    assert!(super::diverged(&copy.path, &copy.base.commit).is_err());
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert_eq!(repository_bytes(root.path()), before);
+}
+
+#[test]
+fn jj_status_agrees_with_cli_for_a_resolved_unmodified_checkout() {
+    if !jj_available() {
+        return;
+    }
+    let root = jj_repo();
+    let copy = mint(root.path(), "oracle", root.path(), None).unwrap();
+    // The fixture is disposable: the CLI may write its own snapshot.
+    let output =
+        std::process::Command::new(std::env::var_os("PLAK_TEST_JJ").unwrap_or_else(|| "jj".into()))
+            .args(["--no-pager", "diff", "--summary"])
+            .env("JJ_CONFIG", "/dev/null")
+            .current_dir(&copy.path)
+            .output()
+            .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, [] as [u8; 0]);
+    let before = repository_stamps(root.path());
+    assert!(!super::dirty(&copy.path));
+    assert_eq!(repository_stamps(root.path()), before);
+}
+
+#[test]
+fn jj_rolling_reader_round_trips_a_previous_minor_checkout() {
+    let Some(writer) = std::env::var_os("PLAK_TEST_JJ_WRITER") else {
+        return;
+    };
+    let root = tempfile::tempdir().unwrap();
+    let run_writer = |args: &[&str]| {
+        let result = std::process::Command::new(&writer)
+            .args([
+                "--no-pager",
+                "--config",
+                "user.name=plak",
+                "--config",
+                "user.email=plak@local",
+            ])
+            .args(args)
+            .env("JJ_CONFIG", "/dev/null")
+            .current_dir(root.path())
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+    run_writer(&["git", "init"]);
+    std::fs::write(root.path().join("tracked"), "previous minor\n").unwrap();
+    run_writer(&["commit", "-m", "previous minor"]);
+    let copy = mint(root.path(), "rolling", root.path(), None).unwrap();
+    std::fs::write(copy.path.join("tracked"), "library edit\n").unwrap();
+    let saved = snapshot(&copy.path).unwrap();
+    jj_in(&copy.path, &["commit", "-m", "supported reader"]);
+    assert_eq!(snapshot(&copy.path).unwrap().content, saved.content);
+}
+
+#[test]
+fn jj_divergent_heads_remain_untouched_by_probes_and_snapshot() {
+    let root = native_repo();
+    let copy = mint(root.path(), "divergent", root.path(), None).unwrap();
+    super::drive(async {
+        let workspace = super::JjWorkspaceHandle::admit(root.path()).unwrap();
+        let handle = workspace.open(false).unwrap();
+        let repo = handle.head().await.unwrap();
+        let prepared = repo
+            .start_transaction()
+            .write("simulated competing operation")
+            .await
+            .unwrap();
+        let id = prepared.leave_unpublished().op_id().clone();
+        repo.op_heads_store()
+            .update_op_heads(&[], &id)
+            .await
+            .unwrap();
+        assert_eq!(repo.op_heads_store().get_op_heads().await.unwrap().len(), 2);
+    });
+    let before = repository_bytes(root.path());
+    assert!(super::dirty(&copy.path));
+    assert!(super::diverged(&copy.path, &copy.base.commit).is_err());
+    let detail = snapshot(root.path()).unwrap_err().detail;
+    assert!(detail.contains("divergent operations"), "{detail}");
+    assert_eq!(repository_bytes(root.path()), before);
+}
+
+#[test]
+fn jj_ancestry_requires_both_exact_objects_in_the_live_operation() {
+    use crate::occupancy_vcs::{SystemVcs, VcsOps};
+
+    let root = native_repo();
+    let copy = mint(root.path(), "ancestry", root.path(), None).unwrap();
+    let id = copy.path.file_name().unwrap().to_str().unwrap();
+    // Exercise the public async port on the runtime whose reactor it must
+    // not block or recursively enter.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let vcs: &dyn VcsOps = &SystemVcs;
+    assert!(
+        runtime
+            .block_on(vcs.copy_is_over_candidate(root.path(), id, &copy.base))
+            .unwrap()
+    );
+    let mut unknown = copy.base;
+    unknown.commit = "a".repeat(40);
+    assert!(
+        runtime
+            .block_on(vcs.copy_is_over_candidate(root.path(), id, &unknown))
+            .is_err()
+    );
+}
+
+#[test]
+fn jj_warming_a_workspace_does_not_authorize_a_replaced_pointer() {
+    let root = native_repo();
+    let copy = mint(root.path(), "repoint", root.path(), None).unwrap();
+    assert!(!super::dirty(&copy.path));
+    let other = native_repo();
+    let pointer = copy.path.join(".jj/repo");
+    std::fs::write(
+        &pointer,
+        other.path().join(".jj/repo").as_os_str().as_encoded_bytes(),
+    )
+    .unwrap();
+    assert!(super::dirty(&copy.path));
+    assert!(snapshot(&copy.path).is_err());
+}
+
+#[test]
+fn jj_aliases_share_one_mutation_gate() {
+    let root = native_repo();
+    let aliases = tempfile::tempdir().unwrap();
+    let alias = aliases.path().join("alias");
+    std::os::unix::fs::symlink(root.path(), &alias).unwrap();
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| {
+            start.wait();
+            mint(root.path(), "physical", root.path(), None).unwrap()
+        });
+        let second = scope.spawn(|| {
+            start.wait();
+            mint(&alias, "alias", &alias, None).unwrap()
+        });
+        let first = first.join().unwrap();
+        let second = second.join().unwrap();
+        assert!(first.path.join("SEED.txt").is_file());
+        assert!(second.path.join("SEED.txt").is_file());
+        assert_eq!(first.base.content, second.base.content);
+    });
+}
+
+#[test]
+fn jj_snapshot_refuses_already_tracked_protected_bytes_before_storing_them() {
+    if !jj_available() {
+        return;
+    }
+    let root = jj_repo();
+    snapshot(root.path()).unwrap();
+    std::fs::write(root.path().join(".env"), "tracked fixture\n").unwrap();
+    jj_in(root.path(), &["describe", "-m", "tracked fixture"]);
+    std::fs::write(root.path().join(".env"), "refused fixture\n").unwrap();
+    let before = repository_bytes(root.path());
+    assert!(snapshot(root.path()).is_err());
+    assert!(
+        repository_bytes(root.path()) == before,
+        "protected scan changed repository bytes"
+    );
+}
+
+#[test]
+fn jj_hostile_git_policy_never_materializes_through_filters() {
+    let root = native_repo();
+    let config = root.path().join(".jj/repo/store/git/config");
+    let original = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        format!("{original}\n[filter \"fixture\"]\n\tprocess = false\n"),
+    )
+    .unwrap();
+    let before = repository_bytes(root.path());
+    assert!(snapshot(root.path()).is_err());
+    assert_eq!(repository_bytes(root.path()), before);
+}
+
+#[test]
+fn jj_adoption_of_the_same_tree_does_not_publish_a_target_rewrite() {
+    let root = native_repo();
+    let copy = mint(root.path(), "no-op", root.path(), None).unwrap();
+    let sealed = snapshot(&copy.path).unwrap();
+    let before = repository_bytes(root.path());
+    let landing = adopt(root.path(), &copy.path, &copy.base.commit, &sealed, None).unwrap();
+    assert_eq!(landing.files_changed, 0);
+    assert_eq!(landing.target_before, landing.target_after);
+    assert_eq!(repository_bytes(root.path()), before);
+}
+
+#[test]
+fn jj_target_mismatch_does_not_publish_the_staged_target_snapshot() {
+    let root = native_repo();
+    let copy = mint(root.path(), "mismatch", root.path(), None).unwrap();
+    std::fs::write(copy.path.join("source"), "child only").unwrap();
+    let sealed = snapshot(&copy.path).unwrap();
+    let target = snapshot(root.path()).unwrap();
+    std::fs::write(root.path().join("target"), "local edit").unwrap();
+    let admin = root.path().join(".jj");
+    let heads = repository_bytes(&admin.join("repo/op_heads"));
+    let checkout = repository_bytes(&admin.join("working_copy"));
+    let result = adopt(
+        root.path(),
+        &copy.path,
+        &copy.base.commit,
+        &sealed,
+        Some(&target.token()),
+    );
+    assert!(
+        matches!(result, Err(super::AdoptFailure::TargetChanged(current)) if current != target.token())
+    );
+    assert_eq!(repository_bytes(&admin.join("repo/op_heads")), heads);
+    assert_eq!(repository_bytes(&admin.join("working_copy")), checkout);
+    assert_eq!(
+        std::fs::read(root.path().join("target")).unwrap(),
+        b"local edit"
+    );
+    assert!(!root.path().join("source").exists());
+}
+
+#[test]
+fn jj_adoption_receipt_distinguishes_mode_and_type_changes() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let root = native_repo();
+    std::fs::write(root.path().join("mode"), "content").unwrap();
+    let copy = mint(root.path(), "type-change", root.path(), None).unwrap();
+    std::fs::set_permissions(
+        copy.path.join("mode"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    std::fs::remove_file(copy.path.join("SEED.txt")).unwrap();
+    symlink("mode", copy.path.join("SEED.txt")).unwrap();
+    let sealed = snapshot(&copy.path).unwrap();
+    let landing = adopt(root.path(), &copy.path, &copy.base.commit, &sealed, None).unwrap();
+    assert_eq!(landing.files_changed, 2);
+    assert_eq!(
+        landing.receipt_files(),
+        (vec!["T SEED.txt".into(), "M mode".into()], false)
+    );
+    assert_eq!(
+        std::fs::read_link(root.path().join("SEED.txt")).unwrap(),
+        std::path::Path::new("mode")
+    );
 }

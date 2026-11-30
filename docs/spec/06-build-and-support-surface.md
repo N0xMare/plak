@@ -363,9 +363,14 @@ maintenance benefit; review MSRV, security, licensing and feature cost,
 including defaults. Default JWT verification shares ring for RS256/ES256,
 not signing. An alternate provider must be installed before first use;
 AWS-LC and RSA crates are excluded. Native JJ uses Git without Watchman
-and hides repo/async machinery behind its port. Support its library minor
-and two preceding CLI minors; on a bump update pins/guide and test the
-extremes. The opt-in compatibility lane covers all three.
+and hides repo/async machinery behind its port. A matching `gix` dependency
+with defaults disabled supplies local object and exact private ref access without
+exposing Git types on the workspace port. Each native request runs as one
+bounded blocking job; a started mutation finishes even if the caller drops
+its future. Plak does not depend directly on `pollster`. Support the library
+minor and two preceding CLI minors; on a bump update pins/guide and test
+the extremes. The opt-in compatibility lane covers all three, including a
+checkout written with the previous library minor's CLI.
 
 MCP uses the service-process seam for stdio and the shared HTTP stack for
 Streamable HTTP. The independent scripted server uses `rmcp` and

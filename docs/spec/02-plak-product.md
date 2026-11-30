@@ -8456,9 +8456,9 @@ stdin, no pager, bounded output, its own process group, and a five-second
 ceiling; the whole group is retired and the child reaped. `jj_cli` is never an
 error: detail says `library not built` when the JJ feature is disabled;
 absent is `OK missing` (native operations need no CLI), supported CLI
-minors 0.44-0.46 are `OK available`, older/newer are `WARNING untested` with an
+minors are `OK available`, older/newer are `WARNING untested` with an
 upgrade/pin-or-update remedy, and failed/timeout/unparseable probes are
-`WARNING unavailable`. Detail names library 0.46.0, the supported range, and,
+`WARNING unavailable`. Detail names the built library version, the supported range, and,
 inside a JJ repository, colocated/secondary/non-colocated repository kind.
 The second, one `runner_ssh` row per `[runners.<name>]`, runs `ssh -G` with
 the dial's strict options and the configured destination, under the same

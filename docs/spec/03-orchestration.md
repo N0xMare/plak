@@ -2051,14 +2051,18 @@ An installed JJ executable is needed only for a human/model that chooses to
 run JJ commands, not for host workspace operations.
 
 In colocated repositories an external Git HEAD move is imported in process:
-the library records the new parent and resets only JJ working-copy metadata,
-then snapshots actual files. It does not reset the Git index, export private
+under the working-copy lock the library observes the exact Git HEAD, stages
+the new parent, and snapshots the actual files. The parent and snapshot
+become visible together. This does not reset the Git index, export private
 candidate refs, or overwrite staged edits. If both JJ history and the working
 copy changed incompatibly, recovery is required. Native adoption keeps the
 Git HEAD parent and staged index unchanged. Missing CLI tools produce a
 refusing model-facing fence; native operations do not require installing them.
 
 
+Native workspace operations use one exact repository operation head. They do
+not reconcile divergent heads, restore older operations or choose one head
+over another. Stable divergence requires explicit integration with JJ.
 Snapshot acquires the library working-copy mutation lock and compares the
 recorded operation/tree with the current repository view. A rewritten stale
 working copy returns `workspace_recovery_required` **before checkout**. Dirty
@@ -2075,8 +2079,8 @@ merged tree IDs and conflict labels, including their term ordering. Sealing
 pins the exact commit with a Git-backend `refs/plak/<namespace>/candidates/<candidate_id>` ref (which does not follow
 JJ rewrites or change JJ immutability rules).
 New secret paths use the same filename policy as Git snapshots, including the
-`.env.example` exception. Changes to already tracked secret paths are refused
-without modifying their working files. `.plak` machinery is excluded from
+`.env.example` exception. A snapshot refuses an already tracked protected
+path before storing any new content from that path. `.plak` machinery is excluded from
 native snapshots and the repository's Git `info/exclude` keeps it out of
 external JJ snapshots as well.
 
@@ -2096,7 +2100,8 @@ a fresh fork's `(0, 0)` count. The recorded row base is the authority.
 Parent edits, snapshots, `describe`, `commit` and `new` do not rebase running
 forks or stale their copies. Ancestor rewrites can still stale a copy and
 must refuse sealing without changing its modified or untracked files.
-In-process mints serialize per launch repository; library locking coordinates
+In-process mutations serialize per physical JJ repository, including launch
+aliases; library locking coordinates
 working-copy mutations with external JJ callers. An incomplete mint retains
 its directory and reports recovery with its path instead of silently deleting
 possibly published state.
@@ -2114,6 +2119,13 @@ successful seal. Candidate refs remain independently pinned.
 
 A minted copy whose `.jj/repo` is a directory rather than a workspace pointer
 is a standalone repository; snapshot, seal, and adopt refuse it.
+
+Native dirty and divergence probes do not snapshot or write repository,
+working-copy or Git index state. They answer from a positively verified
+resolved checkout and immutable trees. Dirty compares to the parent, and
+divergence compares to the exact recorded base. Unexplained files, stale
+state, sparse or conflicted trees, and a parent merge the probe cannot prove
+are not reported as clean or equal. This does not enable JJ copy reclamation.
 
 ### 6.3 When a seal runs
 
@@ -2156,7 +2168,7 @@ child is not visible as an admitted node while its mint is in flight.
 
 **Every seal runs outside the tree mutex.** All four paths mark the row
 `sealing` under the lock, hand back a seal ticket, and finish through one
-deferred driver after the lock drops: run the VCS subprocess, re-lock, record
+deferred driver after the lock drops: run the VCS step, re-lock, record
 the candidate.
 
 ### 6.4 Divergence
@@ -2592,9 +2604,12 @@ JJ does not create conflict candidates. A JJ conflict with explicit
 `conflict candidates are not yet available for jj`; a clean ordinary JJ adopt
 still succeeds with that flag.
 
-The target is snapshotted, the expected target checked, and then the working
-copy is locked and re-snapshotted before publication. Working-file changes
-refuse adoption; concurrent repository advancement requires reconciliation. Publication compares
+The target is snapshotted under its working-copy lock without publishing the
+snapshot. The expected target is checked against that staged snapshot, and
+the working files are checked again before publication. A mismatch or a merge
+conflict does not advance the target working-copy commit. Working-file
+changes refuse adoption; concurrent repository advancement refuses stale
+plans. Publication compares
 the sole operation head under the standard JJ store lock, shared with external
 JJ publishers; a stale prepared transaction remains unpublished.
 A successful adoption rewrites the target working-copy commit and reparents
@@ -2602,6 +2617,9 @@ descendants without rebasing their trees. It publishes, checks out under the
 retained working-copy lock, and saves the working-copy operation. Child files
 and trees remain unchanged; their commit parentage may advance. The next
 candidate uses the adopted candidate as its baseline, as on Git.
+The receipt counts all changed paths and displays a bounded prefix as
+additions, modifications, deletions or type changes, without guessing
+renames.
 
 Publication, checkout, or state-save uncertainty returns
 `workspace_recovery_required`, not a claim that nothing happened. There is no
