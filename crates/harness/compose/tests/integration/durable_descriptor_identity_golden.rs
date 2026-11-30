@@ -146,13 +146,13 @@ const DURABLE_DESCRIPTOR_PINS: &[(&str, &str, &str, &str)] = &[
     (
         "CodexOAuth",
         "6b928cca7e7434b3792290744857df0b3c44c72d6ef0c117906eb4c34df462c6",
-        "3fc2a800e0b56036f5a2545c9067b9ef6946081b3a3a1218deb942c3dec0b53b",
+        "02c7ad9bc8dd84ac2aa52987eff3695954de83a80567982ef08188c97d1f2849",
         "44b8430fce9ce883c54102f9808f260a6c1687c139ce13db82fe85791a178f62",
     ),
     (
         "SuperGrokOAuth",
         "6b928cca7e7434b3792290744857df0b3c44c72d6ef0c117906eb4c34df462c6",
-        "284dca8a9173085102a408c82296fa58769933502504beefa47a78b49e5fbe3e",
+        "5a30135d7f3b7278027b72797d73ea5259fd4341c3f8dc4694bfc973142c57dd",
         "44b8430fce9ce883c54102f9808f260a6c1687c139ce13db82fe85791a178f62",
     ),
     (
@@ -170,13 +170,13 @@ const DURABLE_DESCRIPTOR_PINS: &[(&str, &str, &str, &str)] = &[
     (
         "CodexOAuth+topology",
         "0c88f7c742b0952a5bc7979a9736f2d07539758db138eaef8d94190e5627f94f",
-        "3f86bc35aa953facfaae97627ae2a24b0c1e6bfa882865eca4e22ad97bb0dd41",
+        "9f8d23129671c2b7f582f45e9c64a08c697eb04878c12d303f2095636ffcc8cc",
         "237f71d3fab19c96694b061fe1f8a057a7fe2d20e3a383a7ce784fb8f3ed409f",
     ),
     (
         "SuperGrokOAuth+topology",
         "0c88f7c742b0952a5bc7979a9736f2d07539758db138eaef8d94190e5627f94f",
-        "5ae75ec0cecd6e67a22590d1987b5b397b20d96e3cab35afba1537ae93ce3299",
+        "a623d6f36d536f8eaa2c8109ec1e52f03ea82d9cb34153f7a3b031688ee5cb89",
         "237f71d3fab19c96694b061fe1f8a057a7fe2d20e3a383a7ce784fb8f3ed409f",
     ),
     (

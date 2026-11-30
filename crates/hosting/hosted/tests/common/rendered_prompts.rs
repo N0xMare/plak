@@ -103,6 +103,7 @@ pub(crate) mod suite {
     }
 
     pub(crate) struct OccupancyTools {
+        workspace: PathBuf,
         pub root: ProductToolExtensions,
         pub nested_parent: ProductToolExtensions,
         pub child: ProductToolExtensions,
@@ -895,6 +896,7 @@ pub(crate) mod suite {
         let nested_parent = topology_tool_extensions(nest_shared, spawned_parent.agent_id)
             .expect("nested-parent extensions");
         OccupancyTools {
+            workspace: workspace.to_path_buf(),
             root,
             nested_parent,
             child,
@@ -1049,11 +1051,12 @@ pub(crate) mod suite {
         let skills = crate::skills::NodeSkills::discover(
             &crate::skills::SkillsSetting::new(true, None),
             crate::skills::SkillsMode::New,
-            Path::new("/nonexistent/workspace"),
+            &tools.workspace,
             skills_presentation(spec),
             None,
         )
-        .expect("skills discover");
+        .expect("skills discover")
+        .with_cell_menu(spec.composition.runtime().is_some());
         occupancy_extras(spec, tools)
             .with_skills(&skills)
             .expect("skills extension")
@@ -1601,83 +1604,83 @@ pub(crate) mod suite {
         ),
         (
             "codex.direct.root.single-agent",
-            "92c7064310b0372c9b60c30744dfc6c68fcb6ad237cab2de3501c5ca7b82d798",
+            "aa27f283f6ee721d6a5ec2b07f421a222ca1e19c2db8f6a8360ee6b5f2095d8d",
         ),
         (
             "codex.direct.root",
-            "a3babd981d301b303e8d19e6f3ff1933ebb84e90b7e3046b80c9c4ddc05a5baf",
+            "71d63816028f14a0c3f86e833e6d8074c4b6c8295b1fc3cc00bdf35e7e62ecc0",
         ),
         (
             "codex.direct.nested-parent",
-            "56b062146865179b493833374dc172e5a115d59cc43f969f1ab1795f79f73349",
+            "9e777422f385fc5c4f064f590655b69dbc8ab8c8ddbd6f5b568a5c281084efb2",
         ),
         (
             "codex.direct.child",
-            "ce25c3a470ad816f71cc471a5695ef7fffe7f01971480a54fe9f4d6aabeed424",
+            "aff92b1a443ff7bf5afa3f8bbdba83988c47284017b2699750cf6a0f7822a00b",
         ),
         (
             "codex.native-ptc.root.single-agent",
-            "bfb0053e199773b4cf861f145c298018756e0421faa8fb54ff762c45b6cb9a7e",
+            "277b7534c253d058f07e38f9f22cbe6cd776fbecff42e64f53b168caa768440f",
         ),
         (
             "codex.native-ptc.root",
-            "9f0dd6e94305276710c7ba56d704b3477a84135814d3b1491dfa59f0bac75e05",
+            "ef7fce5c9bd8b2619d5000f70548c90b2db5926e508c4ca8114228af5a7aaee8",
         ),
         (
             "codex.native-ptc.nested-parent",
-            "263e05a92dd66e7eec5c8a32e7ff45af89df0d6b79d1c4386f3cab8659d76302",
+            "b7b5a2e2841c1d0af98f0844bf4f5ac437391f111c19abbe135e2183516267fb",
         ),
         (
             "codex.native-ptc.child",
-            "efacd8694c58805a73b6e404b9997304a71644fbd0c954464f071126d57d1065",
+            "b450a4d93d7fbee0e546ad77dd361f815d5e2b956d7bb8a1487d6d05470c6fd6",
         ),
         (
             "codex.js-ptc.root.single-agent",
-            "a72d71941536e955ee2dbdac2bad7354e34ec982f289149ffac627f6a1bba250",
+            "b20c3b5986917569c54ced0cc3bb93708379d8ec5317bf7d1523a620cf9bd12e",
         ),
         (
             "codex.js-ptc.root",
-            "905f36593266e4bb592f9e53e16977083b3ac33ccc1014405714fc624c0a3e5e",
+            "97ef60dae866dd3d469e47444ff1f810c9628c85741b4b57d337a8aff69d7232",
         ),
         (
             "codex.js-ptc.nested-parent",
-            "790dd810550e7c322ce1e2855278e4e47f2a26c9437e848b9e4dd6f4097b7e6e",
+            "06274fd1f2e510f72c0763b0767ed05be51fd6a21a8b57e6e63064e8116f5eb9",
         ),
         (
             "codex.js-ptc.child",
-            "345362ed35bb8efb21d5276cc5989e30822cb51e67c1a3b7a52be08e06c839ad",
+            "8a24aa9ca1f1349e1aeb2561fd0f8db00d1937dbf0796d9681f47fbd0d1f5f02",
         ),
         (
             "codex.py-ptc.root.single-agent",
-            "55ac3341d8b9f7b8929ab36803e77eb32916d1cee814a3ae4878115f37d70ea7",
+            "e3b8960b98087ac599b01f015bbeabbb59598ba892f0cf2ab4db87c93fffa6c6",
         ),
         (
             "codex.py-ptc.root",
-            "3680a7f5dbd93b5b13eb537c8f0d0c987498c2c264bf385a861c49fcea79c557",
+            "28b2146d1eae88d950521768cdeebe15e22397ceff07321a46760ff3520d21cc",
         ),
         (
             "codex.py-ptc.nested-parent",
-            "bc3958ef98da281d4919359ae7f7bb09ca053ef94cc97a38016c5f7b9fed4b00",
+            "c1896edc7b738970783703ff28fde5d08a7a398486973951349e8fa8f06e7e27",
         ),
         (
             "codex.py-ptc.child",
-            "90eb01e7465cd96b242386b6998c4e92cf82498b5e62368318dc175233cf448c",
+            "fb750c2d4187139d2d8848f8819a90c3524b282c639133ffe50e47fedb913d5d",
         ),
         (
             "grok.direct.root.single-agent",
-            "ecf167149bf4d7c0c4d1d241e78604bb8c5ee68e814e77d5dc5a40e03669f69b",
+            "cd3e23b6125ab25dedb040da72ad33700d43d77025b2d26e301e6bdd2fb02b1e",
         ),
         (
             "grok.direct.root",
-            "a8438fb652de563b715788d9ff8946dc3702dedb89833ca23d6b0c93b1b9cc8c",
+            "ee4d0dfffd81f122b18d7118137ee0918cd8f6331ee090be68da9a4c2a2c0e60",
         ),
         (
             "grok.direct.nested-parent",
-            "6f9a52bcc97db1cc681cc03abaed98b54f58b6a6c0a2aea5d281f0b02ffeed9c",
+            "7cedc6285e7f84aedf8c6a2b06bfa5d3263bf3e52b8c79b4a68dd10d6cdb9506",
         ),
         (
             "grok.direct.child",
-            "ef7d7892b77d94de8203c21e119c5add5d5793820ffbf4a68e526b93cb5735af",
+            "6edc653d13f87656108fd3c463a6eb98b7c2c22af1fc8facd41092142c221fa9",
         ),
         (
             "grok.js-ptc.root.single-agent",
@@ -1685,15 +1688,15 @@ pub(crate) mod suite {
         ),
         (
             "grok.js-ptc.root",
-            "0e2949c470c7f018088f94e1124b2aeaf02039d100a4d50ae54a73f6e9d66f19",
+            "3690d706fcee6cab9b517519ab05ad3c7415206c5902987e431c5570ec6ad3a0",
         ),
         (
             "grok.js-ptc.nested-parent",
-            "ee6e0db42090e73f3d884b5e04660344d01040d9dd3d9f0842a142039b657d32",
+            "97a5cbab734e5226cfa72201542177dc9873e2388cb9e4e7683be015db498198",
         ),
         (
             "grok.js-ptc.child",
-            "a665ea0d51893230cd17e0e4be20c8a579eaebdeb9f817d64715be2edb82b9b1",
+            "66b08b5eff10805085c59a5f4aed8b9d80a925c2dcf60bf2a2f5707faa5019a4",
         ),
         (
             "grok.py-ptc.root.single-agent",
@@ -1701,31 +1704,31 @@ pub(crate) mod suite {
         ),
         (
             "grok.py-ptc.root",
-            "d7fbba5a1699e79d63d23d7090b5acf0df18f2699c78d7521fe186253e631815",
+            "34be89eb13c3bc0dece644f30b7fbf4bb4bb7ad538a95d555ab913da3cf9a078",
         ),
         (
             "grok.py-ptc.nested-parent",
-            "54b9d76d5caefe16999a74404ae59f06a1cda424c8178c417fc52225e2ae2abb",
+            "8abb3fcf11134b2487af6ad3822e38439afc0171e137140bc4b84b0728d44c7f",
         ),
         (
             "grok.py-ptc.child",
-            "f5ac09529e099a72dbe2f802f817a976d4c9a01efd0d70105ba3124dddc71236",
+            "8d1cebc6ef4d9954381627767258b17413cab686bf8ffd3b964a79ee2e8e32b6",
         ),
         (
             "claude.direct.root.single-agent",
-            "9c1f64fef89c4ef1e2c819359169ebe5a0a5a5ecd6dc075d20d2f9e8cb9ae1df",
+            "1475a30ade9fe03657824cddb4f868269bfff634714880c081fdbbcc3bec757e",
         ),
         (
             "claude.direct.root",
-            "9bc54480160ee788bbc968f9d24ad67ddba939bd89851b7d21aebd3aedef3c66",
+            "70b8cda6719b379f10023bd4e4adfacb9e77944205cbd74fc773cd2831a5d899",
         ),
         (
             "claude.direct.nested-parent",
-            "4691b40c9f617713b0c8f6d775ed36742f36fe1247ca0f61d97c965da2d0d14a",
+            "dbe226bc80a7be19a449cc44b26b54601f3b33ff0a0f318b95432e6ec64151cd",
         ),
         (
             "claude.direct.child",
-            "a660690522c8f2ca20eb329dceb831393a87fcb91625af1b6dbedf1cf72e66b4",
+            "fd1c1f24cdba7d93cdf5c20c1b14860d56fe110adf3f795f928a50c929b67e59",
         ),
         (
             "claude.js-ptc.root.single-agent",
@@ -1733,15 +1736,15 @@ pub(crate) mod suite {
         ),
         (
             "claude.js-ptc.root",
-            "c45edcdcfc0a5fb8516eeaab3c28840a51f8f9b73383f10a25d70ea250c35f29",
+            "2fec11dcae1f79ac22f42ab923e790e350d036ad905a227b28c92c7fe18b88b3",
         ),
         (
             "claude.js-ptc.nested-parent",
-            "a799728b2372bbe04daa30c2e272f02b4b1dc3312b17eb9060ce9c6af2fe43f9",
+            "0f2ae0f3182ed307eecc32a710762376c4e35763efa46476e1e263ec1e5c1c7b",
         ),
         (
             "claude.js-ptc.child",
-            "6674aa9b9a6836c70597b9f2f7aee6d7fbbd91d859de0c64eb2f268f16a851c0",
+            "9111538c1f757b05d742ab1e5d40279563a7404280c89e9a7c262304de83b819",
         ),
         (
             "claude.py-ptc.root.single-agent",
@@ -1749,15 +1752,15 @@ pub(crate) mod suite {
         ),
         (
             "claude.py-ptc.root",
-            "392f3abb25a5a9bfb8b272d6568cec2c709f0de3e5cfe84a8a18a53f78900fbd",
+            "5109fb5e7105cc972aa66c494ed0ec1111ef1ed9785836d42c9cae722b62ccf2",
         ),
         (
             "claude.py-ptc.nested-parent",
-            "4c23616bf76e37bd892677ea2c951f6cbb462fb2f3c12b1372ac2a7c597e9998",
+            "1c0a7dac87d26e6677a3f378a009ad1497f02f4f4e2fd89104a3e61a6a255136",
         ),
         (
             "claude.py-ptc.child",
-            "ecc86701af091aac57e3a069151042768fc591a3669ca4a1bc86701ace906f1c",
+            "714652a76a8baa834fbef9bd08b3c39749a4820eaa684522ac97549ce2cd2ba5",
         ),
         (
             "openrouter-chat.direct.root.single-agent",
@@ -1765,15 +1768,15 @@ pub(crate) mod suite {
         ),
         (
             "openrouter-chat.direct.root",
-            "7e34f571b2b9b47a50a7457e97035fe7d90ef2dc448f9ae606c7976a199ce874",
+            "4f6d545f7f0de0ed45074a8c70cfe1f5b33943efa2a46451ef5506961757cb31",
         ),
         (
             "openrouter-chat.direct.nested-parent",
-            "1fb69fb48affcefda696333e7b05cdc52c9866019fbeecc5b2c7cccf5a9e2f22",
+            "25b31eae88d59d081797e56db8a497b42f4f98661aaef1604ad89efd8b3b983f",
         ),
         (
             "openrouter-chat.direct.child",
-            "141f75c348cf429673ecce63ea6e7594576fb3e9931e082649f5e1c8626929d2",
+            "55f21246e1f7144c1b1161fbe2e41736dfa46dd86d3d34e9258eb70f2d86d0d0",
         ),
         (
             "openrouter-chat.js-ptc.root.single-agent",
@@ -1781,15 +1784,15 @@ pub(crate) mod suite {
         ),
         (
             "openrouter-chat.js-ptc.root",
-            "c39a31fb3f1e8539027f909bd9a3ead0e911b0a4d2ead890804591783b0bd6ba",
+            "be4da5afb7b257982bdfe4ff29db71e014059c7198c333ad9b7d79b14d9cc45d",
         ),
         (
             "openrouter-chat.js-ptc.nested-parent",
-            "bbdad33a3e6624f0068a3dac6c3a7e2059d7c2cd2713456f2ab11f09e2e192e5",
+            "2cbda39ab5befa39b90a8737a28af5386b93eff9c6db6fd9e4688c62a9610d56",
         ),
         (
             "openrouter-chat.js-ptc.child",
-            "ea11c602ec2dc6b1a58dbb2097668440113f39b51240b2ef3d45638719ff1895",
+            "8c7a605d210a5ddd86d2817b6b88005ac9129967ae0e5c10f139634dfcfb9a59",
         ),
         (
             "openrouter-chat.py-ptc.root.single-agent",
@@ -1797,15 +1800,15 @@ pub(crate) mod suite {
         ),
         (
             "openrouter-chat.py-ptc.root",
-            "7ba33e575811aad9d7e24d910f33a7c21b4594818de5864ef83793f96c1c021b",
+            "5c38951cc21ca39aa14179f48c3ca74cec26913e8613dfb496304510dfbdda4d",
         ),
         (
             "openrouter-chat.py-ptc.nested-parent",
-            "791f922aa4bda50217656df1864bd86faf1f66f217d841800c0f843d34cbe332",
+            "d0111030da0db5979261a43d8a622342196b3c83f05a90548554d5b2f3e87930",
         ),
         (
             "openrouter-chat.py-ptc.child",
-            "71f6cbab78dc341034953d943298bb79953f04873eb76fca2a773eb081cc46ca",
+            "ea013bdabed14e34baaa6d6dda3c578dd209bfc8f6ad6457644eb5e035a42016",
         ),
         (
             "openrouter-responses.direct.root.single-agent",
@@ -1813,15 +1816,15 @@ pub(crate) mod suite {
         ),
         (
             "openrouter-responses.direct.root",
-            "b5262d1c7add79dc7dbd6995f9f7a550ff06e74a214df9b494b5667efd669b7d",
+            "f13ace9b8b41141d95213f9b457385a2ab3d54c28485a1e8e7186fd0fa5702ce",
         ),
         (
             "openrouter-responses.direct.nested-parent",
-            "be9e5e180d089753e61270d0d50360d9be4c96f59607a4236f41afad5bc4685a",
+            "85a553d26c48364619a20a7fd6aef91580c3bde60efedc0d36203402c7f94bc4",
         ),
         (
             "openrouter-responses.direct.child",
-            "2efbcb245c740c3346ac143529d1d48e2d4c5a7148abde3c6b741b0717fabcc3",
+            "74ad0c99ba5ade8603de35db400253e2d9f1d23fbfb0866b60e36ef0c5cfe54d",
         ),
         (
             "openrouter-responses.js-ptc.root.single-agent",
@@ -1829,15 +1832,15 @@ pub(crate) mod suite {
         ),
         (
             "openrouter-responses.js-ptc.root",
-            "4f21afc62735f71df10e8562932008f337e7c5fa55f261c4f7ecc0ab0ae819b0",
+            "2364729aeb369472e9586010d44ab9baab83dd2b5d2ca5d69280ec7e609158f0",
         ),
         (
             "openrouter-responses.js-ptc.nested-parent",
-            "f1fd91de26c2457ad4dbc2581308b265b70cb9e5ccdfe6979159dac13bcfc17c",
+            "6db8c20f0bb5d070ff0df36c0e45d549aaa066aff469432a0d897079cbad0f0b",
         ),
         (
             "openrouter-responses.js-ptc.child",
-            "f7c1636e08918e76e5da0586f7d14c9653ff6d87f281335c5818734255c822be",
+            "a24d93ea016957ff440687dfa3172ff2096cf24ce767ea0bd83e2313c48f0499",
         ),
         (
             "openrouter-responses.py-ptc.root.single-agent",
@@ -1845,15 +1848,15 @@ pub(crate) mod suite {
         ),
         (
             "openrouter-responses.py-ptc.root",
-            "51128d82abad06febeb46eeaeeef72b20ef1c4eb01334211e3bcd93143b0f573",
+            "4e7182d8bdb1bdaeacc1d481ca8ac03cd8c98da033cb4561a827e070f7ffd5bf",
         ),
         (
             "openrouter-responses.py-ptc.nested-parent",
-            "faccfaf0e174b21d1b0f23187cfb331777d205b653e58f96ec46d697b0193614",
+            "2e47bc788bf5a8a5721e90f69d58f1ffb5f363191995ca231c1eaed9b6ae4fe7",
         ),
         (
             "openrouter-responses.py-ptc.child",
-            "bbeb233f3b0a471935922892f5e4da0e47b50655a2f05c4dcca9c27a1422a69b",
+            "ea454c72501e3a83396399e43c3c8c654b416a98fa91c2e266ad7e65e90dc4d8",
         ),
         (
             "openrouter-messages.direct.root.single-agent",
@@ -1861,15 +1864,15 @@ pub(crate) mod suite {
         ),
         (
             "openrouter-messages.direct.root",
-            "518813acd466720e28c922f8232d83131f1588afb69ce1d7381d84563795963d",
+            "9aad262750ecd9d9c5534c3fa91f0ffd690c6ec50a608448253736a0d38094d8",
         ),
         (
             "openrouter-messages.direct.nested-parent",
-            "830e3ba787ff87304ca090ae294dfdae41280304e3b9b08bd6f48ca6effe55c9",
+            "6ec6e8fbd6e10118af5398f106c508d0cd69eec77a7cd75f9adc2b3aea890735",
         ),
         (
             "openrouter-messages.direct.child",
-            "429adac304d5fa792359902464d5cc91580661009d01de179e98563393e97786",
+            "35a7d22354129becaad1037259ea43bcb78409890d0802465b0e76a97e3ce0e9",
         ),
         (
             "openrouter-messages.js-ptc.root.single-agent",
@@ -1877,15 +1880,15 @@ pub(crate) mod suite {
         ),
         (
             "openrouter-messages.js-ptc.root",
-            "682f49f87e8367d9eec7b9e401171d2620c144f366958cccaff1eba54df39423",
+            "b84ebe35e2779b72bb453a93ab8c036376b274946e38938bfa1f34d8b3fa6da2",
         ),
         (
             "openrouter-messages.js-ptc.nested-parent",
-            "7e61bf3810842ff7b46201006c1abd53491249bac10ea518f743dc1592d46d1e",
+            "7e67f24c0ba1cabb704ce1585655a02ac020c1f4b7a5a9d68509835ad04bcdfa",
         ),
         (
             "openrouter-messages.js-ptc.child",
-            "aff8032d82cc65c20201558cf3d31aa21af340d9b645d82ec1775acb4bb92116",
+            "9222307d3ba9a3199f5c1caa42de5d3882d10f44e9a2d6a13442a82d71ca9c71",
         ),
         (
             "openrouter-messages.py-ptc.root.single-agent",
@@ -1893,35 +1896,35 @@ pub(crate) mod suite {
         ),
         (
             "openrouter-messages.py-ptc.root",
-            "ddf2bc4ade40f1d6e888f14d104110df66aeb984589de44fb0b4259c9cd840f3",
+            "49e2a619dba397fa42a45c77e87936d7193847394d69b2ebc7b6981157a671ce",
         ),
         (
             "openrouter-messages.py-ptc.nested-parent",
-            "1e58d0ef501a3cfb21051b1d08ed2b419549d41e7bc5cd7fdc8f76d93617c04a",
+            "c95b277a9437b3162bf8fc1a3779737cb18273bfc7b74531492f1adf43f52b53",
         ),
         (
             "openrouter-messages.py-ptc.child",
-            "49a90b03ef55464b1705d3ca00cce7b2c4313f30720e5a7791d49101ce36e323",
+            "c53ff24e2c3ab5bade2746caaf8608bb9f0fe37bb7a78adda662ce9a12967c32",
         ),
         (
             "openai-api.direct.root.single-agent",
-            "90456225e07814b959eb436b53e0f0738f3d2e44963f9f2201b9513b4c3a4525",
+            "a5eae1b544b136fadfbdd8ad5d7750403564c5c023783e9147bab69012d349da",
         ),
         (
             "openai-api.native-ptc.root.single-agent",
-            "efc3335323675df0e68fd82385a1c70485260ebc26e5c4ee2e014bfe44d2ffcb",
+            "3770b156c93b0122884e4af2f7f0dbd3586acacb2d8411363386ea8a4b7554a3",
         ),
         (
             "openai-api.js-ptc.root.single-agent",
-            "18d016748575e2cfc6a68c679d1eb690de52a01f5fc377037725f21a77677813",
+            "5c1bc6bbd4f9fa15c00bcf91cbf20e793eed029ede502f4e50ee83a58141a21e",
         ),
         (
             "openai-api.py-ptc.root.single-agent",
-            "a12029df7258e68b012f19ba22466305f8221ac947f4358f0e360d6992d2ab60",
+            "e337313cc4b7adb1362fe1ea8cb40f34d2a0e01146ddc254a60a8cdd55484878",
         ),
         (
             "xai-api.direct.root.single-agent",
-            "7c102b0b9b67a89e9634adf9746b872ac5f72a6ddaec947672a510bb662c4c90",
+            "a72e1a44ddcda14fb32177154b3ac143ab78245e58d74f81fee25607099a4d9e",
         ),
         (
             "xai-api.js-ptc.root.single-agent",
@@ -1933,7 +1936,7 @@ pub(crate) mod suite {
         ),
         (
             "anthropic-api.direct.root.single-agent",
-            "91e33da9e9e855b6d21ecd7c6988269d9a4b7a24c712c438156f008ced7d113c",
+            "edc6b9f9fb2722c85aef0c5ec6f8bc4b7f0dbc0ae009edc9b3c12a2011816450",
         ),
         (
             "anthropic-api.js-ptc.root.single-agent",
@@ -2042,13 +2045,15 @@ pub(crate) mod suite {
                 "{}: the hub profile carries the topology paragraph",
                 spec.file_stem
             );
-            let digest = render_digest(&render_route(&spec, &home, &root, &cwd, &tools));
-            assert_eq!(
-                Some(&digest.as_str()),
-                pins.get(spec.file_stem.as_str()),
-                "{}: render through compile() must match the pinned route",
-                spec.file_stem
-            );
+            if !print_pins_requested() {
+                let digest = render_digest(&render_route(&spec, &home, &root, &cwd, &tools));
+                assert_eq!(
+                    Some(&digest.as_str()),
+                    pins.get(spec.file_stem.as_str()),
+                    "{}: render through compile() must match the pinned route",
+                    spec.file_stem
+                );
+            }
         }
         assert_eq!(seen, hubs.len());
     }

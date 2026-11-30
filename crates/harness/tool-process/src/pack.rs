@@ -85,6 +85,35 @@ impl ToolPack for ProcessToolPack {
     }
 
     fn menu(&self, presentation: CodingPresentation) -> Result<Vec<MenuEntry>, ToolRuntimeError> {
+        self.process_menu(presentation, false)
+    }
+
+    fn cell_menu(
+        &self,
+        presentation: CodingPresentation,
+    ) -> Result<Vec<MenuEntry>, ToolRuntimeError> {
+        self.process_menu(presentation, true)
+    }
+
+    fn verify(
+        &self,
+        _presentation: CodingPresentation,
+        registry: &FrozenToolRegistry,
+    ) -> Result<(), ToolRuntimeError> {
+        canonical_process_identities(registry).map(|_| ())
+    }
+
+    fn pins(&self) -> &'static [PromptPin] {
+        PROCESS_PROMPT_PINS
+    }
+}
+
+impl ProcessToolPack {
+    fn process_menu(
+        &self,
+        presentation: CodingPresentation,
+        cell: bool,
+    ) -> Result<Vec<MenuEntry>, ToolRuntimeError> {
         let kind = Self::kind(presentation);
         let start = tool_name(
             PROCESS_SESSION_CAPABILITY_NAME,
@@ -102,7 +131,7 @@ impl ToolPack for ProcessToolPack {
             PROCESS_SESSION_TERMINATE_NAME,
             "canonical process operation name is invalid",
         )?;
-        kind.tools(self.job_config)?
+        kind.tools_with_cell_schema(self.job_config, cell)?
             .into_iter()
             .map(|tool| {
                 let (lowering, defaults, bindings) = match (kind, tool.name().as_str()) {
@@ -237,18 +266,6 @@ impl ToolPack for ProcessToolPack {
                 })
             })
             .collect()
-    }
-
-    fn verify(
-        &self,
-        _presentation: CodingPresentation,
-        registry: &FrozenToolRegistry,
-    ) -> Result<(), ToolRuntimeError> {
-        canonical_process_identities(registry).map(|_| ())
-    }
-
-    fn pins(&self) -> &'static [PromptPin] {
-        PROCESS_PROMPT_PINS
     }
 }
 

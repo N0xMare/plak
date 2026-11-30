@@ -131,13 +131,26 @@ impl ProjectionCandidateAdmission for ProductProjectionAdmission {
             &omitted,
         )?;
         if expected.digest() == projection.digest() {
-            Ok(())
-        } else {
-            Err(ToolRuntimeError::new(
-                plakous::tools::ToolRuntimeErrorKind::Registration,
-                "projection is not the exact full or occupancy-filtered catalog",
-            ))
+            return Ok(());
         }
+        // A checkpoint may carry the preceding aliases. Re-qualify only
+        // their exact projection under the already checked route and registry.
+        for omit in [&[][..], omitted.as_slice()] {
+            let preceding = presentation.preceding_projection(
+                job_config,
+                registry.clone(),
+                projection.target().clone(),
+                &extras,
+                omit,
+            )?;
+            if preceding.digest() == projection.digest() {
+                return Ok(());
+            }
+        }
+        Err(ToolRuntimeError::new(
+            plakous::tools::ToolRuntimeErrorKind::Registration,
+            "projection is not the exact full or occupancy-filtered catalog",
+        ))
     }
 }
 

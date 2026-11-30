@@ -7094,12 +7094,13 @@ session's tools would change; start a new session on that model` and the
 start-fresh remedy; the source stays attached. A skill's own
 files are not frozen: they are read when used.
 
-Each family gets its own client's wording, verified against the installed
-clients and their source:
+Each family uses its own client's skill-list format. Fresh Direct Claude menus
+present `Skill` only when the listing names at least one skill; an empty
+listing does not change the canonical registration or the inherited setting.
 
 | Family | Listing | How a skill is read |
 | --- | --- | --- |
-| Codex (Codex OAuth, OpenAI API) | Codex CLI's `<skills_instructions>` catalog: `## Skills`, the host intro, `### Skill roots` (`` - `r0` = `<root>` ``), `### Available skills` (`- <name>: <description> (file: r0/<name>/SKILL.md)`) and the host `### How to use skills`, vendored from `codex-rs/ext/skills` | through the shell, as Codex CLI does |
+| Codex (Codex OAuth, OpenAI API) | A compact `<skills_instructions>` catalog: aliased roots, entries with short paths, and instructions for reading the selected skills | through the shell |
 | Claude (Claude OAuth, Anthropic API) | Claude Code's `The following skills are available for use with the Skill tool:` then `- <name>: <description>` lines | the `Skill` tool (§6.3), then `Read` for the files it references |
 | Grok (SuperGrok OAuth, xAI API) | grok-build's `The following skills are available for use:` then `- <name>: <description>` and `  Absolute path: <path>`, plus one plakd sentence that `read_file` reads a listed skill's files | `read_file` at the absolute path |
 | pi (OpenRouter) | pi's `<skills>` section: its three sentences and the `<available_skills>` XML (`<name>`, `<description>`, `<location>`) | `read` |
@@ -7184,10 +7185,9 @@ and the attached host facts:
 
 - The **topology paragraph** renders only when `spawn_agent` compiled for that
   node, so a leaf and a single-agent root carry no topology text at all. It
-  states that a child starts from the spawn prompt rather than from a message,
-  that settlement is not success, that a child copy changes nothing until
-  `adopt_candidate` succeeds, and that a plan or todo tool records intentions
-  rather than starting child work.
+  tells a spawner to keep concurrent writers disjoint or isolated and that
+  a plan or todo records intentions rather than controlling child work.
+  Spawn, await and adoption semantics are described on those tools.
 - The **completion-channel paragraph** follows `PromptHostFacts.host_wakes`
   from `plakous-host-protocol`, a per-node fact: true for an attached
   interactive or `plakd run` root with child waking enabled, and for every
@@ -7430,13 +7430,14 @@ and Anthropic API `WebSearch`, `WebFetch`; SuperGrok and xAI API
 Their results begin with the untrusted-data line and end with the sources
 list; the row's presentation subject is the query, or the fetched host.
 
-A Claude-vocabulary node (Claude OAuth and the Anthropic API; Direct, js-ptc
-and py-ptc, not the typed SDK) also presents Claude Code's `Skill` tool,
-appended last after the topology and planned tools, whether or not any skill
-was found, while the session's skills are on (§6.1.1). Every other node of
-such a session registers the same executor without presenting it, so a
-switch between families keeps the session's tools; a skill added later never
-changes them. Its schema is Claude Code's (`skill`, required: "The name of a skill
+A fresh Direct Claude-vocabulary node (Claude OAuth and the Anthropic API)
+presents Claude Code's `Skill` tool after the topology and planned tools only
+when its listing names a skill (§6.1.1). Version-one code cells retain the
+nested menu implied by the skills setting, including an empty `Skill` tool;
+the runtime reconstructs that catalog on reopen. The typed SDK never presents it.
+Every node with skills on registers the same executor, so a switch between
+families keeps canonical tool authority. An exact reopen preserves its menu;
+a skill added later does not change it. The schema is Claude Code's (`skill`, required: "The name of a skill
 from the available-skills list. Do not guess names."; `args`, optional:
 "Optional arguments for the skill"); its description is Claude Code's,
 limited to what plakd does (no forked or background skills, no plugin,
@@ -7479,12 +7480,11 @@ explicit instruction to split the call (Plakous spec 01 §6.7 and §13.1). That
 instruction names the prepared wire output maximum when one was recorded, not
 a larger product ceiling.
 
-The names, argument shapes, and descriptions are aligned against byte-exact
-captures of each vendor's own client, so the model meets the vocabulary it
-knows. What it does not meet is a lie about behavior: the
-descriptions state plakd's real semantics. `exec_command` on Codex accepts
-`sandbox_permissions`, `justification`, and `prefix_rule` and **says** that
-workspace policy ignores them; `shell` documents the `/bin/sh` pin and
+Vendor captures witness the vocabulary, not byte parity. Fresh Direct
+descriptions state plakd's real semantics. Codex `exec_command` omits the
+no-op `sandbox_permissions`, `justification`, and `prefix_rule` fields.
+Frozen Direct menus and version-one code cells keep accepting those fields
+when their schema includes them; they never grant authority. `shell` documents the `/bin/sh` pin and
 `workdir` the workspace-relative rule; Grok's `run_terminal_command` and
 Claude's `Bash` state that output over their page (40 000 and 30 000 bytes)
 keeps its beginning and end with `[... N bytes of output omitted ...]` between,
@@ -7633,8 +7633,10 @@ says so with the entry count. Context rows (`-A`, `-B`, `-C`) keep at most the
 defaults to 1,000 lines and accepts at most
 2,000 per call, matching its canonical executor. Line selection preserves CRLF
 and final-newline presence.
-Grok `grep` accepts a `head_limit` of at most 4,096 entries, matching its
-canonical search tool.
+Grok `grep` is case-sensitive unless `-i` is true. A `glob` takes precedence
+over `type`, and `head_limit` is capped at 4,096 entries. Matches do not span
+lines; fresh Direct menus omit the unsupported `multiline` field. Version-one
+code cells reconstruct the original alias schemas and descriptions.
 
 Git-style unified patches require LF-terminated physical hunk body lines.
 Content without a final newline requires the explicit `\ No newline at end of file`
@@ -7648,7 +7650,10 @@ canonical `update_plan` is untouched. Claude presents no plan tool and no
 search tool: Claude Code's native build searches through the shell, so the
 Claude pack does too, and the host needs `grep`, `rg` or `find` on `PATH`.
 Claude's `Write` and Grok's `write` create or overwrite, and every create makes
-its missing parent directories. Grok's `grep` honours `.gitignore`, and a
+its missing parent directories. An empty `old_string` in Grok's
+`search_replace` only creates. Grok's `list_dir` requires a directory path
+(`.` for the root) and lists its immediate non-dot entries, even if ignored.
+Grok's `grep` honours `.gitignore`, and a
 `glob` pattern is relative to the searched `path`. Content search
 scans at most **256 MiB**, traversal visits at most **10,000 tree entries**,
 and files over **1 MiB** and binary files are skipped and counted. Every search

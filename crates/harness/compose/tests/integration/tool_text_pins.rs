@@ -95,7 +95,7 @@ fn codex_prompts_digest_is_stable() {
 
 /// The concatenated digest of every string this module owns.
 const GROK_PROMPTS_DIGEST: &str =
-    "41bb645e342b02eea1613761c51b4281607c341dd85369d552734e7c4575f885";
+    "ea47a7c2a23fbdf93c081479598ef63a1609596eb9a7e5452df7538deb3e4b64";
 #[test]
 fn grok_prompts_digest_is_stable() {
     let combined = [

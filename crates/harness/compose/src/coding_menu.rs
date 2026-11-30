@@ -73,6 +73,35 @@ pub fn standard_coding_menus(job_config: plakous_tools::JobConfig) -> Vec<Arc<dy
     ]
 }
 
+// Version-one cells reconstruct the nested aliases from the pack, not from
+// the stored outer projection. Keep their core menus stable for exact open.
+struct CellMenu(Arc<dyn ToolPack>);
+
+impl ToolPack for CellMenu {
+    fn id(&self) -> &'static str {
+        self.0.id()
+    }
+
+    fn menu(
+        &self,
+        presentation: CodingPresentation,
+    ) -> Result<Vec<plakous_tools::MenuEntry>, ToolRuntimeError> {
+        self.0.cell_menu(presentation)
+    }
+
+    fn verify(
+        &self,
+        presentation: CodingPresentation,
+        registry: &FrozenToolRegistry,
+    ) -> Result<(), ToolRuntimeError> {
+        self.0.verify(presentation, registry)
+    }
+
+    fn pins(&self) -> &'static [plakous_tools::PromptPin] {
+        self.0.pins()
+    }
+}
+
 /// The four coding packs over process-local plan state and a POSIX shell
 /// process service: the default composition for a session that supplies no
 /// plan-state port of its own.
@@ -158,6 +187,20 @@ pub trait CodingPresentationExt {
         omit_exposed: &[&str],
     ) -> Result<ToolProjectionMap, ToolRuntimeError>;
 
+    /// Reconstructs the preceding Direct aliases for exact admission.
+    ///
+    /// # Errors
+    /// Same fail-closed cases as the current Direct projection.
+    #[doc(hidden)]
+    fn preceding_projection(
+        self,
+        job_config: plakous_tools::JobConfig,
+        registry: FrozenToolRegistry,
+        target: ProviderModelProjectionIdentityV2,
+        extensions: &[ToolName],
+        omit_exposed: &[&str],
+    ) -> Result<ToolProjectionMap, ToolRuntimeError>;
+
     /// The extension list a Direct `projection` of this vocabulary was
     /// compiled with: every entry that is not the core entry of its name.
     ///
@@ -174,7 +217,7 @@ pub trait CodingPresentationExt {
         projection: &ToolProjectionMap,
     ) -> Result<Vec<ToolName>, ToolRuntimeError>;
 
-    /// Nested projection whose exposed names, schemas, and lowerings match Direct.
+    /// Nested projection with the version-one alias schemas and lowerings.
     ///
     /// `ordered_exposed_names` is the exact nested catalog (core Direct names
     /// plus extensions). Members that are not Direct core names are compiled as
@@ -243,16 +286,25 @@ impl CodingPresentationExt for CodingPresentation {
             target.clone(),
             extra_nested,
         )?;
-        if omit_exposed.is_empty() {
-            return Ok(map);
-        }
-        let entries = map
-            .entries()
-            .iter()
-            .filter(|entry| !omit_exposed.contains(&entry.exposed_name().as_str()))
-            .cloned()
+        omit_projection(map, registry, target, omit_exposed)
+    }
+
+    fn preceding_projection(
+        self,
+        job_config: plakous_tools::JobConfig,
+        registry: FrozenToolRegistry,
+        target: ProviderModelProjectionIdentityV2,
+        extensions: &[ToolName],
+        omit_exposed: &[&str],
+    ) -> Result<ToolProjectionMap, ToolRuntimeError> {
+        let mut packs = standard_coding_menus(job_config)
+            .into_iter()
+            .map(|pack| Arc::new(CellMenu(pack)) as Arc<dyn ToolPack>)
             .collect::<Vec<_>>();
-        plakous_tools::internal::projection_map(registry, target, entries)
+        packs.push(Arc::new(PassthroughPack::new(extensions.iter().cloned())));
+        let map =
+            compile_over(&packs, self, registry.clone(), target.clone(), None)?.into_projection();
+        omit_projection(map, registry, target, omit_exposed)
     }
 
     fn projection_extensions(
@@ -312,12 +364,8 @@ impl CodingPresentationExt for CodingPresentation {
                 extras.push(name.clone());
             }
         }
-        let direct = self.projection_map_with_extensions(
-            job_config,
-            registry.clone(),
-            target.clone(),
-            &extras,
-        )?;
+        let direct =
+            self.preceding_projection(job_config, registry.clone(), target.clone(), &extras, &[])?;
         let mut seen = BTreeSet::new();
         let mut selected = Vec::with_capacity(ordered_exposed_names.len());
         for name in ordered_exposed_names {
@@ -351,6 +399,24 @@ impl CodingPresentationExt for CodingPresentation {
         }
         plakous_tools::internal::projection_map(registry, target, selected)
     }
+}
+
+fn omit_projection(
+    map: ToolProjectionMap,
+    registry: FrozenToolRegistry,
+    target: ProviderModelProjectionIdentityV2,
+    omit: &[&str],
+) -> Result<ToolProjectionMap, ToolRuntimeError> {
+    if omit.is_empty() {
+        return Ok(map);
+    }
+    let entries = map
+        .entries()
+        .iter()
+        .filter(|entry| !omit.contains(&entry.exposed_name().as_str()))
+        .cloned()
+        .collect::<Vec<_>>();
+    plakous_tools::internal::projection_map(registry, target, entries)
 }
 
 /// The names of `projection`'s entries that are not `core`'s entry of the

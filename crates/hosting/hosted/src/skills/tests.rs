@@ -71,13 +71,18 @@ fn the_skill_tool_description_matches_its_pin() {
 }
 
 #[test]
-fn every_node_registers_skill_while_skills_are_on_and_only_claude_presents_it() {
+fn every_enabled_node_registers_skill_but_only_claude_with_a_listing_presents_it() {
     let fixture = Fixture::new();
     let claude = fixture.discover(true, None);
     let registration = claude.tool_registration().unwrap().unwrap();
     assert_eq!(registration.name().as_str(), "Skill");
     assert!(registration.is_nested_eligible());
     assert!(claude.listing_source().unwrap().is_none());
+    assert!(!claude.presented());
+
+    fixture.skill(&fixture.project(), "deploy", DEPLOY);
+    let claude = fixture.discover(true, None);
+    assert!(claude.listing_source().unwrap().is_some());
     assert!(claude.presented());
     for presentation in [
         SkillsPresentation::Codex,

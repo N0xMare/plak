@@ -1079,22 +1079,46 @@ impl ToolPack for SearchToolPack {
     }
 
     fn menu(&self, presentation: CodingPresentation) -> Result<Vec<MenuEntry>, ToolRuntimeError> {
-        let search = tool_name(
-            SEARCH_REPOSITORY_CAPABILITY_NAME,
-            "canonical coding capability name is invalid",
-        )?;
-        Ok(match presentation {
-            // Codex has no search tool; Claude and pi search through the shell.
-            CodingPresentation::Codex | CodingPresentation::Claude | CodingPresentation::Pi => {
-                Vec::new()
-            }
-            CodingPresentation::Grok => vec![
-                MenuEntry::new(
-                    "grep",
-                    vec![MenuBinding::by_effect(search.clone())],
-                    MenuShape::Structured {
-                        description: Arc::from(PLAKOUS_GROK_GREP_DESCRIPTION),
-                        schema: object_schema(
+        search_menu(presentation, false)
+    }
+
+    fn cell_menu(
+        &self,
+        presentation: CodingPresentation,
+    ) -> Result<Vec<MenuEntry>, ToolRuntimeError> {
+        search_menu(presentation, true)
+    }
+
+    fn pins(&self) -> &'static [PromptPin] {
+        SEARCH_PROMPT_PINS
+    }
+}
+
+fn search_menu(
+    presentation: CodingPresentation,
+    cell: bool,
+) -> Result<Vec<MenuEntry>, ToolRuntimeError> {
+    let search = tool_name(
+        SEARCH_REPOSITORY_CAPABILITY_NAME,
+        "canonical coding capability name is invalid",
+    )?;
+    Ok(match presentation {
+        // Codex has no search tool; Claude and pi search through the shell.
+        CodingPresentation::Codex | CodingPresentation::Claude | CodingPresentation::Pi => {
+            Vec::new()
+        }
+        CodingPresentation::Grok => vec![
+            MenuEntry::new(
+                "grep",
+                vec![MenuBinding::by_effect(search.clone())],
+                MenuShape::Structured {
+                    description: Arc::from(if cell {
+                        text::CELL_PLAKOUS_GROK_GREP_DESCRIPTION
+                    } else {
+                        PLAKOUS_GROK_GREP_DESCRIPTION
+                    }),
+                    schema: {
+                        let mut schema = object_schema(
                             json!({
                                 "pattern": {"type": "string"},
                                 "path": {"type": "string"},
@@ -1104,35 +1128,38 @@ impl ToolPack for SearchToolPack {
                                 "-C": {"type": "integer"},
                                 "-i": {"type": "boolean"},
                                 "type": {"type": "string"},
-                                "head_limit": {"type": "integer", "maximum": 4096},
-                                "multiline": {"type": "boolean"}
+                                "head_limit": {"type": "integer", "maximum": 4096}
                             }),
                             &["pattern"],
-                        ),
+                        );
+                        if cell {
+                            schema["properties"]["multiline"] = json!({"type": "boolean"});
+                        }
+                        schema
                     },
-                    ToolProjectionLoweringV2::GrokGrep,
-                ),
-                MenuEntry::new(
-                    "list_dir",
-                    vec![MenuBinding::by_effect(search)],
-                    MenuShape::Structured {
-                        description: Arc::from(PLAKOUS_GROK_LIST_DIR_DESCRIPTION),
-                        schema: object_schema(
-                            json!({
-                                "target_directory": {"type": "string"}
-                            }),
-                            &["target_directory"],
-                        ),
-                    },
-                    ToolProjectionLoweringV2::GrokListDir,
-                ),
-            ],
-        })
-    }
-
-    fn pins(&self) -> &'static [PromptPin] {
-        SEARCH_PROMPT_PINS
-    }
+                },
+                ToolProjectionLoweringV2::GrokGrep,
+            ),
+            MenuEntry::new(
+                "list_dir",
+                vec![MenuBinding::by_effect(search)],
+                MenuShape::Structured {
+                    description: Arc::from(if cell {
+                        text::CELL_PLAKOUS_GROK_LIST_DIR_DESCRIPTION
+                    } else {
+                        PLAKOUS_GROK_LIST_DIR_DESCRIPTION
+                    }),
+                    schema: object_schema(
+                        json!({
+                            "target_directory": {"type": "string"}
+                        }),
+                        &["target_directory"],
+                    ),
+                },
+                ToolProjectionLoweringV2::GrokListDir,
+            ),
+        ],
+    })
 }
 
 /// Every model-visible string the search pack owns.
@@ -1145,11 +1172,11 @@ static SEARCH_PROMPT_PINS: &[PromptPin] = &[
     PromptPin::new(
         "search.grok.grep",
         PLAKOUS_GROK_GREP_DESCRIPTION,
-        "878e1e504a9d4343966a4eb3c5ec12b45ebf846e74f9d27ef050dfcd1a5823f6",
+        "6a3f1059486a13db2957e9be611a0fa79fdba7ca9f33baf26f169ff7fe64bda7",
     ),
     PromptPin::new(
         "search.grok.list_dir",
         PLAKOUS_GROK_LIST_DIR_DESCRIPTION,
-        "cd94b4cbdcb325d712a1604e11140570e86b46e14c340698412690890ec6d773",
+        "a742b61debc2a5c82fa98a7f5fbe936386fcb60b26e8780d8e9258be2769384a",
     ),
 ];

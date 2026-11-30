@@ -787,6 +787,7 @@ fn coding_presentation_catalogs_are_exact_menus() -> Result<(), TestError> {
     assert!(grok_grep_schema["properties"].get("glob").is_some());
     assert!(grok_grep_schema["properties"].get("-i").is_some());
     assert!(grok_grep_schema["properties"].get("head_limit").is_some());
+    assert!(grok_grep_schema["properties"].get("multiline").is_none());
     assert!(
         grok_grep_schema["properties"]
             .get("case_sensitive")
@@ -816,6 +817,16 @@ fn coding_presentation_catalogs_are_exact_menus() -> Result<(), TestError> {
     assert_eq!(grok_grep_args["case_sensitive"], false);
     assert_eq!(grok_grep_args["head_limit"].as_f64(), Some(3.0));
     assert_eq!(grok_grep_args["use_regex"], true);
+    for args in [
+        r#"{"pattern":"exact"}"#,
+        r#"{"pattern":"exact","-i":false}"#,
+    ] {
+        let call = grok.prepare(request("grep", args)?)?;
+        assert_eq!(
+            call.invocation().arguments().value()["case_sensitive"],
+            true
+        );
+    }
     assert_eq!(
         claude_view
             .definitions()

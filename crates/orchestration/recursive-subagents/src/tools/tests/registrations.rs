@@ -146,7 +146,7 @@ fn spawn_tool_description_includes_template_cards_not_accounts() {
     let description = registry.definition(&name).unwrap().description();
     assert!(description.contains("Spawn a child from a template"));
     // The child starts at spawn; the card must not send the root to mail.
-    assert!(description.contains("Do not call send_agent_message to start it"));
+    assert!(description.contains("The child starts from prompt, not mail"));
     assert!(description.contains("output_json"));
     assert!(description.contains("- review:"));
     assert!(description.contains("tier ≤ read_only"));

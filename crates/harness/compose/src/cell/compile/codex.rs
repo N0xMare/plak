@@ -16,7 +16,7 @@ pub(super) fn nested_projection(
     include_extensions: bool,
     extra_nested: &[&str],
 ) -> Result<ToolProjectionMap, ToolRuntimeError> {
-    let process = ProcessToolProjectionKind::CodexUnifiedExec.projection_map(
+    let process = ProcessToolProjectionKind::CodexUnifiedExec.cell_projection_map(
         job_config,
         registry.clone(),
         target.clone(),

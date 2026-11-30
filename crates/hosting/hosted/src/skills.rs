@@ -121,6 +121,7 @@ pub(crate) struct NodeSkills {
     presentation: SkillsPresentation,
     on: bool,
     new_construction: bool,
+    cell_menu: bool,
     discovery: Arc<SkillDiscovery>,
     /// Where the skill files are read, at discovery and at every `Skill` load.
     reader: Arc<dyn InstructionSourceReader>,
@@ -171,6 +172,7 @@ impl NodeSkills {
                 presentation,
                 on,
                 new_construction: true,
+                cell_menu: false,
                 discovery: Arc::new(if on {
                     discover_skills(reader.as_ref(), workspace_root, &roots).map_err(unreadable)?
                 } else {
@@ -200,16 +202,27 @@ impl NodeSkills {
             presentation,
             on: frozen.on,
             new_construction: false,
+            cell_menu: false,
             discovery: Arc::new(discovery),
             reader,
             runner: runner.cloned(),
         })
     }
 
-    /// Whether `Skill` is presented: the node's skills are on and it speaks
-    /// Claude vocabulary.
+    /// Version-one cells reconstruct the names of their nested tools.
+    pub(crate) fn with_cell_menu(mut self, cell_menu: bool) -> Self {
+        self.cell_menu = cell_menu;
+        self
+    }
+
+    /// Fresh Direct Claude menus expose `Skill` only with a named skill.
+    /// Exact Direct reopen uses the frozen projection.
     pub(crate) fn presented(&self) -> bool {
-        self.on && self.presentation == SkillsPresentation::Claude
+        self.on
+            && self.presentation == SkillsPresentation::Claude
+            && (self.cell_menu
+                || !self.new_construction
+                || !self.discovery.listed_skills(self.presentation).is_empty())
     }
 
     /// Canonical user roots that existed as directories when the tools were

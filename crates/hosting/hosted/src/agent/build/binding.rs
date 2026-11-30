@@ -386,11 +386,14 @@ pub(crate) async fn api_session_runtime_binding_with_owner(
     }
     .with_frozen_presentation(parent.state_roots.frozen_presentation())
     .with_plan(&tool_plan)?
-    .with_skills(&node_skills(
-        &parent.state_roots,
-        &parent.workspace_root,
-        api_skills_presentation(&parent.target, parent.composition),
-    )?)?;
+    .with_skills(
+        &node_skills(
+            &parent.state_roots,
+            &parent.workspace_root,
+            api_skills_presentation(&parent.target, parent.composition),
+        )?
+        .with_cell_menu(parent.composition.runtime().is_some()),
+    )?;
     install_occupancy_fence(&parent.cwd, parent.state_roots.runner_services())?;
     match &parent.target {
         crate::binding::ApiTarget::OpenRouter { wire, .. } => {
@@ -701,7 +704,7 @@ pub(in crate::agent) async fn coding_session_runtime_binding_for(
         &workspace_root,
         provider,
         product_sdk,
-    )?)?;
+    )?.with_cell_menu(product_javascript || product_python))?;
     install_occupancy_fence(&cwd, state_roots.runner_services())?;
     product_extensions.connect_retrieval(resolved.retrieval_port())?;
     product_extensions.connect_image_gen(resolved.image_gen_port())?;

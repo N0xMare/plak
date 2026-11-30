@@ -56,6 +56,37 @@
           "candidate_id"
         ],
         "type": "object"
+      },
+      "d28aa231b68ca29afbaa3ac0931c8c74c9b6ad8b221a73e92d0b75529ee3b0e5": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "accept_conflicts": {
+            "description": "Explicitly accept text conflict markers into your checkout. Required for a conflict candidate or an unresolved resolver.",
+            "type": "boolean"
+          },
+          "candidate_id": {
+            "type": "string"
+          },
+          "evidence": {
+            "description": "Review attempt ids recorded with the adoption.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "expected_target": {
+            "description": "Snapshot of your copy the adoption must land on.",
+            "type": "string"
+          },
+          "revert": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "candidate_id"
+        ],
+        "type": "object"
       }
     },
     "binding_identity": "945c3ee39b5402e96fd1086886fb1c7666c6ce19eea7745742269a0a9ade4606",
@@ -201,6 +232,52 @@
   },
   "plak.topology.send_agent_message.executor.v1/186005c0617dc1d2130af414b85ae9caf155afba562285da44b5c8119dfbc15d": {
     "accepted": {
+      "73fe257f220153bdd898d5c2f39af07ee73eebc43728c1037ffc3a09a9eb880f": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "acknowledge_recovery": {
+            "type": "string"
+          },
+          "agent_id": {
+            "type": "string"
+          },
+          "in_reply_to": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "output_schema_json": {
+            "type": "string"
+          },
+          "priority": {
+            "enum": [
+              "deferred",
+              "urgent"
+            ],
+            "type": "string"
+          },
+          "purpose": {
+            "enum": [
+              "coordinate",
+              "finding",
+              "question",
+              "reply",
+              "followup"
+            ],
+            "type": "string"
+          },
+          "refresh": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "agent_id",
+          "message"
+        ],
+        "type": "object"
+      },
       "cb460ef3078963b391ef02e3caf5130b31f3b12d6fe60aa97c328560fedc59df": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
@@ -300,6 +377,49 @@
           "message"
         ],
         "type": "object"
+      },
+      "dc997b10738ee8b1e6329a47649ec7f8673725924a1d1ebc95ae8bd1554ea4a7": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "agent_id": {
+            "type": "string"
+          },
+          "in_reply_to": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "output_schema_json": {
+            "type": "string"
+          },
+          "priority": {
+            "enum": [
+              "deferred",
+              "urgent"
+            ],
+            "type": "string"
+          },
+          "purpose": {
+            "enum": [
+              "coordinate",
+              "finding",
+              "question",
+              "reply",
+              "followup"
+            ],
+            "type": "string"
+          },
+          "refresh": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "agent_id",
+          "message"
+        ],
+        "type": "object"
       }
     },
     "binding_identity": "186005c0617dc1d2130af414b85ae9caf155afba562285da44b5c8119dfbc15d",
@@ -307,6 +427,69 @@
   },
   "plak.topology.spawn_agent.executor.v1/e9a139c5d043db73ce4859b9bbec3e39e56e6273f9d47cda44140674c7e1a20c": {
     "accepted": {
+      "a8b85776799fe08a5fbbfe799a4dde184440030d65c3536957c4f334969d6817": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "description": "Short label for the attempt; does not select bind.",
+            "type": "string"
+          },
+          "inputs": {
+            "description": "One candidate id, from a finished child's wait or list row, to start this child's copy from instead of your current state. Requires workspace=fork: inherit has no copy of its own.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
+          "output_schema_json": {
+            "description": "JSON string holding the child's submit_result object schema. Property types are object, array, string, number, integer, or boolean; no $ref and no combinators.",
+            "type": "string"
+          },
+          "prompt": {
+            "description": "Task brief for the child agent.",
+            "type": "string"
+          },
+          "request_key": {
+            "description": "Your own key for this spawn. A repeat with the same key and the same brief returns the same child instead of spawning a second one; the same key on a different brief is refused request_key_conflict.",
+            "type": "string"
+          },
+          "runner": {
+            "type": "string"
+          },
+          "template": {
+            "description": "Template to spawn, from the cards below.",
+            "enum": [
+              "implementer",
+              "reviewer"
+            ],
+            "type": "string"
+          },
+          "tier": {
+            "enum": [
+              "read_only",
+              "execute",
+              "mutate"
+            ],
+            "type": "string"
+          },
+          "workspace": {
+            "enum": [
+              "inherit",
+              "fork"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "template",
+          "prompt",
+          "output_schema_json",
+          "tier"
+        ],
+        "type": "object"
+      },
       "ae8f6e2101f8e9633f6aad85359c13bedbfc989585f2126d861ec6628d35fd98": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
@@ -525,6 +708,25 @@
           },
           "timeout_ms": {
             "description": "Omit for 300000. Capped at 3600000.",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "e83d35f24276665aaa11176bd2b28dd421a2ce051e258303f896f076ba6f3ba5": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "agent_ids": {
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "timeout_ms": {
             "minimum": 1,
             "type": "integer"
           }

@@ -1,9 +1,7 @@
 //! The skill listing in each family's own wording.
 //!
-//! - Codex: the host-filesystem `<skills_instructions>` catalog Codex CLI
-//!   sends, with its roots table and how-to, vendored under Apache-2.0
-//!   (`vendor/codex-prompt/skills`, see its `PROVENANCE.md`). Codex reads a
-//!   skill through its shell, as Codex CLI does.
+//! - Codex: the `<skills_instructions>` catalog with aliased roots and
+//!   a short host-filesystem how-to. Codex reads skills through its shell.
 //! - Claude: Claude Code's listing sentence for its `Skill` tool.
 //! - Grok: grok-build's listing with each skill's absolute path, read with
 //!   `read_file`.
@@ -16,10 +14,7 @@ use std::path::PathBuf;
 
 use super::{MAX_SKILL_LISTING_BYTES, Skill};
 
-pub(super) const CODEX_INTRO: &str =
-    include_str!("../../vendor/codex-prompt/skills/intro-host-aliases.txt");
-const CODEX_HOW_TO: &str =
-    include_str!("../../vendor/codex-prompt/skills/how-to-use-host-aliases.txt");
+const CODEX_HOW_TO: &str = "Use every skill the user names and every skill that clearly applies on this turn, choosing the smallest set that covers the request. Announce the skills and their order. Do not carry them across turns unless re-mentioned. Expand rN via the roots table and read the entire SKILL.md yourself before acting; page to EOF if needed. Resolve relative paths from that skill's directory. Open only relevant references as directed, read required instructions yourself, and reuse provided scripts, templates and assets. If a named skill is missing, blocked, or unclear, say so and use the best fallback.";
 const CLAUDE_HEADER: &str = "The following skills are available for use with the Skill tool:";
 const GROK_HEADER: &str = "The following skills are available for use:";
 const GROK_READ: &str = "Read a skill's SKILL.md with read_file at its absolute path before following it; read_file also reads the other files in a listed skill's directory.";
@@ -78,8 +73,7 @@ pub(super) fn render_skills_listing(
     let listed = &skills[..entries.len()];
     Some(match presentation {
         SkillsPresentation::Codex => {
-            let mut text =
-                format!("<skills_instructions>\n## Skills\n{CODEX_INTRO}\n### Skill roots\n");
+            let mut text = String::from("<skills_instructions>\n## Skills\n### Skill roots\n");
             for (index, root) in roots.iter().enumerate() {
                 if listed.iter().any(|skill| skill.root() == root) {
                     let _ = writeln!(text, "- `r{index}` = `{}`", root.display());
@@ -211,14 +205,9 @@ fn escape_xml(text: &str) -> String {
 #[cfg(test)]
 pub(crate) const SKILLS_PROMPT_PINS: &[plakous_tools::PromptPin] = &[
     plakous_tools::PromptPin::new(
-        "plak.skills.codex.intro.v1",
-        CODEX_INTRO,
-        "76f14bd0018d03a0b25728d96451d5956cf95652cc9b6c8fde0d93f55a32c89d",
-    ),
-    plakous_tools::PromptPin::new(
         "plak.skills.codex.how-to.v1",
         CODEX_HOW_TO,
-        "5ce6d8ff23ccc49a791c92995741f0e21daf82e62779485b3008f7f78ff4f29b",
+        "0e537e72c68809cb5044c0d175c87bf6a68260d88f68dd852157d6b5d93eeaa2",
     ),
     plakous_tools::PromptPin::new(
         "plak.skills.claude.header.v1",

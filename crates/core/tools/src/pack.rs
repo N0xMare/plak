@@ -414,6 +414,17 @@ pub trait ToolPack: Send + Sync {
     /// Returns an invariant error when a declared entry is not valid.
     fn menu(&self, presentation: CodingPresentation) -> Result<Vec<MenuEntry>, ToolRuntimeError>;
 
+    /// The menu used to reconstruct a version-one cell's nested descriptor.
+    ///
+    /// # Errors
+    /// Returns an invariant error when a declared entry is not valid.
+    fn cell_menu(
+        &self,
+        presentation: CodingPresentation,
+    ) -> Result<Vec<MenuEntry>, ToolRuntimeError> {
+        self.menu(presentation)
+    }
+
     /// Fails closed when the frozen registry does not carry this pack's exact
     /// durable identities.
     ///

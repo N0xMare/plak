@@ -41,12 +41,10 @@ pub(super) fn schema(kind: TopologyKind, spawnable_templates: &[String]) -> Valu
                 },
                 "workspace": {
                     "type": "string",
-                    "enum": ["inherit", "fork"],
-                    "description": "Omit or inherit to share your checkout. fork mints an isolated copy."
+                    "enum": ["inherit", "fork"]
                 },
                 "runner": {
-                    "type": "string",
-                    "description": "Paired runner name; local uses your runner. Omit for the template default, otherwise your runner."
+                    "type": "string"
                 },
                 "inputs": {
                     "type": "array",
@@ -64,29 +62,24 @@ pub(super) fn schema(kind: TopologyKind, spawnable_templates: &[String]) -> Valu
         TopologyKind::Send => object_schema(
             json!({
                 "acknowledge_recovery": {
-                    "type": "string",
-                    "description": "Followup only, from the direct parent: the child's current attempt_id. Explicitly acknowledge that a tool may have changed this workspace. The host settles recovery without replaying uncertain work before starting a fresh attempt; ownership/effect-evidence refusals still block it."
+                    "type": "string"
                 },
-                "refresh": { "type": "boolean", "description": "Followup only; merge the parent's current state into a live-fork copy when clean. False keeps its base." },
+                "refresh": { "type": "boolean" },
                 "agent_id": { "type": "string" },
                 "message": { "type": "string" },
                 "purpose": {
                     "type": "string",
-                    "enum": ["coordinate", "finding", "question", "reply", "followup"],
-                    "description": "Omit for coordinate. Use reply only with in_reply_to set to an existing message_id. Finished children are revivable until retired. Use followup to re-task one on a new attempt; a running child takes priority=urgent instead."
+                    "enum": ["coordinate", "finding", "question", "reply", "followup"]
                 },
                 "priority": {
                     "type": "string",
-                    "enum": ["deferred", "urgent"],
-                    "description": "Omit for urgent from a parent to its running child; deferred otherwise."
+                    "enum": ["deferred", "urgent"]
                 },
                 "in_reply_to": {
-                    "type": "string",
-                    "description": "Omit on the first message to a child. Required only when purpose is reply."
+                    "type": "string"
                 },
                 "output_schema_json": {
-                    "type": "string",
-                    "description": "Optional, and only with purpose=followup: a new result schema for the new attempt. Omit to keep the schema the child already has."
+                    "type": "string"
                 }
             }),
             &["agent_id", "message"],
@@ -104,13 +97,11 @@ pub(super) fn schema(kind: TopologyKind, spawnable_templates: &[String]) -> Valu
                 "agent_ids": {
                     "type": "array",
                     "items": { "type": "string" },
-                    "minItems": 1,
-                    "description": "Child ids to watch; omit for the children that have not reported yet. Returns when any of them settles, with a row per watched id."
+                    "minItems": 1
                 },
                 "timeout_ms": {
                     "type": "integer",
-                    "minimum": 1,
-                    "description": "Omit for 300000. Capped at 3600000."
+                    "minimum": 1
                 }
             }),
             &[],
@@ -134,7 +125,7 @@ pub(super) fn schema(kind: TopologyKind, spawnable_templates: &[String]) -> Valu
         ),
         TopologyKind::Adopt => object_schema(
             json!({
-                "revert": { "type": "boolean", "description": "Undo this adoption's delta, preserving later edits." },
+                "revert": { "type": "boolean" },
                 "candidate_id": { "type": "string" },
                 "accept_conflicts": {
                     "type": "boolean",
@@ -142,7 +133,7 @@ pub(super) fn schema(kind: TopologyKind, spawnable_templates: &[String]) -> Valu
                 },
                 "expected_target": {
                     "type": "string",
-                    "description": "Snapshot of your copy the adoption must land on; a moved copy is refused target_changed."
+                    "description": "Snapshot of your copy the adoption must land on."
                 },
                 "evidence": {
                     "type": "array",

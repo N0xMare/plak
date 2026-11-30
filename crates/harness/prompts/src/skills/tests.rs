@@ -370,12 +370,12 @@ fn each_family_gets_its_native_listing() {
 
     let codex = render(SkillsPresentation::Codex);
     assert!(codex.starts_with(&format!(
-        "<skills_instructions>\n## Skills\n{}\n### Skill roots\n- `r0` = `{}`\n- `r1` = `{}`\n### Available skills\n- deploy: Ship <it> & check. (file: r0/deploy/SKILL.md)\n- commit: Write commits. (file: r1/commit/SKILL.md)\n### How to use skills\n- Discovery:",
-        listing::CODEX_INTRO,
+        "<skills_instructions>\n## Skills\n### Skill roots\n- `r0` = `{}`\n- `r1` = `{}`\n### Available skills\n- deploy: Ship <it> & check. (file: r0/deploy/SKILL.md)\n- commit: Write commits. (file: r1/commit/SKILL.md)\n### How to use skills\n",
         project.display(),
         user.display()
     )));
-    assert!(codex.ends_with("pick the next-best approach, and continue.\n</skills_instructions>"));
+    assert!(codex.contains("read the entire SKILL.md yourself before acting"));
+    assert!(codex.ends_with("\n</skills_instructions>"));
 
     assert_eq!(
         render(SkillsPresentation::Claude),

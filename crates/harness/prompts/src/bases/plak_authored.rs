@@ -9,10 +9,8 @@
 //! the authorization the user gave, editing constraints, and care around
 //! destructive commands.
 //!
-//! It is deliberately the same shape and roughly the same size as the kept
-//! Codex sections, so a footprint measured on one family means the same thing
-//! on another. Tool names are never mentioned: those come from each family's
-//! tool-naming base and from the tool descriptions themselves.
+//! The identity tail owns the common scope and effect rules. Tool names come
+//! from each family's tool-naming base and from tool descriptions.
 
 /// The conduct block the Claude and Grok parity bases carry.
 pub const PLAK_AUTHORED_CONDUCT: &str = "\
@@ -67,14 +65,7 @@ changes sit in a file you are editing, read them and work with them.
 - If files change under you while you are working and you did not change \
 them, stop and ask how to proceed.
 
-## Destructive actions
-- Anything that discards work or rewrites shared history needs an explicit \
-ask: resetting hard, checking out over local changes, force-pushing, \
-rewriting history, deleting broadly, dropping data.
-- Prefer the non-interactive form of a command. An interactive prompt you \
-cannot answer is a hung turn, not a decision.
-- After a mutating command fails in a way you cannot read, inspect the state \
-it left before you run anything else against it.";
+Prefer non-interactive commands: a prompt you cannot answer hangs the turn.";
 
 #[cfg(test)]
 mod tests {
@@ -88,14 +79,12 @@ mod tests {
             "## Answer discipline",
             "## Autonomy inside the authorization you were given",
             "## Editing constraints",
-            "## Destructive actions",
         ] {
             assert!(PLAK_AUTHORED_CONDUCT.contains(heading), "{heading}");
         }
         assert!(PLAK_AUTHORED_CONDUCT.contains("The user does not see tool output."));
         assert!(PLAK_AUTHORED_CONDUCT.contains("Carry the assignment to the end of the turn"));
         assert!(PLAK_AUTHORED_CONDUCT.contains("Default to ASCII in files you write."));
-        assert!(PLAK_AUTHORED_CONDUCT.contains("needs an explicit ask"));
     }
 
     /// Nothing of a closed vendor prompt is reproduced, and no tool is named:

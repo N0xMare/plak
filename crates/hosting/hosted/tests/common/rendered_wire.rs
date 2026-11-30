@@ -991,39 +991,39 @@ pub(crate) mod suite {
     const COMPACTION_WIRE_PINS: &[(&str, &str)] = &[
         (
             "codex.direct.root",
-            "09373968d46182265d9297d2ebe856a8b059ce5a113fba962fd24d864ec7352e",
+            "3c3a697bc209299489d84f3ca641dfcf367f4144165964b675ae26991c688913",
         ),
         (
             "grok.direct.root",
-            "1d07a29008157a89682e13825a630d4ad5c7c57676bf8b3cad1aaba5d0472516",
+            "242987a128adc280ae41a07aac31a6f0bd8464505d2726fd653942d28c781550",
         ),
         (
             "claude.direct.root",
-            "89006303425e31e4f3b9e25285f522abf09aed95f394675971fec30ca14184e7",
+            "b63d9a964b15c0a494e0cbb194fc2ff0acb84954987264a1734179f5fd0cac2e",
         ),
         (
             "openrouter-chat.direct.root",
-            "e44b35c9af7f47817f710af13cc48454b33aee4d814aa42a9a9d31189f5b502c",
+            "61249eac191596cbb5d9bdd789dd23fc9df823a4dae3fb9df752798e09b4906c",
         ),
         (
             "openrouter-responses.direct.root",
-            "d25a852177301605f862e541f1017e4e7dd354d71f2af25fd9fe3f6e4d8d3d3b",
+            "ff9463ff68ee5dddfbc8186890209dd663c1f4df088b7e55919e4eb89b51ee53",
         ),
         (
             "openrouter-messages.direct.root",
-            "154c0a78ae7d78bd17a7bcceadc1f31b572e38aa35cccae724922d3a9cae0b7f",
+            "585a449864320a79dd56cec5300b32f40ed92019a10a4e59103cb8bc7482d143",
         ),
         (
             "openai-api.direct.root.single-agent",
-            "0c52d7320232a3543c5535552769c417cc175152f00ce9375af5f21c98124d9a",
+            "64405791bc602a32607435500b376bd0ab0a97b42b5b0b16d5a6043abc158342",
         ),
         (
             "xai-api.direct.root.single-agent",
-            "e7e0b74a91aa42a81905409e3a15cc5d4f4340ffd7bf4f5d995537b9b76de4ce",
+            "5f0714d7505dd3991b0fb2c385789382d6f1e57e63cd8353fb6c4a231a55d5f4",
         ),
         (
             "anthropic-api.direct.root.single-agent",
-            "ff5d01897540ec01cbc597b142c1305bed9bdd3084b8208c928369aea83109e6",
+            "48407b5ba8b3a80782278e553feb6c6816ff64a2ad8bb0aa1f222ced2296c00d",
         ),
     ];
 

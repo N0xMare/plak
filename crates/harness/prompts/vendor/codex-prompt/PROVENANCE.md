@@ -166,4 +166,5 @@ and `fragments::AvailableSkillsInstructions` at that revision:
 `` - `rN` = `<root>` `` line per root, `### Available skills` with
 `- <name>: <description> (file: rN/<name>/SKILL.md)` lines, `### How to use
 skills` and the how-to. Plakous always uses the aliased form (one alias per
-skill root) rather than choosing it by cost.
+skill root) rather than choosing it by cost. These files are reference
+snapshots: fresh sessions use a compact how-to with the same alias format.

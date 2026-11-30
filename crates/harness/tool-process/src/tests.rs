@@ -809,11 +809,6 @@ fn exact_process_projection_schemas_are_v2_bound_goldens() -> Result<(), ToolRun
         codex[0].schema().document().value()["properties"]["yield_time_ms"]["type"],
         "number"
     );
-    assert!(
-        codex[0].schema().document().value()["properties"]
-            .get("sandbox_permissions")
-            .is_some()
-    );
     assert_eq!(
         codex[1].schema().document().value()["required"],
         json!(["session_id", "chars"])
@@ -849,15 +844,10 @@ fn exact_process_projection_schemas_are_v2_bound_goldens() -> Result<(), ToolRun
             .is_ok()
     );
     assert!(codex[0].schema().parse_instance(r"{}").is_ok());
-    assert!(
-        codex[0]
-            .schema()
-            .parse_instance(
-                r#"{"cmd":"true","sandbox_permissions":"require_escalated","justification":"ok","prefix_rule":["git","pull"]}"#
-            )
-            .is_ok()
-    );
     for invalid in [
+        r#"{"cmd":"true","sandbox_permissions":"use_default"}"#,
+        r#"{"cmd":"true","justification":"ok"}"#,
+        r#"{"cmd":"true","prefix_rule":["git","pull"]}"#,
         r#"{"cmd":"true","shell":"/bin/bash"}"#,
         r#"{"cmd":"true","unknown":1}"#,
     ] {

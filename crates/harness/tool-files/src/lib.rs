@@ -346,136 +346,14 @@ impl ToolPack for FilesToolPack {
     }
 
     fn menu(&self, presentation: CodingPresentation) -> Result<Vec<MenuEntry>, ToolRuntimeError> {
-        let read_file = tool_name(
-            READ_FILE_CAPABILITY_NAME,
-            "canonical coding capability name is invalid",
-        )?;
-        let apply_patch = tool_name(
-            APPLY_PATCH_CAPABILITY_NAME,
-            "canonical coding capability name is invalid",
-        )?;
-        Ok(match presentation {
-            CodingPresentation::Pi => pi_menu(&read_file, &apply_patch),
-            CodingPresentation::Codex => {
-                let view_image = tool_name(
-                    VIEW_IMAGE_CAPABILITY_NAME,
-                    "canonical coding capability name is invalid",
-                )?;
-                vec![
-                    codex_patch_envelope_entry()?,
-                    MenuEntry::new(
-                        "view_image",
-                        vec![MenuBinding::by_effect(view_image)],
-                        MenuShape::Structured {
-                            description: Arc::from(VIEW_IMAGE_DESCRIPTION),
-                            schema: visual::view_image_schema(),
-                        },
-                        ToolProjectionLoweringV2::CanonicalPassthrough,
-                    )
-                    .with_raising(ToolProjectionRaisingV2::ModelContentIdentityV1),
-                ]
-            }
-            CodingPresentation::Grok => vec![
-                MenuEntry::new(
-                    "read_file",
-                    vec![MenuBinding::by_effect(read_file)],
-                    MenuShape::Structured {
-                        description: Arc::from(PLAKOUS_GROK_READ_DESCRIPTION),
-                        schema: object_schema(
-                            json!({
-                                "target_file": {"type": "string"},
-                                "offset": {"type": "integer", "minimum": 1},
-                                "limit": {"type": "integer", "minimum": 1, "maximum": 2000}
-                            }),
-                            &["target_file"],
-                        ),
-                    },
-                    ToolProjectionLoweringV2::GrokReadFile,
-                ),
-                MenuEntry::new(
-                    "search_replace",
-                    vec![MenuBinding::by_effect(apply_patch.clone())],
-                    MenuShape::Structured {
-                        description: Arc::from(PLAKOUS_GROK_SEARCH_REPLACE_DESCRIPTION),
-                        schema: object_schema(
-                            json!({
-                                "file_path": {"type": "string"},
-                                "old_string": {"type": "string"},
-                                "new_string": {"type": "string"},
-                                "replace_all": {"type": "boolean"}
-                            }),
-                            &["file_path", "old_string", "new_string"],
-                        ),
-                    },
-                    ToolProjectionLoweringV2::GrokSearchReplace,
-                ),
-                MenuEntry::new(
-                    "write",
-                    vec![MenuBinding::by_effect(apply_patch)],
-                    MenuShape::Structured {
-                        description: Arc::from(PLAKOUS_GROK_WRITE_DESCRIPTION),
-                        schema: object_schema(
-                            json!({
-                                "file_path": {"type": "string"},
-                                "content": {"type": "string"}
-                            }),
-                            &["file_path", "content"],
-                        ),
-                    },
-                    ToolProjectionLoweringV2::GrokWrite,
-                ),
-            ],
-            CodingPresentation::Claude => vec![
-                MenuEntry::new(
-                    "Read",
-                    vec![MenuBinding::by_effect(read_file)],
-                    MenuShape::Structured {
-                        description: Arc::from(CLAUDE_READ_DESCRIPTION),
-                        schema: object_schema(
-                            json!({
-                                "file_path": {"type": "string"},
-                                "offset": {"type": "integer", "minimum": 1},
-                                "limit": {"type": "integer", "minimum": 1, "maximum": 2000}
-                            }),
-                            &["file_path"],
-                        ),
-                    },
-                    ToolProjectionLoweringV2::ClaudeReadFile,
-                ),
-                MenuEntry::new(
-                    "Edit",
-                    vec![MenuBinding::by_effect(apply_patch.clone())],
-                    MenuShape::Structured {
-                        description: Arc::from(CLAUDE_EDIT_DESCRIPTION),
-                        schema: object_schema(
-                            json!({
-                                "file_path": {"type": "string"},
-                                "old_string": {"type": "string"},
-                                "new_string": {"type": "string"},
-                                "replace_all": {"type": "boolean"}
-                            }),
-                            &["file_path", "old_string", "new_string"],
-                        ),
-                    },
-                    ToolProjectionLoweringV2::ClaudeEdit,
-                ),
-                MenuEntry::new(
-                    "Write",
-                    vec![MenuBinding::by_effect(apply_patch)],
-                    MenuShape::Structured {
-                        description: Arc::from(CLAUDE_WRITE_DESCRIPTION),
-                        schema: object_schema(
-                            json!({
-                                "file_path": {"type": "string"},
-                                "content": {"type": "string"}
-                            }),
-                            &["file_path", "content"],
-                        ),
-                    },
-                    ToolProjectionLoweringV2::ClaudeWrite,
-                ),
-            ],
-        })
+        files_menu(presentation, false)
+    }
+
+    fn cell_menu(
+        &self,
+        presentation: CodingPresentation,
+    ) -> Result<Vec<MenuEntry>, ToolRuntimeError> {
+        files_menu(presentation, true)
     }
 
     fn verify(
@@ -508,6 +386,150 @@ impl ToolPack for FilesToolPack {
     fn pins(&self) -> &'static [PromptPin] {
         FILES_PROMPT_PINS
     }
+}
+
+fn files_menu(
+    presentation: CodingPresentation,
+    cell: bool,
+) -> Result<Vec<MenuEntry>, ToolRuntimeError> {
+    let read_file = tool_name(
+        READ_FILE_CAPABILITY_NAME,
+        "canonical coding capability name is invalid",
+    )?;
+    let apply_patch = tool_name(
+        APPLY_PATCH_CAPABILITY_NAME,
+        "canonical coding capability name is invalid",
+    )?;
+    Ok(match presentation {
+        CodingPresentation::Pi => pi_menu(&read_file, &apply_patch),
+        CodingPresentation::Codex => {
+            let view_image = tool_name(
+                VIEW_IMAGE_CAPABILITY_NAME,
+                "canonical coding capability name is invalid",
+            )?;
+            vec![
+                codex_patch_envelope_entry()?,
+                MenuEntry::new(
+                    "view_image",
+                    vec![MenuBinding::by_effect(view_image)],
+                    MenuShape::Structured {
+                        description: Arc::from(VIEW_IMAGE_DESCRIPTION),
+                        schema: visual::view_image_schema(),
+                    },
+                    ToolProjectionLoweringV2::CanonicalPassthrough,
+                )
+                .with_raising(ToolProjectionRaisingV2::ModelContentIdentityV1),
+            ]
+        }
+        CodingPresentation::Grok => vec![
+            MenuEntry::new(
+                "read_file",
+                vec![MenuBinding::by_effect(read_file)],
+                MenuShape::Structured {
+                    description: Arc::from(PLAKOUS_GROK_READ_DESCRIPTION),
+                    schema: object_schema(
+                        json!({
+                            "target_file": {"type": "string"},
+                            "offset": {"type": "integer", "minimum": 1},
+                            "limit": {"type": "integer", "minimum": 1, "maximum": 2000}
+                        }),
+                        &["target_file"],
+                    ),
+                },
+                ToolProjectionLoweringV2::GrokReadFile,
+            ),
+            MenuEntry::new(
+                "search_replace",
+                vec![MenuBinding::by_effect(apply_patch.clone())],
+                MenuShape::Structured {
+                    description: Arc::from(if cell {
+                        text::CELL_PLAKOUS_GROK_SEARCH_REPLACE_DESCRIPTION
+                    } else {
+                        PLAKOUS_GROK_SEARCH_REPLACE_DESCRIPTION
+                    }),
+                    schema: object_schema(
+                        json!({
+                            "file_path": {"type": "string"},
+                            "old_string": {"type": "string"},
+                            "new_string": {"type": "string"},
+                            "replace_all": {"type": "boolean"}
+                        }),
+                        &["file_path", "old_string", "new_string"],
+                    ),
+                },
+                ToolProjectionLoweringV2::GrokSearchReplace,
+            ),
+            MenuEntry::new(
+                "write",
+                vec![MenuBinding::by_effect(apply_patch)],
+                MenuShape::Structured {
+                    description: Arc::from(if cell {
+                        text::CELL_PLAKOUS_GROK_WRITE_DESCRIPTION
+                    } else {
+                        PLAKOUS_GROK_WRITE_DESCRIPTION
+                    }),
+                    schema: object_schema(
+                        json!({
+                            "file_path": {"type": "string"},
+                            "content": {"type": "string"}
+                        }),
+                        &["file_path", "content"],
+                    ),
+                },
+                ToolProjectionLoweringV2::GrokWrite,
+            ),
+        ],
+        CodingPresentation::Claude => vec![
+            MenuEntry::new(
+                "Read",
+                vec![MenuBinding::by_effect(read_file)],
+                MenuShape::Structured {
+                    description: Arc::from(CLAUDE_READ_DESCRIPTION),
+                    schema: object_schema(
+                        json!({
+                            "file_path": {"type": "string"},
+                            "offset": {"type": "integer", "minimum": 1},
+                            "limit": {"type": "integer", "minimum": 1, "maximum": 2000}
+                        }),
+                        &["file_path"],
+                    ),
+                },
+                ToolProjectionLoweringV2::ClaudeReadFile,
+            ),
+            MenuEntry::new(
+                "Edit",
+                vec![MenuBinding::by_effect(apply_patch.clone())],
+                MenuShape::Structured {
+                    description: Arc::from(CLAUDE_EDIT_DESCRIPTION),
+                    schema: object_schema(
+                        json!({
+                            "file_path": {"type": "string"},
+                            "old_string": {"type": "string"},
+                            "new_string": {"type": "string"},
+                            "replace_all": {"type": "boolean"}
+                        }),
+                        &["file_path", "old_string", "new_string"],
+                    ),
+                },
+                ToolProjectionLoweringV2::ClaudeEdit,
+            ),
+            MenuEntry::new(
+                "Write",
+                vec![MenuBinding::by_effect(apply_patch)],
+                MenuShape::Structured {
+                    description: Arc::from(CLAUDE_WRITE_DESCRIPTION),
+                    schema: object_schema(
+                        json!({
+                            "file_path": {"type": "string"},
+                            "content": {"type": "string"}
+                        }),
+                        &["file_path", "content"],
+                    ),
+                },
+                ToolProjectionLoweringV2::ClaudeWrite,
+            ),
+        ],
+    })
 }
 
 /// Pi 1.1.0's `read`, `edit` and `write`, with pi's schemas and property
@@ -716,12 +738,12 @@ static FILES_PROMPT_PINS: &[PromptPin] = &[
     PromptPin::new(
         "files.grok.search_replace",
         PLAKOUS_GROK_SEARCH_REPLACE_DESCRIPTION,
-        "8b972d4f156e7265360579d25dd499b7ebbf4656b3a4515a5f71906a16e6457c",
+        "aa293968d3638940b983da41254afda3a22d55b45bde18ddb9b830ef615108f9",
     ),
     PromptPin::new(
         "files.grok.write",
         PLAKOUS_GROK_WRITE_DESCRIPTION,
-        "192f70146da8b70c667e19d42a79c35c20883db243864eaba3b5970ea3918c5d",
+        "616b98dd4ad306f8b88908f48dc552b73c849b1561bbf2941453325e312e1dc7",
     ),
     PromptPin::new(
         "files.pi.read",

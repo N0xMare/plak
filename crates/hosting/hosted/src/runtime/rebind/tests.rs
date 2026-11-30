@@ -1015,6 +1015,45 @@ fn an_exact_reopen_keeps_the_skill_tool_the_session_froze_in_both_directions() {
     }
 }
 
+#[test]
+fn an_empty_claude_catalog_freezes_the_fresh_or_predecessor_skill_menu() {
+    for predecessor_menu in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let executor = ApplicationExecutor::new().unwrap();
+        let (config, mut parent) = api_topology_root_parent(
+            root.path(),
+            None,
+            crate::binding::PlatformProvider::Anthropic,
+            "claude-sonnet-5",
+            crate::skills::SkillsSetting::new(true, None),
+            None,
+        );
+        if predecessor_menu {
+            // The old policy presented Skill from the on bit alone.
+            parent
+                .state_roots
+                .set_frozen_skills(Some(crate::skills::FrozenSkills {
+                    on: true,
+                    listing: None,
+                }));
+        }
+        let opened = executor
+            .block_on(crate::agent::build_api_root_coding_session(
+                parent,
+                "empty-skills-menu",
+                None,
+            ))
+            .unwrap()
+            .unwrap();
+        let (mut config, opened) = bind_api_topology_root(config, opened);
+        assert!(froze_skill_tool(&executor, &config));
+        let locator = opened.locator();
+        let reopened = reopen_exactly(&executor, &mut config, opened);
+        assert_eq!(reopened.locator(), locator);
+        executor.block_on(reopened.release()).unwrap().unwrap();
+    }
+}
+
 /// A rebind or switch successor inherits its source's skills on/off whatever
 /// tuple it moves to, so canonical tool authority never changes: Claude to
 /// `OpenAI` and back with skills on keeps `Skill` registered (presented only on

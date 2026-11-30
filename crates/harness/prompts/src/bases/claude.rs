@@ -43,7 +43,7 @@ mod tests {
         // model; the tool paragraph no longer opens with a third identity.
         assert!(!parity.contains("You are Codex"));
         assert!(!parity.contains("You are a precise and proficient coding agent"));
-        assert!(parity.contains("## Destructive actions"));
+        assert!(parity.contains("## Editing constraints"));
         assert!(parity.contains("search with grep, rg or find"));
         assert!(!parity.contains("Grep"));
         assert!(!parity.contains("full set"));

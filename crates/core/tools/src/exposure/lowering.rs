@@ -620,10 +620,10 @@ pub(super) fn lower_projection(
                     .filter(|value| !value.is_null())
                     .unwrap_or_else(|| Value::String(String::from("."))),
             );
-            let case_sensitive = arguments
+            let case_sensitive = !arguments
                 .get("-i")
                 .and_then(Value::as_bool)
-                .is_some_and(|insensitive| !insensitive);
+                .unwrap_or(false);
             search.insert("case_sensitive".to_owned(), Value::Bool(case_sensitive));
             search.insert("use_regex".to_owned(), Value::Bool(true));
             if let Some(glob) = arguments

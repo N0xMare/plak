@@ -153,6 +153,14 @@ impl ProcessToolProjectionKind {
         self,
         job_config: plakous_tools::JobConfig,
     ) -> Result<Vec<ProjectedProcessTool>, ToolRuntimeError> {
+        self.tools_with_cell_schema(job_config, false)
+    }
+
+    pub(crate) fn tools_with_cell_schema(
+        self,
+        job_config: plakous_tools::JobConfig,
+        cell: bool,
+    ) -> Result<Vec<ProjectedProcessTool>, ToolRuntimeError> {
         let shell = |description| text::bound_description(description, job_config, self, true);
         let bound = |description| text::bound_description(description, job_config, self, false);
         match self {
@@ -179,7 +187,11 @@ impl ProcessToolProjectionKind {
                 ProjectedProcessTool::new(
                     "exec_command",
                     &shell(PLAKOUS_CODEX_EXEC_COMMAND_DESCRIPTION),
-                    codex_exec_command_schema(job_config),
+                    if cell {
+                        codex_cell_exec_command_schema(job_config)
+                    } else {
+                        codex_exec_command_schema(job_config)
+                    },
                 )?,
                 ProjectedProcessTool::new(
                     "write_stdin",
@@ -191,7 +203,7 @@ impl ProcessToolProjectionKind {
                 ProjectedProcessTool::new(
                     "run_terminal_command",
                     &shell(PLAKOUS_GROK_RUN_TERMINAL_COMMAND_DESCRIPTION),
-                    grok::start_schema(),
+                    grok::start_schema(cell),
                 )?,
                 ProjectedProcessTool::new(
                     "get_command_or_subagent_output",
@@ -242,14 +254,56 @@ impl ProcessToolProjectionKind {
         registry: FrozenToolRegistry,
         target: ProviderModelProjectionIdentityV2,
     ) -> Result<ToolProjectionMap, ToolRuntimeError> {
+        self.project(job_config, registry, target, false)
+    }
+
+    /// Compiles process aliases for a version-one cell's nested catalog.
+    ///
+    /// # Errors
+    /// Rejects missing canonical registrations or an invalid catalog.
+    pub fn cell_projection_map(
+        self,
+        job_config: plakous_tools::JobConfig,
+        registry: FrozenToolRegistry,
+        target: ProviderModelProjectionIdentityV2,
+    ) -> Result<ToolProjectionMap, ToolRuntimeError> {
+        self.project(job_config, registry, target, true)
+    }
+
+    fn project(
+        self,
+        job_config: plakous_tools::JobConfig,
+        registry: FrozenToolRegistry,
+        target: ProviderModelProjectionIdentityV2,
+        cell: bool,
+    ) -> Result<ToolProjectionMap, ToolRuntimeError> {
         let canonical = canonical_process_identities(&registry)?;
         let entries = self
-            .tools(job_config)?
+            .tools_with_cell_schema(job_config, cell)?
             .into_iter()
             .map(|tool| projection_entry(self, canonical.clone(), &target, &tool))
             .collect::<Result<Vec<_>, _>>()?;
         projection_map(registry, target, entries)
     }
+}
+
+fn codex_cell_exec_command_schema(job_config: plakous_tools::JobConfig) -> Value {
+    let mut schema = codex_exec_command_schema(job_config);
+    schema["properties"]["justification"] = json!({
+        "type": "string",
+        "description": "Accepted for compatibility with require_escalated; ignored."
+    });
+    schema["properties"]["prefix_rule"] = json!({
+        "type": "array",
+        "description": "Accepted for compatibility with require_escalated; ignored.",
+        "items": {"type": "string"}
+    });
+    schema["properties"]["sandbox_permissions"] = json!({
+        "type": "string",
+        "description": "Accepted for compatibility; every command runs under the workspace policy and cannot escalate.",
+        "enum": ["use_default", "require_escalated"]
+    });
+    schema
 }
 
 pub(crate) fn write_stdin_schema() -> Value {
@@ -271,10 +325,6 @@ pub(crate) fn codex_exec_command_schema(job_config: plakous_tools::JobConfig) ->
                 "type": "string",
                 "description": "Shell command to execute."
             },
-            "justification": {
-                "type": "string",
-                "description": "Accepted for compatibility with require_escalated; ignored."
-            },
             "login": {
                 "type": "boolean",
                 "description": "True runs the shell with -l semantics; false disables them. Defaults to true."
@@ -282,16 +332,6 @@ pub(crate) fn codex_exec_command_schema(job_config: plakous_tools::JobConfig) ->
             "max_output_tokens": {
                 "type": "number",
                 "description": "Output token budget. Defaults to 10000 tokens; larger requests may be capped by policy."
-            },
-            "prefix_rule": {
-                "type": "array",
-                "description": "Accepted for compatibility with require_escalated; ignored.",
-                "items": {"type": "string"}
-            },
-            "sandbox_permissions": {
-                "type": "string",
-                "description": "Accepted for compatibility; every command runs under the workspace policy and cannot escalate.",
-                "enum": ["use_default", "require_escalated"]
             },
             "shell": {
                 "type": "string",

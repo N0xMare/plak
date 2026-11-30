@@ -56,15 +56,15 @@ pub(crate) const CODEX_WORKING_AGREEMENTS: &str = "Work from tool results: do no
 
 /// Spawner-only paragraph, appended when `spawn_agent` is compiled for the
 /// node (leaves get no topology paragraph at all).
-pub const PLAK_PRODUCT_TOPOLOGY_AGREEMENTS: &str = "The child starts from the spawn prompt; send_agent_message is follow-up on a running turn, not how work is assigned. wait_agent returns when a watched child settles or sends mail, and returns and acknowledges only that mail, and settlement is not success: read output_json only from rows that submitted. Default: children share your checkout; give them file-disjoint work or run writers in sequence. Pass workspace=fork when more than one child must write at the same time, or when the work should stay off this checkout. A forked child's edits are not in your checkout until adopt_candidate succeeds. adopt_candidate and discard_workspace stay valid when presented. A plan or todo tool records your intentions only; it does not start, cancel, or finish child work.";
+pub const PLAK_PRODUCT_TOPOLOGY_AGREEMENTS: &str = "Default: children share your checkout. Give them file-disjoint work or run writers in sequence; use workspace=fork to isolate concurrent writers. A plan or todo only records intentions; it does not control children. See wait_agent for outcomes.";
 
 /// The spawner paragraph on a Grok node, whose await over children is
 /// `get_command_or_subagent_output` (`wait_agent` is not presented there).
-pub const PLAK_PRODUCT_TOPOLOGY_GROK_AGREEMENTS: &str = "The child starts from the spawn prompt; send_agent_message is follow-up on a running turn, not how work is assigned. get_command_or_subagent_output naming child ids with a positive timeout_ms returns when a named child settles or sends mail, and returns and acknowledges only that mail, and settlement is not success: read output_json only from rows that submitted. Default: children share your checkout; give them file-disjoint work or run writers in sequence. Pass workspace=fork when more than one child must write at the same time, or when the work should stay off this checkout. A forked child's edits are not in your checkout until adopt_candidate succeeds. adopt_candidate and discard_workspace stay valid when presented. A plan or todo tool records your intentions only; it does not start, cancel, or finish child work.";
+pub const PLAK_PRODUCT_TOPOLOGY_GROK_AGREEMENTS: &str = "Default: children share your checkout. Give them file-disjoint work or run writers in sequence; use workspace=fork to isolate concurrent writers. A plan or todo only records intentions; it does not control children. See get_command_or_subagent_output for outcomes.";
 
 /// The spawner paragraph on a pi node, whose await over children is pi's
 /// `wait` (`wait_agent` is not presented there).
-pub const PLAK_PRODUCT_TOPOLOGY_PI_AGREEMENTS: &str = "The child starts from the spawn prompt; send_agent_message is follow-up on a running turn, not how work is assigned. wait returns when a watched child settles or sends mail (with no ids it watches every child that has not reported), and returns and acknowledges only that mail, and settlement is not success: read output_json only from rows that submitted. stop on a child id interrupts its turn; it does not close the child. Default: children share your checkout; give them file-disjoint work or run writers in sequence. Pass workspace=fork when more than one child must write at the same time, or when the work should stay off this checkout. A forked child's edits are not in your checkout until adopt_candidate succeeds. adopt_candidate and discard_workspace stay valid when presented. A plan or todo tool records your intentions only; it does not start, cancel, or finish child work.";
+pub const PLAK_PRODUCT_TOPOLOGY_PI_AGREEMENTS: &str = "Default: children share your checkout. Give them file-disjoint work or run writers in sequence; use workspace=fork to isolate concurrent writers. A plan or todo only records intentions; it does not control children. See wait for outcomes.";
 
 /// Completion channel earned by a root whose host wakes it.
 pub const PLAK_PRODUCT_CHILD_WAKE_AGREEMENTS: &str = "You may end your turn while children run: this attached root host wakes you when results or questions arrive while host continuation is enabled. Results and questions from children arrive as <child_message> blocks with your next turn's message. Use wait_agent when you need a result before you can continue in this turn.";
@@ -607,17 +607,17 @@ pub static IDENTITY_PROMPT_PINS: &[PromptPin] = &[
     PromptPin::new(
         "identity.product_topology_agreements",
         PLAK_PRODUCT_TOPOLOGY_AGREEMENTS,
-        "f52754045e2857fc6c416ea20146770446e649ef726defc3454ec689008196c2",
+        "09e1b53e173f6f6be50c3b2c950f2410c4f330111e0a0ccce7ac91064965e992",
     ),
     PromptPin::new(
         "identity.product_topology_grok_agreements",
         PLAK_PRODUCT_TOPOLOGY_GROK_AGREEMENTS,
-        "6b423e262efd27ab5fac38978a4e3e949c29e437fa921c8d192793984c9ddf49",
+        "44fa0fef3ae6c750d1d7eba6dc47260d46de2d56c1784e02b671a72dbf7dfdf5",
     ),
     PromptPin::new(
         "identity.product_topology_pi_agreements",
         PLAK_PRODUCT_TOPOLOGY_PI_AGREEMENTS,
-        "2877e9469ec48a23c42fe48973e5a85a51b818eabdbde92575a17e7d1d8e860e",
+        "6e0ff9b594628bda84d2da5af9deaeb68aef90ee00ded63b586465d76f170dcd",
     ),
     PromptPin::new(
         "identity.product_child_wake_agreements",

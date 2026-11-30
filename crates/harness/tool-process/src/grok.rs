@@ -7,11 +7,11 @@
 use plakous_tools::object_schema;
 use serde_json::{Value, json};
 
-pub(super) fn start_schema() -> Value {
+pub(super) fn start_schema(cell: bool) -> Value {
     object_schema(
         json!({
             "command": {
-                "description": "The bash command to run.",
+                "description": if cell { "The bash command to run." } else { "The command to run with /bin/sh -c." },
                 "type": "string"
             },
             "block_until_ms": {
