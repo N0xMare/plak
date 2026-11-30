@@ -28,9 +28,8 @@ HIGHER_IS_BETTER = {"jsonl_bulk_throughput_mb_per_s"}
 #
 # Chosen from measured idle-host spread rather than from instinct. Five runs
 # on an idle build host (load average 0.42) recorded
-# the run-to-run spread of each metric; spec 05 §2.7 carries the table. Four
-# metrics sit at or under 6%, which leaves a 50% tolerance plenty of room to
-# mean something.
+# run-to-run spread at or under 6% for the four compared metrics. A 50%
+# tolerance leaves room for shared-host noise.
 #
 # The two that are excluded are excluded for different reasons.
 # `jsonl_tool_round_trip_ms` swings 38.9% with no load at all, and bimodally,

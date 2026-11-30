@@ -416,8 +416,8 @@ platform.
 ## 8. Repository settings
 
 Local gates are authoritative; release is the only CI (§6.6). Direct
-authorized main commits must have operator author and committer
-identity. Workers run fast plus affected groups, including tests-install
+authorized main commits use the owner identity for both author and
+committer. Workers run fast plus affected groups, including tests-install
 for install families. Integrate onto current main before batch, push
 only the passing tree, and re-merge/re-gate if main moves. No individual
 branch-commit gate.
@@ -425,8 +425,9 @@ branch-commit gate.
 Linux musl runs batch; macOS-sensitive changes also require Apple Silicon
 batch-mac, concurrently when both are required, without repeating shared
 checks. Otherwise record Mac evidence deferred. No batch runs install.
-Linux batch includes standalone; every non-repo-only package resolves
-alone and supported ones lint all targets. Compare both snapshots for
+Linux batch includes standalone; every non-repository-only package lints
+alone, warnings denied, and supported packages lint all targets.
+Compare both snapshots for
 Mac sensitivity. Audit lock/policy changes and every RC.
 
 Production install requires exact-tree Linux batch and complete Linux
@@ -465,8 +466,11 @@ apart from advisory/missing locked dependency acquisition.
 ## 9. Change requirements
 
 Follow [spec admission](00-overview.md#spec-admission). Never commit
-credentials, private session data or unsanitized fixtures. Review dependency
-and feature changes against closure, layering and support contracts.
+credentials, authorization headers, private session data or unsanitized
+fixtures. Tracked and untracked nonignored text must not contain absolute
+home paths or private host names (`tools/gate/check_workspace.py`).
+Review dependency and feature changes against closure, layering and support
+contracts.
 Public host tests do not require an external application client. Human
 client review is independent evidence, not a public gate dependency.
 

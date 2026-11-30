@@ -112,10 +112,10 @@ paperwork or source-size quota. Canonical groups:
 | Group | Coverage |
 | --- | --- |
 | static | warning-denied workspace all-features/all-targets clippy; Rust/Python formatting and lint, locked fetch offline-first, structure and feature checks (Mac batch shares those checks with Linux) |
-| builds | standalone supported/default and product maintainer resolution, both sidecars and linkage proof, warnings denied |
+| builds | plakd default (release) and maintainer resolutions, both sidecars and linkage proof, warnings denied |
 | rustdoc | workspace all-features, warnings denied |
 | rustdoc-alone | each supported default package, isolated target, warnings denied |
-| standalone | non-repository-only default package lint, all targets for supported packages; portable wasm check |
+| standalone | each non-repository-only package lints alone in its default resolution, warnings denied; all targets for supported packages; portable wasm check |
 | contracts | positive and negative external compile contracts |
 | tooling | Python tests including real isolated socket/hello/directory/attach transcript and exact version refusal |
 | tests-parallel | offline nextest profile |
@@ -429,8 +429,10 @@ commits). Complete statement execution before settle: reset/finalize
 writes lose the WAL callback. SQL `RETURNING` is forbidden in the traced
 sources, including test string literals, and VACUUM is unsupported.
 Settle after commit/rollback and before reply, including unwind.
-commit. The trace project owns hook installation and row schema. Publish/fsync
-one content-free record for a framed commit; no row/ordinal for frameless.
+`PLAK_TEST_COMMIT_TRACE` must name a new writable JSONL file per traced
+process, including each relaunch. The tracer owns hook installation and row
+schema. Publish and fsync one content-free record for a framed commit;
+no row or ordinal for a frameless commit.
 Renew/revive do not advance indexed counters. The kill key is store and
 indexed store ordinal, not global interleaving. Cut after fsync before
 later commit. Only externally joined SIGKILL can excuse one unterminated
@@ -641,8 +643,8 @@ Run the code-owned spend ladder cheapest first, fixing lower harness
 failures before higher spends. Sparing confirmations are named and
 targeted only. Mac runs full depth by class: smoke on all enrolled,
 four long-session and seven jobs on full with crash_jobs three times,
-plus one hour soak on least-used full row. Short/filtered long-session
-or jobs diagnostics cannot fill complete cells. Linux musl runs smoke
+plus a soak of at least one hour on the least-used full row. Short or
+filtered long-session or jobs diagnostics cannot fill complete cells. Linux musl runs smoke
 only on full and the first-rung three direct API rows, never long-session,
 jobs or soak. Direct API is very light and blocking. Informational lanes
 run at their row's depth; the two enrolled DeepSeek dialect long-session
@@ -680,7 +682,8 @@ do not qualify by analogy.
 ### 3.5 Private provider wire captures
 
 Raw capture is private local observation, never a public fixture or
-qualification receipt. Use owned private process directories under
+qualification receipt. Never quote capture contents in a report, issue or
+test log. Use owned private process directories under
 ignored tests/provider-authority for explicit capture, never reuse one;
 ordinary maintainer capture is under home and starts only on inference.
 Required capture refuses if unsafe or incomplete; a successful turn with

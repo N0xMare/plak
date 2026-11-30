@@ -6190,10 +6190,10 @@ use the same home guard; ordinary discovery has a ten-second deadline, while
 explicit startup allows thirty seconds for log-lock contention and readiness.
 A log-lock loser returns a distinct private acknowledgement: the bridge repeats
 discovery/start rather than mistaking the log holder for a serving host.
-The starter clears the environment, preserving only the OS/home/locale/tool
-inputs listed in chapter 07 §1, plus the selected public home. It detaches
-from the caller's session and process group, uses the public home as cwd, and
-redirects stdin/stdout to null and stderr through a reaping supervisor to a
+The starter clears the environment and applies the
+[auto-start allowlist in chapter 07 §1](07-config-reference.md#1-files-and-discovery).
+It detaches from the caller's session and process group, uses the public home
+as cwd, and redirects stdin/stdout to null and stderr through a reaping supervisor to a
 private `host/auto-start.log`, capped at 1 MiB. Before its launching helper
 returns, the serving child must have claimed the home or exited after losing
 the claim. A pending loser cannot silently become a new host after the winner

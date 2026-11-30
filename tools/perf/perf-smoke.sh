@@ -204,8 +204,8 @@ env = {"PATH": os.environ["PATH"], "HOME": root + "/fake-home", "TMPDIR": root +
 # Measured five times and reported as the median. On an idle host this metric
 # swings 38.9% run to run, and bimodally: four samples cluster and one lands
 # far below. A single sample is therefore not a reading of anything. The median
-# of five is stable enough to be worth printing, though still not worth gating
-# (see spec 05 section 2.7).
+# of five is useful for reporting, but this metric is excluded from the
+# tolerance comparison in check_perf_smoke.py.
 REPEATS = 5
 
 

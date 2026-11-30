@@ -214,8 +214,9 @@ operator-configured MCP origins do not install that destination filter.
 `fetch_url` alone chooses the destination from model input. Admit only
 public resolved addresses and verify the actual connect address on every
 hop. Refuse local/metadata names, credentials and HTTPS downgrade; no cookies,
-proxy credentials or auth. Bound redirects, bytes, parsing and duration.
-Result text is labeled untrusted data. Public URLs can still disclose
+proxy credentials or auth. A refusal names the host and refused class,
+never the resolved addresses. Bound redirects, bytes, parsing and duration;
+never follow links from the fetched page. Result text is labeled untrusted data. Public URLs can still disclose
 anything put in their path or query.
 
 ### 2.9 Runners
@@ -368,8 +369,9 @@ No TTL/LRU eviction of admitted IDs; capacity refuses. A new generation
 means unknown reconciliation, never resubmit; IDs are not export history.
 Exact account remedies never switch credentials. Session/directory
 access is the serving user's, including all saved sessions, with no
-project trust grant. Stop is per served session, not attachment-dependent;
-never opens dormant work just to stop it or seizes another holder.
+project trust grant. Stop is per served session, independent of attachment.
+Allow one stop at a time per connection; log its face and login.
+Never open dormant work just to stop it or seize another holder.
 Maintain residency and target through detach/successor until reply;
 unsettled runner termination is not stopped. CLI mutations go through
 the host if held; only proven absence permits lease-fenced offline
@@ -400,6 +402,7 @@ replacement checks ownership. Verify the private single-link caller file;
 Unix sends a caller key only when configured. Bound connections per
 listener and admit before allocating relay buffers. Audit metadata only,
 including dropped-append counts, not raw diagnostics or replay authority.
+Do not send audit diagnostics to callers.
 
 Global disable blocks relays/facts/refresh and admin except the local
 recovery controls. Cut saves disable first, cancels matching relays and

@@ -18,7 +18,9 @@ Trust is atomic and keyed by canonical project root
 (`trusted-projects.toml`); missing or malformed trust grants nothing.
 An untrusted overlay is ignored with a warning. Validate the global layer
 and all its template references independently first. A trusted overlay
-replaces supplied keys and whole same-stem templates; its references see the
+replaces supplied keys and whole same-stem templates. Project config references
+resolve against the merged set; a missing name is a load error.
+
 Home-only keys still validate but warn, do not apply and keep
 user/default provenance; `keys.rs` and `forward.rs` own that classification.
 Project CLI writes to these keys refuse. Hidden stems and non-TOML files are
@@ -34,6 +36,13 @@ model or evaluator. The normalized exact `vertical[/name]` selects the
 credential and budget, never a sibling slot; bare defaults keep their stored
 spelling. See chapter 02 §§2, 4.6 for backup, host install and startup, and
 chapter 04 §§2.9, 4.6–4.7 for distinct runner and host authority.
+
+Host auto-start uses only the curated `INPUTS` in
+`bin/plakd/src/environment.rs` and the selected public home. It never
+forwards API-key or proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`,
+`NO_PROXY`, `ALL_PROXY`, including lowercase), which can carry credentials.
+`SYSTEMD_UNIT_PATH` is only for unit lookup; test-hooks builds add only
+isolated fixture inputs.
 
 ## 2. Grammar
 
@@ -309,15 +318,20 @@ together; they share one client.
 ### 3.7 `runner.toml`
 
 Read `<home>/runner/runner.toml` at startup and recheck host admission on
-bind. `runner allow` changes only `hosts`. Unknown keys refuse; absence
-supplies no allowed roots, so serve refuses. Roots and optional carried-copy
-storage are absolute and may neither contain nor lie in the product home;
-copies and roots cannot overlap. VCS uses these same roots. The execution
-environment uses configured HOME/PATH or runner defaults (bounded
-login-shell PATH discovery), not host values. There is no shell key.
-Daemon idle exit excludes live jobs, services, orphan or unacknowledged
-work and unresolved terminal pins; explicit Lost is not cleanup proof.
-Chapter 04 §2.9 owns the retention, quota and terminal rules.
+bind. `hosts` accepts only lowercase hyphenated UUIDs; `runner allow` changes
+only that key. Unknown keys refuse; absence supplies no roots, so serve
+refuses. Roots and optional carried-copy storage must be absolute and
+cannot overlap the product home or each other (copies versus roots).
+VCS uses those same roots; absent `copies` refuses incoming carried copies.
+
+Use configured HOME/PATH or runner defaults, not host values. With no
+`path`, connect probes a login shell once for up to five seconds in a
+separate process group, killed on answer or deadline. There is no shell key.
+`idle_exit_seconds` defaults to 300; idle requires no connection, job,
+orphan, service, unacknowledged answer or live operator terminal. Starting,
+closing and termination-unknown terminals count as live, even on the
+home-local daemon. Explicit Lost is not cleanup proof. Chapter 04 §2.9
+owns the retention, quota and terminal rules.
 
 Discover effective roots/default/copies through paired `workspace.options`,
 not SSH reads. Discovery is read-only, bounded, sorted, deduplicated and
@@ -422,9 +436,10 @@ create a commented defaults-following template only if absent.
 ## 8. Shipped presets
 
 `bin/plakd/presets/` owns the embedded profiles. Each has a root, worker,
-reviewer and researcher; only the root delegates by default. Reviewers
-have the file-write ceiling, not a process sandbox. Researcher tools use the
-route's enabled retrieval plus `fetch_url` without per-tool overrides;
+reviewer and researcher; only the root delegates by default. Reviewers use
+`read-execute`: no dedicated file-edit tools, but no process sandbox.
+Researcher tools use the route's enabled retrieval plus `fetch_url`
+without per-tool overrides;
 the card states its scope and the capability line names the tools.
 The default roster is one level deep independently of the depth ceiling.
 
