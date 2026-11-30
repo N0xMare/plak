@@ -89,6 +89,50 @@ fn relative_workspace_path(
     context.workspace().relative_input(path)
 }
 
+fn file_dispatch_concurrency(
+    environment: &plakous_tools::ExecutionEnvironment,
+    paths: Option<Vec<PathBuf>>,
+) -> Option<plakous_model::ToolConcurrency> {
+    use plakous_model::{ToolConcurrency, ToolResourceKey};
+    use std::path::Component;
+
+    if environment.is_remote() {
+        return None;
+    }
+    let keys = paths.and_then(|paths| {
+        paths
+            .iter()
+            .map(|path| {
+                let relative = environment.workspace().relative_input(path).ok()?;
+                let absolute = environment.workspace().root().join(relative);
+                let path = absolute
+                    .components()
+                    .filter(|part| !matches!(part, Component::CurDir | Component::RootDir))
+                    .map(|part| match part {
+                        Component::Normal(name) => name.to_str().filter(|name| name.is_ascii()),
+                        _ => None,
+                    })
+                    .collect::<Option<Vec<_>>>()?
+                    .join("/");
+                if path.is_empty() {
+                    return None;
+                }
+                ToolResourceKey::new(format!(
+                    "workspace.filesystem/{}",
+                    path.to_ascii_lowercase()
+                ))
+                .ok()
+            })
+            .collect::<Option<std::collections::BTreeSet<_>>>()
+    });
+    Some(match keys {
+        Some(keys) if (1..=16).contains(&keys.len()) => {
+            ToolConcurrency::ResourceExclusive(keys.into_iter().collect())
+        }
+        _ => plakous_tools::workspace_concurrency(&["workspace.filesystem"]).ok()?,
+    })
+}
+
 // ---------------------------------------------------------------------------
 // The files pack.
 // ---------------------------------------------------------------------------

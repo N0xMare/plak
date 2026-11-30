@@ -37,12 +37,12 @@ use crate::runtime::composition::{
 use crate::runtime::continuation::runtime_component;
 use crate::runtime::driver::ToolDispatchOrigin;
 use crate::runtime::driver::execution::{
-    canonicalize_observed_tool_execution, execute_indexed_read_only, publish_observation_clip,
+    canonicalize_observed_tool_execution, execute_indexed_tool, publish_observation_clip,
 };
 use crate::runtime::driver::{
-    ActorToolDispatchObserver, AdmittedToolExecution, Driver, IndexedReadOnlyRequest,
-    LocalCompositionCallResponse, LocalCompositionOuterExecution, ToolAdmission,
-    ToolDispatchTelemetry,
+    ActorToolDispatchObserver, AdmittedToolExecution, Driver, IndexedToolAuthority,
+    IndexedToolRequest, LocalCompositionCallResponse, LocalCompositionOuterExecution,
+    ToolAdmission, ToolDispatchTelemetry,
 };
 use crate::runtime::observation::{
     canonical_tool_result_item, clip_tool_result, normalized_tool_failure,

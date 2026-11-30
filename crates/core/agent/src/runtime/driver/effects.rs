@@ -185,9 +185,8 @@ impl Driver {
         let outcome_unknown = report
             .outcome()
             .is_some_and(|outcome| outcome.kind() == ToolOutcomeKind::OutcomeUnknown);
-        let uncertainty_cause = report
-            .uncertainty_cause()
-            .map(|error| error.message().to_owned());
+        let uncertainty =
+            outcome_unknown.then(|| mutating_outcome_unknown(report.uncertainty_cause()));
         let mut outcome = report.into_result();
         if let Ok(outcome) = &outcome {
             observer.observe_job_outcome(outcome);
@@ -238,18 +237,8 @@ impl Driver {
         if let Some(error) = boundary_error {
             return Err(error);
         }
-        if outcome_unknown {
-            return Err(AgentError::new(
-                AgentErrorKind::OutcomeUnknown,
-                uncertainty_cause.map_or_else(
-                    || String::from("mutating tool outcome requires exact journal reconciliation"),
-                    |cause| {
-                        format!(
-                            "mutating tool outcome requires exact journal reconciliation: {cause}"
-                        )
-                    },
-                ),
-            ));
+        if let Some(error) = uncertainty {
+            return Err(error);
         }
         let mut exact = exact?;
         let value = exact.value.take();
@@ -862,6 +851,17 @@ impl Driver {
         );
         self.remember_effect_decision(decision, resolution);
     }
+}
+
+pub(super) fn mutating_outcome_unknown(cause: Option<&ToolRuntimeError>) -> AgentError {
+    const MESSAGE: &str = "mutating tool outcome requires exact journal reconciliation";
+    AgentError::new(
+        AgentErrorKind::OutcomeUnknown,
+        cause.map_or_else(
+            || MESSAGE.to_owned(),
+            |error| format!("{MESSAGE}: {}", error.message()),
+        ),
+    )
 }
 
 pub(super) async fn present_effect_result(

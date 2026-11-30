@@ -2,7 +2,7 @@
 
 use crate::runtime::checkpoint::owner::StartAuthority;
 use crate::runtime::driver::{
-    ActorToolDispatchObserver, IndexedReadOnlyRequest, IndexedToolExecution,
+    ActorToolDispatchObserver, IndexedToolAuthority, IndexedToolExecution, IndexedToolRequest,
     ProgressForwardingGuard, ToolDispatchTelemetry,
 };
 use crate::runtime::observation::{
@@ -15,7 +15,7 @@ use crate::runtime::terminal::{
 use crate::runtime::{ToolExecutionResult, TurnShared};
 use crate::tool_runtime::{
     DurableToolDispatchObserver, RemoteRevalidationFuture, ToolDispatchObserver,
-    ToolDispatchObserverFuture, ToolDispatchPermit, ToolExecutionControl,
+    ToolDispatchObserverFuture, ToolDispatchPermit, ToolDispatchState, ToolExecutionControl,
 };
 use crate::{
     AgentError, AgentErrorKind, AgentEventKind, EventContext, EventPipeline, EventToolProgress,
@@ -212,9 +212,7 @@ impl ActorToolDispatchObserver {
     }
 }
 
-pub(super) async fn execute_indexed_read_only(
-    request: IndexedReadOnlyRequest,
-) -> IndexedToolExecution {
+pub(super) async fn execute_indexed_tool(request: IndexedToolRequest) -> IndexedToolExecution {
     let operation_id = request.operation_id;
     let index = request.index;
     let call = request.call.clone();
@@ -223,9 +221,19 @@ pub(super) async fn execute_indexed_read_only(
     let lineage = request.lineage.clone();
     let dispatch_witness = Arc::clone(&request.dispatch_witness);
     let process_session_update = Arc::clone(&request.process_session_update);
-    let result = Box::pin(AssertUnwindSafe(execute_read_only_tool(request)).catch_unwind())
+    let claimed = matches!(request.authorization, IndexedToolAuthority::Claimed(_));
+    let mut uncertainty = None;
+    let result = Box::pin(AssertUnwindSafe(execute_tool(request, &mut uncertainty)).catch_unwind())
         .await
-        .unwrap_or_else(|_| Err(actor_panic_error()));
+        .unwrap_or_else(|_| {
+            if claimed && dispatch_witness.load(Ordering::Acquire) {
+                uncertainty = Some(AgentError::new(
+                    AgentErrorKind::OutcomeUnknown,
+                    "mutating tool dispatch lost its authoritative outcome",
+                ));
+            }
+            Err(actor_panic_error())
+        });
     IndexedToolExecution {
         operation_id,
         index,
@@ -236,20 +244,22 @@ pub(super) async fn execute_indexed_read_only(
         dispatched: dispatch_witness.load(Ordering::Acquire),
         process_session_update: lock_mutex(&process_session_update).clone(),
         result,
+        uncertainty,
     }
 }
 
-async fn execute_read_only_tool(
-    request: IndexedReadOnlyRequest,
+async fn execute_tool(
+    request: IndexedToolRequest,
+    uncertainty: &mut Option<AgentError>,
 ) -> Result<ToolExecutionResult, AgentError> {
-    let IndexedReadOnlyRequest {
+    let IndexedToolRequest {
         authority,
         operation_id: _,
         tools,
         tool_presentation,
         invocation,
         projection_receipt,
-        authorized,
+        authorization,
         audit_identity,
         lineage,
         index: _,
@@ -290,13 +300,37 @@ async fn execute_read_only_tool(
             clock: Arc::clone(&clock),
             access_salt,
         },
-        dispatch_witness,
+        Arc::clone(&dispatch_witness),
     ));
     let control =
         ToolExecutionControl::new(cancellation.clone(), None, Arc::clone(&clock), progress)
-            .with_preempt(preempt)
+            .with_preempt(preempt.clone())
             .with_durable_dispatch_observer(dispatch_observer.clone());
-    let mut execution = Box::pin(tools.execute(authorized, control));
+    let refuse_steered_start = matches!(authorization, IndexedToolAuthority::Claimed(_));
+    let control = if refuse_steered_start {
+        control.refuse_steered_start()
+    } else {
+        control
+    };
+    let mut execution = Box::pin(async {
+        match authorization {
+            IndexedToolAuthority::ReadOnly(authorized) => {
+                (tools.execute(*authorized, control).await, None)
+            }
+            IndexedToolAuthority::Claimed(claimed) => {
+                let report = tools.execute_claimed(*claimed, control).await;
+                let dispatched = report.state() == ToolDispatchState::Started;
+                if report.outcome().is_some_and(|outcome| {
+                    outcome.kind() == plakous_tools::ToolOutcomeKind::OutcomeUnknown
+                }) {
+                    *uncertainty = Some(super::effects::mutating_outcome_unknown(
+                        report.uncertainty_cause(),
+                    ));
+                }
+                (report.into_result(), Some(dispatched))
+            }
+        }
+    });
     let mut progress_open = true;
     let outcome = loop {
         tokio::select! {
@@ -330,11 +364,16 @@ async fn execute_read_only_tool(
         &lineage,
     )
     .await;
-    let mut execution_outcome = outcome;
-    let value = execution_outcome
-        .as_mut()
-        .ok()
-        .and_then(plakous_tools::ToolOutcome::take_value);
+    let (mut execution_outcome, claimed_dispatch) = outcome;
+    if refuse_steered_start
+        && !dispatch_witness.load(Ordering::Acquire)
+        && *preempt.borrow() == plakous_tools::ToolPreempt::Steer
+    {
+        if let Some(error) = dispatch_observer.take_error() {
+            return Err(error);
+        }
+        return super::tools::superseded_tool_execution(&call);
+    }
     if let Ok(outcome) = &execution_outcome {
         dispatch_observer.observe_job_outcome(outcome);
     }
@@ -343,6 +382,31 @@ async fn execute_read_only_tool(
         .ok()
         .and_then(plakous_tools::internal::process_session_update);
     *lock_mutex(&process_session_update_slot) = process_session_update;
+    if let Some(dispatched) = claimed_dispatch {
+        let exact = super::effects::present_effect_result(
+            &mut execution_outcome,
+            &tool_presentation,
+            projection_receipt.as_ref(),
+            &invocation,
+            &call,
+            dispatched,
+            (tools.environment(), &cancellation),
+        )
+        .await;
+        dispatch_observer.emit_finished(
+            tool_terminal_status(&execution_outcome, shutdown.is_cancelled()),
+            exact
+                .as_ref()
+                .map_or(0, |result| tool_result_content_bytes(&result.result)),
+            exact.as_ref().ok().and_then(|result| result.value.as_ref()),
+            execution_outcome.as_ref().ok(),
+        );
+        return dispatch_observer.take_error().map_or(exact, Err);
+    }
+    let value = execution_outcome
+        .as_mut()
+        .ok()
+        .and_then(plakous_tools::ToolOutcome::take_value);
     let (result, presentation_subject, raised) = match &execution_outcome {
         Ok(outcome) => {
             let raised = tool_presentation

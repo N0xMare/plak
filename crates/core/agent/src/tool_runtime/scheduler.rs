@@ -303,7 +303,9 @@ impl AdmissionRequest {
         let (serial, mut resources) = match concurrency {
             ToolConcurrency::Serial => (true, Vec::new()),
             ToolConcurrency::Parallel => (false, Vec::new()),
-            ToolConcurrency::ResourceExclusive(keys) => (false, keys.clone()),
+            ToolConcurrency::ResourceExclusive(keys) if (1..=16).contains(&keys.len()) => {
+                (false, keys.clone())
+            }
             _ => {
                 return Err(resource_error(
                     "unsupported tool concurrency policy cannot be scheduled",
@@ -501,11 +503,14 @@ fn request_is_admissible(
     } else if serial_active || active >= request.runtime_capacity {
         return false;
     }
-    if request
-        .resources
-        .iter()
-        .any(|key| state.active_resources.contains(key))
-    {
+    if request.resources.iter().any(|key| {
+        state.active_resources.contains(key)
+            || (is_workspace_path_key(key.as_str())
+                && state
+                    .active_resources
+                    .iter()
+                    .any(|active| resource_keys_conflict(key, active)))
+    }) {
         return false;
     }
     !state.waiters.iter().take(index).any(|earlier| {
@@ -516,16 +521,29 @@ fn request_is_admissible(
 }
 
 fn resource_sets_intersect(left: &[ToolResourceKey], right: &[ToolResourceKey]) -> bool {
-    let mut left_index = 0;
-    let mut right_index = 0;
-    while left_index < left.len() && right_index < right.len() {
-        match left[left_index].cmp(&right[right_index]) {
-            std::cmp::Ordering::Less => left_index += 1,
-            std::cmp::Ordering::Greater => right_index += 1,
-            std::cmp::Ordering::Equal => return true,
-        }
-    }
-    false
+    left.iter().any(|left| {
+        right
+            .iter()
+            .any(|right| resource_keys_conflict(left, right))
+    })
+}
+
+fn is_workspace_path_key(key: &str) -> bool {
+    key == "workspace.filesystem" || key.starts_with("workspace.filesystem/")
+}
+
+pub(crate) fn resource_keys_conflict(left: &ToolResourceKey, right: &ToolResourceKey) -> bool {
+    let left = left.as_str();
+    let right = right.as_str();
+    let descendant = |path: &str, parent: &str| {
+        path.strip_prefix(parent)
+            .is_some_and(|suffix| suffix.starts_with('/'))
+    };
+    // Only the standard filesystem namespace has ancestor semantics.
+    left == right
+        || (is_workspace_path_key(left)
+            && is_workspace_path_key(right)
+            && (descendant(left, right) || descendant(right, left)))
 }
 
 fn release_allocation(allocation: &Allocation, state: &mut SchedulerState) {

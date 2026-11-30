@@ -153,6 +153,253 @@ fn probe_registry(
     Ok(registry.freeze())
 }
 
+#[derive(Default)]
+struct OrderedDispatchProbe {
+    started: AtomicUsize,
+    second_finished: Notify,
+    hold_first: bool,
+    first_release: Notify,
+}
+
+impl plakous_tools::ToolExecutor for OrderedDispatchProbe {
+    fn dispatch_concurrency(
+        &self,
+        invocation: &ToolInvocation,
+        _environment: &ExecutionEnvironment,
+    ) -> Option<ToolConcurrency> {
+        let id = invocation.call_id().as_uuid().as_u128();
+        if self.hold_first && id == 0x6002 {
+            return None;
+        }
+        let resource = plakous_model::ToolResourceKey::new(if id == 0x6001 {
+            "test:independent"
+        } else {
+            "test:shared"
+        })
+        .ok()?;
+        Some(ToolConcurrency::ResourceExclusive(vec![resource]))
+    }
+
+    fn execute(
+        self: Arc<Self>,
+        invocation: ToolInvocation,
+        _context: plakous_tools::ToolContext,
+    ) -> plakous_tools::ToolFuture {
+        Box::pin(async move {
+            let previous = self.started.fetch_add(1, Ordering::AcqRel);
+            let id = invocation.call_id().as_uuid().as_u128();
+            match id {
+                0x6000 if self.hold_first => self.first_release.notified().await,
+                0x6000 => self.second_finished.notified().await,
+                0x6001 => self.second_finished.notify_one(),
+                0x6002 if previous == 2 => {}
+                _ => return ToolOutcome::failure_text("conflicting mutation started too early"),
+            }
+            ToolOutcome::success_text(format!("{id:x}"))
+        })
+    }
+}
+
+#[tokio::test]
+async fn grouped_tool_preparation_and_mutation_settlement_keep_source_order() -> TestResult {
+    const CALLS: usize = 3;
+    for effect in [ToolEffect::ReadOnly, ToolEffect::Mutating] {
+        let directory = tempfile::tempdir()?;
+        let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
+        let store = Arc::new(TestCreateStore::default());
+        let sessions = DurableSessionRuntime::current(
+            store.clone(),
+            RuntimeDurability::Required,
+            NonZeroU64::new(30).ok_or("lease")?,
+        )?;
+        let descriptor = durable_test_descriptor("test.route")?;
+        let authority = artifact_authority(&descriptor, 1)?;
+        let model = batch_model(&descriptor, &authority, [CALLS])?;
+        let probe = Arc::new(OrderedDispatchProbe::default());
+        let registry = probe_registry(probe.clone(), ToolConcurrency::Serial, effect)?;
+        let old_executor = Arc::new(CountingProbe::default());
+        let old_registry = probe_registry(old_executor.clone(), ToolConcurrency::Serial, effect)?;
+        assert_eq!(
+            registry.registry_identity_digest()?,
+            old_registry.registry_identity_digest()?
+        );
+        let builder = |registry| -> TestResult<AgentBuilder> {
+            let configured = configured_test_model(
+                model.clone(),
+                descriptor.clone(),
+                authority.clone(),
+                &registry,
+                LocalDurabilityDisposition::DurableRequired,
+                ContextAdmissionRequirement::AnyBounded,
+            )?;
+            Ok(
+                AgentBuilder::new(configured, registry, Arc::clone(&workspace))
+                    .tool_scheduler(ToolScheduler::new(2)?, ToolRuntimeConfig::new(2)?)
+                    .tool_policy(Arc::new(AlwaysAllowPolicy))
+                    .request_policy(AgentRequestPolicy::new(
+                        GenerationLimits::new(NonZeroU32::new(128), Vec::new())?,
+                        ReasoningPolicy::Disabled,
+                    ))
+                    .identity_sources(
+                        Arc::new(FixedClock::new(Timestamp::new(10, 0)?)),
+                        Arc::new(SystemIdGenerator),
+                    ),
+            )
+        };
+        let agent = sessions
+            .create("create:parallel-tool-group", builder(registry)?)
+            .await?;
+        let result = tokio::time::timeout(Duration::from_secs(10), async {
+            agent.prompt("run the tool batch").await?.result().await
+        })
+        .await??;
+        assert!(
+            matches!(result.outcome(), TurnResultOutcome::Completed(_)),
+            "{:?}",
+            result.outcome()
+        );
+        assert_eq!(probe.started.load(Ordering::Acquire), CALLS);
+        let plans = model.captured_plans();
+        let plan = plans.last().ok_or("next model request missing")?;
+        let texts = plan
+            .request()
+            .input()
+            .items()
+            .iter()
+            .flat_map(ConversationItem::blocks)
+            .filter_map(|block| match block {
+                ContentBlock::ToolResult(result) => Some(result),
+                _ => None,
+            })
+            .map(|result| match result.parts() {
+                [ToolResultPart::Text(text)] if result.kind() == ToolResultKind::Success => {
+                    Ok(text.text())
+                }
+                _ => Err("invalid result"),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(texts, ["6000", "6001", "6002"]);
+        let operations = result.checkpoint().manifest().ledger().operations();
+        let prepared = operations
+            .iter()
+            .filter(|record| matches!(record.kind(), DurableOperationKind::Effect { .. }))
+            .map(|record| record.transitions()[0].checkpoint_id())
+            .collect::<Vec<_>>();
+        assert_eq!(prepared.len(), CALLS);
+        assert_eq!(prepared[0], prepared[1]);
+        assert_eq!(prepared[1] == prepared[2], effect == ToolEffect::ReadOnly);
+        let address = DurableSessionAddress::new(
+            agent.session_id(),
+            agent.branch_id(),
+            agent.checkpoint().id(),
+        );
+        agent.shutdown().await?;
+        let DurableRuntimeOpen::Opened(reopened) = sessions
+            .open("open:parallel-tool-group", address, builder(old_registry)?)
+            .await?
+        else {
+            return Err("settled tool group did not reopen exactly".into());
+        };
+        assert_eq!(
+            reopened
+                .checkpoint()
+                .manifest()
+                .canonical()
+                .history()
+                .identity(),
+            result
+                .checkpoint()
+                .manifest()
+                .canonical()
+                .history()
+                .identity(),
+        );
+        assert_eq!(old_executor.0.load(Ordering::Acquire), 0);
+        reopened.shutdown().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn steering_a_mutation_group_settles_running_work_and_proves_no_dispatch_for_queued_work()
+-> TestResult {
+    let directory = tempfile::tempdir()?;
+    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
+    let sessions = DurableSessionRuntime::current(
+        Arc::new(TestCreateStore::default()),
+        RuntimeDurability::Required,
+        NonZeroU64::new(30).ok_or("lease")?,
+    )?;
+    let descriptor = durable_test_descriptor("test.route")?;
+    let authority = artifact_authority(&descriptor, 1)?;
+    let model = batch_model(&descriptor, &authority, [3])?;
+    let probe = Arc::new(OrderedDispatchProbe {
+        hold_first: true,
+        ..Default::default()
+    });
+    let registry = probe_registry(probe.clone(), ToolConcurrency::Serial, ToolEffect::Mutating)?;
+    let configured = configured_test_model(
+        model,
+        descriptor,
+        authority,
+        &registry,
+        LocalDurabilityDisposition::DurableRequired,
+        ContextAdmissionRequirement::AnyBounded,
+    )?;
+    let agent = sessions
+        .create(
+            "create:steer-mutation-group",
+            AgentBuilder::new(configured, registry, workspace)
+                .tool_scheduler(ToolScheduler::new(1)?, ToolRuntimeConfig::new(1)?)
+                .tool_policy(Arc::new(AlwaysAllowPolicy))
+                .request_policy(AgentRequestPolicy::new(
+                    GenerationLimits::new(NonZeroU32::new(128), Vec::new())?,
+                    ReasoningPolicy::Disabled,
+                ))
+                .identity_sources(
+                    Arc::new(FixedClock::new(Timestamp::new(10, 0)?)),
+                    Arc::new(SystemIdGenerator),
+                ),
+        )
+        .await?;
+    let turn = agent.prompt("run the mutations").await?;
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        wait_for_scheduler_count(&probe.started, 1),
+    )
+    .await?;
+    turn.control().steer("do not start any more tools").await?;
+    probe.first_release.notify_one();
+    let result = tokio::time::timeout(Duration::from_secs(20), turn.result()).await??;
+    assert!(
+        matches!(result.outcome(), TurnResultOutcome::Completed(_)),
+        "{:?}",
+        result.outcome()
+    );
+    assert_eq!(probe.started.load(Ordering::Acquire), 1);
+    let operations = result.checkpoint().manifest().ledger().operations();
+    let effects = operations
+        .iter()
+        .filter(|record| matches!(record.kind(), DurableOperationKind::Effect { .. }))
+        .collect::<Vec<_>>();
+    assert_eq!(effects.len(), 3);
+    assert!(
+        effects[0]
+            .transitions()
+            .iter()
+            .any(|step| { matches!(step.state(), DurableOperationState::Completed(_)) })
+    );
+    for effect in &effects[1..] {
+        assert!(
+            effect.transitions().iter().any(|step| {
+                matches!(step.state(), DurableOperationState::ProvenNotDispatched(_))
+            })
+        );
+    }
+    agent.shutdown().await?;
+    Ok(())
+}
+
 fn batch_model(
     descriptor: &ResolvedModelDescriptor,
     authority: &RuntimeModelAuthority,

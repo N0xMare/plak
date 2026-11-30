@@ -1,4 +1,4 @@
-//! The MCP tool pack: one serial-mutating registration per frozen tool.
+//! The MCP tool pack: one mutating registration per frozen tool.
 
 use std::sync::Arc;
 
@@ -41,13 +41,14 @@ static MCP_PROMPT_PINS: &[PromptPin] = &[PromptPin::new(
     "0712b7c3b81a8cc3c468f8cdd740cbeea0892604f2776bd802b99a68192b08f5",
 )];
 
-/// The frozen tools of one MCP server, registered as serial, mutating tools
+/// The frozen tools of one MCP server, registered as mutating tools
 /// owned by that server, and its resources tool when the definition enables
 /// resources.
 ///
-/// Every tool is [`ToolEffect::Mutating`] and [`ToolConcurrency::Serial`]
-/// whatever its annotations claim: the server is untrusted, and a call that
-/// may have acted is never replayed.
+/// Every tool is [`ToolEffect::Mutating`] whatever its annotations claim:
+/// the server is untrusted, and a call that may have acted is never replayed.
+/// Live dispatch excludes other calls to the same server; the frozen
+/// definition retains its original concurrency declaration.
 pub struct McpToolPack {
     server: PackServer,
     records: Vec<McpToolRecord>,
@@ -313,6 +314,15 @@ fn resource_registration(pack_server: &PackServer) -> Result<ToolRegistration, T
 /// The executor of a pack with no server behind it; it never runs a call.
 struct UnboundExecutor;
 
+fn mcp_dispatch_concurrency(invocation: &ToolInvocation) -> Option<ToolConcurrency> {
+    let ToolOwnerClass::Mcp(server) = invocation.identity().owner() else {
+        return None;
+    };
+    let key =
+        plakous_model::ToolResourceKey::new(format!("mcp-server:{}", server.as_str())).ok()?;
+    Some(ToolConcurrency::ResourceExclusive(vec![key]))
+}
+
 impl ToolExecutor for UnboundExecutor {
     fn execute(self: Arc<Self>, _invocation: ToolInvocation, _context: ToolContext) -> ToolFuture {
         Box::pin(async {
@@ -335,6 +345,14 @@ struct ReadResourceExecutor {
 }
 
 impl ToolExecutor for ReadResourceExecutor {
+    fn dispatch_concurrency(
+        &self,
+        invocation: &ToolInvocation,
+        _environment: &plakous_tools::ExecutionEnvironment,
+    ) -> Option<ToolConcurrency> {
+        mcp_dispatch_concurrency(invocation)
+    }
+
     fn execute(self: Arc<Self>, invocation: ToolInvocation, context: ToolContext) -> ToolFuture {
         Box::pin(async move {
             let arguments =
@@ -442,6 +460,14 @@ struct McpToolExecutor {
 }
 
 impl ToolExecutor for McpToolExecutor {
+    fn dispatch_concurrency(
+        &self,
+        invocation: &ToolInvocation,
+        _environment: &plakous_tools::ExecutionEnvironment,
+    ) -> Option<ToolConcurrency> {
+        mcp_dispatch_concurrency(invocation)
+    }
+
     fn execute(self: Arc<Self>, invocation: ToolInvocation, context: ToolContext) -> ToolFuture {
         Box::pin(async move {
             let arguments = match invocation.arguments().value().as_ref() {

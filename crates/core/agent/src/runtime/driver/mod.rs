@@ -15,7 +15,8 @@ use crate::runtime::{
     TerminalProposal, ToolExecutionResult, ToolPresentation, TurnShared,
 };
 use crate::tool_runtime::{
-    AuthorizedToolInvocation, EffectDispatchIntent, PendingEffectDecision, ToolRuntime,
+    AuthorizedToolInvocation, ClaimedToolInvocation, EffectDispatchIntent, PendingEffectDecision,
+    ToolRuntime,
 };
 use crate::{
     ActorControl, AgentError, AgentErrorKind, AgentSessionEndpointError, CheckpointId, CommandId,
@@ -573,6 +574,7 @@ pub(in crate::runtime) struct IndexedToolExecution {
     dispatched: bool,
     process_session_update: Option<plakous_tools::internal::ProcessSessionUpdate>,
     result: Result<ToolExecutionResult, AgentError>,
+    uncertainty: Option<AgentError>,
 }
 
 pub(in crate::runtime) struct MutatingExecution {
@@ -581,14 +583,19 @@ pub(in crate::runtime) struct MutatingExecution {
     value: Option<plakous_tools::ExecutionValue>,
 }
 
-pub(in crate::runtime) struct IndexedReadOnlyRequest {
+enum IndexedToolAuthority {
+    ReadOnly(Box<AuthorizedToolInvocation>),
+    Claimed(Box<ClaimedToolInvocation>),
+}
+
+pub(in crate::runtime) struct IndexedToolRequest {
     authority: StartAuthority,
     operation_id: OperationId,
     tools: ToolRuntime,
     tool_presentation: ToolPresentation,
     invocation: ToolInvocation,
     projection_receipt: Option<ToolProjectionReceiptV2>,
-    authorized: AuthorizedToolInvocation,
+    authorization: IndexedToolAuthority,
     audit_identity: ToolAuditIdentity,
     lineage: ToolCallerLineageView,
     index: usize,

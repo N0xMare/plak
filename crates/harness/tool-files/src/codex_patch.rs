@@ -79,6 +79,20 @@ pub(crate) enum CodexPatchOp {
     },
 }
 
+pub(crate) fn codex_patch_paths(text: &str) -> Option<Vec<PathBuf>> {
+    let mut paths = Vec::new();
+    for op in parse_codex_patch(text).ok()? {
+        match op {
+            CodexPatchOp::Add { path, .. } | CodexPatchOp::Delete { path } => paths.push(path),
+            CodexPatchOp::Update { path, move_to, .. } => {
+                paths.push(path);
+                paths.extend(move_to);
+            }
+        }
+    }
+    Some(paths)
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct CodexUpdateChunk {
     change_context: Option<String>,

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use futures_util::FutureExt;
 use futures_util::future::{Either, select};
 use plakous_model::{
-    AttemptId, CallId, Digest, DigestDomain, RunId, Timestamp, ToolEffect, TurnId,
+    AttemptId, CallId, Digest, DigestDomain, RunId, Timestamp, ToolConcurrency, ToolEffect, TurnId,
 };
 
 mod authority;
@@ -35,6 +35,7 @@ pub use task::{
     ToolTaskOwner, ToolTaskOwnerStatus, ToolTaskStatus,
 };
 
+pub(crate) use self::scheduler::resource_keys_conflict;
 use self::scheduler::{RuntimeLane, SchedulerPermits, default_scheduler};
 use authority::{ToolAttemptClaim, ToolAttemptKey, ToolAttemptState, ToolRuntimeAuthority};
 use dispatch_error::{DispatchFailure, ToolDispatchError};
@@ -272,6 +273,17 @@ impl fmt::Debug for ToolRuntime {
 }
 
 impl ToolRuntime {
+    pub(crate) fn dispatch_concurrency(
+        &self,
+        invocation: &ToolInvocation,
+    ) -> Result<Option<ToolConcurrency>, ToolRuntimeError> {
+        let executor = plakous_tools::internal::executor(&self.registry, invocation)?;
+        catch_unwind(AssertUnwindSafe(|| {
+            executor.dispatch_concurrency(invocation, &self.environment)
+        }))
+        .map_err(|_| execution_panic_error().into_portable())
+    }
+
     /// Creates a runtime over an exact registry, environment, and policy snapshot.
     #[must_use]
     pub fn new(
@@ -954,7 +966,20 @@ impl ToolRuntime {
         };
         let output_contract = definition.output().clone();
         let effect = definition.effect();
-        let concurrency = definition.concurrency();
+        let executor =
+            match plakous_tools::internal::executor(&self.registry, authorized.invocation()) {
+                Ok(executor) => executor,
+                Err(error) => {
+                    return DispatchExecution::not_started(ToolDispatchError::from_control(error));
+                }
+            };
+        let concurrency = match self.dispatch_concurrency(authorized.invocation()) {
+            Ok(concurrency) => concurrency,
+            Err(error) => {
+                return DispatchExecution::not_started(ToolDispatchError::from_control(error));
+            }
+        };
+        let concurrency = concurrency.unwrap_or_else(|| definition.concurrency());
         // A foreground process call may legitimately run as long as a joined
         // process session (a 20-minute build), so one dispatch is bounded by
         // the session duration, not the 300-second literal-process duration.
@@ -975,7 +1000,12 @@ impl ToolRuntime {
             deadline.monotonic,
             Arc::clone(&self.timer),
         );
-        let permits = match select(Box::pin(acquisition), Box::pin(interrupt)).await {
+        let admission = tokio::select! {
+            biased;
+            () = control.wait_for_start_superseded() => return superseded_dispatch(),
+            result = select(Box::pin(acquisition), Box::pin(interrupt)) => result,
+        };
+        let permits = match admission {
             Either::Left((Ok(permits), _)) => permits,
             Either::Left((Err(error), _)) => return DispatchExecution::not_started(error),
             Either::Right((Interrupt::Cancelled, _)) => {
@@ -1087,6 +1117,9 @@ impl ToolRuntime {
         }
         // The observer can wait on durable admission. Recheck cooperative
         // controls after that final wait before constructing the executor.
+        if control.start_superseded() {
+            return superseded_dispatch();
+        }
         if control.cancellation().is_cancelled() {
             return DispatchExecution::not_started(cancelled_error());
         }
@@ -1124,8 +1157,6 @@ impl ToolRuntime {
                 progress.clone(),
             )
             .with_preempt(control.preempt().clone());
-            let executor = plakous_tools::internal::executor(&self.registry, &invocation)
-                .map_err(ToolDispatchError::from_control)?;
             let caller_cancellation = control.cancellation().clone();
             let execution =
                 catch_unwind(AssertUnwindSafe(|| executor.execute(invocation, context)))
@@ -1308,6 +1339,13 @@ impl ToolRuntime {
             ))
         }
     }
+}
+
+fn superseded_dispatch() -> DispatchExecution {
+    DispatchExecution::not_started(ToolDispatchError::new(
+        ToolRuntimeErrorKind::Execution,
+        "tool start was superseded by steering",
+    ))
 }
 
 fn authorization_error(message: &'static str) -> ToolDispatchError {

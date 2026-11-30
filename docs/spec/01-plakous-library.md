@@ -6475,6 +6475,14 @@ and executor bindings. Tool definitions, schemas, versions, executor
 identities, effect classes, and concurrency declarations are frozen before the
 run. Duplicate names, schema violations, missing exposure mappings, malformed
 or incomplete arguments, and duplicate tool-call IDs fail before execution.
+An executor may select live scheduler keys from validated canonical arguments.
+These permits neither change a frozen definition or binding nor confer effect
+authority. File edits may overlap for disjoint path trees; unclassified and
+overlapping edits remain ordered. Process polls may overlap for disjoint
+explicit session sets, not for cursors or job terminals on the same session.
+The driver batches adjacent preparations before dispatch and settles grouped
+results in source order. Mutations still require individual durable claims,
+and steering refuses grouped mutations that have not crossed the dispatch fence.
 
 Every local tool vertical has one canonical capability and one executor. A
 model or provider **presentation** is an authority-nonincreasing compiled view
@@ -9428,9 +9436,11 @@ every object is closed, and a missing object `type`, `properties` or
 `allOf`, other unions, `const`, tuple `items`, recursion, any other keyword,
 V2 limits) is not lowerable.
 
-`McpToolPack` registers each record as a `Mutating`, `Serial`, direct-only
+`McpToolPack` freezes each record as a `Mutating`, `Serial`, direct-only
 tool owned by `Mcp(server)`, presented under its exposed name after the core
-menu; it owns no pinned text. A call checks the record's digest against the
+menu; it owns no pinned text. Live dispatch is exclusive per server, not
+across distinct servers, and ignores server concurrency or effect hints.
+A call checks the record's digest against the
 running server's listing (a changed or vanished tool fails without dispatch:
 "start a new session to pick up the change"), then sends one cancellable
 `tools/call` bounded by the call timeout, routing the server's progress to the
@@ -9475,7 +9485,7 @@ The bind refuses when the server does not advertise the `resources`
 capability (`McpLease::advertises_resources` reports it), and when a selected server tool exposes under the same name,
 naming both. Its description and its closed input schema, one `uri` string of
 1 to 4096 bytes, are Plakous-owned pinned text. It follows every MCP tool rule:
-owned by `Mcp(server)`, `Mutating` and `Serial` whatever a server claims,
+owned by `Mcp(server)`, `Mutating` with the same per-server dispatch exclusion,
 direct-only unless the host marks it nested-eligible as it marks every MCP
 tool, and never replayed. Its drift check is the capability: a running server
 that no longer advertises `resources` fails the call without dispatch with the

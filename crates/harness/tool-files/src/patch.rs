@@ -105,6 +105,35 @@ struct ParsedPatch {
 }
 
 impl ToolExecutor for ApplyPatchTool {
+    fn dispatch_concurrency(
+        &self,
+        invocation: &ToolInvocation,
+        environment: &plakous_tools::ExecutionEnvironment,
+    ) -> Option<plakous_model::ToolConcurrency> {
+        let arguments = invocation.arguments().value();
+        let paths = if let Some(path) = arguments.get("file_path").and_then(Value::as_str) {
+            Some(vec![PathBuf::from(path)])
+        } else {
+            arguments
+                .as_str()
+                .or_else(|| arguments.get("patch").and_then(Value::as_str))
+                .and_then(|patch| {
+                    if looks_like_codex_patch(patch) {
+                        crate::codex_patch::codex_patch_paths(patch)
+                    } else {
+                        Some(
+                            parse_unified_patch(patch)
+                                .ok()?
+                                .into_iter()
+                                .map(|file| file.path)
+                                .collect(),
+                        )
+                    }
+                })
+        };
+        crate::file_dispatch_concurrency(environment, paths)
+    }
+
     fn execute(self: Arc<Self>, invocation: ToolInvocation, context: ToolContext) -> ToolFuture {
         Box::pin(async move {
             context.check_cancelled()?;

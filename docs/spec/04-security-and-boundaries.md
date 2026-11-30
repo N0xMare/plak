@@ -49,8 +49,8 @@ destination. An expired session cannot authorize replay.
 
 Freeze listings and closed lowered schemas at bind; later listing changes
 do not grant tools, and mismatched live definitions or invalid arguments
-refuse unsent. Every MCP tool is serial and mutating regardless of
-annotations. Write ahead; possibly acted calls are unknown and not
+refuse unsent. Every MCP tool is mutating and dispatch is exclusive per
+server regardless of annotations. Write ahead; possibly acted calls are unknown and not
 replayed. Results carry the untrusted-data label and no stderr. Resources
 require the opt-in tool and their URIs are passed to the server, never
 read locally. Only the operator can expand prompts: one labeled user

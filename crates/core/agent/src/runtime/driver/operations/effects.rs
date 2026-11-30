@@ -44,6 +44,41 @@ impl Driver {
         recoverable_input: Option<Vec<u8>>,
         segment: Option<HistorySegment>,
     ) -> Result<OperationId, AgentError> {
+        self.publish_prepared_operations(
+            admission,
+            turn_id,
+            [(operation_id, kind, binding, recoverable_input)],
+            segment,
+        )
+        .await?;
+        Ok(operation_id)
+    }
+
+    pub(in crate::runtime::driver) async fn prepare_effect_operations(
+        &mut self,
+        turn_id: TurnId,
+        requests: Vec<(DurableOperationKind, Digest, Vec<u8>)>,
+    ) -> Result<Vec<OperationId>, AgentError> {
+        let mut ids = Vec::with_capacity(requests.len());
+        let mut records = Vec::with_capacity(requests.len());
+        for (kind, binding, input) in requests {
+            let id = self.take_operation_id()?;
+            ids.push(id);
+            records.push((id, kind, binding, Some(input)));
+        }
+        self.publish_prepared_operations(StoreAdmission::Ordinary, turn_id, records, None)
+            .await?;
+        Ok(ids)
+    }
+
+    async fn publish_prepared_operations(
+        &mut self,
+        admission: StoreAdmission,
+        turn_id: TurnId,
+        records: impl IntoIterator<Item = (OperationId, DurableOperationKind, Digest, Option<Vec<u8>>)>
+        + Send,
+        segment: Option<HistorySegment>,
+    ) -> Result<(), AgentError> {
         let checkpoint_id = self.checkpoint_id()?;
         let (mut history, mut ledger, context, family) = {
             let authority = self.authority.checkpoint();
@@ -63,23 +98,25 @@ impl Driver {
                 )
             })?;
         }
-        let request = runtime_component(
-            RuntimeComponentKind::Operation,
-            recoverable_input.unwrap_or_else(|| binding.bytes().to_vec()),
-        )?;
-        let record = DurableOperationRecord::new(
-            operation_id.0,
-            kind,
-            request,
-            vec![DurableOperationTransition::new(
-                checkpoint_id,
-                DurableOperationState::Prepared,
-            )],
-        )
-        .map_err(runtime_manifest_error)?;
-        ledger = ledger
-            .append_operation(record)
+        for (operation_id, kind, binding, recoverable_input) in records {
+            let request = runtime_component(
+                RuntimeComponentKind::Operation,
+                recoverable_input.unwrap_or_else(|| binding.bytes().to_vec()),
+            )?;
+            let record = DurableOperationRecord::new(
+                operation_id.0,
+                kind,
+                request,
+                vec![DurableOperationTransition::new(
+                    checkpoint_id,
+                    DurableOperationState::Prepared,
+                )],
+            )
             .map_err(runtime_manifest_error)?;
+            ledger = ledger
+                .append_operation(record)
+                .map_err(runtime_manifest_error)?;
+        }
         let lifecycle = working_lifecycle(turn_id, &ledger)?;
         self.publish_checkpoint(
             admission,
@@ -91,7 +128,7 @@ impl Driver {
             family,
         )
         .await?;
-        Ok(operation_id)
+        Ok(())
     }
 
     pub(in crate::runtime::driver) async fn claim_mutating_effect(

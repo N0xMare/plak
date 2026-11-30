@@ -296,14 +296,14 @@ impl Driver {
             let dispatch_witness = Arc::new(AtomicBool::new(false));
             let process_session_update = Arc::new(Mutex::new(None));
             let (notice_preempt, notice_guard) = self.preempt_for_dispatch(origin);
-            let request = IndexedReadOnlyRequest {
+            let request = IndexedToolRequest {
                 authority: self.start_authority(),
                 operation_id: tool_operation,
                 tools: self.tools.clone(),
                 tool_presentation: ToolPresentation::V2(Arc::new(state.descriptor().nested_projection.clone())),
                 invocation: *invocation,
                 projection_receipt,
-                authorized: *authorized,
+                authorization: IndexedToolAuthority::ReadOnly(authorized),
                 audit_identity,
                 lineage,
                 index: 0,
@@ -333,7 +333,7 @@ impl Driver {
         match prepared {
             Ok((evaluation_operation, edge_operation, edge_binding, request)) => {
                 Ok(Box::pin(async move {
-                    let execution = execute_indexed_read_only(request).await;
+                    let execution = execute_indexed_tool(request).await;
                     // A nested read-only child never enters the group scheduler,
                     // so it must publish the same terminal observation the group
                     // path publishes. Without it a composition cell has started

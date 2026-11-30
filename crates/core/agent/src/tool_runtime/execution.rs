@@ -85,6 +85,7 @@ pub struct ToolExecutionControl {
     progress: ProgressSink,
     dispatch_observer: Option<DispatchObserver>,
     preempt: tokio::sync::watch::Receiver<plakous_tools::ToolPreempt>,
+    refuse_steered_start: bool,
 }
 
 impl ToolExecutionControl {
@@ -103,6 +104,7 @@ impl ToolExecutionControl {
             progress,
             dispatch_observer: None,
             preempt: tokio::sync::watch::channel(plakous_tools::ToolPreempt::None).1,
+            refuse_steered_start: false,
         }
     }
 
@@ -135,6 +137,29 @@ impl ToolExecutionControl {
         &self,
     ) -> &tokio::sync::watch::Receiver<plakous_tools::ToolPreempt> {
         &self.preempt
+    }
+
+    pub(crate) fn refuse_steered_start(mut self) -> Self {
+        self.refuse_steered_start = true;
+        self
+    }
+
+    pub(super) fn start_superseded(&self) -> bool {
+        self.refuse_steered_start && *self.preempt.borrow() == plakous_tools::ToolPreempt::Steer
+    }
+
+    pub(super) async fn wait_for_start_superseded(&self) {
+        if self.refuse_steered_start {
+            let mut preempt = self.preempt.clone();
+            if preempt
+                .wait_for(|value| *value == plakous_tools::ToolPreempt::Steer)
+                .await
+                .is_ok()
+            {
+                return;
+            }
+        }
+        std::future::pending::<()>().await;
     }
 
     pub(super) const fn cancellation(&self) -> &CancellationToken {

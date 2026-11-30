@@ -296,6 +296,39 @@ impl Drop for StartedProcessGuard {
 }
 
 impl ToolExecutor for ProcessSessionTools {
+    fn dispatch_concurrency(
+        &self,
+        invocation: &ToolInvocation,
+        _environment: &plakous_tools::ExecutionEnvironment,
+    ) -> Option<ToolConcurrency> {
+        if invocation.identity().name().as_str() != PROCESS_SESSION_POLL_NAME {
+            return None;
+        }
+        let arguments = invocation.arguments().value();
+        // A poll advances the cursor; a job await can consume a terminal.
+        // Only allow concurrent observations of disjoint explicit sessions.
+        let sessions = if let Some(ids) = arguments.get("session_ids") {
+            ids.as_array()?.iter().collect::<Vec<_>>()
+        } else {
+            vec![arguments.get("session_id")?]
+        };
+        if sessions.is_empty() || sessions.len() > 16 || arguments.get("wake").is_some() {
+            return None;
+        }
+        let keys = sessions
+            .into_iter()
+            .map(|value| {
+                let id = deserialize_semantic_u64(value.clone()).ok()?;
+                plakous_model::ToolResourceKey::new(format!(
+                    "process-session:{}:{id}",
+                    invocation.run_id().as_uuid(),
+                ))
+                .ok()
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(ToolConcurrency::ResourceExclusive(keys))
+    }
+
     fn execute(self: Arc<Self>, invocation: ToolInvocation, context: ToolContext) -> ToolFuture {
         Box::pin(async move {
             let identity = invocation.identity();

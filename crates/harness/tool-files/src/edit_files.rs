@@ -340,6 +340,14 @@ async fn apply_op(
 }
 
 impl ToolExecutor for EditFilesTool {
+    fn dispatch_concurrency(
+        &self,
+        invocation: &ToolInvocation,
+        environment: &plakous_tools::ExecutionEnvironment,
+    ) -> Option<plakous_model::ToolConcurrency> {
+        crate::file_dispatch_concurrency(environment, edit_paths(invocation))
+    }
+
     fn execute(self: Arc<Self>, invocation: ToolInvocation, context: ToolContext) -> ToolFuture {
         Box::pin(async move {
             context.check_cancelled()?;
@@ -390,6 +398,28 @@ impl ToolExecutor for EditFilesTool {
             }
         })
     }
+}
+
+fn edit_paths(invocation: &ToolInvocation) -> Option<Vec<PathBuf>> {
+    let args: EditArgs = decode_arguments(invocation).ok()?;
+    if args.ops.len() > MAX_STANDARD_PATCH_CHANGES {
+        return None;
+    }
+    let mut paths = Vec::new();
+    for op in args.ops {
+        match serde_json::from_value(op).ok()? {
+            EditOp::Patch { patch, .. } => {
+                paths.extend(crate::codex_patch::codex_patch_paths(&patch)?)
+            }
+            EditOp::Move { path, to, .. } => paths.extend([path, to]),
+            EditOp::Replace { path, .. }
+            | EditOp::Write { path, .. }
+            | EditOp::Delete { path, .. } => {
+                paths.push(path);
+            }
+        }
+    }
+    Some(paths)
 }
 
 fn build_transaction(

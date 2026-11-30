@@ -6,7 +6,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use plakous_model::{
-    AttemptId, CallId, Digest, RunId, ToolCorrelation, ToolDefinition, ToolName, TurnId,
+    AttemptId, CallId, Digest, RunId, ToolConcurrency, ToolCorrelation, ToolDefinition, ToolName,
+    TurnId,
 };
 
 use crate::registry::RegistryProvenance;
@@ -20,6 +21,19 @@ pub type ToolFuture =
 
 /// Minimal provider-neutral executable tool boundary.
 pub trait ToolExecutor: Send + Sync + 'static {
+    /// Selects live scheduler permits for validated arguments, without
+    /// changing the frozen definition or the invocation's effect authority.
+    /// This must be deterministic and side-effect free: admission and
+    /// dispatch can both ask for the same invocation's keys.
+    /// Return `None` to use the definition's declared concurrency.
+    fn dispatch_concurrency(
+        &self,
+        _invocation: &ToolInvocation,
+        _environment: &crate::ExecutionEnvironment,
+    ) -> Option<ToolConcurrency> {
+        None
+    }
+
     /// Executes one fully validated, owned invocation.
     ///
     /// Implementations own every resource they start. After cancellation they

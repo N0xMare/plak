@@ -51,6 +51,42 @@ fn admission_is_atomic_and_disjoint_work_bypasses_a_blocked_resource()
 }
 
 #[test]
+fn filesystem_permits_exclude_ancestors_but_not_siblings() -> Result<(), Box<dyn std::error::Error>>
+{
+    let scheduler = ToolScheduler::with_waiter_limit(3, 8)?;
+    let first_lane = scheduler.runtime_lane(ToolRuntimeConfig::new(3)?);
+    let second_lane = scheduler.runtime_lane(ToolRuntimeConfig::new(3)?);
+    let file = resource("workspace.filesystem/dir/one")?;
+    let sibling = resource("workspace.filesystem/dir/two")?;
+    let parent = resource("workspace.filesystem/dir")?;
+    let root = resource("workspace.filesystem")?;
+    let one =
+        futures::executor::block_on(SchedulerPermits::acquire(&scheduler, &first_lane, &file))?;
+    let mut two = Box::pin(SchedulerPermits::acquire(
+        &scheduler,
+        &second_lane,
+        &sibling,
+    ));
+    let Poll::Ready(Ok(two)) = poll_once(two.as_mut()) else {
+        return Err("a sibling file should be independent".into());
+    };
+    let mut directory = Box::pin(SchedulerPermits::acquire(&scheduler, &second_lane, &parent));
+    assert!(poll_once(directory.as_mut()).is_pending());
+    let mut workspace = Box::pin(SchedulerPermits::acquire(&scheduler, &first_lane, &root));
+    assert!(poll_once(workspace.as_mut()).is_pending());
+    drop(one);
+    assert!(poll_once(directory.as_mut()).is_pending());
+    drop(two);
+    let Poll::Ready(Ok(parent)) = poll_once(directory.as_mut()) else {
+        return Err("no file should still hold the directory".into());
+    };
+    assert!(poll_once(workspace.as_mut()).is_pending());
+    drop(parent);
+    assert!(matches!(poll_once(workspace.as_mut()), Poll::Ready(Ok(_))));
+    Ok(())
+}
+
+#[test]
 fn cancellation_removes_a_queued_request_and_wakes_the_chain()
 -> Result<(), Box<dyn std::error::Error>> {
     let scheduler = ToolScheduler::with_waiter_limit(1, 4)?;
