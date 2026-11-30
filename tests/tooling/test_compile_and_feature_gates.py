@@ -203,7 +203,7 @@ class FacadeProfileTests(unittest.TestCase):
 
     def test_checks_the_representative_facade_profiles(self):
         clean = subprocess.CompletedProcess([], 0, json.dumps({"reason": "build-finished"}), "")
-        errors, commands, _ = self.check([clean] * 11)
+        errors, commands, _ = self.check([clean] * 12)
         self.assertEqual(errors, [])
         base = ["cargo", "check", "--locked", "--offline", "-p", "plakous", "--no-default-features"]
         tail = ["--lib", "--message-format=json"]
@@ -215,6 +215,7 @@ class FacadeProfileTests(unittest.TestCase):
                 base + ["--features", "composition"] + tail,
                 base + ["--features", "claude"] + tail,
                 base + ["--features", "openai"] + tail,
+                base + ["--features", "openai-compat"] + tail,
                 base + ["--features", "gateway"] + tail,
                 base
                 + ["--features", "openai,xai,anthropic,openrouter,gateway,sessions-sqlite"]
@@ -244,7 +245,7 @@ class FacadeProfileTests(unittest.TestCase):
         )
         aborted = subprocess.CompletedProcess([], 101, "", "error: no matching package\n")
         clean = subprocess.CompletedProcess([], 0, "", "")
-        errors, _, stderr = self.check([failed, warned, aborted] + [clean] * 8)
+        errors, _, stderr = self.check([failed, warned, aborted] + [clean] * 9)
         self.assertEqual(
             errors,
             [
