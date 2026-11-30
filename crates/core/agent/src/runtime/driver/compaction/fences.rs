@@ -478,9 +478,10 @@ impl Driver {
         {
             return Ok(TurnCompactionOutcome::Deferred);
         }
-        let plan = ContextHistoryPlan::new(&canonical.projection()).map_err(|_| {
-            AgentError::new(AgentErrorKind::Internal, "compaction cut planning failed")
-        })?;
+        let plan =
+            ContextHistoryPlan::for_semantic_compaction(&canonical.projection()).map_err(|_| {
+                AgentError::new(AgentErrorKind::Internal, "compaction cut planning failed")
+            })?;
         if !native_compaction_facet_enrolled(&self.provider_configuration)
             && matches!(
                 plan.disposition().kind(),

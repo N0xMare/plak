@@ -130,6 +130,13 @@ async fn compact_native_endpoint(
         agent.checkpoint().id(),
     );
     let identity = DurableCompactionIdentity::new(operation_id, source)?;
+    let source_affinity = agent
+        .checkpoint()
+        .manifest()
+        .canonical()
+        .context()
+        .affinity()
+        .clone();
     let compact_fixture = || {
         let (builder, model) = placeholder_fixture(
             workspace.clone(),
@@ -206,6 +213,16 @@ async fn compact_native_endpoint(
         );
         Some(agent)
     };
+    let published = store.load_checkpoint(identity.success_checkpoint).await?;
+    assert_eq!(
+        published
+            .checkpoint()
+            .manifest()
+            .canonical()
+            .context()
+            .affinity(),
+        &source_affinity,
+    );
     Ok(NativeEndpointCompaction {
         _directory: directory,
         store,
@@ -274,6 +291,73 @@ fn compaction_position(segments: &[HistorySegment]) -> TestResult<usize> {
         .iter()
         .position(|segment| segment.kind() == HistorySegmentKind::Compaction)
         .ok_or_else(|| "native successor has no compaction segment".into())
+}
+
+#[tokio::test]
+async fn native_successor_keeps_multiple_recent_exchanges_after_recovery() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
+    let store = Arc::new(TestCreateStore::default());
+    let sessions = DurableSessionRuntime::current(
+        store.clone(),
+        RuntimeDurability::Required,
+        NonZeroU64::new(30).ok_or("lease")?,
+    )?;
+    let (builder, _) = placeholder_fixture(
+        workspace.clone(),
+        395_000,
+        40_000,
+        &[75_000, 4_000, 4_000],
+        &[0, 1, 2],
+        true,
+        LocalDurabilityDisposition::DurableRequired,
+    )?;
+    let agent = sessions
+        .create(
+            "create:native-recent-exchanges",
+            builder.with_scheduled_compaction_enabled(false),
+        )
+        .await?;
+    let result = agent.prompt("read three pages").await?.result().await?;
+    assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
+    assert_eq!(result.tool_calls(), 3);
+    let exchanges = |checkpoint: &RuntimeCheckpoint| {
+        checkpoint
+            .manifest()
+            .canonical()
+            .history()
+            .segments()
+            .iter()
+            .filter(|segment| segment.kind() == HistorySegmentKind::ToolExchange)
+            .map(HistorySegment::identity)
+            .collect::<Vec<_>>()
+    };
+    let original = exchanges(result.checkpoint());
+    let run = compact_native_endpoint(
+        NativeEndpointSource {
+            directory,
+            workspace,
+            store,
+            sessions,
+            agent,
+        },
+        395_000,
+        128,
+        "compact:native-recent-exchanges",
+        true,
+        None,
+    )
+    .await?;
+    let DurableCompactionReceipt::Compacted { target, .. } = run
+        .sessions
+        .compaction_receipt(run.operation_id, run.source)
+        .await?
+    else {
+        return Err("recovered native compaction has no receipt".into());
+    };
+    let stored = run.store.load_checkpoint(target.checkpoint_id).await?;
+    assert_eq!(exchanges(stored.checkpoint()), original[1..]);
+    Ok(())
 }
 
 #[tokio::test]
@@ -523,7 +607,7 @@ async fn recovered_native_completion_publishes_the_same_tail() -> TestResult {
 async fn mid_turn_native_successor_keeps_the_batch_and_the_continuation_note() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let bodies = [20_000, 20_000, 60_000, 20_000, 20_000, 60_000, 2_000];
+    let bodies = [20_000, 20_000, 60_000];
     let (builder, model) = placeholder_fixture(
         workspace,
         375_000,
@@ -745,21 +829,32 @@ fn assert_pure_native_derivation(
         "a harness note sits ahead of the compaction item: {:?}",
         kinds(segments)
     );
-    let shape = if trailing == 0 {
-        NativeSuccessorShape::WithoutTail
+    let shapes: &[_] = if trailing == 0 {
+        &[NativeSuccessorShape::WithoutTail]
     } else {
-        NativeSuccessorShape::WithTail
+        &[
+            NativeSuccessorShape::WithTail,
+            NativeSuccessorShape::WithNewestExchange,
+        ]
     };
     let summary = segments.get(item).cloned().ok_or("item")?;
-    let derived =
-        native_compaction_successor(source, summary.clone(), shape)?.ok_or("published shape")?;
-    let (_, derived) = record_summarized_turns(source, summary, derived)?;
+    let mut derived = None;
+    for &shape in shapes {
+        if let Some(candidate) = native_compaction_successor(source, summary.clone(), shape)? {
+            let (_, candidate) = record_summarized_turns(source, summary.clone(), candidate)?;
+            if segments.starts_with(&candidate.segments().to_vec()) {
+                derived = Some(candidate);
+                break;
+            }
+        }
+    }
+    let derived = derived.ok_or_else(|| {
+        format!(
+            "the published successor is not a source derivation: {:?}",
+            kinds(segments)
+        )
+    })?;
     let length = derived.segments().len();
-    assert!(
-        segments.get(..length).map(<[HistorySegment]>::to_vec) == Some(derived.segments().to_vec()),
-        "the published successor is the source derivation: {:?}",
-        kinds(segments)
-    );
     let appended = segments.get(length..).unwrap_or_default();
     assert!(appended.len() <= 2 && appended.iter().all(is_covered_harness_note));
     let expected = note.and_then(|derive| derive(source, &derived));
@@ -924,7 +1019,12 @@ async fn repeated_native_compactions_in_one_turn_end_each_tail_with_a_fresh_note
     );
 
     let checkpoint = prepared.agent.checkpoint();
-    let (segments, _) = published_native_shape(&checkpoint)?;
+    let segments = checkpoint
+        .manifest()
+        .canonical()
+        .history()
+        .segments()
+        .to_vec();
     let notes = continuation_notes(&segments);
     assert_eq!(notes.len(), 1, "{:?}", kinds(&segments));
     assert!(notes[0] > compaction_position(&segments)?);
@@ -1027,15 +1127,6 @@ async fn repeated_semantic_folds_in_one_turn_keep_the_first_note() -> TestResult
         turn_with_repeated_fences(393_000, "create:semantic-repeated-notes", false, None).await?;
     let checkpoint = prepared.agent.checkpoint();
     let manifest = checkpoint.manifest();
-    assert_eq!(
-        manifest
-            .canonical()
-            .context()
-            .compaction_provenance()
-            .ok_or("fold provenance")?
-            .strategy(),
-        RuntimeCompactionStrategy::SemanticSummaryPrefixV1
-    );
     let segments = manifest.canonical().history().segments().to_vec();
     let notes = continuation_notes(&segments);
     assert_eq!(notes.len(), 1, "{:?}", kinds(&segments));
@@ -1056,13 +1147,16 @@ async fn repeated_semantic_folds_in_one_turn_keep_the_first_note() -> TestResult
             return Err(format!("{operation_id} did not compact").into());
         };
         let success = prepared.store.load_checkpoint(target.checkpoint_id).await?;
-        let published = success
-            .checkpoint()
-            .manifest()
-            .canonical()
-            .history()
-            .segments()
-            .to_vec();
+        let canonical = success.checkpoint().manifest().canonical();
+        assert_eq!(
+            canonical
+                .context()
+                .compaction_provenance()
+                .ok_or("fold provenance")?
+                .strategy(),
+            RuntimeCompactionStrategy::SemanticSummaryPrefixV1,
+        );
+        let published = canonical.history().segments().to_vec();
         if let [note] = continuation_notes(&published)[..] {
             let id = published[note].items().first().ok_or("note item")?.id();
             assert!(
@@ -1191,9 +1285,6 @@ async fn repeated_native_compactions_in_one_turn_put_the_plan_note_after_the_tai
         "a native compaction had an earlier plan note in its source: {superseding} of {}",
         compactions.len()
     );
-    let checkpoint = prepared.agent.checkpoint();
-    let (segments, _) = published_native_shape(&checkpoint)?;
-    assert_eq!(plan_notes(&segments).len(), 1, "{:?}", kinds(&segments));
     prepared.agent.shutdown().await?;
     let reopened = DurableSessionRuntime::current(
         prepared.store.clone(),

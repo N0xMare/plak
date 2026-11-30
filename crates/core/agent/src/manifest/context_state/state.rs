@@ -89,7 +89,7 @@ impl RuntimeContextState {
     /// The successor keeps a newest-first 64k-token retained
     /// user/developer/system prefix, then exactly one native compaction
     /// segment, then optionally the source's protected current-round tail
-    /// verbatim. Cache affinity still rotates.
+    /// verbatim.
     pub fn successful_native_compaction(
         &self,
         publication: &SemanticCompactionPublication,
@@ -120,18 +120,7 @@ impl RuntimeContextState {
             .collect::<Vec<_>>();
         let selected_end = u32::try_from(source_segment_count.max(1))
             .map_err(|_| RuntimeManifestError::InvalidCompactionProvenance)?;
-        let next_epoch = self
-            .affinity
-            .epoch()
-            .checked_add(1)
-            .ok_or(RuntimeManifestError::InvalidContextTransition)?;
-        let affinity = ModelCacheAffinity::from_runtime_entropy(
-            self.affinity.session(),
-            self.affinity.branch(),
-            next_epoch,
-            entropy,
-        )
-        .map_err(|_| RuntimeManifestError::InvalidContextState)?;
+        let affinity = self.compaction_affinity(entropy)?;
         let transition = RuntimeContextTransition::new(
             RuntimeContextTransitionKind::SuccessfulCompaction,
             self,
@@ -436,18 +425,7 @@ impl RuntimeContextState {
             .position()
             .checked_add(1)
             .ok_or(RuntimeManifestError::InvalidCompactionProvenance)?;
-        let next_epoch = self
-            .affinity
-            .epoch()
-            .checked_add(1)
-            .ok_or(RuntimeManifestError::InvalidContextTransition)?;
-        let affinity = ModelCacheAffinity::from_runtime_entropy(
-            self.affinity.session(),
-            self.affinity.branch(),
-            next_epoch,
-            entropy,
-        )
-        .map_err(|_| RuntimeManifestError::InvalidContextState)?;
+        let affinity = self.compaction_affinity(entropy)?;
         let transition = RuntimeContextTransition::new(
             RuntimeContextTransitionKind::SuccessfulCompaction,
             self,
@@ -602,6 +580,29 @@ impl RuntimeContextState {
             return Err(RuntimeManifestError::IntegrityMismatch);
         }
         Ok(state)
+    }
+
+    pub(crate) fn compaction_affinity(
+        &self,
+        recorded_entropy: [u8; 32],
+    ) -> Result<ModelCacheAffinity, RuntimeManifestError> {
+        // New paid folds preserve the key. Nonzero entropy reconstructs a
+        // historical rotation exactly when measuring or validating its receipt.
+        if recorded_entropy == [0; 32] {
+            return Ok(self.affinity.clone());
+        }
+        let next_epoch = self
+            .affinity
+            .epoch()
+            .checked_add(1)
+            .ok_or(RuntimeManifestError::InvalidContextTransition)?;
+        ModelCacheAffinity::from_runtime_entropy(
+            self.affinity.session(),
+            self.affinity.branch(),
+            next_epoch,
+            recorded_entropy,
+        )
+        .map_err(|_| RuntimeManifestError::InvalidContextState)
     }
 
     pub(super) fn validate_shape(&self) -> Result<(), RuntimeManifestError> {

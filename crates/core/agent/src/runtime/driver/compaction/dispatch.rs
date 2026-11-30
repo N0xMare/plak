@@ -7,9 +7,7 @@ use super::{
 use crate::runtime::OperationId;
 use crate::runtime::admission::validate_configuration_runtime_authority;
 use crate::runtime::compaction::live::{CompactionStreamError, LiveCompaction};
-use crate::runtime::compaction::request::{
-    compact_runtime_endpoint_error, compact_runtime_endpoint_rejected,
-};
+use crate::runtime::compaction::request::compact_runtime_endpoint_error;
 use crate::runtime::compaction::{
     DurableCompactionIdentity, DurableCompactionRequestRecord, ExactCompactionRuntime,
 };
@@ -31,8 +29,8 @@ use crate::{
 };
 use futures_util::StreamExt;
 use plakous_model::{
-    Digest, DigestDomain, ModelError, ModelErrorKind, ModelErrorPhase, ModelEvent,
-    ModelOperationRoot, ModelResponse, ModelStreamItem, ProviderCallRecoveryLocatorStage,
+    ModelError, ModelErrorKind, ModelErrorPhase, ModelEvent, ModelOperationRoot, ModelResponse,
+    ModelStreamItem, ProviderCallRecoveryLocatorStage,
 };
 use std::sync::Arc;
 
@@ -51,7 +49,6 @@ impl Driver {
         let source = attempt.source;
         let native_protected_history = prepared.native_protected_history;
         let prepared_record = prepared.prepared.record().clone();
-        let target_affinity_entropy = self.compaction_target_affinity_entropy(identity)?;
         let record = DurableCompactionRequestRecord {
             version: prepared.record_version,
             workflow_id: identity.workflow_id,
@@ -68,7 +65,7 @@ impl Driver {
             before_measurement: measured.before.measurement_identity(),
             before_status: measured.before.status_identity(),
             before_input_tokens: measured.before.input_tokens(),
-            target_affinity_entropy,
+            target_affinity_entropy: [0; 32],
         };
         let (compaction_operation, provider_operation) = self
             .prepare_compaction_operations(identity, &record, &prepared_record)
@@ -141,33 +138,6 @@ impl Driver {
                 .await
             }
         }
-    }
-
-    /// Fresh entropy for the successor checkpoint's cache affinity.
-    fn compaction_target_affinity_entropy(
-        &mut self,
-        identity: DurableCompactionIdentity,
-    ) -> Result<[u8; 32], AgentSessionEndpointError> {
-        let entropy_left = self
-            .ids
-            .next_uuid(self.clock.now())
-            .map_err(compact_runtime_endpoint_rejected)?;
-        let entropy_right = self
-            .ids
-            .next_uuid(self.clock.now())
-            .map_err(compact_runtime_endpoint_rejected)?;
-        Ok(*Digest::sha256(
-            DigestDomain::ProviderOperation,
-            3,
-            &[
-                b"plakous-agent/session-compaction-affinity-v1",
-                identity.workflow_id.as_bytes(),
-                entropy_left.as_bytes(),
-                entropy_right.as_bytes(),
-            ],
-        )
-        .map_err(compact_runtime_endpoint_rejected)?
-        .bytes())
     }
 
     /// The compaction summary is a model request too: it waits for a slot in

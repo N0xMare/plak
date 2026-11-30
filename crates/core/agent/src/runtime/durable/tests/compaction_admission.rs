@@ -131,6 +131,49 @@ fn harness_compaction_prefix_matches_rendered_summary_request_contract() -> Test
     Ok(())
 }
 
+#[test]
+fn harness_compaction_preserves_named_effort_with_room_for_the_summary() -> TestResult {
+    let registry = ToolRegistryBuilder::default().freeze();
+    let configured =
+        configured_native_compact_model("test.route", Timestamp::new(1, 0)?, 1, &registry)?;
+    let selected = configured.configuration().selected_identity();
+    let effective = configured.configuration().effective_identity();
+    for effort in [
+        ReasoningEffort::High,
+        ReasoningEffort::XHigh,
+        ReasoningEffort::Max,
+    ] {
+        for (turn_bound, expected) in [(64_000, 32_768), (24_000, 24_000)] {
+            let reasoning = ReasoningPolicy::Enabled {
+                effort: Some(effort),
+                requirement: CapabilityRequirement::Required,
+            };
+            let source = StableRequestPrefix::new(
+                selected,
+                effective,
+                plakous_model::ProcessingTierDisposition::Standard,
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                OutputPolicy::default(),
+                reasoning,
+                ToolChoice::Auto,
+                CachePolicy::Disabled,
+                GenerationLimits::new(NonZeroU32::new(turn_bound), Vec::new())?,
+                NativeOptions::default(),
+                None,
+            )?;
+            let prefix = harness_compaction_prefix(&source, selected, effective)?;
+            assert_eq!(
+                prefix.limits().max_output_tokens(),
+                NonZeroU32::new(expected)
+            );
+            assert_eq!(prefix.reasoning(), reasoning);
+        }
+    }
+    Ok(())
+}
+
 fn summary_projection(
     source: &StableRequestPrefix,
 ) -> TestResult<plakous_model::CompiledToolProjectionV2> {

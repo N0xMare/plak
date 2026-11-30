@@ -7,7 +7,7 @@ use crate::runtime::compaction::record::{
     compaction_attempt_id, compaction_operation_component, compaction_uuid,
 };
 use crate::runtime::compaction::request::{
-    context_status_audit, harness_compaction_prefix, native_successor_audit,
+    context_status_audit, harness_compaction_prefix_for_receipt, native_successor_audit,
     validate_compaction_provider_configuration, validate_harness_compaction_input,
 };
 use crate::runtime::compaction::{
@@ -301,21 +301,24 @@ pub(in crate::runtime) fn record_summarized_turns(
     Ok((recorded, successor))
 }
 
-/// The two successor shapes a native compaction item can publish.
+/// The source-derived shapes a native compaction item can publish.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::runtime) enum NativeSuccessorShape {
     /// Retained messages, the compaction item, then the source's protected
-    /// current-round tail verbatim.
+    /// recent exchange tail verbatim.
     WithTail,
+    /// Retain only the newest exchange and the segments following it.
+    WithNewestExchange,
     /// Retained messages and the compaction item last.
     WithoutTail,
 }
 
-/// Where the source's protected current-round tail starts: the newest tool
-/// exchange after the latest user intent (spec 01 §10.1), which the tail keeps
-/// with everything after it. `None` when there is no such exchange or the tail
-/// would carry a compaction segment.
-fn native_protected_tail_start(source: &CanonicalHistory) -> Option<usize> {
+/// Finds the protected exchange tail after the latest user intent, excluding
+/// any tail that would carry a compaction segment.
+fn native_protected_tail_start(
+    source: &CanonicalHistory,
+    preserve_recent_exchanges: bool,
+) -> Option<usize> {
     let segments = source.segments();
     let latest_intent = segments
         .iter()
@@ -323,13 +326,7 @@ fn native_protected_tail_start(source: &CanonicalHistory) -> Option<usize> {
         .filter(|(_, segment)| is_user_intent(segment))
         .map(|(position, _)| position)
         .last()?;
-    let start = segments
-        .iter()
-        .enumerate()
-        .skip(latest_intent.saturating_add(1))
-        .filter(|(_, segment)| segment.kind() == HistorySegmentKind::ToolExchange)
-        .map(|(position, _)| position)
-        .last()?;
+    let start = source.compaction_exchange_tail_start(latest_intent, preserve_recent_exchanges)?;
     segments
         .iter()
         .skip(start)
@@ -339,7 +336,7 @@ fn native_protected_tail_start(source: &CanonicalHistory) -> Option<usize> {
 
 /// Builds one native successor shape from the source and its compaction item.
 ///
-/// Both shapes are pure functions of the source history and the item, so
+/// The shapes are pure functions of the source history and the item, so
 /// publication and reopen validation derive them identically. `WithTail`
 /// returns `None` when the source has no protected current-round tail. No
 /// covered harness note before the tail is retained, and none counts against
@@ -351,8 +348,9 @@ pub(in crate::runtime) fn native_compaction_successor(
     shape: NativeSuccessorShape,
 ) -> Result<Option<CanonicalHistory>, AgentError> {
     let tail_start = match shape {
-        NativeSuccessorShape::WithTail => {
-            let Some(start) = native_protected_tail_start(source) else {
+        NativeSuccessorShape::WithTail | NativeSuccessorShape::WithNewestExchange => {
+            let recent = shape == NativeSuccessorShape::WithTail;
+            let Some(start) = native_protected_tail_start(source, recent) else {
                 return Ok(None);
             };
             start
@@ -399,7 +397,16 @@ pub(in crate::runtime) fn native_compaction_successor(
     }
     let mut segments = retain_native_compaction_prefix(segments);
     segments.push(summary);
-    segments.extend(source.segments().iter().skip(tail_start).cloned());
+    segments.extend(
+        source
+            .segments()
+            .iter()
+            .skip(tail_start)
+            .filter(|segment| {
+                shape != NativeSuccessorShape::WithTail || !is_covered_harness_note(segment)
+            })
+            .cloned(),
+    );
     CanonicalHistory::new(segments).map(Some).map_err(|_| {
         AgentError::new(
             AgentErrorKind::Model,
@@ -542,7 +549,12 @@ pub(in crate::runtime) fn reconstruct_compaction_cut(
         ));
     }
     let source = manifest.canonical().projection();
-    let plan = ContextHistoryPlan::new(&source).map_err(|_| {
+    let plan = if request.legacy_paid_policy() {
+        ContextHistoryPlan::new(&source)
+    } else {
+        ContextHistoryPlan::for_semantic_compaction(&source)
+    }
+    .map_err(|_| {
         AgentError::new(
             AgentErrorKind::Session,
             "compaction completion plan is unavailable",
@@ -554,10 +566,11 @@ pub(in crate::runtime) fn reconstruct_compaction_cut(
             "compaction completion cut is unavailable",
         )
     })?;
-    let expected_prefix = harness_compaction_prefix(
+    let expected_prefix = harness_compaction_prefix_for_receipt(
         manifest.canonical().stable_prefix(),
         request.provider_configuration.selected_identity(),
         request.provider_configuration.effective_identity(),
+        request.legacy_paid_policy(),
     )?;
     if validate_harness_compaction_input(&cut, identity.workflow_id, request.request.input())?
         .is_none()
@@ -888,28 +901,10 @@ pub(in crate::runtime) async fn build_compaction_success_fold(
         record_summarized_turns(manifest.canonical().history(), summary, successor)
             .map_err(CompactionCompletionError::semantic)?;
     let source_context = manifest.canonical().context().retained_for_exact_resume();
-    let next_epoch = source_context
-        .affinity()
-        .epoch()
-        .checked_add(1)
-        .ok_or_else(|| {
-            CompactionCompletionError::semantic(AgentError::new(
-                AgentErrorKind::Session,
-                "cache epoch overflowed",
-            ))
-        })?;
-    let target_affinity = ModelCacheAffinity::from_runtime_entropy(
-        source_context.affinity().session(),
-        source_context.affinity().branch(),
-        next_epoch,
-        request.target_affinity_entropy,
-    )
-    .map_err(|_| {
-        CompactionCompletionError::recovery(AgentError::new(
-            AgentErrorKind::Session,
-            "cache affinity rotation failed",
-        ))
-    })?;
+    let target_affinity = source_context
+        .compaction_affinity(request.target_affinity_entropy)
+        .map_err(runtime_manifest_error)
+        .map_err(CompactionCompletionError::recovery)?;
     let successor_request = ModelRequest::from_parts(
         manifest.canonical().stable_prefix().clone(),
         ConversationView::from_shared(successor.clone(), WorkingProjection::default()),
@@ -1032,21 +1027,25 @@ async fn build_native_success_fold(
     let item = compaction_summary_segment(identity, response)
         .map_err(CompactionCompletionError::semantic)?;
     let mut selected = None;
-    for (shape, attempt_role) in [
-        (
-            NativeSuccessorShape::WithTail,
-            &b"successor-tail-measurement"[..],
-        ),
-        (
-            NativeSuccessorShape::WithoutTail,
-            &b"successor-measurement"[..],
-        ),
-    ] {
+    let mut measured = None;
+    for shape in request.native_successor_shapes() {
+        let attempt_role: &[u8] = match shape {
+            NativeSuccessorShape::WithTail => b"successor-tail-measurement",
+            NativeSuccessorShape::WithNewestExchange if request.legacy_paid_policy() => {
+                b"successor-tail-measurement"
+            }
+            NativeSuccessorShape::WithNewestExchange => b"successor-newest-exchange-measurement",
+            NativeSuccessorShape::WithoutTail => b"successor-measurement",
+        };
         let Some(successor) = native_compaction_successor(source, item.clone(), shape)
             .map_err(CompactionCompletionError::semantic)?
         else {
             continue;
         };
+        if measured == Some(successor.identity()) {
+            continue;
+        }
+        measured = Some(successor.identity());
         let (summary, successor) = record_summarized_turns(source, item.clone(), successor)
             .map_err(CompactionCompletionError::semantic)?;
         let audit = native_successor_audit(
@@ -1065,7 +1064,9 @@ async fn build_native_success_fold(
         let shrinks =
             audit.occupancy.is_some() && audit.after.input_tokens() < request.before_input_tokens;
         let acceptable = match shape {
-            NativeSuccessorShape::WithTail => shrinks && audit.fits,
+            NativeSuccessorShape::WithTail | NativeSuccessorShape::WithNewestExchange => {
+                shrinks && audit.fits
+            }
             NativeSuccessorShape::WithoutTail => shrinks,
         };
         if acceptable {

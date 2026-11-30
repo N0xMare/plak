@@ -289,6 +289,7 @@ pub struct ContextHistoryPlan {
     source: ConversationView,
     strategy: ContextHistoryStrategy,
     latest_user_intent: Option<u32>,
+    preserve_recent_exchanges: bool,
     selected_groups: Arc<[ContextSelectedIntentGroup]>,
     selected: Arc<[ContextSelectedSegment]>,
     retained_tail: Option<ContextRetainedTail>,
@@ -313,7 +314,7 @@ struct ContextSummarySelection {
 }
 
 impl ContextHistoryPlan {
-    /// Applies the sole driver-owned policy to committed and working groups.
+    /// Plans context admission over committed and working groups.
     ///
     /// Working groups are always retained. Tool exchanges, reasoning/replay,
     /// and steering are invariant-bearing atomic segments: they may move only
@@ -326,9 +327,30 @@ impl ContextHistoryPlan {
     /// Returns a typed error for an incomplete group, excessive group count,
     /// or identity construction failure.
     pub fn new(source: &ConversationView) -> Result<Self, HistoryPlanningError> {
+        Self::with_recency(source, false)
+    }
+
+    /// Plans a new paid semantic fold, protecting up to 16k estimated tokens
+    /// of recent exchanges rather than only the current round.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same source validation errors as [`Self::new`].
+    #[doc(hidden)]
+    pub fn for_semantic_compaction(
+        source: &ConversationView,
+    ) -> Result<Self, HistoryPlanningError> {
+        Self::with_recency(source, true)
+    }
+
+    fn with_recency(
+        source: &ConversationView,
+        preserve_recent_exchanges: bool,
+    ) -> Result<Self, HistoryPlanningError> {
         let analysis = analyze_context_history(source)?;
         let strategy = ContextHistoryStrategy::SemanticSummaryPrefixV1;
-        let selection = select_context_summary_prefix(source, &analysis)?;
+        let selection =
+            select_context_summary_prefix(source, &analysis, preserve_recent_exchanges)?;
         let retained_tail = analysis
             .latest_user_intent
             .or(analysis.latest_steering)
@@ -364,6 +386,7 @@ impl ContextHistoryPlan {
             source: source.clone(),
             strategy,
             latest_user_intent: analysis.latest_user_intent,
+            preserve_recent_exchanges,
             selected_groups,
             selected,
             retained_tail,
@@ -577,8 +600,9 @@ impl SemanticCompactionCut {
         // protected current-round tail).
         let analysis = analyze_context_history(source)
             .map_err(|_| SemanticCompactionCutError::SourcePlanDrift)?;
-        let recomputed = select_context_summary_prefix(source, &analysis)
-            .map_err(|_| SemanticCompactionCutError::SourcePlanDrift)?;
+        let recomputed =
+            select_context_summary_prefix(source, &analysis, plan.preserve_recent_exchanges)
+                .map_err(|_| SemanticCompactionCutError::SourcePlanDrift)?;
         if recomputed.groups.as_slice() != plan.selected_intent_groups()
             || recomputed.segments.as_slice() != evidence
             || plan.disposition().selected_group_count()
@@ -1161,9 +1185,50 @@ fn context_summary_barrier(source: &ConversationView, analysis: &ContextHistoryA
         .map_or(0, |position| position.saturating_add(1))
 }
 
+impl CanonicalHistory {
+    /// Finds the first whole exchange in a paid fold's protected tail.
+    /// The newest exchange is mandatory even if the tail already exceeds the
+    /// estimated recency budget. Existing compaction items are barriers.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn compaction_exchange_tail_start(
+        &self,
+        latest_intent: usize,
+        preserve_recent_exchanges: bool,
+    ) -> Option<usize> {
+        const RECENT_TAIL_TOKENS: usize = 16_384;
+        let start = latest_intent.checked_add(1)?;
+        let segments = self.segments();
+        let mut tokens = 0_usize;
+        let mut tail = None;
+        let mut next_exchange = None;
+        for position in (start..segments.len()).rev() {
+            let segment = segments.get(position)?;
+            if tail.is_some() && segment.kind() == HistorySegmentKind::Compaction {
+                break;
+            }
+            tokens = tokens.saturating_add(segment.canonical_bytes().len().div_ceil(4));
+            if tail.is_some() && tokens > RECENT_TAIL_TOKENS {
+                return tail;
+            }
+            if segment.kind() == HistorySegmentKind::ToolExchange {
+                next_exchange = tail;
+                tail = Some(position);
+                if !preserve_recent_exchanges {
+                    return tail;
+                }
+            }
+        }
+        // An entire active group under the budget must not starve a fold.
+        // Leave its oldest consumed exchange eligible, but never the newest.
+        next_exchange.or(tail)
+    }
+}
+
 fn select_context_summary_prefix(
     source: &ConversationView,
     analysis: &ContextHistoryAnalysis,
+    preserve_recent_exchanges: bool,
 ) -> Result<ContextSummarySelection, HistoryPlanningError> {
     let total = u32::try_from(analysis.total).map_err(|_| HistoryPlanningError::LimitExceeded)?;
     let barrier = context_summary_barrier(source, analysis);
@@ -1209,25 +1274,16 @@ fn select_context_summary_prefix(
     // exchange — the batch of the current round, the same boundary the
     // placeholder rung refuses to touch.
     if let Some(latest) = analysis.latest_user_intent {
-        let canonical = usize::try_from(analysis.canonical_count)
-            .map_err(|_| HistoryPlanningError::LimitExceeded)?;
         let committed = source.history().segments();
-        let tail_start = committed
-            .iter()
-            .take(canonical)
-            .enumerate()
-            .skip(
-                usize::try_from(latest)
-                    .unwrap_or(usize::MAX)
-                    .saturating_add(1),
+        let tail_start = source
+            .history()
+            .compaction_exchange_tail_start(
+                usize::try_from(latest).map_err(|_| HistoryPlanningError::LimitExceeded)?,
+                preserve_recent_exchanges,
             )
-            .filter(|(_, segment)| segment.kind() == HistorySegmentKind::ToolExchange)
-            .map(|(position, _)| position)
-            .last()
-            .map(|position| {
-                u32::try_from(position).map_err(|_| HistoryPlanningError::LimitExceeded)
-            })
-            .transpose()?;
+            .map(u32::try_from)
+            .transpose()
+            .map_err(|_| HistoryPlanningError::LimitExceeded)?;
         if let Some(tail_start) = tail_start {
             let mut run_start = None;
             let start = prior_compaction_position(source)

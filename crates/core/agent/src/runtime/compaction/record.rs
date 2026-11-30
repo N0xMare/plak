@@ -80,6 +80,22 @@ pub(in crate::runtime) fn compaction_operation_component(
     runtime_component(RuntimeComponentKind::Operation, encoded.bytes)
 }
 
+impl DurableCompactionRequestRecord {
+    pub(super) fn legacy_paid_policy(&self) -> bool {
+        self.target_affinity_entropy != [0; 32]
+    }
+
+    pub(super) fn native_successor_shapes(&self) -> impl Iterator<Item = NativeSuccessorShape> {
+        [
+            NativeSuccessorShape::WithTail,
+            NativeSuccessorShape::WithNewestExchange,
+            NativeSuccessorShape::WithoutTail,
+        ]
+        .into_iter()
+        .skip(usize::from(self.legacy_paid_policy()))
+    }
+}
+
 impl DurableCompactionIdentity {
     pub(in crate::runtime) fn new(
         operation_id: &str,
@@ -393,15 +409,12 @@ pub(in crate::runtime) fn validate_compaction_receipt(
         let summary = compaction_summary_segment(identity, &response)?;
         let native = operations.request.version >= 3;
         let (summary, successor, expected_cut, expected) = if native {
-            // Publication chose one of the two source-derived shapes by an
+            // Publication chose a source-derived shape by an
             // offline measurement; the receipt names which by its successor,
             // and nothing else is a valid native fold.
             let source = source_manifest.canonical().history();
             let mut published = None;
-            for shape in [
-                NativeSuccessorShape::WithTail,
-                NativeSuccessorShape::WithoutTail,
-            ] {
+            for shape in operations.request.native_successor_shapes() {
                 let Some(candidate) =
                     native_compaction_successor(source, summary.clone(), shape)
                         .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?

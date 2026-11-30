@@ -1478,25 +1478,19 @@ fn occupancy_anchor_round_trips_and_no_successor_inherits_it() -> TestResult {
 }
 
 #[test]
-fn paid_compaction_provenance_rejects_preserved_cache_affinity() -> TestResult {
+fn paid_compaction_provenance_roundtrips_preserved_cache_affinity() -> TestResult {
     let source = RuntimeContextState::genesis(id(82_101)?, id(82_102)?, [0x61; 32])?;
-    let (compacted, _, _) =
-        compact_context(&source, &context_history(4)?, id(82_103)?, [0x62; 32])?;
-    let mut provenance = compacted
-        .compaction_provenance()
-        .ok_or("compaction provenance")?
-        .clone();
-    provenance.invalidation.target_affinity = provenance.invalidation.source_affinity;
-    provenance.invalidation.target_epoch = provenance.invalidation.source_epoch;
+    let (compacted, _, _) = compact_context(&source, &context_history(4)?, id(82_103)?, [0; 32])?;
+    assert_eq!(compacted.affinity(), source.affinity());
     assert_eq!(
-        provenance.validate(),
-        Err(RuntimeManifestError::InvalidCompactionProvenance)
+        RuntimeContextState::decode(&compacted.encode()?)?,
+        compacted
     );
     Ok(())
 }
 
 #[test]
-fn semantic_compaction_rotates_epoch_clears_anchors_and_stays_constant_sized() -> TestResult {
+fn historical_semantic_compaction_rotation_decodes_and_stays_constant_sized() -> TestResult {
     let session = id::<SessionId>(82_001)?;
     let branch = id::<BranchId>(82_002)?;
     let source = RuntimeContextState::genesis(session, branch, [0x61; 32])?;

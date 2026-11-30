@@ -2521,7 +2521,7 @@ fn assert_complete_compaction_success(
     let source_context = source_manifest.canonical().context();
     let transition = context
         .transition()
-        .ok_or("successful compaction lacks its cache rotation proof")?;
+        .ok_or("successful compaction lacks its context transition proof")?;
     assert_eq!(
         transition.kind(),
         RuntimeContextTransitionKind::SuccessfulCompaction
@@ -2560,14 +2560,7 @@ fn assert_complete_compaction_success(
         context.affinity().identity()
     );
     assert_eq!(transition.target_epoch(), context.affinity().epoch());
-    assert_eq!(
-        context.affinity().epoch(),
-        source_context.affinity().epoch() + 1
-    );
-    assert_ne!(
-        context.affinity().identity(),
-        source_context.affinity().identity()
-    );
+    assert_eq!(context.affinity(), source_context.affinity());
     assert!(context.occupancy_anchor().is_none());
     let invalidation = provenance.invalidation();
     assert_eq!(

@@ -74,6 +74,7 @@ pub(in crate::runtime) struct DurableCompactionRequestRecord {
     pub(in crate::runtime) before_measurement: Digest,
     pub(in crate::runtime) before_status: Digest,
     pub(in crate::runtime) before_input_tokens: u64,
+    // Zero preserves affinity; older paid records hold exact rotation entropy.
     pub(in crate::runtime) target_affinity_entropy: [u8; 32],
 }
 

@@ -155,7 +155,7 @@ impl Driver {
         AgentSessionEndpointError,
     > {
         let identity = attempt.identity;
-        let plan = ContextHistoryPlan::new(&measured.projection)
+        let plan = ContextHistoryPlan::for_semantic_compaction(&measured.projection)
             .map_err(compact_runtime_endpoint_rejected)?;
         let cut = match SemanticCompactionCut::seal(&measured.projection, &plan) {
             Ok(cut) => cut,
@@ -492,8 +492,7 @@ impl Driver {
         )
         .map_err(ModelError::from)
         .map_err(|error| self.compact_preparation_endpoint_error(error))?;
-        // Paid dispatch uses the source branch's cache affinity; only the
-        // successor checkpoint rotates to `target_affinity_entropy`.
+        // Paid dispatch shares the branch's cache affinity with ordinary turns.
         let preparation = ModelPreparationContext::new(authority, prepared_at)
             .with_required_input_bound()
             .with_request_anchor(self.request_anchor.clone())

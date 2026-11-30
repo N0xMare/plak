@@ -486,6 +486,53 @@ fn semantic_summary_selects_contiguous_complete_older_intent_groups() {
 }
 
 #[test]
+fn paid_rolling_cut_keeps_recent_exchanges_within_its_budget() {
+    let oldest = complete_exchange(100);
+    let previous = complete_exchange(200);
+    let newest = complete_exchange(300);
+    let source = ConversationView::from_shared(
+        CanonicalHistory::new(vec![
+            HistorySegment::new(
+                HistorySegmentKind::RecentIntent,
+                vec![text(1, Actor::User, "read the files")],
+            )
+            .expect("intent"),
+            oldest,
+            HistorySegment::new(
+                HistorySegmentKind::Conversation,
+                vec![text(2, Actor::Assistant, &"x".repeat(70_000))],
+            )
+            .expect("older work"),
+            previous.clone(),
+            newest.clone(),
+        ])
+        .expect("history"),
+        WorkingProjection::default(),
+    );
+
+    let plan = ContextHistoryPlan::for_semantic_compaction(&source).expect("plan");
+    let cut = SemanticCompactionCut::seal(&source, &plan).expect("cut");
+    assert_eq!(
+        cut.selected_segment_evidence()
+            .iter()
+            .map(|segment| segment.position())
+            .collect::<Vec<_>>(),
+        [1, 2],
+    );
+    let retained = cut.sanitized_retained_history().expect("retained");
+    assert!(retained.segments().to_vec().ends_with(&[previous, newest]));
+    let legacy = ContextHistoryPlan::new(&source).expect("prior plan");
+    assert_eq!(
+        legacy
+            .selected_segments()
+            .last()
+            .expect("selection")
+            .position(),
+        3
+    );
+}
+
+#[test]
 fn rolling_cut_selects_the_sealed_middle_of_the_active_turn() {
     // One long turn: the intent, the newest exchange (the current round's
     // batch) and steering stay verbatim; the sealed work between them is

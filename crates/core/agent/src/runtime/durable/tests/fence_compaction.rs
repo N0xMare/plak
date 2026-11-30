@@ -1600,6 +1600,47 @@ async fn scheduled_compaction_disabled_does_not_compact_at_tool_fence() -> TestR
 }
 
 #[tokio::test]
+async fn million_token_reference_envelope_compacts_at_tool_fence_without_binding_drift()
+-> TestResult {
+    let directory = tempfile::tempdir()?;
+    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
+    let descriptor = reference_client_envelope_test_descriptor("test.route")?;
+    let model = Arc::new(
+        ArtifactModel::new(
+            descriptor.clone(),
+            artifact_authority(&descriptor, 1)?,
+            4,
+            9_750,
+            false,
+        )
+        .with_tool_call_on(2)
+        .with_context_tokens_from_prepare(4, 270_000),
+    );
+    let builder = scheduled_tool_group_fence_builder_with_model(
+        workspace,
+        true,
+        Arc::clone(&model),
+        LocalDurabilityDisposition::Ephemeral,
+    )?;
+    let agent = builder.build()?;
+    let binding = agent.checkpoint().manifest().binding().clone();
+    for prompt in ["older replaceable intent", "latest protected intent"] {
+        let result = agent.prompt(prompt).await?.result().await?;
+        assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
+    }
+    let mut turn = agent.prompt("run the growing tool probe").await?;
+    let mut events = turn.take_events()?;
+    let result = turn.result().await?;
+    assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
+    assert_eq!(result.tool_calls(), 1);
+    assert_scheduled_fence_compaction_chrome(&mut events).await?;
+    assert_eq!(compaction_workflow_count(result.checkpoint()), 1);
+    assert_eq!(result.checkpoint().manifest().binding(), &binding);
+    agent.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn scheduled_compaction_skips_when_occupancy_below_threshold() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);

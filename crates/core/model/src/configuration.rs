@@ -35,6 +35,8 @@ pub const SEMANTIC_COMPACTION_MAX_OUTPUT_TOKENS: NonZeroU32 = match NonZeroU32::
     Some(value) => value,
     None => unreachable!(),
 };
+const HIGH_EFFORT_COMPACTION_MAX_OUTPUT_TOKENS: NonZeroU32 =
+    SEMANTIC_COMPACTION_MAX_OUTPUT_TOKENS.saturating_add(16_384);
 /// Output reserved for the summary text itself inside the compaction bound.
 pub const SEMANTIC_COMPACTION_SUMMARY_TOKENS: u32 = 8_192;
 
@@ -43,7 +45,8 @@ pub const SEMANTIC_COMPACTION_SUMMARY_TOKENS: u32 = 8_192;
 ///
 /// The summary gets [`SEMANTIC_COMPACTION_SUMMARY_TOKENS`] above a thinking
 /// reserve. An explicit thinking budget is that reserve, because Messages
-/// requires the budget to stay below the bound; any other policy shares
+/// requires the budget to stay below the bound. High, extra-high and maximum
+/// effort get a 32,768-token ceiling; other named policies share
 /// [`SEMANTIC_COMPACTION_MAX_OUTPUT_TOKENS`]. The bound never exceeds a
 /// configured turn bound, so compaction reserves no more output than a turn
 /// does and the request stays an exact function of the configuration.
@@ -57,6 +60,10 @@ pub fn semantic_compaction_output_bound(
             effort: Some(ReasoningEffort::TokenBudget(budget)),
             ..
         } => budget.saturating_add(SEMANTIC_COMPACTION_SUMMARY_TOKENS),
+        ReasoningPolicy::Enabled {
+            effort: Some(ReasoningEffort::High | ReasoningEffort::XHigh | ReasoningEffort::Max),
+            ..
+        } => HIGH_EFFORT_COMPACTION_MAX_OUTPUT_TOKENS,
         _ => SEMANTIC_COMPACTION_MAX_OUTPUT_TOKENS,
     };
     configured.map_or(wanted, |configured| configured.min(wanted))

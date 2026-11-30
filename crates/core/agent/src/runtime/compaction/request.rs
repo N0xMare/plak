@@ -25,8 +25,8 @@ use plakous_model::{
     ContextAdmissionRequirement, ContextAnchor, ContextStatus, ContextStatusKind, ConversationItem,
     ConversationView, Digest, DigestDomain, EffectiveProviderConfigurationId, EntryId,
     GenerationLimits, HistorySegment, HistorySegmentKind, LanguageModel,
-    LocalDurabilityDisposition, ModelCacheAffinity, ModelRequest, NamespaceId, NativeOptions,
-    Provenance, ReasoningPolicy, RequestMetadata, RunId, SelectedProviderConfigurationId,
+    LocalDurabilityDisposition, ModelRequest, NamespaceId, NativeOptions, Provenance,
+    ReasoningPolicy, RequestMetadata, RunId, SelectedProviderConfigurationId,
     SemanticCompactionCut, StableRequestPrefix, Support, TextBlock, ToolChoice, WorkingProjection,
     context_occupancy_tokens, semantic_compaction_output_bound,
 };
@@ -235,8 +235,21 @@ pub(in crate::runtime) fn scheduling_input_headroom(
 fn compaction_generation_limits(
     turn: &GenerationLimits,
     reasoning: ReasoningPolicy,
+    legacy: bool,
 ) -> Result<GenerationLimits, AgentError> {
     let bound = semantic_compaction_output_bound(turn.max_output_tokens(), reasoning);
+    let bound = if legacy
+        && !matches!(
+            reasoning,
+            ReasoningPolicy::Enabled {
+                effort: Some(plakous_model::ReasoningEffort::TokenBudget(_)),
+                ..
+            }
+        ) {
+        bound.min(plakous_model::SEMANTIC_COMPACTION_MAX_OUTPUT_TOKENS)
+    } else {
+        bound
+    };
     GenerationLimits::new(Some(bound), Vec::new()).map_err(|_| {
         AgentError::new(
             AgentErrorKind::Internal,
@@ -250,7 +263,16 @@ pub(in crate::runtime) fn harness_compaction_prefix(
     selected: SelectedProviderConfigurationId,
     effective: EffectiveProviderConfigurationId,
 ) -> Result<StableRequestPrefix, AgentError> {
-    let limits = compaction_generation_limits(source.limits(), source.reasoning())?;
+    harness_compaction_prefix_for_receipt(source, selected, effective, false)
+}
+
+pub(super) fn harness_compaction_prefix_for_receipt(
+    source: &StableRequestPrefix,
+    selected: SelectedProviderConfigurationId,
+    effective: EffectiveProviderConfigurationId,
+    legacy: bool,
+) -> Result<StableRequestPrefix, AgentError> {
+    let limits = compaction_generation_limits(source.limits(), source.reasoning(), legacy)?;
     // same system/prefix as the live turn (cache affinity).
     // The compaction instruction is only the trailing user item.
     let mut prefix = StableRequestPrefix::new(
@@ -567,7 +589,8 @@ pub(in crate::runtime) fn validate_compaction_builder(
         }
     } else {
         let source = manifest.canonical().stable_prefix();
-        let compact_limits = compaction_generation_limits(source.limits(), source.reasoning())?;
+        let compact_limits =
+            compaction_generation_limits(source.limits(), source.reasoning(), false)?;
         if builder
             .request_policy
             .generation_limits()
@@ -623,15 +646,8 @@ pub(super) async fn native_successor_audit(
     attempt_role: &[u8],
 ) -> Result<NativeSuccessorAudit, AgentError> {
     let source_context = manifest.canonical().context().retained_for_exact_resume();
-    let Some(next_epoch) = source_context.affinity().epoch().checked_add(1) else {
-        return unmeasured_successor(successor);
-    };
-    let Ok(target_affinity) = ModelCacheAffinity::from_runtime_entropy(
-        source_context.affinity().session(),
-        source_context.affinity().branch(),
-        next_epoch,
-        request.target_affinity_entropy,
-    ) else {
+    let Ok(target_affinity) = source_context.compaction_affinity(request.target_affinity_entropy)
+    else {
         return unmeasured_successor(successor);
     };
     let Ok(attempt_id) = compaction_attempt_id(identity.workflow_id, attempt_role) else {

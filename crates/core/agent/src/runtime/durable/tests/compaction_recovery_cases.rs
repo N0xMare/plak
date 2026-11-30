@@ -296,6 +296,13 @@ async fn completed_compaction_recovery_case(large: bool) -> TestResult {
     else {
         return Err("live success fold was unavailable".into());
     };
+    let source_affinity = completed
+        .checkpoint()
+        .manifest()
+        .canonical()
+        .context()
+        .affinity();
+    assert_eq!(live_context.affinity(), source_affinity);
     let restart_state =
         plakous_test_support::ScriptedRecoveryState::from_snapshot(&recovery.snapshot()?)?;
     let (restart_builder, restart_model) = recovery_compaction_fixture(

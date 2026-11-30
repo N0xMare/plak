@@ -139,9 +139,14 @@ impl CapacityRule {
         let headroom = summary_tokens
             .saturating_add(4096)
             .max(ceiling.div_ceil(10));
-        let rule_trigger = self
-            .auto_compact_input()
-            .unwrap_or_else(|| ceiling.saturating_sub(headroom));
+        let rule_trigger = self.auto_compact_input().unwrap_or_else(|| match self {
+            // This is a scheduling default, not part of the capacity certificate.
+            Self::ProviderReservedInput {
+                reported_context_window: Some(1_000_000..),
+                ..
+            } => ceiling.saturating_sub(headroom).min(250_000),
+            _ => ceiling.saturating_sub(headroom),
+        });
         rule_trigger
             .max(
                 stable_prefix_tokens

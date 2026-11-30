@@ -4063,8 +4063,8 @@ they are retained safely or rejected as a typed unsupported feature, and never
 create a capability claim.
 
 The runtime owns opaque branch cache affinity. Exact retry and resume retain
-it; fork, successful paid compaction, and rebind rotate it at
-their defined fences. Offline passes preserve affinity and its epoch.
+it; fork and rebind rotate it at their defined fences. Compaction, paid or
+free, preserves affinity and its epoch.
 Dialects lower that identity per their route: Codex OAuth
 `prompt_cache_key` and the identical Plak-owned `session-id` request header,
 SuperGrok `x-grok-conv-id`, Anthropic Messages (OAuth and API key)
@@ -10846,7 +10846,11 @@ groups. Callers cannot supply protected ranges or split a group. Older intent
 groups become eligible only whole, and inside the active turn the sealed
 committed segments between the intent and the protected current-round tail
 become eligible whole — intent, steering and compaction segments never do.
-Protected-only overflow is typed before dispatch.
+Protected-only overflow is typed before dispatch. New paid folds also protect
+whole recent exchanges with up to 16,384 estimated tokens of tail, measured
+from canonical bytes at four bytes per token. The newest exchange is still
+protected when it alone exceeds the budget. When every active-turn exchange
+fits the budget, the oldest stays eligible if it is already consumed.
 
 The successor keeps the latest intent and every steering segment verbatim, so
 a rolling cut inside the active turn replaces its sealed middle with the
@@ -11246,9 +11250,9 @@ The canonical fold still replaces exactly the original sealed cut.
 **The summary bound.** The compaction output limit is
 `semantic_compaction_output_bound(turn bound, reasoning)`: 8,192 tokens of
 summary above a thinking reserve, which is the manual thinking budget when the
-route sets one and otherwise the same 8,192 again, so 16,384 in all; and never
-more than the turn's own configured bound, so a compaction reserves no more
-output than a turn does and a route with no request bound sends 16,384.
+route sets one. Otherwise the default total is 16,384, or 32,768 for High,
+XHigh and Max effort. When the turn has a configured output bound, compaction
+never reserves more output than that bound.
 Reasoning is left as the turn configured it — changing thinking parameters
 would forfeit the cache prefix and the exact admission identity — and is capped
 by this bound instead. A Messages manual thinking budget stays strictly below
@@ -11464,7 +11468,11 @@ its independent operation deadline.
 ### 10.3 Admission and the context meter
 
 Provider-specific triggers supply the rule trigger: Grok's enrolled 80 % rows
-and Codex's catalog effective auto-compact limit. Otherwise the rule trigger is
+and Codex's catalog effective auto-compact limit. Without an explicit trigger,
+provider-reserved input envelopes with a reported window of at least one
+million tokens schedule by 250,000 occupied tokens, subject to the same
+headroom and stable-prefix floor; capacity and binding identity are unchanged.
+Otherwise the rule trigger is
 `ceiling - max(ceil(ceiling/10), configured semantic summary bound + 4096)`.
 One shared hosted/core calculation makes it floor-aware:
 `trigger = min(ceiling - 4096, max(rule trigger, stable_prefix_tokens + summary_tokens + 4096))`.
@@ -11870,9 +11878,9 @@ a successful Codex native compaction the successor keeps user, developer, and
 system groups that precede the protected tail newest-first up to a
 retained-message budget of **64 000 tokens** (`ceil(utf8/4)` of item text),
 whole groups only, then exactly one native compaction segment, then the
-source's protected current-round tail (§10.1) verbatim: the newest tool
-exchange after the latest user intent with every segment after it, so steering
-after that batch stays after it in order. Older assistant, tool, reasoning and
+source's protected recent tail (§10.1) verbatim, so steering between retained
+batches stays in order; a recent tail does not carry notes covered by the
+new compaction item. Older assistant, tool, reasoning and
 prior compaction groups are not retained, and neither are harness notes before
 the tail (steering segments of exactly one `Instruction` user text item): the
 continuation note, post-compaction notes, placeholder notes and replay-omission
@@ -11886,11 +11894,11 @@ after a live turn-fence fold, the continuation note (§10.2), exactly as after
 a first compaction. Upstream Codex drops every tool item; Plak
 keeps the current batch because the model has not yet acted on it.
 
-Both successor shapes — with that tail and without it — are pure functions of
-the source history and the compaction item. Completion measures the with-tail
-successor offline first and publishes it when it is measurable, `Fits`, and
-strictly smaller than the source; otherwise it measures and publishes the
-tail-less successor `[retained groups, compaction item]` under the unchanged
+The successor shapes are pure functions of the source history and the
+compaction item. Completion measures the recent tail first, then the
+newest-exchange-only tail if distinct. It publishes either measured successor
+if it `Fits` and is strictly smaller than the source. Otherwise it measures
+the tail-less successor `[retained groups, compaction item]` under the unchanged
 measurable strict-shrink rule. A source with no tail, or one that is only its
 protected material, therefore keeps the tail-less successor. Neither choice
 dispatches again. The retained tail lowers like any history after the family
@@ -11981,8 +11989,10 @@ prompt-cache prefix across repeated passes; the per-pass tail Steering note
 still changes.
 After model or native success, one lease-fenced CAS atomically publishes the
 summary or native item, the retained tail, full provenance and measurements,
-usage, the sole next `FamilyArtifact`, cache-epoch rotation, and invalidation
-of stale anchors and prior continuation and artifact state.
+usage, the sole next `FamilyArtifact`, and invalidation of stale anchors and
+prior continuation and artifact state. Paid folds retain the branch cache
+affinity and epoch. Existing records that rotated cache affinity retain their
+original affinity, output limit and exchange-tail policy on exact reopen.
 
 A paid compaction route without an outcome locator may dispatch **at most
 once**, and only after the exact Working obligations are durable and the
@@ -12023,7 +12033,7 @@ publication ambiguity or a recovery fence; any other admission denial is an
 error and never publishes. Both fall to the placeholder rung like any definite
 failure. Reopen validation refuses a recorded harness or native fold whose
 after input is not strictly smaller than its recorded before. A native receipt
-is accepted only when its successor is exactly one of the two source-derived
+is accepted only when its successor is exactly one of the source-derived
 shapes of §10.4, rebuilt from the source checkpoint and the recorded compaction
 item, with provenance, ledger and context recomputed from that shape; any other
 successor, such as one retaining a continuation, post-compaction, placeholder

@@ -363,12 +363,6 @@ impl CompactionProvenance {
             validate_digest(digest, domain)?;
         }
         if self.strategy_revision == 0
-            || (!matches!(
-                self.strategy,
-                RuntimeCompactionStrategy::ToolResultPlaceholdersV1
-                    | RuntimeCompactionStrategy::ReplayOmissionV1
-                    | RuntimeCompactionStrategy::ResidencyPlaceholdersV1
-            ) && self.invalidation.source_affinity == self.invalidation.target_affinity)
             || self.selected_group_count == 0
             || (self.strategy == RuntimeCompactionStrategy::ResidencyPlaceholdersV1
                 && self.strategy_revision != 1)

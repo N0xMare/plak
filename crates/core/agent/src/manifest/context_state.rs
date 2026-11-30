@@ -100,7 +100,7 @@ pub(crate) struct ResidencySelectionAudit {
 /// the compaction item.
 const NATIVE_COMPACTION_STRATEGY_REVISION: u32 = 2;
 
-/// Exact invalidation and epoch-rotation proof published with compaction.
+/// Exact invalidation and cache-affinity proof published with compaction.
 #[derive(Clone, Eq, PartialEq)]
 pub struct CompactionInvalidation {
     pub(super) source_affinity: Digest,

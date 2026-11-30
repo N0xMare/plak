@@ -570,6 +570,7 @@ fn shrink_proof_measurement(metadata: RequestMetadata) -> bool {
     [
         b"successor-measurement".as_slice(),
         b"successor-tail-measurement".as_slice(),
+        b"successor-newest-exchange-measurement".as_slice(),
         b"source-proof-measurement".as_slice(),
     ]
     .into_iter()
