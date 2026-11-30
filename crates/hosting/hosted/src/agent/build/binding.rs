@@ -715,11 +715,12 @@ pub(in crate::agent) async fn coding_session_runtime_binding_for(
         &product_extensions,
     )?;
     let extra_nested = product_extensions.names().cloned().collect::<Vec<_>>();
-    let direct_extras = !extra_nested.is_empty()
-        && !product_javascript
-        && !product_python
-        && !product_sdk
-        && !code_mode_candidate;
+    let direct = !product_javascript && !product_python && !product_sdk && !code_mode_candidate;
+    let configured_extras = if direct {
+        product_extensions.configured_names().cloned().collect()
+    } else {
+        Vec::new()
+    };
     // One callable surface for this node, compiled once with the session's
     // own configuration: the presentation's core menu plus every extension.
     // It is the nested catalog the PTC descriptors list, the names the PTC
@@ -736,7 +737,7 @@ pub(in crate::agent) async fn coding_session_runtime_binding_for(
         resolved.configured_model(),
         &frozen_tools,
         &product_extensions,
-        if direct_extras { &extra_nested } else { &[] },
+        &configured_extras,
         fence,
         runtime,
     )?;
@@ -748,11 +749,7 @@ pub(in crate::agent) async fn coding_session_runtime_binding_for(
             frozen_tools.clone(),
             product_extensions.clone(),
         );
-        let extras = if direct_extras {
-            extra_nested.clone()
-        } else {
-            Vec::new()
-        };
+        let extras = configured_extras;
         crate::agent::reresolve::NativeModelReresolver::for_resolution(
             provider,
             &resolved,
@@ -1002,7 +999,7 @@ pub(in crate::agent) async fn coding_session_runtime_binding_for(
             resolved.as_ref(),
             &session_configuration,
             frozen_tools.clone(),
-            if direct_extras {
+            if direct {
                 extra_nested.as_slice()
             } else {
                 &[]

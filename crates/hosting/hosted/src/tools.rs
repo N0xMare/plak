@@ -46,6 +46,7 @@ pub struct ProductToolExtensions {
     /// Elsewhere it stays registered, so canonical tool authority does not
     /// move with the vocabulary, and is never shown (spec 01 §3).
     skill_presented: bool,
+    skill_configured: bool,
     omit_tool_images: bool,
 }
 
@@ -123,6 +124,7 @@ impl ProductToolExtensions {
             skill_runner: None,
             skills_listing: None,
             skill_presented: false,
+            skill_configured: false,
         })
     }
 
@@ -135,6 +137,7 @@ impl ProductToolExtensions {
         self.skill_runner = skills.runner().cloned();
         self.skills_listing = skills.listing_source()?;
         self.skill_presented = skills.presented();
+        self.skill_configured = skills.configured();
         if let Some(registration) = skills.tool_registration()? {
             if self.names().any(|name| name == registration.name()) {
                 return Err(CliFailure::new(
@@ -334,10 +337,21 @@ impl ProductToolExtensions {
     /// The presented members, in order: every registration except a `Skill`
     /// this vocabulary does not present.
     pub fn names(&self) -> impl Iterator<Item = &ToolName> {
+        self.names_with_skill(self.skill_presented)
+    }
+
+    /// Provider binding follows the skills setting, not the current listing.
+    /// Only the request projection omits an empty Claude menu, so a fork can
+    /// discover new skills without changing its provider configuration.
+    pub(crate) fn configured_names(&self) -> impl Iterator<Item = &ToolName> {
+        self.names_with_skill(self.skill_configured)
+    }
+
+    fn names_with_skill(&self, include_skill: bool) -> impl Iterator<Item = &ToolName> {
         self.registrations
             .iter()
             .map(ToolRegistration::name)
-            .filter(|name| self.skill_presented || name.as_str() != crate::skills::SKILL_TOOL_NAME)
+            .filter(move |name| include_skill || name.as_str() != crate::skills::SKILL_TOOL_NAME)
             .filter(|name| {
                 self.frozen_presentation
                     .as_ref()

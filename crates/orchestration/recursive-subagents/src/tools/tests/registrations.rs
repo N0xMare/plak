@@ -166,7 +166,7 @@ fn spawn_documents_tier_and_output_schema_exactly_once() {
         .as_str()
         .unwrap();
     assert!(description.contains("Required fields: template, prompt, output_schema_json, tier"));
-    assert!(description.contains("children share your checkout"));
+    assert!(description.contains("Children share your checkout"));
     assert!(description.contains("workspace=fork"));
     assert!(description.contains("clipped to the template ceiling"));
     assert_eq!(

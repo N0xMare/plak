@@ -648,7 +648,7 @@ fn grok_vocabulary_presents_the_await_and_interrupt_under_grok_names() {
         spawn
             .definition()
             .description()
-            .contains("get_command_or_subagent_output returns them")
+            .contains("see get_command_or_subagent_output for output_json")
     );
     assert!(!spawn.definition().description().contains("wait_agent"));
     let leaf = names(&registrations(
@@ -978,7 +978,7 @@ fn wait_stop_vocabulary_presents_the_await_and_interrupt_as_wait_and_stop() {
             .description()
             .to_owned()
     };
-    assert!(description("spawn_agent").contains("wait returns them"));
+    assert!(description("spawn_agent").contains("see wait for output_json"));
     assert!(!description("spawn_agent").contains("wait_agent"));
     assert_eq!(description("wait"), PLAK_TOPOLOGY_JOBS_WAIT_DESCRIPTION);
     assert_eq!(description("stop"), PLAK_TOPOLOGY_JOBS_STOP_DESCRIPTION);

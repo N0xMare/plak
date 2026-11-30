@@ -218,11 +218,14 @@ impl NodeSkills {
     /// Fresh Direct Claude menus expose `Skill` only with a named skill.
     /// Exact Direct reopen uses the frozen projection.
     pub(crate) fn presented(&self) -> bool {
-        self.on
-            && self.presentation == SkillsPresentation::Claude
+        self.configured()
             && (self.cell_menu
                 || !self.new_construction
                 || !self.discovery.listed_skills(self.presentation).is_empty())
+    }
+
+    pub(crate) fn configured(&self) -> bool {
+        self.on && self.presentation == SkillsPresentation::Claude
     }
 
     /// Canonical user roots that existed as directories when the tools were

@@ -159,7 +159,7 @@ pub(crate) async fn construct_platform_runtime_with(
     )?;
     let extra: Vec<_> = spec
         .topology_extensions
-        .names()
+        .configured_names()
         .map(ToolName::as_str)
         .collect();
     if provider.is_configured_chat() {

@@ -3888,6 +3888,66 @@
             {
               "caller": "DirectOnly",
               "definition": {
+                "concurrency": "Parallel",
+                "description": "Invoke a skill.\n\nA skill is a packaged set of instructions the user or project has set up for a particular kind of task (deploy steps, a review checklist, a repo-specific workflow). Available skills appear in the instructions' skill listing with one-line descriptions. When the task at hand is one a listed skill covers, call this tool first: the skill's instructions arrive in the result for you to follow in place of your default approach. Users may also ask for one by name; that's a request to invoke it.\n\n- `skill`: exact name from the listing, no leading slash.\n- `args`: optional arguments to pass through.\n\nOnly names from the listing are valid. If a skill's instructions are already in this turn, follow them rather than calling again. The result names the skill's base directory; Read reads the files inside it.",
+                "digest": {
+                  "algorithm": "Sha256",
+                  "bytes": "3add3bfd96682c06da829bbea3b437d2522cc728ed2a4f4eefab0c1f6a704963",
+                  "domain": "ToolDefinition",
+                  "version": 4
+                },
+                "effect": "ReadOnly",
+                "input": {
+                  "Structured": {
+                    "digest": {
+                      "algorithm": "Sha256",
+                      "bytes": "2b79b10865417e6c2ca620dee4ef5cde8d366a681ba77b63decc0702acb324bc",
+                      "domain": "ToolDefinition",
+                      "version": 2
+                    },
+                    "document": {
+                      "canonical": {
+                        "$schema": "https://json-schema.org/draft/2020-12/schema",
+                        "additionalProperties": false,
+                        "properties": {
+                          "args": {
+                            "description": "Optional arguments for the skill",
+                            "type": "string"
+                          },
+                          "skill": {
+                            "description": "The name of a skill from the available-skills list. Do not guess names.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "skill"
+                        ],
+                        "type": "object"
+                      },
+                      "digest": {
+                        "algorithm": "Sha256",
+                        "bytes": "a801636cb3e8d0c12ad8bfc916ae78cd730d4110327bb6475629241ba86a0b46",
+                        "domain": "ToolDefinition",
+                        "version": 1
+                      },
+                      "revision": 1
+                    }
+                  }
+                },
+                "name": "Skill",
+                "output": {
+                  "ModelContent": {
+                    "max_bytes": 1048576,
+                    "max_parts": 128
+                  }
+                },
+                "semantic_version": "plak.skills.v1"
+              },
+              "execution": "Local"
+            },
+            {
+              "caller": "DirectOnly",
+              "definition": {
                 "concurrency": {
                   "ResourceExclusive": [
                     "workspace.filesystem"
@@ -4760,7 +4820,7 @@
         },
         "identity": {
           "algorithm": "Sha256",
-          "bytes": "88dbdb04524044c1a7a5d29edb4557de64cdc5c597c142701add8b9070788c24",
+          "bytes": "24ee4b18b03e3fc53a5c05d5f4e1920b83a2d12b1df94c63397914a864c93a7c",
           "domain": "EffectiveProviderConfiguration",
           "version": 5
         },
@@ -4778,7 +4838,7 @@
         },
         "selected_identity": {
           "algorithm": "Sha256",
-          "bytes": "7b28b6dcc00ca9146436a43584f4ecbebc07c1b20b487fde1efbd30028284a00",
+          "bytes": "dec6d9e7fb8a475a810b4d8776bea16119dcca5e1c9a4899a7ad5758394f15c5",
           "domain": "SelectedProviderConfiguration",
           "version": 5
         }
@@ -4786,7 +4846,7 @@
       "selected": {
         "identity": {
           "algorithm": "Sha256",
-          "bytes": "7b28b6dcc00ca9146436a43584f4ecbebc07c1b20b487fde1efbd30028284a00",
+          "bytes": "dec6d9e7fb8a475a810b4d8776bea16119dcca5e1c9a4899a7ad5758394f15c5",
           "domain": "SelectedProviderConfiguration",
           "version": 5
         },
@@ -4877,6 +4937,66 @@
           "tool_choice": "Auto",
           "tool_mode": "direct",
           "tools": [
+            {
+              "caller": "DirectOnly",
+              "definition": {
+                "concurrency": "Parallel",
+                "description": "Invoke a skill.\n\nA skill is a packaged set of instructions the user or project has set up for a particular kind of task (deploy steps, a review checklist, a repo-specific workflow). Available skills appear in the instructions' skill listing with one-line descriptions. When the task at hand is one a listed skill covers, call this tool first: the skill's instructions arrive in the result for you to follow in place of your default approach. Users may also ask for one by name; that's a request to invoke it.\n\n- `skill`: exact name from the listing, no leading slash.\n- `args`: optional arguments to pass through.\n\nOnly names from the listing are valid. If a skill's instructions are already in this turn, follow them rather than calling again. The result names the skill's base directory; Read reads the files inside it.",
+                "digest": {
+                  "algorithm": "Sha256",
+                  "bytes": "3add3bfd96682c06da829bbea3b437d2522cc728ed2a4f4eefab0c1f6a704963",
+                  "domain": "ToolDefinition",
+                  "version": 4
+                },
+                "effect": "ReadOnly",
+                "input": {
+                  "Structured": {
+                    "digest": {
+                      "algorithm": "Sha256",
+                      "bytes": "2b79b10865417e6c2ca620dee4ef5cde8d366a681ba77b63decc0702acb324bc",
+                      "domain": "ToolDefinition",
+                      "version": 2
+                    },
+                    "document": {
+                      "canonical": {
+                        "$schema": "https://json-schema.org/draft/2020-12/schema",
+                        "additionalProperties": false,
+                        "properties": {
+                          "args": {
+                            "description": "Optional arguments for the skill",
+                            "type": "string"
+                          },
+                          "skill": {
+                            "description": "The name of a skill from the available-skills list. Do not guess names.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "skill"
+                        ],
+                        "type": "object"
+                      },
+                      "digest": {
+                        "algorithm": "Sha256",
+                        "bytes": "a801636cb3e8d0c12ad8bfc916ae78cd730d4110327bb6475629241ba86a0b46",
+                        "domain": "ToolDefinition",
+                        "version": 1
+                      },
+                      "revision": 1
+                    }
+                  }
+                },
+                "name": "Skill",
+                "output": {
+                  "ModelContent": {
+                    "max_bytes": 1048576,
+                    "max_parts": 128
+                  }
+                },
+                "semantic_version": "plak.skills.v1"
+              },
+              "execution": "Local"
+            },
             {
               "caller": "DirectOnly",
               "definition": {
@@ -6104,7 +6224,7 @@
         },
         "identity": {
           "algorithm": "Sha256",
-          "bytes": "e7ad6d74bce8a60eedf65726e53594bda19c8ab51fadfddb79bd7057b09df9d0",
+          "bytes": "2d08db71863db4a024c16cb9f43d44ca52184a8aee48c8963d1023f0829d233c",
           "domain": "EffectiveProviderConfiguration",
           "version": 5
         },
@@ -6122,7 +6242,7 @@
         },
         "selected_identity": {
           "algorithm": "Sha256",
-          "bytes": "523da710cac410a8e9e844cb1fd9437346118a88bb969f7a43c76260739b97ca",
+          "bytes": "6e89d52190e400c19259c78e70473fce8709ceda24480da378b7abef3b70ef36",
           "domain": "SelectedProviderConfiguration",
           "version": 5
         }
@@ -6130,7 +6250,7 @@
       "selected": {
         "identity": {
           "algorithm": "Sha256",
-          "bytes": "523da710cac410a8e9e844cb1fd9437346118a88bb969f7a43c76260739b97ca",
+          "bytes": "6e89d52190e400c19259c78e70473fce8709ceda24480da378b7abef3b70ef36",
           "domain": "SelectedProviderConfiguration",
           "version": 5
         },
@@ -34372,14 +34492,14 @@
       "context_sources": [],
       "effective_id": {
         "algorithm": "Sha256",
-        "bytes": "88dbdb04524044c1a7a5d29edb4557de64cdc5c597c142701add8b9070788c24",
+        "bytes": "24ee4b18b03e3fc53a5c05d5f4e1920b83a2d12b1df94c63397914a864c93a7c",
         "domain": "EffectiveProviderConfiguration",
         "version": 5
       },
       "model_facts": {
         "effective_provider_configuration_id": {
           "algorithm": "Sha256",
-          "bytes": "88dbdb04524044c1a7a5d29edb4557de64cdc5c597c142701add8b9070788c24",
+          "bytes": "24ee4b18b03e3fc53a5c05d5f4e1920b83a2d12b1df94c63397914a864c93a7c",
           "domain": "EffectiveProviderConfiguration",
           "version": 5
         },
@@ -34398,14 +34518,14 @@
         "route": "anthropic.claude_oauth",
         "selected_provider_configuration_id": {
           "algorithm": "Sha256",
-          "bytes": "7b28b6dcc00ca9146436a43584f4ecbebc07c1b20b487fde1efbd30028284a00",
+          "bytes": "dec6d9e7fb8a475a810b4d8776bea16119dcca5e1c9a4899a7ad5758394f15c5",
           "domain": "SelectedProviderConfiguration",
           "version": 5
         }
       },
       "plan_digest": {
         "algorithm": "Sha256",
-        "bytes": "bec10e222c4402f03a756bc83748b2840239c26b7ecc496071f61f615018240e",
+        "bytes": "39f1363ed46a87f8040e6b1854d84ed78b6407af8ca220e52cc5f83d411b46b2",
         "domain": "ResolvedHarnessPlan",
         "version": 2
       },
@@ -34431,7 +34551,7 @@
       },
       "projection_digest": {
         "algorithm": "Sha256",
-        "bytes": "eb602c0070ed24a2afa3eb4b881f4a70943e6c4816e9422fa8d3c931e526e5c2",
+        "bytes": "cbe2d38a62850e3ad83fd201e397e4732679f604c60ccf2ac52ed0a8387657b4",
         "domain": "ToolDefinition",
         "version": 4
       },
@@ -34444,7 +34564,7 @@
       },
       "selected_id": {
         "algorithm": "Sha256",
-        "bytes": "7b28b6dcc00ca9146436a43584f4ecbebc07c1b20b487fde1efbd30028284a00",
+        "bytes": "dec6d9e7fb8a475a810b4d8776bea16119dcca5e1c9a4899a7ad5758394f15c5",
         "domain": "SelectedProviderConfiguration",
         "version": 5
       }
@@ -34477,14 +34597,14 @@
       "context_sources": [],
       "effective_id": {
         "algorithm": "Sha256",
-        "bytes": "e7ad6d74bce8a60eedf65726e53594bda19c8ab51fadfddb79bd7057b09df9d0",
+        "bytes": "2d08db71863db4a024c16cb9f43d44ca52184a8aee48c8963d1023f0829d233c",
         "domain": "EffectiveProviderConfiguration",
         "version": 5
       },
       "model_facts": {
         "effective_provider_configuration_id": {
           "algorithm": "Sha256",
-          "bytes": "e7ad6d74bce8a60eedf65726e53594bda19c8ab51fadfddb79bd7057b09df9d0",
+          "bytes": "2d08db71863db4a024c16cb9f43d44ca52184a8aee48c8963d1023f0829d233c",
           "domain": "EffectiveProviderConfiguration",
           "version": 5
         },
@@ -34503,14 +34623,14 @@
         "route": "anthropic.claude_oauth",
         "selected_provider_configuration_id": {
           "algorithm": "Sha256",
-          "bytes": "523da710cac410a8e9e844cb1fd9437346118a88bb969f7a43c76260739b97ca",
+          "bytes": "6e89d52190e400c19259c78e70473fce8709ceda24480da378b7abef3b70ef36",
           "domain": "SelectedProviderConfiguration",
           "version": 5
         }
       },
       "plan_digest": {
         "algorithm": "Sha256",
-        "bytes": "864add9bbe80cc2d19f1572bf09047c5c21e1c9a001ade88834588576afd480b",
+        "bytes": "4900af18472cb8c7bee77bde6dd78f3ea9d4f557e63c5e8ead5c7a5f75089128",
         "domain": "ResolvedHarnessPlan",
         "version": 2
       },
@@ -34536,7 +34656,7 @@
       },
       "projection_digest": {
         "algorithm": "Sha256",
-        "bytes": "4da46422c21a8c037e8cb5895fce325a1c45787d4438d4545123bbe676c0fea9",
+        "bytes": "e6a00e7affaaff03078a71e0eaa41a3460a0480edc7acd37b49790d764e9a77c",
         "domain": "ToolDefinition",
         "version": 4
       },
@@ -34549,7 +34669,7 @@
       },
       "selected_id": {
         "algorithm": "Sha256",
-        "bytes": "523da710cac410a8e9e844cb1fd9437346118a88bb969f7a43c76260739b97ca",
+        "bytes": "6e89d52190e400c19259c78e70473fce8709ceda24480da378b7abef3b70ef36",
         "domain": "SelectedProviderConfiguration",
         "version": 5
       }

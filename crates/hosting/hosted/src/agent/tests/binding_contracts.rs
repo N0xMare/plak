@@ -293,6 +293,11 @@ fn native_facts(
     let registry = prompts::registry_for(route, extensions);
     let extras = extensions.names().cloned().collect::<Vec<_>>();
     let direct = route.composition == CompositionSelection::Direct;
+    let configured_extras = if direct {
+        extensions.configured_names().cloned().collect()
+    } else {
+        Vec::new()
+    };
     let fence = if route.occupancy == Occupancy::Child {
         SessionToolFence::OccupancyReadOnly
     } else {
@@ -303,7 +308,7 @@ fn native_facts(
         configured,
         &registry,
         extensions,
-        if direct { &extras } else { &[] },
+        &configured_extras,
         fence,
         prompts::route_runtime(route),
     )?;

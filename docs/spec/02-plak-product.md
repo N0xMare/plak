@@ -7096,7 +7096,9 @@ files are not frozen: they are read when used.
 
 Each family uses its own client's skill-list format. Fresh Direct Claude menus
 present `Skill` only when the listing names at least one skill; an empty
-listing does not change the canonical registration or the inherited setting.
+listing changes the request projection, not the provider binding, canonical
+registration or inherited setting. A fork can therefore discover its first
+skill without changing the source's provider configuration.
 
 | Family | Listing | How a skill is read |
 | --- | --- | --- |
