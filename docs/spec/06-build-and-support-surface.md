@@ -1748,11 +1748,12 @@ micro-monty at `=0.0.3`.
 
 ## 8. Repository settings
 
-Some controls cannot live in the worktree. Authorized signed commits go directly
-to `main`, and local verification is the authoritative gate. **The repository
-uses local gates and has no CI except the release workflow** (§6.6), which runs
-its pre-packaging `check` job, builds and attests a pushed tag, and creates its
-GitHub Release. A manual run is the pre-tag dry run and releases nothing.
+Some controls cannot live in the worktree. Authorized commits go directly to
+`main` when both author and committer use the owner identity. Local verification
+is the authoritative gate. **The repository uses local gates and has no CI
+except the release workflow** (§6.6), which runs its pre-packaging `check` job,
+builds and attests a pushed tag, and creates its GitHub Release. A manual run is
+the pre-tag dry run and releases nothing.
 Worker branches use `just fast <packages>` plus the groups their change needs.
 A change to an install-family test or code it exercises, including crash-sweep
 shapes, requires `just steps tests-install` before handoff.
