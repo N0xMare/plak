@@ -62,32 +62,53 @@ class MacSensitiveTests(unittest.TestCase):
             )
             write("platform_arch.rs", "let arch = std::env::consts::ARCH;\n")
             write("tests/harnesses/offline-crash/driver.rs", "fn fixture() {}\n")
+            supervision = [
+                "bin/plakd/src/commands/runner/local/start.rs",
+                "bin/plakd/src/gateway/continuity_tests.rs",
+                "bin/plakd/src/host/child_shutdown.rs",
+                "bin/plakd/src/signals/tests.rs",
+                "bin/plakd/src/terminal_application.rs",
+                "bin/plakd/src/terminal_registry/control.rs",
+                "bin/plakd/src/test_hooks.rs",
+                "crates/core/tools/src/environment/backend/changes/process.rs",
+                "crates/core/tools/src/environment/backend/owned_child.rs",
+                "crates/core/tools/src/environment/backend/process/cleanup/reaper.rs",
+                "crates/harness/tool-process/src/session.rs",
+                "crates/runtimes/runner/src/operator/pty/tests.rs",
+                "crates/runtimes/runner/tests/operator_terminal.rs",
+            ]
+            for path in supervision:
+                write(path, "#[cfg(unix)]\n")
+            write("crates/runtimes/runner/src/operator_console.rs", "#[cfg(unix)]\n")
             rev = snapshot()
             result = subprocess.check_output(
                 [sys.executable, str(CLASSIFIER), base, rev], cwd=repo, text=True
             )
             self.assertEqual(
                 json.loads(result),
-                [
-                    ".cargo/config.toml",
-                    "Cargo.lock",
-                    "composition.rs",
-                    "host_install_launchd.rs",
-                    "launchd/tests.rs",
-                    "linux_branch.rs",
-                    "negated.rs",
-                    "negated_any.rs",
-                    "new.rs",
-                    "old.rs",
-                    "platform_match.rs",
-                    "rename:from.rs",
-                    "rename:to.rs",
-                    "runtime.rs",
-                    "runtime_alias.rs",
-                    "tests/harnesses/offline-crash/driver.rs",
-                    "tools/gate/driver.py",
-                    "vendor_attr.rs",
-                ],
+                sorted(
+                    [
+                        ".cargo/config.toml",
+                        "Cargo.lock",
+                        "composition.rs",
+                        "host_install_launchd.rs",
+                        "launchd/tests.rs",
+                        "linux_branch.rs",
+                        "negated.rs",
+                        "negated_any.rs",
+                        "new.rs",
+                        "old.rs",
+                        "platform_match.rs",
+                        "rename:from.rs",
+                        "rename:to.rs",
+                        "runtime.rs",
+                        "runtime_alias.rs",
+                        "tests/harnesses/offline-crash/driver.rs",
+                        "tools/gate/driver.py",
+                        "vendor_attr.rs",
+                    ]
+                    + supervision
+                ),
             )
 
     def test_check_rejects_an_untracked_explicit_entry(self):
