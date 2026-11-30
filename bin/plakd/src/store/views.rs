@@ -1245,6 +1245,7 @@ pub(super) fn write_notices(
                 row: row.clone(),
             },
         )?;
+        // The first label wins per transaction; the host loop saves stop and wake-pause separately, in order.
         notice_label = notice_label.or_else(|| crate::test_hooks::notice_trace_label(row));
         next = next.saturating_add(1);
     }

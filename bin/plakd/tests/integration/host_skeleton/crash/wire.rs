@@ -339,12 +339,18 @@ impl Connection {
         writeln!(writer, "{frame}")
     }
 
-    fn send_recovery(&mut self, frame: &Value) -> io::Result<()> {
-        if frame["frame"] != "request" || frame["op"]["op"] != "attach" {
+    fn send_recovery(&mut self, frame: &Value, session: &str) -> io::Result<()> {
+        let op = &frame["op"];
+        if frame["frame"] != "request"
+            || op["op"] != "attach"
+            || op["node"]["tree_id"] != session
+            || op["node"]["agent_id"] != session
+        {
             return self.send(frame);
         }
         // Recovery captures attach the root and wait for its response before
         // sending the next request. Keep the settled response in capture order.
+        debug_assert!(self.controls.is_empty());
         let response = recovery_attach::response(frame, |request| {
             self.send(request)?;
             self.control()
@@ -523,7 +529,7 @@ fn replay(
             let connection = connections.get_mut(&id).unwrap();
             let frame = serde_json::to_value(frame)?;
             if before.is_some() {
-                connection.send_recovery(&frame)?;
+                connection.send_recovery(&frame, session)?;
             } else {
                 connection.send(&frame)?;
             }

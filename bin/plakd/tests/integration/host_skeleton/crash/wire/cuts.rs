@@ -45,7 +45,7 @@ fn recover(fixture: &Fixture, host: &Host, session: &str, trace: &Value, child: 
         }
         if entry["direction"] == "client" {
             let frame = bindings.outgoing(&entry["frame"], "");
-            connection.send_recovery(&frame).unwrap();
+            connection.send_recovery(&frame, session).unwrap();
         } else if entry["direction"] == "host" {
             let actual = connection.control().unwrap();
             let expected = &entry["frame"];
