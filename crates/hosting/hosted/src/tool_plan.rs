@@ -718,6 +718,7 @@ pub(crate) enum ToolRoute {
     Anthropic,
     XaiApi,
     OpenRouter,
+    OpenAiCompat,
 }
 
 pub(crate) const fn tool_result_images(route: ToolRoute, switch: bool) -> bool {
@@ -726,7 +727,7 @@ pub(crate) const fn tool_result_images(route: ToolRoute, switch: bool) -> bool {
 
 impl ToolRoute {
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 7] = [
+    pub(crate) const ALL: [Self; 8] = [
         Self::Codex,
         Self::Grok,
         Self::Claude,
@@ -734,6 +735,7 @@ impl ToolRoute {
         Self::Anthropic,
         Self::XaiApi,
         Self::OpenRouter,
+        Self::OpenAiCompat,
     ];
 
     pub(crate) fn native(provider: NativeProvider) -> Option<Self> {
@@ -752,6 +754,7 @@ impl ToolRoute {
                 PlatformProvider::OpenAi => Self::OpenAi,
                 PlatformProvider::Anthropic => Self::Anthropic,
                 PlatformProvider::Xai => Self::XaiApi,
+                PlatformProvider::OpenAiCompat => Self::OpenAiCompat,
             },
         }
     }
@@ -762,6 +765,7 @@ impl ToolRoute {
             Self::Claude | Self::Anthropic => &[RetrievalKind::WebSearch, RetrievalKind::PageFetch],
             Self::Codex | Self::OpenRouter | Self::OpenAi => &[RetrievalKind::WebSearch],
             Self::Grok | Self::XaiApi => &[RetrievalKind::WebSearch, RetrievalKind::PostSearch],
+            Self::OpenAiCompat => &[],
         }
     }
 
@@ -769,7 +773,9 @@ impl ToolRoute {
     pub(crate) const fn image_gen(self) -> ImageGenRow {
         match self {
             Self::Codex | Self::Grok | Self::OpenAi | Self::XaiApi => ImageGenRow::Supported,
-            Self::Claude | Self::Anthropic | Self::OpenRouter => ImageGenRow::NotOffered,
+            Self::Claude | Self::Anthropic | Self::OpenRouter | Self::OpenAiCompat => {
+                ImageGenRow::NotOffered
+            }
         }
     }
 
@@ -786,7 +792,7 @@ impl ToolRoute {
             Self::Claude | Self::Anthropic => CodingPresentation::Claude,
             Self::Codex | Self::OpenAi => CodingPresentation::Codex,
             Self::Grok | Self::XaiApi => CodingPresentation::Grok,
-            Self::OpenRouter => CodingPresentation::Pi,
+            Self::OpenRouter | Self::OpenAiCompat => CodingPresentation::Pi,
         }
     }
 
@@ -800,6 +806,7 @@ impl ToolRoute {
             Self::Claude => &crate::capabilities::CLAUDE,
             Self::Anthropic => &crate::capabilities::ANTHROPIC,
             Self::OpenRouter => &crate::capabilities::OPENROUTER,
+            Self::OpenAiCompat => &crate::capabilities::OPENAI_COMPAT,
         };
         (route.hosted_retrieval)().unwrap_or(HostedRetrievalTable::new(
             HostedRetrievalSupport::NOT_OFFERED,

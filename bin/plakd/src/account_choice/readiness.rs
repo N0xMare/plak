@@ -11,10 +11,11 @@ use super::ReadyAccount;
 use crate::gateway::{AdminLink, HostCustody};
 
 pub(crate) fn parse_exact(value: &str) -> Option<AccountRef> {
-    value
-        .parse::<AccountRef>()
-        .ok()
-        .filter(|account| value.len() <= 64 && account.as_str() == value)
+    value.parse::<AccountRef>().ok().filter(|account| {
+        value.len() <= 64
+            && account.as_str() == value
+            && account.vertical() != Vertical::OpenAiCompat
+    })
 }
 
 pub(crate) fn with_default_accounts(
@@ -22,6 +23,7 @@ pub(crate) fn with_default_accounts(
 ) -> Vec<AccountRef> {
     Vertical::ALL
         .into_iter()
+        .filter(|vertical| *vertical != Vertical::OpenAiCompat)
         .map(AccountRef::default_for)
         .chain(accounts)
         .collect::<BTreeSet<_>>()

@@ -154,14 +154,15 @@ Non-interactive commands receive null stdin, so a command such as `cat` without
 arguments receives EOF rather than waiting for input. Codex commands
 that need `write_stdin` input use `tty: true`; non-PTY sessions still support
 waiting for output and stopping. If stdin is closed, an input refusal explains
-how to rerun `exec_command` with `tty=true`. Claude, Grok and pi (OpenRouter) shell tools do not accept stdin
+how to rerun `exec_command` with `tty=true`. Claude, Grok and Pi shell tools do not accept stdin
 input.
 
 ## Self-hosted Chat Completions
 
 Use `openai-compat` with a server exposing the OpenAI-style streaming Chat
 Completions API, such as llama.cpp, vLLM, Ollama, SGLang, or mlx-lm. Set the
-endpoint and the selected model's context window in your home `config.toml`:
+endpoint and context window in your home `config.toml`. For a root template,
+add its name to the existing `[root]` table:
 
 ```toml
 [openai_compat]
@@ -171,10 +172,23 @@ max_output_tokens = 4096
 reasoning_field = false
 strict_tool_schemas = false
 # api_key_secret = "local-inference"
+
+[root]
+agent = "local-chat"
+```
+
+In the home `agents/local-chat.toml`:
+
+```toml
+account = "openai-compat"
+model = "my-model"
+description = "Local coding agent"
+composition = "direct"
 ```
 
 ```sh
-plakd run --account openai-compat --model my-model -- 'Read the README and describe this project.'
+plakd run --account openai-compat --model my-model --print-session-id -- 'Read the README and describe this project.'
+plakd run --session <session-id> -- 'Continue from that description.'
 ```
 
 Use the exact model name your server expects. There is no catalog lookup. Set
@@ -187,15 +201,22 @@ local tool input validation runs either way.
 
 The base URL is the server's API prefix, not the full `/chat/completions`
 resource. Use HTTP only with `127.0.0.1` or `[::1]`. Use HTTPS with a trusted
-certificate for a LAN endpoint. Do not put credentials in the URL. If the
-server needs a bearer key, store it with `plakd secret set local-inference`
-and uncomment the secret name in the example.
+certificate for a LAN endpoint. Plakd still needs its normal gateway service,
+even when this particular route sends no bearer. Do not put credentials in the URL. If the
+server needs a bearer key, store it with `plakd secret set local-inference`,
+uncomment the secret name in the example and restart the gateway so it loads the
+exact endpoint pin. The gateway must be able to reach the server; for a
+loopback URL that means they run on the same machine. If the configured URL or
+secret name changes, restart the gateway to enable the new route. An existing
+session cannot reopen on a different endpoint, profile, or bearer key.
 
-This standalone text run uses the Pi prompt and tool presentation with a
-read-only tool policy. It does not create a resumable product session. The
-server must support Chat SSE and indexed function calls for tool use. If it
-omits terminal usage, usage is unknown. Embedders enable the opt-in `plakous/openai-compat`
-feature and can supply their own local tool policy.
+This account uses Pi's regular tools under the session's normal access and
+approval rules. Use it in another template and add it to `[roster] working_set`
+to offer it as a child. Omit `effort`: the route only accepts direct tools and
+does not request a reasoning level. The server must support Chat SSE and
+indexed function calls for tool use. If it omits terminal usage, usage is
+unknown. Embedders enable the opt-in `plakous/openai-compat` feature and can
+supply their own local tool policy.
 
 ## Agent Skills
 

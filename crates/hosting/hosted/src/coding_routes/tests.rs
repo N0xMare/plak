@@ -102,6 +102,7 @@ fn every_enrolled_model_on_every_route_is_usable_end_to_end() {
                     "xai.platform_api_key",
                     "xai.platform.grok-4.6.custom-envelope.v1",
                 ),
+                PlatformProvider::OpenAiCompat => unreachable!("reviewed catalog fixture"),
             };
             let tuple = PresentationRouteTuple::selected(
                 IntegrationClass::Standard,
@@ -114,6 +115,7 @@ fn every_enrolled_model_on_every_route_is_usable_end_to_end() {
                 PlatformProvider::OpenAi => CodingPresentation::Codex,
                 PlatformProvider::Xai => CodingPresentation::Grok,
                 PlatformProvider::Anthropic => CodingPresentation::Claude,
+                PlatformProvider::OpenAiCompat => CodingPresentation::Pi,
             };
             assert_eq!(
                 routes.admit(&tuple).expect("API presentation"),

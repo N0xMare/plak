@@ -1,32 +1,15 @@
-//! Home-scoped configuration and the standalone compatible Chat run.
+//! Product configuration and exact credential custody for compatible Chat.
 
-use std::io;
 use std::num::NonZeroU32;
-use std::sync::Arc;
-use std::time::Instant;
 
-use plakous::agent::{
-    AgentBuilder, AgentConfig, AgentRequestPolicy, GenerationLimits, HarnessProfileId,
-    HarnessProfileSpecBuilder, InstructionCompositionStrategy, ReasoningPolicy,
-    ToolExposureStrategy, TurnResultOutcome, compile_explicit_runtime_profile,
+use plakous::gateway::custody::{
+    CredentialCustodian as _, CredentialField, CustodySlot, CustodyStatus,
 };
-use plakous::application::{ApplicationExecutor, TurnDriveOutcome, run_once_until_signal};
-use plakous::model::{
-    ConfiguredTool, ContentBlock, LocalDurabilityDisposition, ToolCallerDisposition,
-    ToolExecutionDisposition,
-};
-use plakous::openai_compat::{ApiKey, ChatClient, ChatProfile, Endpoint};
-use plakous::sessions::{
-    AgentSessions, CreateSessionOutcome, CreateSessionRequest, SessionBackend, SessionOperationId,
-    SessionRuntimeBinding,
-};
-use plakous::tools::{
-    CodingPresentation, CodingPresentationExt, ExecutionBackendDescriptor, LocalJobHost,
-    ToolRegistryBuilder, WorkspacePolicy,
-};
+use plakous::model::{ConfiguredLanguageModel, ConfiguredTool, LocalDurabilityDisposition};
+use plakous::openai_compat::{ChatClient, ChatProfile, Endpoint};
 
-use crate::home::{paths::PlakPaths, secrets::read_named_secret};
-use crate::{CliFailure, CliFailureKind, CliResult, ProcessOutcome, product_config::ProductConfig};
+use crate::home::paths::PlakPaths;
+use crate::{CliFailure, CliFailureKind, CliResult, product_config::ProductConfig};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Settings {
@@ -55,77 +38,113 @@ impl Settings {
     }
 }
 
-pub(crate) fn run(
-    paths: &PlakPaths,
-    config: &ProductConfig,
-    model: &str,
-    prompt: String,
-    deadline: Option<Instant>,
-    stdout: &mut dyn io::Write,
-) -> CliResult<ProcessOutcome> {
-    let usage = |message| CliFailure::classified(CliFailureKind::Usage, message);
-    let settings = &config.openai_compat;
-    let endpoint = Endpoint::parse(
-        settings
-            .base_url
-            .as_deref()
-            .ok_or_else(|| usage("set openai_compat.base_url in the home config"))?,
-    )
-    .map_err(failure)?;
-    let window = settings
-        .context_window
-        .and_then(|window| u64::try_from(window).ok())
-        .ok_or_else(|| usage("set openai_compat.context_window for the selected model"))?;
-    let key = settings
-        .api_key_secret
-        .as_deref()
-        .map(|name| {
-            let secret = read_named_secret(paths, name)
-                .map_err(|_| {
-                    CliFailure::classified(
-                        CliFailureKind::Auth,
-                        "could not read the configured API key secret",
-                    )
-                })?
-                .ok_or_else(|| {
-                    CliFailure::classified(
-                        CliFailureKind::Auth,
-                        "configured API key secret is absent",
-                    )
-                })?;
-            ApiKey::new(secret.expose_secret()).map_err(|_| {
-                CliFailure::classified(CliFailureKind::Auth, "configured API key secret is invalid")
-            })
-        })
-        .transpose()?;
-    let client = ChatClient::connect(endpoint, key).map_err(failure)?;
+pub(crate) const ACCOUNT: &str = "openai-compat";
+pub(crate) const HEADERS: &[&str] = &["authorization"];
 
-    let mut registry = ToolRegistryBuilder::default();
-    plakous::tools::register_packs(
-        &plakous::tools::standard_coding_packs_in_memory().map_err(failure)?,
-        &mut registry,
-    )
-    .map_err(failure)?;
-    let registry = registry.freeze();
-    let presentation = CodingPresentation::Pi;
-    let tools = registry
-        .definitions()
-        .iter()
-        .filter(|definition| {
-            presentation
-                .configured_canonical_names()
-                .contains(&definition.name().as_str())
-        })
-        .cloned()
-        .map(|definition| {
-            ConfiguredTool::new(
-                definition,
-                ToolExecutionDisposition::Local,
-                ToolCallerDisposition::DirectOnly,
+impl Settings {
+    pub(crate) fn pin(&self) -> Option<(String, String, &str)> {
+        let secret = self.api_key_secret.as_deref()?;
+        let url = self.endpoint().ok()?.request_url();
+        let binding = plakous::model::sha256_hex(&[
+            b"plak.configured-chat-custody.v1",
+            url.as_bytes(),
+            b"\0",
+            secret.as_bytes(),
+        ]);
+        Some((url, binding, secret))
+    }
+
+    fn endpoint(&self) -> CliResult<Endpoint> {
+        Endpoint::parse(self.base_url.as_deref().ok_or_else(|| {
+            CliFailure::classified(
+                CliFailureKind::Usage,
+                "set openai_compat.base_url in the home config",
             )
-        })
-        .collect();
-    let configured = client
+        })?)
+        .map_err(failure)
+    }
+
+    fn window(&self) -> CliResult<u64> {
+        self.context_window
+            .and_then(|window| u64::try_from(window).ok())
+            .ok_or_else(|| {
+                CliFailure::classified(
+                    CliFailureKind::Usage,
+                    "set openai_compat.context_window for the selected model",
+                )
+            })
+    }
+
+    async fn connect(&self, custody: &crate::gateway::HostCustody) -> CliResult<ChatClient> {
+        let endpoint = self.endpoint()?;
+        if self.api_key_secret.is_none() {
+            return ChatClient::connect(endpoint, None).map_err(failure);
+        }
+        let refused = || {
+            CliFailure::classified(
+                CliFailureKind::Auth,
+                "openai-compat bearer is unavailable or its exact gateway binding changed",
+            )
+        };
+        let (_, binding, _) = self.pin().ok_or_else(refused)?;
+        let gateway = custody.gateway().ok_or_else(refused)?;
+        let slot = CustodySlot::new(ACCOUNT).map_err(|_| refused())?;
+        let facts = gateway
+            .custodian()
+            .facts(&slot)
+            .await
+            .map_err(|_| refused())?;
+        let fence = facts.expected_fence().ok_or_else(refused)?;
+        if facts.status != CustodyStatus::Ready
+            || facts
+                .wire_identity
+                .get(plakous::gateway::server::CONFIGURED_POST_BINDING)
+                != Some(&binding)
+        {
+            return Err(refused());
+        }
+        ChatClient::connect_custodied(
+            endpoint,
+            gateway.transport(),
+            CredentialField::custodied(&slot, &fence),
+            fence.generation.get(),
+            fence.account_binding.to_hex(),
+        )
+        .map_err(failure)
+    }
+}
+
+pub(crate) fn ready(config: &ProductConfig, custody: &crate::gateway::HostCustody) -> bool {
+    if config.openai_compat.window().is_err() || config.openai_compat.endpoint().is_err() {
+        return false;
+    }
+    if config.openai_compat.api_key_secret.is_none() {
+        return true;
+    }
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                plakous::application::ApplicationExecutor::new()
+                    .and_then(|executor| executor.block_on(config.openai_compat.connect(custody)))
+                    .is_ok_and(|result| result.is_ok())
+            })
+            .join()
+            .unwrap_or(false)
+    })
+}
+
+pub(crate) async fn configure(
+    paths: &PlakPaths,
+    custody: &crate::gateway::HostCustody,
+    model: &str,
+    tools: Vec<ConfiguredTool>,
+) -> CliResult<ConfiguredLanguageModel> {
+    let config = ProductConfig::load(paths).map_err(CliFailure::new)?;
+    let settings = &config.openai_compat;
+    let window = settings.window()?;
+    settings
+        .connect(custody)
+        .await?
         .configure(
             model,
             window,
@@ -137,128 +156,7 @@ pub(crate) fn run(
             tools,
             LocalDurabilityDisposition::DurableRequired,
         )
-        .map_err(failure)?;
-    let target =
-        plakous::construction::provider_model_projection_identity(configured.configuration())
-            .map_err(failure)?;
-    let job_config = config.job_config().map_err(failure)?;
-    let surface = presentation
-        .compile_surface(job_config, registry.clone(), target, &[])
-        .map_err(failure)?;
-    let root = paths.workspace().map_err(failure)?;
-    let workspace = Arc::new(WorkspacePolicy::host(root, ".").map_err(failure)?);
-    let profile = HarnessProfileSpecBuilder::new()
-        .id(HarnessProfileId::new("plak.openai-compat.pi.v1").map_err(failure)?)
-        .base_instructions(plakous::prompts::bases::pi_base_instructions(
-            surface.exposed_names(),
-        ))
-        .instruction_strategy(InstructionCompositionStrategy::BaseOnly)
-        .tool_exposure_strategy(ToolExposureStrategy::None)
-        .build()
-        .map_err(failure)?;
-    let plan = compile_explicit_runtime_profile(
-        &profile,
-        configured.model().as_ref(),
-        configured.configuration(),
-        &registry,
-        &workspace,
-        &ExecutionBackendDescriptor::local_runner(),
-        Vec::new(),
-    )
-    .map_err(failure)?;
-    let generation =
-        GenerationLimits::new(Some(settings.output_bound()), Vec::new()).map_err(failure)?;
-    let builder = AgentBuilder::new(configured, registry, workspace)
-        .config(
-            AgentConfig::default()
-                .with_max_model_rounds(usize::from(config.max_model_rounds))
-                .with_scheduled_compaction_enabled(config.compaction_enabled),
-        )
-        .request_policy(AgentRequestPolicy::new(
-            generation,
-            ReasoningPolicy::Disabled,
-        ))
-        .tool_projection(surface.into_projection())
-        .harness_plan(plan)
-        .job_config(job_config)
-        .job_host(Arc::new(LocalJobHost::new()));
-
-    let temporary = tempfile::tempdir().map_err(failure)?;
-    let database = temporary
-        .path()
-        .canonicalize()
-        .map_err(failure)?
-        .join("session.sqlite");
-    let executor = ApplicationExecutor::new().map_err(failure)?;
-    let outcome = executor
-        .block_on(async {
-            let sessions = AgentSessions::new(SessionBackend::sqlite(database).map_err(failure)?)
-                .map_err(failure)?;
-            let operation = SessionOperationId::new("openai-compat-one-shot").map_err(failure)?;
-            let CreateSessionOutcome::Created { session, .. } = sessions
-                .create(CreateSessionRequest::new(
-                    operation,
-                    SessionRuntimeBinding::new(builder),
-                ))
-                .await
-                .map_err(failure)?
-            else {
-                return Err(CliFailure::new("could not create compatible Chat session"));
-            };
-            run_once_until_signal(
-                session.agent().clone(),
-                prompt,
-                async {
-                    if let Some(deadline) = deadline {
-                        if Instant::now() >= deadline {
-                            return Ok(());
-                        }
-                        tokio::select! {
-                            signal = tokio::signal::ctrl_c() => signal,
-                            () = tokio::time::sleep_until(deadline.into()) => Ok(()),
-                        }
-                    } else {
-                        tokio::signal::ctrl_c().await
-                    }
-                },
-                |_| Ok(()),
-            )
-            .await
-            .map_err(failure)
-        })
-        .map_err(failure)??;
-    match outcome {
-        TurnDriveOutcome::Completed(result) => match result.outcome() {
-            TurnResultOutcome::Completed(response) => {
-                let answer = response
-                    .output()
-                    .iter()
-                    .flat_map(plakous::model::ConversationItem::blocks)
-                    .filter_map(|block| match block {
-                        ContentBlock::Text(text) => Some(text.text()),
-                        _ => None,
-                    })
-                    .collect::<String>();
-                writeln!(
-                    stdout,
-                    "{}",
-                    crate::cli_output::safe_terminal_block(&answer)
-                )
-                .map_err(failure)?;
-                Ok(ProcessOutcome::Success)
-            }
-            TurnResultOutcome::Cancelled(_) => Ok(ProcessOutcome::Interrupted),
-            TurnResultOutcome::Failed(error) | TurnResultOutcome::RecoveryRequired(error) => {
-                Err(failure(error))
-            }
-        },
-        TurnDriveOutcome::Interrupted
-            if deadline.is_some_and(|deadline| Instant::now() >= deadline) =>
-        {
-            Ok(ProcessOutcome::Bounded)
-        }
-        TurnDriveOutcome::Interrupted => Ok(ProcessOutcome::Interrupted),
-    }
+        .map_err(failure)
 }
 
 fn failure(error: impl std::fmt::Display) -> CliFailure {
@@ -300,29 +198,6 @@ strict_tool_schemas = false
         }
         let invalid = ProductConfig::parse(&text.replace("16384", "512"))?;
         assert!(invalid.validate().is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn standalone_pi_projection_admits_before_the_first_dispatch() -> CliResult<()> {
-        let (temporary, paths) = PlakPaths::isolated_test_home();
-        let workspace = temporary.path().canonicalize().map_err(failure)?;
-        let paths = paths.for_workspace(&workspace);
-        let config = ProductConfig::parse(
-            "[openai_compat]\nbase_url = \"http://127.0.0.1:1/v1\"\ncontext_window = 32768\n",
-        )
-        .map_err(failure)?;
-        let mut output = Vec::new();
-        let outcome = run(
-            &paths,
-            &config,
-            "local-model",
-            "Read the example.".to_owned(),
-            Some(Instant::now()),
-            &mut output,
-        )?;
-        assert_eq!(outcome, ProcessOutcome::Bounded);
-        assert_eq!(output, [] as [u8; 0]);
         Ok(())
     }
 }

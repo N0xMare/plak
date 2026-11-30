@@ -204,8 +204,9 @@ impl RelayEnvelope {
     }
 }
 
-/// Splits an absolute upstream URL into its origin (`https://host[:port]`)
-/// and its path and query.
+/// Splits an absolute upstream URL into its origin and its path and query.
+/// Plain HTTP is syntactically valid only for either numeric loopback
+/// literal with an explicit port. The gateway still requires an exact pin.
 ///
 /// The host is lowercase; userinfo, fragments, whitespace and control
 /// characters are refused, so the origin and path compare exactly with a
@@ -217,7 +218,7 @@ pub fn split_upstream_url(url: &str) -> Result<(&str, &str), EnvelopeError> {
     if url.len() > MAX_URL_BYTES {
         return Err(EnvelopeError::Url);
     }
-    let rest = url.strip_prefix("https://").ok_or(EnvelopeError::Url)?;
+    let (scheme, rest) = url.split_once("://").ok_or(EnvelopeError::Url)?;
     let split = rest.find('/').ok_or(EnvelopeError::Url)?;
     let (authority, path) = rest.split_at(split);
     let authority_ok = !authority.is_empty()
@@ -227,10 +228,17 @@ pub fn split_upstream_url(url: &str) -> Result<(&str, &str), EnvelopeError> {
     let path_ok = path
         .bytes()
         .all(|byte| (b'!'..=b'~').contains(&byte) && byte != b'#');
-    if !authority_ok || !path_ok {
+    let scheme_ok = match scheme {
+        "https" => true,
+        "http" => authority.rsplit_once(':').is_some_and(|(host, port)| {
+            matches!(host, "127.0.0.1" | "[::1]") && port.parse::<u16>().is_ok_and(|port| port != 0)
+        }),
+        _ => false,
+    };
+    if !scheme_ok || !authority_ok || !path_ok {
         return Err(EnvelopeError::Url);
     }
-    Ok(url.split_at("https://".len() + split))
+    Ok(url.split_at(scheme.len() + 3 + split))
 }
 
 /// Whether a caller may never send this request header itself: framing and

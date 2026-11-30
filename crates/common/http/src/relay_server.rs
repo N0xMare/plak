@@ -705,7 +705,21 @@ impl<S: GatewayService> ServerInner<S> {
         if let Some((_, dial)) = self.dial_overrides.iter().find(|(from, _)| from == logical) {
             return Ok(dial.clone());
         }
-        Origin::parse(&format!("{logical}/")).map_err(|_| GatewayRefusal::UpstreamNotPinned {})
+        let refused = || GatewayRefusal::UpstreamNotPinned {};
+        if let Some((host, port)) = logical
+            .strip_prefix("http://")
+            .and_then(|value| value.rsplit_once(':'))
+        {
+            use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+            let address = match host {
+                "127.0.0.1" => IpAddr::V4(Ipv4Addr::LOCALHOST),
+                "[::1]" => IpAddr::V6(Ipv6Addr::LOCALHOST),
+                _ => return Err(refused()),
+            };
+            return Origin::loopback_http(address, port.parse().map_err(|_| refused())?)
+                .map_err(|_| refused());
+        }
+        Origin::parse(&format!("{logical}/")).map_err(|_| refused())
     }
 
     /// Makes the upstream exchange and streams it as frames until it ends or

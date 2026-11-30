@@ -15,6 +15,9 @@ pub(crate) fn models(provider: PlatformProvider) -> Vec<String> {
 
 /// Whether an exact literal is a usable offline row of one API route.
 pub(crate) fn enrolled(provider: PlatformProvider, model: &str) -> bool {
+    if provider.is_configured_chat() {
+        return !model.trim().is_empty() && plakous::model::ModelId::new(model).is_ok();
+    }
     plakous_hosted::platform::platform_model(provider, model).is_some()
 }
 
@@ -37,6 +40,17 @@ pub(crate) fn validate(
     effort: Option<ReasoningEffort>,
     composition: ProductCompositionSelection,
 ) -> Result<(), String> {
+    if provider.is_configured_chat() {
+        if !enrolled(provider, model) {
+            return Err("openai-compat requires an exact model literal".to_owned());
+        }
+        if effort.is_some() {
+            return Err("openai-compat does not accept a reasoning effort".to_owned());
+        }
+        return plakous_hosted::platform::api_composition(provider, model, composition)
+            .map(|_| ())
+            .map_err(str::to_owned);
+    }
     plakous_hosted::platform::bundled_catalog(provider, "offline")
         .admit(model, effort)
         .map_err(|error| {

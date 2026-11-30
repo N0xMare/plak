@@ -63,7 +63,9 @@ fn field(
     use TemplateChange as C;
     let value = match change {
         C::Account { value } => {
-            super::super::accounts::exact(value)?;
+            if value.as_str() != crate::openai_compat_product::ACCOUNT {
+                super::super::accounts::exact(value)?;
+            }
             ("account", Some(Value::from(value.as_str())))
         }
         C::Model { value } => ("model", Some(Value::from(value.as_str()))),

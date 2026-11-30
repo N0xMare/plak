@@ -421,7 +421,7 @@ fn api_base_instructions(
         crate::account::Vertical::OpenAi => Some(CodingPresentation::Codex),
         crate::account::Vertical::XaiApi => Some(CodingPresentation::Grok),
         crate::account::Vertical::Anthropic => Some(CodingPresentation::Claude),
-        crate::account::Vertical::OpenRouter => None,
+        crate::account::Vertical::OpenRouter | crate::account::Vertical::OpenAiCompat => None,
         crate::account::Vertical::Claude
         | crate::account::Vertical::Codex
         | crate::account::Vertical::Grok => {
@@ -553,14 +553,17 @@ mod tests {
         use crate::account::{AccountRef, Vertical};
         let root = tempfile::tempdir().unwrap();
         let model = plakous::model::ModelId::new("parity-model").unwrap();
-        for vertical in Vertical::ALL {
+        for vertical in Vertical::ALL
+            .into_iter()
+            .filter(|v| *v != Vertical::OpenAiCompat)
+        {
             let default = AccountRef::default_for(vertical);
             let named: AccountRef = format!("{}/work", vertical.as_str()).parse().unwrap();
             let presentation = match vertical {
                 Vertical::Codex | Vertical::OpenAi => CodingPresentation::Codex,
                 Vertical::Claude | Vertical::Anthropic => CodingPresentation::Claude,
                 Vertical::Grok | Vertical::XaiApi => CodingPresentation::Grok,
-                Vertical::OpenRouter => CodingPresentation::Pi,
+                Vertical::OpenRouter | Vertical::OpenAiCompat => CodingPresentation::Pi,
             };
             let surface = crate::tools::test_support::surface(presentation, &[]);
             let profile = |account: &AccountRef| {

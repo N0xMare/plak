@@ -32,11 +32,21 @@ pub use plakous_http::relay_server::{
 
 use super::{GatewayEndpoint, InMemoryGateway};
 
+/// The wire-identity entry for the operator binding of an exact POST pin.
+pub const CONFIGURED_POST_BINDING: &str = "configured_post_binding";
+
 struct Kind {
     name: String,
     custodian: Arc<dyn CredentialCustodian>,
     v1: Option<Arc<dyn CredentialCustodian>>,
     pins: &'static [UpstreamPin],
+    configured: Option<ConfiguredPin>,
+}
+
+struct ConfiguredPin {
+    url: String,
+    binding: String,
+    headers: &'static [&'static str],
 }
 
 impl Kind {
@@ -108,6 +118,32 @@ impl LocalCustody {
             custodian,
             v1,
             pins,
+            configured: None,
+        });
+        self
+    }
+
+    /// Custodies only the unnamed account for this kind, on one exact POST URL.
+    /// Its non-secret operator binding is also reported in the account facts.
+    #[must_use]
+    pub fn with_exact_post(
+        mut self,
+        kind: impl Into<String>,
+        custodian: Arc<dyn CredentialCustodian>,
+        url: String,
+        binding: String,
+        headers: &'static [&'static str],
+    ) -> Self {
+        self.kinds.push(Kind {
+            name: kind.into(),
+            custodian,
+            v1: None,
+            pins: &[],
+            configured: Some(ConfiguredPin {
+                url,
+                binding,
+                headers,
+            }),
         });
         self
     }
@@ -122,7 +158,10 @@ impl LocalCustody {
         let kind = self
             .kinds
             .iter()
-            .find(|kind| kind.name == account.kind())
+            .find(|kind| {
+                kind.name == account.kind()
+                    && (kind.configured.is_none() || kind.name == account.as_str())
+            })
             .ok_or(GatewayRefusal::AccountUnknown {})?;
         let slot =
             CustodySlot::new(account.as_str()).map_err(|_| GatewayRefusal::AccountUnknown {})?;
@@ -148,10 +187,19 @@ impl LocalCustody {
         let (kind, slot) = self.kind(&envelope.account)?;
         let (origin, path_and_query) = envelope::split_upstream_url(&envelope.url)
             .map_err(|_| GatewayRefusal::EnvelopeInvalid {})?;
-        let pin = pinned(kind.pins, &envelope.method, origin, path_and_query)
-            .ok_or(GatewayRefusal::UpstreamNotPinned {})?;
+        let (credential_headers, pool_inference) = match &kind.configured {
+            Some(pin) if envelope.method == "POST" && envelope.url == pin.url => {
+                (pin.headers, false)
+            }
+            Some(_) => return Err(GatewayRefusal::UpstreamNotPinned {}),
+            None => {
+                let pin = pinned(kind.pins, &envelope.method, origin, path_and_query)
+                    .ok_or(GatewayRefusal::UpstreamNotPinned {})?;
+                (pin.credential_headers, pin.pool_inference)
+            }
+        };
         let names: Vec<&str> = envelope.custodied_names().collect();
-        if names != pin.credential_headers {
+        if names != credential_headers {
             return Err(GatewayRefusal::CustodiedHeadersMismatch {});
         }
         let expected = ExpectedFence {
@@ -175,7 +223,7 @@ impl LocalCustody {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let injection = Injection::new(values);
-        let injection = if pin.pool_inference {
+        let injection = if pool_inference {
             injection.reuse_upstream()
         } else {
             injection
@@ -201,11 +249,16 @@ impl LocalCustody {
         let mut facts = Vec::with_capacity(request.accounts.len());
         for account in &request.accounts {
             let (kind, slot) = self.kind(account)?;
-            let current = kind
+            let mut current = kind
                 .custodian(version)
                 .facts(&slot)
                 .await
                 .map_err(|error| self.refusal(&error))?;
+            if let Some(pin) = &kind.configured {
+                current
+                    .wire_identity
+                    .insert(CONFIGURED_POST_BINDING.to_owned(), pin.binding.clone());
+            }
             facts.push(
                 wire_facts(&current, &self.instance, now_unix_ms())
                     .map_err(|error| self.refusal(&error))?,

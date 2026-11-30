@@ -132,6 +132,8 @@ mod listing_cache {
         }
     }
 
+    impl PlatformCredentials for ListingCredentials {}
+
     impl AnthropicCredentials for ListingCredentials {
         fn anthropic(
             &self,
@@ -205,6 +207,7 @@ mod listing_cache {
                 .unwrap(),
                 CachedRows::Xai(plakous::xai::xai_api_bundled_listing().unwrap()[..1].to_vec()),
             ),
+            PlatformProvider::OpenAiCompat => unreachable!("reviewed catalog fixture"),
         };
         let document = serde_json::json!({
             "version": 2,
@@ -322,6 +325,7 @@ mod listing_cache {
                             "OpenAI Request error: OpenAI model list credential is unavailable"
                         }
                         PlatformProvider::Xai => "xAI model list credential is unavailable",
+                        PlatformProvider::OpenAiCompat => unreachable!("reviewed catalog fixture"),
                     }
                     .to_owned()
                 };
@@ -608,6 +612,8 @@ impl plakous::api_key::ApiKeySource<plakous::anthropic::AnthropicApiKeyRequest>
         plakous::api_key::ApiKey::new("fixture-key-one")
     }
 }
+impl PlatformCredentials for CountingCredentials {}
+
 impl OpenAiCredentials for CountingCredentials {
     fn openai(
         &self,

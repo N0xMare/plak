@@ -50,6 +50,8 @@ impl
         self.0.generation_grant(request)
     }
 }
+impl crate::platform::PlatformCredentials for TopologyApiCredentials {}
+
 impl crate::platform::OpenAiCredentials for TopologyApiCredentials {
     fn openai(
         &self,

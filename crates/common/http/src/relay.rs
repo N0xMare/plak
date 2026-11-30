@@ -458,11 +458,17 @@ impl RelayClient {
         faults: test_hop::HopFaults,
     ) -> Result<Response, Failure> {
         let (origin, method, path_and_query, headers, body) = request.into_parts();
-        if origin.is_loopback_http() {
-            return Err(unsent(ErrorKind::Internal, "relay_plain_origin"));
-        }
         let prepared = Prepared::new(&headers)?;
-        let url = format!("https://{}{}", origin.binding_authority(), path_and_query);
+        let scheme = if origin.is_loopback_http() {
+            "http"
+        } else {
+            "https"
+        };
+        let url = format!(
+            "{scheme}://{}{}",
+            origin.binding_authority(),
+            path_and_query
+        );
         let operation = crate::gateway_wire::random_uuid()
             .ok_or_else(|| unsent(ErrorKind::Internal, "relay_random"))?;
         let version = self

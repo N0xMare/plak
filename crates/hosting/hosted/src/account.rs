@@ -22,11 +22,13 @@ pub enum Vertical {
     XaiApi,
     /// `OpenRouter`'s catalog-backed API-key route.
     OpenRouter,
+    /// Operator-configured compatible Chat endpoint with optional bearer authentication.
+    OpenAiCompat,
 }
 
 impl Vertical {
     /// Every known identity, including routes omitted from this build.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Claude,
         Self::Codex,
         Self::Grok,
@@ -34,6 +36,7 @@ impl Vertical {
         Self::OpenAi,
         Self::XaiApi,
         Self::OpenRouter,
+        Self::OpenAiCompat,
     ];
 
     /// Static route facts; reading these does not perform capability admission.
@@ -47,6 +50,7 @@ impl Vertical {
             Self::OpenAi => &capabilities::OPENAI,
             Self::XaiApi => &capabilities::XAI,
             Self::OpenRouter => &capabilities::OPENROUTER,
+            Self::OpenAiCompat => &capabilities::OPENAI_COMPAT,
         }
     }
 
@@ -61,7 +65,7 @@ impl Vertical {
     pub const fn is_api(self) -> bool {
         matches!(
             self,
-            Self::Anthropic | Self::OpenAi | Self::XaiApi | Self::OpenRouter
+            Self::Anthropic | Self::OpenAi | Self::XaiApi | Self::OpenRouter | Self::OpenAiCompat
         )
     }
 
@@ -176,6 +180,7 @@ impl FromStr for AccountRef {
             "openai" => Vertical::OpenAi,
             "xai-api" => Vertical::XaiApi,
             "openrouter" => Vertical::OpenRouter,
+            "openai-compat" if name.is_none() => Vertical::OpenAiCompat,
             _ => return Err(unknown()),
         };
         let name = name
@@ -205,7 +210,10 @@ mod tests {
 
     #[test]
     fn source_scopes_preserve_default_bytes_and_distinguish_named_accounts() {
-        for vertical in Vertical::ALL {
+        for vertical in Vertical::ALL
+            .into_iter()
+            .filter(|v| *v != Vertical::OpenAiCompat)
+        {
             let default = AccountRef::default_for(vertical);
             let named: AccountRef = format!("{}/work", vertical.as_str()).parse().unwrap();
             assert_eq!(
@@ -232,7 +240,10 @@ mod tests {
 
     #[test]
     fn names_preserve_verticals_and_canonicalize_only_explicit_aliases() {
-        for vertical in Vertical::ALL {
+        for vertical in Vertical::ALL
+            .into_iter()
+            .filter(|v| *v != Vertical::OpenAiCompat)
+        {
             let default: AccountRef = vertical.as_str().parse().unwrap();
             let named: AccountRef = format!("{}/work", vertical.as_str()).parse().unwrap();
             assert_eq!(default.vertical(), named.vertical());
@@ -256,6 +267,7 @@ mod tests {
             assert_eq!(alias.parse::<AccountRef>().unwrap().to_string(), canonical);
         }
         for invalid in [
+            "openai-compat/work",
             "unknown/work",
             "xai",
             "xai/work",

@@ -94,7 +94,7 @@ pub(super) fn execute_application_command(
             &admit(stderr)?,
             account,
             &model,
-            Some(effort),
+            effort,
             composition,
             product_config::ProductTargetSelection::Platform { provider },
             prompt,

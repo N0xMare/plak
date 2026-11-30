@@ -230,12 +230,69 @@ pub(crate) fn catalog_bundle_at(
     let mut backend = state_home
         .map(|state| NativePresentationBackend::new(paths, state.to_path_buf(), custody))
         .transpose()?;
-    Ok(catalog_bundle_with_backend(
+    let mut bundle = catalog_bundle_with_backend(
         paths,
         backend.as_mut(),
         ProductCompositionSelection::FollowCatalog,
         gateway,
-    ))
+    );
+    if let Ok(config) = crate::product_config::ProductConfig::load(paths)
+        && config.openai_compat.base_url.is_some()
+    {
+        append_configured_chat(&mut bundle, &config, custody);
+    }
+    Ok(bundle)
+}
+
+fn append_configured_chat(
+    bundle: &mut HostCatalogBundle,
+    config: &crate::product_config::ProductConfig,
+    custody: &crate::gateway::HostCustody,
+) {
+    use plakous_host_protocol::views::{
+        AuthKind, ModelEntry, ProviderDef, ProviderSection, ProviderState,
+    };
+    let account = crate::openai_compat_product::ACCOUNT;
+    let label = "OpenAI-compatible Chat";
+    let ready = crate::openai_compat_product::ready(config, custody);
+    bundle.providers.push(ProviderDef {
+        id: account.to_owned(),
+        label: label.to_owned(),
+        kind: AuthKind::ApiKey,
+        state: if ready {
+            ProviderState::Ready
+        } else {
+            ProviderState::Unavailable
+        },
+        detail: if ready {
+            String::new()
+        } else {
+            "configured Chat binding unavailable".to_owned()
+        },
+        account_label: None,
+    });
+    let models = config
+        .templates
+        .values()
+        .filter(|template| template.account == account)
+        .map(|template| template.model.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    bundle.sections.accounts.push(ProviderSection {
+        account: account.to_owned(),
+        label: label.to_owned(),
+        ready,
+        entries: models
+            .into_iter()
+            .map(|id| ModelEntry {
+                id: id.to_owned(),
+                tag: "Chat · stream · tools".to_owned(),
+                effort_options: Vec::new(),
+                extras: Vec::new(),
+                reasoning: false,
+                unavailable_reason: None,
+            })
+            .collect(),
+    });
 }
 
 /// Build provider and model sections for external clients from the persisted catalog
@@ -525,6 +582,7 @@ fn catalog_bundle_with_backend(
         .iter()
         .filter(|capability| {
             capability.auth_kind() == plakous_host_protocol::views::AuthKind::ApiKey
+                && capability.route.account != crate::openai_compat_product::ACCOUNT
         })
         .map(|capability| (capability.route.account, capability.label))
     {

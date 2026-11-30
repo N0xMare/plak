@@ -103,6 +103,7 @@ fn named_epoch_membership_is_explicit_and_preserves_vertical_protocol_rules() {
     let mut expected = Vec::new();
     for (index, vertical) in plakous_hosted::account::Vertical::ALL
         .into_iter()
+        .filter(|vertical| *vertical != plakous_hosted::account::Vertical::OpenAiCompat)
         .enumerate()
     {
         let account = format!("{}/work", vertical.as_str());

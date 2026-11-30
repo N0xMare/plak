@@ -1230,15 +1230,6 @@ fn execute_command<Backend: AccountOps>(
         | Command::StatusAll
         | Command::AccountsList
         | Command::AccountsRemove { .. } => Err(CliFailure::new("internal account dispatch error")),
-        Command::RunOpenAiCompat {
-            model,
-            prompt,
-            deadline,
-        } => {
-            let paths = services.paths()?;
-            let config = commands::support::admit_product_config(paths, stderr)?;
-            openai_compat_product::run(paths, &config, &model, prompt, deadline, stdout)
-        }
         Command::Run { .. }
         | Command::RunOpenRouter { .. }
         | Command::RunPlatform { .. }

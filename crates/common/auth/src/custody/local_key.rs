@@ -79,6 +79,7 @@ pub trait LocalKeyStore: Send + Sync {
 pub struct LocalKeyCustodian {
     store: Arc<dyn LocalKeyStore>,
     injection: fn(&str) -> Option<KeyInjection>,
+    key_binding_scope: Option<IdentityDigest>,
 }
 
 impl LocalKeyCustodian {
@@ -86,7 +87,19 @@ impl LocalKeyCustodian {
     /// a kind without one is unknown.
     #[must_use]
     pub fn new(store: Arc<dyn LocalKeyStore>, injection: fn(&str) -> Option<KeyInjection>) -> Self {
-        Self { store, injection }
+        Self {
+            store,
+            injection,
+            key_binding_scope: None,
+        }
+    }
+
+    /// Binds the account fence to an operator-selected route and to the exact
+    /// key, so a changed source or key cannot reprepare an old request.
+    #[must_use]
+    pub const fn with_key_binding_scope(mut self, scope: IdentityDigest) -> Self {
+        self.key_binding_scope = Some(scope);
+        self
     }
 
     fn current(
@@ -115,10 +128,18 @@ impl LocalKeyCustodian {
         let mut facts = AccountFacts::signed_out(slot.clone());
         facts.status = CustodyStatus::Ready;
         facts.generation = Some(generation);
-        facts.account_binding = Some(IdentityDigest::derive(
-            KEY_ACCOUNT_DOMAIN,
-            &[slot.as_str().as_bytes()],
-        ));
+        facts.account_binding = Some(if let Some(scope) = self.key_binding_scope {
+            IdentityDigest::derive(
+                b"plak.custody.scoped-key-account.v1",
+                &[
+                    slot.as_str().as_bytes(),
+                    scope.as_bytes(),
+                    fingerprint.as_bytes(),
+                ],
+            )
+        } else {
+            IdentityDigest::derive(KEY_ACCOUNT_DOMAIN, &[slot.as_str().as_bytes()])
+        });
         facts.credential_authority = Some(IdentityDigest::derive(
             KEY_AUTHORITY_DOMAIN,
             &[slot.as_str().as_bytes()],
@@ -172,5 +193,63 @@ impl CredentialCustodian for LocalKeyCustodian {
             fields.push(injection.header, injection.form.field(&local.key));
             Ok(fields)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::*;
+
+    struct TestStore(AtomicBool);
+
+    impl LocalKeyStore for TestStore {
+        fn key(&self, _: &CustodySlot) -> Result<Option<LocalKey>, CustodyError> {
+            let value = if self.0.load(Ordering::Relaxed) {
+                "replacement-fixture"
+            } else {
+                "original-fixture"
+            };
+            Ok(Some(LocalKey {
+                key: ApiKey::new(value).map_err(|_| CustodyError::Store)?,
+                source: KeySource::File,
+                env_var: None,
+            }))
+        }
+    }
+
+    #[tokio::test]
+    async fn scoped_key_custody_never_reprepares_after_a_key_or_scope_change()
+    -> Result<(), CustodyError> {
+        let store = Arc::new(TestStore(AtomicBool::new(false)));
+        let custodian = |scope| {
+            LocalKeyCustodian::new(store.clone(), |_| {
+                Some(KeyInjection {
+                    provider: CredentialProviderTag::OpenAiPlatform,
+                    header: "authorization",
+                    form: KeyHeaderForm::Bearer,
+                })
+            })
+            .with_key_binding_scope(IdentityDigest::derive(b"fixture", &[scope]))
+        };
+        let slot = CustodySlot::new("fixture")?;
+        let first = custodian(b"first");
+        let fence = first
+            .facts(&slot)
+            .await?
+            .expected_fence()
+            .ok_or(CustodyError::Internal)?;
+        assert!(first.fields(&slot, &fence).await.is_ok());
+        assert!(matches!(
+            custodian(b"other").fields(&slot, &fence).await,
+            Err(CustodyError::AccountChanged)
+        ));
+        store.0.store(true, Ordering::Relaxed);
+        assert!(matches!(
+            first.fields(&slot, &fence).await,
+            Err(CustodyError::AccountChanged)
+        ));
+        Ok(())
     }
 }

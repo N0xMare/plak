@@ -64,6 +64,15 @@ pub fn attach_eligibility(
         };
     }
     match target.route(account) {
+        Ok(plakous_hosted::binding::AttachRoute::Platform { provider })
+            if provider.is_configured_chat() =>
+        {
+            if crate::platform_catalog::enrolled(provider, model) {
+                AttachEligibility::Ready
+            } else {
+                AttachEligibility::Unavailable
+            }
+        }
         Ok(plakous_hosted::binding::AttachRoute::OpenRouter { .. }) => {
             if model.trim().is_empty() {
                 AttachEligibility::Unavailable
@@ -197,14 +206,16 @@ pub(crate) fn build_host_config(
                             provider,
                             subscriptions: subscriptions.clone(),
                         },
-                        Some(effort),
+                        (!provider.is_configured_chat()).then_some(effort),
                     )
                 }
                 plakous_hosted::binding::AttachRoute::NativeOauth { .. } => unreachable!(),
             };
-            executor
-                .block_on(custody.require_api_key(account))
-                .map_err(application_execution_failure)??;
+            if crate::home::secrets::is_api_key_account(account) {
+                executor
+                    .block_on(custody.require_api_key(account))
+                    .map_err(application_execution_failure)??;
+            }
             return Ok(product_host::HostConfig {
                 product_home: paths.home().to_path_buf(),
                 home: paths.session_home(),

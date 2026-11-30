@@ -657,14 +657,17 @@ impl SessionRecord {
                         && self.composition != ProductCompositionSelection::FollowCatalog
                         && (self.composition != ProductCompositionSelection::NativePtc
                             || *provider == crate::binding::PlatformProvider::OpenAi)
-                }) && self
-                    .effort
-                    .as_deref()
-                    .and_then(crate::effort::parse)
-                    .is_some() => {}
+                }) && if provider.is_configured_chat() {
+                    self.effort.is_none() && self.composition == ProductCompositionSelection::Direct
+                } else {
+                    self.effort
+                        .as_deref()
+                        .and_then(crate::effort::parse)
+                        .is_some()
+                } => {}
             (ProductTargetSelection::Platform { .. }, _) => {
                 return Err(
-                    "API target requires its exact account, model, effort, and local composition"
+                    "API target requires its exact account, model, effort policy, and local composition"
                         .to_owned(),
                 );
             }

@@ -42,8 +42,22 @@ pub use anthropic::Credentials as AnthropicCredentials;
 pub use openai::Credentials as OpenAiCredentials;
 pub use xai::Credentials as XaiCredentials;
 /// Product-owned sources; the host never reads a product secret file.
-pub trait PlatformCredentials: OpenAiCredentials + AnthropicCredentials + XaiCredentials {}
-impl<T: OpenAiCredentials + AnthropicCredentials + XaiCredentials> PlatformCredentials for T {}
+pub trait PlatformCredentials: OpenAiCredentials + AnthropicCredentials + XaiCredentials {
+    /// Binds a literal on the product's exact configured Chat account.
+    ///
+    /// # Errors
+    /// Refuses unavailable configuration or credentials without trying another route.
+    fn configured_chat<'a>(
+        &'a self,
+        account: &'a crate::account::AccountRef,
+        model: &'a str,
+        tools: Vec<plakous::model::ConfiguredTool>,
+    ) -> std::pin::Pin<Box<dyn Future<Output = CliResult<ConfiguredLanguageModel>> + Send + 'a>>
+    {
+        let _ = (account, model, tools);
+        Box::pin(async { Err(CliFailure::new("configured Chat account is unavailable")) })
+    }
+}
 
 struct Construction<'a, 's> {
     provider: PlatformProvider,
@@ -143,14 +157,35 @@ pub(crate) async fn construct_platform_runtime_with(
         native_ptc,
         spec.topology_extensions,
     )?;
-    let effort = spec
-        .effort
-        .ok_or_else(|| CliFailure::new("API model requires an explicit reasoning effort"))?;
     let extra: Vec<_> = spec
         .topology_extensions
         .names()
         .map(ToolName::as_str)
         .collect();
+    if provider.is_configured_chat() {
+        if spec.effort.is_some() {
+            return Err(CliFailure::new(
+                "openai-compat does not accept a reasoning effort",
+            ));
+        }
+        let tools = match spec.topology_extensions.frozen_presentation() {
+            Some(frozen) => frozen.selected_tools().to_vec(),
+            None => crate::agent::build::api::configured_tools(
+                plakous::tools::CodingPresentation::Pi,
+                composition,
+                spec.wire,
+                &registry,
+                &extra,
+            )?,
+        };
+        let configured = credentials
+            .configured_chat(&spec.account, spec.literal_model, tools)
+            .await?;
+        return crate::agent::build::api::runtime_binding(spec, configured, registry, clock);
+    }
+    let effort = spec
+        .effort
+        .ok_or_else(|| CliFailure::new("API model requires an explicit reasoning effort"))?;
     let catalog = listing::api_model_catalog_observed(
         provider,
         &spec.account,
@@ -203,6 +238,7 @@ pub(crate) async fn construct_platform_runtime_with(
         PlatformProvider::OpenAi => openai::construct(input, Arc::clone(&clock)).await?,
         PlatformProvider::Anthropic => anthropic::construct(input).await?,
         PlatformProvider::Xai => xai::construct(input, Arc::clone(&clock)).await?,
+        PlatformProvider::OpenAiCompat => unreachable!(),
     };
     crate::agent::build::api::runtime_binding(spec, configured, registry, clock)
 }
@@ -236,12 +272,14 @@ fn platform_behavior(
         reasoning_effort: ReasoningEffortDisposition::Enabled(effort),
         reasoning_summary: match provider {
             PlatformProvider::OpenAi => ReasoningSummaryDisposition::Auto,
-            PlatformProvider::Anthropic | PlatformProvider::Xai => {
-                ReasoningSummaryDisposition::Omit
-            }
+            PlatformProvider::Anthropic
+            | PlatformProvider::Xai
+            | PlatformProvider::OpenAiCompat => ReasoningSummaryDisposition::Omit,
         },
         reasoning_include: match provider {
-            PlatformProvider::Anthropic => ReasoningIncludeDisposition::Omit,
+            PlatformProvider::Anthropic | PlatformProvider::OpenAiCompat => {
+                ReasoningIncludeDisposition::Omit
+            }
             PlatformProvider::OpenAi | PlatformProvider::Xai => {
                 ReasoningIncludeDisposition::EncryptedContent
             }
@@ -258,7 +296,9 @@ fn platform_behavior(
                 .ok_or_else(|| CliFailure::new("API output bound is invalid"))?,
         ),
         storage: match provider {
-            PlatformProvider::Anthropic => ProviderStorageDisposition::OmittedRouteContract,
+            PlatformProvider::Anthropic | PlatformProvider::OpenAiCompat => {
+                ProviderStorageDisposition::OmittedRouteContract
+            }
             PlatformProvider::OpenAi | PlatformProvider::Xai => {
                 ProviderStorageDisposition::DisabledOnWire
             }
@@ -283,18 +323,50 @@ pub(crate) fn carry_input_window<P: plakous_host_protocol::ProtocolExtension>(
     provider: PlatformProvider,
     config: &crate::runtime::HostConfig<P>,
 ) -> CliResult<plakous::sessions::SessionInputWindow> {
-    let admission = config.state_roots.platform_admission();
+    let account = config
+        .session
+        .account
+        .as_deref()
+        .ok_or_else(|| CliFailure::new("API session account is missing"))?
+        .parse()?;
     let executor = plakous::application::ApplicationExecutor::new()
         .map_err(|e| CliFailure::new(e.to_string()))?;
+    if provider.is_configured_chat() {
+        let model = executor
+            .block_on(config.state_roots.platform_credentials().configured_chat(
+                &account,
+                &config.model_id,
+                Vec::new(),
+            ))
+            .map_err(|e| CliFailure::new(e.to_string()))??;
+        let rule = model
+            .configuration()
+            .effective()
+            .descriptor()
+            .context_contract()
+            .ok_or_else(|| CliFailure::new("configured Chat context contract is missing"))?
+            .capacity()
+            .rule();
+        let plakous::model::CapacityRule::ProviderReservedInput {
+            reported_context_window,
+            ..
+        } = rule
+        else {
+            return Err(CliFailure::new(
+                "configured Chat context contract is invalid",
+            ));
+        };
+        return Ok(plakous::sessions::SessionInputWindow {
+            route: provider.account().to_owned(),
+            total_window: reported_context_window,
+            admitted_input: Some(rule.input_ceiling()),
+        });
+    }
+    let admission = config.state_roots.platform_admission();
     let catalog = executor
         .block_on(listing::api_model_catalog_observed(
             provider,
-            &config
-                .session
-                .account
-                .as_deref()
-                .ok_or_else(|| CliFailure::new("API session account is missing"))?
-                .parse()?,
+            &account,
             config.state_roots.platform_credentials(),
             Some(&config.product_home),
             admission.lists,
@@ -308,6 +380,7 @@ pub(crate) fn carry_input_window<P: plakous_host_protocol::ProtocolExtension>(
     let window = row.window(admission.window);
     let (total_window, admitted_input) = match provider {
         PlatformProvider::Anthropic => (None, window),
+        PlatformProvider::OpenAiCompat => unreachable!(),
         PlatformProvider::OpenAi | PlatformProvider::Xai => (
             Some(window),
             window.saturating_sub(u64::from(row.output_bound())),
@@ -321,10 +394,18 @@ pub(crate) fn carry_input_window<P: plakous_host_protocol::ProtocolExtension>(
 }
 
 pub(super) fn bundled(provider: PlatformProvider, source: ApiCatalogSource) -> ApiModelCatalog {
+    if provider.is_configured_chat() {
+        return ApiModelCatalog {
+            provider,
+            source,
+            models: Vec::new(),
+        };
+    }
     let mut catalog = match provider {
         PlatformProvider::Anthropic => anthropic::bundled(source),
         PlatformProvider::OpenAi => openai::bundled(source),
         PlatformProvider::Xai => xai::bundled(source),
+        PlatformProvider::OpenAiCompat => unreachable!(),
     };
     catalog.provider = provider;
     catalog

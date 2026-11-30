@@ -406,6 +406,9 @@ fn wire_vertical(vertical: AccountVertical) -> Vertical {
         AccountVertical::OpenAi => Vertical::Openai,
         AccountVertical::XaiApi => Vertical::XaiApi,
         AccountVertical::OpenRouter => Vertical::Openrouter,
+        AccountVertical::OpenAiCompat => {
+            unreachable!("configured accounts are not gateway console accounts")
+        }
     }
 }
 

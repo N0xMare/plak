@@ -36,9 +36,9 @@ impl std::error::Error for ApiKeyWriteError {}
 /// API-key account ids (not OAuth subscription accounts).
 #[must_use]
 pub fn is_api_key_account(account: &str) -> bool {
-    account
-        .parse::<AccountRef>()
-        .is_ok_and(|account| account.vertical().is_api())
+    account.parse::<AccountRef>().is_ok_and(|account| {
+        account.vertical().is_api() && account.vertical() != Vertical::OpenAiCompat
+    })
 }
 
 #[must_use]

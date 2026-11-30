@@ -10,6 +10,33 @@ pub(crate) struct ProductPlatformCredentials {
     paths: PlakPaths,
     custody: crate::gateway::HostCustody,
 }
+impl plakous_hosted::platform::PlatformCredentials for ProductPlatformCredentials {
+    fn configured_chat<'a>(
+        &'a self,
+        account: &'a plakous_hosted::account::AccountRef,
+        model: &'a str,
+        tools: Vec<plakous::model::ConfiguredTool>,
+    ) -> std::pin::Pin<
+        Box<
+            dyn Future<Output = crate::CliResult<plakous::model::ConfiguredLanguageModel>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            if account.as_str() != crate::openai_compat_product::ACCOUNT {
+                return Err(
+                    plakous_hosted::capabilities::AccountAdmissionError::AccountTargetMismatch {
+                        account: account.to_string(),
+                    }
+                    .into(),
+                );
+            }
+            crate::openai_compat_product::configure(&self.paths, &self.custody, model, tools).await
+        })
+    }
+}
+
 impl ProductPlatformCredentials {
     pub(crate) fn shared(paths: &PlakPaths, custody: crate::gateway::HostCustody) -> Arc<Self> {
         Arc::new(Self {

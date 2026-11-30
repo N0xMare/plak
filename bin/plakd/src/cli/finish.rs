@@ -65,28 +65,6 @@ pub(super) fn finish_run(
     if model.is_empty() {
         return Err("run requires --model".to_owned());
     }
-    if account == "openai-compat" {
-        let (prompt, images) = prompt.into_draft()?;
-        if !images.is_empty()
-            || !accounts.is_empty()
-            || effort.is_some()
-            || composition.is_some()
-            || protocol.is_some()
-            || print_session_id
-            || limits.leave_jobs_running
-        {
-            return Err(
-                "openai-compat runs accept only a text prompt, a model literal and a timeout"
-                    .to_owned(),
-            );
-        }
-        validate_run_prompt(&prompt, true)?;
-        return Ok(Command::RunOpenAiCompat {
-            model,
-            prompt,
-            deadline: limits.deadline,
-        });
-    }
     let account: super::AccountRef = account
         .parse()
         .map_err(|error: plakous_hosted::capabilities::AccountAdmissionError| error.to_string())?;
@@ -116,7 +94,7 @@ pub(super) fn finish_run(
             limits,
             provider,
             model,
-            effort: effort.ok_or_else(crate::command::run_effort_usage)?,
+            effort,
             composition,
             prompt: plakous_host_protocol::Draft::new(prompt, images),
             print_session_id,
@@ -365,6 +343,9 @@ fn finish_platform_agent(
         if let (Some(model), Some(composition)) = (model.as_deref(), composition) {
             plakous_hosted::platform::api_composition(platform, model, composition)
                 .map_err(str::to_owned)?;
+        }
+        if platform.is_configured_chat() && effort.is_some() {
+            return Err("openai-compat does not accept a reasoning effort".to_owned());
         }
         if let (Some(model), Some(effort)) = (model.as_deref(), effort) {
             plakous_hosted::platform::bundled_catalog(platform, "offline")

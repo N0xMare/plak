@@ -42,6 +42,7 @@ pub fn template_tools(
         Vertical::Anthropic => ToolRoute::Anthropic,
         Vertical::XaiApi => ToolRoute::XaiApi,
         Vertical::OpenRouter => ToolRoute::OpenRouter,
+        Vertical::OpenAiCompat => ToolRoute::OpenAiCompat,
     };
     let model = ModelId::new(model).map_err(|_| CliFailure::new("invalid template model"))?;
     let native_code_mode = super::policy::composition_requests_native_ptc(composition)

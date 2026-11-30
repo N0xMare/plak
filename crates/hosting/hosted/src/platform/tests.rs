@@ -22,6 +22,8 @@ pub(crate) use previous_fixture::{StableFixtureWorkers, fixture_artifact};
 pub(crate) use previous_fixture::{configured_fixture_runtime, previous_fixture_runtime};
 
 struct Credentials(&'static str);
+impl PlatformCredentials for Credentials {}
+
 impl OpenAiCredentials for Credentials {
     fn openai(
         &self,
@@ -1576,7 +1578,9 @@ async fn pre_w3_b_grok_ptc_session_reopen_fails_closed() {
 pub(super) fn review_clock_for(provider: PlatformProvider) -> Arc<dyn plakous::model::Clock> {
     let expiry = match provider {
         // Anthropic API admission has no calendar expiry, so wall time is safe.
-        PlatformProvider::Anthropic => return Arc::new(plakous::model::SystemClock),
+        PlatformProvider::Anthropic | PlatformProvider::OpenAiCompat => {
+            return Arc::new(plakous::model::SystemClock);
+        }
         PlatformProvider::OpenAi => {
             plakous::openai::OPENAI_PLATFORM_MODEL_MANIFEST_REVIEW_DUE_AT_UNIX_SECONDS
         }

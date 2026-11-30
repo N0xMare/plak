@@ -234,6 +234,7 @@ fn route_label(route: ToolRoute) -> &'static str {
         ToolRoute::Anthropic => "anthropic",
         ToolRoute::XaiApi => "xai-api",
         ToolRoute::OpenRouter => "openrouter",
+        ToolRoute::OpenAiCompat => "openai-compat",
     }
 }
 
@@ -356,7 +357,10 @@ fn image_gen_binds_where_qualified_and_names_the_route_elsewhere() -> TestResult
                 assert!(plan.image_gen().is_some(), "{route:?}");
                 continue;
             }
-            ToolRoute::Claude | ToolRoute::Anthropic | ToolRoute::OpenRouter => format!(
+            ToolRoute::Claude
+            | ToolRoute::Anthropic
+            | ToolRoute::OpenRouter
+            | ToolRoute::OpenAiCompat => format!(
                 "image_gen is not available on {label}; remedy: put image_gen on a codex, \
                      grok, openai or xai-api template and spawn it"
             ),

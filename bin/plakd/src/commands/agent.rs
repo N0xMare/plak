@@ -198,7 +198,10 @@ pub(crate) fn new_agent_record(
     }
     if effort_explicit {
         record.effort = effort.map(product_host::effort_label);
-    } else if record.account.as_deref() == Some("openrouter") {
+    } else if matches!(
+        record.account.as_deref(),
+        Some("openrouter" | "openai-compat")
+    ) {
         record.effort = None;
     }
     if let (Some(account), Some(model)) = (record.account.as_deref(), record.model.as_deref()) {
@@ -397,7 +400,10 @@ pub(crate) fn run_agent_after_admission(
     } else {
         product_host::effort_from_config(record.effort.as_deref())
     };
-    if !is_openrouter && !resolved_explicit {
+    if !is_openrouter
+        && selected.vertical() != plakous_hosted::account::Vertical::OpenAiCompat
+        && !resolved_explicit
+    {
         return Err(CliFailure::classified(
             CliFailureKind::Usage,
             "plakd agent requires --effort or an effort in the [root] agent template",

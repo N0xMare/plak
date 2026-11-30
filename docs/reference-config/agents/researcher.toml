@@ -5,23 +5,23 @@
 # user's file of the same name. An unknown key is a named load error.
 
 # Provider kind the copy runs on. The session holds the named account per kind (chapter 02 §4.4.1); a spawn binds the session's account for this kind.
-# type: string · default: (required) · a provider kind: codex|chatgpt|grok|supergrok|xai-oauth|claude|openrouter|openai|anthropic|xai-api; a named account (codex/work) is a load error naming the template
+# type: string · default: (required) · a provider kind: codex|chatgpt|grok|supergrok|xai-oauth|claude|openrouter|openai|openai-compat|anthropic|xai-api; a named account (codex/work) is a load error naming the template
 account = "codex"
 
 # Exact model id.
-# type: string · default: (required) · non-empty; a direct API account must name an enrolled model, checked at load; every other account is checked at bind
+# type: string · default: (required) · non-empty; openai, anthropic and xai-api require an enrolled model at load; openai-compat binds a literal without discovery
 model = "gpt-6-luna"
 
 # Reasoning effort; on a subscription account a typo surfaces as a bind failure, not a load error.
-# type: string · default: (unset) · none|low|medium|high|xhigh|max|ultra; Codex offers low through max (never ultra); none is an explicit API effort, not an omitted one; a direct API account requires a level on the model's published ladder, checked at load; every other account is checked at bind
+# type: string · default: (unset) · none|low|medium|high|xhigh|max|ultra; Codex offers low through max (never ultra); none is an explicit API effort, not an omitted one; openai, anthropic and xai-api require a level on the model's published ladder at load; openai-compat requires omission
 effort = "xhigh"
 
 # Request a named Codex processing tier. Omit for Standard. A child runs on its own template's tier, never its parent's.
 # type: enum · default: (unset) · fast|ultrafast; Codex kind only; the exact account and model must advertise the tier at bind
 service_tier = "fast"
 
-# How the model composes the product tools: direct calls one at a time, or a programmatic tool calling (PTC) cell. native-ptc is the provider's own PTC system (today only Codex Code Mode is enrolled); js-ptc and py-ptc are harness PTC on every account. plakous-default uses the versioned Plakous-recommended tool presentation for this provider/model; the resolved presentation is pinned for the session and does not select or substitute a model.
-# type: enum · default: "plakous-default" · direct|plakous-default|native-ptc|js-ptc|py-ptc; native-ptc is refused for openrouter, anthropic and xai-api, and on openai is valid only for a model enrolled as CodeModeOnly
+# How the model composes the product tools: direct calls one at a time, or a programmatic tool calling (PTC) cell. native-ptc is the provider's own PTC system (today only Codex Code Mode is enrolled); js-ptc and py-ptc are harness PTC on routes that admit them. plakous-default uses the versioned Plakous-recommended tool presentation for this provider/model; the resolved presentation is pinned for the session and does not select or substitute a model.
+# type: enum · default: "plakous-default" · direct|plakous-default|native-ptc|js-ptc|py-ptc; native-ptc is refused for openrouter, anthropic and xai-api, on openai it is valid only for a model enrolled as CodeModeOnly; openai-compat accepts only direct or plakous-default
 composition = "plakous-default"
 
 # Wire protocol pin for an OpenRouter model whose family the gateway reports wrongly.

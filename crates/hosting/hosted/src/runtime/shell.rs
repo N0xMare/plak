@@ -1004,6 +1004,12 @@ pub(super) fn api_root_binding(
     use crate::binding::CompositionSelection;
     let effort = match target {
         TargetSelection::OpenRouter { .. } => None,
+        TargetSelection::Platform { provider } if provider.is_configured_chat() => {
+            if effort.is_some() {
+                return Err("openai-compat does not accept a reasoning effort");
+            }
+            None
+        }
         TargetSelection::Platform { provider } => {
             let ladder = crate::platform::platform_model(*provider, model)
                 .map_or_default(|row| crate::platform::effort_names(&row.efforts));

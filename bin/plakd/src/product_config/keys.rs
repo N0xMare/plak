@@ -162,7 +162,7 @@ pub const CONFIG_SECTION_DOCS: &[(&str, &str)] = &[
     ("compaction", "Automatic transcript compaction."),
     (
         "openai_compat",
-        "Direct Chat Completions with a self-hosted model.",
+        "Home route for openai-compat templates and sessions.",
     ),
     (
         "runtime_store",
@@ -483,7 +483,7 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         field: ConfigField::OpenAiCompatKeySecret,
         kind: "string",
         constraint: "named secret; home-scoped",
-        doc: "Optional bearer key by secret name, never literal key text.",
+        doc: "Optional gateway-held bearer by secret name, never literal key text.",
         example: "\"local-inference\"",
         scope: ConfigScope::Immediate,
     },
@@ -492,7 +492,7 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         field: ConfigField::OpenAiCompatContextWindow,
         kind: "integer",
         constraint: "positive tokens, greater than max_output_tokens; home-scoped",
-        doc: "Operator-declared context window for the selected model literal.",
+        doc: "Operator-declared context window for model literals on this endpoint.",
         example: "32768",
         scope: ConfigScope::Immediate,
     },

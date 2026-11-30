@@ -262,6 +262,9 @@ pub(crate) async fn api_model_catalog_observed(
     observer: crate::exchange_observation::Observer,
 ) -> ApiModelCatalog {
     match provider {
+        PlatformProvider::OpenAiCompat => {
+            bundled_catalog(provider, "model literals are configured explicitly")
+        }
         PlatformProvider::Anthropic => {
             super::anthropic::listing(
                 provider,

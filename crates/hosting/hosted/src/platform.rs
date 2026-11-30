@@ -8,6 +8,8 @@ pub use catalog::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) struct UnavailableCredentials;
+#[cfg(any(test, feature = "test-support"))]
+impl PlatformCredentials for UnavailableCredentials {}
 #[cfg(test)]
 use runtime::listing;
 #[cfg(test)]
@@ -42,6 +44,14 @@ pub fn api_composition(
     model: &str,
     selection: CompositionSelection,
 ) -> Result<CompositionSelection, &'static str> {
+    if provider.is_configured_chat() {
+        return match selection {
+            CompositionSelection::Direct | CompositionSelection::FollowCatalog => {
+                Ok(CompositionSelection::Direct)
+            }
+            _ => Err(provider.native_ptc_refusal()),
+        };
+    }
     let code_mode_only = platform_model(provider, model)
         .is_some_and(|row| row.tool_mode == ApiToolMode::CodeModeOnly);
     match selection {

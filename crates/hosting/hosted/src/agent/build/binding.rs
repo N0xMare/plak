@@ -1192,7 +1192,11 @@ fn api_skills_presentation(
     use plakous::prompts::skills::SkillsPresentation;
     match target {
         _ if composition == CompositionSelection::PySdk => SkillsPresentation::Neutral,
-        ApiTarget::OpenRouter { .. } => SkillsPresentation::Pi,
+        ApiTarget::OpenRouter { .. }
+        | ApiTarget::Platform {
+            provider: PlatformProvider::OpenAiCompat,
+            ..
+        } => SkillsPresentation::Pi,
         ApiTarget::Platform {
             provider: PlatformProvider::OpenAi,
             ..

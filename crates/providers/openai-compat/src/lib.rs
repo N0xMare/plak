@@ -51,6 +51,21 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
+    /// Canonical full URL, for an exact gateway pin.
+    #[must_use]
+    pub fn request_url(&self) -> String {
+        let scheme = if self.origin.is_loopback_http() {
+            "http"
+        } else {
+            "https"
+        };
+        format!(
+            "{scheme}://{}{}",
+            self.origin.binding_authority(),
+            self.path
+        )
+    }
+
     /// Accepts HTTPS or HTTP with a numeric loopback literal. A simple path
     /// prefix is optional (for example, `/v1`). No URL credentials, query,
     /// fragment, or path traversal are allowed.
@@ -95,7 +110,7 @@ impl Endpoint {
             return Err(BuildError::Endpoint);
         }
         let origin = match scheme {
-            "https" => Origin::parse(&format!("https://{authority}")),
+            "https" => Origin::parse(&format!("https://{}", authority.to_ascii_lowercase())),
             "http" => {
                 let (literal, port) = if matches!(authority, "127.0.0.1" | "[::1]") {
                     (authority, 80)
@@ -157,6 +172,7 @@ pub struct ChatClient {
     client: Client,
     authorization: Option<HeaderValue>,
     generation: u64,
+    custody_binding: Option<String>,
 }
 
 impl ChatClient {
@@ -179,13 +195,55 @@ impl ChatClient {
             })
             .transpose()?
             .unwrap_or((None, 1));
+        Self::connect_with(
+            endpoint,
+            plakous_http::RouteTransport::direct(),
+            authorization,
+            generation,
+            None,
+        )
+    }
+
+    /// Binds a gateway's custodied authorization field without receiving the bearer value.
+    ///
+    /// # Errors
+    /// Rejects a direct transport, invalid header, or invalid client configuration.
+    pub fn connect_custodied(
+        endpoint: Endpoint,
+        transport: plakous_http::RouteTransport,
+        field: CredentialField,
+        generation: u64,
+        custody_binding: String,
+    ) -> Result<Self, BuildError> {
+        if transport.is_direct() || generation == 0 {
+            return Err(BuildError::Credential);
+        }
+        let authorization = sensitive_header_value(field.into_header_bytes())
+            .map_err(|_| BuildError::Credential)?;
+        Self::connect_with(
+            endpoint,
+            transport,
+            Some(authorization),
+            generation,
+            Some(custody_binding),
+        )
+    }
+
+    fn connect_with(
+        endpoint: Endpoint,
+        transport: plakous_http::RouteTransport,
+        authorization: Option<HeaderValue>,
+        generation: u64,
+        custody_binding: Option<String>,
+    ) -> Result<Self, BuildError> {
         let client = Client::new_http1(Limits::for_streaming_inference())
             .map_err(|_| BuildError::Transport)?;
         Ok(Self {
             endpoint,
-            client,
+            client: transport.client(client),
             authorization,
             generation,
+            custody_binding,
         })
     }
 
@@ -208,16 +266,19 @@ impl ChatClient {
             .filter(|value| *value > 0)
             .ok_or(BuildError::ContextWindow)?;
         let route_identity = self.endpoint.identity()?;
-        let auth = if self.authorization.is_some() {
+        let auth = if self.custody_binding.is_some() {
+            "gateway-bearer"
+        } else if self.authorization.is_some() {
             "local-bearer"
         } else {
             "unauthenticated"
         };
-        let credential_authority = Digest::sha256(
-            DigestDomain::ModelBinding,
-            1,
-            &[&route_identity.identity_bytes(), auth.as_bytes()],
-        )?;
+        let route_bytes = route_identity.identity_bytes();
+        let mut parts: Vec<&[u8]> = vec![&route_bytes, auth.as_bytes()];
+        if let Some(binding) = &self.custody_binding {
+            parts.push(binding.as_bytes());
+        }
+        let credential_authority = Digest::sha256(DigestDomain::ModelBinding, 1, &parts)?;
         let now = SystemClock.now();
         let provenance = FactProvenance::new(FactSource::UserOverride, Timestamp::new(1, 0)?, None);
         let mut capabilities = [Capability::Streaming, Capability::Tools]

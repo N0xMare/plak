@@ -61,6 +61,14 @@ pub(crate) const ROUTES: &[&ProductCapability] = &[
     &xai::XAI,
     &anthropic::ANTHROPIC,
     &openrouter::OPENROUTER,
+    &ProductCapability {
+        route: &plakous_hosted::capabilities::OPENAI_COMPAT,
+        label: "OpenAI-compatible Chat",
+        short_label: "Compatible Chat",
+        recommendation: None,
+        doctor: None,
+        preset: None,
+    },
 ];
 
 pub(crate) fn recommended_model(account: &str) -> Option<&'static str> {
@@ -148,12 +156,13 @@ mod tests {
                 "openrouter",
                 "openai",
                 "anthropic",
-                "xai-api"
+                "xai-api",
+                "openai-compat",
             ])
         );
         assert_eq!(
             crate::product_config::no_native_protocol_accounts().collect::<BTreeSet<_>>(),
-            BTreeSet::from(["openrouter", "anthropic", "xai-api"])
+            BTreeSet::from(["openrouter", "anthropic", "xai-api", "openai-compat"])
         );
     }
 }

@@ -198,9 +198,17 @@ pub enum PlatformProvider {
     Anthropic,
     /// xAI API-key account, independent of a Grok subscription.
     Xai,
+    /// Operator-configured OpenAI-compatible Chat endpoint.
+    OpenAiCompat,
 }
 
 impl PlatformProvider {
+    /// Whether the account binds an operator-supplied literal rather than a reviewed catalog row.
+    #[must_use]
+    pub const fn is_configured_chat(self) -> bool {
+        matches!(self, Self::OpenAiCompat)
+    }
+
     /// Canonical default-account prefix for this exact API route.
     #[must_use]
     pub const fn account(self) -> &'static str {
@@ -563,6 +571,13 @@ pub fn admit_account_model(account: &str, model: &str) -> crate::CliResult<()> {
             .ok_or_else(|| RouteRefusal::NotOauth.message(account))?;
         (route.catalog_label, account)
     } else if let Some(provider) = PlatformProvider::for_account(account) {
+        if provider.is_configured_chat() {
+            return plakous::model::ModelId::new(model)
+                .map(|_| ())
+                .map_err(|_| {
+                    crate::CliFailure::new("openai-compat requires an exact model literal")
+                });
+        }
         if crate::platform::platform_model(provider, model).is_some() {
             return Ok(());
         }

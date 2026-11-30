@@ -809,6 +809,11 @@ refused as ambiguous, with a repair naming `grok` and `xai-api`. These accounts 
 Each request revalidates its exact key generation. Replacing the key changes
 the durable target identity; an old session cannot silently replay under it.
 
+`openai-compat` is also a direct API session route. It binds an explicit
+model literal on the configured Chat endpoint without discovery, requests no
+reasoning effort, and uses Pi's direct tools. Its optional bearer is held by
+the gateway under the exact configured URL (chapters 04 and 07).
+
 **One table per route.** Every model a route offers is a row in that route's
 provider crate, and nothing else in Plakous or plakd lists model ids:
 presentation, coding selection, Code Mode eligibility, attach admission,
@@ -821,7 +826,9 @@ session's root template) is admitted the same way, before any attach: the model
 must be a row of that account's table, never a name that merely looks like the
 provider's. OpenRouter ids are dynamic gateway selections and are left to its
 authenticated discovery, which refuses an id the gateway catalog does not list
-in the same shape; an account with no table is refused. The refusal names the model,
+in the same shape. Compatible Chat instead uses the operator's literal and
+home-declared context envelope; it has no enrollment table. Other accounts
+without a table are refused. The refusal names the model,
 the account and its catalog, and the `plakd models` listing that shows the rows.
 
 Codex OAuth enrolls exactly `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6-sol`, `gpt-6-luna`,
@@ -3274,9 +3281,10 @@ and its parents are directories they own and can write.
 - **A new `run` requires `--account` and `--model`**, and the prompt must
   follow `--`, be non-empty after trimming, and stay under 64 KiB. There is no
   silent default effort: the catalog decides whether an effort is required. The
-  one exception is OpenRouter, where `agent` with no `--effort` resolves
+  exception is OpenRouter, where `agent` with no `--effort` resolves
   `medium` without saying so, because an OpenRouter tuple is a custom dynamic
-  selection rather than a qualified catalog row.
+  selection rather than a qualified catalog row. On `openai-compat`, omit
+  `--effort` on both verbs; neither binds a reasoning effort.
 - **`telemetry prune` deletes whole sessions, so it demands a bound.** One of
   `--max-age-days N`, `--max-bytes N`, or `--yes` (prune to the configured
   retention) MUST be present; the bare form exits 2 saying so.
@@ -6839,7 +6847,10 @@ LoginCancel returns a device login's terminal result if it is already
 available instead of reporting cancellation.
 API-key accounts and the
 subscription logins are custodied in the gateway process and relayed only to
-those providers' pin rows. The gateway keeps its own bounded upstream
+those providers' pin rows. For `openai-compat`, the gateway latches one
+operator-configured POST URL and named bearer reference at start; there is
+no authenticated discovery route. See chapter 04 for the exact URL and
+credential fence. The gateway keeps its own bounded upstream
 HTTP/1.1 TLS pool for marked inference rows. Every relay still passes the
 caller, permit, credential and pin checks. Only a socket from a fully sent
 request and a fully drained, clean response may serve another request, and

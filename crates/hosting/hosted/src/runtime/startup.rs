@@ -682,7 +682,8 @@ pub(super) async fn refresh_native_target<P: plakous_host_protocol::ProtocolExte
         crate::account::Vertical::Anthropic
         | crate::account::Vertical::OpenAi
         | crate::account::Vertical::XaiApi
-        | crate::account::Vertical::OpenRouter => {
+        | crate::account::Vertical::OpenRouter
+        | crate::account::Vertical::OpenAiCompat => {
             return Err(
                 crate::capabilities::AccountAdmissionError::AccountTargetMismatch {
                     account: selection.to_string(),

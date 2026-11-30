@@ -110,18 +110,18 @@ full_window = false
 # type: bool · default: true
 enabled = true
 
-# Direct Chat Completions with a self-hosted model.
+# Home route for openai-compat templates and sessions.
 # [openai_compat]
 
 # Base URL; the route appends /chat/completions.
 # type: string · default: (unset) · HTTPS or HTTP to a loopback literal; home-scoped
 # base_url = "http://127.0.0.1:8080/v1"
 
-# Optional bearer key by secret name, never literal key text.
+# Optional gateway-held bearer by secret name, never literal key text.
 # type: string · default: (unset) · named secret; home-scoped
 # api_key_secret = "local-inference"
 
-# Operator-declared context window for the selected model literal.
+# Operator-declared context window for model literals on this endpoint.
 # type: integer · default: (unset) · positive tokens, greater than max_output_tokens; home-scoped
 # context_window = 32768
 

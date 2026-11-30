@@ -1265,7 +1265,8 @@ async fn read_named_subscription_usage(
         crate::account::Vertical::Anthropic
         | crate::account::Vertical::OpenAi
         | crate::account::Vertical::XaiApi
-        | crate::account::Vertical::OpenRouter => {
+        | crate::account::Vertical::OpenRouter
+        | crate::account::Vertical::OpenAiCompat => {
             return NativeSubscriptionRefresh::NoSubscriptionStore;
         }
     }

@@ -38,7 +38,7 @@ pub struct FilledChoices {
     pub choices: BTreeMap<String, String>,
 }
 
-/// Every account and its readiness as reported by the gateway.
+/// Gateway account readiness plus any operator-configured Chat account.
 /// The read blocks its caller on a thread
 /// of its own; the host loop never calls it directly, it awaits the read off
 /// the loop (`SurfaceHandler::accounts_read`, `RosterSource::fill_spawn_account`).
@@ -53,7 +53,7 @@ pub fn ready_catalog(
 }
 
 pub(crate) fn ready_catalog_at(
-    _paths: &PlakPaths,
+    paths: &PlakPaths,
     custody: &crate::gateway::HostCustody,
     _state: Option<&Path>,
 ) -> Result<Vec<ReadyAccount>, String> {
@@ -69,7 +69,18 @@ pub(crate) fn ready_catalog_at(
     }
     std::thread::scope(|scope| {
         scope
-            .spawn(|| readiness::ready_accounts(custody))
+            .spawn(|| {
+                let mut rows = readiness::ready_accounts(custody)?;
+                let config = ProductConfig::load_home_file(paths)?;
+                if config.openai_compat.base_url.is_some() {
+                    rows.push(ReadyAccount {
+                        account: crate::openai_compat_product::ACCOUNT.to_owned(),
+                        ready: crate::openai_compat_product::ready(&config, custody),
+                        label: None,
+                    });
+                }
+                Ok(rows)
+            })
             .join()
             .unwrap_or_else(|_| Err("the account readiness read failed".to_owned()))
     })

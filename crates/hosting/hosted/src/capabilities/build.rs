@@ -41,6 +41,7 @@ pub const PRODUCT_CAPABILITIES: &[&str] = &[
     "js",
     "mcp",
     "openai",
+    "openai-compat",
     "openrouter",
     "python",
     "web-fetch",

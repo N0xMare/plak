@@ -116,6 +116,7 @@ async fn runtime_with_source(
             .await
             .unwrap()
         }
+        PlatformProvider::OpenAiCompat => unreachable!("reviewed catalog fixture"),
     };
     let descriptor = configured
         .registered()

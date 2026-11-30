@@ -394,6 +394,9 @@ fn caller_key(
 }
 
 fn credential_headers(kind: &str) -> Option<&'static [&'static str]> {
+    if kind == crate::openai_compat_product::ACCOUNT {
+        return Some(crate::openai_compat_product::HEADERS);
+    }
     openai::headers(kind)
         .or_else(|| anthropic::headers(kind))
         .or_else(|| xai::headers(kind))

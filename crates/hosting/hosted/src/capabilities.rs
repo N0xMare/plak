@@ -27,6 +27,21 @@ pub use openai::OPENAI;
 pub use openrouter::OPENROUTER;
 pub use xai::XAI;
 
+/// Operator-configured Chat route; it never uses a hosted catalog or gateway credential.
+pub static OPENAI_COMPAT: RouteCapability = RouteCapability {
+    review_deadline: || None,
+    hosted_retrieval: || None,
+    account: "openai-compat",
+    aliases: &["openai-compat"],
+    kind: RouteKind::Platform(PlatformProvider::OpenAiCompat),
+    protocol: Some(ResolvedProtocol::Chat),
+    catalog_label: "OpenAI-compatible Chat",
+    native_ptc_refusal: "openai-compat supports only direct tools",
+    native_protocol_vocabulary: false,
+    usage_label: None,
+    subscription_label: None,
+};
+
 /// Credential and model-construction family, independent of build admission.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RouteKind {
@@ -96,6 +111,7 @@ pub const ROUTES: &[&RouteCapability] = &[
     &XAI,
     &ANTHROPIC,
     &OPENROUTER,
+    &OPENAI_COMPAT,
 ];
 
 const fn same_id(left: &str, right: &str) -> bool {

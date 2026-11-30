@@ -446,7 +446,8 @@ pub(super) fn thinking_request_statement(
         }
         TargetSelection::OpenRouter { .. }
         | TargetSelection::Platform {
-            provider: crate::binding::PlatformProvider::Xai,
+            provider:
+                crate::binding::PlatformProvider::Xai | crate::binding::PlatformProvider::OpenAiCompat,
         } => {
             format!("not requested from {model} at {effort}; shown only if the route streams it")
         }

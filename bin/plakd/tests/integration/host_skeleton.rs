@@ -192,6 +192,7 @@ fn a_live_host_serves_gateway_status_after_drain_and_crash_restarts() {
 }
 
 mod gateway_upstream;
+mod openai_compat;
 #[cfg(feature = "web")]
 mod predecessor;
 
