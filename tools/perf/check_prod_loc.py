@@ -124,6 +124,7 @@ RESPONSIBILITY_RULES: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         "provider glue",
         (
             ("plakous-openai", "src/"),
+            ("plakous-openai-compat", "src/"),
             ("plakous-openrouter", "src/"),
             ("plakous-xai", "src/"),
         ),
