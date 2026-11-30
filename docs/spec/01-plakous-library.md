@@ -8768,8 +8768,10 @@ unreaped, stays unreaped and its handle passes to a background reaper, which
 reaps it once its group reads empty and signals nothing; as the handle's only
 owner it cannot reap a reused pid. A released (disowned) job's running leader
 is handed over the same way: the reaper polls it about once a second while it
-runs and reaps it once its group reads empty. A failed exit probe is retried
-on the next pass, never taken as proof.
+runs and reaps it once its group reads empty. A failed exit probe is never
+proof of exit or reap. If it reports ECHILD, only the owned handle may
+attempt a nonblocking reap once the group reads empty; otherwise the reaper
+retries on the next pass.
 Ordinary polls use killpg(0); ESRCH is absent. On Linux, where a group holding
 only the unreaped leader answers success, EPERM means only another user's
 members remain and leaves membership unknown, counted live; macOS answers

@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use super::super::{Mutex, lock};
-use super::{GroupProbe, peek_leader_exit};
+use super::{GroupProbe, LeaderExit, peek_leader_exit};
 
 /// A leader the reaper owns until it reaps it.
 ///
@@ -75,14 +75,9 @@ fn reap_pending() {
         let unreaped = leaders
             .into_iter()
             .filter_map(|(group, mut leader)| {
-                let reaped = match peek_leader_exit(group) {
-                    Ok(Some(_)) => GroupProbe::new(group).members() == 0 && leader.reap(),
-                    // No longer a child of this process: already gone.
-                    Err(rustix::io::Errno::CHILD) => true,
-                    // Still running, or nothing proves the group empty:
-                    // retry on the next pass.
-                    Ok(None) | Err(_) => false,
-                };
+                let reaped = reap_if_ready(&peek_leader_exit(group), leader.as_mut(), || {
+                    GroupProbe::new(group).members() == 0
+                });
                 (!reaped).then_some((group, leader))
             })
             .collect::<Vec<_>>();
@@ -92,5 +87,47 @@ fn reap_pending() {
             pending.running = false;
             return;
         }
+    }
+}
+
+fn reap_if_ready(
+    exit: &rustix::io::Result<Option<LeaderExit>>,
+    leader: &mut dyn OwnedLeader,
+    group_empty: impl FnOnce() -> bool,
+) -> bool {
+    match exit {
+        // waitid can report ECHILD for a still-owned leader. Only the
+        // handle's own wait decides whether to retire it.
+        Ok(Some(_)) | Err(rustix::io::Errno::CHILD) => group_empty() && leader.reap(),
+        Ok(None) | Err(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{OwnedLeader, reap_if_ready};
+    use rustix::io::Errno;
+
+    #[test]
+    fn an_echild_exit_probe_leaves_the_reap_to_the_owned_handle() {
+        #[derive(Default)]
+        struct Leader {
+            waits: usize,
+        }
+
+        impl OwnedLeader for Leader {
+            fn reap(&mut self) -> bool {
+                self.waits += 1;
+                self.waits == 2
+            }
+        }
+
+        let mut leader = Leader::default();
+        assert!(!reap_if_ready(&Err(Errno::CHILD), &mut leader, || false));
+        assert_eq!(leader.waits, 0);
+        assert!(!reap_if_ready(&Err(Errno::CHILD), &mut leader, || true));
+        assert_eq!(leader.waits, 1);
+        assert!(reap_if_ready(&Err(Errno::CHILD), &mut leader, || true));
+        assert_eq!(leader.waits, 2);
     }
 }
