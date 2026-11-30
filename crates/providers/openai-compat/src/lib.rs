@@ -1,0 +1,430 @@
+//! Operator-configured, stateless Chat Completions.
+
+#![forbid(unsafe_code)]
+
+use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::num::NonZeroU32;
+use std::sync::Arc;
+
+pub use plakous_auth::api_key::ApiKey;
+use plakous_auth::{
+    api_key::{CredentialProviderTag, ExposeApiKey},
+    custody::CredentialField,
+};
+use plakous_http::{Client, HeaderValue, Limits, Origin, sensitive_header_value};
+use plakous_model::{
+    CachePolicy, Capability, CapabilityConstraints, CapabilitySet, CapacityCertificate,
+    CapacityRule, Clock, ConfiguredLanguageModel, ConfiguredTool, ContextAdmissionRequirement,
+    ContextContract, ContextEvidenceSource, CountCertificateKind, CredentialSelectionId, Digest,
+    DigestDomain, EvidenceFreshness, FactProvenance, FactSource, FeatureSupport,
+    LocalDurabilityDisposition, MeasurementCertificate, ModelAdapterProfileId, ModelFamilyId,
+    ModelId, ModelImplementationIdentity, NamespaceId, OutputBoundDisposition, OutputPolicy,
+    ParallelToolDisposition, ProcessingTierDisposition, ProtocolId, ProviderAuthorityClassId,
+    ProviderBehaviorConfiguration, ProviderProfileRevisionId, ProviderSemanticEvidence,
+    ProviderStorageDisposition, ReasoningEffortDisposition, ReasoningIncludeDisposition,
+    ReasoningSummaryDisposition, ReplayDisposition, ResolvedModelDescriptor,
+    ResponseStateDisposition, RetentionDisposition, RouteId, Support, SystemClock, Timestamp,
+    ToolChoice, ToolPresentationMode,
+};
+use thiserror::Error;
+
+use plakous_model::{
+    CompiledProviderConfiguration, EffectiveProviderConfiguration, FamilyPolicyEnvelope,
+    ProviderRouteSelection, ResolvedProviderAuthorityBinding, RuntimeModelAuthority,
+    SelectedProviderConfiguration,
+};
+
+mod wire;
+
+const PROFILE: &str = "openai-compat.chat.v1";
+const FAMILY: &str = "chat-completions-family";
+const ACCOUNTING: &str = "openai-compat-wire-bytes-v1";
+const LOWERING: &str = "openai-compat-chat-lowering-v1";
+const PROJECTION: &str = "openai-compat-chat-canonical-v1";
+
+/// A validated base URL, sealed to its one Chat Completions resource.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Endpoint {
+    origin: Origin,
+    path: String,
+}
+
+impl Endpoint {
+    /// Accepts HTTPS or HTTP with a numeric loopback literal. A simple path
+    /// prefix is optional (for example, `/v1`). No URL credentials, query,
+    /// fragment, or path traversal are allowed.
+    ///
+    /// # Errors
+    /// Returns [`BuildError::Endpoint`] for an invalid base URL.
+    pub fn parse(base_url: &str) -> Result<Self, BuildError> {
+        let (scheme, tail) = base_url.split_once("://").ok_or(BuildError::Endpoint)?;
+        let (authority, prefix) = tail.split_once('/').unwrap_or((tail, ""));
+        if base_url.len() > 2048
+            || authority.is_empty()
+            || authority.ends_with(':')
+            || !authority
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b))
+        {
+            return Err(BuildError::Endpoint);
+        }
+        let prefix = prefix.strip_suffix('/').unwrap_or(prefix);
+        if !prefix.is_empty()
+            && prefix.split('/').any(|part| {
+                part.is_empty()
+                    || matches!(part, "." | "..")
+                    || !part
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
+            })
+            || tail.contains("//")
+        {
+            return Err(BuildError::Endpoint);
+        }
+        let port = if let Some((_, suffix)) = authority.rsplit_once(']') {
+            suffix
+        } else {
+            authority.find(':').map_or("", |index| &authority[index..])
+        };
+        if !port.is_empty()
+            && !port
+                .strip_prefix(':')
+                .is_some_and(|value| value.parse::<u16>().is_ok_and(|port| port != 0))
+        {
+            return Err(BuildError::Endpoint);
+        }
+        let origin = match scheme {
+            "https" => Origin::parse(&format!("https://{authority}")),
+            "http" => {
+                let (literal, port) = if matches!(authority, "127.0.0.1" | "[::1]") {
+                    (authority, 80)
+                } else {
+                    let (literal, port) = authority.rsplit_once(':').ok_or(BuildError::Endpoint)?;
+                    (
+                        literal,
+                        port.parse::<u16>().map_err(|_| BuildError::Endpoint)?,
+                    )
+                };
+                let address = match literal {
+                    "127.0.0.1" => IpAddr::V4(Ipv4Addr::LOCALHOST),
+                    "[::1]" => IpAddr::V6(Ipv6Addr::LOCALHOST),
+                    _ => return Err(BuildError::Endpoint),
+                };
+                Origin::loopback_http(address, port)
+            }
+            _ => return Err(BuildError::Endpoint),
+        }
+        .map_err(|_| BuildError::Endpoint)?;
+        let path = if prefix.is_empty() {
+            "/chat/completions".to_owned()
+        } else {
+            format!("/{prefix}/chat/completions")
+        };
+        Ok(Self { origin, path })
+    }
+
+    fn identity(&self) -> Result<Digest, plakous_model::DigestError> {
+        Digest::sha256(
+            DigestDomain::ModelBinding,
+            1,
+            &[
+                PROFILE.as_bytes(),
+                if self.origin.is_loopback_http() {
+                    b"http"
+                } else {
+                    b"https"
+                },
+                self.origin.binding_authority().as_bytes(),
+                self.path.as_bytes(),
+            ],
+        )
+    }
+}
+
+/// Optional wire features of the selected server.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ChatProfile {
+    /// Read visible reasoning from `reasoning_content` or `reasoning`.
+    pub reasoning_field: bool,
+    /// Emit the optional function-level `strict` field.
+    pub strict_tool_schemas: bool,
+}
+
+/// One exact connection; it cannot change endpoints or credentials.
+pub struct ChatClient {
+    endpoint: Endpoint,
+    client: Client,
+    authorization: Option<HeaderValue>,
+    generation: u64,
+}
+
+impl ChatClient {
+    /// Binds an optional caller-owned API key to a validated endpoint.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid bearer header or HTTP client configuration.
+    pub fn connect(endpoint: Endpoint, key: Option<ApiKey>) -> Result<Self, BuildError> {
+        let (authorization, generation) = key
+            .map(|key| {
+                let exact = key.generation_grant(CredentialProviderTag::OpenAiCompat, ());
+                let bytes = exact.fingerprint();
+                let generation =
+                    u64::from_be_bytes(bytes.as_bytes().first_chunk().copied().unwrap_or_default())
+                        .max(1);
+                let field = CredentialField::bearer(key.expose_secret().as_bytes());
+                sensitive_header_value(field.into_header_bytes())
+                    .map(|header| (Some(header), generation))
+                    .map_err(|_| BuildError::Credential)
+            })
+            .transpose()?
+            .unwrap_or((None, 1));
+        let client = Client::new_http1(Limits::for_streaming_inference())
+            .map_err(|_| BuildError::Transport)?;
+        Ok(Self {
+            endpoint,
+            client,
+            authorization,
+            generation,
+        })
+    }
+
+    /// Binds an exact literal model and caller-declared context window in tokens.
+    /// The completion reservation is subtracted before admitting input.
+    ///
+    /// # Errors
+    /// Rejects an invalid literal, empty input budget, or invalid configuration.
+    pub fn configure(
+        &self,
+        model: &str,
+        context_window: u64,
+        max_output_tokens: NonZeroU32,
+        profile: ChatProfile,
+        tools: Vec<ConfiguredTool>,
+        durability: LocalDurabilityDisposition,
+    ) -> Result<ConfiguredLanguageModel, BuildError> {
+        let maximum_input = context_window
+            .checked_sub(u64::from(max_output_tokens.get()))
+            .filter(|value| *value > 0)
+            .ok_or(BuildError::ContextWindow)?;
+        let route_identity = self.endpoint.identity()?;
+        let auth = if self.authorization.is_some() {
+            "local-bearer"
+        } else {
+            "unauthenticated"
+        };
+        let credential_authority = Digest::sha256(
+            DigestDomain::ModelBinding,
+            1,
+            &[&route_identity.identity_bytes(), auth.as_bytes()],
+        )?;
+        let now = SystemClock.now();
+        let provenance = FactProvenance::new(FactSource::UserOverride, Timestamp::new(1, 0)?, None);
+        let mut capabilities = [Capability::Streaming, Capability::Tools]
+            .into_iter()
+            .map(|capability| {
+                (
+                    capability,
+                    FeatureSupport::new(
+                        Support::Native,
+                        CapabilityConstraints::new(None, None),
+                        provenance,
+                    ),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        if profile.reasoning_field {
+            capabilities.insert(
+                Capability::Reasoning,
+                FeatureSupport::new(
+                    Support::Native,
+                    CapabilityConstraints::new(None, None),
+                    provenance,
+                ),
+            );
+        }
+        let descriptor = ResolvedModelDescriptor::new_custom(
+            ProtocolId::new(PROFILE)?,
+            RouteId::new("openai-compat.chat")?,
+            ModelId::new(model)?,
+            None,
+            Some(ModelFamilyId::new("openai-compat.chat")?),
+            ModelAdapterProfileId::new(PROFILE)?,
+            CapabilitySet::new(capabilities, BTreeMap::new()),
+        );
+        let class =
+            RuntimeModelAuthority::authority_class_for(route_identity, credential_authority)?;
+        let descriptor = descriptor.with_context_contract(context_contract(
+            route_identity,
+            class,
+            context_window,
+            maximum_input,
+        )?);
+        let authority = RuntimeModelAuthority::new(
+            &descriptor,
+            route_identity,
+            credential_authority,
+            self.generation,
+            now,
+            None,
+        )?;
+        let behavior = ProviderBehaviorConfiguration {
+            processing_tier: ProcessingTierDisposition::Standard,
+            tool_mode: ToolPresentationMode::Direct,
+            reasoning_effort: ReasoningEffortDisposition::Disabled,
+            reasoning_summary: ReasoningSummaryDisposition::Omit,
+            reasoning_include: ReasoningIncludeDisposition::Omit,
+            replay: ReplayDisposition::Disabled,
+            cache: CachePolicy::Disabled,
+            tool_choice: if tools.is_empty() {
+                ToolChoice::None
+            } else {
+                ToolChoice::Auto
+            },
+            tools,
+            hosted_tools: Vec::new(),
+            parallel_tools: ParallelToolDisposition::Disabled,
+            output: OutputPolicy::default(),
+            output_bound: OutputBoundDisposition::Enforced(max_output_tokens),
+            storage: ProviderStorageDisposition::OmittedRouteContract,
+            retention: RetentionDisposition::RouteContract {
+                profile: ModelAdapterProfileId::new(PROFILE)?,
+                revision: ProviderProfileRevisionId::new("operator-managed-v1")?,
+            },
+            response_state: ResponseStateDisposition::Stateless,
+            context_evidence_requirement: ContextAdmissionRequirement::AnyBounded,
+            local_durability: durability,
+        };
+        let dialect = vec![
+            u8::from(profile.reasoning_field),
+            u8::from(profile.strict_tool_schemas),
+        ];
+        let route = ProviderRouteSelection::new(
+            descriptor.protocol().clone(),
+            descriptor.route().clone(),
+            descriptor.profile().clone(),
+            ProviderProfileRevisionId::new(PROFILE)?,
+            ModelAdapterProfileId::new(auth)?,
+            ProviderProfileRevisionId::new("exact-local-route-v1")?,
+            ProviderAuthorityClassId::new("operator-configured-endpoint")?,
+            CredentialSelectionId::new(auth)?,
+            descriptor.requested_model().clone(),
+        );
+        let selected = SelectedProviderConfiguration::new(route, behavior.clone())?;
+        let effective = EffectiveProviderConfiguration::compile(
+            &selected,
+            descriptor.clone(),
+            ModelImplementationIdentity::custom(
+                NamespaceId::new("plakous.openai-compat.chat")?,
+                1,
+                NamespaceId::new("operator.openai-compat.experimental")?,
+            )?,
+            ResolvedProviderAuthorityBinding::new(
+                &descriptor,
+                &authority,
+                ProviderSemanticEvidence::new(1, dialect.clone())?,
+            )?,
+            behavior,
+            FamilyPolicyEnvelope::new(ModelFamilyId::new("openai-compat.chat")?, 1, 1, 1, dialect)?,
+        )?;
+        let configuration = CompiledProviderConfiguration::new(selected, effective)?;
+        let model = Arc::new(wire::ChatModel {
+            endpoint: self.endpoint.clone(),
+            client: self.client.clone(),
+            authorization: self.authorization.clone(),
+            descriptor,
+            authority: authority.clone(),
+            configuration: configuration.clone(),
+            profile,
+        });
+        Ok(ConfiguredLanguageModel::custom(
+            model,
+            configuration,
+            authority,
+        )?)
+    }
+}
+
+fn context_contract(
+    route: Digest,
+    class: Digest,
+    window: u64,
+    input: u64,
+) -> Result<ContextContract, BuildError> {
+    let declaration = Digest::sha256(
+        DigestDomain::ProviderSemanticEvidence,
+        1,
+        &[
+            &route.identity_bytes(),
+            &window.to_be_bytes(),
+            &input.to_be_bytes(),
+        ],
+    )?;
+    let freshness = EvidenceFreshness::new(Timestamp::new(1, 0)?, None)?;
+    let capacity = CapacityCertificate::custom_envelope(
+        "openai-compat-capacity",
+        ACCOUNTING,
+        CapacityRule::ProviderReservedInput {
+            reported_context_window: Some(window),
+            maximum_projected_input: input,
+            auto_compact_input: None,
+        },
+        class,
+        freshness,
+        declaration,
+        ACCOUNTING,
+    )?;
+    let measurement = MeasurementCertificate::new(
+        "openai-compat-wire-bytes",
+        ACCOUNTING,
+        "wire-body-bytes",
+        ACCOUNTING,
+        ContextEvidenceSource::CallerDeclaration,
+        CountCertificateKind::CustomEnvelopeUpperBound { declaration },
+        Some(class),
+        freshness,
+    )?;
+    Ok(ContextContract::new(
+        ProtocolId::new(FAMILY)?,
+        ACCOUNTING,
+        PROJECTION,
+        "openai-compat-output-reservation-v1",
+        capacity,
+        vec![measurement],
+    )?)
+}
+
+/// Redaction-safe configuration and binding failures.
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum BuildError {
+    /// Invalid base URL or unsupported transport.
+    #[error(
+        "base_url must be HTTPS or HTTP to 127.0.0.1 or [::1], with no credentials, query, or fragment"
+    )]
+    Endpoint,
+    /// The completion reservation leaves no input window.
+    #[error("context_window must exceed max_output_tokens")]
+    ContextWindow,
+    /// Credential was unsuitable for a bearer header.
+    #[error("invalid API key for the configured Chat endpoint")]
+    Credential,
+    /// HTTP client construction failed.
+    #[error("could not configure the Chat HTTP client")]
+    Transport,
+    /// Neutral descriptor identity validation failed.
+    #[error(transparent)]
+    Identity(#[from] plakous_model::IdentityError),
+    /// Context declaration or certification failed.
+    #[error(transparent)]
+    Context(#[from] plakous_model::ContextContractError),
+    /// The selected provider configuration was inconsistent.
+    #[error(transparent)]
+    Configuration(#[from] plakous_model::ProviderConfigurationError),
+    /// Model authority construction failed.
+    #[error(transparent)]
+    Authority(#[from] plakous_model::RuntimeModelAuthorityError),
+    /// Binding digest construction failed.
+    #[error(transparent)]
+    Digest(#[from] plakous_model::DigestError),
+}

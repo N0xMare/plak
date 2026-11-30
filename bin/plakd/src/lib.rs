@@ -98,6 +98,7 @@ pub mod oauth_ui;
 #[cfg(test)]
 mod observation_parity_tests;
 mod open_file_limit;
+mod openai_compat_product;
 #[doc(hidden)]
 pub mod openrouter_product;
 #[doc(hidden)]
@@ -1229,6 +1230,15 @@ fn execute_command<Backend: AccountOps>(
         | Command::StatusAll
         | Command::AccountsList
         | Command::AccountsRemove { .. } => Err(CliFailure::new("internal account dispatch error")),
+        Command::RunOpenAiCompat {
+            model,
+            prompt,
+            deadline,
+        } => {
+            let paths = services.paths()?;
+            let config = commands::support::admit_product_config(paths, stderr)?;
+            openai_compat_product::run(paths, &config, &model, prompt, deadline, stdout)
+        }
         Command::Run { .. }
         | Command::RunOpenRouter { .. }
         | Command::RunPlatform { .. }

@@ -12,7 +12,7 @@
 //! | **Embedder workflow** | [`agent`], [`application`], [`construction`], `sessions` (including `feed`; feature `store`), [`model`], [`tools`], [`profiles`], [`prompts`], [`VERSION`] | Exact-set supported inventory in the `tests/fixtures/facade-consumer` fixture |
 //! | **Credentials/subscriptions** | `auth`, `subscriptions` | Feature-gated library workflows; supported inventory imports, not product UX |
 //! | **Observations** | `exchange_observation` | Passive feature-gated hooks; no dispatch authority |
-//! | **Provider integrations** | `openai`, `xai`, `openrouter`, `anthropic` | Feature-gated; only inventory-named facade workflows are supported; remaining exports are nameable internals |
+//! | **Provider integrations** | `openai`, `xai`, `openrouter`, `anthropic`, `openai-compat` | Feature-gated; only inventory-named facade workflows are supported; remaining exports are nameable internals |
 //!
 //! Maintainer spending policy is intentionally absent from this facade:
 //!
@@ -823,6 +823,15 @@ pub mod openai {
     #[cfg(feature = "codex")]
     pub use plakous_openai::OpenAiLanguageModel;
 }
+/// Direct Chat Completions for an operator-configured endpoint.
+#[cfg(feature = "openai-compat")]
+pub mod openai_compat {
+    pub use plakous_openai_compat::{ApiKey, BuildError, ChatClient, ChatProfile, Endpoint};
+
+    #[cfg(test)]
+    mod tests;
+}
+
 /// Curated OpenRouter Chat connection and Custom model construction.
 ///
 /// The facade deliberately has no wire-family `auto`, static model catalog, or

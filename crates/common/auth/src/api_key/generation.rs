@@ -23,6 +23,8 @@ pub enum CredentialProviderTag {
     AnthropicPlatform,
     /// `OpenAI` Platform and Codex credential authority.
     OpenAiPlatform,
+    /// An operator-configured Chat Completions endpoint.
+    OpenAiCompat,
     /// `OpenRouter` Platform credential authority.
     OpenRouterPlatform,
     /// `xAI` Platform and `SuperGrok` credential authority.
@@ -34,6 +36,7 @@ impl CredentialProviderTag {
         match self {
             Self::AnthropicPlatform => b"anthropic-platform",
             Self::OpenAiPlatform => b"openai-platform",
+            Self::OpenAiCompat => b"openai-compat",
             Self::OpenRouterPlatform => b"openrouter-platform",
             Self::XaiPlatform => b"xai-platform",
         }

@@ -4277,11 +4277,22 @@ compatible bearer material or wire grammar cannot change it.
 | Codex OAuth (ChatGPT subscription) | `https://chatgpt.com/backend-api/codex/models` and `https://chatgpt.com/backend-api/codex/responses` |
 | SuperGrok OAuth (`xai.grok_subscription`) | `https://cli-chat-proxy.grok.com/v1`, with `GET /models` and `POST /responses` |
 | xAI API key | `https://api.x.ai/v1` |
+| OpenAI-compatible local/self-hosted | Operator-configured base URL plus `/chat/completions` |
 
 Codex OAuth never reaches OpenAI Platform. OAuth subscription and API-key
 Platform credentials never cross origins or fall back to one another, and
 catalog, inference, receipts, cache, continuation, usage, and retry state stay
 profile-isolated.
+
+The `openai-compat` capability exposes a stateless Custom Chat dialect,
+without a bundled catalog or discovery. The caller chooses the exact model
+literal, declares its context window, and reserves output within that window.
+The endpoint and optional caller-injected bearer are bound together before
+preparation; there is no credential lookup, redirect, or fallback to a different
+URL, credential, or protocol. Plain HTTP is available only on the two numeric
+loopback origins in §13.1; LAN endpoints require HTTPS. The dialect may project
+visible reasoning and emit strict function annotations when explicitly enabled;
+neither setting implies opaque replay or a provider reasoning-effort contract.
 
 The Codex OAuth reference client is `0.169.0`; the authenticated catalog request
 sends `client_version=0.169.0`. Its catalog contract is the `rust-v0.169.0`

@@ -52,6 +52,11 @@ pub enum ChatStreamExtensions {
     None,
     /// OpenRouter gateway metadata and repeated assistant-role spelling.
     OpenRouterV1,
+    /// Self-hosted servers may repeat assistant role or include empty deltas.
+    Compatible {
+        /// Project visible reasoning from either supported spelling.
+        reasoning_field: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -608,11 +613,19 @@ impl ChatStreamProjector {
                     .with_metadata(ModelResponseMetadata::new(Some(model), Some(request_id))),
             ));
         }
-        if let Some(usage) = chunk.usage {
+        let compatible = matches!(
+            self.binding.extensions,
+            ChatStreamExtensions::Compatible { .. }
+        );
+        let mut usage = chunk.usage;
+        let usage_on_finish = compatible
+            && self.finish.is_none()
+            && matches!(chunk.choices.as_slice(), [choice] if choice.finish_reason.is_some());
+        if !usage_on_finish && let Some(usage) = usage.take() {
             let repeated_finish = match chunk.choices.as_slice() {
                 [] => true,
                 [choice]
-                    if self.binding.extensions == ChatStreamExtensions::OpenRouterV1
+                    if self.binding.extensions != ChatStreamExtensions::None
                         && choice.index == 0
                         && choice.delta.as_ref().is_none_or(|delta| !delta.semantic())
                         && choice
@@ -657,13 +670,15 @@ impl ChatStreamProjector {
         let delta = choice.delta.get_or_insert_with(Delta::default);
         if let Some(role) = &delta.role {
             if role != "assistant"
-                || (self.role_seen && self.binding.extensions != ChatStreamExtensions::OpenRouterV1)
+                || (self.role_seen && self.binding.extensions == ChatStreamExtensions::None)
             {
                 return self.fail(
                     ChatStreamErrorKind::InvalidResponse,
                     "assistant role must bind exactly once",
                 );
             }
+            self.role_seen = true;
+        } else if compatible {
             self.role_seen = true;
         }
         if let Some(value) = &delta.content {
@@ -679,6 +694,24 @@ impl ChatStreamProjector {
                     value.as_bytes(),
                 )));
             }
+        }
+        if matches!(
+            self.binding.extensions,
+            ChatStreamExtensions::Compatible {
+                reasoning_field: false
+            }
+        ) {
+            delta.reasoning = None;
+            delta.reasoning_content = None;
+        } else if matches!(
+            self.binding.extensions,
+            ChatStreamExtensions::Compatible { .. }
+        ) {
+            delta.reasoning = delta.reasoning.take().filter(|value| !value.is_empty());
+            delta.reasoning_content = delta
+                .reasoning_content
+                .take()
+                .filter(|value| !value.is_empty());
         }
         if delta.reasoning.is_some() && delta.reasoning_content.is_some() {
             return self.fail(
@@ -727,6 +760,11 @@ impl ChatStreamProjector {
                 );
             }
             self.finish = Some(parse_finish(reason)?);
+        }
+        if let Some(usage) = usage {
+            let usage = usage.canonical(self.binding.extensions)?;
+            self.usage = Some(usage);
+            output.push(ModelEvent::Usage(UsageUpdate::new(usage)));
         }
         Ok(())
     }
@@ -914,12 +952,18 @@ impl ChatStreamProjector {
                 "[DONE] preceded finish reason",
             )
         })?;
-        let usage = self.usage.ok_or_else(|| {
-            err(
+        let usage = self.usage;
+        if usage.is_none()
+            && !matches!(
+                self.binding.extensions,
+                ChatStreamExtensions::Compatible { .. }
+            )
+        {
+            return self.fail(
                 ChatStreamErrorKind::Incomplete,
                 "[DONE] preceded exact usage",
-            )
-        })?;
+            );
+        }
         // A length stop can cut tool arguments anywhere, so no slot is parsed or
         // projected: the whole provisional response is revoked and the driver
         // classifies the empty Length as an output-limit failure.
@@ -1233,7 +1277,7 @@ impl ChatStreamProjector {
         &self,
         output: Vec<ConversationItem>,
         finish: &ChatFinishReason,
-        usage: Usage,
+        usage: Option<Usage>,
     ) -> ModelResponse {
         let mut metadata = ModelResponseMetadata::new(self.model.clone(), self.request_id.clone());
         if let Some(served_by) = self.served_by {
@@ -1242,7 +1286,7 @@ impl ChatStreamProjector {
         ModelResponse::new(
             output,
             FinishDetails::new(finish.canonical, Some(finish.wire.clone())),
-            Some(usage),
+            usage,
             self.response_id.clone(),
             self.binding.plan,
         )

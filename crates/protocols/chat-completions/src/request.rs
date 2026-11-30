@@ -118,6 +118,7 @@ pub struct ChatRequestPolicy {
     disabled_reasoning_wire: ChatDisabledReasoningWire,
     tool_choice_none_omits_tools: bool,
     tool_choice_auto_uses_default: bool,
+    emit_tool_strict: bool,
     plugins: Option<&'static [ChatRequestPlugin]>,
     gateway_session_key: Option<String>,
 }
@@ -181,6 +182,7 @@ impl ChatRequestPolicy {
             disabled_reasoning_wire: ChatDisabledReasoningWire::Omit,
             tool_choice_none_omits_tools: false,
             tool_choice_auto_uses_default: false,
+            emit_tool_strict: true,
             plugins: None,
             gateway_session_key: None,
         })
@@ -207,6 +209,14 @@ impl ChatRequestPolicy {
     #[must_use]
     pub const fn with_tool_choice_none_omits_tools(mut self, enabled: bool) -> Self {
         self.tool_choice_none_omits_tools = enabled;
+        self
+    }
+
+    /// Omits the optional function-level `strict` field for dialects that do
+    /// not accept it. The canonical schema is still enforced locally.
+    #[must_use]
+    pub const fn with_tool_strict_field(mut self, emit: bool) -> Self {
+        self.emit_tool_strict = emit;
         self
     }
 
@@ -567,7 +577,8 @@ struct FunctionDefinition {
     name: String,
     description: String,
     parameters: Value,
-    strict: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    strict: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -709,7 +720,7 @@ pub fn lower_request(
     }
     let reasoning = lower_reasoning(policy.reasoning, policy.disabled_reasoning_wire)?;
 
-    let mut tools = lower_tools(plan)?;
+    let mut tools = lower_tools(plan, policy.emit_tool_strict)?;
     let omit_tools =
         matches!(request.tool_choice(), ToolChoice::None) && policy.tool_choice_none_omits_tools;
     let wire_tools = if omit_tools {
@@ -920,7 +931,10 @@ struct LoweredTools {
     exposures: BTreeSet<String>,
 }
 
-fn lower_tools(plan: &ValidatedRequestPlan) -> Result<LoweredTools, ChatRequestError> {
+fn lower_tools(
+    plan: &ValidatedRequestPlan,
+    emit_strict: bool,
+) -> Result<LoweredTools, ChatRequestError> {
     let request = plan.request();
     if let Some(projection) = request.tool_projection() {
         let mut exposed_names = BTreeMap::new();
@@ -955,7 +969,8 @@ fn lower_tools(plan: &ValidatedRequestPlan) -> Result<LoweredTools, ChatRequestE
                         name: entry.exposed_name().as_str().to_owned(),
                         description: entry.description().to_owned(),
                         parameters: schema.wire_document(),
-                        strict: chat_function_strict(schema.document().value().as_ref()),
+                        strict: emit_strict
+                            .then(|| chat_function_strict(schema.document().value().as_ref())),
                     },
                 })
             })
@@ -993,7 +1008,8 @@ fn lower_tools(plan: &ValidatedRequestPlan) -> Result<LoweredTools, ChatRequestE
                     name: definition.name().as_str().to_owned(),
                     description: definition.description().to_owned(),
                     parameters: schema.wire_document(),
-                    strict: chat_function_strict(schema.document().value().as_ref()),
+                    strict: emit_strict
+                        .then(|| chat_function_strict(schema.document().value().as_ref())),
                 },
             })
         })

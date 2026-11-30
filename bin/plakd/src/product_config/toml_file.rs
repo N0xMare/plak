@@ -48,6 +48,7 @@ struct ConfigFile {
     turn: Option<TurnSection>,
     jobs: Option<JobsSection>,
     api: Option<ApiSection>,
+    openai_compat: Option<OpenAiCompatSection>,
     compaction: Option<CompactionSection>,
     skills: Option<SkillsSection>,
     telemetry: Option<TelemetrySection>,
@@ -87,6 +88,17 @@ struct GatewaySection {
     address: Entry,
     key_file: Entry,
     allow_non_tailnet: Entry,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenAiCompatSection {
+    base_url: Entry,
+    api_key_secret: Entry,
+    context_window: Entry,
+    max_output_tokens: Entry,
+    reasoning_field: Entry,
+    strict_tool_schemas: Entry,
 }
 
 /// Every key is read as a spanned TOML value rather than a Rust type so the
@@ -302,6 +314,20 @@ pub(super) fn parse_config(text: &str) -> Result<ProductConfig, String> {
     if let Some(section) = &file.api {
         assign("api.full_window", &section.full_window)?;
     }
+    if let Some(section) = &file.openai_compat {
+        assign("openai_compat.base_url", &section.base_url)?;
+        assign("openai_compat.api_key_secret", &section.api_key_secret)?;
+        assign("openai_compat.context_window", &section.context_window)?;
+        assign(
+            "openai_compat.max_output_tokens",
+            &section.max_output_tokens,
+        )?;
+        assign("openai_compat.reasoning_field", &section.reasoning_field)?;
+        assign(
+            "openai_compat.strict_tool_schemas",
+            &section.strict_tool_schemas,
+        )?;
+    }
     if let Some(section) = &file.compaction {
         assign("compaction.enabled", &section.enabled)?;
     }
@@ -360,6 +386,7 @@ fn forward_sections(
         ("web", file.web.is_some()),
         ("gateway", file.gateway.is_some()),
         ("runtime_store", file.runtime_store.is_some()),
+        ("openai_compat", file.openai_compat.is_some()),
     ]))
 }
 

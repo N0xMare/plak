@@ -905,6 +905,7 @@ def library_compile_commands(package: str) -> list[tuple[str, list[str]]]:
                 ("composition", ("composition",)),
                 ("claude", ("claude",)),
                 ("openai", ("openai",)),
+                ("openai-compat", ("openai-compat",)),
                 ("gateway", ("gateway",)),
                 (
                     "api",

@@ -59,6 +59,7 @@ EXPECTED_FACADE_FEATURES = frozenset(
         "grok",
         "claude",
         "openai",
+        "openai-compat",
         "openrouter",
         "sessions-sqlite",
         "store",

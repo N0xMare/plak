@@ -256,7 +256,7 @@ impl TopCommand {
                 }
                 let (bare, choices) = crate::account_choice::split_account_flags(account)?;
                 let account = bare.or(provider).ok_or_else(|| {
-                    "run requires --account <codex|grok|claude|openrouter|openai|anthropic|xai-api>".to_owned()
+                    "run requires --account <codex|grok|claude|openrouter|openai|openai-compat|anthropic|xai-api>".to_owned()
                 })?;
                 let model = model.ok_or_else(|| "run requires --model".to_owned())?;
                 finish_run(

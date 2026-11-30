@@ -708,9 +708,12 @@ fn every_config_key_survives_render_and_parse() {
     for row in CONFIG_KEYS {
         let example: toml::Table = toml::from_str(&format!("value = {}", row.example)).unwrap();
         let value = match &example["value"] {
-            toml::Value::Boolean(_) => {
-                toml::Value::Boolean(!default.field_value(row.field).unwrap().as_bool().unwrap())
-            }
+            toml::Value::Boolean(example) => toml::Value::Boolean(
+                default
+                    .field_value(row.field)
+                    .and_then(|value| value.as_bool())
+                    .map_or(*example, |value| !value),
+            ),
             value => value.clone(),
         };
         let mut config = default.clone();

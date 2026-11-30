@@ -45,7 +45,7 @@ impl UsageWire {
         extensions: ChatStreamExtensions,
     ) -> Result<Usage, ChatStreamError> {
         if self.prompt_tokens.checked_add(self.completion_tokens) != Some(self.total_tokens)
-            || (extensions == ChatStreamExtensions::None
+            || (extensions != ChatStreamExtensions::OpenRouterV1
                 && (self.prompt_tokens_details.cached_tokens > self.prompt_tokens
                     || self.completion_tokens_details.reasoning_tokens > self.completion_tokens))
         {

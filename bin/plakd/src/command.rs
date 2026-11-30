@@ -410,6 +410,11 @@ pub(crate) enum Command {
         /// Repeatable `--account <kind>=<ref>` choices. The bare `--account` is `provider`.
         accounts: Vec<plakous_host_protocol::wire::AccountChoice>,
     },
+    RunOpenAiCompat {
+        model: String,
+        prompt: String,
+        deadline: Option<std::time::Instant>,
+    },
     RunOpenRouter {
         account: AccountRef,
         model: String,
@@ -631,6 +636,7 @@ impl Command {
             Self::AuthLogout { .. } => "logout",
             Self::Models(_) | Self::ModelsOpenRouter(_) | Self::ModelsPlatform(_) => "models",
             Self::Run { .. }
+            | Self::RunOpenAiCompat { .. }
             | Self::RunOpenRouter { .. }
             | Self::RunPlatform { .. }
             | Self::ContinueSession { .. } => "run",
@@ -660,6 +666,7 @@ pub(crate) fn command_needs_product_state(command: &Command) -> bool {
     matches!(
         command,
         Command::Run { .. }
+            | Command::RunOpenAiCompat { .. }
             | Command::RunOpenRouter { .. }
             | Command::RunPlatform { .. }
             | Command::ContinueSession { .. }

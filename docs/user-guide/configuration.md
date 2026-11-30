@@ -157,6 +157,46 @@ waiting for output and stopping. If stdin is closed, an input refusal explains
 how to rerun `exec_command` with `tty=true`. Claude, Grok and pi (OpenRouter) shell tools do not accept stdin
 input.
 
+## Self-hosted Chat Completions
+
+Use `openai-compat` with a server exposing the OpenAI-style streaming Chat
+Completions API, such as llama.cpp, vLLM, Ollama, SGLang, or mlx-lm. Set the
+endpoint and the selected model's context window in your home `config.toml`:
+
+```toml
+[openai_compat]
+base_url = "http://127.0.0.1:8080/v1"
+context_window = 32768
+max_output_tokens = 4096
+reasoning_field = false
+strict_tool_schemas = false
+# api_key_secret = "local-inference"
+```
+
+```sh
+plakd run --account openai-compat --model my-model -- 'Read the README and describe this project.'
+```
+
+Use the exact model name your server expects. There is no catalog lookup. Set
+the window for the model you choose; Plakous reserves the completion allowance
+and conservatively bounds the remaining input. The output allowance defaults to
+4096. Both compatibility switches default to off. Enable `reasoning_field` to
+read `reasoning_content` or `reasoning` in the stream. Enable
+`strict_tool_schemas` only if the server accepts the optional `strict` field;
+local tool input validation runs either way.
+
+The base URL is the server's API prefix, not the full `/chat/completions`
+resource. Use HTTP only with `127.0.0.1` or `[::1]`. Use HTTPS with a trusted
+certificate for a LAN endpoint. Do not put credentials in the URL. If the
+server needs a bearer key, store it with `plakd secret set local-inference`
+and uncomment the secret name in the example.
+
+This standalone text run uses the Pi prompt and tool presentation with a
+read-only tool policy. It does not create a resumable product session. The
+server must support Chat SSE and indexed function calls for tool use. If it
+omits terminal usage, usage is unknown. Embedders enable the opt-in `plakous/openai-compat`
+feature and can supply their own local tool policy.
+
 ## Agent Skills
 
 A skill is a folder holding a `SKILL.md`: front matter naming and describing

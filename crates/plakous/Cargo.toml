@@ -66,6 +66,7 @@ full = [
     "grok",
     "claude",
     "openai",
+    "openai-compat",
     "openrouter",
     "sessions-sqlite",
     "store",
@@ -79,6 +80,7 @@ codex = ["dep:plakous-exchange", "dep:plakous-auth", "plakous-auth/http-refresh"
 grok = ["dep:plakous-exchange", "dep:plakous-auth", "plakous-auth/http-refresh", "dep:plakous-http", "dep:futures-util", "plakous-tool-web/image-gen", "dep:rustix", "dep:serde", "dep:uuid", "dep:plakous-xai", "plakous-xai/native-auth", "dep:plakous-responses"]
 claude = ["dep:plakous-exchange", "dep:plakous-auth", "plakous-auth/http-refresh", "dep:plakous-http", "dep:futures-util", "plakous-tool-web/image-gen", "dep:rustix", "dep:serde", "dep:uuid", "dep:plakous-anthropic", "plakous-anthropic/native-auth"]
 openai = ["dep:plakous-exchange", "dep:plakous-auth", "dep:plakous-openai", "dep:plakous-http", "dep:futures-util", "plakous-tool-web/image-gen"]
+openai-compat = ["dep:plakous-openai-compat"]
 openrouter = ["dep:plakous-exchange", "dep:plakous-auth", "dep:plakous-http", "dep:futures-util", "dep:plakous-openrouter", "plakous-tool-web/image-gen"]
 # Session workflows (`plakous::sessions`) over the process-memory store;
 # `sessions-sqlite` adds the durable SQLite store.
@@ -103,6 +105,7 @@ plakous-cell = { workspace = true, optional = true }
 plakous-mcp.workspace = true
 plakous-model.workspace = true
 plakous-openai = { workspace = true, optional = true }
+plakous-openai-compat = { workspace = true, optional = true }
 plakous-openrouter = { workspace = true, optional = true }
 plakous-store = { workspace = true, optional = true }
 plakous-http = { workspace = true, optional = true }

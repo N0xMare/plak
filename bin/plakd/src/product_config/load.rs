@@ -263,6 +263,7 @@ pub struct ProductConfig {
     /// `[api] full_window`: admit new API sessions under the model's full
     /// input window instead of its price threshold.
     pub api_full_window: bool,
+    pub(crate) openai_compat: crate::openai_compat_product::Settings,
     /// `[host] reload_requests`: accept same-user reload requests (home-scoped).
     pub reload_requests: bool,
     pub compaction_enabled: bool,
@@ -407,6 +408,12 @@ impl ProductConfig {
                 self.jobs_max_runtime_hours = source.jobs_max_runtime_hours;
             }
             ConfigField::ApiFullWindow => self.api_full_window = source.api_full_window,
+            ConfigField::OpenAiCompatBaseUrl
+            | ConfigField::OpenAiCompatKeySecret
+            | ConfigField::OpenAiCompatContextWindow
+            | ConfigField::OpenAiCompatMaxOutputTokens
+            | ConfigField::OpenAiCompatReasoningField
+            | ConfigField::OpenAiCompatStrictToolSchemas => {}
             ConfigField::ReloadRequests => self.reload_requests = source.reload_requests,
             ConfigField::CompactionEnabled => {
                 self.compaction_enabled = source.compaction_enabled;
@@ -565,6 +572,7 @@ impl ProductConfig {
             jobs_foreground_seconds: 30,
             jobs_max_runtime_hours: 10,
             api_full_window: false,
+            openai_compat: crate::openai_compat_product::Settings::default(),
             reload_requests: false,
             compaction_enabled: true,
             skills_enabled: true,
@@ -881,6 +889,24 @@ impl ProductConfig {
             }
             ConfigField::JobsMaxRuntimeHours => Value::from(i64::from(self.jobs_max_runtime_hours)),
             ConfigField::ApiFullWindow => Value::from(self.api_full_window),
+            ConfigField::OpenAiCompatBaseUrl => {
+                Value::from(self.openai_compat.base_url.as_deref()?)
+            }
+            ConfigField::OpenAiCompatKeySecret => {
+                Value::from(self.openai_compat.api_key_secret.as_deref()?)
+            }
+            ConfigField::OpenAiCompatContextWindow => {
+                Value::from(self.openai_compat.context_window?)
+            }
+            ConfigField::OpenAiCompatMaxOutputTokens => {
+                Value::from(i64::from(self.openai_compat.max_output_tokens?.get()))
+            }
+            ConfigField::OpenAiCompatReasoningField => {
+                Value::from(self.openai_compat.reasoning_field?)
+            }
+            ConfigField::OpenAiCompatStrictToolSchemas => {
+                Value::from(self.openai_compat.strict_tool_schemas?)
+            }
             ConfigField::ReloadRequests => Value::from(self.reload_requests),
             ConfigField::CompactionEnabled => Value::from(self.compaction_enabled),
             ConfigField::RuntimeStoreRetireFinishedChildren => {
@@ -1150,6 +1176,7 @@ impl ProductConfig {
 
     /// The one rule set: load, `plakd config set`, and `SaveRoster` share it.
     pub fn validate(&self) -> Result<(), String> {
+        self.openai_compat.validate()?;
         super::web::validate_switches(self)?;
         crate::gateway::validate_client_config(self)?;
         self.job_config()?;
@@ -1389,6 +1416,44 @@ impl ProductConfig {
                 self.jobs_max_runtime_hours = parse_bound(key.path, value, 24)?;
             }
             ConfigField::ApiFullWindow => self.api_full_window = value.boolean()?,
+            ConfigField::OpenAiCompatBaseUrl => {
+                let text = value.string(key)?;
+                plakous::openai_compat::Endpoint::parse(text).map_err(|error| error.to_string())?;
+                self.openai_compat.base_url = Some(text.to_owned());
+            }
+            ConfigField::OpenAiCompatKeySecret => {
+                let name = value.string(key)?;
+                crate::home::secrets::validate_secret_name(name).map_err(|_| {
+                    "openai_compat.api_key_secret must be a named secret identifier".to_owned()
+                })?;
+                self.openai_compat.api_key_secret = Some(name.to_owned());
+            }
+            ConfigField::OpenAiCompatContextWindow => {
+                self.openai_compat.context_window = value.integer().filter(|value| *value > 0);
+                if self.openai_compat.context_window.is_none() {
+                    return Err(
+                        "openai_compat.context_window must be a positive integer".to_owned()
+                    );
+                }
+            }
+            ConfigField::OpenAiCompatMaxOutputTokens => {
+                self.openai_compat.max_output_tokens = value
+                    .integer()
+                    .and_then(|value| u32::try_from(value).ok())
+                    .and_then(std::num::NonZeroU32::new);
+                if self.openai_compat.max_output_tokens.is_none() {
+                    return Err(
+                        "openai_compat.max_output_tokens must be a positive 32-bit integer"
+                            .to_owned(),
+                    );
+                }
+            }
+            ConfigField::OpenAiCompatReasoningField => {
+                self.openai_compat.reasoning_field = Some(value.boolean()?)
+            }
+            ConfigField::OpenAiCompatStrictToolSchemas => {
+                self.openai_compat.strict_tool_schemas = Some(value.boolean()?)
+            }
             ConfigField::ReloadRequests => self.reload_requests = value.boolean()?,
             ConfigField::CompactionEnabled => self.compaction_enabled = value.boolean()?,
             ConfigField::SkillsEnabled => self.skills_enabled = value.boolean()?,

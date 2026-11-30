@@ -161,6 +161,10 @@ pub const CONFIG_SECTION_DOCS: &[(&str, &str)] = &[
     ),
     ("compaction", "Automatic transcript compaction."),
     (
+        "openai_compat",
+        "Direct Chat Completions with a self-hosted model.",
+    ),
+    (
         "runtime_store",
         "Home-wide runtime retention bounds; read at host startup.",
     ),
@@ -193,7 +197,8 @@ pub const CONFIG_SECTION_DOCS: &[(&str, &str)] = &[
 /// Sections an earlier build refuses as unknown. A render writes one live
 /// only when one of its keys is set, so a file `plakd` writes stays loadable
 /// by those builds until the operator opts in.
-pub(crate) const FORWARD_ONLY_SECTIONS: &[&str] = &["host", "web", "gateway", "runtime_store"];
+pub(crate) const FORWARD_ONLY_SECTIONS: &[&str] =
+    &["host", "web", "gateway", "runtime_store", "openai_compat"];
 
 /// One documented `config.toml` key.
 ///
@@ -278,6 +283,12 @@ pub enum ConfigField {
     JobsMaxRuntimeHours,
     /// `[api] full_window`.
     ApiFullWindow,
+    OpenAiCompatBaseUrl,
+    OpenAiCompatKeySecret,
+    OpenAiCompatContextWindow,
+    OpenAiCompatMaxOutputTokens,
+    OpenAiCompatReasoningField,
+    OpenAiCompatStrictToolSchemas,
     /// `[host] reload_requests`.
     ReloadRequests,
     /// `[compaction] enabled`.
@@ -328,6 +339,9 @@ pub enum ConfigField {
 impl ConfigField {
     /// Orchestration authority comes from the operator's product home.
     pub(crate) const fn is_home_only(self) -> bool {
+        if self.is_openai_compat() {
+            return true;
+        }
         matches!(
             self,
             Self::Subagents
@@ -367,6 +381,7 @@ impl ConfigField {
     /// every one but those with their own table and warning.
     pub(crate) const fn is_home_orchestration(self) -> bool {
         self.is_home_only()
+            && !self.is_openai_compat()
             && !matches!(
                 self,
                 Self::McpClientIdMetadataUrl
@@ -390,6 +405,18 @@ impl ConfigField {
                     | Self::RuntimeStoreChildRetentionHours
                     | Self::RuntimeStoreRetireRequiresArchiveReceipt
             )
+    }
+
+    pub(crate) const fn is_openai_compat(self) -> bool {
+        matches!(
+            self,
+            Self::OpenAiCompatBaseUrl
+                | Self::OpenAiCompatKeySecret
+                | Self::OpenAiCompatContextWindow
+                | Self::OpenAiCompatMaxOutputTokens
+                | Self::OpenAiCompatReasoningField
+                | Self::OpenAiCompatStrictToolSchemas
+        )
     }
 }
 
@@ -442,6 +469,60 @@ pub fn config_key(key: &str) -> Option<&'static ConfigKey> {
 
 /// Every `config.toml` key, in render order.
 pub const CONFIG_KEYS: &[ConfigKey] = &[
+    ConfigKey {
+        path: "openai_compat.base_url",
+        field: ConfigField::OpenAiCompatBaseUrl,
+        kind: "string",
+        constraint: "HTTPS or HTTP to a loopback literal; home-scoped",
+        doc: "Base URL; the route appends /chat/completions.",
+        example: "\"http://127.0.0.1:8080/v1\"",
+        scope: ConfigScope::Immediate,
+    },
+    ConfigKey {
+        path: "openai_compat.api_key_secret",
+        field: ConfigField::OpenAiCompatKeySecret,
+        kind: "string",
+        constraint: "named secret; home-scoped",
+        doc: "Optional bearer key by secret name, never literal key text.",
+        example: "\"local-inference\"",
+        scope: ConfigScope::Immediate,
+    },
+    ConfigKey {
+        path: "openai_compat.context_window",
+        field: ConfigField::OpenAiCompatContextWindow,
+        kind: "integer",
+        constraint: "positive tokens, greater than max_output_tokens; home-scoped",
+        doc: "Operator-declared context window for the selected model literal.",
+        example: "32768",
+        scope: ConfigScope::Immediate,
+    },
+    ConfigKey {
+        path: "openai_compat.max_output_tokens",
+        field: ConfigField::OpenAiCompatMaxOutputTokens,
+        kind: "integer",
+        constraint: "1..=4294967295; home-scoped",
+        doc: "Reserve and request at most this many completion tokens.",
+        example: "4096",
+        scope: ConfigScope::Immediate,
+    },
+    ConfigKey {
+        path: "openai_compat.reasoning_field",
+        field: ConfigField::OpenAiCompatReasoningField,
+        kind: "bool",
+        constraint: "true or false; home-scoped",
+        doc: "Read visible reasoning fields without requesting a reasoning effort.",
+        example: "false",
+        scope: ConfigScope::Immediate,
+    },
+    ConfigKey {
+        path: "openai_compat.strict_tool_schemas",
+        field: ConfigField::OpenAiCompatStrictToolSchemas,
+        kind: "bool",
+        constraint: "true or false; home-scoped",
+        doc: "Emit the optional strict field for tool functions.",
+        example: "false",
+        scope: ConfigScope::Immediate,
+    },
     ConfigKey {
         path: "root.composition",
         field: ConfigField::RootComposition,

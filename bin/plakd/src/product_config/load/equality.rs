@@ -24,6 +24,7 @@ impl PartialEq for ProductConfig {
             && self.jobs_foreground_seconds == other.jobs_foreground_seconds
             && self.jobs_max_runtime_hours == other.jobs_max_runtime_hours
             && self.api_full_window == other.api_full_window
+            && self.openai_compat == other.openai_compat
             && self.max_model_rounds == other.max_model_rounds
             && self.reload_requests == other.reload_requests
             && self.compaction_enabled == other.compaction_enabled

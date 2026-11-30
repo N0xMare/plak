@@ -1,0 +1,30 @@
+[package]
+name = "plakous-openai-compat"
+description = "Operator-configured Chat Completions dialect for Plakous"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/plakous-openai-compat"
+readme = "README.md"
+keywords = ["llm", "agent", "provider"]
+categories = ["api-bindings"]
+exclude.workspace = true
+
+[package.metadata.plakous]
+layer = "provider"
+class = "published-internal"
+
+[dependencies]
+futures-util = { workspace = true, features = ["std"] }
+plakous-auth.workspace = true
+plakous-chat-completions.workspace = true
+plakous-exchange.workspace = true
+plakous-http.workspace = true
+plakous-model.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -106,6 +106,9 @@ impl ProductConfig {
         if self.forward.sections.contains("runtime_store") {
             keys.push("[runtime_store]".to_owned());
         }
+        if self.forward.sections.contains("openai_compat") {
+            keys.push("[openai_compat]".to_owned());
+        }
         keys
     }
 }
