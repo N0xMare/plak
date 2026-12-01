@@ -21,28 +21,30 @@ pub(crate) mod suite {
         RouteId, RunId, SelectedProviderConfigurationId, Support, TextBlock, Timestamp,
         ToolCallerDisposition, ToolExecutionDisposition, ToolName, TurnId, ValidationMode,
     };
-    use plakous_anthropic::{
+    use plakous_providers::anthropic::{
         CLAUDE_OAUTH_IDENTITY, CLAUDE_OAUTH_MESSAGES_USER_AGENT, CLAUDE_OAUTH_STAINLESS_LANG,
         CLAUDE_OAUTH_STAINLESS_PACKAGE_VERSION, CLAUDE_OAUTH_STAINLESS_RETRY_COUNT,
         CLAUDE_OAUTH_STAINLESS_RUNTIME, CLAUDE_OAUTH_STAINLESS_RUNTIME_VERSION,
         CLAUDE_OAUTH_STAINLESS_TIMEOUT, attest_claude_oauth_cch, claude_max_output_tokens,
         claude_oauth_beta_header, claude_oauth_billing_header, claude_oauth_request_max_tokens,
     };
-    use plakous_chat_completions::{
+    use plakous_providers::families::chat_completions::{
         ChatOutputLimitField, ChatReasoningReplay, ChatRequestPolicy, ChatRouterPolicy,
         OPENROUTER_DISABLE_CONTEXT_COMPRESSION_PLUGINS, ReasoningAliasPolicy, lower_request,
     };
-    use plakous_messages::{MessagesRequestPolicy, MessagesRouterPolicy, ToolOwnership};
-    use plakous_openai::{
-        OPENAI_CODEX_ENCRYPTED_REASONING_INCLUDE, OPENAI_CODEX_RESPONSES_PROTOCOL_ID,
+    use plakous_providers::families::messages::{
+        MessagesRequestPolicy, MessagesRouterPolicy, ToolOwnership,
     };
-    use plakous_openrouter::{
-        CHAT_COMPLETIONS_FAMILY_ID, OPENROUTER_CHAT_PROTOCOL_ID, OPENROUTER_MESSAGES_PROTOCOL_ID,
-        OPENROUTER_RESPONSES_PROTOCOL_ID, OpenRouterAttribution,
-    };
-    use plakous_responses::{
+    use plakous_providers::families::responses::{
         ResponsesRequestConfig, ResponsesRequestPolicy, ResponsesRouterPolicy,
         lower_responses_request,
+    };
+    use plakous_providers::openai::{
+        OPENAI_CODEX_ENCRYPTED_REASONING_INCLUDE, OPENAI_CODEX_RESPONSES_PROTOCOL_ID,
+    };
+    use plakous_providers::openrouter::{
+        CHAT_COMPLETIONS_FAMILY_ID, OPENROUTER_CHAT_PROTOCOL_ID, OPENROUTER_MESSAGES_PROTOCOL_ID,
+        OPENROUTER_RESPONSES_PROTOCOL_ID, OpenRouterAttribution,
     };
     use serde_json::{Map, Value};
     use uuid::Uuid;
@@ -320,7 +322,7 @@ pub(crate) mod suite {
                 wire: ProductResolvedProtocol::Messages,
             } => OPENROUTER_MESSAGES_PROTOCOL_ID,
             prompts::ProviderKind::Platform(PlatformProvider::OpenAi) => {
-                plakous_openai::OPENAI_RESPONSES_PROTOCOL_ID
+                plakous_providers::openai::OPENAI_RESPONSES_PROTOCOL_ID
             }
             prompts::ProviderKind::Platform(PlatformProvider::Xai) => {
                 "xai.platform.responses.2026-08"
@@ -476,8 +478,8 @@ pub(crate) mod suite {
                         plakous::model::SessionLineage::Root
                     }
                 };
-                let policy =
-                    MessagesRequestPolicy::new(plakous_messages::MessagesRequestPolicyInput {
+                let policy = MessagesRequestPolicy::new(
+                    plakous_providers::families::messages::MessagesRequestPolicyInput {
                         protocol: protocol_id,
                         requested_model: model,
                         expected_reported_model: None,
@@ -492,25 +494,27 @@ pub(crate) mod suite {
                         minimum_thinking_budget: None,
                         api_version: "2023-06-01".into(),
                         beta_header: (claude_oauth_beta_header(spec.model)).into(),
-                    })
-                    .with_system_prefix(claude_oauth_billing_header(lineage, &plan, None, None))
-                    .with_system_prefix(CLAUDE_OAUTH_IDENTITY)
-                    .with_serialized_body_transform(attest_claude_oauth_cch)
-                    .with_metadata_user_id(metadata)
-                    .with_prompt_cache(true)
-                    .with_top_level_prompt_cache(false)
-                    .with_prompt_cache_ttl(Some("1h"))
-                    .with_omitted_disabled_thinking(true)
-                    .with_claude_oauth_context_management()
-                    .with_request_output_cap(
-                        claude_oauth_request_max_tokens(spec.model)
-                            .expect("enrolled Claude render model"),
-                    );
-                let lowered =
-                    plakous_messages::lower_request(&plan, &policy, ToolOwnership::default())
-                        .unwrap_or_else(|error| {
-                            panic!("{}: claude lower: {error}", spec.file_stem)
-                        });
+                    },
+                )
+                .with_system_prefix(claude_oauth_billing_header(lineage, &plan, None, None))
+                .with_system_prefix(CLAUDE_OAUTH_IDENTITY)
+                .with_serialized_body_transform(attest_claude_oauth_cch)
+                .with_metadata_user_id(metadata)
+                .with_prompt_cache(true)
+                .with_top_level_prompt_cache(false)
+                .with_prompt_cache_ttl(Some("1h"))
+                .with_omitted_disabled_thinking(true)
+                .with_claude_oauth_context_management()
+                .with_request_output_cap(
+                    claude_oauth_request_max_tokens(spec.model)
+                        .expect("enrolled Claude render model"),
+                );
+                let lowered = plakous_providers::families::messages::lower_request(
+                    &plan,
+                    &policy,
+                    ToolOwnership::default(),
+                )
+                .unwrap_or_else(|error| panic!("{}: claude lower: {error}", spec.file_stem));
                 (lowered.body().to_vec(), false)
             }
             prompts::ProviderKind::Platform(PlatformProvider::Anthropic) => {
@@ -518,7 +522,7 @@ pub(crate) mod suite {
                     protocol,
                     "anthropic.platform",
                     spec.model,
-                    plakous_anthropic::ANTHROPIC_API_ADAPTIVE_PROFILE_ID,
+                    plakous_providers::anthropic::ANTHROPIC_API_ADAPTIVE_PROFILE_ID,
                     family,
                     true,
                 );
@@ -527,8 +531,8 @@ pub(crate) mod suite {
                     .unwrap_or_else(|error| {
                         panic!("{}: anthropic-api validate: {error}", spec.file_stem)
                     });
-                let policy =
-                    MessagesRequestPolicy::new(plakous_messages::MessagesRequestPolicyInput {
+                let policy = MessagesRequestPolicy::new(
+                    plakous_providers::families::messages::MessagesRequestPolicyInput {
                         protocol: protocol_id,
                         requested_model: model,
                         expected_reported_model: None,
@@ -543,15 +547,17 @@ pub(crate) mod suite {
                         minimum_thinking_budget: None,
                         api_version: "2023-06-01".into(),
                         beta_header: String::new(),
-                    })
-                    .with_prompt_cache(true)
-                    .with_top_level_prompt_cache(false)
-                    .with_prompt_cache_ttl(Some("1h"));
-                let lowered =
-                    plakous_messages::lower_request(&plan, &policy, ToolOwnership::default())
-                        .unwrap_or_else(|error| {
-                            panic!("{}: anthropic-api lower: {error}", spec.file_stem)
-                        });
+                    },
+                )
+                .with_prompt_cache(true)
+                .with_top_level_prompt_cache(false)
+                .with_prompt_cache_ttl(Some("1h"));
+                let lowered = plakous_providers::families::messages::lower_request(
+                    &plan,
+                    &policy,
+                    ToolOwnership::default(),
+                )
+                .unwrap_or_else(|error| panic!("{}: anthropic-api lower: {error}", spec.file_stem));
                 (lowered.body().to_vec(), false)
             }
             prompts::ProviderKind::OpenRouter {
@@ -573,7 +579,7 @@ pub(crate) mod suite {
                 let router = MessagesRouterPolicy::gateway_managed(None, None)
                     .expect("openrouter messages router");
                 let policy =
-                    MessagesRequestPolicy::new(plakous_messages::MessagesRequestPolicyInput {
+                    MessagesRequestPolicy::new(plakous_providers::families::messages::MessagesRequestPolicyInput {
                         protocol: protocol_id,
                         requested_model: model,
                         expected_reported_model: None,
@@ -590,15 +596,18 @@ pub(crate) mod suite {
                         beta_header: String::new(),
                     })
                     .with_router_policy(router)
-                    .with_plugins(plakous_messages::OPENROUTER_DISABLE_CONTEXT_COMPRESSION_PLUGINS)
+                    .with_plugins(plakous_providers::families::messages::OPENROUTER_DISABLE_CONTEXT_COMPRESSION_PLUGINS)
                     .with_prompt_cache(true)
                     .with_top_level_prompt_cache(false)
                     .with_session_id(affinity.to_string());
-                let lowered =
-                    plakous_messages::lower_request(&plan, &policy, ToolOwnership::default())
-                        .unwrap_or_else(|error| {
-                            panic!("{}: openrouter-messages lower: {error}", spec.file_stem)
-                        });
+                let lowered = plakous_providers::families::messages::lower_request(
+                    &plan,
+                    &policy,
+                    ToolOwnership::default(),
+                )
+                .unwrap_or_else(|error| {
+                    panic!("{}: openrouter-messages lower: {error}", spec.file_stem)
+                });
                 (lowered.body().to_vec(), false)
             }
         }

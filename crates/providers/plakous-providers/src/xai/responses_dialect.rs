@@ -1,0 +1,399 @@
+//! Closed SuperGrok facts consumed by the shared Responses-family host.
+//!
+//! This module deliberately contains no request, stream, projection, attempt,
+//! or client state machine. It records only the subscription route's admitted
+//! construction data and the small wire deltas that a shared host must apply.
+
+use crate::families::responses::{LifecycleDialectPolicy, ResponsesDialectProfile};
+#[cfg(feature = "xai-native-auth")]
+use crate::families::responses::{
+    ResponsesProviderConfigurationError, compile_provider_configuration,
+};
+use crate::families::responses::{
+    ResponsesProviderErrorClass, ResponsesReplayKind, ResponsesReplayProjection,
+    ResponsesRequestPolicy, ResponsesStreamDialectData, ResponsesUsagePolicy,
+};
+#[cfg(feature = "xai-native-auth")]
+use plakous_model::{
+    CompiledProviderConfiguration, ReasoningEffortDisposition, ResolvedProviderAuthorityBinding,
+    RuntimeModelAuthority, SelectedProviderConfiguration, ToolPresentationMode,
+};
+use plakous_model::{ModelFamilyId, ModelId, ProtocolId, ReasoningEffort, ReplayKindId};
+
+use crate::xai::{XaiDialect, XaiRouteKind, dialect::XAI_SUBSCRIPTION_RESEARCH_BASELINE};
+
+#[cfg(test)]
+/// Exact official Grok OAuth subscription base URL.
+pub(in crate::xai) const SUPERGROK_SUBSCRIPTION_BASE_URL: &str =
+    "https://cli-chat-proxy.grok.com/v1";
+/// Exact SuperGrok subscription proxy origin. OAuth has a distinct pinned OIDC origin.
+pub const SUPERGROK_RESPONSES_ORIGIN: &str = "https://cli-chat-proxy.grok.com";
+/// Exact authenticated subscription catalog resource path.
+pub(in crate::xai) const SUPERGROK_MODELS_PATH: &str = "/v1/models";
+/// Exact SuperGrok Responses resource path.
+pub const SUPERGROK_RESPONSES_PATH: &str = "/v1/responses";
+/// Reviewed native reference version sent in subscription request headers.
+pub const SUPERGROK_REFERENCE_CLIENT_VERSION: &str = "1.0.77";
+/// Stable request/adapter revision retained by admission and recovery facts.
+pub const XAI_RESPONSES_ADAPTER_REVISION: &str =
+    supergrok_tool_image_adapter_revision(SUPERGROK_ALLOW_TOOL_RESULT_IMAGES);
+
+/// Integration switch for every SuperGrok tool-result image, not user images.
+pub const SUPERGROK_ALLOW_TOOL_RESULT_IMAGES: bool = true;
+
+pub(in crate::xai) const fn supergrok_request_policy(
+    allow_tool_images: bool,
+) -> ResponsesRequestPolicy {
+    ResponsesRequestPolicy::supergrok_stateless().with_tool_result_images(allow_tool_images)
+}
+
+/// Binds both choices of the tool-image admission policy into the native adapter.
+#[must_use]
+pub const fn supergrok_tool_image_adapter_revision(allowed: bool) -> &'static str {
+    if allowed {
+        "plakous-xai-responses-adapter-v10-tool-images"
+    } else {
+        "plakous-xai-responses-adapter-v10-text-tool-results"
+    }
+}
+/// Exact reviewed route/model capability-table revision.
+pub(in crate::xai) const SUPERGROK_FEATURE_REVISION: &str =
+    "plak-xai-subscription-feature-matrix-v8";
+/// Closed shared-host behavior revision for this dialect table.
+#[cfg(feature = "xai-native-auth")]
+pub(in crate::xai) const SUPERGROK_RESPONSES_DIALECT_REVISION: u32 = 5;
+/// Exact provider-owned tool presentation admitted for SuperGrok inference.
+#[cfg(feature = "xai-native-auth")]
+pub(in crate::xai) const SUPERGROK_TOOL_PRESENTATION_MODE: ToolPresentationMode =
+    ToolPresentationMode::Direct;
+/// Native completed reasoning/output-item replay envelope.
+pub(in crate::xai) const SUPERGROK_OUTPUT_ITEM_REPLAY_KIND: &str = "xai.output_item";
+/// Revision of [`SUPERGROK_OUTPUT_ITEM_REPLAY_KIND`].
+pub(in crate::xai) const SUPERGROK_OUTPUT_ITEM_REPLAY_VERSION: u32 = 2;
+/// Native future-output replay envelope retained by the current projector.
+pub(in crate::xai) const SUPERGROK_OPAQUE_OUTPUT_REPLAY_KIND: &str = "xai.opaque_output";
+/// Revision of [`SUPERGROK_OPAQUE_OUTPUT_REPLAY_KIND`].
+pub(in crate::xai) const SUPERGROK_OPAQUE_OUTPUT_REPLAY_VERSION: u32 = 1;
+
+/// How one provider event is handled by the SuperGrok dialect.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SuperGrokEventDelta {
+    /// A currently typed, non-terminal xAI Responses event.
+    Typed,
+    /// A typed response aggregate terminal.
+    Terminal,
+    /// A terminal provider-error envelope.
+    ProviderError,
+    /// A future event retained opaquely without a support claim.
+    PreserveOpaque,
+}
+
+/// One closed, credential-free SuperGrok Responses dialect value.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SuperGrokResponsesDialect;
+
+impl SuperGrokResponsesDialect {
+    /// Creates the built-in subscription dialect facts.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self
+    }
+
+    /// Exact subscription dialect and protocol revision.
+    #[must_use]
+    pub const fn dialect(self) -> XaiDialect {
+        XaiDialect::GrokSubscriptionResponses2026_07
+    }
+
+    /// Exact subscription route family; never xAI Platform.
+    #[must_use]
+    pub const fn route(self) -> XaiRouteKind {
+        XaiRouteKind::GrokSubscription
+    }
+
+    /// Stable protocol identity bound into canonical replay.
+    #[must_use]
+    pub const fn protocol_id(self) -> &'static str {
+        self.dialect().protocol_id()
+    }
+
+    /// Exact inference origin.
+    #[must_use]
+    pub const fn origin(self) -> &'static str {
+        SUPERGROK_RESPONSES_ORIGIN
+    }
+
+    /// Exact inference resource path.
+    #[must_use]
+    pub const fn responses_path(self) -> &'static str {
+        SUPERGROK_RESPONSES_PATH
+    }
+
+    /// Existing adapter revision that manifests must continue to bind during cutover.
+    #[must_use]
+    pub const fn adapter_revision(self) -> &'static str {
+        XAI_RESPONSES_ADAPTER_REVISION
+    }
+
+    /// Existing subscription feature-matrix revision.
+    #[must_use]
+    pub const fn feature_revision(self) -> &'static str {
+        SUPERGROK_FEATURE_REVISION
+    }
+
+    /// Source-review baseline attached to the subscription wire facts.
+    #[must_use]
+    pub const fn research_baseline(self) -> &'static str {
+        XAI_SUBSCRIPTION_RESEARCH_BASELINE
+    }
+
+    /// Shared request policy plus the fail-closed SuperGrok deltas it can express.
+    ///
+    /// The returned closed policy omits `parallel_tool_calls`, emits
+    /// `store:false`, requests encrypted reasoning, and uses concise summary.
+    #[must_use]
+    pub const fn request_policy(self) -> ResponsesRequestPolicy {
+        supergrok_request_policy(SUPERGROK_ALLOW_TOOL_RESULT_IMAGES)
+    }
+
+    /// SuperGrok never emits the Responses `parallel_tool_calls` field.
+    #[must_use]
+    pub const fn emits_parallel_tool_calls(self) -> bool {
+        false
+    }
+
+    /// Whether a response must return encrypted reasoning for the turn to remain usable.
+    ///
+    /// The official client requests encrypted reasoning and strict local replay.
+    #[must_use]
+    pub const fn requires_encrypted_reasoning_replay(self) -> bool {
+        true
+    }
+
+    /// Whether a canonical reasoning effort has an admitted SuperGrok label.
+    ///
+    /// An omitted effort is supported. The Responses dialect can encode the
+    /// Grok 4.5/4.6 union; exact per-model admission remains upstream.
+    #[must_use]
+    pub fn supports_reasoning_effort(self, effort: Option<&ReasoningEffort>) -> bool {
+        matches!(
+            effort,
+            None | Some(
+                ReasoningEffort::Low
+                    | ReasoningEffort::Medium
+                    | ReasoningEffort::High
+                    | ReasoningEffort::XHigh
+            )
+        )
+    }
+
+    /// Typed-only terminal, optional-monotonic sequence, no-DONE stream profile.
+    #[must_use]
+    pub const fn stream_profile(self) -> ResponsesDialectProfile {
+        ResponsesDialectProfile::xai()
+    }
+
+    /// Native Grok lifecycle deltas and exact length-limited text snapshots.
+    #[must_use]
+    pub const fn lifecycle_policy(self) -> LifecycleDialectPolicy {
+        LifecycleDialectPolicy::grok()
+    }
+
+    /// SuperGrok/xAI response usage requires an exact `total_tokens` field.
+    #[must_use]
+    pub const fn usage_policy(self) -> ResponsesUsagePolicy {
+        ResponsesUsagePolicy::RequireTotal
+    }
+
+    /// Complete shared stream construction data for one admitted Grok model.
+    #[must_use]
+    pub fn stream_data(self, expected_model: &ModelId) -> ResponsesStreamDialectData {
+        ResponsesStreamDialectData::grok(expected_model.as_str())
+    }
+
+    /// Complete shared replay projection with distinct known/opaque kinds.
+    pub fn replay_projection(
+        self,
+        protocol: ProtocolId,
+        model_family: Option<ModelFamilyId>,
+        model: ModelId,
+        account: plakous_model::Digest,
+    ) -> Result<ResponsesReplayProjection, crate::families::responses::ResponsesProjectError> {
+        ResponsesReplayProjection::new(
+            protocol,
+            model_family,
+            model,
+            ReplayKindId::new(SUPERGROK_OUTPUT_ITEM_REPLAY_KIND).map_err(|_| {
+                crate::families::responses::ResponsesProjectError::ProjectionIdentity
+            })?,
+            SUPERGROK_OUTPUT_ITEM_REPLAY_VERSION,
+            account,
+        )?
+        .requiring_encrypted_reasoning()
+        .with_opaque_output_kind(
+            ReplayKindId::new(SUPERGROK_OPAQUE_OUTPUT_REPLAY_KIND).map_err(|_| {
+                crate::families::responses::ResponsesProjectError::ProjectionIdentity
+            })?,
+            SUPERGROK_OPAQUE_OUTPUT_REPLAY_VERSION,
+        )
+    }
+
+    /// Classifies the event-name delta without promoting future events.
+    #[must_use]
+    pub fn event_delta(self, kind: &str) -> SuperGrokEventDelta {
+        match kind {
+            "response.created"
+            | "response.output_item.added"
+            | "response.output_item.done"
+            | "response.content_part.added"
+            | "response.content_part.done"
+            | "response.output_text.delta"
+            | "response.reasoning_summary_text.delta"
+            | "response.function_call_arguments.delta"
+            | "response.function_call_arguments.done" => SuperGrokEventDelta::Typed,
+            "response.completed" | "response.incomplete" | "response.failed" => {
+                SuperGrokEventDelta::Terminal
+            }
+            "error" => SuperGrokEventDelta::ProviderError,
+            _ => SuperGrokEventDelta::PreserveOpaque,
+        }
+    }
+
+    /// Applies only the provider-error labels admitted by the xAI peer path.
+    #[must_use]
+    pub fn provider_error_class(
+        self,
+        kind: Option<&str>,
+        code: Option<&str>,
+    ) -> ResponsesProviderErrorClass {
+        match (kind, code) {
+            (_, Some("insufficient_quota" | "quota_exceeded")) => {
+                ResponsesProviderErrorClass::Quota
+            }
+            (Some("authentication_error"), _)
+            | (_, Some("invalid_api_key" | "authentication_error")) => {
+                ResponsesProviderErrorClass::Authentication
+            }
+            (_, Some("rate_limit_exceeded")) | (Some("rate_limit_error"), _) => {
+                ResponsesProviderErrorClass::RateLimited
+            }
+            (_, Some("server_error")) | (Some("server_error"), _) => {
+                ResponsesProviderErrorClass::Server
+            }
+            _ => ResponsesProviderErrorClass::Unknown,
+        }
+    }
+
+    /// Replay kind consumed for completed reasoning/output items.
+    #[must_use]
+    pub const fn output_item_replay(self) -> ResponsesReplayKind<'static> {
+        ResponsesReplayKind::new(
+            SUPERGROK_OUTPUT_ITEM_REPLAY_KIND,
+            SUPERGROK_OUTPUT_ITEM_REPLAY_VERSION,
+        )
+    }
+
+    /// Replay kind retained for bounded opaque output.
+    #[must_use]
+    pub const fn opaque_output_replay(self) -> ResponsesReplayKind<'static> {
+        ResponsesReplayKind::new(
+            SUPERGROK_OPAQUE_OUTPUT_REPLAY_KIND,
+            SUPERGROK_OPAQUE_OUTPUT_REPLAY_VERSION,
+        )
+    }
+
+    /// Encrypted reasoning is carried inside the version-2 output-item replay.
+    #[must_use]
+    pub const fn encrypted_reasoning_replay(self) -> ResponsesReplayKind<'static> {
+        self.output_item_replay()
+    }
+
+    /// Exact shared-auth OAuth table, available only with native auth compiled.
+    #[cfg(feature = "xai-native-auth")]
+    #[must_use]
+    pub const fn oauth_pins(self) -> crate::auth::oauth_pins::SubscriptionOAuthPins {
+        crate::xai::oauth_pins::XAI_OAUTH
+    }
+
+    /// Exact official Grok Build source revision joined into model admission.
+    #[cfg(feature = "xai-native-auth")]
+    #[must_use]
+    pub const fn official_model_source_revision(self) -> &'static str {
+        crate::xai::native_auth::XAI_GROK_BUILD_SOURCE_REVISION
+    }
+}
+
+/// Built-in closed SuperGrok Responses dialect facts.
+pub const SUPERGROK_RESPONSES_DIALECT: SuperGrokResponsesDialect = SuperGrokResponsesDialect::new();
+
+/// Compiles an explicit SuperGrok selection through the exact policy used by
+/// the native subscription executor.
+///
+/// This provider seam validates the pinned route/auth tuple and model-specific
+/// effort table before delegating neutral family mechanics to the shared
+/// Responses kernel.
+#[cfg(feature = "xai-native-auth")]
+pub fn compile_supergrok_subscription_configuration(
+    selected: &SelectedProviderConfiguration,
+    authority: &RuntimeModelAuthority,
+    evidence: &crate::xai::XaiModelResolutionEvidence,
+) -> Result<CompiledProviderConfiguration, ResponsesProviderConfigurationError> {
+    let descriptor = evidence
+        .validated_descriptor()
+        .map_err(ResponsesProviderConfigurationError::ProviderConfiguration)?
+        .clone();
+    let route = selected.route();
+    if route.protocol().as_str() != SUPERGROK_RESPONSES_DIALECT.protocol_id()
+        || route.route().as_str() != SUPERGROK_RESPONSES_DIALECT.route().route_id()
+        || route.integration_profile().as_str() != crate::xai::XAI_GROK_COMPATIBILITY_PROFILE
+        || route.integration_revision().as_str() != XAI_RESPONSES_ADAPTER_REVISION
+        || route.auth_profile().as_str() != crate::xai::XAI_GROK_COMPATIBILITY_PROFILE
+        || route.auth_revision().as_str() != crate::xai::XAI_GROK_BUILD_SOURCE_REVISION
+        || route.authority_class().as_str() != "oauth-subscription"
+        || route.credential_selection().as_str() != "primary"
+        || !crate::xai::is_subscription_coding_model_id(route.requested_model().as_str())
+        || descriptor.requested_model() != route.requested_model()
+    {
+        return Err(ResponsesProviderConfigurationError::PolicyMismatch(
+            "provider_route",
+        ));
+    }
+    let ReasoningEffortDisposition::Enabled(effort) = selected.behavior().reasoning_effort else {
+        return Err(ResponsesProviderConfigurationError::PolicyMismatch(
+            "reasoning_effort",
+        ));
+    };
+    if !crate::xai::subscription_model_reasoning_effort_options(route.requested_model().as_str())
+        .contains(&effort)
+        || !SUPERGROK_RESPONSES_DIALECT.supports_reasoning_effort(Some(&effort))
+    {
+        return Err(ResponsesProviderConfigurationError::PolicyMismatch(
+            "reasoning_effort",
+        ));
+    }
+    require_direct_tool_presentation(selected.behavior().tool_mode)?;
+    let semantic_evidence = evidence.semantic_provider_evidence()?;
+    let stable_authority =
+        ResolvedProviderAuthorityBinding::new(&descriptor, authority, semantic_evidence)?;
+    compile_provider_configuration(
+        selected,
+        descriptor,
+        stable_authority,
+        SUPERGROK_RESPONSES_DIALECT.request_policy(),
+    )
+}
+
+#[cfg(feature = "xai-native-auth")]
+fn require_direct_tool_presentation(
+    tool_mode: ToolPresentationMode,
+) -> Result<(), ResponsesProviderConfigurationError> {
+    if tool_mode != SUPERGROK_TOOL_PRESENTATION_MODE {
+        return Err(ResponsesProviderConfigurationError::PolicyMismatch(
+            "tool_mode",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

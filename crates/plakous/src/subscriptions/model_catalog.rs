@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use plakous_auth::custody::AccountFacts;
+use plakous_providers::auth::custody::AccountFacts;
 
 use super::{
     Arc, CatalogPublicationSkipped, CompatibilityStatus, Future, InMemorySubscriptionRequestGate,
@@ -95,14 +95,15 @@ fn validate_model_catalog_snapshot(
     let auth = snapshot.class(SubscriptionRequestClass::AuthRefresh);
     let catalog = snapshot.class(SubscriptionRequestClass::Catalog);
     let inference = snapshot.class(SubscriptionRequestClass::Inference);
-    let exact_zero = |class: plakous_auth::subscription_limit::SubscriptionClassSnapshot| {
-        class.allowance() == 0
-            && class.reserved() == 0
-            && class.dispatched() == 0
-            && class.abandoned() == 0
-            && class.denied() == 0
-            && class.input_token_upper_bound() == 0
-    };
+    let exact_zero =
+        |class: plakous_providers::auth::subscription_limit::SubscriptionClassSnapshot| {
+            class.allowance() == 0
+                && class.reserved() == 0
+                && class.dispatched() == 0
+                && class.abandoned() == 0
+                && class.denied() == 0
+                && class.input_token_upper_bound() == 0
+        };
     if !exact_zero(auth)
         || catalog.allowance() != 3
         || !(1..=3).contains(&attempts)

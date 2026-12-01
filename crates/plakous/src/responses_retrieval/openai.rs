@@ -3,12 +3,12 @@ use super::{
 };
 
 /// One session's OpenAI API hosted web search as a [`RetrievalPort`].
-pub struct OpenAiRetrievalPort(Arc<plakous_openai::OpenAiRetrieval>);
+pub struct OpenAiRetrievalPort(Arc<plakous_providers::openai::OpenAiRetrieval>);
 
 impl OpenAiRetrievalPort {
     /// Wraps the session's side-request executor.
     #[must_use]
-    pub fn new(retrieval: plakous_openai::OpenAiRetrieval) -> Self {
+    pub fn new(retrieval: plakous_providers::openai::OpenAiRetrieval) -> Self {
         Self(Arc::new(retrieval))
     }
 }

@@ -3,7 +3,9 @@
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt as _;
-use plakous_http::{Client, ExchangeControl, HeaderMap, HeaderName, HeaderValue, Method};
+use plakous_providers::transport::{
+    Client, ExchangeControl, HeaderMap, HeaderName, HeaderValue, Method,
+};
 
 use super::{
     HttpRequest, HttpResponse, HttpResponseFuture, HttpTransport, HttpTransportError,
@@ -34,14 +36,14 @@ fn invalid(message: &str) -> HttpTransportError {
 fn wire_request(
     client: &Client,
     request: &HttpRequest,
-) -> Result<plakous_http::Request, HttpTransportError> {
+) -> Result<plakous_providers::transport::Request, HttpTransportError> {
     let url = request.url();
     let rest = url
         .strip_prefix("https://")
         .ok_or_else(|| invalid("request URL is not an absolute https URL"))?;
     let split = rest.find('/').unwrap_or(rest.len());
     let (authority, path) = rest.split_at(split);
-    let origin = plakous_http::Origin::parse(&format!("https://{authority}/"))
+    let origin = plakous_providers::transport::Origin::parse(&format!("https://{authority}/"))
         .map_err(|_| invalid("request URL has an invalid origin"))?;
     let path = if path.is_empty() { "/" } else { path };
     let method = Method::from_bytes(request.method().as_bytes())
@@ -54,12 +56,12 @@ fn wire_request(
             .map_err(|_| invalid("request header value is invalid"))?;
         headers.append(name, value);
     }
-    plakous_http::Request::new(
+    plakous_providers::transport::Request::new(
         origin,
         method,
         path,
         headers,
-        plakous_http::Bytes::copy_from_slice(request.body_bytes()),
+        plakous_providers::transport::Bytes::copy_from_slice(request.body_bytes()),
         client.limits(),
     )
     .map_err(|_| invalid("request was refused by the transport limits"))
@@ -73,7 +75,7 @@ impl HttpTransport for NativeHttpTransport {
             let wire = wire_request(&client, &request)?;
             let control = ExchangeControl::streaming(
                 Instant::now() + deadline,
-                plakous_http::CancellationToken::new(),
+                plakous_providers::transport::CancellationToken::new(),
             );
             let response = client.execute(wire, control).await.map_err(|failure| {
                 HttpTransportError::new(HttpTransportErrorKind::Exchange, failure.to_string())

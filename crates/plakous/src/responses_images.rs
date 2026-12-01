@@ -7,12 +7,12 @@ use plakous_tool_web::{ImageGenFuture, ImageGenPort, ImageGenRequest};
 use plakous_tools::OperationContext;
 
 #[cfg(any(feature = "openai", feature = "codex"))]
-use plakous_openai as responses;
+use plakous_providers::openai as responses;
 #[cfg(all(
     any(feature = "xai", feature = "grok"),
     not(any(feature = "openai", feature = "codex"))
 ))]
-use plakous_xai as responses;
+use plakous_providers::xai as responses;
 use responses::{ResponsesImageFlavor, ResponsesImageRequest, ResponsesImageSource};
 
 use crate::retrieval_outcome::error_of;

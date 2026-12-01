@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use plakous_http::{Client, Limits, Origin};
+use plakous_providers::transport::{Client, Limits, Origin};
 use uuid::Uuid;
 
 use super::{

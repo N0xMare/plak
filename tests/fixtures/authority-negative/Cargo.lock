@@ -1045,20 +1045,12 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "plakous-agent",
- "plakous-anthropic",
- "plakous-auth",
  "plakous-cell",
  "plakous-compose",
- "plakous-exchange",
- "plakous-gateway-protocol",
- "plakous-http",
  "plakous-mcp",
  "plakous-model",
- "plakous-openai",
- "plakous-openai-compat",
- "plakous-openrouter",
  "plakous-prompts",
- "plakous-responses",
+ "plakous-providers",
  "plakous-runner",
  "plakous-runner-protocol",
  "plakous-store",
@@ -1066,7 +1058,6 @@ dependencies = [
  "plakous-tool-process",
  "plakous-tool-web",
  "plakous-tools",
- "plakous-xai",
  "rustix",
  "serde",
  "serde_json",
@@ -1094,51 +1085,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "plakous-anthropic"
-version = "0.0.4"
-dependencies = [
- "futures-util",
- "httpdate",
- "plakous-auth",
- "plakous-exchange",
- "plakous-http",
- "plakous-messages",
- "plakous-model",
- "secrecy",
- "serde",
- "serde_json",
- "subtle",
- "thiserror 2.0.21",
- "time",
- "tokio",
- "tower-service",
- "zeroize",
-]
-
-[[package]]
-name = "plakous-auth"
-version = "0.0.4"
-dependencies = [
- "base64",
- "getrandom 0.4.3",
- "jsonwebtoken",
- "plakous-gateway-protocol",
- "plakous-http",
- "plakous-model",
- "ring",
- "rustix",
- "secrecy",
- "serde",
- "serde_json",
- "sha2",
- "subtle",
- "thiserror 2.0.21",
- "tokio",
- "url",
- "zeroize",
-]
-
-[[package]]
 name = "plakous-authority-negative"
 version = "0.0.0"
 dependencies = [
@@ -1157,19 +1103,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
-]
-
-[[package]]
-name = "plakous-chat-completions"
-version = "0.0.4"
-dependencies = [
- "base64",
- "plakous-exchange",
- "plakous-http",
- "plakous-model",
- "serde",
- "serde_json",
- "unicode-general-category",
 ]
 
 [[package]]
@@ -1192,34 +1125,6 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "plakous-exchange"
-version = "0.0.4"
-dependencies = [
- "futures-channel",
- "futures-util",
- "getrandom 0.4.3",
- "httpdate",
- "plakous-http",
- "plakous-model",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tower",
- "tower-service",
- "zeroize",
-]
-
-[[package]]
-name = "plakous-gateway-protocol"
-version = "0.0.4"
-dependencies = [
- "base64",
- "serde",
- "serde_json",
- "zeroize",
 ]
 
 [[package]]
@@ -1255,28 +1160,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "plakous-http"
-version = "0.0.4"
-dependencies = [
- "bytes",
- "futures-util",
- "h2",
- "http",
- "http-body",
- "http-body-util",
- "hyper",
- "hyper-util",
- "plakous-gateway-protocol",
- "rustls",
- "sha2",
- "thiserror 2.0.21",
- "tokio",
- "tokio-rustls",
- "webpki-roots",
- "zeroize",
-]
-
-[[package]]
 name = "plakous-image"
 version = "0.0.4"
 dependencies = [
@@ -1289,9 +1172,8 @@ version = "0.0.4"
 dependencies = [
  "base64",
  "http",
- "plakous-auth",
- "plakous-http",
  "plakous-model",
+ "plakous-providers",
  "plakous-tools",
  "serde",
  "serde_json",
@@ -1299,18 +1181,6 @@ dependencies = [
  "tracing",
  "url",
  "zeroize",
-]
-
-[[package]]
-name = "plakous-messages"
-version = "0.0.4"
-dependencies = [
- "base64",
- "plakous-exchange",
- "plakous-http",
- "plakous-model",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -1331,59 +1201,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "plakous-openai"
-version = "0.0.4"
-dependencies = [
- "base64",
- "jsonwebtoken",
- "plakous-auth",
- "plakous-exchange",
- "plakous-http",
- "plakous-model",
- "plakous-responses",
- "secrecy",
- "serde",
- "serde_json",
- "subtle",
- "thiserror 2.0.21",
- "tokio",
- "url",
- "zeroize",
-]
-
-[[package]]
-name = "plakous-openai-compat"
-version = "0.0.4"
-dependencies = [
- "futures-util",
- "plakous-auth",
- "plakous-chat-completions",
- "plakous-exchange",
- "plakous-http",
- "plakous-model",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "plakous-openrouter"
-version = "0.0.4"
-dependencies = [
- "futures-util",
- "plakous-auth",
- "plakous-chat-completions",
- "plakous-exchange",
- "plakous-http",
- "plakous-messages",
- "plakous-model",
- "plakous-responses",
- "secrecy",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "plakous-prompts"
 version = "0.0.4"
 dependencies = [
@@ -1391,6 +1208,47 @@ dependencies = [
  "plakous-model",
  "plakous-tools",
  "rustix",
+]
+
+[[package]]
+name = "plakous-providers"
+version = "0.0.4"
+dependencies = [
+ "base64",
+ "bytes",
+ "futures-channel",
+ "futures-core",
+ "futures-util",
+ "getrandom 0.4.3",
+ "h2",
+ "http",
+ "http-body",
+ "http-body-util",
+ "httpdate",
+ "hyper",
+ "hyper-util",
+ "jsonwebtoken",
+ "plakous-model",
+ "ring",
+ "rustix",
+ "rustls",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "tower",
+ "tower-service",
+ "tracing",
+ "unicode-general-category",
+ "url",
+ "uuid",
+ "webpki-roots",
+ "zeroize",
 ]
 
 [[package]]
@@ -1407,25 +1265,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
- "uuid",
-]
-
-[[package]]
-name = "plakous-responses"
-version = "0.0.4"
-dependencies = [
- "base64",
- "futures-core",
- "httpdate",
- "plakous-auth",
- "plakous-exchange",
- "plakous-http",
- "plakous-model",
- "serde",
- "serde_json",
- "sha2",
- "thiserror 2.0.21",
- "tokio",
  "uuid",
 ]
 
@@ -1504,8 +1343,8 @@ name = "plakous-tool-web"
 version = "0.0.4"
 dependencies = [
  "htmd",
- "plakous-http",
  "plakous-model",
+ "plakous-providers",
  "plakous-tools",
  "serde",
  "serde_json",
@@ -1544,30 +1383,6 @@ dependencies = [
  "sha2",
  "tempfile",
  "tokio",
-]
-
-[[package]]
-name = "plakous-xai"
-version = "0.0.4"
-dependencies = [
- "base64",
- "futures-util",
- "getrandom 0.4.3",
- "jsonwebtoken",
- "plakous-auth",
- "plakous-exchange",
- "plakous-http",
- "plakous-model",
- "plakous-responses",
- "serde",
- "serde_json",
- "sha2",
- "thiserror 2.0.21",
- "time",
- "tokio",
- "tracing",
- "url",
- "zeroize",
 ]
 
 [[package]]

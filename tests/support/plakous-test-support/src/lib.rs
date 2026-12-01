@@ -9,9 +9,6 @@ mod model;
 mod store;
 mod tool;
 
-/// Isolated loopback TLS peers for native-auth tests; never vendor endpoints.
-pub mod native_auth;
-
 /// Scripted credential gateway over the shared relay server core.
 pub mod gateway;
 

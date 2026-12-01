@@ -1,9 +1,9 @@
 use super::*;
-use plakous_auth::custody::{
+use plakous_providers::auth::custody::{
     AccountFacts, CredentialCustodian, CredentialFields, CustodyError, CustodyFuture, CustodySlot,
     CustodyStatus, ExpectedFence, IdentityDigest, RefreshRequest,
 };
-use plakous_http::relay::RelayClient;
+use plakous_providers::transport::relay::RelayClient;
 
 struct ReadySlot;
 
@@ -13,7 +13,8 @@ impl CredentialCustodian for ReadySlot {
             let mut facts = AccountFacts::signed_out(slot.clone());
             facts.status = CustodyStatus::Ready;
             facts.generation = Some(
-                plakous_auth::CredentialGeneration::new(1).map_err(|_| CustodyError::Internal)?,
+                plakous_providers::auth::CredentialGeneration::new(1)
+                    .map_err(|_| CustodyError::Internal)?,
             );
             facts.account_binding = Some(IdentityDigest::from_bytes([3; 32]));
             facts.credential_authority = Some(IdentityDigest::from_bytes([4; 32]));
@@ -96,12 +97,15 @@ async fn gateway_rejection_refresh_refuses_selection_from_the_other_version() ->
     let upstream = upstream().await?;
     let mut subscriptions = NativeSubscriptions::new(paths);
     subscriptions.codex_test_transport = Some((
-        plakous_http::Client::new_http1(plakous_http::Limits::default())?.with_test_dial_override(
-            plakous_http::Origin::parse("https://auth.openai.com/")?,
+        plakous_providers::transport::Client::new_http1(
+            plakous_providers::transport::Limits::default(),
+        )?
+        .with_test_dial_override(
+            plakous_providers::transport::Origin::parse("https://auth.openai.com/")?,
             upstream.origin.clone(),
             upstream.client.clone(),
         ),
-        plakous_openai::EndpointOrigin::parse(CHATGPT)?,
+        plakous_providers::openai::EndpointOrigin::parse(CHATGPT)?,
     ));
     let current = SubscriptionCustodian::new(subscriptions, NativeProvider::Codex);
     let legacy = current.for_gateway_v1();
@@ -143,9 +147,11 @@ async fn gateway_rejection_refresh_refuses_selection_from_the_other_version() ->
 
 fn remote_for(
     endpoint: crate::gateway::GatewayEndpoint,
-) -> TestResult<plakous_auth::custody::gateway::GatewayCustodian> {
-    Ok(plakous_auth::custody::gateway::GatewayCustodian::new(
-        Arc::new(RelayClient::new(endpoint, None)?),
-        |_| Some(CODEX_CREDENTIAL_HEADERS),
-    ))
+) -> TestResult<plakous_providers::auth::custody::gateway::GatewayCustodian> {
+    Ok(
+        plakous_providers::auth::custody::gateway::GatewayCustodian::new(
+            Arc::new(RelayClient::new(endpoint, None)?),
+            |_| Some(CODEX_CREDENTIAL_HEADERS),
+        ),
+    )
 }

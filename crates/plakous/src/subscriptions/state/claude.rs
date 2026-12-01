@@ -6,7 +6,7 @@ use super::{
 impl SubscriptionPaths {
     pub(in crate::subscriptions) fn claude_client_device_id(
         &self,
-    ) -> Result<plakous_anthropic::ClaudeClientDeviceId, NativeSubscriptionError> {
+    ) -> Result<plakous_providers::anthropic::ClaudeClientDeviceId, NativeSubscriptionError> {
         self.prepare()?;
         let path = self.layout_root().join("client-device-id");
         let lock =
@@ -24,14 +24,14 @@ impl SubscriptionPaths {
             Err(error) => return Err(error),
         };
         lock.verify()?;
-        plakous_anthropic::ClaudeClientDeviceId::new(value)
+        plakous_providers::anthropic::ClaudeClientDeviceId::new(value)
             .map_err(|_| NativeSubscriptionError::UnsafeStorage)
     }
 }
 impl SubscriptionState {
     pub(in crate::subscriptions) fn claude_client_device_id(
         &self,
-    ) -> Result<plakous_anthropic::ClaudeClientDeviceId, NativeSubscriptionError> {
+    ) -> Result<plakous_providers::anthropic::ClaudeClientDeviceId, NativeSubscriptionError> {
         self.paths.claude_client_device_id()
     }
 }

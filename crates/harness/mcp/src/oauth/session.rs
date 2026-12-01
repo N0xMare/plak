@@ -10,18 +10,18 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use http::{HeaderValue, StatusCode};
-use plakous_auth::oauth_orchestrator::{
+use plakous_providers::auth::oauth_orchestrator::{
     BuildRequestFailure, ClaimedRefreshHooks, pull_claimed_body, run_claimed_refresh,
 };
-use plakous_auth::oauth_workflow::{
+use plakous_providers::auth::oauth_workflow::{
     BearerChallenge, MAX_RESOURCE_OAUTH_RESPONSE_BYTES, oauth_error_code,
     parse_resource_token_response, resource_refresh_form, union_scopes,
 };
-use plakous_auth::{
+use plakous_providers::auth::{
     ClaimedHttpError, ClaimedHttpResponse, CredentialFence, CredentialGeneration, CredentialRecord,
     CredentialStatus, PrivateCredentialStore, PrivateStoreError, RefreshClaim,
 };
-use plakous_http::{ExchangeControl, SensitiveBytes, sensitive_header_value};
+use plakous_providers::transport::{ExchangeControl, SensitiveBytes, sensitive_header_value};
 use plakous_tools::McpServerName;
 use zeroize::Zeroize as _;
 
@@ -166,7 +166,7 @@ impl OAuthSession {
         if [stored.as_deref(), challenged]
             .into_iter()
             .flatten()
-            .any(|scope| !plakous_auth::oauth_workflow::valid_scope_list(scope))
+            .any(|scope| !plakous_providers::auth::oauth_workflow::valid_scope_list(scope))
         {
             return self.refusal("needs additional scope", None);
         }
@@ -249,7 +249,7 @@ impl OAuthSession {
         let scopes = scope
             .filter(|s| {
                 s.len() <= super::login::MAX_SCOPE_BYTES
-                    && plakous_auth::oauth_workflow::valid_scope_list(s)
+                    && plakous_providers::auth::oauth_workflow::valid_scope_list(s)
             })
             .map_or_default(|s| s.split_ascii_whitespace().map(str::to_owned).collect());
         AuthorizationFailure {
@@ -379,7 +379,10 @@ impl ClaimedRefreshHooks for RefreshHooks<'_> {
     fn build_refresh_request(
         &mut self,
         claim: &RefreshClaim,
-    ) -> Result<(Self::Prepared, plakous_http::Request), BuildRequestFailure<Self::Error>> {
+    ) -> Result<
+        (Self::Prepared, plakous_providers::transport::Request),
+        BuildRequestFailure<Self::Error>,
+    > {
         let stored = StoredLogin::decode(claim.payload().expose_secret(), &claim.fence())
             .map_err(BuildRequestFailure::LeaveQuarantined)?;
         let secret =

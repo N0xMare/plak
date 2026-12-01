@@ -1,4 +1,4 @@
-//! The streamable HTTP transport over `plakous-http`.
+//! The streamable HTTP transport over the shared HTTP transport.
 //!
 //! One TLS, redirect and proxy policy serves providers and MCP alike: HTTPS
 //! origins, or plain HTTP to a loopback literal, never a redirect and never a
@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use http::header::{AUTHORIZATION, WWW_AUTHENTICATE};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
-use plakous_auth::oauth_workflow::parse_bearer_challenge;
-use plakous_http::{
+use plakous_providers::auth::oauth_workflow::parse_bearer_challenge;
+use plakous_providers::transport::{
     Bytes, CancellationToken, Client, ErrorKind, ExchangeControl, Failure, Limits, Origin, Request,
     SensitiveBytes, sensitive_header_value,
 };
@@ -218,7 +218,7 @@ impl McpHttpEndpoint {
 
     /// The canonical server URI an OAuth login binds to.
     pub(crate) fn canonical_resource(&self) -> Result<String, McpError> {
-        plakous_auth::oauth_workflow::canonical_resource_uri(&self.url)
+        plakous_providers::auth::oauth_workflow::canonical_resource_uri(&self.url)
             .map_err(|_| definition("url is not a valid oauth resource"))
     }
 
@@ -413,7 +413,7 @@ pub(crate) enum McpHttpError {
     /// The server answered with a status the transport does not accept.
     Status(StatusCode),
     /// A server-sent event broke the framing or its size bound.
-    Sse(plakous_http::SseError),
+    Sse(plakous_providers::transport::SseError),
     SessionExpired,
     StreamEnded,
     /// The OAuth credentials were missing or refused; the text names the
@@ -472,7 +472,10 @@ impl PlakousStreamableClient {
         .map_err(|_| McpHttpError::Request)
     }
 
-    async fn execute(&self, request: Request) -> HttpResult<plakous_http::Response> {
+    async fn execute(
+        &self,
+        request: Request,
+    ) -> HttpResult<plakous_providers::transport::Response> {
         // The exchange deadline bounds the response head; each body pull is
         // bounded by the client's idle limit and the caller's deadline.
         let control = ExchangeControl::streaming(
@@ -508,9 +511,9 @@ impl PlakousStreamableClient {
     /// Nothing is re-sent. Any other response passes through.
     async fn oauth_refusal(
         &self,
-        response: plakous_http::Response,
+        response: plakous_providers::transport::Response,
         bearer: Option<&Bearer>,
-    ) -> HttpResult<plakous_http::Response> {
+    ) -> HttpResult<plakous_providers::transport::Response> {
         let status = response.status();
         let (Some(session), Some(bearer)) = (&self.inner.oauth, bearer) else {
             return Ok(response);

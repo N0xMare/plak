@@ -126,9 +126,9 @@ async fn turn_scoped_grok_47_context_status_uses_the_native_compaction_trigger()
 
 #[tokio::test]
 async fn a_path_bound_supergrok_binding_revalidates_through_gateway_v1() -> TestResult {
-    use plakous_auth::custody::gateway::GatewayCustodian;
-    use plakous_http::relay::RelayClient;
     use plakous_model::{Digest, DigestDomain, sha256_hex};
+    use plakous_providers::auth::custody::gateway::GatewayCustodian;
+    use plakous_providers::transport::relay::RelayClient;
 
     let root = tempfile::tempdir()?;
     let paths = SubscriptionPaths::from_xdg_state_home(root.path())?;
@@ -175,7 +175,7 @@ async fn a_path_bound_supergrok_binding_revalidates_through_gateway_v1() -> Test
         Some(SUPERGROK_CREDENTIAL_HEADERS)
     }));
     let host = subscriptions.with_custody(&crate::custody::Custody::gateway(
-        plakous_http::RouteTransport::relayed(relay),
+        plakous_providers::transport::RouteTransport::relayed(relay),
         legacy,
     ));
     let reopened = host
@@ -227,8 +227,11 @@ async fn a_supergrok_session_reopens_through_a_gateway_with_an_equal_binding_and
     // every client dials the fixture, exactly as the gateway's upstream does.
     let mut direct = at_review(&paths, NativeProvider::Xai)?;
     direct.xai_test_transport = Some(
-        plakous_http::Client::new_http1(plakous_http::Limits::default())?.with_test_dial_override(
-            plakous_http::Origin::parse(&format!("{SUPERGROK}/"))?,
+        plakous_providers::transport::Client::new_http1(
+            plakous_providers::transport::Limits::default(),
+        )?
+        .with_test_dial_override(
+            plakous_providers::transport::Origin::parse(&format!("{SUPERGROK}/"))?,
             upstream.origin.clone(),
             upstream.client.clone(),
         ),
@@ -313,8 +316,11 @@ async fn a_named_supergrok_session_reopens_through_a_gateway_with_its_scoped_aut
 
     let mut direct = at_review(&paths, provider)?.for_named_account(provider, "work")?;
     direct.xai_test_transport = Some(
-        plakous_http::Client::new_http1(plakous_http::Limits::default())?.with_test_dial_override(
-            plakous_http::Origin::parse(&format!("{SUPERGROK}/"))?,
+        plakous_providers::transport::Client::new_http1(
+            plakous_providers::transport::Limits::default(),
+        )?
+        .with_test_dial_override(
+            plakous_providers::transport::Origin::parse(&format!("{SUPERGROK}/"))?,
             upstream.origin.clone(),
             upstream.client.clone(),
         ),

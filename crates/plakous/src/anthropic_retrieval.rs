@@ -4,7 +4,7 @@
 use crate::retrieval_outcome::{error_of, outcome};
 use std::sync::Arc;
 
-use plakous_anthropic::{AnthropicRetrieval, MessagesRetrievalQuery};
+use plakous_providers::anthropic::{AnthropicRetrieval, MessagesRetrievalQuery};
 use plakous_tools::{
     OperationContext, RetrievalError, RetrievalErrorKind, RetrievalFuture, RetrievalKind,
     RetrievalPort, RetrievalRequest,
@@ -68,7 +68,7 @@ fn query(request: RetrievalRequest) -> Result<MessagesRetrievalQuery, RetrievalE
 #[cfg(test)]
 mod tests {
     use super::*;
-    use plakous_anthropic::{MessagesRetrievalError, MessagesRetrievalErrorKind};
+    use plakous_providers::anthropic::{MessagesRetrievalError, MessagesRetrievalErrorKind};
 
     #[test]
     fn requests_and_errors_map_onto_the_side_request() {

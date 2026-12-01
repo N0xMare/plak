@@ -17,16 +17,16 @@ async fn read_only_ready_recheck_precedes_a_fresh_exact_fenced_cache() -> TestRe
     let root = tempfile::tempdir()?;
     let paths = SubscriptionPaths::from_xdg_state_home(root.path())?;
     seed(&paths, now()?)?;
-    let store = plakous_auth::PrivateCredentialStore::open_slot(
+    let store = plakous_providers::auth::PrivateCredentialStore::open_slot(
         paths
             .state_root
             .join("plak/subscriptions/codex/credential.json"),
-        plakous_auth::SubscriptionIntegrationProfileId::new(
-            plakous_openai::OPENAI_CODEX_COMPATIBILITY_PROFILE_ID,
+        plakous_providers::auth::SubscriptionIntegrationProfileId::new(
+            plakous_providers::openai::OPENAI_CODEX_COMPATIBILITY_PROFILE_ID,
         )?,
-        plakous_auth::CredentialSlotId::new("primary")?,
+        plakous_providers::auth::CredentialSlotId::new("primary")?,
     )?;
-    store.logout(plakous_auth::CredentialGeneration::new(1)?)?;
+    store.logout(plakous_providers::auth::CredentialGeneration::new(1)?)?;
     let subscriptions = NativeSubscriptions::new(paths.clone());
     let provider = NativeProvider::Codex;
     let revision = subscriptions.usage_snapshot(provider).await?;

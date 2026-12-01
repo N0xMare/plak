@@ -10,12 +10,12 @@ mod content;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use plakous_http::{
-    AddressPolicy, Bytes, Client, ErrorKind, ExchangeControl, Failure, HeaderMap, HeaderName,
-    HeaderValue, Limits, Method, Origin, Request, Response, StatusCode,
-};
 use plakous_model::{
     ToolConcurrency, ToolDefinition, ToolEffect, ToolInputContract, ToolName, ToolOutputContract,
+};
+use plakous_providers::transport::{
+    AddressPolicy, Bytes, Client, ErrorKind, ExchangeControl, Failure, HeaderMap, HeaderName,
+    HeaderValue, Limits, Method, Origin, Request, Response, StatusCode,
 };
 use plakous_tools::{
     CodingPresentation, MenuEntry, PassthroughPack, PromptPin, RegisteredToolId, ToolContext,

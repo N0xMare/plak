@@ -19,8 +19,7 @@ class = "published-internal"
 [dependencies]
 base64 = { workspace = true, optional = true }
 http = { workspace = true, optional = true }
-plakous-auth = { workspace = true, features = ["http-refresh"], optional = true }
-plakous-http = { workspace = true, optional = true }
+plakous-providers = { workspace = true, optional = true }
 plakous-model.workspace = true
 plakous-tools.workspace = true
 serde = { workspace = true, features = ["derive"] }
@@ -33,8 +32,7 @@ zeroize = { workspace = true, optional = true }
 [features]
 default = ["client"]
 client = [
-    "dep:base64", "dep:http", "dep:plakous-auth",
-    "dep:plakous-http", "dep:tokio",
+    "dep:base64", "dep:http", "dep:plakous-providers", "plakous-providers/auth-refresh", "dep:tokio",
     "dep:tracing", "dep:url", "dep:zeroize", "serde_json/raw_value",
 ]
 

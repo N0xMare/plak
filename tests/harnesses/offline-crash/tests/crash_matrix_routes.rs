@@ -68,13 +68,6 @@ use plakous::sessions::{
     SessionLocator, SessionOperationId, SessionRecoveryAction, SessionRecoveryPhase,
     SessionRuntimeBinding, SessionWorkflowUnavailable,
 };
-use plakous_chat_completions::{
-    ChatOutputLimitField, ChatReasoningReplay, ChatRequestPolicy, ReasoningAliasPolicy,
-    lower_request as lower_chat_request,
-};
-use plakous_messages::{
-    MessagesRequestPolicy, ToolOwnership, lower_request as lower_messages_request,
-};
 use plakous_offline_crash_harness::evidence::{EvidenceKind, EvidenceRecord, read_evidence};
 use plakous_offline_crash_harness::protocol::CrashBoundary;
 use plakous_offline_crash_harness::script::ScriptPlan;
@@ -82,7 +75,14 @@ use plakous_offline_crash_harness::{
     BoundaryController, scripted_code_mode_runtime_binding, scripted_pi_runtime_binding,
     scripted_runtime_binding_with_cursor,
 };
-use plakous_responses::{
+use plakous_providers::families::chat_completions::{
+    ChatOutputLimitField, ChatReasoningReplay, ChatRequestPolicy, ReasoningAliasPolicy,
+    lower_request as lower_chat_request,
+};
+use plakous_providers::families::messages::{
+    MessagesRequestPolicy, ToolOwnership, lower_request as lower_messages_request,
+};
+use plakous_providers::families::responses::{
     ResponsesRequestConfig, ResponsesRequestPolicy, ResponsesStoragePolicy, lower_responses_request,
 };
 use serde::{Deserialize, Serialize};
@@ -1569,20 +1569,22 @@ fn lower_on(wire: Wire, items: &[ConversationItem]) -> TestResult<Vec<u8>> {
     let account = Digest::sha256(DigestDomain::ModelBinding, 1, &[b"crash-matrix-routes"])?;
     match wire {
         Wire::Messages => {
-            let policy = MessagesRequestPolicy::new(plakous_messages::MessagesRequestPolicyInput {
-                protocol: protocol_id,
-                requested_model: model_id.clone(),
-                expected_reported_model: Some(model_id),
-                descriptor_binding: plan.binding_digest(),
-                semantic_descriptor_binding: descriptor.semantic_binding_digest()?,
-                account_binding: account,
-                selected_provider_configuration: selected,
-                effective_provider_configuration: effective,
-                maximum_output_tokens: 8_192,
-                minimum_thinking_budget: None,
-                api_version: "2023-06-01".into(),
-                beta_header: String::new(),
-            });
+            let policy = MessagesRequestPolicy::new(
+                plakous_providers::families::messages::MessagesRequestPolicyInput {
+                    protocol: protocol_id,
+                    requested_model: model_id.clone(),
+                    expected_reported_model: Some(model_id),
+                    descriptor_binding: plan.binding_digest(),
+                    semantic_descriptor_binding: descriptor.semantic_binding_digest()?,
+                    account_binding: account,
+                    selected_provider_configuration: selected,
+                    effective_provider_configuration: effective,
+                    maximum_output_tokens: 8_192,
+                    minimum_thinking_budget: None,
+                    api_version: "2023-06-01".into(),
+                    beta_header: String::new(),
+                },
+            );
             Ok(
                 lower_messages_request(&plan, &policy, ToolOwnership::default())?
                     .body()

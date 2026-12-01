@@ -366,11 +366,11 @@ async fn discover_admission_evidence(
     use std::sync::Arc;
 
     use plakous::openrouter::ApiKey;
-    use plakous_http::{Client, Limits, TlsConfigIdentity};
-    use plakous_openrouter::{
+    use plakous_providers::openrouter::{
         OpenRouterChatDiscoveryConfig, OpenRouterChatRoute, OpenRouterOrigin,
         OpenRouterRetentionPolicy,
     };
+    use plakous_providers::transport::{Client, Limits, TlsConfigIdentity};
     use rcgen::{CertifiedKey, generate_simple_self_signed};
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
     use rustls::{ClientConfig, RootCertStore, ServerConfig};
@@ -1651,8 +1651,8 @@ async fn pi_hub_local_route_evidence(
     default_enabled_reasoning: bool,
     drift: Option<CatalogDrift>,
 ) -> (
-    plakous_openrouter::OpenRouterChatRoute,
-    plakous_http::Client,
+    plakous_providers::openrouter::OpenRouterChatRoute,
+    plakous_providers::transport::Client,
     OpenRouterChatModelEvidence,
     tokio::task::JoinHandle<Vec<String>>,
 ) {
@@ -1660,11 +1660,11 @@ async fn pi_hub_local_route_evidence(
     use std::sync::Arc;
 
     use plakous::openrouter::ApiKey;
-    use plakous_http::{Client, Limits, TlsConfigIdentity};
-    use plakous_openrouter::{
+    use plakous_providers::openrouter::{
         OpenRouterChatDiscoveryConfig, OpenRouterChatRoute, OpenRouterOrigin,
         OpenRouterRetentionPolicy,
     };
+    use plakous_providers::transport::{Client, Limits, TlsConfigIdentity};
     use rcgen::{CertifiedKey, generate_simple_self_signed};
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
     use rustls::{ClientConfig, RootCertStore, ServerConfig};
@@ -1838,7 +1838,7 @@ async fn pi_hub_local_route_evidence(
 }
 
 fn pi_hub_context_contract(
-    route: &plakous_openrouter::OpenRouterChatRoute,
+    route: &plakous_providers::openrouter::OpenRouterChatRoute,
     reported_context_window: u64,
     maximum_projected_input: u64,
 ) -> plakous_model::ContextContract {
@@ -2002,7 +2002,7 @@ async fn pi_hub_local(
             };
         let contract = pi_hub_context_contract(&route, evidence.context_length(), max_input);
         let configured =
-            plakous_openrouter::OpenRouterChatLanguageModel::configured_gateway_managed_behavior(
+            plakous_providers::openrouter::OpenRouterChatLanguageModel::configured_gateway_managed_behavior(
                 route.clone(),
                 evidence.clone(),
                 contract,
@@ -2033,7 +2033,7 @@ async fn pi_hub_local(
             .discover_chat_model(
                 &client,
                 "vendor/admission-test",
-                plakous_openrouter::OpenRouterChatDiscoveryConfig::default(),
+                plakous_providers::openrouter::OpenRouterChatDiscoveryConfig::default(),
             )
             .await
             .expect("rediscovery")

@@ -7,8 +7,8 @@ type TestResult<T = ()> = Result<T, Box<dyn Error + Send + Sync>>;
 pub(in crate::subscriptions) const MODEL: &str = "gpt-5.6-luna";
 
 pub(in crate::subscriptions) struct CatalogFixture {
-    pub(in crate::subscriptions) client: plakous_http::Client,
-    pub(in crate::subscriptions) origin: plakous_openai::EndpointOrigin,
+    pub(in crate::subscriptions) client: plakous_providers::transport::Client,
+    pub(in crate::subscriptions) origin: plakous_providers::openai::EndpointOrigin,
     pub(in crate::subscriptions) gets: Arc<AtomicUsize>,
     pub(in crate::subscriptions) server: tokio::task::JoinHandle<TestResult>,
 }
@@ -44,15 +44,18 @@ async fn scripted_server(statuses: Vec<u16>, path: ReadPath) -> TestResult<Catal
         .with_safe_default_protocol_versions()?
         .with_root_certificates(roots)
         .with_no_client_auth();
-    let identity = plakous_http::TlsConfigIdentity::from_parts(1, &[certificate.as_ref()])?;
-    let client = plakous_http::Client::with_tls_config_and_identity(
-        plakous_http::Limits::default(),
+    let identity =
+        plakous_providers::transport::TlsConfigIdentity::from_parts(1, &[certificate.as_ref()])?;
+    let client = plakous_providers::transport::Client::with_tls_config_and_identity(
+        plakous_providers::transport::Limits::default(),
         tls,
         identity,
     )?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let origin =
-        plakous_openai::EndpointOrigin::parse(&format!("https://{}/", listener.local_addr()?))?;
+    let origin = plakous_providers::openai::EndpointOrigin::parse(&format!(
+        "https://{}/",
+        listener.local_addr()?
+    ))?;
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server));
     let gets = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&gets);
@@ -104,10 +107,10 @@ pub(in crate::subscriptions) fn seed(paths: &SubscriptionPaths, now: u64) -> Tes
         NativeSubscriptions::notice(NativeProvider::Codex).unwrap(),
         now,
     )?;
-    let profile = plakous_auth::SubscriptionIntegrationProfileId::new(
-        plakous_openai::OPENAI_CODEX_COMPATIBILITY_PROFILE_ID,
+    let profile = plakous_providers::auth::SubscriptionIntegrationProfileId::new(
+        plakous_providers::openai::OPENAI_CODEX_COMPATIBILITY_PROFILE_ID,
     )?;
-    let store = plakous_auth::PrivateCredentialStore::open_slot(
+    let store = plakous_providers::auth::PrivateCredentialStore::open_slot(
         paths.provider_record(NativeProvider::Codex),
         profile.clone(),
         slot_of(paths)?,
@@ -119,12 +122,12 @@ pub(in crate::subscriptions) fn seed(paths: &SubscriptionPaths, now: u64) -> Tes
         "access_expires_at": now + 3600,
         "selection_epoch": "seeded-login-selection-epoch-0123456789abcd"
     }))?;
-    store.initialize_selected(&plakous_auth::CredentialRecord::new(
+    store.initialize_selected(&plakous_providers::auth::CredentialRecord::new(
         profile,
-        plakous_auth::AccountBinding::new("fixture-account")?,
-        plakous_auth::CredentialGeneration::new(1)?,
-        plakous_auth::CredentialStatus::Ready,
-        plakous_auth::SecretBytes::new(payload),
+        plakous_providers::auth::AccountBinding::new("fixture-account")?,
+        plakous_providers::auth::CredentialGeneration::new(1)?,
+        plakous_providers::auth::CredentialStatus::Ready,
+        plakous_providers::auth::SecretBytes::new(payload),
     )?)?;
     let consent = load_acceptance_exact(
         paths,
@@ -162,22 +165,22 @@ pub(in crate::subscriptions) fn named_account(
 }
 
 /// The credential slot id of `paths`: the primary slot, or a named one's.
-fn slot_of(paths: &SubscriptionPaths) -> TestResult<plakous_auth::CredentialSlotId> {
+fn slot_of(paths: &SubscriptionPaths) -> TestResult<plakous_providers::auth::CredentialSlotId> {
     let token = paths.named.as_ref().map_or_else(
         || PRIMARY_SLOT.to_owned(),
         |slot| format!("named-{}", slot.name),
     );
-    Ok(plakous_auth::CredentialSlotId::new(token)?)
+    Ok(plakous_providers::auth::CredentialSlotId::new(token)?)
 }
 
 /// The seeded Codex login's store, as another holder opens it.
 pub(in crate::subscriptions) fn codex_store(
     paths: &SubscriptionPaths,
-) -> TestResult<plakous_auth::PrivateCredentialStore> {
-    Ok(plakous_auth::PrivateCredentialStore::open_slot(
+) -> TestResult<plakous_providers::auth::PrivateCredentialStore> {
+    Ok(plakous_providers::auth::PrivateCredentialStore::open_slot(
         paths.provider_record(NativeProvider::Codex),
-        plakous_auth::SubscriptionIntegrationProfileId::new(
-            plakous_openai::OPENAI_CODEX_COMPATIBILITY_PROFILE_ID,
+        plakous_providers::auth::SubscriptionIntegrationProfileId::new(
+            plakous_providers::openai::OPENAI_CODEX_COMPATIBILITY_PROFILE_ID,
         )?,
         slot_of(paths)?,
     )?)
@@ -192,8 +195,9 @@ pub(in crate::subscriptions) fn seed_grok(paths: &SubscriptionPaths, subject: &s
     let now = notice.reviewed_at() + 60;
     paths.prepare()?;
     store_acceptance(paths, notice, now)?;
-    let profile = plakous_auth::SubscriptionIntegrationProfileId::new(notice.profile_id())?;
-    let store = plakous_auth::PrivateCredentialStore::open_slot(
+    let profile =
+        plakous_providers::auth::SubscriptionIntegrationProfileId::new(notice.profile_id())?;
+    let store = plakous_providers::auth::PrivateCredentialStore::open_slot(
         paths.provider_record(provider),
         profile.clone(),
         slot_of(paths)?,
@@ -207,14 +211,14 @@ pub(in crate::subscriptions) fn seed_grok(paths: &SubscriptionPaths, subject: &s
         "access_token": "opaque-seeded-grok-access",
         "refresh_token": "opaque-seeded-grok-refresh",
         "expires_at": 4_000_000_000_u64,
-        "selection_epoch": plakous_auth::generate_login_selection_epoch()?,
+        "selection_epoch": plakous_providers::auth::generate_login_selection_epoch()?,
     }))?;
-    store.initialize_selected(&plakous_auth::CredentialRecord::new(
+    store.initialize_selected(&plakous_providers::auth::CredentialRecord::new(
         profile,
-        plakous_auth::AccountBinding::new(subject)?,
-        plakous_auth::CredentialGeneration::new(1)?,
-        plakous_auth::CredentialStatus::Ready,
-        plakous_auth::SecretBytes::new(payload),
+        plakous_providers::auth::AccountBinding::new(subject)?,
+        plakous_providers::auth::CredentialGeneration::new(1)?,
+        plakous_providers::auth::CredentialStatus::Ready,
+        plakous_providers::auth::SecretBytes::new(payload),
     )?)?;
     let consent = load_acceptance_exact(paths, notice, now)?;
     let operation = arm_login_recovery(paths, provider, &consent.generation)?;
@@ -234,14 +238,17 @@ pub(in crate::subscriptions) fn grok_selection(
             parallel_tools: ParallelToolDisposition::Disabled,
             output_bound: OutputBoundDisposition::Enforced(
                 std::num::NonZeroU32::new(
-                    plakous_xai::grok_max_output_tokens(model).ok_or("grok output ceiling")?,
+                    plakous_providers::xai::grok_max_output_tokens(model)
+                        .ok_or("grok output ceiling")?,
                 )
                 .ok_or("grok output ceiling")?,
             ),
             retention: RetentionDisposition::RouteContract {
-                profile: ModelAdapterProfileId::new(plakous_xai::XAI_GROK_COMPATIBILITY_PROFILE)?,
+                profile: ModelAdapterProfileId::new(
+                    plakous_providers::xai::XAI_GROK_COMPATIBILITY_PROFILE,
+                )?,
                 revision: ProviderProfileRevisionId::new(
-                    plakous_xai::XAI_RESPONSES_ADAPTER_REVISION,
+                    plakous_providers::xai::XAI_RESPONSES_ADAPTER_REVISION,
                 )?,
             },
             ..selection()?.behavior().clone()
@@ -266,8 +273,9 @@ pub(in crate::subscriptions) fn seed_claude(
     let now = notice.reviewed_at() + 60;
     paths.prepare()?;
     store_acceptance(paths, notice, now)?;
-    let profile = plakous_auth::SubscriptionIntegrationProfileId::new(notice.profile_id())?;
-    let store = plakous_auth::PrivateCredentialStore::open_slot(
+    let profile =
+        plakous_providers::auth::SubscriptionIntegrationProfileId::new(notice.profile_id())?;
+    let store = plakous_providers::auth::PrivateCredentialStore::open_slot(
         paths.provider_record(provider),
         profile.clone(),
         slot_of(paths)?,
@@ -296,12 +304,12 @@ pub(in crate::subscriptions) fn seed_claude(
         "expires_at": 4_000_000_000_u64,
         "grant_binding": grant,
     }))?;
-    store.initialize_selected(&plakous_auth::CredentialRecord::new(
+    store.initialize_selected(&plakous_providers::auth::CredentialRecord::new(
         profile,
-        plakous_auth::AccountBinding::new(grant)?,
-        plakous_auth::CredentialGeneration::new(1)?,
-        plakous_auth::CredentialStatus::Ready,
-        plakous_auth::SecretBytes::new(payload),
+        plakous_providers::auth::AccountBinding::new(grant)?,
+        plakous_providers::auth::CredentialGeneration::new(1)?,
+        plakous_providers::auth::CredentialStatus::Ready,
+        plakous_providers::auth::SecretBytes::new(payload),
     )?)?;
     let consent = load_acceptance_exact(paths, notice, now)?;
     let operation = arm_login_recovery(paths, provider, &consent.generation)?;
@@ -319,7 +327,7 @@ pub(in crate::subscriptions) fn claude_generation(paths: &SubscriptionPaths) -> 
 #[cfg(feature = "claude")]
 pub(in crate::subscriptions) fn claude_stored(
     paths: &SubscriptionPaths,
-) -> TestResult<(u64, plakous_auth::CredentialStatus)> {
+) -> TestResult<(u64, plakous_providers::auth::CredentialStatus)> {
     let fence = claude_store(paths)?.load()?.ok_or("no Claude record")?;
     Ok((fence.generation().get(), fence.status()))
 }
@@ -327,11 +335,11 @@ pub(in crate::subscriptions) fn claude_stored(
 #[cfg(feature = "claude")]
 pub(in crate::subscriptions) fn claude_store(
     paths: &SubscriptionPaths,
-) -> TestResult<plakous_auth::PrivateCredentialStore> {
+) -> TestResult<plakous_providers::auth::PrivateCredentialStore> {
     let provider = NativeProvider::Claude;
-    Ok(plakous_auth::PrivateCredentialStore::open_slot(
+    Ok(plakous_providers::auth::PrivateCredentialStore::open_slot(
         paths.provider_record(provider),
-        plakous_auth::SubscriptionIntegrationProfileId::new(
+        plakous_providers::auth::SubscriptionIntegrationProfileId::new(
             NativeSubscriptions::notice(provider).unwrap().profile_id(),
         )?,
         slot_of(paths)?,
@@ -343,8 +351,8 @@ pub(in crate::subscriptions) fn claude_store(
 #[cfg(feature = "claude")]
 pub(in crate::subscriptions) fn restore_claude_fixture(
     paths: &SubscriptionPaths,
-    revoked: &plakous_auth::CredentialFence,
-    payload: plakous_auth::SecretBytes,
+    revoked: &plakous_providers::auth::CredentialFence,
+    payload: plakous_providers::auth::SecretBytes,
 ) -> TestResult {
     let provider = NativeProvider::Claude;
     let notice = NativeSubscriptions::notice(provider)?;
@@ -353,11 +361,11 @@ pub(in crate::subscriptions) fn restore_claude_fixture(
     let operation = arm_login_recovery(paths, provider, &consent.generation)?;
     claude_store(paths)?.replace_selected_login(
         revoked,
-        plakous_auth::CredentialRecord::new(
+        plakous_providers::auth::CredentialRecord::new(
             revoked.profile_id().clone(),
             revoked.account_binding().clone(),
             generation,
-            plakous_auth::CredentialStatus::Ready,
+            plakous_providers::auth::CredentialStatus::Ready,
             payload,
         )?,
     )?;
@@ -383,8 +391,10 @@ pub(in crate::subscriptions) fn claude_selection(
             reasoning_summary: ReasoningSummaryDisposition::Omit,
             reasoning_include: ReasoningIncludeDisposition::Omit,
             output_bound: OutputBoundDisposition::Enforced(
-                std::num::NonZeroU32::new(plakous_anthropic::claude_max_output_tokens(model))
-                    .ok_or("claude output ceiling")?,
+                std::num::NonZeroU32::new(plakous_providers::anthropic::claude_max_output_tokens(
+                    model,
+                ))
+                .ok_or("claude output ceiling")?,
             ),
             storage: ProviderStorageDisposition::OmittedRouteContract,
             cache: CachePolicy::Enabled {
@@ -416,10 +426,10 @@ pub(in crate::subscriptions) fn selection() -> TestResult<SelectedProviderConfig
             storage: ProviderStorageDisposition::DisabledOnWire,
             retention: RetentionDisposition::RouteContract {
                 profile: ModelAdapterProfileId::new(
-                    plakous_openai::OPENAI_CODEX_COMPATIBILITY_PROFILE_ID,
+                    plakous_providers::openai::OPENAI_CODEX_COMPATIBILITY_PROFILE_ID,
                 )?,
                 revision: ProviderProfileRevisionId::new(
-                    plakous_openai::OPENAI_RESPONSES_ADAPTER_REVISION,
+                    plakous_providers::openai::OPENAI_RESPONSES_ADAPTER_REVISION,
                 )?,
             },
             response_state: ResponseStateDisposition::Stateless,

@@ -17,7 +17,7 @@ use super::{
 };
 use http::header::{ACCEPT, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
-use plakous_http::{
+use plakous_providers::transport::{
     Bytes, Response, ResponseBody, SensitiveBytes, SseDecoder, SseLimits, sensitive_header_value,
 };
 
@@ -691,7 +691,7 @@ impl<'a> SseInput<'a> {
     fn push_until(
         &mut self,
         chunk: &[u8],
-        mut event: impl FnMut(plakous_http::SseMessage) -> bool,
+        mut event: impl FnMut(plakous_providers::transport::SseMessage) -> bool,
     ) -> Result<(), Error> {
         // Small windows keep a burst of short events from reserving space
         // for the whole HTTP chunk. A physical line may transfer into the

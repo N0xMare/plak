@@ -4,17 +4,17 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use plakous_auth::api_key::{
+use plakous_providers::auth::api_key::{
     ApiKey, ApiKeyError, ApiKeyFuture, ApiKeyGenerationGrant, ApiKeyRequest, ApiKeySource,
     CredentialGenerationFingerprint, CredentialProviderTag, KEY_BINDING_IDENTITY,
     reported_key_binding,
 };
-use plakous_auth::custody::gateway::GatewayCustodian;
-use plakous_auth::custody::{
+use plakous_providers::auth::custody::gateway::GatewayCustodian;
+use plakous_providers::auth::custody::{
     CredentialCustodian, CredentialField, CustodyError, CustodySlot, CustodyStatus, ExpectedFence,
     KeyHeaderForm,
 };
-use plakous_http::{RouteTransport, SensitiveBytes};
+use plakous_providers::transport::{RouteTransport, SensitiveBytes};
 
 use super::{GatewayEndpoint, RelayClient};
 
@@ -39,12 +39,12 @@ impl GatewayCustody {
     /// `*_CREDENTIAL_HEADERS` tables, keyed by the product's kinds).
     ///
     /// # Errors
-    /// Returns [`plakous_http::ConfigError`] when the key is not a header value.
+    /// Returns [`plakous_providers::transport::ConfigError`] when the key is not a header value.
     pub fn connect(
         endpoint: GatewayEndpoint,
         caller_key: Option<SensitiveBytes>,
         credential_headers: fn(&str) -> Option<&'static [&'static str]>,
-    ) -> Result<Self, plakous_http::ConfigError> {
+    ) -> Result<Self, plakous_providers::transport::ConfigError> {
         let relay = Arc::new(RelayClient::new(endpoint, caller_key)?);
         let custodian = Arc::new(
             GatewayCustodian::new(Arc::clone(&relay), credential_headers)
@@ -115,7 +115,7 @@ struct KeyGeneration {
 /// Its generation is the fingerprint the gateway reports, so a route admits
 /// exactly the generation a local source of the same key would; its key
 /// binding is the digest the gateway reports
-/// ([`plakous_auth::api_key::KEY_BINDING_IDENTITY`]); its field is a
+/// ([`plakous_providers::auth::api_key::KEY_BINDING_IDENTITY`]); its field is a
 /// custodied placeholder the gateway fills at that header's position.
 /// [`ApiKeySource::prepare`] fetches the gateway's facts once per physical
 /// attempt; the synchronous reads use those facts and the gateway checks

@@ -47,7 +47,7 @@
     feature = "xai"
 ))]
 pub mod exchange_observation {
-    pub use plakous_http::{
+    pub use plakous_providers::transport::{
         ConnectionUse, ExchangeObservation, ExchangeObserver, ExchangeTerminal,
     };
 }
@@ -512,10 +512,12 @@ pub mod subscriptions;
 #[cfg(feature = "anthropic")]
 pub mod anthropic {
     pub use crate::anthropic_retrieval::AnthropicRetrievalPort;
-    pub use plakous_anthropic::ANTHROPIC_PLATFORM_ADMISSION_REVIEW_DUE_AT_UNIX_SECONDS;
-    pub use plakous_anthropic::AnthropicRetrieval;
-    pub use plakous_anthropic::{ANTHROPIC_API_HOSTED_RETRIEVAL, CLAUDE_OAUTH_HOSTED_RETRIEVAL};
-    pub use plakous_anthropic::{
+    pub use plakous_providers::anthropic::ANTHROPIC_PLATFORM_ADMISSION_REVIEW_DUE_AT_UNIX_SECONDS;
+    pub use plakous_providers::anthropic::AnthropicRetrieval;
+    pub use plakous_providers::anthropic::{
+        ANTHROPIC_API_HOSTED_RETRIEVAL, CLAUDE_OAUTH_HOSTED_RETRIEVAL,
+    };
+    pub use plakous_providers::anthropic::{
         ANTHROPIC_API_VERSION, ANTHROPIC_MESSAGES_PATH, ANTHROPIC_PLATFORM_ORIGIN,
         AnthropicApiKeyRequest, AnthropicApiModel, AnthropicApiModelStatus, AnthropicBetaFeature,
         AnthropicError, AnthropicErrorKind, AnthropicErrorPhase, AnthropicKeySource,
@@ -542,8 +544,8 @@ pub mod anthropic {
 pub mod auth {
     #[cfg(unix)]
     #[doc(hidden)]
-    pub use plakous_auth::private_temps;
-    pub use plakous_auth::{
+    pub use plakous_providers::auth::private_temps;
+    pub use plakous_providers::auth::{
         AccountBinding, AuthSingleFlight, CallbackBinding, CredentialFence, CredentialGeneration,
         CredentialRecord, CredentialSlotId, CredentialStatus, ExposeSecret,
         OfflineCredentialLifecycle, PkceS256, PrivateCredentialStore, SecretBytes, SecretString,
@@ -632,7 +634,7 @@ pub mod auth {
     feature = "xai"
 ))]
 pub mod api_key {
-    pub use plakous_auth::api_key::{
+    pub use plakous_providers::auth::api_key::{
         ApiKey, ApiKeyAuthorityToken, ApiKeyError, ApiKeyGenerationGrant, ApiKeyRequest,
         ApiKeySource, CredentialGenerationFingerprint, CredentialGenerationFingerprintError,
         CredentialProviderTag, StaticApiKeySource,
@@ -793,10 +795,10 @@ pub mod openai {
     pub use crate::responses_retrieval::CodexRetrievalPort;
     #[cfg(not(target_arch = "wasm32"))]
     pub use crate::responses_retrieval::OpenAiRetrievalPort;
-    pub use plakous_openai::OPENAI_PLATFORM_MODEL_MANIFEST_REVIEW_DUE_AT_UNIX_SECONDS;
+    pub use plakous_providers::openai::OPENAI_PLATFORM_MODEL_MANIFEST_REVIEW_DUE_AT_UNIX_SECONDS;
     #[cfg(not(target_arch = "wasm32"))]
-    pub use plakous_openai::list_openai_api_models;
-    pub use plakous_openai::{
+    pub use plakous_providers::openai::list_openai_api_models;
+    pub use plakous_providers::openai::{
         AccessMode as OpenAiAccessMode, ApiKey, AuthError as OpenAiAuthError,
         CodexSubscriptionRouteConfig, ConfigError as OpenAiConfigError, CredentialAuthorityId,
         CredentialReference, EndpointOrigin, ErrorPhase as OpenAiErrorPhase, OPENAI_CHATGPT_ORIGIN,
@@ -807,27 +809,29 @@ pub mod openai {
         StaticOpenAiKeySource, accept_openai_listed_models, openai_api_bundled_listing,
         openai_api_key_fingerprint, openai_api_models, static_openai_api_key_source,
     };
-    pub use plakous_openai::{CODEX_HOSTED_RETRIEVAL, OPENAI_API_HOSTED_RETRIEVAL};
+    pub use plakous_providers::openai::{CODEX_HOSTED_RETRIEVAL, OPENAI_API_HOSTED_RETRIEVAL};
     #[cfg(not(target_arch = "wasm32"))]
-    pub use plakous_openai::{
+    pub use plakous_providers::openai::{
         CODEX_IMAGE_EDITS_PATH, CODEX_IMAGE_GENERATIONS_PATH, CODEX_IMAGE_MODEL,
         OPENAI_IMAGE_MODEL, OpenAiImages,
     };
     #[cfg(target_arch = "wasm32")]
-    pub use plakous_openai::{
+    pub use plakous_providers::openai::{
         OPENAI_RESPONSES_ADAPTER_REVISION, OpenAiPlatformBuildError,
         OpenAiPlatformConfigurationAuthority,
     };
     #[cfg(not(target_arch = "wasm32"))]
-    pub use plakous_openai::{OpenAiRetrieval, lowest_responses_effort};
+    pub use plakous_providers::openai::{OpenAiRetrieval, lowest_responses_effort};
 
     #[cfg(feature = "codex")]
-    pub use plakous_openai::OpenAiLanguageModel;
+    pub use plakous_providers::openai::OpenAiLanguageModel;
 }
 /// Direct Chat Completions for an operator-configured endpoint.
 #[cfg(feature = "openai-compat")]
 pub mod openai_compat {
-    pub use plakous_openai_compat::{ApiKey, BuildError, ChatClient, ChatProfile, Endpoint};
+    pub use plakous_providers::openai_compat::{
+        ApiKey, BuildError, ChatClient, ChatProfile, Endpoint,
+    };
 
     #[cfg(test)]
     mod tests;
@@ -863,22 +867,22 @@ pub mod openai_compat {
 /// ```
 #[cfg(feature = "openrouter")]
 pub mod openrouter {
-    pub use plakous_openrouter::OPENROUTER_CHAT_REVIEW_DUE_AT;
+    pub use plakous_providers::openrouter::OPENROUTER_CHAT_REVIEW_DUE_AT;
     use std::fmt;
     use std::sync::Arc;
 
-    use plakous_http::{Client, Limits};
     use plakous_model::{
         CapacityCertificate, CapacityRule, ConfiguredLanguageModel, ContextContract,
         ContextEvidenceSource, CountCertificateKind, Digest, DigestDomain, EvidenceFreshness,
         IntegrationClass, MeasurementCertificate, ProtocolId, ProviderBehaviorConfiguration,
         RuntimeModelAuthority, SelectedProviderConfiguration, Timestamp,
     };
+    use plakous_providers::transport::{Client, Limits};
 
     pub use crate::openrouter_retrieval::OpenRouterRetrievalPort;
-    pub use plakous_openrouter::OPENROUTER_HOSTED_RETRIEVAL;
-    pub use plakous_openrouter::OpenRouterRetrieval;
-    pub use plakous_openrouter::{
+    pub use plakous_providers::openrouter::OPENROUTER_HOSTED_RETRIEVAL;
+    pub use plakous_providers::openrouter::OpenRouterRetrieval;
+    pub use plakous_providers::openrouter::{
         ApiKey, OPENROUTER_CHAT_PROTOCOL_ID, OPENROUTER_MESSAGES_PROTOCOL_ID,
         OPENROUTER_RESPONSES_PROTOCOL_ID, OpenRouterApiKeySelection, OpenRouterAuthError,
         OpenRouterChatBuildError, OpenRouterChatDiscoveryConfig, OpenRouterChatDiscoveryError,
@@ -896,7 +900,7 @@ pub mod openrouter {
     ///
     /// `Debug` never exposes the credential source or API key.
     pub struct OpenRouterChatClient {
-        route: plakous_openrouter::OpenRouterChatRoute,
+        route: plakous_providers::openrouter::OpenRouterChatRoute,
         client: Client,
     }
 
@@ -952,9 +956,11 @@ pub mod openrouter {
         ) -> Result<Self, OpenRouterChatConnectionError> {
             let route = match retention {
                 Some(policy) => {
-                    plakous_openrouter::OpenRouterChatRoute::new_with_retention(key_source, policy)?
+                    plakous_providers::openrouter::OpenRouterChatRoute::new_with_retention(
+                        key_source, policy,
+                    )?
                 }
-                None => plakous_openrouter::OpenRouterChatRoute::new(key_source)?,
+                None => plakous_providers::openrouter::OpenRouterChatRoute::new(key_source)?,
             };
             // OpenRouter's public gateway is qualified over one explicit
             // HTTP/1.1 transport profile. The request is never replayed as a
@@ -1196,7 +1202,7 @@ pub mod openrouter {
             context_contract: ContextContract,
             selected: SelectedProviderConfiguration,
         ) -> Result<ConfiguredLanguageModel, OpenRouterChatBuildError> {
-            plakous_openrouter::OpenRouterChatLanguageModel::configured_gateway_managed(
+            plakous_providers::openrouter::OpenRouterChatLanguageModel::configured_gateway_managed(
                 self.route.clone(),
                 evidence,
                 context_contract,
@@ -1220,7 +1226,7 @@ pub mod openrouter {
             context_contract: ContextContract,
             behavior: ProviderBehaviorConfiguration,
         ) -> Result<ConfiguredLanguageModel, OpenRouterChatBuildError> {
-            plakous_openrouter::OpenRouterChatLanguageModel::configured_gateway_managed_behavior(
+            plakous_providers::openrouter::OpenRouterChatLanguageModel::configured_gateway_managed_behavior(
                 self.route.clone(),
                 evidence,
                 context_contract,
@@ -1241,7 +1247,7 @@ pub mod openrouter {
             context_contract: ContextContract,
             behavior: ProviderBehaviorConfiguration,
         ) -> Result<ConfiguredLanguageModel, OpenRouterResponsesBuildError> {
-            plakous_openrouter::OpenRouterResponsesLanguageModel::configured_gateway_managed_behavior(
+            plakous_providers::openrouter::OpenRouterResponsesLanguageModel::configured_gateway_managed_behavior(
                 self.route.clone(),
                 evidence,
                 context_contract,
@@ -1262,7 +1268,7 @@ pub mod openrouter {
             context_contract: ContextContract,
             behavior: ProviderBehaviorConfiguration,
         ) -> Result<ConfiguredLanguageModel, OpenRouterMessagesBuildError> {
-            plakous_openrouter::OpenRouterMessagesLanguageModel::configured_gateway_managed_behavior(
+            plakous_providers::openrouter::OpenRouterMessagesLanguageModel::configured_gateway_managed_behavior(
                 self.route.clone(),
                 evidence,
                 context_contract,
@@ -1284,7 +1290,7 @@ pub mod openrouter {
             profile: OpenRouterChatProfile,
             selected: SelectedProviderConfiguration,
         ) -> Result<ConfiguredLanguageModel, OpenRouterChatBuildError> {
-            plakous_openrouter::OpenRouterChatLanguageModel::configured_gateway_managed_with_profile(
+            plakous_providers::openrouter::OpenRouterChatLanguageModel::configured_gateway_managed_with_profile(
                 self.route.clone(),
                 evidence,
                 context_contract,
@@ -1552,8 +1558,8 @@ pub mod tools {
 pub mod xai {
     pub use crate::responses_images::XaiImagePort;
     pub use crate::responses_retrieval::XaiRetrievalPort;
-    pub use plakous_xai::XAI_PLATFORM_REVIEW_DUE_AT_UNIX_SECONDS;
-    pub use plakous_xai::{
+    pub use plakous_providers::xai::XAI_PLATFORM_REVIEW_DUE_AT_UNIX_SECONDS;
+    pub use plakous_providers::xai::{
         ApiKey, GrokCodingProfile, SUPERGROK_ALLOW_TOOL_RESULT_IMAGES,
         SUPERGROK_REFERENCE_CLIENT_VERSION, SUPERGROK_RESPONSES_ORIGIN, SUPERGROK_RESPONSES_PATH,
         SuperGrokResponsesDialect, XAI_PLATFORM_GROK_46_CONTEXT_TOKENS, XAI_PLATFORM_GROK_46_MODEL,
@@ -1565,12 +1571,12 @@ pub mod xai {
         supergrok_tool_image_adapter_revision, xai_api_bundled_listing, xai_api_key_fingerprint,
         xai_api_key_generation, xai_api_models, xai_platform_selection, xai_platform_selection_for,
     };
-    pub use plakous_xai::{SUPERGROK_HOSTED_RETRIEVAL, XAI_API_HOSTED_RETRIEVAL};
-    pub use plakous_xai::{XAI_IMAGE_MODEL, XaiImages};
-    pub use plakous_xai::{XaiRetrieval, lowest_responses_effort};
+    pub use plakous_providers::xai::{SUPERGROK_HOSTED_RETRIEVAL, XAI_API_HOSTED_RETRIEVAL};
+    pub use plakous_providers::xai::{XAI_IMAGE_MODEL, XaiImages};
+    pub use plakous_providers::xai::{XaiRetrieval, lowest_responses_effort};
 
     #[cfg(feature = "grok")]
-    pub use plakous_xai::{
+    pub use plakous_providers::xai::{
         StandardXaiHttpConfig, XaiLanguageModel, XaiLanguageModelConfigError,
         compile_supergrok_subscription_configuration, grok_max_output_tokens,
     };

@@ -1,4 +1,4 @@
-//! Scripted [`GatewayService`](plakous_http::relay_server::GatewayService).
+//! Scripted [`GatewayService`](plakous_providers::transport::relay_server::GatewayService).
 //!
 //! The relay server core owns the protocol. This service only decides the
 //! scripted answer: authenticate, inject an API-key value, refuse, or stall.
@@ -7,14 +7,14 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use plakous_gateway_protocol::envelope::RelayEnvelope;
-use plakous_gateway_protocol::facts::{
+use plakous_providers::gateway::protocol::envelope::RelayEnvelope;
+use plakous_providers::gateway::protocol::facts::{
     AccountFacts, CredentialFacts, CredentialStatus, IdentityFacts,
 };
-use plakous_gateway_protocol::refusal::GatewayRefusal;
-use plakous_gateway_protocol::{Endpoint, GatewayAccount, HexDigest, UuidText};
-use plakous_http::SensitiveBytes;
-use plakous_http::relay_server::{
+use plakous_providers::gateway::protocol::refusal::GatewayRefusal;
+use plakous_providers::gateway::protocol::{Endpoint, GatewayAccount, HexDigest, UuidText};
+use plakous_providers::transport::SensitiveBytes;
+use plakous_providers::transport::relay_server::{
     GatewayService, Injection, Peer, RelayOutcome, RelayRecord, ServiceFuture,
 };
 use tokio::sync::Notify;
@@ -210,7 +210,7 @@ fn scripted_facts(generation: u64) -> Result<AccountFacts, GatewayRefusal> {
             email: None,
             plan: None,
         }),
-        wire_identity: plakous_gateway_protocol::facts::WireIdentity::default(),
+        wire_identity: plakous_providers::gateway::protocol::facts::WireIdentity::default(),
         profile: None,
         key: None,
     })

@@ -22,7 +22,7 @@ async fn capture_codex_authenticated_catalog() -> Result<(), Box<dyn Error>> {
     let mut captured = None;
     run_classified_model_catalog(NativeProvider::Codex, status, |gate| async {
         let online = subscriptions.codex_online_with_gate(Some(gate), true).await?;
-        let resolver = plakous_openai::CodexModelResolver::new(
+        let resolver = plakous_providers::openai::CodexModelResolver::new(
             online.manager,
             online.client,
             codex_native_http_config()?,
@@ -57,7 +57,7 @@ async fn capture_codex_authenticated_catalog() -> Result<(), Box<dyn Error>> {
         "schema": "plak.provider-authority.authenticated-catalog-observation.v1",
         "provider": "openai",
         "vertical": "codex-oauth",
-        "client_version": plakous_openai::OPENAI_CODEX_REFERENCE_CLIENT_VERSION,
+        "client_version": plakous_providers::openai::OPENAI_CODEX_REFERENCE_CLIENT_VERSION,
         "account_material_removed": true,
         "capture_procedure": "PLAK_CAPTURE_STATE_HOME=<Plak XDG state home> PLAK_CAPTURE_OUTPUT=<fixture path> cargo test --locked -p plakous --features codex,grok,claude capture_codex_authenticated_catalog -- --ignored",
         "models": captured.ok_or("catalog capture did not complete")?,
@@ -72,8 +72,11 @@ async fn capture_codex_authenticated_catalog() -> Result<(), Box<dyn Error>> {
 async fn xai_inference_observer_is_passive_and_receives_exact_request_bytes()
 -> Result<(), Box<dyn Error>> {
     struct Observer(Arc<AtomicUsize>);
-    impl plakous_http::ExchangeObserver for Observer {
-        fn start(&self, body: &[u8]) -> Option<Box<dyn plakous_http::ExchangeObservation>> {
+    impl plakous_providers::transport::ExchangeObserver for Observer {
+        fn start(
+            &self,
+            body: &[u8],
+        ) -> Option<Box<dyn plakous_providers::transport::ExchangeObservation>> {
             assert_eq!(body, br#"{"model":"fixture","input":[],"stream":true}"#);
             self.0.fetch_add(1, AtomicOrdering::SeqCst);
             None
@@ -84,30 +87,35 @@ async fn xai_inference_observer_is_passive_and_receives_exact_request_bytes()
     let client = xai_inference_client(Some(Arc::new(Observer(Arc::clone(&observed)))))?;
     assert_eq!(client.behavior_identity(), plain.behavior_identity());
     for client in [plain, client] {
-        let request = plakous_http::Request::new(
-            plakous_http::Origin::parse("https://example.invalid")?,
-            plakous_http::Method::POST,
+        let request = plakous_providers::transport::Request::new(
+            plakous_providers::transport::Origin::parse("https://example.invalid")?,
+            plakous_providers::transport::Method::POST,
             "/responses",
-            plakous_http::HeaderMap::new(),
-            plakous_http::Bytes::from_static(br#"{"model":"fixture","input":[],"stream":true}"#),
+            plakous_providers::transport::HeaderMap::new(),
+            plakous_providers::transport::Bytes::from_static(
+                br#"{"model":"fixture","input":[],"stream":true}"#,
+            ),
             client.limits(),
         )?;
-        let cancelled = plakous_http::CancellationToken::new();
+        let cancelled = plakous_providers::transport::CancellationToken::new();
         cancelled.cancel();
         let failure = client
             .execute(
                 request,
-                plakous_http::ExchangeControl::with_cancellation(
+                plakous_providers::transport::ExchangeControl::with_cancellation(
                     Instant::now() + Duration::from_secs(1),
                     cancelled,
                 ),
             )
             .await
             .expect_err("pre-cancelled request must never connect");
-        assert_eq!(failure.kind(), plakous_http::ErrorKind::Cancelled);
+        assert_eq!(
+            failure.kind(),
+            plakous_providers::transport::ErrorKind::Cancelled
+        );
         assert_eq!(
             failure.transmission(),
-            plakous_http::TransmissionFact::NotStarted
+            plakous_providers::transport::TransmissionFact::NotStarted
         );
     }
     assert_eq!(observed.load(AtomicOrdering::SeqCst), 1);
@@ -119,17 +127,17 @@ fn xai_inference_phase_budget_is_the_streaming_idle_bound() {
     let client = xai_inference_client(None).expect("fixed inference transport");
     assert_eq!(
         client.transport_policy(),
-        plakous_http::TransportPolicy::WebPkiHttp1Only
+        plakous_providers::transport::TransportPolicy::WebPkiHttp1Only
     );
     let limits = client.limits();
-    let defaults = plakous_http::Limits::default();
+    let defaults = plakous_providers::transport::Limits::default();
     assert_eq!(
         limits.response_head_timeout,
-        plakous_http::STREAMING_IDLE_TIMEOUT
+        plakous_providers::transport::STREAMING_IDLE_TIMEOUT
     );
     assert_eq!(
         limits.response_body_timeout,
-        plakous_http::STREAMING_IDLE_TIMEOUT
+        plakous_providers::transport::STREAMING_IDLE_TIMEOUT
     );
     assert_eq!(limits.resolution_timeout, defaults.resolution_timeout);
     assert_eq!(limits.connect_timeout, Duration::from_secs(10));
@@ -149,14 +157,14 @@ fn native_inference_configs_match_product_budget_without_changing_api_defaults()
     );
     assert_eq!(xai.operation_timeout(), NATIVE_INFERENCE_OPERATION_TIMEOUT);
     assert_eq!(
-        plakous_openai::StandardOpenAiHttpConfig::default().operation_timeout(),
+        plakous_providers::openai::StandardOpenAiHttpConfig::default().operation_timeout(),
         Duration::from_secs(120)
     );
     assert_eq!(
-        plakous_xai::StandardXaiHttpConfig::default().operation_timeout(),
+        plakous_providers::xai::StandardXaiHttpConfig::default().operation_timeout(),
         Duration::from_secs(120)
     );
-    let limits = plakous_http::Limits::for_streaming_inference();
+    let limits = plakous_providers::transport::Limits::for_streaming_inference();
     assert_eq!(limits.response_head_timeout, Duration::from_secs(180));
     assert_eq!(limits.response_body_timeout, Duration::from_secs(180));
     assert_eq!(limits.connect_timeout, Duration::from_secs(10));
@@ -240,9 +248,9 @@ fn client_device_identity_rejects_symlink() -> Result<(), Box<dyn Error>> {
 #[test]
 fn xai_facade_lists_only_release_enrolled_catalog_rows() {
     let observed = [
-        plakous_xai::XAI_GROK_BUILD_MODEL,
-        plakous_xai::XAI_GROK_PRIMARY_CODING_MODEL,
-        plakous_xai::XAI_GROK_46_CODING_MODEL,
+        plakous_providers::xai::XAI_GROK_BUILD_MODEL,
+        plakous_providers::xai::XAI_GROK_PRIMARY_CODING_MODEL,
+        plakous_providers::xai::XAI_GROK_46_CODING_MODEL,
     ];
     let listed = observed
         .into_iter()
@@ -251,8 +259,8 @@ fn xai_facade_lists_only_release_enrolled_catalog_rows() {
     assert_eq!(
         listed,
         [
-            plakous_xai::XAI_GROK_PRIMARY_CODING_MODEL,
-            plakous_xai::XAI_GROK_46_CODING_MODEL,
+            plakous_providers::xai::XAI_GROK_PRIMARY_CODING_MODEL,
+            plakous_providers::xai::XAI_GROK_46_CODING_MODEL,
         ]
     );
 }
@@ -261,15 +269,15 @@ fn xai_facade_lists_only_release_enrolled_catalog_rows() {
 fn exact_native_tool_mode_requirement_fails_closed() {
     for (provider, facade) in [
         (
-            plakous_openai::CodexCatalogToolMode::Direct,
+            plakous_providers::openai::CodexCatalogToolMode::Direct,
             NativeToolMode::Direct,
         ),
         (
-            plakous_openai::CodexCatalogToolMode::CodeMode,
+            plakous_providers::openai::CodexCatalogToolMode::CodeMode,
             NativeToolMode::CodeMode,
         ),
         (
-            plakous_openai::CodexCatalogToolMode::CodeModeOnly,
+            plakous_providers::openai::CodexCatalogToolMode::CodeModeOnly,
             NativeToolMode::CodeModeOnly,
         ),
     ] {
@@ -301,11 +309,11 @@ fn exact_native_tool_mode_requirement_fails_closed() {
 #[test]
 fn xai_callback_correlation_and_expiry_are_actionable_callback_errors() {
     assert_eq!(
-        map_xai_error(plakous_xai::XaiNativeAuthError::InvalidCallback),
+        map_xai_error(plakous_providers::xai::XaiNativeAuthError::InvalidCallback),
         NativeSubscriptionError::InvalidCallback
     );
     assert_eq!(
-        map_xai_error(plakous_xai::XaiNativeAuthError::LoginExpired),
+        map_xai_error(plakous_providers::xai::XaiNativeAuthError::LoginExpired),
         NativeSubscriptionError::InvalidCallback
     );
 }
@@ -314,27 +322,27 @@ fn xai_callback_correlation_and_expiry_are_actionable_callback_errors() {
 fn provider_login_stages_map_to_exact_payload_free_facade_failures() {
     for (error, expected) in [
         (
-            plakous_openai::NativeCodexAuthError::LoginTokenTransport,
+            plakous_providers::openai::NativeCodexAuthError::LoginTokenTransport,
             NativeSubscriptionError::LoginTokenTransport,
         ),
         (
-            plakous_openai::NativeCodexAuthError::LoginTokenRejected,
+            plakous_providers::openai::NativeCodexAuthError::LoginTokenRejected,
             NativeSubscriptionError::LoginTokenRejected,
         ),
         (
-            plakous_openai::NativeCodexAuthError::LoginTokenResponseInvalid,
+            plakous_providers::openai::NativeCodexAuthError::LoginTokenResponseInvalid,
             NativeSubscriptionError::LoginTokenResponseInvalid,
         ),
         (
-            plakous_openai::NativeCodexAuthError::LoginSigningKeys,
+            plakous_providers::openai::NativeCodexAuthError::LoginSigningKeys,
             NativeSubscriptionError::LoginSigningKeys,
         ),
         (
-            plakous_openai::NativeCodexAuthError::LoginAccountVerification,
+            plakous_providers::openai::NativeCodexAuthError::LoginAccountVerification,
             NativeSubscriptionError::LoginAccountVerification,
         ),
         (
-            plakous_openai::NativeCodexAuthError::LoginPersistence,
+            plakous_providers::openai::NativeCodexAuthError::LoginPersistence,
             NativeSubscriptionError::LoginPersistence,
         ),
     ] {
@@ -342,19 +350,19 @@ fn provider_login_stages_map_to_exact_payload_free_facade_failures() {
     }
     for (error, expected) in [
         (
-            plakous_xai::XaiNativeAuthError::LoginTokenExchange,
+            plakous_providers::xai::XaiNativeAuthError::LoginTokenExchange,
             NativeSubscriptionError::LoginTokenExchange,
         ),
         (
-            plakous_xai::XaiNativeAuthError::LoginSigningKeys,
+            plakous_providers::xai::XaiNativeAuthError::LoginSigningKeys,
             NativeSubscriptionError::LoginSigningKeys,
         ),
         (
-            plakous_xai::XaiNativeAuthError::LoginAccountVerification,
+            plakous_providers::xai::XaiNativeAuthError::LoginAccountVerification,
             NativeSubscriptionError::LoginAccountVerification,
         ),
         (
-            plakous_xai::XaiNativeAuthError::LoginPersistence,
+            plakous_providers::xai::XaiNativeAuthError::LoginPersistence,
             NativeSubscriptionError::LoginPersistence,
         ),
     ] {
@@ -535,20 +543,20 @@ async fn claude_foreign_profile_is_retired_by_logout_or_replaced_by_login()
     let root = unique_test_root("claude-foreign-profile-local-retirement")?;
     let paths = SubscriptionPaths::from_xdg_state_home(&root)?;
     paths.prepare()?;
-    let old_profile = plakous_auth::SubscriptionIntegrationProfileId::new(
+    let old_profile = plakous_providers::auth::SubscriptionIntegrationProfileId::new(
         "anthropic.claude.oauth.compat.2026-01-01.r1",
     )?;
-    let old_store = plakous_auth::PrivateCredentialStore::open_slot(
+    let old_store = plakous_providers::auth::PrivateCredentialStore::open_slot(
         paths.provider_record(NativeProvider::Claude),
         old_profile.clone(),
-        plakous_auth::CredentialSlotId::new(PRIMARY_SLOT)?,
+        plakous_providers::auth::CredentialSlotId::new(PRIMARY_SLOT)?,
     )?;
-    old_store.initialize_selected(&plakous_auth::CredentialRecord::new(
+    old_store.initialize_selected(&plakous_providers::auth::CredentialRecord::new(
         old_profile,
-        plakous_auth::AccountBinding::new("old-claude-grant")?,
-        plakous_auth::CredentialGeneration::new(1)?,
-        plakous_auth::CredentialStatus::Ready,
-        plakous_auth::SecretBytes::new(b"old-opaque-credential".to_vec()),
+        plakous_providers::auth::AccountBinding::new("old-claude-grant")?,
+        plakous_providers::auth::CredentialGeneration::new(1)?,
+        plakous_providers::auth::CredentialStatus::Ready,
+        plakous_providers::auth::SecretBytes::new(b"old-opaque-credential".to_vec()),
     )?)?;
     let notice = NativeSubscriptions::notice(NativeProvider::Claude).unwrap();
     let now = provider_test_now(NativeProvider::Claude);
@@ -602,11 +610,12 @@ async fn xai_retired_payload_reads_as_profile_changed_and_local_logout_repairs_i
     let notice = NativeSubscriptions::notice(provider).unwrap();
     let now = provider_test_now(provider);
     store_acceptance(&paths, notice, now)?;
-    let profile = plakous_auth::SubscriptionIntegrationProfileId::new(notice.profile_id())?;
-    let store = plakous_auth::PrivateCredentialStore::open_slot(
+    let profile =
+        plakous_providers::auth::SubscriptionIntegrationProfileId::new(notice.profile_id())?;
+    let store = plakous_providers::auth::PrivateCredentialStore::open_slot(
         paths.provider_record(provider),
         profile.clone(),
-        plakous_auth::CredentialSlotId::new(PRIMARY_SLOT)?,
+        plakous_providers::auth::CredentialSlotId::new(PRIMARY_SLOT)?,
     )?;
     // The version 2 payload an earlier build wrote (hex selection epoch).
     let retired = serde_json::to_vec(&serde_json::json!({
@@ -620,12 +629,12 @@ async fn xai_retired_payload_reads_as_profile_changed_and_local_logout_repairs_i
         "expires_at": now + 3_600,
         "selection_epoch": "ab".repeat(32),
     }))?;
-    store.initialize_selected(&plakous_auth::CredentialRecord::new(
+    store.initialize_selected(&plakous_providers::auth::CredentialRecord::new(
         profile,
-        plakous_auth::AccountBinding::new("retired-subject")?,
-        plakous_auth::CredentialGeneration::new(1)?,
-        plakous_auth::CredentialStatus::Ready,
-        plakous_auth::SecretBytes::new(retired),
+        plakous_providers::auth::AccountBinding::new("retired-subject")?,
+        plakous_providers::auth::CredentialGeneration::new(1)?,
+        plakous_providers::auth::CredentialStatus::Ready,
+        plakous_providers::auth::SecretBytes::new(retired),
     )?)?;
     let subscriptions = NativeSubscriptions::new(paths.clone()).with_clock(Arc::new(
         plakous_model::FixedClock::new(Timestamp::new(now, 0)?),
@@ -1034,7 +1043,7 @@ async fn explicit_login_retires_armed_recovery_before_starting_a_fresh_attempt()
     assert!(!claude.is_killed());
     assert_eq!(
         claude.kill_switch_revision(),
-        plakous_anthropic::CLAUDE_OAUTH_KILL_SWITCH_REVISION
+        plakous_providers::anthropic::CLAUDE_OAUTH_KILL_SWITCH_REVISION
     );
     Ok(())
 }
@@ -1994,19 +2003,20 @@ fn install_ready_login_fixture(
     let now = test_now();
     store_acceptance(paths, notice, now)?;
     let acceptance = load_acceptance_exact(paths, notice, now)?;
-    let profile = plakous_auth::SubscriptionIntegrationProfileId::new(notice.profile_id())?;
-    let slot = plakous_auth::CredentialSlotId::new(PRIMARY_SLOT)?;
-    let store = plakous_auth::PrivateCredentialStore::open_slot(
+    let profile =
+        plakous_providers::auth::SubscriptionIntegrationProfileId::new(notice.profile_id())?;
+    let slot = plakous_providers::auth::CredentialSlotId::new(PRIMARY_SLOT)?;
+    let store = plakous_providers::auth::PrivateCredentialStore::open_slot(
         paths.provider_record(provider),
         profile.clone(),
         slot,
     )?;
-    let record = plakous_auth::CredentialRecord::new(
+    let record = plakous_providers::auth::CredentialRecord::new(
         profile,
-        plakous_auth::AccountBinding::new("fixture-account")?,
-        plakous_auth::CredentialGeneration::new(generation)?,
-        plakous_auth::CredentialStatus::Ready,
-        plakous_auth::SecretBytes::new(b"fixture-opaque-credential".to_vec()),
+        plakous_providers::auth::AccountBinding::new("fixture-account")?,
+        plakous_providers::auth::CredentialGeneration::new(generation)?,
+        plakous_providers::auth::CredentialStatus::Ready,
+        plakous_providers::auth::SecretBytes::new(b"fixture-opaque-credential".to_vec()),
     )?;
     store.initialize_selected(&record)?;
     Ok(acceptance.generation)
@@ -2034,14 +2044,15 @@ fn durable_unknown_after_cleared_recovery_gate_is_xai_only() -> Result<(), Box<d
         let operation = arm_login_recovery(&paths, provider, &consent_generation)?;
         clear_login_recovery(&paths, provider, &operation, credential_generation)?;
         let notice = NativeSubscriptions::notice(provider).unwrap();
-        let profile = plakous_auth::SubscriptionIntegrationProfileId::new(notice.profile_id())?;
-        let slot = plakous_auth::CredentialSlotId::new(PRIMARY_SLOT)?;
-        let store = plakous_auth::PrivateCredentialStore::open_slot(
+        let profile =
+            plakous_providers::auth::SubscriptionIntegrationProfileId::new(notice.profile_id())?;
+        let slot = plakous_providers::auth::CredentialSlotId::new(PRIMARY_SLOT)?;
+        let store = plakous_providers::auth::PrivateCredentialStore::open_slot(
             paths.provider_record(provider),
             profile,
             slot,
         )?;
-        store.mark_refresh_intent(plakous_auth::CredentialGeneration::new(
+        store.mark_refresh_intent(plakous_providers::auth::CredentialGeneration::new(
             credential_generation,
         )?)?;
         let required = login_recovery_required_for_status(
@@ -2070,11 +2081,12 @@ async fn in_flight_refresh_reads_refreshing_and_leaves_no_sticky_quarantine()
         let operation = arm_login_recovery(&paths, provider, &consent_generation)?;
         clear_login_recovery(&paths, provider, &operation, 7)?;
         let notice = NativeSubscriptions::notice(provider).unwrap();
-        let profile = plakous_auth::SubscriptionIntegrationProfileId::new(notice.profile_id())?;
-        let store = plakous_auth::PrivateCredentialStore::open_slot(
+        let profile =
+            plakous_providers::auth::SubscriptionIntegrationProfileId::new(notice.profile_id())?;
+        let store = plakous_providers::auth::PrivateCredentialStore::open_slot(
             paths.provider_record(provider),
             profile.clone(),
-            plakous_auth::CredentialSlotId::new(PRIMARY_SLOT)?,
+            plakous_providers::auth::CredentialSlotId::new(PRIMARY_SLOT)?,
         )?;
         let ready = store.load()?.ok_or("missing ready fixture")?;
         let claim = store.begin_refresh(&ready)?.start();
@@ -2092,12 +2104,12 @@ async fn in_flight_refresh_reads_refreshing_and_leaves_no_sticky_quarantine()
 
         store.complete_refresh(
             claim,
-            plakous_auth::CredentialRecord::new(
+            plakous_providers::auth::CredentialRecord::new(
                 profile,
-                plakous_auth::AccountBinding::new("fixture-account")?,
-                plakous_auth::CredentialGeneration::new(9)?,
-                plakous_auth::CredentialStatus::Ready,
-                plakous_auth::SecretBytes::new(b"fixture-rotated-credential".to_vec()),
+                plakous_providers::auth::AccountBinding::new("fixture-account")?,
+                plakous_providers::auth::CredentialGeneration::new(9)?,
+                plakous_providers::auth::CredentialStatus::Ready,
+                plakous_providers::auth::SecretBytes::new(b"fixture-rotated-credential".to_vec()),
             )?,
         )?;
         // The same process admits the rotated record: no process-local
@@ -2154,22 +2166,23 @@ fn repin_tolerates_a_concurrent_generation_advance() -> Result<(), Box<dyn Error
     let (marker, _) = read_login_recovery_marker(&paths, provider)?.ok_or("missing marker")?;
     assert_eq!(marker.credential_generation, Some(7));
     let notice = NativeSubscriptions::notice(provider).unwrap();
-    let profile = plakous_auth::SubscriptionIntegrationProfileId::new(notice.profile_id())?;
-    let slot = plakous_auth::CredentialSlotId::new(PRIMARY_SLOT)?;
-    let store = plakous_auth::PrivateCredentialStore::open_slot(
+    let profile =
+        plakous_providers::auth::SubscriptionIntegrationProfileId::new(notice.profile_id())?;
+    let slot = plakous_providers::auth::CredentialSlotId::new(PRIMARY_SLOT)?;
+    let store = plakous_providers::auth::PrivateCredentialStore::open_slot(
         paths.provider_record(provider),
         profile.clone(),
         slot,
     )?;
     let advance = |from: u64, to: u64| -> Result<(), Box<dyn Error>> {
         store.replace(
-            plakous_auth::CredentialGeneration::new(from)?,
-            &plakous_auth::CredentialRecord::new(
+            plakous_providers::auth::CredentialGeneration::new(from)?,
+            &plakous_providers::auth::CredentialRecord::new(
                 profile.clone(),
-                plakous_auth::AccountBinding::new("fixture-account")?,
-                plakous_auth::CredentialGeneration::new(to)?,
-                plakous_auth::CredentialStatus::Ready,
-                plakous_auth::SecretBytes::new(b"fixture-opaque-credential".to_vec()),
+                plakous_providers::auth::AccountBinding::new("fixture-account")?,
+                plakous_providers::auth::CredentialGeneration::new(to)?,
+                plakous_providers::auth::CredentialStatus::Ready,
+                plakous_providers::auth::SecretBytes::new(b"fixture-opaque-credential".to_vec()),
             )?,
         )?;
         Ok(())
@@ -2399,21 +2412,22 @@ fn login_required_after_an_unpinned_refresh_is_not_sticky_quarantined() -> Resul
     let operation = arm_login_recovery(&paths, provider, &consent_generation)?;
     clear_login_recovery(&paths, provider, &operation, 7)?;
     let notice = NativeSubscriptions::notice(provider).unwrap();
-    let profile = plakous_auth::SubscriptionIntegrationProfileId::new(notice.profile_id())?;
-    let slot = plakous_auth::CredentialSlotId::new(PRIMARY_SLOT)?;
-    let store = plakous_auth::PrivateCredentialStore::open_slot(
+    let profile =
+        plakous_providers::auth::SubscriptionIntegrationProfileId::new(notice.profile_id())?;
+    let slot = plakous_providers::auth::CredentialSlotId::new(PRIMARY_SLOT)?;
+    let store = plakous_providers::auth::PrivateCredentialStore::open_slot(
         paths.provider_record(provider),
         profile.clone(),
         slot,
     )?;
     store.replace(
-        plakous_auth::CredentialGeneration::new(7)?,
-        &plakous_auth::CredentialRecord::new(
+        plakous_providers::auth::CredentialGeneration::new(7)?,
+        &plakous_providers::auth::CredentialRecord::new(
             profile,
-            plakous_auth::AccountBinding::new("fixture-account")?,
-            plakous_auth::CredentialGeneration::new(9)?,
-            plakous_auth::CredentialStatus::Ready,
-            plakous_auth::SecretBytes::new(b"fixture-opaque-credential".to_vec()),
+            plakous_providers::auth::AccountBinding::new("fixture-account")?,
+            plakous_providers::auth::CredentialGeneration::new(9)?,
+            plakous_providers::auth::CredentialStatus::Ready,
+            plakous_providers::auth::SecretBytes::new(b"fixture-opaque-credential".to_vec()),
         )?,
     )?;
     let required = login_recovery_required_for_status(
@@ -2671,18 +2685,19 @@ async fn a_profile_id_change_requires_acceptance_and_a_new_login() -> Result<(),
             .rsplit_once(".compat.")
             .ok_or("profile grammar")?;
         let previous_profile = format!("{prefix}.compat.2026-01-01.r1");
-        let old_profile = plakous_auth::SubscriptionIntegrationProfileId::new(&previous_profile)?;
-        let old_store = plakous_auth::PrivateCredentialStore::open_slot(
+        let old_profile =
+            plakous_providers::auth::SubscriptionIntegrationProfileId::new(&previous_profile)?;
+        let old_store = plakous_providers::auth::PrivateCredentialStore::open_slot(
             paths.provider_record(provider),
             old_profile.clone(),
-            plakous_auth::CredentialSlotId::new(PRIMARY_SLOT)?,
+            plakous_providers::auth::CredentialSlotId::new(PRIMARY_SLOT)?,
         )?;
-        old_store.initialize_selected(&plakous_auth::CredentialRecord::new(
+        old_store.initialize_selected(&plakous_providers::auth::CredentialRecord::new(
             old_profile,
-            plakous_auth::AccountBinding::new("previous-profile-account")?,
-            plakous_auth::CredentialGeneration::new(1)?,
-            plakous_auth::CredentialStatus::Ready,
-            plakous_auth::SecretBytes::new(b"previous-profile-credential".to_vec()),
+            plakous_providers::auth::AccountBinding::new("previous-profile-account")?,
+            plakous_providers::auth::CredentialGeneration::new(1)?,
+            plakous_providers::auth::CredentialStatus::Ready,
+            plakous_providers::auth::SecretBytes::new(b"previous-profile-credential".to_vec()),
         )?)?;
         store_acceptance(&paths, notice, test_now())?;
         let receipt_path = paths.receipt_path(provider);

@@ -403,7 +403,7 @@ mod observation {
         #[must_use]
         pub fn with_exchange_observer(
             self,
-            _observer: Option<Arc<dyn plakous_http::ExchangeObserver>>,
+            _observer: Option<Arc<dyn plakous_providers::transport::ExchangeObserver>>,
         ) -> Self {
             self
         }

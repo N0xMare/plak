@@ -70,7 +70,7 @@ where
         if operation_attempt == 2 || cause == OPERATION_DEADLINE_CAUSE {
             return Err(failure);
         }
-        let delay = plakous_exchange::lookup::retry_backoff(1, retry_after);
+        let delay = plakous_providers::exchange::lookup::retry_backoff(1, retry_after);
         if delay > MAX_BACKOFF
             || startup_deadline
                 .saturating_duration_since(tokio::time::Instant::now())

@@ -2,7 +2,7 @@
 
 use super::{NativeProvider, SubscriptionUsageRead};
 use crate::subscriptions::SubscriptionPaths;
-use plakous_auth::custody::CredentialCustodian;
+use plakous_providers::auth::custody::CredentialCustodian;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};

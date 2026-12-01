@@ -4,12 +4,12 @@ use super::{
 };
 
 /// One session's xAI API image generation as an [`ImageGenPort`].
-pub struct XaiImagePort(Arc<plakous_xai::XaiImages>);
+pub struct XaiImagePort(Arc<plakous_providers::xai::XaiImages>);
 
 impl XaiImagePort {
     /// Wraps the session's images executor.
     #[must_use]
-    pub fn new(images: plakous_xai::XaiImages) -> Self {
+    pub fn new(images: plakous_providers::xai::XaiImages) -> Self {
         Self(Arc::new(images))
     }
 }
@@ -27,7 +27,7 @@ impl ImageGenPort for XaiImagePort {
         let images = Arc::clone(&self.0);
         Box::pin(async move {
             let request = lowered(
-                plakous_xai::XAI_IMAGE_MODEL,
+                plakous_providers::xai::XAI_IMAGE_MODEL,
                 ResponsesImageFlavor::Xai,
                 request,
             );

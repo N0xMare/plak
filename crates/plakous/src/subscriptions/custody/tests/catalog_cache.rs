@@ -2,10 +2,10 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use plakous_auth::CredentialGeneration;
+use plakous_providers::auth::CredentialGeneration;
 #[cfg(feature = "grok")]
-use plakous_auth::custody::CustodyStatus;
-use plakous_auth::custody::{
+use plakous_providers::auth::custody::CustodyStatus;
+use plakous_providers::auth::custody::{
     AccountFacts, Consent, CredentialCustodian, CredentialFields, CustodyFuture, CustodySlot,
     ExpectedFence, IdentityDigest, RefreshRequest,
 };

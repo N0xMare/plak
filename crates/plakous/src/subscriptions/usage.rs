@@ -1,7 +1,7 @@
 //! Subscription usage reads.
 
 use super::vertical::NativeFuture;
-use plakous_auth::custody::AccountFacts;
+use plakous_providers::auth::custody::AccountFacts;
 
 mod cache;
 
@@ -344,12 +344,14 @@ impl NativeSubscriptions {
         ) else {
             return observation;
         };
-        let request = plakous_auth::custody::RefreshRequest::AfterRejection {
+        let request = plakous_providers::auth::custody::RefreshRequest::AfterRejection {
             rejected: fence,
             selection_epoch_digest: facts.selection_epoch_digest,
         };
         match gateway.custodian.refresh(&slot, request).await {
-            Ok(refreshed) if refreshed.status == plakous_auth::custody::CustodyStatus::Ready => {
+            Ok(refreshed)
+                if refreshed.status == plakous_providers::auth::custody::CustodyStatus::Ready =>
+            {
                 match self.usage_reader(provider).await {
                     Ok(reader) => reader.await,
                     Err(error) => self.usage_unavailable(reader_refusal(&error)),
@@ -428,15 +430,15 @@ fn gateway_revision(facts: &AccountFacts) -> Result<[u8; 32], SubscriptionUsageU
             (
                 &profile.id,
                 &profile.contract_revision,
-                profile.consent == plakous_auth::custody::Consent::Current,
+                profile.consent == plakous_providers::auth::custody::Consent::Current,
             )
         }),
         facts
             .generation
-            .map(plakous_auth::CredentialGeneration::get),
+            .map(plakous_providers::auth::CredentialGeneration::get),
         facts.account_binding.map(|binding| *binding.as_bytes()),
         facts.selection_epoch_digest.map(|epoch| *epoch.as_bytes()),
-        facts.status == plakous_auth::custody::CustodyStatus::Ready,
+        facts.status == plakous_providers::auth::custody::CustodyStatus::Ready,
     ))
     .map_err(|_| SubscriptionUsageUnavailable::LocalState)?;
     Ok(plakous_model::sha256_bytes(&[

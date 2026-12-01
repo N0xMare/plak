@@ -4,12 +4,12 @@ use super::{
 };
 
 /// One session's OpenAI API image generation as an [`ImageGenPort`].
-pub struct OpenAiImagePort(Arc<plakous_openai::OpenAiImages>);
+pub struct OpenAiImagePort(Arc<plakous_providers::openai::OpenAiImages>);
 
 impl OpenAiImagePort {
     /// Wraps the session's images executor.
     #[must_use]
-    pub fn new(images: plakous_openai::OpenAiImages) -> Self {
+    pub fn new(images: plakous_providers::openai::OpenAiImages) -> Self {
         Self(Arc::new(images))
     }
 }
@@ -27,7 +27,7 @@ impl ImageGenPort for OpenAiImagePort {
         let images = Arc::clone(&self.0);
         Box::pin(async move {
             let request = lowered(
-                plakous_openai::OPENAI_IMAGE_MODEL,
+                plakous_providers::openai::OPENAI_IMAGE_MODEL,
                 ResponsesImageFlavor::OpenAi,
                 request,
             );

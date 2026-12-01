@@ -12,7 +12,7 @@ pub(crate) fn binding_matrix_facts(
     let account = "openrouter".parse()?;
     let key = PiHubOpenRouterCredentials.source(&account)?;
     let clock = chat_review_clock();
-    let route = plakous_openrouter::OpenRouterChatRoute::new_with_retention(
+    let route = plakous_providers::openrouter::OpenRouterChatRoute::new_with_retention(
         key.clone(),
         OpenRouterRetentionPolicy::gateway_default(),
     )?
@@ -59,11 +59,13 @@ pub(crate) fn binding_matrix_facts(
             client.custom_messages_context_contract(evidence.context_length(), maximum)?
         }
     };
-    let http = plakous_http::Client::new_http1(plakous_http::Limits::for_streaming_inference())?;
+    let http = plakous_providers::transport::Client::new_http1(
+        plakous_providers::transport::Limits::for_streaming_inference(),
+    )?;
     let configured = match wire {
-        ResolvedProtocol::Chat => plakous_openrouter::OpenRouterChatLanguageModel::configured_gateway_managed_behavior(route, evidence, context, behavior, http)?,
-        ResolvedProtocol::Responses => plakous_openrouter::OpenRouterResponsesLanguageModel::configured_gateway_managed_behavior(route, evidence, context, behavior, http)?,
-        ResolvedProtocol::Messages => plakous_openrouter::OpenRouterMessagesLanguageModel::configured_gateway_managed_behavior(route, evidence, context, behavior, http)?,
+        ResolvedProtocol::Chat => plakous_providers::openrouter::OpenRouterChatLanguageModel::configured_gateway_managed_behavior(route, evidence, context, behavior, http)?,
+        ResolvedProtocol::Responses => plakous_providers::openrouter::OpenRouterResponsesLanguageModel::configured_gateway_managed_behavior(route, evidence, context, behavior, http)?,
+        ResolvedProtocol::Messages => plakous_providers::openrouter::OpenRouterMessagesLanguageModel::configured_gateway_managed_behavior(route, evidence, context, behavior, http)?,
     };
     let worker = workspace.join("uninvoked-gateway-worker");
     std::fs::write(&worker, b"offline binding fixture artifact")?;

@@ -30,8 +30,10 @@ use crate::surface::error::{McpError, McpErrorKind};
 
 /// Resolves a pre-registered client's secret at each use.
 pub type McpOAuthSecretResolver = Arc<
-    dyn Fn() -> Result<plakous_http::SensitiveBytes, Box<dyn std::error::Error + Send + Sync>>
-        + Send
+    dyn Fn() -> Result<
+            plakous_providers::transport::SensitiveBytes,
+            Box<dyn std::error::Error + Send + Sync>,
+        > + Send
         + Sync,
 >;
 
@@ -90,12 +92,13 @@ impl McpOAuthSettings {
     /// Refuses an issuer that is not an absolute `https://` or `http://` URL
     /// without query or fragment.
     pub fn with_issuer(mut self, issuer: &str) -> Result<Self, McpError> {
-        plakous_auth::oauth_workflow::authorization_server_metadata_urls(issuer).map_err(|_| {
-            McpError::new(
-                McpErrorKind::Definition,
-                "mcp oauth issuer must be an absolute https:// URL without query or fragment",
-            )
-        })?;
+        plakous_providers::auth::oauth_workflow::authorization_server_metadata_urls(issuer)
+            .map_err(|_| {
+                McpError::new(
+                    McpErrorKind::Definition,
+                    "mcp oauth issuer must be an absolute https:// URL without query or fragment",
+                )
+            })?;
         self.issuer = Some(issuer.to_owned());
         Ok(self)
     }

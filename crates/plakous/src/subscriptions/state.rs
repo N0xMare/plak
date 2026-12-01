@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::SubscriptionPaths;
-use plakous_auth::RecordAge;
+use plakous_providers::auth::RecordAge;
 
 use super::{
     CompatibilityNotice, CompatibilityStatus, NativeAuthStatus, NativeModelCatalog,
@@ -359,8 +359,12 @@ fn receipt_written_by_newer_build(
             RecordAge::Older => false,
             RecordAge::Current => {
                 match (
-                    plakous_auth::SubscriptionIntegrationProfileId::new(probe.profile_id),
-                    plakous_auth::SubscriptionIntegrationProfileId::new(notice.profile_id),
+                    plakous_providers::auth::SubscriptionIntegrationProfileId::new(
+                        probe.profile_id,
+                    ),
+                    plakous_providers::auth::SubscriptionIntegrationProfileId::new(
+                        notice.profile_id,
+                    ),
                 ) {
                     (Ok(stored), Ok(current)) => stored.age_against(&current) == RecordAge::Newer,
                     _ => false,
@@ -468,12 +472,12 @@ impl SubscriptionState {
     }
     pub(super) fn slot_id(
         &self,
-    ) -> Result<plakous_auth::CredentialSlotId, NativeSubscriptionError> {
+    ) -> Result<plakous_providers::auth::CredentialSlotId, NativeSubscriptionError> {
         let token = self.paths.named.as_ref().map_or_else(
             || super::PRIMARY_SLOT.to_owned(),
             |slot| format!("named-{}", slot.name),
         );
-        plakous_auth::CredentialSlotId::new(token)
+        plakous_providers::auth::CredentialSlotId::new(token)
             .map_err(|_| NativeSubscriptionError::AuthenticationBinding)
     }
 

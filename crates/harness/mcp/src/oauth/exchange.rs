@@ -12,8 +12,10 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue, Method, StatusCode};
-use plakous_auth::oauth_workflow::{MAX_RESOURCE_OAUTH_RESPONSE_BYTES, urlencoded_form_bytes};
-use plakous_http::{Bytes, Client, ExchangeControl, Limits, Origin, Request};
+use plakous_providers::auth::oauth_workflow::{
+    MAX_RESOURCE_OAUTH_RESPONSE_BYTES, urlencoded_form_bytes,
+};
+use plakous_providers::transport::{Bytes, Client, ExchangeControl, Limits, Origin, Request};
 use url::Url;
 use zeroize::Zeroizing;
 

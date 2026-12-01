@@ -49,7 +49,7 @@ struct PoolInner {
     closed: std::sync::atomic::AtomicBool,
     /// The transport client HTTP servers derive theirs from; a default
     /// `WebPKI` client when the host supplied none.
-    http: Option<plakous_http::Client>,
+    http: Option<plakous_providers::transport::Client>,
     runtime: Option<tokio::runtime::Handle>,
 }
 
@@ -82,7 +82,7 @@ impl McpPool {
     /// configuration, observer and fault plan. Limits, pooling and the
     /// absence of an address policy are the pool's.
     #[must_use]
-    pub fn with_http_client(client: plakous_http::Client) -> Self {
+    pub fn with_http_client(client: plakous_providers::transport::Client) -> Self {
         Self {
             inner: Arc::new(PoolInner {
                 http: Some(client),
@@ -162,10 +162,13 @@ impl McpPool {
 
     /// The transport client HTTP work derives from: the host's, else a
     /// default one.
-    pub(crate) fn http_client(&self) -> Result<plakous_http::Client, McpError> {
+    pub(crate) fn http_client(&self) -> Result<plakous_providers::transport::Client, McpError> {
         match &self.inner.http {
             Some(client) => Ok(client.clone()),
-            None => plakous_http::Client::new(plakous_http::Limits::default()).map_err(|error| {
+            None => plakous_providers::transport::Client::new(
+                plakous_providers::transport::Limits::default(),
+            )
+            .map_err(|error| {
                 McpError::with_source(
                     McpErrorKind::Startup,
                     "the mcp http transport could not be built",
@@ -357,7 +360,7 @@ pub(crate) struct Entry {
     spec: McpServerSpec,
     environment: Arc<ExecutionEnvironment>,
     budget: Budget,
-    http: Option<plakous_http::Client>,
+    http: Option<plakous_providers::transport::Client>,
     runtime: Option<tokio::runtime::Handle>,
     pool: Weak<PoolInner>,
     state: tokio::sync::Mutex<EntryState>,
@@ -552,22 +555,23 @@ impl Connection {
     async fn start_http(
         spec: &McpServerSpec,
         endpoint: &McpHttpEndpoint,
-        base: Option<&plakous_http::Client>,
+        base: Option<&plakous_providers::transport::Client>,
         root: &std::path::Path,
         budget: Budget,
     ) -> Result<Self, McpError> {
         let server = spec.name();
         let base = match base {
             Some(base) => base.clone(),
-            None => {
-                plakous_http::Client::new(plakous_http::Limits::default()).map_err(|error| {
-                    McpError::with_source(
-                        McpErrorKind::Startup,
-                        format!("mcp server {server} transport could not be built"),
-                        error,
-                    )
-                })?
-            }
+            None => plakous_providers::transport::Client::new(
+                plakous_providers::transport::Limits::default(),
+            )
+            .map_err(|error| {
+                McpError::with_source(
+                    McpErrorKind::Startup,
+                    format!("mcp server {server} transport could not be built"),
+                    error,
+                )
+            })?,
         };
         let deadline = Instant::now() + spec.startup_timeout();
         within_startup(spec, deadline, async {

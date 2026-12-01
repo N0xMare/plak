@@ -1,10 +1,10 @@
 //! A scripted credential gateway over the shared relay server core.
 //!
-//! [`plakous_http::relay_server::RelayServer`] is the only protocol
+//! [`plakous_providers::transport::relay_server::RelayServer`] is the only protocol
 //! implementation. This module supplies a
-//! [`GatewayService`](plakous_http::relay_server::GatewayService) and a
+//! [`GatewayService`](plakous_providers::transport::relay_server::GatewayService) and a
 //! loopback upstream reached through
-//! [`RelayServer::with_dial_override`](plakous_http::relay_server::RelayServer::with_dial_override)
+//! [`RelayServer::with_dial_override`](plakous_providers::transport::relay_server::RelayServer::with_dial_override)
 //! (`fault-injection`, repository-only). Pin checks still see the logical URL.
 
 mod service;
@@ -19,14 +19,14 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use plakous_gateway_protocol::UuidText;
-use plakous_gateway_protocol::envelope::split_upstream_url;
-use plakous_gateway_protocol::facts::AccountFacts;
-use plakous_gateway_protocol::header::{RequestHeader, WireHeader};
-use plakous_gateway_protocol::refusal::GatewayRefusal;
-use plakous_http::relay::{GatewayEndpoint, InMemoryGateway, RelayClient};
-use plakous_http::relay_server::{Peer, RelayOutcome, RelayServer};
-use plakous_http::{Client, ConfigError, Limits, Origin};
+use plakous_providers::gateway::protocol::UuidText;
+use plakous_providers::gateway::protocol::envelope::split_upstream_url;
+use plakous_providers::gateway::protocol::facts::AccountFacts;
+use plakous_providers::gateway::protocol::header::{RequestHeader, WireHeader};
+use plakous_providers::gateway::protocol::refusal::GatewayRefusal;
+use plakous_providers::transport::relay::{GatewayEndpoint, InMemoryGateway, RelayClient};
+use plakous_providers::transport::relay_server::{Peer, RelayOutcome, RelayServer};
+use plakous_providers::transport::{Client, ConfigError, Limits, Origin};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tokio::task::JoinHandle;

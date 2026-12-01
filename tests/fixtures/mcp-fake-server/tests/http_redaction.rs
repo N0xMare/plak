@@ -40,7 +40,7 @@ async fn secrets_reach_the_server_but_never_logs_outcomes_or_debug() -> TestResu
     // events without racing thread-local subscribers or capturing the peer.
     let subscriber = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::new(
-            "off,plakous_mcp=trace,plakous_http=trace",
+            "off,plakous_mcp=trace,plakous_providers::transport=trace",
         ))
         .with_writer(move || writer.clone())
         .with_ansi(false)

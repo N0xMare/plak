@@ -61,12 +61,18 @@ use protocol::{ChildReply, ControlCommand, PROTOCOL_VERSION};
 ///
 /// # Errors
 /// Refuses an invalid loopback port.
-pub fn with_gateway_loopback<S: plakous_http::relay_server::GatewayService>(
-    server: plakous_http::relay_server::RelayServer<S>,
+pub fn with_gateway_loopback<S: plakous_providers::transport::relay_server::GatewayService>(
+    server: plakous_providers::transport::relay_server::RelayServer<S>,
     logical_origin: &str,
     port: u16,
-) -> Result<plakous_http::relay_server::RelayServer<S>, plakous_http::RequestError> {
-    let dial = plakous_http::Origin::loopback_http(std::net::Ipv4Addr::LOCALHOST.into(), port)?;
+) -> Result<
+    plakous_providers::transport::relay_server::RelayServer<S>,
+    plakous_providers::transport::RequestError,
+> {
+    let dial = plakous_providers::transport::Origin::loopback_http(
+        std::net::Ipv4Addr::LOCALHOST.into(),
+        port,
+    )?;
     Ok(server.with_dial_override(logical_origin, dial))
 }
 

@@ -89,13 +89,6 @@ pub use models::{
     NativeToolModeRequirementError,
 };
 pub use paths::SubscriptionPaths;
-#[cfg(any(
-    feature = "codex",
-    feature = "grok",
-    feature = "claude",
-    feature = "auth"
-))]
-pub use plakous_auth::CompatibilityDrift;
 pub use plakous_model::subscription_limit::{
     SubscriptionInferenceScope, SubscriptionRequestClass, SubscriptionRequestGate,
     SubscriptionRequestLimits, SystemSubscriptionGateClock, TurnScopedSubscriptionRequestGate,
@@ -105,6 +98,13 @@ use plakous_model::{
     ProviderProfileRevisionId, ProviderRouteSelection, ReasoningEffort, RouteId,
     SelectedProviderConfiguration, SessionLineage, SubscriptionUsageRead,
 };
+#[cfg(any(
+    feature = "codex",
+    feature = "grok",
+    feature = "claude",
+    feature = "auth"
+))]
+pub use plakous_providers::auth::CompatibilityDrift;
 pub use provider::{NativeProvider, native_provider_route_selection};
 pub use resolution::{ResolvedNativeModel, ResolvedProvider};
 pub use resolution_error::NativeModelResolutionError;

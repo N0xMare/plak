@@ -3,8 +3,8 @@
 
 use std::sync::Arc;
 
-use plakous_auth::custody::CredentialCustodian;
-use plakous_http::RouteTransport;
+use plakous_providers::auth::custody::CredentialCustodian;
+use plakous_providers::transport::RouteTransport;
 
 /// Who holds route credentials. Local custody is the default and dispatches
 /// exactly as a route does on its own; gateway custody

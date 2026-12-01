@@ -368,7 +368,7 @@ fn openai_api_code_mode_table_matches_the_codex_catalog_evidence() {
     assert_eq!(authenticated["client_version"], reference["client_version"]);
     assert_eq!(
         reference["client_version"].as_str(),
-        Some(plakous_openai::OPENAI_CODEX_REFERENCE_CLIENT_VERSION),
+        Some(plakous_providers::openai::OPENAI_CODEX_REFERENCE_CLIENT_VERSION),
         "the table is reviewed against the pinned reference client's catalog"
     );
     for model in openai::OPENAI_API_CODE_MODE_ONLY {

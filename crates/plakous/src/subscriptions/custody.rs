@@ -1,8 +1,8 @@
 //! Local custody of the subscription logins under one store (spec 01 §7.1):
 //! what a gateway serves for the Codex, Claude and SuperGrok kinds.
 
-use plakous_auth::custody::local::{self, LocalCustody};
-use plakous_auth::custody::{
+use plakous_providers::auth::custody::local::{self, LocalCustody};
+use plakous_providers::auth::custody::{
     AccountFacts, Consent, CredentialCustodian, CredentialFields, CustodyError, CustodyFuture,
     CustodySlot, CustodyStatus, ExpectedFence, IdentityDigest, ProfileFacts, RefreshRequest,
 };
@@ -327,11 +327,11 @@ fn custody_error(error: &NativeSubscriptionError) -> CustodyError {
 /// consent and refresh answer from the gateway's facts, and every route
 /// exchange relays through its transport. The store is never opened.
 mod gateway {
-    use plakous_auth::custody::{
+    use plakous_providers::auth::custody::{
         AccountFacts, Consent, CredentialCustodian, CustodyError, CustodySlot, CustodyStatus,
         RefreshRequest,
     };
-    use plakous_http::RouteTransport;
+    use plakous_providers::transport::RouteTransport;
 
     use super::super::{
         Arc, CompatibilityStatus, ForcedRefresh, NativeAuthStatus, NativeProvider,
@@ -414,8 +414,8 @@ mod gateway {
         /// gateway under gateway custody, unchanged otherwise.
         pub(in crate::subscriptions) fn route_client(
             &self,
-            client: plakous_http::Client,
-        ) -> plakous_http::Client {
+            client: plakous_providers::transport::Client,
+        ) -> plakous_providers::transport::Client {
             match &self.gateway {
                 Some(gateway) => gateway.transport.client(client),
                 None => client,

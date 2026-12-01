@@ -8,11 +8,11 @@ use std::time::{Duration, Instant};
 
 use http::header::{ACCEPT, CONTENT_TYPE};
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
-use plakous_auth::oauth_orchestrator::{
+use plakous_providers::auth::oauth_orchestrator::{
     BrowserLoopbackHooks, BuildRequestFailure, ClaimedRevokeHooks, LoopbackConnectionEvent,
     bind_loopback_listener, run_browser_loopback_session, run_claimed_revoke,
 };
-use plakous_auth::oauth_workflow::{
+use plakous_providers::auth::oauth_workflow::{
     AuthorizationServerMetadata, BearerChallenge, CallbackQueryPolicy, DevicePollSchedule,
     OAuthCallbackOutcome, OAuthWorkflowError, ResourceAuthorizeRequest,
     authorization_server_metadata_urls, build_resource_authorization_url, check_callback_issuer,
@@ -24,12 +24,12 @@ use plakous_auth::oauth_workflow::{
     protected_resource_metadata_urls, resource_token_form, revocation_form, take_issuer_parameter,
     union_scopes,
 };
-use plakous_auth::{
+use plakous_providers::auth::{
     ClaimedHttpError, ClaimedHttpResponse, CredentialFence, CredentialGeneration, CredentialStatus,
     PkceS256, PrivateCredentialStore, PrivateStoreError, RefreshClaim, SecretString,
     generate_oauth_correlation_token,
 };
-use plakous_http::{Bytes, ExchangeControl, SensitiveBytes};
+use plakous_providers::transport::{Bytes, ExchangeControl, SensitiveBytes};
 use plakous_tools::McpServerName;
 use tokio::net::TcpListener;
 use zeroize::Zeroizing;
@@ -91,7 +91,7 @@ impl McpLoginOptions {
         let scope = scope.split_whitespace().collect::<Vec<_>>().join(" ");
         if scope.is_empty()
             || scope.len() > MAX_SCOPE_BYTES
-            || !plakous_auth::oauth_workflow::valid_scope_list(&scope)
+            || !plakous_providers::auth::oauth_workflow::valid_scope_list(&scope)
         {
             return Err(authorization(
                 "an oauth scope is 1 to 1024 bytes of space-separated tokens using letters, digits and ._:/+-",
@@ -528,7 +528,7 @@ pub enum McpRemoteLogin {
 pub struct McpDeviceLogin {
     plan: Plan,
     attempt: Attempt,
-    device: plakous_auth::oauth_workflow::DeviceAuthorization,
+    device: plakous_providers::auth::oauth_workflow::DeviceAuthorization,
 }
 
 impl std::fmt::Debug for McpDeviceLogin {
@@ -958,7 +958,7 @@ async fn protected_resource(
     server: &McpServerName,
     resource: &str,
     challenge: &BearerChallenge,
-) -> Result<plakous_auth::oauth_workflow::ProtectedResourceMetadata, McpError> {
+) -> Result<plakous_providers::auth::oauth_workflow::ProtectedResourceMetadata, McpError> {
     let parse = |body: &[u8], url: &str| {
         parse_protected_resource_metadata(body, resource, url).map_err(|error| {
             authorization(&match error {
@@ -1079,7 +1079,7 @@ fn accept_callback(
     .map_err(|_| refused())?;
     match outcome {
         OAuthCallbackOutcome::AuthorizationCode { code, state }
-            if plakous_auth::verify_callback_state(
+            if plakous_providers::auth::verify_callback_state(
                 attempt.state.expose_secret(),
                 state.as_str(),
             )
@@ -1088,7 +1088,7 @@ fn accept_callback(
             Ok(code)
         }
         OAuthCallbackOutcome::ProviderError { state }
-            if plakous_auth::verify_callback_state(
+            if plakous_providers::auth::verify_callback_state(
                 attempt.state.expose_secret(),
                 state.as_str(),
             )
@@ -1323,7 +1323,7 @@ impl ClaimedRevokeHooks for RevokeHooks<'_> {
     fn build_revoke_request(
         &mut self,
         claim: &RefreshClaim,
-    ) -> Result<plakous_http::Request, BuildRequestFailure<Self::Error>> {
+    ) -> Result<plakous_providers::transport::Request, BuildRequestFailure<Self::Error>> {
         let stored = StoredLogin::decode(claim.payload().expose_secret(), &claim.fence())
             .map_err(BuildRequestFailure::Restore)?;
         let (token, hint) = match &stored.refresh_token {

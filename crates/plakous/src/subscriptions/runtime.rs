@@ -18,19 +18,22 @@ pub struct NativeSubscriptions {
     #[cfg(test)]
     pub(super) child_backoff: Option<child::BackoffHook>,
     #[cfg(test)]
-    pub(super) codex_test_transport: Option<(plakous_http::Client, plakous_openai::EndpointOrigin)>,
+    pub(super) codex_test_transport: Option<(
+        plakous_providers::transport::Client,
+        plakous_providers::openai::EndpointOrigin,
+    )>,
     /// The client every SuperGrok exchange dials through, in tests.
     #[cfg(test)]
-    pub(super) xai_test_transport: Option<plakous_http::Client>,
+    pub(super) xai_test_transport: Option<plakous_providers::transport::Client>,
     /// The client every Claude exchange dials through, in tests.
     #[cfg(test)]
-    pub(super) claude_test_transport: Option<plakous_http::Client>,
+    pub(super) claude_test_transport: Option<plakous_providers::transport::Client>,
     /// The session Claude requests name, in tests.
     #[cfg(test)]
     pub(super) claude_test_session: Option<plakous_model::SessionId>,
     pub(super) catalog_retries: bool,
     pub(super) state: SubscriptionState,
-    pub(super) exchange_observer: Option<Arc<dyn plakous_http::ExchangeObserver>>,
+    pub(super) exchange_observer: Option<Arc<dyn plakous_providers::transport::ExchangeObserver>>,
     /// The credential gateway holding these logins, under gateway custody.
     pub(super) gateway: Option<super::custody::SubscriptionGateway>,
 }
@@ -233,7 +236,7 @@ impl NativeSubscriptions {
     #[must_use]
     pub fn with_exchange_observer(
         mut self,
-        observer: Option<Arc<dyn plakous_http::ExchangeObserver>>,
+        observer: Option<Arc<dyn plakous_providers::transport::ExchangeObserver>>,
     ) -> Self {
         self.exchange_observer = observer;
         self

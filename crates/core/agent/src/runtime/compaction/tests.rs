@@ -430,7 +430,7 @@ mod placeholders {
         );
     }
 
-    /// Pins the projection that `plakous-responses`'s
+    /// Pins the projection that the Responses wire family's
     /// `fresh_codex_body_matches_portable_reasoning_projection` reproduces:
     /// reasoning is dropped and an item left without blocks is elided.
     #[test]

@@ -18,7 +18,7 @@ pub enum NativeSubscriptionError {
         /// Exact subscription route, never an API-key fallback.
         provider: NativeProvider,
         /// Credential-free mismatch; never an adaptive replacement value.
-        reason: plakous_auth::CompatibilityDrift,
+        reason: plakous_providers::auth::CompatibilityDrift,
     },
     /// The exact requested subscription route was not compiled.
     NotCompiled(NativeProvider),

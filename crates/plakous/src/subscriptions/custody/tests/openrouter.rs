@@ -8,12 +8,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
-use plakous_auth::api_key::CredentialProviderTag;
-use plakous_auth::custody::{
-    CustodyError, CustodySlot, KeyHeaderForm, KeyInjection, KeySource, LocalKey, LocalKeyCustodian,
-    LocalKeyStore,
-};
-use plakous_http::{Client, Limits, Origin};
 use plakous_model::{
     Actor, AttemptId, CachePolicy, CancellationToken, CapacityCertificate, CapacityRule, Clock,
     ConfiguredLanguageModel, ContentBlock, ContextAdmissionRequirement, ContextContract,
@@ -27,11 +21,17 @@ use plakous_model::{
     ResponseStateDisposition, RetentionDisposition, RunId, RuntimeModelAuthority, TextBlock,
     Timestamp, ToolChoice, ToolPresentationMode, TurnId, ValidationMode,
 };
-use plakous_openrouter::{
+use plakous_providers::auth::api_key::CredentialProviderTag;
+use plakous_providers::auth::custody::{
+    CustodyError, CustodySlot, KeyHeaderForm, KeyInjection, KeySource, LocalKey, LocalKeyCustodian,
+    LocalKeyStore,
+};
+use plakous_providers::openrouter::{
     ApiKey, CHAT_COMPLETIONS_FAMILY_ID, OpenRouterChatDiscoveryConfig, OpenRouterChatLanguageModel,
     OpenRouterChatRoute, OpenRouterCredentialBinding, OpenRouterKeySource,
     OpenRouterRetentionPolicy,
 };
+use plakous_providers::transport::{Client, Limits, Origin};
 use uuid::Uuid;
 
 use super::{Respond, TestResult, upstream_with};
@@ -59,7 +59,7 @@ impl LocalKeyStore for Keys {
 
 fn review_clock() -> TestResult<FixedClock> {
     Ok(FixedClock::new(Timestamp::new(
-        plakous_openrouter::OPENROUTER_CHAT_REVIEW_DUE_AT - 90 * 86_400 + 60,
+        plakous_providers::openrouter::OPENROUTER_CHAT_REVIEW_DUE_AT - 90 * 86_400 + 60,
         0,
     )?))
 }
@@ -267,12 +267,13 @@ async fn an_openrouter_chat_lane_relays_through_a_gateway_byte_for_byte() -> Tes
     let upstream = upstream_with(openrouter_replies()).await?;
 
     // The local key, its client dialing the production origin at the fixture.
-    let local: Arc<OpenRouterKeySource> =
-        Arc::new(plakous_openrouter::static_openrouter_api_key_source(
+    let local: Arc<OpenRouterKeySource> = Arc::new(
+        plakous_providers::openrouter::static_openrouter_api_key_source(
             ApiKey::new(KEY)?,
             ACCOUNT,
             AUTHORITY,
-        )?);
+        )?,
+    );
     let direct = Client::new_http1(Limits::default())?.with_test_dial_override(
         Origin::parse(&format!("{ORIGIN}/"))?,
         upstream.origin.clone(),

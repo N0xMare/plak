@@ -2,7 +2,7 @@
 //!
 //! A process-wide [`McpPool`] starts each configured server lazily (a stdio
 //! server through the execution environment's service-process seam, a
-//! streamable HTTP server ([`McpHttpEndpoint`]) over `plakous-http`), shares it among
+//! streamable HTTP server ([`McpHttpEndpoint`]) over the shared HTTP transport), shares it among
 //! every session bound to the same definition and workspace root, and stops
 //! it after an idle period. At bind a [`McpLease`] freezes the template's
 //! selection of the server's tools ([`FrozenMcpListing`]): each input schema

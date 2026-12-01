@@ -3,7 +3,7 @@
 use crate::retrieval_outcome::{error_of, outcome};
 use std::sync::Arc;
 
-use plakous_openrouter::OpenRouterRetrieval;
+use plakous_providers::openrouter::OpenRouterRetrieval;
 use plakous_tools::{
     OperationContext, RetrievalError, RetrievalErrorKind, RetrievalFuture, RetrievalKind,
     RetrievalPort, RetrievalRequest,
@@ -55,18 +55,20 @@ impl RetrievalPort for OpenRouterRetrievalPort {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use plakous_openrouter::{ChatRetrievalError, ChatRetrievalErrorKind, ChatRetrievalOutcome};
+    use plakous_providers::openrouter::{
+        ChatRetrievalError, ChatRetrievalErrorKind, ChatRetrievalOutcome,
+    };
 
     #[test]
     fn outcomes_and_errors_map_onto_the_neutral_port() {
         let mapped = outcome(ChatRetrievalOutcome {
             exchanges: 1,
             text: "answer".to_owned(),
-            sources: vec![plakous_openrouter::ChatRetrievalSource {
+            sources: vec![plakous_providers::openrouter::ChatRetrievalSource {
                 url: "https://example.com/".to_owned(),
                 title: None,
             }],
-            usage: plakous_openrouter::ChatRetrievalUsage {
+            usage: plakous_providers::openrouter::ChatRetrievalUsage {
                 input_tokens: 3,
                 output_tokens: 2,
                 hosted_requests: 1,

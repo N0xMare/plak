@@ -1,4 +1,4 @@
-use plakous_http::{Phase, TransmissionFact};
+use plakous_providers::transport::{Phase, TransmissionFact};
 use std::sync::atomic::AtomicBool;
 
 use crate::surface::protocol::{Error as WireError, Params, Request as RpcRequest};
@@ -680,7 +680,7 @@ async fn custom_http_rejects_oversized_declared_and_streamed_bodies() -> TestRes
             assert!(matches!(
                 result,
                 Err(WireError::Http(McpHttpError::Transport(failure)))
-                    if failure.kind() == ErrorKind::LimitExceeded(plakous_http::LimitKind::ResponseBodyBytes)
+                    if failure.kind() == ErrorKind::LimitExceeded(plakous_providers::transport::LimitKind::ResponseBodyBytes)
             ));
         }
     }

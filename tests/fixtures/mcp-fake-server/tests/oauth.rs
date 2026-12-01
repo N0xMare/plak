@@ -84,7 +84,7 @@ impl Setup {
 /// Advances this test login to its proactive-refresh boundary without waiting
 /// on wall time. The original lifetime remains intact.
 fn age_login(setup: &Setup) -> TestResult {
-    use plakous_auth::{
+    use plakous_providers::auth::{
         CredentialRecord, CredentialSlotId, CredentialStatus, PrivateCredentialStore, SecretBytes,
         SubscriptionIntegrationProfileId,
     };

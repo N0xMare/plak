@@ -19,31 +19,22 @@ class = "supported"
 [features]
 # Test clocks and deadline overrides; never in `default` or `full`.
 test-support = [
-    "plakous-openai?/test-support",
-    "plakous-openrouter?/test-clock",
+    "plakous-providers?/openai-test-support",
+    "plakous-providers?/openrouter-test-clock",
     "plakous-cell?/test-hooks",
     "plakous-agent/test-hooks",
     "plakous-tools/test-support",
 ]
 default = []
-# Provider protocol crates on the facade are provider internals (not TUI surface).
-# Enabling openai/xai/openrouter/anthropic re-exports those crates as plakous::*.
+# Provider selectors expose the curated provider adapters under plakous::*.
 # TUI/embedder-safe surface is always-on: agent (curated), model, tools, profiles.
 # Provider-hosted tools and the local page fetcher are independent choices.
 # The credential gateway: the remote custodian a caller dispatches through and
 # the hidden relay server core a gateway serves (`plakous::gateway`).
-gateway = [
-    "auth",
-    "dep:futures-util",
-    "dep:plakous-gateway-protocol",
-    "dep:plakous-http",
-    "plakous-auth/gateway",
-    "plakous-http/gateway-client",
-    "plakous-http/gateway-server",
-]
-anthropic = ["dep:plakous-exchange", "dep:plakous-auth", "dep:plakous-anthropic", "dep:plakous-http", "dep:futures-util", "plakous-tool-web/image-gen"]
-auth = ["dep:plakous-auth"]
-web-fetch = ["plakous-tool-web/fetch", "dep:plakous-http", "dep:futures-util"]
+gateway = ["auth", "dep:futures-util", "plakous-providers/auth-gateway", "plakous-providers/gateway-server"]
+anthropic = ["plakous-providers/anthropic", "dep:futures-util", "plakous-tool-web/image-gen"]
+auth = ["dep:plakous-providers", "plakous-providers/auth"]
+web-fetch = ["plakous-tool-web/fetch", "plakous-providers/transport", "dep:futures-util"]
 # Code Mode and JavaScript through the engine-free cell client; Python is
 # selected explicitly by composition-python. Neither carries credential,
 # subscription, or HTTP machinery.
@@ -76,17 +67,17 @@ full = [
 # Model Context Protocol client: the server pool, frozen listings and the MCP
 # tool pack. Configuration, secrets and views stay with the embedding product.
 mcp = ["plakous-mcp/client"]
-codex = ["dep:plakous-exchange", "dep:plakous-auth", "plakous-auth/http-refresh", "dep:plakous-http", "dep:futures-util", "plakous-tool-web/image-gen", "dep:rustix", "dep:serde", "dep:uuid", "dep:plakous-openai", "plakous-openai/native-auth"]
-grok = ["dep:plakous-exchange", "dep:plakous-auth", "plakous-auth/http-refresh", "dep:plakous-http", "dep:futures-util", "plakous-tool-web/image-gen", "dep:rustix", "dep:serde", "dep:uuid", "dep:plakous-xai", "plakous-xai/native-auth", "dep:plakous-responses"]
-claude = ["dep:plakous-exchange", "dep:plakous-auth", "plakous-auth/http-refresh", "dep:plakous-http", "dep:futures-util", "plakous-tool-web/image-gen", "dep:rustix", "dep:serde", "dep:uuid", "dep:plakous-anthropic", "plakous-anthropic/native-auth"]
-openai = ["dep:plakous-exchange", "dep:plakous-auth", "dep:plakous-openai", "dep:plakous-http", "dep:futures-util", "plakous-tool-web/image-gen"]
-openai-compat = ["dep:plakous-openai-compat"]
-openrouter = ["dep:plakous-exchange", "dep:plakous-auth", "dep:plakous-http", "dep:futures-util", "dep:plakous-openrouter", "plakous-tool-web/image-gen"]
+codex = ["plakous-providers/openai-native-auth", "dep:futures-util", "plakous-tool-web/image-gen", "dep:rustix", "dep:serde", "dep:uuid"]
+grok = ["plakous-providers/xai-native-auth", "dep:futures-util", "plakous-tool-web/image-gen", "dep:rustix", "dep:serde", "dep:uuid"]
+claude = ["plakous-providers/anthropic-native-auth", "dep:futures-util", "plakous-tool-web/image-gen", "dep:rustix", "dep:serde", "dep:uuid"]
+openai = ["plakous-providers/openai", "dep:futures-util", "plakous-tool-web/image-gen"]
+openai-compat = ["plakous-providers/openai-compat"]
+openrouter = ["plakous-providers/openrouter", "dep:futures-util", "plakous-tool-web/image-gen"]
 # Session workflows (`plakous::sessions`) over the process-memory store;
 # `sessions-sqlite` adds the durable SQLite store.
 store = ["dep:plakous-store"]
 sessions-sqlite = ["store", "plakous-store/sqlite"]
-xai = ["dep:plakous-exchange", "dep:plakous-auth", "dep:plakous-xai", "dep:plakous-http", "dep:futures-util", "plakous-tool-web/image-gen"]
+xai = ["plakous-providers/xai", "dep:futures-util", "plakous-tool-web/image-gen"]
 
 [package.metadata.docs.rs]
 all-features = true
@@ -95,25 +86,16 @@ all-features = true
 futures-util = { workspace = true, features = ["std"], optional = true }
 thiserror = { workspace = true, optional = true }
 uuid = { workspace = true, features = ["v4"], optional = true }
-plakous-exchange = { workspace = true, optional = true }
-plakous-gateway-protocol = { workspace = true, optional = true }
-plakous-responses = { workspace = true, optional = true }
+plakous-providers = { workspace = true, optional = true }
 plakous-agent.workspace = true
-plakous-anthropic = { workspace = true, optional = true }
-plakous-auth = { workspace = true, optional = true }
 plakous-cell = { workspace = true, optional = true }
 plakous-mcp.workspace = true
 plakous-model.workspace = true
-plakous-openai = { workspace = true, optional = true }
-plakous-openai-compat = { workspace = true, optional = true }
-plakous-openrouter = { workspace = true, optional = true }
 plakous-store = { workspace = true, optional = true }
-plakous-http = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"], optional = true }
 serde_json.workspace = true
 sha2 = { workspace = true, optional = true }
 plakous-tools.workspace = true
-plakous-xai = { workspace = true, optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 plakous-compose.workspace = true
@@ -135,11 +117,8 @@ rustls = { workspace = true, features = ["ring", "std", "tls12"] }
 tokio-rustls = { workspace = true, features = ["ring", "tls12"] }
 futures-core.workspace = true
 futures-util.workspace = true
-plakous-anthropic.workspace = true
-plakous-http = { workspace = true, features = ["fault-injection"] }
-plakous-openai = { workspace = true, features = ["native-auth", "test-support"] }
+plakous-providers = { workspace = true, features = ["anthropic", "fault-injection", "openai", "openai-native-auth", "openai-test-support", "transport", "xai"] }
 plakous-test-support = { path = "../../tests/support/plakous-test-support" }
-plakous-xai.workspace = true
 rusqlite.workspace = true
 rustix = { workspace = true, features = ["pty", "termios"] }
 serde_json.workspace = true

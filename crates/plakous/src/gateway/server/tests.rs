@@ -1,15 +1,15 @@
 use std::sync::{Arc, Mutex};
 
-use plakous_auth::api_key::{ApiKey, CredentialProviderTag};
-use plakous_auth::custody::gateway::GatewayCustodian;
-use plakous_auth::custody::{
+use plakous_providers::auth::api_key::{ApiKey, CredentialProviderTag};
+use plakous_providers::auth::custody::gateway::GatewayCustodian;
+use plakous_providers::auth::custody::{
     CredentialCustodian, CustodyError, CustodySlot, KeyHeaderForm, KeyInjection, KeySource,
     LocalKey, LocalKeyCustodian, LocalKeyStore, RefreshRequest,
 };
-use plakous_gateway_protocol::envelope::{ExpectedFence, RelayEnvelope, RelayLimits};
-use plakous_gateway_protocol::header::{RequestHeader, WireHeader};
-use plakous_gateway_protocol::refusal::GatewayRefusal;
-use plakous_gateway_protocol::{GatewayAccount, HexDigest};
+use plakous_providers::gateway::protocol::envelope::{ExpectedFence, RelayEnvelope, RelayLimits};
+use plakous_providers::gateway::protocol::header::{RequestHeader, WireHeader};
+use plakous_providers::gateway::protocol::refusal::GatewayRefusal;
+use plakous_providers::gateway::protocol::{GatewayAccount, HexDigest};
 
 use super::{InProcessGateway, LocalCustody, new_instance};
 use crate::gateway::RelayClient;
@@ -19,7 +19,7 @@ const KIND: &str = "openai";
 #[test]
 fn inference_and_gateway_body_bounds_cover_the_exact_prepared_wire() {
     let prepared_limit = plakous_model::MAX_PREPARED_WIRE_BYTES;
-    let direct = plakous_http::Limits::for_streaming_inference();
+    let direct = plakous_providers::transport::Limits::for_streaming_inference();
     let gateway = super::http1_upstream().unwrap();
     assert_eq!(direct.max_request_body_bytes as u64, prepared_limit);
     assert_eq!(
@@ -27,7 +27,7 @@ fn inference_and_gateway_body_bounds_cover_the_exact_prepared_wire() {
         prepared_limit
     );
     assert_eq!(
-        plakous_http::relay_server::DEFAULT_MAX_REQUEST_BODY_BYTES as u64,
+        plakous_providers::transport::relay_server::DEFAULT_MAX_REQUEST_BODY_BYTES as u64,
         prepared_limit
     );
 }
@@ -130,7 +130,7 @@ async fn configured_post_pin_refuses_every_out_of_scope_envelope() {
         "operator-binding".to_owned(),
         &["authorization"],
     );
-    let version = plakous_gateway_protocol::PROTOCOL_VERSION;
+    let version = plakous_providers::gateway::protocol::PROTOCOL_VERSION;
     let request = || envelope(ACCOUNT, URL, expected.clone(), &["authorization"]);
     assert!(custody.inject(version, &request()).await.is_ok());
     let mut wrong_url = request();
@@ -164,7 +164,7 @@ async fn injection_checks_the_pin_row_names_and_fence_before_lowering_the_key() 
 
     let injected = custody
         .inject(
-            plakous_gateway_protocol::PROTOCOL_VERSION,
+            plakous_providers::gateway::protocol::PROTOCOL_VERSION,
             &envelope("openai/work", url, expected.clone(), &["authorization"]),
         )
         .await
@@ -181,7 +181,10 @@ async fn injection_checks_the_pin_row_names_and_fence_before_lowering_the_key() 
     );
     catalog.method = "GET".into();
     let injected = custody
-        .inject(plakous_gateway_protocol::PROTOCOL_VERSION, &catalog)
+        .inject(
+            plakous_providers::gateway::protocol::PROTOCOL_VERSION,
+            &catalog,
+        )
         .await
         .unwrap();
     assert!(format!("{injected:?}").contains("reuse_upstream: false"));
@@ -189,7 +192,10 @@ async fn injection_checks_the_pin_row_names_and_fence_before_lowering_the_key() 
     let custody = &custody;
     let refused = |envelope| async move {
         custody
-            .inject(plakous_gateway_protocol::PROTOCOL_VERSION, &envelope)
+            .inject(
+                plakous_providers::gateway::protocol::PROTOCOL_VERSION,
+                &envelope,
+            )
             .await
             .unwrap_err()
     };
@@ -267,7 +273,10 @@ async fn gateway_custody_reports_the_same_identity_as_local_custody() {
     let (custodian, custody) = custody(&keys);
     let endpoint = InProcessGateway::endpoint(
         custody,
-        plakous_http::Client::new_http1(plakous_http::Limits::default()).unwrap(),
+        plakous_providers::transport::Client::new_http1(
+            plakous_providers::transport::Limits::default(),
+        )
+        .unwrap(),
     );
     let remote = GatewayCustodian::new(
         Arc::new(RelayClient::new(endpoint, None).unwrap()),
@@ -311,7 +320,7 @@ async fn gateway_custody_reports_the_same_identity_as_local_custody() {
 #[test]
 fn the_upstream_hop_never_shortens_a_streaming_callers_silence_bounds() {
     let upstream = super::http1_upstream().unwrap();
-    let streaming = plakous_http::Limits::for_streaming_inference();
+    let streaming = plakous_providers::transport::Limits::for_streaming_inference();
     assert_eq!(
         upstream.limits().response_head_timeout,
         streaming.response_head_timeout

@@ -60,17 +60,18 @@ pub(crate) async fn binding_matrix_facts(
         let clock: Arc<dyn plakous::model::Clock> = Arc::new(plakous::model::FixedClock::new(
             plakous::model::Timestamp::new(1, 0)?,
         ));
-        let configured = plakous_anthropic::AnthropicLanguageModel::configured_with_fixture_clock(
-            Credentials("binding-fixture-key").anthropic(&spec.account)?,
-            &spec.account.source_authority("plak/anthropic"),
-            row.anthropic
-                .as_ref()
-                .ok_or("Anthropic fixture facts absent")?,
-            &row.binding_evidence_for(provider, window),
-            platform_behavior(provider, ReasoningEffort::Medium, row, false, tools)?,
-            NonZeroU64::new(window).ok_or("invalid fixture window")?,
-            clock.clone(),
-        )?;
+        let configured =
+            plakous_providers::anthropic::AnthropicLanguageModel::configured_with_fixture_clock(
+                Credentials("binding-fixture-key").anthropic(&spec.account)?,
+                &spec.account.source_authority("plak/anthropic"),
+                row.anthropic
+                    .as_ref()
+                    .ok_or("Anthropic fixture facts absent")?,
+                &row.binding_evidence_for(provider, window),
+                platform_behavior(provider, ReasoningEffort::Medium, row, false, tools)?,
+                NonZeroU64::new(window).ok_or("invalid fixture window")?,
+                clock.clone(),
+            )?;
         crate::agent::build::api::runtime_binding(&spec, configured, registry, clock)?
     } else {
         construct_platform_runtime(provider, &Credentials("binding-fixture-key"), &spec, None)

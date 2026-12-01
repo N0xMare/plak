@@ -7,12 +7,6 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 
 use futures_util::StreamExt as _;
-use plakous_auth::api_key::{CredentialProviderTag, StaticApiKeySource};
-use plakous_auth::custody::{
-    CustodyError, CustodySlot, KeyHeaderForm, KeyInjection, KeySource, LocalKey, LocalKeyCustodian,
-    LocalKeyStore,
-};
-use plakous_http::{Client, Limits, Origin};
 use plakous_model::{
     Actor, AttemptId, CachePolicy, CancellationToken, CapabilityRequirement,
     ConfiguredLanguageModel, ContentBlock, ContextAdmissionRequirement, ConversationItem,
@@ -25,7 +19,15 @@ use plakous_model::{
     RetentionDisposition, RunId, TextBlock, Timestamp, ToolChoice, ToolPresentationMode, TurnId,
     ValidationMode,
 };
-use plakous_xai::{ApiKey, XaiPlatformApiKeyAuthority, XaiPlatformKeySource, XaiPlatformModel};
+use plakous_providers::auth::api_key::{CredentialProviderTag, StaticApiKeySource};
+use plakous_providers::auth::custody::{
+    CustodyError, CustodySlot, KeyHeaderForm, KeyInjection, KeySource, LocalKey, LocalKeyCustodian,
+    LocalKeyStore,
+};
+use plakous_providers::transport::{Client, Limits, Origin};
+use plakous_providers::xai::{
+    ApiKey, XaiPlatformApiKeyAuthority, XaiPlatformKeySource, XaiPlatformModel,
+};
 use uuid::Uuid;
 
 use super::{Respond, TestResult, upstream_with};
@@ -35,7 +37,7 @@ use crate::gateway::server::{InProcessGateway, LocalCustody, new_instance};
 
 const KEY: &str = "synthetic-xai-platform-key";
 const ORIGIN: &str = "https://api.x.ai";
-const MODEL: &str = plakous_xai::XAI_PLATFORM_GROK_46_MODEL;
+const MODEL: &str = plakous_providers::xai::XAI_PLATFORM_GROK_46_MODEL;
 
 struct Keys;
 
@@ -51,7 +53,7 @@ impl LocalKeyStore for Keys {
 
 fn now() -> TestResult<Timestamp> {
     Ok(Timestamp::new(
-        plakous_xai::XAI_PLATFORM_REVIEW_DUE_AT_UNIX_SECONDS - 90 * 86_400 + 60,
+        plakous_providers::xai::XAI_PLATFORM_REVIEW_DUE_AT_UNIX_SECONDS - 90 * 86_400 + 60,
         0,
     )?)
 }
@@ -104,7 +106,7 @@ fn replies() -> Respond {
 }
 
 fn selected() -> TestResult<plakous_model::SelectedProviderConfiguration> {
-    Ok(plakous_xai::xai_platform_selection_for(
+    Ok(plakous_providers::xai::xai_platform_selection_for(
         MODEL,
         ProviderBehaviorConfiguration {
             processing_tier: plakous_model::ProcessingTierDisposition::Standard,
@@ -122,9 +124,11 @@ fn selected() -> TestResult<plakous_model::SelectedProviderConfiguration> {
             output_bound: OutputBoundDisposition::Enforced(NonZeroU32::new(128).ok_or("bound")?),
             storage: ProviderStorageDisposition::DisabledOnWire,
             retention: RetentionDisposition::RouteContract {
-                profile: ModelAdapterProfileId::new(plakous_xai::XAI_PLATFORM_GROK_46_PROFILE)?,
+                profile: ModelAdapterProfileId::new(
+                    plakous_providers::xai::XAI_PLATFORM_GROK_46_PROFILE,
+                )?,
                 revision: ProviderProfileRevisionId::new(
-                    plakous_xai::XAI_PLATFORM_EXECUTION_REVISION,
+                    plakous_providers::xai::XAI_PLATFORM_EXECUTION_REVISION,
                 )?,
             },
             response_state: ResponseStateDisposition::Stateless,
@@ -240,7 +244,8 @@ async fn an_xai_api_key_binds_and_relays_through_a_gateway_byte_for_byte() -> Te
     };
     let bound = configured(Arc::clone(&local), direct()?).await?;
     dispatch(&bound).await?;
-    let listed_direct = plakous_xai::list_xai_api_models_over(local.as_ref(), &direct()?).await?;
+    let listed_direct =
+        plakous_providers::xai::list_xai_api_models_over(local.as_ref(), &direct()?).await?;
     let direct_requests = upstream.take();
 
     // The same key held by an in-process gateway.
@@ -277,7 +282,7 @@ async fn an_xai_api_key_binds_and_relays_through_a_gateway_byte_for_byte() -> Te
     assert_eq!(binding(&reopened), binding(&bound));
     dispatch(&reopened).await?;
     let listed_gateway =
-        plakous_xai::list_xai_api_models_over(custodied.as_ref(), &relayed()?).await?;
+        plakous_providers::xai::list_xai_api_models_over(custodied.as_ref(), &relayed()?).await?;
     let gateway_requests = upstream.take();
 
     assert_eq!(listed_gateway, listed_direct);

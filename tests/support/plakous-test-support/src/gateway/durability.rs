@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use plakous_http::{Phase, StatusCode, TransmissionFact};
+use plakous_providers::transport::{Phase, StatusCode, TransmissionFact};
 
 use super::tests::{self};
 use super::{FixtureError, GatewayScript};
@@ -122,8 +122,8 @@ fn hung_gateway() -> Result<super::FixtureGateway, FixtureError> {
     Ok(gateway)
 }
 
-fn logical() -> TestResult<plakous_http::Origin> {
-    Ok(plakous_http::Origin::parse(&format!(
+fn logical() -> TestResult<plakous_providers::transport::Origin> {
+    Ok(plakous_providers::transport::Origin::parse(&format!(
         "{}/",
         super::service::LOGICAL
     ))?)

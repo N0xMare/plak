@@ -5,8 +5,8 @@ use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use plakous_http::{AddressPolicy, Client, Limits};
 use plakous_model::ToolResultPart;
+use plakous_providers::transport::{AddressPolicy, Client, Limits};
 use plakous_tools::{CodingPresentation, ToolOutcome, ToolOutcomeKind, ToolPack};
 use rcgen::{CertifiedKey, generate_simple_self_signed};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};

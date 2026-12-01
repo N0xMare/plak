@@ -1,7 +1,7 @@
 //! Account-local directory lifecycle and writer-lock regressions.
 
 use super::*;
-use plakous_auth::{
+use plakous_providers::auth::{
     AccountBinding, CredentialGeneration, CredentialRecord, CredentialStatus,
     PrivateCredentialStore, SecretBytes, SubscriptionIntegrationProfileId,
 };
@@ -312,7 +312,7 @@ async fn named_removal_refuses_defaults_live_credentials_and_busy_writers()
 fn record(
     profile: SubscriptionIntegrationProfileId,
     generation: u64,
-) -> Result<CredentialRecord, plakous_auth::CredentialValueError> {
+) -> Result<CredentialRecord, plakous_providers::auth::CredentialValueError> {
     CredentialRecord::new(
         profile,
         AccountBinding::new("test-upstream")?,

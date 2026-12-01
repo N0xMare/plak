@@ -1,5 +1,5 @@
 //! The relay server core over local custody: the provider-blind
-//! `plakous_http` server with each kind's custodian and pin table.
+//! `plakous_providers::transport` server with each kind's custodian and pin table.
 //!
 //! [`LocalCustody`] checks one relay request's exact upstream pin, its
 //! custodied header names against the pin row and the credential's fence,
@@ -12,20 +12,24 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use plakous_auth::CredentialGeneration;
-use plakous_auth::custody::gateway::{gateway_refusal, wire_facts};
-use plakous_auth::custody::{
+use plakous_providers::auth::CredentialGeneration;
+use plakous_providers::auth::custody::gateway::{gateway_refusal, wire_facts};
+use plakous_providers::auth::custody::{
     CredentialCustodian, CustodySlot, ExpectedFence, IdentityDigest, RefreshRequest, UpstreamPin,
     pinned,
 };
-use plakous_gateway_protocol::admin::{AdminRequest, AdminResponse};
-use plakous_gateway_protocol::envelope::{self, RelayEnvelope};
-use plakous_gateway_protocol::facts::{self, FactsReply, FactsRequest, RefreshMode, RefreshReply};
-use plakous_gateway_protocol::refusal::GatewayRefusal;
-use plakous_gateway_protocol::{Endpoint, GatewayAccount, PREVIOUS_VERSION, UuidText, call};
-pub use plakous_http::CancellationToken;
-use plakous_http::SensitiveBytes;
-pub use plakous_http::relay_server::{
+use plakous_providers::gateway::protocol::admin::{AdminRequest, AdminResponse};
+use plakous_providers::gateway::protocol::envelope::{self, RelayEnvelope};
+use plakous_providers::gateway::protocol::facts::{
+    self, FactsReply, FactsRequest, RefreshMode, RefreshReply,
+};
+use plakous_providers::gateway::protocol::refusal::GatewayRefusal;
+use plakous_providers::gateway::protocol::{
+    Endpoint, GatewayAccount, PREVIOUS_VERSION, UuidText, call,
+};
+pub use plakous_providers::transport::CancellationToken;
+use plakous_providers::transport::SensitiveBytes;
+pub use plakous_providers::transport::relay_server::{
     DEFAULT_MAX_REQUEST_BODY_BYTES, GatewayService, Injection, Peer, RelayOutcome, RelayRecord,
     RelayServer, ServeError, ServiceFuture, new_instance,
 };
@@ -168,7 +172,7 @@ impl LocalCustody {
         Ok((kind, slot))
     }
 
-    fn refusal(&self, error: &plakous_auth::custody::CustodyError) -> GatewayRefusal {
+    fn refusal(&self, error: &plakous_providers::auth::custody::CustodyError) -> GatewayRefusal {
         gateway_refusal(error, &self.instance)
     }
 
@@ -385,8 +389,11 @@ impl LocalCustody {
 /// # Errors
 ///
 /// Returns the transport configuration error.
-pub fn http1_upstream() -> Result<plakous_http::Client, plakous_http::ConfigError> {
-    plakous_http::Client::new_http1(plakous_http::Limits::for_streaming_inference())
+pub fn http1_upstream()
+-> Result<plakous_providers::transport::Client, plakous_providers::transport::ConfigError> {
+    plakous_providers::transport::Client::new_http1(
+        plakous_providers::transport::Limits::for_streaming_inference(),
+    )
 }
 
 fn now_unix_ms() -> u64 {
@@ -415,13 +422,19 @@ impl InProcessGateway {
     /// The in-memory endpoint of a gateway serving `custody`, whose upstream
     /// exchanges use `upstream` (its fault plan applies to that hop).
     #[must_use]
-    pub fn endpoint(custody: LocalCustody, upstream: plakous_http::Client) -> GatewayEndpoint {
+    pub fn endpoint(
+        custody: LocalCustody,
+        upstream: plakous_providers::transport::Client,
+    ) -> GatewayEndpoint {
         Self::endpoint_for(&Self::server(custody, upstream))
     }
 
     /// The relay server core over `custody`.
     #[must_use]
-    pub fn server(custody: LocalCustody, upstream: plakous_http::Client) -> RelayServer<Self> {
+    pub fn server(
+        custody: LocalCustody,
+        upstream: plakous_providers::transport::Client,
+    ) -> RelayServer<Self> {
         let instance = custody.instance().clone();
         RelayServer::new(Arc::new(Self::new(custody)), upstream, instance)
     }

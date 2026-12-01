@@ -702,14 +702,11 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "plakous-agent",
- "plakous-auth",
  "plakous-compose",
- "plakous-exchange",
- "plakous-http",
  "plakous-mcp",
  "plakous-model",
- "plakous-openai",
  "plakous-prompts",
+ "plakous-providers",
  "plakous-runner",
  "plakous-runner-protocol",
  "plakous-store",
@@ -739,24 +736,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "plakous-auth"
-version = "0.0.4"
-dependencies = [
- "base64",
- "getrandom 0.4.3",
- "plakous-model",
- "rustix",
- "secrecy",
- "serde",
- "serde_json",
- "sha2",
- "subtle",
- "thiserror 2.0.21",
- "url",
- "zeroize",
-]
-
-[[package]]
 name = "plakous-codex-code-mode-protocol"
 version = "0.153.3"
 dependencies = [
@@ -776,45 +755,6 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "plakous-exchange"
-version = "0.0.4"
-dependencies = [
- "futures-channel",
- "futures-util",
- "getrandom 0.4.3",
- "httpdate",
- "plakous-http",
- "plakous-model",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tower",
- "tower-service",
- "zeroize",
-]
-
-[[package]]
-name = "plakous-http"
-version = "0.0.4"
-dependencies = [
- "bytes",
- "futures-util",
- "h2",
- "http",
- "http-body",
- "http-body-util",
- "hyper",
- "hyper-util",
- "rustls",
- "sha2",
- "thiserror 2.0.21",
- "tokio",
- "tokio-rustls",
- "webpki-roots",
- "zeroize",
 ]
 
 [[package]]
@@ -849,24 +789,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "plakous-openai"
-version = "0.0.4"
-dependencies = [
- "plakous-auth",
- "plakous-exchange",
- "plakous-http",
- "plakous-model",
- "plakous-responses",
- "secrecy",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "url",
- "zeroize",
-]
-
-[[package]]
 name = "plakous-prompts"
 version = "0.0.4"
 dependencies = [
@@ -877,22 +799,39 @@ dependencies = [
 ]
 
 [[package]]
-name = "plakous-responses"
+name = "plakous-providers"
 version = "0.0.4"
 dependencies = [
  "base64",
+ "bytes",
+ "futures-channel",
  "futures-core",
+ "futures-util",
+ "getrandom 0.4.3",
+ "h2",
+ "http",
+ "http-body",
+ "http-body-util",
  "httpdate",
- "plakous-auth",
- "plakous-exchange",
- "plakous-http",
+ "hyper",
+ "hyper-util",
  "plakous-model",
+ "rustix",
+ "rustls",
+ "secrecy",
  "serde",
  "serde_json",
  "sha2",
+ "subtle",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
+ "tower",
+ "tower-service",
+ "url",
  "uuid",
+ "webpki-roots",
+ "zeroize",
 ]
 
 [[package]]

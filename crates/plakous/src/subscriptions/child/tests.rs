@@ -8,8 +8,8 @@
 use super::*;
 use crate::subscriptions::codex::map_codex_error;
 use crate::subscriptions::{NativeProvider, NativeSubscriptions, SubscriptionPaths};
-use plakous_exchange::lookup::{LookupBudget, get_json};
-use plakous_http::{Bytes, Client, HeaderMap, Limits, Method, Origin, Request};
+use plakous_providers::exchange::lookup::{LookupBudget, get_json};
+use plakous_providers::transport::{Bytes, Client, HeaderMap, Limits, Method, Origin, Request};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -92,7 +92,9 @@ async fn lookup(
     .map_err(|error| {
         NativeModelResolutionError::after_selection(
             model.clone(),
-            map_codex_error(plakous_openai::NativeCodexAuthError::Lookup(error)),
+            map_codex_error(plakous_providers::openai::NativeCodexAuthError::Lookup(
+                error,
+            )),
         )
     })?;
     if matches!(reply.status.as_u16(), 401 | 403) {

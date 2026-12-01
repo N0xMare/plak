@@ -35,7 +35,7 @@ uuid = { workspace = true, features = ["v4"] }
 plakous-compose = { workspace = true, features = ["scripted-code-mode-enrolment"] }
 # `PLAK_TEST_FAULTS` transport fault injection, for the same reason and in the
 # same way: `plakd/test-support` is the only product edge to this package.
-plakous-http = { workspace = true, features = ["fault-injection"] }
+plakous-providers = { workspace = true, features = ["fault-injection", "transport"] }
 
 [dev-dependencies]
 rusqlite.workspace = true
@@ -43,9 +43,7 @@ rusqlite.workspace = true
 # builder, so the reopen contract is proven carriable on every wire shape rather
 # than on the one the harness happens to speak. This is why the abandonment note
 # is spelled as User/Instruction: a shape every dialect can carry.
-plakous-chat-completions.workspace = true
-plakous-messages.workspace = true
-plakous-responses.workspace = true
+plakous-providers = { workspace = true, features = ["chat-completions", "messages", "responses"] }
 tempfile.workspace = true
 
 [lints]

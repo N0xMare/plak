@@ -35,7 +35,7 @@ impl Budget {
             .map_err(|_| Error::Limit)
     }
 
-    pub(super) fn drain_terminal(&self, body: plakous_http::ResponseBody) {
+    pub(super) fn drain_terminal(&self, body: plakous_providers::transport::ResponseBody) {
         if let Ok(permit) = self.drains.clone().try_acquire_owned() {
             tokio::spawn(async move {
                 let _permit = permit;
@@ -113,7 +113,12 @@ impl Frame {
         self
     }
 
-    pub(super) fn into_http(self) -> (plakous_http::Bytes, Option<OwnedSemaphorePermit>) {
+    pub(super) fn into_http(
+        self,
+    ) -> (
+        plakous_providers::transport::Bytes,
+        Option<OwnedSemaphorePermit>,
+    ) {
         (self.bytes.into(), self.reserved)
     }
 }

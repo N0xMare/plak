@@ -82,7 +82,7 @@ pub use oauth::{
     McpOAuthSecretResolver, McpOAuthSettings, McpOAuthStatus, McpPasteLogin, McpRemoteLogin,
 };
 pub use pack::McpToolPack;
-pub use plakous_http::{HeaderName, HeaderValue, SensitiveBytes};
+pub use plakous_providers::transport::{HeaderName, HeaderValue, SensitiveBytes};
 pub use pool::{
     CRASH_WINDOW, IDLE_STOP, MAX_IN_FLIGHT_CALLS, McpLease, McpPool, McpServerState,
     McpServerStatus,

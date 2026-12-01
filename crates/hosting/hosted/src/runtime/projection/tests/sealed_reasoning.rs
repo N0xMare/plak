@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use plakous_http::{Client, Limits, Origin, TlsConfigIdentity};
+use plakous_providers::transport::{Client, Limits, Origin, TlsConfigIdentity};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::*;

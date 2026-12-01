@@ -22,22 +22,22 @@ plakous-tools.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 htmd = { version = "0.5.6", optional = true }
-plakous-http = { workspace = true, optional = true }
+plakous-providers = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["macros", "sync", "time"], optional = true }
 url = { workspace = true, optional = true }
 
 [features]
 # The Plak-run `fetch_url` tool: an HTTPS client, HTML-to-markdown
 # conversion and the image sniffer. Enabled by every facade feature that
-# already links `plakous-http`.
-fetch = ["dep:htmd", "dep:plakous-http", "dep:tokio", "dep:url"]
+# already links the shared transport.
+fetch = ["dep:htmd", "dep:plakous-providers", "plakous-providers/transport", "dep:tokio", "dep:url"]
 # The `image_gen` tool: workspace output and the shared image sniffer; the
 # route's port performs the request. Enabled beside `fetch`.
 image-gen = []
 
 [dev-dependencies]
 plakous-agent.workspace = true
-plakous-responses.workspace = true
+plakous-providers = { workspace = true, features = ["responses"] }
 plakous-test-support = { path = "../../../tests/support/plakous-test-support" }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 rustls = { workspace = true, features = ["ring", "std", "tls12"] }

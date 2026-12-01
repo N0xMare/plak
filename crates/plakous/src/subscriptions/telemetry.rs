@@ -5,12 +5,12 @@ use plakous_agent::{
     CredentialRefreshFailureReason, CredentialRefreshPhase, HttpStatusClass, TelemetryContext,
     TelemetryEmitter, TelemetryObservation, TelemetryObservationKind,
 };
-use plakous_auth::oauth_orchestrator::{
+use plakous_model::{SystemClock, Timestamp};
+use plakous_providers::auth::oauth_orchestrator::{
     CredentialRefreshEvent as AuthRefreshEvent, CredentialRefreshFailureClass as AuthFailureClass,
     CredentialRefreshFailureReason as AuthFailureReason, CredentialRefreshObserver,
     CredentialRefreshPhase as AuthRefreshPhase, HttpStatusClass as AuthHttpStatusClass,
 };
-use plakous_model::{SystemClock, Timestamp};
 
 use super::NativeProvider;
 
@@ -153,9 +153,11 @@ fn map_http_status_class(class: AuthHttpStatusClass) -> HttpStatusClass {
     }
 }
 
-fn map_transport_phase(phase: plakous_http::Phase) -> plakous_model::ModelRetryPhase {
-    use plakous_http::Phase as H;
+fn map_transport_phase(
+    phase: plakous_providers::transport::Phase,
+) -> plakous_model::ModelRetryPhase {
     use plakous_model::ModelRetryPhase as M;
+    use plakous_providers::transport::Phase as H;
     match phase {
         H::Resolution => M::Resolution,
         H::Connect => M::Connect,
@@ -196,7 +198,8 @@ mod tests {
             NativeProvider::Xai,
             NativeProvider::Claude,
         ] {
-            let mut detail = plakous_auth::oauth_orchestrator::CredentialRefreshDetail::default();
+            let mut detail =
+                plakous_providers::auth::oauth_orchestrator::CredentialRefreshDetail::default();
             detail.record_oauth_error(br#"{"error":"invalid_grant","error_description":"Grant revoked sk-private-fixture refresh_token=private-fixture eyJheader.payload.signature", "access_token":"private-body-field"}"#);
             FacadeCredentialObserver {
                 account: Some(plakous_agent::CredentialAccountLabel::new("selected/work")?),

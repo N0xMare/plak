@@ -3,8 +3,8 @@
 use std::fmt;
 use std::time::Instant;
 
-use plakous_auth::custody::{CredentialCustodian, CustodySlot, CustodyStatus};
-use plakous_http::{
+use plakous_providers::auth::custody::{CredentialCustodian, CustodySlot, CustodyStatus};
+use plakous_providers::transport::{
     Client, ExchangeControl, HeaderMap, HeaderName, HeaderValue, Limits, Method, Origin, Request,
 };
 use serde_json::{Value, json};
@@ -196,8 +196,9 @@ impl GatewayCustody {
         let names: Vec<_> = fields.names().collect();
         for name in names {
             let field = fields.take(name).ok_or(Error::Credential)?;
-            let value = plakous_http::sensitive_header_value(field.into_header_bytes())
-                .map_err(|_| Error::Request)?;
+            let value =
+                plakous_providers::transport::sensitive_header_value(field.into_header_bytes())
+                    .map_err(|_| Error::Request)?;
             headers.insert(HeaderName::from_static(name), value);
         }
         let limits = Limits {

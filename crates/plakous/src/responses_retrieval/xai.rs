@@ -4,12 +4,12 @@ use super::{
 
 /// One session's xAI API or SuperGrok hosted web and X search as a
 /// [`RetrievalPort`].
-pub struct XaiRetrievalPort(Arc<plakous_xai::XaiRetrieval>);
+pub struct XaiRetrievalPort(Arc<plakous_providers::xai::XaiRetrieval>);
 
 impl XaiRetrievalPort {
     /// Wraps the session's side-request executor.
     #[must_use]
-    pub fn new(retrieval: plakous_xai::XaiRetrieval) -> Self {
+    pub fn new(retrieval: plakous_providers::xai::XaiRetrieval) -> Self {
         Self(Arc::new(retrieval))
     }
 }

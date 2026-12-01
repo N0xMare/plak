@@ -28,8 +28,7 @@ sha2.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]
-plakous-auth.workspace = true
-plakous-http = { workspace = true, features = ["fault-injection"] }
+plakous-providers = { workspace = true, features = ["auth", "fault-injection", "transport"] }
 plakous-mcp = { workspace = true, features = ["client"] }
 plakous-model.workspace = true
 plakous-tools.workspace = true

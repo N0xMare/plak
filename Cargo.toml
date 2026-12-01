@@ -12,26 +12,16 @@ members = [
     "crates/hosting/hosted",
     "crates/plakous",
     "crates/core/agent",
-    "crates/providers/anthropic",
-    "crates/common/auth",
+    "crates/providers/plakous-providers",
     "crates/common/runner-protocol",
-    "crates/common/gateway-protocol",
     "crates/common/image",
     "crates/runtimes/cell",
     "crates/runtimes/js-runtime",
     "crates/runtimes/py-worker",
     "crates/runtimes/runner",
     "crates/harness/compose",
-    "crates/common/http",
-    "crates/protocols/chat-completions",
-    "crates/protocols/exchange",
-    "crates/protocols/messages",
     "crates/core/model",
-    "crates/providers/openai",
-    "crates/providers/openai-compat",
     "crates/harness/prompts",
-    "crates/providers/openrouter",
-    "crates/protocols/responses",
     "crates/orchestration/recursive-subagents",
     "crates/orchestration/recursive-subagents-store",
     "crates/store",
@@ -42,7 +32,6 @@ members = [
     "tests/support/plakous-test-support",
     "crates/core/tools",
     "crates/orchestration/workspace",
-    "crates/providers/xai",
     "tests/harnesses/offline-crash",
     "tests/fixtures/mcp-fake-server",
     "vendor/codex-code-mode-protocol",
@@ -122,28 +111,18 @@ zeroize = "1"
 # sets `default-features = true`.
 plakous = { version = "0.0.4", path = "crates/plakous", default-features = false }
 plakous-agent = { version = "0.0.4", path = "crates/core/agent", default-features = false }
-plakous-anthropic = { version = "0.0.4", path = "crates/providers/anthropic", default-features = false }
-plakous-auth = { version = "0.0.4", path = "crates/common/auth", default-features = false }
 plakous-cell = { version = "0.0.4", path = "crates/runtimes/cell", default-features = false }
-plakous-chat-completions = { version = "0.0.4", path = "crates/protocols/chat-completions", default-features = false }
 plakous-compose = { version = "0.0.4", path = "crates/harness/compose", default-features = false }
-plakous-exchange = { version = "0.0.4", path = "crates/protocols/exchange", default-features = false }
-plakous-gateway-protocol = { version = "0.0.4", path = "crates/common/gateway-protocol", default-features = false }
 plakous-host-protocol = { version = "0.0.4", path = "crates/hosting/host-protocol", default-features = false }
 plakd-wire-types = { version = "0.0.4", path = "crates/hosting/plakd-wire-types", default-features = false }
 plakous-hosted = { version = "0.0.4", path = "crates/hosting/hosted", default-features = false }
-plakous-http = { version = "0.0.4", path = "crates/common/http", default-features = false }
 plakous-image = { version = "0.0.4", path = "crates/common/image", default-features = false }
 plakous-mcp = { version = "0.0.4", path = "crates/harness/mcp", default-features = false }
-plakous-messages = { version = "0.0.4", path = "crates/protocols/messages", default-features = false }
 plakous-model = { version = "0.0.4", path = "crates/core/model", default-features = false }
-plakous-openai = { version = "0.0.4", path = "crates/providers/openai", default-features = false }
-plakous-openai-compat = { version = "0.0.4", path = "crates/providers/openai-compat", default-features = false }
-plakous-openrouter = { version = "0.0.4", path = "crates/providers/openrouter", default-features = false }
+plakous-providers = { version = "0.0.4", path = "crates/providers/plakous-providers", default-features = false }
 plakous-prompts = { version = "0.0.4", path = "crates/harness/prompts", default-features = false }
 plakous-recursive-subagents = { version = "0.0.4", path = "crates/orchestration/recursive-subagents", default-features = false }
 plakous-recursive-subagents-store = { version = "0.0.4", path = "crates/orchestration/recursive-subagents-store", default-features = false }
-plakous-responses = { version = "0.0.4", path = "crates/protocols/responses", default-features = false }
 plakous-runner = { version = "0.0.4", path = "crates/runtimes/runner", default-features = false }
 plakous-runner-protocol = { version = "0.0.4", path = "crates/common/runner-protocol", default-features = false }
 plakous-store = { version = "0.0.4", path = "crates/store", default-features = false }
@@ -152,7 +131,6 @@ plakous-tool-process = { version = "0.0.4", path = "crates/harness/tool-process"
 plakous-tool-web = { version = "0.0.4", path = "crates/harness/tool-web", default-features = false }
 plakous-tools = { version = "0.0.4", path = "crates/core/tools", default-features = false }
 plakous-workspace = { version = "0.0.4", path = "crates/orchestration/workspace", default-features = false }
-plakous-xai = { version = "0.0.4", path = "crates/providers/xai", default-features = false }
 plakous-codex-code-mode-protocol = { version = "=0.153.3", path = "vendor/codex-code-mode-protocol" }
 
 # Dependency boundaries enforced by the workspace checker (Spec 06).
@@ -161,7 +139,6 @@ layers = [
     "core",
     "common",
     "engine",
-    "protocol",
     "provider",
     "store",
     "harness",
@@ -178,8 +155,7 @@ harness-pack-independent = ["plakous-prompts"]
 core = ["core"]
 common = ["common"]
 engine = ["core", "common", "engine", "vendor"]
-protocol = ["core:plakous-model", "common", "protocol"]
-provider = ["core:plakous-model", "common", "protocol"]
+provider = ["core:plakous-model"]
 store = ["core"]
 harness = ["core", "common", "engine", "harness"]
 facade = ["core", "common", "engine", "provider", "store", "harness"]
@@ -191,10 +167,9 @@ vendor = []
 [workspace.metadata.plakous.edge-exceptions]
 # The composition compiler owns the pinned Codex description/grammar renderer.
 plakous-compose = ["plakous-codex-code-mode-protocol"]
-# Shared lookup backoff and the Responses configuration error vocabulary.
-plakous = ["plakous-exchange", "plakous-responses"]
-# Credential dispatch uses the neutral classified gate without owning its vocabulary.
-plakous-auth = ["plakous-model"]
+# The network packs share the provider-blind transport and credential foundations.
+plakous-mcp = ["plakous-providers"]
+plakous-tool-web = ["plakous-providers"]
 # The one image sniffer is portable and runtime-free, so the tool contracts
 # re-export it rather than own a second one.
 plakous-tools = ["plakous-image"]
@@ -220,8 +195,7 @@ plakous-recursive-subagents-store = ["plakous-recursive-subagents", "plakous-sto
 core = ["crates/core/{short}"]
 common = ["crates/common/{short}"]
 engine = ["crates/runtimes/{short}"]
-protocol = ["crates/protocols/{short}"]
-provider = ["crates/providers/{short}"]
+provider = ["crates/providers/{name}"]
 store = ["crates/store"]
 harness = ["crates/harness/{short}"]
 facade = ["crates/plakous"]
@@ -234,7 +208,6 @@ vendor = ["vendor/{short}"]
 core = ["supported"]
 common = ["published-internal"]
 engine = ["published-internal"]
-protocol = ["published-internal"]
 provider = ["published-internal"]
 store = ["published-internal"]
 harness = ["published-internal"]

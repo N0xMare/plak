@@ -2,14 +2,14 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use plakous_auth::api_key::{
+use plakous_providers::auth::api_key::{
     ApiKey, ApiKeyError, ApiKeyRequest, ApiKeySource, CredentialProviderTag,
 };
-use plakous_auth::custody::{
+use plakous_providers::auth::custody::{
     CustodyError, CustodySlot, KeyHeaderForm, KeyInjection, KeySource, LocalKey, LocalKeyCustodian,
     LocalKeyStore,
 };
-use plakous_http::{
+use plakous_providers::transport::{
     Bytes, Client, ExchangeControl, HeaderMap, HeaderName, HeaderValue, Limits, Method, Origin,
     Request, sensitive_header_value,
 };

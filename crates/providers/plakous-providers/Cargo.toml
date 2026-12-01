@@ -1,0 +1,177 @@
+[package]
+name = "plakous-providers"
+description = "Provider adapters and shared wire, transport and authentication foundations for Plakous"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/plakous-providers"
+readme = "README.md"
+keywords = ["llm", "agent", "http", "provider"]
+categories = ["api-bindings", "web-programming::http-client"]
+exclude.workspace = true
+
+[package.metadata.plakous]
+layer = "provider"
+class = "published-internal"
+
+[features]
+default = []
+transport = [
+    "dep:bytes", "dep:futures-util", "futures-util/std", "dep:http", "dep:thiserror",
+    "dep:tokio", "tokio/sync", "dep:zeroize",
+    "dep:h2", "dep:http-body", "dep:http-body-util", "dep:hyper", "dep:hyper-util",
+    "dep:rustls", "dep:sha2", "dep:tokio-rustls", "dep:webpki-roots",
+]
+auth = [
+    "dep:base64", "dep:getrandom", "dep:plakous-model", "dep:rustix",
+    "dep:secrecy", "dep:serde", "dep:serde_json", "dep:sha2", "dep:subtle",
+    "dep:thiserror", "dep:url", "dep:zeroize",
+]
+auth-refresh = ["auth", "transport", "tokio/io-util", "tokio/net", "tokio/rt", "tokio/time"]
+auth-jwt = ["auth-refresh", "dep:jsonwebtoken", "dep:ring"]
+auth-gateway = ["auth-refresh", "gateway-client"]
+gateway-protocol = ["dep:base64", "dep:serde", "dep:serde_json", "dep:zeroize"]
+gateway-client = ["transport", "gateway-protocol", "tokio/io-util"]
+gateway-server = ["transport", "gateway-protocol", "hyper/server", "tokio/io-util"]
+exchange = [
+    "transport", "dep:plakous-model", "dep:futures-channel", "futures-util/sink",
+    "dep:getrandom", "dep:httpdate", "dep:serde_json",
+    "tokio/macros", "dep:tower", "dep:tower-service",
+]
+responses = [
+    "auth", "exchange", "dep:futures-core", "dep:serde", "serde_json/raw_value",
+    "tokio/time", "dep:uuid",
+]
+messages = ["exchange", "dep:base64", "dep:serde", "serde_json/raw_value"]
+chat-completions = [
+    "exchange", "dep:base64", "dep:serde", "serde_json/raw_value",
+    "dep:unicode-general-category",
+]
+anthropic = ["auth", "messages", "dep:time", "tokio/rt", "tokio/time"]
+anthropic-native-auth = ["anthropic", "auth-refresh"]
+openai = ["responses"]
+openai-native-auth = ["openai", "auth-jwt", "tokio/io-util", "tokio/macros", "tokio/net"]
+openai-compat = ["auth", "chat-completions"]
+openrouter = ["responses", "messages", "chat-completions"]
+xai = ["responses", "dep:time", "dep:tracing"]
+xai-native-auth = ["xai", "auth-jwt", "futures-util/async-await", "tokio/io-util", "tokio/net"]
+
+# Repository-only seams; do not select providers on their own.
+fault-injection = ["transport", "tokio/io-util"]
+anthropic-test-clock = []
+openai-test-support = []
+openrouter-test-clock = []
+
+[dependencies]
+base64 = { workspace = true, optional = true }
+bytes = { workspace = true, optional = true }
+futures-channel = { workspace = true, features = ["sink"], optional = true }
+futures-core = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
+http = { workspace = true, optional = true }
+httpdate = { workspace = true, optional = true }
+jsonwebtoken = { workspace = true, optional = true }
+plakous-model = { workspace = true, optional = true }
+ring = { workspace = true, optional = true }
+secrecy = { workspace = true, optional = true }
+serde = { workspace = true, features = ["derive"], optional = true }
+serde_json = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+subtle = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
+time = { version = "0.3", features = ["parsing"], optional = true }
+tokio = { workspace = true, optional = true }
+tower = { workspace = true, optional = true }
+tower-service = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
+unicode-general-category = { workspace = true, optional = true }
+url = { workspace = true, optional = true }
+uuid = { workspace = true, optional = true }
+zeroize = { workspace = true, optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+h2 = { workspace = true, optional = true }
+http-body = { workspace = true, optional = true }
+http-body-util = { workspace = true, optional = true }
+hyper = { workspace = true, features = ["client", "http1", "http2"], optional = true }
+hyper-util = { workspace = true, features = ["tokio"], optional = true }
+rustix = { workspace = true, features = ["fs", "process"], optional = true }
+rustls = { workspace = true, features = ["ring", "std", "tls12"], optional = true }
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"], optional = true }
+tokio-rustls = { workspace = true, features = ["ring", "tls12"], optional = true }
+webpki-roots = { workspace = true, optional = true }
+
+[dev-dependencies]
+futures = { workspace = true, features = ["executor", "std"] }
+futures-core.workspace = true
+futures-util = { workspace = true, features = ["std"] }
+hyper = { workspace = true, features = ["http2", "server"] }
+plakous-agent.workspace = true
+plakous-model.workspace = true
+plakous-store.workspace = true
+plakous-test-support = { path = "../../../tests/support/plakous-test-support" }
+plakous-tools.workspace = true
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
+ring.workspace = true
+rustls = { workspace = true, features = ["ring", "std", "tls12"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "test-util", "time"] }
+tokio-rustls = { workspace = true, features = ["ring", "tls12"] }
+tower-service.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "http-faults"
+path = "tests/http/faults.rs"
+required-features = ["transport", "fault-injection"]
+
+[[test]]
+name = "http-tls-integrity"
+path = "tests/http/tls_integrity.rs"
+required-features = ["transport"]
+
+[[test]]
+name = "http-transport"
+path = "tests/http/transport.rs"
+required-features = ["transport"]
+
+[[test]]
+name = "anthropic-protocol"
+path = "tests/anthropic/protocol.rs"
+required-features = ["anthropic"]
+
+[[test]]
+name = "anthropic-local-transport"
+path = "tests/anthropic/local_transport.rs"
+required-features = ["anthropic"]
+
+[[test]]
+name = "openai-integration"
+path = "tests/openai/integration/main.rs"
+required-features = ["openai"]
+
+[[test]]
+name = "openrouter-multi-wire-loopback"
+path = "tests/openrouter/multi_wire_loopback.rs"
+required-features = ["openrouter"]
+
+[[test]]
+name = "openrouter-shared-host-protocol"
+path = "tests/openrouter/shared_host_protocol.rs"
+required-features = ["openrouter"]
+
+[[test]]
+name = "xai-api-catalog"
+path = "tests/xai/api_catalog.rs"
+required-features = ["xai"]
+
+[[test]]
+name = "xai-platform-execution"
+path = "tests/xai/platform_execution.rs"
+required-features = ["xai"]

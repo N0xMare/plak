@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use plakous_auth::CredentialSlotId;
+use plakous_providers::auth::CredentialSlotId;
 
 use super::custody::SubscriptionGateway;
 use super::{
@@ -63,9 +63,10 @@ impl NativeSubscriptions {
     }
 }
 
-pub(super) fn auth_client() -> Result<plakous_http::Client, NativeSubscriptionError> {
+pub(super) fn auth_client() -> Result<plakous_providers::transport::Client, NativeSubscriptionError>
+{
     // A claimed OAuth POST cannot safely retry after an HTTP/2 stream reset.
-    plakous_http::Client::new_http1(plakous_http::Limits::default())
+    plakous_providers::transport::Client::new_http1(plakous_providers::transport::Limits::default())
         .map_err(|_| NativeSubscriptionError::Internal)
 }
 
@@ -74,9 +75,9 @@ pub(super) fn auth_client() -> Result<plakous_http::Client, NativeSubscriptionEr
     reason = "unknown non-exhaustive lifecycle states fail closed as quarantined"
 )]
 pub(super) fn map_offline_lifecycle(
-    status: plakous_auth::OfflineCredentialLifecycle,
+    status: plakous_providers::auth::OfflineCredentialLifecycle,
 ) -> NativeAuthStatus {
-    use plakous_auth::OfflineCredentialLifecycle as Lifecycle;
+    use plakous_providers::auth::OfflineCredentialLifecycle as Lifecycle;
     match status {
         Lifecycle::SignedOut => NativeAuthStatus::SignedOut,
         Lifecycle::Ready => NativeAuthStatus::Ready,

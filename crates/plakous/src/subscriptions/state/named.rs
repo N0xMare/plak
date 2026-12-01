@@ -136,7 +136,7 @@ impl SubscriptionState {
         provider: NativeProvider,
         profile: &str,
     ) -> Result<(), NativeSubscriptionError> {
-        use plakous_auth::{
+        use plakous_providers::auth::{
             CredentialStatus, PrivateCredentialStore, SubscriptionIntegrationProfileId,
         };
         let profile = SubscriptionIntegrationProfileId::new(profile)
@@ -148,11 +148,11 @@ impl SubscriptionState {
         )
         .map_err(|_| NativeSubscriptionError::UnsafeStorage)?;
         let fence = store.load().map_err(|error| match error {
-            plakous_auth::PrivateStoreError::UnsupportedVersion
-            | plakous_auth::PrivateStoreError::WrittenByNewerBuild
-            | plakous_auth::PrivateStoreError::ForeignProfile
-            | plakous_auth::PrivateStoreError::ForeignAccount
-            | plakous_auth::PrivateStoreError::ForeignSlot => {
+            plakous_providers::auth::PrivateStoreError::UnsupportedVersion
+            | plakous_providers::auth::PrivateStoreError::WrittenByNewerBuild
+            | plakous_providers::auth::PrivateStoreError::ForeignProfile
+            | plakous_providers::auth::PrivateStoreError::ForeignAccount
+            | plakous_providers::auth::PrivateStoreError::ForeignSlot => {
                 NativeSubscriptionError::AccountSignedIn
             }
             _ => NativeSubscriptionError::UnsafeStorage,

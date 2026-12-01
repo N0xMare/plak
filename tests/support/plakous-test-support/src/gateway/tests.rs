@@ -1,14 +1,14 @@
 use std::time::{Duration, Instant};
 
-use plakous_gateway_protocol::call;
-use plakous_gateway_protocol::facts::{
+use plakous_providers::gateway::protocol::call;
+use plakous_providers::gateway::protocol::facts::{
     AccountFacts, CredentialFacts, CredentialStatus, IdentityFacts,
 };
-use plakous_gateway_protocol::header::WireHeader;
-use plakous_gateway_protocol::refusal::{GatewayRefusal, RefusalBody};
-use plakous_gateway_protocol::{Endpoint, SUPPORTED_VERSIONS, VersionsReply};
-use plakous_http::relay::custodied_placeholder;
-use plakous_http::{
+use plakous_providers::gateway::protocol::header::WireHeader;
+use plakous_providers::gateway::protocol::refusal::{GatewayRefusal, RefusalBody};
+use plakous_providers::gateway::protocol::{Endpoint, SUPPORTED_VERSIONS, VersionsReply};
+use plakous_providers::transport::relay::custodied_placeholder;
+use plakous_providers::transport::{
     Bytes, Client, ExchangeControl, HeaderMap, HeaderName, HeaderValue, Limits, Method, Origin,
     Request, StatusCode, sensitive_header_value,
 };
@@ -124,9 +124,11 @@ fn relayed_bytes_equal_direct_local_custody() -> TestResult {
     )?;
     let relayed = substitute(
         &[
-            plakous_gateway_protocol::header::RequestHeader::Value(headers[0].clone()),
-            plakous_gateway_protocol::header::RequestHeader::custodied("authorization")?,
-            plakous_gateway_protocol::header::RequestHeader::Value(headers[2].clone()),
+            plakous_providers::gateway::protocol::header::RequestHeader::Value(headers[0].clone()),
+            plakous_providers::gateway::protocol::header::RequestHeader::custodied(
+                "authorization",
+            )?,
+            plakous_providers::gateway::protocol::header::RequestHeader::Value(headers[2].clone()),
         ],
         &[("authorization".to_owned(), TOKEN.to_vec())],
     )?;
@@ -357,49 +359,54 @@ fn decode_chunks(mut rest: &[u8]) -> TestResult<Vec<u8>> {
 }
 
 pub(super) fn relay_body() -> TestResult<Vec<u8>> {
-    let envelope = plakous_gateway_protocol::envelope::RelayEnvelope {
-        operation: plakous_gateway_protocol::UuidText::new("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")?,
-        attempt: 1,
-        account: plakous_gateway_protocol::GatewayAccount::new(ACCOUNT)?,
-        expected: plakous_gateway_protocol::envelope::ExpectedFence {
-            account_binding: plakous_gateway_protocol::HexDigest::new(BINDING)?,
-            generation: GENERATION,
-        },
-        method: "POST".to_owned(),
-        url: format!("{LOGICAL}/v1/messages"),
-        headers: vec![
-            plakous_gateway_protocol::header::RequestHeader::Value(WireHeader::new(
-                "content-type",
-                b"application/json".as_slice(),
-            )?),
-            plakous_gateway_protocol::header::RequestHeader::custodied("authorization")?,
-            plakous_gateway_protocol::header::RequestHeader::Value(WireHeader::new(
-                "anthropic-version",
-                b"2023-06-01".as_slice(),
-            )?),
-        ],
-        body_len: 2,
-        limits: plakous_gateway_protocol::envelope::RelayLimits {
-            head_timeout_ms: 1_000,
-            body_idle_timeout_ms: 1_000,
-            max_response_bytes: 4_096,
-            max_chunk_bytes: 4_096,
-        },
-        deadline_unix_ms: None,
-    };
-    Ok(plakous_gateway_protocol::envelope::encode_request(
-        &envelope, b"{}",
-    )?)
+    let envelope =
+        plakous_providers::gateway::protocol::envelope::RelayEnvelope {
+            operation: plakous_providers::gateway::protocol::UuidText::new(
+                "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            )?,
+            attempt: 1,
+            account: plakous_providers::gateway::protocol::GatewayAccount::new(ACCOUNT)?,
+            expected: plakous_providers::gateway::protocol::envelope::ExpectedFence {
+                account_binding: plakous_providers::gateway::protocol::HexDigest::new(BINDING)?,
+                generation: GENERATION,
+            },
+            method: "POST".to_owned(),
+            url: format!("{LOGICAL}/v1/messages"),
+            headers: vec![
+                plakous_providers::gateway::protocol::header::RequestHeader::Value(
+                    WireHeader::new("content-type", b"application/json".as_slice())?,
+                ),
+                plakous_providers::gateway::protocol::header::RequestHeader::custodied(
+                    "authorization",
+                )?,
+                plakous_providers::gateway::protocol::header::RequestHeader::Value(
+                    WireHeader::new("anthropic-version", b"2023-06-01".as_slice())?,
+                ),
+            ],
+            body_len: 2,
+            limits: plakous_providers::gateway::protocol::envelope::RelayLimits {
+                head_timeout_ms: 1_000,
+                body_idle_timeout_ms: 1_000,
+                max_response_bytes: 4_096,
+                max_chunk_bytes: 4_096,
+            },
+            deadline_unix_ms: None,
+        };
+    Ok(plakous_providers::gateway::protocol::envelope::encode_request(&envelope, b"{}")?)
 }
 
-fn digest() -> TestResult<plakous_gateway_protocol::HexDigest> {
-    Ok(plakous_gateway_protocol::HexDigest::new(BINDING)?)
+fn digest() -> TestResult<plakous_providers::gateway::protocol::HexDigest> {
+    Ok(plakous_providers::gateway::protocol::HexDigest::new(
+        BINDING,
+    )?)
 }
 
 fn facts() -> TestResult<AccountFacts> {
     Ok(AccountFacts {
-        account: plakous_gateway_protocol::GatewayAccount::new(ACCOUNT)?,
-        instance: plakous_gateway_protocol::UuidText::new("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")?,
+        account: plakous_providers::gateway::protocol::GatewayAccount::new(ACCOUNT)?,
+        instance: plakous_providers::gateway::protocol::UuidText::new(
+            "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        )?,
         observed_at_unix_ms: 1,
         credential: CredentialFacts {
             status: CredentialStatus::Ready,
@@ -413,7 +420,7 @@ fn facts() -> TestResult<AccountFacts> {
             email: None,
             plan: None,
         }),
-        wire_identity: plakous_gateway_protocol::facts::WireIdentity::default(),
+        wire_identity: plakous_providers::gateway::protocol::facts::WireIdentity::default(),
         profile: None,
         key: None,
     })

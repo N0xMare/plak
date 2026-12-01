@@ -2,8 +2,8 @@
 
 use super::NativeToolMode;
 use super::resolution::{ResolvedNativeModel, ResolvedProvider, SubscriptionResolutionEvidence};
-pub use plakous_http::Origin as TestDialOrigin;
 use plakous_model::{ConfiguredLanguageModel, Timestamp};
+pub use plakous_providers::transport::Origin as TestDialOrigin;
 
 /// Supplies native construction evidence without credentials or inference.
 /// This test-support seam has no supported embedder stability claim.

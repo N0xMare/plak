@@ -4,12 +4,12 @@ use super::{
 };
 
 /// One session's Codex subscription image generation as an [`ImageGenPort`].
-pub struct CodexImagePort(Arc<plakous_openai::CodexImages>);
+pub struct CodexImagePort(Arc<plakous_providers::openai::CodexImages>);
 
 impl CodexImagePort {
     /// Wraps the session's images executor.
     #[must_use]
-    pub fn new(images: plakous_openai::CodexImages) -> Self {
+    pub fn new(images: plakous_providers::openai::CodexImages) -> Self {
         Self(Arc::new(images))
     }
 }
@@ -27,7 +27,7 @@ impl ImageGenPort for CodexImagePort {
         let images = Arc::clone(&self.0);
         Box::pin(async move {
             let request = lowered(
-                plakous_openai::CODEX_IMAGE_MODEL,
+                plakous_providers::openai::CODEX_IMAGE_MODEL,
                 ResponsesImageFlavor::Codex,
                 request,
             );

@@ -385,13 +385,13 @@ fn assert_model_content(
     let protocol = ProtocolId::new("test.fetch")?;
     let family = ModelFamilyId::new("test.fetch")?;
     let model_id = ModelId::new("test.fetch")?;
-    let lowered = plakous_responses::lower_responses_request(
+    let lowered = plakous_providers::families::responses::lower_responses_request(
         request,
-        plakous_responses::ResponsesRequestConfig::new(
+        plakous_providers::families::responses::ResponsesRequestConfig::new(
             &protocol,
             Some(&family),
             &model_id,
-            plakous_responses::ResponsesRequestPolicy::supergrok_stateless(),
+            plakous_providers::families::responses::ResponsesRequestPolicy::supergrok_stateless(),
             None,
         ),
     )?;

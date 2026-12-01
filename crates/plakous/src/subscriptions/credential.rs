@@ -133,7 +133,7 @@ impl NativeSubscriptions {
     ) -> Result<bool, NativeSubscriptionError> {
         if let Some(gateway) = &self.gateway {
             let facts = self.gateway_facts(gateway, provider).await?;
-            if facts.status != plakous_auth::custody::CustodyStatus::Ready {
+            if facts.status != plakous_providers::auth::custody::CustodyStatus::Ready {
                 return Err(NativeSubscriptionError::CredentialUnavailable);
             }
             let access_expires_at = facts

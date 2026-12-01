@@ -14,7 +14,7 @@ use super::{
 use plakous_model::ResolvedProviderAuthorityBinding;
 
 pub(super) struct ClaudeOnline {
-    pub(super) manager: Arc<plakous_anthropic::ClaudeNativeAuthManager>,
+    pub(super) manager: Arc<plakous_providers::anthropic::ClaudeNativeAuthManager>,
     /// The local consent receipt; `None` under gateway custody.
     pub(super) acceptance: Option<LoadedAcceptance>,
 }
@@ -54,7 +54,7 @@ impl NativeSubscriptions {
     ) -> Result<ClaudeOnline, NativeSubscriptionError> {
         let provider = NativeProvider::Claude;
         let (notice, timestamp) = self.gateway_login_consent(gateway, provider).await?;
-        let acceptance = plakous_anthropic::ClaudeCompatibilityAcceptance::accept_exact(
+        let acceptance = plakous_providers::anthropic::ClaudeCompatibilityAcceptance::accept_exact(
             notice.profile_id,
             notice.source_revision,
             notice.notice_revision,
@@ -63,7 +63,7 @@ impl NativeSubscriptions {
         )
         .map_err(map_claude_error)?;
         let client = gateway.transport.client(auth_client()?);
-        let mut manager = plakous_anthropic::ClaudeNativeAuthManager::custodied(
+        let mut manager = plakous_providers::anthropic::ClaudeNativeAuthManager::custodied(
             Arc::clone(&gateway.custodian),
             self.custody_slot(provider)?,
             client,
@@ -91,7 +91,9 @@ impl NativeSubscriptions {
         not(test),
         allow(clippy::unused_self, reason = "only tests read the fixture transport")
     )]
-    fn claude_auth_client(&self) -> Result<plakous_http::Client, NativeSubscriptionError> {
+    fn claude_auth_client(
+        &self,
+    ) -> Result<plakous_providers::transport::Client, NativeSubscriptionError> {
         let client = auth_client()?;
         #[cfg(test)]
         let client = self.claude_test_transport.clone().unwrap_or(client);
@@ -118,7 +120,7 @@ impl NativeSubscriptions {
             let timestamp =
                 Timestamp::new(accepted_at, 0).map_err(|_| NativeSubscriptionError::Internal)?;
             let provider_acceptance =
-                plakous_anthropic::ClaudeCompatibilityAcceptance::accept_exact(
+                plakous_providers::anthropic::ClaudeCompatibilityAcceptance::accept_exact(
                     notice.profile_id,
                     notice.source_revision,
                     notice.notice_revision,
@@ -126,14 +128,15 @@ impl NativeSubscriptions {
                     timestamp,
                 )
                 .map_err(map_claude_error)?;
-            let mut manager = plakous_anthropic::ClaudeNativeAuthManager::open_selected_slot(
-                path,
-                slot,
-                client,
-                provider_acceptance,
-                identity_paths.claude_client_device_id()?,
-            )
-            .map_err(map_claude_error)?;
+            let mut manager =
+                plakous_providers::anthropic::ClaudeNativeAuthManager::open_selected_slot(
+                    path,
+                    slot,
+                    client,
+                    provider_acceptance,
+                    identity_paths.claude_client_device_id()?,
+                )
+                .map_err(map_claude_error)?;
             if let Some(scope) = identity_paths.source_scope() {
                 manager = manager.with_credential_source_scope(scope);
             }
@@ -179,10 +182,11 @@ impl NativeSubscriptions {
                 native_tool_mode: None,
                 streaming: true,
                 tools: true,
-                reasoning_efforts: plakous_anthropic::claude_oauth_reasoning_effort_options(
-                    entry.exact_id(),
-                )
-                .to_vec(),
+                reasoning_efforts:
+                    plakous_providers::anthropic::claude_oauth_reasoning_effort_options(
+                        entry.exact_id(),
+                    )
+                    .to_vec(),
                 default_reasoning_effort: None,
                 service_tiers: Vec::new(),
                 default_service_tier: None,
@@ -200,74 +204,74 @@ pub(super) use super::online::map_offline_lifecycle as map_claude_offline_status
     reason = "unknown non-exhaustive provider failures map to one redacted internal category"
 )]
 pub(super) fn map_claude_error(
-    error: plakous_anthropic::ClaudeNativeAuthError,
+    error: plakous_providers::anthropic::ClaudeNativeAuthError,
 ) -> NativeSubscriptionError {
     let mapped = match &error {
-        plakous_anthropic::ClaudeNativeAuthError::CompatibilityDrift(reason) => {
+        plakous_providers::anthropic::ClaudeNativeAuthError::CompatibilityDrift(reason) => {
             NativeSubscriptionError::CompatibilityDrift {
                 provider: NativeProvider::Claude,
                 reason: reason.clone(),
             }
         }
-        plakous_anthropic::ClaudeNativeAuthError::CompatibilityNotAccepted => {
+        plakous_providers::anthropic::ClaudeNativeAuthError::CompatibilityNotAccepted => {
             NativeSubscriptionError::AcceptanceRequired
         }
-        plakous_anthropic::ClaudeNativeAuthError::CompatibilityInactive => {
+        plakous_providers::anthropic::ClaudeNativeAuthError::CompatibilityInactive => {
             NativeSubscriptionError::ProfileInactive
         }
-        plakous_anthropic::ClaudeNativeAuthError::Store(
-            plakous_auth::PrivateStoreError::ForeignProfile,
+        plakous_providers::anthropic::ClaudeNativeAuthError::Store(
+            plakous_providers::auth::PrivateStoreError::ForeignProfile,
         )
-        | plakous_anthropic::ClaudeNativeAuthError::StoredCredentialFormatRetired => {
+        | plakous_providers::anthropic::ClaudeNativeAuthError::StoredCredentialFormatRetired => {
             NativeSubscriptionError::CredentialProfileChanged
         }
-        plakous_anthropic::ClaudeNativeAuthError::Store(
-            plakous_auth::PrivateStoreError::WrittenByNewerBuild,
+        plakous_providers::anthropic::ClaudeNativeAuthError::Store(
+            plakous_providers::auth::PrivateStoreError::WrittenByNewerBuild,
         )
-        | plakous_anthropic::ClaudeNativeAuthError::StoredCredentialWrittenByNewerBuild => {
+        | plakous_providers::anthropic::ClaudeNativeAuthError::StoredCredentialWrittenByNewerBuild => {
             NativeSubscriptionError::CredentialWrittenByNewerBuild
         }
-        plakous_anthropic::ClaudeNativeAuthError::Store(
-            plakous_auth::PrivateStoreError::AccountReplacementRefused,
+        plakous_providers::anthropic::ClaudeNativeAuthError::Store(
+            plakous_providers::auth::PrivateStoreError::AccountReplacementRefused,
         ) => NativeSubscriptionError::AccountReplacementRefused,
-        plakous_anthropic::ClaudeNativeAuthError::Store(
-            plakous_auth::PrivateStoreError::StoreBusy,
+        plakous_providers::anthropic::ClaudeNativeAuthError::Store(
+            plakous_providers::auth::PrivateStoreError::StoreBusy,
         ) => NativeSubscriptionError::AccountBusy,
-        plakous_anthropic::ClaudeNativeAuthError::Store(
-            plakous_auth::PrivateStoreError::ForeignAccount,
+        plakous_providers::anthropic::ClaudeNativeAuthError::Store(
+            plakous_providers::auth::PrivateStoreError::ForeignAccount,
         ) => NativeSubscriptionError::AuthenticationAccountChanged,
-        plakous_anthropic::ClaudeNativeAuthError::Store(_) => {
+        plakous_providers::anthropic::ClaudeNativeAuthError::Store(_) => {
             NativeSubscriptionError::UnsafeStorage
         }
-        plakous_anthropic::ClaudeNativeAuthError::NotLoggedIn
-        | plakous_anthropic::ClaudeNativeAuthError::NotReady
-        | plakous_anthropic::ClaudeNativeAuthError::RefreshQuarantined => {
+        plakous_providers::anthropic::ClaudeNativeAuthError::NotLoggedIn
+        | plakous_providers::anthropic::ClaudeNativeAuthError::NotReady
+        | plakous_providers::anthropic::ClaudeNativeAuthError::RefreshQuarantined => {
             NativeSubscriptionError::CredentialUnavailable
         }
-        plakous_anthropic::ClaudeNativeAuthError::Transport(cause) => {
+        plakous_providers::anthropic::ClaudeNativeAuthError::Transport(cause) => {
             NativeSubscriptionError::Transport(*cause)
         }
-        plakous_anthropic::ClaudeNativeAuthError::HttpRequest(_) => {
+        plakous_providers::anthropic::ClaudeNativeAuthError::HttpRequest(_) => {
             NativeSubscriptionError::Transport(None)
         }
-        plakous_anthropic::ClaudeNativeAuthError::LoginTokenExchange => {
+        plakous_providers::anthropic::ClaudeNativeAuthError::LoginTokenExchange => {
             NativeSubscriptionError::LoginTokenExchange
         }
-        plakous_anthropic::ClaudeNativeAuthError::LoginAccountVerification => {
+        plakous_providers::anthropic::ClaudeNativeAuthError::LoginAccountVerification => {
             NativeSubscriptionError::LoginAccountVerification
         }
-        plakous_anthropic::ClaudeNativeAuthError::LoginPersistence => {
+        plakous_providers::anthropic::ClaudeNativeAuthError::LoginPersistence => {
             NativeSubscriptionError::LoginPersistence
         }
-        plakous_anthropic::ClaudeNativeAuthError::InvalidCallback
-        | plakous_anthropic::ClaudeNativeAuthError::LoginExpired => {
+        plakous_providers::anthropic::ClaudeNativeAuthError::InvalidCallback
+        | plakous_providers::anthropic::ClaudeNativeAuthError::LoginExpired => {
             NativeSubscriptionError::InvalidCallback
         }
-        plakous_anthropic::ClaudeNativeAuthError::AccountIdentityUnavailable
-        | plakous_anthropic::ClaudeNativeAuthError::InvalidTokenResponse
-        | plakous_anthropic::ClaudeNativeAuthError::InvalidStoredCredential
-        | plakous_anthropic::ClaudeNativeAuthError::Binding(_)
-        | plakous_anthropic::ClaudeNativeAuthError::CredentialValue(_) => {
+        plakous_providers::anthropic::ClaudeNativeAuthError::AccountIdentityUnavailable
+        | plakous_providers::anthropic::ClaudeNativeAuthError::InvalidTokenResponse
+        | plakous_providers::anthropic::ClaudeNativeAuthError::InvalidStoredCredential
+        | plakous_providers::anthropic::ClaudeNativeAuthError::Binding(_)
+        | plakous_providers::anthropic::ClaudeNativeAuthError::CredentialValue(_) => {
             NativeSubscriptionError::Authentication
         }
         _ => NativeSubscriptionError::Internal,
@@ -276,23 +280,23 @@ pub(super) fn map_claude_error(
     mapped
 }
 fn messages_configuration_error(
-    error: plakous_anthropic::MessagesProviderConfigurationError,
+    error: plakous_providers::anthropic::MessagesProviderConfigurationError,
 ) -> NativeSubscriptionError {
     match error {
-        plakous_anthropic::MessagesProviderConfigurationError::Identity => {
+        plakous_providers::anthropic::MessagesProviderConfigurationError::Identity => {
             NativeSubscriptionError::ProviderConfigurationIdentityRejected
         }
-        plakous_anthropic::MessagesProviderConfigurationError::PolicyMismatch
-        | plakous_anthropic::MessagesProviderConfigurationError::Provider(_) => {
+        plakous_providers::anthropic::MessagesProviderConfigurationError::PolicyMismatch
+        | plakous_providers::anthropic::MessagesProviderConfigurationError::Provider(_) => {
             NativeSubscriptionError::ProviderConfigurationRejected
         }
     }
 }
-struct PendingLogin(plakous_anthropic::ClaudeOAuthLogin);
+struct PendingLogin(plakous_providers::anthropic::ClaudeOAuthLogin);
 impl super::login::NativePendingLogin for PendingLogin {
     fn keep_signed_in_account(&mut self) {
         self.0
-            .set_replacement(plakous_auth::LoginReplacement::SameAccount);
+            .set_replacement(plakous_providers::auth::LoginReplacement::SameAccount);
     }
     fn validate_remote_input(&self, input: &str) -> Result<(), NativeSubscriptionError> {
         self.0
@@ -335,13 +339,13 @@ impl super::login::NativePendingLogin for PendingLogin {
 }
 impl NativeVertical for Vertical {
     fn enrolled_models(&self) -> Vec<&'static str> {
-        plakous_anthropic::claude_oauth_enrolled_models().collect()
+        plakous_providers::anthropic::claude_oauth_enrolled_models().collect()
     }
     fn enrolled_tool_mode(&self, _model: &str) -> Option<NativeToolMode> {
         None
     }
     fn enrolls(&self, model: &str) -> bool {
-        plakous_anthropic::claude_oauth_enrolled_model(model)
+        plakous_providers::anthropic::claude_oauth_enrolled_model(model)
     }
     fn route_ids(
         &self,
@@ -354,24 +358,26 @@ impl NativeVertical for Vertical {
         &'static str,
     ) {
         (
-            plakous_anthropic::CLAUDE_OAUTH_PROTOCOL_ID,
-            plakous_anthropic::CLAUDE_OAUTH_ROUTE_ID,
-            plakous_anthropic::CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID,
-            plakous_anthropic::CLAUDE_OAUTH_ADAPTER_REVISION,
-            plakous_anthropic::CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID,
-            plakous_anthropic::CLAUDE_OAUTH_SOURCE_REVISION,
+            plakous_providers::anthropic::CLAUDE_OAUTH_PROTOCOL_ID,
+            plakous_providers::anthropic::CLAUDE_OAUTH_ROUTE_ID,
+            plakous_providers::anthropic::CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID,
+            plakous_providers::anthropic::CLAUDE_OAUTH_ADAPTER_REVISION,
+            plakous_providers::anthropic::CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID,
+            plakous_providers::anthropic::CLAUDE_OAUTH_SOURCE_REVISION,
         )
     }
     fn hosted_retrieval(&self) -> plakous_model::HostedRetrievalTable {
-        plakous_anthropic::CLAUDE_OAUTH_HOSTED_RETRIEVAL
+        plakous_providers::anthropic::CLAUDE_OAUTH_HOSTED_RETRIEVAL
     }
     fn maximum_output_tokens(&self, model: &str) -> Option<u32> {
-        Some(plakous_anthropic::claude_max_output_tokens(model))
+        Some(plakous_providers::anthropic::claude_max_output_tokens(
+            model,
+        ))
     }
     fn notice(&self) -> CompatibilityNotice {
         let provider = NativeProvider::Claude;
         {
-            let profile = plakous_anthropic::ClaudeSubscriptionIntegrationProfile;
+            let profile = plakous_providers::anthropic::ClaudeSubscriptionIntegrationProfile;
             CompatibilityNotice {
                 provider,
                 profile_id: profile.id(),
@@ -393,7 +399,7 @@ impl NativeVertical for Vertical {
         let state = subscriptions.state.clone();
         Box::pin(async move {
             run_blocking(move || {
-                plakous_anthropic::ClaudeOfflineSelectedSlot::open_explicit(
+                plakous_providers::anthropic::ClaudeOfflineSelectedSlot::open_explicit(
                     state.provider_record(NativeProvider::Claude),
                     state.slot_id()?,
                 )
@@ -416,8 +422,10 @@ impl NativeVertical for Vertical {
                 let slot = subscriptions.state.slot_id()?;
                 run_blocking(move || {
                     let admin =
-                        plakous_anthropic::ClaudeOfflineSelectedSlot::open_explicit(path, slot)
-                            .map_err(map_claude_error)?;
+                        plakous_providers::anthropic::ClaudeOfflineSelectedSlot::open_explicit(
+                            path, slot,
+                        )
+                        .map_err(map_claude_error)?;
                     admin
                         .status()
                         .map(map_claude_offline_status)
@@ -477,11 +485,13 @@ impl NativeVertical for Vertical {
                 let path = subscriptions.state.provider_record(provider);
                 let slot = subscriptions.state.slot_id()?;
                 run_blocking(move || {
-                    plakous_anthropic::ClaudeOfflineSelectedSlot::open_explicit(path, slot)
-                        .map_err(map_claude_error)?
-                        .logout_local()
-                        .map(map_claude_offline_status)
-                        .map_err(map_claude_error)
+                    plakous_providers::anthropic::ClaudeOfflineSelectedSlot::open_explicit(
+                        path, slot,
+                    )
+                    .map_err(map_claude_error)?
+                    .logout_local()
+                    .map(map_claude_offline_status)
+                    .map_err(map_claude_error)
                 })
                 .await?
             }
@@ -519,8 +529,8 @@ impl NativeVertical for Vertical {
                     .map_err(|error| {
                         NativeModelResolutionError::after_selection(selected_model.clone(), error)
                     })?;
-                let client = plakous_http::Client::new_http1(
-                    plakous_http::Limits::for_streaming_inference(),
+                let client = plakous_providers::transport::Client::new_http1(
+                    plakous_providers::transport::Limits::for_streaming_inference(),
                 )
                 .map_err(|_| {
                     NativeModelResolutionError::after_selection(
@@ -617,18 +627,21 @@ impl NativeVertical for Vertical {
                         })?
                         .as_str()
                         .to_owned(),
-                    route_fingerprint: plakous_anthropic::CLAUDE_OAUTH_ROUTE_ID.to_owned(),
+                    route_fingerprint: plakous_providers::anthropic::CLAUDE_OAUTH_ROUTE_ID
+                        .to_owned(),
                     descriptor_digest: descriptor.binding_digest().map_or_else(
                         |_| "claude-oauth-descriptor".to_owned(),
                         |digest| digest.to_string(),
                     ),
                     dialect: descriptor.protocol().as_str().to_owned(),
-                    adapter_revision: plakous_anthropic::CLAUDE_OAUTH_ADAPTER_REVISION.to_owned(),
+                    adapter_revision: plakous_providers::anthropic::CLAUDE_OAUTH_ADAPTER_REVISION
+                        .to_owned(),
                     catalog_observed_at: authority.observed_at(),
                     catalog_expires_at,
                     runtime_admission_witness: None,
-                    profile_revision: plakous_anthropic::CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID
-                        .to_owned(),
+                    profile_revision:
+                        plakous_providers::anthropic::CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID
+                            .to_owned(),
                     exact: None,
                     exact_provider: None,
                 };
@@ -686,7 +699,7 @@ impl NativeVertical for Vertical {
         authority: &RuntimeModelAuthority,
     ) -> Result<CompiledProviderConfiguration, NativeModelResolutionError> {
         let requested_model = selected.route().requested_model().clone();
-        let beta = plakous_anthropic::claude_oauth_beta_header(requested_model.as_str());
+        let beta = plakous_providers::anthropic::claude_oauth_beta_header(requested_model.as_str());
         let evidence = plakous_model::ProviderSemanticEvidence::new(
             1,
             b"plakous-anthropic/claude-oauth-semantic-evidence-v1".to_vec(),
@@ -705,11 +718,11 @@ impl NativeVertical for Vertical {
                         NativeSubscriptionError::ProviderConfigurationIdentityRejected,
                     )
                 })?;
-        let configuration = plakous_anthropic::compile_messages_oauth_configuration(
+        let configuration = plakous_providers::anthropic::compile_messages_oauth_configuration(
             selected,
             resolved.descriptor.clone(),
             binding,
-            plakous_anthropic::ANTHROPIC_API_VERSION,
+            plakous_providers::anthropic::ANTHROPIC_API_VERSION,
             beta,
         )
         .map_err(|error| {
@@ -761,8 +774,8 @@ pub(super) static ENTRY: NativeVerticalEntry = NativeVerticalEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use plakous_anthropic::MessagesProviderConfigurationError as Messages;
     use plakous_model::ProviderConfigurationError;
+    use plakous_providers::anthropic::MessagesProviderConfigurationError as Messages;
     #[test]
     fn policy_compilation_errors_map_to_their_resolution_failures() {
         assert_eq!(

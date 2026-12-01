@@ -39,7 +39,7 @@ async fn responses() -> TestResult<ConfiguredLanguageModel> {
     responses_with_key("synthetic-carry-key").await
 }
 async fn responses_with_key(key: &str) -> TestResult<ConfiguredLanguageModel> {
-    use plakous_openai::*;
+    use plakous_providers::openai::*;
     let reference = CredentialReference::application("carry-sanitized-fixture")?;
     let source = Arc::new(static_openai_api_key_source(
         ApiKey::new(key)?,

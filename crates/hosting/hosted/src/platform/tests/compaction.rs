@@ -2,7 +2,7 @@
 use super::*;
 use crate::platform::ApiWindow;
 use plakous::sessions::*;
-use plakous_http::{Client, Limits, Origin, TlsConfigIdentity};
+use plakous_providers::transport::{Client, Limits, Origin, TlsConfigIdentity};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 pub(super) async fn runtime(
@@ -893,8 +893,11 @@ async fn completed_compaction_recovers_after_reconstructing_fresh_model_without_
 
 #[derive(Default)]
 struct ExchangeStarts(std::sync::atomic::AtomicUsize);
-impl plakous_http::ExchangeObserver for ExchangeStarts {
-    fn start(&self, _body: &[u8]) -> Option<Box<dyn plakous_http::ExchangeObservation>> {
+impl plakous_providers::transport::ExchangeObserver for ExchangeStarts {
+    fn start(
+        &self,
+        _body: &[u8],
+    ) -> Option<Box<dyn plakous_providers::transport::ExchangeObservation>> {
         self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         None
     }

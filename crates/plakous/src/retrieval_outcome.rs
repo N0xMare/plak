@@ -1,6 +1,6 @@
 //! One normalization from every protocol family's isolated side request.
 
-use plakous_exchange::side_request;
+use plakous_providers::exchange::side_request;
 use plakous_tools::{
     RetrievalError, RetrievalErrorKind, RetrievalOutcome, RetrievalSource, RetrievalUsage,
 };

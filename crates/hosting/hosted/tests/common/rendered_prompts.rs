@@ -1146,8 +1146,8 @@ pub(crate) mod suite {
             ),
             ProviderKind::Platform(PlatformProvider::OpenAi) => (
                 IntegrationClass::Standard,
-                plakous_openai::OPENAI_RESPONSES_PROTOCOL_ID,
-                plakous_openai::OPENAI_PLATFORM_ROUTE_ID,
+                plakous_providers::openai::OPENAI_RESPONSES_PROTOCOL_ID,
+                plakous_providers::openai::OPENAI_PLATFORM_ROUTE_ID,
                 plakous::openai::OpenAiPlatformModelFacts::from_model_id(spec.model)
                     .expect("enrolled OpenAI API row")
                     .profile_id(),
@@ -1164,7 +1164,7 @@ pub(crate) mod suite {
                 IntegrationClass::Standard,
                 "anthropic.messages",
                 "anthropic.platform",
-                plakous_anthropic::ANTHROPIC_API_ADAPTIVE_PROFILE_ID,
+                plakous_providers::anthropic::ANTHROPIC_API_ADAPTIVE_PROFILE_ID,
                 "messages-family",
             ),
         };

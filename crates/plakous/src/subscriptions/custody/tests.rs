@@ -33,8 +33,8 @@ const CHATGPT: &str = "https://chatgpt.com/";
 /// SuperGrok catalog and usage reads answer their fixtures, every other
 /// request a final `400`.
 struct Upstream {
-    client: plakous_http::Client,
-    origin: plakous_http::Origin,
+    client: plakous_providers::transport::Client,
+    origin: plakous_providers::transport::Origin,
     requests: Arc<Mutex<Vec<Vec<u8>>>>,
 }
 
@@ -86,14 +86,18 @@ async fn upstream_with(respond: Respond) -> TestResult<Upstream> {
         .with_safe_default_protocol_versions()?
         .with_root_certificates(roots)
         .with_no_client_auth();
-    let identity = plakous_http::TlsConfigIdentity::from_parts(1, &[certificate.as_ref()])?;
-    let client = plakous_http::Client::with_tls_config_and_identity(
-        plakous_http::Limits::default(),
+    let identity =
+        plakous_providers::transport::TlsConfigIdentity::from_parts(1, &[certificate.as_ref()])?;
+    let client = plakous_providers::transport::Client::with_tls_config_and_identity(
+        plakous_providers::transport::Limits::default(),
         tls,
         identity,
     )?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let origin = plakous_http::Origin::parse(&format!("https://{}/", listener.local_addr()?))?;
+    let origin = plakous_providers::transport::Origin::parse(&format!(
+        "https://{}/",
+        listener.local_addr()?
+    ))?;
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server));
     let requests = Arc::new(Mutex::new(Vec::new()));
     let recorded = Arc::clone(&requests);
@@ -364,13 +368,18 @@ async fn a_codex_session_reopens_through_a_gateway_with_an_equal_binding_and_ide
     // Bound under direct custody: the route keeps its production origin and
     // its client dials the fixture, exactly as the gateway's upstream does.
     let mut direct = NativeSubscriptions::new(paths.clone());
-    let dialing = plakous_http::Client::new_http1(plakous_http::Limits::default())?
-        .with_test_dial_override(
-            plakous_http::Origin::parse(CHATGPT)?,
-            upstream.origin.clone(),
-            upstream.client.clone(),
-        );
-    direct.codex_test_transport = Some((dialing, plakous_openai::EndpointOrigin::parse(CHATGPT)?));
+    let dialing = plakous_providers::transport::Client::new_http1(
+        plakous_providers::transport::Limits::default(),
+    )?
+    .with_test_dial_override(
+        plakous_providers::transport::Origin::parse(CHATGPT)?,
+        upstream.origin.clone(),
+        upstream.client.clone(),
+    );
+    direct.codex_test_transport = Some((
+        dialing,
+        plakous_providers::openai::EndpointOrigin::parse(CHATGPT)?,
+    ));
     let bound = direct
         .resolve_turn_scoped_provider(selection()?, limits()?, SessionLineage::Root)
         .await?;
@@ -428,9 +437,9 @@ async fn a_codex_session_reopens_through_a_gateway_with_an_equal_binding_and_ide
 
 #[tokio::test]
 async fn a_path_bound_codex_binding_revalidates_through_gateway_v1() -> TestResult {
-    use plakous_auth::custody::gateway::GatewayCustodian;
-    use plakous_http::relay::RelayClient;
     use plakous_model::{Digest, DigestDomain};
+    use plakous_providers::auth::custody::gateway::GatewayCustodian;
+    use plakous_providers::transport::relay::RelayClient;
 
     let root = tempfile::tempdir()?;
     let paths = SubscriptionPaths::from_xdg_state_home(root.path())?;
@@ -466,7 +475,7 @@ async fn a_path_bound_codex_binding_revalidates_through_gateway_v1() -> TestResu
         ],
     )?;
     let host = subscriptions.with_custody(&crate::custody::Custody::gateway(
-        plakous_http::RouteTransport::relayed(relay),
+        plakous_providers::transport::RouteTransport::relayed(relay),
         remote,
     ));
     let reopened = host
@@ -498,7 +507,7 @@ fn advertised_gateway_endpoint(
 ) -> TestResult<crate::gateway::GatewayEndpoint> {
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use plakous_gateway_protocol::{VersionsReply, call};
+    use plakous_providers::gateway::protocol::{VersionsReply, call};
     use tokio::io::AsyncBufReadExt as _;
 
     use crate::gateway::server::Peer;
@@ -612,7 +621,7 @@ async fn a_gateway_catalog_round_trips_through_only_the_host_cache() -> TestResu
 #[tokio::test]
 async fn a_dispatch_and_a_rejection_during_a_claimed_refresh_answer_the_settled_login() -> TestResult
 {
-    use plakous_auth::custody::{
+    use plakous_providers::auth::custody::{
         CredentialCustodian as _, CustodySlot, CustodyStatus, RefreshRequest,
     };
 
@@ -669,12 +678,12 @@ async fn a_dispatch_and_a_rejection_during_a_claimed_refresh_answer_the_settled_
     let settled = claim.fence().generation().next()?;
     store.complete_refresh(
         claim,
-        plakous_auth::CredentialRecord::new(
+        plakous_providers::auth::CredentialRecord::new(
             fence.profile_id().clone(),
             fence.account_binding().clone(),
             settled,
-            plakous_auth::CredentialStatus::Ready,
-            plakous_auth::SecretBytes::new(payload),
+            plakous_providers::auth::CredentialStatus::Ready,
+            plakous_providers::auth::SecretBytes::new(payload),
         )?,
     )?;
     for answer in [dispatch.await??, rejection.await??] {
@@ -701,13 +710,18 @@ async fn a_named_codex_session_reopens_through_a_gateway_over_its_named_slot() -
 
     let mut direct =
         NativeSubscriptions::new(paths.clone()).for_named_account(NativeProvider::Codex, "work")?;
-    let dialing = plakous_http::Client::new_http1(plakous_http::Limits::default())?
-        .with_test_dial_override(
-            plakous_http::Origin::parse(CHATGPT)?,
-            upstream.origin.clone(),
-            upstream.client.clone(),
-        );
-    direct.codex_test_transport = Some((dialing, plakous_openai::EndpointOrigin::parse(CHATGPT)?));
+    let dialing = plakous_providers::transport::Client::new_http1(
+        plakous_providers::transport::Limits::default(),
+    )?
+    .with_test_dial_override(
+        plakous_providers::transport::Origin::parse(CHATGPT)?,
+        upstream.origin.clone(),
+        upstream.client.clone(),
+    );
+    direct.codex_test_transport = Some((
+        dialing,
+        plakous_providers::openai::EndpointOrigin::parse(CHATGPT)?,
+    ));
     let bound = direct
         .resolve_turn_scoped_provider(selection()?, limits()?, SessionLineage::Root)
         .await?;
@@ -742,11 +756,11 @@ async fn a_named_codex_session_reopens_through_a_gateway_over_its_named_slot() -
 
 #[tokio::test]
 async fn a_quarantined_login_reports_its_status_and_refuses_fields_not_ready() -> TestResult {
-    use plakous_auth::custody::{
+    use plakous_providers::auth::custody::{
         CredentialCustodian as _, CustodyError, CustodySlot, CustodyStatus,
     };
-    use plakous_gateway_protocol::facts::CredentialStatus;
-    use plakous_gateway_protocol::refusal::GatewayRefusal;
+    use plakous_providers::gateway::protocol::facts::CredentialStatus;
+    use plakous_providers::gateway::protocol::refusal::GatewayRefusal;
 
     let root = tempfile::tempdir()?;
     let paths = SubscriptionPaths::from_xdg_state_home(root.path())?;
@@ -780,7 +794,7 @@ async fn a_quarantined_login_reports_its_status_and_refuses_fields_not_ready() -
     assert_eq!(facts.status, CustodyStatus::Quarantined);
     let instance = new_instance().ok_or("instance")?;
     assert_eq!(
-        plakous_auth::custody::gateway::gateway_refusal(
+        plakous_providers::auth::custody::gateway::gateway_refusal(
             refusal.as_ref().ok_or("refusal")?,
             &instance
         ),

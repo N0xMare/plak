@@ -12,11 +12,11 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use plakous_auth::CredentialStatus;
-use plakous_auth::custody::{
+use plakous_providers::auth::CredentialStatus;
+use plakous_providers::auth::custody::{
     CredentialCustodian as _, CustodySlot, CustodyStatus, ExpectedFence, RefreshRequest,
 };
-use plakous_http::{
+use plakous_providers::transport::{
     Bytes, Client, ExchangeControl, Failure, FaultPlan, HeaderMap, HeaderName, HeaderValue, Limits,
     Method, Origin, Request, StatusCode, TransmissionFact, sensitive_header_value,
 };
@@ -323,7 +323,7 @@ async fn a_refresh_killed_after_the_store_commit_is_ready_at_the_next_generation
     assert_eq!(
         facts
             .generation
-            .map(plakous_auth::CredentialGeneration::get),
+            .map(plakous_providers::auth::CredentialGeneration::get),
         Some(COMMITTED)
     );
 

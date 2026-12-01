@@ -57,8 +57,10 @@ async fn native_http_transport_refuses_a_request_it_cannot_frame_before_sending(
     use super::http::NativeHttpTransport;
     use super::{HttpRequest, HttpTransport, HttpTransportErrorKind};
 
-    let client =
-        plakous_http::Client::new(plakous_http::Limits::for_streaming_inference()).unwrap();
+    let client = plakous_providers::transport::Client::new(
+        plakous_providers::transport::Limits::for_streaming_inference(),
+    )
+    .unwrap();
     let transport = NativeHttpTransport::new(client, Duration::from_secs(1));
     for request in [
         HttpRequest::new("GET", "http://example.invalid/"),

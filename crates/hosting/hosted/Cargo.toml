@@ -45,17 +45,11 @@ plakous-tools.workspace = true
 plakous-host-protocol = { workspace = true, features = ["test-support"] }
 plakous-recursive-subagents = { workspace = true, features = ["test-support"] }
 plakous-workspace = { workspace = true, features = ["test-support"] }
-plakous-anthropic = { workspace = true, features = ["test-clock"] }
+plakous-providers = { workspace = true, features = ["anthropic", "anthropic-test-clock", "chat-completions", "messages", "openai", "openrouter", "openrouter-test-clock", "responses", "transport"] }
 plakous-compose.workspace = true
-plakous-chat-completions.workspace = true
-plakous-messages.workspace = true
 plakous-model.workspace = true
 plakous-offline-crash-harness = { path = "../../../tests/harnesses/offline-crash" }
-plakous-http.workspace = true
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
-plakous-openai.workspace = true
-plakous-openrouter = { workspace = true, features = ["test-clock"] }
-plakous-responses.workspace = true
 proptest = { workspace = true, features = ["std"] }
 rusqlite.workspace = true
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }

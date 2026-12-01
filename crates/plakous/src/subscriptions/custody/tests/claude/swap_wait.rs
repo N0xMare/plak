@@ -7,11 +7,11 @@ use crate::subscriptions::state::tests::child_catalog::{claude_store, restore_cl
 use plakous_agent::{
     Agent, AgentBuilder, AgentEventKind, AgentRequestPolicy, RequestSlots, Turn, TurnResultOutcome,
 };
-use plakous_auth::{CredentialStatus, SecretBytes};
-use plakous_http::relay_server::{Peer, RelayServer};
 use plakous_model::{
     FixedClock, GenerationLimits, ModelErrorKind, ModelErrorPhase, ReasoningPolicy,
 };
+use plakous_providers::auth::{CredentialStatus, SecretBytes};
+use plakous_providers::transport::relay_server::{Peer, RelayServer};
 use plakous_tools::{ToolRegistryBuilder, WorkspacePolicy};
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
@@ -126,7 +126,9 @@ impl Swap {
         )
         .request_policy(AgentRequestPolicy::new(
             GenerationLimits::new(
-                NonZeroU32::new(plakous_anthropic::claude_max_output_tokens(MODEL)),
+                NonZeroU32::new(plakous_providers::anthropic::claude_max_output_tokens(
+                    MODEL,
+                )),
                 Vec::new(),
             )?,
             ReasoningPolicy::Disabled,
