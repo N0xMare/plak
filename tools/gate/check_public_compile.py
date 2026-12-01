@@ -529,7 +529,7 @@ impl RuntimeFactory<plakous_host_protocol::Core> for ExternalFactory {
 
 fn main() {}
 """
-AUTHORITY_NEGATIVE_MARKERS["hosted_runtime_factory"] = "RuntimeFactory"
+AUTHORITY_NEGATIVE_MARKERS["hosted_runtime_factory"] = "ExternalFactory"
 AUTHORITY_NEGATIVE_SOURCES[
     "tree_custody_liveness"
 ] = """use plakd_core::orchestration::tree::{CustodyHost, CustodyLiveness};
@@ -543,7 +543,7 @@ impl CustodyLiveness for FabricatedLiveness {
 
 fn main() {}
 """
-AUTHORITY_NEGATIVE_MARKERS["tree_custody_liveness"] = "CustodyLiveness"
+AUTHORITY_NEGATIVE_MARKERS["tree_custody_liveness"] = "FabricatedLiveness"
 AUTHORITY_NEGATIVE_SOURCES[
     "hosted_registered_authority"
 ] = """use plakd_core::hosted::runtime::RegisteredRuntimeAuthority;
@@ -562,6 +562,13 @@ AUTHORITY_NEGATIVE_ERROR_CODES["issued_invocation"] = None
 AUTHORITY_NEGATIVE_ERROR_CODES["terminal_result"] = None
 AUTHORITY_NEGATIVE_ERROR_CODES["credential_bytes"] = "E0599"
 AUTHORITY_NEGATIVE_ERROR_MESSAGES = {
+    "hosted_runtime_factory": (
+        "the trait bound `ExternalFactory: plakd_core::hosted::runtime::factory::sealed::Sealed` is not satisfied"
+    ),
+    "tree_custody_liveness": (
+        "the trait bound `FabricatedLiveness: agent_tree::custody::sealed::Sealed` is not satisfied"
+    ),
+    "hosted_registered_authority": "cannot initialize a tuple struct which contains private fields",
     "issued_invocation": (
         "cannot construct `ToolInvocation` with struct literal syntax due to private fields"
     ),
