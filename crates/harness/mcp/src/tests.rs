@@ -829,6 +829,145 @@ async fn stdio_discards_an_overflow_line_and_correlates_sixteen_out_of_order_ter
     Ok(())
 }
 
+async fn scripted_stdio(
+    budget: super::wire_budget::Budget,
+) -> TestResult<(
+    Arc<DeterministicExecutionBackend>,
+    Arc<super::stdio::Stdio>,
+    tokio::io::DuplexStream,
+)> {
+    use plakous_tools::{OperationContext, ServiceProcessRequest};
+    let (step, peer) = DeterministicServiceStep::duplex(Vec::new());
+    let (harness, _) = harness_of(vec![(step, Arc::default())])?;
+    let process = harness
+        .environment
+        .spawn_service(
+            ServiceProcessRequest::new("fake", [], [], [], 32)?,
+            OperationContext::new(CancellationToken::new()),
+        )
+        .await?;
+    let stdio = Arc::new(super::stdio::Stdio::start(
+        process,
+        String::from("file:///work"),
+        budget,
+    ));
+    Ok((harness.backend, stdio, peer))
+}
+
+#[tokio::test]
+async fn stdio_keeps_reading_after_noise_and_refuses_modern_callbacks() -> TestResult {
+    use super::protocol::{Id, Message};
+    use super::wire_budget::Budget;
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+    use tokio::time::Instant;
+
+    let budget = Budget::default();
+    let (backend, stdio, peer) = scripted_stdio(budget.clone()).await?;
+    stdio.set_modern();
+    let pending = {
+        let stdio = stdio.clone();
+        let frame = budget.encode(&json!({"jsonrpc":"2.0","id":0,"method":"tools/list"}))?;
+        tokio::spawn(async move {
+            stdio
+                .request(
+                    0,
+                    frame,
+                    Instant::now() + Duration::from_secs(5),
+                    &CancellationToken::new(),
+                    None,
+                )
+                .await
+        })
+    };
+    let (read, mut write) = tokio::io::split(peer);
+    let mut lines = BufReader::new(read).lines();
+    assert!(lines.next_line().await?.is_some());
+    write.write_all(concat!(
+        "\n \t\r\n",
+        "server starting on stdio\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"Parse error\"}}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":\"unknown\",\"result\":{}}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":99,\"result\":{}}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":\"shape\",\"method\":1}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":\"callback\",\"method\":\"ping\"}\n",
+    ).as_bytes()).await?;
+    write
+        .write_all(b"\xef\xbb\xbf{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{}}\n")
+        .await?;
+    let answers = async {
+        for (id, code) in [("shape", -32600), ("callback", -32601)] {
+            let line = lines
+                .next_line()
+                .await?
+                .ok_or("missing callback response")?;
+            let answer: Value = serde_json::from_str(&line)?;
+            assert_eq!(answer["id"], id);
+            assert_eq!(answer["error"]["code"], code);
+        }
+        Ok::<_, Box<dyn std::error::Error>>(())
+    };
+    tokio::time::timeout(Duration::from_secs(5), answers).await??;
+    assert!(matches!(
+        Message::parse(&pending.await??)?,
+        Message::Terminal(Id::Number(0), Ok(_))
+    ));
+    assert!(!stdio.is_closed());
+    stdio.close().await;
+    assert_eq!(backend.status().active_services(), 0);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn shared_budget_pressure_drops_a_line_not_the_service() -> TestResult {
+    use super::protocol::{Error, Id, Message};
+    use super::wire_budget::Budget;
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+    use tokio::time::Instant;
+
+    let budget = Budget::with_capacity(256);
+    let (backend, stdio, peer) = scripted_stdio(budget.clone()).await?;
+    let other_connection = budget.reserve(200)?;
+    let call = |id| {
+        let stdio = stdio.clone();
+        let frame = budget.encode(&json!({"jsonrpc":"2.0","id":id,"method":"ping"}))?;
+        Ok::<_, Error>(tokio::spawn(async move {
+            stdio
+                .request(
+                    id,
+                    frame,
+                    Instant::now() + Duration::from_secs(2),
+                    &CancellationToken::new(),
+                    None,
+                )
+                .await
+        }))
+    };
+    let first = call(0)?;
+    let (read, mut write) = tokio::io::split(peer);
+    let mut lines = BufReader::new(read).lines();
+    assert!(lines.next_line().await?.is_some());
+    write.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"content\":\"exhausted by another connection\"}}\n").await?;
+    assert!(matches!(first.await?, Err(Error::Timeout { sent: true })));
+    assert!(!stdio.is_closed());
+    assert_eq!(backend.status().active_services(), 1);
+    let cancelled: Value =
+        serde_json::from_str(&lines.next_line().await?.ok_or("missing cancellation")?)?;
+    assert_eq!(cancelled["params"]["requestId"], 0);
+    drop(other_connection);
+    let second = call(1)?;
+    assert!(lines.next_line().await?.is_some());
+    write
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n")
+        .await?;
+    assert!(matches!(
+        Message::parse(&second.await??)?,
+        Message::Terminal(Id::Number(1), Ok(_))
+    ));
+    stdio.close().await;
+    assert_eq!(backend.status().active_services(), 0);
+    Ok(())
+}
+
 async fn wait_for(mut condition: impl FnMut() -> bool) -> TestResult {
     for _ in 0..2_000 {
         if condition() {

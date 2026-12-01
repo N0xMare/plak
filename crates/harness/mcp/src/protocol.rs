@@ -138,7 +138,7 @@ impl Message<'_> {
     }
 }
 
-fn bounded_json(bytes: &[u8]) -> bool {
+pub(super) fn bounded_json(bytes: &[u8]) -> bool {
     if std::str::from_utf8(bytes).is_err() {
         return false;
     }
@@ -174,6 +174,101 @@ fn bounded_json(bytes: &[u8]) -> bool {
         }
     }
     true
+}
+
+/// Detect discovery evidence even when the envelope or result is invalid.
+/// This is only a downgrade veto, never a way to accept a response.
+pub(super) fn has_discovery_shape(bytes: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Shape<'a> {
+        #[serde(borrow)]
+        result: Option<&'a RawValue>,
+        #[serde(default, deserialize_with = "present")]
+        supported_versions: Option<serde::de::IgnoredAny>,
+        #[serde(default, deserialize_with = "present")]
+        result_type: Option<serde::de::IgnoredAny>,
+        #[serde(default, deserialize_with = "present")]
+        cache_scope: Option<serde::de::IgnoredAny>,
+        #[serde(default, deserialize_with = "present")]
+        ttl_ms: Option<serde::de::IgnoredAny>,
+    }
+    impl Shape<'_> {
+        const fn modern(&self) -> bool {
+            self.supported_versions.is_some()
+                || self.result_type.is_some()
+                || self.cache_scope.is_some()
+                || self.ttl_ms.is_some()
+        }
+    }
+
+    if bytes.iter().find(|byte| !byte.is_ascii_whitespace()) != Some(&b'{') {
+        return false;
+    }
+    if !bounded_json(bytes) {
+        return true;
+    }
+    match serde_json::from_slice::<Shape<'_>>(bytes) {
+        Ok(body) => {
+            body.modern()
+                || body.result.is_some_and(|result| {
+                    result.get().starts_with('{')
+                        && match serde_json::from_str::<Shape<'_>>(result.get()) {
+                            Ok(result) => result.modern(),
+                            Err(error) => error.is_data(),
+                        }
+                })
+        }
+        Err(error) => error.is_data(),
+    }
+}
+
+/// JSON-RPC Invalid Request is a response to a request, not to a malformed
+/// response. Echo an admissible ID only if we could actually identify it.
+pub(super) fn invalid_request_id(bytes: &[u8]) -> Option<InvalidRequestId> {
+    #[derive(Deserialize)]
+    struct Candidate<'a> {
+        #[serde(default, borrow, deserialize_with = "present")]
+        id: Option<&'a RawValue>,
+        #[serde(default, borrow, deserialize_with = "present")]
+        method: Option<&'a RawValue>,
+        #[serde(default, borrow, deserialize_with = "present")]
+        result: Option<&'a RawValue>,
+        #[serde(default, borrow, deserialize_with = "present")]
+        error: Option<&'a RawValue>,
+    }
+
+    if !bounded_json(bytes) {
+        return None;
+    }
+    let raw: &RawValue = serde_json::from_slice(bytes).ok()?;
+    if !raw.get().starts_with('{') {
+        return Some(InvalidRequestId::Null);
+    }
+    let candidate: Candidate<'_> = decode(raw).ok()?;
+    if candidate.result.is_some() || candidate.error.is_some() {
+        return None;
+    }
+    if candidate.id.is_none()
+        && candidate
+            .method
+            .and_then(|method| decode::<String>(method).ok())
+            .is_some_and(|method| !method.is_empty())
+    {
+        return None;
+    }
+    let id = candidate
+        .id
+        .and_then(|id| decode::<Id>(id).ok())
+        .filter(|id| !matches!(id, Id::Text(text) if text.len() > 4096));
+    Some(id.map_or(InvalidRequestId::Null, InvalidRequestId::Known))
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(super) enum InvalidRequestId {
+    Known(Id),
+    Null,
 }
 
 pub(super) fn decode<'a, T: Deserialize<'a>>(raw: &'a RawValue) -> Result<T, Error> {

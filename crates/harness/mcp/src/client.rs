@@ -171,10 +171,10 @@ impl Peer {
         progress: Option<ProgressSink>,
         routing: Option<&Routing>,
     ) -> Result<(T, tokio::sync::OwnedSemaphorePermit), Error> {
-        let (id, reply) = self
+        let (id, mut reply) = self
             .exchange(method, params, deadline, cancel, progress, routing)
             .await?;
-        let decode_budget = self.budget.reserve(reply.bytes.len())?;
+        let decode_budget = reply.bytes.reserve_decode()?;
         Ok((decode_reply(id, &reply.bytes)?, decode_budget))
     }
 
@@ -249,7 +249,7 @@ impl Peer {
     pub(super) fn is_closed(&self) -> bool {
         match &self.transport {
             Transport::Stdio(stdio) => stdio.is_closed(),
-            Transport::Http(http) => http.expired(),
+            Transport::Http(http) => http.is_closed(),
         }
     }
 
@@ -301,10 +301,15 @@ impl Drop for HttpGuard<'_> {
     }
 }
 
-pub(super) fn callback(budget: &Budget, id: &Id, method: &str, root: &str) -> Result<Frame, Error> {
-    let message = match method {
-        "ping" => serde_json::json!({"jsonrpc": "2.0", "id": id, "result": {}}),
-        "roots/list" => serde_json::json!({
+pub(super) fn callback(
+    budget: &Budget,
+    id: &Id,
+    method: &str,
+    root: Option<&str>,
+) -> Result<Frame, Error> {
+    let message = match (root, method) {
+        (Some(_), "ping") => serde_json::json!({"jsonrpc": "2.0", "id": id, "result": {}}),
+        (Some(root), "roots/list") => serde_json::json!({
             "jsonrpc": "2.0", "id": id, "result": {"roots": [{"uri": root}]}
         }),
         _ => serde_json::json!({

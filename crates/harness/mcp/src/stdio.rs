@@ -32,6 +32,7 @@ struct State {
     handle: Mutex<Option<ServiceHandle>>,
     stderr: Mutex<String>,
     budget: Budget,
+    control_budget: Budget,
     modern: AtomicBool,
 }
 
@@ -58,6 +59,7 @@ impl Stdio {
             handle: Mutex::new(Some(process.handle)),
             stderr: Mutex::new(String::new()),
             budget,
+            control_budget: Budget::with_capacity(512 * 1024),
             modern: AtomicBool::new(false),
         });
         let owner = Arc::clone(&state);
@@ -217,7 +219,7 @@ impl Drop for PendingGuard<'_> {
                 "jsonrpc": "2.0", "method": "notifications/cancelled",
                 "params": {"requestId": self.id}
             });
-            if let Ok(bytes) = self.client.state.budget.encode(&notification) {
+            if let Ok(bytes) = self.client.state.control_budget.encode(&notification) {
                 self.client.cancel(bytes);
             }
         }
@@ -271,7 +273,8 @@ async fn reader(
     let mut reader = BufReader::new(pipe);
     let mut line = state.budget.frame();
     let mut discard = false;
-    let mut reported = false;
+    let mut reported_limit = false;
+    let mut reported_malformed = false;
     loop {
         let chunk = reader.fill_buf().await.map_err(|_| Error::Closed)?;
         if chunk.is_empty() {
@@ -279,17 +282,14 @@ async fn reader(
         }
         let newline = chunk.iter().position(|&byte| byte == b'\n');
         let content = newline.unwrap_or(chunk.len());
-        if !discard {
-            if line.len() + content >= MAX_LINE {
-                if !reported {
-                    tracing::warn!("mcp stdio discarded an oversized stdout line");
-                    reported = true;
-                }
-                line = state.budget.frame();
-                discard = true;
-            } else {
-                line.extend(&chunk[..content])?;
+        if !discard && (line.len() + content >= MAX_LINE || line.extend(&chunk[..content]).is_err())
+        {
+            if !reported_limit {
+                tracing::warn!("mcp stdio discarded a stdout line beyond its wire budget");
+                reported_limit = true;
             }
+            line = state.budget.frame();
+            discard = true;
         }
         reader.consume(content + usize::from(newline.is_some()));
         if newline.is_none() {
@@ -299,7 +299,27 @@ async fn reader(
             discard = false;
             continue;
         }
-        match Message::parse(&line)? {
+        line = line.without_bom();
+        if line.iter().all(u8::is_ascii_whitespace) {
+            line = state.budget.frame();
+            continue;
+        }
+        let Ok(message) = Message::parse(&line) else {
+            if !reported_malformed {
+                tracing::warn!("mcp stdio discarded a malformed stdout line");
+                reported_malformed = true;
+            }
+            if let Some(id) = super::protocol::invalid_request_id(&line) {
+                let reply = state.control_budget.encode(&serde_json::json!({
+                    "jsonrpc": "2.0", "id": id,
+                    "error": {"code": -32600, "message": "Invalid Request"}
+                }))?;
+                queue_reply(control, reply)?;
+            }
+            line = state.budget.frame();
+            continue;
+        };
+        match message {
             Message::Terminal(Id::Number(id), _) => {
                 let terminal = {
                     let mut pending = lock(&state.pending);
@@ -329,22 +349,24 @@ async fn reader(
                 }
             }
             Message::Callback(id, method) => {
-                if state.modern.load(Ordering::Acquire) {
-                    return Err(Error::Protocol);
-                }
-                let bytes = super::client::callback(&state.budget, &id, &method, root)?;
-                control
-                    .try_send(Outbound {
-                        bytes,
-                        dispatch: Arc::new(AtomicU8::new(QUEUED)),
-                        deadline: Instant::now() + Duration::from_secs(2),
-                    })
-                    .map_err(|_| Error::Limit)?;
+                let root = (!state.modern.load(Ordering::Acquire)).then_some(root);
+                let bytes = super::client::callback(&state.control_budget, &id, &method, root)?;
+                queue_reply(control, bytes)?;
             }
             _ => {}
         }
         line = state.budget.frame();
     }
+}
+
+fn queue_reply(control: &mpsc::Sender<Outbound>, bytes: Frame) -> Result<(), Error> {
+    control
+        .try_send(Outbound {
+            bytes,
+            dispatch: Arc::new(AtomicU8::new(QUEUED)),
+            deadline: Instant::now() + Duration::from_secs(2),
+        })
+        .map_err(|_| Error::Limit)
 }
 
 impl Pending {

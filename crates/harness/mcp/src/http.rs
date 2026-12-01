@@ -31,7 +31,7 @@ use crate::surface::oauth::{Bearer, McpOAuthSettings, OAuthHttp, OAuthSession};
 /// Largest server-sent event the client accepts.
 pub const MAX_SSE_EVENT_BYTES: usize = 4 * 1024 * 1024;
 /// Largest response body one HTTP exchange may carry.
-const MAX_RESPONSE_BODY_BYTES: usize = 64 * 1024 * 1024;
+pub(super) const MAX_RESPONSE_BODY_BYTES: usize = 64 * 1024 * 1024;
 
 const SESSION_ID: HeaderName = HeaderName::from_static("mcp-session-id");
 const EVENT_STREAM: &str = "text/event-stream";

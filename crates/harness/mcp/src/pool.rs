@@ -539,10 +539,11 @@ impl Connection {
                     )
                 })?;
             let mut peer = Peer::stdio(process, budget, root);
-            let capabilities = peer
-                .negotiate(deadline)
-                .await
-                .map_err(|error| handshake_failed(server, error))?;
+            let capabilities = peer.negotiate(deadline).await.map_err(|error| {
+                let tail = plakous_model::redaction::text(&peer.stderr_tail());
+                tracing::warn!(%server, stderr_tail = %tail, "mcp handshake failed");
+                handshake_failed(server, error)
+            })?;
             Self::new(peer, server, capabilities.resources.is_some(), deadline).await
         })
         .await

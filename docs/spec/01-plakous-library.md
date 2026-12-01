@@ -9160,7 +9160,12 @@ is back (a lease while it is down fails at once, with nothing started). An entry
 its first lease. Stdio starts through `spawn_service`. The client tries
 modern discovery, and falls back to a pinned legacy `initialize` revision
 only after a complete discovery rejection consistent with a legacy peer.
-It refuses unsupported revisions and malformed or interrupted handshakes.
+A complete, bounded HTTP client-error rejection of a sessionless discovery
+probe may be legacy even without a correlated JSON-RPC error. Authorization
+refusals and modern discovery results do not qualify. A correlated modern
+negotiation error is processed under the revision rules, not as a legacy
+HTTP rejection. The client refuses unsupported revisions and malformed or
+interrupted handshakes.
 Every lease of a key shares the entry; at most 16 calls per entry are in
 flight and later calls queue. When the last lease drops the entry stops after 300 s idle. A
 call on a server that exits is `OutcomeUnknown` and is never retried; the next
@@ -9178,11 +9183,16 @@ sampling nor elicitation: no server request reaches a model, and an
 `input_required` result to any request is a definite failure "elicitation is
 not supported".
 
-Stdio uses one JSON-RPC object per newline-terminated line. An oversized line
-is discarded through the next newline; EOF does not complete a partial line.
-A malformed envelope cannot settle a request. Both transports bound retained
-wire bytes, correlation and pagination. Repeated cursors or duplicate tool
-identities refuse a listing.
+Stdio uses one JSON-RPC object per newline-terminated line. It strips a leading
+UTF-8 BOM, skips blank lines, and logs and discards syntax-invalid lines
+without closing the pipe. A line that exceeds its size or wire budget is
+discarded through the next newline; EOF does not complete a partial line.
+A malformed envelope cannot settle a request. Invalid requests receive
+JSON-RPC Invalid Request; malformed
+responses do not receive replies. A request from a modern stdio peer receives
+a correlated Method not found. Both transports bound retained wire bytes,
+correlation and pagination. Repeated cursors or duplicate tool identities
+refuse a listing.
 
 **MCP over HTTP.** An `McpHttpEndpoint` is an `https://` URL, or `http://` to
 exactly `127.0.0.1` or `[::1]` (`Origin::loopback_http`), with no credentials
@@ -9202,7 +9212,8 @@ cannot replace a configured header. An invalid mirror annotation omits the
 tool. The client accepts bounded JSON and complete server-sent events, not
 a partial event at EOF. Legacy Streamable HTTP may use a session and a
 same-endpoint GET stream for callbacks, and ends a session with best-effort
-DELETE. Neither legacy receive resumption nor the deprecated HTTP+SSE
+DELETE. A response version header, when present after selection, must match
+the version of the request. Neither legacy receive resumption nor the deprecated HTTP+SSE
 transport is supported. A session-bearing POST answered by a bare 404
 expires that generation. The original request is not replayed and an
 admitted effect settles `OutcomeUnknown`; only a later call can start a

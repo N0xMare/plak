@@ -15,14 +15,18 @@ pub(super) struct Budget {
 
 impl Default for Budget {
     fn default() -> Self {
-        Self {
-            bytes: Arc::new(Semaphore::new(128 * 1024 * 1024)),
-            drains: Arc::new(Semaphore::new(super::pool::MAX_IN_FLIGHT_CALLS)),
-        }
+        Self::with_capacity(2 * super::http::MAX_RESPONSE_BODY_BYTES)
     }
 }
 
 impl Budget {
+    pub(super) fn with_capacity(bytes: usize) -> Self {
+        Self {
+            bytes: Arc::new(Semaphore::new(bytes)),
+            drains: Arc::new(Semaphore::new(super::pool::MAX_IN_FLIGHT_CALLS)),
+        }
+    }
+
     pub(super) fn reserve(&self, bytes: usize) -> Result<OwnedSemaphorePermit, Error> {
         let count = u32::try_from(bytes).map_err(|_| Error::Limit)?;
         self.bytes
@@ -69,8 +73,15 @@ impl Frame {
             .checked_add(bytes.len())
             .ok_or(Error::Limit)?;
         if need > self.bytes.capacity() {
-            let target = need.max(self.bytes.capacity().saturating_mul(2)).max(256);
-            let reserve = self.budget.reserve(target - self.bytes.capacity())?;
+            let capacity = self.bytes.capacity();
+            let proposed = capacity
+                .saturating_mul(2)
+                .clamp(256, super::http::MAX_RESPONSE_BODY_BYTES)
+                .max(need);
+            let (target, reserve) = match self.budget.reserve(proposed - capacity) {
+                Ok(reserve) => (proposed, reserve),
+                Err(_) => (need, self.budget.reserve(need - capacity)?),
+            };
             if let Some(held) = &mut self.reserved {
                 held.merge(reserve);
             } else {
@@ -80,6 +91,26 @@ impl Frame {
         }
         self.bytes.extend_from_slice(bytes);
         Ok(())
+    }
+
+    /// Charge both live allocations, but reclaim frame slack before letting
+    /// its growth policy prevent a decode.
+    pub(super) fn reserve_decode(&mut self) -> Result<OwnedSemaphorePermit, Error> {
+        if let Ok(permit) = self.budget.reserve(self.bytes.len()) {
+            return Ok(permit);
+        }
+        if let Some(held) = &mut self.reserved {
+            self.bytes.shrink_to_fit();
+            drop(held.split(held.num_permits().saturating_sub(self.bytes.capacity())));
+        }
+        self.budget.reserve(self.bytes.len())
+    }
+
+    pub(super) fn without_bom(mut self) -> Self {
+        if self.bytes.starts_with(b"\xef\xbb\xbf") {
+            drop(self.bytes.drain(..3));
+        }
+        self
     }
 
     pub(super) fn into_http(self) -> (plakous_http::Bytes, Option<OwnedSemaphorePermit>) {
@@ -105,6 +136,28 @@ impl std::io::Write for Frame {
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unused_frame_capacity_does_not_prevent_decoding() -> Result<(), Error> {
+        let budget = Budget::with_capacity(620);
+        let mut frame = budget.frame();
+        frame.extend(&[0; 200])?;
+        frame.extend(&[0; 100])?;
+        let decoded = frame.reserve_decode()?;
+        assert_eq!(frame.len(), 300);
+        assert!(budget.reserve(21).is_err());
+        drop(frame);
+        let room = budget.reserve(320)?;
+        assert!(budget.reserve(1).is_err());
+        drop((decoded, room));
+        assert!(budget.reserve(620).is_ok());
         Ok(())
     }
 }

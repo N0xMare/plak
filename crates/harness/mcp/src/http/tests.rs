@@ -218,7 +218,7 @@ async fn read_request(
             break;
         }
     }
-    let length: usize = String::from_utf8_lossy(&request)
+    let length = String::from_utf8_lossy(&request)
         .lines()
         .find_map(|line| {
             line.to_ascii_lowercase()
@@ -226,14 +226,18 @@ async fn read_request(
                 .map(str::trim)
                 .map(str::to_owned)
         })
-        .ok_or_else(|| std::io::Error::other("missing length"))?
-        .parse()
-        .map_err(std::io::Error::other)?;
+        .map(|length| length.parse::<usize>().map_err(std::io::Error::other))
+        .transpose()?
+        .unwrap_or_default();
     let mut body = vec![0; length];
     socket.read_exact(&mut body).await?;
     Ok((
         String::from_utf8(request).map_err(std::io::Error::other)?,
-        serde_json::from_slice(&body).map_err(std::io::Error::other)?,
+        if body.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::from_slice(&body).map_err(std::io::Error::other)?
+        },
     ))
 }
 
@@ -249,6 +253,136 @@ async fn reply(
         body.len()
     ).as_bytes()).await?;
     socket.write_all(body).await
+}
+
+#[tokio::test]
+async fn legacy_400_probe_rejections_fall_back_unless_the_body_signals_modern_discovery()
+-> TestResult {
+    use crate::surface::client::Peer;
+    use serde_json::json;
+    use tokio::io::AsyncWriteExt as _;
+    use tokio::time::Instant;
+
+    for (body, media, fallback) in [
+        (br#"{"jsonrpc":"2.0","error":{"code":-32000,"message":"Bad Request: Server not initialized"},"id":null}"#.as_slice(), None, true),
+        (br#"{"jsonrpc":"2.0","id":"server-error","error":{"code":-32600,"message":"Bad Request: Missing session ID"}}"#, Some("application/json"), true),
+        (br#"{"jsonrpc":"2.0","id":0,"result":{"supportedVersions":[],"resultType":"invalid"}}"#, Some("text/plain"), false),
+        (br#"{"supportedVersions":null}"#, Some("application/json"), false),
+        (br#"{"jsonrpc":"2.0","id":0,"error":{"code":-32600,"message":"ambiguous rejection"},"supportedVersions":[]}"#, Some("application/json"), false),
+        (br#"{"jsonrpc":"2.0","id":0,"error":{"code":-32020,"message":"header mismatch"}}"#, None, false),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/mcp", listener.local_addr()?);
+        let client = McpHttpEndpoint::new(&url)?.client(
+            &McpServerName::new("remote")?, &Client::new(Limits::default())?, Duration::from_secs(5),
+        )?;
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await?;
+            let (_, discovery) = read_request(&mut socket).await?;
+            assert_eq!(discovery["method"], "server/discover");
+            assert_eq!(discovery["id"], 0);
+            if let Some(media) = media {
+                reply(&mut socket, 400, media, body).await?;
+            } else {
+                socket.write_all(format!("HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).await?;
+                socket.write_all(body).await?;
+            }
+            if fallback {
+                let (mut socket, _) = listener.accept().await?;
+                let (_, request) = read_request(&mut socket).await?;
+                assert_eq!(request["method"], "initialize");
+                let body = json!({"jsonrpc":"2.0","id":request["id"],"result":{
+                    "protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"fake","version":"1"}
+                }});
+                reply(&mut socket, 200, "application/json", body.to_string().as_bytes()).await?;
+                let (mut socket, _) = listener.accept().await?;
+                let (_, request) = read_request(&mut socket).await?;
+                assert_eq!(request["method"], "notifications/initialized");
+                reply(&mut socket, 202, "application/json", b"").await?;
+            }
+            Ok::<_, std::io::Error>(())
+        });
+        let mut peer = Peer::http(client, Budget::default(), std::path::Path::new("/work"));
+        let result = peer.negotiate(Instant::now() + Duration::from_secs(5)).await;
+        if fallback {
+            result?;
+            assert_eq!(peer.version(), Some("2025-06-18"));
+        } else {
+            assert!(matches!(result, Err(WireError::Http(McpHttpError::Status(StatusCode::BAD_REQUEST)) | WireError::Peer(_))));
+        }
+        server.await??;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn mismatched_response_protocol_version_cannot_settle_the_call() -> TestResult {
+    use tokio::io::AsyncWriteExt as _;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/mcp", listener.local_addr()?);
+    let client = McpHttpEndpoint::new(&url)?.client(
+        &McpServerName::new("remote")?,
+        &Client::new(Limits::default())?,
+        Duration::from_secs(5),
+    )?;
+    let server = async {
+        let (mut socket, _) = listener.accept().await?;
+        read_request(&mut socket).await?;
+        let answer = br#"{"jsonrpc":"2.0","id":42,"result":{}}"#;
+        socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMCP-Protocol-Version: 2025-06-18\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", answer.len()).as_bytes()).await?;
+        socket.write_all(answer).await
+    };
+    let (result, server) = tokio::join!(call_post(client, Some("synthetic-session")), server);
+    server?;
+    assert!(matches!(result, Err(WireError::Protocol)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn refused_required_callback_retires_and_deletes_the_legacy_session() -> TestResult {
+    use tokio::io::AsyncWriteExt as _;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/mcp", listener.local_addr()?);
+    let client = McpHttpEndpoint::new(&url)?.client(
+        &McpServerName::new("remote")?,
+        &Client::new(Limits::default())?,
+        Duration::from_secs(5),
+    )?;
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await?;
+        read_request(&mut stream).await?;
+        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"jsonrpc\":\"2.0\",\"id\":\"peer-ping\",\"method\":\"ping\"}\n\n").await?;
+
+        let (mut socket, _) = listener.accept().await?;
+        let (head, callback) = read_request(&mut socket).await?;
+        assert!(head.starts_with("POST /mcp "));
+        assert_eq!(callback["id"], "peer-ping");
+        assert_eq!(callback["result"], serde_json::json!({}));
+        reply(&mut socket, 500, "text/plain", b"callback refused").await?;
+
+        let (mut socket, _) = listener.accept().await?;
+        let (head, _) = read_request(&mut socket).await?;
+        assert!(head.starts_with("DELETE /mcp "));
+        let head = head.to_ascii_lowercase();
+        assert!(head.contains("mcp-session-id: synthetic-session\r\n"));
+        assert!(head.contains("mcp-protocol-version: 2025-11-25\r\n"));
+        reply(&mut socket, 204, "text/plain", b"").await?;
+        drop(stream);
+        listener.into_std()
+    });
+    assert!(matches!(
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            call_post(client, Some("synthetic-session"))
+        )
+        .await?,
+        Err(WireError::Http(McpHttpError::StreamEnded))
+    ));
+    let listener = tokio::time::timeout(Duration::from_secs(5), server).await???;
+    assert!(
+        matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+    );
+    Ok(())
 }
 
 #[tokio::test]

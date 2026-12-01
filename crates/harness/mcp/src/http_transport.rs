@@ -31,6 +31,7 @@ pub(in crate::surface) struct Http {
     stop: CancellationToken,
     closing: CancellationToken,
     expired: AtomicBool,
+    delete_started: AtomicBool,
     legacy: OnceLock<Legacy>,
     progress: Mutex<HashMap<i64, ProgressSink>>,
 }
@@ -76,13 +77,18 @@ impl Http {
             stop: CancellationToken::new(),
             closing: CancellationToken::new(),
             expired: AtomicBool::new(false),
+            delete_started: AtomicBool::new(false),
             legacy: OnceLock::new(),
             progress: Mutex::new(HashMap::new()),
         }
     }
 
-    pub(in crate::surface) fn expired(&self) -> bool {
+    fn expired(&self) -> bool {
         self.expired.load(Ordering::Acquire)
+    }
+
+    pub(in crate::surface) fn is_closed(&self) -> bool {
+        self.stop.is_cancelled()
     }
 
     pub(in crate::surface) async fn closing(&self) {
@@ -218,10 +224,12 @@ impl Http {
     }
 
     fn answer(&self, id: &Id, method: &str) -> Result<(), Error> {
-        self.enqueue(
-            super::super::client::callback(&self.budget, id, method, &self.root)?,
-            true,
-        )
+        let result = super::super::client::callback(&self.budget, id, method, Some(&self.root))
+            .and_then(|frame| self.enqueue(frame, true));
+        if result.is_err() {
+            self.failed_control();
+        }
+        result
     }
 
     fn enqueue(&self, bytes: Frame, required: bool) -> Result<(), Error> {
@@ -229,18 +237,13 @@ impl Http {
         legacy
             .controls
             .try_send(Control { bytes, required })
-            .map_err(|_| {
-                if required {
-                    self.failed_control();
-                }
-                Error::Limit
-            })
+            .map_err(|_| Error::Limit)
     }
 
     fn failed_control(&self) {
-        self.expired.store(true, Ordering::Release);
         self.stop.cancel();
         self.closing.cancel();
+        drop(self.start_delete());
     }
 
     fn progress_notice(&self, raw: &serde_json::value::RawValue) {
@@ -261,7 +264,7 @@ impl Http {
     }
 
     pub(in crate::surface) fn cancel(&self, id: i64) {
-        if self.legacy.get().is_none() || self.expired() {
+        if self.legacy.get().is_none() || self.is_closed() {
             return;
         }
         if let Ok(bytes) = self.budget.encode(&serde_json::json!({
@@ -273,17 +276,26 @@ impl Http {
 
     pub(in crate::surface) async fn close(&self) {
         self.stop.cancel();
-        if self.closing.is_cancelled() {
-            return;
-        }
         self.closing.cancel();
+        if let Some(close) = self.start_delete() {
+            let _ = close.await;
+        }
+    }
+
+    fn start_delete(&self) -> Option<tokio::task::JoinHandle<()>> {
         if let Some(legacy) = self.legacy.get()
             && let Some(session) = &legacy.session
             && !self.expired()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+            && !self.delete_started.swap(true, Ordering::AcqRel)
         {
-            let close = tokio::spawn(delete(self.client.clone(), legacy.version, session.clone()));
-            let _ = close.await;
+            return Some(runtime.spawn(delete(
+                self.client.clone(),
+                legacy.version,
+                session.clone(),
+            )));
         }
+        None
     }
 
     pub(in crate::surface) async fn post(
@@ -379,10 +391,19 @@ impl Http {
             return Err(Error::Http(McpHttpError::Status(status)));
         }
         let bytes = collect(&self.budget, &mut response.into_body()).await?;
-        let rpc_like = matches!(
-            bytes.iter().find(|b| !b.is_ascii_whitespace()),
-            Some(b'{' | b'[')
-        );
+        if status.is_client_error() && exchange.method == "server/discover" && !session {
+            if let Ok(Message::Terminal(Id::Number(id), Err(error))) = Message::parse(&bytes)
+                && id == exchange.id
+                && matches!(error.code, -32022..=-32020)
+            {
+                return Err(Error::Peer(error));
+            }
+            return Err(if super::super::protocol::has_discovery_shape(&bytes) {
+                Error::Http(McpHttpError::Status(status))
+            } else {
+                Error::LegacyProbe
+            });
+        }
         if media == Some(JSON)
             && let Ok(Message::Terminal(Id::Number(id), Err(error))) = Message::parse(&bytes)
             && id == exchange.id
@@ -393,10 +414,6 @@ impl Http {
             self.expired.store(true, Ordering::Release);
             self.stop.cancel();
             return Err(Error::Http(McpHttpError::SessionExpired));
-        }
-        if status.is_client_error() && exchange.method == "server/discover" && !session && !rpc_like
-        {
-            return Err(Error::LegacyProbe);
         }
         Err(Error::Http(McpHttpError::Status(status)))
     }
@@ -457,14 +474,7 @@ impl Http {
 impl Drop for Http {
     fn drop(&mut self) {
         self.stop.cancel();
-        if !self.closing.is_cancelled()
-            && !self.expired()
-            && let Some(legacy) = self.legacy.get()
-            && let Some(session) = &legacy.session
-            && let Ok(runtime) = tokio::runtime::Handle::try_current()
-        {
-            runtime.spawn(delete(self.client.clone(), legacy.version, session.clone()));
-        }
+        drop(self.start_delete());
     }
 }
 
