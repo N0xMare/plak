@@ -19,6 +19,10 @@ pub(crate) mod database;
 mod directory;
 mod image;
 pub mod rows;
+#[allow(
+    clippy::module_inception,
+    reason = "retain the tree store module layout"
+)]
 pub(crate) mod store;
 #[cfg(feature = "test-support")]
 pub(crate) mod test_support;

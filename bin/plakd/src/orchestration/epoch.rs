@@ -365,6 +365,10 @@ impl RootBind {
 /// config can *ask* for more and be told no by the clamp rather than by the
 /// parser.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[allow(
+    clippy::struct_field_names,
+    reason = "preserve serialized epoch bound names"
+)]
 pub struct EpochBounds {
     /// Deepest descendant the epoch admits.
     pub max_depth: u16,

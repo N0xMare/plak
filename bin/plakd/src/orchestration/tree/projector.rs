@@ -243,6 +243,10 @@ fn corrective_round(command_id: &str) -> Option<super::SubmitNudgeBudget> {
 /// (spec 03 §14.1): the binding is untouched and the node is left
 /// `recovery_required`; the host cancels and releases the recovered turn.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[allow(
+    clippy::struct_field_names,
+    reason = "each field identifies a distinct tree or runtime fact"
+)]
 pub struct BindConflict {
     /// The child.
     pub agent_id: String,

@@ -1488,10 +1488,12 @@ def validate_product_update_hook_sources(
 
 def validate_product_home_discovery(package: str, sources: dict[str, str]) -> list[str]:
     """No host library may discover the product home for its caller."""
-    if package == "plakd":
-        return []
     errors: list[str] = []
     for path, source in sorted(sources.items()):
+        if package == "plakd" and not path.startswith(
+            ("src/hosted/", "src/orchestration/", "src/workspace/")
+        ):
+            continue
         if "PlakPaths::from_env" in source:
             errors.append(
                 f"{package}:{path}: PlakPaths::from_env is composition-root only; "

@@ -30,6 +30,10 @@
 
 pub(crate) mod git_redirect_fence;
 pub(crate) mod occupancy_vcs;
+#[allow(
+    clippy::module_inception,
+    reason = "retain the checkout facts module layout"
+)]
 pub(crate) mod workspace;
 
 /// Real-`git`/`jj` repository fixtures for the crates whose tests drive a copy.

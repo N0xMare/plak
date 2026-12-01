@@ -67,6 +67,10 @@ pub enum InterruptCause {
 /// # Errors
 ///
 /// Refuses a malformed interrupt intent.
+#[allow(
+    clippy::option_option,
+    reason = "distinguish a missing intent from one without a cause"
+)]
 pub fn interrupt_cause(
     operation: &OperationRecord,
 ) -> Result<Option<Option<InterruptCause>>, TopologyError> {

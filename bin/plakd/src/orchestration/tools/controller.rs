@@ -1,6 +1,10 @@
 //! The host's one port onto child sessions: bind, mail and cancel.
 
-use super::*;
+use super::{
+    Arc, Future, LiveCancelFailure, LiveCancelOutcome, MailDeliveryAck, MailDeliveryFailure,
+    MailDeliveryRequest, Pin, RosterBinding, SpawnAgentRequest, SpawnBindError, SpawnBound,
+    SpawnStart, TemplateName, TopologyError, TopologyErrorCode, TopologyTool, TreeDriver,
+};
 
 /// Which of the child services a [`ChildController`] provides. A topology
 /// tool whose service the controller does not provide runs exactly as it
