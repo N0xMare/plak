@@ -9,15 +9,15 @@
 //! Idle observations use the live hub and projected facts. A boundary may
 //! read a nonresident tree from storage; a settled session does not poll it.
 
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::surface_protocol::ContentEvent;
 use plakous_host_protocol::PendingContinuation;
 
 use super::{Instant, RootActor, TREE_OBSERVE_INTERVAL};
-use crate::runtime::operator_attention::{
+use crate::hosted::runtime::operator_attention::{
     AttentionReason, PendingTreeWork, SessionAttention, prepared_wake_count,
 };
-use crate::runtime::topology_state::TreeRows;
-use crate::sessions::{NoticeScope, TranscriptRow};
+use crate::hosted::runtime::topology_state::TreeRows;
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
 
 pub(super) const AUTO_CONTINUE_PAUSE_TEXT: &str = "auto-continue paused until the next prompt";
 /// The row a wake that does not fit the window writes for its pause.
@@ -38,8 +38,8 @@ struct TreeFacts {
 
 impl TreeFacts {
     fn of(
-        tree: &crate::agent_tree::ProductAgentTree,
-        policy: crate::runtime::ResumeAfterLoss,
+        tree: &crate::hosted::agent_tree::ProductAgentTree,
+        policy: crate::hosted::runtime::ResumeAfterLoss,
     ) -> Self {
         Self {
             descendants: tree.nodes().len() > 1,
@@ -302,7 +302,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
 
     fn read_tree_facts_with_store(&mut self, store: bool) -> Option<(TreeFacts, &'static str)> {
         let rows = self.role.config.topology_rows();
-        let facts_of = |tree: &crate::agent_tree::ProductAgentTree| {
+        let facts_of = |tree: &crate::hosted::agent_tree::ProductAgentTree| {
             TreeFacts::of(tree, self.role.config.resume_after_loss)
         };
         let (source, observed) = if let Some(runtime) = self
@@ -372,7 +372,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
             return;
         }
         let _ = self.role.events.notice(row);
-        let _ = crate::runtime::events::commit_product_row_intents(
+        let _ = crate::hosted::runtime::events::commit_product_row_intents(
             &self.role.events,
             &*self.role.config.store,
             &self.role.config.home,
@@ -386,7 +386,10 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
 /// A restored pause line is current when the same notice, or the row a wake
 /// failure wrote for its own pause, is already in the transcript and no later
 /// user prompt has cleared the episode.
-fn pause_already_recorded(session: &crate::sessions::SessionRecord, row: &TranscriptRow) -> bool {
+fn pause_already_recorded(
+    session: &crate::hosted::sessions::SessionRecord,
+    row: &TranscriptRow,
+) -> bool {
     let rows: &[TranscriptRow] = &session.transcript;
     let Some(index) = rows
         .iter()

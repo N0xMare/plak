@@ -12,7 +12,7 @@ use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
-use plakous_hosted::tool_plan::SelectedTool;
+use crate::hosted::tool_plan::SelectedTool;
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, Value};
 
 use super::tool_sections::{DEFAULT_MCP_CALL_SECONDS, DEFAULT_MCP_STARTUP_SECONDS};

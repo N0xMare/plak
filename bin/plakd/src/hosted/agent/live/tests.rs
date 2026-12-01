@@ -9,8 +9,8 @@ use plakous_offline_crash_harness::{BoundaryController, terminal_failure_runtime
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::agent::ledger::ChildLedger;
-use crate::driver::ledger::{BatchRule, CommandIntent, CommandKind, CommandLedger};
+use crate::hosted::agent::ledger::ChildLedger;
+use crate::hosted::driver::ledger::{BatchRule, CommandIntent, CommandKind, CommandLedger};
 #[tokio::test]
 async fn fresh_restart_retains_control_after_terminal_before_ack() {
     restart_control_fixture(false, false).await;
@@ -65,7 +65,7 @@ fn throwaway_release_owner_has_no_observation_task() {
     executor
         .block_on(async {
             let child = ChildActorHandle::without_observation(
-                &crate::TaskSet::new(),
+                &crate::hosted::TaskSet::new(),
                 attached,
                 turn,
                 control,
@@ -103,19 +103,19 @@ async fn abandon_at_acknowledgement<T>(
 async fn restart_control_fixture(below_retention: bool, reclaimed: bool) {
     let root = tempfile::tempdir().unwrap();
     let tree_id = uuid::Uuid::new_v4().to_string();
-    let tree = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+    let tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
         &tree_id,
         "root",
         "owner",
         root.path().to_owned(),
         "selected",
-        crate::agent_tree_protocol::WriterMode::SingleLease,
+        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
     )
     .unwrap();
-    let runtime = crate::topology_runtime::insert_root_with(
+    let runtime = crate::hosted::topology_runtime::insert_root_with(
         tree_id,
         tree,
-        Arc::new(crate::agent_tree::MemoryTreeStore::new()),
+        Arc::new(crate::hosted::agent_tree::MemoryTreeStore::new()),
         None,
     )
     .await
@@ -156,7 +156,7 @@ async fn restart_control_fixture(below_retention: bool, reclaimed: bool) {
     let control = first.turn().unwrap().control();
     first.result().unwrap().clone().result().await.unwrap();
     let mut child = ChildActorHandle::new(
-        &crate::TaskSet::new(),
+        &crate::hosted::TaskSet::new(),
         AttachedCodingSession {
             output_bound_rederived: None,
             reachability_probe: None,
@@ -170,7 +170,7 @@ async fn restart_control_fixture(below_retention: bool, reclaimed: bool) {
         control,
     );
     let command = CommandId::new("restart-next").unwrap();
-    let previous_projection = crate::runtime::child_projection::of(&child).unwrap();
+    let previous_projection = crate::hosted::runtime::child_projection::of(&child).unwrap();
     if !below_retention && !reclaimed {
         let (entered, acknowledging) = tokio::sync::oneshot::channel();
         let pending = child.restart_with_ack(
@@ -191,7 +191,7 @@ async fn restart_control_fixture(below_retention: bool, reclaimed: bool) {
             "an unsettled acknowledgement cannot rebind the handle"
         );
         assert!(Arc::ptr_eq(
-            &crate::runtime::child_projection::of(&child).unwrap(),
+            &crate::hosted::runtime::child_projection::of(&child).unwrap(),
             &previous_projection
         ));
         let replay = agent
@@ -235,7 +235,7 @@ async fn restart_control_fixture(below_retention: bool, reclaimed: bool) {
     assert_ne!(result.turn_id(), first_turn);
     assert_eq!(child.turn_id(), result.turn_id());
     assert_eq!(child.turn_control().turn_id(), result.turn_id());
-    let projection = crate::runtime::child_projection::of(&child).unwrap();
+    let projection = crate::hosted::runtime::child_projection::of(&child).unwrap();
     assert!(!Arc::ptr_eq(&projection, &previous_projection));
     assert!(matches!(
         result.result().await.unwrap().outcome(),
@@ -281,7 +281,7 @@ async fn restart_control_fixture(below_retention: bool, reclaimed: bool) {
             panic!("pruned session must reopen");
         };
         child = ChildActorHandle::new(
-            &crate::TaskSet::new(),
+            &crate::hosted::TaskSet::new(),
             AttachedCodingSession {
                 output_bound_rederived: None,
                 reachability_probe: None,

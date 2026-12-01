@@ -1,5 +1,6 @@
 use super::*;
 use crate::home::paths::PlakPaths;
+use crate::hosted::agent_tree_protocol::MAX_TREE_ATTEMPTS;
 use crate::product_config::atomic::AtomicStage;
 use crate::product_config::keys::{ConfigField, ConfigScope, config_key};
 use crate::product_config::policy::{
@@ -7,7 +8,6 @@ use crate::product_config::policy::{
     CEILING_REQUESTS_PER_ACCOUNT, template,
 };
 use crate::product_config::templates::render_template;
-use plakous_hosted::agent_tree_protocol::MAX_TREE_ATTEMPTS;
 use std::fs;
 
 #[test]

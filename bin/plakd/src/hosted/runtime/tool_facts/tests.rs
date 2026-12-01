@@ -155,7 +155,7 @@ fn adopt_facts_earn_adopted_and_conflict_milestones() {
 #[test]
 fn conflict_paths_are_whole_paths_from_the_adopt_facts() {
     let mut paths: Vec<String> = (0..150)
-        .map(|index| format!("crates/hosting/hosted/src/runtime/host_loop/module_{index:03}.rs"))
+        .map(|index| format!("bin/plakd/src/hosted/runtime/host_loop/module_{index:03}.rs"))
         .collect();
     paths.insert(0, "docs/notes, draft.md".to_owned());
     let conflict = adopt_milestone(

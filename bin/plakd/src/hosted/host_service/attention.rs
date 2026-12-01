@@ -14,7 +14,7 @@ pub struct KeptDirectoryAttention {
     /// The account and first host observation of the active quota refusal.
     pub usage_limit: Option<(String, u64)>,
     /// A runtime-only root blocker, if any.
-    pub runtime: Option<crate::runtime::operator_attention::AttentionReason>,
+    pub runtime: Option<crate::hosted::runtime::operator_attention::AttentionReason>,
     /// A descendant needs operator input.
     pub child: bool,
 }
@@ -66,7 +66,7 @@ impl LiveAttention {
             }
             SessionObservation::TurnLifecycle(lifecycle) => {
                 if let Some(limit) = lifecycle.usage_limit.as_ref()
-                    && let Ok(account) = limit.account.parse::<crate::account::AccountRef>()
+                    && let Ok(account) = limit.account.parse::<crate::hosted::account::AccountRef>()
                     && self
                         .kept
                         .usage_limit
@@ -119,7 +119,7 @@ impl<P: ProtocolExtension> HostService<P> {
             kept.runtime = state.count.attention().map(|attention| attention.reason);
             kept
         };
-        kept.child = crate::runtime::tree_needs_operator(&self.root().tree_id);
+        kept.child = crate::hosted::runtime::tree_needs_operator(&self.root().tree_id);
         kept
     }
 
@@ -163,7 +163,7 @@ impl<P: ProtocolExtension> HostService<P> {
             }
         }
         drop(state);
-        kept.awaiting_operator |= crate::runtime::tree_needs_operator(tree_id);
+        kept.awaiting_operator |= crate::hosted::runtime::tree_needs_operator(tree_id);
         kept.busy |= kept.children > 0;
         kept
     }

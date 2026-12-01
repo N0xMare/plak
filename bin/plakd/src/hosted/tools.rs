@@ -18,7 +18,7 @@ use plakous::tools::{
     ToolRegistryBuilder, ToolRuntimeError, compile_over, register_packs, standard_coding_menus,
 };
 
-use crate::error::{CliFailure, CliResult};
+use crate::hosted::error::{CliFailure, CliResult};
 use plakous::prompts::identity::{
     ProductAgreementPack, UNTRUSTED_TOOL_DATA_AGREEMENTS, UNTRUSTED_TOOL_DATA_CONTRIBUTION_ID,
 };
@@ -33,8 +33,8 @@ pub struct ProductToolExtensions {
     frozen_presentation: Option<Arc<plakous::sessions::FrozenSessionPresentation>>,
     registrations: Arc<[ToolRegistration]>,
     host_facts: plakous_host_protocol::PromptHostFacts,
-    retrieval: Option<Arc<crate::tool_plan::DeferredRetrievalPort>>,
-    image_gen: Option<Arc<crate::tool_plan::DeferredImagePort>>,
+    retrieval: Option<Arc<crate::hosted::tool_plan::DeferredRetrievalPort>>,
+    image_gen: Option<Arc<crate::hosted::tool_plan::DeferredImagePort>>,
     contributions: Arc<[PromptContribution]>,
     /// Canonical user skill roots this node's read may reach outside the
     /// workspace.
@@ -132,7 +132,10 @@ impl ProductToolExtensions {
     /// and while its skills are on the `Skill` registration, appended last
     /// and presented on Claude vocabulary only.
     /// Call it after [`Self::with_plan`], which rebuilds the extensions.
-    pub(crate) fn with_skills(mut self, skills: &crate::skills::NodeSkills) -> CliResult<Self> {
+    pub(crate) fn with_skills(
+        mut self,
+        skills: &crate::hosted::skills::NodeSkills,
+    ) -> CliResult<Self> {
         self.skill_roots = skills.read_roots().into();
         self.skill_runner = skills.runner().cloned();
         self.skills_listing = skills.listing_source()?;
@@ -158,7 +161,7 @@ impl ProductToolExtensions {
     /// profile id to its `.subagents.v1` form, which `Skill` alone does not.
     pub(crate) fn extends_beyond_skills(&self) -> bool {
         self.names()
-            .any(|name| name.as_str() != crate::skills::SKILL_TOOL_NAME)
+            .any(|name| name.as_str() != crate::hosted::skills::SKILL_TOOL_NAME)
     }
 
     pub(crate) fn skill_roots(&self) -> &[std::path::PathBuf] {
@@ -201,7 +204,10 @@ impl ProductToolExtensions {
     /// without a registration refuses the bind. The empty plan leaves the
     /// extensions, and every surface and identity compiled from them,
     /// unchanged.
-    pub(crate) fn with_plan(mut self, plan: &crate::tool_plan::ToolPlan) -> CliResult<Self> {
+    pub(crate) fn with_plan(
+        mut self,
+        plan: &crate::hosted::tool_plan::ToolPlan,
+    ) -> CliResult<Self> {
         self.omit_tool_images = !plan.tool_result_images();
         let mut wrappers = Vec::new();
         let mut mcp = Vec::new();
@@ -209,13 +215,13 @@ impl ProductToolExtensions {
         let mut image_gen = false;
         for tool in plan.tools() {
             match tool {
-                crate::tool_plan::PlannedTool::Optional(
-                    crate::tool_plan::OptionalTool::FetchUrl,
+                crate::hosted::tool_plan::PlannedTool::Optional(
+                    crate::hosted::tool_plan::OptionalTool::FetchUrl,
                 ) => fetch_url = true,
-                crate::tool_plan::PlannedTool::Optional(
-                    crate::tool_plan::OptionalTool::ImageGen,
+                crate::hosted::tool_plan::PlannedTool::Optional(
+                    crate::hosted::tool_plan::OptionalTool::ImageGen,
                 ) => image_gen = true,
-                crate::tool_plan::PlannedTool::Optional(optional) => {
+                crate::hosted::tool_plan::PlannedTool::Optional(optional) => {
                     let wrapper = optional.web_tool().ok_or_else(|| {
                         CliFailure::new(format!(
                             "planned tool {tool:?} has no registration in this build"
@@ -223,7 +229,7 @@ impl ProductToolExtensions {
                     })?;
                     wrappers.push(wrapper);
                 }
-                crate::tool_plan::PlannedTool::Mcp { exposed, .. } => {
+                crate::hosted::tool_plan::PlannedTool::Mcp { exposed, .. } => {
                     let registration = plan.mcp_registration(exposed).ok_or_else(|| {
                         CliFailure::new(format!("planned tool {exposed} has no registration"))
                     })?;
@@ -351,7 +357,9 @@ impl ProductToolExtensions {
         self.registrations
             .iter()
             .map(ToolRegistration::name)
-            .filter(move |name| include_skill || name.as_str() != crate::skills::SKILL_TOOL_NAME)
+            .filter(move |name| {
+                include_skill || name.as_str() != crate::hosted::skills::SKILL_TOOL_NAME
+            })
             .filter(|name| {
                 self.frozen_presentation
                     .as_ref()
@@ -428,7 +436,7 @@ pub(crate) fn product_surface(
         registry,
         target,
         extensions,
-        crate::agent::SessionToolFence::Full,
+        crate::hosted::agent::SessionToolFence::Full,
         None,
     )
 }
@@ -439,11 +447,11 @@ pub(crate) fn product_surface_with_fence(
     registry: FrozenToolRegistry,
     target: ProviderModelProjectionIdentityV2,
     extensions: &ProductToolExtensions,
-    fence: crate::agent::SessionToolFence,
+    fence: crate::hosted::agent::SessionToolFence,
     runtime: Option<plakous::tools::CompositionRuntime>,
 ) -> CliResult<CompiledSurface> {
     let mut packs = if runtime == Some(plakous::tools::CompositionRuntime::PythonHarnessSdk) {
-        if fence != crate::agent::SessionToolFence::Full {
+        if fence != crate::hosted::agent::SessionToolFence::Full {
             return Err(CliFailure::new(
                 "py-sdk requires a single-agent root with the full tool fence; child tiers are unavailable",
             ));
@@ -468,7 +476,7 @@ pub(crate) fn product_surface_with_fence(
     packs.push(Arc::new(ProductAgreementPack::with_host_wake(
         extensions.host_facts.host_wakes,
     )));
-    if fence != crate::agent::SessionToolFence::Full {
+    if fence != crate::hosted::agent::SessionToolFence::Full {
         packs = packs
             .into_iter()
             .map(|pack| {
@@ -527,7 +535,7 @@ impl ToolPack for OccupancyMenu {
                     self.registry
                         .definition(binding.canonical())
                         .is_some_and(|definition| {
-                            crate::agent::occupancy_read_only_allows(
+                            crate::hosted::agent::occupancy_read_only_allows(
                                 binding.canonical().as_str(),
                                 definition.effect(),
                             )
@@ -601,8 +609,8 @@ pub(crate) mod test_support {
     use serde_json::json;
 
     use super::{ProductToolExtensions, product_surface};
-    use crate::agent::coding_tool_registry_with_extensions;
-    use crate::agent::rendered_prompts::suite::synthetic_target;
+    use crate::hosted::agent::coding_tool_registry_with_extensions;
+    use crate::hosted::agent::rendered_prompts::suite::synthetic_target;
 
     pub(crate) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -666,7 +674,7 @@ pub(crate) mod test_support {
         let extensions = extensions(names);
         let registry = coding_tool_registry_with_extensions(
             "test-surface",
-            crate::binding::CompositionSelection::Direct,
+            crate::hosted::binding::CompositionSelection::Direct,
             false,
             &extensions,
         )

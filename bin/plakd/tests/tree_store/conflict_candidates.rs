@@ -2,15 +2,15 @@
 #![cfg(feature = "test-support")]
 #![allow(clippy::unwrap_used, reason = "deterministic real-VCS law fixtures")]
 
-use plakous_recursive_subagents::{
+use plakd::test_hooks::contracts::orchestration::store::SqliteTreeStore;
+use plakd::test_hooks::contracts::orchestration::{
     protocol::{
         AdoptCandidateRequest, CandidateId, ListAgentsRequest, SpawnAgentRequest, Tier,
         TopologyErrorCode, WorkspaceIdRequest, WriterMode,
     },
     tree::{CandidateKind, ProductAgentTree, TreeStore},
 };
-use plakous_recursive_subagents_store::SqliteTreeStore;
-use plakous_workspace::{
+use plakd::test_hooks::contracts::workspace::{
     occupancy_vcs::{AdoptFailure, SystemVcs},
     vcs_fixtures::{git_repo, jj_available, jj_repo},
 };
@@ -176,7 +176,9 @@ fn conflicting_adopt_pins_conflict_candidate_and_leaves_target_untouched() {
                 "rev-parse",
                 &format!(
                     "refs/plak/{}/candidates/{conflict}",
-                    &plakous_workspace::occupancy_vcs::digest_text("conflict-tests")[..16]
+                    &plakd::test_hooks::contracts::workspace::occupancy_vcs::digest_text(
+                        "conflict-tests"
+                    )[..16]
                 )
             ]
         ),
@@ -325,7 +327,7 @@ fn resolver_uses_the_named_conflict_base_even_when_another_row_has_the_same_comm
 
 #[test]
 fn resolver_followup_after_acceptance_seals_an_ordinary_delta() {
-    use plakous_recursive_subagents::protocol::{MessagePurpose, SendAgentMessageRequest};
+    use plakous_host_protocol::topology::{MessagePurpose, SendAgentMessageRequest};
     let mut f = Fixture::new(false);
     let conflict = f.conflict();
     let resolver = f.resolver(&conflict, true);
@@ -406,7 +408,7 @@ fn accept_conflicts_lands_markers_and_marks_source_adopted_via() {
 
 #[test]
 fn accepting_a_later_conflict_preserves_the_resolvers_original_input_lineage() {
-    use plakous_recursive_subagents::protocol::{MessagePurpose, SendAgentMessageRequest};
+    use plakous_host_protocol::topology::{MessagePurpose, SendAgentMessageRequest};
     let mut f = Fixture::new(false);
     let k0 = f.conflict();
     let resolver = f.resolver(&k0, true);
@@ -500,8 +502,10 @@ fn retry_overwrites_unrecorded_conflict_pin_and_lineage_reopens() {
     f.tree
         .acknowledge_revision(store.save_in_custody(&f.tree).unwrap());
     let ticket = f.tree.take_effects().adopts.remove(0);
-    let failed =
-        plakous_recursive_subagents::tree::block_on_for_test(ticket.land(&SystemVcs)).unwrap_err();
+    let failed = plakd::test_hooks::contracts::orchestration::tree::block_on_for_test(
+        ticket.land(&SystemVcs),
+    )
+    .unwrap_err();
     let AdoptFailure::Conflict {
         candidate: Some(candidate),
         ..
@@ -526,7 +530,9 @@ fn retry_overwrites_unrecorded_conflict_pin_and_lineage_reopens() {
         f.tree
             .finish_adopt(
                 &retry,
-                plakous_recursive_subagents::tree::block_on_for_test(retry.land(&SystemVcs))
+                plakd::test_hooks::contracts::orchestration::tree::block_on_for_test(
+                    retry.land(&SystemVcs)
+                )
             )
             .is_err()
     );
@@ -731,9 +737,7 @@ fn same_tree_resolver_belongs_to_the_original_adopter() {
     snapshot.max_depth = 3;
     snapshot
         .roster
-        .get_mut(
-            &plakous_recursive_subagents::protocol::TemplateName::parse("orchestrate").unwrap(),
-        )
+        .get_mut(&plakous_host_protocol::topology::TemplateName::parse("orchestrate").unwrap())
         .unwrap()
         .max_tier = Tier::Mutate;
     f.tree.install_snapshot(snapshot);

@@ -4,23 +4,23 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
 
 #[derive(Clone, Copy)]
-pub(in crate::runtime) enum Caller {
+pub(in crate::hosted::runtime) enum Caller {
     Open,
     Live,
     Release,
 }
 
 tokio::task_local! {
-    pub(in crate::runtime) static CALLER: Caller;
+    pub(in crate::hosted::runtime) static CALLER: Caller;
     pub(super) static TREE_FEED_READS: std::cell::RefCell<Vec<(u64, plakous::sessions::feed::FeedTerminalOrigin)>>;
 }
 
 pub(crate) fn observe_tree_feed_read(
     cursor: u64,
     origin: plakous::sessions::feed::FeedTerminalOrigin,
-) -> Option<crate::error::ReadFailure> {
+) -> Option<crate::hosted::error::ReadFailure> {
     let _ = TREE_FEED_READS.try_with(|reads| reads.borrow_mut().push((cursor, origin)));
-    crate::error::read_faults::take(crate::agent::TREE_FEED_READ_FAILED)
+    crate::hosted::error::read_faults::take(crate::hosted::agent::TREE_FEED_READ_FAILED)
 }
 
 /// Product ids with a projector store call in flight, and how many: a view
@@ -53,18 +53,18 @@ pub(super) fn store_call<T>(id: &str, call: impl FnOnce() -> T) -> T {
 }
 
 #[derive(Clone, Copy, Default)]
-pub(in crate::runtime) struct Counts {
+pub(in crate::hosted::runtime) struct Counts {
     pub(super) open: usize,
     pub(super) live: usize,
-    pub(in crate::runtime) release: usize,
+    pub(in crate::hosted::runtime) release: usize,
     pub(super) other: usize,
-    pub(in crate::runtime) writes: usize,
-    pub(in crate::runtime) live_view_reads: usize,
+    pub(in crate::hosted::runtime) writes: usize,
+    pub(in crate::hosted::runtime) live_view_reads: usize,
     active: usize,
 }
 
 impl Counts {
-    pub(in crate::runtime) const fn open(&self) -> usize {
+    pub(in crate::hosted::runtime) const fn open(&self) -> usize {
         self.open
     }
 }
@@ -74,14 +74,14 @@ fn counts() -> &'static Mutex<BTreeMap<String, Counts>> {
     COUNTS.get_or_init(Mutex::default)
 }
 
-pub(in crate::runtime) fn track(id: &str) {
+pub(in crate::hosted::runtime) fn track(id: &str) {
     counts()
         .lock()
         .unwrap()
         .insert(id.to_owned(), Counts::default());
 }
 
-pub(in crate::runtime) fn take(id: &str) -> Counts {
+pub(in crate::hosted::runtime) fn take(id: &str) -> Counts {
     let result = counts().lock().unwrap().remove(id).unwrap();
     assert_eq!(result.active, 0, "projector still running");
     result
@@ -146,7 +146,10 @@ fn write_hooks() -> &'static Mutex<BTreeMap<String, WriteHook>> {
     HOOKS.get_or_init(Mutex::default)
 }
 
-pub(in crate::runtime) fn after_next_write(id: String, hook: impl FnOnce() + Send + 'static) {
+pub(in crate::hosted::runtime) fn after_next_write(
+    id: String,
+    hook: impl FnOnce() + Send + 'static,
+) {
     write_hooks().lock().unwrap().insert(id, Box::new(hook));
 }
 
@@ -182,7 +185,7 @@ fn root_tree_refusals() -> &'static Mutex<BTreeMap<String, usize>> {
 
 /// Refuses the next `count` root tree passes of `tree_id` after recording
 /// them.
-pub(in crate::runtime) fn refuse_root_tree_passes(tree_id: &str, count: usize) {
+pub(in crate::hosted::runtime) fn refuse_root_tree_passes(tree_id: &str, count: usize) {
     if count > 0 {
         root_tree_refusals()
             .lock()
@@ -192,7 +195,7 @@ pub(in crate::runtime) fn refuse_root_tree_passes(tree_id: &str, count: usize) {
 }
 
 /// The root tree passes recorded for `tree_id` so far.
-pub(in crate::runtime) fn root_tree_passes_of(tree_id: &str) -> Vec<super::RootTreePass> {
+pub(in crate::hosted::runtime) fn root_tree_passes_of(tree_id: &str) -> Vec<super::RootTreePass> {
     root_tree_passes()
         .lock()
         .unwrap()

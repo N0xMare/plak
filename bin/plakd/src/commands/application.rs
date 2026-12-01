@@ -22,11 +22,11 @@ use super::support::{
     native_subscription_failure, oauth_status_failure_cell, product_state_roots_from,
 };
 use crate::home::paths as product_paths;
+use crate::hosted::account::{AccountRef, Vertical};
+use crate::hosted::agent as product_agent;
+use crate::hosted::error::{CliFailure, CliFailureKind, CliResult};
+use crate::hosted::subscription_usage as product_usage;
 use crate::presentation::{CliModelSummary, CliStatus, CompatibilityState, CredentialState};
-use plakous_hosted::account::{AccountRef, Vertical};
-use plakous_hosted::agent as product_agent;
-use plakous_hosted::error::{CliFailure, CliFailureKind, CliResult};
-use plakous_hosted::subscription_usage as product_usage;
 
 /// Authenticated rows and a best-effort cache publication result.
 pub struct LiveModelList {
@@ -42,7 +42,7 @@ pub(crate) fn native_provider(account: &AccountRef) -> CliResult<NativeProvider>
         .capability()
         .native_provider()
         .ok_or_else(|| {
-            plakous_hosted::capabilities::AccountAdmissionError::AccountTargetMismatch {
+            crate::hosted::capabilities::AccountAdmissionError::AccountTargetMismatch {
                 account: account.to_string(),
             }
             .into()
@@ -251,7 +251,7 @@ pub enum LoginOutcome {
 pub trait AccountOps {
     /// Local selections, including the permanent defaults. No credential bytes.
     fn accounts(&mut self) -> CliResult<Vec<AccountRef>> {
-        plakous_hosted::capabilities::ROUTES
+        crate::hosted::capabilities::ROUTES
             .iter()
             .filter(|route| route.account != crate::openai_compat_product::ACCOUNT)
             .map(|route| route.account.parse().map_err(CliFailure::from))
@@ -342,7 +342,7 @@ pub trait AccountOps {
     fn platform_catalog(
         &mut self,
         account: &AccountRef,
-    ) -> CliResult<plakous_hosted::platform::ApiModelCatalog>;
+    ) -> CliResult<crate::hosted::platform::ApiModelCatalog>;
 }
 
 pub fn catalog_summaries(
@@ -393,7 +393,7 @@ pub struct PlakousApplication {
     login_subscriptions: Option<(AccountRef, NativeSubscriptions)>,
     exchange_observer: Option<Arc<dyn plakous::exchange_observation::ExchangeObserver>>,
     /// The process's one job bound, shared by every state root it opens.
-    jobs: plakous_hosted::agent::ProcessJobs,
+    jobs: crate::hosted::agent::ProcessJobs,
     credential_telemetry: Option<crate::telemetry_sink::CredentialTelemetryGuard>,
     /// Where this process's credentials live; the subscriptions above are
     /// already under it.
@@ -452,7 +452,7 @@ impl PlakousApplication {
             state_home,
             login_subscriptions: None,
             exchange_observer,
-            jobs: plakous_hosted::agent::ProcessJobs::default(),
+            jobs: crate::hosted::agent::ProcessJobs::default(),
             credential_telemetry,
             custody,
         })
@@ -461,7 +461,7 @@ impl PlakousApplication {
     /// This application, opening its state roots under `jobs`, the
     /// process's one job bound.
     #[must_use]
-    pub fn with_process_jobs(mut self, jobs: &plakous_hosted::agent::ProcessJobs) -> Self {
+    pub fn with_process_jobs(mut self, jobs: &crate::hosted::agent::ProcessJobs) -> Self {
         self.jobs = jobs.clone();
         self
     }
@@ -506,14 +506,14 @@ impl PlakousApplication {
     ) -> CliFailure {
         if error == plakous::subscriptions::NativeSubscriptionError::AccountBusy {
             return CliFailure::from(
-                plakous_hosted::capabilities::AccountAdmissionError::AccountBusy {
+                crate::hosted::capabilities::AccountAdmissionError::AccountBusy {
                     account: account.to_string(),
                 },
             );
         }
         if account.is_named() {
+            use crate::hosted::capabilities::AccountAdmissionError;
             use plakous::subscriptions::NativeSubscriptionError;
-            use plakous_hosted::capabilities::AccountAdmissionError;
             if error == NativeSubscriptionError::AccountSignedIn {
                 return CliFailure::from(AccountAdmissionError::AccountSignedIn {
                     account: account.to_string(),
@@ -675,7 +675,7 @@ impl AccountOps for PlakousApplication {
     fn remove_account(&mut self, account: &AccountRef) -> CliResult<()> {
         if !account.is_named() {
             return Err(CliFailure::from(
-                plakous_hosted::capabilities::AccountAdmissionError::DefaultAccountNotRemovable {
+                crate::hosted::capabilities::AccountAdmissionError::DefaultAccountNotRemovable {
                     account: account.to_string(),
                 },
             ));
@@ -694,7 +694,7 @@ impl AccountOps for PlakousApplication {
     }
     fn accounts(&mut self) -> CliResult<Vec<AccountRef>> {
         let mut accounts = Vec::new();
-        for route in plakous_hosted::capabilities::ROUTES {
+        for route in crate::hosted::capabilities::ROUTES {
             if route.account == crate::openai_compat_product::ACCOUNT {
                 continue;
             }
@@ -1002,13 +1002,13 @@ impl AccountOps for PlakousApplication {
     fn platform_catalog(
         &mut self,
         account: &AccountRef,
-    ) -> CliResult<plakous_hosted::platform::ApiModelCatalog> {
+    ) -> CliResult<crate::hosted::platform::ApiModelCatalog> {
         let provider = account
             .vertical()
             .capability()
             .platform_provider()
             .ok_or_else(|| {
-                plakous_hosted::capabilities::AccountAdmissionError::AccountTargetMismatch {
+                crate::hosted::capabilities::AccountAdmissionError::AccountTargetMismatch {
                     account: account.to_string(),
                 }
             })?;
@@ -1022,12 +1022,12 @@ impl AccountOps for PlakousApplication {
             .map_or(0, |elapsed| elapsed.as_secs());
         self.executor
             .block_on(async move {
-                plakous_hosted::platform::api_model_catalog(
+                crate::hosted::platform::api_model_catalog(
                     provider,
                     account,
                     credentials.as_ref(),
                     Some(paths.home()),
-                    plakous_hosted::platform::ApiModelLists::Live,
+                    crate::hosted::platform::ApiModelLists::Live,
                     now,
                 )
                 .await

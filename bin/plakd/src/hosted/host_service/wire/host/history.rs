@@ -11,7 +11,7 @@ use super::{
     CliResult, DeserializeOwned, HostConnection, Outcome, ProtocolExtension, Serialize,
     ViewportRevision, ViewportStart,
 };
-use crate::runtime::RootTranscript;
+use crate::hosted::runtime::RootTranscript;
 
 /// An input decoded by the product's frame contract.
 #[allow(

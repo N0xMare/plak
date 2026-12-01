@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use super::ProductStateRoots;
-use crate::error::{CliFailure, CliResult};
+use crate::hosted::error::{CliFailure, CliResult};
 use plakous::runner::protocol::{Bind, PROTOCOL_VERSION, VersionTriple};
 use plakous::runner::{ClientWindows, ConnectError, RunnerClient};
 use plakous::tools::runner::RunnerFailure;

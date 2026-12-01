@@ -2,20 +2,20 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Mutex;
 
+use crate::workspace::occupancy_vcs::candidate_refs;
 use plakous::runner::protocol::{Bind, VersionTriple};
 use plakous::runner::{ClientWindows, Loopback, RunnerIdentity, RunnerOptions, RunnerService};
 use plakous::tools::{
     ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope, RunnerId,
 };
-use plakous_workspace::occupancy_vcs::candidate_refs;
 
 use super::*;
-use crate::protocol::WriterMode;
-use crate::remote_vcs::{RemoteVcs, vcs_runner_extension};
-use crate::routed_vcs::RoutedVcs;
-use crate::tree::test_support::*;
-use crate::tree::vcs_fixtures::*;
-use crate::tree::{SpawnAdmission, topology_error_from_vcs};
+use crate::orchestration::protocol::WriterMode;
+use crate::orchestration::remote_vcs::{RemoteVcs, vcs_runner_extension};
+use crate::orchestration::routed_vcs::RoutedVcs;
+use crate::orchestration::tree::test_support::*;
+use crate::orchestration::tree::vcs_fixtures::*;
+use crate::orchestration::tree::{SpawnAdmission, topology_error_from_vcs};
 
 /// A loopback runner `id` over `root`, taking copies under `copies`.
 fn runner(

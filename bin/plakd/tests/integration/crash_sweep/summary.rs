@@ -490,7 +490,7 @@ pub(super) fn read(fixture: &Fixture) -> Summary {
             .iter()
             .filter(|row| {
                 row["text"].as_str().is_some_and(|text| {
-                    text == plakous_hosted::runtime::RECOVERED_COMPLETED_STEERING_NOTICE
+                    text == plakd::test_hooks::contracts::hosted::runtime::RECOVERED_COMPLETED_STEERING_NOTICE
                         || text.ends_with("; queued steering was not applied and is not retried")
                 })
             })
@@ -680,9 +680,11 @@ fn read_projected(fixture: &Fixture, require_converged: bool) -> Summary {
     // Only the host command receives TRACE_ENV/KILL_ENV. This lease-free,
     // cursor-CAS'd pass is not an indexed commit in that process's cut trace.
     executor
-        .block_on(plakous_hosted::runtime::project_session(
-            &sessions, &records, &record,
-        ))
+        .block_on(
+            plakd::test_hooks::contracts::hosted::runtime::project_session(
+                &sessions, &records, &record,
+            ),
+        )
         .expect("projector execution")
         .expect("project views to feed tail")
         .expect("session runtime");

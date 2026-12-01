@@ -1,11 +1,11 @@
 #![allow(clippy::unwrap_used, reason = "unit tests")]
 
-use crate::runtime::events::notes::{
+use crate::hosted::runtime::events::notes::{
     abandoned_turn_operator_detail, observation_clipped_note, observation_replaced_record,
     output_bound_rederived_note,
 };
-use crate::session_home::SessionHome;
-use crate::session_log::{SessionEvent, SessionLog};
+use crate::hosted::session_home::SessionHome;
+use crate::hosted::session_log::{SessionEvent, SessionLog};
 
 #[test]
 fn completed_round_recovery_notice_does_not_invent_tool_results() {
@@ -102,7 +102,7 @@ fn a_clipped_observation_records_and_reports_what_was_cut() {
     )
     .unwrap();
     log.flush().unwrap();
-    let lines = crate::session_log::read_tail(&home, id, 10).unwrap();
+    let lines = crate::hosted::session_log::read_tail(&home, id, 10).unwrap();
     let record: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
     assert_eq!(record["kind"], "observation.clipped");
     assert_eq!(record["name"], "read");
@@ -134,7 +134,7 @@ fn a_replaced_observation_records_its_distinct_canonical_counts() {
     log.append(observation_replaced_record(Some("call-10"), 4_157, 161))
         .unwrap();
     log.flush().unwrap();
-    let lines = crate::session_log::read_tail(&home, id, 10).unwrap();
+    let lines = crate::hosted::session_log::read_tail(&home, id, 10).unwrap();
     let record: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
     assert_eq!(record["kind"], "observation.replaced");
     assert_eq!(record["call_id"], "call-10");

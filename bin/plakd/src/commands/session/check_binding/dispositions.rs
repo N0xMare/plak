@@ -27,7 +27,7 @@ pub(super) fn inspect(paths: &PlakPaths) -> CliResult<Dispositions> {
             rows.insert(key(locator), (record.archived, record.superseded));
         }
     }
-    let nodes = plakous_recursive_subagents_store::SqliteTreeStore::inspect_node_locators(
+    let nodes = crate::orchestration::store::SqliteTreeStore::inspect_node_locators(
         &paths.subagents_database(),
     )
     .map_err(|error| CliFailure::new(error.message()))?;

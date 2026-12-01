@@ -468,7 +468,7 @@ async fn listing_marks_the_entry_and_output_caps_instead_of_claiming_clean() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn saved_reads_do_not_open_a_session_or_fallback_from_unavailable_placement() {
-    use plakous_hosted::host_service::wire::HostSessions;
+    use crate::hosted::host_service::wire::HostSessions;
     let (_root, paths) = crate::home::paths::PlakPaths::isolated_test_home();
     let work = tempfile::tempdir().unwrap();
     let canonical = std::fs::canonicalize(work.path()).unwrap();
@@ -543,7 +543,7 @@ async fn saved_reads_do_not_open_a_session_or_fallback_from_unavailable_placemen
         revision
     );
     let mut record = crate::store::sessions::SessionRecord::new(canonical.clone());
-    record.runner = Some(plakous_hosted::sessions::RunnerDisplay {
+    record.runner = Some(crate::hosted::sessions::RunnerDisplay {
         name: "unavailable".into(),
         runner_id: "saved-unavailable".into(),
         workspace_root: canonical.clone(),
@@ -686,9 +686,9 @@ async fn equal_pathnames_on_two_runners_never_read_the_local_file() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dormant_child_reads_neither_mint_missing_workspaces_nor_reuse_reclaimed_paths() {
+    use crate::hosted::host_service::wire::HostSessions;
+    use crate::orchestration::tree::{FakeVcs, ProductAgentTree, TreeCustody, TreeStore};
     use plakous_host_protocol::topology::{WorkspaceStatus, WriterMode};
-    use plakous_hosted::host_service::wire::HostSessions;
-    use plakous_recursive_subagents::tree::{FakeVcs, ProductAgentTree, TreeCustody, TreeStore};
     let (_root, paths) = crate::home::paths::PlakPaths::isolated_test_home();
     let work = tempfile::tempdir().unwrap();
     let canonical = std::fs::canonicalize(work.path()).unwrap();
@@ -708,7 +708,7 @@ async fn dormant_child_reads_neither_mint_missing_workspaces_nor_reuse_reclaimed
         )
         .unwrap();
     let mut record = crate::store::sessions::SessionRecord::new(canonical.clone());
-    record.node = plakous_hosted::sessions::SessionNode {
+    record.node = crate::hosted::sessions::SessionNode {
         tree_id: "tree".into(),
         agent_id: "root".into(),
     };
@@ -729,11 +729,7 @@ async fn dormant_child_reads_neither_mint_missing_workspaces_nor_reuse_reclaimed
     .unwrap();
     let store = crate::store::tree::open_tree_store(&paths).unwrap();
     let claim = store
-        .take_custody(
-            "tree",
-            plakous_recursive_subagents::tree::custody_host(),
-            None,
-        )
+        .take_custody("tree", crate::orchestration::tree::custody_host(), None)
         .unwrap();
     let sessions = crate::host::sessions::ProductSessions::new(
         &services,
@@ -773,11 +769,11 @@ async fn dormant_child_reads_neither_mint_missing_workspaces_nor_reuse_reclaimed
 }
 
 fn child_snapshot(
-    tree: &plakous_recursive_subagents::tree::ProductAgentTree,
+    tree: &crate::orchestration::tree::ProductAgentTree,
     path: &std::path::Path,
     status: plakous_host_protocol::topology::WorkspaceStatus,
     revision: u64,
-) -> plakous_recursive_subagents::tree::ProductAgentTree {
+) -> crate::orchestration::tree::ProductAgentTree {
     let mut nodes = tree.nodes().clone();
     let mut child = tree.node("root").unwrap().clone();
     child.agent_id = "child".into();
@@ -793,7 +789,7 @@ fn child_snapshot(
     workspace.path = path.to_path_buf();
     workspace.status = status;
     workspaces.insert("ws-child".into(), workspace);
-    plakous_recursive_subagents::tree::PersistedTree::from_rows(
+    crate::orchestration::tree::PersistedTree::from_rows(
         tree.tree_id.clone(),
         tree.root_agent_id.clone(),
         revision,

@@ -185,7 +185,7 @@ fn admission_resolves_parent_aliases_but_never_follows_a_linked_database() {
 
 #[test]
 fn real_tree_registry_and_each_synthetic_revision_converge() {
-    for schema in [crate::database::schema(), CURRENT] {
+    for schema in [crate::orchestration::store::database::schema(), CURRENT] {
         let directory = tempfile::tempdir().unwrap();
         test_registry::check_revision_paths(&schema, directory.path()).unwrap();
     }

@@ -207,7 +207,7 @@ impl super::Console {
             &workspace.environment,
             query,
             control,
-            plakous_hosted::git_cli_enabled(),
+            crate::hosted::git_cli_enabled(),
         )
         .await
         .map_err(backend)?
@@ -588,7 +588,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn saved_status_and_diff_need_no_attachment_runtime_or_agent_wake() {
-        use plakous_hosted::host_service::wire::HostSessions;
+        use crate::hosted::host_service::wire::HostSessions;
         let (_home, paths) = crate::home::paths::PlakPaths::isolated_test_home();
         let work = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(work.path()).unwrap();

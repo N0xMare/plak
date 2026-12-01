@@ -11,17 +11,17 @@ use super::support::{
     product_subscription_request_limits,
 };
 use crate::home::paths as product_paths;
+use crate::hosted::agent as product_agent;
+use crate::hosted::runtime as product_host;
 use crate::presentation::HostLaunchNativeModelFact;
 use crate::presentation::catalog_bundle;
 use crate::product_config;
 use crate::store::sessions as product_sessions;
-use plakous_hosted::agent as product_agent;
-use plakous_hosted::runtime as product_host;
 
 pub(super) fn binding_presentation(
     paths: &product_paths::PlakPaths,
     custody: &crate::gateway::HostCustody,
-    account: &plakous_hosted::account::AccountRef,
+    account: &crate::hosted::account::AccountRef,
 ) -> crate::CliResult<crate::presentation::HostCatalogBundle> {
     if account.is_named() {
         return Ok(crate::presentation::HostCatalogBundle {
@@ -64,7 +64,7 @@ pub fn attach_eligibility(
         };
     }
     match target.route(account) {
-        Ok(plakous_hosted::binding::AttachRoute::Platform { provider })
+        Ok(crate::hosted::binding::AttachRoute::Platform { provider })
             if provider.is_configured_chat() =>
         {
             if crate::platform_catalog::enrolled(provider, model) {
@@ -73,7 +73,7 @@ pub fn attach_eligibility(
                 AttachEligibility::Unavailable
             }
         }
-        Ok(plakous_hosted::binding::AttachRoute::OpenRouter { .. }) => {
+        Ok(crate::hosted::binding::AttachRoute::OpenRouter { .. }) => {
             if model.trim().is_empty() {
                 AttachEligibility::Unavailable
             } else {
@@ -83,9 +83,9 @@ pub fn attach_eligibility(
         // A native target on a non-OAuth account still asks the Ready catalog:
         // eligibility is a catalog question, and the route refusal is the
         // attach's to report.
-        Ok(plakous_hosted::binding::AttachRoute::Platform { .. })
-        | Ok(plakous_hosted::binding::AttachRoute::NativeOauth { .. })
-        | Err(plakous_hosted::binding::RouteRefusal::NotOauth) => {
+        Ok(crate::hosted::binding::AttachRoute::Platform { .. })
+        | Ok(crate::hosted::binding::AttachRoute::NativeOauth { .. })
+        | Err(crate::hosted::binding::RouteRefusal::NotOauth) => {
             match product_host::ready_catalog_model_needs_effort(
                 &ready_catalog.accounts,
                 account,
@@ -96,7 +96,7 @@ pub fn attach_eligibility(
                 None => AttachEligibility::Unavailable,
             }
         }
-        Err(plakous_hosted::binding::RouteRefusal::AccountMismatch) => {
+        Err(crate::hosted::binding::RouteRefusal::AccountMismatch) => {
             AttachEligibility::Unavailable
         }
     }
@@ -167,7 +167,7 @@ pub(crate) fn build_host_config(
         .ok_or_else(|| "no model bound — choose a profile with /agents".to_owned())?;
     let executor = plakous::application::ApplicationExecutor::new()
         .map_err(|_| "application executor construction failed".to_owned())?;
-    let selected_account: plakous_hosted::account::AccountRef = account.parse()?;
+    let selected_account: crate::hosted::account::AccountRef = account.parse()?;
     let subscriptions = if selected_account.vertical().is_api() {
         state_roots.native_subscriptions()
     } else {
@@ -180,10 +180,10 @@ pub(crate) fn build_host_config(
         .route(account)
         .map_err(|refusal| refusal.message(account))?;
     let provider = match route {
-        route @ (plakous_hosted::binding::AttachRoute::OpenRouter { .. }
-        | plakous_hosted::binding::AttachRoute::Platform { .. }) => {
+        route @ (crate::hosted::binding::AttachRoute::OpenRouter { .. }
+        | crate::hosted::binding::AttachRoute::Platform { .. }) => {
             let (target, api_effort) = match route {
-                plakous_hosted::binding::AttachRoute::OpenRouter { wire, .. } => {
+                crate::hosted::binding::AttachRoute::OpenRouter { wire, .. } => {
                     wire.validate()?;
                     (
                         product_host::HostTargetAuthority::OpenRouter {
@@ -194,7 +194,7 @@ pub(crate) fn build_host_config(
                             .map_err(|error| error.message().to_owned())?,
                     )
                 }
-                plakous_hosted::binding::AttachRoute::Platform { provider } => {
+                crate::hosted::binding::AttachRoute::Platform { provider } => {
                     crate::platform_catalog::validate(
                         provider,
                         model_id,
@@ -209,7 +209,7 @@ pub(crate) fn build_host_config(
                         (!provider.is_configured_chat()).then_some(effort),
                     )
                 }
-                plakous_hosted::binding::AttachRoute::NativeOauth { .. } => unreachable!(),
+                crate::hosted::binding::AttachRoute::NativeOauth { .. } => unreachable!(),
             };
             if crate::home::secrets::is_api_key_account(account) {
                 executor
@@ -230,7 +230,7 @@ pub(crate) fn build_host_config(
                         .map_err(|error| error.to_string())?,
                     )
                     .with_api_models(
-                        plakous_hosted::platform::ApiModelLists::Live,
+                        crate::hosted::platform::ApiModelLists::Live,
                         policy.api_window(),
                     )
                     .with_skills(policy.skills()),
@@ -255,7 +255,7 @@ pub(crate) fn build_host_config(
                 cwd: cwd.to_path_buf(),
                 ready_catalog: ready_catalog.clone(),
                 resume_publication,
-                runtime_factory: Arc::new(plakous_hosted::runtime::ProductionRuntimeFactory),
+                runtime_factory: Arc::new(crate::hosted::runtime::ProductionRuntimeFactory),
                 ready_path: product_host::ReadyPathTiming::default(),
                 seed_history: None,
                 seed_line: None,
@@ -266,7 +266,7 @@ pub(crate) fn build_host_config(
                 event_renderer: Some(crate::log_text::render),
             });
         }
-        plakous_hosted::binding::AttachRoute::NativeOauth { provider, .. } => provider,
+        crate::hosted::binding::AttachRoute::NativeOauth { provider, .. } => provider,
     };
 
     let model = plakous::model::ModelId::new(model_id.to_owned())
@@ -351,7 +351,7 @@ pub(crate) fn build_host_config(
                 .map_err(|error| error.to_string())?,
             )
             .with_api_models(
-                plakous_hosted::platform::ApiModelLists::Live,
+                crate::hosted::platform::ApiModelLists::Live,
                 policy.api_window(),
             )
             .with_skills(policy.skills()),
@@ -381,7 +381,7 @@ pub(crate) fn build_host_config(
         cwd: cwd.to_path_buf(),
         ready_catalog: ready_catalog.clone(),
         resume_publication,
-        runtime_factory: Arc::new(plakous_hosted::runtime::ProductionRuntimeFactory),
+        runtime_factory: Arc::new(crate::hosted::runtime::ProductionRuntimeFactory),
         ready_path: product_host::ReadyPathTiming::default(),
         seed_history: None,
         seed_line: None,

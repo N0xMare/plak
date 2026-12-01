@@ -1,8 +1,8 @@
 use super::{ReadRefusal, WorkspaceReadFailure, WorkspaceTarget, failure};
+use crate::orchestration::tree::{ProductAgentTree, TreeStore};
 use plakous::tools::{ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope};
 use plakous_host_protocol::topology::WorkspaceStatus;
 use plakous_host_protocol::wire::RequestRefusal;
-use plakous_recursive_subagents::tree::{ProductAgentTree, TreeStore};
 use std::path::{Path, PathBuf};
 
 pub(super) struct Workspace {
@@ -38,7 +38,7 @@ pub(super) enum Failure {
 
 fn location(
     services: &crate::shell::services::Services,
-    store: &plakous_recursive_subagents_store::SqliteTreeStore,
+    store: &crate::orchestration::store::SqliteTreeStore,
     target: &WorkspaceTarget,
 ) -> Result<(PathBuf, String, WorkspaceTarget), Failure> {
     let missing = || Failure::Product(ReadRefusal::WorkspaceUnavailable {});
@@ -99,7 +99,7 @@ fn location(
 
 pub(super) fn saved(
     services: &crate::shell::services::Services,
-    store: &plakous_recursive_subagents_store::SqliteTreeStore,
+    store: &crate::orchestration::store::SqliteTreeStore,
     target: &WorkspaceTarget,
     expires: std::time::Instant,
     cancellation: plakous::model::CancellationToken,

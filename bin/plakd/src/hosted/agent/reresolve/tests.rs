@@ -20,7 +20,7 @@ fn compatibility_drift_is_not_a_login_remedy() {
     let agent =
         plakous::agent::AgentError::new(plakous::agent::AgentErrorKind::Model, refusal.message())
             .with_reresolution_error(Some(refusal));
-    assert!(crate::runtime::agent_error_remedy(&agent).is_none());
+    assert!(crate::hosted::runtime::agent_error_remedy(&agent).is_none());
 }
 
 #[test]

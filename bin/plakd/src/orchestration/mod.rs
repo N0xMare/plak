@@ -11,7 +11,7 @@
 //! [`tree::TopologyObserver`] for telemetry, [`hub::LiveChildHandle`] for a
 //! live child turn, and `tools`' binder, deliverer, and canceller for a spawn's
 //! session lifecycle. The tree's own subprocess needs — minting a copy,
-//! sealing a candidate, landing an adopt — go to `plakous-workspace`.
+//! sealing a candidate, landing an adopt — go to the workspace module.
 //!
 //! # The model, as docs/spec/03 states it
 //!
@@ -75,15 +75,16 @@
     )
 )]
 
-pub mod call_facts;
-pub mod cell_budget;
-pub mod epoch;
-pub mod hub;
-pub mod remote_vcs;
-pub mod routed_vcs;
-pub mod task_set;
-pub mod tools;
-pub mod tree;
+pub(crate) mod call_facts;
+pub(crate) mod cell_budget;
+pub(crate) mod epoch;
+pub(crate) mod hub;
+pub(crate) mod remote_vcs;
+pub(crate) mod routed_vcs;
+pub(crate) mod store;
+pub(crate) mod task_set;
+pub(crate) mod tools;
+pub(crate) mod tree;
 
 /// The wire vocabulary the tree speaks: request shapes, node and attempt
 /// statuses, tiers, workspace modes, the caps, and every topology error code.
@@ -91,6 +92,6 @@ pub mod tree;
 /// Re-exported rather than re-declared so an external `plak agent` client can
 /// depend on `plakous-host-protocol` alone and still name everything a tool
 /// call carries.
-pub mod protocol {
+pub(crate) mod protocol {
     pub use plakous_host_protocol::topology::*;
 }

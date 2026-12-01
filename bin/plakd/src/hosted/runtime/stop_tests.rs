@@ -12,23 +12,23 @@ use std::time::{Duration, Instant};
 use plakous_host_protocol::wire::{ClientFrame, NodeAddress, Op, encode_line};
 use plakous_host_protocol::{IntentSender, StopTicket};
 
-use crate::host_service::AttachmentCount;
-use crate::host_service::wire::{Face, OpenedSession, SessionSlot, WireSession};
-use crate::runtime::recover_tests::{script, scripted_host_with, wait_for};
-use crate::runtime::root_loss::root_loss_state;
-use crate::runtime::root_loss_open_tests::{
+use crate::hosted::host_service::AttachmentCount;
+use crate::hosted::host_service::wire::{Face, OpenedSession, SessionSlot, WireSession};
+use crate::hosted::runtime::recover_tests::{script, scripted_host_with, wait_for};
+use crate::hosted::runtime::root_loss::root_loss_state;
+use crate::hosted::runtime::root_loss_open_tests::{
     Cancel, Lost, Release, dispatches, held_notice, next_host, open_and_quit,
     release_a_running_root_turn,
 };
-use crate::runtime::test_kit::BlockOn as _;
-use crate::runtime::test_kit::TestExtension;
-use crate::runtime::test_support::send_attached_action;
-use crate::runtime::{IdleRelease, ResumeAfterLoss, spawn_host_worker};
-use crate::sessions::projector::RootInterruptCause;
+use crate::hosted::runtime::test_kit::BlockOn as _;
+use crate::hosted::runtime::test_kit::TestExtension;
+use crate::hosted::runtime::test_support::send_attached_action;
+use crate::hosted::runtime::{IdleRelease, ResumeAfterLoss, spawn_host_worker};
+use crate::hosted::sessions::projector::RootInterruptCause;
 
-type HostEvent = crate::surface_protocol::HostEvent<TestExtension>;
+type HostEvent = crate::hosted::surface_protocol::HostEvent<TestExtension>;
 mod review;
-type UserAction = crate::surface_protocol::UserAction<TestExtension>;
+type UserAction = crate::hosted::surface_protocol::UserAction<TestExtension>;
 
 /// What the session settled the stop `ticket` to, within a bound.
 fn settled(actions: &IntentSender<TestExtension>, ticket: StopTicket) -> Result<(), String> {
@@ -170,7 +170,7 @@ fn a_dormant_stop_retries_local_reconciliation_without_recording_cancellation() 
         .block()
         .unwrap()
         .line();
-    let _permit = crate::runner_adoption::try_lease_only(&config.state_roots, line)
+    let _permit = crate::hosted::runner_adoption::try_lease_only(&config.state_roots, line)
         .unwrap()
         .unwrap();
     let error = super::stop_dormant_session(&config.state_roots, lost.store.as_ref(), &mut record)
@@ -365,7 +365,7 @@ fn a_stop_of_a_running_turn_records_it_first_and_settles_after_the_turn() {
     assert!(
         matches!(
             causes[0].1,
-            crate::sessions::projector::RootStopAnchor::Turn { .. }
+            crate::hosted::sessions::projector::RootStopAnchor::Turn { .. }
         ),
         "{causes:?}"
     );
@@ -397,11 +397,11 @@ fn a_busy_stop_cancels_while_a_slow_child_is_still_retiring() {
         |event| matches!(event, HostEvent::AssistantDelta(text) if text.contains("running")),
     );
     let child = SlowRetire::new(false);
-    let _hub = crate::runtime::test_kit::install_idle_topology_hub(&id, root.path());
+    let _hub = crate::hosted::runtime::test_kit::install_idle_topology_hub(&id, root.path());
     occupy_running_child(&id, child.handle());
     let started = Instant::now();
     let _ticket = actions.request_stop().unwrap();
-    let bound = crate::topology_runtime::HOST_SHUTDOWN_RELEASE_TIMEOUT / 2;
+    let bound = crate::hosted::topology_runtime::HOST_SHUTDOWN_RELEASE_TIMEOUT / 2;
     wait_for_bounded(
         &events,
         &mut seen,
@@ -452,7 +452,7 @@ fn a_turn_that_finishes_during_the_tree_stop_is_not_anchored_stopped() {
         |event| matches!(event, HostEvent::AssistantDelta(text) if text.contains("running")),
     );
     let child = SlowRetire::new(true);
-    let _hub = crate::runtime::test_kit::install_idle_topology_hub(&id, root.path());
+    let _hub = crate::hosted::runtime::test_kit::install_idle_topology_hub(&id, root.path());
     occupy_running_child(&id, child.handle());
     let ticket = actions.request_stop().unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -559,8 +559,8 @@ fn stop_over_the_wire(session: &WireSession<TestExtension>) -> serde_json::Value
 
 /// A session opened for a slot whose host releases it at once when idle.
 fn released_at_once(
-    mut config: crate::runtime::HostConfig<TestExtension>,
-) -> crate::CliResult<OpenedSession<TestExtension>> {
+    mut config: crate::hosted::runtime::HostConfig<TestExtension>,
+) -> crate::hosted::CliResult<OpenedSession<TestExtension>> {
     let attachments = AttachmentCount::default();
     config.idle_release = Some(IdleRelease {
         after: Duration::ZERO,
@@ -619,12 +619,17 @@ fn a_stop_never_races_the_idle_release_and_reaches_a_woken_session() {
         &opened.events,
         &mut Vec::new(),
         "the storing turn",
-        crate::runtime::recover_tests::turn_completed,
+        crate::hosted::runtime::recover_tests::turn_completed,
     );
     let id = opened.session_id.clone();
     let slot = SessionSlot::new(
         opened,
-        crate::runtime::idle_release_tests::reopener(workspace, store, state_roots, Duration::ZERO),
+        crate::hosted::runtime::idle_release_tests::reopener(
+            workspace,
+            store,
+            state_roots,
+            Duration::ZERO,
+        ),
     );
     let (session, hold) = slot.resident().unwrap();
     assert_eq!(
@@ -704,7 +709,7 @@ fn a_stop_of_a_dormant_session_ends_its_held_continuation() {
 
 /// The tuple once a stop's notice commit, if it has one, has landed.
 fn stable_stop_tuple(
-    store: &dyn crate::session_store::SessionRecordStore,
+    store: &dyn crate::hosted::session_store::SessionRecordStore,
     id: &str,
 ) -> (usize, usize, usize, u64) {
     let mut seen = stop_tuple(store, id);
@@ -724,7 +729,7 @@ fn stable_stop_tuple(
 }
 
 fn stop_tuple(
-    store: &dyn crate::session_store::SessionRecordStore,
+    store: &dyn crate::hosted::session_store::SessionRecordStore,
     id: &str,
 ) -> (usize, usize, usize, u64) {
     let intents = store.load_intents(id).unwrap();
@@ -750,7 +755,7 @@ fn a_repeated_idle_stop_records_nothing_new() {
     let store = Arc::clone(&config.store);
     // The host marks this hub. A session with no child never installs one,
     // so the repeated stop would not reach the tree.
-    let runtime = crate::runtime::test_kit::install_idle_topology_hub(&id, root.path());
+    let runtime = crate::hosted::runtime::test_kit::install_idle_topology_hub(&id, root.path());
     let (actions, events, host) = spawn_host_worker(config).unwrap();
     let mut seen = Vec::new();
     send_attached_action(&actions, UserAction::Prompt("store it".into()));
@@ -758,13 +763,13 @@ fn a_repeated_idle_stop_records_nothing_new() {
         &events,
         &mut seen,
         "the storing turn",
-        crate::runtime::recover_tests::turn_completed,
+        crate::hosted::runtime::recover_tests::turn_completed,
     );
     let before = stop_tuple(store.as_ref(), &id);
     runtime
         .mutate_then_emit(false, |tree| {
-            use crate::agent_tree::{AgentCommand, AgentCommandKind};
-            use crate::agent_tree_protocol::SpawnAgentRequest;
+            use crate::hosted::agent_tree::{AgentCommand, AgentCommandKind};
+            use crate::hosted::agent_tree_protocol::SpawnAgentRequest;
             let child = tree
                 .spawn_agent("root", &SpawnAgentRequest::test_review(), None)
                 .map_err(|error| error.message)?
@@ -903,7 +908,7 @@ mod a_stop_cut_with_children_decides_the_root_and_the_wake {
         let root = tempfile::tempdir().unwrap();
         let lost =
             release_a_running_root_turn(root.path(), Release::Lost, Cancel::Deaf, |config| {
-                crate::runtime::test_support::use_short_crash_lease(&config.state_roots);
+                crate::hosted::runtime::test_support::use_short_crash_lease(&config.state_roots);
                 config
             });
         let (running, held) = crash_idle(root.path(), &lost, expect.at);
@@ -1038,10 +1043,10 @@ mod a_stop_cut_with_children_decides_the_root_and_the_wake {
 }
 
 fn crash_idle(root: &std::path::Path, lost: &Lost, at: &str) -> (String, String) {
-    let _guard = crate::runtime::test_seams::Guard;
-    crate::runtime::test_seams::arm_stop_cut(&lost.id, at);
+    let _guard = crate::hosted::runtime::test_seams::Guard;
+    crate::hosted::runtime::test_seams::arm_stop_cut(&lost.id, at);
     let config = next_host(root, lost, &serde_json::json!([]), Arc::clone(&lost.store));
-    let _hub = crate::runtime::test_kit::install_idle_topology_hub(&lost.id, root);
+    let _hub = crate::hosted::runtime::test_kit::install_idle_topology_hub(&lost.id, root);
     let (actions, events, host) = spawn_host_worker(config).unwrap();
     wait_for(&events, &mut Vec::new(), "the held notice", held_notice);
     let planted = plant_children(&lost.id);
@@ -1063,12 +1068,12 @@ fn crash_busy(root: &std::path::Path, at: &str) -> (Lost, String, String) {
         .unwrap(),
     );
     let (config, evidence) = scripted_host_with(root, plan);
-    crate::runtime::test_support::use_short_crash_lease(&config.state_roots);
+    crate::hosted::runtime::test_support::use_short_crash_lease(&config.state_roots);
     let id = config.session.id.clone();
     let store = Arc::clone(&config.store);
     let state_roots = config.state_roots.clone();
-    let _guard = crate::runtime::test_seams::Guard;
-    crate::runtime::test_seams::arm_stop_cut(&id, at);
+    let _guard = crate::hosted::runtime::test_seams::Guard;
+    crate::hosted::runtime::test_seams::arm_stop_cut(&id, at);
     let (actions, events, host) = spawn_host_worker(config).unwrap();
     send_attached_action(&actions, UserAction::Prompt("run".into()));
     wait_for(
@@ -1079,7 +1084,7 @@ fn crash_busy(root: &std::path::Path, at: &str) -> (Lost, String, String) {
     );
     // After the turn is in flight. Installing the hub earlier holds the
     // scripted turn off its provider.
-    let _hub = crate::runtime::test_kit::install_idle_topology_hub(&id, root);
+    let _hub = crate::hosted::runtime::test_kit::install_idle_topology_hub(&id, root);
     let (running, held) = plant_children(&id);
     let _ = actions.request_stop().unwrap();
     assert!(
@@ -1101,7 +1106,7 @@ fn crash_busy(root: &std::path::Path, at: &str) -> (Lost, String, String) {
 }
 
 fn wait_for_bounded(
-    events: &crate::surface_protocol::HostEventReceiver<TestExtension>,
+    events: &crate::hosted::surface_protocol::HostEventReceiver<TestExtension>,
     seen: &mut Vec<HostEvent>,
     bound: Duration,
     what: &str,
@@ -1139,7 +1144,7 @@ impl SlowRetire {
         }
     }
 
-    fn handle(&self) -> Box<dyn crate::topology_runtime::LiveChildHandle> {
+    fn handle(&self) -> Box<dyn crate::hosted::topology_runtime::LiveChildHandle> {
         Box::new(SlowRetireHandle {
             release: Arc::clone(&self.release),
             started: Arc::clone(&self.started),
@@ -1168,7 +1173,7 @@ struct SlowRetireHandle {
     hold_dispatch: bool,
 }
 
-impl crate::topology_runtime::LiveChildHandle for SlowRetireHandle {
+impl crate::hosted::topology_runtime::LiveChildHandle for SlowRetireHandle {
     fn agent(&self) -> Option<plakous::agent::Agent> {
         None
     }
@@ -1195,7 +1200,7 @@ impl crate::topology_runtime::LiveChildHandle for SlowRetireHandle {
 
     fn restart(
         &mut self,
-        _: crate::agent_tree_tools::TreeDriver,
+        _: crate::hosted::agent_tree_tools::TreeDriver,
         _: plakous::agent::CommandId,
         _: String,
         _: Option<tokio::sync::OwnedRwLockWriteGuard<()>>,
@@ -1207,16 +1212,18 @@ impl crate::topology_runtime::LiveChildHandle for SlowRetireHandle {
 
     fn release(
         self: Box<Self>,
-        driver: crate::agent_tree_tools::TreeDriver,
-    ) -> std::pin::Pin<Box<dyn Future<Output = crate::topology_runtime::LiveRelease> + Send>> {
+        driver: crate::hosted::agent_tree_tools::TreeDriver,
+    ) -> std::pin::Pin<Box<dyn Future<Output = crate::hosted::topology_runtime::LiveRelease> + Send>>
+    {
         self.cancel_and_release(driver, None)
     }
 
     fn cancel_and_release(
         self: Box<Self>,
-        _driver: crate::agent_tree_tools::TreeDriver,
+        _driver: crate::hosted::agent_tree_tools::TreeDriver,
         dispatched: Option<tokio::sync::oneshot::Sender<()>>,
-    ) -> std::pin::Pin<Box<dyn Future<Output = crate::topology_runtime::LiveRelease> + Send>> {
+    ) -> std::pin::Pin<Box<dyn Future<Output = crate::hosted::topology_runtime::LiveRelease> + Send>>
+    {
         Box::pin(async move {
             self.started
                 .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1231,14 +1238,17 @@ impl crate::topology_runtime::LiveChildHandle for SlowRetireHandle {
             }
             self.finished
                 .store(true, std::sync::atomic::Ordering::SeqCst);
-            crate::topology_runtime::LiveRelease::default()
+            crate::hosted::topology_runtime::LiveRelease::default()
         })
     }
 }
 
-fn occupy_running_child(tree_id: &str, child: Box<dyn crate::topology_runtime::LiveChildHandle>) {
-    use crate::agent_tree_protocol::SpawnAgentRequest;
-    let runtime = crate::topology_runtime::lookup(tree_id).expect("the session's tree");
+fn occupy_running_child(
+    tree_id: &str,
+    child: Box<dyn crate::hosted::topology_runtime::LiveChildHandle>,
+) {
+    use crate::hosted::agent_tree_protocol::SpawnAgentRequest;
+    let runtime = crate::hosted::topology_runtime::lookup(tree_id).expect("the session's tree");
     let id = runtime
         .mutate_then_emit(false, |tree| {
             let id = tree
@@ -1261,8 +1271,8 @@ fn occupy_running_child(tree_id: &str, child: Box<dyn crate::topology_runtime::L
 /// Whether the views' cursor has applied some turn terminal. The busy stop
 /// uses the same cursor to decide it must not anchor `stopped`.
 fn turn_terminal_applied(
-    store: &dyn crate::session_store::SessionRecordStore,
-    roots: &crate::agent::ProductStateRoots,
+    store: &dyn crate::hosted::session_store::SessionRecordStore,
+    roots: &crate::hosted::agent::ProductStateRoots,
     id: &str,
 ) -> bool {
     use plakous::sessions::feed::{FeedCursor, FeedFact, FeedPage, FeedPageRequest, FeedSeq};
@@ -1316,12 +1326,12 @@ fn turn_terminal_applied(
 }
 
 fn plant_children(tree_id: &str) -> (String, String) {
-    use crate::agent_tree::{AgentCommand, AgentCommandKind};
-    use crate::agent_tree_protocol::{SpawnAgentRequest, SubmitResultRequest};
-    let runtime = crate::topology_runtime::lookup(tree_id).expect("the session's tree");
+    use crate::hosted::agent_tree::{AgentCommand, AgentCommandKind};
+    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, SubmitResultRequest};
+    let runtime = crate::hosted::topology_runtime::lookup(tree_id).expect("the session's tree");
     let planted = runtime
         .mutate_then_emit(false, |tree| {
-            let spawn = |tree: &mut crate::agent_tree::ProductAgentTree| {
+            let spawn = |tree: &mut crate::hosted::agent_tree::ProductAgentTree| {
                 tree.spawn_agent("root", &SpawnAgentRequest::test_review(), None)
                     .map_err(|error| error.message)
                     .map(|spawned| spawned.agent_id)
@@ -1443,7 +1453,7 @@ fn assert_cut(
             &events,
             &mut seen,
             &format!("{label}: idle"),
-            crate::runtime::root_loss_open_tests::idle,
+            crate::hosted::runtime::root_loss_open_tests::idle,
         );
         assert!(
             !seen.iter().any(turnish),
@@ -1462,7 +1472,7 @@ fn assert_cut(
             next_host(root, lost, &serde_json::json!([]), Arc::clone(&lost.store));
         wake_config.resume_after_loss = ResumeAfterLoss::Hold;
         assert!(
-            !crate::runtime::host_loop::wake::probe_child_wake(wake_config),
+            !crate::hosted::runtime::host_loop::wake::probe_child_wake(wake_config),
             "{label}: a child result woke the root"
         );
     }
@@ -1470,47 +1480,51 @@ fn assert_cut(
 
 fn wait_out_crashed_lease(lost: &Lost) {
     let locator = lost.store.load(&lost.id).unwrap().plakous_locator.unwrap();
-    crate::runtime::test_support::wait_out_crashed_lease(&lost.state_roots, locator);
+    crate::hosted::runtime::test_support::wait_out_crashed_lease(&lost.state_roots, locator);
 }
 
 fn load_tree(
-    roots: &crate::agent::ProductStateRoots,
+    roots: &crate::hosted::agent::ProductStateRoots,
     id: &str,
-) -> crate::agent_tree::ProductAgentTree {
-    if let Some(runtime) = crate::topology_runtime::lookup(id) {
+) -> crate::hosted::agent_tree::ProductAgentTree {
+    if let Some(runtime) = crate::hosted::topology_runtime::lookup(id) {
         return runtime.read(Clone::clone).unwrap();
     }
     let store = roots.tree_store().unwrap();
-    crate::agent_tree::ProductAgentTree::reopen(store.load(id).unwrap().unwrap())
+    crate::hosted::agent_tree::ProductAgentTree::reopen(store.load(id).unwrap().unwrap())
 }
 
 fn children_stopped(lost: &Lost, running: &str, held: &str) -> bool {
-    use crate::agent_tree::InterruptCause;
-    use crate::agent_tree_protocol::NodeStatus;
+    use crate::hosted::agent_tree::InterruptCause;
+    use crate::hosted::agent_tree_protocol::NodeStatus;
     let tree = load_tree(&lost.state_roots, &lost.id);
     let running_stopped = tree
         .node(running)
         .is_ok_and(|node| node.status == NodeStatus::Interrupted)
         && tree.operations().values().any(|operation| {
             operation.caller_agent_id == running
-                && crate::agent_tree::interrupt_cause(operation)
+                && crate::hosted::agent_tree::interrupt_cause(operation)
                     .is_ok_and(|cause| cause == Some(Some(InterruptCause::Stopped)))
         });
     running_stopped && tree.loss_continuation(held).is_none()
 }
 
 fn turnish(event: &HostEvent) -> bool {
-    crate::runtime::recover_tests::turn_completed(event)
+    crate::hosted::runtime::recover_tests::turn_completed(event)
 }
 
 /// A sleep the session's own registry shows as running. Dropping the guard
 /// stops it if the test did not.
 struct RunningSleep {
-    registry: Arc<crate::jobs::JobRegistry>,
+    registry: Arc<crate::hosted::jobs::JobRegistry>,
 }
 
 impl RunningSleep {
-    fn start(registry: Arc<crate::jobs::JobRegistry>, tree: &str, root: &std::path::Path) -> Self {
+    fn start(
+        registry: Arc<crate::hosted::jobs::JobRegistry>,
+        tree: &str,
+        root: &std::path::Path,
+    ) -> Self {
         use plakous::model::{BranchId, CancellationToken, LineId, RunId, SessionId};
         use plakous::tools::{
             ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope, JobOwner,
@@ -1661,8 +1675,8 @@ fn a_stop_of_a_running_turn_stops_its_process_before_the_turn_ends() {
 }
 
 fn crash_at(root: &std::path::Path, lost: &Lost, at: &str) {
-    let _guard = crate::runtime::test_seams::Guard;
-    crate::runtime::test_seams::arm_stop_cut(&lost.id, at);
+    let _guard = crate::hosted::runtime::test_seams::Guard;
+    crate::hosted::runtime::test_seams::arm_stop_cut(&lost.id, at);
     let config = next_host(root, lost, &serde_json::json!([]), Arc::clone(&lost.store));
     let (actions, events, host) = spawn_host_worker(config).unwrap();
     let mut seen = Vec::new();
@@ -1685,15 +1699,15 @@ fn a_delayed_settle_still_wakes_the_waiting_connection() {
         script(&serde_json::json!([{"output": {"text": "stored"}}])),
     );
     let id = config.session.id.clone();
-    let _guard = crate::runtime::test_seams::Guard;
-    crate::runtime::test_seams::arm_notice_delay(&id, Duration::from_millis(300));
+    let _guard = crate::hosted::runtime::test_seams::Guard;
+    crate::hosted::runtime::test_seams::arm_notice_delay(&id, Duration::from_millis(300));
     let (actions, events, host) = spawn_host_worker(config).unwrap();
     send_attached_action(&actions, UserAction::Prompt("store it".into()));
     wait_for(
         &events,
         &mut Vec::new(),
         "the storing turn",
-        crate::runtime::recover_tests::turn_completed,
+        crate::hosted::runtime::recover_tests::turn_completed,
     );
     let session = WireSession::start(
         NodeAddress {
@@ -1766,14 +1780,14 @@ fn an_attach_during_the_idle_decision_still_runs_its_prompt() {
         after: Duration::ZERO,
         attachments: attachments.clone(),
     });
-    let _guard = crate::runtime::test_seams::Guard;
-    crate::runtime::test_seams::arm_idle_release(&config.session.id);
+    let _guard = crate::hosted::runtime::test_seams::Guard;
+    crate::hosted::runtime::test_seams::arm_idle_release(&config.session.id);
     let (actions, events, host) = spawn_host_worker(config).unwrap();
-    crate::runtime::test_seams::wait_until_idle_seam();
+    crate::hosted::runtime::test_seams::wait_until_idle_seam();
     let hold = attachments.hold().expect("the session took a hold");
     send_attached_action(&actions, UserAction::Prompt("run this".into()));
     drop(hold);
-    crate::runtime::test_seams::release_idle_seam();
+    crate::hosted::runtime::test_seams::release_idle_seam();
     let mut seen = Vec::new();
     wait_for(
         &events,

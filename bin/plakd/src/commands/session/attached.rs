@@ -3,12 +3,12 @@
 use super::import_export::PreparedImport;
 use crate::commands::host_config::{AttachEligibility, attach_eligibility, build_host_config};
 use crate::commands::support::{HOST_WORKER_JOIN_TIMEOUT, join_host_worker_bounded};
+use crate::hosted::error::{CliFailure, CliResult};
+use crate::hosted::runtime as product_host;
+use crate::hosted::sessions::{NoticePlacement, NoticeTone, TranscriptRow};
 use crate::product_config;
 use crate::store::sessions as product_sessions;
 use plakous_host_protocol::status::HostPhase;
-use plakous_hosted::error::{CliFailure, CliResult};
-use plakous_hosted::runtime as product_host;
-use plakous_hosted::sessions::{NoticePlacement, NoticeTone, TranscriptRow};
 use std::io;
 use std::path::Path;
 
@@ -139,7 +139,7 @@ fn verify_reopen(
         Err(error) => return Err(error.into()),
     };
     match product_host::verify_exact_reopen(config, head)? {
-        plakous_hosted::runtime::ReopenVerdict::HeadAdvanced(_) if restart_probe => {
+        crate::hosted::runtime::ReopenVerdict::HeadAdvanced(_) if restart_probe => {
             Ok(crate::carry::ReopenProbe::Unknown {
                 reason: crate::carry::REOPEN_HEAD_ADVANCED.to_owned(),
             })
@@ -182,8 +182,8 @@ fn build_attached_host_config(
     if let Err(error) = crate::admission::admit_session(&record) {
         let unknown_account = std::error::Error::source(&error).is_some_and(|source| {
             matches!(
-                source.downcast_ref::<plakous_hosted::capabilities::AccountAdmissionError>(),
-                Some(plakous_hosted::capabilities::AccountAdmissionError::UnknownAccount { .. })
+                source.downcast_ref::<crate::hosted::capabilities::AccountAdmissionError>(),
+                Some(crate::hosted::capabilities::AccountAdmissionError::UnknownAccount { .. })
             )
         });
         if classify_rebind_fallback && unknown_account {
@@ -288,7 +288,7 @@ fn attached_presentation(
     custody: &crate::gateway::HostCustody,
     account: &str,
 ) -> CliResult<crate::presentation::HostCatalogBundle> {
-    let selection: plakous_hosted::account::AccountRef = account.parse()?;
+    let selection: crate::hosted::account::AccountRef = account.parse()?;
     crate::commands::host_config::binding_presentation(paths, custody, &selection)
 }
 
@@ -301,7 +301,7 @@ fn validate_catalog_for_attach(
     effort_explicit: bool,
     classify_rebind_fallback: bool,
 ) -> Result<(), AttachedConfigError> {
-    let selection: plakous_hosted::account::AccountRef =
+    let selection: crate::hosted::account::AccountRef =
         account.parse().map_err(CliFailure::from)?;
     if classify_rebind_fallback && !selection.is_named() {
         require_catalog_binding(target, catalog, native_models, account, model)?;
@@ -328,7 +328,7 @@ fn require_catalog_binding(
         .map_err(|error| CliFailure::new(error.message(account)))?;
     if matches!(
         route,
-        plakous_hosted::binding::AttachRoute::OpenRouter { .. }
+        crate::hosted::binding::AttachRoute::OpenRouter { .. }
     ) {
         return Ok(());
     }

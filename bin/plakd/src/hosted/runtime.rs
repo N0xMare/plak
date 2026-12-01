@@ -16,15 +16,17 @@ pub(crate) const PROMPT_NOT_ADMITTED: &str = "prompt was not admitted";
 pub(crate) const STEERING_NOT_APPLIED_CLAUSE: &str =
     "; queued steering was not applied and is not retried";
 
-use crate::CliResult;
-use crate::sessions::queue::{drop_last_mutable, edit_mutable, move_mutable, remove_mutable};
+use crate::hosted::CliResult;
+use crate::hosted::sessions::queue::{
+    drop_last_mutable, edit_mutable, move_mutable, remove_mutable,
+};
 use plakous_host_protocol::status::{DetachedReason, HostPhase, HostTransitionStage};
 
-use crate::session_home::SessionHome;
+use crate::hosted::session_home::SessionHome;
 
 fn jobs_transition_guard<P: plakous_host_protocol::ProtocolExtension>(
     config: &HostConfig<P>,
-    opened: &crate::agent::AttachedCodingSession,
+    opened: &crate::hosted::agent::AttachedCodingSession,
 ) -> CliResult<()> {
     let locator = opened.locator();
     if let Some(reason) = config
@@ -32,7 +34,7 @@ fn jobs_transition_guard<P: plakous_host_protocol::ProtocolExtension>(
         .job_registry()
         .transition_refusal(locator.session_id(), locator.branch_id())
     {
-        return Err(crate::CliFailure::new(reason.to_string())
+        return Err(crate::hosted::CliFailure::new(reason.to_string())
             .with_remedy(plakous_host_protocol::notice_remedy::NoticeRemedy::StopProcesses {}));
     }
     // Injected runtimes may use a private service rather than these roots.
@@ -44,14 +46,14 @@ fn jobs_transition_guard<P: plakous_host_protocol::ProtocolExtension>(
             .count()
     });
     if count != 0 {
-        return Err(crate::CliFailure::new(format!(
+        return Err(crate::hosted::CliFailure::new(format!(
             "{count} background processes are running; stop them before changing the session"
         ))
         .with_remedy(plakous_host_protocol::notice_remedy::NoticeRemedy::StopProcesses {}));
     }
     Ok(())
 }
-use crate::session_store::SessionRecordStore;
+use crate::hosted::session_store::SessionRecordStore;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -68,10 +70,12 @@ use plakous::agent::{
 use plakous::sessions::{SessionRuntimeBinding, SessionTargetBinding};
 use plakous::subscriptions::{NativeProvider, NativeSubscriptions, ResolvedProvider};
 
-use crate::agent::ProductAgentSpec;
-use crate::interrupt::{CancelRefusal, CancelSettlement, InterruptWatchState, settle_cancel};
-use crate::session_log::SessionLog;
-use crate::sessions::{
+use crate::hosted::agent::ProductAgentSpec;
+use crate::hosted::interrupt::{
+    CancelRefusal, CancelSettlement, InterruptWatchState, settle_cancel,
+};
+use crate::hosted::session_log::SessionLog;
+use crate::hosted::sessions::{
     self, QueueDrainState as SessionQueueDrainState, QueueItem as SessionQueueItem, SessionRecord,
     TranscriptRow,
 };
@@ -308,7 +312,7 @@ const IDLE_OBSERVE_POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// projector is the only writer of persisted transcript rows.
 #[derive(Clone)]
 pub struct Sender<P: plakous_host_protocol::ProtocolExtension = plakous_host_protocol::Core> {
-    inner: crate::surface_protocol::HostEventSender<P>,
+    inner: crate::hosted::surface_protocol::HostEventSender<P>,
     product_row_intents: Arc<std::sync::Mutex<VecDeque<PendingProductRowIntent>>>,
     product_rows_ready: Arc<tokio::sync::Notify>,
     presentations: Arc<std::sync::Mutex<projection::transcript::Presentations>>,
@@ -368,7 +372,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> Sender<P> {
     /// publication frames are owned by the presentation publisher, not callers.
     ///
     /// ```
-    /// use plakous_hosted::runtime::Sender;
+    /// use crate::hosted::runtime::Sender;
     /// use plakous_host_protocol::{ContentObservation, Core, observation_channel};
     /// let (channel, _received) = observation_channel::<Core>();
     /// let sender = Sender::over(channel);
@@ -376,7 +380,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> Sender<P> {
     /// ```
     ///
     /// ```compile_fail,E0308
-    /// use plakous_hosted::runtime::Sender;
+    /// use crate::hosted::runtime::Sender;
     /// use plakous_host_protocol::{Core, SessionObservation, observation_channel};
     /// use plakous_host_protocol::views::PresentationSnapshot;
     /// let (channel, _received) = observation_channel::<Core>();
@@ -385,7 +389,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> Sender<P> {
     /// ```
     ///
     /// ```compile_fail,E0308
-    /// use plakous_hosted::runtime::Sender;
+    /// use crate::hosted::runtime::Sender;
     /// use plakous_host_protocol::{Core, SessionObservation, observation_channel};
     /// use plakous_host_protocol::views::transcript::{TranscriptPatch, TranscriptScope};
     /// let (channel, _received) = observation_channel::<Core>();
@@ -453,7 +457,10 @@ impl<P: plakous_host_protocol::ProtocolExtension> Sender<P> {
         // when a reset closed it. An answer to an unnamed window reopens it
         // only when another opened since.
         let reopen = match &answers.0 {
-            Some(correlation) => Some(format!("{}{correlation}", crate::host_service::ANSWER)),
+            Some(correlation) => Some(format!(
+                "{}{correlation}",
+                crate::hosted::host_service::ANSWER
+            )),
             None if window.as_ref() != Some(answers) => None,
             None => return self.publish(value, product_row),
         };
@@ -790,7 +797,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> Sender<P> {
 }
 
 // Neutral observations and intents carry the driver's typed extension.
-pub use crate::surface_protocol::{ContentEvent, HostEvent, UserAction};
+pub use crate::hosted::surface_protocol::{ContentEvent, HostEvent, UserAction};
 
 /// One Ready-catalog native model fact used to construct host target authority.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -824,7 +831,7 @@ pub enum HostTargetAuthority {
     /// Direct API route whose key source is supplied through the product ports.
     Platform {
         /// Exact provider namespace, independent of subscription authentication.
-        provider: crate::binding::PlatformProvider,
+        provider: crate::hosted::binding::PlatformProvider,
         /// Subscription service for auxiliary host reads, not this route's API key.
         subscriptions: NativeSubscriptions,
     },
@@ -848,7 +855,7 @@ pub enum HostTargetAuthority {
 /// Authority for a repository-only scripted route. Only the cfg'd test kit creates one.
 ///
 /// ```compile_fail,E0423
-/// use plakous_hosted::runtime::RegisteredRuntimeAuthority;
+/// use crate::hosted::runtime::RegisteredRuntimeAuthority;
 /// let _ = RegisteredRuntimeAuthority(());
 /// ```
 #[derive(Clone, Debug)]
@@ -890,12 +897,12 @@ impl HostTargetAuthority {
 /// Only hosted construction creates this evidence; it is not a credential.
 pub struct OpenRouterHostEvidence {
     literal_model: String,
-    wire: crate::binding::ResolvedProtocol,
-    evidence: crate::openrouter::OpenRouterChatModelEvidence,
+    wire: crate::hosted::binding::ResolvedProtocol,
+    evidence: crate::hosted::openrouter::OpenRouterChatModelEvidence,
 }
 
 impl OpenRouterHostEvidence {
-    fn matches(&self, literal_model: &str, wire: crate::binding::ResolvedProtocol) -> bool {
+    fn matches(&self, literal_model: &str, wire: crate::hosted::binding::ResolvedProtocol) -> bool {
         self.literal_model == literal_model && self.wire == wire
     }
 }
@@ -916,11 +923,11 @@ pub struct HostConfig<P: plakous_host_protocol::ProtocolExtension = plakous_host
     /// Where this session's event log lives.
     pub home: SessionHome,
     /// Product-owned projection of typed log facts into existing text fields.
-    pub event_renderer: Option<fn(&mut crate::session_log::SessionEvent)>,
+    pub event_renderer: Option<fn(&mut crate::hosted::session_log::SessionEvent)>,
     /// The port this session's record is loaded, saved, prepared and published through.
     pub store: Arc<dyn SessionRecordStore>,
     /// Product-supplied runtime, topology and runner authorities for this home.
-    pub state_roots: crate::agent::ProductStateRoots,
+    pub state_roots: crate::hosted::agent::ProductStateRoots,
     /// Durable product record, including its compare-and-swap revision token.
     pub session: SessionRecord,
     /// Exactly one route's construction authority; must agree with the saved binding.
@@ -951,7 +958,7 @@ pub struct HostConfig<P: plakous_host_protocol::ProtocolExtension = plakous_host
     pub topology_admission: Option<Arc<dyn Fn() -> CliResult<bool> + Send + Sync>>,
     /// The product's `[root] agent` template, when one is configured; the
     /// Session projection names it only while this session runs that tuple.
-    pub root_template: Option<crate::binding::RootTemplateFact>,
+    pub root_template: Option<crate::hosted::binding::RootTemplateFact>,
     /// CLI one-shot attach (`plakd compact --yes`) must not start a second paid turn.
     pub attached_one_shot: bool,
     /// Frozen launch workspace used to construct tool execution, not ambient cwd.
@@ -977,7 +984,7 @@ pub struct HostConfig<P: plakous_host_protocol::ProtocolExtension = plakous_host
     /// Which agent line a seeded session joins: the carried source's line for
     /// a same-store carry, or a new line naming an imported document's
     /// origin. `None` starts a plain new line.
-    pub seed_line: Option<crate::agent::SeededLine>,
+    pub seed_line: Option<crate::hosted::agent::SeededLine>,
     /// Attachment releases this host started; constructed empty
     /// (`SourceReleases::default()`). Switch-back joins that source's release;
     /// host exit joins every outstanding release under one bounded deadline.
@@ -1045,9 +1052,9 @@ pub(super) fn production_carry_input_window<P: plakous_host_protocol::ProtocolEx
         });
     }
     if let HostTargetAuthority::Platform { provider, .. } = &config.target {
-        return crate::platform::carry_input_window(*provider, config);
+        return crate::hosted::platform::carry_input_window(*provider, config);
     }
-    crate::openrouter::carry_input_window(config)
+    crate::hosted::openrouter::carry_input_window(config)
 }
 
 impl<P: plakous_host_protocol::ProtocolExtension> HostConfig<P> {
@@ -1066,7 +1073,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> HostConfig<P> {
     /// Hello/JSONL report the resolved path, never `plakous-default`.
     #[must_use]
     pub fn resolved_composition_label(&self) -> &'static str {
-        crate::agent::effective_presentation_label(
+        crate::hosted::agent::effective_presentation_label(
             self.session.composition,
             self.target.native_provider(),
             self.target
@@ -1114,18 +1121,22 @@ use HostTransitionStage as HostLifecyclePhase;
 pub const COMPLETION_WINS_QUIT_PROMPT: &str = "complete while quit is accepted";
 
 /// Repository-only callback for a child's scoped binding; the test kit registers it.
-pub type ScriptedChildBinding = dyn Fn(&str, &str, &crate::agent::ProductStateRoots) -> Result<SessionRuntimeBinding, String>
+pub type ScriptedChildBinding = dyn Fn(
+        &str,
+        &str,
+        &crate::hosted::agent::ProductStateRoots,
+    ) -> Result<SessionRuntimeBinding, String>
     + Send
     + Sync
     + 'static;
 
-use crate::sessions::queue;
+use crate::hosted::sessions::queue;
 
 /// The last complete Usage projection the host observed, with the instant it
 /// was stored.
 ///
 /// Idle `/usage` and Usage/Context tab opens reuse it while it is younger than
-/// [`crate::subscription_usage::USAGE_PROJECTION_FRESHNESS`]. A `/usage` raised
+/// [`crate::hosted::subscription_usage::USAGE_PROJECTION_FRESHNESS`]. A `/usage` raised
 /// during a turn cannot re-query the providers; that path serves the same
 /// projection with its age rather than reporting `unavailable`.
 #[derive(Clone, Default)]
@@ -1238,7 +1249,7 @@ pub struct ShellHostConfig<
     /// The product's native-subscription service, when it has one.
     pub subscriptions: Option<NativeSubscriptions>,
     /// The `OpenRouter` credential the Usage surface's fourth vertical probes.
-    pub openrouter_credentials: Arc<dyn crate::openrouter::OpenRouterCredentials>,
+    pub openrouter_credentials: Arc<dyn crate::hosted::openrouter::OpenRouterCredentials>,
     /// Where this session's event log lives.
     pub home: SessionHome,
     /// The port the shell's session record is saved through.
@@ -1283,7 +1294,7 @@ pub trait ShellHostRunner<P: plakous_host_protocol::ProtocolExtension = plakous_
     fn run(
         self: Box<Self>,
         config: ShellHostConfig<P>,
-        actions: crate::surface_protocol::UserActionReceiver<P>,
+        actions: crate::hosted::surface_protocol::UserActionReceiver<P>,
         events: Sender<P>,
         clear_publication: Option<Arc<std::sync::Mutex<Option<String>>>>,
     ) -> CliResult<()>;
@@ -1300,7 +1311,7 @@ pub struct ShellFallbackFacts<
     /// Optional subscription service used for readiness and allowance inspection.
     pub subscriptions: Option<NativeSubscriptions>,
     /// Exact-account gateway credential port for the fallback's product surfaces.
-    pub openrouter_credentials: Arc<dyn crate::openrouter::OpenRouterCredentials>,
+    pub openrouter_credentials: Arc<dyn crate::hosted::openrouter::OpenRouterCredentials>,
 }
 
 /// Result of Plak-owned asynchronous discovery and attachment preparation.
@@ -1316,7 +1327,7 @@ pub struct HostLaunchPreparation<
     /// the raw received-observation mailbox. `None` runs nothing.
     ///
     /// ```compile_fail,E0308
-    /// use plakous_hosted::runtime::HostLaunchPreparation;
+    /// use crate::hosted::runtime::HostLaunchPreparation;
     /// use plakous_host_protocol::{Core, SessionObservation};
     /// use plakous_host_protocol::views::PresentationSnapshot;
     /// fn misroute(prepared: &mut HostLaunchPreparation<Core>) {
@@ -1461,7 +1472,7 @@ enum TurnHostOutcome {
         remedy: Option<plakous_host_protocol::notice_remedy::NoticeRemedy>,
         transient: Option<TransientFailure>,
         /// How the root's await receipts settle at publication.
-        exchange: crate::agent::TerminalExchange,
+        exchange: crate::hosted::agent::TerminalExchange,
     },
     RecoveryRequired {
         error: String,
@@ -1471,13 +1482,13 @@ enum TurnHostOutcome {
         assistant: String,
         /// `Closed` for an authoritative cancelled terminal; `Unresolved`
         /// when the cancel left no terminal result.
-        exchange: crate::agent::TerminalExchange,
+        exchange: crate::hosted::agent::TerminalExchange,
     },
 }
 
 struct TransientFailure {
     failed_turn: plakous::model::TurnId,
-    gate: crate::driver::transient::ResumeGate,
+    gate: crate::hosted::driver::transient::ResumeGate,
 }
 
 struct DrivenTurn {
@@ -1488,7 +1499,7 @@ struct DrivenTurn {
 struct DriveTurnError {
     message: String,
     quit_after_terminal: bool,
-    store_refusal: Option<crate::error::StoreRefusal>,
+    store_refusal: Option<crate::hosted::error::StoreRefusal>,
 }
 
 /// Operator-facing refusal for an approval handle the host never offered.

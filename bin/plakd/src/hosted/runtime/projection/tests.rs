@@ -6,13 +6,13 @@ use std::time::Duration;
 use plakous_host_protocol::views::transcript::TranscriptRow;
 
 use super::project_to_tail;
-use crate::runtime::test_kit::TestExtension;
-use crate::runtime::test_support::{fresh_injected_attached_host, send_attached_action};
-use crate::session_store::{MemoryStore, SessionRecordStore};
-use crate::sessions::projector::SessionViews;
+use crate::hosted::runtime::test_kit::TestExtension;
+use crate::hosted::runtime::test_support::{fresh_injected_attached_host, send_attached_action};
+use crate::hosted::session_store::{MemoryStore, SessionRecordStore};
+use crate::hosted::sessions::projector::SessionViews;
 
-type HostEvent = crate::surface_protocol::HostEvent<TestExtension>;
-type UserAction = crate::surface_protocol::UserAction<TestExtension>;
+type HostEvent = crate::hosted::surface_protocol::HostEvent<TestExtension>;
+type UserAction = crate::hosted::surface_protocol::UserAction<TestExtension>;
 
 #[cfg(test)]
 mod carried_call_ids;
@@ -48,11 +48,11 @@ fn an_intent_written_during_the_feed_read_is_joined_to_that_page() {
     let id = config.session.id.clone();
     run_prompts(config, &["one prompt"]);
     let mut record = store.load(&id).unwrap();
-    let request = crate::sessions::projector::WorkflowRequest {
+    let request = crate::hosted::sessions::projector::WorkflowRequest {
         operation_id: "plak:compact:written-during-read".to_owned(),
         source_locator: record.plakous_locator.unwrap(),
-        kind: crate::sessions::SessionWorkflowKind::Compact(
-            crate::sessions::ProductCompactReason::Scheduled,
+        kind: crate::hosted::sessions::SessionWorkflowKind::Compact(
+            crate::hosted::sessions::ProductCompactReason::Scheduled,
         ),
     };
     let (fresh, _) = fresh_injected_attached_host(root.path());
@@ -67,7 +67,7 @@ fn an_intent_written_during_the_feed_read_is_joined_to_that_page() {
                     plakous::sessions::feed::FeedCursor::start(request.source_locator.session_id()),
                 ))
                 .await
-                .map_err(|error| crate::error::ReadFailure::from(error.to_string()))
+                .map_err(|error| crate::hosted::error::ReadFailure::from(error.to_string()))
         }))
         .unwrap()
         .unwrap();
@@ -79,16 +79,16 @@ fn an_intent_written_during_the_feed_read_is_joined_to_that_page() {
 
 #[test]
 fn a_pruned_feed_reopen_consumes_historical_intents_without_withdrawing_clear() {
-    use crate::runtime::test_support::run_attached_actions;
+    use crate::hosted::runtime::test_support::run_attached_actions;
 
     for delete_views in [false, true] {
         let root = tempfile::tempdir().unwrap();
-        let script = crate::runtime::recover_tests::script(&serde_json::json!([
+        let script = crate::hosted::runtime::recover_tests::script(&serde_json::json!([
             {"output": {"text": "historical answer"}}
         ]));
         let (mut config, _) =
-            crate::runtime::recover_tests::scripted_host_with(root.path(), script.clone());
-        let runtime = Arc::clone(&crate::runtime::test_kit::scripted(&config).runtime);
+            crate::hosted::runtime::recover_tests::scripted_host_with(root.path(), script.clone());
+        let runtime = Arc::clone(&crate::hosted::runtime::test_kit::scripted(&config).runtime);
         let workspace = config.cwd.clone();
         let controller =
             plakous_offline_crash_harness::BoundaryController::quiet_from_evidence_path(
@@ -96,21 +96,22 @@ fn a_pruned_feed_reopen_consumes_historical_intents_without_withdrawing_clear() 
                 root.path().join("retained-compact-evidence.jsonl"),
             )
             .unwrap();
-        crate::runtime::test_kit::scripted_mut(&mut config).runtime = Arc::new(move |role| {
-            if role == crate::runtime::RuntimeRole::Compact {
-                plakous_offline_crash_harness::scripted_compaction_runtime_binding(
-                    &workspace,
-                    controller.clone(),
-                    &script,
-                    None,
-                    None,
-                    Vec::new(),
-                )
-                .map_err(|error| error.to_string())
-            } else {
-                runtime(role)
-            }
-        });
+        crate::hosted::runtime::test_kit::scripted_mut(&mut config).runtime =
+            Arc::new(move |role| {
+                if role == crate::hosted::runtime::RuntimeRole::Compact {
+                    plakous_offline_crash_harness::scripted_compaction_runtime_binding(
+                        &workspace,
+                        controller.clone(),
+                        &script,
+                        None,
+                        None,
+                        Vec::new(),
+                    )
+                    .map_err(|error| error.to_string())
+                } else {
+                    runtime(role)
+                }
+            });
         let injection = config.runtime_factory.clone();
         let database = config.product_home.join("runtime.sqlite3");
         let store = Arc::new(MemoryStore::new());
@@ -137,15 +138,15 @@ fn a_pruned_feed_reopen_consumes_historical_intents_without_withdrawing_clear() 
         // /new writes the profile its genesis froze into the new session.
         assert_eq!(
             successor.root_profile,
-            Some(crate::sessions::RootProfile::default())
+            Some(crate::hosted::sessions::RootProfile::default())
         );
         assert_ne!(
             store.load_intents(&id).unwrap().workflow_requests,
-            [] as [crate::sessions::projector::WorkflowRequest; 0]
+            [] as [crate::hosted::sessions::projector::WorkflowRequest; 0]
         );
         assert_ne!(
             store.load_intents(&id).unwrap().submissions,
-            [] as [crate::sessions::projector::Submission; 0]
+            [] as [crate::hosted::sessions::projector::Submission; 0]
         );
         let mut connection = rusqlite::Connection::open(database).unwrap();
         let tx = connection.transaction().unwrap();
@@ -200,12 +201,12 @@ fn a_pruned_feed_reopen_consumes_historical_intents_without_withdrawing_clear() 
         let views = store.load_views(&id).unwrap().unwrap();
         let intents = store.load_intents(&id).unwrap();
         assert_eq!(
-            crate::sessions::projector::pending_command_ids(&views, &intents),
+            crate::hosted::sessions::projector::pending_command_ids(&views, &intents),
             [] as [String; 0]
         );
         assert_eq!(
-            crate::sessions::projector::workflow_withdrawals(&views, &intents),
-            [] as [(String, crate::sessions::projector::OperatorNotice); 0]
+            crate::hosted::sessions::projector::workflow_withdrawals(&views, &intents),
+            [] as [(String, crate::hosted::sessions::projector::OperatorNotice); 0]
         );
         assert!(
             intents
@@ -218,8 +219,12 @@ fn a_pruned_feed_reopen_consumes_historical_intents_without_withdrawing_clear() 
 
 /// Runs one attached host over `config` until its prompts' turns end, then
 /// quits it.
-pub(super) fn run_prompts(config: crate::runtime::HostConfig<TestExtension>, prompts: &[&str]) {
-    let (actions, events, worker) = crate::runtime::startup::spawn_host_worker(config).unwrap();
+pub(super) fn run_prompts(
+    config: crate::hosted::runtime::HostConfig<TestExtension>,
+    prompts: &[&str],
+) {
+    let (actions, events, worker) =
+        crate::hosted::runtime::startup::spawn_host_worker(config).unwrap();
     for prompt in prompts {
         send_attached_action(&actions, UserAction::Prompt((*prompt).to_owned().into()));
         loop {
@@ -261,7 +266,7 @@ fn reopened(
     root: &std::path::Path,
     store: &Arc<MemoryStore>,
     id: &str,
-) -> crate::runtime::HostConfig<TestExtension> {
+) -> crate::hosted::runtime::HostConfig<TestExtension> {
     let (mut config, _) = fresh_injected_attached_host(root);
     config.store = store.clone();
     config.session = store.load(id).unwrap();
@@ -291,9 +296,9 @@ fn an_idle_projector_pass_does_not_commit_product_views() {
     let expected = caught_up(root.path(), &store, &id);
     let record = store.load(&id).unwrap();
     let refusing: Arc<dyn SessionRecordStore> =
-        Arc::new(crate::runtime::fault_store::FaultStore::new(
+        Arc::new(crate::hosted::runtime::fault_store::FaultStore::new(
             store.clone(),
-            crate::runtime::test_support::SlowProjection {
+            crate::hosted::runtime::test_support::SlowProjection {
                 delay: Duration::ZERO,
                 refuse: true,
             },
@@ -491,9 +496,9 @@ fn a_direct_effect_reads_its_call_block_from_its_request_at_dispatch() {
         FeedOperationState,
     };
     let root = tempfile::tempdir().unwrap();
-    let (mut config, _) = crate::runtime::recover_tests::scripted_host_with(
+    let (mut config, _) = crate::hosted::runtime::recover_tests::scripted_host_with(
         root.path(),
-        crate::runtime::recover_tests::script(&serde_json::json!([
+        crate::hosted::runtime::recover_tests::script(&serde_json::json!([
             {"output": {"tool": {"name": "loopback_effect", "arguments": {}}}, "finish": "tool_calls"},
             {"output": {"text": "the effect ran"}}
         ])),
@@ -526,7 +531,7 @@ fn a_direct_effect_reads_its_call_block_from_its_request_at_dispatch() {
         .block_on(sessions.feed_call(FeedCallRequest {
             session: record.header().session_id,
             branch: record.header().branch_id,
-            checkpoint: crate::sessions::projector::record_checkpoint(record).unwrap(),
+            checkpoint: crate::hosted::sessions::projector::record_checkpoint(record).unwrap(),
             call: FeedCallTarget::Operation(operation_id),
         }))
         .unwrap()
@@ -559,16 +564,17 @@ fn a_slow_projector_never_holds_the_host_loop_and_the_next_open_catches_up() {
     let (mut config, _injection) = fresh_injected_attached_host(root.path());
     let store = Arc::new(MemoryStore::new());
     let delay = Duration::from_secs(10);
-    config.store = Arc::new(crate::runtime::fault_store::FaultStore::new(
+    config.store = Arc::new(crate::hosted::runtime::fault_store::FaultStore::new(
         store.clone(),
-        crate::runtime::test_support::SlowProjection {
+        crate::hosted::runtime::test_support::SlowProjection {
             delay,
             refuse: false,
         },
     ));
     let id = config.session.id.clone();
     let started = std::time::Instant::now();
-    let (actions, events, worker) = crate::runtime::startup::spawn_host_worker(config).unwrap();
+    let (actions, events, worker) =
+        crate::hosted::runtime::startup::spawn_host_worker(config).unwrap();
     send_attached_action(&actions, UserAction::Prompt("first prompt".into()));
     loop {
         if matches!(events.recv_timeout(delay).unwrap(), HostEvent::TurnLifecycle(lifecycle)
@@ -603,7 +609,8 @@ fn a_slow_projector_never_holds_the_host_loop_and_the_next_open_catches_up() {
     );
 
     let (actions, events, worker) =
-        crate::runtime::startup::spawn_host_worker(reopened(root.path(), &store, &id)).unwrap();
+        crate::hosted::runtime::startup::spawn_host_worker(reopened(root.path(), &store, &id))
+            .unwrap();
     send_attached_action(&actions, UserAction::ResumeQueueDrain);
     loop {
         if matches!(events.recv_timeout(delay).unwrap(), HostEvent::TurnLifecycle(lifecycle)
@@ -628,9 +635,9 @@ fn background_projection_releases_the_next_admission_without_resending_the_previ
     let root = tempfile::tempdir().unwrap();
     let (mut config, _) = fresh_injected_attached_host(root.path());
     let store = Arc::new(MemoryStore::new());
-    config.store = Arc::new(crate::runtime::fault_store::FaultStore::new(
+    config.store = Arc::new(crate::hosted::runtime::fault_store::FaultStore::new(
         store.clone(),
-        crate::runtime::test_support::SlowProjection {
+        crate::hosted::runtime::test_support::SlowProjection {
             delay: Duration::from_secs(1),
             refuse: false,
         },
@@ -650,14 +657,14 @@ fn background_projection_releases_the_next_admission_without_resending_the_previ
     }
     assert_eq!(
         store.load(&id).unwrap().pending_queue,
-        [] as [crate::sessions::queue::QueueItem; 0]
+        [] as [crate::hosted::sessions::queue::QueueItem; 0]
     );
 }
 
 #[test]
 fn fork_and_rebind_interrupt_between_pages_keep_source_and_resumable_target() {
-    use crate::interrupt::{InterruptWatch, InterruptWatchState};
-    use crate::runtime::{HostBoundary, HostWorkflow, ScriptedRuntimeFactory};
+    use crate::hosted::interrupt::{InterruptWatch, InterruptWatchState};
+    use crate::hosted::runtime::{HostBoundary, HostWorkflow, ScriptedRuntimeFactory};
     use std::cell::RefCell;
 
     for rebind in [false, true] {
@@ -680,7 +687,7 @@ fn fork_and_rebind_interrupt_between_pages_keep_source_and_resumable_target() {
             },
         ]);
         let mut opened = executor
-            .block_on(crate::runtime::startup::build_session_from_config(
+            .block_on(crate::hosted::runtime::startup::build_session_from_config(
                 &mut config,
                 &mut Vec::new(),
             ))
@@ -724,7 +731,7 @@ fn fork_and_rebind_interrupt_between_pages_keep_source_and_resumable_target() {
             .unwrap();
         let mut retained = previous.clone();
         retained.state.retained_from = Some(1);
-        let writes = crate::sessions::projector::ViewWrites::between(&previous, &retained);
+        let writes = crate::hosted::sessions::projector::ViewWrites::between(&previous, &retained);
         config
             .store
             .commit_projection_views(&config.session.id, &writes, &retained.state)
@@ -732,7 +739,8 @@ fn fork_and_rebind_interrupt_between_pages_keep_source_and_resumable_target() {
         let source_id = config.session.id.clone();
         let store = Arc::clone(&config.store);
         let observed_source = source_id.clone();
-        let (actions, receiver) = crate::surface_protocol::user_action_channel::<TestExtension>();
+        let (actions, receiver) =
+            crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
         let resuming = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let resumed_target = Arc::clone(&resuming);
         let primary = Arc::clone(&injection.runtime);
@@ -753,7 +761,7 @@ fn fork_and_rebind_interrupt_between_pages_keep_source_and_resumable_target() {
         config.runtime_factory = Arc::new(ScriptedRuntimeFactory {
             runtime: Arc::new(move |role| {
                 if rebind
-                    && (role == crate::runtime::RuntimeRole::Rebind
+                    && (role == crate::hosted::runtime::RuntimeRole::Rebind
                         || resumed_target.load(std::sync::atomic::Ordering::SeqCst))
                 {
                     plakous_offline_crash_harness::runtime_binding_for_account(
@@ -801,10 +809,10 @@ fn fork_and_rebind_interrupt_between_pages_keep_source_and_resumable_target() {
         });
         let state = RefCell::new(InterruptWatchState::default());
         let watch = InterruptWatch::new(&receiver, &state);
-        let (events, _events_rx) = crate::runtime::test_support::host_event_sink();
+        let (events, _events_rx) = crate::hosted::runtime::test_support::host_event_sink();
         let error = if rebind {
             executor
-                .block_on(crate::runtime::rebind::handle_rebind(
+                .block_on(crate::hosted::runtime::rebind::handle_rebind(
                     watch,
                     &mut config,
                     &mut opened,
@@ -816,14 +824,14 @@ fn fork_and_rebind_interrupt_between_pages_keep_source_and_resumable_target() {
                     None,
                     None,
                     None,
-                    &crate::orchestration::RosterInput::unpinned("offline-loopback-v2"),
+                    &crate::hosted::orchestration::RosterInput::unpinned("offline-loopback-v2"),
                     None,
                 ))
                 .expect("the executor drives the call")
                 .unwrap_err()
         } else {
             executor
-                .block_on(crate::runtime::fork::handle_fork(
+                .block_on(crate::hosted::runtime::fork::handle_fork(
                     watch,
                     &mut config,
                     &mut opened,
@@ -877,7 +885,7 @@ fn fork_and_rebind_interrupt_between_pages_keep_source_and_resumable_target() {
         config.session = config.store.load(&target_id).unwrap();
         resuming.store(true, std::sync::atomic::Ordering::SeqCst);
         let resumed = executor
-            .block_on(crate::runtime::startup::build_session_from_config(
+            .block_on(crate::hosted::runtime::startup::build_session_from_config(
                 &mut config,
                 &mut Vec::new(),
             ))
@@ -891,7 +899,7 @@ fn fork_and_rebind_interrupt_between_pages_keep_source_and_resumable_target() {
 
 #[test]
 fn pruned_lineage_rebuild_from_zero_equals_incremental_views() {
-    use crate::runtime::test_support::run_attached_actions;
+    use crate::hosted::runtime::test_support::run_attached_actions;
     use plakous::sessions::PruneHistoryOutcome;
 
     let root = tempfile::tempdir().unwrap();
@@ -944,7 +952,7 @@ fn pruned_lineage_rebuild_from_zero_equals_incremental_views() {
         .submissions
         .extend(store.load_inherited_submissions(&target_id).unwrap());
     let incremental = executor
-        .block_on(crate::sessions::projector::run(
+        .block_on(crate::hosted::sessions::projector::run(
             &sessions,
             incremental,
             &intents,
@@ -954,7 +962,7 @@ fn pruned_lineage_rebuild_from_zero_equals_incremental_views() {
         .unwrap()
         .views;
     let rebuilt = executor
-        .block_on(crate::sessions::projector::run(
+        .block_on(crate::hosted::sessions::projector::run(
             &sessions, initial, &intents, &records,
         ))
         .unwrap()

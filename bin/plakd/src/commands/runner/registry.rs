@@ -3,10 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use crate::hosted::error::{CliFailure, CliResult};
 use plakous::runner::{
     ConfiguredRunner, MachineOverlapGuard, PlacementFailure, RunnerPin, WorkspaceCatalog,
 };
-use plakous_hosted::error::{CliFailure, CliResult};
 
 use crate::shell::services::Services;
 

@@ -8,8 +8,8 @@
 
 use std::io::Write;
 
-use plakous_hosted::agent_tree::{CustodyRecord, TreeCustody as _, holder_runs_here};
-use plakous_hosted::{CliFailure, CliFailureKind, CliResult};
+use crate::hosted::agent_tree::{CustodyRecord, TreeCustody as _, holder_runs_here};
+use crate::hosted::{CliFailure, CliFailureKind, CliResult};
 
 use crate::home::paths::PlakPaths;
 

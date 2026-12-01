@@ -1,8 +1,8 @@
-use plakous_recursive_subagents::protocol::{
+use crate::orchestration::protocol::{
     AttemptScopedRequest, NodeStatus, SpawnAgentRequest, WriterMode,
 };
 
-use plakous_recursive_subagents::tree::{NodeDetach, ProductAgentTree};
+use crate::orchestration::tree::{NodeDetach, ProductAgentTree};
 
 use tempfile::tempdir;
 
@@ -19,9 +19,9 @@ fn close_req(agent_id: &str) -> AttemptScopedRequest {
 
 #[test]
 fn shutdown_detach_emits_only_for_non_finished_bound_nodes() {
+    use crate::hosted::product_observation::{NodeDetachStatus, ProductObservation};
     use crate::telemetry_sink::TelemetryWriter;
     use crate::telemetry_store::TelemetryItem;
-    use plakous_hosted::product_observation::{NodeDetachStatus, ProductObservation};
     use std::sync::mpsc::TryRecvError;
 
     let tree_id = uuid::Uuid::new_v4().to_string();
@@ -79,9 +79,9 @@ fn shutdown_detach_emits_only_for_non_finished_bound_nodes() {
 
 #[test]
 fn detach_guard_does_not_consume_on_pre_emit_validation_failure() {
+    use crate::hosted::product_observation::ProductObservation;
     use crate::telemetry_sink::TelemetryWriter;
     use crate::telemetry_store::TelemetryItem;
-    use plakous_hosted::product_observation::ProductObservation;
     use std::sync::mpsc::TryRecvError;
 
     let tree_id = uuid::Uuid::new_v4().to_string();
@@ -119,9 +119,9 @@ fn detach_guard_does_not_consume_on_pre_emit_validation_failure() {
 
 #[test]
 fn recovery_detach_emits_without_bound_locator() {
+    use crate::hosted::product_observation::{NodeDetachStatus, ProductObservation};
     use crate::telemetry_sink::TelemetryWriter;
     use crate::telemetry_store::TelemetryItem;
-    use plakous_hosted::product_observation::{NodeDetachStatus, ProductObservation};
     use std::sync::mpsc::TryRecvError;
 
     let tree_id = uuid::Uuid::new_v4().to_string();

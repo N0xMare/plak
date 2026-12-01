@@ -21,7 +21,7 @@ use plakous::tools::web::{
 };
 use plakous::tools::{CodingPresentation, McpServerName, OperationContext};
 
-use crate::binding::{ApiTarget, PlatformProvider};
+use crate::hosted::binding::{ApiTarget, PlatformProvider};
 
 /// Maximum byte length of the MCP tool part of `mcp:<id>/<tool>`.
 pub const MAX_MCP_TOOL_NAME_BYTES: usize = 128;
@@ -333,10 +333,10 @@ impl NodeToolSelection {
     /// Returns the configured extension names and the key to change.
     pub fn admit_composition(
         &self,
-        composition: crate::binding::CompositionSelection,
-    ) -> crate::CliResult<()> {
-        if composition == crate::binding::CompositionSelection::PySdk {
-            crate::tools::admit_sdk_extensions(
+        composition: crate::hosted::binding::CompositionSelection,
+    ) -> crate::hosted::CliResult<()> {
+        if composition == crate::hosted::binding::CompositionSelection::PySdk {
+            crate::hosted::tools::admit_sdk_extensions(
                 self.selection
                     .entries()
                     .iter()
@@ -584,7 +584,7 @@ impl ToolPlan {
     pub(crate) fn with_mcp(
         self,
         selection: &TemplateToolSelection,
-        mcp: crate::mcp_binding::BoundMcpTools,
+        mcp: crate::hosted::mcp_binding::BoundMcpTools,
     ) -> Self {
         Self {
             retrieval: self.retrieval,
@@ -799,14 +799,14 @@ impl ToolRoute {
     /// The provider crate's release-owned table for this route.
     fn hosted_retrieval(self) -> HostedRetrievalTable {
         let route = match self {
-            Self::Codex => &crate::capabilities::CODEX,
-            Self::OpenAi => &crate::capabilities::OPENAI,
-            Self::Grok => &crate::capabilities::GROK,
-            Self::XaiApi => &crate::capabilities::XAI,
-            Self::Claude => &crate::capabilities::CLAUDE,
-            Self::Anthropic => &crate::capabilities::ANTHROPIC,
-            Self::OpenRouter => &crate::capabilities::OPENROUTER,
-            Self::OpenAiCompat => &crate::capabilities::OPENAI_COMPAT,
+            Self::Codex => &crate::hosted::capabilities::CODEX,
+            Self::OpenAi => &crate::hosted::capabilities::OPENAI,
+            Self::Grok => &crate::hosted::capabilities::GROK,
+            Self::XaiApi => &crate::hosted::capabilities::XAI,
+            Self::Claude => &crate::hosted::capabilities::CLAUDE,
+            Self::Anthropic => &crate::hosted::capabilities::ANTHROPIC,
+            Self::OpenRouter => &crate::hosted::capabilities::OPENROUTER,
+            Self::OpenAiCompat => &crate::hosted::capabilities::OPENAI_COMPAT,
         };
         (route.hosted_retrieval)().unwrap_or(HostedRetrievalTable::new(
             HostedRetrievalSupport::NOT_OFFERED,
@@ -825,7 +825,7 @@ impl ToolRoute {
 /// executor connects once it exists. `fetch_url` runs in Plak and binds on
 /// every route. `image_gen` binds where the route's row qualifies it and
 /// the route has an image port, on a deferred slot as well. MCP entries
-/// pass through: `crate::mcp_binding::bind_mcp_tools` binds them.
+/// pass through: `crate::hosted::mcp_binding::bind_mcp_tools` binds them.
 ///
 /// # Errors
 ///
@@ -869,7 +869,10 @@ pub(crate) fn bind_tool_plan_on(
             image_slot.clone().map(|slot| slot as Arc<dyn ImageGenPort>),
         ),
     )?;
-    plan = plan.with_tool_image_policy(route, crate::capabilities::supergrok_tool_result_images());
+    plan = plan.with_tool_image_policy(
+        route,
+        crate::hosted::capabilities::supergrok_tool_result_images(),
+    );
     if let Some(binding) = plan.retrieval.as_mut() {
         binding.slot = slot;
     }
@@ -932,7 +935,7 @@ pub(crate) fn bind_tool_plan_with(
                 }
                 _ => false,
             },
-            // MCP entries bind through `crate::mcp_binding`.
+            // MCP entries bind through `crate::hosted::mcp_binding`.
             SelectedTool::McpServer(_) | SelectedTool::McpTool { .. } => continue,
         };
         if !served {

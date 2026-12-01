@@ -15,14 +15,12 @@ use plakous::agent::{
 };
 
 use crate::home::paths::PlakPaths;
+use crate::hosted::product_observation::{ProductObservation, ResourceSamplePhase, wall_timestamp};
+use crate::hosted::runtime::sample_process_resources;
 use crate::telemetry_store::{
     ModelFailureDiagnostic, TelemetryItem, TelemetryRetentionConfig, TelemetryStore,
     TelemetryStoreOpenError, WAL_CHECKPOINT_EVERY_WRITES, WRITER_BATCH_DRAIN, WalCheckpointOutcome,
 };
-use plakous_hosted::product_observation::{
-    ProductObservation, ResourceSamplePhase, wall_timestamp,
-};
-use plakous_hosted::runtime::sample_process_resources;
 
 /// Write-side health for the disposable telemetry store.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -369,7 +367,7 @@ pub(crate) struct TelemetryReady {
     pub writer: Arc<TelemetryWriter>,
 }
 
-/// Process-lifetime telemetry open outcome cached on [`plakous_hosted::agent::ProductStateRoots`].
+/// Process-lifetime telemetry open outcome cached on [`crate::hosted::agent::ProductStateRoots`].
 #[derive(Clone)]
 pub(crate) enum TelemetryCache {
     Ready(TelemetryReady),
@@ -501,8 +499,8 @@ impl ProductTelemetryFactory {
     }
 }
 
-impl plakous_hosted::agent::TelemetrySinkFactory for ProductTelemetryFactory {
-    fn open(&self) -> Arc<dyn plakous_hosted::agent::ProductTelemetry> {
+impl crate::hosted::agent::TelemetrySinkFactory for ProductTelemetryFactory {
+    fn open(&self) -> Arc<dyn crate::hosted::agent::ProductTelemetry> {
         let cache = match open_product_telemetry(&self.paths) {
             Ok(ready) => TelemetryCache::Ready(ready),
             Err(error) => TelemetryCache::Unavailable(error.to_string()),
@@ -533,7 +531,7 @@ impl OpenedProductTelemetry {
     }
 }
 
-impl plakous_hosted::agent::ProductTelemetry for OpenedProductTelemetry {
+impl crate::hosted::agent::ProductTelemetry for OpenedProductTelemetry {
     fn agent_emitter(&self) -> Option<Arc<TelemetryEmitter>> {
         match &self.cache {
             TelemetryCache::Ready(ready) => Some(Arc::clone(&ready.emitter)),
@@ -543,7 +541,7 @@ impl plakous_hosted::agent::ProductTelemetry for OpenedProductTelemetry {
         }
     }
 
-    fn topology_observer(&self) -> Option<Arc<dyn plakous_hosted::agent_tree::TopologyObserver>> {
+    fn topology_observer(&self) -> Option<Arc<dyn crate::hosted::agent_tree::TopologyObserver>> {
         crate::telemetry::topology::ProductTopologyObserver::port(self.writer().map(Arc::clone))
     }
 
@@ -618,7 +616,7 @@ pub(crate) fn try_emit_product(
     }
 }
 
-pub use plakous_hosted::agent::TelemetryHealth;
+pub use crate::hosted::agent::TelemetryHealth;
 
 pub(crate) fn telemetry_health_from_cache(
     paths: &PlakPaths,
@@ -663,10 +661,10 @@ pub(crate) fn inspect_product_telemetry(paths: &PlakPaths) -> TelemetryHealth {
 }
 
 pub(crate) fn log_telemetry_unavailable(paths: &PlakPaths, session_id: &str, reason: &str) {
-    plakous_hosted::session_log::emit(
+    crate::hosted::session_log::emit(
         &paths.session_home(),
         session_id,
-        plakous_hosted::session_log::SessionEvent::new("telemetry.unavailable")
+        crate::hosted::session_log::SessionEvent::new("telemetry.unavailable")
             .str("reason", reason)
             .str("database", paths.telemetry_database().display().to_string()),
     );

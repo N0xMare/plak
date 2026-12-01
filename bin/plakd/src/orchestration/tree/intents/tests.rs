@@ -2,9 +2,11 @@ use super::{
     ContinuationAnchor, ContinuationCause, ContinuationDecision, ContinuationIntent, EpochPending,
     TerminalRefusalIntent, VcsExpectedOutcome, VcsStageClass, VcsStageIntent, VcsStageKind,
 };
-use crate::protocol::{AttemptId, CandidateId};
-use crate::tree::test_support::tree;
-use crate::tree::{AttemptFailure, FoldAnchor, MemoryTreeStore, OperationRecord, TreeStore};
+use crate::orchestration::protocol::{AttemptId, CandidateId};
+use crate::orchestration::tree::test_support::tree;
+use crate::orchestration::tree::{
+    AttemptFailure, FoldAnchor, MemoryTreeStore, OperationRecord, TreeStore,
+};
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const TIP: &str = "89abcdef0123456789abcdef0123456789abcdef";
@@ -127,7 +129,7 @@ fn continuation_decisions_round_trip_for_the_root_and_a_child() {
         extended
             .canonical_request
             .replacen('{', r#"{"later_field":1,"#, 1);
-    extended.request_digest = crate::tree::digest_text(&extended.canonical_request);
+    extended.request_digest = crate::orchestration::tree::digest_text(&extended.canonical_request);
     assert!(
         ContinuationIntent::from_operation(&extended).is_err(),
         "the payload is frozen: an unknown field is refused"

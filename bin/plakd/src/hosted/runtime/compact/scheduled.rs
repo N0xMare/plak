@@ -2,22 +2,26 @@
 
 use super::views::{emit_compact_meter, publish_compact_row};
 use super::{CompactPass, elapsed_ms, handle_compact};
-use crate::agent::AttachedCodingSession;
-use crate::context::ContextDisposition;
-use crate::interrupt::InterruptWatch;
-use crate::runtime::logging::log_compact_finished;
-use crate::runtime::usage::{emit_context_projection, last_enrolled_source_bytes, query_context};
-use crate::runtime::{HostConfig, Sender};
-use crate::session_log::SessionLog;
-use crate::sessions::{NoticeScope, QueueDrainState as SessionQueueDrainState, TranscriptRow};
-use crate::surface_protocol::ContentEvent;
-use crate::{CliFailure, CliResult, sessions};
+use crate::hosted::agent::AttachedCodingSession;
+use crate::hosted::context::ContextDisposition;
+use crate::hosted::interrupt::InterruptWatch;
+use crate::hosted::runtime::logging::log_compact_finished;
+use crate::hosted::runtime::usage::{
+    emit_context_projection, last_enrolled_source_bytes, query_context,
+};
+use crate::hosted::runtime::{HostConfig, Sender};
+use crate::hosted::session_log::SessionLog;
+use crate::hosted::sessions::{
+    NoticeScope, QueueDrainState as SessionQueueDrainState, TranscriptRow,
+};
+use crate::hosted::surface_protocol::ContentEvent;
+use crate::hosted::{CliFailure, CliResult, sessions};
 use plakous::agent::UserInput;
 use plakous::sessions::ContextQuery;
 
 /// What an idle scheduled pass leaves for the prompt it ran before.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::runtime) enum ScheduledPrompt {
+pub(in crate::hosted::runtime) enum ScheduledPrompt {
     /// The prompt goes to turn admission. `over_window` says its remeasured
     /// pending projection overflows, so its turn will withhold it.
     /// `drop_mail` says the decision was made on the bare prompt because its
@@ -35,7 +39,7 @@ pub(in crate::runtime) enum ScheduledPrompt {
 /// made to fit, the send-or-park decision falls back to it and the batch is
 /// dropped, so a prompt that fits is never parked behind its own mail.
 /// Returns whether the prompt is sent or parked.
-pub(in crate::runtime) async fn run_scheduled_compaction_until_fits<
+pub(in crate::hosted::runtime) async fn run_scheduled_compaction_until_fits<
     P: plakous_host_protocol::ProtocolExtension,
 >(
     watch: InterruptWatch<'_, P>,
@@ -91,7 +95,7 @@ fn scheduled_paid_outcome(pass: CompactPass, paid_failed: bool) -> CompactPass {
 }
 
 /// Whether a remeasured prompt goes to admission without another fold.
-fn scheduled_prompt_sendable(projection: crate::context::ContextProjection) -> bool {
+fn scheduled_prompt_sendable(projection: crate::hosted::context::ContextProjection) -> bool {
     projection.disposition() == ContextDisposition::Fits
         && !projection.compaction_verdict().observation_headroom()
 }
@@ -103,7 +107,7 @@ async fn run_scheduled_compaction_until_fits_with<P: plakous_host_protocol::Prot
     enrolled_source_bytes: u64,
     bare_fallback: bool,
     mut compact: impl AsyncFnMut(&mut HostConfig<P>) -> CliResult<CompactPass>,
-    mut project_pending: impl AsyncFnMut(bool) -> CliResult<crate::context::ContextProjection>,
+    mut project_pending: impl AsyncFnMut(bool) -> CliResult<crate::hosted::context::ContextProjection>,
 ) -> CliResult<ScheduledPrompt> {
     let mut follow_ons_used = 0u32;
     loop {
@@ -134,7 +138,7 @@ async fn run_scheduled_compaction_until_fits_with<P: plakous_host_protocol::Prot
         );
         // The bare prompt, measured only once its mail-bearing command has
         // run out of folds this pass may pay for.
-        let mut bare = async |admits: fn(crate::context::ContextProjection) -> bool| {
+        let mut bare = async |admits: fn(crate::hosted::context::ContextProjection) -> bool| {
             if bare_fallback {
                 project_pending(true)
                     .await
@@ -174,7 +178,7 @@ async fn run_scheduled_compaction_until_fits_with<P: plakous_host_protocol::Prot
                 // follow-on or a resume would pay for the same refused fold.
                 // The feed owns the failure line. Only the product's send or
                 // park decision authors a notice intent.
-                let fits = |projection: crate::context::ContextProjection| {
+                let fits = |projection: crate::hosted::context::ContextProjection| {
                     projection.disposition() == ContextDisposition::Fits
                 };
                 let drop_mail = !fits(after);
@@ -221,7 +225,7 @@ async fn run_scheduled_compaction_until_fits_with<P: plakous_host_protocol::Prot
         // Only a pass that changed the head can make a follow-on worth paying
         // for; an unchanged one would measure the same again.
         if pass == CompactPass::Committed
-            && follow_ons_used < crate::context::SCHEDULED_COMPACT_FOLLOW_ON_LIMIT
+            && follow_ons_used < crate::hosted::context::SCHEDULED_COMPACT_FOLLOW_ON_LIMIT
             && after.compaction_verdict().is_due()
         {
             let _ = events.notice(TranscriptRow::info(NoticeScope::Compaction,

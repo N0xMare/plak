@@ -3,7 +3,7 @@ use super::*;
 #[tokio::test]
 async fn placement_hold_cut_prepared_wake_binding_withdraws_unread_batch_on_release_and_stop() {
     for stop in [false, true] {
-        let vcs = Arc::new(crate::occupancy_vcs::fake::FakeVcs::new());
+        let vcs = Arc::new(crate::hosted::occupancy_vcs::fake::FakeVcs::new());
         let fixture = fixture(
             json!([
                 start_job("read line"), {"output": {"text": "park"}}, held("wake")
@@ -60,7 +60,7 @@ async fn placement_hold_cut_prepared_wake_binding_withdraws_unread_batch_on_rele
             .until("unadmitted wake withdrawn", |tree, child| {
                 tree.commands().values().any(|command| {
                     command.recipient == child
-                        && command.kind == crate::agent_tree::AgentCommandKind::Wake
+                        && command.kind == crate::hosted::agent_tree::AgentCommandKind::Wake
                         && command.withdrawn
                 })
             })
@@ -72,7 +72,7 @@ async fn placement_hold_cut_prepared_wake_binding_withdraws_unread_batch_on_rele
                     .values()
                     .find(|command| {
                         command.recipient == fixture.child
-                            && command.kind == crate::agent_tree::AgentCommandKind::Wake
+                            && command.kind == crate::hosted::agent_tree::AgentCommandKind::Wake
                             && command.withdrawn
                     })
                     .unwrap()
@@ -89,7 +89,7 @@ async fn placement_hold_cut_prepared_wake_binding_withdraws_unread_batch_on_rele
                     tree.commands()
                         .values()
                         .filter(|command| command.recipient == fixture.child
-                            && command.kind == crate::agent_tree::AgentCommandKind::Wake
+                            && command.kind == crate::hosted::agent_tree::AgentCommandKind::Wake
                             && command.unresolved())
                         .count(),
                     0
@@ -101,7 +101,7 @@ async fn placement_hold_cut_prepared_wake_binding_withdraws_unread_batch_on_rele
                 .mutate(|tree| {
                     tree.interrupt_agent(
                         "root",
-                        &crate::agent_tree_protocol::AttemptScopedRequest {
+                        &crate::hosted::agent_tree_protocol::AttemptScopedRequest {
                             agent_id: fixture.child.clone(),
                             expected_attempt_id: None,
                         },
@@ -137,8 +137,9 @@ async fn placement_hold_cut_prepared_wake_binding_withdraws_unread_batch_on_rele
                         .values()
                         .filter(|command| {
                             command.recipient == fixture.child
-                                && command.kind == crate::agent_tree::AgentCommandKind::Wake
-                                && command.fact == Some(crate::agent_tree::CommandFact::Accepted)
+                                && command.kind == crate::hosted::agent_tree::AgentCommandKind::Wake
+                                && command.fact
+                                    == Some(crate::hosted::agent_tree::CommandFact::Accepted)
                         })
                         .collect::<Vec<_>>();
                     assert_eq!(accepted.len(), 1);

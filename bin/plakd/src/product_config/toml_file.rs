@@ -29,8 +29,8 @@ use super::policy::AgentTemplate;
 use super::tool_sections::runners::{self, RunnerSection};
 use super::tool_sections::{self, McpServerSection, ToolsSection};
 use super::{ProductCompositionSelection, ProductProtocolSelection};
-use plakous_hosted::agent_tree_protocol::{Delegation, TemplateName, Tier};
-use plakous_hosted::tool_plan::TemplateToolSelection;
+use crate::hosted::agent_tree_protocol::{Delegation, TemplateName, Tier};
+use crate::hosted::tool_plan::TemplateToolSelection;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -585,7 +585,7 @@ pub(super) fn parse_template(text: &str, name: &str) -> Result<AgentTemplate, St
     template.validate(name)?;
     let account = template
         .account
-        .parse::<plakous_hosted::account::AccountRef>()
+        .parse::<crate::hosted::account::AccountRef>()
         .map_err(|error| error.to_string())?;
     if account.is_named() {
         return Err(format!(

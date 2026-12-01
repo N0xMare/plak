@@ -58,7 +58,7 @@ fn git_repo() -> tempfile::TempDir {
 }
 
 fn mint_child(parent: &Path, id: &str) -> PathBuf {
-    let names = crate::occupancy_vcs::copy_names("01234567", id);
+    let names = crate::workspace::occupancy_vcs::copy_names("01234567", id);
     let dest = parent.join(".plak/worktrees").join(names.dir);
     std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
     assert!(
@@ -362,18 +362,18 @@ fn jj_shim_refuses_repository_wide_operations() {
     ));
 }
 
-#[cfg(feature = "jj-lib")]
+#[cfg(feature = "jj")]
 #[test]
 fn jj_shim_immutability_and_secret_auto_track() {
     if !jj_available() {
         return;
     }
-    let launch = crate::vcs_fixtures::jj_repo();
+    let launch = crate::workspace::vcs_fixtures::jj_repo();
     let mint = |agent_id| {
-        crate::native_jj::mint(&crate::occupancy_vcs::MintRequest {
+        crate::workspace::native_jj::mint(&crate::workspace::occupancy_vcs::MintRequest {
             launch: launch.path(),
             agent_id,
-            namespace: &crate::occupancy_vcs::digest_text("shim-immutability"),
+            namespace: &crate::workspace::occupancy_vcs::digest_text("shim-immutability"),
             parent_cwd: launch.path(),
             mode: plakous_host_protocol::topology::WorkspaceMode::Fork,
             base: None,
@@ -450,7 +450,7 @@ fn jj_shim_immutability_and_secret_auto_track() {
     assert_secret_auto_track(&child, &shim);
 }
 
-#[cfg(feature = "jj-lib")]
+#[cfg(feature = "jj")]
 fn assert_jj_aliases_fenced(launch: &Path, child: &Path, shim: &Path) {
     let config = launch.join("aliases.toml");
     std::fs::write(&config, "[aliases]\ndangerous-alias=['undo']\nb=['undo']\n").unwrap();
@@ -475,8 +475,8 @@ fn assert_jj_aliases_fenced(launch: &Path, child: &Path, shim: &Path) {
     std::fs::remove_file(config).unwrap();
 }
 
-#[cfg(feature = "jj-lib")]
-fn assert_secret_auto_track(child: &crate::occupancy_vcs::MintedCopy, shim: &Path) {
+#[cfg(feature = "jj")]
+fn assert_secret_auto_track(child: &crate::workspace::occupancy_vcs::MintedCopy, shim: &Path) {
     std::fs::create_dir(child.path.join("sub")).unwrap();
     for name in [
         ".env",
@@ -564,7 +564,7 @@ fn assert_secret_auto_track(child: &crate::occupancy_vcs::MintedCopy, shim: &Pat
         assert!(!listed.lines().any(|line| line == name), "{listed}");
     }
     assert!(listed.contains(".env.example"));
-    crate::native_jj::snapshot(&child.path).unwrap();
+    crate::workspace::native_jj::snapshot(&child.path).unwrap();
 }
 #[test]
 fn cwd_inside_copy_is_admitted() {
@@ -2276,9 +2276,9 @@ fn reclamation_accepts_the_guarded_shim_after_the_child_switches_branch() {
     std::fs::write(&exclude, ".plak/bin/\n").unwrap();
     install(&child).unwrap();
     git_ok(&child, &["switch", "-c", "feature"]);
-    assert!(crate::occupancy_vcs::maintenance::check_reclaimable(&child, None).is_ok());
+    assert!(crate::workspace::occupancy_vcs::maintenance::check_reclaimable(&child, None).is_ok());
     git_ok(&child, &["checkout", "--detach"]);
-    assert!(crate::occupancy_vcs::maintenance::check_reclaimable(&child, None).is_ok());
+    assert!(crate::workspace::occupancy_vcs::maintenance::check_reclaimable(&child, None).is_ok());
 }
 
 /// A detached snapshot owns no `plak/<id>` branch, so that name stays protected.
@@ -2317,7 +2317,7 @@ fn reclamation_accepts_the_regenerated_guarded_shim() {
     std::fs::create_dir_all(exclude.parent().unwrap()).unwrap();
     std::fs::write(&exclude, ".plak/bin/\n").unwrap();
     install(&child).unwrap();
-    assert!(crate::occupancy_vcs::maintenance::check_reclaimable(&child, None).is_ok());
+    assert!(crate::workspace::occupancy_vcs::maintenance::check_reclaimable(&child, None).is_ok());
 
     // Copies minted by the predecessor release (cut 9k) carry `git_shim_prev.sh`
     // bytes; reclamation must still recognize them as managed without requiring
@@ -2329,12 +2329,12 @@ fn reclamation_accepts_the_regenerated_guarded_shim() {
         &super::own_branch(&canonical),
     );
     std::fs::write(child.join(".plak/bin/git"), &prev).unwrap();
-    assert!(crate::occupancy_vcs::maintenance::check_reclaimable(&child, None).is_ok());
+    assert!(crate::workspace::occupancy_vcs::maintenance::check_reclaimable(&child, None).is_ok());
     std::fs::write(child.join(".plak/bin/git"), format!("{prev}# tampered\n")).unwrap();
-    assert!(crate::occupancy_vcs::maintenance::check_reclaimable(&child, None).is_err());
+    assert!(crate::workspace::occupancy_vcs::maintenance::check_reclaimable(&child, None).is_err());
 
     std::fs::write(child.join(".plak/bin/git"), "#!/bin/sh\nexit 0\n").unwrap();
-    assert!(crate::occupancy_vcs::maintenance::check_reclaimable(&child, None).is_err());
+    assert!(crate::workspace::occupancy_vcs::maintenance::check_reclaimable(&child, None).is_err());
 }
 
 /// Regression tests for all 5 M5 `git_shim.sh` fence bypass vectors:

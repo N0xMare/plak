@@ -1,11 +1,11 @@
 use super::test_support::*;
 use super::*;
-use plakous_workspace::occupancy_vcs::fake::FakeOp;
+use crate::workspace::occupancy_vcs::fake::FakeOp;
 
 #[tokio::test]
 async fn placement_hold_routed_local_home_publishes_remote_seal_before_dispatch_without_a_live_route()
  {
-    use crate::tree::TreeStore as _;
+    use crate::orchestration::tree::TreeStore as _;
     use std::sync::atomic::{AtomicUsize, Ordering};
     let (_root, vcs, mut tree) = fake_tree();
     let local = tree
@@ -26,13 +26,15 @@ async fn placement_hold_routed_local_home_publishes_remote_seal_before_dispatch_
     let effects = tree.take_effects();
     let tree_id = tree.tree_id.clone();
     // The route was dropped: the live port now reports neither placement nor runner.
-    let routed = Arc::new(crate::routed_vcs::RoutedVcs::new(vcs.clone(), &tree_id, vec![]).await);
+    let routed = Arc::new(
+        crate::orchestration::routed_vcs::RoutedVcs::new(vcs.clone(), &tree_id, vec![]).await,
+    );
     let store = Arc::new(MemoryTreeStore::new());
     let staged = Arc::new(AtomicUsize::new(0));
     vcs.watch_lock({
         let (store, staged) = (store.clone(), staged.clone());
         move || {
-            if let Some(stage) = plakous_workspace::occupancy_vcs::stage::current() {
+            if let Some(stage) = crate::workspace::occupancy_vcs::stage::current() {
                 let stored = store.load(&tree_id).unwrap().unwrap().0;
                 let operation = stored
                     .operations()
@@ -47,7 +49,7 @@ async fn placement_hold_routed_local_home_publishes_remote_seal_before_dispatch_
         }
     });
     let tree = Arc::new(std::sync::Mutex::new(tree));
-    let driver = crate::tools::TreeDriver::new(tree.clone(), store, routed, None);
+    let driver = crate::orchestration::tools::TreeDriver::new(tree.clone(), store, routed, None);
     driver.save(&mut tree.lock().unwrap()).unwrap();
     driver.hold_effects(effects).settle().await.unwrap();
     assert_eq!(vcs.calls_of(FakeOp::Seal).len(), 2);
@@ -158,7 +160,7 @@ fn placement_hold_unstarted_seal_reopens_as_debt_but_staged_seal_never_restarts(
 
 #[tokio::test]
 async fn collection_and_sibling_startup_leave_a_ready_reopened_seal_queued() {
-    use crate::tree::TreeStore as _;
+    use crate::orchestration::tree::TreeStore as _;
     use plakous::sessions::{AgentSessions, SessionBackend};
 
     let (root, vcs, mut tree) = fake_tree();
@@ -185,7 +187,12 @@ async fn collection_and_sibling_startup_leave_a_ready_reopened_seal_queued() {
 
     let tree_id = tree.tree_id.clone();
     let store = Arc::new(MemoryTreeStore::new());
-    let prior = crate::hub::ProductTopologyRuntime::new(tree, store.clone(), vcs.clone(), None);
+    let prior = crate::orchestration::hub::ProductTopologyRuntime::new(
+        tree,
+        store.clone(),
+        vcs.clone(),
+        None,
+    );
     prior.mutate_and_settle(|_| ()).await.unwrap();
     drop(prior);
 
@@ -195,7 +202,12 @@ async fn collection_and_sibling_startup_leave_a_ready_reopened_seal_queued() {
         .spawn_agent("root", &SpawnAgentRequest::test_review(), None)
         .unwrap()
         .agent_id;
-    let runtime = crate::hub::ProductTopologyRuntime::new(tree, store.clone(), vcs.clone(), None);
+    let runtime = crate::orchestration::hub::ProductTopologyRuntime::new(
+        tree,
+        store.clone(),
+        vcs.clone(),
+        None,
+    );
     let driver = runtime.driver();
     driver.mutate_and_settle(|_| ()).await.unwrap();
     let sessions =

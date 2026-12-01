@@ -1,6 +1,6 @@
 //! Home-local lifecycle operations shared by CLI and host directory dispatch.
 
-use plakous_hosted::error::CliFailure;
+use crate::hosted::error::CliFailure;
 
 use crate::shell::services::Services;
 

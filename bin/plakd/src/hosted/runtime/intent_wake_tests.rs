@@ -9,16 +9,16 @@
 //! the next mailbox read is taken after that tick; the window is tens of
 //! microseconds in a 20 ms period, so one such send in ten is allowed.
 
-use crate::runtime::recover_tests::{scripted_host_with, wait_for};
-use crate::runtime::spawn_host_worker;
-use crate::runtime::test_kit::TestExtension;
-use crate::runtime::test_support::send_attached_action;
-use crate::runtime::turn_drive::wake_trace::wake_before;
+use crate::hosted::runtime::recover_tests::{scripted_host_with, wait_for};
+use crate::hosted::runtime::spawn_host_worker;
+use crate::hosted::runtime::test_kit::TestExtension;
+use crate::hosted::runtime::test_support::send_attached_action;
+use crate::hosted::runtime::turn_drive::wake_trace::wake_before;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-type HostEvent = crate::surface_protocol::HostEvent<TestExtension>;
-type UserAction = crate::surface_protocol::UserAction<TestExtension>;
+type HostEvent = crate::hosted::surface_protocol::HostEvent<TestExtension>;
+type UserAction = crate::hosted::surface_protocol::UserAction<TestExtension>;
 
 #[test]
 fn a_busy_turn_takes_an_intent_without_waiting_for_the_coalesce_tick() {

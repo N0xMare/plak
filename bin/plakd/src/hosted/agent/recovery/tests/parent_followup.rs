@@ -85,7 +85,7 @@ async fn settled_recovery_remains_visible_when_followup_admission_refuses() {
             .unwrap(),
         before.attempt_id
     );
-    crate::topology_runtime::force_release(&fixture.tree_id).await;
+    crate::hosted::topology_runtime::force_release(&fixture.tree_id).await;
 }
 
 #[tokio::test]
@@ -130,7 +130,7 @@ async fn parent_consent_does_not_bypass_a_refused_recovery_or_start_a_replacemen
         "a refusal admits no paid work"
     );
     admit_checkpoints(&fixture.database());
-    crate::topology_runtime::force_release(&fixture.tree_id).await;
+    crate::hosted::topology_runtime::force_release(&fixture.tree_id).await;
 }
 
 #[tokio::test]
@@ -227,5 +227,5 @@ async fn a_parent_acknowledges_unknown_child_recovery_and_starts_a_fresh_attempt
         dispatched + 3,
         "only the fresh task and its two submission nudges dispatch; the uncertain turn is never replayed"
     );
-    crate::topology_runtime::force_release(&fixture.tree_id).await;
+    crate::hosted::topology_runtime::force_release(&fixture.tree_id).await;
 }

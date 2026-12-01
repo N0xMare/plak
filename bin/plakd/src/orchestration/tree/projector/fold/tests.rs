@@ -1,6 +1,6 @@
 use super::*;
-use crate::tools::TreeDriver;
-use crate::tree::{
+use crate::orchestration::tools::TreeDriver;
+use crate::orchestration::tree::{
     MemoryTreeStore, OperationRecord, TreeStore,
     test_support::{fake_tree, spawn_req},
 };
@@ -58,7 +58,7 @@ fn a_vcs_fault_fold_propagates_a_fold_integrity_refusal() {
         OperationRecord {
             operation_id: id,
             caller_agent_id: "root".to_owned(),
-            tool_name: crate::tree::workspaces::VCS_FAULT_KIND.to_owned(),
+            tool_name: crate::orchestration::tree::workspaces::VCS_FAULT_KIND.to_owned(),
             canonical_request: "malformed".to_owned(),
             request_digest: String::new(),
             fold: Some(FoldAnchor {

@@ -57,7 +57,7 @@ impl TerminalRegistry {
     pub(crate) fn retain_holds(
         &self,
         session: &str,
-        count: &plakous_hosted::host_service::AttachmentCount,
+        count: &crate::hosted::host_service::AttachmentCount,
     ) -> Result<(), String> {
         let mut state = self.lock();
         state.residents.insert(session.to_owned(), count.clone());

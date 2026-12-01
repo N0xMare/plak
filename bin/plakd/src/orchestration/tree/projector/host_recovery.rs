@@ -2,17 +2,17 @@ use super::{
     AttemptStatus, ChildTerminal, FeedTurnOutcome, NodeStatus, ProductAgentTree, RecoveryNeed,
     RecoveryResolution, TopologyError,
 };
-use crate::protocol::AttemptId;
+use crate::orchestration::protocol::AttemptId;
 
 pub(crate) const HOST_RECOVERY_KIND: &str = "host_recovery";
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
-pub(in crate::tree) struct HostRecovery {
-    pub(in crate::tree) attempt_id: AttemptId,
-    pub(in crate::tree) resolution: RecoveryResolution,
-    pub(in crate::tree) observed_at_ms: u64,
-    pub(in crate::tree) closed: bool,
-    pub(in crate::tree) submitted_retirement: bool,
+pub(in crate::orchestration::tree) struct HostRecovery {
+    pub(in crate::orchestration::tree) attempt_id: AttemptId,
+    pub(in crate::orchestration::tree) resolution: RecoveryResolution,
+    pub(in crate::orchestration::tree) observed_at_ms: u64,
+    pub(in crate::orchestration::tree) closed: bool,
+    pub(in crate::orchestration::tree) submitted_retirement: bool,
 }
 
 impl ProductAgentTree {

@@ -427,7 +427,7 @@ fn a_qualified_image_gen_row_binds_on_the_routes_with_an_image_port() -> TestRes
         );
         let binding = plan.image_gen().ok_or("no image binding")?;
         let slot = binding.slot().ok_or("no deferred slot")?;
-        let extensions = crate::tools::ProductToolExtensions::empty()
+        let extensions = crate::hosted::tools::ProductToolExtensions::empty()
             .with_plan(&plan)
             .map_err(|error| error.to_string())?;
         assert_eq!(
@@ -447,7 +447,7 @@ fn a_qualified_image_gen_row_binds_on_the_routes_with_an_image_port() -> TestRes
         );
     }
     assert!(
-        crate::tools::ProductToolExtensions::empty()
+        crate::hosted::tools::ProductToolExtensions::empty()
             .connect_image_gen(None)
             .is_ok()
     );
@@ -486,9 +486,9 @@ fn fetch_url_binds_on_every_route_and_registers_after_the_wrappers() -> TestResu
         assert_eq!(
             plan.tool_result_images(),
             !matches!(route, ToolRoute::Grok)
-                || crate::capabilities::supergrok_tool_result_images()
+                || crate::hosted::capabilities::supergrok_tool_result_images()
         );
-        let extensions = crate::tools::ProductToolExtensions::empty()
+        let extensions = crate::hosted::tools::ProductToolExtensions::empty()
             .with_plan(&plan)
             .map_err(|error| error.to_string())?;
         assert_eq!(
@@ -512,7 +512,7 @@ fn fetch_url_binds_on_every_route_and_registers_after_the_wrappers() -> TestResu
     )?
     .with_fetch_url_limits(limits);
     assert_eq!(plan.fetch_url_limits(), limits);
-    let extensions = crate::tools::ProductToolExtensions::empty()
+    let extensions = crate::hosted::tools::ProductToolExtensions::empty()
         .with_plan(&plan)
         .map_err(|error| error.to_string())?;
     assert_eq!(
@@ -544,7 +544,7 @@ fn tool_image_switch_narrows_only_the_subscription_route_and_rotates_binding() -
             let selection = TemplateToolSelection::parse(["fetch_url"])?;
             let plan = ToolPlan::new(&selection, []).with_tool_image_policy(route, switch);
             assert_eq!(plan.tool_result_images(), allowed);
-            let extensions = crate::tools::ProductToolExtensions::empty()
+            let extensions = crate::hosted::tools::ProductToolExtensions::empty()
                 .with_plan(&plan)
                 .map_err(|error| error.to_string())?;
             assert_eq!(extensions.tool_result_images(), allowed);
@@ -562,7 +562,7 @@ fn tool_image_switch_narrows_only_the_subscription_route_and_rotates_binding() -
             let empty = ToolPlan::new(&TemplateToolSelection::default(), [])
                 .with_tool_image_policy(route, switch);
             assert_eq!(
-                crate::tools::ProductToolExtensions::empty()
+                crate::hosted::tools::ProductToolExtensions::empty()
                     .with_plan(&empty)
                     .map_err(|error| error.to_string())?
                     .tool_result_images(),
@@ -623,7 +623,7 @@ fn a_qualified_row_with_a_port_binds_the_wrapper_pack() -> TestResult {
             PlannedTool::Optional(OptionalTool::WebFetch)
         ]
     );
-    let extensions = crate::tools::ProductToolExtensions::empty()
+    let extensions = crate::hosted::tools::ProductToolExtensions::empty()
         .with_plan(&plan)
         .map_err(|error| error.to_string())?;
     assert_eq!(
@@ -713,7 +713,7 @@ async fn a_qualified_anthropic_or_claude_row_binds_a_deferred_port_the_executor_
         (ToolRoute::Claude, "claude"),
     ] {
         let plan = bind_tool_plan_on(&selection, route, qualified, ImageGenRow::NotOffered, label)?;
-        let extensions = crate::tools::ProductToolExtensions::empty()
+        let extensions = crate::hosted::tools::ProductToolExtensions::empty()
             .with_plan(&plan)
             .map_err(|error| error.to_string())?;
         assert_eq!(
@@ -789,7 +789,7 @@ async fn a_qualified_openrouter_row_binds_web_search_only() -> TestResult {
         ImageGenRow::NotOffered,
         "openrouter",
     )?;
-    let extensions = crate::tools::ProductToolExtensions::empty()
+    let extensions = crate::hosted::tools::ProductToolExtensions::empty()
         .with_plan(&plan)
         .map_err(|error| error.to_string())?;
     assert_eq!(
@@ -864,7 +864,7 @@ async fn qualified_responses_rows_bind_deferred_ports_the_executors_connect() ->
     ] {
         let selection = TemplateToolSelection::parse(tools.iter().copied())?;
         let plan = bind_tool_plan_on(&selection, route, qualified, ImageGenRow::NotOffered, label)?;
-        let extensions = crate::tools::ProductToolExtensions::empty()
+        let extensions = crate::hosted::tools::ProductToolExtensions::empty()
             .with_plan(&plan)
             .map_err(|error| error.to_string())?;
         assert_eq!(
@@ -991,7 +991,7 @@ fn wrappers_and_mcp_tools_share_one_plan() -> TestResult {
     )?
     .with_mcp(
         &selection,
-        crate::mcp_binding::BoundMcpTools {
+        crate::hosted::mcp_binding::BoundMcpTools {
             names: vec![(server("fake")?, ToolName::new("mcp__fake__echo")?)],
             registrations: Vec::new(),
             notices: vec!["omitted".to_owned()],
@@ -1012,7 +1012,7 @@ fn wrappers_and_mcp_tools_share_one_plan() -> TestResult {
     );
     // A planned MCP tool without its registration refuses the append.
     assert!(
-        crate::tools::ProductToolExtensions::empty()
+        crate::hosted::tools::ProductToolExtensions::empty()
             .with_plan(&plan)
             .is_err()
     );
@@ -1021,7 +1021,7 @@ fn wrappers_and_mcp_tools_share_one_plan() -> TestResult {
 
 #[test]
 fn routes_map_from_every_native_provider_and_api_target() {
-    use crate::binding::ResolvedProtocol;
+    use crate::hosted::binding::ResolvedProtocol;
     assert_eq!(
         ToolRoute::native(NativeProvider::Codex),
         Some(ToolRoute::Codex)

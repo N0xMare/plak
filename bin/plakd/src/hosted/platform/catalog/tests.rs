@@ -3,8 +3,8 @@
 use std::os::unix::fs::PermissionsExt;
 
 use super::*;
-use crate::platform::ApiModelLists;
-use crate::platform::listing::{
+use crate::hosted::platform::ApiModelLists;
+use crate::hosted::platform::listing::{
     CachedRows, ListChoice, after_fetch, cache_path, cached_for_test, choose, read_cache,
     write_cache,
 };
@@ -41,7 +41,7 @@ fn unknown_id_is_refused_with_up_to_three_closest_listed_ids() {
         "{text}"
     );
     assert!(!text.contains("plakd models"), "{text}");
-    let refusal = crate::CliFailure::from(error);
+    let refusal = crate::hosted::CliFailure::from(error);
     assert!(
         matches!(refusal.advice(), Some(plakous_host_protocol::refusal::RefusalAdvice::UnknownModel {account, model, ..}) if account == "anthropic" && model == "claude-haiku-5.5")
     );
@@ -352,7 +352,8 @@ fn bundled_rows_keep_openai_and_xai_on_their_current_facts() {
     assert!(xai.admit("grok-4.7", Some(ReasoningEffort::Ultra)).is_err());
 }
 
-const OPENAI_FIXTURE: &str = include_str!("../../../tests/fixtures/openai_v1_models.json");
+const OPENAI_FIXTURE: &str =
+    include_str!("../../../../tests/hosted/fixtures/openai_v1_models.json");
 
 fn openai_listed() -> Vec<plakous::openai::OpenAiListedModel> {
     let page: serde_json::Value = serde_json::from_str(OPENAI_FIXTURE).unwrap();

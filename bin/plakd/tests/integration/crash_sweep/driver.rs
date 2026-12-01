@@ -785,7 +785,7 @@ fn cut_after_kill(
         let views = store.load_views(session).unwrap().unwrap();
         assert!(
             views.rows.values().any(|row| matches!(row,
-                plakous_hosted::sessions::TranscriptRow::Notice(notice)
+                plakd::store::sessions::TranscriptRow::Notice(notice)
                     if notice.text.contains("answer truncated at its")
             )),
             "recovered Length answer must retain its canonical warning"
@@ -1110,7 +1110,7 @@ fn reopened_summary_refuses_to_mask_unpaid_projection_debt() {
 
 #[test]
 fn reopened_summary_rejects_a_cursor_behind_the_runtime_tail() {
-    use plakous_hosted::sessions::projector::{SessionViews, ViewWrites};
+    use plakd::store::sessions::projector::{SessionViews, ViewWrites};
 
     let (seed, session) = setup("final_only");
     let paths = summary::paths(&seed);

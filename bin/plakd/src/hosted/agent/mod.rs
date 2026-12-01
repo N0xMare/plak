@@ -4,7 +4,7 @@
 //! Split by responsibility: `build` constructs and opens sessions,
 //! `children` runs a topology's child lifecycle, and `roots` holds the
 //! state one hosted session shares. Every name the rest of the host used
-//! from `crate::agent` is re-exported here.
+//! from `crate::hosted::agent` is re-exported here.
 
 mod binding_inspection;
 pub mod build;
@@ -26,11 +26,11 @@ pub mod roots;
 // The test modules below reach these through `use super::*`, as they did when
 // the module was one file.
 #[cfg(test)]
-use crate::binding::{CompositionSelection, ResolvedProtocol};
+use crate::hosted::binding::{CompositionSelection, ResolvedProtocol};
 #[cfg(test)]
-use crate::child_prompts::ChildAssignmentStartKind;
+use crate::hosted::child_prompts::ChildAssignmentStartKind;
 #[cfg(test)]
-use crate::tools::ProductToolExtensions;
+use crate::hosted::tools::ProductToolExtensions;
 #[cfg(test)]
 use plakous::agent::{
     AgentErrorKind, CapabilityRequirement, ContextSourceSelector, InstructionCompositionStrategy,
@@ -64,15 +64,15 @@ use std::sync::Arc;
 // Kept as unit modules so golden fixtures can exercise private constructors
 // without adding test-only helpers to the hosted public API.
 #[cfg(test)]
-#[path = "../../tests/common/rendered_prompts.rs"]
+#[path = "../../../tests/hosted/common/rendered_prompts.rs"]
 pub(crate) mod rendered_prompts; // test-only; `pub(crate)` so rendered_wire reuses the route matrix
 
 #[cfg(test)]
-#[path = "../../tests/common/rendered_wire.rs"]
+#[path = "../../../tests/hosted/common/rendered_wire.rs"]
 pub(crate) mod rendered_wire; // test-only; `pub(crate)` so Markdown goldens reuse the kernel body
 
 #[cfg(test)]
-#[path = "../../tests/common/rendered_lifecycle.rs"]
+#[path = "../../../tests/hosted/common/rendered_lifecycle.rs"]
 mod rendered_lifecycle;
 
 #[cfg(test)]
@@ -152,7 +152,7 @@ pub use roots::{
 
 // Test-only reach into the submodules' private items (`use super::*`).
 #[cfg(test)]
-use crate::agent_tree::turn_outcome::{
+use crate::hosted::agent_tree::turn_outcome::{
     RATE_LIMIT_BLOCK_THRESHOLD, TurnOutcome, TurnRefusal, classify_provider_refusal,
 };
 #[cfg(test)]

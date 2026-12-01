@@ -1,6 +1,6 @@
 //! Reopening and reattaching children after a restart.
 
-use crate::driver::reopen::classify_opened;
+use crate::hosted::driver::reopen::classify_opened;
 
 use super::{
     AgentSessionsError, AgentSessionsErrorKind, Arc, AttachedCodingSession, ChildBoundBind,
@@ -19,7 +19,7 @@ struct InflightChild {
     pub(super) turn_id: String,
 }
 
-fn inflight_children(tree: &crate::agent_tree::ProductAgentTree) -> Vec<InflightChild> {
+fn inflight_children(tree: &crate::hosted::agent_tree::ProductAgentTree) -> Vec<InflightChild> {
     tree.inflight_join_targets()
         .into_iter()
         .filter(|(agent_id, ..)| {
@@ -49,9 +49,9 @@ fn inflight_children(tree: &crate::agent_tree::ProductAgentTree) -> Vec<Inflight
 /// refuses stays owed, takes no new turn, and records the refusal as its
 /// fault. Each child is held for its own recovery; one another run holds is
 /// skipped.
-pub(in crate::agent) async fn recover_owed_children(
+pub(in crate::hosted::agent) async fn recover_owed_children(
     parent: &SpawnParent,
-    runtime: &Arc<crate::topology_runtime::ProductTopologyRuntime>,
+    runtime: &Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>,
 ) {
     let Ok((owed, bound)) = runtime.read(|tree| {
         let bound: std::collections::BTreeMap<String, InflightChild> = inflight_children(tree)
@@ -80,19 +80,19 @@ pub(in crate::agent) async fn recover_owed_children(
         .unwrap_or_default();
     let mut faults: Vec<(String, String)> = Vec::new();
     for agent_id in owed {
-        if !crate::agent::placement::ready(runtime.driver(), &agent_id) {
+        if !crate::hosted::agent::placement::ready(runtime.driver(), &agent_id) {
             continue;
         }
-        let _claim = match crate::agent::recovery::claim_child(runtime, &agent_id).await {
+        let _claim = match crate::hosted::agent::recovery::claim_child(runtime, &agent_id).await {
             Ok(claim) => claim,
-            Err(crate::agent::recovery::ChildOwner::Process) => {
+            Err(crate::hosted::agent::recovery::ChildOwner::Process) => {
                 // This process owns the child's turn already; nothing was lost.
                 settle_owed(runtime, &agent_id).await;
                 continue;
             }
             Err(
-                crate::agent::recovery::ChildOwner::Recovery
-                | crate::agent::recovery::ChildOwner::Closed,
+                crate::hosted::agent::recovery::ChildOwner::Recovery
+                | crate::hosted::agent::recovery::ChildOwner::Closed,
             ) => continue,
         };
         if let Some(child) = bound.get(&agent_id) {
@@ -160,7 +160,7 @@ pub(in crate::agent) async fn recover_owed_children(
 /// owner-lost mark, after cancelling a turn the open restored.
 async fn recover_bound_child(
     parent: &SpawnParent,
-    runtime: &crate::topology_runtime::ProductTopologyRuntime,
+    runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
     child: &InflightChild,
 ) -> Result<(), String> {
     if TurnId::from_str(&child.turn_id).is_err() {
@@ -190,7 +190,7 @@ async fn recover_bound_child(
         ChildReopen::Attached {
             session: attached, ..
         } => {
-            match crate::runtime::root_loss::child_fence(
+            match crate::hosted::runtime::root_loss::child_fence(
                 attached.sessions(),
                 attached.locator(),
                 &child.turn_id,
@@ -224,7 +224,7 @@ async fn recover_bound_child(
                         .state_roots()
                         .runtime_sessions()
                         .map_err(|error| error.to_string())?;
-                    crate::agent::ledger::project_feed(
+                    crate::hosted::agent::ledger::project_feed(
                         runtime,
                         &child.agent_id,
                         &sessions,
@@ -250,14 +250,14 @@ async fn recover_bound_child(
 
 /// The exact open settled a fenced turn rather than abandoning a lost
 /// process's turn. Apply the old terminal before any continuation mark.
-pub(in crate::agent) async fn settle_bound_fence(
-    runtime: &crate::topology_runtime::ProductTopologyRuntime,
+pub(in crate::hosted::agent) async fn settle_bound_fence(
+    runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
     id: &str,
     turn_id: &str,
     attached: AttachedCodingSession,
-    fence: crate::runtime::root_loss::RecoveryFence,
+    fence: crate::hosted::runtime::root_loss::RecoveryFence,
 ) -> Result<(), String> {
-    use crate::runtime::root_loss::RecoveryFence;
+    use crate::hosted::runtime::root_loss::RecoveryFence;
 
     let locator = attached.locator();
     let sessions = Arc::clone(&attached.sessions);
@@ -286,20 +286,22 @@ pub(in crate::agent) async fn settle_bound_fence(
         let turn = turn_id
             .parse::<TurnId>()
             .map_err(|error| error.to_string())?;
-        let evidence = crate::driver::reopen::wait_evidence(&sessions, locator, waits).await?;
+        let evidence =
+            crate::hosted::driver::reopen::wait_evidence(&sessions, locator, waits).await?;
         Ok((super::ChildTurnIdentity { attempt, turn }, evidence))
     }
     .await;
     let release = attached.release_opened_for_transfer().await;
     let (identity, evidence) = proof?;
     release.map_err(|error| error.to_string())?;
-    crate::agent::ledger::project_feed(runtime, id, &sessions, locator.session_id()).await?;
+    crate::hosted::agent::ledger::project_feed(runtime, id, &sessions, locator.session_id())
+        .await?;
     let completed = if fence == RecoveryFence::Other
         && !abandoned
         && runtime
             .read(|tree| {
                 tree.attempt(id).is_some_and(|attempt| {
-                    attempt.status == crate::agent_tree_protocol::AttemptStatus::Submitted
+                    attempt.status == crate::hosted::agent_tree_protocol::AttemptStatus::Submitted
                         && attempt.failure.is_none()
                 })
             })
@@ -326,7 +328,7 @@ pub(in crate::agent) async fn settle_bound_fence(
     if completed {
         settle_owed(runtime, id).await;
     } else {
-        crate::agent::recovery::settle_child_fence(runtime, id, identity, fence, evidence)
+        crate::hosted::agent::recovery::settle_child_fence(runtime, id, identity, fence, evidence)
             .await
             .map_err(|error| error.message)?;
     }
@@ -334,7 +336,10 @@ pub(in crate::agent) async fn settle_bound_fence(
 }
 
 /// The child's owed recovery ran and nothing was lost.
-async fn settle_owed(runtime: &crate::topology_runtime::ProductTopologyRuntime, agent_id: &str) {
+async fn settle_owed(
+    runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
+    agent_id: &str,
+) {
     let id = agent_id.to_owned();
     mutate_child(runtime.driver(), agent_id, move |tree| {
         tree.recovery_settled(&id);
@@ -350,7 +355,7 @@ async fn settle_owed(runtime: &crate::topology_runtime::ProductTopologyRuntime, 
 /// withdrawn and its mail returns to unread. The owed mark settles last,
 /// so no delivery sees the child before its lost turn is folded.
 async fn mark_owner_lost(
-    runtime: &crate::topology_runtime::ProductTopologyRuntime,
+    runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
     agent_id: &str,
     reopened: Option<AttachedCodingSession>,
 ) {
@@ -369,8 +374,8 @@ async fn mark_owner_lost(
 /// admitted before binding it) the restored turn is lost again: the mark is
 /// recorded anew on that turn, and the child's continuation is decided on it
 /// (spec 03 §14.1).
-pub(in crate::agent) async fn mark_restored_lost(
-    runtime: &crate::topology_runtime::ProductTopologyRuntime,
+pub(in crate::hosted::agent) async fn mark_restored_lost(
+    runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
     agent_id: &str,
     session: AttachedCodingSession,
     recovered: RecoveredTurnHandle,
@@ -379,7 +384,7 @@ pub(in crate::agent) async fn mark_restored_lost(
     // bounds the wait for its terminal by the host's cancel bound.
     let cause = restored_loss_cause(runtime, agent_id);
     let control = recovered.control();
-    let _ = crate::interrupt::settle_cancel(
+    let _ = crate::hosted::interrupt::settle_cancel(
         async {
             let abandoned = control.abandon(cause).await;
             if let Err(error) = &abandoned
@@ -414,8 +419,8 @@ fn warn_unreported_abandonment(
 
 /// Why a restored turn's previous owner let it go: a planned handoff
 /// interrupted it; any other loss is the process's.
-pub(in crate::agent) fn restored_loss_cause(
-    runtime: &crate::topology_runtime::ProductTopologyRuntime,
+pub(in crate::hosted::agent) fn restored_loss_cause(
+    runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
     agent_id: &str,
 ) -> plakous::agent::AbandonmentCause {
     if runtime
@@ -429,7 +434,7 @@ pub(in crate::agent) fn restored_loss_cause(
 }
 
 async fn mark_and_project(
-    runtime: &crate::topology_runtime::ProductTopologyRuntime,
+    runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
     agent_id: &str,
     reopened: Option<AttachedCodingSession>,
     restored: Option<String>,
@@ -444,7 +449,7 @@ async fn mark_and_project(
             // marked again on that turn.
             if let Some(turn) = restored.as_deref()
                 && tree.node(&id).is_ok_and(|node| {
-                    node.status == crate::agent_tree_protocol::NodeStatus::Interrupted
+                    node.status == crate::hosted::agent_tree_protocol::NodeStatus::Interrupted
                 })
             {
                 tree.mark_restored_turn_lost(&id, turn);
@@ -462,7 +467,7 @@ async fn mark_and_project(
     let session_id = session.locator().session_id();
     let _ = session.release_opened().await;
     if let Err(error) =
-        crate::agent::ledger::project_feed(runtime, agent_id, &sessions, session_id).await
+        crate::hosted::agent::ledger::project_feed(runtime, agent_id, &sessions, session_id).await
     {
         record_mark_fault(
             &driver,
@@ -487,7 +492,7 @@ async fn mark_and_project(
         let writer = driver.clone();
         move |tree| {
             let stale = tree.node(&id).is_ok_and(|node| {
-                node.status == crate::agent_tree_protocol::NodeStatus::Interrupted
+                node.status == crate::hosted::agent_tree_protocol::NodeStatus::Interrupted
             }) && tree
                 .attempt(&id)
                 .is_some_and(|attempt| !attempt.status.is_stopped() && attempt.turn_id.is_some());
@@ -500,10 +505,10 @@ async fn mark_and_project(
 }
 
 async fn withdraw_unadmitted(
-    driver: &crate::agent_tree_tools::TreeDriver,
+    driver: &crate::hosted::agent_tree_tools::TreeDriver,
     agent_id: &str,
 ) -> Result<(), String> {
-    let commands = crate::agent::ledger::prepared_commands(driver, agent_id)?;
+    let commands = crate::hosted::agent::ledger::prepared_commands(driver, agent_id)?;
     // A pending continuation keeps its command to retry under the same id.
     let kept = driver
         .read(|tree| {
@@ -528,7 +533,7 @@ async fn withdraw_unadmitted(
 
 /// What an owner-lost mark could not finish, as the child's fault reason.
 async fn record_mark_fault(
-    driver: &crate::agent_tree_tools::TreeDriver,
+    driver: &crate::hosted::agent_tree_tools::TreeDriver,
     agent_id: &str,
     reason: String,
 ) {
@@ -545,11 +550,11 @@ async fn record_mark_fault(
 
 /// How long a child reopen waits for a lease its lost parent still held: one
 /// lease period plus slack, since the dead holder renews for at most that long.
-pub(in crate::agent) const CHILD_LEASE_WAIT: Duration = Duration::from_secs(35);
+pub(in crate::hosted::agent) const CHILD_LEASE_WAIT: Duration = Duration::from_secs(35);
 
-pub(in crate::agent) const CHILD_LEASE_POLL: Duration = Duration::from_secs(2);
+pub(in crate::hosted::agent) const CHILD_LEASE_POLL: Duration = Duration::from_secs(2);
 
-pub(in crate::agent) enum ChildReopen {
+pub(in crate::hosted::agent) enum ChildReopen {
     Attached {
         session: Box<AttachedCodingSession>,
         recovered: Option<RecoveredTurnHandle>,
@@ -559,25 +564,25 @@ pub(in crate::agent) enum ChildReopen {
 
 /// How one child reopen behaves around the parts a caller may not want.
 #[derive(Clone, Copy, Debug)]
-pub(in crate::agent) struct ChildReopenMode {
+pub(in crate::hosted::agent) struct ChildReopenMode {
     /// How long to wait out a lease another owner still holds before
     /// refusing with [`ChildReopenErrorKind::LeaseHeld`].
-    pub(in crate::agent) lease_wait: Duration,
+    pub(in crate::hosted::agent) lease_wait: Duration,
     /// A recovery reopen records nothing on the node but a moved session
     /// locator: no abandoned-turn fact (its settlement carries that), and no
     /// retirement failure when the result reconciliation refuses.
-    pub(in crate::agent) recovery: bool,
+    pub(in crate::hosted::agent) recovery: bool,
     /// Whether the reopen projects the feed the open left before it
     /// returns. A custody take's `recover_node` projects it itself, after its
     /// owner-lost mark: a lost turn's terminal folded before the mark would
     /// interrupt the child with no cause, and so with no continuation.
-    pub(in crate::agent) project: bool,
+    pub(in crate::hosted::agent) project: bool,
 }
 
 impl ChildReopenMode {
     /// A reopen by the process that owns the child: waits out a lease the
     /// lost owner still held and records what it finds on the node.
-    pub(in crate::agent) const OWNER: Self = Self {
+    pub(in crate::hosted::agent) const OWNER: Self = Self {
         lease_wait: CHILD_LEASE_WAIT,
         recovery: false,
         project: true,
@@ -586,7 +591,7 @@ impl ChildReopenMode {
     /// A custody take's reopen of a child it owes `recover_node`, and a loss
     /// continuation's: as [`Self::OWNER`], with the feed left for the mark
     /// (or the caller) to project.
-    pub(in crate::agent) const TAKE: Self = Self {
+    pub(in crate::hosted::agent) const TAKE: Self = Self {
         project: false,
         ..Self::OWNER
     };
@@ -594,7 +599,7 @@ impl ChildReopenMode {
 
 /// Why a child reopen refused, typed so callers map it without reading text.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::agent) enum ChildReopenErrorKind {
+pub(in crate::hosted::agent) enum ChildReopenErrorKind {
     /// Another owner still holds the child session's lease.
     LeaseHeld {
         /// When the store said the lease expires, if it did.
@@ -617,7 +622,7 @@ impl ChildReopenErrorKind {
     /// accepted-create lookup finds no session, proves the spawn never
     /// produced a session. Storage and a held lease do not: both are
     /// transient, and the create stays retryable work.
-    pub(in crate::agent) const fn settles_never_created(&self) -> bool {
+    pub(in crate::hosted::agent) const fn settles_never_created(&self) -> bool {
         matches!(
             self,
             Self::SessionMissing | Self::SessionUnavailable | Self::Incompatible
@@ -641,15 +646,15 @@ impl ChildReopenErrorKind {
 }
 
 #[derive(Clone, Debug)]
-pub(in crate::agent) struct ChildReopenError {
-    pub(in crate::agent) kind: ChildReopenErrorKind,
-    pub(in crate::agent) message: String,
-    pub(in crate::agent) advice: Option<Box<plakous_host_protocol::refusal::RefusalAdvice>>,
-    pub(in crate::agent) remedy: Option<plakous_host_protocol::notice_remedy::NoticeRemedy>,
+pub(in crate::hosted::agent) struct ChildReopenError {
+    pub(in crate::hosted::agent) kind: ChildReopenErrorKind,
+    pub(in crate::hosted::agent) message: String,
+    pub(in crate::hosted::agent) advice: Option<Box<plakous_host_protocol::refusal::RefusalAdvice>>,
+    pub(in crate::hosted::agent) remedy: Option<plakous_host_protocol::notice_remedy::NoticeRemedy>,
 }
 
 impl ChildReopenError {
-    pub(in crate::agent) fn unavailable(message: impl Into<String>) -> Self {
+    pub(in crate::hosted::agent) fn unavailable(message: impl Into<String>) -> Self {
         Self {
             kind: ChildReopenErrorKind::SessionUnavailable,
             message: message.into(),
@@ -658,12 +663,15 @@ impl ChildReopenError {
         }
     }
 
-    pub(in crate::agent) fn from_sessions(prefix: &str, error: &AgentSessionsError) -> Self {
+    pub(in crate::hosted::agent) fn from_sessions(
+        prefix: &str,
+        error: &AgentSessionsError,
+    ) -> Self {
         Self {
             kind: ChildReopenErrorKind::of(error),
             message: format_session_reopen_error(prefix, error),
-            advice: crate::error::incompatible_session_advice(error).map(Box::new),
-            remedy: crate::storage_pressure::sessions_remedy(error),
+            advice: crate::hosted::error::incompatible_session_advice(error).map(Box::new),
+            remedy: crate::hosted::storage_pressure::sessions_remedy(error),
         }
     }
 }
@@ -680,7 +688,7 @@ impl From<ChildReopenError> for String {
     }
 }
 
-impl From<ChildReopenError> for crate::agent_tree_tools::MailDeliveryFailure {
+impl From<ChildReopenError> for crate::hosted::agent_tree_tools::MailDeliveryFailure {
     fn from(error: ChildReopenError) -> Self {
         let mut failure = plakous_host_protocol::status::HostFailure::from(error.message);
         failure.advice = error.advice;
@@ -693,7 +701,7 @@ impl From<ChildReopenError> for crate::agent_tree_tools::MailDeliveryFailure {
     clippy::needless_pass_by_value,
     reason = "error adapters consume the failing operation error, matching Result::map_err ownership"
 )]
-fn child_reopen_from_binding(failure: crate::CliFailure) -> ChildReopenError {
+fn child_reopen_from_binding(failure: crate::hosted::CliFailure) -> ChildReopenError {
     ChildReopenError {
         kind: ChildReopenErrorKind::SessionUnavailable,
         message: failure.message().to_owned(),
@@ -706,7 +714,9 @@ fn child_reopen_from_binding(failure: crate::CliFailure) -> ChildReopenError {
     clippy::needless_pass_by_value,
     reason = "error adapters consume the failing operation error, matching Result::map_err ownership"
 )]
-fn child_reopen_from_open(error: crate::agent::CodingSessionOpenFailure) -> ChildReopenError {
+fn child_reopen_from_open(
+    error: crate::hosted::agent::CodingSessionOpenFailure,
+) -> ChildReopenError {
     ChildReopenError {
         kind: ChildReopenErrorKind::Incompatible,
         message: error.failure.message().to_owned(),
@@ -715,10 +725,10 @@ fn child_reopen_from_open(error: crate::agent::CodingSessionOpenFailure) -> Chil
     }
 }
 
-pub(in crate::agent) const SESSION_LEASE_HOLD_HINT: &str =
+pub(in crate::hosted::agent) const SESSION_LEASE_HOLD_HINT: &str =
     "session lease is still held; retry after 30s. This is not RecoveryRequired.";
 
-pub(in crate::agent) fn format_session_reopen_error(
+pub(in crate::hosted::agent) fn format_session_reopen_error(
     prefix: &str,
     error: &AgentSessionsError,
 ) -> String {
@@ -729,7 +739,7 @@ pub(in crate::agent) fn format_session_reopen_error(
         }
         kind => format!("{prefix} ({kind:?}): {error}"),
     };
-    crate::error::collapse_repeated_causes(&message)
+    crate::hosted::error::collapse_repeated_causes(&message)
 }
 
 /// The one refusal every surface prints for a session another build wrote.
@@ -769,7 +779,7 @@ async fn recover_reattach_effect_evidence(
     let Some((executor, evidence, outcome)) = product_owned_child_effect_evidence(report) else {
         return Err("no executor-owned effect evidence; RecoveryRequired".into());
     };
-    let generation = crate::topology_runtime::lookup(spawn_parent_tree_id(parent))
+    let generation = crate::hosted::topology_runtime::lookup(spawn_parent_tree_id(parent))
         .and_then(|runtime| runtime.read(|tree| tree.host_generation).ok())
         .unwrap_or(1);
     let operation_id =
@@ -792,7 +802,7 @@ async fn recover_reattach_effect_evidence(
         .map_err(|error| error.to_string())
 }
 
-pub(in crate::agent) async fn reopen_spawned_child(
+pub(in crate::hosted::agent) async fn reopen_spawned_child(
     parent: &SpawnParent,
     agent_id: &str,
     path: &str,
@@ -820,7 +830,7 @@ async fn reopen_spawned_child_at_head(
     mode: ChildReopenMode,
 ) -> Result<ChildReopen, ChildReopenError> {
     let tree_id = spawn_parent_tree_id(parent).to_owned();
-    let topology = crate::topology_runtime::lookup(&tree_id).ok_or_else(|| {
+    let topology = crate::hosted::topology_runtime::lookup(&tree_id).ok_or_else(|| {
         ChildReopenError::unavailable("topology hub is not attached; cannot reopen child")
     })?;
     let bind = topology
@@ -859,7 +869,7 @@ async fn reopen_spawned_child_at_head(
     } else {
         plakous::agent::AbandonmentCause::ProcessLost
     };
-    let mut retry = crate::driver::reopen::ExactRetry::with_lease_wait(mode.lease_wait);
+    let mut retry = crate::hosted::driver::reopen::ExactRetry::with_lease_wait(mode.lease_wait);
     let opened = loop {
         // Read before the child's configuration is compiled, and re-read on the
         // second attempt because adoption moved the locator. A reopened child
@@ -873,7 +883,7 @@ async fn reopen_spawned_child_at_head(
                 // The head moved past the recorded locator, typically because
                 // the lost turn advanced it. Adopt it exactly as a stale open does.
                 Err(error)
-                    if let Some(current) = crate::driver::reopen::stale_head(&error)
+                    if let Some(current) = crate::hosted::driver::reopen::stale_head(&error)
                         && retry.adopt() =>
                 {
                     locator = current;
@@ -953,7 +963,7 @@ async fn reopen_spawned_child_at_head(
             }
             Ok(outcome) => break outcome,
             Err(error)
-                if let Some(current) = crate::driver::reopen::stale_head(&error)
+                if let Some(current) = crate::hosted::driver::reopen::stale_head(&error)
                     && retry.adopt() =>
             {
                 locator = current;
@@ -1002,29 +1012,29 @@ async fn reopen_spawned_child_at_head(
 
 /// Settles a reopened child's command intents from its feed's
 /// `CommandAccepted` and `CommandRejected` facts through the tree projector.
-pub(in crate::agent) async fn reconcile_reopened_results(
-    runtime: &crate::topology_runtime::ProductTopologyRuntime,
+pub(in crate::hosted::agent) async fn reconcile_reopened_results(
+    runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
     agent_id: &str,
     session: &AttachedCodingSession,
 ) -> Result<(), String> {
     // Only unresolved command intents need their facts here; with none, the
     // reopen's own feed pass (recovery's release, the wake's preparation)
     // applies the feed with the terminal reads it needs.
-    if crate::agent::ledger::prepared_commands(runtime.driver(), agent_id)?.is_empty() {
+    if crate::hosted::agent::ledger::prepared_commands(runtime.driver(), agent_id)?.is_empty() {
         return Ok(());
     }
-    crate::agent::ledger::project_child_feed(runtime, agent_id, session)
+    crate::hosted::agent::ledger::project_child_feed(runtime, agent_id, session)
         .await
         .map(|_| ())
 }
 
 pub(super) async fn reconcile_reopened_child_results(
-    runtime: &crate::topology_runtime::ProductTopologyRuntime,
+    runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
     agent_id: &str,
     reopened: ChildReopen,
     mode: ChildReopenMode,
 ) -> Result<ChildReopen, String> {
-    use crate::topology_runtime::LiveChildHandle as _;
+    use crate::hosted::topology_runtime::LiveChildHandle as _;
     let ChildReopen::Attached { session, recovered } = reopened else {
         return Ok(reopened);
     };
@@ -1042,15 +1052,19 @@ pub(super) async fn reconcile_reopened_child_results(
             let cursor = runtime
                 .read(|tree| tree.feed_read_cursor(&session.locator().session_id().to_string()))
                 .map_err(|error| error.message)?;
-            let feed = crate::agent::read_tree_feed(
+            let feed = crate::hosted::agent::read_tree_feed(
                 &session.sessions,
                 session.locator().session_id(),
                 cursor,
             )
             .await?;
-            crate::agent::feed_projection::retry_tree_feed(&session.sessions, feed, |feed| {
-                crate::agent::feed_projection::apply_on_runtime(runtime, feed, agent_id)
-            })
+            crate::hosted::agent::feed_projection::retry_tree_feed(
+                &session.sessions,
+                feed,
+                |feed| {
+                    crate::hosted::agent::feed_projection::apply_on_runtime(runtime, feed, agent_id)
+                },
+            )
             .await
             .map_err(|error| error.message)?;
         }
@@ -1061,7 +1075,7 @@ pub(super) async fn reconcile_reopened_child_results(
         let sessions = Arc::clone(&session.sessions);
         let session_id = session.locator().session_id();
         let release = if let Some(recovered) = recovered {
-            Box::new(crate::agent::live::ChildActorHandle::new(
+            Box::new(crate::hosted::agent::live::ChildActorHandle::new(
                 &runtime.driver().release_owners(),
                 *session,
                 recovered.turn_id(),
@@ -1089,7 +1103,8 @@ pub(super) async fn reconcile_reopened_child_results(
         if mode.recovery {
             return Err(error);
         }
-        crate::agent::ledger::project_feed(runtime, agent_id, &sessions, session_id).await?;
+        crate::hosted::agent::ledger::project_feed(runtime, agent_id, &sessions, session_id)
+            .await?;
         record_reopen_failure(runtime, agent_id, expected_attempt.as_ref(), &error).await?;
         return Err(error);
     }
@@ -1097,9 +1112,9 @@ pub(super) async fn reconcile_reopened_child_results(
 }
 
 pub(super) async fn record_reopen_failure(
-    runtime: &crate::topology_runtime::ProductTopologyRuntime,
+    runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
     agent_id: &str,
-    expected: Option<&crate::agent_tree_protocol::AttemptId>,
+    expected: Option<&crate::hosted::agent_tree_protocol::AttemptId>,
     error: &str,
 ) -> Result<(), String> {
     let (id, expected, error) = (agent_id.to_owned(), expected.cloned(), error.to_owned());
@@ -1114,28 +1129,28 @@ pub(super) async fn record_reopen_failure(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::test_kit::BlockOn as _;
+    use crate::hosted::runtime::test_kit::BlockOn as _;
 
     /// A child running when its host let go: handed off with `handoff`,
     /// otherwise lost with it.
     fn released_child_tree(
         id: &str,
         handoff: bool,
-    ) -> (crate::agent_tree::ProductAgentTree, String) {
+    ) -> (crate::hosted::agent_tree::ProductAgentTree, String) {
         let dir = std::env::temp_dir();
-        let mut tree = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+        let mut tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
             id,
             "root",
             "owner",
             dir,
             "selected-tuple",
-            crate::agent_tree_protocol::WriterMode::SingleLease,
+            crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
         )
         .unwrap();
         let child = tree
             .spawn_agent(
                 "root",
-                &crate::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
                 None,
             )
             .unwrap()
@@ -1163,12 +1178,12 @@ mod tests {
         ] {
             let id = uuid::Uuid::new_v4().to_string();
             let (tree, child) = released_child_tree(&id, handoff);
-            let runtime = crate::topology_runtime::insert_root(id.clone(), tree, None)
+            let runtime = crate::hosted::topology_runtime::insert_root(id.clone(), tree, None)
                 .block()
                 .unwrap();
             assert_eq!(restored_loss_cause(&runtime, &child), expected);
             drop(runtime);
-            crate::topology_runtime::force_release(&id).block();
+            crate::hosted::topology_runtime::force_release(&id).block();
         }
     }
 
@@ -1182,8 +1197,9 @@ mod tests {
             advice: Some(Box::new(RefusalAdvice::CheckStorage)),
             remedy: Some(NoticeRemedy::Rebind {}),
         };
-        let failure = crate::agent_tree_tools::MailDeliveryFailure::from(error);
-        let crate::agent_tree_tools::MailDeliveryFailure::RecoveryRequired(host) = failure else {
+        let failure = crate::hosted::agent_tree_tools::MailDeliveryFailure::from(error);
+        let crate::hosted::agent_tree_tools::MailDeliveryFailure::RecoveryRequired(host) = failure
+        else {
             panic!("a reopen failure is recovery-required");
         };
         assert_eq!(host.advice.as_deref(), Some(&RefusalAdvice::CheckStorage));
@@ -1195,18 +1211,19 @@ mod tests {
     fn binding_and_open_failures_keep_advice_and_remedy_on_mail_delivery() {
         use plakous_host_protocol::notice_remedy::NoticeRemedy;
         use plakous_host_protocol::refusal::RefusalAdvice;
-        let failure = crate::CliFailure::new("child recorded runtime is unavailable")
+        let failure = crate::hosted::CliFailure::new("child recorded runtime is unavailable")
             .with_advice(RefusalAdvice::CheckStorage)
             .with_remedy(NoticeRemedy::FreeDiskSpace {});
         let reopened = child_reopen_from_binding(failure);
-        let opened = child_reopen_from_open(crate::agent::CodingSessionOpenFailure::from(
-            crate::CliFailure::new("child session projection is incompatible")
+        let opened = child_reopen_from_open(crate::hosted::agent::CodingSessionOpenFailure::from(
+            crate::hosted::CliFailure::new("child session projection is incompatible")
                 .with_advice(RefusalAdvice::CheckStorage)
                 .with_remedy(NoticeRemedy::FreeDiskSpace {}),
         ));
         for error in [reopened, opened] {
-            let delivered = crate::agent_tree_tools::MailDeliveryFailure::from(error);
-            let crate::agent_tree_tools::MailDeliveryFailure::RecoveryRequired(host) = delivered
+            let delivered = crate::hosted::agent_tree_tools::MailDeliveryFailure::from(error);
+            let crate::hosted::agent_tree_tools::MailDeliveryFailure::RecoveryRequired(host) =
+                delivered
             else {
                 panic!("a reopen failure is recovery-required");
             };

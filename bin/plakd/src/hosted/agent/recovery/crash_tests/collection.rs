@@ -37,7 +37,7 @@ async fn seed(root: &Path) -> (String, SessionLocator, SessionLocator) {
             let turn_token = tree.attempt(&child).unwrap().turn_token;
             tree.submit_result(
                 &child,
-                &crate::agent_tree_protocol::SubmitResultRequest {
+                &crate::hosted::agent_tree_protocol::SubmitResultRequest {
                     turn_token,
                     output_json: r#"{"ok":true}"#.to_owned(),
                 },
@@ -74,14 +74,14 @@ async fn seed(root: &Path) -> (String, SessionLocator, SessionLocator) {
         .record_child_archive_receipt(
             &fixture.tree_id,
             &child,
-            &crate::agent_tree::ChildArchiveReceipt {
+            &crate::hosted::agent_tree::ChildArchiveReceipt {
                 id: ARCHIVE_ID.to_owned(),
                 sha256: artifact_digest(),
             },
             |_| Ok(revision),
         )
         .unwrap();
-    crate::topology_runtime::force_release(&fixture.tree_id).await;
+    crate::hosted::topology_runtime::force_release(&fixture.tree_id).await;
     (child, parent_locator, child_locator)
 }
 
@@ -90,7 +90,7 @@ fn owner(root: &Path, cut: Option<&str>) -> std::process::Child {
     command
         .args([
             "--exact",
-            "agent::recovery::crash_tests::collection::collector_process",
+            "hosted::agent::recovery::crash_tests::collection::collector_process",
             "--ignored",
             "--nocapture",
         ])
@@ -121,7 +121,7 @@ fn collector_process() {
             .await
             .unwrap();
         sessions.reclaim().await.unwrap();
-        crate::topology_runtime::force_release(&fixture.tree_id).await;
+        crate::hosted::topology_runtime::force_release(&fixture.tree_id).await;
     });
 }
 
@@ -229,7 +229,7 @@ fn child_retirement_defers_on_an_older_archive_receipt_for_the_same_head() {
             .runtime
             .read(|tree| assert!(!tree.retired_children().contains_key(&child)))
             .unwrap();
-        crate::topology_runtime::force_release(&fixture.tree_id).await;
+        crate::hosted::topology_runtime::force_release(&fixture.tree_id).await;
     });
 }
 
@@ -248,7 +248,7 @@ async fn assert_recovery(
             assert_eq!(tree.retired_children().contains_key(child), cut > 0);
             assert_eq!(
                 tree.pending_result_mail("root"),
-                [] as [crate::agent_tree::MailRecord; 0]
+                [] as [crate::hosted::agent_tree::MailRecord; 0]
             );
         })
         .unwrap();
@@ -307,7 +307,7 @@ async fn assert_recovery(
             assert_eq!(archive.sha256, artifact_digest());
             assert_eq!(
                 tree.pending_result_mail("root"),
-                [] as [crate::agent_tree::MailRecord; 0]
+                [] as [crate::hosted::agent_tree::MailRecord; 0]
             );
         })
         .unwrap();
@@ -321,5 +321,5 @@ async fn assert_recovery(
     };
     session.release().await.unwrap();
     assert!(sessions.head_is_quiescent(removed).await.is_err());
-    crate::topology_runtime::force_release(&fixture.tree_id).await;
+    crate::hosted::topology_runtime::force_release(&fixture.tree_id).await;
 }

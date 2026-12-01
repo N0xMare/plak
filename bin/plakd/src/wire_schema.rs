@@ -5,8 +5,8 @@
 
 use std::io::Write;
 
+use crate::hosted::error::{CliFailure, CliResult, ProcessOutcome};
 use plakd_wire_types::v13::schema;
-use plakous_hosted::error::{CliFailure, CliResult, ProcessOutcome};
 use serde_json::Value;
 
 /// The schema document: `client_frame` and `host_frame` reference their

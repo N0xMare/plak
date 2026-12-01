@@ -24,9 +24,9 @@ use plakous_host_protocol::{IntentSender, ObservationReceiver, ProtocolExtension
 
 use super::super::{AttachmentCount, ResidencyHold};
 use super::{ObservationFilter, WireSession};
-use crate::error::{CliFailure, CliResult};
-use crate::runtime::HostWorkerHandle;
-use crate::test_support_runner::{HostCut, cut};
+use crate::hosted::error::{CliFailure, CliResult};
+use crate::hosted::runtime::HostWorkerHandle;
+use crate::hosted::test_support_runner::{HostCut, cut};
 
 mod lifecycle;
 

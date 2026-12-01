@@ -1,5 +1,5 @@
-use plakous_recursive_subagents::protocol::AttemptId;
-use plakous_recursive_subagents::tree::{ChildArchiveReceipt, ProductAgentTree, TreeStoreError};
+use crate::orchestration::protocol::AttemptId;
+use crate::orchestration::tree::{ChildArchiveReceipt, ProductAgentTree, TreeStoreError};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
 use super::{SqliteTreeStore, commit, load_agent_tree, sqlite_unavailable};
@@ -12,7 +12,8 @@ pub(super) fn read(
     head: &str,
     revision: u64,
 ) -> Result<Option<ChildArchiveReceipt>, TreeStoreError> {
-    let revision = crate::to_i64(revision).map_err(TreeStoreError::corrupt)?;
+    let revision =
+        crate::orchestration::store::to_i64(revision).map_err(TreeStoreError::corrupt)?;
     let receipt = db
         .query_row(
             "SELECT receipt_id,sha256 FROM agent_child_archive_receipts
@@ -64,7 +65,8 @@ impl SqliteTreeStore {
                     "child has no exact trace identity",
                 ));
             };
-            let stored_revision = crate::to_i64(revision).map_err(TreeStoreError::corrupt)?;
+            let stored_revision =
+                crate::orchestration::store::to_i64(revision).map_err(TreeStoreError::corrupt)?;
             let inserted = tx
                 .execute(
                     "INSERT INTO agent_child_archive_receipts

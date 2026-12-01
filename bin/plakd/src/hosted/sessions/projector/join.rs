@@ -77,8 +77,8 @@ pub fn workflow_withdrawals(
                 notice_id: format!("withdrawn-workflow:{id}"),
                 anchor,
                 ordinal,
-                row: crate::sessions::TranscriptRow::info(
-                    crate::sessions::NoticeScope::Recovery,
+                row: crate::hosted::sessions::TranscriptRow::info(
+                    crate::hosted::sessions::NoticeScope::Recovery,
                     request.withdrawal_note(),
                 )
                 .with_remedy(request.withdrawal_remedy()),
@@ -94,17 +94,18 @@ pub fn workflow_withdrawals(
 #[must_use]
 pub fn new_session_completion(
     request: &super::WorkflowRequest,
-    target: &crate::sessions::SessionRecord,
+    target: &crate::hosted::sessions::SessionRecord,
     views: &super::SessionViewState,
 ) -> Option<super::WorkflowCompletion> {
-    if request.kind != crate::sessions::SessionWorkflowKind::New
+    if request.kind != crate::hosted::sessions::SessionWorkflowKind::New
         || target.id != request.successor_product_id()
         || target.source_workflow_operation_id.as_deref() != Some(&request.operation_id)
         || views.created_operation_id.as_deref() != Some(&target.create_operation_id)
     {
         return None;
     }
-    let create = crate::sessions::new_session_create_operation_id(&request.operation_id).ok()?;
+    let create =
+        crate::hosted::sessions::new_session_create_operation_id(&request.operation_id).ok()?;
     if target.create_operation_id != create {
         return None;
     }

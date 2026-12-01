@@ -13,7 +13,7 @@ use super::{
     AttemptFailure, AttemptId, AttemptStatus, NodeStatus, ProductAgentTree, TURN_ABANDONED,
     TopologyError, TopologyErrorCode, bounded_text, now_unix_millis,
 };
-use crate::protocol::AttemptScopedRequest;
+use crate::orchestration::protocol::AttemptScopedRequest;
 
 /// Failure kind of an attempt whose recovery reopen found the session's head
 /// quiescent: nothing was abandoned because nothing was left running, but the

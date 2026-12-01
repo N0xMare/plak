@@ -36,7 +36,7 @@ fn a_view_writer_outside_the_common_entry_is_rejected_even_beside_an_active_pass
     let id = config.session.id.clone();
     run_prompts(config, &["seed"]);
     let views = caught_up(root.path(), &store, &id);
-    let writes = crate::sessions::projector::ViewWrites::between(&views, &views);
+    let writes = crate::hosted::sessions::projector::ViewWrites::between(&views, &views);
     super::super::probe::track(&id);
     let entry = super::super::probe::enter(&id);
     let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

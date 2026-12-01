@@ -4,23 +4,23 @@
 #![allow(clippy::unwrap_used, reason = "unit tests")]
 
 use super::{HostStep, RootActor};
-use crate::runtime::Sender;
-use crate::runtime::test_kit::TestExtension;
-use crate::runtime::test_support::fresh_injected_attached_host;
-use crate::sessions::{ToolItem, TranscriptRow};
-use crate::surface_protocol::{HostEvent, UserAction, UserActionSender};
+use crate::hosted::runtime::Sender;
+use crate::hosted::runtime::test_kit::TestExtension;
+use crate::hosted::runtime::test_support::fresh_injected_attached_host;
+use crate::hosted::sessions::{ToolItem, TranscriptRow};
+use crate::hosted::surface_protocol::{HostEvent, UserAction, UserActionSender};
 use plakous_host_protocol::views::transcript::TranscriptState;
 
 /// A tree result row, as `tree.rs` records it. A carried session's successor
 /// tree numbers its mail from the start again, so its result rows can name a
 /// call id an imported row already uses.
-pub(in crate::runtime) fn child_result(subject: &str) -> TranscriptRow {
+pub(in crate::hosted::runtime) fn child_result(subject: &str) -> TranscriptRow {
     TranscriptRow::Tool(ToolItem {
         wire_operation: None,
         call_id: "child-result:m1".into(),
         name: "child_result".into(),
         exposed_name: None,
-        kind: crate::activity::tool_activity_kind("child_result"),
+        kind: crate::hosted::activity::tool_activity_kind("child_result"),
         state: "done".into(),
         subject: Some(subject.into()),
         detail: None,
@@ -32,7 +32,7 @@ pub(in crate::runtime) fn child_result(subject: &str) -> TranscriptRow {
     })
 }
 
-pub(in crate::runtime) fn results(folded: &TranscriptState) -> Vec<TranscriptRow> {
+pub(in crate::hosted::runtime) fn results(folded: &TranscriptState) -> Vec<TranscriptRow> {
     folded
         .items()
         .values()
@@ -41,14 +41,17 @@ pub(in crate::runtime) fn results(folded: &TranscriptState) -> Vec<TranscriptRow
         .collect()
 }
 
-pub(in crate::runtime) fn is_repair(row: &TranscriptRow) -> bool {
+pub(in crate::hosted::runtime) fn is_repair(row: &TranscriptRow) -> bool {
     row.text()
         .is_some_and(|text| text.contains("invalid transcript presentation"))
 }
 
 /// Applies every presentation the host sent, as a face does, refusing any
 /// invalid one and any repair notice.
-pub(in crate::runtime) fn fold(seen: Vec<HostEvent<TestExtension>>, folded: &mut TranscriptState) {
+pub(in crate::hosted::runtime) fn fold(
+    seen: Vec<HostEvent<TestExtension>>,
+    folded: &mut TranscriptState,
+) {
     for event in seen {
         match event {
             HostEvent::PresentationSnapshot(snapshot) => folded.replace(snapshot).unwrap(),
@@ -99,7 +102,7 @@ fn commit_result(
 ) {
     let role = &mut host.role;
     assert!(
-        crate::runtime::tree::publish_notice_once(
+        crate::hosted::runtime::tree::publish_notice_once(
             &*role.config.store,
             &role.config.home,
             &mut role.config.session,
@@ -116,8 +119,9 @@ fn commit_result(
 fn a_tree_result_reusing_a_committed_call_id_publishes_both_rows_in_key_order() {
     let root = tempfile::tempdir().unwrap();
     let (config, _) = fresh_injected_attached_host(root.path());
-    let (action_tx, actions) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (wire, events) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (action_tx, actions) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (wire, events) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut host = RootActor::open_blocking(config, &actions, Sender::over(wire), None).unwrap();
     let mut folded = TranscriptState::default();
     let mut notice_ids = std::collections::HashSet::new();
@@ -150,7 +154,8 @@ fn a_tree_result_reusing_a_committed_call_id_publishes_both_rows_in_key_order() 
     run_turn(&mut host, &action_tx, "the next turn");
     fold(events.try_iter().collect(), &mut folded);
 
-    let expected = crate::runtime::logging::project_session_snapshot(&host.role.config.session);
+    let expected =
+        crate::hosted::runtime::logging::project_session_snapshot(&host.role.config.session);
     assert_eq!(expected.validate(), Ok(()));
     assert_eq!(
         folded.items(),

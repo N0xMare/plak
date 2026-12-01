@@ -2,8 +2,8 @@ use super::*;
 
 #[test]
 fn oversized_transcript_projects_a_valid_suffix_without_content_in_report() {
+    use crate::hosted::sessions::{NoticeScope, TranscriptRow};
     use plakous_host_protocol::views::transcript::{Lane, RowKey, TranscriptItem};
-    use plakous_hosted::sessions::{NoticeScope, TranscriptRow};
     let transcript = (0..MAX_SNAPSHOT_ROWS + 100)
         .map(|index| TranscriptItem {
             key: RowKey::new((index as u64 + 1) * 3, Lane::Product, 7),
@@ -11,7 +11,7 @@ fn oversized_transcript_projects_a_valid_suffix_without_content_in_report() {
         })
         .collect::<Vec<_>>();
     let row_count = transcript.len();
-    let snapshot = plakous_hosted::runtime::rehearse_presentation_snapshot(transcript);
+    let snapshot = crate::hosted::runtime::rehearse_presentation_snapshot(transcript);
     assert_eq!(snapshot.items.len(), MAX_SNAPSHOT_ROWS);
     assert_eq!(snapshot.items[0].key, RowKey::new(303, Lane::Product, 7));
     assert_eq!(
@@ -83,14 +83,14 @@ async fn fixture_projects_root_and_children_without_writes_or_content()
     record.plakous_locator = Some(session.locator());
 
     crate::store::sessions::save_session(&paths, &mut record)?;
-    let mut tree = plakous_hosted::topology_runtime::test_support::bootstrap(
+    let mut tree = crate::hosted::topology_runtime::test_support::bootstrap(
         &record.id,
         record.workspace_root.clone(),
     );
     let child = tree
         .spawn_agent(
             "root",
-            &plakous_hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+            &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
             None,
         )
         .map_err(|error| error.message)?;
@@ -120,23 +120,23 @@ async fn fixture_projects_root_and_children_without_writes_or_content()
         .map_err(|error| error.message)?;
     tree.set_node_status_for_test(
         &child.agent_id,
-        plakous_hosted::agent_tree_protocol::NodeStatus::RecoveryRequired,
+        crate::hosted::agent_tree_protocol::NodeStatus::RecoveryRequired,
     );
     let pending = tree
         .spawn_agent(
             "root",
-            &plakous_hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+            &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
             None,
         )
         .map_err(|error| error.message)?;
     tree.set_node_status_for_test(
         &pending.agent_id,
-        plakous_hosted::agent_tree_protocol::NodeStatus::Pending,
+        crate::hosted::agent_tree_protocol::NodeStatus::Pending,
     );
     let closed = tree
         .spawn_agent(
             "root",
-            &plakous_hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+            &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
             None,
         )
         .map_err(|error| error.message)?;
@@ -147,7 +147,7 @@ async fn fixture_projects_root_and_children_without_writes_or_content()
     .map_err(|error| error.message)?;
     tree.close_agent(
         "root",
-        &plakous_hosted::agent_tree_protocol::AttemptScopedRequest {
+        &crate::hosted::agent_tree_protocol::AttemptScopedRequest {
             agent_id: closed.agent_id.clone(),
             expected_attempt_id: None,
         },
@@ -170,7 +170,7 @@ async fn fixture_projects_root_and_children_without_writes_or_content()
     database.execute(
         "UPDATE agent_nodes SET active_turn=1,status=?1 WHERE agent_id=?2",
         rusqlite::params![
-            plakous_hosted::agent_tree_protocol::NodeStatus::Running.as_str(),
+            crate::hosted::agent_tree_protocol::NodeStatus::Running.as_str(),
             child.agent_id
         ],
     )?;
@@ -185,7 +185,7 @@ async fn fixture_projects_root_and_children_without_writes_or_content()
     database.execute(
         "UPDATE agent_nodes SET status=?1 WHERE agent_id=?2",
         rusqlite::params![
-            plakous_hosted::agent_tree_protocol::NodeStatus::RecoveryRequired.as_str(),
+            crate::hosted::agent_tree_protocol::NodeStatus::RecoveryRequired.as_str(),
             child.agent_id
         ],
     )?;
@@ -269,11 +269,11 @@ async fn fixture_projects_root_and_children_without_writes_or_content()
     let (dry, projects, laws) = dry_run(&paths, followed, None, &ProductIntents::default())
         .map_err(|error| error.message().to_owned())?;
     assert!(projects > 0 && laws);
-    let store: std::sync::Arc<dyn plakous_hosted::session_store::SessionRecordStore> =
+    let store: std::sync::Arc<dyn crate::hosted::session_store::SessionRecordStore> =
         std::sync::Arc::new(crate::store::session_records::SqliteSessionStore::new(
             paths.clone(),
         ));
-    plakous_hosted::runtime::project_session(&sessions, &store, &record).await?;
+    crate::hosted::runtime::project_session(&sessions, &store, &record).await?;
     let (_, _, intents, incremental) =
         crate::store::ProductStore::inspect_projection_read_only(&paths, &record.id)?;
     assert_eq!(incremental.as_ref(), Some(&dry));

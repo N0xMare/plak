@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::hosted::host_service::wire::{SessionHost, SlotView};
 use plakous_host_protocol::views::transcript::{NoticeScope, TranscriptRow};
-use plakous_hosted::host_service::wire::{SessionHost, SlotView};
 
 use crate::product_paths::PlakPaths;
 use crate::reload_request::ReloadOutcome;

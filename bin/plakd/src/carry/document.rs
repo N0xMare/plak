@@ -1,11 +1,11 @@
 //! Export document types, version, and encoding.
 
 use super::history;
-use crate::product_config::{ProductCompositionSelection, ProductTargetSelection};
-use plakous_host_protocol::views::presentation::row_bytes;
-use plakous_hosted::sessions::{
+use crate::hosted::sessions::{
     MAX_TRANSCRIPT_BYTES, MAX_TRANSCRIPT_LINES, RootProfile, TranscriptRow,
 };
+use crate::product_config::{ProductCompositionSelection, ProductTargetSelection};
+use plakous_host_protocol::views::presentation::row_bytes;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::fs;

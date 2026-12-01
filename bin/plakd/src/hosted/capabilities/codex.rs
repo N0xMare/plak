@@ -1,5 +1,5 @@
 use super::{RouteCapability, RouteKind};
-use crate::binding::ResolvedProtocol;
+use crate::hosted::binding::ResolvedProtocol;
 use plakous::subscriptions::{NativeProvider, NativeSubscriptions};
 
 /// Codex subscription route facts, independent of direct `OpenAI` API credentials.

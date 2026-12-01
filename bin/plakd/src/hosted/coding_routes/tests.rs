@@ -43,8 +43,8 @@ fn every_enrolled_vertical_reaches_its_vocabulary_through_one_catalog() {
 /// (a model enrolled by its provider but missing from a second list).
 #[test]
 fn every_enrolled_model_on_every_route_is_usable_end_to_end() {
-    use crate::binding::{CompositionSelection, PlatformProvider};
-    use crate::platform::platform_models;
+    use crate::hosted::binding::{CompositionSelection, PlatformProvider};
+    use crate::hosted::platform::platform_models;
     use plakous::agent::ReasoningEffort;
     use plakous::model::IntegrationClass;
     use plakous::tools::PresentationRouteTuple;
@@ -59,7 +59,7 @@ fn every_enrolled_model_on_every_route_is_usable_end_to_end() {
         for model in models {
             selected_route_presentation(provider, model)
                 .unwrap_or_else(|error| panic!("{provider:?} {model}: {error:?}"));
-            crate::agent::selected_coding_provider_configuration(
+            crate::hosted::agent::selected_coding_provider_configuration(
                 provider,
                 ModelId::new(model).expect("model"),
                 ReasoningEffort::Low,
@@ -80,7 +80,7 @@ fn every_enrolled_model_on_every_route_is_usable_end_to_end() {
         assert!(!rows.is_empty(), "{provider:?} enrolls nothing");
         for row in rows {
             assert!(
-                row.window(crate::platform::ApiWindow::Working) > 65_536,
+                row.window(crate::hosted::platform::ApiWindow::Working) > 65_536,
                 "{}",
                 row.model
             );
@@ -124,7 +124,7 @@ fn every_enrolled_model_on_every_route_is_usable_end_to_end() {
                 row.model
             );
             assert_eq!(
-                crate::binding::admit_account_model(provider.account(), &row.model),
+                crate::hosted::binding::admit_account_model(provider.account(), &row.model),
                 Ok(()),
                 "{}",
                 row.model
@@ -159,19 +159,19 @@ fn a_custom_integration_is_admitted_to_the_pi_vocabulary() {
 }
 
 fn topology_extensions(
-    vocabulary: crate::agent_tree_tools::TopologyVocabulary,
-) -> crate::tools::ProductToolExtensions {
+    vocabulary: crate::hosted::agent_tree_tools::TopologyVocabulary,
+) -> crate::hosted::tools::ProductToolExtensions {
     let directory = tempfile::tempdir().expect("tempdir");
-    let tree = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+    let tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
         "tree-coding-routes",
         "root",
         "owner",
         directory.path().to_path_buf(),
         "selected-tuple",
-        crate::agent_tree_protocol::WriterMode::SingleLease,
+        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
     )
     .expect("tree");
-    crate::topology_extensions::topology_tool_extensions_in(
+    crate::hosted::topology_extensions::topology_tool_extensions_in(
         std::sync::Arc::new(std::sync::Mutex::new(tree)),
         "root",
         vocabulary,
@@ -209,15 +209,15 @@ fn fixture_target() -> plakous::tools::ProviderModelProjectionIdentityV2 {
 /// The Direct hub projection a pack compiles over `extensions`.
 fn hub_projection(
     presentation: CodingPresentation,
-    extensions: &crate::tools::ProductToolExtensions,
+    extensions: &crate::hosted::tools::ProductToolExtensions,
 ) -> (
     plakous::tools::FrozenToolRegistry,
     plakous::tools::ToolProjectionMap,
 ) {
     use plakous::tools::CodingPresentationExt as _;
-    let registry = crate::agent::coding_tool_registry_with_extensions(
+    let registry = crate::hosted::agent::coding_tool_registry_with_extensions(
         "fixture-coding-routes",
-        crate::binding::CompositionSelection::Direct,
+        crate::hosted::binding::CompositionSelection::Direct,
         false,
         extensions,
     )
@@ -239,13 +239,13 @@ fn hub_projection(
 /// Plak vocabulary.
 #[test]
 fn every_enrolled_api_row_admits_its_pack_and_a_miss_is_an_error() {
-    use crate::binding::PlatformProvider;
+    use crate::hosted::binding::PlatformProvider;
     for provider in [
         PlatformProvider::OpenAi,
         PlatformProvider::Anthropic,
         PlatformProvider::Xai,
     ] {
-        for row in crate::platform::platform_models(provider) {
+        for row in crate::hosted::platform::platform_models(provider) {
             assert_eq!(
                 super::platform_route_presentation(provider, &row.model).expect("enrolled"),
                 super::platform_presentation(provider),
@@ -265,7 +265,7 @@ fn every_enrolled_api_row_admits_its_pack_and_a_miss_is_an_error() {
 /// names pass this guard. Pi is not guarded here.
 #[test]
 fn grok_projections_presenting_the_retired_names_are_refused() {
-    use crate::agent_tree_tools::TopologyVocabulary;
+    use crate::hosted::agent_tree_tools::TopologyVocabulary;
     let plak = topology_extensions(TopologyVocabulary::Plak);
     let (_, retired) = hub_projection(CodingPresentation::Grok, &plak);
     let error = super::refuse_retired_topology_names(Some(CodingPresentation::Grok), &retired)
@@ -291,7 +291,7 @@ fn grok_projections_presenting_the_retired_names_are_refused() {
 /// the projection that was persisted.
 #[test]
 fn hub_claims_recompile_exactly_over_the_restored_registry() {
-    use crate::agent_tree_tools::TopologyVocabulary;
+    use crate::hosted::agent_tree_tools::TopologyVocabulary;
     use plakous::tools::CodingPresentationExt as _;
     for (presentation, vocabulary, claimed) in [
         (

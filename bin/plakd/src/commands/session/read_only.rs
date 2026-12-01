@@ -1,15 +1,15 @@
 //! Product child addresses and read-only child inspection.
 
 use crate::home::paths::PlakPaths;
+use crate::hosted::agent_tree::NodeRecord;
+use crate::hosted::error::{CliFailure, CliResult};
+use crate::orchestration::store::TreeInspection;
 use crate::store::sessions::SessionRecord;
 use plakous::sessions::{
     AgentSessions, SESSION_HISTORY_VISIBILITY_REVISION, SessionHistoryDirection,
     SessionHistoryItem, SessionHistoryPageOutcome, SessionHistoryPageRequest,
     SessionHistoryVisibility, SessionLocator,
 };
-use plakous_hosted::agent_tree::NodeRecord;
-use plakous_hosted::error::{CliFailure, CliResult};
-use plakous_recursive_subagents_store::TreeInspection;
 use std::collections::VecDeque;
 use std::io;
 

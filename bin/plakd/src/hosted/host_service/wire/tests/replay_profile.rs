@@ -1,7 +1,7 @@
 //! Opt-in memory and replay probe for three attachments to one resident view.
 
 use super::*;
-use crate::host_service::queue::MAX_QUEUE_BYTES;
+use crate::hosted::host_service::queue::MAX_QUEUE_BYTES;
 use plakous_host_protocol::views::transcript::{Lane, RowKey, TranscriptItem, TranscriptPatch};
 use plakous_host_protocol::{Core, intent_channel};
 use std::sync::{Barrier, mpsc};

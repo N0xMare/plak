@@ -1,5 +1,5 @@
-use plakous_hosted::runtime::ResumeAfterLoss;
-use plakous_hosted::runtime::operator_attention::AttentionReason;
+use crate::hosted::runtime::ResumeAfterLoss;
+use crate::hosted::runtime::operator_attention::AttentionReason;
 
 use super::{PlakPaths, ProductStore, ProductStoreOpenError, views};
 

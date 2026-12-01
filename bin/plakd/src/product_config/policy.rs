@@ -3,12 +3,12 @@
 use super::load::{ProductConfig, is_template_account};
 use super::{ProductCompositionSelection, ProductProtocolSelection, RootTemplateFact};
 use crate::home::paths::PlakPaths;
-use plakous::model::ProcessingTierDisposition;
-use plakous_hosted::agent_tree_protocol::{
+use crate::hosted::agent_tree_protocol::{
     Delegation, MAX_DIRECT_CHILDREN, MAX_TREE_ATTEMPTS, MAX_TREE_DEPTH, MAX_TREE_NODES,
     MAX_WORKING_SET, TemplateName, Tier,
 };
-use plakous_hosted::tool_plan::TemplateToolSelection;
+use crate::hosted::tool_plan::TemplateToolSelection;
+use plakous::model::ProcessingTierDisposition;
 use std::collections::BTreeMap;
 
 /// The product's answer to "is a topology admitted now?", as a probe a hosted
@@ -21,12 +21,12 @@ use std::collections::BTreeMap;
 #[must_use]
 pub fn topology_admission_probe(
     paths: &PlakPaths,
-) -> std::sync::Arc<dyn Fn() -> plakous_hosted::CliResult<bool> + Send + Sync> {
+) -> std::sync::Arc<dyn Fn() -> crate::hosted::CliResult<bool> + Send + Sync> {
     let paths = paths.clone();
     std::sync::Arc::new(move || {
         SessionPolicy::load(&paths)
             .map(|policy| policy.topology_enabled)
-            .map_err(plakous_hosted::CliFailure::new)
+            .map_err(crate::hosted::CliFailure::new)
     })
 }
 
@@ -54,7 +54,7 @@ pub struct SessionPolicy {
     /// Wake idle interactive roots on unread child results or questions.
     pub auto_continue: bool,
     /// `[host] resume_after_loss`: hold or continue (unset continues under the host and holds in embedded faces).
-    pub resume_after_loss: plakous_hosted::runtime::ResumeAfterLoss,
+    pub resume_after_loss: crate::hosted::runtime::ResumeAfterLoss,
     /// `[orchestration] max_concurrent_requests_per_account`.
     pub requests_per_account: u16,
     /// `[root] agent` as a fact the runtime compares its bound tuple against.
@@ -78,7 +78,7 @@ impl SessionPolicy {
     /// built after this call draws on, root and children alike.
     pub fn install_request_budget(&self) {
         if let Some(limit) = std::num::NonZeroUsize::new(usize::from(self.requests_per_account)) {
-            plakous_hosted::request_slots::set_requests_per_account(limit);
+            crate::hosted::request_slots::set_requests_per_account(limit);
         }
     }
 }
@@ -163,7 +163,7 @@ impl DefaultBinding {
         if self
             .account
             .as_deref()
-            .is_some_and(|kind| plakous_hosted::binding::account_runs_template(kind, account))
+            .is_some_and(|kind| crate::hosted::binding::account_runs_template(kind, account))
             && self.model.as_deref() == Some(model)
         {
             self.extra.as_deref()
@@ -304,15 +304,14 @@ impl AgentTemplate {
         let account = self.kind_account(name)?;
         self.validate_composition(self.composition)
             .map_err(|error| format!("template {name}: {error}"))?;
-        if account.vertical() != plakous_hosted::account::Vertical::OpenRouter
+        if account.vertical() != crate::hosted::account::Vertical::OpenRouter
             && self
                 .protocol
                 .is_some_and(|protocol| protocol != ProductProtocolSelection::Auto)
         {
             return Err(format!("template {name} protocol is OpenRouter-only"));
         }
-        if let Some(provider) =
-            plakous_hosted::binding::PlatformProvider::for_account(&self.account)
+        if let Some(provider) = crate::hosted::binding::PlatformProvider::for_account(&self.account)
         {
             if provider.is_configured_chat() && self.effort.is_some() {
                 return Err(format!(
@@ -333,7 +332,7 @@ impl AgentTemplate {
         match self.extra.as_deref() {
             None => {}
             Some("priority" | "ultrafast")
-                if account.vertical() == plakous_hosted::account::Vertical::Codex => {}
+                if account.vertical() == crate::hosted::account::Vertical::Codex => {}
             Some("priority" | "ultrafast") => {
                 return Err(format!(
                     "template {name}: service_tier requires the Codex subscription kind"
@@ -371,10 +370,10 @@ impl AgentTemplate {
         Ok(())
     }
 
-    fn kind_account(&self, name: &str) -> Result<plakous_hosted::account::AccountRef, String> {
+    fn kind_account(&self, name: &str) -> Result<crate::hosted::account::AccountRef, String> {
         let account = self
             .account
-            .parse::<plakous_hosted::account::AccountRef>()
+            .parse::<crate::hosted::account::AccountRef>()
             .map_err(|error| error.to_string())?;
         if account.is_named() {
             return Err(format!(
@@ -392,19 +391,17 @@ impl AgentTemplate {
     ) -> Result<(), String> {
         if self
             .account
-            .parse::<plakous_hosted::account::AccountRef>()
-            .is_ok_and(|account| {
-                account.vertical() == plakous_hosted::account::Vertical::OpenRouter
-            })
+            .parse::<crate::hosted::account::AccountRef>()
+            .is_ok_and(|account| account.vertical() == crate::hosted::account::Vertical::OpenRouter)
             && composition == Some(ProductCompositionSelection::NativePtc)
         {
-            return Err(plakous_hosted::binding::OPENROUTER_NATIVE_PTC_REFUSAL.to_owned());
+            return Err(crate::hosted::binding::OPENROUTER_NATIVE_PTC_REFUSAL.to_owned());
         }
         if let (Some(provider), Some(composition)) = (
-            plakous_hosted::binding::PlatformProvider::for_account(&self.account),
+            crate::hosted::binding::PlatformProvider::for_account(&self.account),
             composition,
         ) {
-            plakous_hosted::platform::api_composition(provider, &self.model, composition)?;
+            crate::hosted::platform::api_composition(provider, &self.model, composition)?;
         }
         Ok(())
     }
@@ -449,19 +446,19 @@ impl AgentTemplate {
 impl SessionPolicy {
     /// The window selection `[api] full_window` binds for a new API session.
     #[must_use]
-    pub const fn api_window(&self) -> plakous_hosted::platform::ApiWindow {
+    pub const fn api_window(&self) -> crate::hosted::platform::ApiWindow {
         if self.api_full_window {
-            plakous_hosted::platform::ApiWindow::Full
+            crate::hosted::platform::ApiWindow::Full
         } else {
-            plakous_hosted::platform::ApiWindow::Working
+            crate::hosted::platform::ApiWindow::Working
         }
     }
 
     /// The skills setting `[skills] enabled` binds, with the user skills root
     /// under the login home (`~/.agents/skills`).
     #[must_use]
-    pub fn skills(&self) -> plakous_hosted::skills::SkillsSetting {
-        plakous_hosted::skills::SkillsSetting::new(
+    pub fn skills(&self) -> crate::hosted::skills::SkillsSetting {
+        crate::hosted::skills::SkillsSetting::new(
             self.skills_enabled,
             crate::home::paths::user_home(),
         )

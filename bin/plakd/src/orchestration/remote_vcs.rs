@@ -16,13 +16,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use plakous::tools::runner::{
-    RunnerCall, RunnerExtension, RunnerFailure, RunnerLink, RunnerVerb, ServeFailure, ServeFuture,
-};
-use plakous_workspace::occupancy_vcs::{
+use crate::workspace::occupancy_vcs::{
     AdoptFailure, AdoptLanding, AdoptRequest, BundleFacts, MintRequest, MintedCopy, OwnedAdopt,
     OwnedMint, RefreshApplied, RefreshPlan, RefreshPreparation, RefreshRequest, SystemVcs,
     VcsError, VcsErrorKind, VcsFuture, VcsOps, VcsSnapshot, stage,
+};
+use plakous::tools::runner::{
+    RunnerCall, RunnerExtension, RunnerFailure, RunnerLink, RunnerVerb, ServeFailure, ServeFuture,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};

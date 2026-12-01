@@ -31,12 +31,12 @@ pub struct TreeDriver {
     pub(super) vcs: Arc<dyn VcsOps>,
     pub(super) job_host: Arc<Mutex<Option<Arc<dyn plakous::tools::JobHost>>>>,
     retirement_recovery: Arc<Mutex<Option<RetirementRecovery>>>,
-    retirement_tasks: Arc<Mutex<Vec<crate::task_set::TaskHandle<()>>>>,
+    retirement_tasks: Arc<Mutex<Vec<crate::orchestration::task_set::TaskHandle<()>>>>,
     /// The tree's own tasks: they outlive any one root's release.
-    tasks: crate::task_set::TaskSet,
+    tasks: crate::orchestration::task_set::TaskSet,
     /// Work that owns a child's authority, kept apart from `tasks`; see
     /// [`Self::spawn_release_owner`].
-    release_owners: crate::task_set::TaskSet,
+    release_owners: crate::orchestration::task_set::TaskSet,
     pub(crate) retirement_faults: tokio::sync::broadcast::Sender<(String, String)>,
     pub(super) observer: Option<Arc<dyn TopologyObserver>>,
     next_reclaim_probe: Arc<Mutex<u64>>,
@@ -152,8 +152,8 @@ impl TreeDriver {
             job_host: Arc::new(Mutex::new(None)),
             retirement_recovery: Arc::new(Mutex::new(None)),
             retirement_tasks: Arc::default(),
-            tasks: crate::task_set::TaskSet::new(),
-            release_owners: crate::task_set::TaskSet::new(),
+            tasks: crate::orchestration::task_set::TaskSet::new(),
+            release_owners: crate::orchestration::task_set::TaskSet::new(),
             retirement_faults: tokio::sync::broadcast::channel(64).0,
             observer,
             next_reclaim_probe: Arc::new(Mutex::new(0)),
@@ -277,7 +277,7 @@ impl TreeDriver {
     /// The tree's own task set, for work that owns no child session:
     /// projections, join observers, recovery passes. No root's release
     /// touches it; the shutdown of the tree's last root lease closes it.
-    pub fn tasks(&self) -> crate::task_set::TaskSet {
+    pub fn tasks(&self) -> crate::orchestration::task_set::TaskSet {
         self.tasks.clone()
     }
 
@@ -289,7 +289,10 @@ impl TreeDriver {
     /// other owner running detached. Process-exit abandonment aborts
     /// retirement workers; the other owners end with the process's executor
     /// (spec 03 section 16).
-    pub fn spawn_release_owner<F>(&self, future: F) -> crate::task_set::TaskHandle<F::Output>
+    pub fn spawn_release_owner<F>(
+        &self,
+        future: F,
+    ) -> crate::orchestration::task_set::TaskHandle<F::Output>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
@@ -298,7 +301,7 @@ impl TreeDriver {
     }
 
     /// The set [`Self::spawn_release_owner`] spawns on.
-    pub fn release_owners(&self) -> crate::task_set::TaskSet {
+    pub fn release_owners(&self) -> crate::orchestration::task_set::TaskSet {
         self.release_owners.clone()
     }
 
@@ -992,7 +995,7 @@ impl TreeDriver {
     fn admit_settled_effects(
         tree: &ProductAgentTree,
         effects: &mut Effects,
-    ) -> Result<Vec<crate::tree::UnmintTicket>, TopologyError> {
+    ) -> Result<Vec<crate::orchestration::tree::UnmintTicket>, TopologyError> {
         if tree.revision != tree.stored_revision
             && (!effects.base_pins.is_empty()
                 || !effects.refreshes.is_empty()
@@ -1010,7 +1013,7 @@ impl TreeDriver {
             let admitted = tree.revision == tree.stored_revision
                 && ticket.workspace_id.as_deref().is_some_and(|id| {
                     tree.workspace(id).is_some_and(|row| {
-                        row.status == crate::protocol::WorkspaceStatus::Discarding
+                        row.status == crate::orchestration::protocol::WorkspaceStatus::Discarding
                             && row.path == ticket.path
                     })
                 })
@@ -1111,7 +1114,7 @@ impl TreeDriver {
             .unwrap_or(&tree.root_agent_id);
         let wait = self.storage_parking.begin(owner);
         let first = self.save_claimed(tree);
-        if matches!(&first, Err(error) if error.kind == crate::tree::TreeStoreErrorKind::StorageFull)
+        if matches!(&first, Err(error) if error.kind == crate::orchestration::tree::TreeStoreErrorKind::StorageFull)
         {
             tree.detach();
         }
@@ -1121,7 +1124,12 @@ impl TreeDriver {
     fn save_prepared(
         &self,
         tree: &mut ProductAgentTree,
-        mut first: Option<Result<crate::tree::Revision, crate::tree::TreeStoreError>>,
+        mut first: Option<
+            Result<
+                crate::orchestration::tree::Revision,
+                crate::orchestration::tree::TreeStoreError,
+            >,
+        >,
         wait: &storage::StorageWait,
     ) -> Result<(), TopologyError> {
         let acknowledged = loop {
@@ -1131,7 +1139,10 @@ impl TreeDriver {
                         .send_if_modified(|waiting| std::mem::replace(waiting, false));
                     break revision;
                 }
-                Err(error) if error.kind == crate::tree::TreeStoreErrorKind::StorageFull => {
+                Err(error)
+                    if error.kind
+                        == crate::orchestration::tree::TreeStoreErrorKind::StorageFull =>
+                {
                     self.storage_waiting
                         .send_if_modified(|waiting| !std::mem::replace(waiting, true));
                     if !self.writer.park(wait.token()) {
@@ -1344,7 +1355,7 @@ pub(super) fn driver_for_tree(
             .map_err(|_| TreeRuntimeError::new("topology tree lock is poisoned"))?;
         (guard.tree_id.clone(), guard.vcs_port())
     };
-    if let Some(runtime) = crate::hub::lookup(&tree_id)
+    if let Some(runtime) = crate::orchestration::hub::lookup(&tree_id)
         && Arc::ptr_eq(&runtime.driver().tree, tree)
     {
         return Ok(runtime.driver().clone());
@@ -1353,7 +1364,7 @@ pub(super) fn driver_for_tree(
     {
         Ok(TreeDriver::new(
             Arc::clone(tree),
-            Arc::new(crate::tree::MemoryTreeStore::new()),
+            Arc::new(crate::orchestration::tree::MemoryTreeStore::new()),
             vcs,
             None,
         ))

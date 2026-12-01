@@ -1,5 +1,5 @@
 #![allow(clippy::unwrap_used, reason = "unit tests")]
-use crate::runtime::test_kit::BlockHere as _;
+use crate::hosted::runtime::test_kit::BlockHere as _;
 
 use super::{
     SCHEDULED_COMPACT_FAILED_FITS_NOTE, SCHEDULED_COMPACT_MAIL_DEFERRED_NOTE,
@@ -7,18 +7,18 @@ use super::{
     run_scheduled_compaction_until_fits_with, scheduled_compact_queue_drain_state,
     scheduled_paid_outcome, scheduled_prompt_sendable,
 };
-use crate::context::test_verdicts::idle_fence_schedules;
-use crate::context::{ContextDisposition, ContextProjection, PreparedInputCount};
-use crate::interrupt::{InterruptWatch, InterruptWatchState};
-use crate::runtime::compact::{CompactPass, handle_compact};
-use crate::runtime::startup::host_runtime_binding;
-use crate::runtime::test_kit::{ScriptedRuntimeFactory, TestExtension};
-use crate::runtime::test_support::{fresh_injected_attached_host, host_event_sink};
-use crate::runtime::usage::last_enrolled_source_bytes;
-use crate::runtime::{
+use crate::hosted::context::test_verdicts::idle_fence_schedules;
+use crate::hosted::context::{ContextDisposition, ContextProjection, PreparedInputCount};
+use crate::hosted::interrupt::{InterruptWatch, InterruptWatchState};
+use crate::hosted::runtime::compact::{CompactPass, handle_compact};
+use crate::hosted::runtime::startup::host_runtime_binding;
+use crate::hosted::runtime::test_kit::{ScriptedRuntimeFactory, TestExtension};
+use crate::hosted::runtime::test_support::{fresh_injected_attached_host, host_event_sink};
+use crate::hosted::runtime::usage::last_enrolled_source_bytes;
+use crate::hosted::runtime::{
     COMPACT_FAILED_DETAIL, RuntimeRole, projection, queue, recover_tests, test_kit,
 };
-use crate::sessions::{self, QueueDrainState as SessionQueueDrainState, TranscriptRow};
+use crate::hosted::sessions::{self, QueueDrainState as SessionQueueDrainState, TranscriptRow};
 use plakous::agent::UserInput;
 use plakous::application::ApplicationExecutor;
 use plakous::sessions::SessionOperationId;
@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 mod unavailable;
 
-type HostEvent = crate::surface_protocol::HostEvent<TestExtension>;
+type HostEvent = crate::hosted::surface_protocol::HostEvent<TestExtension>;
 
 #[test]
 fn scheduled_length_failure_uses_live_paid_flag_after_a_real_placeholder_commit() {
@@ -93,7 +93,7 @@ fn scheduled_length_failure_uses_live_paid_flag_after_a_real_placeholder_commit(
         .block_here()
         .unwrap();
     let opened = executor
-        .block_on(crate::agent::build_or_open_bound_session(
+        .block_on(crate::hosted::agent::build_or_open_bound_session(
             config.state_roots.runtime_sessions().unwrap(),
             None,
             None,
@@ -145,7 +145,8 @@ fn scheduled_length_failure_uses_live_paid_flag_after_a_real_placeholder_commit(
     };
     let before = dispatches();
     let (events, rx) = host_event_sink();
-    let (_actions, actions_rx) = crate::surface_protocol::user_action_channel::<TestExtension>();
+    let (_actions, actions_rx) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
     let interrupt_state = RefCell::new(InterruptWatchState::default());
     let watch = InterruptWatch::new(&actions_rx, &interrupt_state);
     let admitted = executor
@@ -169,7 +170,7 @@ fn scheduled_length_failure_uses_live_paid_flag_after_a_real_placeholder_commit(
         "no second paid dispatch at this fence"
     );
     let after = executor
-        .block_on(crate::runtime::usage::query_context(
+        .block_on(crate::hosted::runtime::usage::query_context(
             &opened,
             ContextQuery::WithPendingUserInput(pending),
         ))
@@ -260,7 +261,7 @@ fn a_scheduled_pass_with_nothing_eligible_sends_the_prompt() {
         config.session.queue_drain_state = SessionQueueDrainState::LiveAutoDrain;
         let (events, rx) = host_event_sink();
         let (_actions, actions_rx) =
-            crate::surface_protocol::user_action_channel::<TestExtension>();
+            crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
         let interrupt_state = RefCell::new(InterruptWatchState::default());
         let watch = InterruptWatch::new(&actions_rx, &interrupt_state);
         let mut passes = 0;
@@ -350,7 +351,7 @@ fn a_definite_scheduled_failure_sends_a_fitting_prompt_and_parks_one_that_does_n
         config.session.queue_drain_state = SessionQueueDrainState::LiveAutoDrain;
         let (events, rx) = host_event_sink();
         let (_actions, actions_rx) =
-            crate::surface_protocol::user_action_channel::<TestExtension>();
+            crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
         let interrupt_state = RefCell::new(InterruptWatchState::default());
         let watch = InterruptWatch::new(&actions_rx, &interrupt_state);
         let mut passes = 0;
@@ -423,7 +424,8 @@ fn run_scripted_scheduled_loop(
     queue::enqueue(&mut config.session.pending_queue, "carry on".to_owned()).unwrap();
     config.session.queue_drain_state = SessionQueueDrainState::LiveAutoDrain;
     let (events, rx) = host_event_sink();
-    let (_actions, actions_rx) = crate::surface_protocol::user_action_channel::<TestExtension>();
+    let (_actions, actions_rx) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
     let interrupt_state = RefCell::new(InterruptWatchState::default());
     let watch = InterruptWatch::new(&actions_rx, &interrupt_state);
     let mut scripted = passes.into_iter();
@@ -629,7 +631,7 @@ fn scheduled_compaction_admits_a_fitting_successor_above_the_occupancy_trigger()
         .block_here()
         .unwrap();
     let opened = executor
-        .block_on(crate::agent::build_or_open_bound_session(
+        .block_on(crate::hosted::agent::build_or_open_bound_session(
             config.state_roots.runtime_sessions().unwrap(),
             None,
             None,
@@ -683,7 +685,8 @@ fn scheduled_compaction_admits_a_fitting_successor_above_the_occupancy_trigger()
     assert!(!after.compaction_verdict().observation_headroom());
     assert!(idle_fence_schedules(after));
     let (events, rx) = host_event_sink();
-    let (_actions, actions_rx) = crate::surface_protocol::user_action_channel::<TestExtension>();
+    let (_actions, actions_rx) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
     let interrupt_state = RefCell::new(InterruptWatchState::default());
     let watch = InterruptWatch::new(&actions_rx, &interrupt_state);
     let mut compacts = 0;

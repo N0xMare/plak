@@ -25,8 +25,8 @@ fn oversized_assistant_delta_reaches_wire_client_in_ordered_chunks() {
     let mut wire = WireConnection::on_service(service.clone(), Vec::new(), actions, Leave::Detach);
     wire.attachment = Some(attachment);
 
-    let (channel, events) = crate::surface_protocol::host_event_channel::<Core>();
-    let sender = crate::runtime::Sender::over(channel);
+    let (channel, events) = crate::hosted::surface_protocol::host_event_channel::<Core>();
+    let sender = crate::hosted::runtime::Sender::over(channel);
     // The whole event cannot fit after JSON escaping. A multibyte character
     // straddles the producer's chunk boundary.
     let text = format!(
@@ -34,7 +34,7 @@ fn oversized_assistant_delta_reaches_wire_client_in_ordered_chunks() {
         "\0".repeat(1024 * 1024 - 1),
         "\0".repeat(2 * 1024 * 1024)
     );
-    crate::runtime::send_assistant_delta(&sender, text.clone());
+    crate::hosted::runtime::send_assistant_delta(&sender, text.clone());
     while let Ok(event) = events.try_recv() {
         service.observe(event);
     }
@@ -111,16 +111,16 @@ fn runner_aliases_decorate_each_wire_node_without_changing_another_attachments_f
     use plakous_host_protocol::wire::RunnerLabel;
 
     let temporary = tempfile::tempdir().unwrap();
-    let tree = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+    let tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
         "t1",
         "t1",
         "root",
         temporary.path().to_owned(),
         "tuple",
-        crate::agent_tree_protocol::WriterMode::SingleLease,
+        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
     )
     .unwrap();
-    let mut view = crate::topology_navigator::project_snapshot(&tree);
+    let mut view = crate::hosted::topology_navigator::project_snapshot(&tree);
     view.nodes[0].runner = RunnerLabel {
         name: "root-id".into(),
         runner_id: "root-id".into(),
@@ -176,7 +176,7 @@ fn runner_aliases_decorate_each_wire_node_without_changing_another_attachments_f
 
 #[test]
 fn host_draft_ids_survive_reconnect_only_after_durable_admission_for_every_submission_kind() {
-    use crate::host_service::drafts::DraftRegistry;
+    use crate::hosted::host_service::drafts::DraftRegistry;
     use plakous_host_protocol::{Core, wire::ClientDraftId};
 
     for intent in [
@@ -259,7 +259,7 @@ fn host_draft_ids_survive_reconnect_only_after_durable_admission_for_every_submi
 
 #[test]
 fn not_attached_refusal_frees_an_identified_draft_for_a_new_attachment() {
-    use crate::host_service::drafts::DraftRegistry;
+    use crate::hosted::host_service::drafts::DraftRegistry;
     use plakous_host_protocol::Core;
     use plakous_host_protocol::wire::ClientDraftId;
     let registry = DraftRegistry::default();
@@ -315,7 +315,7 @@ fn review2_probe_stray_error_row_before_async_mail_admission() {
 }
 
 fn answering_draft(intent: SessionIntent<plakous_host_protocol::Core>, stray_error: bool) {
-    use crate::host_service::drafts::DraftRegistry;
+    use crate::hosted::host_service::drafts::DraftRegistry;
     use plakous_host_protocol::wire::ClientDraftId;
     use plakous_host_protocol::{ContentObservation, Core};
     let registry = DraftRegistry::default();
@@ -336,8 +336,8 @@ fn answering_draft(intent: SessionIntent<plakous_host_protocol::Core>, stray_err
         first.intent_request(1, attachment, intent.clone(), &[], Some(id)),
         Some(Outcome::Ok(Answer::Accepted { duplicate: false }))
     );
-    let (channel, events) = crate::surface_protocol::host_event_channel::<Core>();
-    let sender = crate::runtime::Sender::over(channel);
+    let (channel, events) = crate::hosted::surface_protocol::host_event_channel::<Core>();
+    let sender = crate::hosted::runtime::Sender::over(channel);
     let drain = || {
         while let Ok(event) = events.try_recv() {
             service.observe(event);
@@ -424,7 +424,7 @@ fn terminal_draft_verdict(
     verdict: plakous_host_protocol::ContentObservation<plakous_host_protocol::Core>,
     duplicate: bool,
 ) {
-    use crate::host_service::drafts::DraftRegistry;
+    use crate::hosted::host_service::drafts::DraftRegistry;
     use plakous_host_protocol::{ContentObservation as C, Core, wire::ClientDraftId};
     let (actions, _intents) = plakous_host_protocol::intent_channel::<Core>();
     let service = HostService::new(actions.clone(), root(), ATTACHMENT_CAPACITY);
@@ -437,8 +437,8 @@ fn terminal_draft_verdict(
         wire.intent_request(1, attachment, intent.clone(), &[], Some(id)),
         Some(Outcome::Ok(Answer::Accepted { duplicate: false }))
     );
-    let (channel, events) = crate::surface_protocol::host_event_channel::<Core>();
-    let sender = crate::runtime::Sender::over(channel);
+    let (channel, events) = crate::hosted::surface_protocol::host_event_channel::<Core>();
+    let sender = crate::hosted::runtime::Sender::over(channel);
     sender.send(C::IntentStarted(Some(format!(
         "local-attachment:{attachment}:{id}"
     ))));
@@ -2237,7 +2237,7 @@ fn an_attach_after_a_clear_holds_no_process_of_the_cleared_session() {
     use plakous_host_protocol::views::{ProcessStatus, ProcessView};
     let (actions, _intents) = plakous_host_protocol::intent_channel::<Core>();
     let (observations, events) = plakous_host_protocol::observation_channel::<Core>();
-    let sender = crate::runtime::Sender::over(observations);
+    let sender = crate::hosted::runtime::Sender::over(observations);
     sender.publish_processes(vec![ProcessView {
         id: "s1:main:p1".into(),
         command: "make".into(),
@@ -2247,7 +2247,7 @@ fn an_attach_after_a_clear_holds_no_process_of_the_cleared_session() {
         status: ProcessStatus::Running,
         output: String::new(),
     }]);
-    let _ = sender.send(crate::surface_protocol::ContentEvent::ClearView);
+    let _ = sender.send(crate::hosted::surface_protocol::ContentEvent::ClearView);
     let mut stdout = Vec::new();
     let mut connection = WireConnection::new(root(), &mut stdout, actions);
     while let Ok(event) = events.try_recv() {

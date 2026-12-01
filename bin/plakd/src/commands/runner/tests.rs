@@ -118,7 +118,7 @@ fn a_shell_that_leaves_its_group_is_still_given_up_on_at_the_deadline() {
 /// runner and a tree's custodian are one process.
 #[test]
 fn a_runner_bind_names_the_process_custody_instance() {
-    use plakous_recursive_subagents::tree::{bind_custody_host, custody_host, machine_name};
+    use crate::orchestration::tree::{bind_custody_host, custody_host, machine_name};
 
     let held = bind("host-1".to_owned(), false);
     assert_eq!(

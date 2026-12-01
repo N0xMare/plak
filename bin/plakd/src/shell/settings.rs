@@ -1,20 +1,20 @@
 //! Settings snapshot, save, and resume-picker projections.
 
 use crate::home::paths::PlakPaths;
+use crate::hosted::binding::ProtocolSelection;
 use crate::product_config::ProductConfig;
 use crate::surface_protocol::{
     AgentAcknowledgement, ContentEvent, PlakExtension, ProfileOutcome, SurfaceIntent,
     SurfaceObservation,
 };
 use plakous_host_protocol::status::HostPhase;
-use plakous_hosted::binding::ProtocolSelection;
 
-use crate::shell::host::{commit_root_template, settings_save_changes_root_binding};
-use plakous_hosted::runtime::{
+use crate::hosted::runtime::{
     ProfileForkOutcome, Sender, SurfaceEffect, SurfaceFacts, SurfaceHandler, SurfacePhase,
     SurfaceProfileFork, SurfaceSaved, UsageReads, oauth_provider_for_account,
 };
-use plakous_hosted::sessions::{NoticeScope, TranscriptRow};
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
+use crate::shell::host::{commit_root_template, settings_save_changes_root_binding};
 
 fn send_profiles(paths: &PlakPaths, events: &Sender<PlakExtension>) {
     let view = match ProductConfig::load(paths) {
@@ -36,7 +36,7 @@ fn config_load_diagnostic(error: &str) -> String {
 fn profile_differences(
     row: &crate::surface_protocol::ProfileRow,
     config: &ProductConfig,
-    session: &plakous_hosted::runtime::SurfaceSession,
+    session: &crate::hosted::runtime::SurfaceSession,
 ) -> Vec<crate::surface_protocol::ProfileDifference> {
     use crate::surface_protocol::ProfileDifference as Difference;
     let mut differences = Vec::new();
@@ -102,7 +102,7 @@ fn profile_differences(
 pub(crate) fn session_profile(
     config: &ProductConfig,
     home: &std::path::Path,
-    session: &plakous_hosted::runtime::SurfaceSession,
+    session: &crate::hosted::runtime::SurfaceSession,
 ) -> crate::surface_protocol::ProfileRow {
     session_profile_with_profiles(
         config,
@@ -113,7 +113,7 @@ pub(crate) fn session_profile(
 
 pub(crate) fn session_profile_with_profiles(
     config: &ProductConfig,
-    session: &plakous_hosted::runtime::SurfaceSession,
+    session: &crate::hosted::runtime::SurfaceSession,
     profiles: &[(
         crate::surface_protocol::ProfileRow,
         crate::profiles::Prepared,
@@ -152,7 +152,7 @@ pub(crate) fn session_profile_with_profiles(
 /// Config failed to load: the chip is not a nearest-profile match, and it is
 /// not labeled `custom`.
 fn unavailable_session_profile(
-    session: &plakous_hosted::runtime::SurfaceSession,
+    session: &crate::hosted::runtime::SurfaceSession,
 ) -> crate::surface_protocol::ProfileRow {
     session_profile_row(
         &ProductConfig::default_product(),
@@ -165,7 +165,7 @@ fn unavailable_session_profile(
 
 pub(crate) fn session_profile_for(
     paths: &PlakPaths,
-    session: &plakous_hosted::runtime::SurfaceSession,
+    session: &crate::hosted::runtime::SurfaceSession,
 ) -> crate::surface_protocol::ProfileRow {
     match ProductConfig::load(paths) {
         Ok(config) => session_profile(&config, paths.home(), session),
@@ -175,10 +175,10 @@ pub(crate) fn session_profile_for(
 
 fn session_profile_row(
     config: &ProductConfig,
-    session: &plakous_hosted::runtime::SurfaceSession,
+    session: &crate::hosted::runtime::SurfaceSession,
     id: String,
     differences: Vec<crate::surface_protocol::ProfileDifference>,
-    matched_order: Option<&[plakous_hosted::agent_tree_protocol::TemplateName]>,
+    matched_order: Option<&[crate::hosted::agent_tree_protocol::TemplateName]>,
 ) -> crate::surface_protocol::ProfileRow {
     use crate::surface_protocol::{ProfileRole, ProfileRow};
     let effort = session.effort.as_deref().unwrap_or("default");
@@ -252,10 +252,10 @@ fn session_profile_row(
 /// already shows.
 fn ordered_working_set(
     config: &ProductConfig,
-    snapshot: &plakous_hosted::orchestration::OrchestrationSnapshot,
-    matched_order: Option<&[plakous_hosted::agent_tree_protocol::TemplateName]>,
-) -> Vec<plakous_hosted::agent_tree_protocol::TemplateName> {
-    let same_members = |order: &[plakous_hosted::agent_tree_protocol::TemplateName]| {
+    snapshot: &crate::hosted::orchestration::OrchestrationSnapshot,
+    matched_order: Option<&[crate::hosted::agent_tree_protocol::TemplateName]>,
+) -> Vec<crate::hosted::agent_tree_protocol::TemplateName> {
+    let same_members = |order: &[crate::hosted::agent_tree_protocol::TemplateName]| {
         order
             .iter()
             .cloned()
@@ -273,7 +273,7 @@ fn ordered_working_set(
 
 fn send_session_profile(
     paths: &PlakPaths,
-    session: &plakous_hosted::runtime::SurfaceSession,
+    session: &crate::hosted::runtime::SurfaceSession,
     events: &Sender<PlakExtension>,
 ) {
     let _ = events.send(ContentEvent::Extension(SurfaceObservation::SessionProfile(
@@ -419,7 +419,7 @@ fn apply_profile(
     }
     let (root_account, choices) = accounts::fill_profile(&prepared, accounts, &facts, events)?;
     if root_account
-        .parse::<plakous_hosted::account::AccountRef>()
+        .parse::<crate::hosted::account::AccountRef>()
         .is_ok_and(|account| !account.is_named())
         && !admit_profile_route(
             facts.catalog,
@@ -560,18 +560,18 @@ pub fn settings_view(config: &ProductConfig) -> crate::surface_protocol::Setting
             default_extra: config.default_extra().map(str::to_owned),
             composition: config.default_composition().into(),
             composition_options: [
-                plakous_hosted::binding::CompositionSelection::Direct,
-                plakous_hosted::binding::CompositionSelection::FollowCatalog,
-                plakous_hosted::binding::CompositionSelection::NativePtc,
-                plakous_hosted::binding::CompositionSelection::JsPtc,
-                plakous_hosted::binding::CompositionSelection::PyPtc,
-                plakous_hosted::binding::CompositionSelection::PySdk,
+                crate::hosted::binding::CompositionSelection::Direct,
+                crate::hosted::binding::CompositionSelection::FollowCatalog,
+                crate::hosted::binding::CompositionSelection::NativePtc,
+                crate::hosted::binding::CompositionSelection::JsPtc,
+                crate::hosted::binding::CompositionSelection::PyPtc,
+                crate::hosted::binding::CompositionSelection::PySdk,
             ]
             .into_iter()
             .map(
                 |composition| crate::surface_protocol::SettingsCompositionOption {
                     composition: composition.into(),
-                    effective_presentation: plakous_hosted::agent::effective_presentation_label(
+                    effective_presentation: crate::hosted::agent::effective_presentation_label(
                         composition,
                         config
                             .default_account()
@@ -601,7 +601,7 @@ pub fn settings_view(config: &ProductConfig) -> crate::surface_protocol::Setting
 }
 
 pub(super) fn composition_conflict(
-    composition: plakous_hosted::binding::CompositionSelection,
+    composition: crate::hosted::binding::CompositionSelection,
     account: Option<&str>,
     model: Option<&str>,
     _effort: Option<&str>,
@@ -609,12 +609,12 @@ pub(super) fn composition_conflict(
     // Settings persistence has no authenticated catalog authority. Exact
     // conflicts are projected by the Ready catalog and rechecked by headless
     // admission; never infer CodeModeOnly from account/model spelling here.
-    if composition != plakous_hosted::binding::CompositionSelection::FollowCatalog
+    if composition != crate::hosted::binding::CompositionSelection::FollowCatalog
         && (account.is_none_or(str::is_empty) || model.is_none_or(str::is_empty))
     {
         return Some("requires an exact default account/model tuple".to_owned());
     }
-    if composition == plakous_hosted::binding::CompositionSelection::NativePtc {
+    if composition == crate::hosted::binding::CompositionSelection::NativePtc {
         return native_ptc_conflict(account?, model?).map(str::to_owned);
     }
     None
@@ -626,24 +626,24 @@ pub(super) fn composition_conflict(
 /// `CodeModeOnly`, and OpenRouter refuse it. Which Codex row is Code Mode is
 /// the Ready catalog's to say, not this check's.
 fn native_ptc_conflict(account: &str, model: &str) -> Option<&'static str> {
+    use crate::hosted::binding::{CompositionSelection, PlatformProvider};
     use plakous::subscriptions::NativeToolMode;
-    use plakous_hosted::binding::{CompositionSelection, PlatformProvider};
     if let Some(provider) = oauth_provider_for_account(account) {
         let enrolled = provider
             .enrolled_models()
             .into_iter()
             .any(|row| provider.enrolled_tool_mode(row) == Some(NativeToolMode::CodeModeOnly));
-        return (!enrolled).then(|| plakous_hosted::binding::native_ptc_refusal(provider));
+        return (!enrolled).then(|| crate::hosted::binding::native_ptc_refusal(provider));
     }
     if let Some(provider) = PlatformProvider::for_account(account) {
-        return plakous_hosted::platform::api_composition(
+        return crate::hosted::platform::api_composition(
             provider,
             model,
             CompositionSelection::NativePtc,
         )
         .err();
     }
-    (account == "openrouter").then_some(plakous_hosted::binding::OPENROUTER_NATIVE_PTC_REFUSAL)
+    (account == "openrouter").then_some(crate::hosted::binding::OPENROUTER_NATIVE_PTC_REFUSAL)
 }
 
 pub(super) fn emit_settings(paths: &PlakPaths, events: &Sender<PlakExtension>) {
@@ -708,7 +708,7 @@ pub(super) fn save_settings(
                 .find(|section| section.ready && section.account == *account)
                 .and_then(|section| section.entries.iter().find(|entry| entry.id == *model))
         });
-    let selected_composition: plakous_hosted::binding::CompositionSelection =
+    let selected_composition: crate::hosted::binding::CompositionSelection =
         update.product.composition.into();
     let exact_selection = match selected_entry {
         None => {
@@ -1052,7 +1052,7 @@ impl ProductSurface {
         std::thread::spawn(move || {
             let _ = reads.wait_settled(USAGE_READ_SETTLE_LIMIT);
             let accounts = state_home
-                .map_err(plakous_hosted::error::CliFailure::new)
+                .map_err(crate::hosted::error::CliFailure::new)
                 .and_then(|state_home| {
                     crate::commands::application::PlakousApplication::for_accounts(
                         state_home, custody,
@@ -1091,14 +1091,14 @@ impl ProductSurface {
         std::thread::spawn(move || {
             let _telemetry = crate::telemetry_sink::install_product_credential_telemetry(&paths);
             let result = state_home
-                .map_err(plakous_hosted::error::CliFailure::new)
+                .map_err(crate::hosted::error::CliFailure::new)
                 .and_then(|state_home| {
                     crate::commands::application::PlakousApplication::for_accounts(
                         state_home, custody,
                     )
                 })
                 .and_then(|mut backend| {
-                    let selection: plakous_hosted::account::AccountRef = account.parse()?;
+                    let selection: crate::hosted::account::AccountRef = account.parse()?;
                     crate::commands::usage::refresh_usage_credential(&mut backend, &selection)
                 });
             let error = result.err().and_then(|error| {
@@ -1119,7 +1119,7 @@ impl ProductSurface {
         });
     }
 
-    /// A boxed handler for a [`HostConfig`](plakous_hosted::runtime::HostConfig)'s `surface` field.
+    /// A boxed handler for a [`HostConfig`](crate::hosted::runtime::HostConfig)'s `surface` field.
     #[must_use]
     pub(crate) fn boxed(
         paths: &PlakPaths,
@@ -1172,7 +1172,7 @@ impl SurfaceHandler<PlakExtension> for ProductSurface {
 
     fn serving(
         &self,
-        session: &plakous_hosted::runtime::SurfaceSession,
+        session: &crate::hosted::runtime::SurfaceSession,
         events: &Sender<PlakExtension>,
     ) {
         accounts::serving(session, events);
@@ -1180,7 +1180,7 @@ impl SurfaceHandler<PlakExtension> for ProductSurface {
 
     fn serving_keyed(
         &self,
-        session: &plakous_hosted::runtime::SurfaceSession,
+        session: &crate::hosted::runtime::SurfaceSession,
         events: &Sender<PlakExtension>,
     ) {
         // Invalidate any composer read that started on the predecessor.
@@ -1190,10 +1190,7 @@ impl SurfaceHandler<PlakExtension> for ProductSurface {
         send_session_profile(&self.paths, session, events);
     }
 
-    fn alternatives_read(
-        &self,
-        account: &str,
-    ) -> Option<plakous_hosted::runtime::AlternativesRead> {
+    fn alternatives_read(&self, account: &str) -> Option<crate::hosted::runtime::AlternativesRead> {
         Some(accounts::alternatives_read(
             self.paths.clone(),
             self.custody.clone(),
@@ -1205,7 +1202,7 @@ impl SurfaceHandler<PlakExtension> for ProductSurface {
         &self,
         intent: &SurfaceIntent,
         facts: &SurfaceFacts<'_>,
-    ) -> Option<plakous_hosted::runtime::AccountsRead> {
+    ) -> Option<crate::hosted::runtime::AccountsRead> {
         use crate::surface_protocol::ProfileApply;
         let needed = match intent {
             SurfaceIntent::ApplyProfile { apply, .. } => {
@@ -1228,7 +1225,7 @@ impl SurfaceHandler<PlakExtension> for ProductSurface {
     ) -> SurfaceEffect {
         match intent {
             SurfaceIntent::OpenConfigFile if facts.phase == SurfacePhase::Busy => {
-                plakous_hosted::runtime::note_idle_only(events, "config");
+                crate::hosted::runtime::note_idle_only(events, "config");
             }
             SurfaceIntent::OpenConfigFile => {
                 let path = self.paths.config_file().display().to_string();
@@ -1382,7 +1379,7 @@ impl SurfaceHandler<PlakExtension> for ProductSurface {
         emit_template_readiness(&self.paths, catalog, events);
     }
 
-    fn readiness_read(&self) -> plakous_hosted::runtime::ReadinessRead {
+    fn readiness_read(&self) -> crate::hosted::runtime::ReadinessRead {
         let paths = self.paths.clone();
         let custody = self.custody.clone();
         Box::new(move || {

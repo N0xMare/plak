@@ -5,8 +5,8 @@
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use plakous_recursive_subagents::protocol::{NodeStatus, WriterMode};
-use plakous_recursive_subagents::tree::{CustodyHost, FakeVcs, HostInstance};
+use crate::orchestration::protocol::{NodeStatus, WriterMode};
+use crate::orchestration::tree::{CustodyHost, FakeVcs, HostInstance};
 use rusqlite::hooks::{Action, AuthAction, AuthContext, Authorization};
 
 use super::*;
@@ -110,7 +110,7 @@ fn foreign_save(
     let tx = connection
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .unwrap();
-    crate::custody::prove_in(&tx, &tree.tree_id, grant).unwrap();
+    crate::orchestration::store::custody::prove_in(&tx, &tree.tree_id, grant).unwrap();
     fence_revision(
         stored_revision(&tx, &tree.tree_id).unwrap(),
         tree.stored_revision,
@@ -211,7 +211,7 @@ fn break_glass_then_a_fresh_grant_rebuilds_without_deleting_unchanged_rows() {
         .args([
             "--ignored",
             "--exact",
-            "store::cache_tests::foreign_break_glass_helper",
+            "orchestration::store::store::cache_tests::foreign_break_glass_helper",
         ])
         .env("PLAK_TREE_CACHE_TEST_DATABASE", f.path())
         .status()

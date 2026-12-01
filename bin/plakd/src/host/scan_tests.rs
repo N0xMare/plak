@@ -1,5 +1,5 @@
 use super::*;
-use plakous_hosted::sessions::projector::{
+use crate::hosted::sessions::projector::{
     RootInterrupt, RootInterruptCause, RootLossIntent, RootStopAnchor,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,7 +9,7 @@ fn a_stop_ends_the_start_scan_with_an_unready_continuation() {
     let (_temporary, paths) = crate::home::paths::PlakPaths::isolated_test_home();
     let services = Services::for_home(paths.clone());
     let mut store = crate::store::ProductStore::open(&paths).unwrap();
-    let mut record = plakous_hosted::sessions::SessionRecord::new(paths.home().to_owned());
+    let mut record = crate::hosted::sessions::SessionRecord::new(paths.home().to_owned());
     store.commit(&mut record).unwrap();
     store
         .write_root_loss_at_cursor(

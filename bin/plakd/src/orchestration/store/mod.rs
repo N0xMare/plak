@@ -2,10 +2,8 @@
 //!
 //! One `SQLite` file of its own, `subagents.sqlite3`, with its own schema
 //! version and DDL fingerprint under the same fail-closed admission the
-//! product store keeps (spec 03 §14). The `TreeStore` port itself lives in
-//! `plakous-recursive-subagents`; this is its `SQLite` implementation, kept
-//! apart for the same reason `plakous-store` sits beside `plakous-agent`: a
-//! tree is not a database, and the tree crate should not link one.
+//! product store keeps (spec 03 §14). This module implements the tree's
+//! `TreeStore` port without giving the product store tree authority.
 //!
 //! [`admission`] holds the single-file `SQLite` admission steps this store
 //! shares with the product store, [`database`] owns the file and its
@@ -15,30 +13,32 @@
 //! tree tables are separate from `product.sqlite3`: the two files carry their
 //! own schema versions; no transaction spans both.
 
-pub mod admission;
+pub(crate) mod admission;
 mod custody;
-pub mod database;
+pub(crate) mod database;
 mod directory;
 mod image;
 pub mod rows;
-pub mod store;
+pub(crate) mod store;
 #[cfg(feature = "test-support")]
-pub mod test_support;
+pub(crate) mod test_support;
 #[cfg(not(feature = "test-support"))]
 mod test_support {
-    pub(super) const fn schema(base: crate::admission::Schema) -> crate::admission::Schema {
+    pub(super) const fn schema(
+        base: crate::orchestration::store::admission::Schema,
+    ) -> crate::orchestration::store::admission::Schema {
         base
     }
 
     pub(super) const fn record_tree_load(_path: &std::path::Path) {}
 }
 
-pub use database::{
+pub(crate) use database::{
     GENERATION, OpenError, OpenErrorKind, SCHEMA_VERSION, TreeInspection,
     expected_schema_fingerprint,
 };
-pub use directory::{TreeDirectoryChanges, TreeDirectoryProbe, TreeQualificationStamp};
-pub use store::{SqliteTreeStore, TreeChange};
+pub(crate) use directory::{TreeDirectoryChanges, TreeDirectoryProbe, TreeQualificationStamp};
+pub(crate) use store::{SqliteTreeStore, TreeChange};
 
 /// The `SQLite` integer bound: every count, stamp, and revision a row carries
 /// has to survive the round trip through `i64`.

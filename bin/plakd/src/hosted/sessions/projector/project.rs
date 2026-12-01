@@ -23,12 +23,12 @@ use super::views::{
     SessionViews, WorkflowCompletion, WorkflowSettlement,
 };
 use super::{compaction_call_id, intents};
-use crate::runtime::events::{
+use crate::hosted::runtime::events::{
     abandoned_turn_operator_detail, abandoned_turn_operator_line, compact_terminal_subject,
     completed_tool_state, compose_counts_subject, host_owns_subject, projected_tool_subject,
 };
-use crate::runtime::{Derived, item_rows, projected_tool_row as tool_row, settle_tool_row};
-use crate::sessions::{
+use crate::hosted::runtime::{Derived, item_rows, projected_tool_row as tool_row, settle_tool_row};
+use crate::hosted::sessions::{
     MAX_TRANSCRIPT_BYTES, MAX_TRANSCRIPT_LINES, NoticeScope, ProductCompactReason, ToolItem,
     TranscriptRow, bound_row,
 };
@@ -656,12 +656,12 @@ mod image_row_tests {
             harness_authored: false,
             parts: vec![
                 ReadPart::Text("what is this?".to_owned()),
-                ReadPart::Image(crate::sessions::image_chip(
+                ReadPart::Image(crate::hosted::sessions::image_chip(
                     "image/png",
                     412 * 1024,
                     Some((1280, 720)),
                 )),
-                ReadPart::Image(crate::sessions::image_chip(
+                ReadPart::Image(crate::hosted::sessions::image_chip(
                     "image/webp",
                     2 * 1024 * 1024,
                     None,

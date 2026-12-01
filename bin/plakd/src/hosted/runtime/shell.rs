@@ -1,16 +1,20 @@
 //! Detached shell host loop and its binding intents.
 
-use crate::sessions::queue::{drop_last_mutable, edit_mutable, move_mutable, remove_mutable};
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::sessions::queue::{
+    drop_last_mutable, edit_mutable, move_mutable, remove_mutable,
+};
+use crate::hosted::surface_protocol::ContentEvent;
 use plakous_host_protocol::status::{
     AttachFailure, DetachedReason, HostFailure, HostPhase, HostStatusDetail,
 };
 
 use std::sync::mpsc::RecvTimeoutError;
 
-use crate::binding::{OpenRouterRoutingSelection, ProtocolSelection, TargetSelection, WireBinding};
-use crate::session_log::{SessionEvent, SessionLog};
-use crate::sessions::SessionRecord;
+use crate::hosted::binding::{
+    OpenRouterRoutingSelection, ProtocolSelection, TargetSelection, WireBinding,
+};
+use crate::hosted::session_log::{SessionEvent, SessionLog};
+use crate::hosted::sessions::SessionRecord;
 
 use super::admission::{
     QueuePersistAction, commit_session_update, emit_prompt_history, emit_queue_snapshot,
@@ -27,7 +31,7 @@ use super::{
     RootBindingSaveError, Sender, SessionLedger, ShellBindingOutcome, ShellHostConfig,
     SubscriptionUsageRefresh, SurfaceHandler, UserAction, queue,
 };
-use crate::sessions::{NoticeScope, TranscriptRow};
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
 
 #[allow(
     clippy::needless_pass_by_value,
@@ -38,7 +42,7 @@ use crate::sessions::{NoticeScope, TranscriptRow};
 /// do not acquire execution authority. The loop ends when its mailbox closes.
 pub fn run_shell_host_loop<P: plakous_host_protocol::ProtocolExtension>(
     mut config: ShellHostConfig<P>,
-    actions: crate::surface_protocol::UserActionReceiver<P>,
+    actions: crate::hosted::surface_protocol::UserActionReceiver<P>,
     events: Sender<P>,
     clear_publication: Option<std::sync::Arc<std::sync::Mutex<Option<String>>>>,
 ) {
@@ -343,7 +347,7 @@ fn handle_shell_action<P: plakous_host_protocol::ProtocolExtension>(
         | UserAction::ResumeLossContinuation { .. } => {
             // The intent's own answer, which a node's face waits for.
             let answers = events.answering();
-            crate::topology_navigator::emit_navigator_unavailable(
+            crate::hosted::topology_navigator::emit_navigator_unavailable(
                 |event| {
                     let _ = answers.send(event);
                 },
@@ -364,12 +368,14 @@ fn handle_shell_action<P: plakous_host_protocol::ProtocolExtension>(
             // Same rule as an attached host: a request for some other
             // session is not this shell's to answer.
             if session_id == config.session.id {
-                let _ = events.send(ContentEvent::CallDetail(crate::call_detail::unavailable(
-                    call_id,
-                    agent_id,
-                    session_id,
-                    "call detail requires an attached canonical session".into(),
-                )));
+                let _ = events.send(ContentEvent::CallDetail(
+                    crate::hosted::call_detail::unavailable(
+                        call_id,
+                        agent_id,
+                        session_id,
+                        "call detail requires an attached canonical session".into(),
+                    ),
+                ));
             }
         }
     }
@@ -546,7 +552,7 @@ fn handle_shell_extension<P: plakous_host_protocol::ProtocolExtension>(
     let effect = super::surface::dispatch(config.surface.as_deref(), intent, facts, events);
     if let Some(account) = effect.account {
         account.refuse(super::surface::AccountChoiceRefusal::Failed(
-            crate::CliFailure::new(
+            crate::hosted::CliFailure::new(
                 "this session is not attached; attach it before choosing an account",
             )
             .with_remedy(plakous_host_protocol::notice_remedy::NoticeRemedy::Attach {})
@@ -560,7 +566,7 @@ fn handle_shell_extension<P: plakous_host_protocol::ProtocolExtension>(
     // takes the profile's root, and the agent attaches on it.
     if !config.session.transcript.is_empty() {
         fork.refuse(
-            crate::CliFailure::new(
+            crate::hosted::CliFailure::new(
                 "this session is not attached; attach it before forking onto a profile",
             )
             .with_remedy(plakous_host_protocol::notice_remedy::NoticeRemedy::Attach {})
@@ -744,13 +750,13 @@ pub(super) fn send_shell_binding<P: plakous_host_protocol::ProtocolExtension>(
                 ProtocolSelection::Messages => plakous_host_protocol::ProtocolSelection::Messages,
             },
             TargetSelection::Platform { provider } => match provider.protocol() {
-                crate::binding::ResolvedProtocol::Responses => {
+                crate::hosted::binding::ResolvedProtocol::Responses => {
                     plakous_host_protocol::ProtocolSelection::Responses
                 }
-                crate::binding::ResolvedProtocol::Messages => {
+                crate::hosted::binding::ResolvedProtocol::Messages => {
                     plakous_host_protocol::ProtocolSelection::Messages
                 }
-                crate::binding::ResolvedProtocol::Chat => {
+                crate::hosted::binding::ResolvedProtocol::Chat => {
                     plakous_host_protocol::ProtocolSelection::Chat
                 }
             },
@@ -758,7 +764,7 @@ pub(super) fn send_shell_binding<P: plakous_host_protocol::ProtocolExtension>(
             | TargetSelection::NativePriority
             | TargetSelection::NativeUltrafast => plakous_host_protocol::ProtocolSelection::Auto,
         },
-        effective_presentation: crate::agent::effective_presentation_label(
+        effective_presentation: crate::hosted::agent::effective_presentation_label(
             config.session.composition,
             config
                 .session
@@ -957,8 +963,8 @@ pub(super) fn profile_target_selection(
     protocol: Option<ProtocolSelection>,
 ) -> Result<TargetSelection, &'static str> {
     if account
-        .parse::<crate::account::AccountRef>()
-        .is_ok_and(|account| account.vertical() == crate::account::Vertical::OpenRouter)
+        .parse::<crate::hosted::account::AccountRef>()
+        .is_ok_and(|account| account.vertical() == crate::hosted::account::Vertical::OpenRouter)
     {
         if requested_tier.is_some_and(|tier| tier != "standard") {
             return Err("model: provider-specific option is not admitted for an OpenRouter target");
@@ -971,7 +977,7 @@ pub(super) fn profile_target_selection(
     if protocol.is_some_and(|protocol| protocol != ProtocolSelection::Auto) {
         return Err("model: a protocol is admitted only for an OpenRouter target");
     }
-    if let Some(provider) = crate::binding::PlatformProvider::for_account(account) {
+    if let Some(provider) = crate::hosted::binding::PlatformProvider::for_account(account) {
         if requested_tier.is_some_and(|tier| tier != "standard") {
             return Err("model: provider-specific option is not admitted for this API target");
         }
@@ -982,8 +988,10 @@ pub(super) fn profile_target_selection(
         Some(id) => {
             let target = TargetSelection::for_native_service_tier(Some(id)).filter(|_| {
                 account
-                    .parse::<crate::account::AccountRef>()
-                    .is_ok_and(|account| account.vertical() == crate::account::Vertical::Codex)
+                    .parse::<crate::hosted::account::AccountRef>()
+                    .is_ok_and(|account| {
+                        account.vertical() == crate::hosted::account::Vertical::Codex
+                    })
             });
             target.ok_or("model: provider-specific option is not admitted for this target")
         }
@@ -994,14 +1002,14 @@ pub(super) fn profile_target_selection(
 /// started from the same template would: `OpenRouter` carries no effort and
 /// no native-ptc; a direct API account takes the template's effort, which must
 /// be on its model's published ladder (nothing is defaulted), and the
-/// composition its enrolled model row admits (`crate::platform::api_composition`).
+/// composition its enrolled model row admits (`crate::hosted::platform::api_composition`).
 pub(super) fn api_root_binding(
     target: &TargetSelection,
     model: &str,
     effort: Option<&str>,
-    composition: crate::binding::CompositionSelection,
-) -> Result<(Option<String>, crate::binding::CompositionSelection), &'static str> {
-    use crate::binding::CompositionSelection;
+    composition: crate::hosted::binding::CompositionSelection,
+) -> Result<(Option<String>, crate::hosted::binding::CompositionSelection), &'static str> {
+    use crate::hosted::binding::CompositionSelection;
     let effort = match target {
         TargetSelection::OpenRouter { .. } => None,
         TargetSelection::Platform { provider } if provider.is_configured_chat() => {
@@ -1011,9 +1019,9 @@ pub(super) fn api_root_binding(
             None
         }
         TargetSelection::Platform { provider } => {
-            let ladder = crate::platform::platform_model(*provider, model)
-                .map_or_default(|row| crate::platform::effort_names(&row.efforts));
-            match effort.and_then(crate::effort::parse) {
+            let ladder = crate::hosted::platform::platform_model(*provider, model)
+                .map_or_default(|row| crate::hosted::platform::effort_names(&row.efforts));
+            match effort.and_then(crate::hosted::effort::parse) {
                 Some(effort) if ladder.contains(&effort) => Some(effort.to_owned()),
                 _ => return Err("an API root takes an effort its model publishes"),
             }
@@ -1026,7 +1034,7 @@ pub(super) fn api_root_binding(
     };
     let composition = match (target, composition) {
         (TargetSelection::Platform { provider }, _) => {
-            crate::platform::api_composition(*provider, model, composition)?
+            crate::hosted::platform::api_composition(*provider, model, composition)?
         }
         (_, CompositionSelection::FollowCatalog | CompositionSelection::Direct) => {
             CompositionSelection::Direct
@@ -1036,7 +1044,7 @@ pub(super) fn api_root_binding(
             CompositionSelection::JsPtc | CompositionSelection::PyPtc | CompositionSelection::PySdk,
         ) => composition,
         (_, CompositionSelection::NativePtc) => {
-            return Err(crate::binding::OPENROUTER_NATIVE_PTC_REFUSAL);
+            return Err(crate::hosted::binding::OPENROUTER_NATIVE_PTC_REFUSAL);
         }
     };
     Ok((effort, composition))
@@ -1050,7 +1058,7 @@ pub(super) fn handle_shell_set_model<P: plakous_host_protocol::ProtocolExtension
     model: &str,
     effort: Option<&str>,
     extra: Option<&str>,
-    composition: Option<crate::binding::CompositionSelection>,
+    composition: Option<crate::hosted::binding::CompositionSelection>,
     protocol: Option<ProtocolSelection>,
 ) -> ShellBindingOutcome {
     let model = model.trim().to_owned();

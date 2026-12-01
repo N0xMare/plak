@@ -3,11 +3,11 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
+use crate::hosted::host_service::wire::{DirectorySlot, SessionHost};
+use crate::hosted::runtime::operator_attention::AttentionReason as RuntimeReason;
+use crate::hosted::runtime::{ResumeAfterLoss, RootStanding};
 use plakd_wire_types::v13;
 use plakous_host_protocol::wire::{SessionActivity, SessionEnvironment};
-use plakous_hosted::host_service::wire::{DirectorySlot, SessionHost};
-use plakous_hosted::runtime::operator_attention::AttentionReason as RuntimeReason;
-use plakous_hosted::runtime::{ResumeAfterLoss, RootStanding};
 #[cfg(test)]
 use tokio::sync::watch;
 
@@ -472,7 +472,7 @@ pub(super) fn differences(
 }
 
 pub(super) fn preview(raw: String) -> Option<v13::SessionPreview> {
-    let redacted = plakous_hosted::sessions::redact_directory_text(&raw);
+    let redacted = crate::hosted::sessions::redact_directory_text(&raw);
     let mut plain = String::new();
     let mut rest: &str = &redacted;
     while let Some(ch) = rest.chars().next() {
@@ -507,7 +507,7 @@ pub(super) fn preview(raw: String) -> Option<v13::SessionPreview> {
             _ => plain.push(ch),
         }
     }
-    let text = plakous_hosted::sessions::redact_directory_text(&plain)
+    let text = crate::hosted::sessions::redact_directory_text(&plain)
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");

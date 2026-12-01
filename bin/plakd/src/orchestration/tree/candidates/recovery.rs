@@ -5,7 +5,11 @@ use super::{CandidateId, NodeStatus, ProductAgentTree, SealEffectRequest, SealTi
 use tree::{VcsStageClass, VcsStageIntent, VcsStageKind};
 
 impl ProductAgentTree {
-    pub(in crate::tree) fn restore_runner_seal(&mut self, agent_id: &str, canonical: &str) -> bool {
+    pub(in crate::orchestration::tree) fn restore_runner_seal(
+        &mut self,
+        agent_id: &str,
+        canonical: &str,
+    ) -> bool {
         let Ok(reservation) = serde_json::from_str::<SealEffectRequest>(canonical) else {
             return false;
         };
@@ -98,7 +102,7 @@ impl ProductAgentTree {
                     || intent.target_runner.as_deref() != Some(&carry.target)
                     || intent.tip_commit.as_deref() != Some(&expected.commit)
                     || expected.reference
-                        != plakous_workspace::occupancy_vcs::candidate_ref(
+                        != crate::workspace::occupancy_vcs::candidate_ref(
                             namespace,
                             candidate.as_str(),
                         )

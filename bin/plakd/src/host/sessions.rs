@@ -12,19 +12,19 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
+use crate::hosted::error::{CliFailure, CliResult};
+use crate::hosted::host_service::AttachmentCount;
+use crate::hosted::host_service::wire::{Created, HostSessions, OpenedSession, session_root_of};
+use crate::hosted::runtime::{
+    IDLE_RELEASE, IdleRelease, RootStanding, SharedSessionWorkers, spawn_keyed_host_worker,
+};
+use crate::orchestration::store::{SqliteTreeStore, TreeInspection};
+use crate::orchestration::tree::{
+    ContinuationCause, CustodyHost, LossContinuationState, ProductAgentTree, holder_elsewhere,
+};
 use plakous_host_protocol::wire::{
     HostedElsewhere, NodeAddress, RequestRefusal, SessionActivity, SessionEnvironment, SessionRow,
 };
-use plakous_hosted::error::{CliFailure, CliResult};
-use plakous_hosted::host_service::AttachmentCount;
-use plakous_hosted::host_service::wire::{Created, HostSessions, OpenedSession, session_root_of};
-use plakous_hosted::runtime::{
-    IDLE_RELEASE, IdleRelease, RootStanding, SharedSessionWorkers, spawn_keyed_host_worker,
-};
-use plakous_recursive_subagents::tree::{
-    ContinuationCause, CustodyHost, LossContinuationState, ProductAgentTree, holder_elsewhere,
-};
-use plakous_recursive_subagents_store::{SqliteTreeStore, TreeInspection};
 
 use crate::shell::services::Services;
 use crate::store::ProductStore;
@@ -181,7 +181,7 @@ impl ProductSessions {
     fn stop_roots(
         &self,
         record: &crate::store::sessions::SessionRecord,
-    ) -> CliResult<plakous_hosted::agent::ProductStateRoots> {
+    ) -> CliResult<crate::hosted::agent::ProductStateRoots> {
         let context = if record.runner.is_some() {
             self.services
                 .paths()?
@@ -279,11 +279,11 @@ impl Holder {
     }
 
     fn gone(&self, paths: &crate::home::paths::PlakPaths, tree: &SqliteTreeStore) -> bool {
-        use plakous_recursive_subagents::tree::TreeCustody as _;
+        use crate::orchestration::tree::TreeCustody as _;
         match self {
-            Self::Tree(holder) => tree.liveness_dir().is_some_and(|dir| {
-                plakous_recursive_subagents::tree::custody_holder_gone(&dir, holder)
-            }),
+            Self::Tree(holder) => tree
+                .liveness_dir()
+                .is_some_and(|dir| crate::orchestration::tree::custody_holder_gone(&dir, holder)),
             Self::Runtime(locator, holder) => {
                 crate::store::holders::runtime_holder(paths, *locator).as_ref() != Some(holder)
             }
@@ -361,7 +361,7 @@ impl ProductSessions {
                 continue;
             };
             if !record.archived
-                && (plakous_hosted::runtime::root_standing(store.as_ref(), &id)
+                && (crate::hosted::runtime::root_standing(store.as_ref(), &id)
                     .is_ok_and(|standing| owes_open(standing, continue_losses))
                     || (self
                         .with_product(|product| product.head_of_tree(&record.node.tree_id))
@@ -401,7 +401,7 @@ pub(super) fn continuation_owed(services: &Services, id: &str) -> CliResult<bool
         .resume_after_loss
         != Some(crate::product_config::ResumeAfterLoss::Hold);
     let store = services.session_records()?;
-    let standing = plakous_hosted::runtime::root_standing(store.as_ref(), id)?;
+    let standing = crate::hosted::runtime::root_standing(store.as_ref(), id)?;
     Ok(owes_open(standing, continue_losses)
         || (product
             .head_of_tree(&record.node.tree_id)
@@ -442,13 +442,13 @@ impl HostSessions<PlakExtension> for ProductSessions {
 
     fn observation_filter(
         &self,
-    ) -> Option<plakous_hosted::host_service::wire::ObservationFilter<PlakExtension>> {
+    ) -> Option<crate::hosted::host_service::wire::ObservationFilter<PlakExtension>> {
         Some(super::protocol_13::observes)
     }
 
     fn directory_projection(
         self: Arc<Self>,
-    ) -> Option<Box<dyn plakous_hosted::host_service::wire::DirectoryProjection<PlakExtension>>>
+    ) -> Option<Box<dyn crate::hosted::host_service::wire::DirectoryProjection<PlakExtension>>>
     {
         Some(Box::new(DirectoryProjection {
             product: self,
@@ -460,7 +460,7 @@ impl HostSessions<PlakExtension> for ProductSessions {
         &self,
         line: &str,
     ) -> Result<
-        plakous_hosted::host_service::wire::ClientInput<PlakExtension>,
+        crate::hosted::host_service::wire::ClientInput<PlakExtension>,
         plakous_host_protocol::wire::WireError,
     > {
         super::protocol_13::decode(line)
@@ -468,7 +468,7 @@ impl HostSessions<PlakExtension> for ProductSessions {
 
     fn encode_frame(
         &self,
-        host: &plakous_hosted::host_service::wire::SessionHost<PlakExtension>,
+        host: &crate::hosted::host_service::wire::SessionHost<PlakExtension>,
         frame: &plakous_host_protocol::wire::HostFrame<PlakExtension>,
     ) -> Result<Option<String>, plakous_host_protocol::wire::WireError> {
         super::protocol_13::encode(frame.clone(), |rows| {
@@ -488,9 +488,9 @@ impl HostSessions<PlakExtension> for ProductSessions {
         &self,
         session: &str,
         generation: u64,
-        root: Option<&plakous_hosted::runtime::RootTranscript>,
-        retained: Option<&plakous_hosted::host_service::wire::ViewportRevision>,
-    ) -> Result<Option<Box<dyn plakous_hosted::host_service::wire::PreparedViewport>>, RequestRefusal>
+        root: Option<&crate::hosted::runtime::RootTranscript>,
+        retained: Option<&crate::hosted::host_service::wire::ViewportRevision>,
+    ) -> Result<Option<Box<dyn crate::hosted::host_service::wire::PreparedViewport>>, RequestRefusal>
     {
         let paths =
             self.services
@@ -516,7 +516,7 @@ impl HostSessions<PlakExtension> for ProductSessions {
     }
     fn host_request_refused(
         &self,
-        context: plakous_hosted::host_service::wire::HostRequestContext,
+        context: crate::hosted::host_service::wire::HostRequestContext,
         reason: &RequestRefusal,
     ) {
         self.console.audit(
@@ -533,7 +533,7 @@ impl HostSessions<PlakExtension> for ProductSessions {
     }
     fn host_disconnect(
         &self,
-        principal: &plakous_hosted::host_service::wire::HostPrincipal,
+        principal: &crate::hosted::host_service::wire::HostPrincipal,
         connection: u64,
         generation: u64,
     ) {
@@ -550,21 +550,21 @@ impl HostSessions<PlakExtension> for ProductSessions {
             )
         })
     }
-    fn host_read_limits(&self) -> plakous_hosted::host_service::wire::HostReadLimits {
+    fn host_read_limits(&self) -> crate::hosted::host_service::wire::HostReadLimits {
         super::host_read_limits()
     }
     fn welcome_extension(
         &self,
-        principal: &plakous_hosted::host_service::wire::HostPrincipal,
-        limits: &plakous_hosted::host_service::wire::HostReadLimits,
+        principal: &crate::hosted::host_service::wire::HostPrincipal,
+        limits: &crate::hosted::host_service::wire::HostReadLimits,
     ) -> <PlakExtension as plakous_host_protocol::ProtocolExtension>::WelcomeExtension {
         Some(self.console.welcome(principal, limits))
     }
     fn host_request(
         &self,
-        context: plakous_hosted::host_service::wire::HostRequestContext,
+        context: crate::hosted::host_service::wire::HostRequestContext,
         request: plakd_wire_types::console::HostRequest,
-    ) -> plakous_hosted::host_service::wire::HostReadTask<PlakExtension> {
+    ) -> crate::hosted::host_service::wire::HostReadTask<PlakExtension> {
         if super::console::terminals::is_request(&request) {
             return self.console.terminal_request(
                 context,
@@ -584,20 +584,20 @@ impl HostSessions<PlakExtension> for ProductSessions {
     }
     fn host_stream(
         &self,
-        context: &plakous_hosted::host_service::wire::HostRequestContext,
+        context: &crate::hosted::host_service::wire::HostRequestContext,
     ) -> Option<plakous_host_protocol::wire::HostFrame<PlakExtension>> {
         self.console.terminal_output(context)
     }
     fn host_response_sent(
         &self,
-        context: &plakous_hosted::host_service::wire::HostRequestContext,
+        context: &crate::hosted::host_service::wire::HostRequestContext,
         response: &plakd_wire_types::console::HostResponse,
     ) {
         self.console.terminal_response_sent(context, response);
     }
     fn host_stream_notify(
         &self,
-        context: &plakous_hosted::host_service::wire::HostRequestContext,
+        context: &crate::hosted::host_service::wire::HostRequestContext,
     ) -> Option<Arc<tokio::sync::Notify>> {
         self.console.terminal_notify(context)
     }
@@ -610,7 +610,7 @@ impl HostSessions<PlakExtension> for ProductSessions {
         include_unarchived: bool,
         presentation: bool,
     ) -> Result<
-        Option<plakous_hosted::host_service::wire::StoredSessionView<PlakExtension>>,
+        Option<crate::hosted::host_service::wire::StoredSessionView<PlakExtension>>,
         RequestRefusal,
     > {
         self.read_stored(session, include_unarchived, presentation)
@@ -635,7 +635,7 @@ impl HostSessions<PlakExtension> for ProductSessions {
         &self,
         workspace: Option<&plakous_host_protocol::wire::WorkspaceProbe>,
         progress: &mut dyn FnMut(
-            plakous_hosted::host_service::wire::PickerProgress,
+            crate::hosted::host_service::wire::PickerProgress,
         ) -> Result<(), String>,
     ) -> Result<plakous_host_protocol::wire::SessionOptions, RequestRefusal> {
         // Picker probes need the runner registry the startup prepares.
@@ -779,7 +779,7 @@ impl HostSessions<PlakExtension> for ProductSessions {
             .runtime
             .as_ref()
             .ok_or_else(|| CliFailure::new("the host executor is unavailable"))?;
-        runtime.block_on(plakous_hosted::runtime::stop_dormant_session(
+        runtime.block_on(crate::hosted::runtime::stop_dormant_session(
             &roots,
             store.as_ref(),
             &mut record,
@@ -866,7 +866,7 @@ impl HostSessions<PlakExtension> for ProductSessions {
 
     fn create(
         &self,
-        creation: &plakous_hosted::host_service::wire::Creation<'_>,
+        creation: &crate::hosted::host_service::wire::Creation<'_>,
     ) -> Result<Created, RequestRefusal> {
         if creation.profile.is_some() && (creation.template.is_some() || creation.model.is_some()) {
             return Err(RequestRefusal::Malformed {
@@ -878,10 +878,8 @@ impl HostSessions<PlakExtension> for ProductSessions {
         let request = uuid::Uuid::parse_str(request_id).map_err(|_| RequestRefusal::Malformed {
             detail: "new_session's request_id is not a uuid".to_owned(),
         })?;
-        let session = session_for_request(
-            &plakous_recursive_subagents::tree::custody_host().host_id,
-            request,
-        );
+        let session =
+            session_for_request(&crate::orchestration::tree::custody_host().host_id, request);
         let created = |session: String| Created {
             node: NodeAddress {
                 tree_id: session.clone(),
@@ -953,12 +951,10 @@ struct DirectoryProjection {
     sent: BTreeMap<String, plakd_wire_types::v13::SessionRow>,
 }
 
-impl plakous_hosted::host_service::wire::DirectoryProjection<PlakExtension>
-    for DirectoryProjection
-{
+impl crate::hosted::host_service::wire::DirectoryProjection<PlakExtension> for DirectoryProjection {
     fn update(
         &mut self,
-        host: &plakous_hosted::host_service::wire::SessionHost<PlakExtension>,
+        host: &crate::hosted::host_service::wire::SessionHost<PlakExtension>,
         attachment: u64,
         seq: u64,
         include_archived: bool,
@@ -1006,7 +1002,7 @@ impl plakous_hosted::host_service::wire::DirectoryProjection<PlakExtension>
 /// filesystem or runner liveness. Requested profile ids are not persisted.
 fn replays(
     existing: &crate::store::sessions::SessionRecord,
-    creation: &plakous_hosted::host_service::wire::Creation<'_>,
+    creation: &crate::hosted::host_service::wire::Creation<'_>,
 ) -> bool {
     existing.workspace_root.to_str() == Some(creation.workspace)
         && existing
@@ -1026,7 +1022,7 @@ fn replays(
                 && existing.model.as_deref() == Some(model.model.as_str())
         })
         && creation.accounts.iter().all(|choice| {
-            plakous_hosted::account::Vertical::ALL
+            crate::hosted::account::Vertical::ALL
                 .into_iter()
                 .find(|kind| kind.as_str() == choice.kind)
                 .and_then(|kind| existing.chosen_account(kind))
@@ -1060,7 +1056,7 @@ fn name_based(namespace: uuid::Uuid, name: &[u8]) -> uuid::Uuid {
 /// kind's explicit choice.
 fn creation_fill(
     config: &crate::product_config::ProductConfig,
-    creation: &plakous_hosted::host_service::wire::Creation<'_>,
+    creation: &crate::hosted::host_service::wire::Creation<'_>,
     context: &crate::home::paths::PlakPaths,
     custody: &crate::gateway::HostCustody,
 ) -> Result<crate::account_choice::FilledChoices, RequestRefusal> {
@@ -1068,7 +1064,7 @@ fn creation_fill(
         Some(model) => Some(
             model
                 .account
-                .parse::<plakous_hosted::account::AccountRef>()
+                .parse::<crate::hosted::account::AccountRef>()
                 .map_err(|_| RequestRefusal::BindingRefused {
                     kind: plakous_host_protocol::wire::BindingRefusalKind::ModelUnavailable,
                 })?
@@ -1102,7 +1098,7 @@ fn creation_fill(
 /// when none is named, as `plakd agent` with no overrides seeds one.
 fn new_record(
     services: &Services,
-    creation: &plakous_hosted::host_service::wire::Creation<'_>,
+    creation: &crate::hosted::host_service::wire::Creation<'_>,
     validated: placement::Validated,
     session: &str,
 ) -> Result<crate::store::sessions::SessionRecord, RequestRefusal> {
@@ -1147,7 +1143,7 @@ fn new_record(
             detail: failure.message().to_owned(),
         })?;
     let filled = creation_fill(&config, creation, &context, &custody)?;
-    let account: Option<plakous_hosted::account::AccountRef> = filled
+    let account: Option<crate::hosted::account::AccountRef> = filled
         .root_account
         .as_deref()
         .map(str::parse)
@@ -1155,11 +1151,11 @@ fn new_record(
         .map_err(|_| binding(BindingRefusalKind::ModelUnavailable))?;
     let selected_model = creation.model.map(|model| model.model.clone());
     let platform = account.as_ref().and_then(|account| {
-        plakous_hosted::binding::PlatformProvider::for_account(account.as_str())
+        crate::hosted::binding::PlatformProvider::for_account(account.as_str())
     });
     let wire = account
         .as_ref()
-        .filter(|account| account.vertical() == plakous_hosted::account::Vertical::OpenRouter)
+        .filter(|account| account.vertical() == crate::hosted::account::Vertical::OpenRouter)
         .map(|_| crate::product_config::ProductWireBinding::resolve(config.default_protocol()));
     let mut record = crate::commands::agent::new_agent_record(
         &config,
@@ -1177,7 +1173,7 @@ fn new_record(
     .map_err(|_| binding(BindingRefusalKind::ModelUnavailable))?;
     record.account_choices = filled.choices;
     record.runner = validated.runner;
-    record.root_profile = Some(plakous_hosted::sessions::RootProfile {
+    record.root_profile = Some(crate::hosted::sessions::RootProfile {
         root_template: config.root_agent.clone(),
         working_set: config
             .working_set
@@ -1190,7 +1186,7 @@ fn new_record(
         .map_err(|_| binding(BindingRefusalKind::IncompatibleComposition))?;
     session.clone_into(&mut record.id);
     record.create_operation_id = format!("plak:create:{session}");
-    record.node = plakous_hosted::sessions::SessionNode::genesis(session);
+    record.node = crate::hosted::sessions::SessionNode::genesis(session);
     Ok(record)
 }
 
@@ -1246,7 +1242,7 @@ fn open_session(
         after: idle_release,
         attachments: attachments.clone(),
     });
-    let root = plakous_hosted::host_service::wire::session_root(&host);
+    let root = crate::hosted::host_service::wire::session_root(&host);
     let session_id = host.session.id.clone();
     let state_roots = host.state_roots.clone();
     let pending_roots = state_roots.clone();
@@ -1284,9 +1280,8 @@ mod tests {
         sessions.directory.settle();
         let opens = crate::store::open_counts::get(&paths.product_database());
         #[cfg(feature = "test-support")]
-        let loads = plakous_recursive_subagents_store::test_support::tree_load_count(
-            &paths.subagents_database(),
-        );
+        let loads =
+            crate::orchestration::store::test_support::tree_load_count(&paths.subagents_database());
         for include_archived in [false, true] {
             for _ in 0..3 {
                 let rows = sessions.rows(None, None, include_archived).unwrap();
@@ -1300,9 +1295,7 @@ mod tests {
         );
         #[cfg(feature = "test-support")]
         assert_eq!(
-            plakous_recursive_subagents_store::test_support::tree_load_count(
-                &paths.subagents_database()
-            ),
+            crate::orchestration::store::test_support::tree_load_count(&paths.subagents_database()),
             loads
         );
     }
@@ -1388,7 +1381,7 @@ mod tests {
 
     #[test]
     fn directory_profile_uses_the_same_workspace_overlay_as_the_attached_session() {
-        use plakous_recursive_subagents::tree::TreeStore as _;
+        use crate::orchestration::tree::TreeStore as _;
         let (temporary, paths) = crate::home::paths::PlakPaths::isolated_test_home();
         let workspace = temporary.path().join("workspace");
         std::fs::create_dir_all(workspace.join(".git")).unwrap();
@@ -1430,7 +1423,7 @@ mod tests {
             "owner",
             workspace.clone(),
             &prepared.root.model,
-            plakous_hosted::agent_tree_protocol::WriterMode::SingleLease,
+            crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
         )
         .unwrap();
         tree.acknowledge_revision(product.tree.save_in_custody(&tree).unwrap());
@@ -1438,7 +1431,7 @@ mod tests {
         let expected = crate::shell::settings::session_profile(
             &config,
             paths.home(),
-            &plakous_hosted::runtime::SurfaceSession {
+            &crate::hosted::runtime::SurfaceSession {
                 runner: None,
                 id: record.id.clone(),
                 account: record.account.clone(),
@@ -1491,7 +1484,7 @@ mod tests {
         tree: &mut ProductAgentTree,
         inspections: impl Fn() -> usize,
     ) {
-        use plakous_recursive_subagents::tree::TreeStore as _;
+        use crate::orchestration::tree::TreeStore as _;
 
         let before = inspections();
         assert!(before > 0, "the product revision required inspection");
@@ -1575,7 +1568,7 @@ mod tests {
         let mut record = crate::store::sessions::SessionRecord::new(workspace);
         record.account = Some("codex".into());
         record.model = Some("gpt-test".into());
-        record.root_profile = Some(plakous_hosted::sessions::RootProfile {
+        record.root_profile = Some(crate::hosted::sessions::RootProfile {
             root_template: None,
             working_set: Vec::new(),
         });
@@ -1615,16 +1608,16 @@ mod tests {
 
     #[test]
     fn committed_creation_replay_reads_only_stored_facts_not_aliases_profiles_or_paths() {
+        use crate::hosted::host_service::wire::Creation;
         use plakous_host_protocol::wire::{CreationModel, RunnerLabel};
-        use plakous_hosted::host_service::wire::Creation;
         let mut saved = crate::store::sessions::SessionRecord::new("/missing/work".into());
         saved.account = Some("claude/work".into());
         saved.model = Some("frozen-model".into());
-        saved.root_profile = Some(plakous_hosted::sessions::RootProfile {
+        saved.root_profile = Some(crate::hosted::sessions::RootProfile {
             root_template: Some("saved-root".into()),
             working_set: vec!["saved-worker".into()],
         });
-        saved.runner = Some(plakous_hosted::sessions::RunnerDisplay {
+        saved.runner = Some(crate::hosted::sessions::RunnerDisplay {
             name: "old-name".into(),
             runner_id: "saved-id".into(),
             workspace_root: "/missing/work".into(),
@@ -1682,7 +1675,7 @@ mod tests {
         let session = session_for_request(host, request);
         assert_eq!(session, session_for_request(host, request));
         assert_eq!(
-            plakous_hosted::sessions::canonical_product_session_id(&session),
+            crate::hosted::sessions::canonical_product_session_id(&session),
             Ok(session.as_str())
         );
         let other = uuid::Uuid::parse_str("00000000-0000-4000-8000-000000000002").unwrap();

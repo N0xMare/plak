@@ -59,7 +59,7 @@ fn credential_command(account: AccountTarget) -> String {
         AccountTarget::Named(account)
             if account
                 .as_str()
-                .parse::<plakous_hosted::account::AccountRef>()
+                .parse::<crate::hosted::account::AccountRef>()
                 .is_ok_and(|account| account.vertical().is_api()) =>
         {
             format!("plakd key set {}", account.as_str())

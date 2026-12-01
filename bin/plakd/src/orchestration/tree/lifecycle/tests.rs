@@ -1,6 +1,6 @@
-use crate::tree::test_support::*;
-use crate::tree::vcs_fixtures::*;
-use crate::tree::*;
+use crate::orchestration::tree::test_support::*;
+use crate::orchestration::tree::vcs_fixtures::*;
+use crate::orchestration::tree::*;
 
 /// Turn waiter registrations count per child, change no revision, and
 /// end only when every waiter left.
@@ -687,7 +687,10 @@ fn a_spawn_must_name_a_template_on_the_callers_own_menu() {
     let (_tmp, mut tree) = tree();
     tree.grants.get_mut("root").unwrap().max_depth = 3;
     let name = |name: &str| TemplateName::parse(name).unwrap();
-    let mut nested = RosterBinding::leaf(crate::epoch::RosterInput::TEST_ACCOUNT, "selected-tuple");
+    let mut nested = RosterBinding::leaf(
+        crate::orchestration::epoch::RosterInput::TEST_ACCOUNT,
+        "selected-tuple",
+    );
     nested.template = "nested".to_owned();
     tree.snapshot.roster.insert(name("nested"), nested);
     tree.snapshot

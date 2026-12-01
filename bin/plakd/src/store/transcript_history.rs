@@ -2,11 +2,11 @@
 
 use std::collections::HashMap;
 
-use plakous::sessions::{SessionLocator, feed::FeedSeq};
-use plakous_host_protocol::views::transcript::{Lane, RowKey, TranscriptItem, TranscriptRow};
-use plakous_hosted::sessions::{
+use crate::hosted::sessions::{
     MAX_TOOL_ACTIVITY_DETAIL_BYTES, ProductTranscript, projector::LineageStep,
 };
+use plakous::sessions::{SessionLocator, feed::FeedSeq};
+use plakous_host_protocol::views::transcript::{Lane, RowKey, TranscriptItem, TranscriptRow};
 use rusqlite::{Connection, OptionalExtension as _, types::ValueRef};
 use serde::{Deserialize, Serialize};
 

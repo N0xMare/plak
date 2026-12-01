@@ -35,10 +35,10 @@ use plakous::agent::{Agent, CommandId, TurnControl, TurnResultHandle};
 use plakous::model::TurnId;
 use plakous::tools::{ProbeError, WorkspaceProbe};
 
-use crate::tools::TreeDriver;
-use crate::tree::{ProductAgentTree, TopologyObserver, TreeStore};
-use crate::tree::{TreeRuntimeError, TreeRuntimeResult};
-use plakous_workspace::occupancy_vcs::VcsOps;
+use crate::orchestration::tools::TreeDriver;
+use crate::orchestration::tree::{ProductAgentTree, TopologyObserver, TreeStore};
+use crate::orchestration::tree::{TreeRuntimeError, TreeRuntimeResult};
+use crate::workspace::occupancy_vcs::VcsOps;
 
 /// Whether this catalog compile may create the process hub for a missing root.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -60,7 +60,7 @@ pub enum TopologyHubAttach {
 pub struct LiveRelease {
     /// Feed records and bounded reads loaded after release. Only this pass
     /// derives the released locator; the returned locator is a construction result.
-    pub feed: Option<crate::tree::TreeFeed>,
+    pub feed: Option<crate::orchestration::tree::TreeFeed>,
     /// Construction result of release, never authority for the node's view.
     /// A release without feed evidence cannot move that view.
     pub locator: Option<String>,
@@ -106,7 +106,12 @@ pub trait LiveChildHandle: Send + Sync {
     fn feed(
         &self,
         _cursor: u64,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<crate::tree::TreeFeed>, String>> + Send>> {
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<Option<crate::orchestration::tree::TreeFeed>, String>>
+                + Send,
+        >,
+    > {
         Box::pin(std::future::ready(Ok(None)))
     }
 
@@ -206,12 +211,12 @@ impl LiveChildTable {
 struct Retirement {
     agent: Option<Agent>,
     turn: TurnId,
-    expected_attempt: Option<crate::protocol::AttemptId>,
+    expected_attempt: Option<crate::orchestration::protocol::AttemptId>,
     recovery: Option<Arc<dyn Fn() + Send + Sync>>,
     dispatched: futures_util::future::Shared<futures_util::future::BoxFuture<'static, ()>>,
     completion:
         futures_util::future::Shared<futures_util::future::BoxFuture<'static, Result<(), String>>>,
-    abort: crate::task_set::TaskAbortHandle,
+    abort: crate::orchestration::task_set::TaskAbortHandle,
 }
 
 /// Routes an operator decision to the live child that holds it, and
@@ -400,7 +405,7 @@ async fn publish_release(
 /// it again; the rows say whether anything is new.)
 fn moves_only_cursor(
     tree: &ProductAgentTree,
-    feed: &crate::tree::TreeFeed,
+    feed: &crate::orchestration::tree::TreeFeed,
     agent_id: &str,
 ) -> bool {
     let rows = |tree: &ProductAgentTree| {
@@ -427,12 +432,12 @@ fn moves_only_cursor(
 fn retirement_needs_recovery(driver: &TreeDriver, agent_id: &str) -> bool {
     driver
         .read(|tree| {
-            tree.node(agent_id)
-                .is_ok_and(|node| node.status == crate::protocol::NodeStatus::RecoveryRequired)
-                || matches!(
-                    tree.recovery_need(agent_id),
-                    Ok(crate::tree::RecoveryNeed::Session { .. })
-                )
+            tree.node(agent_id).is_ok_and(|node| {
+                node.status == crate::orchestration::protocol::NodeStatus::RecoveryRequired
+            }) || matches!(
+                tree.recovery_need(agent_id),
+                Ok(crate::orchestration::tree::RecoveryNeed::Session { .. })
+            )
         })
         .unwrap_or(true)
 }
@@ -446,7 +451,7 @@ enum RetirementFaultSource {
 async fn record_retirement_fault(
     driver: &TreeDriver,
     agent_id: &str,
-    expected: Option<&crate::protocol::AttemptId>,
+    expected: Option<&crate::orchestration::protocol::AttemptId>,
     source: RetirementFaultSource,
     error: &str,
 ) {
@@ -489,11 +494,11 @@ async fn record_retirement_fault(
             tree.try_emit_tree_node_detached(
                 driver.observer(),
                 agent_id,
-                crate::tree::NodeDetach::RecoveryRequired,
+                crate::orchestration::tree::NodeDetach::RecoveryRequired,
             );
-            let closed = tree
-                .attempt(agent_id)
-                .is_some_and(|attempt| attempt.status == crate::protocol::AttemptStatus::Closed);
+            let closed = tree.attempt(agent_id).is_some_and(|attempt| {
+                attempt.status == crate::orchestration::protocol::AttemptStatus::Closed
+            });
             let prefix = if closed {
                 "close applied; live cancel failed"
             } else {
@@ -581,7 +586,7 @@ pub struct ProductTopologyRuntime {
     recovering: Mutex<HashSet<String>>,
     /// Running `recover_node` runs over this tree's children. Shutdown waits
     /// for, or aborts, every one before it releases leases.
-    recoveries: Mutex<Vec<crate::task_set::TaskHandle<()>>>,
+    recoveries: Mutex<Vec<crate::orchestration::task_set::TaskHandle<()>>>,
     rejoin_spec: Mutex<Option<Arc<dyn Any + Send + Sync>>>,
     observer: Option<Arc<dyn TopologyObserver>>,
     /// Root runtimes built against this tree without a session attachment
@@ -658,7 +663,7 @@ pub struct LiveRetirementFailure {
     /// Agent whose release failed.
     pub agent_id: String,
     /// Attempt owning the release, or none for an unattached root.
-    pub expected_attempt_id: Option<crate::protocol::AttemptId>,
+    pub expected_attempt_id: Option<crate::orchestration::protocol::AttemptId>,
     /// Exact retiring turn, absent only for a startup without an admitted turn.
     pub expected_turn_id: Option<TurnId>,
     /// The owner's cleanup failure.
@@ -887,9 +892,12 @@ impl TopologyHub {
             // fences, and kept until the driver holds its own share.
             let custody = AttachCustody {
                 hold: Some(
-                    crate::tree::acquire_custody(store.custody_port(), tree_id).map_err(
-                        |error| TreeRuntimeError::from(crate::tree::TreeStoreError::from(error)),
-                    )?,
+                    crate::orchestration::tree::acquire_custody(store.custody_port(), tree_id)
+                        .map_err(|error| {
+                            TreeRuntimeError::from(
+                                crate::orchestration::tree::TreeStoreError::from(error),
+                            )
+                        })?,
                 ),
                 store: Arc::clone(&store),
             };
@@ -1029,7 +1037,7 @@ impl TopologyHub {
 /// of the still-held record through `HolderGone`.
 struct AttachCustody {
     store: Arc<dyn TreeStore>,
-    hold: Option<crate::tree::CustodyHold>,
+    hold: Option<crate::orchestration::tree::CustodyHold>,
 }
 
 impl AttachCustody {
@@ -1039,7 +1047,9 @@ impl AttachCustody {
         };
         let store = Arc::clone(&self.store);
         let release = move || {
-            if let Err(error) = crate::tree::release_custody_hold(store.custody_port(), hold) {
+            if let Err(error) =
+                crate::orchestration::tree::release_custody_hold(store.custody_port(), hold)
+            {
                 tracing::error!(
                     target: "plak.topology",
                     error = %error,
@@ -1058,7 +1068,9 @@ impl Drop for AttachCustody {
         };
         let store = Arc::clone(&self.store);
         let release = move || {
-            if let Err(error) = crate::tree::release_custody_hold(store.custody_port(), hold) {
+            if let Err(error) =
+                crate::orchestration::tree::release_custody_hold(store.custody_port(), hold)
+            {
                 tracing::error!(
                     target: "plak.topology",
                     error = %error,
@@ -1247,7 +1259,7 @@ pub async fn insert_root(
         .insert_root(
             tree_id,
             tree,
-            Arc::new(crate::tree::MemoryTreeStore::new()),
+            Arc::new(crate::orchestration::tree::MemoryTreeStore::new()),
             vcs,
             observer,
         )
@@ -1358,8 +1370,8 @@ pub mod test_support {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    use crate::protocol::WriterMode;
-    use crate::tree::{ProductAgentTree, TreeStore};
+    use crate::orchestration::protocol::WriterMode;
+    use crate::orchestration::tree::{ProductAgentTree, TreeStore};
 
     /// A tree id no other fixture in this process will use.
     pub fn unique_tree_id() -> String {
@@ -1369,7 +1381,7 @@ pub mod test_support {
     /// An in-process store, for a fixture that needs durability but not a
     /// file.
     pub fn memory_store() -> Arc<dyn TreeStore> {
-        Arc::new(crate::tree::MemoryTreeStore::new())
+        Arc::new(crate::orchestration::tree::MemoryTreeStore::new())
     }
 
     /// A fresh single-lease tree rooted at `root`, with the unit-test

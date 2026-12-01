@@ -1,7 +1,7 @@
 //! Submit an immutable root intent and settle its queue through the projector.
 
-use crate::runtime::ledger::RootLedger;
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::runtime::ledger::RootLedger;
+use crate::hosted::surface_protocol::ContentEvent;
 
 use super::super::admission::{QueuePersistAction, log_queue_persist_failed};
 use super::{
@@ -11,10 +11,14 @@ use super::{
     sessions, settle_cancel, terminal_turn_outcome, turn_lifecycle,
 };
 use super::{HostBoundary, HostWorkflow, observe_boundary};
-use crate::driver::ledger::{BatchRule, CommandIntent, CommandKind, CommandLedger, Settlement};
-use crate::sessions::{NoticeScope, TranscriptRow};
+use crate::hosted::driver::ledger::{
+    BatchRule, CommandIntent, CommandKind, CommandLedger, Settlement,
+};
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
 
-pub(in crate::runtime) async fn drive_one_turn<P: plakous_host_protocol::ProtocolExtension>(
+pub(in crate::hosted::runtime) async fn drive_one_turn<
+    P: plakous_host_protocol::ProtocolExtension,
+>(
     agent: &Agent,
     runtime: &plakous::sessions::AgentSessions,
     prompt: String,
@@ -125,7 +129,7 @@ pub(in crate::runtime) async fn drive_one_turn<P: plakous_host_protocol::Protoco
                     batch: result_batch.map_or(BatchRule::None, BatchRule::RootResults),
                 })
                 .await
-                .map_err(crate::session_store::RecordStoreError::from)
+                .map_err(crate::hosted::session_store::RecordStoreError::from)
                 .inspect_err(|error| {
                     log_queue_persist_failed(
                         home,
@@ -260,7 +264,7 @@ pub(in crate::runtime) async fn drive_one_turn<P: plakous_host_protocol::Protoco
                     super::super::logging::log_event(
                         log,
                         &session.id,
-                        crate::session_log::SessionEvent::new("projector.deferred")
+                        crate::hosted::session_log::SessionEvent::new("projector.deferred")
                             .str("error", &error),
                     );
                 }
@@ -609,18 +613,18 @@ fn admission_rejection_message(
     source: Option<&plakous::agent::AgentError>,
 ) -> String {
     if kind == plakous::agent::ControlErrorKind::StoragePressure {
-        return crate::storage_pressure::storage_pressure_message(
+        return crate::hosted::storage_pressure::storage_pressure_message(
             source.and_then(plakous::sessions::SessionStorePressure::from_agent_error),
-            &format!("{}: {message}", crate::runtime::PROMPT_NOT_ADMITTED),
+            &format!("{}: {message}", crate::hosted::runtime::PROMPT_NOT_ADMITTED),
         );
     }
     if source.is_some_and(plakous::agent::AgentError::is_storage_full) {
-        return crate::storage_pressure::storage_full_message(message);
+        return crate::hosted::storage_pressure::storage_full_message(message);
     }
     if kind == plakous::agent::ControlErrorKind::AdmissionRejected {
         message.to_owned()
     } else {
-        format!("{}: {message}", crate::runtime::PROMPT_NOT_ADMITTED)
+        format!("{}: {message}", crate::hosted::runtime::PROMPT_NOT_ADMITTED)
     }
 }
 
@@ -660,9 +664,9 @@ fn forget_unadmitted_root_submission(
     }
 }
 
-pub(in crate::runtime) async fn duplicate_consumed(
+pub(in crate::hosted::runtime) async fn duplicate_consumed(
     runtime: &plakous::sessions::AgentSessions,
-    store: &std::sync::Arc<dyn crate::session_store::SessionRecordStore>,
+    store: &std::sync::Arc<dyn crate::hosted::session_store::SessionRecordStore>,
     product_id: &str,
     submission: &plakous::agent::TurnSubmission,
     locator: plakous::sessions::SessionLocator,
@@ -671,7 +675,7 @@ pub(in crate::runtime) async fn duplicate_consumed(
     if ack.disposition() != CommandAckDisposition::Duplicate || !ack.is_accepted() {
         return Ok(false);
     }
-    crate::runtime::ledger::project_duplicate(
+    crate::hosted::runtime::ledger::project_duplicate(
         runtime,
         store,
         product_id,
@@ -708,7 +712,7 @@ fn take_test_start_refusal(operation: &str) -> Option<StartRefusal> {
 }
 
 #[cfg(test)]
-pub(in crate::runtime) fn stub_start_refusal(
+pub(in crate::hosted::runtime) fn stub_start_refusal(
     operation: String,
     disposition: CommandAckDisposition,
     kind: plakous::agent::ControlErrorKind,
@@ -749,7 +753,7 @@ fn take_test_ingress_refusal(operation: &str) -> Option<plakous::agent::ControlE
 }
 
 #[cfg(test)]
-pub(in crate::runtime) fn stub_ingress_backpressure(
+pub(in crate::hosted::runtime) fn stub_ingress_backpressure(
     operation: String,
     error: plakous::agent::ControlError,
 ) {

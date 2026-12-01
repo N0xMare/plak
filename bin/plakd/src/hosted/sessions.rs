@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use plakous::model::{now_unix_secs, sha256_hex};
 use plakous::sessions::SessionLocator;
 
-use crate::binding::{
+use crate::hosted::binding::{
     CompositionSelection as ProductCompositionSelection, TargetSelection as ProductTargetSelection,
 };
 
@@ -90,7 +90,7 @@ pub fn redact_directory_text(text: &str) -> String {
 /// import runs the same function rather than a second copy.
 pub(crate) fn live_tool_subject(value: &str) -> String {
     redaction_fixed_point(
-        bound_subject(&crate::session_log::redact_text_preview(value)),
+        bound_subject(&crate::hosted::session_log::redact_text_preview(value)),
         "…",
     )
 }
@@ -218,7 +218,7 @@ pub struct SessionRecord {
     /// The root's optional tools, frozen when the runtime is first created
     /// and written once with the locator; successors keep the source's.
     /// `None` before that creation. A workspace listing leaves it `None`.
-    pub frozen_tools: Option<crate::frozen_tools::FrozenRootTools>,
+    pub frozen_tools: Option<crate::hosted::frozen_tools::FrozenRootTools>,
     /// Bounded transcript lines (user/assistant/tool summaries) and the row
     /// writes the store has yet to commit.
     pub transcript: ProductTranscript,
@@ -361,14 +361,17 @@ impl SessionRecord {
     /// Refuses an unbound record or an invalid account reference.
     pub fn account_ref(
         &self,
-    ) -> Result<crate::account::AccountRef, crate::capabilities::AccountAdmissionError> {
+    ) -> Result<
+        crate::hosted::account::AccountRef,
+        crate::hosted::capabilities::AccountAdmissionError,
+    > {
         self.account
             .as_deref()
-            .ok_or_else(
-                || crate::capabilities::AccountAdmissionError::AccountTargetMismatch {
+            .ok_or_else(|| {
+                crate::hosted::capabilities::AccountAdmissionError::AccountTargetMismatch {
                     account: "<unbound>".into(),
-                },
-            )?
+                }
+            })?
             .parse()
     }
 
@@ -611,17 +614,17 @@ impl SessionRecord {
         let selected_account = self
             .account
             .as_deref()
-            .and_then(|account| account.parse::<crate::account::AccountRef>().ok());
+            .and_then(|account| account.parse::<crate::hosted::account::AccountRef>().ok());
         match (&self.target_selection, self.account.as_deref()) {
             (ProductTargetSelection::OpenRouter { .. }, Some(_))
                 if selected_account.as_ref().is_some_and(|account| {
-                    account.vertical() == crate::account::Vertical::OpenRouter
+                    account.vertical() == crate::hosted::account::Vertical::OpenRouter
                 }) && self.model.as_deref().is_some_and(|model| !model.is_empty())
                     && self.composition != ProductCompositionSelection::FollowCatalog
                     && self
                         .effort
                         .as_deref()
-                        .is_none_or(|effort| crate::effort::parse(effort).is_some()) => {}
+                        .is_none_or(|effort| crate::hosted::effort::parse(effort).is_some()) => {}
             (ProductTargetSelection::OpenRouter { .. }, _) => {
                 return Err(
                     "OpenRouter target requires its exact account, model, closed effort, and non-native composition"
@@ -630,7 +633,7 @@ impl SessionRecord {
             }
             (ProductTargetSelection::Native, Some(_))
                 if selected_account.as_ref().is_some_and(|account| {
-                    account.vertical() == crate::account::Vertical::OpenRouter
+                    account.vertical() == crate::hosted::account::Vertical::OpenRouter
                 }) =>
             {
                 return Err("OpenRouter account requires an exact OpenRouter target".to_owned());
@@ -638,9 +641,9 @@ impl SessionRecord {
             (
                 ProductTargetSelection::NativePriority | ProductTargetSelection::NativeUltrafast,
                 Some(_),
-            ) if selected_account
-                .as_ref()
-                .is_some_and(|account| account.vertical() == crate::account::Vertical::Codex) => {}
+            ) if selected_account.as_ref().is_some_and(|account| {
+                account.vertical() == crate::hosted::account::Vertical::Codex
+            }) => {}
             (
                 ProductTargetSelection::NativePriority | ProductTargetSelection::NativeUltrafast,
                 _,
@@ -656,13 +659,13 @@ impl SessionRecord {
                     !model.is_empty()
                         && self.composition != ProductCompositionSelection::FollowCatalog
                         && (self.composition != ProductCompositionSelection::NativePtc
-                            || *provider == crate::binding::PlatformProvider::OpenAi)
+                            || *provider == crate::hosted::binding::PlatformProvider::OpenAi)
                 }) && if provider.is_configured_chat() {
                     self.effort.is_none() && self.composition == ProductCompositionSelection::Direct
                 } else {
                     self.effort
                         .as_deref()
-                        .and_then(crate::effort::parse)
+                        .and_then(crate::hosted::effort::parse)
                         .is_some()
                 } => {}
             (ProductTargetSelection::Platform { .. }, _) => {
@@ -673,7 +676,7 @@ impl SessionRecord {
             }
             (ProductTargetSelection::Native, Some(account))
                 if account
-                    .parse::<crate::account::AccountRef>()
+                    .parse::<crate::hosted::account::AccountRef>()
                     .is_ok_and(|account| account.vertical().is_api()) =>
             {
                 return Err("API account requires its exact API target".to_owned());
@@ -699,11 +702,11 @@ impl SessionRecord {
         let root_kind = self
             .account
             .as_deref()
-            .and_then(|account| account.parse::<crate::account::AccountRef>().ok())
+            .and_then(|account| account.parse::<crate::hosted::account::AccountRef>().ok())
             .map(|account| account.vertical());
         for (kind, account) in &self.account_choices {
             let choice = account
-                .parse::<crate::account::AccountRef>()
+                .parse::<crate::hosted::account::AccountRef>()
                 .map_err(|_| format!("account choice {kind} is not an account reference"))?;
             if choice.vertical().as_str() != kind {
                 return Err(format!(
@@ -723,11 +726,11 @@ impl SessionRecord {
     /// The session's account for `kind`: the root line head's own account
     /// for the root kind, else the stored non-root choice.
     #[must_use]
-    pub fn chosen_account(&self, kind: crate::account::Vertical) -> Option<String> {
+    pub fn chosen_account(&self, kind: crate::hosted::account::Vertical) -> Option<String> {
         if let Some(root) = self
             .account
             .as_deref()
-            .and_then(|account| account.parse::<crate::account::AccountRef>().ok())
+            .and_then(|account| account.parse::<crate::hosted::account::AccountRef>().ok())
             && root.vertical() == kind
         {
             return Some(root.to_string());
@@ -738,13 +741,13 @@ impl SessionRecord {
     /// When the root changes kind, keep the previous root account for any
     /// card that still names that kind. The new root kind is never stored.
     pub fn retain_previous_root_kind(&mut self, previous_account: &str) {
-        let Ok(previous) = previous_account.parse::<crate::account::AccountRef>() else {
+        let Ok(previous) = previous_account.parse::<crate::hosted::account::AccountRef>() else {
             return;
         };
         let Some(next) = self
             .account
             .as_deref()
-            .and_then(|account| account.parse::<crate::account::AccountRef>().ok())
+            .and_then(|account| account.parse::<crate::hosted::account::AccountRef>().ok())
         else {
             return;
         };

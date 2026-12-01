@@ -13,11 +13,11 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use plakous_recursive_subagents::epoch::OrchestrationSnapshot;
-use plakous_recursive_subagents::protocol::{
+use crate::orchestration::epoch::OrchestrationSnapshot;
+use crate::orchestration::protocol::{
     AttemptId, CandidateId, TemplateName, TopologyGrant, WriterMode,
 };
-use plakous_recursive_subagents::tree::{
+use crate::orchestration::tree::{
     AgentCommand, AttemptFailure, AttemptRecord, BlockedReason, CandidateRecord, FoldAnchor,
     ForkedFrom, MailRecord, NodeLineId, NodePlacement, NodeRecord, NodeWorkspace, OperationRecord,
     PersistedTree, ProductAgentTree, RetiredChild, SubmitNudgeBudget, TreeAdmissionState,
@@ -26,7 +26,7 @@ use plakous_recursive_subagents::tree::{
 
 pub(crate) use codec::{Row, RowKey};
 
-use crate::{from_i64, to_i64};
+use crate::orchestration::store::{from_i64, to_i64};
 
 /// The exact wire spelling of a tree enum, for the `CHECK` constraint that
 /// admits it.
@@ -82,7 +82,10 @@ pub fn delete_agent_tree_rows(tx: &Transaction<'_>, tree_id: &str) -> Result<(),
         "DELETE FROM agent_trees WHERE tree_id=?1",
     ] {
         tx.execute(statement, [tree_id]).map_err(|error| {
-            crate::store::sqlite_write_error(error, "could not replace agent tree rows".to_owned())
+            crate::orchestration::store::store::sqlite_write_error(
+                error,
+                "could not replace agent tree rows".to_owned(),
+            )
         })?;
     }
     Ok(())
@@ -117,7 +120,7 @@ pub fn insert_agent_tree_rows(
                 header.forked_from,
             ],
         )
-        .map_err(|error| crate::store::sqlite_write_error(error, "could not insert agent tree row".to_owned()))?;
+        .map_err(|error| crate::orchestration::store::store::sqlite_write_error(error, "could not insert agent tree row".to_owned()))?;
     if changed != 1 {
         return Err("agent tree insert was not exact".to_owned().into());
     }
@@ -161,7 +164,7 @@ pub(crate) fn swap_agent_tree_header(
             to_i64(tree.stored_revision)?,
         ],
     )
-    .map_err(|error| crate::store::sqlite_write_error(error, "could not update agent tree row".to_owned()))
+    .map_err(|error| crate::orchestration::store::store::sqlite_write_error(error, "could not update agent tree row".to_owned()))
 }
 
 /// The `agent_trees` columns that are not plain text, encoded once for
@@ -222,7 +225,10 @@ pub(crate) fn write_row<R: Row>(
 ) -> Result<(), TreeStoreError> {
     let noun = R::TABLE.noun;
     let changed = row.write(tx, sql, tree_id, key)?.map_err(|error| {
-        crate::store::sqlite_write_error(error, format!("could not {verb} {noun} row"))
+        crate::orchestration::store::store::sqlite_write_error(
+            error,
+            format!("could not {verb} {noun} row"),
+        )
     })?;
     if changed != 1 {
         return Err(format!("{noun} {verb} was not exact").into());
@@ -241,7 +247,10 @@ pub(crate) fn delete_row<R: Row>(
     let changed = tx
         .execute(sql, params![tree_id, key.sql()])
         .map_err(|error| {
-            crate::store::sqlite_write_error(error, format!("could not delete {noun} row"))
+            crate::orchestration::store::store::sqlite_write_error(
+                error,
+                format!("could not delete {noun} row"),
+            )
         })?;
     if changed != 1 {
         return Err(format!("{noun} delete was not exact").into());
@@ -876,7 +885,7 @@ fn restore_submitted_outputs(
     attempts: &mut BTreeMap<AttemptId, AttemptRecord>,
 ) -> Result<(), String> {
     for operation in operations.values() {
-        if let Some((id, output)) = plakous_recursive_subagents::tree::submitted_output(operation)
+        if let Some((id, output)) = crate::orchestration::tree::submitted_output(operation)
             .map_err(|_| "submitted intent is invalid".to_owned())?
             && let Some(attempt) = attempts.get_mut(&id)
         {

@@ -52,7 +52,7 @@ pub(super) fn prompt(client: &mut Client, id: RequestId, attachment: u64, text: 
             continue;
         }
         match &observation {
-            SessionObservation::Row(plakous_hosted::sessions::TranscriptRow::Notice(notice)) => {
+            SessionObservation::Row(plakd::store::sessions::TranscriptRow::Notice(notice)) => {
                 last_notice = Some(notice.text.clone());
             }
             SessionObservation::TurnLifecycle(lifecycle)

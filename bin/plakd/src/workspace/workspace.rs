@@ -4,10 +4,9 @@ use std::path::Path;
 
 /// The checkout's branch or short detached revision, when git can answer.
 #[must_use]
-#[cfg(feature = "git-cli")]
 pub fn workspace_branch(cwd: &Path) -> Option<String> {
     let query = |args: &[&str]| {
-        crate::occupancy_vcs::git_query(cwd, args)
+        crate::workspace::occupancy_vcs::git_query(cwd, args)
             .ok()
             .filter(|output| output.status.success())
             .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
@@ -26,11 +25,4 @@ pub fn workspace_branch(cwd: &Path) -> Option<String> {
     } else {
         Some(branch)
     }
-}
-
-#[cfg(not(feature = "git-cli"))]
-/// No branch fact is available in a build without the Git CLI backend.
-#[must_use]
-pub fn workspace_branch(_: &Path) -> Option<String> {
-    None
 }

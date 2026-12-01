@@ -248,7 +248,7 @@ pub(crate) fn find_violation(
         (plak, Place::Outside, Kind::Directory),
         (subscriptions.clone(), Place::Store, Kind::Directory),
     ];
-    let mut providers: Vec<_> = plakous_hosted::capabilities::native_providers().collect();
+    let mut providers: Vec<_> = crate::hosted::capabilities::native_providers().collect();
     if let Some(account) = account {
         providers.retain(|provider| *provider != account);
         providers.insert(0, account);

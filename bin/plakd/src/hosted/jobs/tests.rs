@@ -917,8 +917,8 @@ fn terminal_events_retry_after_observation_saturation() -> TestResult {
         })
         .unwrap();
     }
-    let sender = crate::runtime::Sender::over(wire);
-    let mut events = crate::runtime::job_events::JobEvents::default();
+    let sender = crate::hosted::runtime::Sender::over(wire);
+    let mut events = crate::hosted::runtime::job_events::JobEvents::default();
     events.emit(&registry, &sender);
     assert_eq!(registry.events.lock().unwrap().pending.len(), 3);
     received.try_iter().for_each(drop);
@@ -985,7 +985,7 @@ fn terminal_consumed_before_host_poll_still_emits_in_order() -> TestResult {
     assert_eq!(registry.views(), [] as [plakous_tools::JobView; 0]);
     let mut observed = Vec::new();
     registry.publish_pending(|phase, _key, job| {
-        observed.push(crate::runtime::job_events::transition::<
+        observed.push(crate::hosted::runtime::job_events::transition::<
             plakous_host_protocol::Core,
         >(phase, job));
         true
@@ -1200,14 +1200,14 @@ fn terminal_admission_gate_and_stale_owner_cleanup_are_fenced() -> TestResult {
 
 fn drain_job_events(
     registry: &JobRegistry,
-    events: &mut crate::runtime::job_events::JobEvents,
+    events: &mut crate::hosted::runtime::job_events::JobEvents,
 ) -> (
     Vec<plakous_host_protocol::SessionObservation<plakous_host_protocol::Core>>,
-    Vec<crate::sessions::TranscriptRow>,
+    Vec<crate::hosted::sessions::TranscriptRow>,
 ) {
     let (wire, received) =
         plakous_host_protocol::observation_channel::<plakous_host_protocol::Core>();
-    let sender = crate::runtime::Sender::over(wire);
+    let sender = crate::hosted::runtime::Sender::over(wire);
     let rows = events.emit(registry, &sender);
     (received.try_iter().collect(), rows)
 }
@@ -1217,7 +1217,7 @@ fn drain_job_events(
 /// root attach after the root has forked or rebound.
 #[test]
 fn child_owned_terminal_yields_no_process_row_and_root_lineage_yields_one() -> TestResult {
-    use crate::sessions::TranscriptRow;
+    use crate::hosted::sessions::TranscriptRow;
     use plakous_host_protocol::SessionObservation;
     use plakous_host_protocol::views::transcript::{ProcessNotice, ProcessOutcome};
 
@@ -1258,7 +1258,7 @@ fn child_owned_terminal_yields_no_process_row_and_root_lineage_yields_one() -> T
 
     // First publish is attach-time: both terminals are already queued, and
     // snapshot reconciliation runs because no generation was observed yet.
-    let mut events = crate::runtime::job_events::JobEvents::default();
+    let mut events = crate::hosted::runtime::job_events::JobEvents::default();
     let (observed, rows) = drain_job_events(&registry, &mut events);
     let (_, again) = drain_job_events(&registry, &mut events);
 

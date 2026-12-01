@@ -1,11 +1,11 @@
-use crate::runtime::test_kit::TestExtension;
-type UserAction = crate::surface_protocol::UserAction<TestExtension>;
+use crate::hosted::runtime::test_kit::TestExtension;
+type UserAction = crate::hosted::surface_protocol::UserAction<TestExtension>;
 
 use super::{
     CancelRefusal, CancelSettlement, InterruptWatch, InterruptWatchState, defer_urgent,
     settle_cancel,
 };
-use crate::surface_protocol::user_action_channel;
+use crate::hosted::surface_protocol::user_action_channel;
 use std::cell::RefCell;
 use std::convert::Infallible;
 use std::fmt;

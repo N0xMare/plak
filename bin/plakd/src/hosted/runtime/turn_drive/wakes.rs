@@ -1,9 +1,9 @@
 //! Root observations and deadlines that do not belong to the turn's event stream.
 
 use super::{AgentEventKind, Instant, RootTurn, RootWake, TurnHost};
-use crate::runtime::child_live::{ChildObservers, ObservedChild};
-use crate::runtime::projection::live::{Applied, LiveProjector};
-use crate::topology_runtime::ProductTopologyRuntime;
+use crate::hosted::runtime::child_live::{ChildObservers, ObservedChild};
+use crate::hosted::runtime::projection::live::{Applied, LiveProjector};
+use crate::hosted::topology_runtime::ProductTopologyRuntime;
 use std::sync::Arc;
 use tokio::sync::{Notify, watch};
 use tokio::time::Instant as Deadline;

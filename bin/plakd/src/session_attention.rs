@@ -1,7 +1,7 @@
 use std::io::{self, Write};
 
-use plakous_hosted::runtime::operator_attention::PendingTreeWork;
-use plakous_recursive_subagents_store::{SqliteTreeStore, TreeInspection};
+use crate::hosted::runtime::operator_attention::PendingTreeWork;
+use crate::orchestration::store::{SqliteTreeStore, TreeInspection};
 
 use crate::home::paths::PlakPaths;
 use crate::product_config::ProductConfig;

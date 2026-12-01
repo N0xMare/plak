@@ -19,8 +19,7 @@
     clippy::collapsible_if,
     clippy::struct_excessive_bools,
     clippy::format_collect,
-    reason = "allowed crate-wide since this code left `plakous-hosted`; \
-              tightening them is its own change"
+    reason = "existing product lint allowances"
 )]
 #![cfg_attr(
     test,
@@ -133,7 +132,9 @@ mod host;
 mod host;
 #[path = "host/lock.rs"]
 mod host_lock;
+mod hosted;
 mod observation_projection;
+mod orchestration;
 #[cfg(all(test, unix))]
 mod product_compaction_runtime_e2e_tests;
 #[cfg(test)]
@@ -180,6 +181,7 @@ mod web_dev_login;
 #[path = "web/dev_login_unavailable.rs"]
 mod web_dev_login;
 mod wire_schema;
+mod workspace;
 
 /// Runs the repository-only product-store persistence benchmark.
 #[cfg(feature = "test-support")]
@@ -192,18 +194,18 @@ pub fn benchmark_product_store(directory: Option<&Path>) -> String {
 pub(crate) use crate::commands::support::product_subscription_request_limits;
 pub(crate) use crate::home::paths as product_paths;
 pub(crate) use crate::home::secrets as product_secrets;
+pub(crate) use crate::hosted::agent as product_agent;
+pub(crate) use crate::hosted::error::{CliFailure, CliFailureKind, CliResult, ProcessOutcome};
+pub(crate) use crate::hosted::runtime as product_host;
+pub(crate) use crate::hosted::session_log as product_session_log;
+#[cfg(test)]
+pub(crate) use crate::hosted::subscription_usage as product_usage;
 #[cfg(test)]
 pub(crate) use crate::presentation::CompatibilityState;
 #[cfg(test)]
 pub(crate) use crate::presentation::CredentialState;
 #[cfg(test)]
 use crate::store::sessions as product_sessions;
-pub(crate) use plakous_hosted::agent as product_agent;
-pub(crate) use plakous_hosted::error::{CliFailure, CliFailureKind, CliResult, ProcessOutcome};
-pub(crate) use plakous_hosted::runtime as product_host;
-pub(crate) use plakous_hosted::session_log as product_session_log;
-#[cfg(test)]
-pub(crate) use plakous_hosted::subscription_usage as product_usage;
 
 use crate::product_config::ConfigScope;
 #[cfg(test)]

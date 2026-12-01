@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::time::Instant;
 
+use crate::hosted::host_service::wire::{Face, HELLO_DEADLINE, handshake, test_timing};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
@@ -22,7 +23,6 @@ use hyper::upgrade::Upgraded;
 use hyper::{Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use plakous_host_protocol::wire::MAX_LINE_BYTES;
-use plakous_hosted::host_service::wire::{Face, HELLO_DEADLINE, handshake, test_timing};
 use tokio::task::JoinSet;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
@@ -337,11 +337,11 @@ async fn admit(
         Ok(Err(ended)) => return Err(ended),
         Err(_) => return Err(Ended::Policy("no hello")),
     };
-    let (lines, first) = plakous_hosted::host_service::wire::lines(1);
+    let (lines, first) = crate::hosted::host_service::wire::lines(1);
     let _ = lines.send(Ok(hello));
     drop(lines);
     let stop = served.stop;
-    let principal = plakous_hosted::host_service::wire::HostPrincipal::Web(login.to_owned());
+    let principal = crate::hosted::host_service::wire::HostPrincipal::Web(login.to_owned());
     let welcome = served.host.welcome_for(&principal);
     let generation = welcome.host_generation;
     let admitted = handshake::<PlakExtension>(&first, welcome, &mut outbox.clone(), &move || {

@@ -3,9 +3,9 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use crate::session_store::SessionRecordStore;
-use crate::sessions::SessionRecord;
-use crate::sessions::projector::{
+use crate::hosted::session_store::SessionRecordStore;
+use crate::hosted::sessions::SessionRecord;
+use crate::hosted::sessions::projector::{
     ProductIntents, ProjectedAbandonment, ProjectedTurnUsage, ProjectionCommit, SessionViews,
     Submission, ViewWrites,
 };
@@ -46,7 +46,7 @@ impl SessionRecordStore for PresentingStore {
     fn storage_wait_cancelled(&self) -> bool {
         self.inner.storage_wait_cancelled()
     }
-    fn recover_storage(&self) -> Result<(), crate::session_store::RecordStoreError> {
+    fn recover_storage(&self) -> Result<(), crate::hosted::session_store::RecordStoreError> {
         self.inner.recover_storage()
     }
     fn storage_outage_notice(&self) -> String {
@@ -57,7 +57,7 @@ impl SessionRecordStore for PresentingStore {
         self.inner.storage_unavailable()
     }
 
-    fn storage_admission(&self) -> crate::session_store::StorageAdmission {
+    fn storage_admission(&self) -> crate::hosted::session_store::StorageAdmission {
         self.inner.storage_admission()
     }
 
@@ -73,14 +73,17 @@ impl SessionRecordStore for PresentingStore {
         self.inner.load_tree_source(id)
     }
 
-    fn load_queue_head(&self, id: &str) -> Result<crate::session_store::SessionQueueHead, String> {
+    fn load_queue_head(
+        &self,
+        id: &str,
+    ) -> Result<crate::hosted::session_store::SessionQueueHead, String> {
         self.inner.load_queue_head(id)
     }
 
     fn save(
         &self,
         session: &mut SessionRecord,
-    ) -> Result<(), crate::session_store::RecordStoreError> {
+    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
         self.inner.save(session)
     }
 
@@ -88,8 +91,8 @@ impl SessionRecordStore for PresentingStore {
         &self,
         id: &str,
         suppress_wake: bool,
-        pause: Option<crate::sessions::projector::HostPauseCause>,
-    ) -> Result<(), crate::session_store::RecordStoreError> {
+        pause: Option<crate::hosted::sessions::projector::HostPauseCause>,
+    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
         self.inner.write_host_controls(id, suppress_wake, pause)
     }
 
@@ -97,15 +100,15 @@ impl SessionRecordStore for PresentingStore {
         &self,
         session: &mut SessionRecord,
         submission: &Submission,
-    ) -> Result<(), crate::session_store::RecordStoreError> {
+    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
         self.inner.save_submission(session, submission)
     }
 
     fn write_root_loss(
         &self,
         id: &str,
-        intent: crate::sessions::projector::RootLossIntent,
-    ) -> Result<(), crate::session_store::RecordStoreError> {
+        intent: crate::hosted::sessions::projector::RootLossIntent,
+    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
         self.inner.write_root_loss(id, intent)
     }
 
@@ -113,8 +116,8 @@ impl SessionRecordStore for PresentingStore {
         &self,
         session: &mut SessionRecord,
         command_id: &str,
-        pause_cause: Option<crate::sessions::projector::HostPauseCause>,
-    ) -> Result<(), crate::session_store::RecordStoreError> {
+        pause_cause: Option<crate::hosted::sessions::projector::HostPauseCause>,
+    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
         self.inner
             .discard_submission(session, command_id, pause_cause)
     }
@@ -122,8 +125,8 @@ impl SessionRecordStore for PresentingStore {
     fn submit_workflow_request(
         &self,
         session: &mut SessionRecord,
-        request: &crate::sessions::projector::WorkflowRequest,
-    ) -> Result<(), crate::session_store::RecordStoreError> {
+        request: &crate::hosted::sessions::projector::WorkflowRequest,
+    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
         self.inner.submit_workflow_request(session, request)
     }
 
@@ -131,7 +134,7 @@ impl SessionRecordStore for PresentingStore {
         &self,
         session: &mut SessionRecord,
         operation_id: &str,
-    ) -> Result<(), crate::session_store::RecordStoreError> {
+    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
         self.inner
             .discard_unadmitted_workflow(session, operation_id)
     }
@@ -139,7 +142,10 @@ impl SessionRecordStore for PresentingStore {
     fn withdraw_unadmitted_workflows(
         &self,
         session: &mut SessionRecord,
-    ) -> Result<Vec<crate::sessions::TranscriptRow>, crate::session_store::RecordStoreError> {
+    ) -> Result<
+        Vec<crate::hosted::sessions::TranscriptRow>,
+        crate::hosted::session_store::RecordStoreError,
+    > {
         self.inner.withdraw_unadmitted_workflows(session)
     }
 
@@ -159,15 +165,18 @@ impl SessionRecordStore for PresentingStore {
         self.inner.load_notice_ids(id)
     }
 
-    fn load_wake_controls(&self, id: &str) -> Result<crate::session_store::WakeControls, String> {
+    fn load_wake_controls(
+        &self,
+        id: &str,
+    ) -> Result<crate::hosted::session_store::WakeControls, String> {
         self.inner.load_wake_controls(id)
     }
 
     fn load_attention_reason(
         &self,
         id: &str,
-        policy: crate::runtime::ResumeAfterLoss,
-    ) -> Result<Option<crate::runtime::operator_attention::AttentionReason>, String> {
+        policy: crate::hosted::runtime::ResumeAfterLoss,
+    ) -> Result<Option<crate::hosted::runtime::operator_attention::AttentionReason>, String> {
         self.inner.load_attention_reason(id, policy)
     }
 
@@ -191,7 +200,10 @@ impl SessionRecordStore for PresentingStore {
         self.inner.root_line_head(tree_id)
     }
 
-    fn load_queue_commands(&self, id: &str) -> Result<crate::sessions::QueueCommands, String> {
+    fn load_queue_commands(
+        &self,
+        id: &str,
+    ) -> Result<crate::hosted::sessions::QueueCommands, String> {
         self.inner.load_queue_commands(id)
     }
 
@@ -199,8 +211,8 @@ impl SessionRecordStore for PresentingStore {
         &self,
         id: &str,
         writes: &ViewWrites,
-        views: &crate::sessions::projector::SessionViewState,
-    ) -> Result<ProjectionCommit, crate::session_store::RecordStoreError> {
+        views: &crate::hosted::sessions::projector::SessionViewState,
+    ) -> Result<ProjectionCommit, crate::hosted::session_store::RecordStoreError> {
         self.inner.commit_projection_views(id, writes, views)
     }
     fn emit_projected_turn_usages(&self, id: &str, terminals: &[ProjectedTurnUsage]) {

@@ -1,8 +1,8 @@
 //! The single host-owned Usage projection.
 //!
 //! Every text Usage surface — `plakd usage`, `plakd usage --session`, and the
-//! `UsageLimits` host event — is built from [`project_limits`](crate::subscription_usage::project_limits) and rendered
-//! from [`render_limits_text`](crate::subscription_usage::render_limits_text), so they can never disagree. `SubscriptionUsageView`
+//! `UsageLimits` host event — is built from [`project_limits`](crate::hosted::subscription_usage::project_limits) and rendered
+//! from [`render_limits_text`](crate::hosted::subscription_usage::render_limits_text), so they can never disagree. `SubscriptionUsageView`
 //! is now only the disposition of that read — loading, unavailable with a
 //! reason, or landed — and carries no second projection of its own.
 //!
@@ -12,7 +12,7 @@
 //! - a plan/tier line appears only when the authenticated endpoint reported it;
 //! - a non-Ready vertical carries no numbers and draws no bar;
 //! - an unknown cost is `not available`, never `$0`;
-//! - idle `/usage` reuses a projection younger than [`USAGE_PROJECTION_FRESHNESS`](crate::subscription_usage::USAGE_PROJECTION_FRESHNESS);
+//! - idle `/usage` reuses a projection younger than [`USAGE_PROJECTION_FRESHNESS`](crate::hosted::subscription_usage::USAGE_PROJECTION_FRESHNESS);
 //! - while the Usage tab is open during a turn, allowances are re-read on that
 //!   same interval over the coalesced request path, and not while it is closed;
 //! - a rate-limited or Busy vertical keeps the last Ready meters rather than replacing them;
@@ -21,7 +21,7 @@
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use crate::openrouter::OpenRouterKeyUsage;
+use crate::hosted::openrouter::OpenRouterKeyUsage;
 use plakous::model::{
     SUBSCRIPTION_BALANCE_PAY_AS_YOU_GO, SUBSCRIPTION_BALANCE_PREPAID_CREDITS,
     SubscriptionUsageBalance, SubscriptionUsageCredentialState, SubscriptionUsagePeriod,
@@ -103,7 +103,7 @@ pub fn preserve_ready_across_rate_limit(
         if vertical
             .vertical
             .account()
-            .parse::<crate::account::AccountRef>()
+            .parse::<crate::hosted::account::AccountRef>()
             .is_ok_and(|account| account.is_named())
         {
             continue;
@@ -138,7 +138,7 @@ pub fn is_rate_limited_reason(reason: &str) -> bool {
 /// neutral crate holds no closed list of Plak's accounts.
 #[must_use]
 pub fn product_verticals() -> [UsageVertical; 4] {
-    let verticals: Vec<_> = crate::capabilities::ROUTES
+    let verticals: Vec<_> = crate::hosted::capabilities::ROUTES
         .iter()
         .filter_map(|route| {
             route
@@ -156,28 +156,28 @@ pub fn product_verticals() -> [UsageVertical; 4] {
 /// The ChatGPT/Codex OAuth subscription vertical.
 #[must_use]
 pub fn codex_vertical() -> UsageVertical {
-    vertical_for_route(&crate::capabilities::CODEX)
+    vertical_for_route(&crate::hosted::capabilities::CODEX)
 }
 
 /// The `SuperGrok` OAuth subscription vertical.
 #[must_use]
 pub fn supergrok_vertical() -> UsageVertical {
-    vertical_for_route(&crate::capabilities::GROK)
+    vertical_for_route(&crate::hosted::capabilities::GROK)
 }
 
 /// The Claude OAuth subscription vertical.
 #[must_use]
 pub fn claude_vertical() -> UsageVertical {
-    vertical_for_route(&crate::capabilities::CLAUDE)
+    vertical_for_route(&crate::hosted::capabilities::CLAUDE)
 }
 
 /// The `OpenRouter` inference-key vertical.
 #[must_use]
 pub fn openrouter_vertical() -> UsageVertical {
-    vertical_for_route(&crate::capabilities::OPENROUTER)
+    vertical_for_route(&crate::hosted::capabilities::OPENROUTER)
 }
 
-fn vertical_for_route(route: &crate::capabilities::RouteCapability) -> UsageVertical {
+fn vertical_for_route(route: &crate::hosted::capabilities::RouteCapability) -> UsageVertical {
     match route.usage_label {
         Some(label) => UsageVertical::new(route.account, label),
         None => unreachable!("route must have a Usage vertical"),
@@ -528,7 +528,7 @@ fn meter_identity(
     // SuperGrok reports exactly one included-credit window, and names its own
     // cadence in the period type. An unnamed cadence stays "Usage limit"
     // rather than being guessed as weekly.
-    if crate::capabilities::for_account(vertical.account())
+    if crate::hosted::capabilities::for_account(vertical.account())
         .is_some_and(|route| route.account == "grok")
     {
         let kind = match period {
@@ -544,7 +544,7 @@ fn meter_identity(
         };
         return (None, label.to_owned());
     }
-    if crate::capabilities::for_account(vertical.account())
+    if crate::hosted::capabilities::for_account(vertical.account())
         .is_some_and(|route| route.account == "claude")
     {
         let window = match (window_name, duration_seconds) {
@@ -856,7 +856,7 @@ fn format_duration(value: Duration) -> String {
 /// Returns the operator-facing label for one native subscription vertical.
 #[must_use]
 pub const fn subscription_provider_label(provider: NativeProvider) -> &'static str {
-    let Some(route) = crate::capabilities::for_native(provider) else {
+    let Some(route) = crate::hosted::capabilities::for_native(provider) else {
         unreachable!()
     };
     match route.subscription_label {
@@ -937,7 +937,7 @@ pub fn unavailable_reason(reason: SubscriptionUsageUnavailable, account: &str) -
             SubscriptionUsageCredentialState::RefreshRequired => "credential needs a token refresh; the next turn refreshes it, or refresh explicitly".to_owned(),
             // Grok reclaims an ambiguous refresh on its next refresh, so a
             // re-login is the fallback rather than the first remedy there.
-            SubscriptionUsageCredentialState::Quarantined if crate::capabilities::for_account(account).is_some_and(|route| route.account == "grok") => {
+            SubscriptionUsageCredentialState::Quarantined if crate::hosted::capabilities::for_account(account).is_some_and(|route| route.account == "grok") => {
                 "credential is quarantined after an ambiguous refresh; the next turn retries it, or refresh explicitly; replace the login if that fails"
                     .to_owned()
             }

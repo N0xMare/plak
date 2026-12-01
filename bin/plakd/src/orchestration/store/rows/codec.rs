@@ -4,16 +4,16 @@
 use rusqlite::types::Value;
 use rusqlite::{Transaction, params};
 
-use plakous_recursive_subagents::epoch::OrchestrationSnapshot;
-use plakous_recursive_subagents::protocol::{AttemptId, CandidateId, TemplateName, TopologyGrant};
-use plakous_recursive_subagents::tree::{
+use crate::orchestration::epoch::OrchestrationSnapshot;
+use crate::orchestration::protocol::{AttemptId, CandidateId, TemplateName, TopologyGrant};
+use crate::orchestration::tree::{
     AgentCommand, AttemptRecord, CandidateRecord, MailRecord, NodeLineId, NodeRecord,
     OperationRecord, RetiredChild, WorkspaceRecord,
 };
 use std::collections::BTreeSet;
 
 use super::{agent_tree_enum_text, encode_id_list};
-use crate::to_i64;
+use crate::orchestration::store::to_i64;
 
 /// One child table: its name and its columns in parameter order. The first
 /// two columns are its primary key, `tree_id` and the map key.

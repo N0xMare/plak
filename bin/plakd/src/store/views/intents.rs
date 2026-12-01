@@ -1,13 +1,13 @@
 use std::collections::HashSet;
 
-use plakous::sessions::SessionLocator;
-use plakous_hosted::runtime::ResumeAfterLoss;
-use plakous_hosted::runtime::operator_attention::{AttentionReason, root_reason};
-use plakous_hosted::session_store::WakeControls;
-use plakous_hosted::sessions::projector::{
+use crate::hosted::runtime::ResumeAfterLoss;
+use crate::hosted::runtime::operator_attention::{AttentionReason, root_reason};
+use crate::hosted::session_store::WakeControls;
+use crate::hosted::sessions::projector::{
     AnchoredIntent, Lane, OperatorNotice, ProductIntents, RootContinuation, RootInterrupt, RowKey,
     SessionViews, WorkflowRequest,
 };
+use plakous::sessions::SessionLocator;
 use rusqlite::{Connection, OptionalExtension as _};
 
 use super::super::decode_workflow_kind;
@@ -75,7 +75,7 @@ impl ProductStore {
             .any(|pause| pause.value.root_preparation_refusal_command().is_some())
             || (views.pause_cause(&intents).is_none()
                 && views.state.last_root_turn.as_ref().is_some_and(|turn| {
-                    plakous_hosted::runtime::is_root_loss_command(&turn.command_id)
+                    crate::hosted::runtime::is_root_loss_command(&turn.command_id)
                 }))
         {
             read_host_intents(
@@ -161,7 +161,7 @@ pub(in crate::store) fn attention_facts_on(
         .iter()
         .max_by_key(|intent| (intent.anchor, intent.ordinal))
         .is_some_and(|intent| {
-            intent.value.cause == plakous_hosted::sessions::projector::RootInterruptCause::OwnerLost
+            intent.value.cause == crate::hosted::sessions::projector::RootInterruptCause::OwnerLost
         })
     {
         intents.submission_anchors =
@@ -196,7 +196,7 @@ fn pending_wakes(connection: &Connection, id: &str, views: &SessionViews) -> Res
     for row in rows {
         let (id, anchor) = row.map_err(invalid)?;
         let anchor = from_i64(anchor).map_err(invalid)?;
-        if !plakous_hosted::runtime::is_root_loss_command(&id)
+        if !crate::hosted::runtime::is_root_loss_command(&id)
             && views
                 .state
                 .retained_from

@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub use plakous_workspace::occupancy_vcs::VcsError;
-use plakous_workspace::occupancy_vcs::{
+pub use crate::workspace::occupancy_vcs::VcsError;
+use crate::workspace::occupancy_vcs::{
     self as vcs, AdoptFailure, AdoptLanding, AdoptRequest, BundleFacts, MintRequest, MintedCopy,
     VcsFuture, VcsOps, VcsSnapshot,
 };

@@ -6,14 +6,14 @@ use std::io::{self, Write};
 use std::thread;
 use std::time::Duration;
 
+use crate::hosted::account::AccountRef;
+use crate::hosted::error::{CliFailure, CliFailureKind, CliResult, ProcessOutcome};
 use plakous::gateway::protocol::admin::{
     AdminRefusal, AdminRequest, AdminResponse, LoginMethod, LoginPhase, LogoutMode,
 };
 use plakous::gateway::protocol::facts::{CredentialStatus, KeySource};
 use plakous::gateway::protocol::{BoundedText, GatewayAccount, SecretText};
 use plakous::subscriptions::{NativeLoginMode, NativeSubscriptions};
-use plakous_hosted::account::AccountRef;
-use plakous_hosted::error::{CliFailure, CliFailureKind, CliResult, ProcessOutcome};
 
 use super::AdminLink;
 use super::address::GatewayAddress;
@@ -374,7 +374,7 @@ fn usage(
             Ok(row) => row,
             Err(error) if all && error.code() != Some("gateway_unavailable") => usage_observation(
                 vertical,
-                plakous_hosted::subscription_usage::VerticalObservation::Unavailable(
+                crate::hosted::subscription_usage::VerticalObservation::Unavailable(
                     error.message().to_owned(),
                 ),
             )?,
@@ -400,7 +400,7 @@ fn usage_row(
     account: &GatewayAccount,
     vertical: &plakous_host_protocol::views::presentation::UsageVertical,
 ) -> CliResult<plakous_host_protocol::views::presentation::VerticalUsageView> {
-    use plakous_hosted::subscription_usage::VerticalObservation;
+    use crate::hosted::subscription_usage::VerticalObservation;
     let response = ask(
         address,
         key,
@@ -461,9 +461,9 @@ fn usage_row(
 
 fn usage_observation(
     vertical: plakous_host_protocol::views::presentation::UsageVertical,
-    observation: plakous_hosted::subscription_usage::VerticalObservation,
+    observation: crate::hosted::subscription_usage::VerticalObservation,
 ) -> CliResult<plakous_host_protocol::views::presentation::VerticalUsageView> {
-    plakous_hosted::subscription_usage::project_limits(
+    crate::hosted::subscription_usage::project_limits(
         [(vertical.clone(), observation)],
         plakous_host_protocol::views::presentation::SessionLedgerView::default(),
     )
@@ -674,7 +674,7 @@ fn accepted_notice(
     stderr: &mut dyn Write,
 ) -> CliResult<String> {
     let parsed: AccountRef = account.parse().map_err(
-        |error: plakous_hosted::capabilities::AccountAdmissionError| {
+        |error: crate::hosted::capabilities::AccountAdmissionError| {
             CliFailure::new(error.to_string())
         },
     )?;

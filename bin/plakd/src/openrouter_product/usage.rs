@@ -1,7 +1,7 @@
 //! Session usage observes the account through its route custody.
 
 use crate::home::paths::PlakPaths;
-use plakous_hosted::{
+use crate::hosted::{
     account::AccountRef,
     openrouter::{self, OpenRouterKeyUsageProbe},
     subscription_usage::VerticalObservation,

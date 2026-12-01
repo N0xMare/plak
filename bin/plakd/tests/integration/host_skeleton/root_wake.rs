@@ -2,8 +2,8 @@
 
 use super::*;
 use plakd::store::session_records::SessionRecordStore as _;
-use plakous_recursive_subagents::tree::{ProductAgentTree, TreeStore as _};
-use plakous_recursive_subagents_store::SqliteTreeStore;
+use plakd::test_hooks::contracts::orchestration::store::SqliteTreeStore;
+use plakd::test_hooks::contracts::orchestration::tree::{ProductAgentTree, TreeStore as _};
 use std::time::{Duration, Instant};
 
 mod notice;
@@ -176,7 +176,7 @@ fn a_child_result_wakes_the_idle_root_before_and_after_a_busy_handoff() {
             tree.messages()
                 .values()
                 .filter(|mail| {
-                    mail.purpose == plakous_recursive_subagents::protocol::MessagePurpose::Result
+                    mail.purpose == plakous_host_protocol::topology::MessagePurpose::Result
                         && mail.to == tree.root_agent_id
                 })
                 .count(),

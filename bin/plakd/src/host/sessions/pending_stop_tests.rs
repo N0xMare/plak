@@ -6,7 +6,7 @@ mod scan_timing;
 
 #[test]
 fn child_handoff_selects_only_the_current_unarchived_head_without_root_intents() {
-    use plakous_hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
     let (temporary, paths) = crate::home::paths::PlakPaths::isolated_test_home();
     let services = Services::for_home(paths.clone());
     let mut product = ProductStore::open(&paths).unwrap();
@@ -23,8 +23,8 @@ fn child_handoff_selects_only_the_current_unarchived_head_without_root_intents()
     )
     .unwrap();
     tree.pin_bind_hints_for_test(crate::roster_input::product_bind_hints());
-    let mut binding = plakous_hosted::orchestration::RosterBinding::leaf("codex", "selected-tuple");
-    binding.max_tier = plakous_hosted::agent_tree_protocol::Tier::ReadOnly;
+    let mut binding = crate::hosted::orchestration::RosterBinding::leaf("codex", "selected-tuple");
+    binding.max_tier = crate::hosted::agent_tree_protocol::Tier::ReadOnly;
     tree.pin_template("review", binding);
     let child = tree
         .spawn_agent("root", &SpawnAgentRequest::test_review(), None)
@@ -78,7 +78,7 @@ fn child_handoff_selects_only_the_current_unarchived_head_without_root_intents()
 
 #[test]
 fn continuation_retry_rechecks_loss_policy_archive_and_deletion() {
-    use plakous_hosted::sessions::projector::{
+    use crate::hosted::sessions::projector::{
         RootInterrupt, RootInterruptCause, RootLossIntent, RootStopAnchor,
     };
     let (_temporary, paths) = crate::home::paths::PlakPaths::isolated_test_home();
@@ -128,7 +128,7 @@ fn continuation_retry_rechecks_loss_policy_archive_and_deletion() {
 
 #[test]
 fn idle_debt_older_than_the_newest_256_rows_is_not_hidden() {
-    use plakous_hosted::sessions::projector::{
+    use crate::hosted::sessions::projector::{
         RootInterrupt, RootInterruptCause, RootLossIntent, RootStopAnchor,
     };
     let (_temporary, paths) = crate::home::paths::PlakPaths::isolated_test_home();
@@ -136,7 +136,7 @@ fn idle_debt_older_than_the_newest_256_rows_is_not_hidden() {
     let mut store = ProductStore::open(&paths).unwrap();
     let mut old = crate::store::sessions::SessionRecord::new(paths.home().to_owned());
     old.updated_at_unix = 1;
-    old.runner = Some(plakous_hosted::sessions::RunnerDisplay {
+    old.runner = Some(crate::hosted::sessions::RunnerDisplay {
         name: "offline".into(),
         runner_id: "offline-id".into(),
         workspace_root: paths.home().to_owned(),
@@ -193,7 +193,7 @@ fn an_offline_runner_without_recorded_stop_debt_does_not_pin_the_host() {
     let services = Services::for_home(paths.clone());
     let mut store = ProductStore::open(&paths).unwrap();
     let mut record = crate::store::sessions::SessionRecord::new(paths.home().to_owned());
-    record.runner = Some(plakous_hosted::sessions::RunnerDisplay {
+    record.runner = Some(crate::hosted::sessions::RunnerDisplay {
         name: "offline".into(),
         runner_id: "offline-id".into(),
         workspace_root: paths.home().to_owned(),
@@ -253,7 +253,7 @@ fn dormant_stop_is_durable_without_admitting_an_unready_or_removed_runner() {
         let workspace = temporary.path().join("workspace-not-present");
         let mut record = crate::store::sessions::SessionRecord::new(workspace.clone());
         if remote {
-            record.runner = Some(plakous_hosted::sessions::RunnerDisplay {
+            record.runner = Some(crate::hosted::sessions::RunnerDisplay {
                 name: "removed".into(),
                 runner_id: "removed-id".into(),
                 workspace_root: workspace.clone(),
@@ -291,7 +291,7 @@ fn dormant_stop_is_durable_without_admitting_an_unready_or_removed_runner() {
                 .unwrap()
                 .value
                 .cause,
-            plakous_hosted::sessions::projector::RootInterruptCause::Stopped,
+            crate::hosted::sessions::projector::RootInterruptCause::Stopped,
         );
     }
 }

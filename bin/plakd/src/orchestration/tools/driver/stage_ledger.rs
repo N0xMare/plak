@@ -5,12 +5,12 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use plakous_workspace::occupancy_vcs::stage::VcsStage;
-use plakous_workspace::occupancy_vcs::{VcsError, VcsFuture};
+use crate::workspace::occupancy_vcs::stage::VcsStage;
+use crate::workspace::occupancy_vcs::{VcsError, VcsFuture};
 
 use super::{TopologyError, TreeDriver};
-use crate::tree::VcsStageIntent;
-use crate::tree::cross_runner::{StageLedger, with_ledger};
+use crate::orchestration::tree::VcsStageIntent;
+use crate::orchestration::tree::cross_runner::{StageLedger, with_ledger};
 
 struct DriverLedger(TreeDriver);
 
@@ -45,7 +45,7 @@ impl StageLedger for DriverLedger {
     fn conflicting(
         &self,
         agent: &str,
-        attempt: Option<crate::protocol::AttemptId>,
+        attempt: Option<crate::orchestration::protocol::AttemptId>,
         candidate: &str,
     ) -> VcsFuture<'_, ()> {
         let (agent, candidate) = (agent.to_owned(), candidate.to_owned());
@@ -68,7 +68,7 @@ impl StageLedger for DriverLedger {
 impl DriverLedger {
     fn write(
         &self,
-        work: impl FnOnce(&mut crate::tree::ProductAgentTree) + Send + 'static,
+        work: impl FnOnce(&mut crate::orchestration::tree::ProductAgentTree) + Send + 'static,
     ) -> VcsFuture<'_, ()> {
         let driver = self.0.clone();
         Box::pin(async move {
@@ -95,7 +95,7 @@ impl TreeDriver {
         let Ok(launch) = self.read(|tree| tree.launch_checkout.clone()) else {
             return;
         };
-        let _ = plakous_workspace::occupancy_vcs::stage::unstaged(
+        let _ = crate::workspace::occupancy_vcs::stage::unstaged(
             "transfer sweep, repeated at every reclamation pass",
             self.vcs.sweep_transfers(&launch, TRANSFER_MAX_AGE_SECS),
         )

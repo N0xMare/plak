@@ -3,21 +3,21 @@ use super::{Command, NATIVE_RUN_MAX_PROMPT_BYTES, RunEffort, RunPrompt, parse_oa
 impl RunPrompt {
     /// Joins the words and reads every image; a refusal names the file.
     fn into_draft(self) -> Result<(String, Vec<plakous_host_protocol::DraftImage>), String> {
-        if self.images.len() > plakous_hosted::attachments::MAX_IMAGES {
+        if self.images.len() > crate::hosted::attachments::MAX_IMAGES {
             return Err(format!(
                 "run accepts at most {} --image files",
-                plakous_hosted::attachments::MAX_IMAGES
+                crate::hosted::attachments::MAX_IMAGES
             ));
         }
         let images = self
             .images
             .iter()
             .map(|path| {
-                plakous_hosted::attachments::read_image(path).map_err(|error| error.to_string())
+                crate::hosted::attachments::read_image(path).map_err(|error| error.to_string())
             })
             .collect::<Result<Vec<_>, _>>()?;
         let text = self.words.join(" ");
-        plakous_hosted::attachments::check_message_budget(&text, &images)
+        crate::hosted::attachments::check_message_budget(&text, &images)
             .map_err(|error| format!("run refused: {error}"))?;
         for image in images
             .iter()
@@ -25,7 +25,7 @@ impl RunPrompt {
         {
             eprintln!(
                 "plakd: attached {}",
-                plakous_hosted::attachments::chip(image)
+                crate::hosted::attachments::chip(image)
             );
         }
         Ok((text, images))
@@ -36,7 +36,7 @@ pub(super) fn finish_continue_session(
     session_id: String,
     prompt: RunPrompt,
     print_session_id: bool,
-    limits: plakous_hosted::runtime::RunBounds,
+    limits: crate::hosted::runtime::RunBounds,
 ) -> Result<Command, String> {
     if session_id.trim().is_empty() {
         return Err("run --session requires an exact session uuid".to_owned());
@@ -60,14 +60,14 @@ pub(super) fn finish_run(
     protocol: Option<String>,
     prompt: RunPrompt,
     print_session_id: bool,
-    limits: plakous_hosted::runtime::RunBounds,
+    limits: crate::hosted::runtime::RunBounds,
 ) -> Result<Command, String> {
     if model.is_empty() {
         return Err("run requires --model".to_owned());
     }
     let account: super::AccountRef = account
         .parse()
-        .map_err(|error: plakous_hosted::capabilities::AccountAdmissionError| error.to_string())?;
+        .map_err(|error: crate::hosted::capabilities::AccountAdmissionError| error.to_string())?;
     let (prompt, images) = prompt.into_draft()?;
     if let Some(provider) = account.vertical().capability().platform_provider() {
         if protocol.is_some() {
@@ -114,7 +114,7 @@ pub(super) fn finish_run(
             .transpose()?
             .unwrap_or(crate::product_config::ProductCompositionSelection::FollowCatalog);
         if composition == crate::product_config::ProductCompositionSelection::NativePtc {
-            return Err(plakous_hosted::binding::OPENROUTER_NATIVE_PTC_REFUSAL.to_owned());
+            return Err(crate::hosted::binding::OPENROUTER_NATIVE_PTC_REFUSAL.to_owned());
         }
         let selection = protocol
             .as_deref()
@@ -212,7 +212,7 @@ pub(super) fn finish_agent(
     let account: Option<super::AccountRef> = account
         .map(|value| {
             value.parse().map_err(
-                |error: plakous_hosted::capabilities::AccountAdmissionError| error.to_string(),
+                |error: crate::hosted::capabilities::AccountAdmissionError| error.to_string(),
             )
         })
         .transpose()?;
@@ -290,7 +290,7 @@ fn finish_openrouter_agent(
         .transpose()?
         .unwrap_or(crate::product_config::ProductCompositionSelection::FollowCatalog);
     if composition == crate::product_config::ProductCompositionSelection::NativePtc {
-        return Err(plakous_hosted::binding::OPENROUTER_NATIVE_PTC_REFUSAL.to_owned());
+        return Err(crate::hosted::binding::OPENROUTER_NATIVE_PTC_REFUSAL.to_owned());
     }
     let selection = protocol
         .as_deref()
@@ -315,7 +315,7 @@ fn finish_openrouter_agent(
 
 fn finish_platform_agent(
     account: &super::AccountRef,
-    platform: plakous_hosted::binding::PlatformProvider,
+    platform: crate::hosted::binding::PlatformProvider,
     model: Option<String>,
     effort: Option<String>,
     composition: Option<String>,
@@ -333,7 +333,7 @@ fn finish_platform_agent(
         .as_deref()
         .map(crate::product_config::ProductCompositionSelection::parse)
         .transpose()?;
-    if plakous_hosted::capabilities::require(account.as_str()).is_ok() {
+    if crate::hosted::capabilities::require(account.as_str()).is_ok() {
         if model
             .as_deref()
             .is_some_and(|model| !crate::platform_catalog::enrolled(platform, model))
@@ -341,14 +341,14 @@ fn finish_platform_agent(
             return Err("API model is not enrolled for the selected account".into());
         }
         if let (Some(model), Some(composition)) = (model.as_deref(), composition) {
-            plakous_hosted::platform::api_composition(platform, model, composition)
+            crate::hosted::platform::api_composition(platform, model, composition)
                 .map_err(str::to_owned)?;
         }
         if platform.is_configured_chat() && effort.is_some() {
             return Err("openai-compat does not accept a reasoning effort".to_owned());
         }
         if let (Some(model), Some(effort)) = (model.as_deref(), effort) {
-            plakous_hosted::platform::bundled_catalog(platform, "offline")
+            crate::hosted::platform::bundled_catalog(platform, "offline")
                 .admit(model, Some(effort))
                 .map_err(|error| error.to_string())?;
         }

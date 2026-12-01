@@ -6,9 +6,9 @@ use plakous_host_protocol::views::transcript::TranscriptScope;
 #[test]
 fn a_coalescing_child_wake_takes_precedence_over_release_now() {
     with_host(1, |host, _, _, _| {
-        let attachments = crate::host_service::AttachmentCount::default();
+        let attachments = crate::hosted::host_service::AttachmentCount::default();
         attachments.request_release_now();
-        host.role.config.idle_release = Some(crate::runtime::IdleRelease {
+        host.role.config.idle_release = Some(crate::hosted::runtime::IdleRelease {
             attachments: attachments.clone(),
             after: Duration::ZERO,
         });
@@ -39,7 +39,7 @@ fn escape_arriving_after_an_idle_read_stays_deferred() {
         host.role.last_tree_observed_at =
             Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
         let controls = actions.clone();
-        crate::runtime::test_seams::arm_after_idle_read(
+        crate::hosted::runtime::test_seams::arm_after_idle_read(
             &host.role.config.session.id,
             Box::new(move || controls.send(UserAction::Interrupt).unwrap()),
         );
@@ -101,7 +101,7 @@ fn an_extension_queued_behind_a_read_preempts_automatic_work() {
             .unwrap();
         actions
             .send(UserAction::Extension(
-                crate::runtime::test_kit::ProbeIntent::InspectUsage,
+                crate::hosted::runtime::test_kit::ProbeIntent::InspectUsage,
             ))
             .unwrap();
         assert!(matches!(
@@ -193,7 +193,7 @@ fn admit_under_resync_traffic(
                 submissions(host)
                     .iter()
                     .filter(|submission| submission.kind
-                        == crate::sessions::projector::SubmissionKind::HostWake)
+                        == crate::hosted::sessions::projector::SubmissionKind::HostWake)
                     .count(),
                 1
             );

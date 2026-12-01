@@ -191,7 +191,7 @@ pub(super) fn cold_script(fixture: &Fixture, child: bool) {
 }
 
 pub(super) fn wait_stopped_tree(fixture: &Fixture, host: &Host, session: &str, child: bool) {
-    use plakous_recursive_subagents::tree::TreeStore as _;
+    use plakd::test_hooks::contracts::orchestration::tree::TreeStore as _;
     let until = Instant::now() + WAIT;
     if child {
         let node = review_rows(host)
@@ -200,18 +200,19 @@ pub(super) fn wait_stopped_tree(fixture: &Fixture, host: &Host, session: &str, c
             .unwrap()
             .node;
         let paths = plakd::home::paths::PlakPaths::explicit(fixture.home());
-        let store =
-            plakous_recursive_subagents_store::SqliteTreeStore::open(&paths.subagents_database())
-                .unwrap();
+        let store = plakd::test_hooks::contracts::orchestration::store::SqliteTreeStore::open(
+            &paths.subagents_database(),
+        )
+        .unwrap();
         loop {
             let tree = store.load(&node.tree_id).unwrap().unwrap();
             let tree = tree.rows();
-            if tree.state == plakous_recursive_subagents::tree::TreeAdmissionState::Interrupted
+            if tree.state == plakd::test_hooks::contracts::orchestration::tree::TreeAdmissionState::Interrupted
                 && tree.nodes().values().all(|node| {
                     !node.active_turn
                         && (node.agent_id == tree.root_agent_id
                             || node.status
-                                == plakous_recursive_subagents::protocol::NodeStatus::Interrupted
+                                == plakous_host_protocol::topology::NodeStatus::Interrupted
                             || node.status.is_finished())
                 })
             {
@@ -230,7 +231,7 @@ pub(super) fn notice_committed(fixture: &Fixture, session: &str, text: &str) -> 
     let paths = plakd::home::paths::PlakPaths::explicit(fixture.home());
     let record = plakd::store::ProductStore::inspect_session_read_only(&paths, session).unwrap();
     record.transcript.items().iter().any(|item| {
-        matches!(&item.row, plakous_hosted::sessions::TranscriptRow::Notice(notice) if notice.text == text)
+        matches!(&item.row, plakd::store::sessions::TranscriptRow::Notice(notice) if notice.text == text)
     })
 }
 

@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::hosted::error::CliFailure;
 use plakous_host_protocol::wire::{PlacementReason, RequestRefusal, RunnerLabel, RunnerPhase};
-use plakous_hosted::error::CliFailure;
 
 /// How long admission that depends on the inventories waits for them before
 /// answering the retryable reconciliation refusal.

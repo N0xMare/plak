@@ -9,13 +9,13 @@ use plakous::application::ApplicationExecutor;
 use plakous::sessions::{ContextQuery, SessionContextStatusKind, SessionOperationId};
 use plakous::subscriptions::{NativeProvider, NativeSubscriptions};
 
-use crate::agent::AttachedCodingSession;
-use crate::context::{
+use crate::hosted::agent::AttachedCodingSession;
+use crate::hosted::context::{
     ContextDisposition, ContextProjection, project_context_status, window_percent,
 };
-use crate::session_log::{SessionEvent, SessionLog};
-use crate::sessions::{self, SessionRecord};
-use crate::{CliFailure, CliResult};
+use crate::hosted::session_log::{SessionEvent, SessionLog};
+use crate::hosted::sessions::{self, SessionRecord};
+use crate::hosted::{CliFailure, CliResult};
 use std::sync::Arc;
 
 use super::admission::emit_unavailable_context;
@@ -127,7 +127,7 @@ pub(super) async fn query_context(
     let operation = SessionOperationId::new(format!("plak:context:{}", uuid::Uuid::new_v4()))
         .map_err(|_| CliFailure::new("context query identity is invalid"))?;
     #[cfg(test)]
-    if let Some(failure) = crate::error::read_faults::take(CONTEXT_QUERY_FAILED) {
+    if let Some(failure) = crate::hosted::error::read_faults::take(CONTEXT_QUERY_FAILED) {
         return Err(failure.into());
     }
     let report = opened
@@ -365,7 +365,7 @@ pub(super) fn emit_live_context_projection<P: plakous_host_protocol::ProtocolExt
         // body; the live reading is the only size.
         let Some(window) = projection
             .total_window()
-            .map(crate::context::TotalContextWindow::tokens)
+            .map(crate::hosted::context::TotalContextWindow::tokens)
         else {
             return;
         };
@@ -517,34 +517,34 @@ fn context_usage(
     plakous_host_protocol::views::presentation::ContextUsage {
         breakdown: context_breakdown(projection, counters, enrolled_source_bytes),
         prepared_input: prepared.map(|value| match value {
-            crate::context::PreparedInputCount::Exact(tokens) => {
+            crate::hosted::context::PreparedInputCount::Exact(tokens) => {
                 plakous_host_protocol::views::presentation::PreparedInputUsage::Exact(tokens)
             }
-            crate::context::PreparedInputCount::UpperBound(tokens) => {
+            crate::hosted::context::PreparedInputCount::UpperBound(tokens) => {
                 plakous_host_protocol::views::presentation::PreparedInputUsage::UpperBound(tokens)
             }
         }),
         total_window: projection
             .total_window()
-            .map(crate::context::TotalContextWindow::tokens),
+            .map(crate::hosted::context::TotalContextWindow::tokens),
         admitted_ceiling: ceiling.map(|value| plakous_host_protocol::views::presentation::AdmittedContextCeiling {
             tokens: value.tokens(),
             basis: match value.basis() {
-                crate::context::AdmittedCeilingBasis::ExactCapacity => "exact",
-                crate::context::AdmittedCeilingBasis::GuaranteedCapacityFloor => "guaranteed-floor",
-                crate::context::AdmittedCeilingBasis::OperatingEnvelope => "envelope",
+                crate::hosted::context::AdmittedCeilingBasis::ExactCapacity => "exact",
+                crate::hosted::context::AdmittedCeilingBasis::GuaranteedCapacityFloor => "guaranteed-floor",
+                crate::hosted::context::AdmittedCeilingBasis::OperatingEnvelope => "envelope",
             }
             .to_owned(),
         }),
-        gauge_percent: utilization.map(crate::context::ActionableUtilization::gauge_percent),
+        gauge_percent: utilization.map(crate::hosted::context::ActionableUtilization::gauge_percent),
         display_percent,
         ceiling_excess: utilization
-            .and_then(crate::context::ActionableUtilization::ceiling_excess)
+            .and_then(crate::hosted::context::ActionableUtilization::ceiling_excess)
             .map(|excess| match excess {
-                crate::context::CeilingExcess::ExactOverflow(tokens) => {
+                crate::hosted::context::CeilingExcess::ExactOverflow(tokens) => {
                     plakous_host_protocol::views::presentation::ContextCeilingExcess::ExactOverflow(tokens)
                 }
-                crate::context::CeilingExcess::UpperBoundExcess(tokens) => {
+                crate::hosted::context::CeilingExcess::UpperBoundExcess(tokens) => {
                     plakous_host_protocol::views::presentation::ContextCeilingExcess::UpperBoundExcess(tokens)
                 }
             }),
@@ -664,7 +664,7 @@ pub(super) async fn report_context<P: plakous_host_protocol::ProtocolExtension>(
 ) -> CliResult<ContextProjection> {
     let projection = match query_context(opened, ContextQuery::Current).await {
         Ok(projection) => projection,
-        Err(error) if error.store_refusal() == Some(crate::error::StoreRefusal::Busy) => {
+        Err(error) if error.store_refusal() == Some(crate::hosted::error::StoreRefusal::Busy) => {
             tracing::warn!(
                 target: "plak.context",
                 stage,
@@ -691,14 +691,15 @@ pub(super) async fn report_context<P: plakous_host_protocol::ProtocolExtension>(
 /// Whether a busy Usage-tab watch should start another allowance read.
 pub(super) fn usage_watch_due(last: Option<Instant>, now: Instant) -> bool {
     last.is_none_or(|at| {
-        now.saturating_duration_since(at) >= crate::subscription_usage::USAGE_PROJECTION_FRESHNESS
+        now.saturating_duration_since(at)
+            >= crate::hosted::subscription_usage::USAGE_PROJECTION_FRESHNESS
     })
 }
 
 pub(super) fn request_subscription_usage_service<P: plakous_host_protocol::ProtocolExtension>(
     subscriptions: Option<NativeSubscriptions>,
     refresh: &SubscriptionUsageRefresh<P>,
-    account: Option<crate::account::AccountRef>,
+    account: Option<crate::hosted::account::AccountRef>,
 ) {
     refresh.request(subscriptions, account);
 }
@@ -706,7 +707,7 @@ pub(super) fn request_subscription_usage_service<P: plakous_host_protocol::Proto
 /// Serves a still-fresh held projection, or starts a provider read.
 ///
 /// Idle `/usage` and Usage/Context tab opens share this path. A projection
-/// younger than [`crate::subscription_usage::USAGE_PROJECTION_FRESHNESS`] is
+/// younger than [`crate::hosted::subscription_usage::USAGE_PROJECTION_FRESHNESS`] is
 /// current (`stale_age_seconds = None`) and does not hit the network — Claude's
 /// `/api/oauth/usage` 429s if every tab switch re-queries. The session ledger
 /// is host-owned, so it is overlaid from the live totals rather than frozen
@@ -717,7 +718,7 @@ pub(super) fn request_subscription_usage_cached<P: plakous_host_protocol::Protoc
     events: &Sender<P>,
     refresh: &SubscriptionUsageRefresh<P>,
     subscriptions: Option<NativeSubscriptions>,
-    account: Option<crate::account::AccountRef>,
+    account: Option<crate::hosted::account::AccountRef>,
 ) {
     if let Some(mut fresh) = held
         .fresh()
@@ -735,7 +736,7 @@ pub(super) fn request_subscription_usage_cached<P: plakous_host_protocol::Protoc
 
 fn usage_matches_account(
     view: &plakous_host_protocol::views::presentation::UsageLimitsView,
-    account: Option<&crate::account::AccountRef>,
+    account: Option<&crate::hosted::account::AccountRef>,
 ) -> bool {
     account.filter(|account| account.is_named()).map_or_else(
         || {
@@ -765,7 +766,7 @@ impl HeldUsage {
     ) -> Option<plakous_host_protocol::views::presentation::UsageLimitsView> {
         let held = self.inner.lock().ok()?;
         let (view, observed) = held.as_ref()?;
-        crate::subscription_usage::cached_if_fresh(view, observed.elapsed())
+        crate::hosted::subscription_usage::cached_if_fresh(view, observed.elapsed())
     }
 
     /// Merges a newly projected read with the last Ready meters, then stores
@@ -782,7 +783,7 @@ impl HeldUsage {
         };
         let previous = held.as_ref().map(|(view, _)| view);
         let retained = incoming.verticals.iter().any(|vertical| {
-            let named = vertical.vertical.account().parse::<crate::account::AccountRef>().is_ok_and(|account| account.is_named());
+            let named = vertical.vertical.account().parse::<crate::hosted::account::AccountRef>().is_ok_and(|account| account.is_named());
             let previously_ready = previous.is_some_and(|view| view.verticals.iter().any(|prior| {
                 prior.vertical.account() == vertical.vertical.account()
                     && matches!(prior.state, plakous_host_protocol::views::presentation::VerticalUsageState::Ready { .. })
@@ -790,12 +791,12 @@ impl HeldUsage {
             !named && previously_ready && matches!(
                 &vertical.state,
                 plakous_host_protocol::views::presentation::VerticalUsageState::Unavailable { reason }
-                    if crate::subscription_usage::is_rate_limited_reason(reason)
-                        || crate::subscription_usage::is_busy_reason(reason)
+                    if crate::hosted::subscription_usage::is_rate_limited_reason(reason)
+                        || crate::hosted::subscription_usage::is_busy_reason(reason)
             )
         });
         let merged =
-            crate::subscription_usage::preserve_ready_across_rate_limit(incoming, previous);
+            crate::hosted::subscription_usage::preserve_ready_across_rate_limit(incoming, previous);
         let observed = if retained {
             held.as_ref()
                 .map_or_else(Instant::now, |(_, observed)| *observed)
@@ -809,7 +810,7 @@ impl HeldUsage {
     /// Returns the held projection stamped with its whole-second age.
     pub(super) fn stale(
         &self,
-        account: Option<&crate::account::AccountRef>,
+        account: Option<&crate::hosted::account::AccountRef>,
     ) -> Option<plakous_host_protocol::views::presentation::UsageLimitsView> {
         let held = self.inner.lock().ok()?;
         let (view, observed) = held.as_ref()?;
@@ -858,7 +859,7 @@ impl SessionLedger {
         let Ok(totals) = self.inner.lock() else {
             return plakous_host_protocol::views::presentation::SessionLedgerView::default();
         };
-        crate::subscription_usage::project_session_ledger(
+        crate::hosted::subscription_usage::project_session_ledger(
             totals.input_tokens,
             totals.cached_input_tokens,
             totals.output_tokens,
@@ -872,15 +873,15 @@ impl SessionLedger {
 
 pub(super) struct SubscriptionUsageRequest {
     subscriptions: Option<NativeSubscriptions>,
-    account: Option<crate::account::AccountRef>,
+    account: Option<crate::hosted::account::AccountRef>,
     _read: super::UsageRead,
 }
 
 impl<P: plakous_host_protocol::ProtocolExtension> SubscriptionUsageRefresh<P> {
     pub(super) fn on(
-        tasks: &crate::TaskSet,
+        tasks: &crate::hosted::TaskSet,
         events: &Sender<P>,
-        credentials: Arc<dyn crate::openrouter::OpenRouterCredentials>,
+        credentials: Arc<dyn crate::hosted::openrouter::OpenRouterCredentials>,
         held: HeldUsage,
         ledger: SessionLedger,
     ) -> Self {
@@ -933,7 +934,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> SubscriptionUsageRefresh<P> {
 
     pub(super) fn new(
         events: &Sender<P>,
-        credentials: Arc<dyn crate::openrouter::OpenRouterCredentials>,
+        credentials: Arc<dyn crate::hosted::openrouter::OpenRouterCredentials>,
         held: HeldUsage,
         ledger: SessionLedger,
     ) -> Self {
@@ -966,7 +967,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> SubscriptionUsageRefresh<P> {
         mut project: impl FnMut(
             (
                 Option<NativeSubscriptions>,
-                Option<crate::account::AccountRef>,
+                Option<crate::hosted::account::AccountRef>,
             ),
         ) -> (
             plakous_host_protocol::views::presentation::SubscriptionUsageView,
@@ -1019,7 +1020,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> SubscriptionUsageRefresh<P> {
         held: &HeldUsage,
         ledger: &SessionLedger,
         subscriptions: Option<NativeSubscriptions>,
-        account: Option<crate::account::AccountRef>,
+        account: Option<crate::hosted::account::AccountRef>,
     ) {
         let due = self
             .last_request
@@ -1043,7 +1044,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> SubscriptionUsageRefresh<P> {
             .ok()
             .and_then(|last| *last)
             .map_or(not_before, |at| {
-                not_before.max(at + crate::subscription_usage::USAGE_PROJECTION_FRESHNESS)
+                not_before.max(at + crate::hosted::subscription_usage::USAGE_PROJECTION_FRESHNESS)
             })
     }
 
@@ -1051,7 +1052,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> SubscriptionUsageRefresh<P> {
     pub(super) fn poll_while_watched(
         &self,
         subscriptions: Option<NativeSubscriptions>,
-        account: Option<crate::account::AccountRef>,
+        account: Option<crate::hosted::account::AccountRef>,
     ) {
         let due = self
             .last_request
@@ -1075,7 +1076,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> SubscriptionUsageRefresh<P> {
     pub(super) fn request(
         &self,
         subscriptions: Option<NativeSubscriptions>,
-        account: Option<crate::account::AccountRef>,
+        account: Option<crate::hosted::account::AccountRef>,
     ) {
         self.request_inner(subscriptions, account, false, true);
     }
@@ -1085,7 +1086,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> SubscriptionUsageRefresh<P> {
     pub(super) fn request_fresh(
         &self,
         subscriptions: Option<NativeSubscriptions>,
-        account: Option<crate::account::AccountRef>,
+        account: Option<crate::hosted::account::AccountRef>,
     ) {
         self.request_inner(subscriptions, account, true, true);
     }
@@ -1093,7 +1094,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> SubscriptionUsageRefresh<P> {
     fn request_inner(
         &self,
         subscriptions: Option<NativeSubscriptions>,
-        account: Option<crate::account::AccountRef>,
+        account: Option<crate::hosted::account::AccountRef>,
         fresh: bool,
         announce_loading: bool,
     ) {
@@ -1179,8 +1180,8 @@ const SUBSCRIPTION_USAGE_TIMEOUT_REASON: &str =
 
 fn project_refreshed_usage(
     native: NativeSubscriptionRefresh,
-    account: Option<&crate::account::AccountRef>,
-    credentials: &dyn crate::openrouter::OpenRouterCredentials,
+    account: Option<&crate::hosted::account::AccountRef>,
+    credentials: &dyn crate::hosted::openrouter::OpenRouterCredentials,
     held: &HeldUsage,
     ledger: &SessionLedger,
 ) -> (
@@ -1226,7 +1227,7 @@ async fn read_native_subscription_usage(
 fn refresh_named_subscription_usage(
     executor: &ApplicationExecutor,
     subscriptions: Option<NativeSubscriptions>,
-    account: &crate::account::AccountRef,
+    account: &crate::hosted::account::AccountRef,
 ) -> NativeSubscriptionRefresh {
     executor
         .block_on(read_named_subscription_usage(subscriptions, account))
@@ -1235,7 +1236,7 @@ fn refresh_named_subscription_usage(
 
 async fn read_named_subscription_usage(
     subscriptions: Option<NativeSubscriptions>,
-    account: &crate::account::AccountRef,
+    account: &crate::hosted::account::AccountRef,
 ) -> NativeSubscriptionRefresh {
     let Some(provider) = account.vertical().capability().native_provider() else {
         return NativeSubscriptionRefresh::NoSubscriptionStore;
@@ -1259,14 +1260,14 @@ async fn read_named_subscription_usage(
     };
     let mut reads = (None, None, None);
     match account.vertical() {
-        crate::account::Vertical::Codex => reads.0 = Some(read),
-        crate::account::Vertical::Grok => reads.1 = Some(read),
-        crate::account::Vertical::Claude => reads.2 = Some(read),
-        crate::account::Vertical::Anthropic
-        | crate::account::Vertical::OpenAi
-        | crate::account::Vertical::XaiApi
-        | crate::account::Vertical::OpenRouter
-        | crate::account::Vertical::OpenAiCompat => {
+        crate::hosted::account::Vertical::Codex => reads.0 = Some(read),
+        crate::hosted::account::Vertical::Grok => reads.1 = Some(read),
+        crate::hosted::account::Vertical::Claude => reads.2 = Some(read),
+        crate::hosted::account::Vertical::Anthropic
+        | crate::hosted::account::Vertical::OpenAi
+        | crate::hosted::account::Vertical::XaiApi
+        | crate::hosted::account::Vertical::OpenRouter
+        | crate::hosted::account::Vertical::OpenAiCompat => {
             return NativeSubscriptionRefresh::NoSubscriptionStore;
         }
     }
@@ -1325,9 +1326,9 @@ pub(super) fn project_subscription_usage(
 /// only here, when the Usage surface asks for it.
 pub(super) fn project_usage_limits(
     native: NativeSubscriptionRefresh,
-    credentials: &dyn crate::openrouter::OpenRouterCredentials,
+    credentials: &dyn crate::hosted::openrouter::OpenRouterCredentials,
 ) -> plakous_host_protocol::views::presentation::UsageLimitsView {
-    use crate::subscription_usage::{
+    use crate::hosted::subscription_usage::{
         VerticalObservation, claude_vertical, codex_vertical, openrouter_vertical,
         product_verticals, supergrok_vertical,
     };
@@ -1368,26 +1369,28 @@ pub(super) fn project_usage_limits(
     }
     observations.push((
         openrouter_vertical(),
-        match crate::openrouter::probe_openrouter_key_usage(
+        match crate::hosted::openrouter::probe_openrouter_key_usage(
             credentials,
-            &crate::account::AccountRef::default_for(crate::account::Vertical::OpenRouter),
+            &crate::hosted::account::AccountRef::default_for(
+                crate::hosted::account::Vertical::OpenRouter,
+            ),
         ) {
-            crate::openrouter::OpenRouterKeyUsageProbe::NotConfigured => {
+            crate::hosted::openrouter::OpenRouterKeyUsageProbe::NotConfigured => {
                 VerticalObservation::NotConnected
             }
-            crate::openrouter::OpenRouterKeyUsageProbe::Ok(usage, label) => {
+            crate::hosted::openrouter::OpenRouterKeyUsageProbe::Ok(usage, label) => {
                 VerticalObservation::OpenRouterKey(usage, label)
             }
-            crate::openrouter::OpenRouterKeyUsageProbe::Failed(reason) => {
+            crate::hosted::openrouter::OpenRouterKeyUsageProbe::Failed(reason) => {
                 VerticalObservation::Unavailable(reason)
             }
-            crate::openrouter::OpenRouterKeyUsageProbe::Rejected { reason, source } => {
+            crate::hosted::openrouter::OpenRouterKeyUsageProbe::Rejected { reason, source } => {
                 VerticalObservation::RejectedKey { reason, source }
             }
         },
     ));
     // The caller stamps the session ledger; collection here stays provider-only.
-    crate::subscription_usage::project_limits(
+    crate::hosted::subscription_usage::project_limits(
         observations,
         plakous_host_protocol::views::presentation::SessionLedgerView::default(),
     )
@@ -1395,27 +1398,27 @@ pub(super) fn project_usage_limits(
 
 fn project_named_usage_limits(
     native: NativeSubscriptionRefresh,
-    credentials: &dyn crate::openrouter::OpenRouterCredentials,
-    account: &crate::account::AccountRef,
+    credentials: &dyn crate::hosted::openrouter::OpenRouterCredentials,
+    account: &crate::hosted::account::AccountRef,
 ) -> plakous_host_protocol::views::presentation::UsageLimitsView {
-    use crate::account::Vertical;
-    use crate::subscription_usage::VerticalObservation;
+    use crate::hosted::account::Vertical;
+    use crate::hosted::subscription_usage::VerticalObservation;
     let vertical = plakous_host_protocol::views::presentation::UsageVertical::new(
         account.as_str(),
         account.as_str(),
     );
     let observation = if account.vertical() == Vertical::OpenRouter {
-        match crate::openrouter::probe_openrouter_key_usage(credentials, account) {
-            crate::openrouter::OpenRouterKeyUsageProbe::NotConfigured => {
+        match crate::hosted::openrouter::probe_openrouter_key_usage(credentials, account) {
+            crate::hosted::openrouter::OpenRouterKeyUsageProbe::NotConfigured => {
                 VerticalObservation::NotConnected
             }
-            crate::openrouter::OpenRouterKeyUsageProbe::Ok(usage, label) => {
+            crate::hosted::openrouter::OpenRouterKeyUsageProbe::Ok(usage, label) => {
                 VerticalObservation::OpenRouterKey(usage, label)
             }
-            crate::openrouter::OpenRouterKeyUsageProbe::Failed(reason) => {
+            crate::hosted::openrouter::OpenRouterKeyUsageProbe::Failed(reason) => {
                 VerticalObservation::Unavailable(reason)
             }
-            crate::openrouter::OpenRouterKeyUsageProbe::Rejected { reason, source } => {
+            crate::hosted::openrouter::OpenRouterKeyUsageProbe::Rejected { reason, source } => {
                 VerticalObservation::RejectedKey { reason, source }
             }
         }
@@ -1443,7 +1446,7 @@ fn project_named_usage_limits(
                 .to_owned(),
         )
     };
-    let mut view = crate::subscription_usage::project_limits(
+    let mut view = crate::hosted::subscription_usage::project_limits(
         [(vertical.clone(), observation)],
         plakous_host_protocol::views::presentation::SessionLedgerView::default(),
     );

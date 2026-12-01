@@ -6,7 +6,7 @@ pub(crate) const UNDELIVERABLE_MAIL_KIND: &str = "undeliverable_mail";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct FailedWakeMail {
-    attempt_id: Option<crate::protocol::AttemptId>,
+    attempt_id: Option<crate::orchestration::protocol::AttemptId>,
     message_ids: Vec<String>,
     notice: String,
 }
@@ -77,7 +77,7 @@ impl ProductAgentTree {
         let message_ids: Vec<_> = self
             .wake_mail(agent_id)
             .into_iter()
-            .filter(|mail| mail.purpose != crate::protocol::MessagePurpose::Result)
+            .filter(|mail| mail.purpose != crate::orchestration::protocol::MessagePurpose::Result)
             .map(|mail| mail.message_id)
             .collect();
         if message_ids.is_empty() {
@@ -176,7 +176,7 @@ impl ProductAgentTree {
         Ok(())
     }
 
-    pub(in crate::tree) fn failed_wake_mail_ids(&self) -> Vec<String> {
+    pub(in crate::orchestration::tree) fn failed_wake_mail_ids(&self) -> Vec<String> {
         self.operations
             .values()
             .filter(|op| {

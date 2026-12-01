@@ -105,8 +105,8 @@ fn repeatedly_closing_an_already_closed_subtree_adds_no_intents() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn startup_folds_a_crash_window_finalize_and_settles_its_seal_once() {
-    use crate::hub::TopologyHub;
-    use plakous_workspace::occupancy_vcs::fake::FakeOp;
+    use crate::orchestration::hub::TopologyHub;
+    use crate::workspace::occupancy_vcs::fake::FakeOp;
     let (_tmp, vcs, mut tree) = fake_tree();
     let child = tree.spawn_agent("root", &mint_req(), None).unwrap();
     tree.record_child_finalization(

@@ -53,9 +53,9 @@ fn duplicate_extensions_core_collisions_and_direct_only_fail_closed() -> TestRes
         true,
     )?]))?;
     assert!(
-        crate::agent::coding_tool_registry_with_extensions(
+        crate::hosted::agent::coding_tool_registry_with_extensions(
             "collision",
-            crate::binding::CompositionSelection::Direct,
+            crate::hosted::binding::CompositionSelection::Direct,
             false,
             &collision,
         )
@@ -65,9 +65,9 @@ fn duplicate_extensions_core_collisions_and_direct_only_fail_closed() -> TestRes
     // And a menu-level collision — an extension name a pack already
     // presents — fails closed in `compile_over`.
     let extensions = extensions(&["custom_only"]);
-    let registry = crate::agent::coding_tool_registry_with_extensions(
+    let registry = crate::hosted::agent::coding_tool_registry_with_extensions(
         "menu-collision",
-        crate::binding::CompositionSelection::Direct,
+        crate::hosted::binding::CompositionSelection::Direct,
         false,
         &extensions,
     )
@@ -82,7 +82,7 @@ fn duplicate_extensions_core_collisions_and_direct_only_fail_closed() -> TestRes
             plakous::tools::JobConfig::default(),
             CodingPresentation::Codex,
             registry,
-            crate::agent::rendered_prompts::suite::synthetic_target(b"menu-collision"),
+            crate::hosted::agent::rendered_prompts::suite::synthetic_target(b"menu-collision"),
             &extensions,
         )
         .is_ok()
@@ -92,12 +92,12 @@ fn duplicate_extensions_core_collisions_and_direct_only_fail_closed() -> TestRes
 
 #[test]
 fn an_empty_plan_leaves_extensions_registry_and_surface_unchanged() -> TestResult {
-    use crate::tool_plan::{TemplateToolSelection, ToolPlan};
+    use crate::hosted::tool_plan::{TemplateToolSelection, ToolPlan};
 
     let compile = |extensions: &ProductToolExtensions, presentation| {
-        let registry = cli(crate::agent::coding_tool_registry_with_extensions(
+        let registry = cli(crate::hosted::agent::coding_tool_registry_with_extensions(
             "empty-plan",
-            crate::binding::CompositionSelection::Direct,
+            crate::hosted::binding::CompositionSelection::Direct,
             false,
             extensions,
         ))?;
@@ -105,7 +105,7 @@ fn an_empty_plan_leaves_extensions_registry_and_surface_unchanged() -> TestResul
             plakous::tools::JobConfig::default(),
             presentation,
             registry,
-            crate::agent::rendered_prompts::suite::synthetic_target(b"empty-plan"),
+            crate::hosted::agent::rendered_prompts::suite::synthetic_target(b"empty-plan"),
             extensions,
         ))
     };
@@ -187,22 +187,24 @@ fn occupancy_catalog_omits_file_writes_but_keeps_process_plan_and_tree() -> Test
         CodingPresentation::Pi,
     ] {
         let extensions = extensions(&["submit_result", "adopt_candidate"]);
-        let registry = crate::agent::coding_tool_registry_with_extensions(
+        let registry = crate::hosted::agent::coding_tool_registry_with_extensions(
             "occupancy-catalog",
-            crate::binding::CompositionSelection::Direct,
+            crate::hosted::binding::CompositionSelection::Direct,
             false,
             &extensions,
         )
         .expect("registry");
         for fence in [
-            crate::agent::SessionToolFence::OccupancyReadOnly,
-            crate::agent::SessionToolFence::OccupancyExecute,
+            crate::hosted::agent::SessionToolFence::OccupancyReadOnly,
+            crate::hosted::agent::SessionToolFence::OccupancyExecute,
         ] {
             let surface = cli(product_surface_with_fence(
                 plakous::tools::JobConfig::default(),
                 presentation,
                 registry.clone(),
-                crate::agent::rendered_prompts::suite::synthetic_target(b"occupancy-catalog"),
+                crate::hosted::agent::rendered_prompts::suite::synthetic_target(
+                    b"occupancy-catalog",
+                ),
                 &extensions,
                 fence,
                 None,
@@ -254,7 +256,7 @@ fn occupancy_catalog_omits_file_writes_but_keeps_process_plan_and_tree() -> Test
             for entry in surface.projection().entries() {
                 for identity in entry.canonical_operations().values() {
                     let definition = registry.definition(identity.name()).ok_or("definition")?;
-                    assert!(crate::agent::occupancy_read_only_allows(
+                    assert!(crate::hosted::agent::occupancy_read_only_allows(
                         definition.name().as_str(),
                         definition.effect()
                     ));

@@ -1,11 +1,11 @@
 //! The attached root forwards `[host] resume_after_loss` to its tree's hub.
 
 #![allow(clippy::unwrap_used, reason = "test-owned host and tree")]
-use crate::runtime::test_kit::BlockOn as _;
+use crate::hosted::runtime::test_kit::BlockOn as _;
 
-use crate::runtime::Sender;
-use crate::runtime::recover_tests::{script, scripted_host_with};
-use crate::runtime::test_kit::TestExtension;
+use crate::hosted::runtime::Sender;
+use crate::hosted::runtime::recover_tests::{script, scripted_host_with};
+use crate::hosted::runtime::test_kit::TestExtension;
 
 #[test]
 fn placement_hold_root_loss_resume_defers_then_runs_one_prepared_delivery() {
@@ -16,8 +16,8 @@ fn placement_hold_root_loss_resume_defers_then_runs_one_prepared_delivery() {
             {"output": {"text": "continued once"}}
         ])),
     );
-    let (_, actions) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (events, _) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (_, actions) = crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (events, _) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut host =
         super::RootActor::open_blocking(config, &actions, Sender::over(events), None).unwrap();
     host.role
@@ -76,10 +76,10 @@ fn placement_hold_root_loss_resume_defers_then_runs_one_prepared_delivery() {
 /// Records a lost root turn as the open does after its feed scan.
 fn lose_root<P: plakous_host_protocol::ProtocolExtension>(host: &super::RootActor<'_, P>) {
     assert!(
-        crate::runtime::root_loss::record_root_owner_lost(
+        crate::hosted::runtime::root_loss::record_root_owner_lost(
             host.role.config.store.as_ref(),
             &host.role.config.session,
-            &crate::runtime::root_loss::LostRootTurn {
+            &crate::hosted::runtime::root_loss::LostRootTurn {
                 turn_id: "lost-turn".to_owned(),
                 applied_seq: 0,
             },
@@ -89,23 +89,23 @@ fn lose_root<P: plakous_host_protocol::ProtocolExtension>(host: &super::RootActo
 }
 
 /// A tree whose one child a lost host left held after a loss.
-pub(in crate::runtime) fn held_child_tree(
+pub(in crate::hosted::runtime) fn held_child_tree(
     id: &str,
     cwd: std::path::PathBuf,
-) -> (crate::agent_tree::ProductAgentTree, String) {
-    let mut tree = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+) -> (crate::hosted::agent_tree::ProductAgentTree, String) {
+    let mut tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
         id,
         "root",
         "owner",
         cwd,
         "selected-tuple",
-        crate::agent_tree_protocol::WriterMode::SingleLease,
+        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
     )
     .unwrap();
     let child = tree
         .spawn_agent(
             "root",
-            &crate::agent_tree_protocol::SpawnAgentRequest::test_review(),
+            &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
             None,
         )
         .unwrap()
@@ -121,7 +121,7 @@ pub(in crate::runtime) fn held_child_tree(
     tree.mark_owner_lost(&child);
     assert_eq!(
         tree.loss_continuation(&child).map(|held| held.state),
-        Some(crate::agent_tree::LossContinuationState::Held)
+        Some(crate::hosted::agent_tree::LossContinuationState::Held)
     );
     (tree, child)
 }
@@ -131,20 +131,20 @@ pub(in crate::runtime) fn held_child_tree(
 fn handed_off_child_tree(
     id: &str,
     cwd: std::path::PathBuf,
-) -> (crate::agent_tree::ProductAgentTree, String) {
-    let mut tree = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+) -> (crate::hosted::agent_tree::ProductAgentTree, String) {
+    let mut tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
         id,
         "root",
         "owner",
         cwd,
         "selected-tuple",
-        crate::agent_tree_protocol::WriterMode::SingleLease,
+        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
     )
     .unwrap();
     let child = tree
         .spawn_agent(
             "root",
-            &crate::agent_tree_protocol::SpawnAgentRequest::test_review(),
+            &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
             None,
         )
         .unwrap()
@@ -157,7 +157,7 @@ fn handed_off_child_tree(
     tree.record_handoff().unwrap();
     assert_eq!(
         tree.loss_continuation(&child).map(|held| held.cause),
-        Some(crate::agent_tree::ContinuationCause::Handoff)
+        Some(crate::hosted::agent_tree::ContinuationCause::Handoff)
     );
     (tree, child)
 }
@@ -171,23 +171,23 @@ fn an_attached_root_forwards_its_loss_policy_to_its_tree() {
         let root = tempfile::tempdir().unwrap();
         let (mut config, _) = scripted_host_with(root.path(), script(&serde_json::json!([])));
         config.resume_after_loss = if continues {
-            crate::runtime::ResumeAfterLoss::Continue
+            crate::hosted::runtime::ResumeAfterLoss::Continue
         } else {
-            crate::runtime::ResumeAfterLoss::Hold
+            crate::hosted::runtime::ResumeAfterLoss::Hold
         };
         let id = config.session.id.clone();
         let (tree, _child) = held_child_tree(&id, config.cwd.clone());
-        let runtime = crate::topology_runtime::insert_root(id.clone(), tree, None)
+        let runtime = crate::hosted::topology_runtime::insert_root(id.clone(), tree, None)
             .block()
             .unwrap();
         // The hub starts at the other policy, so only the open can set it.
         runtime.set_continue_after_loss(!continues);
-        let (_, rx) = crate::surface_protocol::user_action_channel::<TestExtension>();
-        let (tx, _) = crate::surface_protocol::host_event_channel::<TestExtension>();
+        let (_, rx) = crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+        let (tx, _) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
         let host = super::RootActor::open_blocking(config, &rx, Sender::over(tx), None).unwrap();
         assert_eq!(runtime.continues_after_loss(), continues);
         drop(host);
-        crate::topology_runtime::force_release(&id).block();
+        crate::hosted::topology_runtime::force_release(&id).block();
     }
 }
 
@@ -195,9 +195,9 @@ fn an_attached_root_forwards_its_loss_policy_to_its_tree() {
 /// the open's scan run over `tree_id` has finished.
 fn attention_notices(
     tree_id: &str,
-    events: &crate::surface_protocol::HostEventReceiver<TestExtension>,
+    events: &crate::hosted::surface_protocol::HostEventReceiver<TestExtension>,
 ) -> Vec<String> {
-    let runtime = crate::topology_runtime::lookup(tree_id).expect("the tree's hub");
+    let runtime = crate::hosted::topology_runtime::lookup(tree_id).expect("the tree's hub");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while runtime.recovery_running() {
         assert!(
@@ -208,7 +208,7 @@ fn attention_notices(
     }
     std::iter::from_fn(|| events.try_recv().ok())
         .filter_map(|event| match event {
-            crate::runtime::HostEvent::Row(
+            crate::hosted::runtime::HostEvent::Row(
                 plakous_host_protocol::views::transcript::TranscriptRow::Notice(notice),
             ) if notice.remedy
                 == Some(plakous_host_protocol::notice_remedy::NoticeRemedy::ResumeAfterLoss {}) =>
@@ -225,10 +225,14 @@ fn attention_notices(
 /// lost too when `root_lost`, under `policy`; with the tree id and the child.
 fn after_loss(
     root: &std::path::Path,
-    policy: crate::runtime::ResumeAfterLoss,
+    policy: crate::hosted::runtime::ResumeAfterLoss,
     root_lost: bool,
     handoff: bool,
-) -> (crate::runtime::HostConfig<TestExtension>, String, String) {
+) -> (
+    crate::hosted::runtime::HostConfig<TestExtension>,
+    String,
+    String,
+) {
     let (mut config, _) = scripted_host_with(root, script(&serde_json::json!([])));
     config.resume_after_loss = policy;
     let id = config.session.id.clone();
@@ -237,16 +241,16 @@ fn after_loss(
     } else {
         held_child_tree(&id, config.cwd.clone())
     };
-    let _runtime = crate::topology_runtime::insert_root(id.clone(), tree, None)
+    let _runtime = crate::hosted::topology_runtime::insert_root(id.clone(), tree, None)
         .block()
         .unwrap();
     if root_lost {
         config.store.save(&mut config.session).unwrap();
         assert!(
-            crate::runtime::root_loss::record_root_owner_lost(
+            crate::hosted::runtime::root_loss::record_root_owner_lost(
                 config.store.as_ref(),
                 &config.session,
-                &crate::runtime::root_loss::LostRootTurn {
+                &crate::hosted::runtime::root_loss::LostRootTurn {
                     turn_id: "lost-turn".to_owned(),
                     applied_seq: 0,
                 },
@@ -260,15 +264,15 @@ fn after_loss(
 /// Opens a host on `config` and returns the attention notices its open
 /// sent, read once its scan run finished.
 fn open_and_read_attention(
-    config: crate::runtime::HostConfig<TestExtension>,
+    config: crate::hosted::runtime::HostConfig<TestExtension>,
     id: &str,
 ) -> Vec<String> {
-    let (_, rx) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (tx, events) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (_, rx) = crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (tx, events) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let host = super::RootActor::open_blocking(config, &rx, Sender::over(tx), None).unwrap();
     let attention = attention_notices(id, &events);
     drop(host);
-    crate::topology_runtime::force_release(id).block();
+    crate::hosted::topology_runtime::force_release(id).block();
     attention
 }
 
@@ -281,7 +285,7 @@ fn the_open_sends_one_attention_notice_for_the_root_and_its_children() {
     let root = tempfile::tempdir().unwrap();
     let (config, id, child) = after_loss(
         root.path(),
-        crate::runtime::ResumeAfterLoss::Hold,
+        crate::hosted::runtime::ResumeAfterLoss::Hold,
         true,
         false,
     );
@@ -302,7 +306,7 @@ fn a_handed_off_child_is_not_in_the_attention_notice() {
     let root = tempfile::tempdir().unwrap();
     let (config, id, _) = after_loss(
         root.path(),
-        crate::runtime::ResumeAfterLoss::Hold,
+        crate::hosted::runtime::ResumeAfterLoss::Hold,
         false,
         true,
     );
@@ -317,7 +321,7 @@ fn the_continue_policy_sends_no_attention_notice() {
     let root = tempfile::tempdir().unwrap();
     let (config, id, _) = after_loss(
         root.path(),
-        crate::runtime::ResumeAfterLoss::Continue,
+        crate::hosted::runtime::ResumeAfterLoss::Continue,
         true,
         false,
     );
@@ -332,8 +336,8 @@ fn the_continue_policy_sends_no_attention_notice() {
 fn the_one_resume_records_consent_then_posts_the_root_continuation() {
     let root = tempfile::tempdir().unwrap();
     let (config, _) = scripted_host_with(root.path(), script(&serde_json::json!([])));
-    let (_, rx) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (tx, _) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (_, rx) = crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (tx, _) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut host = super::RootActor::open_blocking(config, &rx, Sender::over(tx), None).unwrap();
     host.role
         .config
@@ -345,7 +349,10 @@ fn the_one_resume_records_consent_then_posts_the_root_continuation() {
     let (text, item, _) = host
         .block(async |host| host.resume_after_loss_all().await)
         .expect("the root's continuation is posted");
-    assert_eq!(text, crate::runtime::root_loss::ROOT_LOSS_RESUME_TEXT);
+    assert_eq!(
+        text,
+        crate::hosted::runtime::root_loss::ROOT_LOSS_RESUME_TEXT
+    );
     let intents = host
         .role
         .config
@@ -353,15 +360,16 @@ fn the_one_resume_records_consent_then_posts_the_root_continuation() {
         .load_intents(&host.role.config.session.id)
         .unwrap();
     assert_eq!(intents.root_continuations.len(), 1, "consent is recorded");
-    let crate::sessions::projector::RootContinuationDecision::NewTurn { command_id, .. } =
-        &intents.root_continuations[0].value.decision
+    let crate::hosted::sessions::projector::RootContinuationDecision::NewTurn {
+        command_id, ..
+    } = &intents.root_continuations[0].value.decision
     else {
         panic!("a new turn");
     };
     let submission = intents.submission(command_id).expect("posted under it");
     assert_eq!(
         submission.kind,
-        crate::sessions::projector::SubmissionKind::HostWake
+        crate::hosted::sessions::projector::SubmissionKind::HostWake
     );
     assert_eq!(
         Some(&submission.queue_item_id),
@@ -380,7 +388,7 @@ fn the_one_resume_records_consent_then_posts_the_root_continuation() {
             .submissions
             .iter()
             .filter(
-                |submission| crate::runtime::root_loss::is_root_loss_command(
+                |submission| crate::hosted::runtime::root_loss::is_root_loss_command(
                     &submission.command_id
                 )
             )
@@ -395,17 +403,17 @@ fn the_one_resume_records_consent_then_posts_the_root_continuation() {
 #[test]
 fn the_open_holds_or_continues_a_held_root_by_policy() {
     for policy in [
-        crate::runtime::ResumeAfterLoss::Hold,
-        crate::runtime::ResumeAfterLoss::Continue,
+        crate::hosted::runtime::ResumeAfterLoss::Hold,
+        crate::hosted::runtime::ResumeAfterLoss::Continue,
     ] {
         let root = tempfile::tempdir().unwrap();
         let (config, _) = scripted_host_with(root.path(), script(&serde_json::json!([])));
-        let (_, rx) = crate::surface_protocol::user_action_channel::<TestExtension>();
-        let (tx, events) = crate::surface_protocol::host_event_channel::<TestExtension>();
+        let (_, rx) = crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+        let (tx, events) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
         let mut host =
             super::RootActor::open_blocking(config, &rx, Sender::over(tx), None).unwrap();
         host.role.config.session.queue_drain_state =
-            crate::sessions::QueueDrainState::RestoredPaused;
+            crate::hosted::sessions::QueueDrainState::RestoredPaused;
         host.role
             .config
             .store
@@ -415,14 +423,14 @@ fn the_open_holds_or_continues_a_held_root_by_policy() {
         while events.try_recv().is_ok() {}
         host.role.config.resume_after_loss = policy;
         host.arm_root_loss_resume();
-        let continues = policy == crate::runtime::ResumeAfterLoss::Continue;
+        let continues = policy == crate::hosted::runtime::ResumeAfterLoss::Continue;
         assert_eq!(host.role.root_loss_resume_due, continues, "{policy:?}");
         assert_eq!(
             host.role.config.session.queue_drain_state,
             if continues {
-                crate::sessions::QueueDrainState::LiveAutoDrain
+                crate::hosted::sessions::QueueDrainState::LiveAutoDrain
             } else {
-                crate::sessions::QueueDrainState::RestoredPaused
+                crate::hosted::sessions::QueueDrainState::RestoredPaused
             },
             "{policy:?}"
         );
@@ -441,11 +449,11 @@ fn the_roots_continuation_names_the_child_a_lost_host_interrupted() {
     let (config, _) = scripted_host_with(root.path(), script(&serde_json::json!([])));
     let id = config.session.id.clone();
     let (tree, child) = held_child_tree(&id, config.cwd.clone());
-    let _runtime = crate::topology_runtime::insert_root(id.clone(), tree, None)
+    let _runtime = crate::hosted::topology_runtime::insert_root(id.clone(), tree, None)
         .block()
         .unwrap();
-    let (_, rx) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (tx, _) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (_, rx) = crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (tx, _) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut host = super::RootActor::open_blocking(config, &rx, Sender::over(tx), None).unwrap();
     host.role
         .config
@@ -457,7 +465,10 @@ fn the_roots_continuation_names_the_child_a_lost_host_interrupted() {
         .block(async |host| host.root_loss_resume_delivery().await)
         .unwrap()
         .expect("the root's continuation");
-    assert_eq!(text, crate::runtime::root_loss::ROOT_LOSS_RESUME_TEXT);
+    assert_eq!(
+        text,
+        crate::hosted::runtime::root_loss::ROOT_LOSS_RESUME_TEXT
+    );
     let intents = host
         .role
         .config
@@ -467,16 +478,18 @@ fn the_roots_continuation_names_the_child_a_lost_host_interrupted() {
     let submission = intents
         .submissions
         .iter()
-        .find(|submission| crate::runtime::root_loss::is_root_loss_command(&submission.command_id))
+        .find(|submission| {
+            crate::hosted::runtime::root_loss::is_root_loss_command(&submission.command_id)
+        })
         .expect("the continuation's submission");
     assert!(
         submission.canonical_command.starts_with(&format!(
             "{}\n\n[harness]\n<agent_notice agent_id=\"{child}\"",
-            crate::runtime::root_loss::ROOT_LOSS_RESUME_TEXT
+            crate::hosted::runtime::root_loss::ROOT_LOSS_RESUME_TEXT
         )),
         "{}",
         submission.canonical_command
     );
     drop(host);
-    crate::topology_runtime::force_release(&id).block();
+    crate::hosted::topology_runtime::force_release(&id).block();
 }

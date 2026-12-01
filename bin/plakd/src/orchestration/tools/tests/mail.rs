@@ -1,7 +1,7 @@
 //! Sends, followups, steering and redelivery.
 
 use super::*;
-use crate::tools::mail::TURN_UNWIND_WAIT;
+use crate::orchestration::tools::mail::TURN_UNWIND_WAIT;
 
 #[tokio::test]
 async fn send_without_deliverer_leaves_mail_accepted() {
@@ -325,7 +325,10 @@ async fn turn_ended_send_to_a_submitted_child_is_refused_and_settled() {
     let mut tree = tree.lock().unwrap();
     tree.record_turn_completed("c1").unwrap();
     assert!(tree.attempt("c1").unwrap().status.is_stopped());
-    assert_eq!(tree.wake_mail("c1"), [] as [crate::tree::MailRecord; 0]);
+    assert_eq!(
+        tree.wake_mail("c1"),
+        [] as [crate::orchestration::tree::MailRecord; 0]
+    );
 }
 
 /// Spec 03 section 9: mail that reaches an interrupted child while its
@@ -1131,7 +1134,7 @@ fn assert_followup_views_rebuild(store: &Arc<dyn TreeStore>, live: &ProductAgent
             "root",
             &rebuilt.tree_id.clone(),
             &[],
-            &crate::tree::TreeFeedReads::default(),
+            &crate::orchestration::tree::TreeFeedReads::default(),
         )
         .unwrap();
     rebuilt
@@ -1139,7 +1142,7 @@ fn assert_followup_views_rebuild(store: &Arc<dyn TreeStore>, live: &ProductAgent
             "c1",
             &rebuilt.tree_id.clone(),
             &[],
-            &crate::tree::TreeFeedReads::default(),
+            &crate::orchestration::tree::TreeFeedReads::default(),
         )
         .unwrap();
     rebuilt.fold_due("c1").unwrap();
@@ -1417,7 +1420,7 @@ async fn followup_cancel_during_unknown_submission_holds_recovery_and_rebuild() 
         let expected = tree.attempt("c1").unwrap().clone();
         assert_eq!(
             expected.status,
-            crate::protocol::AttemptStatus::RecoveryRequired
+            crate::orchestration::protocol::AttemptStatus::RecoveryRequired
         );
         assert!(
             tree.operations()
@@ -1437,11 +1440,16 @@ async fn followup_cancel_during_unknown_submission_holds_recovery_and_rebuild() 
             "root",
             &session,
             &[],
-            &crate::tree::TreeFeedReads::default(),
+            &crate::orchestration::tree::TreeFeedReads::default(),
         )
         .unwrap();
-        tree.project_feed("c1", &session, &[], &crate::tree::TreeFeedReads::default())
-            .unwrap();
+        tree.project_feed(
+            "c1",
+            &session,
+            &[],
+            &crate::orchestration::tree::TreeFeedReads::default(),
+        )
+        .unwrap();
         assert_eq!(
             tree.node("c1").unwrap().status,
             NodeStatus::RecoveryRequired
@@ -1892,7 +1900,7 @@ async fn send_urgent_busy_child_steers() {
     tool.send_with("op-mail-1".into(), &send_request("c1", "hello", None))
         .await
         .unwrap();
-    let body = "🦀".repeat(crate::protocol::MAX_MESSAGE_BYTES / 4);
+    let body = "🦀".repeat(crate::orchestration::protocol::MAX_MESSAGE_BYTES / 4);
     let refused = tool
         .send_with(
             "op-mail-too-big".into(),
@@ -2028,7 +2036,7 @@ async fn followup_after_completion_opens_attempt_two_and_completes() {
         assert_eq!(tree.node("c1").unwrap().status, NodeStatus::Completed);
     }
     let deliverer = Arc::new(StubDeliverer::ok().binding(&tree));
-    let body = "🦀".repeat(crate::protocol::MAX_MESSAGE_BYTES / 4);
+    let body = "🦀".repeat(crate::orchestration::protocol::MAX_MESSAGE_BYTES / 4);
     let followup = serde_json::to_value(SendAgentMessageRequest {
         acknowledge_recovery: None,
         refresh: None,
@@ -2076,7 +2084,10 @@ async fn followup_after_completion_opens_attempt_two_and_completes() {
         let mut tree = tree.lock().unwrap();
         let attempt = tree.attempt("c1").unwrap();
         assert_eq!(attempt.attempt_id.as_str(), "c1-a2");
-        assert_eq!(attempt.status, crate::protocol::AttemptStatus::Running);
+        assert_eq!(
+            attempt.status,
+            crate::orchestration::protocol::AttemptStatus::Running
+        );
         assert_eq!(tree.node("c1").unwrap().status, NodeStatus::Running);
         assert!(tree.node("c1").unwrap().active_turn);
         tree.submit_result(
@@ -2092,7 +2103,7 @@ async fn followup_after_completion_opens_attempt_two_and_completes() {
         assert_eq!(tree.node("c1").unwrap().status, NodeStatus::Completed);
         assert_eq!(
             tree.attempt("c1").unwrap().status,
-            crate::protocol::AttemptStatus::Completed
+            crate::orchestration::protocol::AttemptStatus::Completed
         );
     }
 }
@@ -2176,7 +2187,7 @@ async fn owner_fenced_followup_refusal_fails_closed_without_erasing_evidence() {
             assert_eq!(attempt.attempt_id, pending);
             assert_eq!(
                 attempt.status,
-                crate::protocol::AttemptStatus::RecoveryRequired
+                crate::orchestration::protocol::AttemptStatus::RecoveryRequired
             );
             assert_eq!(attempt.failure.as_ref().unwrap().kind, "session_retirement");
             assert!(
@@ -2189,7 +2200,7 @@ async fn owner_fenced_followup_refusal_fails_closed_without_erasing_evidence() {
             );
             assert!(matches!(
                 tree.recovery_need(&id).unwrap(),
-                crate::tree::RecoveryNeed::Session { .. }
+                crate::orchestration::tree::RecoveryNeed::Session { .. }
             ));
         })
         .unwrap();
@@ -2269,7 +2280,7 @@ async fn refused_followup_start_rolls_the_attempt_back() {
     assert!(!node.active_turn);
     assert_eq!(
         tree.attempt("c1").unwrap().status,
-        crate::protocol::AttemptStatus::Completed
+        crate::orchestration::protocol::AttemptStatus::Completed
     );
     assert!(
         tree.attempts().keys().all(|id| id.as_str() != "c1-a2"),

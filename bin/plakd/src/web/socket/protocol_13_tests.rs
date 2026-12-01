@@ -1,3 +1,5 @@
+use crate::hosted::host_service::{HostService, Outbound, wire::Face};
+use crate::hosted::runtime::{Sender, test_kit};
 use futures_util::{SinkExt, StreamExt};
 use plakd_wire_types::{PlakExtension, v13};
 use plakous_host_protocol::views::PresentationSnapshot;
@@ -6,8 +8,6 @@ use plakous_host_protocol::wire::{self, FramedTranscriptRow, NodeAddress};
 use plakous_host_protocol::{
     ContentObservation, SessionObservation, intent_channel, observation_channel,
 };
-use plakous_hosted::host_service::{HostService, Outbound, wire::Face};
-use plakous_hosted::runtime::{Sender, test_kit};
 use serde_json::{Value, json};
 use tokio_tungstenite::{
     WebSocketStream,
@@ -172,7 +172,7 @@ async fn protocol_13_websocket_late_attach_and_addressed_row_repair() {
 async fn repair(
     client: &mut Socket,
     host: &mut Socket,
-    root: &plakous_hosted::runtime::RootTranscript,
+    root: &crate::hosted::runtime::RootTranscript,
     attachment: wire::AttachmentId,
     row: &Value,
 ) -> Value {

@@ -8,7 +8,7 @@ use plakous::model::{
 };
 use std::sync::Arc;
 
-pub(in crate::runtime) struct AwaitingNativeModel;
+pub(in crate::hosted::runtime) struct AwaitingNativeModel;
 
 impl LanguageModel for AwaitingNativeModel {
     fn revalidate_runtime_authority(
@@ -30,7 +30,7 @@ impl LanguageModel for AwaitingNativeModel {
     }
 }
 
-pub(in crate::runtime) fn binding(generation: u64) -> FreshNativeBinding {
+pub(in crate::hosted::runtime) fn binding(generation: u64) -> FreshNativeBinding {
     let digest = |domain| Digest::sha256(domain, 5, &[b"same-provider-account"]).unwrap();
     FreshNativeBinding {
         selected: serde_json::from_value(

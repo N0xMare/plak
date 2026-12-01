@@ -1,28 +1,28 @@
 #![allow(clippy::unwrap_used, reason = "unit tests")]
-use crate::runtime::test_kit::BlockHere as _;
+use crate::hosted::runtime::test_kit::BlockHere as _;
 
-use crate::runtime::test_kit::TestExtension;
+use crate::hosted::runtime::test_kit::TestExtension;
 use plakous_host_protocol::status::HostPhase;
-type HostEvent = crate::surface_protocol::HostEvent<TestExtension>;
-type UserAction = crate::surface_protocol::UserAction<TestExtension>;
-use crate::runtime::test_kit::ProbeIntent;
+type HostEvent = crate::hosted::surface_protocol::HostEvent<TestExtension>;
+type UserAction = crate::hosted::surface_protocol::UserAction<TestExtension>;
+use crate::hosted::runtime::test_kit::ProbeIntent;
 
 use super::{
     CompactPass, compact_committed_detail, compact_may_resume_queue, compact_operator_note,
     compact_queue_drain_state, context_capacity_recovery_guidance, handle_compact, observe_compact,
     scheduled_compact_queue_drain_state,
 };
-use crate::runtime::startup::host_runtime_binding;
-use crate::runtime::*;
+use crate::hosted::runtime::startup::host_runtime_binding;
+use crate::hosted::runtime::*;
 
-use crate::runtime::events::*;
+use crate::hosted::runtime::events::*;
 
-use crate::context::test_verdicts::disposition_schedules;
-use crate::context::{ContextDisposition, scheduled_compaction_disabled_note};
-use crate::interrupt::{InterruptWatch, InterruptWatchState};
-use crate::runtime::test_support::*;
-use crate::runtime::usage::{compact_reason_for_disposition, live_capacity_recovery};
-use crate::sessions::{self, QueueDrainState as SessionQueueDrainState};
+use crate::hosted::context::test_verdicts::disposition_schedules;
+use crate::hosted::context::{ContextDisposition, scheduled_compaction_disabled_note};
+use crate::hosted::interrupt::{InterruptWatch, InterruptWatchState};
+use crate::hosted::runtime::test_support::*;
+use crate::hosted::runtime::usage::{compact_reason_for_disposition, live_capacity_recovery};
+use crate::hosted::sessions::{self, QueueDrainState as SessionQueueDrainState};
 use plakous::application::ApplicationExecutor;
 use plakous::sessions::SessionOperationId;
 use plakous::subscriptions::NativeProvider;
@@ -428,7 +428,7 @@ fn compact_binding_failure_leaves_no_workflow_request() {
         .block_here()
         .unwrap();
     let opened = executor
-        .block_on(crate::agent::build_or_open_bound_session(
+        .block_on(crate::hosted::agent::build_or_open_bound_session(
             config.state_roots.runtime_sessions().unwrap(),
             None,
             None,
@@ -444,7 +444,7 @@ fn compact_binding_failure_leaves_no_workflow_request() {
         .bind_plakous_locator(opened.locator())
         .unwrap();
     let (events, _rx) = host_event_sink();
-    let (_actions, rx) = crate::surface_protocol::user_action_channel::<TestExtension>();
+    let (_actions, rx) = crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
     let state = RefCell::new(InterruptWatchState::default());
     let watch = InterruptWatch::new(&rx, &state);
     let error = executor
@@ -483,7 +483,8 @@ fn interrupt_refuses_compact_before_its_single_dispatch() {
     let source = opened.locator();
     config.session.bind_plakous_locator(source).unwrap();
     let (events, _rx) = host_event_sink();
-    let (actions_tx, actions_rx) = crate::surface_protocol::user_action_channel::<TestExtension>();
+    let (actions_tx, actions_rx) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
     actions_tx.send(UserAction::Interrupt).unwrap();
     let interrupt_state = RefCell::new(InterruptWatchState::default());
     let watch = InterruptWatch::new(&actions_rx, &interrupt_state);

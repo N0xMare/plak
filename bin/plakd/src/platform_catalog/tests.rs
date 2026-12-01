@@ -159,7 +159,7 @@ fn persisted_api_target_never_falls_back_across_account_routes() {
         let restored: crate::product_config::ProductTargetSelection =
             serde_json::from_str(&serde_json::to_string(&target).unwrap()).unwrap();
         assert!(
-            matches!(restored.route(provider.account()),Ok(plakous_hosted::binding::AttachRoute::Platform {provider:selected}) if selected==provider)
+            matches!(restored.route(provider.account()),Ok(crate::hosted::binding::AttachRoute::Platform {provider:selected}) if selected==provider)
         );
         for foreign in ["codex", "claude", "grok", "xai", "openrouter"] {
             assert!(restored.route(foreign).is_err());
@@ -255,7 +255,7 @@ fn seeded_openai_api_root_binds_the_api_composition_decision() {
     );
     let mut record = crate::store::sessions::SessionRecord::new("/offline/workspace".into());
     crate::commands::session::seed_new_session_binding(&mut record, &config).unwrap();
-    let decided = plakous_hosted::platform::api_composition(
+    let decided = crate::hosted::platform::api_composition(
         provider,
         model,
         ProductCompositionSelection::FollowCatalog,
@@ -383,7 +383,7 @@ fn run_and_agent_save_the_same_api_record_for_the_same_arguments() {
                         );
                     }
                     (Err(_), Err(_)) => assert!(
-                        plakous_hosted::platform::api_composition(
+                        crate::hosted::platform::api_composition(
                             provider,
                             model,
                             composition.unwrap_or_default()
@@ -403,7 +403,7 @@ fn run_and_agent_save_the_same_api_record_for_the_same_arguments() {
 }
 
 fn listing(provider: PlatformProvider) -> String {
-    let catalog = plakous_hosted::platform::bundled_catalog(provider, "offline test");
+    let catalog = crate::hosted::platform::bundled_catalog(provider, "offline test");
     let mut out = vec![];
     crate::commands::catalog::list_platform_models(
         &catalog,
@@ -427,7 +427,7 @@ fn models_listing_names_the_admitted_native_ptc_composition() {
         for line in listing(provider).lines().skip(1) {
             let model = line.split('\t').next().unwrap();
             let admitted = enrolled(provider, model)
-                && plakous_hosted::platform::api_composition(
+                && crate::hosted::platform::api_composition(
                     provider,
                     model,
                     ProductCompositionSelection::NativePtc,
@@ -491,8 +491,8 @@ fn api_catalog_command_lists_every_listed_id_with_status_efforts_and_windows() {
 
 #[test]
 fn api_full_window_config_selects_the_full_window_for_new_sessions() {
+    use crate::hosted::platform::ApiWindow;
     use crate::product_config::ProductConfig;
-    use plakous_hosted::platform::ApiWindow;
     let config = ProductConfig::parse("[api]\nfull_window = true\n").unwrap();
     assert_eq!(config.session_policy().api_window(), ApiWindow::Full);
     assert_eq!(

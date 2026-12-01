@@ -1,12 +1,12 @@
 //! Topology bindings and root attachment.
 
-use crate::{CliFailure, CliResult};
+use crate::hosted::{CliFailure, CliResult};
 
-use crate::agent::{
+use crate::hosted::agent::{
     ProductChildSessionBinder, ProductLiveCanceller, ProductMailDeliverer, ProductStateRoots,
 };
-use crate::binding::CompositionSelection;
-use crate::tools::ProductToolExtensions;
+use crate::hosted::binding::CompositionSelection;
+use crate::hosted::tools::ProductToolExtensions;
 use plakous::agent::ReasoningEffort;
 use plakous::model::OutputBoundDisposition;
 use plakous::subscriptions::{NativeProvider, ResolvedProvider};
@@ -22,11 +22,11 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct ProductAgentSpec {
     /// Saved creation selection; names freeze before card bodies and tools.
-    pub root_profile: Option<crate::sessions::RootProfile>,
+    pub root_profile: Option<crate::hosted::sessions::RootProfile>,
     /// Attached host completion channel used by the prompt compiler.
     pub prompt_host_facts: plakous_host_protocol::PromptHostFacts,
     pub provider: NativeProvider,
-    pub account: crate::account::AccountRef,
+    pub account: crate::hosted::account::AccountRef,
     pub resolved: Arc<ResolvedProvider>,
     pub effort: Option<ReasoningEffort>,
     pub effort_explicit: bool,
@@ -60,14 +60,14 @@ pub struct ProductAgentSpec {
     pub product_home: Option<PathBuf>,
     /// The optional tools this node's template selects. Binding resolves them
     /// on this session's route or refuses session creation.
-    pub tool_selection: crate::tool_plan::NodeToolSelection,
+    pub tool_selection: crate::hosted::tool_plan::NodeToolSelection,
 }
 
 /// Product topology parent for an API-key hub root.
 #[derive(Clone)]
 pub struct ApiTopologyParent {
     /// Saved creation selection, resolved session-by-session by the shared source.
-    pub root_profile: Option<crate::sessions::RootProfile>,
+    pub root_profile: Option<crate::hosted::sessions::RootProfile>,
     /// The per-request output bound a session being reopened was created with.
     ///
     /// `None` for a new session. See `ProductOpenRouterSpec::created_output_bound`.
@@ -87,7 +87,7 @@ pub struct ApiTopologyParent {
     pub state_roots: ProductStateRoots,
     pub model: String,
     pub effort: Option<ReasoningEffort>,
-    pub target: crate::binding::ApiTarget,
+    pub target: crate::hosted::binding::ApiTarget,
     /// Product `compaction.enabled`; gates tool-group scheduled compact.
     pub scheduled_compaction: bool,
     /// Product `turn.max_model_rounds`: the round cap each root turn is admitted under.
@@ -101,7 +101,7 @@ pub struct ApiTopologyParent {
     /// [`ProductAgentSpec::product_home`].
     pub product_home: Option<PathBuf>,
     /// See [`ProductAgentSpec::tool_selection`].
-    pub tool_selection: crate::tool_plan::NodeToolSelection,
+    pub tool_selection: crate::hosted::tool_plan::NodeToolSelection,
 }
 
 /// Spawn/mail/rejoin parent: OAuth native spec or API-key hub root.
@@ -116,7 +116,7 @@ impl SpawnParent {
         Self::Native(spec)
     }
 
-    pub(in crate::agent) fn compaction_trigger_policy(
+    pub(in crate::hosted::agent) fn compaction_trigger_policy(
         &self,
     ) -> plakous::agent::CompactionTriggerPolicy {
         let (root_profile, caller) = match self {
@@ -124,17 +124,19 @@ impl SpawnParent {
             Self::Api(spec) => (&spec.root_profile, spec.topology_caller_id.as_deref()),
         };
         let template = if let Some(caller) = caller {
-            crate::topology_runtime::lookup(spawn_parent_tree_id(self)).and_then(|runtime| {
-                runtime
-                    .read(|tree| {
-                        tree.node(caller)
-                            .ok()
-                            .and_then(|node| node.template.as_ref())
-                            .map(ToString::to_string)
-                    })
-                    .ok()
-                    .flatten()
-            })
+            crate::hosted::topology_runtime::lookup(spawn_parent_tree_id(self)).and_then(
+                |runtime| {
+                    runtime
+                        .read(|tree| {
+                            tree.node(caller)
+                                .ok()
+                                .and_then(|node| node.template.as_ref())
+                                .map(ToString::to_string)
+                        })
+                        .ok()
+                        .flatten()
+                },
+            )
         } else {
             root_profile
                 .as_ref()
@@ -162,14 +164,14 @@ impl SpawnParent {
 
     /// The product's `subagents` fact for this parent.
     /// The product home behind this parent, when it has one.
-    pub(in crate::agent) fn product_home(&self) -> Option<&Path> {
+    pub(in crate::hosted::agent) fn product_home(&self) -> Option<&Path> {
         match self {
             Self::Native(spec) => spec.product_home.as_deref(),
             Self::Api(parent) => parent.product_home.as_deref(),
         }
     }
 
-    pub(in crate::agent) const fn topology_enabled(&self) -> bool {
+    pub(in crate::hosted::agent) const fn topology_enabled(&self) -> bool {
         match self {
             Self::Native(spec) => spec.topology_enabled,
             Self::Api(parent) => parent.topology_enabled,
@@ -178,7 +180,7 @@ impl SpawnParent {
 
     /// Whether a child held after a loss continues by itself under this
     /// parent's root.
-    pub(in crate::agent) const fn continues_after_loss(&self) -> bool {
+    pub(in crate::hosted::agent) const fn continues_after_loss(&self) -> bool {
         match self {
             Self::Native(spec) => spec.continue_after_loss,
             Self::Api(parent) => parent.continue_after_loss,
@@ -190,7 +192,7 @@ impl SpawnParent {
     /// rest belongs to the session and its tree, so a profile switch keeps
     /// it, and a node's frozen `parent_composition` is the one input a
     /// switch has to carry.
-    pub(in crate::agent) fn child_inputs(&self) -> SpawnParentInputs<'_> {
+    pub(in crate::hosted::agent) fn child_inputs(&self) -> SpawnParentInputs<'_> {
         let (workspace_root, product_home, state_roots, composition) = match self {
             Self::Native(spec) => (
                 spec.workspace_root.as_path(),
@@ -223,26 +225,26 @@ impl SpawnParent {
 }
 
 /// The spawn-parent inputs of [`SpawnParent::child_inputs`].
-pub(in crate::agent) struct SpawnParentInputs<'a> {
+pub(in crate::hosted::agent) struct SpawnParentInputs<'a> {
     /// The tree the child belongs to.
-    pub(in crate::agent) tree_id: &'a str,
+    pub(in crate::hosted::agent) tree_id: &'a str,
     /// The session workspace the child's copy path is resolved under.
-    pub(in crate::agent) workspace_root: &'a Path,
+    pub(in crate::hosted::agent) workspace_root: &'a Path,
     /// The product home.
-    pub(in crate::agent) product_home: Option<&'a Path>,
+    pub(in crate::hosted::agent) product_home: Option<&'a Path>,
     /// The process's state roots.
-    pub(in crate::agent) state_roots: &'a ProductStateRoots,
+    pub(in crate::hosted::agent) state_roots: &'a ProductStateRoots,
     /// Whether compaction is scheduled for sessions under this parent.
-    pub(in crate::agent) scheduled_compaction: bool,
+    pub(in crate::hosted::agent) scheduled_compaction: bool,
     /// The model-round bound per turn.
-    pub(in crate::agent) max_model_rounds: usize,
+    pub(in crate::hosted::agent) max_model_rounds: usize,
     /// Whether the product admits topology for this parent.
-    pub(in crate::agent) topology_enabled: bool,
+    pub(in crate::hosted::agent) topology_enabled: bool,
     /// The parent's tool composition: the one profile-dependent input.
-    pub(in crate::agent) composition: CompositionSelection,
+    pub(in crate::hosted::agent) composition: CompositionSelection,
 }
 
-pub(in crate::agent) fn topology_tree_id(spec: &ProductAgentSpec) -> &str {
+pub(in crate::hosted::agent) fn topology_tree_id(spec: &ProductAgentSpec) -> &str {
     spec.topology_tree_id
         .as_deref()
         .unwrap_or(spec.plan_state_authority.as_str())
@@ -251,7 +253,7 @@ pub(in crate::agent) fn topology_tree_id(spec: &ProductAgentSpec) -> &str {
 /// Grant-compiled caller. Root sessions (`topology_caller_id` absent) keep the
 /// hub lease, but grants are keyed by genesis `root_agent_id` / durable tree
 /// id — never a successor session UUID after rebind.
-pub(in crate::agent) fn topology_grant_caller_id<'a>(
+pub(in crate::hosted::agent) fn topology_grant_caller_id<'a>(
     caller_id: Option<&'a str>,
     tree_id: Option<&'a str>,
     plan_state_authority: &'a str,
@@ -262,7 +264,7 @@ pub(in crate::agent) fn topology_grant_caller_id<'a>(
         .unwrap_or(plan_state_authority)
 }
 
-pub(in crate::agent) fn topology_caller_id(spec: &ProductAgentSpec) -> &str {
+pub(in crate::hosted::agent) fn topology_caller_id(spec: &ProductAgentSpec) -> &str {
     topology_grant_caller_id(
         spec.topology_caller_id.as_deref(),
         spec.topology_tree_id.as_deref(),
@@ -270,7 +272,7 @@ pub(in crate::agent) fn topology_caller_id(spec: &ProductAgentSpec) -> &str {
     )
 }
 
-pub(in crate::agent) fn spawn_parent_tree_id(parent: &SpawnParent) -> &str {
+pub(in crate::hosted::agent) fn spawn_parent_tree_id(parent: &SpawnParent) -> &str {
     match parent {
         SpawnParent::Native(spec) => topology_tree_id(spec),
         SpawnParent::Api(parent) => parent
@@ -280,7 +282,7 @@ pub(in crate::agent) fn spawn_parent_tree_id(parent: &SpawnParent) -> &str {
     }
 }
 
-pub(in crate::agent) fn spawn_parent_caller_id(parent: &SpawnParent) -> &str {
+pub(in crate::hosted::agent) fn spawn_parent_caller_id(parent: &SpawnParent) -> &str {
     match parent {
         SpawnParent::Native(spec) => topology_caller_id(spec),
         SpawnParent::Api(parent) => topology_grant_caller_id(
@@ -291,7 +293,7 @@ pub(in crate::agent) fn spawn_parent_caller_id(parent: &SpawnParent) -> &str {
     }
 }
 
-pub(in crate::agent) fn spawn_parent_is_root(parent: &SpawnParent) -> bool {
+pub(in crate::hosted::agent) fn spawn_parent_is_root(parent: &SpawnParent) -> bool {
     match parent {
         SpawnParent::Native(spec) => spec.topology_caller_id.is_none(),
         SpawnParent::Api(parent) => parent.topology_caller_id.is_none(),
@@ -304,7 +306,7 @@ pub(in crate::agent) fn spawn_parent_is_root(parent: &SpawnParent) -> bool {
 /// is reached through the roots' port — so this is the fact without the
 /// product type: `false` is a session with no product home, which a durable
 /// open refuses and a non-durable one treats as "no topology".
-pub(in crate::agent) fn topology_home_stated(
+pub(in crate::hosted::agent) fn topology_home_stated(
     parent: &SpawnParent,
     opening_durable_session: bool,
 ) -> CliResult<bool> {
@@ -320,7 +322,7 @@ pub(in crate::agent) fn topology_home_stated(
 pub(crate) async fn topology_extensions_if_enabled(
     parent: &SpawnParent,
     selected_tuple: &str,
-    attach: crate::topology_runtime::TopologyHubAttach,
+    attach: crate::hosted::topology_runtime::TopologyHubAttach,
     opening_durable_session: bool,
     acquired_owner: &mut Option<String>,
 ) -> CliResult<ProductToolExtensions> {
@@ -337,7 +339,7 @@ pub(crate) async fn topology_extensions_if_enabled(
 pub(super) async fn topology_extensions_if_enabled_with_owner(
     parent: &SpawnParent,
     selected_tuple: &str,
-    attach: crate::topology_runtime::TopologyHubAttach,
+    attach: crate::hosted::topology_runtime::TopologyHubAttach,
     opening_durable_session: bool,
     acquired_owner: &mut Option<String>,
 ) -> CliResult<ProductToolExtensions> {
@@ -346,11 +348,11 @@ pub(super) async fn topology_extensions_if_enabled_with_owner(
     {
         return pending_switch_topology_extensions(parent, epoch);
     }
-    if attach == crate::topology_runtime::TopologyHubAttach::Inspect {
+    if attach == crate::hosted::topology_runtime::TopologyHubAttach::Inspect {
         return inspected_topology_extensions(parent, opening_durable_session);
     }
-    if attach == crate::topology_runtime::TopologyHubAttach::LookupOnly {
-        if crate::topology_runtime::lookup(spawn_parent_tree_id(parent)).is_some() {
+    if attach == crate::hosted::topology_runtime::TopologyHubAttach::LookupOnly {
+        if crate::hosted::topology_runtime::lookup(spawn_parent_tree_id(parent)).is_some() {
             return topology_extensions_from_hub_with_owner(
                 parent,
                 selected_tuple,
@@ -374,7 +376,7 @@ pub(super) async fn topology_extensions_if_enabled_with_owner(
         )
         .await;
     }
-    if crate::topology_runtime::lookup(spawn_parent_tree_id(parent)).is_some() {
+    if crate::hosted::topology_runtime::lookup(spawn_parent_tree_id(parent)).is_some() {
         return topology_extensions_from_hub_with_owner(
             parent,
             selected_tuple,
@@ -446,9 +448,9 @@ fn inspected_topology_extensions(
             "known topology tree could not be opened ({error}); RecoveryRequired"
         ))
     };
-    let persisted = if let Some(runtime) = crate::topology_runtime::lookup(tree_id) {
+    let persisted = if let Some(runtime) = crate::hosted::topology_runtime::lookup(tree_id) {
         runtime
-            .read(crate::agent_tree::ProductAgentTree::to_persisted)
+            .read(crate::hosted::agent_tree::ProductAgentTree::to_persisted)
             .map_err(|error| unopened(&error.message))?
     } else {
         if !topology_home_stated(parent, opening_durable_session)? {
@@ -464,7 +466,7 @@ fn inspected_topology_extensions(
         };
         persisted
     };
-    let mut tree = crate::agent_tree::ProductAgentTree::reopen(persisted);
+    let mut tree = crate::hosted::agent_tree::ProductAgentTree::reopen(persisted);
     if !tree.epoch_digests_match() {
         return Err(CliFailure::recovery_required(
             "orchestration snapshot digest does not match persisted roster; RecoveryRequired",
@@ -472,12 +474,14 @@ fn inspected_topology_extensions(
     }
     stamp_root_account(&mut tree, spawn_parent_root_account(parent));
     let vcs = tree.vcs_port();
-    let detached = Arc::new(crate::topology_runtime::ProductTopologyRuntime::new(
-        tree,
-        Arc::new(crate::agent_tree::MemoryTreeStore::new()),
-        vcs,
-        None,
-    ));
+    let detached = Arc::new(
+        crate::hosted::topology_runtime::ProductTopologyRuntime::new(
+            tree,
+            Arc::new(crate::hosted::agent_tree::MemoryTreeStore::new()),
+            vcs,
+            None,
+        ),
+    );
     topology_extensions_from_runtime(detached, parent, spawn_parent_caller_id(parent), None)
 }
 
@@ -490,7 +494,7 @@ fn inspected_topology_extensions(
 /// tree once the same bytes are appended there.
 fn pending_switch_topology_extensions(
     parent: &SpawnParent,
-    epoch: &crate::orchestration::OrchestrationSnapshot,
+    epoch: &crate::hosted::orchestration::OrchestrationSnapshot,
 ) -> CliResult<ProductToolExtensions> {
     let tree_id = spawn_parent_tree_id(parent);
     let unopened = |error: &str| {
@@ -498,9 +502,9 @@ fn pending_switch_topology_extensions(
             "the switch's tree could not be read ({error}); the session is unchanged"
         ))
     };
-    let persisted = if let Some(runtime) = crate::topology_runtime::lookup(tree_id) {
+    let persisted = if let Some(runtime) = crate::hosted::topology_runtime::lookup(tree_id) {
         runtime
-            .read(crate::agent_tree::ProductAgentTree::to_persisted)
+            .read(crate::hosted::agent_tree::ProductAgentTree::to_persisted)
             .map_err(|error| unopened(&error.message))?
     } else {
         parent
@@ -511,24 +515,26 @@ fn pending_switch_topology_extensions(
             .map_err(|error| unopened(&error.detail))?
             .ok_or_else(|| unopened("no tree is persisted"))?
     };
-    let mut tree = crate::agent_tree::ProductAgentTree::reopen(persisted);
+    let mut tree = crate::hosted::agent_tree::ProductAgentTree::reopen(persisted);
     tree.append_epoch(epoch.clone())
         .map_err(|error| unopened(&error.message))?;
     stamp_root_account(&mut tree, spawn_parent_root_account(parent));
     let vcs = tree.vcs_port();
-    let detached = Arc::new(crate::topology_runtime::ProductTopologyRuntime::new(
-        tree,
-        Arc::new(crate::agent_tree::MemoryTreeStore::new()),
-        vcs,
-        None,
-    ));
+    let detached = Arc::new(
+        crate::hosted::topology_runtime::ProductTopologyRuntime::new(
+            tree,
+            Arc::new(crate::hosted::agent_tree::MemoryTreeStore::new()),
+            vcs,
+            None,
+        ),
+    );
     topology_extensions_from_runtime(detached, parent, spawn_parent_caller_id(parent), None)
 }
 
 async fn topology_extensions_from_hub_with_owner(
     parent: &SpawnParent,
     selected_tuple: &str,
-    attach: crate::topology_runtime::TopologyHubAttach,
+    attach: crate::hosted::topology_runtime::TopologyHubAttach,
     must_exist: bool,
     acquired_owner: &mut Option<String>,
 ) -> CliResult<ProductToolExtensions> {
@@ -548,14 +554,14 @@ async fn topology_extensions_from_hub_with_owner(
     };
     let roots = parent.state_roots();
     let roster_source = Arc::clone(roots.roster_source());
-    let runtime = crate::topology_runtime::resolve_topology_runtime(
+    let runtime = crate::hosted::topology_runtime::resolve_topology_runtime(
         &tree_id.clone(),
         is_root,
         attach,
         || {
             roots
                 .tree_store()
-                .map_err(|error| crate::agent_tree::TreeRuntimeError::new(error.message()))
+                .map_err(|error| crate::hosted::agent_tree::TreeRuntimeError::new(error.message()))
         },
         roots.topology_observer(),
         move |store| async move {
@@ -576,19 +582,19 @@ async fn topology_extensions_from_hub_with_owner(
                 roots.guard_tree_reclamation(&mut tree);
                 tree
             })
-            .map_err(|error| crate::agent_tree::TreeRuntimeError::new(error.message()))
+            .map_err(|error| crate::hosted::agent_tree::TreeRuntimeError::new(error.message()))
         },
     )
     .await?;
     // The resolver has acquired this lease; hub existence alone is not ownership.
     if is_root {
         set_tree_workspace_reader(runtime.driver(), roots);
-        if attach == crate::topology_runtime::TopologyHubAttach::AttachRoot {
+        if attach == crate::hosted::topology_runtime::TopologyHubAttach::AttachRoot {
             probe_saved_child_runners(&runtime, roots);
         }
     }
     // Publish the marker before compiling extensions, which may still fail.
-    if attach == crate::topology_runtime::TopologyHubAttach::AttachRoot {
+    if attach == crate::hosted::topology_runtime::TopologyHubAttach::AttachRoot {
         *acquired_owner = Some(spawn_parent_tree_id(parent).to_owned());
         if let Some(host) = roots.host_shutdown() {
             runtime.driver().bind_host_shutdown(host);
@@ -596,7 +602,8 @@ async fn topology_extensions_from_hub_with_owner(
     }
     // A root built without a session attachment (a rebind's successor) keeps
     // the tree resident while its tools live (spec 03 §14).
-    let residency = (is_root && attach == crate::topology_runtime::TopologyHubAttach::LookupOnly)
+    let residency = (is_root
+        && attach == crate::hosted::topology_runtime::TopologyHubAttach::LookupOnly)
         .then(|| runtime.reside());
     topology_extensions_from_runtime(runtime, parent, caller_id, residency)
 }
@@ -606,35 +613,35 @@ async fn topology_extensions_from_hub_with_owner(
 /// The product owns its account names — `grok` for xAI, `claude` for
 /// Anthropic — so the spelling comes from the roster source that owns the rest
 /// of the roster vocabulary, not from a table in the constructor.
-pub(in crate::agent) fn spawn_parent_root_account(parent: &SpawnParent) -> &str {
+pub(in crate::hosted::agent) fn spawn_parent_root_account(parent: &SpawnParent) -> &str {
     match parent {
         SpawnParent::Native(spec) => spec.account.as_str(),
         SpawnParent::Api(parent) => parent.target.account(),
     }
 }
 
-pub(in crate::agent) fn spawn_parent_root_effort(parent: &SpawnParent) -> Option<String> {
+pub(in crate::hosted::agent) fn spawn_parent_root_effort(parent: &SpawnParent) -> Option<String> {
     match parent {
-        SpawnParent::Native(spec) => spec.effort.map(crate::runtime::effort_label),
-        SpawnParent::Api(parent) => parent.effort.map(crate::runtime::effort_label),
+        SpawnParent::Native(spec) => spec.effort.map(crate::hosted::runtime::effort_label),
+        SpawnParent::Api(parent) => parent.effort.map(crate::hosted::runtime::effort_label),
     }
 }
 
 /// The root's tree from `store` with the reopen law applied, or a fresh
 /// genesis tree published through it. `store` is the roots' one handle and the
 /// roster is the product's answer; nothing here reads a configuration file.
-pub(in crate::agent) async fn load_or_bootstrap_topology_tree(
-    store: &dyn crate::agent_tree::TreeStore,
+pub(in crate::hosted::agent) async fn load_or_bootstrap_topology_tree(
+    store: &dyn crate::hosted::agent_tree::TreeStore,
     tree_id: &str,
     workspace_root: &Path,
     selected_tuple: &str,
     root_account: &str,
     root_effort: Option<&str>,
     must_exist: bool,
-    roster_source: &dyn crate::agent::RosterSource,
-    root_profile: Option<&crate::sessions::RootProfile>,
+    roster_source: &dyn crate::hosted::agent::RosterSource,
+    root_profile: Option<&crate::hosted::sessions::RootProfile>,
     roots: &ProductStateRoots,
-) -> CliResult<crate::agent_tree::ProductAgentTree> {
+) -> CliResult<crate::hosted::agent_tree::ProductAgentTree> {
     let runner = roots.runner_services();
     let roster = roster_source.roster(root_account, selected_tuple, root_effort, root_profile)?;
     let persisted = store.load(tree_id).map_err(|error| {
@@ -647,7 +654,7 @@ pub(in crate::agent) async fn load_or_bootstrap_topology_tree(
         }
     })?;
     if let Some(persisted) = persisted {
-        let mut tree = crate::agent_tree::ProductAgentTree::reopen(persisted);
+        let mut tree = crate::hosted::agent_tree::ProductAgentTree::reopen(persisted);
         let expected = runner.map(plakous::runner::RunnerServices::backend);
         let expected = expected
             .as_ref()
@@ -704,11 +711,11 @@ async fn genesis_tree(
     workspace_root: &Path,
     selected_tuple: &str,
     root_account: &str,
-    roster: crate::orchestration::RosterInput,
+    roster: crate::hosted::orchestration::RosterInput,
     roots: &ProductStateRoots,
-) -> CliResult<crate::agent_tree::ProductAgentTree> {
+) -> CliResult<crate::hosted::agent_tree::ProductAgentTree> {
     let writer_mode = roster.writer_mode;
-    let mut tree = crate::agent_tree::ProductAgentTree::bootstrap_root_with(
+    let mut tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_with(
         tree_vcs(roots, tree_id, workspace_root, None)?,
         tree_id,
         tree_id,
@@ -720,16 +727,18 @@ async fn genesis_tree(
     .await
     .map_err(|error| CliFailure::new(error.message))?;
     if let Some(runner) = roots.runner_services() {
-        tree.place_genesis_root(plakous_recursive_subagents::tree::NodePlacement {
+        tree.place_genesis_root(crate::orchestration::tree::NodePlacement {
             runner_id: Some(runner.backend().runner_id().as_str().to_owned()),
-            workspace: Some(plakous_recursive_subagents::tree::NodeWorkspace {
+            workspace: Some(crate::orchestration::tree::NodeWorkspace {
                 root: workspace_root.to_path_buf(),
                 cwd: workspace_root.to_path_buf(),
             }),
         })
         .map_err(|error| CliFailure::new(error.message))?;
     }
-    tree.install_snapshot(crate::orchestration::OrchestrationSnapshot::freeze(roster));
+    tree.install_snapshot(crate::hosted::orchestration::OrchestrationSnapshot::freeze(
+        roster,
+    ));
     stamp_root_account(&mut tree, root_account);
     Ok(tree)
 }
@@ -738,9 +747,9 @@ pub(crate) fn tree_vcs(
     roots: &ProductStateRoots,
     tree_id: &str,
     launch: &Path,
-    saved: Option<&crate::agent_tree::ProductAgentTree>,
-) -> CliResult<Arc<dyn plakous_workspace::occupancy_vcs::VcsOps>> {
-    use plakous_recursive_subagents::{remote_vcs::RemoteVcs, routed_vcs::RoutedVcs};
+    saved: Option<&crate::hosted::agent_tree::ProductAgentTree>,
+) -> CliResult<Arc<dyn crate::workspace::occupancy_vcs::VcsOps>> {
+    use crate::orchestration::{remote_vcs::RemoteVcs, routed_vcs::RoutedVcs};
     let home = node_vcs(tree_id, roots.runner_services());
     let Some(registry) = roots.runner_registry().cloned() else {
         return Ok(home);
@@ -768,7 +777,7 @@ pub(crate) fn tree_vcs(
 }
 
 fn probe_saved_child_runners(
-    runtime: &crate::topology_runtime::ProductTopologyRuntime,
+    runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
     roots: &ProductStateRoots,
 ) {
     let Some(registry) = roots.runner_registry().cloned() else {
@@ -806,7 +815,7 @@ fn probe_saved_child_runners(
 }
 
 fn set_tree_workspace_reader(
-    driver: &crate::agent_tree_tools::TreeDriver,
+    driver: &crate::hosted::agent_tree_tools::TreeDriver,
     roots: &ProductStateRoots,
 ) {
     let home = roots.workspace_probe();
@@ -832,17 +841,17 @@ fn set_tree_workspace_reader(
 fn node_vcs(
     tree_id: &str,
     runner: Option<&plakous::runner::RunnerServices>,
-) -> Arc<dyn plakous_workspace::occupancy_vcs::VcsOps> {
+) -> Arc<dyn crate::workspace::occupancy_vcs::VcsOps> {
     match runner {
         Some(runner) => {
             let backend = runner.backend();
-            Arc::new(plakous_recursive_subagents::remote_vcs::RemoteVcs::new(
+            Arc::new(crate::orchestration::remote_vcs::RemoteVcs::new(
                 backend.link(),
                 backend.runner_id().as_str().to_owned(),
                 tree_id.to_owned(),
             ))
         }
-        None => Arc::new(plakous_workspace::occupancy_vcs::SystemVcs),
+        None => Arc::new(crate::workspace::occupancy_vcs::SystemVcs),
     }
 }
 
@@ -862,7 +871,7 @@ pub(crate) async fn seed_genesis_tree(
     workspace_root: &Path,
     selected_tuple: &str,
     root_account: &str,
-    roster: crate::orchestration::RosterInput,
+    roster: crate::hosted::orchestration::RosterInput,
 ) -> CliResult<()> {
     let store = roots.tree_store()?;
     if store
@@ -889,8 +898,8 @@ pub(crate) async fn seed_genesis_tree(
     Ok(())
 }
 
-pub(in crate::agent) fn stamp_root_account(
-    tree: &mut crate::agent_tree::ProductAgentTree,
+pub(in crate::hosted::agent) fn stamp_root_account(
+    tree: &mut crate::hosted::agent_tree::ProductAgentTree,
     root_account: &str,
 ) -> bool {
     let root_id = tree.root_agent_id.clone();
@@ -906,8 +915,8 @@ pub(in crate::agent) fn stamp_root_account(
 /// The rejoin spec this host parked on the hub. The hub keeps it as `Any`
 /// precisely so the tree cannot read it; this is the one place that knows it
 /// is a [`SpawnParent`].
-pub(in crate::agent) fn rejoin_parent(
-    runtime: &crate::topology_runtime::ProductTopologyRuntime,
+pub(in crate::hosted::agent) fn rejoin_parent(
+    runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
 ) -> Option<SpawnParent> {
     runtime
         .rejoin_spec()?
@@ -920,10 +929,10 @@ pub(in crate::agent) fn rejoin_parent(
     reason = "projection entry points own a runtime lease handle through snapshot construction"
 )]
 pub(crate) fn topology_extensions_from_runtime(
-    runtime: Arc<crate::topology_runtime::ProductTopologyRuntime>,
+    runtime: Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>,
     parent: &SpawnParent,
     caller_id: &str,
-    residency: Option<crate::topology_runtime::HubResidency>,
+    residency: Option<crate::hosted::topology_runtime::HubResidency>,
 ) -> CliResult<ProductToolExtensions> {
     let caller_id = if spawn_parent_is_root(parent) {
         runtime
@@ -933,7 +942,7 @@ pub(crate) fn topology_extensions_from_runtime(
     } else {
         caller_id.to_owned()
     };
-    let registrations = crate::agent_tree_tools::topology_tool_registrations_on(
+    let registrations = crate::hosted::agent_tree_tools::topology_tool_registrations_on(
         runtime.driver().clone(),
         caller_id,
         topology_host_ports(&runtime, Some(parent.clone()), residency)?,
@@ -954,18 +963,18 @@ pub(crate) fn topology_extensions_from_runtime(
 /// (spec 03 §3) — not a second provider match.
 fn topology_vocabulary(
     parent: &SpawnParent,
-) -> CliResult<crate::agent_tree_tools::TopologyVocabulary> {
+) -> CliResult<crate::hosted::agent_tree_tools::TopologyVocabulary> {
     parent_coding_presentation(parent).map(vocabulary_for_presentation)
 }
 
 /// Await and interrupt spelling for one compiled coding presentation.
 pub(crate) const fn vocabulary_for_presentation(
     presentation: CodingPresentation,
-) -> crate::agent_tree_tools::TopologyVocabulary {
+) -> crate::hosted::agent_tree_tools::TopologyVocabulary {
     match presentation {
-        CodingPresentation::Grok => crate::agent_tree_tools::TopologyVocabulary::TaskTools,
-        CodingPresentation::Pi => crate::agent_tree_tools::TopologyVocabulary::WaitStop,
-        _ => crate::agent_tree_tools::TopologyVocabulary::Plak,
+        CodingPresentation::Grok => crate::hosted::agent_tree_tools::TopologyVocabulary::TaskTools,
+        CodingPresentation::Pi => crate::hosted::agent_tree_tools::TopologyVocabulary::WaitStop,
+        _ => crate::hosted::agent_tree_tools::TopologyVocabulary::Plak,
     }
 }
 
@@ -973,15 +982,15 @@ pub(crate) const fn vocabulary_for_presentation(
 /// compile, read from the same route catalog a session compiles against. An
 /// unattached or unenrolled pair has none.
 pub(crate) fn node_coding_presentation(account: &str, model: &str) -> Option<CodingPresentation> {
-    if let Some(provider) = crate::binding::PlatformProvider::for_account(account) {
-        return crate::coding_routes::platform_route_presentation(provider, model).ok();
+    if let Some(provider) = crate::hosted::binding::PlatformProvider::for_account(account) {
+        return crate::hosted::coding_routes::platform_route_presentation(provider, model).ok();
     }
-    if let Some(provider) = crate::binding::oauth_provider_for_account(account) {
-        return crate::coding_routes::selected_route_presentation(provider, model).ok();
+    if let Some(provider) = crate::hosted::binding::oauth_provider_for_account(account) {
+        return crate::hosted::coding_routes::selected_route_presentation(provider, model).ok();
     }
     (account
-        .parse::<crate::account::AccountRef>()
-        .is_ok_and(|account| account.vertical() == crate::account::Vertical::OpenRouter))
+        .parse::<crate::hosted::account::AccountRef>()
+        .is_ok_and(|account| account.vertical() == crate::hosted::account::Vertical::OpenRouter))
     .then_some(CodingPresentation::Pi)
 }
 
@@ -991,14 +1000,14 @@ fn parent_coding_presentation(parent: &SpawnParent) -> CliResult<CodingPresentat
     match parent {
         SpawnParent::Native(spec) => CodingPresentation::admit(
             spec.resolved.configuration(),
-            crate::coding_routes::product_presentation_routes()?,
+            crate::hosted::coding_routes::product_presentation_routes()?,
         )
         .map_err(|_| CliFailure::new("native route has no enrolled coding vocabulary")),
         SpawnParent::Api(parent) => match &parent.target {
-            crate::binding::ApiTarget::Platform { provider, .. } => {
-                crate::coding_routes::platform_route_presentation(*provider, &parent.model)
+            crate::hosted::binding::ApiTarget::Platform { provider, .. } => {
+                crate::hosted::coding_routes::platform_route_presentation(*provider, &parent.model)
             }
-            crate::binding::ApiTarget::OpenRouter { .. } => Ok(CodingPresentation::Pi),
+            crate::hosted::binding::ApiTarget::OpenRouter { .. } => Ok(CodingPresentation::Pi),
         },
     }
 }
@@ -1006,32 +1015,34 @@ fn parent_coding_presentation(parent: &SpawnParent) -> CliResult<CodingPresentat
 /// The host's topology ports for `runtime`. Without a parent the tree's own
 /// tools still run, but nothing that opens a child session can.
 fn topology_host_ports(
-    runtime: &Arc<crate::topology_runtime::ProductTopologyRuntime>,
+    runtime: &Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>,
     parent: Option<SpawnParent>,
-    residency: Option<crate::topology_runtime::HubResidency>,
-) -> CliResult<crate::agent_tree_tools::TopologyHostPorts> {
+    residency: Option<crate::hosted::topology_runtime::HubResidency>,
+) -> CliResult<crate::hosted::agent_tree_tools::TopologyHostPorts> {
     let observer = parent
         .as_ref()
         .and_then(|parent| parent.state_roots().topology_observer());
     let Some(parent) = parent else {
-        return Ok(crate::agent_tree_tools::TopologyHostPorts::default());
+        return Ok(crate::hosted::agent_tree_tools::TopologyHostPorts::default());
     };
-    Ok(crate::agent_tree_tools::TopologyHostPorts {
+    Ok(crate::hosted::agent_tree_tools::TopologyHostPorts {
         vocabulary: topology_vocabulary(&parent)?,
         job_host: Some(parent.state_roots().job_registry().clone()),
-        controller: Some(Arc::new(crate::agent::children::ProductChildController {
-            binder: ProductChildSessionBinder {
-                parent: parent.clone(),
+        controller: Some(Arc::new(
+            crate::hosted::agent::children::ProductChildController {
+                binder: ProductChildSessionBinder {
+                    parent: parent.clone(),
+                },
+                deliverer: ProductMailDeliverer {
+                    parent,
+                    runtime: Arc::clone(runtime),
+                },
+                canceller: ProductLiveCanceller {
+                    runtime: Arc::clone(runtime),
+                },
+                _residency: residency,
             },
-            deliverer: ProductMailDeliverer {
-                parent,
-                runtime: Arc::clone(runtime),
-            },
-            canceller: ProductLiveCanceller {
-                runtime: Arc::clone(runtime),
-            },
-            _residency: residency,
-        })),
+        )),
         observer,
     })
 }
@@ -1062,22 +1073,25 @@ pub async fn invoke_topology_tool_on_hub(
     arguments: &serde_json::Value,
     operation_id: &str,
 ) -> Result<TopologyInvokeReceipt, String> {
-    let runtime = crate::topology_runtime::lookup(tree_id)
+    let runtime = crate::hosted::topology_runtime::lookup(tree_id)
         .ok_or_else(|| "invoke_tool requires an attached topology hub".to_owned())?;
     // The operator's retry is no model tool: the host runs it on the Agents
     // list's port, whichever node the call names as its caller.
     if name == plakous_host_protocol::topology::OPERATOR_RECOVER_TOOL {
-        let (succeeded, detail) =
-            match crate::agent::recovery::operator_recover_tool(&runtime, arguments).await {
-                Ok(receipt) => (true, serde_json::to_string(&receipt)),
-                Err(error) => (
-                    false,
-                    serde_json::to_string(&OperatorRecoverRefusal {
-                        code: error.code,
-                        message: &error.message,
-                    }),
-                ),
-            };
+        let (succeeded, detail) = match crate::hosted::agent::recovery::operator_recover_tool(
+            &runtime, arguments,
+        )
+        .await
+        {
+            Ok(receipt) => (true, serde_json::to_string(&receipt)),
+            Err(error) => (
+                false,
+                serde_json::to_string(&OperatorRecoverRefusal {
+                    code: error.code,
+                    message: &error.message,
+                }),
+            ),
+        };
         let detail = detail.map_err(|error| error.to_string())?;
         return Ok(TopologyInvokeReceipt {
             call_id: operation_id.to_owned(),
@@ -1099,7 +1113,7 @@ pub async fn invoke_topology_tool_on_hub(
         .map_err(|error| error.message)??;
     let ports = topology_host_ports(&runtime, rejoin_parent(&runtime), None)
         .map_err(|error| error.message().to_owned())?;
-    let outcome = crate::agent_tree_tools::invoke_granted_topology_tool_on(
+    let outcome = crate::hosted::agent_tree_tools::invoke_granted_topology_tool_on(
         runtime.driver().clone(),
         caller,
         name,
@@ -1117,8 +1131,11 @@ pub async fn invoke_topology_tool_on_hub(
     })
 }
 
-pub(in crate::agent) fn claim_root_topology_owner(tree_id: &str, is_root: bool) -> Option<String> {
-    if is_root && crate::topology_runtime::lookup(tree_id).is_some() {
+pub(in crate::hosted::agent) fn claim_root_topology_owner(
+    tree_id: &str,
+    is_root: bool,
+) -> Option<String> {
+    if is_root && crate::hosted::topology_runtime::lookup(tree_id).is_some() {
         Some(tree_id.to_owned())
     } else {
         None
@@ -1129,12 +1146,12 @@ pub(in crate::agent) fn claim_root_topology_owner(tree_id: &str, is_root: bool) 
 pub fn api_topology_parent(
     product_home: PathBuf,
     topology_tree_id: String,
-    record: &crate::sessions::SessionRecord,
+    record: &crate::hosted::sessions::SessionRecord,
     cwd: PathBuf,
     state_roots: ProductStateRoots,
     model: String,
     effort: Option<ReasoningEffort>,
-    target: crate::binding::ApiTarget,
+    target: crate::hosted::binding::ApiTarget,
     plan_state_authority: String,
     scheduled_compaction: bool,
     max_model_rounds: usize,
@@ -1146,7 +1163,7 @@ pub fn api_topology_parent(
         // than letting the binder rediscover it.
         prompt_host_facts: plakous_host_protocol::PromptHostFacts::default(),
         product_home: Some(product_home),
-        tool_selection: crate::tool_plan::NodeToolSelection::default(),
+        tool_selection: crate::hosted::tool_plan::NodeToolSelection::default(),
         workspace_root: record.workspace_root.clone(),
         cwd,
         plan_state_authority,
@@ -1169,12 +1186,12 @@ pub fn api_topology_parent(
 /// root's loss policy and the retirement recovery hook: what a root attach
 /// leaves for the hub's later child recoveries and reopens.
 pub(crate) async fn park_rejoin_parent(
-    runtime: &crate::topology_runtime::ProductTopologyRuntime,
+    runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
     tree_id: &str,
     parent: &SpawnParent,
 ) {
     // The custody-take scan's recovery runs read the root's loss policy.
     runtime.set_continue_after_loss(parent.continues_after_loss());
     runtime.remember_rejoin_spec(Arc::new(parent.clone()));
-    crate::agent::recovery::install_retirement_recovery(runtime, tree_id).await;
+    crate::hosted::agent::recovery::install_retirement_recovery(runtime, tree_id).await;
 }

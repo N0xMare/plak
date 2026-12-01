@@ -1,11 +1,15 @@
-use crate::tree::test_support::{fake_tree, spawn_req};
+use crate::orchestration::tree::test_support::{fake_tree, spawn_req};
 
 #[test]
 fn applier_diff_rejects_non_target_rows_and_accepts_target_rows() {
     let (_tmp, _vcs, mut before) = fake_tree();
     let child = before.spawn_agent("root", &spawn_req(), None).unwrap();
     let other = before
-        .spawn_agent("root", &crate::tree::test_support::mint_req(), None)
+        .spawn_agent(
+            "root",
+            &crate::orchestration::tree::test_support::mint_req(),
+            None,
+        )
         .unwrap();
     for field in 0..10 {
         let mut changed = before.clone();
@@ -39,11 +43,11 @@ fn applier_diff_rejects_non_target_rows_and_accepts_target_rows() {
             5 => {
                 changed.commands.insert(
                     "foreign".into(),
-                    crate::tree::AgentCommand::intent(
+                    crate::orchestration::tree::AgentCommand::intent(
                         "foreign",
                         "root",
                         None,
-                        crate::tree::AgentCommandKind::RootBatch,
+                        crate::orchestration::tree::AgentCommandKind::RootBatch,
                         "foreign",
                         Vec::new(),
                     ),
@@ -60,15 +64,18 @@ fn applier_diff_rejects_non_target_rows_and_accepts_target_rows() {
                     .push("foreign".into());
             }
             8 => {
-                changed.effects.hooks.push(crate::tree::MintHook {
-                    agent_id: "root".into(),
-                    command: "foreign".into(),
-                    env: std::collections::BTreeMap::new(),
-                    cwd: changed.launch_checkout.clone(),
-                    caller_id: "root".into(),
-                    request: spawn_req(),
-                    operation_id: None,
-                });
+                changed
+                    .effects
+                    .hooks
+                    .push(crate::orchestration::tree::MintHook {
+                        agent_id: "root".into(),
+                        command: "foreign".into(),
+                        env: std::collections::BTreeMap::new(),
+                        cwd: changed.launch_checkout.clone(),
+                        caller_id: "root".into(),
+                        request: spawn_req(),
+                        operation_id: None,
+                    });
             }
             _ => {
                 changed
@@ -98,11 +105,11 @@ fn applier_diff_rejects_non_target_rows_and_accepts_target_rows() {
     changed.nodes.get_mut(&child.agent_id).unwrap().active_turn = true;
     changed.commands.insert(
         "own".into(),
-        crate::tree::AgentCommand::intent(
+        crate::orchestration::tree::AgentCommand::intent(
             "own",
             &child.agent_id,
             Some(child.attempt_id.clone()),
-            crate::tree::AgentCommandKind::Start,
+            crate::orchestration::tree::AgentCommandKind::Start,
             "own",
             Vec::new(),
         ),

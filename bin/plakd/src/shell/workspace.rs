@@ -8,11 +8,11 @@ pub(super) fn read(workspace: &Path) -> WorkspaceChrome {
     WorkspaceChrome {
         path: workspace.to_path_buf(),
         home: crate::home::paths::user_home(),
-        branch: plakous_hosted::workspace::workspace_branch(workspace),
+        branch: crate::hosted::workspace::workspace_branch(workspace),
     }
 }
 
-pub(super) fn read_session(session: &plakous_hosted::runtime::SurfaceSession) -> WorkspaceChrome {
+pub(super) fn read_session(session: &crate::hosted::runtime::SurfaceSession) -> WorkspaceChrome {
     if session.runner.is_none() {
         return read(&session.workspace);
     }
@@ -59,8 +59,8 @@ mod tests {
             super::read(root.path()).branch.as_deref(),
             Some("host-only")
         );
-        let session = plakous_hosted::runtime::SurfaceSession {
-            runner: Some(plakous_hosted::sessions::RunnerDisplay {
+        let session = crate::hosted::runtime::SurfaceSession {
+            runner: Some(crate::hosted::sessions::RunnerDisplay {
                 name: "peer".into(),
                 runner_id: "peer-id".into(),
                 workspace_root: root.path().to_path_buf(),

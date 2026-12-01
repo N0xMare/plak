@@ -397,7 +397,7 @@ fn parse_prompt(id: String, value: &Map<String, Value>) -> ParseOutcome {
             message: "prompt exceeds the maximum supported size".to_owned(),
         };
     }
-    if let Err(error) = plakous_hosted::attachments::check_message_budget(&text, &images) {
+    if let Err(error) = crate::hosted::attachments::check_message_budget(&text, &images) {
         return ParseOutcome::Diagnostic {
             id: Some(id),
             message: format!("prompt refused: {error}"),
@@ -422,10 +422,10 @@ fn prompt_images(images: Option<&Value>) -> Result<Vec<plakous_host_protocol::Dr
     let Some(paths) = images.as_array() else {
         return Err("prompt images must be an array of file paths".to_owned());
     };
-    if paths.len() > plakous_hosted::attachments::MAX_IMAGES {
+    if paths.len() > crate::hosted::attachments::MAX_IMAGES {
         return Err(format!(
             "a prompt carries at most {} images",
-            plakous_hosted::attachments::MAX_IMAGES
+            crate::hosted::attachments::MAX_IMAGES
         ));
     }
     paths
@@ -435,7 +435,7 @@ fn prompt_images(images: Option<&Value>) -> Result<Vec<plakous_host_protocol::Dr
                 .as_str()
                 .filter(|path| !path.is_empty())
                 .ok_or_else(|| "prompt images must be an array of file paths".to_owned())?;
-            plakous_hosted::attachments::read_image(std::path::Path::new(path))
+            crate::hosted::attachments::read_image(std::path::Path::new(path))
                 .map_err(|error| error.to_string())
         })
         .collect()
@@ -481,7 +481,7 @@ fn parse_invoke_tool(id: String, value: &Map<String, Value>) -> ParseOutcome {
             message: "invoke_tool requires name".to_owned(),
         };
     };
-    if !plakous_hosted::agent_tree_tools::is_topology_invoke_name(&name) {
+    if !crate::hosted::agent_tree_tools::is_topology_invoke_name(&name) {
         return ParseOutcome::Diagnostic {
             id: Some(id),
             message: format!("invoke_tool name must be a topology tool (`{name}` is not)"),

@@ -11,16 +11,16 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 
-use plakous_recursive_subagents::tree::{
+use crate::orchestration::tree::{
     CustodyClaim, PersistedTree, ProductAgentTree, Revision, TreeCustody, TreeStore,
     TreeStoreError, fence_revision,
 };
 use rusqlite::{ErrorCode, OptionalExtension};
 
-use crate::database::{OpenError, SubagentsDatabase, TreeInspection};
-use crate::from_i64;
-use crate::image::TreeImage;
-use crate::rows::{
+use crate::orchestration::store::database::{OpenError, SubagentsDatabase, TreeInspection};
+use crate::orchestration::store::from_i64;
+use crate::orchestration::store::image::TreeImage;
+use crate::orchestration::store::rows::{
     delete_agent_tree_rows, insert_agent_tree_rows, load_agent_tree, swap_agent_tree_header,
 };
 
@@ -69,13 +69,7 @@ impl SqliteTreeStore {
     pub fn inspect_tree_with_custody(
         database: &Path,
         tree_id: &str,
-    ) -> Result<
-        Option<(
-            PersistedTree,
-            plakous_recursive_subagents::tree::CustodyRecord,
-        )>,
-        OpenError,
-    > {
+    ) -> Result<Option<(PersistedTree, crate::orchestration::tree::CustodyRecord)>, OpenError> {
         SubagentsDatabase::inspect_tree_with_custody(database, tree_id)
     }
 
@@ -112,7 +106,7 @@ impl SqliteTreeStore {
     /// Reads one existing tree's exact persisted rows without a writer or
     /// in-memory reopen transition.
     pub fn inspect(database: &Path, tree_id: &str) -> Result<TreeInspection, OpenError> {
-        crate::test_support::record_tree_load(database);
+        crate::orchestration::store::test_support::record_tree_load(database);
         SubagentsDatabase::inspect_tree(database, tree_id)
     }
 
@@ -240,7 +234,7 @@ impl SqliteTreeStore {
                 .connection
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                 .map_err(|error| sqlite_unavailable("could not begin agent tree delete", &error))?;
-            crate::custody::prove_in(&tx, tree_id, claim)?;
+            crate::orchestration::store::custody::prove_in(&tx, tree_id, claim)?;
             match stored_revision(&tx, tree_id)? {
                 None => {}
                 Some(stored) if stored != expected_revision => {
@@ -248,7 +242,7 @@ impl SqliteTreeStore {
                 }
                 Some(_) => delete_agent_tree_rows(&tx, tree_id)?,
             }
-            crate::custody::delete_record(&tx, tree_id)?;
+            crate::orchestration::store::custody::delete_record(&tx, tree_id)?;
             tx.commit().map_err(|error| {
                 sqlite_unavailable("could not durably delete agent tree", &error)
             })?;
@@ -307,7 +301,7 @@ impl Writer {
             .map_err(|error| sqlite_unavailable("could not begin agent tree save", &error))?;
         // The custody proof and the write are one transaction: a claim
         // another take superseded writes nothing.
-        crate::custody::prove_in(&tx, tree_id, claim)?;
+        crate::orchestration::store::custody::prove_in(&tx, tree_id, claim)?;
         // The `Immediate` transaction holds the write lock from here through
         // the commit, so the version read, the compare and the swap are one
         // step.
@@ -374,11 +368,10 @@ impl TreeStore for SqliteTreeStore {
         &self,
         tree_id: &str,
         child: &str,
-        attempt: &plakous_recursive_subagents::protocol::AttemptId,
+        attempt: &crate::orchestration::protocol::AttemptId,
         head: &str,
         revision: u64,
-    ) -> Result<Option<plakous_recursive_subagents::tree::ChildArchiveReceipt>, TreeStoreError>
-    {
+    ) -> Result<Option<crate::orchestration::tree::ChildArchiveReceipt>, TreeStoreError> {
         self.with_database(|db| {
             archive_receipts::read(&db.connection, tree_id, child, attempt, head, revision)
         })
@@ -458,7 +451,7 @@ impl TreeStore for SqliteTreeStore {
         if result.is_ok() {
             self.storage_waiting
                 .store(false, std::sync::atomic::Ordering::Release);
-        } else if matches!(&result, Err(error) if error.kind == plakous_recursive_subagents::tree::TreeStoreErrorKind::StorageFull)
+        } else if matches!(&result, Err(error) if error.kind == crate::orchestration::tree::TreeStoreErrorKind::StorageFull)
         {
             self.storage_waiting
                 .store(true, std::sync::atomic::Ordering::Release);
@@ -469,7 +462,7 @@ impl TreeStore for SqliteTreeStore {
     }
 
     fn load(&self, tree_id: &str) -> Result<Option<PersistedTree>, TreeStoreError> {
-        crate::test_support::record_tree_load(&self.path);
+        crate::orchestration::store::test_support::record_tree_load(&self.path);
         self.with_writer(|writer| {
             writer.images.remove(tree_id);
             let tx = writer
@@ -483,7 +476,7 @@ impl TreeStore for SqliteTreeStore {
                 .map_err(|_| {
                     TreeStoreError::unavailable("could not read agent tree data version")
                 })?;
-            let custody = crate::custody::read(&tx, tree_id)?;
+            let custody = crate::orchestration::store::custody::read(&tx, tree_id)?;
             tx.commit()
                 .map_err(|_| TreeStoreError::unavailable("could not finish agent tree read"))?;
             if let (Some(tree), Some(custody)) = (&tree, custody) {

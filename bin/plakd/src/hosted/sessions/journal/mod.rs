@@ -135,7 +135,7 @@ impl SwitchSelection {
         }
         self.root.validate().map_err(|_| invalid())?;
         if let Some(bytes) = &self.pending_snapshot {
-            let snapshot: crate::orchestration::OrchestrationSnapshot =
+            let snapshot: crate::hosted::orchestration::OrchestrationSnapshot =
                 serde_json::from_str(bytes).map_err(|_| invalid())?;
             if !snapshot.digest_matches() || snapshot.digest != self.roster_digest {
                 return Err(invalid());

@@ -1,6 +1,6 @@
 //! Unit tests for the product coding session (construction and children).
 
-use crate::runtime::test_kit::BlockOn as _;
+use crate::hosted::runtime::test_kit::BlockOn as _;
 
 use super::*;
 
@@ -54,13 +54,13 @@ fn sdk_child_selection_refusals_are_exact_and_create_nothing() {
 async fn sdk_spawned_api_binding_refuses_before_discovery_or_creation() {
     let directory = tempfile::tempdir().unwrap();
     for target in [
-        crate::binding::ApiTarget::OpenRouter {
+        crate::hosted::binding::ApiTarget::OpenRouter {
             wire: ResolvedProtocol::Chat,
             account: "openrouter".parse().unwrap(),
         },
-        crate::binding::ApiTarget::Platform {
-            provider: crate::binding::PlatformProvider::Anthropic,
-            account: (crate::binding::PlatformProvider::Anthropic)
+        crate::hosted::binding::ApiTarget::Platform {
+            provider: crate::hosted::binding::PlatformProvider::Anthropic,
+            account: (crate::hosted::binding::PlatformProvider::Anthropic)
                 .account()
                 .parse()
                 .unwrap(),
@@ -86,8 +86,8 @@ async fn sdk_spawned_api_binding_refuses_before_discovery_or_creation() {
 
 #[test]
 fn sdk_optional_tools_and_fence_refuse_before_surface_compilation() {
-    use crate::agent::rendered_prompts::suite::synthetic_target;
-    use crate::tools::{product_surface_with_fence, test_support::extensions};
+    use crate::hosted::agent::rendered_prompts::suite::synthetic_target;
+    use crate::hosted::tools::{product_surface_with_fence, test_support::extensions};
     for names in [vec!["web_search"], vec!["mcp__fake__echo"]] {
         let extra = extensions(&names);
         let registry = coding_tool_registry_with_extensions(
@@ -185,9 +185,9 @@ fn sdk_selection_requires_exact_direct_capable_route_authority() {
         );
     }
 }
-use crate::agent_tree::MemoryTreeStore;
-use crate::agent_tree_tools::TreeDriver;
-use crate::error::CliResult;
+use crate::hosted::agent_tree::MemoryTreeStore;
+use crate::hosted::agent_tree_tools::TreeDriver;
+use crate::hosted::error::CliResult;
 use plakous::tools::CodingPresentationExt as _;
 use plakous::tools::CompiledSurface;
 
@@ -214,11 +214,12 @@ fn presentation_for(provider: NativeProvider) -> CodingPresentation {
         NativeProvider::Claude => "claude-sonnet-5",
         _ => "gpt-5.6-luna",
     };
-    crate::coding_routes::selected_route_presentation(provider, model).expect("presentation")
+    crate::hosted::coding_routes::selected_route_presentation(provider, model)
+        .expect("presentation")
 }
 
 fn direct_surface(provider: NativeProvider) -> CompiledSurface {
-    crate::tools::test_support::surface(presentation_for(provider), &[])
+    crate::hosted::tools::test_support::surface(presentation_for(provider), &[])
 }
 
 /// The one nested-catalog membership: the compiled surface's exposed names,
@@ -231,7 +232,7 @@ fn nested_catalog(provider: NativeProvider, extensions: &ProductToolExtensions) 
         extensions,
     )
     .expect("nested catalog registry");
-    crate::tools::product_surface(
+    crate::hosted::tools::product_surface(
         plakous::tools::JobConfig::default(),
         presentation_for(provider),
         registry,
@@ -269,7 +270,7 @@ fn empty_product_extensions() -> ProductToolExtensions {
 
 /// A driver over an in-memory store for the turn-finalisation tests that
 /// hold the bare tree `Arc`.
-fn driver_over(tree: &Arc<Mutex<crate::agent_tree::ProductAgentTree>>) -> TreeDriver {
+fn driver_over(tree: &Arc<Mutex<crate::hosted::agent_tree::ProductAgentTree>>) -> TreeDriver {
     let vcs = tree.lock().expect("lock").vcs_port();
     TreeDriver::new(
         Arc::clone(tree),
@@ -285,7 +286,7 @@ pub(super) fn openrouter_test_parent() -> ApiTopologyParent {
         created_output_bound: None,
         prompt_host_facts: plakous_host_protocol::PromptHostFacts::default(),
         product_home: None,
-        tool_selection: crate::tool_plan::NodeToolSelection::default(),
+        tool_selection: crate::hosted::tool_plan::NodeToolSelection::default(),
         workspace_root: PathBuf::from("/tmp/or-root"),
         cwd: PathBuf::from("/tmp/or-root"),
         plan_state_authority: "tree-or".into(),
@@ -296,7 +297,7 @@ pub(super) fn openrouter_test_parent() -> ApiTopologyParent {
             .expect("state roots"),
         model: "vendor/parent".into(),
         effort: None,
-        target: crate::binding::ApiTarget::OpenRouter {
+        target: crate::hosted::binding::ApiTarget::OpenRouter {
             wire: ResolvedProtocol::Chat,
             account: "openrouter".parse().unwrap(),
         },
@@ -324,14 +325,14 @@ fn tree_spawn_accounts_admit_oauth_and_openrouter_and_refuse_platform_keys() {
         "claude",
     ] {
         assert!(
-            crate::runtime::oauth_provider_for_account(account).is_some(),
+            crate::hosted::runtime::oauth_provider_for_account(account).is_some(),
             "roster OAuth account `{account}` must map to a native provider"
         );
     }
-    assert!(crate::runtime::oauth_provider_for_account("openrouter").is_none());
+    assert!(crate::hosted::runtime::oauth_provider_for_account("openrouter").is_none());
     for account in ["openai", "anthropic", "xai"] {
         assert!(
-            crate::runtime::oauth_provider_for_account(account).is_none(),
+            crate::hosted::runtime::oauth_provider_for_account(account).is_none(),
             "platform API-key account `{account}` must stay refused"
         );
         assert_ne!(account, "openrouter");
@@ -1212,9 +1213,9 @@ fn coding_selection_rejects_models_without_an_exact_process_presentation_candida
 
 #[test]
 fn child_frozen_registry_compiles_submit_without_spawn() {
-    use crate::agent_tree::ProductAgentTree;
-    use crate::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
-    use crate::topology_extensions::topology_tool_extensions;
+    use crate::hosted::agent_tree::ProductAgentTree;
+    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+    use crate::hosted::topology_extensions::topology_tool_extensions;
 
     let root = tempfile::tempdir().expect("workspace");
     let mut tree = ProductAgentTree::bootstrap_root_for_test(
@@ -1256,9 +1257,9 @@ fn child_frozen_registry_compiles_submit_without_spawn() {
 
 #[test]
 fn root_topology_extensions_do_not_enter_code_mode_until_explicitly_compiled() {
-    use crate::agent_tree::ProductAgentTree;
-    use crate::agent_tree_protocol::WriterMode;
-    use crate::topology_extensions::topology_tool_extensions;
+    use crate::hosted::agent_tree::ProductAgentTree;
+    use crate::hosted::agent_tree_protocol::WriterMode;
+    use crate::hosted::topology_extensions::topology_tool_extensions;
 
     let root = tempfile::tempdir().expect("workspace");
     let tree = ProductAgentTree::bootstrap_root_for_test(
@@ -1350,9 +1351,9 @@ fn root_topology_extensions_do_not_enter_code_mode_until_explicitly_compiled() {
 
 #[test]
 fn direct_oauth_projection_exposes_explicit_topology_extensions() {
-    use crate::agent_tree::ProductAgentTree;
-    use crate::agent_tree_protocol::WriterMode;
-    use crate::topology_extensions::topology_tool_extensions;
+    use crate::hosted::agent_tree::ProductAgentTree;
+    use crate::hosted::agent_tree_protocol::WriterMode;
+    use crate::hosted::topology_extensions::topology_tool_extensions;
 
     let root = tempfile::tempdir().expect("workspace");
     let tree = ProductAgentTree::bootstrap_root_for_test(
@@ -1444,9 +1445,9 @@ fn direct_oauth_projection_exposes_explicit_topology_extensions() {
 
 #[test]
 fn child_direct_oauth_projection_omits_spawn() {
-    use crate::agent_tree::ProductAgentTree;
-    use crate::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
-    use crate::topology_extensions::topology_tool_extensions;
+    use crate::hosted::agent_tree::ProductAgentTree;
+    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+    use crate::hosted::topology_extensions::topology_tool_extensions;
 
     let root = tempfile::tempdir().expect("workspace");
     let mut tree = ProductAgentTree::bootstrap_root_for_test(
@@ -1651,9 +1652,9 @@ fn standard_claude_model(
 #[tokio::test]
 async fn fenced_direct_child_session_admits_its_projection_at_construction()
 -> Result<(), Box<dyn std::error::Error>> {
-    use crate::agent_tree::ProductAgentTree;
-    use crate::agent_tree_protocol::{SpawnAgentRequest, Tier, WriterMode};
-    use crate::topology_extensions::topology_tool_extensions;
+    use crate::hosted::agent_tree::ProductAgentTree;
+    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, Tier, WriterMode};
+    use crate::hosted::topology_extensions::topology_tool_extensions;
 
     let (_workspace_dir, workspace_root, _) = fixture_workspace();
     let workspace = Arc::new(
@@ -1799,7 +1800,9 @@ async fn fenced_direct_child_session_admits_its_projection_at_construction()
             registry,
             Arc::clone(&workspace),
         )
-        .projection_admission(Arc::new(crate::coding_routes::ProductProjectionAdmission))
+        .projection_admission(Arc::new(
+            crate::hosted::coding_routes::ProductProjectionAdmission,
+        ))
         .job_config(job_config)
         .tool_policy(session_tool_policy(fence))
         .tool_projection(node.surface.projection().clone())
@@ -1863,7 +1866,7 @@ async fn fenced_direct_child_session_admits_its_projection_at_construction()
 /// distinct so an `execute` session does not look like a `read_only` policy.
 #[test]
 fn child_session_fence_follows_the_tier() {
-    use crate::agent_tree_protocol::Tier;
+    use crate::hosted::agent_tree_protocol::Tier;
     assert_eq!(
         occupancy_session_fence(Tier::ReadOnly),
         SessionToolFence::OccupancyReadOnly
@@ -2028,13 +2031,13 @@ async fn read_execute_admission_refuses_a_forged_sdk_edit() -> Result<(), Box<dy
 
 #[test]
 fn stamp_root_account_accepts_openrouter_literal() {
-    let mut tree = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+    let mut tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
         "tree-openrouter",
         "tree-openrouter",
         "root",
         PathBuf::from("/tmp/openrouter-root"),
         "vendor/model",
-        crate::agent_tree_protocol::WriterMode::SingleLease,
+        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
     )
     .expect("bootstrap");
     let root_id = tree.root_agent_id.clone();
@@ -2048,10 +2051,10 @@ fn stamp_root_account_accepts_openrouter_literal() {
 /// name the caller's own account and model.
 #[tokio::test]
 async fn child_processing_tier_is_its_own_cards() {
-    use crate::agent_tree_protocol::{SpawnAgentRequest, Tier, WriterMode};
+    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, Tier, WriterMode};
     let root = tempfile::tempdir().expect("tempdir");
     let tree_id = format!("tier-{}", uuid::Uuid::new_v4().simple());
-    let mut tree = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+    let mut tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
         &tree_id,
         "root",
         "owner",
@@ -2061,14 +2064,17 @@ async fn child_processing_tier_is_its_own_cards() {
     )
     .expect("tree");
     tree.set_node_account_for_test("root", "codex");
-    tree.pin_bind_hints_for_test(crate::orchestration::BindHints::from_names(&["codex"], &[]));
-    let mut fast = crate::orchestration::RosterBinding::leaf("codex", "gpt-5.6-luna");
+    tree.pin_bind_hints_for_test(crate::hosted::orchestration::BindHints::from_names(
+        &["codex"],
+        &[],
+    ));
+    let mut fast = crate::hosted::orchestration::RosterBinding::leaf("codex", "gpt-5.6-luna");
     fast.max_tier = Tier::ReadOnly;
     fast.processing_tier = ProcessingTierDisposition::ProviderNamed(
         plakous::model::ProviderServiceTierId::new("priority").expect("tier id"),
     );
     tree.pin_template("review", fast.clone());
-    let mut standard = crate::orchestration::RosterBinding::leaf("codex", "gpt-5.6-luna");
+    let mut standard = crate::hosted::orchestration::RosterBinding::leaf("codex", "gpt-5.6-luna");
     standard.max_tier = Tier::ReadOnly;
     tree.pin_template("explore", standard);
     let fast_child = tree
@@ -2083,7 +2089,7 @@ async fn child_processing_tier_is_its_own_cards() {
         )
         .expect("standard spawn")
         .agent_id;
-    crate::topology_runtime::insert_root(tree_id.clone(), tree, None)
+    crate::hosted::topology_runtime::insert_root(tree_id.clone(), tree, None)
         .await
         .expect("hub");
     assert_eq!(
@@ -2094,7 +2100,7 @@ async fn child_processing_tier_is_its_own_cards() {
         spawn_roster_processing_tier(&tree_id, &standard_child),
         ProcessingTierDisposition::Standard
     );
-    crate::topology_runtime::force_release(&tree_id).await;
+    crate::hosted::topology_runtime::force_release(&tree_id).await;
 }
 
 /// A child of an `OpenRouter` parent binds only what its own row names: a row
@@ -2138,7 +2144,7 @@ async fn openrouter_child_never_takes_its_parents_account_or_model() {
 
 #[test]
 fn openrouter_frozen_pin_defaults_and_rejects_native_ptc() {
-    use crate::binding::ProtocolSelection;
+    use crate::hosted::binding::ProtocolSelection;
     assert_eq!(
         openrouter_frozen_pin(None, None).unwrap(),
         (CompositionSelection::FollowCatalog, ProtocolSelection::Auto)
@@ -2160,10 +2166,10 @@ fn openrouter_frozen_pin_defaults_and_rejects_native_ptc() {
 
 #[test]
 fn child_session_openrouter_account_never_uses_oauth_provider() {
-    assert!(crate::runtime::oauth_provider_for_account("openrouter").is_none());
-    assert!(crate::runtime::oauth_provider_for_account("openai").is_none());
-    assert!(crate::runtime::oauth_provider_for_account("anthropic").is_none());
-    assert!(crate::runtime::oauth_provider_for_account("codex").is_some());
+    assert!(crate::hosted::runtime::oauth_provider_for_account("openrouter").is_none());
+    assert!(crate::hosted::runtime::oauth_provider_for_account("openai").is_none());
+    assert!(crate::hosted::runtime::oauth_provider_for_account("anthropic").is_none());
+    assert!(crate::hosted::runtime::oauth_provider_for_account("codex").is_some());
 }
 
 #[test]
@@ -2213,7 +2219,7 @@ fn child_plan_state_authority_is_deterministic_and_bounded() {
     let prompt = assignment_start_prompt(
         ChildAssignmentStartKind::Direct,
         "review",
-        crate::agent_tree_protocol::Tier::Mutate,
+        crate::hosted::agent_tree_protocol::Tier::Mutate,
         "",
         "review the diff",
         r#"{"type":"object"}"#,
@@ -2224,7 +2230,7 @@ fn child_plan_state_authority_is_deterministic_and_bounded() {
     let brief = assignment_start_prompt(
         ChildAssignmentStartKind::Direct,
         "review",
-        crate::agent_tree_protocol::Tier::ReadOnly,
+        crate::hosted::agent_tree_protocol::Tier::ReadOnly,
         "",
         "review the diff",
         "{}",
@@ -3541,9 +3547,9 @@ fn rate_limits_block_only_when_non_retryable_or_long() {
 /// node. An interrupted node keeps its running attempt and seals nothing.
 #[test]
 fn finalize_of_an_interrupted_turn_seals_nothing() {
-    use crate::agent_tree::ProductAgentTree;
-    use crate::agent_tree_protocol::{AttemptScopedRequest, AttemptStatus, NodeStatus};
-    use crate::agent_tree_protocol::{SpawnAgentRequest, Tier, WriterMode};
+    use crate::hosted::agent_tree::ProductAgentTree;
+    use crate::hosted::agent_tree_protocol::{AttemptScopedRequest, AttemptStatus, NodeStatus};
+    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, Tier, WriterMode};
     use std::process::Command;
 
     let repo = tempfile::tempdir().expect("tempdir");
@@ -3633,7 +3639,7 @@ fn missing_child_terminal_authority_is_not_classified_as_joined_cancellation() {
 /// server and must end the attempt instead of leaving it `running`.
 #[test]
 fn a_cancel_on_a_running_node_is_not_read_as_an_interrupt() {
-    use crate::agent_tree_protocol::NodeStatus;
+    use crate::hosted::agent_tree_protocol::NodeStatus;
     assert_eq!(
         TurnOutcome::classify(Some(NodeStatus::Running), true),
         TurnOutcome::CancelledOutside
@@ -3716,7 +3722,7 @@ fn a_tool_name_clash_fails_construction_naming_both_providers() {
         &extensions,
     )
     .expect("registry");
-    let error = crate::tools::product_surface(
+    let error = crate::hosted::tools::product_surface(
         plakous::tools::JobConfig::default(),
         presentation_for(NativeProvider::Codex),
         registry,
@@ -3740,12 +3746,12 @@ fn a_tool_name_clash_fails_construction_naming_both_providers() {
 /// when the epoch's account hints would let it spawn.
 #[tokio::test]
 async fn api_child_pin_follows_the_api_table_for_its_node_model() {
-    use crate::agent_tree::ProductAgentTree;
-    use crate::agent_tree_protocol::{
+    use crate::hosted::agent_tree::ProductAgentTree;
+    use crate::hosted::agent_tree_protocol::{
         Delegation, MAX_DIRECT_CHILDREN, MAX_TREE_ATTEMPTS, MAX_TREE_DEPTH, MAX_TREE_NODES,
         SpawnAgentRequest, TemplateName, Tier, WriterMode,
     };
-    use crate::orchestration::{
+    use crate::hosted::orchestration::{
         BindHints, EpochBounds, OrchestrationSnapshot, RootBind, RosterBinding, RosterInput,
     };
     use plakous_host_protocol::selection::CompositionSelection as CardComposition;
@@ -3796,7 +3802,7 @@ async fn api_child_pin_follows_the_api_table_for_its_node_model() {
             max_children: u16::try_from(MAX_DIRECT_CHILDREN).unwrap(),
             max_nodes: u16::try_from(MAX_TREE_NODES).unwrap(),
             max_attempts: u16::try_from(MAX_TREE_ATTEMPTS).unwrap(),
-            max_agents_per_cell: crate::cell_budget::DEFAULT_MAX_AGENTS_PER_CELL,
+            max_agents_per_cell: crate::hosted::cell_budget::DEFAULT_MAX_AGENTS_PER_CELL,
         },
         require_review_evidence: false,
         transient_resumes: 1,
@@ -3807,8 +3813,8 @@ async fn api_child_pin_follows_the_api_table_for_its_node_model() {
         bind_hints: BindHints::from_names(&["openai", "xai-api", "anthropic"], &[]),
         tool_sections: std::collections::BTreeMap::new(),
     });
-    let tree_id = crate::topology_runtime::test_support::unique_tree_id();
-    let mut tree = crate::agent_tree::block_on_for_test(ProductAgentTree::bootstrap_root(
+    let tree_id = crate::hosted::topology_runtime::test_support::unique_tree_id();
+    let mut tree = crate::hosted::agent_tree::block_on_for_test(ProductAgentTree::bootstrap_root(
         &tree_id,
         "root",
         "root",
@@ -3829,7 +3835,7 @@ async fn api_child_pin_follows_the_api_table_for_its_node_model() {
             .unwrap_or_else(|error| panic!("{name}: {error:?}"));
         children.push((name, spawned.agent_id));
     }
-    crate::topology_runtime::insert_root(tree_id.clone(), tree, None)
+    crate::hosted::topology_runtime::insert_root(tree_id.clone(), tree, None)
         .await
         .expect("hub");
     for (name, agent_id) in children {
@@ -3853,7 +3859,7 @@ async fn api_child_pin_follows_the_api_table_for_its_node_model() {
             ),
         }
     }
-    crate::topology_runtime::force_release(&tree_id).await;
+    crate::hosted::topology_runtime::force_release(&tree_id).await;
 }
 
 /// A child binds its own frozen card's tool selection, never its parent's:
@@ -3861,9 +3867,11 @@ async fn api_child_pin_follows_the_api_table_for_its_node_model() {
 /// card selecting nothing binds nothing.
 #[tokio::test]
 async fn a_child_binds_its_own_frozen_card_tools() {
-    use crate::agent_tree::ProductAgentTree;
-    use crate::agent_tree_protocol::{SpawnAgentRequest, TemplateName, Tier, WriterMode};
-    use crate::orchestration::{BindHints, OrchestrationSnapshot, RosterBinding, RosterInput};
+    use crate::hosted::agent_tree::ProductAgentTree;
+    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, TemplateName, Tier, WriterMode};
+    use crate::hosted::orchestration::{
+        BindHints, OrchestrationSnapshot, RosterBinding, RosterInput,
+    };
 
     let workspace = tempfile::tempdir().expect("workspace");
     let mut input = RosterInput::unpinned("gpt-5.6-sol");
@@ -3880,8 +3888,8 @@ async fn a_child_binds_its_own_frozen_card_tools() {
         input.working_set.insert(name.clone());
         input.templates.insert(name, card);
     }
-    let tree_id = crate::topology_runtime::test_support::unique_tree_id();
-    let mut tree = crate::agent_tree::block_on_for_test(ProductAgentTree::bootstrap_root(
+    let tree_id = crate::hosted::topology_runtime::test_support::unique_tree_id();
+    let mut tree = crate::hosted::agent_tree::block_on_for_test(ProductAgentTree::bootstrap_root(
         &tree_id,
         "root",
         "root",
@@ -3902,7 +3910,7 @@ async fn a_child_binds_its_own_frozen_card_tools() {
             .unwrap_or_else(|error| panic!("{name}: {error:?}"));
         children.push((name, spawned.agent_id));
     }
-    crate::topology_runtime::insert_root(tree_id.clone(), tree, None)
+    crate::hosted::topology_runtime::insert_root(tree_id.clone(), tree, None)
         .await
         .expect("hub");
     for (name, agent_id) in children {
@@ -3920,7 +3928,7 @@ async fn a_child_binds_its_own_frozen_card_tools() {
         };
         assert_eq!(names, expected, "{name}");
     }
-    crate::topology_runtime::force_release(&tree_id).await;
+    crate::hosted::topology_runtime::force_release(&tree_id).await;
 }
 
 /// For every presentation x fence x composition runtime, the surface compiles
@@ -3943,7 +3951,7 @@ fn session_surfaces_rename_nothing_under_any_runtime() {
         "submit_result",
     ];
     for extension_names in [&[][..], &names[..]] {
-        let extensions = crate::tools::test_support::extensions(extension_names);
+        let extensions = crate::hosted::tools::test_support::extensions(extension_names);
         for presentation in [
             CodingPresentation::Codex,
             CodingPresentation::Claude,
@@ -3963,7 +3971,7 @@ fn session_surfaces_rename_nothing_under_any_runtime() {
                 )
                 .expect("registry");
                 let surface = |runtime| {
-                    crate::tools::product_surface_with_fence(
+                    crate::hosted::tools::product_surface_with_fence(
                         plakous::tools::JobConfig::default(),
                         presentation,
                         registry.clone(),
@@ -4009,10 +4017,10 @@ fn session_surfaces_rename_nothing_under_any_runtime() {
 /// entries raise the tree's own text unchanged.
 #[test]
 fn grok_hub_surface_presents_the_tree_await_under_grok_names_once() {
-    use crate::agent_tree::ProductAgentTree;
-    use crate::agent_tree_protocol::WriterMode;
-    use crate::agent_tree_tools::TopologyVocabulary;
-    use crate::topology_extensions::topology_tool_extensions_in;
+    use crate::hosted::agent_tree::ProductAgentTree;
+    use crate::hosted::agent_tree_protocol::WriterMode;
+    use crate::hosted::agent_tree_tools::TopologyVocabulary;
+    use crate::hosted::topology_extensions::topology_tool_extensions_in;
 
     let root = tempfile::tempdir().expect("workspace");
     let tree = ProductAgentTree::bootstrap_root_for_test(
@@ -4037,7 +4045,7 @@ fn grok_hub_surface_presents_the_tree_await_under_grok_names_once() {
         &extensions,
     )
     .expect("registry");
-    let surface = crate::tools::product_surface(
+    let surface = crate::hosted::tools::product_surface(
         plakous::tools::JobConfig::default(),
         CodingPresentation::Grok,
         registry,
@@ -4083,10 +4091,10 @@ fn grok_hub_surface_presents_the_tree_await_under_grok_names_once() {
 /// the leaf's do.
 #[test]
 fn grok_hub_claimed_process_tools_state_the_bound_job_lifetime() {
-    use crate::agent_tree::ProductAgentTree;
-    use crate::agent_tree_protocol::WriterMode;
-    use crate::agent_tree_tools::TopologyVocabulary;
-    use crate::topology_extensions::topology_tool_extensions_in;
+    use crate::hosted::agent_tree::ProductAgentTree;
+    use crate::hosted::agent_tree_protocol::WriterMode;
+    use crate::hosted::agent_tree_tools::TopologyVocabulary;
+    use crate::hosted::topology_extensions::topology_tool_extensions_in;
 
     let root = tempfile::tempdir().expect("workspace");
     let tree = ProductAgentTree::bootstrap_root_for_test(
@@ -4112,7 +4120,7 @@ fn grok_hub_claimed_process_tools_state_the_bound_job_lifetime() {
             extensions,
         )
         .expect("registry");
-        crate::tools::product_surface(
+        crate::hosted::tools::product_surface(
             plakous::tools::JobConfig::default(),
             CodingPresentation::Grok,
             registry,
@@ -4153,19 +4161,21 @@ fn grok_hub_claimed_process_tools_state_the_bound_job_lifetime() {
 /// catalog both present the await and interrupt as Grok's task tools.
 #[test]
 fn xai_api_hub_surface_presents_task_tools_for_direct_and_js_ptc() {
-    use crate::agent_tree::ProductAgentTree;
-    use crate::agent_tree_protocol::WriterMode;
-    use crate::binding::PlatformProvider;
-    use crate::topology_extensions::topology_tool_extensions_in;
+    use crate::hosted::agent_tree::ProductAgentTree;
+    use crate::hosted::agent_tree_protocol::WriterMode;
+    use crate::hosted::binding::PlatformProvider;
+    use crate::hosted::topology_extensions::topology_tool_extensions_in;
 
-    let presentation =
-        crate::coding_routes::platform_route_presentation(PlatformProvider::Xai, "grok-4.6")
-            .expect("xAI API presentation");
+    let presentation = crate::hosted::coding_routes::platform_route_presentation(
+        PlatformProvider::Xai,
+        "grok-4.6",
+    )
+    .expect("xAI API presentation");
     assert_eq!(presentation, CodingPresentation::Grok);
     let vocabulary = vocabulary_for_presentation(presentation);
     assert_eq!(
         vocabulary,
-        crate::agent_tree_tools::TopologyVocabulary::TaskTools
+        crate::hosted::agent_tree_tools::TopologyVocabulary::TaskTools
     );
     let root = tempfile::tempdir().expect("workspace");
     let tree = ProductAgentTree::bootstrap_root_for_test(
@@ -4189,7 +4199,7 @@ fn xai_api_hub_surface_presents_task_tools_for_direct_and_js_ptc() {
         let registry =
             coding_tool_registry_with_extensions("xai-api-hub", composition, false, &extensions)
                 .expect("registry");
-        let surface = crate::tools::product_surface_with_fence(
+        let surface = crate::hosted::tools::product_surface_with_fence(
             plakous::tools::JobConfig::default(),
             presentation,
             registry,
@@ -4223,7 +4233,7 @@ fn xai_api_hub_surface_presents_task_tools_for_direct_and_js_ptc() {
 /// names.
 #[test]
 fn topology_vocabulary_follows_the_pack_the_route_wears() {
-    use crate::agent_tree_tools::TopologyVocabulary;
+    use crate::hosted::agent_tree_tools::TopologyVocabulary;
 
     for (presentation, vocabulary) in [
         (CodingPresentation::Pi, TopologyVocabulary::WaitStop),
@@ -4356,8 +4366,8 @@ fn standard_model(
 #[tokio::test]
 async fn supergrok_hub_creates_and_reopens_on_every_fence() -> Result<(), Box<dyn std::error::Error>>
 {
-    use crate::agent_tree::ProductAgentTree;
-    use crate::agent_tree_protocol::WriterMode;
+    use crate::hosted::agent_tree::ProductAgentTree;
+    use crate::hosted::agent_tree_protocol::WriterMode;
 
     let mut failures = Vec::new();
     for model_name in ["grok-4.5", "grok-4.6"] {
@@ -4405,10 +4415,10 @@ async fn supergrok_hub_creates_and_reopens_on_every_fence() -> Result<(), Box<dy
                     WriterMode::SingleLease,
                 )
                 .map_err(|e| e.message)?;
-                let extensions = crate::topology_extensions::topology_tool_extensions_in(
+                let extensions = crate::hosted::topology_extensions::topology_tool_extensions_in(
                     Arc::new(Mutex::new(tree)),
                     "root",
-                    crate::agent_tree_tools::TopologyVocabulary::TaskTools,
+                    crate::hosted::agent_tree_tools::TopologyVocabulary::TaskTools,
                 )
                 .map_err(|e| e.message().to_owned())?;
                 let extras = extensions.names().cloned().collect::<Vec<_>>();
@@ -4453,7 +4463,7 @@ async fn supergrok_hub_creates_and_reopens_on_every_fence() -> Result<(), Box<dy
                             Arc::clone(&workspace),
                         )
                         .projection_admission(Arc::new(
-                            crate::coding_routes::ProductProjectionAdmission,
+                            crate::hosted::coding_routes::ProductProjectionAdmission,
                         ))
                         .job_config(job_config)
                         .tool_policy(session_tool_policy(fence))
@@ -4555,12 +4565,12 @@ async fn supergrok_hub_creates_and_reopens_on_every_fence() -> Result<(), Box<dy
 #[test]
 fn a_codex_root_template_selecting_x_search_refuses_the_native_bind()
 -> Result<(), Box<dyn std::error::Error>> {
-    use crate::agent::build::bind_node_tool_plan;
-    let fact = crate::binding::RootTemplateFact {
+    use crate::hosted::agent::build::bind_node_tool_plan;
+    let fact = crate::hosted::binding::RootTemplateFact {
         name: "root-agent".to_owned(),
         account: "codex".to_owned(),
         model: "gpt-6-astra".to_owned(),
-        tools: crate::tool_plan::TemplateToolSelection::parse(["x_search"])?,
+        tools: crate::hosted::tool_plan::TemplateToolSelection::parse(["x_search"])?,
         tool_sections: std::collections::BTreeMap::new(),
     };
     let directory = tempfile::tempdir()?;
@@ -4568,7 +4578,7 @@ fn a_codex_root_template_selecting_x_search_refuses_the_native_bind()
         directory.path().join("product"),
         directory.path().join("state"),
     )?;
-    let explicit = crate::binding::RootTemplateFact::root_tool_selection(
+    let explicit = crate::hosted::binding::RootTemplateFact::root_tool_selection(
         Some(&fact),
         Some("codex"),
         Some("gpt-6-sol"),
@@ -4577,26 +4587,26 @@ fn a_codex_root_template_selecting_x_search_refuses_the_native_bind()
     assert!(
         bind_node_tool_plan(
             &explicit,
-            crate::tool_plan::ToolRoute::native(NativeProvider::Codex),
+            crate::hosted::tool_plan::ToolRoute::native(NativeProvider::Codex),
             "codex",
             directory.path(),
             &roots,
-            crate::mcp_binding::McpBinding::Lease,
+            crate::hosted::mcp_binding::McpBinding::Lease,
         )
         .is_ok()
     );
-    let selection = crate::binding::RootTemplateFact::root_tool_selection(
+    let selection = crate::hosted::binding::RootTemplateFact::root_tool_selection(
         Some(&fact),
         Some("codex"),
         Some("gpt-6-astra"),
     );
     let refused = bind_node_tool_plan(
         &selection,
-        crate::tool_plan::ToolRoute::native(NativeProvider::Codex),
+        crate::hosted::tool_plan::ToolRoute::native(NativeProvider::Codex),
         "codex",
         directory.path(),
         &roots,
-        crate::mcp_binding::McpBinding::Lease,
+        crate::hosted::mcp_binding::McpBinding::Lease,
     )
     .err()
     .ok_or("x_search bound on codex")?;
@@ -4616,7 +4626,7 @@ async fn a_selected_tool_the_route_cannot_serve_refuses_api_session_creation()
     let directory = tempfile::tempdir()?;
     for (target, selection, expected) in [
         (
-            crate::binding::ApiTarget::OpenRouter {
+            crate::hosted::binding::ApiTarget::OpenRouter {
                 wire: ResolvedProtocol::Chat,
                 account: "openrouter".parse().unwrap(),
             },
@@ -4625,9 +4635,9 @@ async fn a_selected_tool_the_route_cannot_serve_refuses_api_session_creation()
              remedy: put x_search on a grok or xai-api template and spawn it",
         ),
         (
-            crate::binding::ApiTarget::Platform {
-                provider: crate::binding::PlatformProvider::Anthropic,
-                account: (crate::binding::PlatformProvider::Anthropic)
+            crate::hosted::binding::ApiTarget::Platform {
+                provider: crate::hosted::binding::PlatformProvider::Anthropic,
+                account: (crate::hosted::binding::PlatformProvider::Anthropic)
                     .account()
                     .parse()
                     .unwrap(),
@@ -4641,8 +4651,8 @@ async fn a_selected_tool_the_route_cannot_serve_refuses_api_session_creation()
         parent.workspace_root = directory.path().to_path_buf();
         parent.cwd = directory.path().to_path_buf();
         parent.target = target;
-        parent.tool_selection = crate::tool_plan::NodeToolSelection::new(
-            crate::tool_plan::TemplateToolSelection::parse([selection])?,
+        parent.tool_selection = crate::hosted::tool_plan::NodeToolSelection::new(
+            crate::hosted::tool_plan::TemplateToolSelection::parse([selection])?,
         );
         let refused = api_session_runtime_binding(&parent, false, SessionToolFence::Full, None)
             .await
@@ -4663,20 +4673,20 @@ fn child_spawn_parent_inputs_are_profile_independent_apart_from_composition() {
     let after = SpawnParent::Api(ApiTopologyParent {
         model: "claude-opus-5-5".into(),
         effort: Some(ReasoningEffort::High),
-        target: crate::binding::ApiTarget::Platform {
-            provider: crate::binding::PlatformProvider::Anthropic,
-            account: (crate::binding::PlatformProvider::Anthropic)
+        target: crate::hosted::binding::ApiTarget::Platform {
+            provider: crate::hosted::binding::PlatformProvider::Anthropic,
+            account: (crate::hosted::binding::PlatformProvider::Anthropic)
                 .account()
                 .parse()
                 .unwrap(),
         },
         composition: CompositionSelection::JsPtc,
-        tool_selection: crate::tool_plan::NodeToolSelection {
+        tool_selection: crate::hosted::tool_plan::NodeToolSelection {
             tool_sections: std::collections::BTreeMap::from([(
                 "tools.lint".to_owned(),
                 "command = \"lint\"".to_owned(),
             )]),
-            ..crate::tool_plan::NodeToolSelection::default()
+            ..crate::hosted::tool_plan::NodeToolSelection::default()
         },
         prompt_host_facts: plakous_host_protocol::PromptHostFacts { host_wakes: true },
         ..openrouter_test_parent()
@@ -4718,18 +4728,18 @@ fn child_spawn_parent_inputs_are_profile_independent_apart_from_composition() {
 /// runs another composition on a successor epoch that pins another one.
 #[tokio::test]
 async fn a_childs_spawn_composition_survives_its_parents_switch() {
-    use crate::agent_tree_protocol::TemplateName;
+    use crate::hosted::agent_tree_protocol::TemplateName;
     use plakous_host_protocol::selection::CompositionSelection as Frozen;
     let review = TemplateName::parse("review").unwrap();
-    let tree_id = crate::topology_runtime::test_support::unique_tree_id();
+    let tree_id = crate::hosted::topology_runtime::test_support::unique_tree_id();
     let root = tempfile::tempdir().unwrap();
-    let mut tree = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+    let mut tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
         &tree_id,
         "root",
         "owner",
         root.path().to_path_buf(),
         "selected-tuple",
-        crate::agent_tree_protocol::WriterMode::SingleLease,
+        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
     )
     .unwrap();
     let mut genesis = tree.current_epoch().clone();
@@ -4738,10 +4748,10 @@ async fn a_childs_spawn_composition_survives_its_parents_switch() {
     tree.install_snapshot(genesis);
     // The spawn as the tool runs it: the caller's composition is frozen on
     // the reservation before the commit writes the node.
-    let crate::agent_tree::SpawnAdmission::Reserved(mut reservation, None) = tree
+    let crate::hosted::agent_tree::SpawnAdmission::Reserved(mut reservation, None) = tree
         .spawn_reserve(
             "root",
-            &crate::agent_tree_protocol::SpawnAgentRequest::test_review(),
+            &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
             None,
             &Ok(std::collections::BTreeSet::new()),
         )
@@ -4756,7 +4766,7 @@ async fn a_childs_spawn_composition_survives_its_parents_switch() {
     successor.roster.get_mut(&review).unwrap().composition = Some(Frozen::PyPtc);
     successor.digest = successor.compute_digest();
     assert_eq!(tree.append_epoch(successor).unwrap(), 1);
-    crate::topology_runtime::insert_root(tree_id.clone(), tree, None)
+    crate::hosted::topology_runtime::insert_root(tree_id.clone(), tree, None)
         .await
         .unwrap();
     let mut switched = openrouter_test_parent();
@@ -4767,7 +4777,7 @@ async fn a_childs_spawn_composition_survives_its_parents_switch() {
     let card = spawn_roster_composition(&tree_id, &child);
     let started =
         children::spawn_child_start_composition(&SpawnParent::Api(switched), &child, Some("codex"));
-    crate::topology_runtime::force_release(&tree_id).await;
+    crate::hosted::topology_runtime::force_release(&tree_id).await;
 
     assert_eq!(frozen, Some(CompositionSelection::Direct));
     assert_eq!(card, Some(CompositionSelection::JsPtc));
@@ -4779,15 +4789,15 @@ async fn a_childs_spawn_composition_survives_its_parents_switch() {
 /// `orchestrate` are gone from the current epoch, the frozen tool tables and
 /// the transient-resume bound differ. Returns the child's id.
 async fn hub_tree_with_a_child_on_an_older_epoch(tree_id: &str, root: &Path) -> String {
-    use crate::agent_tree_protocol::TemplateName;
+    use crate::hosted::agent_tree_protocol::TemplateName;
     let name = |raw: &str| TemplateName::parse(raw).unwrap();
-    let mut tree = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+    let mut tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
         tree_id,
         "root",
         "owner",
         root.to_path_buf(),
         "selected-tuple",
-        crate::agent_tree_protocol::WriterMode::SingleLease,
+        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
     )
     .unwrap();
     let mut genesis = tree.current_epoch().clone();
@@ -4807,7 +4817,7 @@ async fn hub_tree_with_a_child_on_an_older_epoch(tree_id: &str, root: &Path) -> 
     let child = tree
         .spawn_agent(
             "root",
-            &crate::agent_tree_protocol::SpawnAgentRequest::test_orchestrate(),
+            &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_orchestrate(),
             None,
         )
         .unwrap()
@@ -4821,7 +4831,7 @@ async fn hub_tree_with_a_child_on_an_older_epoch(tree_id: &str, root: &Path) -> 
     successor.tool_sections.clear();
     successor.digest = successor.compute_digest();
     assert_eq!(tree.append_epoch(successor).unwrap(), 1);
-    crate::topology_runtime::insert_root(tree_id.to_owned(), tree, None)
+    crate::hosted::topology_runtime::insert_root(tree_id.to_owned(), tree, None)
         .await
         .unwrap();
     child
@@ -4833,7 +4843,7 @@ async fn hub_tree_with_a_child_on_an_older_epoch(tree_id: &str, root: &Path) -> 
 /// transient-resume bound.
 #[tokio::test]
 async fn a_child_on_an_older_epoch_binds_from_its_own_epoch() {
-    let tree_id = crate::topology_runtime::test_support::unique_tree_id();
+    let tree_id = crate::hosted::topology_runtime::test_support::unique_tree_id();
     let root = tempfile::tempdir().unwrap();
     let child = hub_tree_with_a_child_on_an_older_epoch(&tree_id, root.path()).await;
 
@@ -4842,23 +4852,23 @@ async fn a_child_on_an_older_epoch_binds_from_its_own_epoch() {
     let binder = ProductChildSessionBinder {
         parent: SpawnParent::Api(parent),
     };
-    let review = crate::agent_tree_protocol::SpawnAgentRequest::test_review();
+    let review = crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review();
     let admitted = binder.admit_spawn(&child, &review);
     let refused_for_root = binder.admit_spawn("root", &review);
 
     let selection = frozen_child_tool_selection(&tree_id, &child);
     let tier = spawn_roster_processing_tier(&tree_id, &child);
     let composition = spawn_roster_composition(&tree_id, &child);
-    let bound = crate::topology_runtime::lookup(&tree_id)
+    let bound = crate::hosted::topology_runtime::lookup(&tree_id)
         .unwrap()
         .read(|tree| children::transient_resume_bound(tree, &child))
         .unwrap();
-    crate::topology_runtime::force_release(&tree_id).await;
+    crate::hosted::topology_runtime::force_release(&tree_id).await;
 
     admitted.unwrap();
     assert_eq!(
         refused_for_root.unwrap_err().code,
-        crate::agent_tree_protocol::TopologyErrorCode::TemplateUnknown
+        crate::hosted::agent_tree_protocol::TopologyErrorCode::TemplateUnknown
     );
     assert_eq!(
         selection.unwrap().tool_sections,

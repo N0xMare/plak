@@ -4,13 +4,13 @@ use std::path::{Path, PathBuf};
 
 use super::{SessionRecordStore, SqliteSessionStore};
 use crate::home::paths::PlakPaths;
-use crate::store::sessions::{ProductCompactReason, SessionWorkflowKind};
-use crate::store::sessions::{SessionRecord, TranscriptRow};
-use plakous_hosted::session_store::MemoryStore;
-use plakous_hosted::sessions::NoticeScope;
-use plakous_hosted::sessions::projector::{
+use crate::hosted::session_store::MemoryStore;
+use crate::hosted::sessions::NoticeScope;
+use crate::hosted::sessions::projector::{
     Delivery, SessionViews, Submission, SubmissionKind, ViewWrites,
 };
+use crate::store::sessions::{ProductCompactReason, SessionWorkflowKind};
+use crate::store::sessions::{SessionRecord, TranscriptRow};
 
 #[test]
 fn terminal_attribution_reads_never_open_for_empty_batches_or_replace_session_baselines() {
@@ -125,7 +125,7 @@ fn cancelled_product_publication_retains_queue_identity_and_recovers_with_an_aut
     let error = task.join().unwrap().unwrap_err();
     assert_eq!(
         error.refusal(),
-        Some(plakous_hosted::error::StoreRefusal::StorageFull)
+        Some(crate::hosted::error::StoreRefusal::StorageFull)
     );
     let stored = store.load(&original.id).unwrap();
     assert_eq!(stored.pending_queue, original.pending_queue);
@@ -183,7 +183,7 @@ fn a_storage_interrupt_stops_only_the_handle_it_was_given_to() {
     let error = first_task.join().unwrap().unwrap_err();
     assert_eq!(
         error.refusal(),
-        Some(plakous_hosted::error::StoreRefusal::StorageFull)
+        Some(crate::hosted::error::StoreRefusal::StorageFull)
     );
     std::thread::sleep(std::time::Duration::from_millis(50));
     assert!(
@@ -270,8 +270,8 @@ fn locator() -> plakous::sessions::SessionLocator {
 
 #[test]
 fn partial_ancestor_projection_preserves_the_successor_binding() {
+    use crate::hosted::sessions::projector::LineageStep;
     use plakous::sessions::feed::{FeedLocator, FeedSeq};
-    use plakous_hosted::sessions::projector::LineageStep;
     each_store(|store, workspace| {
         let mut session = record(workspace);
         let target = locator();
@@ -321,10 +321,10 @@ fn partial_ancestor_projection_preserves_the_successor_binding() {
 
 #[test]
 fn projected_rebind_successors_are_atomic_idempotent_and_keep_the_source_selection() {
-    use plakous::sessions::feed::{FeedBranchTransition, FeedLocator, FeedSeq};
-    use plakous_hosted::sessions::projector::{
+    use crate::hosted::sessions::projector::{
         ProjectionCommit, SessionViews, Successor, ViewWrites, WorkflowRequest,
     };
+    use plakous::sessions::feed::{FeedBranchTransition, FeedLocator, FeedSeq};
     each_store(|store, workspace| {
         let mut source = record(workspace);
         source.bind_plakous_locator(locator()).unwrap();
@@ -334,24 +334,22 @@ fn projected_rebind_successors_are_atomic_idempotent_and_keep_the_source_selecti
         let request = WorkflowRequest {
             operation_id: "plak:rebind:projected-contract".into(),
             source_locator: locator(),
-            kind: SessionWorkflowKind::Rebind(Box::new(
-                plakous_hosted::sessions::RebindSelection {
-                    provider: "codex".into(),
-                    account: "codex".into(),
-                    model: "offline-loopback-v2".into(),
-                    effort: Some("high".into()),
-                    composition: source.composition,
-                    target_selection: source.target_selection.clone(),
-                    protocol: "responses".into(),
-                    route: "offline".into(),
-                    requested_model: "offline-loopback-v2".into(),
-                    selected_configuration: "selected".into(),
-                    effective_configuration: "effective".into(),
-                    account_binding: "binding".into(),
-                    own_tree: Some(plakous_hosted::sessions::RootProfile::default()),
-                    account_choices: None,
-                },
-            )),
+            kind: SessionWorkflowKind::Rebind(Box::new(crate::hosted::sessions::RebindSelection {
+                provider: "codex".into(),
+                account: "codex".into(),
+                model: "offline-loopback-v2".into(),
+                effort: Some("high".into()),
+                composition: source.composition,
+                target_selection: source.target_selection.clone(),
+                protocol: "responses".into(),
+                route: "offline".into(),
+                requested_model: "offline-loopback-v2".into(),
+                selected_configuration: "selected".into(),
+                effective_configuration: "effective".into(),
+                account_binding: "binding".into(),
+                own_tree: Some(crate::hosted::sessions::RootProfile::default()),
+                account_choices: None,
+            })),
         };
         store
             .submit_workflow_request(&mut source, &request)
@@ -452,7 +450,7 @@ fn projected_rebind_successors_are_atomic_idempotent_and_keep_the_source_selecti
 
 #[test]
 fn workflow_requests_are_immutable_cas_intents_not_journal_states() {
-    use plakous_hosted::sessions::projector::WorkflowRequest;
+    use crate::hosted::sessions::projector::WorkflowRequest;
     each_store(|store, workspace| {
         let mut session = record(workspace);
         session.bind_plakous_locator(locator()).unwrap();
@@ -486,7 +484,7 @@ fn workflow_requests_are_immutable_cas_intents_not_journal_states() {
 
 #[test]
 fn live_workflow_discard_is_cas_guarded_and_preserves_recorded_requests_and_bindings() {
-    use plakous_hosted::sessions::projector::{
+    use crate::hosted::sessions::projector::{
         SessionViews, ViewWrites, WorkflowCompletion, WorkflowRequest, WorkflowSettlement,
     };
     each_store(|store, workspace| {
@@ -575,7 +573,7 @@ fn live_workflow_discard_is_cas_guarded_and_preserves_recorded_requests_and_bind
         assert_eq!(intents.workflow_requests.len(), 2);
         assert_eq!(
             intents.notices,
-            [] as [plakous_hosted::sessions::projector::OperatorNotice; 0]
+            [] as [crate::hosted::sessions::projector::OperatorNotice; 0]
         );
         let revision = session.store_revision;
         store
@@ -612,7 +610,7 @@ fn live_workflow_discard_is_cas_guarded_and_preserves_recorded_requests_and_bind
 
 #[test]
 fn workflow_withdrawal_is_atomic_once_and_preserves_admitted_requests() {
-    use plakous_hosted::sessions::projector::{
+    use crate::hosted::sessions::projector::{
         SessionViews, ViewWrites, WorkflowCompletion, WorkflowRequest,
     };
     each_store(|store, workspace| {
@@ -755,12 +753,12 @@ fn inherited_submissions_read_only_same_runtime_ancestry_and_stop_at_import() {
 
 #[test]
 fn deleted_clear_reservation_does_not_block_open_or_one_shot() {
+    use crate::hosted::sessions::projector::WorkflowRequest;
     use crate::test_support::{ActualHostAction, ActualHostInjection, run_actual_host};
     use plakous::sessions::{
         AgentSessions, CreateSessionOutcome, CreateSessionRequest, SessionBackend,
         SessionOperationId,
     };
-    use plakous_hosted::sessions::projector::WorkflowRequest;
     use plakous_offline_crash_harness::{BoundaryController, runtime_binding};
     use std::sync::Arc;
 
@@ -844,7 +842,7 @@ fn deleted_clear_reservation_does_not_block_open_or_one_shot() {
 
 #[test]
 fn clear_withdrawal_refuses_a_successor_with_views_without_losing_its_intent() {
-    use plakous_hosted::sessions::projector::{SessionViews, ViewWrites, WorkflowRequest};
+    use crate::hosted::sessions::projector::{SessionViews, ViewWrites, WorkflowRequest};
     each_store(|store, workspace| {
         let mut session = record(workspace);
         session.bind_plakous_locator(locator()).unwrap();
@@ -875,7 +873,7 @@ fn clear_withdrawal_refuses_a_successor_with_views_without_losing_its_intent() {
         );
         assert_eq!(
             store.load_intents(&session.id).unwrap().notices,
-            [] as [plakous_hosted::sessions::projector::OperatorNotice; 0]
+            [] as [crate::hosted::sessions::projector::OperatorNotice; 0]
         );
         assert!(store.load(&request.successor_product_id()).is_ok());
     });
@@ -991,7 +989,7 @@ fn queue_load_joins_submissions_and_views_without_writing_intents() {
         assert_eq!(loaded.store_revision, revision);
         assert_eq!(
             loaded.pending_queue,
-            [] as [plakous_hosted::sessions::QueueItem; 0]
+            [] as [crate::hosted::sessions::QueueItem; 0]
         );
         let narrow = store.load_queue_head(&session.id).unwrap();
         assert_eq!(narrow.pending_queue, vec![item]);
@@ -1064,7 +1062,7 @@ fn submission_and_queue_commit_under_one_revision_cas_and_identity_binding() {
             store.load_intents(&session.id).unwrap().submissions,
             vec![submission.clone()]
         );
-        let pause_cause = plakous_hosted::sessions::projector::HostPauseCause::UnrecordedRefusal {
+        let pause_cause = crate::hosted::sessions::projector::HostPauseCause::UnrecordedRefusal {
             reason: "session store is full".into(),
         };
         assert!(
@@ -1078,8 +1076,8 @@ fn submission_and_queue_commit_under_one_revision_cas_and_identity_binding() {
         );
         assert_eq!(
             store.load_intents(&session.id).unwrap().pause_causes,
-            [] as [plakous_hosted::sessions::projector::AnchoredIntent<
-                plakous_hosted::sessions::projector::HostPauseCause,
+            [] as [crate::hosted::sessions::projector::AnchoredIntent<
+                crate::hosted::sessions::projector::HostPauseCause,
             >; 0]
         );
         assert_eq!(
@@ -1110,7 +1108,7 @@ fn submission_and_queue_commit_under_one_revision_cas_and_identity_binding() {
         );
         assert_eq!(
             store.load(&session.id).unwrap().pending_queue,
-            [] as [plakous_hosted::sessions::QueueItem; 0]
+            [] as [crate::hosted::sessions::QueueItem; 0]
         );
         let revision = session.store_revision;
         for conflicting in [
@@ -1212,8 +1210,8 @@ fn narrow_notice_reads_preserve_ids_and_projector_authority() {
 
 #[test]
 fn host_controls_are_intents_not_session_flags() {
-    use plakous_hosted::session_store::WakeControls;
-    use plakous_hosted::sessions::projector::{Anchored, HostPauseCause, SessionViews, ViewWrites};
+    use crate::hosted::session_store::WakeControls;
+    use crate::hosted::sessions::projector::{Anchored, HostPauseCause, SessionViews, ViewWrites};
 
     each_store(|store, workspace| {
         let mut session = record(workspace);
@@ -1236,9 +1234,7 @@ fn host_controls_are_intents_not_session_flags() {
         assert!(views.wake_suppressed(&intents));
         assert_eq!(
             views.pause_cause(&intents),
-            Some(plakous_hosted::sessions::projector::PauseCause::Host(
-                reason
-            ))
+            Some(crate::hosted::sessions::projector::PauseCause::Host(reason))
         );
         let loaded = store.load(&session.id).unwrap();
         assert!(loaded.child_wake_suppressed);
@@ -1282,8 +1278,8 @@ fn host_controls_are_intents_not_session_flags() {
 
 #[test]
 fn stop_retires_the_handoff_preparation_pause_but_not_an_independent_pause() {
-    use plakous_hosted::runtime::{ResumeAfterLoss, operator_attention::AttentionReason};
-    use plakous_hosted::sessions::projector::{
+    use crate::hosted::runtime::{ResumeAfterLoss, operator_attention::AttentionReason};
+    use crate::hosted::sessions::projector::{
         HostPauseCause, RootContinuation, RootContinuationCause, RootContinuationDecision,
         RootInterrupt, RootInterruptCause, RootLossIntent, RootStopAnchor,
     };
@@ -1602,7 +1598,7 @@ fn queue_owner_edits_and_deleted_identity_are_durable() {
         );
         assert_eq!(
             store.load(&owner.id).unwrap().pending_queue,
-            [] as [plakous_hosted::sessions::QueueItem; 0]
+            [] as [crate::hosted::sessions::QueueItem; 0]
         );
     });
 }
@@ -1617,7 +1613,7 @@ fn removed_queue_identity_cannot_be_reused_after_submission_withdrawal() {
         project_delivery(store, &session.id, &request.command_id, Delivery::Accepted);
         assert_eq!(
             store.load(&session.id).unwrap().pending_queue,
-            [] as [plakous_hosted::sessions::QueueItem; 0]
+            [] as [crate::hosted::sessions::QueueItem; 0]
         );
         session.pending_queue.clear();
         store
@@ -1630,7 +1626,7 @@ fn removed_queue_identity_cannot_be_reused_after_submission_withdrawal() {
         );
         assert_eq!(
             store.load(&session.id).unwrap().pending_queue,
-            [] as [plakous_hosted::sessions::QueueItem; 0]
+            [] as [crate::hosted::sessions::QueueItem; 0]
         );
     });
 }
@@ -1679,7 +1675,7 @@ fn a_carried_first_commit_writes_its_earlier_notices_after_the_import_as_notices
             TranscriptRow::assistant("imported answer"),
         ];
         carried.transcript =
-            plakous_hosted::sessions::ProductTranscript::from_lines(imported.clone());
+            crate::hosted::sessions::ProductTranscript::from_lines(imported.clone());
         let notice = TranscriptRow::info(NoticeScope::Session, "carried forward from the source");
         carried.record_notice(notice.clone());
         store.save(&mut carried).unwrap();
@@ -1694,7 +1690,7 @@ fn a_carried_first_commit_writes_its_earlier_notices_after_the_import_as_notices
                 (
                     notice
                         .notice_id
-                        .starts_with(plakous_hosted::sessions::projector::IMPORTED_NOTICE_PREFIX),
+                        .starts_with(crate::hosted::sessions::projector::IMPORTED_NOTICE_PREFIX),
                     notice.anchor,
                     notice.ordinal,
                     notice.row.clone(),

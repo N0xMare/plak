@@ -1,5 +1,5 @@
 use super::{RouteCapability, RouteKind};
-use crate::binding::ResolvedProtocol;
+use crate::hosted::binding::ResolvedProtocol;
 use plakous::subscriptions::{NativeProvider, NativeSubscriptions};
 
 /// Grok subscription route facts, independent of direct xAI API credentials.

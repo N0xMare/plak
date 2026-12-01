@@ -4,8 +4,8 @@
 use plakous_host_protocol::views::{ProcessStatus, ProcessView};
 
 use super::Sender;
-use crate::runtime::test_kit::TestExtension;
-use crate::surface_protocol::{ContentEvent, HostEvent};
+use crate::hosted::runtime::test_kit::TestExtension;
+use crate::hosted::surface_protocol::{ContentEvent, HostEvent};
 
 fn row(status: ProcessStatus, elapsed_ms: u64) -> ProcessView {
     ProcessView {
@@ -27,7 +27,7 @@ fn row(status: ProcessStatus, elapsed_ms: u64) -> ProcessView {
 /// right after it, and the next session's own rows go out as a change.
 #[test]
 fn process_rows_are_published_when_they_change() {
-    let (wire, received) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (wire, received) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(wire);
     let published = || {
         received
@@ -89,7 +89,7 @@ fn process_rows_are_published_when_they_change() {
 /// into a command, or one a process printed, never reaches a face.
 #[test]
 fn published_process_rows_are_redacted() {
-    let (wire, received) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (wire, received) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(wire);
     let secret = "sk-abcdefghijklmnopqrstuvwxyz0123";
     events.publish_processes(vec![ProcessView {
@@ -144,7 +144,7 @@ const CUT_KEY: &str = "cat > id <<EOF\\n-----BEGIN OPENSSH PRIVATE KEY-----\\nb3
 /// redacted all the same, and the escapes stay as they were displayed.
 #[test]
 fn a_heredoc_secret_in_a_displayed_command_is_redacted() {
-    use crate::jobs::display::redacted_job_command;
+    use crate::hosted::jobs::display::redacted_job_command;
     for (line, secret) in HEREDOC_SECRETS {
         let command = format!("gh auth login --with-token <<EOF\\n{line}\\nEOF");
         let shown = redacted_job_command(&command);
@@ -165,7 +165,7 @@ fn a_heredoc_secret_in_a_displayed_command_is_redacted() {
 /// cut off is redacted up to its END.
 #[test]
 fn a_tail_shows_whole_lines_and_no_orphan_key() {
-    use crate::jobs::display::redacted_job_tail;
+    use crate::hosted::jobs::display::redacted_job_tail;
     let fragment = plakous::tools::JOB_TAIL_FRAGMENT;
     assert_eq!(
         redacted_job_tail(&format!("{fragment}cdefghijklmnopqrstuvwxyz0123456789")),

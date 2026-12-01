@@ -139,7 +139,7 @@ async fn setup(layout: &Layout, path: &str) -> TestResult {
         config.bind_root_tuple("codex", "offline-loopback-v1", Some("medium"));
         config.max_children = 2;
         config.save(&workspace_paths)?;
-        let mut tree = plakous_hosted::topology_runtime::test_support::bootstrap(
+        let mut tree = crate::hosted::topology_runtime::test_support::bootstrap(
             journal.product_session_id(),
             layout.workspace.clone(),
         );
@@ -159,7 +159,7 @@ async fn setup(layout: &Layout, path: &str) -> TestResult {
             journal.product_session_id(),
             &crate::home::state::state_key(),
         );
-        intent.carry_intent = Some(plakous_hosted::sessions::CarryIntent {
+        intent.carry_intent = Some(crate::hosted::sessions::CarryIntent {
             source: locator,
             continues_line: true,
             cause: CAUSE.into(),

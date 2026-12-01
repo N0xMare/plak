@@ -45,7 +45,7 @@ pub(super) fn ensure_carry_quiescence(
     record: &crate::store::sessions::SessionRecord,
 ) -> CliResult<()> {
     let (_, observed) = crate::topology_product::inspect_session_tree(paths, record)?;
-    if let plakous_recursive_subagents_store::TreeInspection::Tree(tree) = observed
+    if let crate::orchestration::store::TreeInspection::Tree(tree) = observed
         && let Some(reason) = tree.rows().quiescence_refusal()
     {
         return Err(CliFailure::new(format!(
@@ -69,7 +69,7 @@ impl CarryDocument {
             "carried forward from {source}: {}",
             plakous::model::SafeDiagnostic::new(cause)
         );
-        record.record_notice(plakous_hosted::sessions::TranscriptRow::info(
+        record.record_notice(crate::hosted::sessions::TranscriptRow::info(
             crate::store::sessions::NoticeScope::Session,
             &notice,
         ));

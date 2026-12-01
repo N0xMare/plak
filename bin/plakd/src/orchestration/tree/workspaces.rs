@@ -44,7 +44,7 @@ impl super::BasePinTicket {
     /// fails the reconciliation rather than skip it.
     pub(super) async fn run(
         &self,
-        vcs: &dyn plakous_workspace::occupancy_vcs::VcsOps,
+        vcs: &dyn crate::workspace::occupancy_vcs::VcsOps,
     ) -> Result<bool, VcsError> {
         if !vcs.path_exists(&self.path).await? {
             return Ok(false);

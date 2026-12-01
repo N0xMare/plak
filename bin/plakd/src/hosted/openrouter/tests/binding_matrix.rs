@@ -1,12 +1,12 @@
 //! Production gateway construction from fixed synthetic catalog facts, without I/O.
 
 use super::*;
-use crate::agent::rendered_prompts::suite::{self as prompts, Occupancy, RouteSpec};
+use crate::hosted::agent::rendered_prompts::suite::{self as prompts, Occupancy, RouteSpec};
 
 pub(crate) fn binding_matrix_facts(
     spec: &RouteSpec,
     wire: ResolvedProtocol,
-    extensions: &crate::tools::ProductToolExtensions,
+    extensions: &crate::hosted::tools::ProductToolExtensions,
     workspace: &Path,
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     let account = "openrouter".parse()?;
@@ -70,8 +70,8 @@ pub(crate) fn binding_matrix_facts(
     let worker = workspace.join("uninvoked-gateway-worker");
     std::fs::write(&worker, b"offline binding fixture artifact")?;
     let workers = PiHubWorkers(worker);
-    let runtime = crate::agent::build::api::runtime_binding(
-        &crate::agent::build::api::ApiRuntimeSpec {
+    let runtime = crate::hosted::agent::build::api::runtime_binding(
+        &crate::hosted::agent::build::api::ApiRuntimeSpec {
             runner_services: None,
             job_config: plakous::tools::JobConfig::default(),
             account,
@@ -86,12 +86,12 @@ pub(crate) fn binding_matrix_facts(
             plan_state_authority: prompts::catalog_authority(spec),
             opening_durable_session: false,
             tool_fence: if spec.occupancy == Occupancy::Child {
-                crate::agent::SessionToolFence::OccupancyReadOnly
+                crate::hosted::agent::SessionToolFence::OccupancyReadOnly
             } else {
-                crate::agent::SessionToolFence::Full
+                crate::hosted::agent::SessionToolFence::Full
             },
             scheduled_compaction: false,
-            max_model_rounds: crate::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
+            max_model_rounds: crate::hosted::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
             topology_extensions: extensions,
             telemetry: None,
             spawned_child: spec.occupancy == Occupancy::Child,

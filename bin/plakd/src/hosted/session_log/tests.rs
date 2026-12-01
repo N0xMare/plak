@@ -677,7 +677,7 @@ fn independent_processes_share_sequence() {
         std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "session_log::tests::independent_processes_share_sequence",
+                "hosted::session_log::tests::independent_processes_share_sequence",
                 "--nocapture",
             ])
             .env(CHILD_HOME, home.sessions_dir())

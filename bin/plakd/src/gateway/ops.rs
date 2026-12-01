@@ -3,6 +3,7 @@
 //! the provider wait runs on the application executor, and each poll only
 //! observes it.
 
+use crate::hosted::account::AccountRef;
 use plakous::gateway::protocol::admin::{
     AccountStatusRow, AdminRefusal, AdminRequest, AdminResponse, LoginMethod, LoginPhase,
     LogoutMode,
@@ -18,7 +19,6 @@ use plakous::gateway::protocol::{GatewayAccount, SecretText};
 use plakous::subscriptions::{
     NativeAuthStatus, NativeLoginCompletion, NativeLoginMode, NativeSubscriptionError,
 };
-use plakous_hosted::account::AccountRef;
 use tokio::sync::oneshot;
 
 use super::auth::Principal;

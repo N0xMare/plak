@@ -1,17 +1,17 @@
 //! The root's tree passes run at exactly the four mandated points.
 
 #![allow(clippy::unwrap_used, reason = "test-owned host and tree")]
-use crate::runtime::test_kit::BlockOn as _;
+use crate::hosted::runtime::test_kit::BlockOn as _;
 
 use std::time::{Duration, Instant};
 
-use crate::runtime::Sender;
-use crate::runtime::projection::RootTreePass;
-use crate::runtime::projection::probe::{refuse_root_tree_passes, root_tree_passes_of};
-use crate::runtime::recover_tests::{script, scripted_host_with, turn_completed, wait_for};
-use crate::runtime::test_kit::TestExtension;
-use crate::runtime::test_support::send_attached_action;
-use crate::surface_protocol::UserAction;
+use crate::hosted::runtime::Sender;
+use crate::hosted::runtime::projection::RootTreePass;
+use crate::hosted::runtime::projection::probe::{refuse_root_tree_passes, root_tree_passes_of};
+use crate::hosted::runtime::recover_tests::{script, scripted_host_with, turn_completed, wait_for};
+use crate::hosted::runtime::test_kit::TestExtension;
+use crate::hosted::runtime::test_support::send_attached_action;
+use crate::hosted::surface_protocol::UserAction;
 
 /// Waits until the recorded passes satisfy `done`.
 fn passes_until(id: &str, what: &str, done: impl Fn(&[RootTreePass]) -> bool) -> Vec<RootTreePass> {
@@ -27,19 +27,19 @@ fn passes_until(id: &str, what: &str, done: impl Fn(&[RootTreePass]) -> bool) ->
 }
 
 fn insert_tree(
-    config: &crate::runtime::HostConfig<TestExtension>,
-) -> std::sync::Arc<crate::topology_runtime::ProductTopologyRuntime> {
+    config: &crate::hosted::runtime::HostConfig<TestExtension>,
+) -> std::sync::Arc<crate::hosted::topology_runtime::ProductTopologyRuntime> {
     let id = config.session.id.clone();
-    let tree = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+    let tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
         &id,
         "root",
         "owner",
         config.cwd.clone(),
         "selected-tuple",
-        crate::agent_tree_protocol::WriterMode::SingleLease,
+        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
     )
     .unwrap();
-    crate::topology_runtime::insert_root(id, tree, None)
+    crate::hosted::topology_runtime::insert_root(id, tree, None)
         .block()
         .unwrap()
 }
@@ -62,7 +62,7 @@ fn idle_housekeeping_waits_for_tree_change_or_expiry() {
         .mutate_then_emit_typed(false, |tree| {
             tree.spawn_agent(
                 "root",
-                &crate::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
                 None,
             )
         })
@@ -90,7 +90,8 @@ fn root_tree_passes_run_at_the_four_points_and_nowhere_else() {
     let (config, _) = scripted_host_with(root.path(), script(&steps));
     let id = config.session.id.clone();
     let _runtime = insert_tree(&config);
-    let (actions, events, worker) = crate::runtime::startup::spawn_host_worker(config).unwrap();
+    let (actions, events, worker) =
+        crate::hosted::runtime::startup::spawn_host_worker(config).unwrap();
     assert!(
         root_tree_passes_of(&id).is_empty(),
         "an unstored session opens with no pass"
@@ -144,8 +145,8 @@ fn a_refused_idle_entry_pass_is_retried_by_the_next_tick() {
     let (config, _) = scripted_host_with(root.path(), script(&serde_json::json!([])));
     let id = config.session.id.clone();
     let _runtime = insert_tree(&config);
-    let (_, rx) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (tx, _) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (_, rx) = crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (tx, _) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut host = super::RootActor::open_blocking(config, &rx, Sender::over(tx), None).unwrap();
     host.role
         .config

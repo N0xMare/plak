@@ -22,7 +22,7 @@ fn picker_without_state_home_keeps_api_models_and_omits_native_models() {
     assert!(choices.models.accounts.iter().all(|section| {
         section
             .account
-            .parse::<plakous_hosted::account::AccountRef>()
+            .parse::<crate::hosted::account::AccountRef>()
             .unwrap()
             .vertical()
             .is_api()

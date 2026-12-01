@@ -23,7 +23,7 @@ async fn recovered_child_with_a_full_operation_ledger_accepts_followup() {
             move |tree| {
                 tree.record_turn_failure(
                     &id,
-                    crate::agent_tree::turn_outcome::FailedTurnDisposition::RecoveryRequired,
+                    crate::hosted::agent_tree::turn_outcome::FailedTurnDisposition::RecoveryRequired,
                     "unknown child outcome".into(),
                 )
                 .map_err(|error| error.message)
@@ -92,20 +92,20 @@ async fn recovered_child_with_a_full_operation_ledger_accepts_followup() {
     // The scripted child supplies text, not submit_result: its task and the
     // two bounded submission nudges each dispatch once, never the old turn.
     assert_eq!(fixture.dispatches(), dispatched + 3);
-    crate::topology_runtime::force_release(&fixture.tree_id).await;
+    crate::hosted::topology_runtime::force_release(&fixture.tree_id).await;
 }
 
 pub(super) async fn pin_native_template(fixture: &Fixture) {
     fixture
         .runtime
         .mutate_then_emit(false, |tree| {
-            tree.pin_bind_hints_for_test(crate::orchestration::BindHints::from_names(
+            tree.pin_bind_hints_for_test(crate::hosted::orchestration::BindHints::from_names(
                 &["claude"],
                 &[],
             ));
             tree.pin_template(
                 "review",
-                crate::orchestration::RosterBinding::leaf("claude", "test-model"),
+                crate::hosted::orchestration::RosterBinding::leaf("claude", "test-model"),
             );
             Ok(())
         })

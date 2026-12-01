@@ -1,8 +1,8 @@
 //! Runtime bindings and provider configuration.
 
-use crate::process_environment::probe_unavailable;
-use crate::tools::ProductToolExtensions;
-use crate::{CliFailure, CliResult};
+use crate::hosted::process_environment::probe_unavailable;
+use crate::hosted::tools::ProductToolExtensions;
+use crate::hosted::{CliFailure, CliResult};
 use plakous_host_protocol::status::AttachFailure;
 
 use super::policy::{
@@ -22,7 +22,7 @@ use super::topology::{
     ApiTopologyParent, ProductAgentSpec, SpawnParent, topology_extensions_if_enabled,
     topology_extensions_if_enabled_with_owner,
 };
-use crate::binding::CompositionSelection;
+use crate::hosted::binding::CompositionSelection;
 use plakous::agent::{
     AgentBuilder, AgentConfig, AgentRequestPolicy, CapabilityRequirement, GenerationLimits,
     ReasoningEffort, ReasoningPolicy, compile_explicit_runtime_profile,
@@ -94,7 +94,7 @@ pub fn selected_coding_provider_configuration_with_processing_tier(
     composition: CompositionSelection,
     processing_tier: ProcessingTierDisposition,
 ) -> CliResult<SelectedProviderConfiguration> {
-    crate::capabilities::require_native(provider)?;
+    crate::hosted::capabilities::require_native(provider)?;
     if provider == NativeProvider::Codex && effort == Some(ReasoningEffort::Ultra) {
         return Err(CliFailure::new(
             "Codex Ultra is a multi-agent orchestration mode, not a single-agent reasoning effort",
@@ -115,7 +115,7 @@ pub fn selected_coding_provider_configuration_with_processing_tier(
                 (NativeProvider::Codex, Some(NativeToolMode::CodeModeOnly))
             ) =>
         {
-            return Err(CliFailure::new(crate::binding::native_ptc_refusal(
+            return Err(CliFailure::new(crate::hosted::binding::native_ptc_refusal(
                 provider,
             )));
         }
@@ -171,7 +171,8 @@ pub fn selected_coding_provider_configuration_with_processing_tier(
         ));
     }
     let registry = coding_tool_registry("provider-selection", composition, code_mode_candidate)?;
-    let catalog = crate::coding_routes::selected_route_presentation(provider, model.as_str())?;
+    let catalog =
+        crate::hosted::coding_routes::selected_route_presentation(provider, model.as_str())?;
     let outer_selection = if product_javascript || product_python || product_sdk {
         composition
     } else if code_mode_candidate {
@@ -302,9 +303,9 @@ pub fn selected_coding_provider_configuration_with_processing_tier(
 
 pub(crate) struct PreparedApiRuntime {
     pub runtime: SessionRuntimeBinding,
-    pub evidence: Option<crate::openrouter::OpenRouterChatModelEvidence>,
+    pub evidence: Option<crate::hosted::openrouter::OpenRouterChatModelEvidence>,
     /// Set when this reopen kept a budget the route has since moved.
-    pub output_bound_rederived: Option<crate::openrouter::OutputBoundRederived>,
+    pub output_bound_rederived: Option<crate::hosted::openrouter::OutputBoundRederived>,
 }
 
 /// Compiles against an attached hub without acquiring session ownership.
@@ -312,13 +313,13 @@ pub(crate) async fn api_session_runtime_binding(
     parent: &ApiTopologyParent,
     opening_durable_session: bool,
     tool_fence: SessionToolFence,
-    cached_evidence: Option<crate::openrouter::OpenRouterChatModelEvidence>,
+    cached_evidence: Option<crate::hosted::openrouter::OpenRouterChatModelEvidence>,
 ) -> CliResult<PreparedApiRuntime> {
     api_session_runtime_binding_with_owner(
         parent,
         opening_durable_session,
         tool_fence,
-        crate::topology_runtime::TopologyHubAttach::LookupOnly,
+        crate::hosted::topology_runtime::TopologyHubAttach::LookupOnly,
         cached_evidence,
         &mut None,
     )
@@ -330,7 +331,7 @@ pub(crate) async fn api_session_runtime_binding(
 pub(crate) async fn api_session_runtime_binding_for(
     parent: &ApiTopologyParent,
     opening_durable_session: bool,
-    topology_attach: crate::topology_runtime::TopologyHubAttach,
+    topology_attach: crate::hosted::topology_runtime::TopologyHubAttach,
     acquired_owner: &mut Option<String>,
 ) -> CliResult<PreparedApiRuntime> {
     debug_assert!(opening_durable_session || parent.state_roots.frozen_presentation().is_none());
@@ -349,8 +350,8 @@ pub(crate) async fn api_session_runtime_binding_with_owner(
     parent: &ApiTopologyParent,
     opening_durable_session: bool,
     tool_fence: SessionToolFence,
-    topology_attach: crate::topology_runtime::TopologyHubAttach,
-    cached_evidence: Option<crate::openrouter::OpenRouterChatModelEvidence>,
+    topology_attach: crate::hosted::topology_runtime::TopologyHubAttach,
+    cached_evidence: Option<crate::hosted::openrouter::OpenRouterChatModelEvidence>,
     acquired_owner: &mut Option<String>,
 ) -> CliResult<PreparedApiRuntime> {
     parent
@@ -361,11 +362,11 @@ pub(crate) async fn api_session_runtime_binding_with_owner(
         .admit_composition(parent.composition)?;
     let tool_plan = super::tools::bind_node_tool_plan_async(
         &parent.tool_selection,
-        Some(crate::tool_plan::ToolRoute::api(&parent.target)),
+        Some(crate::hosted::tool_plan::ToolRoute::api(&parent.target)),
         parent.target.account(),
         &parent.workspace_root,
         &parent.state_roots,
-        crate::mcp_binding::McpBinding::for_attach(topology_attach),
+        crate::hosted::mcp_binding::McpBinding::for_attach(topology_attach),
     )
     .await?;
     let spawn_parent = SpawnParent::Api(parent.clone());
@@ -393,35 +394,37 @@ pub(crate) async fn api_session_runtime_binding_with_owner(
     )?;
     install_occupancy_fence(&parent.cwd, parent.state_roots.runner_services())?;
     match &parent.target {
-        crate::binding::ApiTarget::OpenRouter { wire, .. } => {
-            let prepared = Box::pin(crate::openrouter::construct_openrouter_runtime_with_fence(
-                crate::openrouter::ProductOpenRouterSpec {
-                    runner_services: parent.state_roots.runner_services().cloned(),
-                    account: parent.target.selection().clone(),
-                    job_config: parent.state_roots.job_config(),
-                    exchange_observer: parent.state_roots.exchange_observer(),
-                    credentials: parent.state_roots.openrouter_credentials(),
-                    sidecars: Arc::clone(parent.state_roots.sidecars()),
-                    product_home: parent.product_home.clone(),
-                    literal_model: parent.model.clone(),
-                    effort: parent.effort,
-                    composition: parent.composition,
-                    wire: *wire,
-                    workspace_root: parent.workspace_root.clone(),
-                    cwd: parent.cwd.clone(),
-                    plan_state_authority: parent.plan_state_authority.clone(),
-                    opening_durable_session,
-                    occupancy_tier: crate::agent_tree_protocol::Tier::Mutate,
-                    scheduled_compaction: parent.scheduled_compaction,
-                    max_model_rounds: parent.max_model_rounds,
-                    topology_extensions,
-                    cached_evidence,
-                    telemetry: parent.state_roots.telemetry_emitter(),
-                    spawned_child: parent.topology_caller_id.is_some(),
-                    created_output_bound: parent.created_output_bound,
-                },
-                tool_fence,
-            ))
+        crate::hosted::binding::ApiTarget::OpenRouter { wire, .. } => {
+            let prepared = Box::pin(
+                crate::hosted::openrouter::construct_openrouter_runtime_with_fence(
+                    crate::hosted::openrouter::ProductOpenRouterSpec {
+                        runner_services: parent.state_roots.runner_services().cloned(),
+                        account: parent.target.selection().clone(),
+                        job_config: parent.state_roots.job_config(),
+                        exchange_observer: parent.state_roots.exchange_observer(),
+                        credentials: parent.state_roots.openrouter_credentials(),
+                        sidecars: Arc::clone(parent.state_roots.sidecars()),
+                        product_home: parent.product_home.clone(),
+                        literal_model: parent.model.clone(),
+                        effort: parent.effort,
+                        composition: parent.composition,
+                        wire: *wire,
+                        workspace_root: parent.workspace_root.clone(),
+                        cwd: parent.cwd.clone(),
+                        plan_state_authority: parent.plan_state_authority.clone(),
+                        opening_durable_session,
+                        occupancy_tier: crate::hosted::agent_tree_protocol::Tier::Mutate,
+                        scheduled_compaction: parent.scheduled_compaction,
+                        max_model_rounds: parent.max_model_rounds,
+                        topology_extensions,
+                        cached_evidence,
+                        telemetry: parent.state_roots.telemetry_emitter(),
+                        spawned_child: parent.topology_caller_id.is_some(),
+                        created_output_bound: parent.created_output_bound,
+                    },
+                    tool_fence,
+                ),
+            )
             .await?;
             Ok(PreparedApiRuntime {
                 runtime: parent
@@ -444,8 +447,8 @@ pub(crate) async fn api_session_runtime_binding_with_owner(
                 evidence: Some(prepared.evidence),
             })
         }
-        crate::binding::ApiTarget::Platform { provider, .. } => {
-            let runtime = crate::platform::build_runtime(
+        crate::hosted::binding::ApiTarget::Platform { provider, .. } => {
+            let runtime = crate::hosted::platform::build_runtime(
                 *provider,
                 parent,
                 opening_durable_session,
@@ -492,7 +495,7 @@ pub async fn coding_session_runtime_binding(
         stderr,
         false,
         SessionToolFence::Full,
-        crate::topology_runtime::TopologyHubAttach::LookupOnly,
+        crate::hosted::topology_runtime::TopologyHubAttach::LookupOnly,
         &mut None,
     ))
     .await
@@ -514,7 +517,7 @@ pub async fn coding_session_runtime_binding_attaching_root(
         stderr,
         false,
         SessionToolFence::Full,
-        crate::topology_runtime::TopologyHubAttach::AttachRoot,
+        crate::hosted::topology_runtime::TopologyHubAttach::AttachRoot,
         &mut None,
     ))
     .await
@@ -525,7 +528,7 @@ pub async fn coding_session_runtime_binding_attaching_root(
 pub(crate) async fn coding_session_runtime_binding_with_attach(
     spec: ProductAgentSpec,
     stderr: &mut (dyn Write + Send),
-    attach: crate::topology_runtime::TopologyHubAttach,
+    attach: crate::hosted::topology_runtime::TopologyHubAttach,
     attached_tree: &mut Option<String>,
 ) -> CliResult<SessionRuntimeBinding> {
     debug_assert!(spec.state_roots.frozen_presentation().is_none());
@@ -539,7 +542,7 @@ pub(crate) async fn coding_fork_runtime_binding(
     build_native_successor(
         spec,
         stderr,
-        crate::topology_runtime::TopologyHubAttach::Inspect,
+        crate::hosted::topology_runtime::TopologyHubAttach::Inspect,
         &mut None,
     )
     .await
@@ -548,7 +551,7 @@ pub(crate) async fn coding_fork_runtime_binding(
 async fn build_native_successor(
     spec: ProductAgentSpec,
     stderr: &mut (dyn Write + Send),
-    attach: crate::topology_runtime::TopologyHubAttach,
+    attach: crate::hosted::topology_runtime::TopologyHubAttach,
     attached_tree: &mut Option<String>,
 ) -> CliResult<SessionRuntimeBinding> {
     Box::pin(coding_session_runtime_binding_for(
@@ -562,7 +565,9 @@ async fn build_native_successor(
     .await
 }
 
-pub(in crate::agent) const fn native_provider_kind(provider: NativeProvider) -> &'static str {
+pub(in crate::hosted::agent) const fn native_provider_kind(
+    provider: NativeProvider,
+) -> &'static str {
     match provider {
         NativeProvider::Codex => "codex",
         NativeProvider::Xai => "xai",
@@ -571,19 +576,19 @@ pub(in crate::agent) const fn native_provider_kind(provider: NativeProvider) -> 
     }
 }
 
-pub(in crate::agent) async fn coding_session_runtime_binding_for(
+pub(in crate::hosted::agent) async fn coding_session_runtime_binding_for(
     spec: ProductAgentSpec,
     stderr: &mut (dyn Write + Send),
     opening_durable_session: bool,
     fence: SessionToolFence,
-    topology_attach: crate::topology_runtime::TopologyHubAttach,
+    topology_attach: crate::hosted::topology_runtime::TopologyHubAttach,
     attached_tree: &mut Option<String>,
 ) -> CliResult<SessionRuntimeBinding> {
     let topology_spec = spec.clone();
-    crate::capabilities::require(spec.account.as_str())?;
+    crate::hosted::capabilities::require(spec.account.as_str())?;
     if spec.account.vertical().capability().native_provider() != Some(spec.provider) {
         return Err(
-            crate::capabilities::AccountAdmissionError::AccountTargetMismatch {
+            crate::hosted::capabilities::AccountAdmissionError::AccountTargetMismatch {
                 account: spec.account.to_string(),
             }
             .into(),
@@ -632,7 +637,7 @@ pub(in crate::agent) async fn coding_session_runtime_binding_for(
     let product_python = composition_is_py_ptc(composition);
     let product_sdk = composition == CompositionSelection::PySdk;
     if composition == CompositionSelection::NativePtc && !code_mode_candidate {
-        return Err(CliFailure::new(crate::binding::native_ptc_refusal(
+        return Err(CliFailure::new(crate::hosted::binding::native_ptc_refusal(
             provider,
         )));
     }
@@ -699,11 +704,11 @@ pub(in crate::agent) async fn coding_session_runtime_binding_for(
 
     let tool_plan = super::tools::bind_node_tool_plan_async(
         &tool_selection,
-        crate::tool_plan::ToolRoute::native(provider),
+        crate::hosted::tool_plan::ToolRoute::native(provider),
         account.as_str(),
         &workspace_root,
         &state_roots,
-        crate::mcp_binding::McpBinding::for_attach(topology_attach),
+        crate::hosted::mcp_binding::McpBinding::for_attach(topology_attach),
     )
     .await?;
     let product_extensions = if product_sdk {
@@ -771,7 +776,7 @@ pub(in crate::agent) async fn coding_session_runtime_binding_for(
             product_extensions.clone(),
         );
         let extras = configured_extras;
-        crate::agent::reresolve::NativeModelReresolver::for_resolution(
+        crate::hosted::agent::reresolve::NativeModelReresolver::for_resolution(
             provider,
             &resolved,
             Box::new(move |configured| {
@@ -858,10 +863,10 @@ pub(in crate::agent) async fn coding_session_runtime_binding_for(
     )
     // The product compiled the projection below from its own pack list and
     // route catalog, so the product is what admits it at construction.
-    .projection_admission(Arc::new(crate::coding_routes::ProductProjectionAdmission))
+    .projection_admission(Arc::new(crate::hosted::coding_routes::ProductProjectionAdmission))
     .post_compaction_note(Arc::new(plan_restoration_note))
     .compaction_trigger_percent(Some(SpawnParent::Native(topology_spec.clone()).compaction_trigger_policy()))
-    .host_process_options(crate::process_environment::options_on(&physical_root, probe)?)
+    .host_process_options(crate::hosted::process_environment::options_on(&physical_root, probe)?)
     .job_config(state_roots.job_config())
     .job_host(
         state_roots.job_registry().for_agent(
@@ -879,7 +884,7 @@ pub(in crate::agent) async fn coding_session_runtime_binding_for(
     let legacy_tools = frozen.as_ref().and_then(|frozen| frozen.legacy_tool_plan());
     let mut builder = builder
         .tool_policy(session_tool_policy(fence))
-        .request_slots(crate::request_slots::for_account(
+        .request_slots(crate::hosted::request_slots::for_account(
             account.as_str(),
         ));
     if let Some((reresolver, admitted_until)) = model_reresolver {
@@ -908,7 +913,7 @@ pub(in crate::agent) async fn coding_session_runtime_binding_for(
         })?;
         let attachment =
             super::policy::product_sdk_attachment(&descriptor, &host, resolved.configuration())?;
-        builder = crate::agent::build::policy::attach_local_composition(builder, Some(attachment))
+        builder = crate::hosted::agent::build::policy::attach_local_composition(builder, Some(attachment))
             .map_err(|error| {
                 CliFailure::new(format!("Python SDK attachment is invalid: {error}"))
             })?;
@@ -944,7 +949,7 @@ pub(in crate::agent) async fn coding_session_runtime_binding_for(
                 "product JavaScript artifact or evidence is unavailable; no inference was dispatched",
             )
         })?;
-        builder = crate::agent::build::policy::attach_local_composition(builder, Some(attachment)).map_err(
+        builder = crate::hosted::agent::build::policy::attach_local_composition(builder, Some(attachment)).map_err(
             |error| {
                 CliFailure::new(format!(
                     "product JavaScript artifact or evidence is unavailable: {error}; no inference was dispatched"
@@ -979,7 +984,7 @@ pub(in crate::agent) async fn coding_session_runtime_binding_for(
             resolved.configuration(),
             presentation_kind,
         )?;
-        builder = crate::agent::build::policy::attach_local_composition(builder, Some(attachment)).map_err(
+        builder = crate::hosted::agent::build::policy::attach_local_composition(builder, Some(attachment)).map_err(
             |error| {
                 CliFailure::new(format!(
                     "product Python artifact or evidence is unavailable: {error}; no inference was dispatched"
@@ -1123,13 +1128,13 @@ pub(in crate::agent) async fn coding_session_runtime_binding_for(
             .config(config)
             .request_policy(request_policy)
             .tool_result_images(product_extensions.tool_result_images())
-            .image_normalizer(crate::visual_read::normalizer()),
+            .image_normalizer(crate::hosted::visual_read::normalizer()),
     )))
     }, binding_span)
     .await
 }
 
-pub(in crate::agent) fn ensure_workspace_excludes_product_state(
+pub(in crate::hosted::agent) fn ensure_workspace_excludes_product_state(
     workspace: &Path,
     protected: impl IntoIterator<Item = PathBuf>,
 ) -> CliResult<()> {
@@ -1174,11 +1179,11 @@ pub fn coding_session_target_binding(resolved: &ResolvedProvider) -> SessionTarg
 
 /// The skills one native node discovers, in its family's listing.
 fn native_node_skills(
-    state_roots: &crate::agent::ProductStateRoots,
+    state_roots: &crate::hosted::agent::ProductStateRoots,
     workspace_root: &Path,
     provider: NativeProvider,
     product_sdk: bool,
-) -> CliResult<crate::skills::NodeSkills> {
+) -> CliResult<crate::hosted::skills::NodeSkills> {
     use plakous::prompts::skills::SkillsPresentation;
     let presentation = match provider {
         _ if product_sdk => SkillsPresentation::Neutral,
@@ -1194,11 +1199,11 @@ fn native_node_skills(
 /// rebind successor, live otherwise. A new construction queues its one notice
 /// for the host to show.
 fn node_skills(
-    state_roots: &crate::agent::ProductStateRoots,
+    state_roots: &crate::hosted::agent::ProductStateRoots,
     workspace_root: &Path,
     presentation: plakous::prompts::skills::SkillsPresentation,
-) -> CliResult<crate::skills::NodeSkills> {
-    let skills = crate::skills::NodeSkills::discover(
+) -> CliResult<crate::hosted::skills::NodeSkills> {
+    let skills = crate::hosted::skills::NodeSkills::discover(
         state_roots.skills(),
         state_roots.skills_mode(),
         workspace_root,
@@ -1213,10 +1218,10 @@ fn node_skills(
 
 /// The skills listing family of one API target: the pack its route wears.
 fn api_skills_presentation(
-    target: &crate::binding::ApiTarget,
+    target: &crate::hosted::binding::ApiTarget,
     composition: CompositionSelection,
 ) -> plakous::prompts::skills::SkillsPresentation {
-    use crate::binding::{ApiTarget, PlatformProvider};
+    use crate::hosted::binding::{ApiTarget, PlatformProvider};
     use plakous::prompts::skills::SkillsPresentation;
     match target {
         _ if composition == CompositionSelection::PySdk => SkillsPresentation::Neutral,

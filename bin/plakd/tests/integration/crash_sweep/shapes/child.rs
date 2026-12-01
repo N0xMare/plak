@@ -27,9 +27,9 @@ use super::super::super::offline_support::{
 };
 use super::super::{invariants, summary, trace};
 use super::{FOLLOWUP, Lifecycle, Value};
+use plakd::test_hooks::contracts::orchestration::tree::{ContinuationCause, PersistedTree};
+use plakous_host_protocol::topology::NodeStatus;
 use plakous_host_protocol::views::InterruptCauseView;
-use plakous_recursive_subagents::protocol::NodeStatus;
-use plakous_recursive_subagents::tree::{ContinuationCause, PersistedTree};
 use serde_json::json;
 
 /// The root's answer once its child's request is in flight.
@@ -301,7 +301,7 @@ fn result_noticed(fixture: &Fixture) -> bool {
 fn child_ended(fixture: &Fixture) -> bool {
     tree(fixture, &session(fixture)).is_some_and(|tree| {
         tree.rows().attempt("c1").is_some_and(|attempt| {
-            attempt.status != plakous_recursive_subagents::protocol::AttemptStatus::Running
+            attempt.status != plakous_host_protocol::topology::AttemptStatus::Running
         })
     })
 }
@@ -312,7 +312,7 @@ fn child_accepted(fixture: &Fixture) -> bool {
 
 /// Whether the lost owner had already decided to finalize the child's
 /// attempt: its last turn ended, and the next owner only completes that.
-fn finalizing(rows: &plakous_recursive_subagents::tree::ProductAgentTree) -> bool {
+fn finalizing(rows: &plakd::test_hooks::contracts::orchestration::tree::ProductAgentTree) -> bool {
     rows.operations().values().any(|operation| {
         operation.caller_agent_id == "c1"
             && operation.tool_name == "child_finalization"
@@ -321,19 +321,24 @@ fn finalizing(rows: &plakous_recursive_subagents::tree::ProductAgentTree) -> boo
     })
 }
 
-fn child_accepted_rows(rows: &plakous_recursive_subagents::tree::ProductAgentTree) -> bool {
+fn child_accepted_rows(
+    rows: &plakd::test_hooks::contracts::orchestration::tree::ProductAgentTree,
+) -> bool {
     rows.commands().values().any(|command| {
         command.recipient == "c1"
-            && command.fact == Some(plakous_recursive_subagents::tree::CommandFact::Accepted)
+            && command.fact
+                == Some(plakd::test_hooks::contracts::orchestration::tree::CommandFact::Accepted)
     })
 }
 
 fn tree(fixture: &Fixture, session: &str) -> Option<PersistedTree> {
-    match plakous_recursive_subagents_store::SqliteTreeStore::inspect(
+    match plakd::test_hooks::contracts::orchestration::store::SqliteTreeStore::inspect(
         &summary::paths(fixture).subagents_database(),
         session,
     ) {
-        Ok(plakous_recursive_subagents_store::TreeInspection::Tree(tree)) => Some(*tree),
+        Ok(plakd::test_hooks::contracts::orchestration::store::TreeInspection::Tree(tree)) => {
+            Some(*tree)
+        }
         _ => None,
     }
 }
@@ -368,7 +373,7 @@ fn before(fixture: &Fixture, session: &str) -> Before {
         };
     }
     let open = rows.attempt("c1").is_some_and(|attempt| {
-        attempt.status == plakous_recursive_subagents::protocol::AttemptStatus::Running
+        attempt.status == plakous_host_protocol::topology::AttemptStatus::Running
             && attempt.output_json.is_none()
     }) && !rows.attempt_turns_spent("c1")
         && !finalizing(rows);
@@ -428,10 +433,11 @@ pub(super) fn assert_owner_lost_live(
     let tree = tree(fixture, &session).expect("the pilot persists its tree");
     assert_ne!(
         tree.rows().attempt("c1").map(|attempt| attempt.status),
-        Some(plakous_recursive_subagents::protocol::AttemptStatus::Running),
+        Some(plakous_host_protocol::topology::AttemptStatus::Running),
         "the child finished before the quit"
     );
-    let view = plakous_recursive_subagents::tree::view::project_tree_view(tree.rows());
+    let view =
+        plakd::test_hooks::contracts::orchestration::tree::view::project_tree_view(tree.rows());
     let child = view
         .nodes
         .iter()
@@ -477,9 +483,9 @@ fn resumed(fixture: &Fixture, session: &str) -> usize {
             .filter(|command| {
                 command.recipient == "c1"
                     && command.command_id.starts_with(
-                        plakous_recursive_subagents::tree::ProductAgentTree::LOSS_RESUME_COMMAND_PREFIX,
+                        plakd::test_hooks::contracts::orchestration::tree::ProductAgentTree::LOSS_RESUME_COMMAND_PREFIX,
                     )
-                    && command.fact == Some(plakous_recursive_subagents::tree::CommandFact::Accepted)
+                    && command.fact == Some(plakd::test_hooks::contracts::orchestration::tree::CommandFact::Accepted)
             })
             .count()
     })

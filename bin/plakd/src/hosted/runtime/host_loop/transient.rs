@@ -1,9 +1,9 @@
 //! Root transient continuation owns no turn while waiting.
 
 use super::{CliFailure, CliResult, HostStep, InterruptWatch, RootActor};
-use crate::driver::transient::{self, ResumeGate, ResumeOwner, ResumePlan};
-use crate::runtime::TransientFailure;
-use crate::sessions::{NoticeScope, TranscriptRow};
+use crate::hosted::driver::transient::{self, ResumeGate, ResumeOwner, ResumePlan};
+use crate::hosted::runtime::TransientFailure;
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
 use plakous::model::{CancellationToken, ReachabilityProbe};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,12 +13,12 @@ pub(super) struct PendingResume {
     plan: ResumePlan,
     ready: Arc<AtomicBool>,
     cancellation: CancellationToken,
-    task: crate::TaskHandle<()>,
+    task: crate::hosted::TaskHandle<()>,
 }
 
 impl PendingResume {
     pub(super) fn spawn(
-        tasks: &crate::TaskSet,
+        tasks: &crate::hosted::TaskSet,
         session_id: String,
         plan: ResumePlan,
         probe: Option<ReachabilityProbe>,
@@ -176,12 +176,12 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
             &text,
             None,
             command.as_str(),
-            crate::driver::ledger::CommandKind::Resume,
+            crate::hosted::driver::ledger::CommandKind::Resume,
         )
         .await
         .map_err(CliFailure::from)
         .inspect_err(|error| {
-            if error.store_refusal() == Some(crate::error::StoreRefusal::StorageFull) {
+            if error.store_refusal() == Some(crate::hosted::error::StoreRefusal::StorageFull) {
                 self.cancel_transient_resume();
             }
         })?;

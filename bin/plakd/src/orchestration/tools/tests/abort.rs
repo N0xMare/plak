@@ -2,8 +2,8 @@
 //! seal it started still records its candidate (spec 03 section 16).
 
 use super::*;
-use crate::hub::ProductTopologyRuntime;
-use plakous_workspace::occupancy_vcs::fake::{FakeOp, FakeVcs};
+use crate::orchestration::hub::ProductTopologyRuntime;
+use crate::workspace::occupancy_vcs::fake::{FakeOp, FakeVcs};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -296,7 +296,7 @@ impl YieldVcs {
 
 mod yield_vcs {
     use super::YieldVcs;
-    use plakous_workspace::occupancy_vcs::{
+    use crate::workspace::occupancy_vcs::{
         AdoptFailure, AdoptLanding, AdoptRequest, MintRequest, MintedCopy, ParentBehindCache,
         RefreshApplied, RefreshPlan, RefreshPreparation, RefreshRequest, VcsError, VcsFuture,
         VcsOps, VcsSnapshot,

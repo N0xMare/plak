@@ -14,12 +14,12 @@
 //! the mark an attach or a hold is refused and finds the session released,
 //! and its host opens it again.
 //!
-//! [`AttachmentCount::begin_release`]: crate::host_service::AttachmentCount::begin_release
+//! [`AttachmentCount::begin_release`]: crate::hosted::host_service::AttachmentCount::begin_release
 
 use std::time::Instant;
 
 use super::{HostStep, RootActor};
-use crate::host_service::CountSeen;
+use crate::hosted::host_service::CountSeen;
 
 impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
     /// The attachment count's word, read before a receive whose timeout

@@ -10,20 +10,20 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
-use plakous::agent::{AgentErrorKind, CommandId, TurnUsage};
-use plakous::model::{CallId, EntryId, FinishReason, HistorySegmentKind, TurnId, TurnOrigin};
-use plakous::sessions::feed::{FeedCommandKind, FeedFact, FeedHeader, FeedRecord, FeedTurnOutcome};
-use plakous_recursive_subagents::protocol::{
-    AttemptScopedRequest, NodeStatus, SendAgentMessageRequest, SpawnAgentRequest, SpawnWorkspace,
-    SubmitResultRequest, Tier, WorkspaceIdRequest, WriterMode,
-};
-use plakous_recursive_subagents::tools::TreeDriver;
-use plakous_recursive_subagents::tree::{
+use plakd::test_hooks::contracts::orchestration::store::{SqliteTreeStore, TreeInspection, rows};
+use plakd::test_hooks::contracts::orchestration::tools::TreeDriver;
+use plakd::test_hooks::contracts::orchestration::tree::{
     AgentCommand, AgentCommandKind, ChildFinalizationDecision, CustodyClaim, CustodyHost,
     FailureRead, FakeOp, FakeVcs, HostInstance, PersistedTree, ProductAgentTree, Revision,
     TreeCustody, TreeFeedReads, TreeStore, TreeStoreError,
 };
-use plakous_recursive_subagents_store::{SqliteTreeStore, TreeInspection, rows};
+use plakous::agent::{AgentErrorKind, CommandId, TurnUsage};
+use plakous::model::{CallId, EntryId, FinishReason, HistorySegmentKind, TurnId, TurnOrigin};
+use plakous::sessions::feed::{FeedCommandKind, FeedFact, FeedHeader, FeedRecord, FeedTurnOutcome};
+use plakous_host_protocol::topology::{
+    AttemptScopedRequest, NodeStatus, SendAgentMessageRequest, SpawnAgentRequest, SpawnWorkspace,
+    SubmitResultRequest, Tier, WorkspaceIdRequest, WriterMode,
+};
 use serde_json::{Value, json};
 use sha2::Digest;
 
@@ -523,8 +523,7 @@ async fn scenario(root: &Path) -> (Vec<Frame>, Arc<FakeVcs>) {
                 .messages()
                 .values()
                 .filter(|mail| mail.from == agent
-                    && mail.purpose
-                        == plakous_recursive_subagents::protocol::MessagePurpose::Result)
+                    && mail.purpose == plakous_host_protocol::topology::MessagePurpose::Result)
                 .count(),
             1,
             "{agent} must publish exactly one result"
@@ -618,7 +617,7 @@ fn snapshot(tree: &ProductAgentTree) -> Value {
 struct Fault<'a> {
     source_id: String,
     workspace_id: Option<&'a str>,
-    attempt_id: Option<&'a plakous_recursive_subagents::protocol::AttemptId>,
+    attempt_id: Option<&'a plakous_host_protocol::topology::AttemptId>,
     reason: &'a str,
 }
 
@@ -650,8 +649,7 @@ fn faulted_external_records(tree: &ProductAgentTree, expected: &mut Value) {
     {
         for node in tree.nodes().values().filter(|node| {
             node.workspace_id == workspace.workspace_id
-                || workspace.status
-                    == plakous_recursive_subagents::protocol::WorkspaceStatus::Adopting
+                || workspace.status == plakous_host_protocol::topology::WorkspaceStatus::Adopting
                     && node.agent_id
                         == *workspace
                             .adopter_agent_id
@@ -659,7 +657,7 @@ fn faulted_external_records(tree: &ProductAgentTree, expected: &mut Value) {
                             .unwrap_or(&workspace.owner_agent_id)
         }) {
             faults.push((node, Fault { source_id: format!("workspace:{}", workspace.workspace_id), workspace_id: Some(&workspace.workspace_id),
-                attempt_id: node.attempt_id.as_ref(), reason: if node.agent_id == "root" && workspace.status == plakous_recursive_subagents::protocol::WorkspaceStatus::Adopting {
+                attempt_id: node.attempt_id.as_ref(), reason: if node.agent_id == "root" && workspace.status == plakous_host_protocol::topology::WorkspaceStatus::Adopting {
                     "an adopt into this checkout was in flight when the process ended; inspect it before relying on its contents"
                 } else { reason } }, 0));
         }
@@ -706,7 +704,7 @@ fn faulted_external_records(tree: &ProductAgentTree, expected: &mut Value) {
             &node.agent_id,
             &canonical,
             session,
-            plakous_recursive_subagents::tree::FoldAnchor { seq: anchor, order },
+            plakd::test_hooks::contracts::orchestration::tree::FoldAnchor { seq: anchor, order },
         );
         order += 1;
     }
@@ -725,7 +723,7 @@ fn append_fault_record(
     agent_id: &str,
     canonical: &str,
     session: Option<String>,
-    anchor: plakous_recursive_subagents::tree::FoldAnchor,
+    anchor: plakd::test_hooks::contracts::orchestration::tree::FoldAnchor,
 ) {
     let order = anchor.order;
     let mut digest = String::with_capacity(64);
@@ -1157,7 +1155,7 @@ async fn two_phase_scenario(root: &Path) -> Vec<Frame> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn indexed_finalize_and_submitted_cancel_intent_consequence_cuts() {
-    use plakous_recursive_subagents::protocol::AttemptStatus;
+    use plakous_host_protocol::topology::AttemptStatus;
     use std::os::unix::process::ExitStatusExt;
     let root = tempfile::tempdir().unwrap();
     let frames = two_phase_scenario(root.path()).await;
@@ -1224,9 +1222,11 @@ async fn indexed_finalize_and_submitted_cancel_intent_consequence_cuts() {
             "cut {ordinal}: duplicate seal ticket"
         );
         reopened.acknowledge_revision(store.save(&reopened, &matrix_claim()).unwrap());
-        let _ = reopened.complete(plakous_recursive_subagents::tree::block_on_for_test(
-            effects.run(&*vcs),
-        ));
+        let _ = reopened.complete(
+            plakd::test_hooks::contracts::orchestration::tree::block_on_for_test(
+                effects.run(&*vcs),
+            ),
+        );
         reopened.acknowledge_revision(store.save(&reopened, &matrix_claim()).unwrap());
         let mut again = ProductAgentTree::reopen(store.load(TREE).unwrap().unwrap());
         for (child, feed) in frame.feeds.iter().enumerate() {
@@ -1292,7 +1292,7 @@ async fn indexed_finalize_and_submitted_cancel_intent_consequence_cuts() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn transient_resume_decision_commit_cuts_are_conservative_then_replayable() {
-    use plakous_recursive_subagents::protocol::AttemptStatus;
+    use plakous_host_protocol::topology::AttemptStatus;
     use std::os::unix::process::ExitStatusExt;
     let root = tempfile::tempdir().unwrap();
     let vcs = Arc::new(FakeVcs::new());

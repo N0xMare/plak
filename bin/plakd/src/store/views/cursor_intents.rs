@@ -1,8 +1,8 @@
 //! Host intents written at the session's applied projector cursor: the
 //! turn-free controls and the root's loss intents.
 
-use plakous_hosted::session_store::RecordStoreError;
-use plakous_hosted::sessions::projector::{HostPauseCause, RootLossIntent};
+use crate::hosted::session_store::RecordStoreError;
+use crate::hosted::sessions::projector::{HostPauseCause, RootLossIntent};
 use rusqlite::{Transaction, TransactionBehavior};
 
 use super::super::{ProductStore, write_error};

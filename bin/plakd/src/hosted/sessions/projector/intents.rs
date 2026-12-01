@@ -9,7 +9,7 @@ use plakous::sessions::SessionLocator;
 use serde::{Deserialize, Serialize};
 
 use super::views::{Lane, RowKey};
-use crate::sessions::{ProductCompactReason, SessionWorkflowKind, TranscriptRow};
+use crate::hosted::sessions::{ProductCompactReason, SessionWorkflowKind, TranscriptRow};
 
 /// Which command a submission carries.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -78,7 +78,7 @@ impl Submission {
     /// Binds every immutable field, including the host's send time.
     #[must_use]
     pub fn binding_digest(&self, session_id: &str) -> String {
-        crate::sessions::digest_parts(&[
+        crate::hosted::sessions::digest_parts(&[
             session_id,
             &self.command_id,
             self.kind.as_str(),
@@ -109,7 +109,7 @@ impl WorkflowRequest {
     /// The successor's stable product identity, derived from this intent.
     #[must_use]
     pub fn successor_product_id(&self) -> String {
-        let digest = crate::sessions::digest_parts(&["plak:successor", &self.operation_id]);
+        let digest = crate::hosted::sessions::digest_parts(&["plak:successor", &self.operation_id]);
         format!(
             "{}-{}-{}-{}-{}",
             &digest[..8],
@@ -123,8 +123,8 @@ impl WorkflowRequest {
     /// The permanent content binding retained after a request is withdrawn.
     #[must_use]
     pub fn binding_digest(&self, session_id: &str) -> String {
-        let (reason, selection) = crate::sessions::encode_workflow_kind(&self.kind);
-        crate::sessions::digest_parts(&[
+        let (reason, selection) = crate::hosted::sessions::encode_workflow_kind(&self.kind);
+        crate::hosted::sessions::digest_parts(&[
             session_id,
             &self.source_locator.to_string(),
             "",
@@ -258,7 +258,7 @@ impl HostPauseCause {
         match self {
             Self::UnrecordedRefusal { reason } => reason
                 .strip_prefix(Self::ROOT_PREPARATION_REFUSAL)
-                .filter(|command| crate::runtime::is_root_loss_command(command)),
+                .filter(|command| crate::hosted::runtime::is_root_loss_command(command)),
             Self::WakePreflightFailed { .. } => None,
         }
     }

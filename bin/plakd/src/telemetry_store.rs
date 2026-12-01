@@ -13,6 +13,7 @@ use plakous::model::Timestamp;
 use rusqlite::{Connection, OpenFlags, params};
 
 use crate::home::paths::PlakPaths;
+use crate::hosted::product_observation::{ChildKind, ProductObservation};
 use crate::observation_projection::labels::{
     cost_fields_from_usage, id_text, row_duration_ns as duration_ns,
     row_timestamp_ns as timestamp_ns,
@@ -25,7 +26,6 @@ use crate::observation_projection::labels::{
     durability_attempt_kind_text, durability_attempt_outcome_text,
 };
 use crate::observation_projection::project;
-use plakous_hosted::product_observation::{ChildKind, ProductObservation};
 
 pub(crate) const TELEMETRY_SCHEMA_VERSION: i64 = 22;
 
@@ -487,7 +487,7 @@ pub enum TelemetryItem {
 pub(crate) fn emit_projected_turn_usages(
     paths: &PlakPaths,
     record: Option<&recorded_usage::TurnAttribution>,
-    terminals: &[plakous_hosted::sessions::projector::ProjectedTurnUsage],
+    terminals: &[crate::hosted::sessions::projector::ProjectedTurnUsage],
 ) {
     let observations: Vec<_> = terminals
         .iter()

@@ -33,17 +33,21 @@ fn converged_memory_views_are_byte_identical_after_replaying_every_feed_page() {
                 else {
                     panic!("fixture feed was pruned")
                 };
-                let replayed =
-                    crate::sessions::projector::run(&sessions, views.clone(), &intents, &records)
-                        .await
-                        .unwrap();
+                let replayed = crate::hosted::sessions::projector::run(
+                    &sessions,
+                    views.clone(),
+                    &intents,
+                    &records,
+                )
+                .await
+                .unwrap();
                 assert_eq!(replayed.views, views);
                 assert_eq!(replayed.views.cursor, views.cursor);
                 assert_eq!(format!("{:?}", replayed.views).into_bytes(), before);
                 assert!(replayed.writes.is_empty());
                 assert_eq!(
                     replayed.writes.successors,
-                    [] as [crate::sessions::projector::Successor; 0]
+                    [] as [crate::hosted::sessions::projector::Successor; 0]
                 );
                 let applied = records
                     .last()

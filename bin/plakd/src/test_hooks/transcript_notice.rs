@@ -1,4 +1,4 @@
-use plakous_hosted::sessions::TranscriptRow;
+use crate::hosted::sessions::TranscriptRow;
 use plakous_offline_crash_harness::commit_trace;
 
 pub(crate) fn notice_trace_label(row: &TranscriptRow) -> Option<&'static str> {

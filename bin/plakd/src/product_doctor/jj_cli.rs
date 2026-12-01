@@ -41,12 +41,12 @@ pub(crate) fn probe_with_timeout(
             cwd,
         );
     };
-    let range = plakous_hosted::JJ_CLI_SUPPORTED;
+    let range = crate::hosted::JJ_CLI_SUPPORTED;
     let detail = format!(
         "{major}.{minor}.{patch_version} (supported 0.{}-0.{}, library {})",
         range.start(),
         range.end(),
-        plakous_hosted::built_jj_library_version().unwrap_or("not built")
+        crate::hosted::built_jj_library_version().unwrap_or("not built")
     );
     if major == 0 && range.contains(&minor) {
         row(Severity::Ok, "available", detail, None, cwd)
@@ -87,7 +87,7 @@ fn row(
     remedy: Option<&str>,
     cwd: &Path,
 ) -> DoctorCheck {
-    if plakous_hosted::built_jj_library_version().is_none() && !detail.contains("library not built")
+    if crate::hosted::built_jj_library_version().is_none() && !detail.contains("library not built")
     {
         detail.push_str("; library not built");
     }

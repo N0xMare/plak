@@ -1,8 +1,8 @@
 use super::{Arc, ProductPlatformCredentials};
-use plakous_hosted::CliResult;
+use crate::hosted::CliResult;
 struct AnthropicSource {
     product: ProductPlatformCredentials,
-    account: plakous_hosted::account::AccountRef,
+    account: crate::hosted::account::AccountRef,
 }
 
 impl plakous::api_key::ApiKeySource<plakous::anthropic::AnthropicApiKeyRequest>
@@ -55,16 +55,16 @@ impl plakous::api_key::ApiKeySource<plakous::anthropic::AnthropicApiKeyRequest>
         Ok(key)
     }
 }
-impl plakous_hosted::platform::AnthropicCredentials for ProductPlatformCredentials {
+impl crate::hosted::platform::AnthropicCredentials for ProductPlatformCredentials {
     fn custody(&self) -> plakous::custody::Custody {
         self.route_custody()
     }
 
     fn anthropic(
         &self,
-        account: &plakous_hosted::account::AccountRef,
+        account: &crate::hosted::account::AccountRef,
     ) -> CliResult<Arc<plakous::anthropic::AnthropicKeySource>> {
-        self.require_account(account, plakous_hosted::account::Vertical::Anthropic)?;
+        self.require_account(account, crate::hosted::account::Vertical::Anthropic)?;
         if let Some(gateway) = self.gateway() {
             return Ok(Arc::new(
                 gateway
@@ -75,7 +75,7 @@ impl plakous_hosted::platform::AnthropicCredentials for ProductPlatformCredentia
                         None,
                         (),
                     )
-                    .map_err(|error| plakous_hosted::CliFailure::new(error.to_string()))?,
+                    .map_err(|error| crate::hosted::CliFailure::new(error.to_string()))?,
             ));
         }
         Ok(Arc::new(AnthropicSource {

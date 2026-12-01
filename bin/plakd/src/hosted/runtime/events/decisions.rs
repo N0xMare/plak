@@ -1,12 +1,12 @@
 //! Effect decisions and approval intents.
 
 use super::{EventApplier, timestamp_ms};
-use crate::runtime::logging::log_event;
-use crate::runtime::turn::{flush_assistant_delta, take_pending_approval};
-use crate::runtime::{APPROVAL_REFUSED_NOTE, PendingApproval, Sender, TurnProjection};
-use crate::session_log::{SessionEvent, redact_text_preview};
-use crate::sessions::{NoticeScope, TranscriptRow};
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::runtime::logging::log_event;
+use crate::hosted::runtime::turn::{flush_assistant_delta, take_pending_approval};
+use crate::hosted::runtime::{APPROVAL_REFUSED_NOTE, PendingApproval, Sender, TurnProjection};
+use crate::hosted::session_log::{SessionEvent, redact_text_preview};
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
+use crate::hosted::surface_protocol::ContentEvent;
 use plakous::agent::{AgentEventKind, EffectDecisionResolution, TurnControl};
 
 /// Maps one typed approval intent back onto the runtime decision handle.
@@ -16,7 +16,7 @@ use plakous::agent::{AgentEventKind, EffectDecisionResolution, TurnControl};
 /// audit id are held here, and an unknown or already-submitted handle is
 /// refused without contacting the runtime at all.
 /// Returns true only after the runtime accepted the durable decision.
-pub(in crate::runtime) async fn resolve_approval_intent<
+pub(in crate::hosted::runtime) async fn resolve_approval_intent<
     P: plakous_host_protocol::ProtocolExtension,
 >(
     control: &TurnControl,
@@ -47,14 +47,14 @@ pub(in crate::runtime) async fn resolve_approval_intent<
 }
 
 /// Why the runtime did not take an operator decision.
-pub(in crate::runtime) struct DecisionRefusal {
-    pub(in crate::runtime) message: String,
+pub(in crate::hosted::runtime) struct DecisionRefusal {
+    pub(in crate::hosted::runtime) message: String,
     /// The runtime still waits on the decision, so its handle stays offered.
-    pub(in crate::runtime) retained: bool,
+    pub(in crate::hosted::runtime) retained: bool,
 }
 
 /// Hands one operator decision to the runtime that waits on it.
-pub(in crate::runtime) async fn submit_decision(
+pub(in crate::hosted::runtime) async fn submit_decision(
     control: &TurnControl,
     decision: &plakous::agent::EffectDecisionRef,
     approval_id: &str,
@@ -94,18 +94,18 @@ pub(in crate::runtime) async fn submit_decision(
 
 /// Routes a decision the root does not hold to the live child of `tree_id`
 /// that does. `None` when no live child holds it.
-pub(in crate::runtime) async fn decide_on_child(
+pub(in crate::hosted::runtime) async fn decide_on_child(
     tree_id: &str,
     approval_id: &str,
     choice: plakous_host_protocol::ApprovalChoice,
 ) -> Option<Result<(), String>> {
-    let runtime = crate::topology_runtime::lookup(tree_id)?;
+    let runtime = crate::hosted::topology_runtime::lookup(tree_id)?;
     let allow = matches!(choice, plakous_host_protocol::ApprovalChoice::Allow);
-    crate::topology_runtime::decide_live(&runtime.live, approval_id, allow).await
+    crate::hosted::topology_runtime::decide_live(&runtime.live, approval_id, allow).await
 }
 
 /// The label an approval's resolution row carries.
-pub(in crate::runtime) const fn resolution_label(
+pub(in crate::hosted::runtime) const fn resolution_label(
     resolution: EffectDecisionResolution,
 ) -> &'static str {
     match resolution {

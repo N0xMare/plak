@@ -5,13 +5,13 @@
     reason = "deterministic real-VCS commit-cut fixtures"
 )]
 
-use plakous_recursive_subagents::{
+use plakd::test_hooks::contracts::orchestration::store::SqliteTreeStore;
+use plakd::test_hooks::contracts::orchestration::{
     protocol::{AdoptCandidateRequest, SpawnAgentRequest, Tier, WorkspaceStatus, WriterMode},
     tools::TreeDriver,
     tree::{Effects, ProductAgentTree, TreeStore},
 };
-use plakous_recursive_subagents_store::SqliteTreeStore;
-use plakous_workspace::{
+use plakd::test_hooks::contracts::workspace::{
     git_redirect_fence,
     occupancy_vcs::{SystemVcs, copy_base_ref, digest_text},
     vcs_fixtures::{git_repo, jj_available, jj_repo},
@@ -105,8 +105,10 @@ async fn adoption_cut(jj: bool, cut: Cut) {
     assert!(effects.is_empty());
     let old_base = row_base(&tree, &child.workspace.id);
     if cut != Cut::BeforeLanding {
-        let landing =
-            plakous_recursive_subagents::tree::block_on_for_test(ticket.land(&SystemVcs)).unwrap();
+        let landing = plakd::test_hooks::contracts::orchestration::tree::block_on_for_test(
+            ticket.land(&SystemVcs),
+        )
+        .unwrap();
         assert_ne!(read_base(repo.path(), jj, &child.agent_id), old_base);
         if jj {
             assert!(git_redirect_fence::install_for_copy(&path, Some(&old_base)).is_err());
@@ -175,7 +177,7 @@ fn assert_reopened_status(store: &SqliteTreeStore, workspace: &str, cut: Cut) {
 async fn assert_retry_lands(
     driver: &TreeDriver,
     launch: &Path,
-    child: &plakous_recursive_subagents::tree::SpawnAgentOutput,
+    child: &plakd::test_hooks::contracts::orchestration::tree::SpawnAgentOutput,
     request: &AdoptCandidateRequest,
     expected: &str,
 ) {

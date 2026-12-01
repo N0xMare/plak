@@ -37,7 +37,7 @@ use std::sync::Mutex;
 use plakous::model::ToolCallerLineage;
 use serde_json::{Map, Value};
 
-use crate::epoch::OrchestrationSnapshot;
+use crate::orchestration::epoch::OrchestrationSnapshot;
 
 /// Default `[orchestration] max_agents_per_cell`.
 pub const DEFAULT_MAX_AGENTS_PER_CELL: u16 = 8;

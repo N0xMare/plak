@@ -11,14 +11,14 @@ use std::time::{Duration, Instant};
 
 use plakous_host_protocol::wire::NodeAddress;
 
-use crate::host_service::{AttachmentCount, HostService};
-use crate::runtime::recover_tests::{scripted_host_with, turn_completed, wait_for};
-use crate::runtime::test_kit::TestExtension;
-use crate::runtime::test_support::send_attached_action;
-use crate::runtime::{IdleRelease, spawn_host_worker};
+use crate::hosted::host_service::{AttachmentCount, HostService};
+use crate::hosted::runtime::recover_tests::{scripted_host_with, turn_completed, wait_for};
+use crate::hosted::runtime::test_kit::TestExtension;
+use crate::hosted::runtime::test_support::send_attached_action;
+use crate::hosted::runtime::{IdleRelease, spawn_host_worker};
 
-type HostEvent = crate::surface_protocol::HostEvent<TestExtension>;
-type UserAction = crate::surface_protocol::UserAction<TestExtension>;
+type HostEvent = crate::hosted::surface_protocol::HostEvent<TestExtension>;
+type UserAction = crate::hosted::surface_protocol::UserAction<TestExtension>;
 
 fn answered_once() -> Arc<plakous_offline_crash_harness::script::ScriptPlan> {
     Arc::new(
@@ -30,7 +30,7 @@ fn answered_once() -> Arc<plakous_offline_crash_harness::script::ScriptPlan> {
     )
 }
 
-fn ended(worker: &crate::runtime::HostWorkerHandle, within: Duration) -> bool {
+fn ended(worker: &crate::hosted::runtime::HostWorkerHandle, within: Duration) -> bool {
     let deadline = Instant::now() + within;
     while Instant::now() < deadline {
         if worker.is_finished() {
@@ -61,7 +61,7 @@ fn an_idle_session_releases_once_its_last_attachment_detaches() {
     let service =
         HostService::new(actions.clone(), node.clone(), 64).with_attachment_count(&attachments);
     let attachment = service
-        .attach(&node, crate::host_service::wire::Face::Local)
+        .attach(&node, crate::hosted::host_service::wire::Face::Local)
         .unwrap();
     assert_eq!(attachments.get(), 1);
     let mut seen = Vec::new();
@@ -104,7 +104,7 @@ fn a_release_now_ends_a_settled_session_before_its_idle_release() {
     let service =
         HostService::new(actions.clone(), node.clone(), 64).with_attachment_count(&attachments);
     let attachment = service
-        .attach(&node, crate::host_service::wire::Face::Local)
+        .attach(&node, crate::hosted::host_service::wire::Face::Local)
         .unwrap();
     let mut seen = Vec::new();
     send_attached_action(&actions, UserAction::Prompt("hello".into()));
@@ -176,11 +176,11 @@ fn an_embedded_session_is_never_released_for_being_idle() {
 /// wake for exactly that session.
 #[test]
 fn a_slot_wakes_a_released_session_by_its_id() {
-    use crate::host_service::wire::{OpenedSession, SessionSlot};
+    use crate::hosted::host_service::wire::{OpenedSession, SessionSlot};
     let root = tempfile::tempdir().unwrap();
     let open = {
         let root = root.path().to_path_buf();
-        move |name: &str| -> crate::CliResult<OpenedSession<TestExtension>> {
+        move |name: &str| -> crate::hosted::CliResult<OpenedSession<TestExtension>> {
             std::fs::create_dir_all(root.join(name)).unwrap();
             let (mut config, _) = scripted_host_with(&root.join(name), answered_once());
             let attachments = AttachmentCount::default();
@@ -235,7 +235,7 @@ fn a_slot_wakes_a_released_session_by_its_id() {
 fn slot_session(
     root: &std::path::Path,
     name: &str,
-) -> crate::CliResult<crate::host_service::wire::OpenedSession<TestExtension>> {
+) -> crate::hosted::CliResult<crate::hosted::host_service::wire::OpenedSession<TestExtension>> {
     std::fs::create_dir_all(root.join(name)).unwrap();
     let (mut config, _) = scripted_host_with(&root.join(name), answered_once());
     let attachments = AttachmentCount::default();
@@ -249,7 +249,7 @@ fn slot_session(
         agent_id: session_id.clone(),
     };
     let (actions, events, worker) = spawn_host_worker(config)?;
-    Ok(crate::host_service::wire::OpenedSession {
+    Ok(crate::hosted::host_service::wire::OpenedSession {
         runner_pending: None,
         root: node,
         session_id,
@@ -278,7 +278,10 @@ fn a_release_begins_only_with_nothing_held_and_then_takes_nothing() {
     );
     drop(hold);
     let attachment = service
-        .attach(&opened.root, crate::host_service::wire::Face::Remote)
+        .attach(
+            &opened.root,
+            crate::hosted::host_service::wire::Face::Remote,
+        )
         .unwrap();
     assert!(
         !count.begin_release(count.seen()),
@@ -293,7 +296,10 @@ fn a_release_begins_only_with_nothing_held_and_then_takes_nothing() {
     );
     assert!(count.begin_release(count.seen()));
     assert_eq!(
-        service.attach(&opened.root, crate::host_service::wire::Face::Remote),
+        service.attach(
+            &opened.root,
+            crate::hosted::host_service::wire::Face::Remote
+        ),
         Err(plakous_host_protocol::wire::RequestRefusal::NodeRetiring)
     );
     assert!(count.hold().is_none());
@@ -307,7 +313,7 @@ fn a_release_begins_only_with_nothing_held_and_then_takes_nothing() {
 /// opens the session again by its id and hands the trigger that one.
 #[test]
 fn a_trigger_during_a_release_gets_the_reopened_session() {
-    use crate::host_service::wire::SessionSlot;
+    use crate::hosted::host_service::wire::SessionSlot;
     let root = tempfile::tempdir().unwrap();
     let opened = slot_session(root.path(), "first").unwrap();
     let first = opened.session_id.clone();
@@ -387,7 +393,7 @@ fn a_running_background_process_keeps_the_session_until_it_ends() {
     worker.join().unwrap().unwrap();
 }
 
-type Mailbox = crate::surface_protocol::UserActionSender<TestExtension>;
+type Mailbox = crate::hosted::surface_protocol::UserActionSender<TestExtension>;
 
 /// A session whose actor releases it at its first decision once idle, with
 /// the hooks `arm` sets run around that decision's mark: its count,
@@ -399,8 +405,8 @@ fn released_at_once(
 ) -> (
     AttachmentCount,
     Mailbox,
-    crate::surface_protocol::HostEventReceiver<TestExtension>,
-    crate::runtime::HostWorkerHandle,
+    crate::hosted::surface_protocol::HostEventReceiver<TestExtension>,
+    crate::hosted::runtime::HostWorkerHandle,
 ) {
     let (mut config, _) = scripted_host_with(root, answered_once());
     let attachments = AttachmentCount::default();
@@ -439,7 +445,10 @@ fn an_intent_from_a_connection_gone_before_the_mark_still_runs() {
                     let service = HostService::new(actions.clone(), idle_node(), 64)
                         .with_attachment_count(&count);
                     let attachment = service
-                        .attach(&idle_node(), crate::host_service::wire::Face::Remote)
+                        .attach(
+                            &idle_node(),
+                            crate::hosted::host_service::wire::Face::Remote,
+                        )
                         .unwrap();
                     send_attached_action(&actions, UserAction::Prompt("hello".into()));
                     service.detach(attachment).unwrap();
@@ -483,7 +492,10 @@ fn an_attach_before_the_actors_mark_keeps_the_session() {
                     let service = HostService::new(handed.recv().unwrap(), idle_node(), 64)
                         .with_attachment_count(&count);
                     let attachment = service
-                        .attach(&idle_node(), crate::host_service::wire::Face::Remote)
+                        .attach(
+                            &idle_node(),
+                            crate::hosted::host_service::wire::Face::Remote,
+                        )
                         .unwrap();
                     *held.lock().unwrap() = Some((service, attachment));
                 },
@@ -529,8 +541,10 @@ fn an_attach_after_the_actors_mark_is_refused_and_the_session_releases() {
                 move |was_marked| {
                     let service = HostService::new(handed.recv().unwrap(), idle_node(), 64)
                         .with_attachment_count(&count);
-                    let attach =
-                        service.attach(&idle_node(), crate::host_service::wire::Face::Remote);
+                    let attach = service.attach(
+                        &idle_node(),
+                        crate::hosted::host_service::wire::Face::Remote,
+                    );
                     let _ = answered.send((was_marked, attach.err(), count.hold().is_none()));
                 },
             );
@@ -561,7 +575,7 @@ fn an_attach_after_the_actors_mark_is_refused_and_the_session_releases() {
 /// trigger opens the session again.
 #[test]
 fn a_release_that_does_not_join_in_time_leaves_no_second_session() {
-    use crate::host_service::wire::{OpenedSession, SessionSlot};
+    use crate::hosted::host_service::wire::{OpenedSession, SessionSlot};
     let root = tempfile::tempdir().unwrap();
     let workspace = root.path().join("slow");
     std::fs::create_dir_all(&workspace).unwrap();
@@ -651,10 +665,13 @@ fn a_release_that_does_not_join_in_time_leaves_no_second_session() {
 /// host's slot does after a release, released once idle for `after`.
 pub(super) fn reopener(
     workspace: std::path::PathBuf,
-    store: Arc<dyn crate::session_store::SessionRecordStore>,
-    state_roots: crate::agent::ProductStateRoots,
+    store: Arc<dyn crate::hosted::session_store::SessionRecordStore>,
+    state_roots: crate::hosted::agent::ProductStateRoots,
     after: Duration,
-) -> impl Fn(&str) -> crate::CliResult<crate::host_service::wire::OpenedSession<TestExtension>>
+) -> impl Fn(
+    &str,
+)
+    -> crate::hosted::CliResult<crate::hosted::host_service::wire::OpenedSession<TestExtension>>
 + Send
 + Sync
 + 'static {
@@ -662,7 +679,9 @@ pub(super) fn reopener(
         let (mut config, _) = scripted_host_with(&workspace, answered_once());
         config.state_roots = state_roots.clone();
         config.store = Arc::clone(&store);
-        config.session = store.load(id).map_err(crate::error::CliFailure::new)?;
+        config.session = store
+            .load(id)
+            .map_err(crate::hosted::error::CliFailure::new)?;
         let attachments = AttachmentCount::default();
         config.idle_release = Some(IdleRelease {
             after,
@@ -673,7 +692,7 @@ pub(super) fn reopener(
             agent_id: id.to_owned(),
         };
         let (actions, events, worker) = spawn_host_worker(config)?;
-        Ok(crate::host_service::wire::OpenedSession {
+        Ok(crate::hosted::host_service::wire::OpenedSession {
             runner_pending: None,
             root,
             session_id: id.to_owned(),

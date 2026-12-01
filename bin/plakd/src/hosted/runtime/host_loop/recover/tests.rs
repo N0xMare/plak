@@ -1,8 +1,8 @@
 use super::*;
-use crate::runtime::recover_tests::{script, scripted_host_with};
-use crate::runtime::test_kit::TestExtension;
-use crate::sessions;
-use crate::surface_protocol::HostEvent;
+use crate::hosted::runtime::recover_tests::{script, scripted_host_with};
+use crate::hosted::runtime::test_kit::TestExtension;
+use crate::hosted::sessions;
+use crate::hosted::surface_protocol::HostEvent;
 use plakous_host_protocol::status::HostPhase;
 
 #[test]
@@ -27,8 +27,9 @@ fn retained_approval_after_owner_loss(switch: bool) {
         .unwrap(),
     );
     let (config, evidence) = scripted_host_with(root.path(), std::sync::Arc::clone(&script));
-    let (controls, actions) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (sent, observed) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (controls, actions) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (sent, observed) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let recorded = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let mut emitter = super::super::Sender::over(sent);
     emitter.recorded = Some(recorded.clone());
@@ -93,10 +94,12 @@ fn retained_approval_after_owner_loss(switch: bool) {
                     continue;
                 };
                 responder
-                    .send(crate::surface_protocol::UserAction::ResolveApproval {
-                        approval_id,
-                        choice: plakous_host_protocol::ApprovalChoice::Allow,
-                    })
+                    .send(
+                        crate::hosted::surface_protocol::UserAction::ResolveApproval {
+                            approval_id,
+                            choice: plakous_host_protocol::ApprovalChoice::Allow,
+                        },
+                    )
                     .unwrap();
                 offered = true;
                 break;
@@ -108,7 +111,7 @@ fn retained_approval_after_owner_loss(switch: bool) {
     let outcome = if switch {
         host.role
             .executor
-            .block_on(crate::runtime::clear::resume_session_switch(
+            .block_on(crate::hosted::runtime::clear::resume_session_switch(
                 &mut host.role.config,
                 &mut host.opened,
                 &mut host.role.stderr_buf,
@@ -124,7 +127,7 @@ fn retained_approval_after_owner_loss(switch: bool) {
     let feed = host
         .role
         .executor
-        .block_on(crate::agent::read_tree_feed(
+        .block_on(crate::hosted::agent::read_tree_feed(
             host.opened.sessions(),
             host.opened.locator().session_id(),
             0,
@@ -266,8 +269,8 @@ fn in_process_recovery_has_one_notice(keyed: bool) {
                 {"fault": {"at": "in_band", "kind": "outcome_unknown", "after_events": 2}}
             ])),
         );
-        let (_, rx) = crate::surface_protocol::user_action_channel::<TestExtension>();
-        let (tx, observed) = crate::surface_protocol::host_event_channel::<TestExtension>();
+        let (_, rx) = crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+        let (tx, observed) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
         let sender = if keyed {
             super::super::Sender::over_keyed_root(tx).0
         } else {
@@ -350,13 +353,16 @@ fn in_process_recovery_has_one_notice(keyed: bool) {
 /// Refuses only the views read the in-place reopen starts with.
 struct RefuseViews;
 
-impl crate::runtime::fault_store::StoreFaults for RefuseViews {
+impl crate::hosted::runtime::fault_store::StoreFaults for RefuseViews {
     fn before(
         &self,
-        call: crate::runtime::fault_store::StoreCall,
+        call: crate::hosted::runtime::fault_store::StoreCall,
         _: Option<&sessions::SessionRecord>,
     ) -> Result<(), String> {
-        if matches!(call, crate::runtime::fault_store::StoreCall::LoadViews) {
+        if matches!(
+            call,
+            crate::hosted::runtime::fault_store::StoreCall::LoadViews
+        ) {
             Err("injected unreadable views".to_owned())
         } else {
             Ok(())
@@ -369,14 +375,15 @@ impl crate::runtime::fault_store::StoreFaults for RefuseViews {
 /// that needs the session reopens it first and then runs.
 #[test]
 fn a_failed_eager_reopen_is_retried_by_the_next_action() {
-    use crate::runtime::host_loop::RootRecovery;
+    use crate::hosted::runtime::host_loop::RootRecovery;
     let root = tempfile::tempdir().unwrap();
     let (config, _) = scripted_host_with(
         root.path(),
         script(&serde_json::json!([{"output": {"text": "after the retry"}}])),
     );
-    let (controls, actions) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (sent, observed) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (controls, actions) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (sent, observed) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut host =
         RootActor::open_blocking(config, &actions, super::super::Sender::over(sent), None).unwrap();
     host.role
@@ -385,10 +392,11 @@ fn a_failed_eager_reopen_is_retried_by_the_next_action() {
         .save(&mut host.role.config.session)
         .unwrap();
     let durable = std::sync::Arc::clone(&host.role.config.store);
-    host.role.config.store = std::sync::Arc::new(crate::runtime::fault_store::FaultStore::new(
-        std::sync::Arc::clone(&durable),
-        RefuseViews,
-    ));
+    host.role.config.store =
+        std::sync::Arc::new(crate::hosted::runtime::fault_store::FaultStore::new(
+            std::sync::Arc::clone(&durable),
+            RefuseViews,
+        ));
     host.role.recovery = RootRecovery::Due;
     observed.try_iter().for_each(drop);
 
@@ -413,7 +421,7 @@ fn a_failed_eager_reopen_is_retried_by_the_next_action() {
 
     host.role.config.store = durable;
     controls
-        .send(crate::surface_protocol::UserAction::Prompt(
+        .send(crate::hosted::surface_protocol::UserAction::Prompt(
             "after the retry".into(),
         ))
         .unwrap();
@@ -438,11 +446,12 @@ fn a_failed_eager_reopen_is_retried_by_the_next_action() {
 /// first: the actor quits without the eager reopen, which the next open does.
 #[test]
 fn a_deferred_quit_skips_the_eager_reopen() {
-    use crate::runtime::host_loop::RootRecovery;
+    use crate::hosted::runtime::host_loop::RootRecovery;
     let root = tempfile::tempdir().unwrap();
     let (config, _) = scripted_host_with(root.path(), script(&serde_json::json!([])));
-    let (controls, actions) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (sent, observed) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (controls, actions) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (sent, observed) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut host =
         RootActor::open_blocking(config, &actions, super::super::Sender::over(sent), None).unwrap();
     host.role
@@ -453,9 +462,9 @@ fn a_deferred_quit_skips_the_eager_reopen() {
     host.role.recovery = RootRecovery::Due;
     // The fenced turn's own watch drained the quit.
     controls
-        .send(crate::surface_protocol::UserAction::Quit)
+        .send(crate::hosted::surface_protocol::UserAction::Quit)
         .unwrap();
-    crate::interrupt::InterruptWatch::new(&actions, &host.role.interrupt_state).poll();
+    crate::hosted::interrupt::InterruptWatch::new(&actions, &host.role.interrupt_state).poll();
     assert!(host.role.interrupt_state.borrow().has_deferred_quit());
     observed.try_iter().for_each(drop);
 
@@ -476,23 +485,25 @@ fn a_deferred_quit_skips_the_eager_reopen() {
 /// Sends an interrupt and a quit once, while the in-place reopen reads the
 /// views it starts with.
 struct SendDuringReopen(
-    std::sync::Mutex<Option<crate::surface_protocol::UserActionSender<TestExtension>>>,
+    std::sync::Mutex<Option<crate::hosted::surface_protocol::UserActionSender<TestExtension>>>,
 );
 
-impl crate::runtime::fault_store::StoreFaults for SendDuringReopen {
+impl crate::hosted::runtime::fault_store::StoreFaults for SendDuringReopen {
     fn before(
         &self,
-        call: crate::runtime::fault_store::StoreCall,
+        call: crate::hosted::runtime::fault_store::StoreCall,
         _: Option<&sessions::SessionRecord>,
     ) -> Result<(), String> {
-        if matches!(call, crate::runtime::fault_store::StoreCall::LoadViews)
-            && let Some(controls) = self.0.lock().unwrap().take()
+        if matches!(
+            call,
+            crate::hosted::runtime::fault_store::StoreCall::LoadViews
+        ) && let Some(controls) = self.0.lock().unwrap().take()
         {
             controls
-                .send(crate::surface_protocol::UserAction::Quit)
+                .send(crate::hosted::surface_protocol::UserAction::Quit)
                 .unwrap();
             controls
-                .send(crate::surface_protocol::UserAction::Interrupt)
+                .send(crate::hosted::surface_protocol::UserAction::Interrupt)
                 .unwrap();
         }
         Ok(())
@@ -504,11 +515,12 @@ impl crate::runtime::fault_store::StoreFaults for SendDuringReopen {
 /// reopen, the urgent interrupt first.
 #[test]
 fn an_interrupt_and_quit_sent_during_the_eager_reopen_are_answered_after_it() {
-    use crate::runtime::host_loop::RootRecovery;
+    use crate::hosted::runtime::host_loop::RootRecovery;
     let root = tempfile::tempdir().unwrap();
     let (config, _) = scripted_host_with(root.path(), script(&serde_json::json!([])));
-    let (controls, actions) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (sent, observed) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (controls, actions) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (sent, observed) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut host =
         RootActor::open_blocking(config, &actions, super::super::Sender::over(sent), None).unwrap();
     host.role
@@ -517,10 +529,11 @@ fn an_interrupt_and_quit_sent_during_the_eager_reopen_are_answered_after_it() {
         .save(&mut host.role.config.session)
         .unwrap();
     let durable = std::sync::Arc::clone(&host.role.config.store);
-    host.role.config.store = std::sync::Arc::new(crate::runtime::fault_store::FaultStore::new(
-        std::sync::Arc::clone(&durable),
-        SendDuringReopen(std::sync::Mutex::new(Some(controls))),
-    ));
+    host.role.config.store =
+        std::sync::Arc::new(crate::hosted::runtime::fault_store::FaultStore::new(
+            std::sync::Arc::clone(&durable),
+            SendDuringReopen(std::sync::Mutex::new(Some(controls))),
+        ));
     host.role.recovery = RootRecovery::Due;
     observed.try_iter().for_each(drop);
 

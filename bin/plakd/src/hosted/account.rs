@@ -2,7 +2,7 @@
 
 use std::{fmt, str::FromStr};
 
-use crate::capabilities::{self, AccountAdmissionError, RouteCapability};
+use crate::hosted::capabilities::{self, AccountAdmissionError, RouteCapability};
 
 /// A known credential route, whether or not this build can execute it.
 /// Identity parsing never admits a route or resolves credentials.

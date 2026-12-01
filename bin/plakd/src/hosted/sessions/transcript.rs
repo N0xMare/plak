@@ -623,7 +623,9 @@ pub(crate) fn bound_row(mut row: TranscriptRow) -> TranscriptRow {
         // redacted with the escapes undone, then bounded as a subject.
         TranscriptRow::Process(process) => {
             process.subject = process.subject.take().map(|value| {
-                super::live_tool_subject(&crate::jobs::display::redacted_job_command(&value))
+                super::live_tool_subject(&crate::hosted::jobs::display::redacted_job_command(
+                    &value,
+                ))
             });
         }
         TranscriptRow::Thinking(thinking) => {

@@ -1,6 +1,6 @@
 //! Operator notes shared by event and recovery paths.
 
-use crate::session_log::SessionEvent;
+use crate::hosted::session_log::SessionEvent;
 
 /// What the operator sees when a turn spends its model-operation budget.
 ///

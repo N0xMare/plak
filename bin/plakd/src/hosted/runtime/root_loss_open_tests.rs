@@ -9,25 +9,25 @@ use std::sync::Arc;
 use plakous_offline_crash_harness::evidence::{EvidenceKind, read_evidence};
 use plakous_offline_crash_harness::script::{SCRIPT_VERSION, ScriptPlan};
 
-use crate::runtime::fault_store::{FaultStore, StoreCall, StoreFaults};
-use crate::runtime::recover_tests::{script, scripted_host_with, turn_completed, wait_for};
-use crate::runtime::root_loss::{
+use crate::hosted::runtime::fault_store::{FaultStore, StoreCall, StoreFaults};
+use crate::hosted::runtime::recover_tests::{script, scripted_host_with, turn_completed, wait_for};
+use crate::hosted::runtime::root_loss::{
     ROOT_LOSS_RESUME_TEXT, RootLossState, is_root_loss_command, record_preparation_refusal,
     record_root_consent, root_loss_state,
 };
-use crate::runtime::spawn_host_worker;
-use crate::runtime::test_kit::TestExtension;
-use crate::runtime::test_support::send_attached_action;
-use crate::session_store::SessionRecordStore;
-use crate::sessions::projector::{RootInterruptCause, RootStopAnchor};
+use crate::hosted::runtime::spawn_host_worker;
+use crate::hosted::runtime::test_kit::TestExtension;
+use crate::hosted::runtime::test_support::send_attached_action;
+use crate::hosted::session_store::SessionRecordStore;
+use crate::hosted::sessions::projector::{RootInterruptCause, RootStopAnchor};
 
-type HostEvent = crate::surface_protocol::HostEvent<TestExtension>;
-type UserAction = crate::surface_protocol::UserAction<TestExtension>;
+type HostEvent = crate::hosted::surface_protocol::HostEvent<TestExtension>;
+type UserAction = crate::hosted::surface_protocol::UserAction<TestExtension>;
 
 pub(super) struct Lost {
-    pub(super) release_error: Option<crate::CliFailure>,
+    pub(super) release_error: Option<crate::hosted::CliFailure>,
     pub(super) store: Arc<dyn SessionRecordStore>,
-    pub(super) state_roots: crate::agent::ProductStateRoots,
+    pub(super) state_roots: crate::hosted::agent::ProductStateRoots,
     pub(super) id: String,
     pub(super) evidence: PathBuf,
     /// What the releasing host emitted.
@@ -49,7 +49,7 @@ fn lose_a_root_turn(root: &Path) -> Lost {
 }
 
 fn recorded_lease_fence(root: &Path) -> Lost {
-    use crate::runtime::test_kit::BlockOn as _;
+    use crate::hosted::runtime::test_kit::BlockOn as _;
     let (config, evidence) = scripted_host_with(
         root,
         script(&serde_json::json!([
@@ -71,13 +71,15 @@ fn recorded_lease_fence(root: &Path) -> Lost {
             .block()
             .unwrap();
     assert_eq!(
-        crate::runtime::root_loss::child_fence(
+        crate::hosted::runtime::root_loss::child_fence(
             &state_roots.runtime_sessions().unwrap(),
             locator,
             &turn.to_string()
         )
         .block(),
-        Ok(Some(crate::runtime::root_loss::RecoveryFence::LeaseLoss)),
+        Ok(Some(
+            crate::hosted::runtime::root_loss::RecoveryFence::LeaseLoss
+        )),
     );
     Lost {
         release_error: None,
@@ -101,7 +103,7 @@ fn lease_fence_continues_once_under_continue_and_rearms_wakes() {
         ]),
         Arc::clone(&lost.store),
     );
-    config.resume_after_loss = crate::runtime::ResumeAfterLoss::Continue;
+    config.resume_after_loss = crate::hosted::runtime::ResumeAfterLoss::Continue;
     let (actions, events, worker) = spawn_host_worker(config).unwrap();
     let mut seen = Vec::new();
     wait_for(
@@ -183,26 +185,28 @@ fn a_handoff_preparation_refusal_clears_on_admission() {
     assert_eq!(attention_reason(&lost), None);
 }
 
-fn assert_preparation_refusal(lost: &Lost, record: &crate::sessions::SessionRecord) {
+fn assert_preparation_refusal(lost: &Lost, record: &crate::hosted::sessions::SessionRecord) {
     record_preparation_refusal(lost.store.as_ref(), record).unwrap();
     assert!(lost.store.load_wake_controls(&lost.id).unwrap().paused);
     assert_eq!(
         attention_reason(lost),
         Some(
-            crate::runtime::operator_attention::AttentionReason::RootContinuationPreparationFailed
+            crate::hosted::runtime::operator_attention::AttentionReason::RootContinuationPreparationFailed
         )
     );
 }
 
-fn attention_reason(lost: &Lost) -> Option<crate::runtime::operator_attention::AttentionReason> {
+fn attention_reason(
+    lost: &Lost,
+) -> Option<crate::hosted::runtime::operator_attention::AttentionReason> {
     lost.store
-        .load_attention_reason(&lost.id, crate::runtime::ResumeAfterLoss::Hold)
+        .load_attention_reason(&lost.id, crate::hosted::runtime::ResumeAfterLoss::Hold)
         .unwrap()
 }
 
 #[test]
 fn live_root_lease_fence_continues_once_then_holds_if_its_continuation_fences() {
-    use crate::runtime::test_kit::BlockOn as _;
+    use crate::hosted::runtime::test_kit::BlockOn as _;
     use plakous_offline_crash_harness::gate::GateHandle;
     let root = tempfile::tempdir().unwrap();
     let first = GateHandle::new();
@@ -214,7 +218,7 @@ fn live_root_lease_fence_continues_once_then_holds_if_its_continuation_fences() 
             {"gate": continued.script(), "output": {"text": "continuation"}},
         ])),
     );
-    config.resume_after_loss = crate::runtime::ResumeAfterLoss::Continue;
+    config.resume_after_loss = crate::hosted::runtime::ResumeAfterLoss::Continue;
     let store = Arc::clone(&config.store);
     let id = config.session.id.clone();
     let roots = config.state_roots.clone();
@@ -244,8 +248,8 @@ fn live_root_lease_fence_continues_once_then_holds_if_its_continuation_fences() 
         held_notice,
     );
     assert_eq!(
-        crate::runtime::root_standing(store.as_ref(), &id).unwrap(),
-        crate::runtime::RootStanding::ContinuationNeedsResume
+        crate::hosted::runtime::root_standing(store.as_ref(), &id).unwrap(),
+        crate::hosted::runtime::RootStanding::ContinuationNeedsResume
     );
     assert!(store.load_wake_controls(&id).unwrap().paused);
     send_attached_action(&actions, UserAction::Quit);
@@ -271,7 +275,7 @@ fn live_root_lease_fence_continues_once_then_holds_if_its_continuation_fences() 
         &serde_json::json!([]),
         lost.store.clone(),
     );
-    reopen.resume_after_loss = crate::runtime::ResumeAfterLoss::Continue;
+    reopen.resume_after_loss = crate::hosted::runtime::ResumeAfterLoss::Continue;
     assert!(open_and_quit(reopen).iter().any(held_notice));
     assert_eq!(dispatches(&lost.evidence), 2, "no third provider dispatch");
 }
@@ -310,8 +314,8 @@ pub(super) fn release_a_running_root_turn(
     release: Release,
     cancel: Cancel,
     configure: impl FnOnce(
-        crate::runtime::HostConfig<TestExtension>,
-    ) -> crate::runtime::HostConfig<TestExtension>,
+        crate::hosted::runtime::HostConfig<TestExtension>,
+    ) -> crate::hosted::runtime::HostConfig<TestExtension>,
 ) -> Lost {
     let plan: Arc<ScriptPlan> = Arc::new(
         serde_json::from_value(serde_json::json!({
@@ -369,7 +373,7 @@ pub(super) fn next_host(
     lost: &Lost,
     steps: &serde_json::Value,
     store: Arc<dyn SessionRecordStore>,
-) -> crate::runtime::HostConfig<TestExtension> {
+) -> crate::hosted::runtime::HostConfig<TestExtension> {
     let (mut config, _) = scripted_host_with(root, script(steps));
     config.state_roots = lost.state_roots.clone();
     config.store = store;
@@ -388,7 +392,9 @@ pub(super) fn idle(event: &HostEvent) -> bool {
 }
 
 /// Opens the next host, waits for it to settle idle, and quits it.
-pub(super) fn open_and_quit(config: crate::runtime::HostConfig<TestExtension>) -> Vec<HostEvent> {
+pub(super) fn open_and_quit(
+    config: crate::hosted::runtime::HostConfig<TestExtension>,
+) -> Vec<HostEvent> {
     let (actions, events, host) = spawn_host_worker(config).unwrap();
     let mut seen = Vec::new();
     wait_for(&events, &mut seen, "the open", idle);
@@ -483,7 +489,7 @@ impl StoreFaults for RefuseRootLoss {
     fn before(
         &self,
         call: StoreCall,
-        _session: Option<&crate::sessions::SessionRecord>,
+        _session: Option<&crate::hosted::sessions::SessionRecord>,
     ) -> Result<(), String> {
         if call == StoreCall::WriteRootLoss {
             return Err("injected root loss refusal".to_owned());
@@ -566,7 +572,7 @@ fn a_consent_a_crash_left_unprepared_runs_once_at_the_next_open() {
 /// like an unadmitted wake, and runs it once under the same command id.
 #[test]
 fn a_continuation_a_crash_left_prepared_runs_once_at_the_next_open() {
-    use crate::runtime::test_kit::BlockOn as _;
+    use crate::hosted::runtime::test_kit::BlockOn as _;
     let root = tempfile::tempdir().unwrap();
     let lost = lose_a_root_turn(root.path());
     open_and_quit(next_host(
@@ -581,8 +587,8 @@ fn a_continuation_a_crash_left_prepared_runs_once_at_the_next_open() {
         .unwrap();
     let mut candidate = record.clone();
     let item = candidate.enqueue_live(ROOT_LOSS_RESUME_TEXT).unwrap();
-    let rows = crate::runtime::HostRows::new(&lost.state_roots, lost.store.as_ref());
-    crate::runtime::result_mail::prepare_with_command(
+    let rows = crate::hosted::runtime::HostRows::new(&lost.state_roots, lost.store.as_ref());
+    crate::hosted::runtime::result_mail::prepare_with_command(
         &rows,
         lost.store.as_ref(),
         &candidate,
@@ -590,7 +596,7 @@ fn a_continuation_a_crash_left_prepared_runs_once_at_the_next_open() {
         ROOT_LOSS_RESUME_TEXT,
         None,
         &command,
-        crate::driver::ledger::CommandKind::HostWake,
+        crate::hosted::driver::ledger::CommandKind::HostWake,
     )
     .block()
     .unwrap();
@@ -702,9 +708,9 @@ fn a_fenced_root_turn_records_no_loss_and_holds_nothing() {
 /// rebind tests).
 #[test]
 fn a_hosts_open_runs_the_custody_attach_scan() {
-    use crate::agent_tree::ProductAgentTree;
-    use crate::agent_tree_protocol::WriterMode;
-    use crate::runtime::test_kit::BlockOn as _;
+    use crate::hosted::agent_tree::ProductAgentTree;
+    use crate::hosted::agent_tree_protocol::WriterMode;
+    use crate::hosted::runtime::test_kit::BlockOn as _;
 
     let root = tempfile::tempdir().unwrap();
     let (config, _) = scripted_host_with(root.path(), script(&serde_json::json!([])));
@@ -720,7 +726,7 @@ fn a_hosts_open_runs_the_custody_attach_scan() {
         WriterMode::SingleLease,
     )
     .unwrap();
-    let hub = crate::topology_runtime::insert_root(tree_id.clone(), tree, None)
+    let hub = crate::hosted::topology_runtime::insert_root(tree_id.clone(), tree, None)
         .block()
         .unwrap();
     let (actions, events, host) = spawn_host_worker(config).unwrap();
@@ -730,5 +736,5 @@ fn a_hosts_open_runs_the_custody_attach_scan() {
     host.join().unwrap().unwrap();
     // Idle is published before the open's last steps; the join orders them.
     assert!(!hub.finish_attach_scan(), "the open finished the scan");
-    crate::topology_runtime::force_release(&tree_id).block();
+    crate::hosted::topology_runtime::force_release(&tree_id).block();
 }

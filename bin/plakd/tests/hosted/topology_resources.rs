@@ -13,7 +13,7 @@
 //! from a deterministic counter and every map is a `BTreeMap`.
 //!
 //! The projected-snapshot memory bound lives in
-//! `crates/hosting/hosted/src/topology_resources_projection.rs`: the projection
+//! `bin/plakd/src/topology_resources_projection_tests.rs`: the projection
 //! function `topology_navigator::project_snapshot` is `pub(crate)`, so it
 //! cannot be reached from an integration test.
 
@@ -25,13 +25,13 @@
 
 use std::path::PathBuf;
 
-use plakous_hosted::agent_tree::ProductAgentTree;
-use plakous_hosted::agent_tree_protocol::{
+use plakd::test_hooks::contracts::hosted::agent_tree::ProductAgentTree;
+use plakd::test_hooks::contracts::hosted::orchestration::{OrchestrationSnapshot, RosterBinding};
+use plakous_host_protocol::topology::{
     AttemptScopedRequest, DEFAULT_DIRECT_CHILDREN, DEFAULT_TREE_NODES, MAX_DIRECT_CHILDREN,
     MAX_TREE_DEPTH, SpawnAgentRequest, SpawnWorkspace, TemplateName, Tier, TopologyErrorCode,
     WriterMode,
 };
-use plakous_hosted::orchestration::{OrchestrationSnapshot, RosterBinding};
 
 const SCHEMA: &str = r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}"#;
 
@@ -56,7 +56,10 @@ fn request(template: &str, description: &str) -> SpawnAgentRequest {
 fn working_set(tuple_id: &str) -> OrchestrationSnapshot {
     let mut snapshot = OrchestrationSnapshot::unpinned(tuple_id);
     snapshot.bind_hints =
-        plakous_hosted::orchestration::BindHints::from_names(&["test-account"], &[]);
+        plakd::test_hooks::contracts::hosted::orchestration::BindHints::from_names(
+            &["test-account"],
+            &[],
+        );
     let names = ["supervisor", "deputy", "critic", "scout"]
         .map(|name| TemplateName::parse(name).expect("template name"));
     for (name, may_spawn) in [
@@ -94,14 +97,16 @@ fn supervisor_at(depth: u8) -> &'static str {
 /// `install_snapshot` is the only public way to move the root grant's bounds,
 /// and it clamps every field to the appendix ceiling on the way in.
 fn recursive_tree(root: &std::path::Path, requested_depth: u8) -> ProductAgentTree {
-    let mut tree = plakous_hosted::agent_tree::block_on_for_test(ProductAgentTree::bootstrap_root(
-        "tree1",
-        "root",
-        "owner",
-        PathBuf::from(root),
-        "selected-tuple",
-        WriterMode::SingleLease,
-    ))
+    let mut tree = plakd::test_hooks::contracts::hosted::agent_tree::block_on_for_test(
+        ProductAgentTree::bootstrap_root(
+            "tree1",
+            "root",
+            "owner",
+            PathBuf::from(root),
+            "selected-tuple",
+            WriterMode::SingleLease,
+        ),
+    )
     .expect("bootstrap");
     let mut snapshot = working_set("selected-tuple");
     snapshot.max_depth = requested_depth;
@@ -203,14 +208,16 @@ fn a_tier_above_the_template_ceiling_clips_and_the_receipt_says_so() {
 #[test]
 fn an_epoch_cannot_raise_the_bounds_above_the_appendix_ceilings() {
     let root = tempfile::tempdir().expect("tempdir");
-    let mut tree = plakous_hosted::agent_tree::block_on_for_test(ProductAgentTree::bootstrap_root(
-        "tree1",
-        "root",
-        "owner",
-        PathBuf::from(root.path()),
-        "selected-tuple",
-        WriterMode::SingleLease,
-    ))
+    let mut tree = plakd::test_hooks::contracts::hosted::agent_tree::block_on_for_test(
+        ProductAgentTree::bootstrap_root(
+            "tree1",
+            "root",
+            "owner",
+            PathBuf::from(root.path()),
+            "selected-tuple",
+            WriterMode::SingleLease,
+        ),
+    )
     .expect("bootstrap");
 
     // Ask for far more than the appendix permits. `install_snapshot` clamps.

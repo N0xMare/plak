@@ -1,6 +1,6 @@
 //! Where a product session record is persisted.
 //!
-//! The record itself is `plakous_hosted::sessions`, re-exported here so a
+//! The record itself is `crate::hosted::sessions`, re-exported here so a
 //! consumer's `crate::store::sessions::…` path does not change twice.
 //! Path-based helpers below are fixture access only; product commands use the
 //! composition root's `SessionRecordStore`.
@@ -8,7 +8,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub use plakous_hosted::sessions::*;
+pub use crate::hosted::sessions::*;
 
 #[cfg(any(test, feature = "test-support"))]
 #[cfg(any(test, feature = "test-support"))]

@@ -14,6 +14,9 @@ pub(crate) use refresh::last_failed_refresh;
 #[cfg(test)]
 use refresh::refresh_row_is_current;
 
+#[doc(hidden)]
+pub use crate::hosted::session_store::StorageAdmission;
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::IsTerminal as _;
@@ -263,7 +266,7 @@ pub struct DoctorInputs {
     pub version: String,
     pub paths: DoctorPaths,
     /// Product-volume capacity observed by the read-only input collector.
-    pub storage_admission: plakous_hosted::session_store::StorageAdmission,
+    pub storage_admission: StorageAdmission,
     pub config: ConfigStatus,
     pub product_database: DatabaseStatus,
     pub runtime_database: DatabaseStatus,
@@ -1557,8 +1560,7 @@ fn oauth_check(kind: CheckKind, probe: OauthCredentialProbe) -> DoctorCheck {
 }
 
 fn native_provider(provider: &str) -> Option<NativeProvider> {
-    plakous_hosted::capabilities::native_providers()
-        .find(|candidate| candidate.as_str() == provider)
+    crate::hosted::capabilities::native_providers().find(|candidate| candidate.as_str() == provider)
 }
 
 #[cfg(test)]

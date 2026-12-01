@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use plakous::application::ApplicationExecutor;
 
-use crate::agent::AttachedCodingSession;
-use crate::sessions::{NoticeScope, TranscriptRow};
+use crate::hosted::agent::AttachedCodingSession;
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
 
 use super::{HOST_RELEASE_DEADLINE, RuntimeFactory, Sender, SharedSessionWorkers};
 

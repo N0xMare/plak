@@ -2,9 +2,9 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use super::bind_node_tool_plan_async;
-use crate::agent::{ProductStateRoots, roots::doubles};
-use crate::mcp_binding::McpBinding;
-use crate::tool_plan::{NodeToolSelection, TemplateToolSelection, ToolRoute};
+use crate::hosted::agent::{ProductStateRoots, roots::doubles};
+use crate::hosted::mcp_binding::McpBinding;
+use crate::hosted::tool_plan::{NodeToolSelection, TemplateToolSelection, ToolRoute};
 
 #[test]
 fn slow_mcp_startup_during_node_binding_leaves_the_async_worker_free() {
@@ -41,8 +41,8 @@ fn slow_mcp_startup_during_node_binding_leaves_the_async_worker_free() {
         Arc::new(doubles::UnpinnedRosterSource),
         Arc::new(doubles::NoSidecars),
         Arc::new(doubles::NoOpenRouterCredential),
-        Arc::new(crate::platform::UnavailableCredentials),
-        Arc::new(crate::session_store::MemoryStore::new()),
+        Arc::new(crate::hosted::platform::UnavailableCredentials),
+        Arc::new(crate::hosted::session_store::MemoryStore::new()),
     )
     .unwrap();
     let runtime = tokio::runtime::Builder::new_multi_thread()

@@ -5,20 +5,20 @@ use super::compose::{
     observe_compose_subject, observe_settled_compose_marker,
 };
 use super::{EventApplier, event_timestamp_ms, timestamp_ms};
-use crate::runtime::logging::log_event;
-use crate::runtime::tool_facts::{wait_settled, wait_started};
-use crate::runtime::tree::{
+use crate::hosted::runtime::logging::log_event;
+use crate::hosted::runtime::tool_facts::{wait_settled, wait_started};
+use crate::hosted::runtime::tree::{
     continuation_parent_call_id, emit_tree_snapshot_if_revision_advanced, lineage_parent_call_id,
     nested_parent_call_id,
 };
-use crate::runtime::turn::flush_assistant_delta;
-use crate::runtime::{Sender, TurnProjection};
-use crate::session_log::{
+use crate::hosted::runtime::turn::flush_assistant_delta;
+use crate::hosted::runtime::{Sender, TurnProjection};
+use crate::hosted::session_log::{
     SessionEvent, redact_text_preview, tool_rejected_reason, tool_rejected_record,
 };
-use crate::sessions;
-use crate::sessions::{SessionRecord, live_tool_subject};
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::sessions;
+use crate::hosted::sessions::{SessionRecord, live_tool_subject};
+use crate::hosted::surface_protocol::ContentEvent;
 use plakous::agent::{AgentEventKind, ToolCallObservation};
 use std::collections::HashMap;
 
@@ -27,7 +27,7 @@ pub(super) fn observe_tool_activity(session: &mut SessionRecord, activity: sessi
     session.upsert_tool_activity(activity);
 }
 
-pub(in crate::runtime) fn observe_cancelled_tool_activity<
+pub(in crate::hosted::runtime) fn observe_cancelled_tool_activity<
     P: plakous_host_protocol::ProtocolExtension,
 >(
     session: &mut SessionRecord,
@@ -37,7 +37,7 @@ pub(in crate::runtime) fn observe_cancelled_tool_activity<
     observe_terminal_tool_activity(session, events, "cancelled", projection);
 }
 
-pub(in crate::runtime) fn observe_terminal_tool_activity<
+pub(in crate::hosted::runtime) fn observe_terminal_tool_activity<
     P: plakous_host_protocol::ProtocolExtension,
 >(
     session: &mut SessionRecord,
@@ -51,7 +51,7 @@ pub(in crate::runtime) fn observe_terminal_tool_activity<
         .filter_map(|row| row.as_tool().cloned())
         .filter(|activity| activity.state == "running")
         .collect::<Vec<_>>();
-    let closed_at_ms = timestamp_ms(crate::product_observation::wall_timestamp());
+    let closed_at_ms = timestamp_ms(crate::hosted::product_observation::wall_timestamp());
     for mut activity in running {
         state.clone_into(&mut activity.state);
         // The sweep ends the call, so the row records when, as every other
@@ -79,7 +79,7 @@ pub(in crate::runtime) fn observe_terminal_tool_activity<
                 .cell_id
                 .or_else(|| compose.and_then(|compose| compose.cell_id.clone())),
             kind: compose.map_or_else(
-                || crate::activity::tool_activity_kind(&activity.name),
+                || crate::hosted::activity::tool_activity_kind(&activity.name),
                 |_| plakous_host_protocol::views::presentation::ActivityKind::Compose,
             ),
             name: activity.name,
@@ -120,18 +120,18 @@ fn observed_call_duration_ms(
 }
 
 /// What a process-shaped call's subject is read against.
-pub(in crate::runtime) struct ProcessContext<'a> {
-    pub(in crate::runtime) label: Option<&'static str>,
-    pub(in crate::runtime) args: Option<&'a serde_json::Value>,
-    pub(in crate::runtime) locator: Option<plakous::sessions::SessionLocator>,
-    pub(in crate::runtime) processes: &'a [plakous_host_protocol::views::ProcessView],
-    pub(in crate::runtime) commands: &'a HashMap<String, String>,
+pub(in crate::hosted::runtime) struct ProcessContext<'a> {
+    pub(in crate::hosted::runtime) label: Option<&'static str>,
+    pub(in crate::hosted::runtime) args: Option<&'a serde_json::Value>,
+    pub(in crate::hosted::runtime) locator: Option<plakous::sessions::SessionLocator>,
+    pub(in crate::hosted::runtime) processes: &'a [plakous_host_protocol::views::ProcessView],
+    pub(in crate::hosted::runtime) commands: &'a HashMap<String, String>,
 }
 
 /// A starting tool row's subject and detail.
-pub(in crate::runtime) struct StartedToolText {
-    pub(in crate::runtime) subject: Option<String>,
-    pub(in crate::runtime) detail: Option<String>,
+pub(in crate::hosted::runtime) struct StartedToolText {
+    pub(in crate::hosted::runtime) subject: Option<String>,
+    pub(in crate::hosted::runtime) detail: Option<String>,
 }
 
 /// The subject and detail a tool row starts with, from the facts its start
@@ -141,18 +141,25 @@ pub(in crate::runtime) struct StartedToolText {
     clippy::needless_pass_by_value,
     reason = "one tool-terminal projection consumes its process context"
 )]
-pub(in crate::runtime) fn started_tool_text(
+pub(in crate::hosted::runtime) fn started_tool_text(
     name: &str,
     exposed_name: Option<&str>,
     observation: Option<&ToolCallObservation>,
-    info: Option<&crate::runtime::PendingToolInfo>,
+    info: Option<&crate::hosted::runtime::PendingToolInfo>,
     process: ProcessContext<'_>,
 ) -> StartedToolText {
-    let kind = crate::activity::tool_activity_kind(name);
+    let kind = crate::hosted::activity::tool_activity_kind(name);
     // A Compose head's subject is its host-counted tally (§5.8); the
     // program source is its detail, never its subject.
     let subject = (kind != plakous_host_protocol::views::presentation::ActivityKind::Compose)
-        .then(|| crate::runtime::tools::started_tool_subject(name, exposed_name, observation, info))
+        .then(|| {
+            crate::hosted::runtime::tools::started_tool_subject(
+                name,
+                exposed_name,
+                observation,
+                info,
+            )
+        })
         .flatten()
         .map(|value| live_tool_subject(&value));
     let subject = process
@@ -160,7 +167,7 @@ pub(in crate::runtime) fn started_tool_text(
         .zip(process.args)
         .map(|(label, args)| {
             let subject = if label == "Shell" {
-                crate::runtime::tools::process_subject(
+                crate::hosted::runtime::tools::process_subject(
                     label,
                     args,
                     process.locator,
@@ -168,9 +175,9 @@ pub(in crate::runtime) fn started_tool_text(
                     None,
                 )
             } else {
-                crate::runtime::tools::process_subject_for_ids(
+                crate::hosted::runtime::tools::process_subject_for_ids(
                     label,
-                    &crate::runtime::tools::process_ids(args),
+                    &crate::hosted::runtime::tools::process_ids(args),
                     args.get("input")
                         .or_else(|| args.get("chars"))
                         .and_then(serde_json::Value::as_str),
@@ -180,7 +187,7 @@ pub(in crate::runtime) fn started_tool_text(
                     process.commands,
                 )
             };
-            crate::runtime::tools::process_action_subject(label, &subject, false)
+            crate::hosted::runtime::tools::process_action_subject(label, &subject, false)
         })
         .or(subject);
     // §5.8: a Compose head's detail is the program itself, so the
@@ -212,7 +219,7 @@ pub(in crate::runtime) fn started_tool_text(
     }
     .or_else(|| {
         observation.and_then(|item| {
-            crate::activity::tool_detail_text_for(
+            crate::hosted::activity::tool_detail_text_for(
                 name,
                 exposed_name,
                 Some(&redact_text_preview(item.arguments_preview())),
@@ -222,7 +229,12 @@ pub(in crate::runtime) fn started_tool_text(
     })
     .or_else(|| {
         info.and_then(|item| {
-            crate::activity::tool_detail_text_for(name, exposed_name, Some(&item.detail), None)
+            crate::hosted::activity::tool_detail_text_for(
+                name,
+                exposed_name,
+                Some(&item.detail),
+                None,
+            )
         })
     });
     StartedToolText { subject, detail }
@@ -231,7 +243,7 @@ pub(in crate::runtime) fn started_tool_text(
 /// A settled process wait's subject, `Waited on process <ids> · <outcome>`,
 /// from the ids its arguments named and its result preview. The root's live
 /// path and an agent transcript read both call this.
-pub(in crate::runtime) fn settled_process_wait_subject(
+pub(in crate::hosted::runtime) fn settled_process_wait_subject(
     ids: &[String],
     preview: Option<&str>,
     locator: Option<plakous::sessions::SessionLocator>,
@@ -241,7 +253,7 @@ pub(in crate::runtime) fn settled_process_wait_subject(
     let result = preview
         .and_then(|preview| serde_json::from_str::<serde_json::Value>(preview).ok())
         .unwrap_or(serde_json::Value::Null);
-    let subject = crate::runtime::tools::process_subject_for_ids(
+    let subject = crate::hosted::runtime::tools::process_subject_for_ids(
         "process_session_wait",
         ids,
         None,
@@ -250,7 +262,7 @@ pub(in crate::runtime) fn settled_process_wait_subject(
         Some(&result),
         commands,
     );
-    crate::runtime::tools::process_action_subject("process_session_wait", &subject, true)
+    crate::hosted::runtime::tools::process_action_subject("process_session_wait", &subject, true)
 }
 
 /// A completed call's state label: `failed` when the call failed, and for a
@@ -259,10 +271,10 @@ pub(crate) fn completed_tool_state(name: &str, result: Option<(bool, &str)>) -> 
     match result {
         Some((false, _)) => "failed".to_owned(),
         Some((true, preview))
-            if crate::activity::tool_activity_kind(name)
+            if crate::hosted::activity::tool_activity_kind(name)
                 == plakous_host_protocol::views::presentation::ActivityKind::Process =>
         {
-            crate::activity::process_failure(preview)
+            crate::hosted::activity::process_failure(preview)
                 .map_or_else(|| "succeeded".to_owned(), |how| format!("failed:{how}"))
         }
         _ => "succeeded".to_owned(),
@@ -279,7 +291,7 @@ pub(crate) fn completed_tool_detail(
     preview: Option<&str>,
 ) -> Option<String> {
     preview.and_then(|preview| {
-        crate::activity::tool_detail_text_for(
+        crate::hosted::activity::tool_detail_text_for(
             name,
             exposed_name,
             started_detail,
@@ -290,14 +302,14 @@ pub(crate) fn completed_tool_detail(
 
 /// §5.2: a completed header carries the host's own result-derived counts
 /// after its start subject. Only the host parses tool output for them.
-pub(in crate::runtime) fn completed_tool_summary(
+pub(in crate::hosted::runtime) fn completed_tool_summary(
     name: &str,
     started_subject: Option<&str>,
     preview: Option<&str>,
 ) -> Option<String> {
     let preview = preview?;
     let subject = started_subject?;
-    let summary = crate::runtime::tools::tool_result_summary(name, Some(preview))?;
+    let summary = crate::hosted::runtime::tools::tool_result_summary(name, Some(preview))?;
     Some(format!("{subject} {summary}"))
 }
 
@@ -352,17 +364,17 @@ impl<P: plakous_host_protocol::ProtocolExtension> EventApplier<'_, P> {
         // process wait over an id the process tools cannot parse.
         let label_exposed = (name == canonical).then_some(exposed_name).flatten();
         let process_label = process_args.as_ref().and_then(|args| {
-            crate::runtime::tools::process_observation_label(&name, label_exposed, args)
+            crate::hosted::runtime::tools::process_observation_label(&name, label_exposed, args)
         });
         let wait = wait_started(&name, process_label, process_args.as_ref());
-        let kind = crate::activity::tool_activity_kind(&name);
+        let kind = crate::hosted::activity::tool_activity_kind(&name);
         let processes = process_label.map_or_default(|_| roots.job_registry().snapshot());
         if let (Some(args), Some(locator)) = (
             process_label.and(process_args.as_ref()),
             session.plakous_locator,
         ) {
-            for id in &crate::runtime::tools::process_ids(args) {
-                let key = crate::runtime::tools::process_key(locator, id);
+            for id in &crate::hosted::runtime::tools::process_ids(args) {
+                let key = crate::hosted::runtime::tools::process_key(locator, id);
                 if let Some(process) = processes
                     .iter()
                     .find(|process| process.id == key && !process.command.is_empty())
@@ -392,7 +404,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> EventApplier<'_, P> {
         {
             projection
                 .process_waits
-                .insert(id.clone(), crate::runtime::tools::process_ids(args));
+                .insert(id.clone(), crate::hosted::runtime::tools::process_ids(args));
         }
         log_event(
             log,
@@ -426,7 +438,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> EventApplier<'_, P> {
                         identity.exposed_name(),
                         &name,
                     ),
-                    kind: crate::activity::tool_activity_kind(&name),
+                    kind: crate::hosted::activity::tool_activity_kind(&name),
                     state: "running".into(),
                     subject: subject.clone(),
                     detail: detail.clone(),
@@ -526,7 +538,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> EventApplier<'_, P> {
                 Some(msg.chars().take(200).collect::<String>())
             }
         });
-        let kind = crate::activity::tool_activity_kind(&name);
+        let kind = crate::hosted::activity::tool_activity_kind(&name);
         let _ = events.send(ContentEvent::ToolLine {
             call_id: call_id_str
                 .or_else(|| progress.as_ref().map(|p| p.call_id().as_uuid().to_string())),
@@ -608,10 +620,10 @@ impl<P: plakous_host_protocol::ProtocolExtension> EventApplier<'_, P> {
                 .as_ref()
                 .and_then(|item| serde_json::from_str::<serde_json::Value>(item.preview()).ok())
         {
-            for id in crate::runtime::tools::process_ids(&result) {
+            for id in crate::hosted::runtime::tools::process_ids(&result) {
                 if id != "(unknown)" {
                     projection.process_commands.insert(
-                        crate::runtime::tools::process_key(locator, &id),
+                        crate::hosted::runtime::tools::process_key(locator, &id),
                         command.clone(),
                     );
                 }
@@ -632,7 +644,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> EventApplier<'_, P> {
                 .and_then(|activity| activity.detail.as_deref()),
             result.map(|(_, preview)| preview),
         );
-        let kind = crate::activity::tool_activity_kind(&name);
+        let kind = crate::hosted::activity::tool_activity_kind(&name);
         // A call that succeeded may still report a command that failed:
         // the row names how it ended rather than painting a check (C8).
         let state = completed_tool_state(&name, result);
@@ -696,7 +708,9 @@ impl<P: plakous_host_protocol::ProtocolExtension> EventApplier<'_, P> {
         let result_succeeded = matches!(observation.as_ref(), Some(item) if item.succeeded());
         let started_wait = prior.as_ref().and_then(|row| row.wait.clone());
         let started_wait = if bare_await {
-            Some(crate::runtime::tool_facts::bare_await_started(started_wait))
+            Some(crate::hosted::runtime::tool_facts::bare_await_started(
+                started_wait,
+            ))
         } else {
             started_wait
         };
@@ -709,9 +723,9 @@ impl<P: plakous_host_protocol::ProtocolExtension> EventApplier<'_, P> {
         let call_facts = operation_id
             .as_deref()
             .filter(|_| matches!(name.as_str(), "wait_agent" | "adopt_candidate"))
-            .and_then(plakous_recursive_subagents::call_facts::take);
+            .and_then(crate::orchestration::call_facts::take);
         let wait_result = match &call_facts {
-            Some(plakous_recursive_subagents::call_facts::TopologyCallFacts::Wait(result)) => {
+            Some(crate::orchestration::call_facts::TopologyCallFacts::Wait(result)) => {
                 Some(result.clone())
             }
             // A bare pi `wait` renamed here always leaves facts; the
@@ -738,7 +752,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> EventApplier<'_, P> {
         let completed_subject = if bare_await {
             wait_result
                 .as_ref()
-                .and_then(crate::runtime::tool_facts::await_children)
+                .and_then(crate::hosted::runtime::tool_facts::await_children)
         } else {
             completed_subject
         };
@@ -834,7 +848,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> EventApplier<'_, P> {
                         identity.exposed_name(),
                         &name,
                     ),
-                    kind: crate::activity::tool_activity_kind(&name),
+                    kind: crate::hosted::activity::tool_activity_kind(&name),
                     state: persisted_state.into(),
                     subject: completed_subject.clone().or_else(|| {
                         prior
@@ -885,7 +899,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> EventApplier<'_, P> {
         }
         if let Some(operation_id) = operation_id
             && let Some(
-                facts @ plakous_recursive_subagents::call_facts::TopologyCallFacts::AdoptConflict {
+                facts @ crate::orchestration::call_facts::TopologyCallFacts::AdoptConflict {
                     ..
                 },
             ) = call_facts
@@ -895,15 +909,19 @@ impl<P: plakous_host_protocol::ProtocolExtension> EventApplier<'_, P> {
                 if operation.caller_agent_id != tree.root_agent_id
                     || operation.tool_name != "adopt_candidate"
                     || operation.terminal_code
-                        != Some(crate::agent_tree_protocol::TopologyErrorCode::MergeConflict)
+                        != Some(
+                            crate::hosted::agent_tree_protocol::TopologyErrorCode::MergeConflict,
+                        )
                 {
                     return None;
                 }
-                let request: crate::agent_tree_protocol::AdoptCandidateRequest =
+                let request: crate::hosted::agent_tree_protocol::AdoptCandidateRequest =
                     serde_json::from_str(&operation.canonical_request).ok()?;
                 let candidate = request.candidate_id;
-                let milestone =
-                    crate::runtime::tool_facts::adopt_milestone(candidate.as_str(), facts, |_| {
+                let milestone = crate::hosted::runtime::tool_facts::adopt_milestone(
+                    candidate.as_str(),
+                    facts,
+                    |_| {
                         let source = tree.candidates().get(&candidate)?;
                         let template = tree
                             .nodes()
@@ -911,7 +929,8 @@ impl<P: plakous_host_protocol::ProtocolExtension> EventApplier<'_, P> {
                             .and_then(|node| node.template.as_ref())
                             .map(ToString::to_string);
                         Some((source.producing_agent_id.clone(), template))
-                    })?;
+                    },
+                )?;
                 Some((
                     format!(
                         "tree:{}:adopt-conflict:{candidate}:{operation_id}",
@@ -920,9 +939,9 @@ impl<P: plakous_host_protocol::ProtocolExtension> EventApplier<'_, P> {
                     milestone,
                 ))
             })
-            && let Ok(mut ids) = crate::runtime::tree::known_notice_ids(store, session)
+            && let Ok(mut ids) = crate::hosted::runtime::tree::known_notice_ids(store, session)
         {
-            let _ = crate::runtime::tree::publish_notice_once(
+            let _ = crate::hosted::runtime::tree::publish_notice_once(
                 store,
                 home,
                 session,
@@ -1050,7 +1069,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> EventApplier<'_, P> {
                 call_id: call_id.clone(),
                 name: name.clone(),
                 exposed_name: None,
-                kind: crate::activity::tool_activity_kind(&name),
+                kind: crate::hosted::activity::tool_activity_kind(&name),
                 state: format!("failed:rejected:{reason:?}"),
                 subject: rejected_subject.clone(),
                 detail: rejected_arguments.clone(),
@@ -1077,7 +1096,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> EventApplier<'_, P> {
             call_id: Some(call_id.clone()),
             parent_call_id: parent_call_id.clone(),
             cell_id: lineage.cell_id().map(str::to_owned),
-            kind: crate::activity::tool_activity_kind(&name),
+            kind: crate::hosted::activity::tool_activity_kind(&name),
             name,
             state: format!("rejected:{reason:?}"),
             subject: info.as_ref().map(|i| i.subject.clone()),
@@ -1126,7 +1145,9 @@ fn row_exposed_name(
         .map(str::to_owned)
 }
 
-pub(in crate::runtime) fn presented_start_name<P: plakous_host_protocol::ProtocolExtension>(
+pub(in crate::hosted::runtime) fn presented_start_name<
+    P: plakous_host_protocol::ProtocolExtension,
+>(
     projection: &mut TurnProjection<P>,
     call_id: Option<&str>,
     canonical: &str,
@@ -1147,7 +1168,9 @@ pub(in crate::runtime) fn presented_start_name<P: plakous_host_protocol::Protoco
 
 /// The row name a progress or terminal line of a call shows: the one its
 /// start gave it. A terminal line forgets it.
-pub(in crate::runtime) fn presented_later_name<P: plakous_host_protocol::ProtocolExtension>(
+pub(in crate::hosted::runtime) fn presented_later_name<
+    P: plakous_host_protocol::ProtocolExtension,
+>(
     projection: &mut TurnProjection<P>,
     call_id: Option<&str>,
     canonical: String,

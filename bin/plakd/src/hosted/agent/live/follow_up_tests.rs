@@ -2,11 +2,11 @@
 #![allow(clippy::unwrap_used, reason = "offline follow-up fixtures")]
 
 use super::*;
-use crate::agent::children::ChildTurnIdentity;
-use crate::agent::ledger::ChildLedger;
-use crate::agent::park::{self, TurnEnd};
-use crate::agent_tree_tools::MailDeliveryRequest;
-use crate::driver::ledger::{BatchRule, CommandIntent, CommandKind, CommandLedger};
+use crate::hosted::agent::children::ChildTurnIdentity;
+use crate::hosted::agent::ledger::ChildLedger;
+use crate::hosted::agent::park::{self, TurnEnd};
+use crate::hosted::agent_tree_tools::MailDeliveryRequest;
+use crate::hosted::driver::ledger::{BatchRule, CommandIntent, CommandKind, CommandLedger};
 use plakous::sessions::{
     AgentSessions, CreateSessionOutcome, CreateSessionRequest, SessionBackend, SessionOperationId,
 };
@@ -17,18 +17,18 @@ use plakous_offline_crash_harness::{BoundaryController, scripted_runtime_binding
 type Queue = std::collections::VecDeque<(
     TurnControl,
     TurnResultHandle,
-    crate::runtime::child_projection::ChildTurnProjection,
+    crate::hosted::runtime::child_projection::ChildTurnProjection,
 )>;
 
 struct Canceller {
-    runtime: Arc<crate::topology_runtime::ProductTopologyRuntime>,
+    runtime: Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>,
     returned: Arc<tokio::sync::Notify>,
     finish: Option<Arc<tokio::sync::Notify>>,
 }
 
-impl crate::agent_tree_tools::ChildController for Canceller {
-    fn services(&self) -> crate::agent_tree_tools::ChildServices {
-        crate::agent_tree_tools::ChildServices::CANCEL
+impl crate::hosted::agent_tree_tools::ChildController for Canceller {
+    fn services(&self) -> crate::hosted::agent_tree_tools::ChildServices {
+        crate::hosted::agent_tree_tools::ChildServices::CANCEL
     }
     fn cancel_agents(
         &self,
@@ -38,8 +38,8 @@ impl crate::agent_tree_tools::ChildController for Canceller {
         Box<
             dyn Future<
                     Output = Result<
-                        crate::agent_tree_tools::LiveCancelOutcome,
-                        crate::agent_tree_tools::LiveCancelFailure,
+                        crate::hosted::agent_tree_tools::LiveCancelOutcome,
+                        crate::hosted::agent_tree_tools::LiveCancelFailure,
                     >,
                 > + Send
                 + '_,
@@ -54,7 +54,7 @@ impl crate::agent_tree_tools::ChildController for Canceller {
             if let Some(finish) = &self.finish {
                 finish.notified().await;
             }
-            Ok(crate::agent_tree_tools::LiveCancelOutcome {
+            Ok(crate::hosted::agent_tree_tools::LiveCancelOutcome {
                 cancelled_ids: report.cancelled,
                 not_live_ids: report.not_live,
             })
@@ -67,13 +67,13 @@ async fn close(
     finish: Option<Arc<tokio::sync::Notify>>,
     returned: Arc<tokio::sync::Notify>,
 ) -> plakous::tools::ToolOutcome {
-    crate::agent_tree_tools::invoke_granted_topology_tool_on(
+    crate::hosted::agent_tree_tools::invoke_granted_topology_tool_on(
         fixture.runtime.driver().clone(),
         "root".into(),
         "close_agent",
         &serde_json::json!({"agent_id": fixture.child}),
         "fixture:close".into(),
-        crate::agent_tree_tools::TopologyHostPorts {
+        crate::hosted::agent_tree_tools::TopologyHostPorts {
             controller: Some(Arc::new(Canceller {
                 runtime: fixture.runtime.clone(),
                 returned,
@@ -151,7 +151,7 @@ async fn close_acknowledges_actual_cancel_after_delivery_lock_and_stops_the_chil
         .await
         .unwrap();
     assert!(fixture.runtime.live.lock().await.is_empty());
-    crate::topology_runtime::force_release(
+    crate::hosted::topology_runtime::force_release(
         &fixture.runtime.read(|tree| tree.tree_id.clone()).unwrap(),
     )
     .await;
@@ -206,7 +206,7 @@ async fn dispatch_signal_observes_actor_cancellation_at_the_instant_it_fires() {
     );
     assert!(signalled.await.is_ok());
     assert!(release.await.unwrap().failure.is_none());
-    crate::topology_runtime::force_release(
+    crate::hosted::topology_runtime::force_release(
         &fixture.runtime.read(|tree| tree.tree_id.clone()).unwrap(),
     )
     .await;
@@ -245,9 +245,9 @@ async fn assert_exit_joins_tool_receipt(shutdown: bool) {
     let tree_id = fixture.runtime.read(|tree| tree.tree_id.clone()).unwrap();
     let mut exiting = Box::pin(async {
         if shutdown {
-            crate::topology_runtime::force_release(&tree_id).await;
+            crate::hosted::topology_runtime::force_release(&tree_id).await;
         } else {
-            crate::runtime::mark_root_interrupted_for_run(&tree_id)
+            crate::hosted::runtime::mark_root_interrupted_for_run(&tree_id)
                 .await
                 .unwrap();
         }
@@ -273,12 +273,12 @@ async fn assert_exit_joins_tool_receipt(shutdown: bool) {
                 .is_some())
             .unwrap()
     );
-    crate::topology_runtime::force_release(&tree_id).await;
+    crate::hosted::topology_runtime::force_release(&tree_id).await;
 }
 
 struct Fixture {
     _root: tempfile::TempDir,
-    runtime: Arc<crate::topology_runtime::ProductTopologyRuntime>,
+    runtime: Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>,
     agent: plakous::agent::Agent,
     child: String,
     first: TurnResultHandle,
@@ -302,27 +302,27 @@ impl Fixture {
     async fn unoccupied() -> (Self, ChildActorHandle) {
         let root = tempfile::tempdir().unwrap();
         let tree_id = uuid::Uuid::new_v4().to_string();
-        let mut tree = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+        let mut tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
             &tree_id,
             "root",
             "owner",
             root.path().to_owned(),
             "selected",
-            crate::agent_tree_protocol::WriterMode::SingleLease,
+            crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
         )
         .unwrap();
         let child = tree
             .spawn_agent(
                 "root",
-                &crate::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
                 None,
             )
             .unwrap()
             .agent_id;
-        let runtime = crate::topology_runtime::insert_root_with(
+        let runtime = crate::hosted::topology_runtime::insert_root_with(
             tree_id,
             tree,
-            Arc::new(crate::agent_tree::MemoryTreeStore::new()),
+            Arc::new(crate::hosted::agent_tree::MemoryTreeStore::new()),
             None,
         )
         .await
@@ -365,11 +365,11 @@ impl Fixture {
                 move |tree| {
                     tree.record_child_session(&child, &locator).unwrap();
                     let attempt = tree.attempt(&child).unwrap().attempt_id.clone();
-                    tree.record_command(crate::agent_tree::AgentCommand::intent(
+                    tree.record_command(crate::hosted::agent_tree::AgentCommand::intent(
                         "fixture:start",
                         &child,
                         Some(attempt),
-                        crate::agent_tree::AgentCommandKind::Start,
+                        crate::hosted::agent_tree::AgentCommandKind::Start,
                         "start",
                         Vec::new(),
                     ))
@@ -384,9 +384,10 @@ impl Fixture {
             .await
             .unwrap();
         let first = submission.result().unwrap().clone();
-        let feed = crate::agent::read_tree_feed(&sessions, session.locator().session_id(), 0)
-            .await
-            .unwrap();
+        let feed =
+            crate::hosted::agent::read_tree_feed(&sessions, session.locator().session_id(), 0)
+                .await
+                .unwrap();
         runtime
             .mutate_then_emit(false, {
                 let (feed, child) = (feed.clone(), child.clone());
@@ -399,7 +400,7 @@ impl Fixture {
             .await
             .unwrap();
         let live = ChildActorHandle::new(
-            &crate::TaskSet::new(),
+            &crate::hosted::TaskSet::new(),
             AttachedCodingSession {
                 output_bound_rederived: None,
                 reachability_probe: None,
@@ -567,7 +568,7 @@ async fn terminal_handoff_drains_registration_and_revalidates_concurrent_close()
                     let live = fixture.runtime.live.lock().await;
                     let child = live.get(&fixture.child).unwrap();
                     assert!(
-                        crate::runtime::child_projection::of(child).is_some(),
+                        crate::hosted::runtime::child_projection::of(child).is_some(),
                         "the opaque projection must rebind to the queued follow-up turn"
                     );
                 }
@@ -599,7 +600,7 @@ async fn restart_drains_follow_up_without_holding_the_live_map() {
         admitted.notified().await;
         fixture.terminal().await;
         let identity = fixture.identity();
-        let mut restart = Box::pin(crate::agent::children::start_instruction_turn(
+        let mut restart = Box::pin(crate::hosted::agent::children::start_instruction_turn(
             fixture.runtime.driver(),
             &fixture.runtime.live,
             &fixture.child,
@@ -641,9 +642,9 @@ async fn mail_entry_detaches_registration_from_cancelled_send_and_allows_close()
                 let runtime = fixture.runtime.clone();
                 let child = fixture.child.clone();
                 async move {
-                    let deliverer = crate::agent::children::ProductMailDeliverer {
-                        parent: crate::agent::SpawnParent::Api(
-                            crate::agent::tests::openrouter_test_parent(),
+                    let deliverer = crate::hosted::agent::children::ProductMailDeliverer {
+                        parent: crate::hosted::agent::SpawnParent::Api(
+                            crate::hosted::agent::tests::openrouter_test_parent(),
                         ),
                         runtime,
                     };
@@ -651,7 +652,7 @@ async fn mail_entry_detaches_registration_from_cancelled_send_and_allows_close()
                         .deliver(MailDeliveryRequest {
                             agent_id: child,
                             session_locator: String::new(),
-                            disposition: crate::agent_tree::MailDisposition::Queued,
+                            disposition: crate::hosted::agent_tree::MailDisposition::Queued,
                             message_id: "fixture-mail".into(),
                             body: "follow up".into(),
                             description: String::new(),
@@ -758,7 +759,7 @@ async fn a_follow_up_reserved_before_a_release_is_served_first() {
         .await
         .expect("the release proceeds once the follow-up is served")
         .unwrap();
-    crate::topology_runtime::force_release(
+    crate::hosted::topology_runtime::force_release(
         &fixture.runtime.read(|tree| tree.tree_id.clone()).unwrap(),
     )
     .await;
@@ -791,7 +792,7 @@ async fn a_served_message_completes_once_the_watch_moves() {
     Box::new(live)
         .cancel_and_release(fixture.runtime.driver().clone(), None)
         .await;
-    crate::topology_runtime::force_release(
+    crate::hosted::topology_runtime::force_release(
         &fixture.runtime.read(|tree| tree.tree_id.clone()).unwrap(),
     )
     .await;
@@ -826,7 +827,7 @@ async fn a_release_reserved_behind_the_watchs_transition_proceeds_after_it() {
         .await
         .expect("the watch ends its transition while the release waits")
         .unwrap();
-    crate::topology_runtime::force_release(
+    crate::hosted::topology_runtime::force_release(
         &fixture.runtime.read(|tree| tree.tree_id.clone()).unwrap(),
     )
     .await;

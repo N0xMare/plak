@@ -1,7 +1,7 @@
 //! Product reasons for admitted planned transitions, never admission authority.
 
+use crate::hosted::host_service::wire::SessionHost;
 use plakd_wire_types::lifecycle::{HostLifecycle, HostLifecyclePhase, HostLifecycleReason};
-use plakous_hosted::host_service::wire::SessionHost;
 
 use crate::surface_protocol::PlakExtension;
 

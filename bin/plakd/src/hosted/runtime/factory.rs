@@ -2,7 +2,7 @@
 use std::{any::Any, future::Future, pin::Pin, sync::Arc};
 
 use super::{HostBoundary, HostConfig, HostWorkflow, RuntimeRole};
-use crate::{
+use crate::hosted::{
     CliResult,
     agent::{AttachedCodingSession, CodingSessionOpenFailure, ProductAgentSpec, SeededHistory},
     sessions::SessionRecord,
@@ -35,14 +35,14 @@ pub trait TurnObserver: Send {
 /// Only the production factory and the cfg'd scripted test kit implement it.
 ///
 /// ```
-/// use plakous_hosted::runtime::{ProductionRuntimeFactory, RuntimeFactory};
+/// use crate::hosted::runtime::{ProductionRuntimeFactory, RuntimeFactory};
 /// let _: &dyn RuntimeFactory<plakous_host_protocol::Core> = &ProductionRuntimeFactory;
 /// ```
 ///
 /// ```compile_fail,E0277
 /// # #![allow(dead_code, unused_variables, unused_imports)]
 /// # use std::sync::Arc;
-/// # use plakous_hosted::{CliResult, agent::{AttachedCodingSession, CodingSessionOpenFailure, ProductAgentSpec, SeededHistory}, runtime::{RuntimeFactory, RuntimeFuture, RuntimeRole, HostConfig, Sender}, sessions::SessionRecord};
+/// # use crate::hosted::{CliResult, agent::{AttachedCodingSession, CodingSessionOpenFailure, ProductAgentSpec, SeededHistory}, runtime::{RuntimeFactory, RuntimeFuture, RuntimeRole, HostConfig, Sender}, sessions::SessionRecord};
 /// # use plakous::sessions::{SessionInputWindow, SessionLocator, SessionRuntimeBinding};
 /// struct ExternalFactory;
 /// impl RuntimeFactory<plakous_host_protocol::Core> for ExternalFactory {
@@ -53,10 +53,10 @@ pub trait TurnObserver: Send {
 /// # fn open<'a>( &'a self, config: &'a HostConfig<plakous_host_protocol::Core>, record: &'a SessionRecord, head: SessionLocator, role: RuntimeRole, stderr: &'a mut Vec<u8>, ) -> RuntimeFuture<'a, Result<AttachedCodingSession, CodingSessionOpenFailure>> { unreachable!() }
 /// # fn open_rebind_target<'a>( &'a self, config: &'a HostConfig<plakous_host_protocol::Core>, record: &'a SessionRecord, spec: Option<&'a ProductAgentSpec>, locator: SessionLocator, stderr: &'a mut Vec<u8>, ) -> RuntimeFuture<'a, Result<AttachedCodingSession, CodingSessionOpenFailure>> { unreachable!() }
 /// # fn fork_runtime<'a>( &'a self, config: &'a HostConfig<plakous_host_protocol::Core>, tree_id: &'a str, stderr: &'a mut Vec<u8>, ) -> RuntimeFuture<'a, CliResult<SessionRuntimeBinding>> { unreachable!() }
-/// # fn rebind_runtime<'a>( &'a self, config: &'a HostConfig<plakous_host_protocol::Core>, spec: Option<&'a ProductAgentSpec>, attach: plakous_hosted::topology_runtime::TopologyHubAttach, native_target: bool, stderr: &'a mut Vec<u8>, ) -> RuntimeFuture<'a, (CliResult<SessionRuntimeBinding>, Option<String>)> { unreachable!() }
+/// # fn rebind_runtime<'a>( &'a self, config: &'a HostConfig<plakous_host_protocol::Core>, spec: Option<&'a ProductAgentSpec>, attach: crate::hosted::topology_runtime::TopologyHubAttach, native_target: bool, stderr: &'a mut Vec<u8>, ) -> RuntimeFuture<'a, (CliResult<SessionRuntimeBinding>, Option<String>)> { unreachable!() }
 /// # fn input_window(&self, config: &HostConfig<plakous_host_protocol::Core>) -> CliResult<SessionInputWindow> { unreachable!() }
 /// # fn clear<'a>( &'a self, config: &'a mut HostConfig<plakous_host_protocol::Core>, opened: &'a AttachedCodingSession, target_product_session_id: &'a str, create_operation_id: &'a str, stderr_buf: &'a mut Vec<u8>, events: &'a Sender<plakous_host_protocol::Core>, started: std::time::Instant, ) -> RuntimeFuture<'a, CliResult<( AttachedCodingSession, Option<Arc<plakous::subscriptions::ResolvedProvider>>, )>> { unreachable!() }
-/// # fn api_runtime<'a>( &'a self, config: &'a HostConfig<plakous_host_protocol::Core>, record: &'a SessionRecord, opening_durable_session: bool, topology_attach: plakous_hosted::topology_runtime::TopologyHubAttach, tree_id: Option<&'a str>, attached_tree: &'a mut Option<String>, ) -> RuntimeFuture<'a, CliResult<SessionRuntimeBinding>> { unreachable!() }
+/// # fn api_runtime<'a>( &'a self, config: &'a HostConfig<plakous_host_protocol::Core>, record: &'a SessionRecord, opening_durable_session: bool, topology_attach: crate::hosted::topology_runtime::TopologyHubAttach, tree_id: Option<&'a str>, attached_tree: &'a mut Option<String>, ) -> RuntimeFuture<'a, CliResult<SessionRuntimeBinding>> { unreachable!() }
 /// }
 /// ```
 pub trait RuntimeFactory<P: plakous_host_protocol::ProtocolExtension>:
@@ -127,7 +127,7 @@ pub trait RuntimeFactory<P: plakous_host_protocol::ProtocolExtension>:
         &'a self,
         config: &'a HostConfig<P>,
         spec: Option<&'a ProductAgentSpec>,
-        attach: crate::topology_runtime::TopologyHubAttach,
+        attach: crate::hosted::topology_runtime::TopologyHubAttach,
         native_target: bool,
         stderr: &'a mut Vec<u8>,
     ) -> RuntimeFuture<'a, (CliResult<SessionRuntimeBinding>, Option<String>)>;
@@ -162,7 +162,7 @@ pub trait RuntimeFactory<P: plakous_host_protocol::ProtocolExtension>:
         config: &'a HostConfig<P>,
         record: &'a SessionRecord,
         opening_durable_session: bool,
-        topology_attach: crate::topology_runtime::TopologyHubAttach,
+        topology_attach: crate::hosted::topology_runtime::TopologyHubAttach,
         tree_id: Option<&'a str>,
         attached_tree: &'a mut Option<String>,
     ) -> RuntimeFuture<'a, CliResult<SessionRuntimeBinding>>;
@@ -195,7 +195,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RuntimeFactory<P> for Producti
             .state_roots
             .clone()
             .with_child_runtime_factory(Arc::new(
-                crate::agent::children::runtime_factory::ProductionChildRuntimeFactory,
+                crate::hosted::agent::children::runtime_factory::ProductionChildRuntimeFactory,
             ));
     }
 
@@ -230,7 +230,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RuntimeFactory<P> for Producti
         config: &'a HostConfig<P>,
         record: &'a SessionRecord,
         opening_durable_session: bool,
-        topology_attach: crate::topology_runtime::TopologyHubAttach,
+        topology_attach: crate::hosted::topology_runtime::TopologyHubAttach,
         tree_id: Option<&'a str>,
         attached_tree: &'a mut Option<String>,
     ) -> RuntimeFuture<'a, CliResult<SessionRuntimeBinding>> {
@@ -301,7 +301,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RuntimeFactory<P> for Producti
     ) -> RuntimeFuture<'a, Result<AttachedCodingSession, CodingSessionOpenFailure>> {
         Box::pin(async move {
             if let Some(spec) = spec {
-                crate::agent::open_coding_session(spec.clone(), locator, stderr).await
+                crate::hosted::agent::open_coding_session(spec.clone(), locator, stderr).await
             } else {
                 self.open(config, record, locator, RuntimeRole::Rebind, stderr)
                     .await
@@ -322,7 +322,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RuntimeFactory<P> for Producti
         &'a self,
         config: &'a HostConfig<P>,
         spec: Option<&'a ProductAgentSpec>,
-        attach: crate::topology_runtime::TopologyHubAttach,
+        attach: crate::hosted::topology_runtime::TopologyHubAttach,
         _native_target: bool,
         stderr: &'a mut Vec<u8>,
     ) -> RuntimeFuture<'a, (CliResult<SessionRuntimeBinding>, Option<String>)> {
@@ -331,7 +331,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RuntimeFactory<P> for Producti
                 let mut attached = None;
                 let mut spec = spec.clone();
                 spec.state_roots = spec.state_roots.without_frozen_presentation();
-                let binding = crate::agent::coding_session_runtime_binding_with_attach(
+                let binding = crate::hosted::agent::coding_session_runtime_binding_with_attach(
                     spec,
                     stderr,
                     attach,

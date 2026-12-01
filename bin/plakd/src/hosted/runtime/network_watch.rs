@@ -12,7 +12,7 @@ pub struct NetworkWatch {
     routes: Mutex<BTreeMap<RouteId, Weak<NetworkTask>>>,
     /// Probes are shared by every subscriber, so the service owns them, not
     /// whichever session or tree subscribed first.
-    tasks: crate::TaskSet,
+    tasks: crate::hosted::TaskSet,
 }
 
 struct NetworkTask {

@@ -48,7 +48,7 @@ fn input(temp: &TempDir) -> DoctorInputs {
     private_directory(&paths.state_dir());
     private_directory(&paths.sessions_dir());
     DoctorInputs {
-        storage_admission: plakous_hosted::session_store::StorageAdmission::Available,
+        storage_admission: product_doctor::StorageAdmission::Available,
         jj_cli: product_doctor::jj_cli::probe(None, temp.path()),
         version: "0.1.0-test".to_owned(),
         paths: DoctorPaths::under(home),
@@ -426,10 +426,11 @@ fn oauth_doctor_reports_the_same_verdict_as_status() {
     assert!(grok.detail.contains("Unsafe storage"), "{}", grok.detail);
 }
 
+#[cfg(feature = "test-support")]
 #[test]
 fn state_database_corruption_is_an_error_with_a_remedy() {
-    use plakous_recursive_subagents_store::SCHEMA_VERSION;
-    use plakous_recursive_subagents_store::database::SubagentsDatabase;
+    use plakd::test_hooks::contracts::orchestration::store::SCHEMA_VERSION;
+    use plakd::test_hooks::contracts::orchestration::store::database::SubagentsDatabase;
     let temp = TempDir::new().unwrap();
     let path = temp.path().join("subagents.sqlite3");
     drop(SubagentsDatabase::open(&path).unwrap());
@@ -551,7 +552,7 @@ fn jj_cli_doctor_versions_and_missing_are_nonblocking() {
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
         let row = product_doctor::jj_cli::probe(Some(temp.path().as_os_str()), temp.path());
         assert_eq!(row.kind, CheckKind::JjCli);
-        if plakous_hosted::built_jj_library_version().is_none() {
+        if !cfg!(feature = "jj") {
             assert!(row.detail.contains("library not built"));
         }
         assert_eq!(row.result, result, "{text}: {}", row.detail);

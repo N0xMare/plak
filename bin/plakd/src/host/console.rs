@@ -12,6 +12,9 @@ mod recorded;
 pub(super) mod terminals;
 
 use crate::home::paths::PlakPaths;
+use crate::hosted::host_service::wire::{
+    HostPrincipal, HostReadLimits, HostReadTask, HostRequestContext,
+};
 use plakd_wire_types::{
     PlakExtension,
     console::{
@@ -21,9 +24,6 @@ use plakd_wire_types::{
     },
 };
 use plakous_host_protocol::wire::{ConsoleCapability, RequestRefusal};
-use plakous_hosted::host_service::wire::{
-    HostPrincipal, HostReadLimits, HostReadTask, HostRequestContext,
-};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;

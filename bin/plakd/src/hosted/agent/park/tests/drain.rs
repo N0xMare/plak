@@ -42,7 +42,8 @@ async fn placement_hold_cut_nonrunnable_resident_is_retired_before_or_after_inst
                     .until("prepared corrective instruction", |tree, child| {
                         tree.commands().values().any(|command| {
                             command.recipient == child
-                                && command.kind == crate::agent_tree::AgentCommandKind::Corrective
+                                && command.kind
+                                    == crate::hosted::agent_tree::AgentCommandKind::Corrective
                                 && command.unresolved()
                         })
                     })
@@ -123,7 +124,7 @@ async fn drain_without_a_terminal(fixture: &Fixture) {
 
 #[tokio::test]
 async fn placement_hold_cut_nudge_drain_keeps_owner_loss_debt_without_result_mail() {
-    let vcs = Arc::new(crate::occupancy_vcs::fake::FakeVcs::new());
+    let vcs = Arc::new(crate::hosted::occupancy_vcs::fake::FakeVcs::new());
     let fixture = fixture(json!([held("unsubmitted"), held("corrective")]), |tree| {
         tree.set_vcs(vcs.clone());
         leaf(tree)
@@ -173,7 +174,7 @@ async fn placement_hold_cut_transient_instruction_drain_keeps_owner_loss_debt_wi
             }
         },
     );
-    let vcs = Arc::new(crate::occupancy_vcs::fake::FakeVcs::new());
+    let vcs = Arc::new(crate::hosted::occupancy_vcs::fake::FakeVcs::new());
     let fixture = fixture_with_probe(json!([
         {"fault": {"at": "pre_stream", "kind": "transport", "phase": "Connect", "retryability": "Exhausted", "message": "offline network failure"}, "output": {"text": "unused"}},
         held("continued")

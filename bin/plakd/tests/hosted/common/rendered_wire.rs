@@ -51,8 +51,8 @@ pub(crate) mod suite {
 
     use super::super::NATIVE_RUN_MAX_OUTPUT_TOKENS;
     use super::super::rendered_prompts::suite as prompts;
-    use crate::binding::{PlatformProvider, ResolvedProtocol as ProductResolvedProtocol};
-    use crate::tools::ProductToolExtensions;
+    use crate::hosted::binding::{PlatformProvider, ResolvedProtocol as ProductResolvedProtocol};
+    use crate::hosted::tools::ProductToolExtensions;
 
     const TOKEN_COUNT_METHOD: &str = "approximate chars/4 of the compact kernel body; no tiktoken-compatible tokenizer in the workspace";
     const HARNESS_TOKEN_COUNT_METHOD: &str =
@@ -196,7 +196,7 @@ pub(crate) mod suite {
             prompts::ProviderKind::Codex => None,
             prompts::ProviderKind::Platform(provider) => Some(
                 NonZeroU32::new(
-                    crate::platform::platform_model(provider, spec.model)
+                    crate::hosted::platform::platform_model(provider, spec.model)
                         .expect("enrolled API row")
                         .output_bound(),
                 )

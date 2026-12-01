@@ -5,8 +5,8 @@ use std::time::Instant;
 use plakous_host_protocol::views::PresentationSnapshot;
 use plakous_host_protocol::views::transcript::TranscriptItem;
 
-use crate::session_log::{SessionEvent, SessionLog};
-use crate::sessions::{self, TranscriptRow};
+use crate::hosted::session_log::{SessionEvent, SessionLog};
+use crate::hosted::sessions::{self, TranscriptRow};
 
 use super::HostConfig;
 use super::resources::process_resources;
@@ -63,9 +63,9 @@ pub(crate) fn project_keyed_snapshot(items: Vec<TranscriptItem>) -> Presentation
             break;
         }
         if let TranscriptRow::Tool(tool) = &mut item.row
-            && crate::activity::is_process_start_alias(&tool.name)
+            && crate::hosted::activity::is_process_start_alias(&tool.name)
         {
-            crate::activity::PROCESS_ACTIVITY_LABEL.clone_into(&mut tool.name);
+            crate::hosted::activity::PROCESS_ACTIVITY_LABEL.clone_into(&mut tool.name);
         }
         kept.push(item);
     }
@@ -163,7 +163,7 @@ pub(super) fn log_compact_finished_with_detail<P: plakous_host_protocol::Protoco
     }
     if retained_overflow {
         event.presentation =
-            Some(crate::session_log::SessionEventPresentation::CompactCommittedOverflow);
+            Some(crate::hosted::session_log::SessionEventPresentation::CompactCommittedOverflow);
     }
     log_ev(log, config, event);
 }

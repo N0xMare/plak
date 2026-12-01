@@ -186,7 +186,7 @@ fn named_cli_accounts_keep_the_full_reference_on_every_command_surface() {
 fn run_image_flags_attach_sniffed_files_and_name_the_refused_file() {
     let dir = tempfile::tempdir().unwrap();
     let shot = dir.path().join("shot.png");
-    std::fs::write(&shot, plakous_hosted::attachments::png(4, 3, 10)).unwrap();
+    std::fs::write(&shot, crate::hosted::attachments::png(4, 3, 10)).unwrap();
     let notes = dir.path().join("notes.png");
     std::fs::write(&notes, "plain text").unwrap();
     let run = |images: &[&std::path::Path], account: &str| {
@@ -249,14 +249,10 @@ fn run_image_flags_attach_sniffed_files_and_name_the_refused_file() {
     assert!(error.contains("at most 8"), "{error}");
 
     let largest = dir.path().join("largest.png");
-    let header = plakous_hosted::attachments::png(4, 3, 0).len();
+    let header = crate::hosted::attachments::png(4, 3, 0).len();
     std::fs::write(
         &largest,
-        plakous_hosted::attachments::png(
-            4,
-            3,
-            plakous_hosted::attachments::MAX_IMAGE_BYTES - header,
-        ),
+        crate::hosted::attachments::png(4, 3, crate::hosted::attachments::MAX_IMAGE_BYTES - header),
     )
     .unwrap();
     let Ok(Command::Run { prompt, .. }) = run(&[largest.as_path(); 3], "grok") else {

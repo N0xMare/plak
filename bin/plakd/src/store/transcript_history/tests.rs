@@ -1,5 +1,5 @@
-use plakous_hosted::sessions::projector::{SessionViews, ViewWrites};
-use plakous_hosted::sessions::{NoticeScope, SessionNode, SessionRecord};
+use crate::hosted::sessions::projector::{SessionViews, ViewWrites};
+use crate::hosted::sessions::{NoticeScope, SessionNode, SessionRecord};
 
 use super::*;
 

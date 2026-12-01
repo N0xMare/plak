@@ -525,7 +525,7 @@ fn abandoned_read(
 
 fn terminal_read(result: &plakous::agent::TurnResult) -> TerminalRead {
     if let Some(error) = result.error() {
-        return TerminalRead::Failed(crate::runtime::events::operator_facing_agent_error(
+        return TerminalRead::Failed(crate::hosted::runtime::events::operator_facing_agent_error(
             "agent turn failed",
             error,
         ));

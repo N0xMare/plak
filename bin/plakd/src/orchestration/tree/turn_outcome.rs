@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use crate::protocol::NodeStatus;
+use crate::orchestration::protocol::NodeStatus;
 
 /// How long a provider must ask a child to wait before the wait is a block
 /// rather than an ordinary retryable failure.

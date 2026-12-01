@@ -7,12 +7,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
 
+use crate::hosted::error::{CliFailure, CliResult};
 use base64::Engine as _;
 use bytes::Bytes;
 use http_body_util::Full;
 use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
-use plakous_hosted::error::{CliFailure, CliResult};
 use serde::Deserialize;
 
 mod csp;

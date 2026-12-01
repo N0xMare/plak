@@ -36,95 +36,95 @@
 )]
 
 /// Exact local account references and total vertical identity.
-pub mod account;
+pub(crate) mod account;
 /// How the host classifies and renders one tool call's activity.
-pub mod activity;
+pub(crate) mod activity;
 /// Image files attached to a prompt: reading, sniffing, bounds and chips.
-pub mod attachments;
+pub(crate) mod attachments;
 /// The session-binding vocabulary: composition, wire, target, and the
 /// `[root] agent` fact a session compares its bound tuple against.
-pub mod binding;
+pub(crate) mod binding;
 /// The route identity and catalog capability registry.
-pub mod capabilities;
+pub(crate) mod capabilities;
 /// The provider-grounded context projection a turn reports against.
-pub mod context;
+pub(crate) mod context;
 /// The closed reasoning-effort vocabulary.
-pub mod effort;
+pub(crate) mod effort;
 mod exchange_observation;
 /// Where a hosted session writes its event log.
-pub mod session_home;
+pub(crate) mod session_home;
 /// The session event log.
-pub mod session_log;
+pub(crate) mod session_log;
 /// The port a hosted session persists its record through.
-pub mod session_store;
+pub(crate) mod session_store;
 /// The product session record and the rules it is committed under.
-pub mod sessions;
+pub(crate) mod sessions;
 /// The inert subscription-allowance projection.
-pub mod subscription_usage;
+pub(crate) mod subscription_usage;
 mod visual_read;
 
 #[allow(
     missing_docs,
     reason = "agent attachment and provider configuration fields await contracts"
 )]
-pub mod agent;
-pub mod agent_tree_protocol;
+pub(crate) mod agent;
+pub(crate) mod agent_tree_protocol;
 mod driver;
 pub(crate) mod jobs;
 mod node_usage;
 pub(crate) mod off_loop;
 /// Host terminal-pin admission for destructive workspace operations.
-pub mod workspace_reclamation;
+pub(crate) mod workspace_reclamation;
 // The hosted driver composes the tree runtime through its public vocabulary.
-pub(crate) use plakous_recursive_subagents::task_set::{TaskHandle, TaskSet};
-pub use plakous_recursive_subagents::{
+pub(crate) use crate::orchestration::task_set::{TaskHandle, TaskSet};
+pub(crate) use crate::orchestration::{
     cell_budget, epoch as orchestration, hub as topology_runtime, tools as agent_tree_tools,
     tree as agent_tree,
 };
-pub mod coding_routes;
-pub mod error;
+pub(crate) mod coding_routes;
+pub(crate) mod error;
 /// The root's optional tools frozen into its session record at creation.
-pub mod frozen_tools;
-pub mod host_service;
-pub(crate) use plakous_workspace::git_redirect_fence;
+pub(crate) mod frozen_tools;
+pub(crate) mod host_service;
+pub(crate) use crate::workspace::git_redirect_fence;
 #[cfg(any(test, feature = "test-support"))]
-pub use plakous_workspace::occupancy_vcs;
+pub(crate) use crate::workspace::occupancy_vcs;
 /// Whether this build may run the git CLI for workspace VCS reads.
-pub use plakous_workspace::occupancy_vcs::git_cli_enabled;
-pub use plakous_workspace::occupancy_vcs::maintenance as workspace_maintenance;
-pub use plakous_workspace::{JJ_CLI_SUPPORTED, JJ_LIB_VERSION, built_jj_library_version};
+pub(crate) use crate::workspace::occupancy_vcs::git_cli_enabled;
+pub(crate) use crate::workspace::occupancy_vcs::maintenance as workspace_maintenance;
+pub(crate) use crate::workspace::{JJ_CLI_SUPPORTED, JJ_LIB_VERSION, built_jj_library_version};
 pub(crate) mod intent_dispatch;
 pub(crate) mod interrupt;
-pub mod openrouter;
+pub(crate) mod openrouter;
 #[allow(
     missing_docs,
     reason = "product observation fields and closed presentation vocabularies await contracts"
 )]
-pub mod product_observation;
-pub mod prompt_inputs;
-pub mod request_slots;
+pub(crate) mod product_observation;
+pub(crate) mod prompt_inputs;
+pub(crate) mod request_slots;
 #[cfg(test)]
 #[path = "role_table_tests.rs"]
 pub(crate) mod role_table;
-pub mod runtime;
-pub mod skills;
+pub(crate) mod runtime;
+pub(crate) mod skills;
 pub(crate) mod storage_pressure;
-pub mod surface_protocol;
-pub mod tool_plan;
-pub mod tools;
-pub mod topology_extensions;
-pub mod topology_navigator;
-pub use plakous_workspace::workspace;
+pub(crate) mod surface_protocol;
+pub(crate) mod tool_plan;
+pub(crate) mod tools;
+pub(crate) mod topology_extensions;
+pub(crate) mod topology_navigator;
+pub(crate) use crate::workspace::workspace;
 
-pub use error::{CliFailure, CliFailureKind, CliResult, ProcessOutcome};
+pub(crate) use error::{CliFailure, CliFailureKind, CliResult, ProcessOutcome};
 
 mod call_detail;
 mod frozen_tables;
-pub mod mcp_binding;
+pub(crate) mod mcp_binding;
 mod node;
 mod process_environment;
 #[cfg(unix)]
-pub use process_environment::operator_launch;
+pub(crate) use process_environment::operator_launch;
 #[cfg(feature = "test-support")]
 mod test_diagnostics;
 /// Without the gate's build, nothing is reported.
@@ -132,13 +132,13 @@ mod test_diagnostics;
 mod test_diagnostics {
     pub(crate) const fn credential_wait_refused(_: bool) {}
 }
-pub mod runner_adoption;
+pub(crate) mod runner_adoption;
 #[doc(hidden)]
-pub mod runner_reader;
+pub(crate) mod runner_reader;
 /// Host crash cuts, public only to the gate build's tests.
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
-pub mod test_support_runner;
+pub(crate) mod test_support_runner;
 #[cfg(not(feature = "test-support"))]
 mod test_support_runner;
 
@@ -149,7 +149,7 @@ const _: () = assert!(
         >= 2 * plakous::agent::DEFAULT_STORE_OPERATION_TIMEOUT.as_nanos()
 );
 
-pub mod platform;
+pub(crate) mod platform;
 
 /// Child assignment instructions and their byte-pinned renderers.
-pub mod child_prompts;
+pub(crate) mod child_prompts;

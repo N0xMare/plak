@@ -5,17 +5,17 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::runtime::test_kit::{self, ProbeIntent, TestExtension};
-use crate::runtime::test_support::{fresh_injected_attached_host, send_attached_action};
-use crate::runtime::{
+use crate::hosted::runtime::test_kit::{self, ProbeIntent, TestExtension};
+use crate::hosted::runtime::test_support::{fresh_injected_attached_host, send_attached_action};
+use crate::hosted::runtime::{
     ReadinessRead, RuntimeRole, SurfaceEffect, SurfaceFacts, SurfaceHandler, spawn_host_worker,
 };
-use crate::session_store::SessionRecordStore;
+use crate::hosted::session_store::SessionRecordStore;
 use plakous_host_protocol::TurnPhase;
 
-type HostEvent = crate::surface_protocol::HostEvent<TestExtension>;
-type Sender = crate::runtime::Sender<TestExtension>;
-type UserAction = crate::surface_protocol::UserAction<TestExtension>;
+type HostEvent = crate::hosted::surface_protocol::HostEvent<TestExtension>;
+type Sender = crate::hosted::runtime::Sender<TestExtension>;
+type UserAction = crate::hosted::surface_protocol::UserAction<TestExtension>;
 
 #[test]
 fn continue_ids_are_stable_per_turn_and_account() {
@@ -103,7 +103,7 @@ impl SurfaceHandler<TestExtension> for Arc<Chooser> {
 }
 
 fn wait_for(
-    events: &crate::surface_protocol::HostEventReceiver<TestExtension>,
+    events: &crate::hosted::surface_protocol::HostEventReceiver<TestExtension>,
     seen: &mut Vec<HostEvent>,
     from: usize,
     mut done: impl FnMut(&[HostEvent]) -> bool,
@@ -170,12 +170,15 @@ fn user_rows(store: &dyn SessionRecordStore, id: &str) -> Vec<String> {
 fn continue_host(
     root: &std::path::Path,
     cut: Option<(
-        crate::runtime::HostWorkflow,
-        crate::runtime::HostBoundary,
+        crate::hosted::runtime::HostWorkflow,
+        crate::hosted::runtime::HostBoundary,
         usize,
     )>,
     primary_account: &'static [u8],
-) -> (crate::runtime::HostConfig<TestExtension>, Arc<Chooser>) {
+) -> (
+    crate::hosted::runtime::HostConfig<TestExtension>,
+    Arc<Chooser>,
+) {
     continue_host_scripted(root, cut, primary_account, &continue_steps(), 1)
 }
 
@@ -195,14 +198,17 @@ fn continue_steps() -> serde_json::Value {
 fn continue_host_scripted(
     root: &std::path::Path,
     cut: Option<(
-        crate::runtime::HostWorkflow,
-        crate::runtime::HostBoundary,
+        crate::hosted::runtime::HostWorkflow,
+        crate::hosted::runtime::HostBoundary,
         usize,
     )>,
     primary_account: &'static [u8],
     steps: &serde_json::Value,
     first_step: u64,
-) -> (crate::runtime::HostConfig<TestExtension>, Arc<Chooser>) {
+) -> (
+    crate::hosted::runtime::HostConfig<TestExtension>,
+    Arc<Chooser>,
+) {
     let (mut config, _) = fresh_injected_attached_host(root);
     let workspace = config.cwd.clone();
     let controller = plakous_offline_crash_harness::BoundaryController::quiet_from_evidence_path(
@@ -262,8 +268,8 @@ fn continue_host_scripted(
 /// complete; returns where its events start.
 fn continue_on_b(
     surface: &Chooser,
-    actions: &crate::surface_protocol::UserActionSender<TestExtension>,
-    events: &crate::surface_protocol::HostEventReceiver<TestExtension>,
+    actions: &crate::hosted::surface_protocol::UserActionSender<TestExtension>,
+    events: &crate::hosted::surface_protocol::HostEventReceiver<TestExtension>,
     seen: &mut Vec<HostEvent>,
 ) -> usize {
     *surface.next.lock().unwrap() = Some(SurfaceAccountChoice::Root {
@@ -281,7 +287,7 @@ fn continue_on_b(
 /// Hands the host a continue onto `codex/b` that it refuses.
 fn refused_continue(
     surface: &Chooser,
-    actions: &crate::surface_protocol::UserActionSender<TestExtension>,
+    actions: &crate::hosted::surface_protocol::UserActionSender<TestExtension>,
 ) -> AccountChoiceOutcome {
     *surface.next.lock().unwrap() = Some(SurfaceAccountChoice::Root {
         account: "codex/b".into(),
@@ -325,7 +331,7 @@ struct ReadinessGate {
 
 struct BlockingReadiness {
     gate: Mutex<Option<ReadinessGate>>,
-    phase: std::sync::mpsc::Sender<crate::runtime::SurfacePhase>,
+    phase: std::sync::mpsc::Sender<crate::hosted::runtime::SurfacePhase>,
 }
 
 impl SurfaceHandler<TestExtension> for BlockingReadiness {
@@ -395,7 +401,7 @@ fn a_blocked_readiness_read_does_not_hold_the_root_turn_or_its_controls() {
     release.send(()).unwrap();
     assert_eq!(
         dispatched.recv_timeout(Duration::from_secs(30)).unwrap(),
-        crate::runtime::SurfacePhase::Busy
+        crate::hosted::runtime::SurfacePhase::Busy
     );
     std::fs::write(gate, "finish").unwrap();
     wait_for(&events, &mut seen, 0, |events| {
@@ -437,10 +443,10 @@ fn a_continue_after_a_usage_limit_rebinds_once_and_resubmits_the_exact_prompt() 
         ("codex", "codex", vec!["codex/b".to_owned()])
     );
     let failed_turn = failed[0].turn_id.clone();
-    let rows = crate::runtime::HostRows::new(&state_roots, store.as_ref());
+    let rows = crate::hosted::runtime::HostRows::new(&state_roots, store.as_ref());
     let epoch = || {
         serde_json::to_string(
-            &crate::runtime::topology_state::current_epoch_of(&rows, &tree).unwrap(),
+            &crate::hosted::runtime::topology_state::current_epoch_of(&rows, &tree).unwrap(),
         )
         .unwrap()
     };
@@ -654,7 +660,7 @@ fn an_unsent_continue_is_reported_on_reopen_and_never_resubmitted() {
     let ids = ContinueIds::of("source-line", "turn-a", "codex/b");
     session.source_product_session_id = Some("source-line".into());
     session.source_workflow_operation_id = Some(ids.operation_id.clone());
-    let mut views = crate::sessions::projector::SessionViews::empty();
+    let mut views = crate::hosted::sessions::projector::SessionViews::empty();
     views.state.last_root_turn = Some(LastRootTurn {
         turn_id: "turn-a".into(),
         ..turn(Some("do it"), false)
@@ -671,7 +677,7 @@ fn an_unsent_continue_is_reported_on_reopen_and_never_resubmitted() {
     ));
     views.state.deliveries.insert(
         ids.command_id(),
-        crate::sessions::projector::Delivery::Accepted,
+        crate::hosted::sessions::projector::Delivery::Accepted,
     );
     assert!(
         unsent_continue_notice(&session, &views).is_none(),
@@ -694,8 +700,8 @@ fn an_unsent_continue_is_reported_on_reopen_and_never_resubmitted() {
 /// §4.4.1): the rebind's written request and both explicit retry branches.
 mod account_continue_crash_cuts {
     use super::*;
-    use crate::runtime::test_support::{use_short_crash_lease, wait_out_crashed_lease};
-    use crate::runtime::{HostBoundary, HostWorkflow};
+    use crate::hosted::runtime::test_support::{use_short_crash_lease, wait_out_crashed_lease};
+    use crate::hosted::runtime::{HostBoundary, HostWorkflow};
 
     struct Cut {
         store: Arc<dyn SessionRecordStore>,
@@ -797,7 +803,7 @@ mod account_continue_crash_cuts {
     }
 
     fn observe_idle_reopen(
-        events: &crate::surface_protocol::HostEventReceiver<TestExtension>,
+        events: &crate::hosted::surface_protocol::HostEventReceiver<TestExtension>,
         notice: Option<&str>,
     ) {
         let mut reopened = Vec::new();

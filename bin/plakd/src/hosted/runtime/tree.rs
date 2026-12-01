@@ -1,13 +1,13 @@
 //! Topology tree bridging: lineage, snapshots, and sync dispatch.
 
-use crate::session_log::SessionEvent;
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::session_log::SessionEvent;
+use crate::hosted::surface_protocol::ContentEvent;
 
-use crate::sessions::SessionRecord;
+use crate::hosted::sessions::SessionRecord;
 
 use super::rebind::durable_tree_id;
 use super::{Sender, TopologyRows, TreeSnapshotPush, TurnProjection, UserAction};
-use crate::sessions::{NoticeScope, TranscriptRow};
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
 use plakous_host_protocol::views::transcript::{AgentMilestone, MilestoneEvent};
 
 /// One bounded subject for unread child mail: id, child, and status — not the payload.
@@ -79,7 +79,8 @@ pub(super) fn continuation_parent_call_id<P: plakous_host_protocol::ProtocolExte
     lineage: &plakous::agent::ToolCallerLineageView,
     projection: &TurnProjection<P>,
 ) -> Option<String> {
-    if !crate::activity::is_local_composition_continuation(name) || !lineage.is_composition_marker()
+    if !crate::hosted::activity::is_local_composition_continuation(name)
+        || !lineage.is_composition_marker()
     {
         return None;
     }
@@ -102,9 +103,9 @@ impl TreeSnapshotPush {
         &mut self,
         rows: &dyn TopologyRows,
         session: &SessionRecord,
-    ) -> Option<std::sync::Arc<crate::topology_runtime::ProductTopologyRuntime>> {
+    ) -> Option<std::sync::Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>> {
         if let Some(hint) = self.resolve(rows, session) {
-            return crate::topology_runtime::lookup(&hint);
+            return crate::hosted::topology_runtime::lookup(&hint);
         }
         self.cached_runtime(session)
     }
@@ -133,16 +134,16 @@ impl TreeSnapshotPush {
     fn cached_runtime(
         &mut self,
         session: &SessionRecord,
-    ) -> Option<std::sync::Arc<crate::topology_runtime::ProductTopologyRuntime>> {
+    ) -> Option<std::sync::Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>> {
         let cached = self.tree_id.as_mut()?;
-        if let Some(runtime) = crate::topology_runtime::lookup(cached) {
+        if let Some(runtime) = crate::hosted::topology_runtime::lookup(cached) {
             self.retirement_faults
                 .get_or_insert_with(|| runtime.observe_retirement_faults());
             return Some(runtime);
         }
         // A tree minted for this session *after* the lineage walk resolved an
         // ancestor's id: adopt it rather than pushing nothing for the attach.
-        let runtime = crate::topology_runtime::lookup(&session.id)?;
+        let runtime = crate::hosted::topology_runtime::lookup(&session.id)?;
         session.id.clone_into(cached);
         self.last_revision = None;
         self.last_notice_revision = None;
@@ -180,7 +181,7 @@ fn snapshot_due(
 
 /// Text a failed or needs-recovery milestone keeps: the row shows its first
 /// line and the detail the rest, so it is bounded like a tool row's detail.
-const MILESTONE_TEXT_BYTES: usize = crate::sessions::MAX_TOOL_ACTIVITY_DETAIL_BYTES;
+const MILESTONE_TEXT_BYTES: usize = crate::hosted::sessions::MAX_TOOL_ACTIVITY_DETAIL_BYTES;
 
 /// A finished child's submitted result: its row opens to nothing else, so it
 /// keeps more than a reason does.
@@ -225,8 +226,8 @@ pub(crate) fn bounded_text(text: &str, bound: usize) -> Option<String> {
 /// the host first observed it. The notice id, not a process-local status
 /// sample or the bounded transcript, owns exactly-once publication.
 fn child_milestones(
-    tree: &plakous_recursive_subagents::tree::ProductAgentTree,
-    node: &plakous_recursive_subagents::tree::NodeRecord,
+    tree: &crate::orchestration::tree::ProductAgentTree,
+    node: &crate::orchestration::tree::NodeRecord,
 ) -> Vec<(String, AgentMilestone)> {
     use plakous_host_protocol::topology::AttemptStatus;
     let mut attempts: Vec<_> = tree
@@ -325,7 +326,7 @@ fn child_milestones(
 }
 
 fn adoption_notices(
-    tree: &plakous_recursive_subagents::tree::ProductAgentTree,
+    tree: &crate::orchestration::tree::ProductAgentTree,
 ) -> Vec<(String, TranscriptRow)> {
     tree.operations()
         .values()
@@ -361,7 +362,7 @@ fn adoption_notices(
             let source = tree.candidates().get(&receipt.candidate_id)?;
             let milestone = super::tool_facts::adopt_milestone(
                 receipt.candidate_id.as_str(),
-                plakous_recursive_subagents::call_facts::TopologyCallFacts::Adopted {
+                crate::orchestration::call_facts::TopologyCallFacts::Adopted {
                     files_changed: receipt.files_changed,
                 },
                 |_| {
@@ -387,8 +388,8 @@ fn adoption_notices(
 
 /// Questions children addressed to the root, in mailbox order.
 fn root_questions(
-    tree: &plakous_recursive_subagents::tree::ProductAgentTree,
-) -> impl Iterator<Item = &plakous_recursive_subagents::tree::MailRecord> {
+    tree: &crate::orchestration::tree::ProductAgentTree,
+) -> impl Iterator<Item = &crate::orchestration::tree::MailRecord> {
     tree.messages().values().filter(|mail| {
         mail.to == tree.root_agent_id
             && mail.purpose == plakous_host_protocol::topology::MessagePurpose::Question
@@ -397,8 +398,8 @@ fn root_questions(
 
 /// `? c23 asks · <question>`.
 fn ask_milestone(
-    tree: &plakous_recursive_subagents::tree::ProductAgentTree,
-    question: &plakous_recursive_subagents::tree::MailRecord,
+    tree: &crate::orchestration::tree::ProductAgentTree,
+    question: &crate::orchestration::tree::MailRecord,
 ) -> AgentMilestone {
     AgentMilestone {
         agent_id: question.from.clone(),
@@ -422,8 +423,8 @@ pub(super) fn emit_tree_snapshot_if_revision_advanced<
     P: plakous_host_protocol::ProtocolExtension,
 >(
     rows: &dyn TopologyRows,
-    store: &dyn crate::session_store::SessionRecordStore,
-    home: &crate::session_home::SessionHome,
+    store: &dyn crate::hosted::session_store::SessionRecordStore,
+    home: &crate::hosted::session_home::SessionHome,
     session: &mut SessionRecord,
     push: &mut TreeSnapshotPush,
     events: &Sender<P>,
@@ -496,7 +497,7 @@ pub(super) fn emit_tree_snapshot_if_revision_advanced<
         ) {
             return;
         }
-        let mut snapshot = crate::topology_navigator::project_snapshot(tree);
+        let mut snapshot = crate::hosted::topology_navigator::project_snapshot(tree);
         child_live.project(&mut snapshot);
         *next_progress_snapshot = Some(now + std::time::Duration::from_secs(1));
         let first = last_revision.is_none();
@@ -525,20 +526,20 @@ pub(super) fn emit_tree_snapshot_if_revision_advanced<
                 for (index, operation) in abandoned.operations.iter().enumerate() {
                     record = record.u64(&format!("operation_{index}"), *operation);
                 }
-                crate::session_log::emit(home, &session.id, record);
+                crate::hosted::session_log::emit(home, &session.id, record);
                 announced_abandoned.insert(node.agent_id.clone());
             }
         }
         if first && skip_if_first {
             return;
         }
-        crate::topology_navigator::apply_session_root_binding(&mut snapshot, session);
+        crate::hosted::topology_navigator::apply_session_root_binding(&mut snapshot, session);
         let _ = events.send(ContentEvent::TopologyNavigatorSnapshot(snapshot));
     });
 }
 
 fn tree_milestones(
-    tree: &plakous_recursive_subagents::tree::ProductAgentTree,
+    tree: &crate::orchestration::tree::ProductAgentTree,
 ) -> Vec<(String, TranscriptRow)> {
     let mut rows = Vec::new();
     for node in tree.nodes().values() {
@@ -564,9 +565,9 @@ fn tree_milestones(
 /// Returns the revision whose notices all settled. A refused write or result
 /// send leaves the same revision due again, independently of navigator pushes.
 fn observe_tree_notices<P: plakous_host_protocol::ProtocolExtension>(
-    runtime: &crate::topology_runtime::ProductTopologyRuntime,
-    store: &dyn crate::session_store::SessionRecordStore,
-    home: &crate::session_home::SessionHome,
+    runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
+    store: &dyn crate::hosted::session_store::SessionRecordStore,
+    home: &crate::hosted::session_home::SessionHome,
     session: &mut SessionRecord,
     events: &Sender<P>,
     notice_ids: &mut std::collections::HashSet<String>,
@@ -579,7 +580,8 @@ fn observe_tree_notices<P: plakous_host_protocol::ProtocolExtension>(
                 .values()
                 .filter(|mail| {
                     mail.to == tree.root_agent_id
-                        && mail.purpose == crate::agent_tree_protocol::MessagePurpose::Result
+                        && mail.purpose
+                            == crate::hosted::agent_tree_protocol::MessagePurpose::Result
                 })
                 .collect::<Vec<_>>();
             let result_ids = results
@@ -608,23 +610,23 @@ fn observe_tree_notices<P: plakous_host_protocol::ProtocolExtension>(
     notified_results.retain(|id| result_ids.contains(id));
     for (notice_id, mail) in results {
         let recorded = notice_ids.contains(&notice_id);
-        if recorded && mail.durable != crate::agent_tree::MailDurableState::Accepted {
+        if recorded && mail.durable != crate::hosted::agent_tree::MailDurableState::Accepted {
             notified_results.insert(mail.message_id);
             continue;
         }
         let call_id = format!("child-result:{}", mail.message_id);
-        let subject = crate::sessions::bound_subject(&child_result_available_subject(
+        let subject = crate::hosted::sessions::bound_subject(&child_result_available_subject(
             &mail.message_id,
             &mail.body,
         ));
         // A tree row is a product notice intent (spec 02 §2.6), recorded
         // once per mail: a restored transcript already holds it.
-        let row = TranscriptRow::Tool(crate::sessions::ToolItem {
+        let row = TranscriptRow::Tool(crate::hosted::sessions::ToolItem {
             wire_operation: None,
             call_id: call_id.clone(),
             name: "child_result".into(),
             exposed_name: None,
-            kind: crate::activity::tool_activity_kind("child_result"),
+            kind: crate::hosted::activity::tool_activity_kind("child_result"),
             state: "done".into(),
             subject: Some(subject.clone()),
             detail: None,
@@ -672,8 +674,8 @@ fn observe_tree_notices<P: plakous_host_protocol::ProtocolExtension>(
 }
 
 pub(super) fn publish_notice_once<P: plakous_host_protocol::ProtocolExtension>(
-    store: &dyn crate::session_store::SessionRecordStore,
-    home: &crate::session_home::SessionHome,
+    store: &dyn crate::hosted::session_store::SessionRecordStore,
+    home: &crate::hosted::session_home::SessionHome,
     session: &mut SessionRecord,
     events: &Sender<P>,
     notice_ids: &mut std::collections::HashSet<String>,
@@ -703,7 +705,7 @@ pub(super) fn publish_notice_once<P: plakous_host_protocol::ProtocolExtension>(
 }
 
 pub(super) fn known_notice_ids(
-    store: &dyn crate::session_store::SessionRecordStore,
+    store: &dyn crate::hosted::session_store::SessionRecordStore,
     session: &SessionRecord,
 ) -> Result<std::collections::HashSet<String>, String> {
     let mut ids = match store.load_notice_ids(&session.id) {
@@ -721,7 +723,7 @@ pub(super) fn known_notice_ids(
 }
 
 pub(super) fn emit_child_progress_on_refresh<P: plakous_host_protocol::ProtocolExtension>(
-    runtime: &crate::topology_runtime::ProductTopologyRuntime,
+    runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
     session: &SessionRecord,
     push: &mut TreeSnapshotPush,
     events: &Sender<P>,
@@ -734,9 +736,9 @@ pub(super) fn emit_child_progress_on_refresh<P: plakous_host_protocol::ProtocolE
         return;
     }
     push.child_live.sync(runtime);
-    if let Ok(mut snapshot) = runtime.read(crate::topology_navigator::project_snapshot) {
+    if let Ok(mut snapshot) = runtime.read(crate::hosted::topology_navigator::project_snapshot) {
         push.child_live.project(&mut snapshot);
-        crate::topology_navigator::apply_session_root_binding(&mut snapshot, session);
+        crate::hosted::topology_navigator::apply_session_root_binding(&mut snapshot, session);
         snapshot.solicited = true;
         if snapshot
             .nodes
@@ -791,16 +793,16 @@ pub(super) fn finish_custody_attach_scan<P: plakous_host_protocol::ProtocolExten
     notice: HeldNotice,
 ) -> bool {
     let tree_id = durable_tree_id(&config.topology_rows(), &config.session);
-    let hub = crate::topology_runtime::lookup(&tree_id);
+    let hub = crate::hosted::topology_runtime::lookup(&tree_id);
     if let Some(runtime) = &hub {
         runtime.set_continue_after_loss(
-            config.resume_after_loss == crate::runtime::ResumeAfterLoss::Continue,
+            config.resume_after_loss == crate::hosted::runtime::ResumeAfterLoss::Continue,
         );
     }
     hub.is_none_or(|runtime| runtime.finish_attach_scan())
         && matches!(
             start_child_recovery(events, &config.session.id, tree_id, false, None, notice),
-            crate::agent::TreeRecoveryStart::Started { .. }
+            crate::hosted::agent::TreeRecoveryStart::Started { .. }
         )
 }
 
@@ -819,7 +821,7 @@ pub(super) fn start_child_recovery<P: plakous_host_protocol::ProtocolExtension>(
     explicit: bool,
     nothing: Option<String>,
     held_notice: HeldNotice,
-) -> crate::agent::TreeRecoveryStart {
+) -> crate::hosted::agent::TreeRecoveryStart {
     // The run reports after the host may have switched sessions.
     let finished = events.pinned_to(session_id);
     let held_sender = events.pinned_to(session_id);
@@ -838,7 +840,7 @@ pub(super) fn start_child_recovery<P: plakous_host_protocol::ProtocolExtension>(
     // and an explicit request with nothing pending reports first.
     let nothing = std::sync::Arc::new(std::sync::Mutex::new(nothing));
     let nothing_for_run = std::sync::Arc::clone(&nothing);
-    let started = crate::agent::start_tree_recovery(tree_id, move |report| {
+    let started = crate::hosted::agent::start_tree_recovery(tree_id, move |report| {
         match report.and_then(|report| report.note().map(|note| (note, !report.refused.is_empty())))
         {
             Some((note, needs_recovery)) => {
@@ -882,12 +884,14 @@ pub(super) fn start_child_recovery<P: plakous_host_protocol::ProtocolExtension>(
             // Nothing is pending, so the run has nothing to report: answer
             // now, before the next intent, rather than from the run, whose
             // note a quit right after this request would never let through.
-            crate::agent::TreeRecoveryStart::Started { pending: 0 } => take_nothing(&nothing),
-            crate::agent::TreeRecoveryStart::Started { pending } => Some(format!(
+            crate::hosted::agent::TreeRecoveryStart::Started { pending: 0 } => {
+                take_nothing(&nothing)
+            }
+            crate::hosted::agent::TreeRecoveryStart::Started { pending } => Some(format!(
                 "plakd: recovering {pending} child agent(s) in the background; a note follows \
                  when that finishes"
             )),
-            crate::agent::TreeRecoveryStart::NoTree => None,
+            crate::hosted::agent::TreeRecoveryStart::NoTree => None,
         };
         if let Some(note) = note {
             let _ = events.notice(TranscriptRow::info(NoticeScope::Tree, note));
@@ -908,19 +912,19 @@ const ATTENTION_DESCRIPTION_BYTES: usize = 48;
 /// with what it was doing. A handed-off child continues by itself and is not
 /// named. `None` when nothing is held.
 pub(super) fn loss_attention_note(tree_id: &str, root: Option<&str>) -> Option<String> {
-    let held = crate::topology_runtime::lookup(tree_id)
+    let held = crate::hosted::topology_runtime::lookup(tree_id)
         .and_then(|runtime| runtime.read(held_after_loss).ok())
         .unwrap_or_default();
     attention_text(root, &held)
 }
 
 /// Each child held after a loss, with its description, in tree order.
-fn held_after_loss(tree: &crate::agent_tree::ProductAgentTree) -> Vec<(String, String)> {
+fn held_after_loss(tree: &crate::hosted::agent_tree::ProductAgentTree) -> Vec<(String, String)> {
     tree.loss_continuations()
         .into_iter()
         .filter(|(_, continuation)| {
-            continuation.state == crate::agent_tree::LossContinuationState::Held
-                && continuation.cause != crate::agent_tree::ContinuationCause::Handoff
+            continuation.state == crate::hosted::agent_tree::LossContinuationState::Held
+                && continuation.cause != crate::hosted::agent_tree::ContinuationCause::Handoff
         })
         .filter_map(|(agent_id, _)| {
             let description = tree.node(&agent_id).ok()?.description.clone();
@@ -988,7 +992,7 @@ fn take_nothing(nothing: &std::sync::Mutex<Option<String>>) -> Option<String> {
 
 pub(super) async fn dispatch_topology_navigator<P: plakous_host_protocol::ProtocolExtension>(
     rows: &dyn TopologyRows,
-    roots: &crate::agent::ProductStateRoots,
+    roots: &crate::hosted::agent::ProductStateRoots,
     session: &SessionRecord,
     events: &Sender<P>,
     action: &UserAction<P>,
@@ -998,7 +1002,7 @@ pub(super) async fn dispatch_topology_navigator<P: plakous_host_protocol::Protoc
         push.child_live.close_agent_transcript(events);
         return;
     }
-    crate::topology_navigator::dispatch_topology_navigator_action(
+    crate::hosted::topology_navigator::dispatch_topology_navigator_action(
         rows,
         session,
         events,
@@ -1025,8 +1029,8 @@ pub(super) async fn dispatch_topology_navigator<P: plakous_host_protocol::Protoc
 
 pub(super) async fn dispatch_invoke_tool<P: plakous_host_protocol::ProtocolExtension>(
     rows: &dyn TopologyRows,
-    store: &dyn crate::session_store::SessionRecordStore,
-    home: &crate::session_home::SessionHome,
+    store: &dyn crate::hosted::session_store::SessionRecordStore,
+    home: &crate::hosted::session_home::SessionHome,
     session: &mut SessionRecord,
     events: &Sender<P>,
     name: &str,
@@ -1047,8 +1051,10 @@ pub(super) async fn dispatch_invoke_tool<P: plakous_host_protocol::ProtocolExten
     };
     let tree_id = durable_tree_id(rows, session);
     let call_id = uuid::Uuid::new_v4().to_string();
-    match crate::agent::invoke_topology_tool_on_hub(&tree_id, agent_id, name, &value, &call_id)
-        .await
+    match crate::hosted::agent::invoke_topology_tool_on_hub(
+        &tree_id, agent_id, name, &value, &call_id,
+    )
+    .await
     {
         Ok(receipt) => {
             if let Some(command_id) = correlation_id {
@@ -1057,7 +1063,7 @@ pub(super) async fn dispatch_invoke_tool<P: plakous_host_protocol::ProtocolExten
                     command_id: command_id.to_owned(),
                 });
             }
-            let kind = crate::activity::tool_activity_kind(&receipt.name);
+            let kind = crate::hosted::activity::tool_activity_kind(&receipt.name);
             let _ = events.send(ContentEvent::ToolLine {
                 call_id: Some(receipt.call_id.clone()),
                 parent_call_id: None,

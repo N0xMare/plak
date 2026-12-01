@@ -4,10 +4,10 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::hosted::host_service::wire::{HostPrincipal, StoredSessionView};
 use plakous_host_protocol::wire::{
     Answer, ClientFrame, Hello, HostFrame, NEUTRAL_WIRE_VERSION, NodeAddress, Op, Outcome,
 };
-use plakous_hosted::host_service::wire::{HostPrincipal, StoredSessionView};
 
 use super::*;
 
@@ -391,15 +391,15 @@ impl NoSessions {
     }
 }
 
-impl plakous_hosted::host_service::wire::HostSessions<PlakExtension> for NoSessions {
+impl crate::hosted::host_service::wire::HostSessions<PlakExtension> for NoSessions {
     fn durable_idle_exit_blocked(&self) -> bool {
         self.durable.as_ref().is_some_and(|check| check())
     }
     fn host_request(
         &self,
-        context: plakous_hosted::host_service::wire::HostRequestContext,
+        context: crate::hosted::host_service::wire::HostRequestContext,
         _: plakd_wire_types::console::HostRequest,
-    ) -> plakous_hosted::host_service::wire::HostReadTask<PlakExtension> {
+    ) -> crate::hosted::host_service::wire::HostReadTask<PlakExtension> {
         self.principals.lock().unwrap().push(context.principal);
         Box::pin(async {
             Ok(plakd_wire_types::console::HostResponse::AccountsStatus {
@@ -413,13 +413,13 @@ impl plakous_hosted::host_service::wire::HostSessions<PlakExtension> for NoSessi
             })
         })
     }
-    fn host_read_limits(&self) -> plakous_hosted::host_service::wire::HostReadLimits {
+    fn host_read_limits(&self) -> crate::hosted::host_service::wire::HostReadLimits {
         crate::host::host_read_limits()
     }
     fn welcome_extension(
         &self,
         _: &HostPrincipal,
-        _: &plakous_hosted::host_service::wire::HostReadLimits,
+        _: &crate::hosted::host_service::wire::HostReadLimits,
     ) -> <PlakExtension as plakous_host_protocol::ProtocolExtension>::WelcomeExtension {
         None
     }
@@ -469,7 +469,7 @@ impl plakous_hosted::host_service::wire::HostSessions<PlakExtension> for NoSessi
     fn open(
         &self,
         _session: &str,
-    ) -> CliResult<plakous_hosted::host_service::wire::OpenedSession<PlakExtension>> {
+    ) -> CliResult<crate::hosted::host_service::wire::OpenedSession<PlakExtension>> {
         Err(CliFailure::new("no session"))
     }
 
@@ -485,9 +485,9 @@ impl plakous_hosted::host_service::wire::HostSessions<PlakExtension> for NoSessi
 
     fn create(
         &self,
-        _request: &plakous_hosted::host_service::wire::Creation<'_>,
+        _request: &crate::hosted::host_service::wire::Creation<'_>,
     ) -> Result<
-        plakous_hosted::host_service::wire::Created,
+        crate::hosted::host_service::wire::Created,
         plakous_host_protocol::wire::RequestRefusal,
     > {
         Err(plakous_host_protocol::wire::RequestRefusal::UnknownSession)

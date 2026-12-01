@@ -4,17 +4,17 @@ use super::notes::{observation_clipped_note, observation_replaced_record};
 use super::reasoning::discard_uncommitted_response;
 use super::tools::observe_tool_activity;
 use super::{EventApplier, timestamp_ms};
-use crate::runtime::logging::log_event;
-use crate::runtime::turn::flush_assistant_delta;
-use crate::runtime::{
+use crate::hosted::runtime::logging::log_event;
+use crate::hosted::runtime::turn::flush_assistant_delta;
+use crate::hosted::runtime::{
     COMPACT_COMMITTED_DETAIL, COMPACT_FAILED_DETAIL, COMPACT_NO_ELIGIBLE_RANGE_DETAIL,
     COMPACT_NOT_NEEDED_DETAIL, COMPACT_PROVIDER_QUIET_NOTE, COMPACT_RECOVERY_REQUIRED_DETAIL,
     COMPACT_UNAVAILABLE_DETAIL, COMPACTING_ACTIVITY_LABEL, Sender,
 };
-use crate::session_log::{SessionEvent, redact_text_preview};
-use crate::sessions;
-use crate::sessions::{NoticeScope, SessionRecord, TranscriptRow};
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::session_log::{SessionEvent, redact_text_preview};
+use crate::hosted::sessions;
+use crate::hosted::sessions::{NoticeScope, SessionRecord, TranscriptRow};
+use crate::hosted::surface_protocol::ContentEvent;
 use plakous::agent::{
     AgentEventKind, CompactionEventOutcome, CompactionEventReason, CompactionRung,
     CompactionSummary,
@@ -36,7 +36,7 @@ fn format_compact_tokens(tokens: u64) -> String {
 
 /// Occupancy for Compact chrome when both sides exist. Prepared-input only
 /// when the byte split was not measured (offline loopback).
-pub(in crate::runtime) fn compact_row_token_pair(
+pub(in crate::hosted::runtime) fn compact_row_token_pair(
     summary: Option<CompactionSummary>,
 ) -> (Option<u64>, Option<u64>) {
     let occupancy_before = summary.and_then(|item| item.occupancy_tokens_before);
@@ -75,7 +75,7 @@ pub(crate) fn compact_terminal_subject(
     }
 }
 
-pub(in crate::runtime) const fn compact_terminal_state(
+pub(in crate::hosted::runtime) const fn compact_terminal_state(
     compacted: bool,
     successor_fits: bool,
 ) -> &'static str {
@@ -88,7 +88,9 @@ pub(in crate::runtime) const fn compact_terminal_state(
     }
 }
 
-pub(in crate::runtime) fn publish_compact_activity<P: plakous_host_protocol::ProtocolExtension>(
+pub(in crate::hosted::runtime) fn publish_compact_activity<
+    P: plakous_host_protocol::ProtocolExtension,
+>(
     session: &mut SessionRecord,
     events: &Sender<P>,
     call_id: &str,
@@ -96,7 +98,7 @@ pub(in crate::runtime) fn publish_compact_activity<P: plakous_host_protocol::Pro
     subject: Option<String>,
     duration_ms: Option<u64>,
 ) {
-    let now = timestamp_ms(crate::product_observation::wall_timestamp());
+    let now = timestamp_ms(crate::hosted::product_observation::wall_timestamp());
     let prior = session.transcript.iter().rev().find_map(|line| {
         let activity = line.as_tool().cloned()?;
         (activity.call_id == call_id).then_some(activity)
@@ -118,7 +120,7 @@ pub(in crate::runtime) fn publish_compact_activity<P: plakous_host_protocol::Pro
             call_id: call_id.to_owned(),
             name: "compact".into(),
             exposed_name: None,
-            kind: crate::activity::tool_activity_kind("compact"),
+            kind: crate::hosted::activity::tool_activity_kind("compact"),
             state: state.to_owned(),
             subject: subject.clone(),
             detail: None,
@@ -205,7 +207,7 @@ const fn compaction_rung_label(rung: CompactionRung) -> &'static str {
 ///
 /// "compact workflow committed" tells a reader nothing about whether it bought
 /// anything. The figures do.
-pub(in crate::runtime) fn compaction_summary_clause(summary: CompactionSummary) -> String {
+pub(in crate::hosted::runtime) fn compaction_summary_clause(summary: CompactionSummary) -> String {
     let unit = if summary.rung == CompactionRung::Residency {
         "segment(s)"
     } else {

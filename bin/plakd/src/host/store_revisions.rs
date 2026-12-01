@@ -10,10 +10,10 @@ use std::time::{Duration, Instant};
 
 use std::os::unix::fs::DirBuilderExt as _;
 
+use crate::orchestration::store::admission::{LockedUpgrade, copy_snapshot_bounded};
 use plakous::sessions::rehearsal::{
     bootstrap_stopped_runtime, rehearse_runtime_bootstrap, runtime_bootstrap_pending,
 };
-use plakous_recursive_subagents_store::admission::{LockedUpgrade, copy_snapshot_bounded};
 
 use crate::home::paths::PlakPaths;
 use crate::store::revisions::{
@@ -158,8 +158,6 @@ fn rehearse_copies(
     })
 }
 
-fn snapshot_failure(
-    error: plakous_recursive_subagents_store::admission::AdmissionError,
-) -> CliFailure {
+fn snapshot_failure(error: crate::orchestration::store::admission::AdmissionError) -> CliFailure {
     CliFailure::new(format!("store rehearse: {error}"))
 }

@@ -2,12 +2,12 @@
 
 #![allow(clippy::unwrap_used, reason = "deterministic wire fixture")]
 
+use crate::hosted::host_service::wire::{Face, WireConnection, WireSession};
 use plakd_wire_types::{PlakExtension, ProfileOutcome, SurfaceObservation};
 use plakous_host_protocol::wire::{
     Answer, ClientFrame, HostFrame, NodeAddress, Op, Outcome, decode_line, encode_line,
 };
 use plakous_host_protocol::{SessionObservation, observation_channel};
-use plakous_hosted::host_service::wire::{Face, WireConnection, WireSession};
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 

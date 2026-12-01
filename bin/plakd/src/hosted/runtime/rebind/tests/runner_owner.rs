@@ -16,9 +16,9 @@ fn production_transition(placed: bool, switch: bool) {
     let (mut config, mut parent) = api_topology_root_parent(
         root.path(),
         None,
-        crate::binding::PlatformProvider::OpenAi,
+        crate::hosted::binding::PlatformProvider::OpenAi,
         "gpt-5.6-luna",
-        crate::skills::SkillsSetting::default(),
+        crate::hosted::skills::SkillsSetting::default(),
         None,
     );
     let runner_runtime = tokio::runtime::Builder::new_multi_thread()
@@ -31,8 +31,8 @@ fn production_transition(placed: bool, switch: bool) {
         let admitted = config.cwd.clone();
         let admits: Arc<dyn Fn(&std::path::Path) -> bool + Send + Sync> =
             Arc::new(move |path| path.is_absolute() && path.starts_with(&admitted));
-        let extension = crate::runner_reader::runner_extension(
-            plakous_recursive_subagents::remote_vcs::vcs_runner_extension(admits.clone(), None),
+        let extension = crate::hosted::runner_reader::runner_extension(
+            crate::orchestration::remote_vcs::vcs_runner_extension(admits.clone(), None),
             admits,
             None,
         );
@@ -95,7 +95,7 @@ fn production_transition(placed: bool, switch: bool) {
     };
     parent.state_roots = config.state_roots.clone();
     let opened = executor
-        .block_on(crate::agent::build_api_root_coding_session(
+        .block_on(crate::hosted::agent::build_api_root_coding_session(
             parent,
             "production-runner-owner",
             None,
@@ -104,11 +104,12 @@ fn production_transition(placed: bool, switch: bool) {
         .unwrap();
     let (mut config, mut opened) = bind_api_topology_root(config, opened);
     let source_node = config.session.node.clone();
-    let mut roster = crate::orchestration::RosterInput::unpinned("gpt-5.6-sol");
+    let mut roster = crate::hosted::orchestration::RosterInput::unpinned("gpt-5.6-sol");
     roster.root.account = "openai".to_owned();
     roster.root.effort = Some("medium".to_owned());
     let (events, _notes) = host_event_sink();
-    let (_actions, receiver) = crate::surface_protocol::user_action_channel::<TestExtension>();
+    let (_actions, receiver) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
     let state = RefCell::new(InterruptWatchState::default());
     let result = executor
         .block_on(handle_rebind(

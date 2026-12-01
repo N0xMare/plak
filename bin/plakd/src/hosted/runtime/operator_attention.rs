@@ -1,9 +1,11 @@
-use crate::agent_tree::ProductAgentTree;
-use crate::agent_tree_protocol::{MessagePurpose, NodeStatus};
-use crate::sessions::projector::{HostPauseCause, PauseCause, ProductIntents, SessionViews};
+use crate::hosted::agent_tree::ProductAgentTree;
+use crate::hosted::agent_tree_protocol::{MessagePurpose, NodeStatus};
+use crate::hosted::sessions::projector::{
+    HostPauseCause, PauseCause, ProductIntents, SessionViews,
+};
+use crate::orchestration::tree::{ContinuationCause, LossContinuationState};
 use plakous_host_protocol::notice_remedy::NoticeRemedy;
 use plakous_host_protocol::views::transcript::{NoticeScope, TranscriptRow};
-use plakous_recursive_subagents::tree::{ContinuationCause, LossContinuationState};
 
 use super::root_loss::{
     RootLossState, RootStanding, is_root_loss_command, owner_loss_at_pause,
@@ -235,7 +237,7 @@ impl PendingTreeWork {
 
 /// Count prepared wakes only while they lack a delivery verdict.
 #[must_use]
-pub fn prepared_wake_count(session: &crate::sessions::SessionRecord) -> u32 {
+pub fn prepared_wake_count(session: &crate::hosted::sessions::SessionRecord) -> u32 {
     let count = session
         .pending_queue
         .iter()
@@ -244,7 +246,7 @@ pub fn prepared_wake_count(session: &crate::sessions::SessionRecord) -> u32 {
                 .queue_commands
                 .pending_for(item)
                 .is_some_and(|submission| {
-                    submission.kind == crate::sessions::projector::SubmissionKind::HostWake
+                    submission.kind == crate::hosted::sessions::projector::SubmissionKind::HostWake
                         && !is_root_loss_command(&submission.command_id)
                 })
         })

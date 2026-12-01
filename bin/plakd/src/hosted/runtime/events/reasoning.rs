@@ -1,10 +1,10 @@
 //! Reasoning block lifecycle.
 
-use crate::runtime::turn::flush_assistant_delta;
-use crate::runtime::{SealedReasoning, Sender, TurnProjection};
-use crate::sessions;
-use crate::sessions::SessionRecord;
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::runtime::turn::flush_assistant_delta;
+use crate::hosted::runtime::{SealedReasoning, Sender, TurnProjection};
+use crate::hosted::sessions;
+use crate::hosted::sessions::SessionRecord;
+use crate::hosted::surface_protocol::ContentEvent;
 use std::time::Instant;
 
 pub(super) fn sealed_reasoning(
@@ -49,7 +49,9 @@ pub(super) fn seal_reasoning_block<P: plakous_host_protocol::ProtocolExtension>(
 /// blocks it sealed, then every admitted location still open, which the stream
 /// will now never complete. An unbound location never becomes displayable, so
 /// its buffer is dropped rather than flushed.
-pub(in crate::runtime) fn settle_live_thinking<P: plakous_host_protocol::ProtocolExtension>(
+pub(in crate::hosted::runtime) fn settle_live_thinking<
+    P: plakous_host_protocol::ProtocolExtension,
+>(
     projection: &mut TurnProjection<P>,
     session: &mut SessionRecord,
     events: &Sender<P>,
@@ -118,13 +120,13 @@ pub(super) fn discard_uncommitted_response<P: plakous_host_protocol::ProtocolExt
     }
 }
 
-pub(in crate::runtime) fn reasoning_location_key(
+pub(in crate::hosted::runtime) fn reasoning_location_key(
     location: plakous::model::OutputLocation,
 ) -> String {
     format!("{}:{}", location.item_index(), location.block_index())
 }
 
-pub(in crate::runtime) const fn reasoning_visibility_admits(
+pub(in crate::hosted::runtime) const fn reasoning_visibility_admits(
     visibility: plakous::model::ReasoningVisibility,
 ) -> bool {
     matches!(

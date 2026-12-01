@@ -1,6 +1,6 @@
 use super::*;
-use crate::host_service::{HostService, Outbound, wire::Face};
-use crate::runtime::{LiveRowReadError, RootTranscript, Sender, test_kit};
+use crate::hosted::host_service::{HostService, Outbound, wire::Face};
+use crate::hosted::runtime::{LiveRowReadError, RootTranscript, Sender, test_kit};
 use plakous_host_protocol::views::transcript::TranscriptStreamDelta;
 use plakous_host_protocol::wire::NodeAddress;
 use plakous_host_protocol::{ObservationReceiver, intent_channel};
@@ -61,8 +61,8 @@ fn settling_an_operator_notice_replaces_only_its_provisional_identity() {
     let mut folded = TranscriptState::default();
     folded.replace(initial).unwrap();
     let row = TranscriptRow::info(NoticeScope::Session, "same wording");
-    let pending = crate::sessions::provisional_key();
-    let other = crate::sessions::provisional_key();
+    let pending = crate::hosted::sessions::provisional_key();
+    let other = crate::hosted::sessions::provisional_key();
     assert!(publisher.observe_product_row("committing", pending, &row, &sink));
     assert!(publisher.observe_product_row("unsaved", other, &row, &sink));
     folded.apply(patch(events.try_recv().unwrap())).unwrap();
@@ -119,8 +119,8 @@ fn committed_product_rows_replace_only_their_own_previews_in_repair() {
         files: None,
         paths: Vec::new(),
     });
-    let pending = crate::sessions::provisional_key();
-    let other = crate::sessions::provisional_key();
+    let pending = crate::hosted::sessions::provisional_key();
+    let other = crate::hosted::sessions::provisional_key();
     assert!(publisher.observe_product_row("committing", pending, &row, &sink));
     assert!(publisher.observe_product_row("unrelated", other, &row, &sink));
     let _ = events.try_recv().unwrap();
@@ -157,7 +157,7 @@ fn the_first_projection_preserves_distinct_product_rows_with_identical_content()
     let row = TranscriptRow::info(NoticeScope::Session, "same wording");
     let earlier = RowKey::new(9, Lane::Product, 0);
     let later = RowKey::new(9, Lane::Product, 1);
-    let pending = crate::sessions::provisional_key();
+    let pending = crate::hosted::sessions::provisional_key();
     assert!(publisher.observe_product_row("later", later, &row, &sink));
     assert!(publisher.observe_product_row("pending", pending, &row, &sink));
     assert!(publisher.snapshot(

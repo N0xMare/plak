@@ -25,10 +25,10 @@ mod tests {
     use std::sync::Arc;
 
     use crate::home::paths::PlakPaths;
+    use crate::hosted::runtime::ShellHostConfig;
     use crate::shell::settings::ProductSurface;
     use crate::store::sessions::{self, SessionRecord};
     use crate::surface_protocol::UserAction;
-    use plakous_hosted::runtime::ShellHostConfig;
 
     fn durable_authority_count(database: &std::path::Path, table: &str) -> i64 {
         if !database.exists() {

@@ -391,7 +391,7 @@ fn check_copies(paths: &PlakPaths, path: &Path, stopped: bool) -> BackupResult<(
             let status = schema.inspect(&database).map_err(Refusal::source)?;
             if matches!(
                 status,
-                plakous_recursive_subagents_store::admission::Status::Fresh
+                crate::orchestration::store::admission::Status::Fresh
             ) {
                 return Err(Refusal::source(format!(
                     "{}: source is not initialized",
@@ -410,7 +410,7 @@ fn check_copies(paths: &PlakPaths, path: &Path, stopped: bool) -> BackupResult<(
     let tree = open("subagents.sqlite3").map_err(source_sql)?;
     if !stopped {
         crate::store::ProductStore::admit_read_only(&product).map_err(Refusal::source)?;
-        plakous_recursive_subagents_store::database::schema()
+        crate::orchestration::store::database::schema()
             .require_current(&tree)
             .map_err(Refusal::source)?;
     }
@@ -726,7 +726,7 @@ mod tests {
         record.bind_plakous_locator(locator).unwrap();
         crate::store::sessions::save_session(&paths, &mut record).unwrap();
         drop(sessions);
-        let mut tree = plakous_hosted::topology_runtime::test_support::bootstrap(
+        let mut tree = crate::hosted::topology_runtime::test_support::bootstrap(
             &record.id,
             root.path().to_path_buf(),
         );
@@ -835,7 +835,7 @@ mod tests {
         paths.ensure_layout().unwrap();
         let _runtime = plakous::sessions::SessionBackend::sqlite(paths.runtime_database()).unwrap();
         let _product = crate::store::ProductStore::open(&paths).unwrap();
-        let _tree = plakous_recursive_subagents_store::database::SubagentsDatabase::open(
+        let _tree = crate::orchestration::store::database::SubagentsDatabase::open(
             &paths.subagents_database(),
         )
         .unwrap();

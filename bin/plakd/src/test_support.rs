@@ -185,7 +185,7 @@ pub(crate) fn run_actual_host_observing(
                 crate::gateway::HostCustody::Local,
             )),
             auto_continue: true,
-            resume_after_loss: plakous_hosted::runtime::ResumeAfterLoss::Hold,
+            resume_after_loss: crate::hosted::runtime::ResumeAfterLoss::Hold,
             topology_admission: None,
             state_roots: crate::shell::host::product_state_roots(&paths),
             home: paths.session_home(),
@@ -197,7 +197,7 @@ pub(crate) fn run_actual_host_observing(
                 .topology_enabled,
             product_home: paths.home().to_path_buf(),
             session,
-            target: plakous_hosted::runtime::test_kit::registered_authority(NativeProvider::Codex),
+            target: crate::hosted::runtime::test_kit::registered_authority(NativeProvider::Codex),
             model_id: "offline-loopback-v1".into(),
             effort: Some(ReasoningEffort::Medium),
             effort_explicit: true,
@@ -209,7 +209,7 @@ pub(crate) fn run_actual_host_observing(
             cwd,
             ready_catalog: plakous_host_protocol::views::ReadyCatalog::default(),
             resume_publication: None,
-            runtime_factory: Arc::new(plakous_hosted::runtime::ProductionRuntimeFactory),
+            runtime_factory: Arc::new(crate::hosted::runtime::ProductionRuntimeFactory),
             ready_path: product_host::ReadyPathTiming::default(),
             seed_history: None,
             seed_line: None,
@@ -280,7 +280,7 @@ impl ProductJournal {
         // journal stands in the empty one.
         self.record
             .root_profile
-            .get_or_insert_with(plakous_hosted::sessions::RootProfile::default);
+            .get_or_insert_with(crate::hosted::sessions::RootProfile::default);
         self.persist()
     }
 

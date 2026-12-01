@@ -1,14 +1,16 @@
 #![allow(clippy::unwrap_used, reason = "real Git conflict collection fixtures")]
 
-use crate::protocol::WriterMode;
-use crate::tree::test_support::{adopt_req, candidate_of, close_req, mint_req, tree_at};
-use crate::tree::{AwaitAgents, CandidateKind, ListAgentsRequest, ProductAgentTree};
-use plakous_workspace::occupancy_vcs::{SystemVcs, VcsOps};
+use crate::orchestration::protocol::WriterMode;
+use crate::orchestration::tree::test_support::{
+    adopt_req, candidate_of, close_req, mint_req, tree_at,
+};
+use crate::orchestration::tree::{AwaitAgents, CandidateKind, ListAgentsRequest, ProductAgentTree};
+use crate::workspace::occupancy_vcs::{SystemVcs, VcsOps};
 
 fn conflict(
     tree: &mut ProductAgentTree,
-    source: &crate::protocol::CandidateId,
-) -> crate::protocol::CandidateId {
+    source: &crate::orchestration::protocol::CandidateId,
+) -> crate::orchestration::protocol::CandidateId {
     assert!(
         tree.adopt_candidate("root", &adopt_req(source), None)
             .is_err()
@@ -33,7 +35,7 @@ fn resolution_collects_the_losing_resolver_and_unpins_refs() {
 }
 
 fn collection_law(resolve: bool) {
-    let repo = plakous_workspace::vcs_fixtures::git_repo();
+    let repo = crate::workspace::vcs_fixtures::git_repo();
     let mut tree = tree_at(repo.path().to_path_buf(), WriterMode::SingleLease);
     let child = tree.spawn_agent("root", &mint_req(), None).unwrap();
     let path = tree.node(&child.agent_id).unwrap().path.clone();
@@ -119,7 +121,7 @@ fn collection_law(resolve: bool) {
     }
     for cleanup in tree.pending_pin_cleanup().unwrap() {
         for id in &cleanup.candidates {
-            crate::tree::block_on_for_test(SystemVcs.unpin(
+            crate::orchestration::tree::block_on_for_test(SystemVcs.unpin(
                 repo.path(),
                 &super::super::digest_text("tree1"),
                 id.as_str(),

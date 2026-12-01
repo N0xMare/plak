@@ -9,21 +9,23 @@ use super::{
     log_ev, log_host_attached, log_host_ready, log_session_ready, native_compact_facet, persist,
     query_context, queue_pause, report_context, send_binding, sessions, surface,
 };
-use crate::sessions::projector::{ProductTreeJoin as _, SubmissionKind, pending_command_ids};
-use crate::sessions::{NoticeScope, TranscriptRow};
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::sessions::projector::{
+    ProductTreeJoin as _, SubmissionKind, pending_command_ids,
+};
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
+use crate::hosted::surface_protocol::ContentEvent;
 use plakous_host_protocol::status::{HostPhase, HostStatusDetail};
 
 impl<'a, P: plakous_host_protocol::ProtocolExtension> RootActor<'a, P> {
     pub(super) async fn open(
         mut config: HostConfig<P>,
-        actions: &'a crate::surface_protocol::UserActionReceiver<P>,
+        actions: &'a crate::hosted::surface_protocol::UserActionReceiver<P>,
         events: Sender<P>,
         startup: Option<std::sync::mpsc::SyncSender<Result<(), CliFailure>>>,
         executor: std::rc::Rc<super::session_executor::SessionExecutor>,
     ) -> CliResult<Self> {
         let storage_interrupt = actions.storage_interrupt_probe();
-        let shutdown = crate::agent_tree_tools::HostShutdown::new();
+        let shutdown = crate::hosted::agent_tree_tools::HostShutdown::new();
         actions.on_shutdown({
             let shutdown = shutdown.clone();
             move || shutdown.signal()
@@ -56,7 +58,7 @@ impl<'a, P: plakous_host_protocol::ProtocolExtension> RootActor<'a, P> {
             let tree_id =
                 super::super::rebind::durable_tree_id(&config.topology_rows(), &config.session);
             if let Some(holder) =
-                crate::agent_tree::holder_elsewhere(trees.custody_port(), &tree_id)
+                crate::hosted::agent_tree::holder_elsewhere(trees.custody_port(), &tree_id)
                     .map_err(|error| CliFailure::new(error.to_string()))?
             {
                 let message = config.lease_holder.as_ref().and_then(|name| name(locator)).unwrap_or_else(|| format!(
@@ -97,7 +99,7 @@ impl<'a, P: plakous_host_protocol::ProtocolExtension> RootActor<'a, P> {
         // anything is projected (spec 03 §14.1).
         let loss_scan = (config.session.store_revision != 0)
             .then(|| {
-                crate::runtime::root_loss::loss_scan(config.store.as_ref(), &config.session)
+                crate::hosted::runtime::root_loss::loss_scan(config.store.as_ref(), &config.session)
                     .ok()
                     .flatten()
             })
@@ -171,13 +173,13 @@ impl<'a, P: plakous_host_protocol::ProtocolExtension> RootActor<'a, P> {
                         // A pending root continuation after a loss is consent
                         // the operator already gave: it is resubmitted, not
                         // discarded. One whose continuation ended goes.
-                        let pending_loss = match crate::runtime::root_loss::root_loss_state(
+                        let pending_loss = match crate::hosted::runtime::root_loss::root_loss_state(
                             config.store.as_ref(),
                             &config.session,
                         ) {
-                            Ok(Some(crate::runtime::root_loss::RootLossState::Pending(
-                                command,
-                            ))) => Some(command),
+                            Ok(Some(
+                                crate::hosted::runtime::root_loss::RootLossState::Pending(command),
+                            )) => Some(command),
                             _ => None,
                         };
                         for submission in &intents.submissions {
@@ -324,14 +326,14 @@ impl<'a, P: plakous_host_protocol::ProtocolExtension> RootActor<'a, P> {
         // is derived from it. Recording it once its terminal is applied keeps
         // the lost turn's own submission older than the loss.
         if let Some(scan) = loss_scan.filter(|scan| scan.session() == runtime_session) {
-            let recorded = match crate::runtime::root_loss::lost_root_turn(
+            let recorded = match crate::hosted::runtime::root_loss::lost_root_turn(
                 opened.sessions(),
                 scan,
                 Some(opened.locator().branch_id()),
             )
             .await
             {
-                Ok(Some(lost)) => crate::runtime::root_loss::record_root_owner_lost(
+                Ok(Some(lost)) => crate::hosted::runtime::root_loss::record_root_owner_lost(
                     config.store.as_ref(),
                     &config.session,
                     &lost,
@@ -477,18 +479,18 @@ impl<'a, P: plakous_host_protocol::ProtocolExtension> RootActor<'a, P> {
             &events,
         );
         if let Some(session_id) =
-            crate::product_observation::session_id_from_text(&config.session.id)
+            crate::hosted::product_observation::session_id_from_text(&config.session.id)
         {
             let elapsed = Duration::from_millis(session_open_ms);
             let observation = if publishing_resume {
-                crate::product_observation::ProductObservation::SessionResumed {
-                    at: crate::product_observation::wall_timestamp(),
+                crate::hosted::product_observation::ProductObservation::SessionResumed {
+                    at: crate::hosted::product_observation::wall_timestamp(),
                     session_id,
                     elapsed: attach_started.elapsed(),
                 }
             } else {
-                crate::product_observation::ProductObservation::SessionOpened {
-                    at: crate::product_observation::wall_timestamp(),
+                crate::hosted::product_observation::ProductObservation::SessionOpened {
+                    at: crate::hosted::product_observation::wall_timestamp(),
                     session_id,
                     elapsed,
                 }
@@ -604,7 +606,7 @@ impl<'a, P: plakous_host_protocol::ProtocolExtension> RootActor<'a, P> {
             )
         });
         let mut host = Self::new(
-            crate::node::RolePolicy::ROOT,
+            crate::hosted::node::RolePolicy::ROOT,
             opened,
             super::RootRole {
                 _storage_notices: storage_notices,
@@ -641,7 +643,7 @@ impl<'a, P: plakous_host_protocol::ProtocolExtension> RootActor<'a, P> {
                 account_reads: surface::AccountReads::default(),
                 live: None,
                 projection_finished: false,
-                shown_skill_notices: crate::skills::ShownSkillNotices::default(),
+                shown_skill_notices: crate::hosted::skills::ShownSkillNotices::default(),
                 prep_hooks: super::prompt::preparation::Hooks::new(),
                 idle_entry_pass_due: false,
                 idle_tree_housekeeping:
@@ -659,7 +661,7 @@ impl<'a, P: plakous_host_protocol::ProtocolExtension> RootActor<'a, P> {
 }
 
 pub(super) async fn release_after_open_failure(
-    opened: crate::agent::AttachedCodingSession,
+    opened: crate::hosted::agent::AttachedCodingSession,
     failure: CliFailure,
 ) -> CliFailure {
     match opened.release().await {

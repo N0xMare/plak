@@ -2,7 +2,7 @@
 
 use super::*;
 
-use crate::runtime::test_support::*;
+use crate::hosted::runtime::test_support::*;
 
 #[test]
 fn review3_probe_operation_matches_live_process_label_for_every_route() {
@@ -178,15 +178,15 @@ fn review3_probe_operation_matches_live_process_label_for_every_route() {
             "{exposed}: {arguments}"
         );
         let mut live =
-            crate::runtime::projected_tool_row("call", canonical, exposed, Some(arguments));
+            crate::hosted::runtime::projected_tool_row("call", canonical, exposed, Some(arguments));
         live.subject = Some(process_subject(label, &args, None, &[], None));
         assert_eq!(live.operation(), expected, "live {exposed}: {live:?}");
-        crate::runtime::settle_tool_row(&mut live, true, "output", None);
+        crate::hosted::runtime::settle_tool_row(&mut live, true, "output", None);
         assert_eq!(live.operation(), expected, "settled {exposed}: {live:?}");
         let mut replayed =
-            crate::runtime::projected_tool_row("call", canonical, exposed, Some(arguments));
-        crate::runtime::settle_tool_row(&mut replayed, true, "output", None);
-        let restored: crate::sessions::ToolItem =
+            crate::hosted::runtime::projected_tool_row("call", canonical, exposed, Some(arguments));
+        crate::hosted::runtime::settle_tool_row(&mut replayed, true, "output", None);
+        let restored: crate::hosted::sessions::ToolItem =
             serde_json::from_str(&serde_json::to_string(&replayed).unwrap()).unwrap();
         assert_eq!(
             restored.operation(),
@@ -410,12 +410,12 @@ fn process_subject_uses_the_scoped_registry_and_survives_restore() {
         );
         assert_eq!(subject, expected);
         let subject = process_action_subject("process_session_wait", &subject, true);
-        let encoded = crate::sessions::ToolItem {
+        let encoded = crate::hosted::sessions::ToolItem {
             wire_operation: None,
             call_id: "wait-7".into(),
             name: "process_session_poll".into(),
             exposed_name: None,
-            kind: crate::activity::tool_activity_kind("process_session_poll"),
+            kind: crate::hosted::activity::tool_activity_kind("process_session_poll"),
             state: "done".into(),
             subject: Some(subject.clone()),
             detail: None,
@@ -426,7 +426,7 @@ fn process_subject_uses_the_scoped_registry_and_survives_restore() {
             wait: None,
         };
         assert_eq!(
-            serde_json::from_value::<crate::sessions::ToolItem>(
+            serde_json::from_value::<crate::hosted::sessions::ToolItem>(
                 serde_json::to_value(&encoded).unwrap()
             )
             .unwrap()

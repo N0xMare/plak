@@ -26,16 +26,16 @@ use super::policy::{
 };
 use super::profile::{enroll_product_instructions, subagent_catalog_profile_id};
 use super::tools::projection_target;
-use crate::binding::{CompositionSelection, ResolvedProtocol};
-use crate::error::{CliFailure, CliResult};
-use crate::tools::product_surface_with_fence;
+use crate::hosted::binding::{CompositionSelection, ResolvedProtocol};
+use crate::hosted::error::{CliFailure, CliResult};
+use crate::hosted::tools::product_surface_with_fence;
 use plakous::prompts::plan::target_instructions;
 
 #[derive(Clone)]
 pub(crate) struct ApiRuntimeSpec<'a> {
     pub runner_services: Option<plakous::runner::RunnerServices>,
     pub job_config: plakous::tools::JobConfig,
-    pub account: crate::account::AccountRef,
+    pub account: crate::hosted::account::AccountRef,
     pub sidecars: &'a dyn plakous::tools::SidecarLocator,
     pub product_home: Option<&'a Path>,
     pub literal_model: &'a str,
@@ -50,7 +50,7 @@ pub(crate) struct ApiRuntimeSpec<'a> {
     pub scheduled_compaction: bool,
     /// Product `turn.max_model_rounds`: the round cap each root turn is admitted under.
     pub max_model_rounds: usize,
-    pub topology_extensions: &'a crate::tools::ProductToolExtensions,
+    pub topology_extensions: &'a crate::hosted::tools::ProductToolExtensions,
     pub telemetry: Option<&'a Arc<plakous::agent::TelemetryEmitter>>,
     pub spawned_child: bool,
 }
@@ -81,11 +81,11 @@ pub(crate) fn runtime_binding(
     let probe = probe.as_ref();
     let physical_root = probe
         .canonicalize(spec.workspace_root)
-        .map_err(crate::process_environment::probe_unavailable)?
+        .map_err(crate::hosted::process_environment::probe_unavailable)?
         .ok_or_else(|| CliFailure::new("recorded workspace root could not be resolved"))?;
     let physical_cwd = probe
         .canonicalize(spec.cwd)
-        .map_err(crate::process_environment::probe_unavailable)?
+        .map_err(crate::hosted::process_environment::probe_unavailable)?
         .ok_or_else(|| CliFailure::new("workspace current directory could not be resolved"))?;
     let relative_cwd = physical_cwd.strip_prefix(&physical_root).map_err(|_| {
         CliFailure::new("workspace current directory is outside the recorded workspace root")
@@ -101,15 +101,19 @@ pub(crate) fn runtime_binding(
     // projection admission boundary and exact session effect policy.
     let mut builder = AgentBuilder::new(configured, registry.clone(), Arc::clone(&workspace))
         .identity_sources(clock, Arc::new(plakous::model::SystemIdGenerator))
-        .projection_admission(Arc::new(crate::coding_routes::ProductProjectionAdmission))
+        .projection_admission(Arc::new(
+            crate::hosted::coding_routes::ProductProjectionAdmission,
+        ))
         .post_compaction_note(Arc::new(plakous::tools::plan_restoration_note))
         .tool_policy(session_tool_policy(spec.tool_fence))
-        .host_process_options(crate::process_environment::options_on(
+        .host_process_options(crate::hosted::process_environment::options_on(
             &physical_root,
             probe,
         )?)
         .job_config(spec.job_config)
-        .request_slots(crate::request_slots::for_account(spec.account.as_str()));
+        .request_slots(crate::hosted::request_slots::for_account(
+            spec.account.as_str(),
+        ));
     if let Some(telemetry) = spec.telemetry {
         builder = builder.telemetry(Arc::clone(telemetry));
     }
@@ -117,7 +121,7 @@ pub(crate) fn runtime_binding(
     // The product catalog admits the exact configured route to its vocabulary.
     let presentation = CodingPresentation::admit(
         &configuration,
-        crate::coding_routes::product_presentation_routes()?,
+        crate::hosted::coding_routes::product_presentation_routes()?,
     )
     .map_err(|_| CliFailure::new("API route has no enrolled coding vocabulary"))?;
     // The callable surface for the paragraphs and the PTC base: the core menu
@@ -349,7 +353,7 @@ pub(crate) fn runtime_binding(
             .config(config)
             .request_policy(request)
             .tool_result_images(spec.topology_extensions.tool_result_images())
-            .image_normalizer(crate::visual_read::normalizer()),
+            .image_normalizer(crate::hosted::visual_read::normalizer()),
     );
     Ok(match &spec.runner_services {
         Some(services) => runtime.with_runner_services(services.clone()),
@@ -367,7 +371,7 @@ pub(crate) fn runtime_binding(
 /// `pub(crate)` so the rendered-prompt goldens can assemble the same spec offline
 /// without credentials. Production behaviour is unchanged.
 pub(crate) fn api_product_profile(
-    account: &crate::account::AccountRef,
+    account: &crate::hosted::account::AccountRef,
     composition: CompositionSelection,
     effort: Option<ReasoningEffort>,
     wire: ResolvedProtocol,
@@ -397,7 +401,7 @@ pub(crate) fn api_product_profile(
     let selected_effort = effort.map(plakous::prompts::identity::product_effort_label);
     let instructions = target_instructions(
         &api_base_instructions(vertical, composition, surface)?,
-        crate::prompt_inputs::prompt_composition(composition),
+        crate::hosted::prompt_inputs::prompt_composition(composition),
         surface,
         workspace,
         literal_model,
@@ -426,19 +430,20 @@ pub(crate) fn api_product_profile(
 /// route wears (Codex, its Code Mode variant, Grok or Claude), or the pi base
 /// over the surface's pi tools.
 fn api_base_instructions(
-    vertical: crate::account::Vertical,
+    vertical: crate::hosted::account::Vertical,
     composition: CompositionSelection,
     surface: &CompiledSurface,
 ) -> CliResult<String> {
     let variant = super::profile::product_prompt_variant();
     let presentation = match vertical {
-        crate::account::Vertical::OpenAi => Some(CodingPresentation::Codex),
-        crate::account::Vertical::XaiApi => Some(CodingPresentation::Grok),
-        crate::account::Vertical::Anthropic => Some(CodingPresentation::Claude),
-        crate::account::Vertical::OpenRouter | crate::account::Vertical::OpenAiCompat => None,
-        crate::account::Vertical::Claude
-        | crate::account::Vertical::Codex
-        | crate::account::Vertical::Grok => {
+        crate::hosted::account::Vertical::OpenAi => Some(CodingPresentation::Codex),
+        crate::hosted::account::Vertical::XaiApi => Some(CodingPresentation::Grok),
+        crate::hosted::account::Vertical::Anthropic => Some(CodingPresentation::Claude),
+        crate::hosted::account::Vertical::OpenRouter
+        | crate::hosted::account::Vertical::OpenAiCompat => None,
+        crate::hosted::account::Vertical::Claude
+        | crate::hosted::account::Vertical::Codex
+        | crate::hosted::account::Vertical::Grok => {
             return Err(CliFailure::new("API profile requires an API account"));
         }
     };
@@ -564,7 +569,7 @@ mod tests {
 
     #[test]
     fn named_accounts_preserve_all_seven_vertical_profiles_and_prompt_bytes() {
-        use crate::account::{AccountRef, Vertical};
+        use crate::hosted::account::{AccountRef, Vertical};
         let root = tempfile::tempdir().unwrap();
         let model = plakous::model::ModelId::new("parity-model").unwrap();
         for vertical in Vertical::ALL
@@ -579,7 +584,7 @@ mod tests {
                 Vertical::Grok | Vertical::XaiApi => CodingPresentation::Grok,
                 Vertical::OpenRouter | Vertical::OpenAiCompat => CodingPresentation::Pi,
             };
-            let surface = crate::tools::test_support::surface(presentation, &[]);
+            let surface = crate::hosted::tools::test_support::surface(presentation, &[]);
             let profile = |account: &AccountRef| {
                 let route = account.vertical().capability();
                 if let Some(provider) = route.native_provider() {
@@ -639,13 +644,13 @@ mod tests {
     fn an_mcp_owned_extension_names_its_server_in_the_configured_tools()
     -> Result<(), Box<dyn std::error::Error>> {
         let server = plakous::tools::McpServerName::new("weather")?;
-        let extensions = crate::tools::ProductToolExtensions::from_nested_registrations([
-            crate::tools::test_support::registration("mcp__weather__lookup", true)?
+        let extensions = crate::hosted::tools::ProductToolExtensions::from_nested_registrations([
+            crate::hosted::tools::test_support::registration("mcp__weather__lookup", true)?
                 .with_owner(plakous::tools::ToolOwnerClass::Mcp(server.clone())),
-            crate::tools::test_support::registration("submit_result", true)?,
+            crate::hosted::tools::test_support::registration("submit_result", true)?,
         ])
         .map_err(|error| error.message().to_owned())?;
-        let registry = crate::agent::coding_tool_registry_with_extensions(
+        let registry = crate::hosted::agent::coding_tool_registry_with_extensions(
             "mcp-owner",
             CompositionSelection::Direct,
             false,
@@ -688,11 +693,11 @@ mod tests {
             ("xai-api", CodingPresentation::Grok),
             ("openrouter", CodingPresentation::Pi),
         ] {
-            let surface = crate::tools::test_support::surface(presentation, &[]);
+            let surface = crate::hosted::tools::test_support::surface(presentation, &[]);
             assert!(
                 api_base_instructions(
                     account
-                        .parse::<crate::account::AccountRef>()
+                        .parse::<crate::hosted::account::AccountRef>()
                         .unwrap()
                         .vertical(),
                     CompositionSelection::NativePtc,
@@ -704,7 +709,7 @@ mod tests {
             assert!(
                 api_base_instructions(
                     account
-                        .parse::<crate::account::AccountRef>()
+                        .parse::<crate::hosted::account::AccountRef>()
                         .unwrap()
                         .vertical(),
                     CompositionSelection::Direct,

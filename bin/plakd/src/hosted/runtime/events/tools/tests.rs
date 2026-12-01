@@ -1,17 +1,17 @@
 #![allow(clippy::unwrap_used, reason = "unit tests")]
 
-use crate::session_store::SessionRecordStore;
+use crate::hosted::session_store::SessionRecordStore;
 
-use crate::runtime::test_kit::TestExtension;
-type HostEvent = crate::surface_protocol::HostEvent<TestExtension>;
+use crate::hosted::runtime::test_kit::TestExtension;
+type HostEvent = crate::hosted::surface_protocol::HostEvent<TestExtension>;
 
-use crate::runtime::events::apply_event;
-use crate::runtime::events::tools::observe_tool_activity;
-use crate::runtime::test_support::host_event_sink;
-use crate::runtime::{ToolSubjectStash, TreeSnapshotPush, TurnProjection, test_kit};
-use crate::session_home::SessionHome;
-use crate::sessions;
-use crate::sessions::SessionRecord;
+use crate::hosted::runtime::events::apply_event;
+use crate::hosted::runtime::events::tools::observe_tool_activity;
+use crate::hosted::runtime::test_support::host_event_sink;
+use crate::hosted::runtime::{ToolSubjectStash, TreeSnapshotPush, TurnProjection, test_kit};
+use crate::hosted::session_home::SessionHome;
+use crate::hosted::sessions;
+use crate::hosted::sessions::SessionRecord;
 use plakous::agent::AgentEvent;
 use std::time::{Duration, Instant};
 
@@ -37,7 +37,7 @@ fn sdk_uses_a_generic_tool_row_with_safely_fenced_code_and_output() {
         },
     );
     assert_eq!(
-        crate::activity::tool_activity_kind("run_py"),
+        crate::hosted::activity::tool_activity_kind("run_py"),
         plakous_host_protocol::views::presentation::ActivityKind::Tool
     );
     let detail =
@@ -55,16 +55,16 @@ fn process_wait_uses_its_result_after_timeout_exit_race() {
     use plakous::model::{Digest, DigestDomain};
     use plakous::tools::{JobHost, JobOwner, JobStatus, JobView};
     let dir = tempfile::tempdir().unwrap();
-    let roots = crate::agent::ProductStateRoots::with_doubles(
+    let roots = crate::hosted::agent::ProductStateRoots::with_doubles(
         dir.path().to_path_buf(),
         dir.path().join("state"),
     );
-    let empty_roots = crate::agent::ProductStateRoots::with_doubles(
+    let empty_roots = crate::hosted::agent::ProductStateRoots::with_doubles(
         dir.path().to_path_buf(),
         dir.path().join("empty-state"),
     );
     let rows = test_kit::MemoryRows::new();
-    let store = crate::session_store::MemoryStore::new();
+    let store = crate::hosted::session_store::MemoryStore::new();
     let home = SessionHome::new(dir.path().join("sessions"));
     let mut session = SessionRecord::new(dir.path().to_path_buf());
     let locator: plakous::sessions::SessionLocator = "00000000-0000-0000-0000-000000000001/00000000-0000-0000-0000-000000000002/00000000-0000-0000-0000-000000000003".parse().unwrap();
@@ -81,7 +81,7 @@ fn process_wait_uses_its_result_after_timeout_exit_race() {
     let uuid = uuid::Uuid::from_u128(1);
     let digest = Digest::sha256(DigestDomain::ToolDefinition, 1, &[b"test"]).unwrap();
     {
-        let mut dispatch = |roots: &crate::agent::ProductStateRoots,
+        let mut dispatch = |roots: &crate::hosted::agent::ProductStateRoots,
                             name: &str,
                             call: u128,
                             kind: &str,
@@ -244,7 +244,7 @@ fn process_wait_uses_its_result_after_timeout_exit_race() {
 #[test]
 fn live_tool_observations_never_commit_product_records_or_views() {
     let root = tempfile::tempdir().unwrap();
-    let store = crate::session_store::MemoryStore::new();
+    let store = crate::hosted::session_store::MemoryStore::new();
     let mut session = SessionRecord::new(root.path().to_path_buf());
     store.save(&mut session).unwrap();
     let revision = session.store_revision;
@@ -255,7 +255,7 @@ fn live_tool_observations_never_commit_product_records_or_views() {
             call_id: "live-call".into(),
             name: "read_file".into(),
             exposed_name: None,
-            kind: crate::activity::tool_activity_kind("read_file"),
+            kind: crate::hosted::activity::tool_activity_kind("read_file"),
             state: "running".into(),
             subject: None,
             detail: None,

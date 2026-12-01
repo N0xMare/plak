@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 
 use plakous::sessions::{AgentSessions, SessionBackend};
 
-use crate::agent_tree::{PersistedTree, TreeStore};
-use crate::{CliFailure, CliResult};
+use crate::hosted::agent_tree::{PersistedTree, TreeStore};
+use crate::hosted::{CliFailure, CliResult};
 
 mod recorded_sidecar;
 #[cfg(test)]
@@ -52,7 +52,7 @@ pub type SpawnAccountRead = Box<dyn FnOnce() -> Option<String> + Send>;
 /// The product policy one tree epoch freezes, and the gate that admits a fresh
 /// one.
 ///
-/// `plakous-recursive-subagents` freezes a `RosterInput` and reads no
+/// product orchestration freezes a `RosterInput` and reads no
 /// configuration; turning the product's `config.toml` into one is the
 /// product's job, and so is answering "may a fresh root open a tree *now*".
 /// Both are asked here so nothing under `agent/**` names the schema.
@@ -69,8 +69,8 @@ pub trait RosterSource: Send + Sync {
         root_account: &str,
         root_tuple: &str,
         root_effort: Option<&str>,
-        root_profile: Option<&crate::sessions::RootProfile>,
-    ) -> CliResult<crate::orchestration::RosterInput>;
+        root_profile: Option<&crate::hosted::sessions::RootProfile>,
+    ) -> CliResult<crate::hosted::orchestration::RosterInput>;
 
     /// The product's own spelling of one provider's account.
     ///
@@ -127,14 +127,14 @@ pub trait ProductTelemetry: Send + Sync {
     fn agent_emitter(&self) -> Option<Arc<plakous::agent::TelemetryEmitter>>;
 
     /// The observer the topology hub publishes node transitions through.
-    fn topology_observer(&self) -> Option<Arc<dyn crate::agent_tree::TopologyObserver>>;
+    fn topology_observer(&self) -> Option<Arc<dyn crate::hosted::agent_tree::TopologyObserver>>;
 
     /// Record one product observation. A sink that failed to open drops it.
     #[allow(
         clippy::large_types_passed_by_value,
         reason = "Copy product observation enum"
     )]
-    fn emit(&self, observation: crate::product_observation::ProductObservation);
+    fn emit(&self, observation: crate::hosted::product_observation::ProductObservation);
 
     /// Doctor-facing health of this opening.
     fn health(&self) -> TelemetryHealth;
@@ -166,30 +166,30 @@ pub struct ProcessJobs(Arc<plakous::tools::JobHostCapacity>);
 
 #[derive(Clone)]
 pub struct ProductStateRoots {
-    reclamation_fence: Option<Arc<dyn crate::workspace_reclamation::ReclamationFence>>,
+    reclamation_fence: Option<Arc<dyn crate::hosted::workspace_reclamation::ReclamationFence>>,
     runner_services: Option<plakous::runner::RunnerServices>,
     runner_readiness: Option<Arc<(plakous::runner::RunnerRegistry, String)>>,
     local_daemon: Option<plakous::tools::runner::LocalDaemonBackend>,
     daemon_client: Option<plakous::runner::RunnerClient>,
     child_runtime: Arc<dyn super::children::runtime_factory::ChildRuntimeFactory>,
-    job_registry: Arc<crate::jobs::JobRegistry>,
+    job_registry: Arc<crate::hosted::jobs::JobRegistry>,
     job_config: plakous::tools::JobConfig,
-    skills: crate::skills::SkillsSetting,
+    skills: crate::hosted::skills::SkillsSetting,
     /// What an exact reopen read back about the session's skills; `None`
     /// for a new construction, which follows `skills`.
-    frozen_skills: Option<crate::skills::FrozenSkills>,
+    frozen_skills: Option<crate::hosted::skills::FrozenSkills>,
     /// A rebind or switch successor's skills on/off, inherited from its
     /// source; `None` outside one.
     inherited_skills: Option<bool>,
     /// The successor epoch a profile switch's builds compile against: the
     /// root's tools see the tree with this epoch appended, not its current
     /// one. `None` outside a switch.
-    pending_epoch: Option<Arc<crate::orchestration::OrchestrationSnapshot>>,
+    pending_epoch: Option<Arc<crate::hosted::orchestration::OrchestrationSnapshot>>,
     /// Skill notices new constructions raised, drained by the host loop.
     skill_notices: Arc<Mutex<Vec<String>>>,
-    exchange_observer: crate::exchange_observation::Observer,
+    exchange_observer: crate::hosted::exchange_observation::Observer,
     subscription_custody: Option<subscription_custody::SubscriptionCustody>,
-    session_records: Arc<dyn crate::session_store::SessionRecordStore>,
+    session_records: Arc<dyn crate::hosted::session_store::SessionRecordStore>,
     product: PathBuf,
     /// The runtime database the product bound at construction. It is an
     /// explicit root, never derived from `product`: the hosting boundary
@@ -210,11 +210,11 @@ pub struct ProductStateRoots {
     runtime_sessions: Arc<Mutex<Option<Arc<AgentSessions>>>>,
     /// This process's last reading of the shared runtime store's fill
     /// ([`Self::read_store_fill`]), for the session facts.
-    store_fill: Arc<Mutex<Option<crate::storage_pressure::StoreFill>>>,
+    store_fill: Arc<Mutex<Option<crate::hosted::storage_pressure::StoreFill>>>,
     /// The shutdown of the attachment these roots were handed to. Every
     /// runtime-store handle and tree they open waits on it, and on nothing
     /// another attachment bound.
-    storage_shutdown: Option<crate::agent_tree_tools::HostShutdown>,
+    storage_shutdown: Option<crate::hosted::agent_tree_tools::HostShutdown>,
     /// The topology store the hub publishes trees through: opened once per
     /// process, on the first root attach, and never per compile.
     tree_store: Arc<Mutex<Option<Arc<dyn TreeStore>>>>,
@@ -223,10 +223,10 @@ pub struct ProductStateRoots {
     /// The `OpenRouter` credential the product binds: the
     /// hosted binder asks for a key source, never for the secret store under a
     /// product home.
-    openrouter_credentials: Arc<dyn crate::openrouter::OpenRouterCredentials>,
+    openrouter_credentials: Arc<dyn crate::hosted::openrouter::OpenRouterCredentials>,
     api: api::ApiState,
     /// The named secrets MCP server definitions refer to.
-    named_secrets: Arc<dyn crate::mcp_binding::NamedSecrets>,
+    named_secrets: Arc<dyn crate::hosted::mcp_binding::NamedSecrets>,
     /// Whether API model lists are fetched live, and the window selection a
     /// new API session binds (product `[api] full_window`).
     /// The semantic evidence an exact reopen was created with; `None` for a
@@ -241,7 +241,7 @@ pub struct ProductStateRoots {
     /// The task set of the session these roots were handed to: the
     /// attachment's own background work spawns into it. Tree work uses the
     /// tree's sets instead.
-    session_tasks: crate::TaskSet,
+    session_tasks: crate::hosted::TaskSet,
 }
 
 impl ProductStateRoots {
@@ -249,26 +249,26 @@ impl ProductStateRoots {
     /// them stop on that attachment's shutdown.
     pub(crate) fn with_storage_shutdown(
         mut self,
-        shutdown: crate::agent_tree_tools::HostShutdown,
+        shutdown: crate::hosted::agent_tree_tools::HostShutdown,
     ) -> Self {
         self.storage_shutdown = Some(shutdown);
         self
     }
 
     /// The shutdown of the attachment these roots belong to.
-    pub(crate) fn host_shutdown(&self) -> Option<crate::agent_tree_tools::HostShutdown> {
+    pub(crate) fn host_shutdown(&self) -> Option<crate::hosted::agent_tree_tools::HostShutdown> {
         self.storage_shutdown.clone()
     }
 
     /// These roots as one session hands them out: what they spawn belongs to
     /// `tasks`.
-    pub(crate) fn with_session_tasks(mut self, tasks: crate::TaskSet) -> Self {
+    pub(crate) fn with_session_tasks(mut self, tasks: crate::hosted::TaskSet) -> Self {
         self.session_tasks = tasks;
         self
     }
 
     /// The task set of the session these roots belong to.
-    pub(crate) fn session_tasks(&self) -> &crate::TaskSet {
+    pub(crate) fn session_tasks(&self) -> &crate::hosted::TaskSet {
         &self.session_tasks
     }
 
@@ -299,9 +299,9 @@ impl ProductStateRoots {
         tree_store: Arc<dyn TreeStoreFactory>,
         roster: Arc<dyn RosterSource>,
         sidecars: Arc<dyn plakous::tools::SidecarLocator>,
-        openrouter_credentials: Arc<dyn crate::openrouter::OpenRouterCredentials>,
-        platform_credentials: Arc<dyn crate::platform::PlatformCredentials>,
-        session_records: Arc<dyn crate::session_store::SessionRecordStore>,
+        openrouter_credentials: Arc<dyn crate::hosted::openrouter::OpenRouterCredentials>,
+        platform_credentials: Arc<dyn crate::hosted::platform::PlatformCredentials>,
+        session_records: Arc<dyn crate::hosted::session_store::SessionRecordStore>,
     ) -> CliResult<Self> {
         if !product.is_absolute() || !runtime_database.is_absolute() || !state_home.is_absolute() {
             return Err(CliFailure::new("product state roots must be absolute"));
@@ -313,7 +313,7 @@ impl ProductStateRoots {
             ),
             job_registry: Arc::default(),
             job_config: plakous::tools::JobConfig::default(),
-            skills: crate::skills::SkillsSetting::default(),
+            skills: crate::hosted::skills::SkillsSetting::default(),
             frozen_skills: None,
             inherited_skills: None,
             pending_epoch: None,
@@ -342,7 +342,7 @@ impl ProductStateRoots {
             roster_source: roster,
             openrouter_credentials,
             api: api::ApiState::new(platform_credentials),
-            named_secrets: Arc::new(crate::mcp_binding::NoNamedSecrets),
+            named_secrets: Arc::new(crate::hosted::mcp_binding::NoNamedSecrets),
             created_semantic_evidence: None,
             frozen_presentation: None,
             sidecars,
@@ -350,7 +350,7 @@ impl ProductStateRoots {
             telemetry_factory: telemetry,
             telemetry: Arc::new(Mutex::new(None)),
             telemetry_unavailable_logged: Arc::new(Mutex::new(false)),
-            session_tasks: crate::TaskSet::new(),
+            session_tasks: crate::hosted::TaskSet::new(),
         })
     }
 
@@ -367,16 +367,16 @@ impl ProductStateRoots {
     #[must_use]
     pub fn with_api_models(
         mut self,
-        lists: crate::platform::ApiModelLists,
-        window: crate::platform::ApiWindow,
+        lists: crate::hosted::platform::ApiModelLists,
+        window: crate::hosted::platform::ApiWindow,
     ) -> Self {
         self.api.lists = lists;
         self.api.window = window;
         self
     }
 
-    pub(crate) fn platform_admission(&self) -> crate::platform::PlatformAdmission {
-        crate::platform::PlatformAdmission {
+    pub(crate) fn platform_admission(&self) -> crate::hosted::platform::PlatformAdmission {
+        crate::hosted::platform::PlatformAdmission {
             lists: self.api.lists,
             window: self.api.window,
             created_evidence: self
@@ -390,7 +390,7 @@ impl ProductStateRoots {
     /// running process starts.
     #[must_use]
     pub fn with_process_jobs(mut self, jobs: &ProcessJobs) -> Self {
-        self.job_registry = Arc::new(crate::jobs::JobRegistry::under(Arc::clone(&jobs.0)));
+        self.job_registry = Arc::new(crate::hosted::jobs::JobRegistry::under(Arc::clone(&jobs.0)));
         self
     }
 
@@ -444,7 +444,7 @@ impl ProductStateRoots {
                 .map(|registry| self.clone().for_runner_stop(registry.clone(), placed));
             let roots = other.as_ref().unwrap_or(self);
             let result = async {
-                if let Some(runtime) = crate::topology_runtime::lookup(tree_id)
+                if let Some(runtime) = crate::hosted::topology_runtime::lookup(tree_id)
                     && runtime.is_recovering(&agent)
                 {
                     return Err(CliFailure::new(
@@ -464,7 +464,7 @@ impl ProductStateRoots {
                     .line_head_of(locator)
                     .await
                     .map_err(|error| CliFailure::new(error.to_string()))?;
-                let stopped = crate::runner_adoption::finish_recorded_stop(
+                let stopped = crate::hosted::runner_adoption::finish_recorded_stop(
                     client,
                     roots,
                     head.line(),
@@ -496,7 +496,7 @@ impl ProductStateRoots {
         intent: &str,
     ) -> CliResult<()> {
         if let Some(client) = &self.daemon_client {
-            crate::runner_adoption::readopt_held(client, head, Some(intent))
+            crate::hosted::runner_adoption::readopt_held(client, head, Some(intent))
                 .await
                 .map_err(CliFailure::new)?;
         }
@@ -550,9 +550,9 @@ impl ProductStateRoots {
     pub(super) fn resolve_spawn_runner(
         &self,
         name: &str,
-    ) -> Result<String, crate::agent_tree::TopologyError> {
-        use crate::agent_tree::TopologyError;
-        use crate::agent_tree_protocol::TopologyErrorCode;
+    ) -> Result<String, crate::hosted::agent_tree::TopologyError> {
+        use crate::hosted::agent_tree::TopologyError;
+        use crate::hosted::agent_tree_protocol::TopologyErrorCode;
 
         let unknown = || {
             TopologyError::new(
@@ -575,9 +575,9 @@ impl ProductStateRoots {
     pub(super) async fn require_spawn_runner_ready(
         &self,
         id: &str,
-    ) -> Result<(), crate::agent_tree::TopologyError> {
-        use crate::agent_tree::TopologyError;
-        use crate::agent_tree_protocol::TopologyErrorCode;
+    ) -> Result<(), crate::hosted::agent_tree::TopologyError> {
+        use crate::hosted::agent_tree::TopologyError;
+        use crate::hosted::agent_tree_protocol::TopologyErrorCode;
 
         let unready = || {
             TopologyError::new(
@@ -629,15 +629,18 @@ impl ProductStateRoots {
     #[must_use]
     pub fn with_reclamation_fence(
         mut self,
-        fence: Arc<dyn crate::workspace_reclamation::ReclamationFence>,
+        fence: Arc<dyn crate::hosted::workspace_reclamation::ReclamationFence>,
     ) -> Self {
         self.reclamation_fence = Some(fence);
         self
     }
 
-    pub(crate) fn guard_tree_reclamation(&self, tree: &mut crate::agent_tree::ProductAgentTree) {
+    pub(crate) fn guard_tree_reclamation(
+        &self,
+        tree: &mut crate::hosted::agent_tree::ProductAgentTree,
+    ) {
         if let Some(fence) = &self.reclamation_fence {
-            tree.set_vcs(crate::workspace_reclamation::GuardedVcs::wrap(
+            tree.set_vcs(crate::hosted::workspace_reclamation::GuardedVcs::wrap(
                 tree.vcs_port(),
                 fence.clone(),
             ));
@@ -785,27 +788,30 @@ impl ProductStateRoots {
     /// Binds whether sessions built from these roots discover Agent Skills,
     /// and the home the user skills root is under.
     #[must_use]
-    pub fn with_skills(mut self, skills: crate::skills::SkillsSetting) -> Self {
+    pub fn with_skills(mut self, skills: crate::hosted::skills::SkillsSetting) -> Self {
         self.skills = skills;
         self
     }
 
-    pub(crate) const fn skills(&self) -> &crate::skills::SkillsSetting {
+    pub(crate) const fn skills(&self) -> &crate::hosted::skills::SkillsSetting {
         &self.skills
     }
 
     /// Which skills authority a node built from these roots follows.
-    pub(crate) fn skills_mode(&self) -> crate::skills::SkillsMode<'_> {
+    pub(crate) fn skills_mode(&self) -> crate::hosted::skills::SkillsMode<'_> {
         match (&self.frozen_skills, self.inherited_skills) {
-            (Some(frozen), _) => crate::skills::SkillsMode::Frozen(frozen),
-            (None, Some(on)) => crate::skills::SkillsMode::Inherited(on),
-            (None, None) => crate::skills::SkillsMode::New,
+            (Some(frozen), _) => crate::hosted::skills::SkillsMode::Frozen(frozen),
+            (None, Some(on)) => crate::hosted::skills::SkillsMode::Inherited(on),
+            (None, None) => crate::hosted::skills::SkillsMode::New,
         }
     }
 
     /// Makes the builds that follow rebuild exactly a session's frozen skills
     /// (`None` ends that).
-    pub(crate) fn set_frozen_skills(&mut self, frozen: Option<crate::skills::FrozenSkills>) {
+    pub(crate) fn set_frozen_skills(
+        &mut self,
+        frozen: Option<crate::hosted::skills::FrozenSkills>,
+    ) {
         self.frozen_skills = frozen;
     }
 
@@ -819,13 +825,15 @@ impl ProductStateRoots {
     /// `epoch` appended to its tree (`None` ends that).
     pub(crate) fn set_pending_epoch(
         &mut self,
-        epoch: Option<Arc<crate::orchestration::OrchestrationSnapshot>>,
+        epoch: Option<Arc<crate::hosted::orchestration::OrchestrationSnapshot>>,
     ) {
         self.pending_epoch = epoch;
     }
 
     /// The successor epoch the builds that follow compile against.
-    pub(crate) fn pending_epoch(&self) -> Option<&crate::orchestration::OrchestrationSnapshot> {
+    pub(crate) fn pending_epoch(
+        &self,
+    ) -> Option<&crate::hosted::orchestration::OrchestrationSnapshot> {
         self.pending_epoch.as_deref()
     }
 
@@ -855,7 +863,7 @@ impl ProductStateRoots {
         sessions: &AgentSessions,
         locator: plakous::sessions::SessionLocator,
     ) -> Result<Self, plakous::sessions::AgentSessionsError> {
-        self.frozen_skills = Some(crate::skills::frozen_skills(sessions, locator).await?);
+        self.frozen_skills = Some(crate::hosted::skills::frozen_skills(sessions, locator).await?);
         Ok(self)
     }
 
@@ -863,7 +871,7 @@ impl ProductStateRoots {
         self.job_config
     }
 
-    pub(crate) fn job_registry(&self) -> &Arc<crate::jobs::JobRegistry> {
+    pub(crate) fn job_registry(&self) -> &Arc<crate::hosted::jobs::JobRegistry> {
         &self.job_registry
     }
 
@@ -882,7 +890,7 @@ impl ProductStateRoots {
     #[must_use]
     pub fn with_exchange_observer(
         mut self,
-        observer: crate::exchange_observation::Observer,
+        observer: crate::hosted::exchange_observation::Observer,
     ) -> Self {
         self.exchange_observer = observer;
         self
@@ -892,7 +900,7 @@ impl ProductStateRoots {
         clippy::clone_on_copy,
         reason = "the observer handle is Clone but only Copy when all observed API routes are omitted"
     )]
-    pub(crate) fn exchange_observer(&self) -> crate::exchange_observation::Observer {
+    pub(crate) fn exchange_observer(&self) -> crate::hosted::exchange_observation::Observer {
         self.exchange_observer.clone()
     }
 
@@ -924,7 +932,7 @@ impl ProductStateRoots {
 
     /// The product record service shared by every command and attach root.
     #[must_use]
-    pub fn session_records(&self) -> Arc<dyn crate::session_store::SessionRecordStore> {
+    pub fn session_records(&self) -> Arc<dyn crate::hosted::session_store::SessionRecordStore> {
         self.session_records.clone()
     }
 
@@ -944,7 +952,7 @@ impl ProductStateRoots {
         let paths =
             plakous::subscriptions::SubscriptionPaths::from_xdg_state_home(self.state_home.clone())
                 .map_err(|_| CliFailure::new("native subscription storage is unavailable"))?;
-        Ok(crate::exchange_observation::observe(
+        Ok(crate::hosted::exchange_observation::observe(
             subscription_custody::apply(
                 self.subscription_custody.as_ref(),
                 plakous::subscriptions::NativeSubscriptions::new(paths),
@@ -959,17 +967,17 @@ impl ProductStateRoots {
     /// Refuses API selections and invalid native source construction.
     pub fn native_subscriptions_for(
         &self,
-        account: &crate::account::AccountRef,
+        account: &crate::hosted::account::AccountRef,
     ) -> CliResult<plakous::subscriptions::NativeSubscriptions> {
         let provider = account
             .vertical()
             .capability()
             .native_provider()
-            .ok_or_else(
-                || crate::capabilities::AccountAdmissionError::AccountTargetMismatch {
+            .ok_or_else(|| {
+                crate::hosted::capabilities::AccountAdmissionError::AccountTargetMismatch {
                     account: account.to_string(),
-                },
-            )?;
+                }
+            })?;
         let subscriptions = self.native_subscriptions()?;
         if let Some(name) = account.name() {
             return subscriptions
@@ -1005,9 +1013,12 @@ impl ProductStateRoots {
     /// usage read, no file inspection) and keeps it as this process's last
     /// reading. `None` when the store or its reading is unavailable: a usage
     /// read never refuses work on its own.
-    pub(crate) async fn read_store_fill(&self) -> Option<crate::storage_pressure::StoreFill> {
+    pub(crate) async fn read_store_fill(
+        &self,
+    ) -> Option<crate::hosted::storage_pressure::StoreFill> {
         let sessions = self.runtime_sessions().ok()?;
-        let fill = crate::storage_pressure::StoreFill::of(&sessions.store_usage().await.ok()?)?;
+        let fill =
+            crate::hosted::storage_pressure::StoreFill::of(&sessions.store_usage().await.ok()?)?;
         *self
             .store_fill
             .lock()
@@ -1016,7 +1027,7 @@ impl ProductStateRoots {
     }
 
     /// The fill [`Self::read_store_fill`] last read in this process.
-    pub(crate) fn last_store_fill(&self) -> Option<crate::storage_pressure::StoreFill> {
+    pub(crate) fn last_store_fill(&self) -> Option<crate::hosted::storage_pressure::StoreFill> {
         *self
             .store_fill
             .lock()
@@ -1071,9 +1082,10 @@ impl ProductStateRoots {
         .map_err(|error| {
             let raw = format!("plak runtime database could not be opened: {error}");
             CliFailure::new(
-                crate::storage_pressure::sessions_storage_pressure(&error, &raw).unwrap_or(raw),
+                crate::hosted::storage_pressure::sessions_storage_pressure(&error, &raw)
+                    .unwrap_or(raw),
             )
-            .with_optional_remedy(crate::storage_pressure::sessions_remedy(&error).as_ref())
+            .with_optional_remedy(crate::hosted::storage_pressure::sessions_remedy(&error).as_ref())
         })?;
         let sessions = Arc::new(AgentSessions::new(backend).map_err(|_| {
             CliFailure::new("plak durable session runtime could not be initialized")
@@ -1228,7 +1240,7 @@ impl ProductStateRoots {
         };
         match sessions.created_tool_presentation(locator).await {
             Ok(presentation) => Ok(presentation),
-            Err(error) => match crate::driver::reopen::stale_head(&error) {
+            Err(error) => match crate::hosted::driver::reopen::stale_head(&error) {
                 Some(current) => Ok(sessions.created_tool_presentation(current).await?),
                 None => Err(error.into()),
             },
@@ -1263,20 +1275,20 @@ impl ProductStateRoots {
     #[must_use]
     pub fn with_named_secrets(
         mut self,
-        secrets: Arc<dyn crate::mcp_binding::NamedSecrets>,
+        secrets: Arc<dyn crate::hosted::mcp_binding::NamedSecrets>,
     ) -> Self {
         self.named_secrets = secrets;
         self
     }
 
-    pub(crate) fn named_secrets(&self) -> Arc<dyn crate::mcp_binding::NamedSecrets> {
+    pub(crate) fn named_secrets(&self) -> Arc<dyn crate::hosted::mcp_binding::NamedSecrets> {
         Arc::clone(&self.named_secrets)
     }
 
     /// The `OpenRouter` credential this product bound.
     pub(crate) fn openrouter_credentials(
         &self,
-    ) -> Arc<dyn crate::openrouter::OpenRouterCredentials> {
+    ) -> Arc<dyn crate::hosted::openrouter::OpenRouterCredentials> {
         Arc::clone(&self.openrouter_credentials)
     }
 
@@ -1296,14 +1308,14 @@ impl ProductStateRoots {
             ),
             job_registry: Arc::default(),
             job_config: plakous::tools::JobConfig::default(),
-            skills: crate::skills::SkillsSetting::default(),
+            skills: crate::hosted::skills::SkillsSetting::default(),
             frozen_skills: None,
             inherited_skills: None,
             pending_epoch: None,
             skill_notices: Arc::default(),
             exchange_observer: None,
             subscription_custody: None,
-            session_records: Arc::new(crate::session_store::MemoryStore::new()),
+            session_records: Arc::new(crate::hosted::session_store::MemoryStore::new()),
             subscriptions: state_home.join("plak/subscriptions"),
             runtime_database: product.join("runtime.sqlite3"),
             runtime_store_bounds: SessionBackend::default_sqlite_retention_bounds(),
@@ -1324,8 +1336,8 @@ impl ProductStateRoots {
             tree_store_factory: Arc::new(doubles::MemoryTreeStoreFactory),
             roster_source: Arc::new(doubles::UnpinnedRosterSource),
             openrouter_credentials: Arc::new(doubles::NoOpenRouterCredential),
-            api: api::ApiState::new(Arc::new(crate::platform::UnavailableCredentials)),
-            named_secrets: Arc::new(crate::mcp_binding::NoNamedSecrets),
+            api: api::ApiState::new(Arc::new(crate::hosted::platform::UnavailableCredentials)),
+            named_secrets: Arc::new(crate::hosted::mcp_binding::NoNamedSecrets),
             created_semantic_evidence: None,
             frozen_presentation: None,
             sidecars: Arc::new(doubles::NoSidecars),
@@ -1333,7 +1345,7 @@ impl ProductStateRoots {
             telemetry_factory: Arc::new(doubles::NoTelemetry),
             telemetry: Arc::new(Mutex::new(None)),
             telemetry_unavailable_logged: Arc::new(Mutex::new(false)),
-            session_tasks: crate::TaskSet::new(),
+            session_tasks: crate::hosted::TaskSet::new(),
         }
     }
 
@@ -1360,7 +1372,10 @@ impl ProductStateRoots {
         clippy::large_types_passed_by_value,
         reason = "Copy product observation enum"
     )]
-    pub(crate) fn emit_product(&self, observation: crate::product_observation::ProductObservation) {
+    pub(crate) fn emit_product(
+        &self,
+        observation: crate::hosted::product_observation::ProductObservation,
+    ) {
         self.open_telemetry_cache().emit(observation);
     }
 
@@ -1370,8 +1385,10 @@ impl ProductStateRoots {
         clippy::unnecessary_wraps,
         reason = "the topology port takes an optional observer; these product roots always install their observer"
     )]
-    pub(crate) fn topology_observer(&self) -> Option<Arc<dyn crate::agent_tree::TopologyObserver>> {
-        Some(Arc::new(crate::node_usage::LedgerObserver(
+    pub(crate) fn topology_observer(
+        &self,
+    ) -> Option<Arc<dyn crate::hosted::agent_tree::TopologyObserver>> {
+        Some(Arc::new(crate::hosted::node_usage::LedgerObserver(
             self.open_telemetry_cache().topology_observer(),
         )))
     }

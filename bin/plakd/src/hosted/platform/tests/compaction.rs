@@ -1,6 +1,6 @@
 //! Real production adapters through durable public session compaction.
 use super::*;
-use crate::platform::ApiWindow;
+use crate::hosted::platform::ApiWindow;
 use plakous::sessions::*;
 use plakous_providers::transport::{Client, Limits, Origin, TlsConfigIdentity};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -25,7 +25,7 @@ async fn runtime_with_source(
     window: ApiWindow,
 ) -> (SessionRuntimeBinding, plakous::model::Digest) {
     let native_ptc = spec.composition == CompositionSelection::NativePtc;
-    let registry = crate::agent::coding_tool_registry_with_extensions(
+    let registry = crate::hosted::agent::coding_tool_registry_with_extensions(
         spec.plan_state_authority,
         spec.composition,
         native_ptc,
@@ -38,8 +38,8 @@ async fn runtime_with_source(
         spec.effort.unwrap_or(ReasoningEffort::Low),
         &row,
         native_ptc,
-        crate::agent::build::api::configured_tools(
-            crate::coding_routes::platform_presentation(provider),
+        crate::hosted::agent::build::api::configured_tools(
+            crate::hosted::coding_routes::platform_presentation(provider),
             spec.composition,
             spec.wire,
             &registry,
@@ -124,7 +124,7 @@ async fn runtime_with_source(
         .binding_digest()
         .unwrap();
     (
-        crate::agent::build::api::runtime_binding(
+        crate::hosted::agent::build::api::runtime_binding(
             spec,
             configured,
             registry,
@@ -145,7 +145,7 @@ pub(crate) async fn platform_binding(
     client: Client,
     origin: Origin,
 ) -> SessionRuntimeBinding {
-    let extensions = crate::tools::ProductToolExtensions::default();
+    let extensions = crate::hosted::tools::ProductToolExtensions::default();
     let spec = ApiRuntimeSpec {
         runner_services: None,
         job_config: plakous::tools::JobConfig::default(),
@@ -160,9 +160,9 @@ pub(crate) async fn platform_binding(
         cwd: workspace,
         plan_state_authority: "sealed-reasoning-fixture",
         opening_durable_session: opening,
-        tool_fence: crate::agent::SessionToolFence::Full,
+        tool_fence: crate::hosted::agent::SessionToolFence::Full,
         scheduled_compaction: false,
-        max_model_rounds: crate::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
+        max_model_rounds: crate::hosted::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
         topology_extensions: &extensions,
         telemetry: None,
         spawned_child: false,
@@ -347,7 +347,7 @@ async fn endpoint_reporting(
 #[tokio::test]
 async fn openai_product_tools_preserve_optional_schemas_on_production_wire() {
     let directory = tempfile::tempdir().unwrap();
-    let extensions = crate::tools::ProductToolExtensions::default();
+    let extensions = crate::hosted::tools::ProductToolExtensions::default();
     let provider = PlatformProvider::OpenAi;
     let spec = ApiRuntimeSpec {
         runner_services: None,
@@ -363,9 +363,9 @@ async fn openai_product_tools_preserve_optional_schemas_on_production_wire() {
         cwd: directory.path(),
         plan_state_authority: "schema-fixture",
         opening_durable_session: false,
-        tool_fence: crate::agent::SessionToolFence::Full,
+        tool_fence: crate::hosted::agent::SessionToolFence::Full,
         scheduled_compaction: false,
-        max_model_rounds: crate::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
+        max_model_rounds: crate::hosted::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
         topology_extensions: &extensions,
         telemetry: None,
         spawned_child: false,
@@ -444,7 +444,7 @@ async fn openai_api_native_ptc_wire_is_code_mode_without_the_codex_costume() {
     let worker = directory.path().join("uninvoked-worker");
     std::fs::write(&worker, b"offline artifact identity fixture").unwrap();
     let workers = FixtureWorkers(worker);
-    let extensions = crate::tools::ProductToolExtensions::default();
+    let extensions = crate::hosted::tools::ProductToolExtensions::default();
     let provider = PlatformProvider::OpenAi;
     let composition = api_composition(
         provider,
@@ -467,9 +467,9 @@ async fn openai_api_native_ptc_wire_is_code_mode_without_the_codex_costume() {
         cwd: directory.path(),
         plan_state_authority: "code-mode-fixture",
         opening_durable_session: false,
-        tool_fence: crate::agent::SessionToolFence::Full,
+        tool_fence: crate::hosted::agent::SessionToolFence::Full,
         scheduled_compaction: false,
-        max_model_rounds: crate::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
+        max_model_rounds: crate::hosted::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
         topology_extensions: &extensions,
         telemetry: None,
         spawned_child: false,
@@ -569,7 +569,7 @@ async fn production_api_sessions_compact_once_and_reopen_with_original_configura
         (PlatformProvider::Xai, "grok-4.6"),
     ] {
         let directory = tempfile::tempdir().unwrap();
-        let extensions = crate::tools::ProductToolExtensions::default();
+        let extensions = crate::hosted::tools::ProductToolExtensions::default();
         let mut spec = ApiRuntimeSpec {
             runner_services: None,
             job_config: plakous::tools::JobConfig::default(),
@@ -584,9 +584,9 @@ async fn production_api_sessions_compact_once_and_reopen_with_original_configura
             cwd: directory.path(),
             plan_state_authority: "compaction-fixture",
             opening_durable_session: false,
-            tool_fence: crate::agent::SessionToolFence::Full,
+            tool_fence: crate::hosted::agent::SessionToolFence::Full,
             scheduled_compaction: false,
-            max_model_rounds: crate::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
+            max_model_rounds: crate::hosted::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
             topology_extensions: &extensions,
             telemetry: None,
             spawned_child: false,
@@ -741,7 +741,7 @@ async fn completed_compaction_recovers_after_reconstructing_fresh_model_without_
     let provider = PlatformProvider::Anthropic;
     let directory = tempfile::tempdir().unwrap();
     let database = directory.path().join("recovery.sqlite");
-    let extensions = crate::tools::ProductToolExtensions::default();
+    let extensions = crate::hosted::tools::ProductToolExtensions::default();
     let mut spec = ApiRuntimeSpec {
         runner_services: None,
         job_config: plakous::tools::JobConfig::default(),
@@ -756,9 +756,9 @@ async fn completed_compaction_recovers_after_reconstructing_fresh_model_without_
         cwd: directory.path(),
         plan_state_authority: "recovery-fixture",
         opening_durable_session: false,
-        tool_fence: crate::agent::SessionToolFence::Full,
+        tool_fence: crate::hosted::agent::SessionToolFence::Full,
         scheduled_compaction: false,
-        max_model_rounds: crate::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
+        max_model_rounds: crate::hosted::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
         topology_extensions: &extensions,
         telemetry: None,
         spawned_child: false,
@@ -912,7 +912,7 @@ impl plakous_providers::transport::ExchangeObserver for ExchangeStarts {
 /// reported count; together the routes cover every cell.
 #[tokio::test]
 async fn api_working_window_is_measured_in_provider_tokens() {
-    use crate::context::{ContextDisposition, project_context_status};
+    use crate::hosted::context::{ContextDisposition, project_context_status};
     for (provider, model, cells) in [
         (PlatformProvider::Anthropic, "claude-haiku-5-5", [0, 1]),
         (PlatformProvider::OpenAi, "gpt-5.6-luna", [3, 2]),
@@ -935,7 +935,7 @@ async fn api_working_window_is_measured_in_provider_tokens() {
         for (reported, window, compacts) in cells.map(|cell| table[cell]) {
             let label = format!("{provider:?} reported={reported} window={window:?}");
             let directory = tempfile::tempdir().unwrap();
-            let extensions = crate::tools::ProductToolExtensions::default();
+            let extensions = crate::hosted::tools::ProductToolExtensions::default();
             let spec = ApiRuntimeSpec {
                 runner_services: None,
                 job_config: plakous::tools::JobConfig::default(),
@@ -950,9 +950,9 @@ async fn api_working_window_is_measured_in_provider_tokens() {
                 cwd: directory.path(),
                 plan_state_authority: "window-fixture",
                 opening_durable_session: false,
-                tool_fence: crate::agent::SessionToolFence::Full,
+                tool_fence: crate::hosted::agent::SessionToolFence::Full,
                 scheduled_compaction: false,
-                max_model_rounds: crate::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
+                max_model_rounds: crate::hosted::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
                 topology_extensions: &extensions,
                 telemetry: None,
                 spawned_child: false,
@@ -1067,16 +1067,16 @@ async fn explicit_none_effort_is_reconstructed_and_sent_on_the_api_wire() {
         (PlatformProvider::OpenAi, "gpt-6-luna"),
         (PlatformProvider::Xai, "grok-4.3"),
     ] {
-        let reconstructed = crate::runtime::effort_from_record(Some("none"))
+        let reconstructed = crate::hosted::runtime::effort_from_record(Some("none"))
             .unwrap()
             .expect("none is explicit");
         assert_eq!(reconstructed, ReasoningEffort::None, "{provider:?}");
         assert_eq!(
-            crate::runtime::effort_from_record(Some("NONE")).unwrap(),
+            crate::hosted::runtime::effort_from_record(Some("NONE")).unwrap(),
             Some(ReasoningEffort::None)
         );
         let directory = tempfile::tempdir().unwrap();
-        let extensions = crate::tools::ProductToolExtensions::default();
+        let extensions = crate::hosted::tools::ProductToolExtensions::default();
         let spec = ApiRuntimeSpec {
             runner_services: None,
             job_config: plakous::tools::JobConfig::default(),
@@ -1091,9 +1091,9 @@ async fn explicit_none_effort_is_reconstructed_and_sent_on_the_api_wire() {
             cwd: directory.path(),
             plan_state_authority: "none-effort",
             opening_durable_session: false,
-            tool_fence: crate::agent::SessionToolFence::Full,
+            tool_fence: crate::hosted::agent::SessionToolFence::Full,
             scheduled_compaction: false,
-            max_model_rounds: crate::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
+            max_model_rounds: crate::hosted::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
             topology_extensions: &extensions,
             telemetry: None,
             spawned_child: false,
@@ -1145,7 +1145,7 @@ async fn explicit_none_effort_is_reconstructed_and_sent_on_the_api_wire() {
         );
         // A resume reads the stored spelling again and gets the same effort.
         assert_eq!(
-            crate::runtime::effort_from_record(Some("none")).unwrap(),
+            crate::hosted::runtime::effort_from_record(Some("none")).unwrap(),
             Some(reconstructed)
         );
     }

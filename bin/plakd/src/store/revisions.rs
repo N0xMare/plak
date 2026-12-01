@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::home::paths::PlakPaths;
-use plakous_recursive_subagents_store::{
+use crate::orchestration::store::{
     admission::{AdmissionError, Schema},
     database,
 };
@@ -66,7 +66,7 @@ pub(crate) fn refuse_incompatible(paths: &PlakPaths) -> Result<(), String> {
 #[cfg(feature = "web")]
 pub(crate) mod host {
     use super::{AdmissionError, CliFailure, CliResult, PlakPaths, databases};
-    use plakous_recursive_subagents_store::admission::Status;
+    use crate::orchestration::store::admission::Status;
 
     /// Classify both stores before touching either. An older build must refuse
     /// the whole home even when only the tree or only the product has advanced.
@@ -80,8 +80,8 @@ pub(crate) mod host {
 
     pub(crate) fn failure(error: AdmissionError) -> CliFailure {
         if let AdmissionError::Busy(message) = error {
-            return plakous_hosted::session_store::RecordStoreError::refused(
-                plakous_hosted::error::StoreRefusal::Busy,
+            return crate::hosted::session_store::RecordStoreError::refused(
+                crate::hosted::error::StoreRefusal::Busy,
                 message,
             )
             .into();

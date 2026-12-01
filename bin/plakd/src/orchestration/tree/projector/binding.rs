@@ -3,7 +3,7 @@ use super::{
 };
 
 impl ProductAgentTree {
-    pub(in crate::tree) fn join_child_session(
+    pub(in crate::orchestration::tree) fn join_child_session(
         &mut self,
         agent_id: &str,
         session_id: &str,

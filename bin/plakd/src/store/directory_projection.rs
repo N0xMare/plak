@@ -1,10 +1,10 @@
 //! Bounded product facts for the session directory, not stored history.
 
-use plakous_hosted::runtime::{
+use crate::hosted::runtime::{
     ResumeAfterLoss,
     operator_attention::{AttentionReason, root_reason},
 };
-use plakous_hosted::sessions::projector::{ProductIntents, RootInterruptCause, SessionViews};
+use crate::hosted::sessions::projector::{ProductIntents, RootInterruptCause, SessionViews};
 use rusqlite::{Connection, OptionalExtension as _};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -126,8 +126,8 @@ pub(crate) struct DirectoryMetadata {
     pub(crate) workspace: PathBuf,
     pub(crate) identity: String,
     pub(crate) title: Option<String>,
-    pub(crate) node: plakous_hosted::sessions::SessionNode,
-    pub(crate) runner: Option<plakous_hosted::sessions::RunnerDisplay>,
+    pub(crate) node: crate::hosted::sessions::SessionNode,
+    pub(crate) runner: Option<crate::hosted::sessions::RunnerDisplay>,
     pub(crate) archived: bool,
     pub(crate) created_at: u64,
     pub(crate) updated_at: u64,
@@ -139,7 +139,7 @@ pub(crate) struct DirectoryMetadata {
 }
 
 pub(crate) struct DirectoryActivity {
-    pub(crate) standing: plakous_hosted::runtime::RootStanding,
+    pub(crate) standing: crate::hosted::runtime::RootStanding,
     pub(crate) root: Option<AttentionReason>,
     pub(crate) wakes: u32,
     pub(crate) root_turns: u64,
@@ -279,7 +279,7 @@ impl ProductStore {
             views.cursor = cursor;
             views.state = state;
         }
-        let standing = plakous_hosted::runtime::root_standing_from_intents(&intents, &views);
+        let standing = crate::hosted::runtime::root_standing_from_intents(&intents, &views);
         let reason = root_reason(&views, &intents, policy);
         let mut activity = DirectoryActivity {
             standing,
@@ -316,11 +316,11 @@ impl ProductStore {
                 intents = read_intents(&tx, &mut self.verified_submissions, id, false)?;
             }
             let commands =
-                plakous_hosted::sessions::QueueCommands::from_join(&intents, Some(&views));
+                crate::hosted::sessions::QueueCommands::from_join(&intents, Some(&views));
             for item in items {
                 if commands.pending_for(&item).is_some_and(|submission| {
-                    submission.kind == plakous_hosted::sessions::projector::SubmissionKind::HostWake
-                        && !plakous_hosted::runtime::is_root_loss_command(&submission.command_id)
+                    submission.kind == crate::hosted::sessions::projector::SubmissionKind::HostWake
+                        && !crate::hosted::runtime::is_root_loss_command(&submission.command_id)
                 }) {
                     activity.wakes = activity.wakes.saturating_add(1);
                 }
@@ -356,7 +356,7 @@ fn preview_seeks_the_speaker_index_without_sorting_the_transcript() {
 fn projector_replay_notifies_only_when_the_cursor_or_view_changes() {
     use std::time::Instant;
 
-    use plakous_hosted::sessions::projector::{ProjectionCommit, ViewWrites};
+    use crate::hosted::sessions::projector::{ProjectionCommit, ViewWrites};
 
     let (_home, paths) = crate::home::paths::PlakPaths::isolated_test_home();
     let mut store = ProductStore::open(&paths).unwrap();

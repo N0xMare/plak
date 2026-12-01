@@ -13,7 +13,7 @@ impl HistoryBinding for RacedHistory {
         &self,
         _: &mut dyn Write,
         _: RequestId,
-        _: Option<&crate::runtime::RootTranscript>,
+        _: Option<&crate::hosted::runtime::RootTranscript>,
         _: TranscriptRead,
     ) -> CliResult<()> {
         panic!("the expired binding must not be read")

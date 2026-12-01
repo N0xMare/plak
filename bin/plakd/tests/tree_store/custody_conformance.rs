@@ -9,12 +9,12 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use plakous_recursive_subagents::protocol::WriterMode;
-use plakous_recursive_subagents::tree::{
+use plakd::test_hooks::contracts::orchestration::store::SqliteTreeStore;
+use plakd::test_hooks::contracts::orchestration::tree::{
     CustodyClaim, CustodyError, CustodyHost, FakeVcs, HostInstance, MemoryTreeStore,
     ProductAgentTree, TreeCustody, TreeStore, TreeStoreError, TreeStoreErrorKind,
 };
-use plakous_recursive_subagents_store::SqliteTreeStore;
+use plakous_host_protocol::topology::WriterMode;
 
 const TREES: [&str; 2] = ["custody-a", "custody-b"];
 
@@ -474,7 +474,7 @@ fn the_memory_and_sqlite_stores_agree_on_a_random_custody_walk() {
 /// nothing, so its holder is named too.
 #[test]
 fn holder_elsewhere_names_only_a_holder_not_proven_gone() {
-    use plakous_recursive_subagents::tree::{custody_host, holder_elsewhere};
+    use plakd::test_hooks::contracts::orchestration::tree::{custody_host, holder_elsewhere};
     let root = tempfile::tempdir().unwrap();
     let store = SqliteTreeStore::open(&root.path().join("subagents.sqlite3")).unwrap();
     let directory = store.liveness_dir().unwrap();

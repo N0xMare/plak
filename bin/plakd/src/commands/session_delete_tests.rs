@@ -4,14 +4,14 @@ use super::*;
 use crate::commands::session::lifecycle;
 use std::sync::Arc;
 
+use crate::hosted::agent_tree::turn_outcome::FailedTurnDisposition;
+use crate::hosted::agent_tree::{ProductAgentTree, RecoveryNeed, TreeStore as _};
+use crate::hosted::agent_tree_protocol::{NodeStatus, SpawnAgentRequest};
+use crate::hosted::topology_runtime::test_support::bootstrap;
 use plakous::sessions::{
     CreateSessionOutcome, CreateSessionRequest, OpenSessionOutcome, OpenSessionRequest,
     OpenedSession, SessionBackend, SessionLocator, SessionOperationId,
 };
-use plakous_hosted::agent_tree::turn_outcome::FailedTurnDisposition;
-use plakous_hosted::agent_tree::{ProductAgentTree, RecoveryNeed, TreeStore as _};
-use plakous_hosted::agent_tree_protocol::{NodeStatus, SpawnAgentRequest};
-use plakous_hosted::topology_runtime::test_support::bootstrap;
 use plakous_offline_crash_harness::protocol::CrashBoundary;
 use plakous_offline_crash_harness::{BoundaryController, runtime_binding};
 
@@ -179,7 +179,7 @@ fn offline_archive_fences_owners_and_live_children_without_archiving_runtime() -
 
 #[test]
 fn lifecycle_archive_refuses_product_continuation_and_queued_work() -> TestResult {
-    use plakous_hosted::sessions::projector::{
+    use crate::hosted::sessions::projector::{
         RootInterrupt, RootInterruptCause, RootLossIntent, RootStopAnchor,
     };
     for queued in [false, true] {
@@ -725,7 +725,7 @@ fn open_session_with_a_running_job(
 
 #[test]
 fn delete_and_unpair_refuse_until_the_running_job_ends() -> TestResult {
-    use plakous_hosted::sessions::RunnerDisplay;
+    use crate::hosted::sessions::RunnerDisplay;
     let mut f = fixture(false)?;
     let (host, session, mut record) = open_session_with_a_running_job(&mut f)?;
     let line = session.line();
@@ -970,7 +970,7 @@ fn delete_close_then_fault_refuses_or_explicitly_abandons_recovery() -> TestResu
         .recover_host_decision(
             &f.child_id,
             &attempt,
-            plakous_hosted::agent_tree::RecoveryResolution::RecoveredWithoutTurn {
+            crate::hosted::agent_tree::RecoveryResolution::RecoveredWithoutTurn {
                 message: "fixture is quiescent".into(),
             },
         )
@@ -995,7 +995,7 @@ fn delete_close_then_fault_refuses_or_explicitly_abandons_recovery() -> TestResu
     f.tree
         .close_agent(
             "root",
-            &plakous_hosted::agent_tree_protocol::AttemptScopedRequest {
+            &crate::hosted::agent_tree_protocol::AttemptScopedRequest {
                 agent_id: f.child_id.clone(),
                 expected_attempt_id: Some(attempt),
             },

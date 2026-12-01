@@ -8,29 +8,29 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::agent_tree::ContinuationCause;
-use crate::runtime::fault_store::{FaultStore, StoreCall, StoreFaults};
-use crate::runtime::recover_tests::{script, scripted_host_with, turn_completed, wait_for};
-use crate::runtime::root_loss::{RootLossState, root_loss_state};
-use crate::runtime::root_loss_open_tests::{
+use crate::hosted::agent_tree::ContinuationCause;
+use crate::hosted::runtime::fault_store::{FaultStore, StoreCall, StoreFaults};
+use crate::hosted::runtime::recover_tests::{script, scripted_host_with, turn_completed, wait_for};
+use crate::hosted::runtime::root_loss::{RootLossState, root_loss_state};
+use crate::hosted::runtime::root_loss_open_tests::{
     Cancel, Release, dispatches, held_notice, idle, next_host, open_and_quit,
     release_a_running_root_turn,
 };
-use crate::runtime::spawn_host_worker;
-use crate::runtime::test_kit::TestExtension;
-use crate::runtime::test_support::send_attached_action;
-use crate::sessions::projector::{RootContinuationCause, RootInterruptCause};
+use crate::hosted::runtime::spawn_host_worker;
+use crate::hosted::runtime::test_kit::TestExtension;
+use crate::hosted::runtime::test_support::send_attached_action;
+use crate::hosted::sessions::projector::{RootContinuationCause, RootInterruptCause};
 
-type UserAction = crate::surface_protocol::UserAction<TestExtension>;
+type UserAction = crate::hosted::surface_protocol::UserAction<TestExtension>;
 
 mod binding_upgrade;
 mod resume_race;
 
 /// The root's interrupt causes the store holds when the handoff is recorded.
 fn record_root_causes(
-    config: crate::runtime::HostConfig<TestExtension>,
+    config: crate::hosted::runtime::HostConfig<TestExtension>,
     seen: &Arc<Mutex<Option<Vec<RootInterruptCause>>>>,
-) -> crate::runtime::HostConfig<TestExtension> {
+) -> crate::hosted::runtime::HostConfig<TestExtension> {
     let (store, id, seen) = (
         Arc::clone(&config.store),
         config.session.id.clone(),
@@ -52,11 +52,11 @@ fn record_root_causes(
 /// Whether the host emitted a notice whose text contains `text`, and with
 /// which tone.
 fn notice_tone(
-    seen: &[crate::surface_protocol::HostEvent<TestExtension>],
+    seen: &[crate::hosted::surface_protocol::HostEvent<TestExtension>],
     text: &str,
 ) -> Option<plakous_host_protocol::views::transcript::NoticeTone> {
     seen.iter().find_map(|event| match event {
-        crate::surface_protocol::HostEvent::Row(
+        crate::hosted::surface_protocol::HostEvent::Row(
             plakous_host_protocol::views::transcript::TranscriptRow::Notice(notice),
         ) if notice.text.contains(text) => Some(notice.tone),
         _ => None,
@@ -162,7 +162,7 @@ impl StoreFaults for RefuseRootLoss {
     fn before(
         &self,
         call: StoreCall,
-        _session: Option<&crate::sessions::SessionRecord>,
+        _session: Option<&crate::hosted::sessions::SessionRecord>,
     ) -> Result<(), String> {
         if call == StoreCall::WriteRootLoss {
             return Err("injected root loss refusal".to_owned());
@@ -234,7 +234,7 @@ fn a_handoff_whose_turn_never_settles_holds_as_a_loss() {
     );
     assert!(
         !lost.seen.iter().any(|event| matches!(event,
-            crate::surface_protocol::HostEvent::Row(
+            crate::hosted::surface_protocol::HostEvent::Row(
                 plakous_host_protocol::views::transcript::TranscriptRow::Notice(notice))
             if notice.tone == plakous_host_protocol::views::transcript::NoticeTone::Error)),
         "no error terminal mid-handoff: {:#?}",
@@ -284,7 +284,7 @@ fn a_handed_off_tree_continues_its_parked_child_once() {
     let mut seen = Vec::new();
     wait_for(&events, &mut seen, "the open", idle);
     let tokio = tokio::runtime::Runtime::new().unwrap();
-    let fixture = Arc::new(crate::agent::RecoveryFixture::new(&tree_id));
+    let fixture = Arc::new(crate::hosted::agent::RecoveryFixture::new(&tree_id));
     let [running, parked, spent] = tokio.block_on(fixture.handoff_children());
     let recorded = Arc::new(Mutex::new(None));
     {
@@ -317,9 +317,9 @@ fn a_handed_off_tree_continues_its_parked_child_once() {
         assert_eq!(commands.len(), 1, "{commands:?}");
         assert_eq!(
             fixture.status(&spent),
-            crate::agent_tree_protocol::NodeStatus::Interrupted
+            crate::hosted::agent_tree_protocol::NodeStatus::Interrupted
         );
-        crate::topology_runtime::force_release(&tree_id).await;
+        crate::hosted::topology_runtime::force_release(&tree_id).await;
     });
 }
 
@@ -328,7 +328,8 @@ fn a_handed_off_tree_continues_its_parked_child_once() {
 /// is never a handoff.
 #[test]
 fn a_planned_handoff_is_armed_only_by_its_own_release() {
-    let (sender, receiver) = crate::surface_protocol::user_action_channel::<TestExtension>();
+    let (sender, receiver) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
     assert!(!receiver.take_planned_handoff());
     sender.request_handoff_and_release();
     assert!(receiver.take_planned_handoff());
@@ -358,7 +359,7 @@ fn a_stop_the_host_lost_before_its_terminal_is_never_continued() {
         &serde_json::json!([{"output": {"text": "never"}}]),
         Arc::clone(&lost.store),
     );
-    config.resume_after_loss = crate::runtime::ResumeAfterLoss::Continue;
+    config.resume_after_loss = crate::hosted::runtime::ResumeAfterLoss::Continue;
     let seen = open_and_quit(config);
     assert!(!seen.iter().any(held_notice), "{seen:#?}");
     assert_eq!(dispatches(&lost.evidence), 1, "nothing continued the stop");
@@ -395,7 +396,7 @@ fn an_idle_interrupt_keeps_a_held_root_and_a_stop_of_everything_ends_it() {
     send_attached_action(&actions, UserAction::Interrupt);
     send_attached_action(&actions, UserAction::StopAllTopology);
     wait_for(&events, &mut seen, "the stop", |event| {
-        matches!(event, crate::surface_protocol::HostEvent::Row(
+        matches!(event, crate::hosted::surface_protocol::HostEvent::Row(
             plakous_host_protocol::views::transcript::TranscriptRow::Notice(notice))
             if notice.text.starts_with("stopped: the turn the lost host was running"))
     });

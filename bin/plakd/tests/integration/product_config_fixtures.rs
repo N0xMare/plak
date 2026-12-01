@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use plakd::home::paths::PlakPaths;
 use plakd::product_config::{ProductCompositionSelection, ProductConfig};
-use plakous_hosted::agent_tree_protocol::Tier;
+use plakous_host_protocol::topology::Tier;
 
 /// Every scenario home, by directory name.
 const SCENARIOS: &[&str] = &[

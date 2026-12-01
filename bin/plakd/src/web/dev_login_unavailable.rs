@@ -1,6 +1,6 @@
 //! Default releases have no development-login access path.
 
-use plakous_hosted::error::{CliFailure, CliResult};
+use crate::hosted::error::{CliFailure, CliResult};
 
 pub(crate) fn access(_: &std::net::SocketAddr, _: String) -> CliResult<crate::web::WebAccess> {
     Err(CliFailure::new(

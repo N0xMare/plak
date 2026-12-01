@@ -1,6 +1,6 @@
 //! Host workspace policy resolution; core tools only enforces the supplied facts.
 
-use crate::{CliFailure, CliResult};
+use crate::hosted::{CliFailure, CliResult};
 use plakous::tools::{HostProcessOptions, ProbeError};
 use std::path::{Path, PathBuf};
 
@@ -22,7 +22,7 @@ pub fn operator_launch(
     let mut launch =
         plakous::runner::operator::account_launch(workspace.to_path_buf(), path, fallback)?;
     let prefix = workspace.join(".plak/bin");
-    let known_copy = crate::git_redirect_fence::is_minted_occupancy_copy(workspace);
+    let known_copy = crate::hosted::git_redirect_fence::is_minted_occupancy_copy(workspace);
     let shim_present = prefix.join("git").is_file() || prefix.join("jj").is_file();
     if known_copy && !shim_present {
         return Err(OperatorRefusal::WorkspaceUnavailable);
@@ -36,7 +36,7 @@ pub fn operator_launch(
         }
         launch.path = format!("{}:{}", canonical.display(), launch.path);
     }
-    if crate::git_redirect_fence::is_minted_jj_copy(workspace) {
+    if crate::hosted::git_redirect_fence::is_minted_jj_copy(workspace) {
         launch.discovery_ceiling = workspace.parent().map(Path::to_path_buf);
     }
     Ok(launch)
@@ -62,7 +62,7 @@ pub(crate) fn options_on(
             .map_err(probe_unavailable)?;
     // Tool tier does not identify a copy: read-only children inherit their
     // parent's workspace, including an ordinary checkout without a shim.
-    let known_copy = crate::git_redirect_fence::is_minted_occupancy_copy(workspace);
+    let known_copy = crate::hosted::git_redirect_fence::is_minted_occupancy_copy(workspace);
     if known_copy && !shim_present {
         return Err(CliFailure::new(
             "required workspace process shim is unavailable",
@@ -71,7 +71,9 @@ pub(crate) fn options_on(
     let required = (known_copy || shim_present).then_some(relative);
     HostProcessOptions::new(required)
         .map(|options| {
-            options.with_discovery_ceiling(crate::git_redirect_fence::is_minted_jj_copy(workspace))
+            options.with_discovery_ceiling(crate::hosted::git_redirect_fence::is_minted_jj_copy(
+                workspace,
+            ))
         })
         .map_err(|_| CliFailure::new("host process prefix policy is invalid"))
 }
@@ -80,7 +82,7 @@ pub(crate) fn options_on(
 mod tests {
     fn options(
         workspace: &std::path::Path,
-    ) -> crate::CliResult<plakous::tools::HostProcessOptions> {
+    ) -> crate::hosted::CliResult<plakous::tools::HostProcessOptions> {
         super::options_on(workspace, &plakous::tools::LocalWorkspaceProbe)
     }
 

@@ -7,7 +7,7 @@
 //! against that write's cancellation and the tree's shutdown. Readers keep the
 //! live tree throughout.
 
-use crate::tree::ProductAgentTree;
+use crate::orchestration::tree::ProductAgentTree;
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

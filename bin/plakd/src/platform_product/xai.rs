@@ -1,15 +1,15 @@
 use super::{Arc, ProductPlatformCredentials};
-use plakous_hosted::CliResult;
+use crate::hosted::CliResult;
 struct XaiSource {
     product: ProductPlatformCredentials,
-    account: plakous_hosted::account::AccountRef,
+    account: crate::hosted::account::AccountRef,
     authority: plakous::xai::XaiPlatformApiKeyAuthority,
 }
 
 impl XaiSource {
     fn new(
         product: ProductPlatformCredentials,
-        account: plakous_hosted::account::AccountRef,
+        account: crate::hosted::account::AccountRef,
     ) -> Result<Self, plakous::xai::XaiPlatformBuildError> {
         Ok(Self {
             product,
@@ -84,23 +84,23 @@ impl
     }
 }
 
-impl plakous_hosted::platform::XaiCredentials for ProductPlatformCredentials {
+impl crate::hosted::platform::XaiCredentials for ProductPlatformCredentials {
     fn custody(&self) -> plakous::custody::Custody {
         self.route_custody()
     }
 
     fn xai(
         &self,
-        account: &plakous_hosted::account::AccountRef,
+        account: &crate::hosted::account::AccountRef,
     ) -> CliResult<Arc<plakous::xai::XaiPlatformKeySource>> {
-        self.require_account(account, plakous_hosted::account::Vertical::XaiApi)?;
+        self.require_account(account, crate::hosted::account::Vertical::XaiApi)?;
         if let Some(gateway) = self.gateway() {
             let authority = plakous::xai::XaiPlatformApiKeyAuthority::new(
                 "plak/xai-api",
                 &account.source_authority("plak/xai/environment-or-file"),
                 1,
             )
-            .map_err(|error| plakous_hosted::CliFailure::new(error.to_string()))?;
+            .map_err(|error| crate::hosted::CliFailure::new(error.to_string()))?;
             return Ok(Arc::new(
                 gateway
                     .key_source(
@@ -110,12 +110,12 @@ impl plakous_hosted::platform::XaiCredentials for ProductPlatformCredentials {
                         None,
                         authority,
                     )
-                    .map_err(|error| plakous_hosted::CliFailure::new(error.to_string()))?,
+                    .map_err(|error| crate::hosted::CliFailure::new(error.to_string()))?,
             ));
         }
         Ok(Arc::new(
             XaiSource::new(self.clone(), account.clone())
-                .map_err(|error| plakous_hosted::CliFailure::new(error.to_string()))?,
+                .map_err(|error| crate::hosted::CliFailure::new(error.to_string()))?,
         ))
     }
 }
@@ -143,7 +143,7 @@ mod tests {
         let product =
             ProductPlatformCredentials::shared(&paths, crate::gateway::HostCustody::Local);
         let source =
-            plakous_hosted::platform::XaiCredentials::xai(&*product, &"xai-api".parse().unwrap())
+            crate::hosted::platform::XaiCredentials::xai(&*product, &"xai-api".parse().unwrap())
                 .unwrap();
         plakous::xai::xai_api_key_generation(source.as_ref()).unwrap();
     }

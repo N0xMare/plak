@@ -1,4 +1,4 @@
-use plakous_hosted::agent_tree::{
+use crate::hosted::agent_tree::{
     CustodyClaim, CustodyHost, HostInstance, TreeCustody as _, TreeStore as _, custody_host,
 };
 
@@ -17,7 +17,7 @@ fn holder(host_name: &str) -> CustodyHost {
 fn run(
     paths: &PlakPaths,
     tree_id: &str,
-) -> (Result<(), plakous_hosted::CliFailure>, String, String) {
+) -> (Result<(), crate::hosted::CliFailure>, String, String) {
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     let result = release(paths, tree_id, &mut stdout, &mut stderr);
     (
@@ -68,13 +68,13 @@ fn the_break_glass_releases_another_machines_holder_with_a_warning() {
     let taken = store.take_custody("tree-b", custody_host(), None).unwrap();
     assert_eq!(taken.fence, 2);
     let refused = store.save_in_custody(
-        &plakous_hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+        &crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
             "tree-b",
             "root",
             "owner",
             root.path().to_path_buf(),
             "tuple",
-            plakous_hosted::agent_tree_protocol::WriterMode::SingleLease,
+            crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
         )
         .unwrap(),
     );
@@ -102,7 +102,7 @@ fn the_break_glass_refuses_a_holder_running_here() {
     let root = tempfile::tempdir().unwrap();
     let paths = PlakPaths::explicit(root.path().join("p"));
     let store = crate::store::tree::open_tree_store(&paths).unwrap();
-    let hold = plakous_hosted::agent_tree::acquire_custody(&store, "tree-h").unwrap();
+    let hold = crate::hosted::agent_tree::acquire_custody(&store, "tree-h").unwrap();
 
     let (result, _, stderr) = run(&paths, "tree-h");
     let failure = result.unwrap_err();
@@ -114,7 +114,7 @@ fn the_break_glass_refuses_a_holder_running_here() {
     );
     assert!(stderr.is_empty(), "no warning without a release");
     store.prove_custody(hold.claim()).unwrap();
-    plakous_hosted::agent_tree::release_custody_hold(&store, hold).unwrap();
+    crate::hosted::agent_tree::release_custody_hold(&store, hold).unwrap();
 }
 
 /// A holder on this machine is proven running only while its liveness lock

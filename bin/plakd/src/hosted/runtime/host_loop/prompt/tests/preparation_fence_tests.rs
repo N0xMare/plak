@@ -1,6 +1,6 @@
 use super::*;
-use crate::runtime::test_kit::BlockOn as _;
-use crate::surface_protocol::UserAction;
+use crate::hosted::runtime::test_kit::BlockOn as _;
+use crate::hosted::surface_protocol::UserAction;
 use plakous_host_protocol::status::HostPhase;
 
 #[test]
@@ -99,7 +99,7 @@ fn a_stopped_echoed_prompt_ends_with_the_interrupted_marker() {
 
 fn wake_delivery(host: &mut RootActor<'_, TestExtension>) -> SessionQueueItem {
     let item = host.role.config.session.enqueue_live("host wake").unwrap();
-    host.role.config.session = crate::runtime::result_mail::prepare_instruction(
+    host.role.config.session = crate::hosted::runtime::result_mail::prepare_instruction(
         &host.role.config.topology_rows(),
         host.role.config.store.as_ref(),
         &host.role.config.session,
@@ -117,11 +117,16 @@ fn wake_delivery(host: &mut RootActor<'_, TestExtension>) -> SessionQueueItem {
 fn stopped_host_wake_keeps_operator_items_behind_it_durably_paused() {
     let root = tempfile::tempdir().unwrap();
     let (config, _) = fresh_injected_attached_host(root.path());
-    let (actions, receiver) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (wire, events) = crate::surface_protocol::host_event_channel::<TestExtension>();
-    let mut host =
-        RootActor::open_blocking(config, &receiver, crate::runtime::Sender::over(wire), None)
-            .unwrap();
+    let (actions, receiver) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (wire, events) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
+    let mut host = RootActor::open_blocking(
+        config,
+        &receiver,
+        crate::hosted::runtime::Sender::over(wire),
+        None,
+    )
+    .unwrap();
     let item = wake_delivery(&mut host);
     let operator = host
         .role
@@ -195,11 +200,15 @@ fn mail_selection_and_missing_wake_context_failures_leave_a_terminal_status() {
     for wake in [false, true] {
         let root = tempfile::tempdir().unwrap();
         let (config, _) = fresh_injected_attached_host(root.path());
-        let (_, receiver) = crate::surface_protocol::user_action_channel::<TestExtension>();
-        let (wire, events) = crate::surface_protocol::host_event_channel::<TestExtension>();
-        let mut host =
-            RootActor::open_blocking(config, &receiver, crate::runtime::Sender::over(wire), None)
-                .unwrap();
+        let (_, receiver) = crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+        let (wire, events) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
+        let mut host = RootActor::open_blocking(
+            config,
+            &receiver,
+            crate::hosted::runtime::Sender::over(wire),
+            None,
+        )
+        .unwrap();
         let item = if wake {
             wake_delivery(&mut host)
         } else {
@@ -243,8 +252,9 @@ fn mail_selection_and_missing_wake_context_failures_leave_a_terminal_status() {
 fn an_admitted_prompt_emits_exactly_one_busy_false() {
     let root = tempfile::tempdir().unwrap();
     let (config, _) = fresh_injected_attached_host(root.path());
-    let (actions, receiver) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (wire, events) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (actions, receiver) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (wire, events) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Arc::new(events);
     let observed = Arc::new(Mutex::new(Vec::new()));
     let mailbox = Arc::downgrade(&events);
@@ -255,9 +265,13 @@ fn an_admitted_prompt_emits_exactly_one_busy_false() {
             recorded.lock().unwrap().extend(mailbox.try_iter());
         }
     });
-    let mut host =
-        RootActor::open_blocking(config, &receiver, crate::runtime::Sender::over(wire), None)
-            .unwrap();
+    let mut host = RootActor::open_blocking(
+        config,
+        &receiver,
+        crate::hosted::runtime::Sender::over(wire),
+        None,
+    )
+    .unwrap();
     actions
         .send(UserAction::Prompt("one prompt".into()))
         .unwrap();

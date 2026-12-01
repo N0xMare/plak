@@ -3,7 +3,7 @@
 use super::projector::{
     Delivery, ProductIntents, SessionViews, Submission, SubmissionKind, ViewWrites,
 };
-use crate::session_store::{MemoryStore, SessionRecordStore};
+use crate::hosted::session_store::{MemoryStore, SessionRecordStore};
 
 #[test]
 fn skipped_stored_rows_do_not_leak_keys_and_pending_notice_identity_survives_reload() {
@@ -78,7 +78,7 @@ fn child_result(subject: &str) -> TranscriptRow {
         call_id: "child-result:m1".into(),
         name: "child_result".into(),
         exposed_name: None,
-        kind: crate::activity::tool_activity_kind("child_result"),
+        kind: crate::hosted::activity::tool_activity_kind("child_result"),
         state: "done".into(),
         subject: Some(subject.into()),
         detail: None,
@@ -307,7 +307,7 @@ use super::*;
 
 #[test]
 fn named_notice_retries_are_idempotent_and_identity_collisions_are_atomic() {
-    use crate::session_store::{MemoryStore, SessionRecordStore};
+    use crate::hosted::session_store::{MemoryStore, SessionRecordStore};
     let root = tempfile::tempdir().unwrap();
     let store = MemoryStore::new();
     let mut record = SessionRecord::new(root.path().to_owned());
@@ -354,7 +354,7 @@ fn running_activity(call_id: &str) -> ToolItem {
         call_id: call_id.to_owned(),
         name: "read".to_owned(),
         exposed_name: None,
-        kind: crate::activity::tool_activity_kind("read"),
+        kind: crate::hosted::activity::tool_activity_kind("read"),
         state: "running".to_owned(),
         subject: Some(format!("subject {call_id}")),
         detail: None,
@@ -673,7 +673,7 @@ fn rebind_selection(model: &str) -> Box<RebindSelection> {
 }
 
 fn openrouter_target() -> ProductTargetSelection {
-    use crate::binding::{OpenRouterRoutingSelection, ProtocolSelection, WireBinding};
+    use crate::hosted::binding::{OpenRouterRoutingSelection, ProtocolSelection, WireBinding};
     ProductTargetSelection::OpenRouter {
         wire: WireBinding::resolve(ProtocolSelection::Auto),
         routing: OpenRouterRoutingSelection::GatewayManaged,
@@ -1229,7 +1229,7 @@ fn stored_api_binding_is_readable_without_current_model_enrollment() {
     session.effort = Some("high".into());
     session.composition = ProductCompositionSelection::NativePtc;
     session.target_selection = ProductTargetSelection::Platform {
-        provider: crate::binding::PlatformProvider::OpenAi,
+        provider: crate::hosted::binding::PlatformProvider::OpenAi,
     };
     session.validate_for_store().unwrap();
     assert_eq!(
@@ -1239,8 +1239,8 @@ fn stored_api_binding_is_readable_without_current_model_enrollment() {
 }
 
 fn switch_selection(pending: bool) -> Box<SwitchSelection> {
-    let snapshot = crate::orchestration::OrchestrationSnapshot::freeze(
-        crate::orchestration::RosterInput::unpinned("grok-target"),
+    let snapshot = crate::hosted::orchestration::OrchestrationSnapshot::freeze(
+        crate::hosted::orchestration::RosterInput::unpinned("grok-target"),
     );
     Box::new(SwitchSelection {
         rebind: *rebind_selection("grok-target"),

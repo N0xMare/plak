@@ -1,7 +1,7 @@
 //! Crash the replacement on either side of runner-line transfer.
 
 use super::*;
-use plakous_hosted::test_support_runner::HostCut;
+use plakd::test_hooks::contracts::hosted::test_support_runner::HostCut;
 use std::os::unix::process::ExitStatusExt as _;
 
 #[test]

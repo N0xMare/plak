@@ -4,7 +4,7 @@ use super::{
     AdoptLanding, AdoptTicket, CandidateId, CandidateKind, CandidateRecord, ProductAgentTree,
     TopologyError, TopologyErrorCode, WorkspaceStatus, now_unix_millis,
 };
-use plakous_workspace::occupancy_vcs::{ConflictCandidate, ConflictPath, ConflictPin};
+use crate::workspace::occupancy_vcs::{ConflictCandidate, ConflictPath, ConflictPin};
 
 #[derive(Clone)]
 pub(super) struct ResolverLineage {

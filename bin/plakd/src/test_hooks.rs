@@ -26,6 +26,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use crate::orchestration::store::admission::{Revision, Schema};
 use plakous::agent::ReasoningEffort;
 use plakous_offline_crash_harness::protocol::CrashBoundary;
 use plakous_offline_crash_harness::script::ScriptPlan;
@@ -35,7 +36,6 @@ use plakous_offline_crash_harness::{
     scripted_runtime_binding_with_extensions, scripted_runtime_binding_with_telemetry,
     scripted_topology_runtime_binding,
 };
-use plakous_recursive_subagents_store::admission::{Revision, Schema};
 
 use crate::store::sessions as product_sessions;
 use crate::{product_agent, product_config, product_host, product_paths};
@@ -201,7 +201,7 @@ pub(crate) fn refresh_profile_ready_catalog(
 pub(crate) fn ready_accounts() -> Option<Vec<String>> {
     let Some(value) = hook_environment("PLAK_TEST_READY_ACCOUNTS") else {
         return (selector().as_deref() == Some(std::ffi::OsStr::new(SELECTOR))).then(|| {
-            plakous_hosted::account::Vertical::ALL
+            crate::hosted::account::Vertical::ALL
                 .iter()
                 .map(|vertical| vertical.as_str().to_owned())
                 .collect()
@@ -279,9 +279,9 @@ pub(crate) fn host_idle_exit_seconds() -> Option<std::ffi::OsString> {
     hook_environment("PLAK_TEST_HOST_IDLE_EXIT_SECONDS")
 }
 
-pub(crate) fn storage_capacity_override() -> Option<plakous_hosted::session_store::StorageAdmission>
+pub(crate) fn storage_capacity_override() -> Option<crate::hosted::session_store::StorageAdmission>
 {
-    use plakous_hosted::session_store::StorageAdmission;
+    use crate::hosted::session_store::StorageAdmission;
     match std::env::var_os("PLAK_TEST_STORAGE_CAPACITY").as_deref() {
         Some(value) if value == "available" => Some(StorageAdmission::Available),
         Some(value) if value == "warning" => {
@@ -314,7 +314,7 @@ pub(crate) fn install() -> Result<(), String> {
     if hook_environment("PLAK_TEST_STORE_REVISION_IMAGE").is_some_and(|image| running_image(&image))
     {
         STORE_REVISION_FIXTURE.store(true, Ordering::Relaxed);
-        plakous_recursive_subagents_store::test_support::enable_store_revision_fixture();
+        crate::orchestration::store::test_support::enable_store_revision_fixture();
     }
     client_fixtures::install_pending_gate()?;
     install_identity_hash_delay();
@@ -327,7 +327,7 @@ pub(crate) fn install() -> Result<(), String> {
     if let Some(Ok(selection)) = selected() {
         if selection.plan.loopback_runner {
             plakous_offline_crash_harness::loopback::select(
-                plakous_hosted::runner_reader::test_runner_extension(),
+                crate::hosted::runner_reader::test_runner_extension(),
             )?;
         } else if let Some(child) = &selection.plan.child_runner {
             child_runner::select(child)?;
@@ -396,10 +396,10 @@ fn tree_registrations(
     let caller_id = driver
         .read(|tree| tree.root_agent_id.clone())
         .map_err(|_| "offline scripted tree lock".to_owned())?;
-    plakous_hosted::agent_tree_tools::topology_tool_registrations_on(
+    crate::hosted::agent_tree_tools::topology_tool_registrations_on(
         driver.clone(),
         caller_id,
-        plakous_hosted::agent_tree_tools::TopologyHostPorts {
+        crate::hosted::agent_tree_tools::TopologyHostPorts {
             controller: Some(binder),
             ..Default::default()
         },
@@ -411,9 +411,9 @@ fn tree_registrations(
 /// shares, or the product's own child route when the script names a
 /// product child script.
 struct PreparedTree {
-    driver: plakous_hosted::agent_tree_tools::TreeDriver,
+    driver: crate::hosted::agent_tree_tools::TreeDriver,
     binder: Arc<ScriptedChildBinder>,
-    runtime: Arc<plakous_hosted::topology_runtime::ProductTopologyRuntime>,
+    runtime: Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>,
     product_tools: Option<Vec<plakous::tools::ToolRegistration>>,
 }
 
@@ -425,7 +425,7 @@ struct PreparedTree {
 /// spawn menu they had.
 fn pin_product_child_roster(
     paths: &product_paths::PlakPaths,
-    tree: &mut plakous_hosted::agent_tree::ProductAgentTree,
+    tree: &mut crate::hosted::agent_tree::ProductAgentTree,
     plan: &ScriptPlan,
 ) -> Result<(), String> {
     let Some(script) = plan.product_child_script.as_ref() else {
@@ -438,17 +438,17 @@ fn pin_product_child_roster(
             &product_config::parse_template(&text, "review")?,
         ),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            plakous_hosted::orchestration::RosterBinding::leaf("openrouter", "offline/child")
+            crate::hosted::orchestration::RosterBinding::leaf("openrouter", "offline/child")
         }
         Err(error) => return Err(error.to_string()),
     };
     if script.with_file_name("grandchild-script.json").is_file() {
-        let note = plakous_recursive_subagents::protocol::TemplateName::parse("note")
+        let note = crate::orchestration::protocol::TemplateName::parse("note")
             .map_err(|error| format!("offline script grandchild template: {error}"))?;
         review.spawns = vec![note];
         tree.pin_template(
             "note",
-            plakous_hosted::orchestration::RosterBinding::leaf("openrouter", "offline/child"),
+            crate::hosted::orchestration::RosterBinding::leaf("openrouter", "offline/child"),
         );
         // Depth 1 admits the child and then withholds spawn_agent.
         tree.pin_max_depth_for_test(2);
@@ -488,11 +488,11 @@ fn prepare_scripted_tree(
     workspace: &Path,
     tree_id: &str,
     plan: &ScriptPlan,
-    sessions: Arc<dyn plakous_hosted::session_store::SessionRecordStore>,
+    sessions: Arc<dyn crate::hosted::session_store::SessionRecordStore>,
     state_roots: product_agent::ProductStateRoots,
     detached: bool,
 ) -> Result<PreparedTree, crate::CliFailure> {
-    use plakous_hosted::agent_tree::{MemoryTreeStore, ProductAgentTree};
+    use crate::hosted::agent_tree::{MemoryTreeStore, ProductAgentTree};
 
     // `plakd session show` looks the tree up by the product session id. The
     // in-memory canvas uses the hub key and can keep a private tree id; a
@@ -504,7 +504,7 @@ fn prepare_scripted_tree(
     };
     let runner_port = |saved| {
         if plan.product_child_script.is_some() {
-            plakous_hosted::runtime::test_kit::scripted_tree_runner_port(
+            crate::hosted::runtime::test_kit::scripted_tree_runner_port(
                 &state_roots,
                 bootstrap_id,
                 workspace,
@@ -535,7 +535,7 @@ fn prepare_scripted_tree(
             )
         })?,
         None if plan.durable_tree => {
-            use plakous_hosted::agent::TreeStoreFactory as _;
+            use crate::hosted::agent::TreeStoreFactory as _;
 
             crate::store::tree::ProductTreeStoreFactory::new(paths.clone())
                 .inspect(bootstrap_id)
@@ -553,7 +553,7 @@ fn prepare_scripted_tree(
     } else {
         let vcs = tree.vcs_port();
         Arc::new(
-            plakous_hosted::topology_runtime::ProductTopologyRuntime::new(
+            crate::hosted::topology_runtime::ProductTopologyRuntime::new(
                 tree,
                 Arc::new(MemoryTreeStore::new()),
                 vcs,
@@ -563,9 +563,9 @@ fn prepare_scripted_tree(
     };
     let driver = runtime.driver().clone();
     let binder = Arc::new(ScriptedChildBinder {
-        services: plakous_hosted::agent_tree_tools::ChildServices {
+        services: crate::hosted::agent_tree_tools::ChildServices {
             mail: plan.tree_refresh,
-            ..plakous_hosted::agent_tree_tools::ChildServices::BIND
+            ..crate::hosted::agent_tree_tools::ChildServices::BIND
         },
         driver: driver.clone(),
         sessions,
@@ -590,8 +590,8 @@ fn prepare_scripted_tree(
 fn open_scripted_tree(
     paths: &product_paths::PlakPaths,
     plan: &ScriptPlan,
-) -> Result<Arc<dyn plakous_hosted::agent_tree::TreeStore>, crate::CliFailure> {
-    use plakous_hosted::agent_tree::{MemoryTreeStore, TreeStore};
+) -> Result<Arc<dyn crate::hosted::agent_tree::TreeStore>, crate::CliFailure> {
+    use crate::hosted::agent_tree::{MemoryTreeStore, TreeStore};
 
     let inner: Arc<dyn TreeStore> = if plan.durable_tree {
         Arc::new(
@@ -613,11 +613,11 @@ fn bootstrap_scripted_tree(
     tree_id: &str,
     workspace: &Path,
     plan: &ScriptPlan,
-    runner_port: Option<Arc<dyn plakous_hosted::occupancy_vcs::VcsOps>>,
+    runner_port: Option<Arc<dyn crate::hosted::occupancy_vcs::VcsOps>>,
     runner: Option<&plakous::runner::RunnerServices>,
-) -> Result<plakous_hosted::agent_tree::ProductAgentTree, crate::CliFailure> {
-    use plakous_hosted::agent_tree::ProductAgentTree;
-    use plakous_hosted::agent_tree_protocol::WriterMode;
+) -> Result<crate::hosted::agent_tree::ProductAgentTree, crate::CliFailure> {
+    use crate::hosted::agent_tree::ProductAgentTree;
+    use crate::hosted::agent_tree_protocol::WriterMode;
     let mut tree = if let Some(port) = runner_port {
         run_to_end(ProductAgentTree::bootstrap_root_with(
             port,
@@ -641,9 +641,9 @@ fn bootstrap_scripted_tree(
     }
     .map_err(|error| format!("offline scripted tree: {}", error.message))?;
     if let Some(runner) = runner {
-        tree.place_genesis_root(plakous_hosted::agent_tree::NodePlacement {
+        tree.place_genesis_root(crate::hosted::agent_tree::NodePlacement {
             runner_id: Some(runner.backend().runner_id().as_str().to_owned()),
-            workspace: Some(plakous_hosted::agent_tree::NodeWorkspace {
+            workspace: Some(crate::hosted::agent_tree::NodeWorkspace {
                 root: workspace.to_path_buf(),
                 cwd: workspace.to_path_buf(),
             }),
@@ -669,7 +669,7 @@ fn attach_product_children(
         return Ok(());
     };
     prepared.product_tools = Some(run_to_end(
-        plakous_hosted::runtime::test_kit::scripted_root_topology(
+        crate::hosted::runtime::test_kit::scripted_root_topology(
             Arc::clone(&prepared.runtime),
             tree_id,
             workspace,
@@ -697,8 +697,8 @@ fn attach_product_children(
 fn product_child_binding(
     script: PathBuf,
     evidence: PathBuf,
-    runtime: Arc<plakous_hosted::topology_runtime::ProductTopologyRuntime>,
-) -> Arc<plakous_hosted::runtime::ScriptedChildBinding> {
+    runtime: Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>,
+) -> Arc<crate::hosted::runtime::ScriptedChildBinding> {
     Arc::new(move |agent_id, path, roots| {
         let workspace = Path::new(path);
         if roots.runner_services().is_none() {
@@ -722,7 +722,7 @@ fn product_child_binding(
         let tools = if roots.runner_services().is_some()
             || !nested && script.with_file_name("grandchild-script.json").is_file()
         {
-            plakous_hosted::runtime::test_kit::scripted_caller_topology_tools(
+            crate::hosted::runtime::test_kit::scripted_caller_topology_tools(
                 Arc::clone(&runtime),
                 agent_id,
                 workspace,
@@ -756,13 +756,13 @@ fn product_child_binding(
 /// Another host's custody stays the typed refusal (exit 7).
 fn attach_scripted_tree(
     tree_id: &str,
-    mut tree: plakous_hosted::agent_tree::ProductAgentTree,
-    store: Arc<dyn plakous_hosted::agent_tree::TreeStore>,
-) -> Result<Arc<plakous_hosted::topology_runtime::ProductTopologyRuntime>, crate::CliFailure> {
-    run_to_end(plakous_hosted::topology_runtime::resolve_topology_runtime(
+    mut tree: crate::hosted::agent_tree::ProductAgentTree,
+    store: Arc<dyn crate::hosted::agent_tree::TreeStore>,
+) -> Result<Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>, crate::CliFailure> {
+    run_to_end(crate::hosted::topology_runtime::resolve_topology_runtime(
         tree_id,
         true,
-        plakous_hosted::topology_runtime::TopologyHubAttach::AttachRoot,
+        crate::hosted::topology_runtime::TopologyHubAttach::AttachRoot,
         || Ok(store),
         None,
         |store| async move {
@@ -801,8 +801,8 @@ where
     })
 }
 
-fn scripted_tree_vcs(plan: &ScriptPlan) -> Arc<dyn plakous_hosted::occupancy_vcs::VcsOps> {
-    use plakous_hosted::occupancy_vcs::{
+fn scripted_tree_vcs(plan: &ScriptPlan) -> Arc<dyn crate::hosted::occupancy_vcs::VcsOps> {
+    use crate::hosted::occupancy_vcs::{
         AdoptFailure, ConflictCandidate, ConflictPath, VcsSnapshot, fake::FakeVcs,
     };
     let fake = Arc::new(FakeVcs::new());
@@ -835,12 +835,12 @@ fn scripted_tree_vcs(plan: &ScriptPlan) -> Arc<dyn plakous_hosted::occupancy_vcs
 /// Fails the first bound child locator publish and every save after it.
 /// Prepares and the committed child row land independently of projector saves.
 struct ChildLocatorDiskFullStore {
-    inner: Arc<dyn plakous_hosted::agent_tree::TreeStore>,
+    inner: Arc<dyn crate::hosted::agent_tree::TreeStore>,
     failed: AtomicBool,
 }
 
 impl ChildLocatorDiskFullStore {
-    fn new(inner: Arc<dyn plakous_hosted::agent_tree::TreeStore>) -> Self {
+    fn new(inner: Arc<dyn crate::hosted::agent_tree::TreeStore>) -> Self {
         Self {
             inner,
             failed: AtomicBool::new(false),
@@ -848,20 +848,20 @@ impl ChildLocatorDiskFullStore {
     }
 }
 
-impl plakous_hosted::agent_tree::TreeStore for ChildLocatorDiskFullStore {
-    fn exists(&self, tree_id: &str) -> Result<bool, plakous_hosted::agent_tree::TreeStoreError> {
+impl crate::hosted::agent_tree::TreeStore for ChildLocatorDiskFullStore {
+    fn exists(&self, tree_id: &str) -> Result<bool, crate::hosted::agent_tree::TreeStoreError> {
         self.inner.exists(tree_id)
     }
 
-    fn ids(&self) -> Result<Vec<String>, plakous_hosted::agent_tree::TreeStoreError> {
+    fn ids(&self) -> Result<Vec<String>, crate::hosted::agent_tree::TreeStoreError> {
         self.inner.ids()
     }
 
     fn save(
         &self,
-        tree: &plakous_hosted::agent_tree::ProductAgentTree,
-        claim: &plakous_hosted::agent_tree::CustodyClaim,
-    ) -> Result<plakous_hosted::agent_tree::Revision, plakous_hosted::agent_tree::TreeStoreError>
+        tree: &crate::hosted::agent_tree::ProductAgentTree,
+        claim: &crate::hosted::agent_tree::CustodyClaim,
+    ) -> Result<crate::hosted::agent_tree::Revision, crate::hosted::agent_tree::TreeStoreError>
     {
         if tree
             .nodes()
@@ -871,7 +871,7 @@ impl plakous_hosted::agent_tree::TreeStore for ChildLocatorDiskFullStore {
             self.failed.store(true, Ordering::Release);
         }
         if self.failed.load(Ordering::Acquire) {
-            return Err(plakous_hosted::agent_tree::TreeStoreError::unavailable(
+            return Err(crate::hosted::agent_tree::TreeStoreError::unavailable(
                 "could not durably commit agent tree: disk_full",
             ));
         }
@@ -882,13 +882,13 @@ impl plakous_hosted::agent_tree::TreeStore for ChildLocatorDiskFullStore {
         &self,
         tree_id: &str,
     ) -> Result<
-        Option<plakous_hosted::agent_tree::PersistedTree>,
-        plakous_hosted::agent_tree::TreeStoreError,
+        Option<crate::hosted::agent_tree::PersistedTree>,
+        crate::hosted::agent_tree::TreeStoreError,
     > {
         self.inner.load(tree_id)
     }
 
-    fn custody_port(&self) -> &dyn plakous_hosted::agent_tree::TreeCustody {
+    fn custody_port(&self) -> &dyn crate::hosted::agent_tree::TreeCustody {
         self.inner.custody_port()
     }
 }
@@ -900,9 +900,9 @@ impl plakous_hosted::agent_tree::TreeStore for ChildLocatorDiskFullStore {
 /// earlier is undone by the bind itself, which reads as a child that ran and
 /// then un-ran.
 struct ScriptedChildBinder {
-    services: plakous_hosted::agent_tree_tools::ChildServices,
-    driver: plakous_hosted::agent_tree_tools::TreeDriver,
-    sessions: Arc<dyn plakous_hosted::session_store::SessionRecordStore>,
+    services: crate::hosted::agent_tree_tools::ChildServices,
+    driver: crate::hosted::agent_tree_tools::TreeDriver,
+    sessions: Arc<dyn crate::hosted::session_store::SessionRecordStore>,
     session_id: String,
     child_hold_ms: u64,
     child_hold_after: u32,
@@ -933,28 +933,28 @@ impl ScriptedChildBinder {
     }
 }
 
-impl plakous_hosted::agent_tree_tools::ChildController for ScriptedChildBinder {
-    fn services(&self) -> plakous_hosted::agent_tree_tools::ChildServices {
+impl crate::hosted::agent_tree_tools::ChildController for ScriptedChildBinder {
+    fn services(&self) -> crate::hosted::agent_tree_tools::ChildServices {
         self.services
     }
 
     fn deliver(
         &self,
-        request: plakous_hosted::agent_tree_tools::MailDeliveryRequest,
+        request: crate::hosted::agent_tree_tools::MailDeliveryRequest,
     ) -> Pin<
         Box<
             dyn Future<
                     Output = Result<
-                        plakous_hosted::agent_tree_tools::MailDeliveryAck,
-                        plakous_hosted::agent_tree_tools::MailDeliveryFailure,
+                        crate::hosted::agent_tree_tools::MailDeliveryAck,
+                        crate::hosted::agent_tree_tools::MailDeliveryFailure,
                     >,
                 > + Send
                 + '_,
         >,
     > {
-        use plakous_hosted::agent_tree_tools::{MailDeliveryAck, MailDeliveryFailure};
+        use crate::hosted::agent_tree_tools::{MailDeliveryAck, MailDeliveryFailure};
         Box::pin(async move {
-            let failure = |error: plakous_hosted::agent_tree_protocol::TopologyError| {
+            let failure = |error: crate::hosted::agent_tree_protocol::TopologyError| {
                 MailDeliveryFailure::RecoveryRequired(error.message.into())
             };
             // Finish the scripted attempt before returning the root's send.
@@ -967,7 +967,7 @@ impl plakous_hosted::agent_tree_tools::ChildController for ScriptedChildBinder {
                         tree.acknowledge_mail(&request.message_id)?;
                         tree.submit_result(
                             &request.agent_id,
-                            &plakous_hosted::agent_tree_protocol::SubmitResultRequest {
+                            &crate::hosted::agent_tree_protocol::SubmitResultRequest {
                                 turn_token: request.turn_token,
                                 output_json: "{\"summary\":\"offline scripted followup done\"}"
                                     .into(),
@@ -990,23 +990,23 @@ impl plakous_hosted::agent_tree_tools::ChildController for ScriptedChildBinder {
 
     fn withdraw_followup(
         &self,
-        _driver: plakous_hosted::agent_tree_tools::TreeDriver,
+        _driver: crate::hosted::agent_tree_tools::TreeDriver,
         _agent_id: String,
         _message_id: String,
         _receipt: Option<(
             String,
-            plakous_hosted::agent_tree_protocol::TopologyErrorCode,
+            crate::hosted::agent_tree_protocol::TopologyErrorCode,
         )>,
     ) -> Pin<
         Box<
-            dyn Future<Output = Result<(), plakous_hosted::agent_tree_protocol::TopologyError>>
+            dyn Future<Output = Result<(), crate::hosted::agent_tree_protocol::TopologyError>>
                 + Send
                 + '_,
         >,
     > {
         Box::pin(async {
-            Err(plakous_hosted::agent_tree_protocol::TopologyError::new(
-                plakous_hosted::agent_tree_protocol::TopologyErrorCode::OperationRecoveryRequired,
+            Err(crate::hosted::agent_tree_protocol::TopologyError::new(
+                crate::hosted::agent_tree_protocol::TopologyErrorCode::OperationRecoveryRequired,
                 "scripted followup completion cannot be withdrawn",
             ))
         })
@@ -1014,13 +1014,13 @@ impl plakous_hosted::agent_tree_tools::ChildController for ScriptedChildBinder {
 
     fn bind(
         &self,
-        start: plakous_hosted::agent_tree_tools::SpawnStart,
+        start: crate::hosted::agent_tree_tools::SpawnStart,
     ) -> Pin<
         Box<
             dyn Future<
                     Output = Result<
-                        plakous_hosted::agent_tree_tools::SpawnBound,
-                        plakous_hosted::agent_tree_tools::SpawnBindError,
+                        crate::hosted::agent_tree_tools::SpawnBound,
+                        crate::hosted::agent_tree_tools::SpawnBindError,
                     >,
                 > + Send
                 + '_,
@@ -1033,8 +1033,8 @@ impl plakous_hosted::agent_tree_tools::ChildController for ScriptedChildBinder {
         {
             return Box::pin(async {
                 Err(
-                    plakous_hosted::agent_tree_tools::SpawnBindError::RecoveryRequired {
-                        stage: plakous_hosted::topology_runtime::ChildStartupStage::Starting,
+                    crate::hosted::agent_tree_tools::SpawnBindError::RecoveryRequired {
+                        stage: crate::hosted::topology_runtime::ChildStartupStage::Starting,
                         message: "scripted_child_failure".to_owned(),
                     },
                 )
@@ -1045,7 +1045,7 @@ impl plakous_hosted::agent_tree_tools::ChildController for ScriptedChildBinder {
         let driver = self.driver.for_agent(&agent_id);
         if self.child_process {
             let quiescent = self.child_process_quiescent;
-            let runtime = plakous_hosted::topology_runtime::lookup(&self.session_id);
+            let runtime = crate::hosted::topology_runtime::lookup(&self.session_id);
             let roots = self.state_roots.clone();
             let path = driver
                 .read(|tree| tree.node(&agent_id).ok().map(|node| node.path.clone()))
@@ -1055,8 +1055,8 @@ impl plakous_hosted::agent_tree_tools::ChildController for ScriptedChildBinder {
                 bind_process_child(runtime, roots, agent_id, path, quiescent)
                     .await
                     .map_err(|message| {
-                        plakous_hosted::agent_tree_tools::SpawnBindError::RecoveryRequired {
-                            stage: plakous_hosted::topology_runtime::ChildStartupStage::Starting,
+                        crate::hosted::agent_tree_tools::SpawnBindError::RecoveryRequired {
+                            stage: crate::hosted::topology_runtime::ChildStartupStage::Starting,
                             message,
                         }
                     })
@@ -1075,14 +1075,14 @@ impl plakous_hosted::agent_tree_tools::ChildController for ScriptedChildBinder {
         .unwrap_or_else(|| "00000000-0000-4000-8000-0000000000c1/00000000-0000-4000-8000-00000000000b/00000000-0000-4000-8000-000000003001".to_owned());
         Box::pin(async move {
             if publish && hold_ms == 0 {
-                let failure = |error: plakous_hosted::agent_tree_protocol::TopologyError| {
-                    plakous_hosted::agent_tree_tools::SpawnBindError::RecoveryRequired {
-                        stage: plakous_hosted::topology_runtime::ChildStartupStage::Registering,
+                let failure = |error: crate::hosted::agent_tree_protocol::TopologyError| {
+                    crate::hosted::agent_tree_tools::SpawnBindError::RecoveryRequired {
+                        stage: crate::hosted::topology_runtime::ChildStartupStage::Registering,
                         message: error.message,
                     }
                 };
                 let session: plakous::sessions::SessionLocator = locator.parse().map_err(|_| {
-                    plakous_hosted::agent_tree_tools::SpawnBindError::Refused(
+                    crate::hosted::agent_tree_tools::SpawnBindError::Refused(
                         "scripted child locator is invalid".into(),
                     )
                 })?;
@@ -1097,16 +1097,16 @@ impl plakous_hosted::agent_tree_tools::ChildController for ScriptedChildBinder {
                                 &agent_id,
                                 &session.session_id().to_string(),
                                 &[],
-                                &plakous_hosted::agent_tree::TreeFeedReads::default(),
+                                &crate::hosted::agent_tree::TreeFeedReads::default(),
                             )
-                            .map_err(plakous_hosted::agent_tree_protocol::TopologyError::from)?;
+                            .map_err(crate::hosted::agent_tree_protocol::TopologyError::from)?;
                             driver.save(tree)?;
                             if let Ok(node) = tree.node(&agent_id) {
                                 std::fs::write(node.path.join("child.txt"), "child\n").ok();
                             }
                             tree.submit_result(
                                 &agent_id,
-                                &plakous_hosted::agent_tree_protocol::SubmitResultRequest {
+                                &crate::hosted::agent_tree_protocol::SubmitResultRequest {
                                     turn_token: start.turn_token,
                                     output_json: "{\"summary\":\"offline scripted child done\"}"
                                         .into(),
@@ -1122,7 +1122,7 @@ impl plakous_hosted::agent_tree_tools::ChildController for ScriptedChildBinder {
                     .map_err(failure)?;
                 completed.map_err(failure)?;
                 driver.settle(effects).await.map_err(failure)?;
-                return Ok(plakous_hosted::agent_tree_tools::SpawnBound {
+                return Ok(crate::hosted::agent_tree_tools::SpawnBound {
                     durably_registered: true,
                     session_locator: locator,
                     turn_id: None,
@@ -1163,7 +1163,7 @@ impl plakous_hosted::agent_tree_tools::ChildController for ScriptedChildBinder {
                                     .map_or(1, |attempt| attempt.turn_token);
                                 let submitted = tree.submit_result(
                                     &agent_id,
-                                    &plakous_hosted::agent_tree_protocol::SubmitResultRequest {
+                                    &crate::hosted::agent_tree_protocol::SubmitResultRequest {
                                         turn_token,
                                         output_json:
                                             "{\"summary\":\"offline scripted child done\"}"
@@ -1184,7 +1184,7 @@ impl plakous_hosted::agent_tree_tools::ChildController for ScriptedChildBinder {
                     return;
                 }
             });
-            Ok(plakous_hosted::agent_tree_tools::SpawnBound {
+            Ok(crate::hosted::agent_tree_tools::SpawnBound {
                 durably_registered: false,
                 session_locator: locator,
                 turn_id: None,
@@ -1200,7 +1200,7 @@ struct ProcessChild {
     turn_id: plakous::model::TurnId,
 }
 
-impl plakous_hosted::topology_runtime::LiveChildHandle for ProcessChild {
+impl crate::hosted::topology_runtime::LiveChildHandle for ProcessChild {
     fn agent(&self) -> Option<plakous::agent::Agent> {
         Some(self.session.agent().clone())
     }
@@ -1223,7 +1223,7 @@ impl plakous_hosted::topology_runtime::LiveChildHandle for ProcessChild {
     }
     fn restart(
         &mut self,
-        _: plakous_hosted::agent_tree_tools::TreeDriver,
+        _: crate::hosted::agent_tree_tools::TreeDriver,
         _: plakous::agent::CommandId,
         _: String,
         _delivery: Option<tokio::sync::OwnedRwLockWriteGuard<()>>,
@@ -1233,19 +1233,19 @@ impl plakous_hosted::topology_runtime::LiveChildHandle for ProcessChild {
     }
     fn release(
         self: Box<Self>,
-        _driver: plakous_hosted::agent_tree_tools::TreeDriver,
-    ) -> Pin<Box<dyn Future<Output = plakous_hosted::topology_runtime::LiveRelease> + Send>> {
+        _driver: crate::hosted::agent_tree_tools::TreeDriver,
+    ) -> Pin<Box<dyn Future<Output = crate::hosted::topology_runtime::LiveRelease> + Send>> {
         Box::pin(async move {
             match self.session.release_for_transfer().await {
                 Ok(locator) => {
-                    plakous_hosted::runtime::test_kit::child_release_with_feed(
+                    crate::hosted::runtime::test_kit::child_release_with_feed(
                         &self.sessions,
                         locator,
                         None,
                     )
                     .await
                 }
-                Err(error) => plakous_hosted::topology_runtime::LiveRelease {
+                Err(error) => crate::hosted::topology_runtime::LiveRelease {
                     feed: None,
                     locator: error.released_locator().map(|locator| locator.to_string()),
                     failure: Some(error.to_string()),
@@ -1255,9 +1255,9 @@ impl plakous_hosted::topology_runtime::LiveChildHandle for ProcessChild {
     }
     fn cancel_and_release(
         self: Box<Self>,
-        driver: plakous_hosted::agent_tree_tools::TreeDriver,
+        driver: crate::hosted::agent_tree_tools::TreeDriver,
         dispatched: Option<tokio::sync::oneshot::Sender<()>>,
-    ) -> Pin<Box<dyn Future<Output = plakous_hosted::topology_runtime::LiveRelease> + Send>> {
+    ) -> Pin<Box<dyn Future<Output = crate::hosted::topology_runtime::LiveRelease> + Send>> {
         Box::pin(async move {
             let cancellation = if self.control.is_settled() {
                 Ok(())
@@ -1275,7 +1275,7 @@ impl plakous_hosted::topology_runtime::LiveChildHandle for ProcessChild {
                 Err(error) => Some(error.to_string()),
             };
             let mut released =
-                plakous_hosted::topology_runtime::LiveChildHandle::release(self, driver).await;
+                crate::hosted::topology_runtime::LiveChildHandle::release(self, driver).await;
             released.failure = failure.or(released.failure);
             released
         })
@@ -1307,7 +1307,7 @@ fn process_child_script(quiescent: bool) -> Result<Arc<ScriptPlan>, String> {
 
 /// Records the process child's session and its Start intent.
 async fn record_process_child_start(
-    runtime: &plakous_hosted::topology_runtime::ProductTopologyRuntime,
+    runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
     agent_id: &str,
     session: &plakous::sessions::OpenedSession,
     command: &str,
@@ -1322,12 +1322,12 @@ async fn record_process_child_start(
         .mutate_then_emit(false, move |tree| {
             tree.record_child_session(&child, &locator)
                 .map_err(|error| error.message)?;
-            tree.record_command(plakous_hosted::agent_tree::AgentCommand::intent(
+            tree.record_command(crate::hosted::agent_tree::AgentCommand::intent(
                 command,
                 &child,
                 tree.attempt(&child)
                     .map(|attempt| attempt.attempt_id.clone()),
-                plakous_hosted::agent_tree::AgentCommandKind::Start,
+                crate::hosted::agent_tree::AgentCommandKind::Start,
                 prompt,
                 Vec::new(),
             ))
@@ -1337,12 +1337,12 @@ async fn record_process_child_start(
 }
 
 async fn bind_process_child(
-    runtime: Option<Arc<plakous_hosted::topology_runtime::ProductTopologyRuntime>>,
+    runtime: Option<Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>>,
     roots: product_agent::ProductStateRoots,
     agent_id: String,
     path: Option<PathBuf>,
     quiescent: bool,
-) -> Result<plakous_hosted::agent_tree_tools::SpawnBound, String> {
+) -> Result<crate::hosted::agent_tree_tools::SpawnBound, String> {
     let runtime = runtime.ok_or("offline child has no topology runtime")?;
     let path = path.ok_or("offline child has no workspace")?;
     std::fs::create_dir_all(&path).map_err(|error| error.to_string())?;
@@ -1402,7 +1402,7 @@ async fn bind_process_child(
     }
     let locator = session.locator().to_string();
     let feed =
-        plakous_hosted::runtime::test_kit::child_feed(&sessions, session.locator().session_id())
+        crate::hosted::runtime::test_kit::child_feed(&sessions, session.locator().session_id())
             .await?;
     let child = agent_id.clone();
     runtime
@@ -1426,7 +1426,7 @@ async fn bind_process_child(
         )
         .await
         .map_err(|_| "offline child slot was already occupied".to_owned())?;
-    Ok(plakous_hosted::agent_tree_tools::SpawnBound {
+    Ok(crate::hosted::agent_tree_tools::SpawnBound {
         durably_registered: true,
         session_locator: locator,
         turn_id: Some(turn_id.to_string()),
@@ -1442,9 +1442,9 @@ async fn bind_process_child(
 /// freezes. It binds once, on first use, so a session without optional tools
 /// starts no server and a session's runtimes share one binding.
 struct RootTools {
-    frozen: plakous_hosted::frozen_tools::FrozenRootTools,
+    frozen: crate::hosted::frozen_tools::FrozenRootTools,
     /// Leased, or for the reopen probe rebuilt from frozen records.
-    mcp_binding: plakous_hosted::mcp_binding::McpBinding,
+    mcp_binding: crate::hosted::mcp_binding::McpBinding,
     session: product_sessions::SessionRecord,
     state_roots: product_agent::ProductStateRoots,
     bound: std::sync::OnceLock<Result<Vec<plakous::tools::ToolRegistration>, String>>,
@@ -1459,7 +1459,7 @@ impl RootTools {
     ) -> Result<Self, String> {
         let frozen = match &session.frozen_tools {
             Some(frozen) => frozen.clone(),
-            None => plakous_hosted::frozen_tools::FrozenRootTools::at_creation(
+            None => crate::hosted::frozen_tools::FrozenRootTools::at_creation(
                 product_config::SessionPolicy::load(paths)?.root_template,
                 session.account.as_deref(),
                 session.model.as_deref(),
@@ -1468,9 +1468,9 @@ impl RootTools {
         Ok(Self {
             frozen,
             mcp_binding: if face == OfflineFace::Verify {
-                plakous_hosted::mcp_binding::McpBinding::Recorded
+                crate::hosted::mcp_binding::McpBinding::Recorded
             } else {
-                plakous_hosted::mcp_binding::McpBinding::Lease
+                crate::hosted::mcp_binding::McpBinding::Lease
             },
             session: session.clone(),
             state_roots: state_roots.clone(),
@@ -1481,7 +1481,7 @@ impl RootTools {
     fn registrations(&self) -> Result<Vec<plakous::tools::ToolRegistration>, String> {
         self.bound
             .get_or_init(|| {
-                plakous_hosted::agent::injected_root_tool_registrations(
+                crate::hosted::agent::injected_root_tool_registrations(
                     &self.frozen,
                     &self.session,
                     &self.state_roots,
@@ -1546,3 +1546,6 @@ fn resolve(model: &std::ffi::OsStr) -> Result<OfflineSelection, String> {
 fn provider_release() -> Option<std::ffi::OsString> {
     std::env::var_os("PLAK_TEST_PROVIDER_RELEASE")
 }
+
+#[doc(hidden)]
+pub mod contracts;

@@ -1,7 +1,7 @@
 //! Read-only rescue snapshots, separate from adoptable candidate authority.
 
-use crate::agent_tree_protocol::{WorkspaceMode, WorkspaceStatus};
-use plakous_workspace::occupancy_vcs::{candidate_ref, digest_text, stage};
+use crate::hosted::agent_tree_protocol::{WorkspaceMode, WorkspaceStatus};
+use crate::workspace::occupancy_vcs::{candidate_ref, digest_text, stage};
 
 use super::{ChildTurnIdentity, TreeDriver};
 
@@ -10,7 +10,7 @@ pub(super) async fn snapshot_failure(
     identity: &ChildTurnIdentity,
     agent_id: &str,
 ) -> Option<String> {
-    if !crate::agent::placement::ready(driver, agent_id) {
+    if !crate::hosted::agent::placement::ready(driver, agent_id) {
         return None;
     }
     let (ticket, effects) = driver
@@ -44,7 +44,9 @@ pub(super) async fn snapshot_failure(
                 driver.fold_and_commit(tree, |tree| {
                     tree.record_rescue_pin(
                         agent_id,
-                        crate::agent_tree_protocol::CandidateId::from_persisted(ticket.3.clone()),
+                        crate::hosted::agent_tree_protocol::CandidateId::from_persisted(
+                            ticket.3.clone(),
+                        ),
                     )?;
                     Ok(Some(ticket))
                 })

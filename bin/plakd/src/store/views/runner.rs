@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
+use crate::hosted::sessions::projector::{RootInterrupt, RootInterruptCause};
 use plakous::sessions::SessionLocator;
-use plakous_hosted::sessions::projector::{RootInterrupt, RootInterruptCause};
 use rusqlite::{OptionalExtension as _, params};
 
 use super::{ProductStore, ROOT_INTERRUPT, from_i64, invalid, unavailable};

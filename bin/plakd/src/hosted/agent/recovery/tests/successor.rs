@@ -1,8 +1,8 @@
 //! Negative cases at the bound-turn custody settlement boundary.
 
 use super::*;
-use crate::agent::children::settle_bound_fence;
-use crate::runtime::root_loss::{RecoveryFence, child_fence, classify_recovery_fence};
+use crate::hosted::agent::children::settle_bound_fence;
+use crate::hosted::runtime::root_loss::{RecoveryFence, child_fence, classify_recovery_fence};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Case {
@@ -49,7 +49,7 @@ async fn reject_submission(name: &str, case: Case) {
             let turn_token = tree.attempt(&child).unwrap().turn_token;
             tree.submit_result(
                 &child,
-                &crate::agent_tree_protocol::SubmitResultRequest {
+                &crate::hosted::agent_tree_protocol::SubmitResultRequest {
                     turn_token,
                     output_json: r#"{"ok":true}"#.into(),
                 },

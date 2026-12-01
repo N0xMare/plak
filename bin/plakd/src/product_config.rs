@@ -29,10 +29,10 @@ pub use tool_sections::{
 /// Per-repository trust for `.plak/config.toml` and `.plak/agents/`.
 pub mod project_trust;
 
-// Session-binding vocabulary lives in `plakous_hosted::binding`; these names stay for
+// Session-binding vocabulary lives in `crate::hosted::binding`; these names stay for
 // the readers that spell them the configuration way.
-pub use plakous_hosted::binding::RootTemplateFact;
-pub use plakous_hosted::binding::{
+pub use crate::hosted::binding::RootTemplateFact;
+pub use crate::hosted::binding::{
     CompositionSelection as ProductCompositionSelection,
     OpenRouterRoutingSelection as ProductOpenRouterRoutingSelection,
     ProtocolSelection as ProductProtocolSelection, ResolvedProtocol as ProductResolvedProtocol,

@@ -7,6 +7,6 @@
 pub(crate) fn credential_wait_refused(waiting: bool) {
     let which = if waiting { "park" } else { "clear" };
     eprintln!(
-        "plakous-hosted test-support: a credential-wait {which} was refused by the observation mailbox"
+        "hosted test-support: a credential-wait {which} was refused by the observation mailbox"
     );
 }

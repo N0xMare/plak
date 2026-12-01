@@ -9,19 +9,19 @@ impl TerminalRegistry {
     pub(crate) fn compose(
         services: &crate::shell::services::Services,
         generation: u64,
-    ) -> plakous_hosted::CliResult<(crate::shell::services::Services, Arc<Self>)> {
+    ) -> crate::hosted::CliResult<(crate::shell::services::Services, Arc<Self>)> {
         let registry = Self::new(services.paths()?.clone(), generation)
-            .map_err(plakous_hosted::CliFailure::new)?;
+            .map_err(crate::hosted::CliFailure::new)?;
         Ok((services.with_terminal_registry(registry.clone()), registry))
     }
 
     pub(crate) fn serve(
         self: &Arc<Self>,
         host: &Arc<
-            plakous_hosted::host_service::wire::SessionHost<crate::surface_protocol::PlakExtension>,
+            crate::hosted::host_service::wire::SessionHost<crate::surface_protocol::PlakExtension>,
         >,
         runtime: &tokio::runtime::Handle,
-    ) -> plakous_hosted::CliResult<()> {
+    ) -> crate::hosted::CliResult<()> {
         let residency = Arc::downgrade(host);
         self.bind_residency(Arc::new(move |session| {
             residency
@@ -31,7 +31,7 @@ impl TerminalRegistry {
                 .hold_resident(session)
                 .ok_or_else(|| "terminal target must already be resident".to_owned())
         }))
-        .map_err(plakous_hosted::CliFailure::new)?;
+        .map_err(crate::hosted::CliFailure::new)?;
         self.start(runtime);
         Ok(())
     }

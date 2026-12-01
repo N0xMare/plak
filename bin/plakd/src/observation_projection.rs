@@ -1,11 +1,11 @@
 //! Content-free SQLite rows projected from telemetry observations.
 
+use crate::hosted::product_observation::ChildKind;
 use plakous::agent::{
     CompactionRefusalReason, DurabilityAttemptKind, DurabilityAttemptOutcome, TelemetryContext,
     TelemetryObservation, TelemetryObservationKind as Kind,
 };
 use plakous::model::Usage;
-use plakous_hosted::product_observation::ChildKind;
 
 pub(crate) mod labels;
 use labels::{

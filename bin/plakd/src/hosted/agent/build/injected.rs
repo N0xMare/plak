@@ -5,8 +5,8 @@ use super::session::{
     build_or_open,
 };
 use super::tools::bind_node_tool_plan;
-use crate::agent::ProductStateRoots;
-use crate::tools::ProductToolExtensions;
+use crate::hosted::agent::ProductStateRoots;
+use crate::hosted::tools::ProductToolExtensions;
 use plakous::sessions::{
     AgentSessions, AgentSessionsError, PortableSessionHistory, SessionLocator, SessionOperationId,
     SessionRuntimeBinding,
@@ -25,10 +25,10 @@ use std::sync::Arc;
 ///
 /// Returns the bind refusal's one line.
 pub fn injected_root_tool_registrations(
-    frozen: &crate::frozen_tools::FrozenRootTools,
-    session: &crate::sessions::SessionRecord,
+    frozen: &crate::hosted::frozen_tools::FrozenRootTools,
+    session: &crate::hosted::sessions::SessionRecord,
     state_roots: &ProductStateRoots,
-    mcp_binding: crate::mcp_binding::McpBinding,
+    mcp_binding: crate::hosted::mcp_binding::McpBinding,
 ) -> Result<Vec<plakous::tools::ToolRegistration>, String> {
     let tools = frozen.selection();
     tools
@@ -36,7 +36,7 @@ pub fn injected_root_tool_registrations(
         .map_err(|failure| failure.message().to_owned())?;
     let plan = bind_node_tool_plan(
         &tools,
-        crate::tool_plan::ToolRoute::native(NativeProvider::Codex),
+        crate::hosted::tool_plan::ToolRoute::native(NativeProvider::Codex),
         state_roots
             .roster_source()
             .account_name(NativeProvider::Codex),
@@ -48,7 +48,7 @@ pub fn injected_root_tool_registrations(
     let extensions = ProductToolExtensions::empty()
         .with_plan(&plan)
         .map_err(|failure| failure.message().to_owned())?;
-    if session.composition == crate::binding::CompositionSelection::PySdk {
+    if session.composition == crate::hosted::binding::CompositionSelection::PySdk {
         extensions
             .admit_sdk()
             .map_err(|failure| failure.message().to_owned())?;
@@ -122,7 +122,9 @@ pub async fn verify_bound_session(
     runtime: SessionRuntimeBinding,
 ) -> Result<(), CodingSessionOpenFailure> {
     let operation_id = SessionOperationId::new(format!("plak:verify:{}", uuid::Uuid::new_v4()))
-        .map_err(|_| crate::CliFailure::new("injected verify operation identity is invalid"))?;
+        .map_err(|_| {
+            crate::hosted::CliFailure::new("injected verify operation identity is invalid")
+        })?;
     Box::pin(build_or_open(
         SessionSource::Runtime {
             sessions,

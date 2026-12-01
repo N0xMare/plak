@@ -19,8 +19,8 @@
 use plakous_host_protocol::StopTicket;
 
 use super::{RootActor, SessionQueueDrainState, commit_session_update, durable_tree_id};
-use crate::sessions::projector::RootInterruptCause;
-use crate::sessions::{NoticeScope, TranscriptRow};
+use crate::hosted::sessions::projector::RootInterruptCause;
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
 
 /// The live notice of a host's stop.
 pub(super) const SESSION_STOPPED_NOTE: &str =
@@ -144,7 +144,8 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
     )]
     fn finish_stop(&mut self, ticket: StopTicket, outcome: Result<(), String>, fresh: bool) {
         #[cfg(test)]
-        if let Some(delay) = crate::runtime::test_seams::notice_delay(&self.role.config.session.id)
+        if let Some(delay) =
+            crate::hosted::runtime::test_seams::notice_delay(&self.role.config.session.id)
         {
             if fresh {
                 self.emit_stop_notice(&outcome);
@@ -173,7 +174,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
     #[cfg(test)]
     fn cut(&self, at: &str) {
         assert!(
-            !crate::runtime::test_seams::stop_cut(&self.role.config.session.id, at),
+            !crate::hosted::runtime::test_seams::stop_cut(&self.role.config.session.id, at),
             "injected stop cut at {at}"
         );
     }

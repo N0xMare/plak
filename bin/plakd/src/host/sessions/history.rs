@@ -2,6 +2,7 @@
 //! Call the handlers off the async reactor (for example, via `spawn_blocking`):
 //! SQLite snapshots, rendering, and frame sizing are synchronous.
 
+use crate::hosted::runtime::RootTranscript;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use plakd_wire_types::v13::{
     Answer, AnswerV13, AttachTranscript, HistoryCursor, HostFrameV13, Outcome, PAGE_TARGET_BYTES,
@@ -9,7 +10,6 @@ use plakd_wire_types::v13::{
 };
 use plakous_host_protocol::views::transcript::{RowKey, TranscriptItem};
 use plakous_host_protocol::wire::{self, AttachmentId, RequestId};
-use plakous_hosted::runtime::RootTranscript;
 use std::sync::Arc;
 
 use crate::home::paths::PlakPaths;

@@ -1,7 +1,7 @@
 //! Successor construction from immutable workflow requests and feed facts.
 
 use super::SessionWorkflowKind;
-use crate::sessions::{QueueDrainState, SessionRecord, new_session_create_operation_id};
+use crate::hosted::sessions::{QueueDrainState, SessionRecord, new_session_create_operation_id};
 use plakous::sessions::SessionLocator;
 
 impl SessionRecord {
@@ -13,8 +13,8 @@ impl SessionRecord {
     /// reconstructed successor facts. The source record is not changed.
     pub fn successor_from_request(
         &self,
-        request: &crate::sessions::projector::WorkflowRequest,
-        successor: &crate::sessions::projector::Successor,
+        request: &crate::hosted::sessions::projector::WorkflowRequest,
+        successor: &crate::hosted::sessions::projector::Successor,
     ) -> Result<Self, String> {
         if !request.kind.branches()
             || successor.operation_id.as_deref() != Some(&request.operation_id)
@@ -37,15 +37,15 @@ impl SessionRecord {
             head.branch_id,
             head.checkpoint_id,
         ));
-        target.transcript = crate::sessions::ProductTranscript::default();
+        target.transcript = crate::hosted::sessions::ProductTranscript::default();
         target.pending_queue.clear();
-        target.queue_commands = crate::sessions::QueueCommands::default();
+        target.queue_commands = crate::hosted::sessions::QueueCommands::default();
         target.queue_projection_debt = false;
         target.queue_drain_state = QueueDrainState::LiveAutoDrain;
         if request.kind == SessionWorkflowKind::Fork {
             // A fork is a new node in a tree of its own, which starts from
             // the source's current epoch, so it keeps the source's profile.
-            target.node = crate::sessions::SessionNode::genesis(&target.id);
+            target.node = crate::hosted::sessions::SessionNode::genesis(&target.id);
             target.prompt_history.clear();
         }
         // A rebind takes the node and profile of the tree it compiled
@@ -53,7 +53,7 @@ impl SessionRecord {
         match &request.kind {
             SessionWorkflowKind::Rebind(selection) => {
                 if let Some(profile) = &selection.own_tree {
-                    target.node = crate::sessions::SessionNode::genesis(&target.id);
+                    target.node = crate::hosted::sessions::SessionNode::genesis(&target.id);
                     target.root_profile = Some(profile.clone());
                 }
                 target.bind_selection(selection, self.account.as_deref());
@@ -75,7 +75,7 @@ impl SessionRecord {
     /// an invalid reconstructed record. It does not create a canonical runtime.
     pub fn new_session_from_request(
         &self,
-        request: &crate::sessions::projector::WorkflowRequest,
+        request: &crate::hosted::sessions::projector::WorkflowRequest,
     ) -> Result<Self, String> {
         if request.kind != SessionWorkflowKind::New
             || self.plakous_locator != Some(request.source_locator)
@@ -90,7 +90,7 @@ impl SessionRecord {
             .map_err(|error| error.to_string())?;
         let mut target = self.clone();
         target.id = request.successor_product_id();
-        target.node = crate::sessions::SessionNode::genesis(&target.id);
+        target.node = crate::hosted::sessions::SessionNode::genesis(&target.id);
         // The new session's genesis freezes the home's profile; the host
         // writes it into the reservation before the runtime create.
         target.root_profile = None;
@@ -106,11 +106,11 @@ impl SessionRecord {
         target.title = None;
         target.title_override = None;
         target.archived = false;
-        target.transcript = crate::sessions::ProductTranscript::default();
+        target.transcript = crate::hosted::sessions::ProductTranscript::default();
         target.first_prompt = None;
         target.prompt_history.clear();
         target.pending_queue.clear();
-        target.queue_commands = crate::sessions::QueueCommands::default();
+        target.queue_commands = crate::hosted::sessions::QueueCommands::default();
         target.queue_projection_debt = false;
         target.queue_drain_state = QueueDrainState::LiveAutoDrain;
         target.root_turn_count = 0;
@@ -126,7 +126,7 @@ impl SessionRecord {
     /// keeps `previous` for that kind's cards.
     fn bind_selection(
         &mut self,
-        selection: &crate::sessions::RebindSelection,
+        selection: &crate::hosted::sessions::RebindSelection,
         previous: Option<&str>,
     ) {
         self.account = Some(selection.account.clone());

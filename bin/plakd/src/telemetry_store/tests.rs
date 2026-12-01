@@ -11,8 +11,8 @@ use plakous::model::{
 };
 use uuid::Uuid;
 
+use crate::hosted::product_observation::ProductObservation;
 use crate::telemetry_sink::TelemetryWriter;
-use plakous_hosted::product_observation::ProductObservation;
 
 pub(super) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -620,7 +620,7 @@ fn compaction_cost_tracks_reported_completed_and_unknown_responses() -> TestResu
 
 #[test]
 fn product_observations_land_in_product_events() -> TestResult {
-    use plakous_hosted::product_observation::{
+    use crate::hosted::product_observation::{
         BoundedText64, JsonlCommandKind, ProductObservation, ResourceSamplePhase,
         session_id_from_text, wall_timestamp,
     };
@@ -796,7 +796,7 @@ fn replay_loss_rows_are_content_free_and_pruned_with_their_session() -> TestResu
 
 #[test]
 fn tree_node_detached_status_lands_in_product_events() -> TestResult {
-    use plakous_hosted::product_observation::{
+    use crate::hosted::product_observation::{
         BoundedText64, NodeDetachStatus, ProductObservation, wall_timestamp,
     };
 
@@ -833,10 +833,10 @@ fn tree_node_detached_status_lands_in_product_events() -> TestResult {
 
 #[test]
 fn resource_sample_has_nonzero_cpu_and_peak_rss() -> TestResult {
-    use plakous_hosted::product_observation::{
+    use crate::hosted::product_observation::{
         ProductObservation, ResourceSamplePhase, wall_timestamp,
     };
-    use plakous_hosted::runtime::sample_process_resources;
+    use crate::hosted::runtime::sample_process_resources;
 
     let snapshot = sample_process_resources();
     assert!(

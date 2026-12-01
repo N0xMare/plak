@@ -1,13 +1,15 @@
 #![allow(clippy::unwrap_used, reason = "unit tests")]
 
-use crate::runtime::test_kit::TestExtension;
+use crate::hosted::runtime::test_kit::TestExtension;
 
-use crate::runtime::events::reasoning::{
+use crate::hosted::runtime::events::reasoning::{
     discard_response_reasoning, seal_reasoning_block, settle_live_thinking,
 };
-use crate::runtime::test_support::{host_event_sink, pending_reasoning_block, reasoning_block};
-use crate::runtime::{MAX_PENDING_REASONING_BYTES, SealedReasoning, TurnProjection};
-use crate::sessions::SessionRecord;
+use crate::hosted::runtime::test_support::{
+    host_event_sink, pending_reasoning_block, reasoning_block,
+};
+use crate::hosted::runtime::{MAX_PENDING_REASONING_BYTES, SealedReasoning, TurnProjection};
+use crate::hosted::sessions::SessionRecord;
 
 /// Reasoning projects only under an admitting bound.
 #[test]

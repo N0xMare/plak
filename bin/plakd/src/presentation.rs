@@ -4,19 +4,19 @@
 use std::env;
 use std::path::PathBuf;
 
+pub use crate::hosted::runtime::HostLaunchNativeModelFact;
 use plakous::agent::ReasoningEffort;
 use plakous::application::ApplicationExecutor;
 use plakous::subscriptions::{
     NativeModelVisibility, NativeProvider, NativeSubscriptions, NativeToolMode, SubscriptionPaths,
 };
-pub use plakous_hosted::runtime::HostLaunchNativeModelFact;
 
 use crate::cli_output;
 use crate::commands::support::native_subscription_failure;
 use crate::home::paths::{self, PlakPaths};
+use crate::hosted::error::{CliFailure, CliResult};
 use crate::product_config::ProductCompositionSelection;
 use crate::store::sessions as product_sessions;
-use plakous_hosted::error::{CliFailure, CliResult};
 
 /// Maximum pasted authorization input for remote OAuth completion.
 pub const MAX_REMOTE_AUTHORIZATION_INPUT_BYTES: usize = 16 * 1024;
@@ -360,7 +360,7 @@ fn native_model_entry(
         .filter(|effort| *effort != ReasoningEffort::Ultra)
         .collect::<Vec<_>>();
     let direct_composition_capable =
-        plakous_hosted::agent::direct_composition_capable(provider, model.native_tool_mode);
+        crate::hosted::agent::direct_composition_capable(provider, model.native_tool_mode);
     let composition_refusal = match composition {
         ProductCompositionSelection::JsPtc
         | ProductCompositionSelection::PyPtc
@@ -589,7 +589,7 @@ fn catalog_bundle_with_backend(
         // The only account identity an API key supplies is its fingerprint,
         // or the environment variable that won. Neither is key material.
         let (state, detail, account_label) = gateway_key_presentation(gateway, account);
-        if let Some(provider) = plakous_hosted::binding::PlatformProvider::for_account(account) {
+        if let Some(provider) = crate::hosted::binding::PlatformProvider::for_account(account) {
             sections.push(plakous_host_protocol::views::ProviderSection {
                 account: account.to_owned(),
                 label: format!("{label} API"),
@@ -730,7 +730,7 @@ pub(crate) fn product_account_label(account: Option<&str>) -> String {
         || "—".to_owned(),
         |account| {
             if account
-                .parse::<plakous_hosted::account::AccountRef>()
+                .parse::<crate::hosted::account::AccountRef>()
                 .is_ok_and(|selection| selection.is_named())
             {
                 account.to_owned()

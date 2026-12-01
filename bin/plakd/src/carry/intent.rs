@@ -16,12 +16,12 @@
 //! Carries are their own write-ahead record here. When live switching lands
 //! they may become a kind of product workflow intent instead.
 
+use crate::hosted::error::{CliFailure, CliResult};
 use crate::store::sessions::SessionRecord;
 use plakous::sessions::feed::{FeedCursor, FeedPage, FeedPageRequest};
 use plakous::sessions::{
     AgentSessions, AgentSessionsErrorKind, BranchHold, SessionLocator, SessionOperationId,
 };
-use plakous_hosted::error::{CliFailure, CliResult};
 
 /// How many carried successors an open follows before it stops.
 const MAX_FOLLOWED: usize = 8;
@@ -391,7 +391,7 @@ fn bind(
     executor: &plakous::application::ApplicationExecutor,
     sessions: &std::sync::Arc<AgentSessions>,
     mut record: SessionRecord,
-    intent: &plakous_hosted::sessions::CarryIntent,
+    intent: &crate::hosted::sessions::CarryIntent,
     genesis: SessionLocator,
 ) -> CliResult<Settled> {
     if !carries_source(executor, sessions, intent.source, genesis)? {
@@ -407,7 +407,7 @@ fn bind(
         .map_err(CliFailure::new)?;
     store.save(&mut record).map_err(CliFailure::new)?;
     executor
-        .block_on(plakous_hosted::runtime::project_session(
+        .block_on(crate::hosted::runtime::project_session(
             sessions, &store, &record,
         ))
         .map_err(|_| CliFailure::new("application execution failed"))?
@@ -494,14 +494,14 @@ fn switch_successor(
     services: &crate::shell::services::Services,
     record: &SessionRecord,
 ) -> CliResult<Option<SessionRecord>> {
-    use plakous_hosted::sessions::SessionWorkflowKind;
-    use plakous_hosted::sessions::projector::WorkflowSettlement;
+    use crate::hosted::sessions::SessionWorkflowKind;
+    use crate::hosted::sessions::projector::WorkflowSettlement;
     let store = services.session_records()?;
     let sessions = services.state_roots()?.runtime_sessions()?;
     let executor = plakous::application::ApplicationExecutor::new()
         .map_err(|_| CliFailure::new("application executor failed"))?;
     executor
-        .block_on(plakous_hosted::runtime::project_session(
+        .block_on(crate::hosted::runtime::project_session(
             &sessions, &store, record,
         ))
         .map_err(|_| CliFailure::new("application execution failed"))?

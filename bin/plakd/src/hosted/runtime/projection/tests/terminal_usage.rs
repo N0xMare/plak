@@ -2,11 +2,11 @@ use super::*;
 
 #[test]
 fn projection_store_wrappers_forward_terminal_usage() {
-    use crate::sessions::projector::ProjectedTurnUsage;
+    use crate::hosted::sessions::projector::ProjectedTurnUsage;
     let store = Arc::new(MemoryStore::new());
-    let wrapper = crate::runtime::fault_store::FaultStore::new(
+    let wrapper = crate::hosted::runtime::fault_store::FaultStore::new(
         store.clone(),
-        crate::runtime::test_support::SlowProjection {
+        crate::hosted::runtime::test_support::SlowProjection {
             delay: Duration::ZERO,
             refuse: false,
         },
@@ -96,7 +96,8 @@ fn retained_window_usage(retain_history: bool) {
 fn every_projected_terminal_is_presented_once_before_idle() {
     let root = tempfile::tempdir().unwrap();
     let (config, _) = fresh_injected_attached_host(root.path());
-    let (actions, events, worker) = crate::runtime::startup::spawn_host_worker(config).unwrap();
+    let (actions, events, worker) =
+        crate::hosted::runtime::startup::spawn_host_worker(config).unwrap();
     send_attached_action(&actions, UserAction::Prompt("usage root".to_owned().into()));
     let mut observed = Vec::new();
     let mut started = false;
@@ -237,13 +238,13 @@ fn non_live_recovery_terminal(interrupted: bool, duplicate: bool) {
                 session.abandon_and_release(&[], Duration::from_secs(1)).await.unwrap()
             };
             process.lock().unwrap().target = Some(locator.session_id());
-            let mut record = crate::sessions::SessionRecord::new(config.cwd.clone());
+            let mut record = crate::hosted::sessions::SessionRecord::new(config.cwd.clone());
             record.plakous_locator = Some(locator);
             store.save(&mut record).unwrap();
             if interrupted {
                 for _ in 0..3 {
                     if let Some(submission) = &duplicate_submission {
-                        assert!(!crate::runtime::turn_drive::duplicate_consumed(&sessions, &records, &record.id, submission, locator).await.unwrap());
+                        assert!(!crate::hosted::runtime::turn_drive::duplicate_consumed(&sessions, &records, &record.id, submission, locator).await.unwrap());
                     } else {
                         super::super::after_ack_pass(&sessions, &records, &record.id, locator, None).await.unwrap();
                     }
@@ -290,7 +291,7 @@ fn non_live_recovery_terminal(interrupted: bool, duplicate: bool) {
 }
 
 fn assert_recovery_presentation(
-    home: &crate::session_home::SessionHome,
+    home: &crate::hosted::session_home::SessionHome,
     id: &str,
     process: &std::sync::Mutex<super::super::presentation::ProcessUsage>,
     turn_id: plakous::model::TurnId,
@@ -298,13 +299,13 @@ fn assert_recovery_presentation(
     let pending = std::mem::take(&mut process.lock().unwrap().pending);
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].turn_id, turn_id);
-    let ledger = crate::runtime::SessionLedger::default();
-    let expected = crate::runtime::SessionLedger::default();
+    let ledger = crate::hosted::runtime::SessionLedger::default();
+    let expected = crate::hosted::runtime::SessionLedger::default();
     expected.record_turn_usage(pending[0].usage);
-    let log = crate::session_log::SessionLog::open(home, id).unwrap();
-    let (tx, rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
-    crate::runtime::usage::emit_projected_turn_usage(
-        &crate::runtime::Sender::over(tx),
+    let log = crate::hosted::session_log::SessionLog::open(home, id).unwrap();
+    let (tx, rx) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
+    crate::hosted::runtime::usage::emit_projected_turn_usage(
+        &crate::hosted::runtime::Sender::over(tx),
         id,
         turn_id,
         pending[0].usage,
@@ -318,7 +319,7 @@ fn assert_recovery_presentation(
             .count(),
         1
     );
-    let rows = crate::session_log::read_tail(home, id, 10).unwrap();
+    let rows = crate::hosted::session_log::read_tail(home, id, 10).unwrap();
     assert_eq!(rows.len(), 1);
     let row: serde_json::Value = serde_json::from_str(&rows[0]).unwrap();
     assert_eq!(row["kind"], "turn.usage");

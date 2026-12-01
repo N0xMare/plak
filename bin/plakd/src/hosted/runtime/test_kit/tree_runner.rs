@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::CliResult;
+use crate::hosted::CliResult;
 
 pub(super) fn attached<P: plakous_host_protocol::ProtocolExtension>(
     config: &super::HostConfig<P>,
@@ -14,9 +14,9 @@ pub(super) fn attached<P: plakous_host_protocol::ProtocolExtension>(
     if scripted_children
         && config.state_roots.runner_services().is_some()
         && config.state_roots.runner_registry().is_some()
-        && let Some(runtime) = crate::topology_runtime::lookup(&tree_id)
+        && let Some(runtime) = crate::hosted::topology_runtime::lookup(&tree_id)
     {
-        crate::agent::placement::watch_debt(&runtime);
+        crate::hosted::agent::placement::watch_debt(&runtime);
     }
 }
 
@@ -25,13 +25,13 @@ pub(super) fn attached<P: plakous_host_protocol::ProtocolExtension>(
 /// # Errors
 /// A saved copy does not belong to its runner's recorded mirror.
 pub fn scripted_tree_runner_port(
-    roots: &crate::agent::ProductStateRoots,
+    roots: &crate::hosted::agent::ProductStateRoots,
     tree_id: &str,
     workspace: &std::path::Path,
-    saved: Option<&crate::agent_tree::ProductAgentTree>,
-) -> CliResult<Option<Arc<dyn crate::occupancy_vcs::VcsOps>>> {
+    saved: Option<&crate::hosted::agent_tree::ProductAgentTree>,
+) -> CliResult<Option<Arc<dyn crate::hosted::occupancy_vcs::VcsOps>>> {
     if roots.runner_registry().is_none() || roots.runner_services().is_none() {
         return Ok(None);
     }
-    crate::agent::build::topology::tree_vcs(roots, tree_id, workspace, saved).map(Some)
+    crate::hosted::agent::build::topology::tree_vcs(roots, tree_id, workspace, saved).map(Some)
 }

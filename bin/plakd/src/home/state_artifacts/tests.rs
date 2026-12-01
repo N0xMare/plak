@@ -1,6 +1,6 @@
 use super::*;
 use crate::home::state::{confirm_prune_legacy, prune_legacy};
-use plakous_recursive_subagents::tree::vcs_fixtures::git_repo;
+use crate::orchestration::tree::vcs_fixtures::git_repo;
 
 thread_local! {
     static INVENTORY_ADDITION: std::cell::RefCell<Option<(PathBuf, Artifacts)>> = const { std::cell::RefCell::new(None) };
@@ -89,7 +89,7 @@ fn fixture() -> (
             .unwrap()
             .success()
     );
-    plakous_recursive_subagents::tree::vcs_fixtures::install_git_copy_fence(&copy);
+    crate::orchestration::tree::vcs_fixtures::install_git_copy_fence(&copy);
     let database = rusqlite::Connection::open(old.join("subagents.sqlite3")).unwrap();
     database.execute_batch("PRAGMA user_version=3; CREATE TABLE agent_trees(tree_id TEXT,launch_checkout TEXT); CREATE TABLE agent_workspaces(tree_id TEXT,path TEXT,mode TEXT); CREATE TABLE agent_candidates(tree_id TEXT,candidate_id TEXT,adopted_by TEXT);").unwrap();
     database
@@ -1238,10 +1238,7 @@ fn current_schema_tree_allows_prune_and_doctor_inventory() {
     let (_home, paths, repo, old, copy) = fixture();
     let mut record = crate::store::sessions::SessionRecord::new(repo.path().to_path_buf());
     crate::store::sessions::save_session(&paths, &mut record).unwrap();
-    drop(
-        plakous_recursive_subagents_store::SqliteTreeStore::open(&paths.subagents_database())
-            .unwrap(),
-    );
+    drop(crate::orchestration::store::SqliteTreeStore::open(&paths.subagents_database()).unwrap());
     let db = rusqlite::Connection::open(paths.subagents_database()).unwrap();
     db.execute(
         "INSERT INTO agent_trees VALUES(?1,'root',1,1,'live','single_lease','tuple',?2,'{}',0,NULL)",
@@ -1744,12 +1741,12 @@ fn prunable_missing_worktrees_release_registration_and_branch() {
 
 #[test]
 fn changed_tree_inventory_can_retry_a_partial_delete() {
-    use plakous_hosted::agent_tree_protocol::{SpawnAgentRequest, Tier};
+    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, Tier};
     let (_home, paths) = PlakPaths::isolated_test_home();
     let repo = git_repo();
     paths.ensure_layout().unwrap();
     let record = crate::store::sessions::SessionRecord::new(repo.path().to_path_buf());
-    let mut tree = plakous_hosted::topology_runtime::test_support::bootstrap(
+    let mut tree = crate::hosted::topology_runtime::test_support::bootstrap(
         &record.id,
         repo.path().to_path_buf(),
     );
@@ -1794,12 +1791,12 @@ fn changed_tree_inventory_can_retry_a_partial_delete() {
 
 #[test]
 fn deleted_tree_has_no_live_resolver_input_protection() {
-    use plakous_hosted::agent_tree_protocol::{SpawnAgentRequest, Tier};
+    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, Tier};
     let (_home, paths) = PlakPaths::isolated_test_home();
     let repo = git_repo();
     paths.ensure_layout().unwrap();
     let record = crate::store::sessions::SessionRecord::new(repo.path().to_path_buf());
-    let mut tree = plakous_hosted::topology_runtime::test_support::bootstrap(
+    let mut tree = crate::hosted::topology_runtime::test_support::bootstrap(
         &record.id,
         repo.path().to_path_buf(),
     );

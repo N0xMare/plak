@@ -1,22 +1,22 @@
 use super::*;
-use crate::agent::children::runtime_factory::{
+use crate::hosted::agent::children::runtime_factory::{
     ChildRuntimeFactory, ChildRuntimeFuture, ChildRuntimeRequest,
 };
-use crate::agent::children::{
+use crate::hosted::agent::children::{
     ProductChildController, ProductChildSessionBinder, ProductLiveCanceller, ProductMailDeliverer,
 };
-use crate::agent_tree::TopologyError;
-use crate::agent_tree_protocol::TemplateName;
-use crate::agent_tree_tools::{
+use crate::hosted::agent_tree::TopologyError;
+use crate::hosted::agent_tree_protocol::TemplateName;
+use crate::hosted::agent_tree_tools::{
     ChildController, ChildServices, SpawnBindError, SpawnBound, SpawnStart,
 };
-use crate::orchestration::RosterBinding;
+use crate::hosted::orchestration::RosterBinding;
+use crate::orchestration::store::SqliteTreeStore;
 use plakous::gateway::custody::{
     AccountFacts, CredentialCustodian, CredentialFields, CustodyError, CustodyFuture, CustodySlot,
     CustodyStatus, ExpectedFence, RefreshRequest,
 };
 use plakous::model::{Digest, DigestDomain};
-use plakous_recursive_subagents_store::SqliteTreeStore;
 
 struct ReadySubscriptions;
 
@@ -78,7 +78,7 @@ impl ChildRuntimeFactory for AccountBoundChild {
     }
 }
 
-async fn fixture(tree_id: &str) -> (Fixture, crate::sessions::SessionRecord) {
+async fn fixture(tree_id: &str) -> (Fixture, crate::hosted::sessions::SessionRecord) {
     let mut fixture = Fixture::new(tree_id);
     let SpawnParent::Api(parent) = &mut fixture.parent else {
         unreachable!()
@@ -98,7 +98,7 @@ async fn fixture(tree_id: &str) -> (Fixture, crate::sessions::SessionRecord) {
     fixture
         .runtime
         .mutate_then_emit(false, |tree| {
-            tree.pin_bind_hints_for_test(crate::orchestration::BindHints::from_names(
+            tree.pin_bind_hints_for_test(crate::hosted::orchestration::BindHints::from_names(
                 &["chatgpt", "supergrok"],
                 &[],
             ));
@@ -111,15 +111,20 @@ async fn fixture(tree_id: &str) -> (Fixture, crate::sessions::SessionRecord) {
         })
         .await
         .unwrap();
-    let mut head = crate::sessions::SessionRecord::new(fixture.root.path().to_path_buf());
-    head.node = crate::sessions::SessionNode::genesis(tree_id);
+    let mut head = crate::hosted::sessions::SessionRecord::new(fixture.root.path().to_path_buf());
+    head.node = crate::hosted::sessions::SessionNode::genesis(tree_id);
     head.account = Some("claude".to_owned());
     choose(&fixture, &mut head, "codex", "codex");
     choose(&fixture, &mut head, "grok", "grok");
     (fixture, head)
 }
 
-fn choose(fixture: &Fixture, head: &mut crate::sessions::SessionRecord, kind: &str, account: &str) {
+fn choose(
+    fixture: &Fixture,
+    head: &mut crate::hosted::sessions::SessionRecord,
+    kind: &str,
+    account: &str,
+) {
     head.account_choices
         .insert(kind.to_owned(), account.to_owned());
     fixture
@@ -194,7 +199,7 @@ async fn await_finished(fixture: &Fixture, child: &str) {
 async fn reattach(fixture: &mut Fixture, store: Arc<dyn TreeStore>, mut tree: ProductAgentTree) {
     tree.set_vcs(fixture.vcs.clone());
     fixture.runtime =
-        crate::topology_runtime::insert_root_with(&fixture.tree_id, tree, store, None)
+        crate::hosted::topology_runtime::insert_root_with(&fixture.tree_id, tree, store, None)
             .await
             .unwrap();
     fixture
@@ -226,7 +231,7 @@ async fn alias_cards_freeze_the_default_and_named_accounts_through_followup() {
     let prior = assert_bound(&fixture, &grok_work, "grok/work");
 
     choose(&fixture, &mut head, "grok", "grok/other");
-    crate::topology_runtime::force_release(&fixture.tree_id).await;
+    crate::hosted::topology_runtime::force_release(&fixture.tree_id).await;
     let store = fixture.store.clone();
     let tree = ProductAgentTree::reopen(store.load(&fixture.tree_id).unwrap().unwrap());
     reattach(&mut fixture, store, tree).await;
@@ -257,7 +262,7 @@ async fn alias_cards_freeze_the_default_and_named_accounts_through_followup() {
             assert_eq!(tree.current_epoch().roster, epoch.roster);
         })
         .unwrap();
-    crate::topology_runtime::force_release(&fixture.tree_id).await;
+    crate::hosted::topology_runtime::force_release(&fixture.tree_id).await;
 }
 
 // The real product admits and resolves the spawn. The cut holds just before
@@ -313,7 +318,7 @@ async fn spawn_account_receipt_replays_after_relaunch() {
     let (mut fixture, mut head) = fixture("spawn-account-receipt-cut").await;
     choose(&fixture, &mut head, "grok", "grok/work");
     let mut tree = fixture.runtime.read(ProductAgentTree::clone).unwrap();
-    crate::topology_runtime::force_release(&fixture.tree_id).await;
+    crate::hosted::topology_runtime::force_release(&fixture.tree_id).await;
     let database = fixture.root.path().join("tree.sqlite3");
     let store = Arc::new(SqliteTreeStore::open(&database).unwrap());
     tree.acknowledge_revision(Revision::published(0));
@@ -342,13 +347,13 @@ async fn spawn_account_receipt_replays_after_relaunch() {
                 },
                 _residency: None,
             };
-            crate::agent_tree_tools::invoke_granted_topology_tool_on(
+            crate::hosted::agent_tree_tools::invoke_granted_topology_tool_on(
                 runtime.driver().clone(),
                 "root".into(),
                 "spawn_agent",
                 &arguments,
                 operation.into(),
-                crate::agent_tree_tools::TopologyHostPorts {
+                crate::hosted::agent_tree_tools::TopologyHostPorts {
                     controller: Some(Arc::new(CutAfterReceipt {
                         product: controller,
                         reached,
@@ -366,7 +371,7 @@ async fn spawn_account_receipt_replays_after_relaunch() {
     assert!(task.await.unwrap_err().is_cancelled());
 
     let persisted = ProductAgentTree::reopen(store.load(&fixture.tree_id).unwrap().unwrap());
-    let receipt: crate::agent_tree::SpawnAgentOutput = serde_json::from_str(
+    let receipt: crate::hosted::agent_tree::SpawnAgentOutput = serde_json::from_str(
         persisted.operations()[operation]
             .terminal_response
             .as_deref()
@@ -380,12 +385,12 @@ async fn spawn_account_receipt_replays_after_relaunch() {
         "the binder did not run before the cut"
     );
 
-    crate::topology_runtime::force_release(&fixture.tree_id).await;
+    crate::hosted::topology_runtime::force_release(&fixture.tree_id).await;
     choose(&fixture, &mut head, "grok", "grok/other");
     let store = Arc::new(SqliteTreeStore::open(&database).unwrap());
     let tree = ProductAgentTree::reopen(store.load(&fixture.tree_id).unwrap().unwrap());
     reattach(&mut fixture, store, tree).await;
-    let replay = crate::agent::invoke_topology_tool_on_hub(
+    let replay = crate::hosted::agent::invoke_topology_tool_on_hub(
         &fixture.tree_id,
         None,
         "spawn_agent",
@@ -398,10 +403,10 @@ async fn spawn_account_receipt_replays_after_relaunch() {
     let replayed: serde_json::Value = serde_json::from_str(&replay.detail).unwrap();
     assert_eq!(replayed["runner"], "local");
     assert_eq!(
-        serde_json::from_value::<crate::agent_tree::SpawnAgentOutput>(replayed).unwrap(),
+        serde_json::from_value::<crate::hosted::agent_tree::SpawnAgentOutput>(replayed).unwrap(),
         receipt
     );
     await_finished(&fixture, &receipt.agent_id).await;
     assert_bound(&fixture, &receipt.agent_id, "grok/work");
-    crate::topology_runtime::force_release(&fixture.tree_id).await;
+    crate::hosted::topology_runtime::force_release(&fixture.tree_id).await;
 }

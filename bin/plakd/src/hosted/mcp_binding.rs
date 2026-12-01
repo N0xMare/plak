@@ -20,8 +20,8 @@ use plakous::tools::{
 };
 use serde::Deserialize;
 
-use crate::frozen_tools::McpPlacement;
-use crate::tool_plan::{SelectedTool, TemplateToolSelection};
+use crate::hosted::frozen_tools::McpPlacement;
+use crate::hosted::tool_plan::{SelectedTool, TemplateToolSelection};
 
 #[derive(Clone, Default)]
 pub(crate) struct McpNodeServices {
@@ -46,9 +46,9 @@ impl McpBinding {
     /// A verification ([`TopologyHubAttach::Inspect`]) compiles from records;
     /// every other compile leases.
     ///
-    /// [`TopologyHubAttach::Inspect`]: crate::topology_runtime::TopologyHubAttach::Inspect
-    pub(crate) fn for_attach(attach: crate::topology_runtime::TopologyHubAttach) -> Self {
-        if attach == crate::topology_runtime::TopologyHubAttach::Inspect {
+    /// [`TopologyHubAttach::Inspect`]: crate::hosted::topology_runtime::TopologyHubAttach::Inspect
+    pub(crate) fn for_attach(attach: crate::hosted::topology_runtime::TopologyHubAttach) -> Self {
+        if attach == crate::hosted::topology_runtime::TopologyHubAttach::Inspect {
             Self::Recorded
         } else {
             Self::Lease
@@ -103,7 +103,7 @@ impl NamedSecrets for NoNamedSecrets {
     clippy::needless_pass_by_value,
     reason = "error adapters consume the failing operation error, matching Result::map_err ownership"
 )]
-fn mcp_failure(error: McpError) -> crate::CliFailure {
+fn mcp_failure(error: McpError) -> crate::hosted::CliFailure {
     let advice = if let Some(login) = error.login_requirement() {
         Some(plakous_host_protocol::refusal::RefusalAdvice::McpLogin {
             server: login.server.clone(),
@@ -117,10 +117,12 @@ fn mcp_failure(error: McpError) -> crate::CliFailure {
             }
         })
     };
-    crate::CliFailure::new(error.to_string()).with_optional_advice(advice)
+    crate::hosted::CliFailure::new(error.to_string()).with_optional_advice(advice)
 }
 
-fn boxed_secret_error(failure: crate::CliFailure) -> Box<dyn std::error::Error + Send + Sync> {
+fn boxed_secret_error(
+    failure: crate::hosted::CliFailure,
+) -> Box<dyn std::error::Error + Send + Sync> {
     if let Some(plakous_host_protocol::refusal::RefusalAdvice::SecretMissing { server, name }) =
         failure.advice()
     {
@@ -190,10 +192,11 @@ impl ServerSite {
 /// The process's MCP pool and the executor its servers run on. Sessions bind
 /// and call from executors that may end before a server should; the pool's
 /// own outlives them all.
-static POOL: OnceLock<Result<(McpPool, tokio::runtime::Runtime), crate::CliFailure>> =
+static POOL: OnceLock<Result<(McpPool, tokio::runtime::Runtime), crate::hosted::CliFailure>> =
     OnceLock::new();
 
-fn pool() -> Result<(&'static McpPool, &'static tokio::runtime::Runtime), crate::CliFailure> {
+fn pool() -> Result<(&'static McpPool, &'static tokio::runtime::Runtime), crate::hosted::CliFailure>
+{
     let pool = POOL.get_or_init(|| {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -235,7 +238,7 @@ pub(crate) fn bind_mcp_tools(
     secrets: Arc<dyn NamedSecrets>,
     frozen: Option<&[McpToolRecord]>,
     node: McpNodeServices,
-) -> Result<BoundMcpTools, crate::CliFailure> {
+) -> Result<BoundMcpTools, crate::hosted::CliFailure> {
     if selection.mcp_servers().next().is_none() {
         return Ok(BoundMcpTools::empty());
     }
@@ -273,7 +276,7 @@ async fn bind_on_pool(
     secrets: Arc<dyn NamedSecrets>,
     frozen: Option<&[McpToolRecord]>,
     node: McpNodeServices,
-) -> Result<BoundMcpTools, crate::CliFailure> {
+) -> Result<BoundMcpTools, crate::hosted::CliFailure> {
     let mut bound = BoundMcpTools::empty();
     let servers = selection.mcp_servers().cloned().collect::<Vec<_>>();
     let runner = node
@@ -314,7 +317,7 @@ async fn bind_on_pool(
                 mcp_failure(error)
             } else {
                 let failure = mcp_failure(error);
-                crate::CliFailure::new(format!("{failure}; {remedy}"))
+                crate::hosted::CliFailure::new(format!("{failure}; {remedy}"))
                     .with_optional_advice(failure.advice().cloned())
             }
         };
@@ -393,8 +396,8 @@ impl BoundMcpTools {
         server: &McpServerName,
         pack: &McpToolPack,
         records: Vec<McpToolRecord>,
-        refused: &dyn Fn(McpError) -> crate::CliFailure,
-    ) -> Result<(), crate::CliFailure> {
+        refused: &dyn Fn(McpError) -> crate::hosted::CliFailure,
+    ) -> Result<(), crate::hosted::CliFailure> {
         self.names.extend(
             pack.exposed_names()
                 .map_err(refused)?
@@ -428,7 +431,7 @@ pub(crate) fn recorded_mcp_tools(
     secrets: &Arc<dyn NamedSecrets>,
     frozen: Option<&[McpToolRecord]>,
     node: McpNodeServices,
-) -> Result<BoundMcpTools, crate::CliFailure> {
+) -> Result<BoundMcpTools, crate::hosted::CliFailure> {
     let mut bound = BoundMcpTools::empty();
     if selection.mcp_servers().next().is_none() {
         return Ok(bound);
@@ -461,7 +464,7 @@ pub(crate) fn recorded_mcp_tools(
             .collect::<Vec<_>>();
         let refused = |error: McpError| {
             let failure = mcp_failure(error);
-            crate::CliFailure::new(format!("mcp server {server}: {failure}"))
+            crate::hosted::CliFailure::new(format!("mcp server {server}: {failure}"))
                 .with_optional_advice(failure.advice().cloned())
         };
         let pack = McpToolPack::unbound(server.clone(), spec.resources(), records.clone())
@@ -508,11 +511,11 @@ pub fn probe_mcp_server(
     rendered: &str,
     workspace_root: &std::path::Path,
     secrets: Arc<dyn NamedSecrets>,
-) -> Result<McpProbe, crate::CliFailure> {
+) -> Result<McpProbe, crate::hosted::CliFailure> {
     let server = McpServerName::new(server.to_owned())
         .map_err(|_| format!("{server:?} is not a valid MCP server id"))?;
     let (spec, site) = placed_server_spec(&server, rendered, &secrets, None)?;
-    let allowlist = crate::frozen_tables::parse::<RenderedTables>(rendered)
+    let allowlist = crate::hosted::frozen_tables::parse::<RenderedTables>(rendered)
         .and_then(|mut tables| tables.mcp_servers.remove(server.as_str()))
         .and_then(|definition| definition.tools);
     let (listing, listed, resources) =
@@ -584,7 +587,7 @@ pub fn list_mcp_prompts(
     rendered: &str,
     workspace_root: &std::path::Path,
     secrets: Arc<dyn NamedSecrets>,
-) -> Result<Vec<McpPrompt>, crate::CliFailure> {
+) -> Result<Vec<McpPrompt>, crate::hosted::CliFailure> {
     let server = McpServerName::new(server.to_owned())
         .map_err(|_| format!("{server:?} is not a valid MCP server id"))?;
     let (spec, site) = placed_server_spec(&server, rendered, &secrets, None)?;
@@ -611,7 +614,7 @@ pub fn get_mcp_prompt(
     secrets: Arc<dyn NamedSecrets>,
     prompt: &str,
     arguments: &BTreeMap<String, String>,
-) -> Result<McpPromptExpansion, crate::CliFailure> {
+) -> Result<McpPromptExpansion, crate::hosted::CliFailure> {
     let server = McpServerName::new(server.to_owned())
         .map_err(|_| format!("{server:?} is not a valid MCP server id"))?;
     let (spec, site) = placed_server_spec(&server, rendered, &secrets, None)?;
@@ -629,8 +632,8 @@ fn on_probe_lease<T>(
     spec: McpServerSpec,
     site: &ServerSite,
     workspace_root: &std::path::Path,
-    work: impl AsyncFnOnce(&McpLease) -> Result<T, crate::CliFailure>,
-) -> Result<T, crate::CliFailure> {
+    work: impl AsyncFnOnce(&McpLease) -> Result<T, crate::hosted::CliFailure>,
+) -> Result<T, crate::hosted::CliFailure> {
     let environment = Arc::new(service_environment(workspace_root, site, None)?);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -661,7 +664,7 @@ pub fn mcp_login_status(
     server: &str,
     rendered: &str,
     secrets: &dyn NamedSecrets,
-) -> Result<Option<McpOAuthStatus>, crate::CliFailure> {
+) -> Result<Option<McpOAuthStatus>, crate::hosted::CliFailure> {
     let server = McpServerName::new(server.to_owned())
         .map_err(|_| format!("{server:?} is not a valid MCP server id"))?;
     let definition = rendered_server(&server, rendered)?;
@@ -677,7 +680,7 @@ pub fn mcp_login_status(
         .map_err(|error| format!("mcp server {server}: {error}"))?;
     McpServerSpec::http(server.clone(), endpoint)
         .oauth_status()
-        .map_err(|error| crate::CliFailure::new(format!("mcp server {server}: {error}")))
+        .map_err(|error| crate::hosted::CliFailure::new(format!("mcp server {server}: {error}")))
 }
 
 /// The definition `plakd mcp login` and `logout` run against: one table with
@@ -697,12 +700,12 @@ pub fn mcp_oauth_spec(
     server: &str,
     rendered: &str,
     secrets: Arc<dyn NamedSecrets>,
-) -> Result<McpServerSpec, crate::CliFailure> {
+) -> Result<McpServerSpec, crate::hosted::CliFailure> {
     let server = McpServerName::new(server.to_owned())
         .map_err(|_| format!("{server:?} is not a valid MCP server id"))?;
     let definition = rendered_server(&server, rendered)?;
     if definition.auth.as_deref() != Some("oauth") {
-        return Err(crate::CliFailure::new(format!(
+        return Err(crate::hosted::CliFailure::new(format!(
             "mcp server {server} does not use oauth; add auth = \"oauth\" to [mcp_servers.{server}]"
         )));
     }
@@ -735,7 +738,7 @@ fn service_environment(
     workspace_root: &std::path::Path,
     site: &ServerSite,
     product_home: Option<&std::path::Path>,
-) -> Result<ExecutionEnvironment, crate::CliFailure> {
+) -> Result<ExecutionEnvironment, crate::hosted::CliFailure> {
     let unavailable = "mcp server environment could not be prepared for this workspace";
     if let ServerSite::Runner(runner) = site {
         let run = plakous::model::RunId::try_from(uuid::Uuid::new_v4())
@@ -747,7 +750,7 @@ fn service_environment(
             ExecutionEnvironmentConfig::default(),
             Arc::clone(runner),
         )
-        .map_err(|_| crate::CliFailure::new(unavailable));
+        .map_err(|_| crate::hosted::CliFailure::new(unavailable));
     }
     let private = matches!(site, ServerSite::HostPrivate);
     let temporary = std::env::temp_dir();
@@ -760,7 +763,7 @@ fn service_environment(
         WorkspacePolicy::host(workspace_root, ".").map_err(|_| unavailable.to_owned())?;
     let run = plakous::model::RunId::try_from(uuid::Uuid::new_v4())
         .map_err(|_| unavailable.to_owned())?;
-    let options = crate::process_environment::options_on(
+    let options = crate::hosted::process_environment::options_on(
         workspace_root,
         &plakous::tools::LocalWorkspaceProbe,
     )
@@ -771,12 +774,14 @@ fn service_environment(
         ExecutionEnvironmentConfig::default(),
         options,
     )
-    .map_err(|_| crate::CliFailure::new(unavailable))?;
+    .map_err(|_| crate::hosted::CliFailure::new(unavailable))?;
     if private {
         Ok(environment.with_private_service_cwd(
             product_home
                 .ok_or_else(|| {
-                    crate::CliFailure::new("nonlocal host MCP requires explicit product home")
+                    crate::hosted::CliFailure::new(
+                        "nonlocal host MCP requires explicit product home",
+                    )
                 })?
                 .to_path_buf(),
         ))
@@ -828,7 +833,7 @@ pub(crate) fn server_spec(
     server: &McpServerName,
     rendered: &str,
     secrets: &Arc<dyn NamedSecrets>,
-) -> Result<McpServerSpec, crate::CliFailure> {
+) -> Result<McpServerSpec, crate::hosted::CliFailure> {
     placed_server_spec(server, rendered, secrets, None).map(|(spec, _)| spec)
 }
 
@@ -843,7 +848,7 @@ pub(crate) fn placed_server_spec(
     rendered: &str,
     secrets: &Arc<dyn NamedSecrets>,
     runner: Option<Arc<RunnerBackend>>,
-) -> Result<(McpServerSpec, ServerSite), crate::CliFailure> {
+) -> Result<(McpServerSpec, ServerSite), crate::hosted::CliFailure> {
     let invalid = || invalid_definition(server);
     let definition = rendered_server(server, rendered)?;
     let site = ServerSite::of(definition.placement, runner);
@@ -913,7 +918,7 @@ pub(crate) fn placed_server_spec(
                 .map_err(|error| format!("mcp server {server}: {error}"))?
                 && let Some(reason) = login_refusal(&status)
             {
-                return Err(crate::CliFailure::new(format!(
+                return Err(crate::hosted::CliFailure::new(format!(
                     "mcp server {server} {reason}; authenticate this server"
                 ))
                 .with_advice(
@@ -938,8 +943,8 @@ pub(crate) fn placed_server_spec(
     Ok((spec, site))
 }
 
-fn invalid_definition(server: &McpServerName) -> crate::CliFailure {
-    crate::CliFailure::new(format!(
+fn invalid_definition(server: &McpServerName) -> crate::hosted::CliFailure {
+    crate::hosted::CliFailure::new(format!(
         "mcp server {server} has an invalid frozen definition"
     ))
 }
@@ -949,8 +954,8 @@ fn invalid_definition(server: &McpServerName) -> crate::CliFailure {
 fn rendered_server(
     server: &McpServerName,
     rendered: &str,
-) -> Result<RenderedServer, crate::CliFailure> {
-    let mut tables = crate::frozen_tables::parse::<RenderedTables>(rendered)
+) -> Result<RenderedServer, crate::hosted::CliFailure> {
+    let mut tables = crate::hosted::frozen_tables::parse::<RenderedTables>(rendered)
         .ok_or_else(|| invalid_definition(server))?;
     tables
         .mcp_servers
@@ -967,7 +972,7 @@ fn oauth_settings(
     definition: &RenderedServer,
     secrets: &dyn NamedSecrets,
     client_secret: Option<McpOAuthSecretResolver>,
-) -> Result<Option<McpOAuthSettings>, crate::CliFailure> {
+) -> Result<Option<McpOAuthSettings>, crate::hosted::CliFailure> {
     match definition.auth.as_deref() {
         None => return Ok(None),
         Some("oauth") => {}
@@ -999,7 +1004,7 @@ fn http_spec(
     server: &McpServerName,
     definition: &RenderedServer,
     secrets: &Arc<dyn NamedSecrets>,
-) -> Result<McpServerSpec, Option<crate::CliFailure>> {
+) -> Result<McpServerSpec, Option<crate::hosted::CliFailure>> {
     let url = definition.url.as_deref().ok_or(None)?;
     let refused =
         |error: McpError| Some(mcp_failure(error).with_context(format!("mcp server {server}")));
@@ -1012,7 +1017,7 @@ fn http_spec(
                 HeaderValue::try_from(value.as_str()).map_err(|_| None)?,
             ))
         })
-        .collect::<Result<Vec<_>, Option<crate::CliFailure>>>()?;
+        .collect::<Result<Vec<_>, Option<crate::hosted::CliFailure>>>()?;
     let mut slots = Vec::new();
     if let Some(secret) = &definition.bearer_secret {
         slots.push((McpHttpSecret::Bearer, secret.clone()));
@@ -1120,14 +1125,14 @@ fn read_secret(
     secret: &str,
     secrets: &Arc<dyn NamedSecrets>,
     shelf: Shelf,
-) -> Result<NamedSecretValue, crate::CliFailure> {
+) -> Result<NamedSecretValue, crate::hosted::CliFailure> {
     let read = match shelf {
         Shelf::Named => secrets.read(secret),
         Shelf::Runner => secrets.read_runner(secret),
     };
     match read {
         Ok(Some(value)) => Ok(value),
-        Ok(None) if shelf == Shelf::Runner => Err(crate::CliFailure::new(format!(
+        Ok(None) if shelf == Shelf::Runner => Err(crate::hosted::CliFailure::new(format!(
             "mcp server {server}: runner secret {secret:?} is not set; supply the runner secret"
         ))
         .with_advice(
@@ -1136,7 +1141,7 @@ fn read_secret(
                 name: secret.to_owned(),
             },
         )),
-        Ok(None) => Err(crate::CliFailure::new(format!(
+        Ok(None) => Err(crate::hosted::CliFailure::new(format!(
             "mcp server {server}: secret {secret:?} is not set; supply the named secret"
         ))
         .with_advice(
@@ -1145,7 +1150,7 @@ fn read_secret(
                 name: secret.to_owned(),
             },
         )),
-        Err(reason) => Err(crate::CliFailure::new(format!(
+        Err(reason) => Err(crate::hosted::CliFailure::new(format!(
             "mcp server {server}: {reason}"
         ))),
     }
@@ -1156,7 +1161,7 @@ fn require_secret(
     secret: &str,
     secrets: &Arc<dyn NamedSecrets>,
     shelf: Shelf,
-) -> Result<(), crate::CliFailure> {
+) -> Result<(), crate::hosted::CliFailure> {
     read_secret(server, secret, secrets, shelf).map(drop)
 }
 
@@ -1175,7 +1180,7 @@ fn secret_resolver(
                 read_secret(&server, secret, &secrets, shelf)
                     .and_then(|value| {
                         value.into_environment().map_err(|reason| {
-                            crate::CliFailure::new(format!(
+                            crate::hosted::CliFailure::new(format!(
                                 "mcp server {server}: secret {secret:?}: {reason}"
                             ))
                         })

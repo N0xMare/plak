@@ -117,8 +117,8 @@ impl Layout {
         if kind != LocalWorkingCopy::NAME.as_bytes() {
             return Err("only the local JJ working-copy backend is supported".into());
         }
-        let minted = crate::git_redirect_fence::is_minted_jj_copy(path)
-            || crate::git_redirect_fence::is_minted_jj_copy(&root);
+        let minted = crate::workspace::git_redirect_fence::is_minted_jj_copy(path)
+            || crate::workspace::git_redirect_fence::is_minted_jj_copy(&root);
         let (repo_path, pointer) = if repo.symlink_metadata()?.is_file() {
             let pointer = read_small(&repo, 4096)?;
             let link = jj_lib::file_util::path_from_bytes(&pointer.1)?;
@@ -562,13 +562,13 @@ impl JjRepoHandle<'_> {
     }
 
     pub(super) fn verify_name(&self, ws: &Workspace) -> Result<()> {
-        if crate::git_redirect_fence::is_minted_jj_copy(ws.workspace_root()) {
+        if crate::workspace::git_redirect_fence::is_minted_jj_copy(ws.workspace_root()) {
             let id = ws
                 .workspace_root()
                 .file_name()
                 .and_then(|name| name.to_str())
                 .ok_or("invalid JJ copy name")?;
-            if crate::occupancy_vcs::branch_of_copy_dir(id).is_none() {
+            if crate::workspace::occupancy_vcs::branch_of_copy_dir(id).is_none() {
                 return Err("invalid JJ copy identity".into());
             }
             if ws.workspace_name().as_str() != format!("plak-{id}") {

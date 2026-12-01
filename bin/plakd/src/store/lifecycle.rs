@@ -3,7 +3,7 @@
 use rusqlite::OptionalExtension as _;
 
 use crate::commands::session::lifecycle::{LifecycleError, LifecycleRefusal};
-use plakous_hosted::error::CliFailure;
+use crate::hosted::error::CliFailure;
 
 use super::ProductStore;
 
@@ -188,13 +188,13 @@ fn refuse_pending_work(
     let intents = super::views::intents_of(connection, verified, id).map_err(CliFailure::new)?;
     let views = super::views::views_of(connection, id)
         .map_err(CliFailure::new)?
-        .unwrap_or_else(plakous_hosted::sessions::projector::SessionViews::empty);
-    let commands = plakous_hosted::sessions::QueueCommands::from_join(&intents, Some(&views));
+        .unwrap_or_else(crate::hosted::sessions::projector::SessionViews::empty);
+    let commands = crate::hosted::sessions::QueueCommands::from_join(&intents, Some(&views));
     let queued = super::load_queue(connection, id)
         .map_err(CliFailure::new)?
         .iter()
         .any(|item| !commands.is_consumed(item));
-    let standing = plakous_hosted::runtime::root_standing_from_intents(&intents, &views);
+    let standing = crate::hosted::runtime::root_standing_from_intents(&intents, &views);
     if standing.is_continuing() || queued || commands.has_pending() {
         return Err(LifecycleError::Refused(LifecycleRefusal::Busy {
             turn: true,
@@ -217,7 +217,7 @@ mod tests {
 
     #[test]
     fn admission_validates_identity_without_reading_collection_payloads() {
-        use plakous_hosted::sessions::{NoticeScope, QueueItem, TranscriptRow};
+        use crate::hosted::sessions::{NoticeScope, QueueItem, TranscriptRow};
 
         let (_home, paths) = PlakPaths::isolated_test_home();
         let mut store = ProductStore::open(&paths).unwrap();
@@ -266,7 +266,7 @@ mod tests {
 
     #[test]
     fn lifecycle_metadata_transaction_refuses_pending_work() {
-        use plakous_hosted::sessions::projector::{
+        use crate::hosted::sessions::projector::{
             RootInterrupt, RootInterruptCause, RootLossIntent, RootStopAnchor,
         };
         for queued in [false, true] {
@@ -276,7 +276,7 @@ mod tests {
             if queued {
                 record
                     .pending_queue
-                    .push(plakous_hosted::sessions::QueueItem::new("queued"));
+                    .push(crate::hosted::sessions::QueueItem::new("queued"));
             }
             store.commit(&mut record).unwrap();
             if !queued {

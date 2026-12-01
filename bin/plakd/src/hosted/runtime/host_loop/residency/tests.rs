@@ -8,13 +8,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::super::{HostStep, RootActor, RootLoop, RootPrompt, RootRecovery, RootRole, Sender};
-use crate::agent_tree_protocol::SpawnAgentRequest;
-use crate::host_service::AttachmentCount;
-use crate::node::{Next, Role as _};
-use crate::runtime::recover_tests::{script, scripted_host_with};
-use crate::runtime::test_kit::{BlockOn as _, TestExtension, install_idle_topology_hub};
-use crate::runtime::{HostConfig, IdleRelease};
-use crate::session_store::{MemoryStore, SessionRecordStore as _};
+use crate::hosted::agent_tree_protocol::SpawnAgentRequest;
+use crate::hosted::host_service::AttachmentCount;
+use crate::hosted::node::{Next, Role as _};
+use crate::hosted::runtime::recover_tests::{script, scripted_host_with};
+use crate::hosted::runtime::test_kit::{BlockOn as _, TestExtension, install_idle_topology_hub};
+use crate::hosted::runtime::{HostConfig, IdleRelease};
+use crate::hosted::session_store::{MemoryStore, SessionRecordStore as _};
 
 /// Opens a scripted session whose host releases it the moment nothing
 /// keeps it resident, after `prepare`, and hands its actor to `check`.
@@ -33,15 +33,16 @@ fn with_actor(
         attachments: attachments.clone(),
     });
     prepare(&mut config);
-    let (_controls, actions) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (sent, _observed) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (_controls, actions) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (sent, _observed) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut host = RootActor::open_blocking(config, &actions, Sender::over(sent), None).unwrap();
     check(&mut host, &attachments);
 }
 
 fn observed_tick(
     host: &mut RootActor<'_, TestExtension>,
-) -> Next<RootPrompt, crate::CliResult<()>> {
+) -> Next<RootPrompt, crate::hosted::CliResult<()>> {
     host.role.last_tree_observed_at = Instant::now()
         .checked_sub(super::super::TREE_OBSERVE_INTERVAL)
         .unwrap();
@@ -105,9 +106,9 @@ fn an_observed_empty_wake_does_not_bypass_work_or_a_racing_hold() {
                 .config
                 .session
                 .pending_queue
-                .push(crate::sessions::QueueItem::new("keeps its place"));
+                .push(crate::hosted::sessions::QueueItem::new("keeps its place"));
             host.role.config.session.queue_drain_state =
-                crate::sessions::QueueDrainState::RestoredPaused;
+                crate::hosted::sessions::QueueDrainState::RestoredPaused;
             assert!(matches!(observed_tick(host), Next::Again));
             assert!(!attachments.releasing());
             assert_eq!(host.role.config.session.pending_queue.len(), 1);
@@ -129,8 +130,8 @@ fn an_observed_empty_wake_does_not_bypass_work_or_a_racing_hold() {
 
 #[test]
 fn idle_observation_windows_do_not_read_a_resident_session() {
-    use crate::sessions::projector::{Lane, RowKey, SessionViews, ViewWrites};
-    use crate::sessions::{NoticeScope, SessionRecord, TranscriptRow};
+    use crate::hosted::sessions::projector::{Lane, RowKey, SessionViews, ViewWrites};
+    use crate::hosted::sessions::{NoticeScope, SessionRecord, TranscriptRow};
 
     let store = Arc::new(MemoryStore::new());
     with_actor(
@@ -240,8 +241,9 @@ fn a_paused_queued_item_keeps_the_session() {
             config
                 .session
                 .pending_queue
-                .push(crate::sessions::QueueItem::new("still queued"));
-            config.session.queue_drain_state = crate::sessions::QueueDrainState::RestoredPaused;
+                .push(crate::hosted::sessions::QueueItem::new("still queued"));
+            config.session.queue_drain_state =
+                crate::hosted::sessions::QueueDrainState::RestoredPaused;
         },
         |host, attachments| {
             held_then_released(host, attachments, |host| {
@@ -253,8 +255,8 @@ fn a_paused_queued_item_keeps_the_session() {
 
 #[test]
 fn an_unsettled_queue_command_keeps_the_session() {
-    use crate::sessions::projector::{ProductIntents, Submission, SubmissionKind};
-    use crate::sessions::{QueueCommands, QueueItem};
+    use crate::hosted::sessions::projector::{ProductIntents, Submission, SubmissionKind};
+    use crate::hosted::sessions::{QueueCommands, QueueItem};
 
     with_actor(
         |_| {},
@@ -313,7 +315,7 @@ fn a_queued_item_about_to_start_keeps_the_session() {
     with_actor(
         |_| {},
         |host, attachments| {
-            host.role.pending_start = Some(crate::sessions::QueueItem::new("next up"));
+            host.role.pending_start = Some(crate::hosted::sessions::QueueItem::new("next up"));
             held_then_released(host, attachments, |host| {
                 host.role.pending_start = None;
             });
@@ -329,9 +331,9 @@ fn a_deferred_action_keeps_the_session() {
         |_| {},
         |host, attachments| {
             let (sender, receiver) =
-                crate::surface_protocol::user_action_channel::<TestExtension>();
+                crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
             sender
-                .send(crate::surface_protocol::UserAction::Prompt(
+                .send(crate::hosted::surface_protocol::UserAction::Prompt(
                     "deferred".into(),
                 ))
                 .unwrap();
@@ -355,9 +357,9 @@ fn a_pending_transient_resume_keeps_the_session() {
     with_actor(
         |_| {},
         |host, attachments| {
-            let plan = crate::driver::transient::plan(
-                crate::driver::transient::ResumeGate::Delay(Duration::from_secs(3600)),
-                crate::driver::transient::ResumeOwner::Root {
+            let plan = crate::hosted::driver::transient::plan(
+                crate::hosted::driver::transient::ResumeGate::Delay(Duration::from_secs(3600)),
+                crate::hosted::driver::transient::ResumeOwner::Root {
                     failed_turn: plakous::model::TurnId::try_from(uuid::Uuid::from_u128(1))
                         .unwrap(),
                 },
@@ -479,7 +481,7 @@ fn a_live_child_keeps_the_tree_resident_until_it_retires() {
 /// A live child that retires at once when asked.
 struct QuietChild;
 
-impl crate::topology_runtime::LiveChildHandle for QuietChild {
+impl crate::hosted::topology_runtime::LiveChildHandle for QuietChild {
     fn agent(&self) -> Option<plakous::agent::Agent> {
         None
     }
@@ -501,7 +503,7 @@ impl crate::topology_runtime::LiveChildHandle for QuietChild {
     }
     fn restart(
         &mut self,
-        _: crate::agent_tree_tools::TreeDriver,
+        _: crate::hosted::agent_tree_tools::TreeDriver,
         _: plakous::agent::CommandId,
         _: String,
         _delivery: Option<tokio::sync::OwnedRwLockWriteGuard<()>>,
@@ -512,19 +514,21 @@ impl crate::topology_runtime::LiveChildHandle for QuietChild {
     }
     fn release(
         self: Box<Self>,
-        driver: crate::agent_tree_tools::TreeDriver,
-    ) -> std::pin::Pin<Box<dyn Future<Output = crate::topology_runtime::LiveRelease> + Send>> {
+        driver: crate::hosted::agent_tree_tools::TreeDriver,
+    ) -> std::pin::Pin<Box<dyn Future<Output = crate::hosted::topology_runtime::LiveRelease> + Send>>
+    {
         self.cancel_and_release(driver, None)
     }
     fn cancel_and_release(
         self: Box<Self>,
-        _driver: crate::agent_tree_tools::TreeDriver,
+        _driver: crate::hosted::agent_tree_tools::TreeDriver,
         dispatched: Option<tokio::sync::oneshot::Sender<()>>,
-    ) -> std::pin::Pin<Box<dyn Future<Output = crate::topology_runtime::LiveRelease> + Send>> {
+    ) -> std::pin::Pin<Box<dyn Future<Output = crate::hosted::topology_runtime::LiveRelease> + Send>>
+    {
         if let Some(dispatched) = dispatched {
             let _ = dispatched.send(());
         }
-        Box::pin(async { crate::topology_runtime::LiveRelease::default() })
+        Box::pin(async { crate::hosted::topology_runtime::LiveRelease::default() })
     }
 }
 
@@ -536,11 +540,11 @@ fn a_stop_drops_a_resume_a_continuation_and_a_pending_start() {
         |_| {},
         |host, _| {
             host.role.config.continuation = Some("carry on".into());
-            host.role.pending_start = Some(crate::sessions::QueueItem::new("next up"));
+            host.role.pending_start = Some(crate::hosted::sessions::QueueItem::new("next up"));
             host.block(async |host| {
-                let plan = crate::driver::transient::plan(
-                    crate::driver::transient::ResumeGate::Delay(Duration::from_secs(3600)),
-                    crate::driver::transient::ResumeOwner::Root {
+                let plan = crate::hosted::driver::transient::plan(
+                    crate::hosted::driver::transient::ResumeGate::Delay(Duration::from_secs(3600)),
+                    crate::hosted::driver::transient::ResumeOwner::Root {
                         failed_turn: plakous::model::TurnId::try_from(uuid::Uuid::from_u128(1))
                             .unwrap(),
                     },
@@ -558,7 +562,7 @@ fn a_stop_drops_a_resume_a_continuation_and_a_pending_start() {
                 ));
             });
             let (sender, _receiver) =
-                crate::surface_protocol::user_action_channel::<TestExtension>();
+                crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
             let ticket = sender.request_stop().unwrap();
             host.block(async |host| host.stop_session(ticket, None).await);
             assert!(host.role.pending_resume.is_none(), "the resume would retry");
@@ -578,17 +582,18 @@ fn a_stop_pauses_a_queued_item() {
             config
                 .session
                 .pending_queue
-                .push(crate::sessions::QueueItem::new("must not run"));
-            config.session.queue_drain_state = crate::sessions::QueueDrainState::LiveAutoDrain;
+                .push(crate::hosted::sessions::QueueItem::new("must not run"));
+            config.session.queue_drain_state =
+                crate::hosted::sessions::QueueDrainState::LiveAutoDrain;
         },
         |host, _| {
             let (sender, _receiver) =
-                crate::surface_protocol::user_action_channel::<TestExtension>();
+                crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
             let ticket = sender.request_stop().unwrap();
             host.block(async |host| host.stop_session(ticket, None).await);
             assert_eq!(
                 host.role.config.session.queue_drain_state,
-                crate::sessions::QueueDrainState::RestoredPaused,
+                crate::hosted::sessions::QueueDrainState::RestoredPaused,
                 "the queued item would still drain"
             );
             assert_eq!(host.role.config.session.pending_queue.len(), 1);
@@ -605,7 +610,7 @@ fn a_stop_taken_by_a_running_turn_keeps_the_session() {
         |_| {},
         |host, attachments| {
             let (sender, _receiver) =
-                crate::surface_protocol::user_action_channel::<TestExtension>();
+                crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
             let ticket = sender.request_stop().unwrap();
             host.role
                 .interrupt_state
@@ -624,7 +629,7 @@ fn a_stop_taken_by_a_running_turn_keeps_the_session() {
 /// The answer is still stopped.
 #[test]
 fn a_slow_child_retirement_does_not_fail_a_recorded_stop() {
-    let _guard = crate::runtime::test_seams::Guard;
+    let _guard = crate::hosted::runtime::test_seams::Guard;
     let root = tempfile::tempdir().unwrap();
     let (mut config, _) = scripted_host_with(
         root.path(),
@@ -635,12 +640,12 @@ fn a_slow_child_retirement_does_not_fail_a_recorded_stop() {
         after: Duration::ZERO,
         attachments: attachments.clone(),
     });
-    let (sender, actions) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (sent, _observed) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (sender, actions) = crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (sent, _observed) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut host = RootActor::open_blocking(config, &actions, Sender::over(sent), None).unwrap();
     let id = host.role.config.session.id.clone();
     let _runtime = install_idle_topology_hub(&id, &host.role.config.cwd);
-    crate::runtime::test_seams::force_retirement_timeout(&id);
+    crate::hosted::runtime::test_seams::force_retirement_timeout(&id);
     let ticket = sender.request_stop().unwrap();
     host.block(async |host| host.stop_session(ticket, None).await);
     assert_eq!(sender.stop_settled(ticket), Some(Ok(())));
@@ -650,8 +655,10 @@ fn a_slow_child_retirement_does_not_fail_a_recorded_stop() {
 /// the held one has no continuation left.
 #[test]
 fn a_stop_interrupts_a_running_child_and_a_held_child() {
-    use crate::agent_tree::{AgentCommand, AgentCommandKind, InterruptCause, interrupt_cause};
-    use crate::agent_tree_protocol::{NodeStatus, SpawnAgentRequest};
+    use crate::hosted::agent_tree::{
+        AgentCommand, AgentCommandKind, InterruptCause, interrupt_cause,
+    };
+    use crate::hosted::agent_tree_protocol::{NodeStatus, SpawnAgentRequest};
     with_actor(
         |_| {},
         |host, _| {
@@ -660,7 +667,7 @@ fn a_stop_interrupts_a_running_child_and_a_held_child() {
             let (running, held) = host.block(async |_host| {
                 runtime
                     .mutate_then_emit(false, |tree| {
-                        let spawn = |tree: &mut crate::agent_tree::ProductAgentTree| {
+                        let spawn = |tree: &mut crate::hosted::agent_tree::ProductAgentTree| {
                             tree.spawn_agent("root", &SpawnAgentRequest::test_review(), None)
                                 .unwrap()
                                 .agent_id
@@ -696,7 +703,7 @@ fn a_stop_interrupts_a_running_child_and_a_held_child() {
                     .unwrap()
             });
             let (sender, _receiver) =
-                crate::surface_protocol::user_action_channel::<TestExtension>();
+                crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
             let ticket = sender.request_stop().unwrap();
             host.block(async |host| host.stop_session(ticket, None).await);
             runtime
@@ -726,7 +733,7 @@ fn a_stopped_session_is_released_when_idle() {
         |_| {},
         |host, attachments| {
             let (sender, receiver) =
-                crate::surface_protocol::user_action_channel::<TestExtension>();
+                crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
             let ticket = sender.request_stop().unwrap();
             drop(receiver);
             host.block(async |host| host.stop_session(ticket, None).await);

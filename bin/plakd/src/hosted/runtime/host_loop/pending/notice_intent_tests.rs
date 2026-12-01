@@ -7,11 +7,11 @@ use std::sync::Arc;
 
 use super::AUTO_CONTINUE_PAUSE_TEXT;
 use super::tests::{pause_rows, reopen, snapshots, spawn_child, with_configured_tree};
-use crate::runtime::host_loop::RootActor;
-use crate::runtime::test_kit::TestExtension;
-use crate::session_store::{MemoryStore, SessionRecordStore as _};
-use crate::sessions::TranscriptRow;
-use crate::surface_protocol::UserAction;
+use crate::hosted::runtime::host_loop::RootActor;
+use crate::hosted::runtime::test_kit::TestExtension;
+use crate::hosted::session_store::{MemoryStore, SessionRecordStore as _};
+use crate::hosted::sessions::TranscriptRow;
+use crate::hosted::surface_protocol::UserAction;
 
 fn notice_texts(store: &MemoryStore, id: &str) -> Vec<String> {
     store
@@ -50,8 +50,8 @@ fn pause_lines_and_milestones_are_notice_intents_that_survive_a_rebuild() {
         |host, runtime, actions, observed| {
             let id = host.role.config.session.id.clone();
             let observe_tree = |host: &mut RootActor<'_, TestExtension>| {
-                crate::runtime::tree::emit_tree_snapshot_if_revision_advanced(
-                    &crate::runtime::HostRows::new(
+                crate::hosted::runtime::tree::emit_tree_snapshot_if_revision_advanced(
+                    &crate::hosted::runtime::HostRows::new(
                         &host.role.config.state_roots,
                         host.role.config.store.as_ref(),
                     ),
@@ -70,7 +70,7 @@ fn pause_lines_and_milestones_are_notice_intents_that_survive_a_rebuild() {
             assert!(matches!(
                 host.block(async |host| host.next_prompt(None).await)
                     .unwrap(),
-                crate::runtime::host_loop::HostStep::Continue
+                crate::hosted::runtime::host_loop::HostStep::Continue
             ));
             host.publish_pending_continuation();
             let _ = snapshots(observed);
@@ -114,12 +114,13 @@ fn pause_lines_and_milestones_are_notice_intents_that_survive_a_rebuild() {
             store.delete_views(&id);
             reopen(host, |restored| {
                 let sessions = restored.role.config.state_roots.runtime_sessions().unwrap();
-                let records: Arc<dyn crate::session_store::SessionRecordStore> = store.clone();
+                let records: Arc<dyn crate::hosted::session_store::SessionRecordStore> =
+                    store.clone();
                 let locator = restored.role.config.session.plakous_locator.unwrap();
                 restored
                     .role
                     .executor
-                    .block_on(crate::runtime::projection::project_to_tail(
+                    .block_on(crate::hosted::runtime::projection::project_to_tail(
                         &sessions, &records, &id, locator,
                     ))
                     .unwrap()

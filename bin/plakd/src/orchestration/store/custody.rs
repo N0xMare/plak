@@ -4,7 +4,7 @@
 //! claims it. The transitions are the tree's ([`CustodyRecord`]); this only
 //! stores them.
 
-use plakous_recursive_subagents::tree::{
+use crate::orchestration::tree::{
     CustodyClaim, CustodyError, CustodyHolding, CustodyHost, CustodyRecord, CustodyTake,
     HolderGone, HostInstance, TreeCustody, TreeStoreError,
 };
@@ -12,8 +12,8 @@ use std::collections::BTreeSet;
 
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
 
-use crate::store::{SqliteTreeStore, sqlite_unavailable, sqlite_write_error};
-use crate::{from_i64, to_i64};
+use crate::orchestration::store::store::{SqliteTreeStore, sqlite_unavailable, sqlite_write_error};
+use crate::orchestration::store::{from_i64, to_i64};
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -105,7 +105,7 @@ pub(crate) fn prove_in(
     tree_id: &str,
     claim: &CustodyClaim,
 ) -> Result<(), TreeStoreError> {
-    plakous_recursive_subagents::tree::prove_write(read(tx, tree_id)?.as_ref(), tree_id, claim)
+    crate::orchestration::tree::prove_write(read(tx, tree_id)?.as_ref(), tree_id, claim)
 }
 
 /// Removes `tree_id`'s custody record with its deleted rows.
@@ -150,7 +150,10 @@ impl SqliteTreeStore {
             Ok::<_, CustodyError>((answer, changed))
         })?;
         if changed {
-            self.notify_commit(tree_id, crate::store::TreeChange::Custody);
+            self.notify_commit(
+                tree_id,
+                crate::orchestration::store::store::TreeChange::Custody,
+            );
         }
         Ok(answer)
     }

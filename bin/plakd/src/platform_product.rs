@@ -10,10 +10,10 @@ pub(crate) struct ProductPlatformCredentials {
     paths: PlakPaths,
     custody: crate::gateway::HostCustody,
 }
-impl plakous_hosted::platform::PlatformCredentials for ProductPlatformCredentials {
+impl crate::hosted::platform::PlatformCredentials for ProductPlatformCredentials {
     fn configured_chat<'a>(
         &'a self,
-        account: &'a plakous_hosted::account::AccountRef,
+        account: &'a crate::hosted::account::AccountRef,
         model: &'a str,
         tools: Vec<plakous::model::ConfiguredTool>,
     ) -> std::pin::Pin<
@@ -26,7 +26,7 @@ impl plakous_hosted::platform::PlatformCredentials for ProductPlatformCredential
         Box::pin(async move {
             if account.as_str() != crate::openai_compat_product::ACCOUNT {
                 return Err(
-                    plakous_hosted::capabilities::AccountAdmissionError::AccountTargetMismatch {
+                    crate::hosted::capabilities::AccountAdmissionError::AccountTargetMismatch {
                         account: account.to_string(),
                     }
                     .into(),
@@ -44,19 +44,19 @@ impl ProductPlatformCredentials {
             custody,
         })
     }
-    fn key(&self, account: &plakous_hosted::account::AccountRef) -> Result<String, String> {
+    fn key(&self, account: &crate::hosted::account::AccountRef) -> Result<String, String> {
         crate::home::secrets::resolve_api_key(&self.paths, account.as_str())?
             .ok_or_else(|| format!("{account} API key is unavailable"))
     }
 
     fn require_account(
         &self,
-        account: &plakous_hosted::account::AccountRef,
-        vertical: plakous_hosted::account::Vertical,
-    ) -> plakous_hosted::CliResult<()> {
+        account: &crate::hosted::account::AccountRef,
+        vertical: crate::hosted::account::Vertical,
+    ) -> crate::hosted::CliResult<()> {
         if account.vertical() != vertical {
             return Err(
-                plakous_hosted::capabilities::AccountAdmissionError::AccountTargetMismatch {
+                crate::hosted::capabilities::AccountAdmissionError::AccountTargetMismatch {
                     account: account.to_string(),
                 }
                 .into(),

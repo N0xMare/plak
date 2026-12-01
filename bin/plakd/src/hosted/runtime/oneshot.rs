@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
-use crate::error::{CliFailure, CliFailureKind, CliResult};
-use crate::surface_protocol::{
+use crate::hosted::error::{CliFailure, CliFailureKind, CliResult};
+use crate::hosted::surface_protocol::{
     UserAction, UserActionSender, host_event_channel, user_action_channel,
 };
 

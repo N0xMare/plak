@@ -1,4 +1,4 @@
-use crate::{CliFailure, CliResult};
+use crate::hosted::{CliFailure, CliResult};
 use plakous::agent::{AgentBuilder, AgentError};
 pub(crate) use plakous::agent::{
     LocalCompositionAttachment as Attachment, attach_local_composition,
@@ -6,11 +6,11 @@ pub(crate) use plakous::agent::{
 use plakous::model::CompiledProviderConfiguration;
 use plakous::tools::CodingPresentation;
 use std::path::Path;
-pub(in crate::agent) const PLAK_PRODUCT_EXTENSION_ISSUER_V1: &[u8] =
+pub(in crate::hosted::agent) const PLAK_PRODUCT_EXTENSION_ISSUER_V1: &[u8] =
     b"plak.product-extension.issuer.v1";
-pub(in crate::agent) const PRODUCT_JAVASCRIPT_DIRECT_CANDIDATE_V1: &[u8] =
+pub(in crate::hosted::agent) const PRODUCT_JAVASCRIPT_DIRECT_CANDIDATE_V1: &[u8] =
     b"plak.candidate.product-javascript.direct.v1";
-pub(in crate::agent) const PYTHON_DIRECT_VERTICAL_CANDIDATE_V1: &[u8] =
+pub(in crate::hosted::agent) const PYTHON_DIRECT_VERTICAL_CANDIDATE_V1: &[u8] =
     b"plak.candidate.product-python.wire-compatible-direct.v1";
 
 pub(crate) fn attach_codex_minimal(

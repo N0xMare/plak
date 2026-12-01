@@ -176,7 +176,7 @@ async fn feed_facts(sessions: &AgentSessions, session: plakous::model::SessionId
 #[tokio::test]
 async fn a_line_carry_hands_the_running_job_to_the_next_head_and_its_exit_lands_once() {
     let fixture = Fixture::new();
-    let registry = Arc::new(crate::jobs::JobRegistry::default());
+    let registry = Arc::new(crate::hosted::jobs::JobRegistry::default());
     let source = fixture
         .create(
             "line-carry:source",
@@ -241,7 +241,7 @@ async fn a_line_carry_hands_the_running_job_to_the_next_head_and_its_exit_lands_
     let target_locator = target.release().await.unwrap();
     let fresh = fixture
         .binding()
-        .with_job_host(Arc::new(crate::jobs::JobRegistry::default()));
+        .with_job_host(Arc::new(crate::hosted::jobs::JobRegistry::default()));
     let OpenSessionOutcome::Opened { session, .. } = fixture
         .sessions
         .open(OpenSessionRequest::new(
@@ -267,7 +267,7 @@ async fn a_line_carry_hands_the_running_job_to_the_next_head_and_its_exit_lands_
 #[tokio::test]
 async fn a_lease_only_holder_records_terminals_and_the_head_folds_them_once() {
     let fixture = Fixture::new();
-    let registry = Arc::new(crate::jobs::JobRegistry::default());
+    let registry = Arc::new(crate::hosted::jobs::JobRegistry::default());
     let session = fixture
         .create(
             "line-terminals:create",
@@ -298,11 +298,11 @@ async fn a_lease_only_holder_records_terminals_and_the_head_folds_them_once() {
         .unwrap_err();
     assert_eq!(busy.kind(), AgentSessionsErrorKind::Ownership);
     // An open refused for the held lease is marked so, and no other is.
-    assert!(crate::agent::CodingSessionOpenFailure::from(busy).lease_held);
+    assert!(crate::hosted::agent::CodingSessionOpenFailure::from(busy).lease_held);
     let invalid = "not a locator"
         .parse::<plakous::sessions::SessionLocator>()
         .unwrap_err();
-    assert!(!crate::agent::CodingSessionOpenFailure::from(invalid).lease_held);
+    assert!(!crate::hosted::agent::CodingSessionOpenFailure::from(invalid).lease_held);
     registry.stop_all(Duration::from_millis(250)).await.unwrap();
     let views = registry.views();
     assert_eq!(held.record_job_terminals(&views).await.unwrap(), [number]);
@@ -318,7 +318,7 @@ async fn a_lease_only_holder_records_terminals_and_the_head_folds_them_once() {
             locator,
             fixture
                 .binding()
-                .with_job_host(Arc::new(crate::jobs::JobRegistry::default())),
+                .with_job_host(Arc::new(crate::hosted::jobs::JobRegistry::default())),
         ))
         .await
         .unwrap()
@@ -384,7 +384,7 @@ async fn a_rebind_with_running_jobs_and_no_job_host_is_refused() {
 #[tokio::test]
 async fn a_carry_is_refused_while_the_head_is_held_or_mid_turn() {
     let fixture = Fixture::new();
-    let registry = Arc::new(crate::jobs::JobRegistry::default());
+    let registry = Arc::new(crate::hosted::jobs::JobRegistry::default());
     let session = fixture
         .create(
             "carry-fence:create",
@@ -488,7 +488,7 @@ async fn a_carry_is_refused_while_the_head_is_held_or_mid_turn() {
 #[tokio::test]
 async fn a_head_advancing_rebind_hands_a_running_job_to_the_next_head() {
     let fixture = Fixture::new();
-    let registry = Arc::new(crate::jobs::JobRegistry::default());
+    let registry = Arc::new(crate::hosted::jobs::JobRegistry::default());
     let source = fixture
         .create(
             "line-rebind:source",
@@ -547,7 +547,7 @@ async fn a_head_advancing_rebind_hands_a_running_job_to_the_next_head() {
             released,
             fixture
                 .rebound_binding()
-                .with_job_host(Arc::new(crate::jobs::JobRegistry::default())),
+                .with_job_host(Arc::new(crate::hosted::jobs::JobRegistry::default())),
         ))
         .await
         .unwrap()
@@ -579,7 +579,7 @@ async fn a_head_advancing_rebind_hands_a_running_job_to_the_next_head() {
 #[tokio::test]
 async fn a_new_line_rebind_keeps_pending_exit_notices() {
     let fixture = Fixture::new();
-    let registry = Arc::new(crate::jobs::JobRegistry::default());
+    let registry = Arc::new(crate::hosted::jobs::JobRegistry::default());
     let source = fixture
         .create(
             "line-notice:source",
@@ -693,7 +693,7 @@ async fn a_transfer_release_without_a_job_host_stops_and_records_its_jobs() {
 #[tokio::test]
 async fn a_carry_of_running_jobs_without_a_job_host_is_refused_and_releases_the_head() {
     let fixture = Fixture::new();
-    let registry = Arc::new(crate::jobs::JobRegistry::default());
+    let registry = Arc::new(crate::hosted::jobs::JobRegistry::default());
     let source = fixture
         .create(
             "carry-jobs:create",
@@ -760,7 +760,7 @@ async fn a_same_operation_carry_retry_returns_the_committed_successor() {
 #[tokio::test]
 async fn a_working_head_answers_its_recorded_job_terminal_on_open() {
     let fixture = Fixture::new();
-    let registry = Arc::new(crate::jobs::JobRegistry::default());
+    let registry = Arc::new(crate::hosted::jobs::JobRegistry::default());
     let session = fixture
         .create(
             "working-terminal:create",
@@ -820,7 +820,7 @@ async fn a_working_head_answers_its_recorded_job_terminal_on_open() {
             working,
             fixture
                 .binding()
-                .with_job_host(Arc::new(crate::jobs::JobRegistry::default())),
+                .with_job_host(Arc::new(crate::hosted::jobs::JobRegistry::default())),
         ))
         .await
         .unwrap();

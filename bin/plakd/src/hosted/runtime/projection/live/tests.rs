@@ -1,14 +1,14 @@
 #![allow(clippy::unwrap_used, reason = "unit tests")]
 
 use super::*;
-use crate::runtime::fault_store::{FaultStore, StoreCall, StoreFaults};
-use crate::session_store::MemoryStore;
+use crate::hosted::runtime::fault_store::{FaultStore, StoreCall, StoreFaults};
+use crate::hosted::session_store::MemoryStore;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[tokio::test]
 async fn housekeeping_applies_the_home_retention_age_to_a_reopened_tree() {
-    use crate::agent_tree::{MemoryTreeStore, ProductAgentTree, TreeStore as _};
-    use crate::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+    use crate::hosted::agent_tree::{MemoryTreeStore, ProductAgentTree, TreeStore as _};
+    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
     use plakous::sessions::{CreateSessionOutcome, CreateSessionRequest, SessionOperationId};
     use plakous_offline_crash_harness::{
         BoundaryController, protocol::CrashBoundary, text_runtime_binding,
@@ -62,7 +62,7 @@ async fn housekeeping_applies_the_home_retention_age_to_a_reopened_tree() {
     let revision = trees.save_in_custody(&tree).unwrap();
     tree.acknowledge_revision(revision);
     let tree = ProductAgentTree::reopen(trees.load(&tree_id).unwrap().unwrap());
-    let runtime = crate::topology_runtime::insert_root_with(&tree_id, tree, trees, None)
+    let runtime = crate::hosted::topology_runtime::insert_root_with(&tree_id, tree, trees, None)
         .await
         .unwrap();
     let mut target = LiveTarget {
@@ -85,7 +85,7 @@ async fn housekeeping_applies_the_home_retention_age_to_a_reopened_tree() {
     let retired = runtime
         .read(|tree| tree.retired_children().contains_key(&child))
         .unwrap();
-    crate::topology_runtime::force_release(&tree_id).await;
+    crate::hosted::topology_runtime::force_release(&tree_id).await;
     assert!(kept.unwrap());
     assert!(retired);
     assert_eq!(
@@ -143,7 +143,7 @@ impl StoreFaults for Arc<PausePass> {
     fn before(
         &self,
         call: StoreCall,
-        _: Option<&crate::sessions::SessionRecord>,
+        _: Option<&crate::hosted::sessions::SessionRecord>,
     ) -> Result<(), String> {
         if call == StoreCall::LoadInheritedSubmissions && self.armed.swap(false, Ordering::SeqCst) {
             self.entered.notify_one();
@@ -166,7 +166,7 @@ impl Drop for UnblockOnDrop {
 
 #[test]
 fn coalescing_a_b_a_during_a_pass_preserves_new_settled_rows() {
-    use crate::runtime::recover_tests::{script, scripted_host_with};
+    use crate::hosted::runtime::recover_tests::{script, scripted_host_with};
     let root = tempfile::tempdir().unwrap();
     let plan = || {
         script(&serde_json::json!([
@@ -199,7 +199,7 @@ fn coalescing_a_b_a_during_a_pass_preserves_new_settled_rows() {
     let _unblock = UnblockOnDrop(Arc::clone(&pause));
     let mut live = executor
         .block_on(async {
-            let mut live = LiveProjector::spawn(&crate::TaskSet::new());
+            let mut live = LiveProjector::spawn(&crate::hosted::TaskSet::new());
             live.tick(target.clone());
             live.applied
                 .wait_for(|applied| applied.generation == 1)
@@ -247,7 +247,7 @@ impl StoreFaults for RefuseCommit {
     fn before(
         &self,
         call: StoreCall,
-        _: Option<&crate::sessions::SessionRecord>,
+        _: Option<&crate::hosted::sessions::SessionRecord>,
     ) -> Result<(), String> {
         if call == StoreCall::CommitProjectionViews && self.0.load(Ordering::SeqCst) {
             return Err("injected projection commit failure".into());
@@ -259,13 +259,15 @@ impl StoreFaults for RefuseCommit {
 #[test]
 fn a_failed_live_page_drops_its_views_and_the_next_pass_reloads() {
     let root = tempfile::tempdir().unwrap();
-    let (mut config, _) = crate::runtime::test_support::fresh_injected_attached_host(root.path());
+    let (mut config, _) =
+        crate::hosted::runtime::test_support::fresh_injected_attached_host(root.path());
     let store = Arc::new(MemoryStore::new());
     config.store = store.clone();
     let id = config.session.id.clone();
     super::super::tests::run_prompts(config, &["recorded turn"]);
     let record = store.load(&id).unwrap();
-    let (config, _) = crate::runtime::test_support::fresh_injected_attached_host(root.path());
+    let (config, _) =
+        crate::hosted::runtime::test_support::fresh_injected_attached_host(root.path());
     let refuse = Arc::new(AtomicBool::new(true));
     let target = LiveTarget {
         sessions: config.state_roots.runtime_sessions().unwrap(),
@@ -294,7 +296,7 @@ fn a_failed_live_page_drops_its_views_and_the_next_pass_reloads() {
     store.delete_views(&target.product_id);
     executor
         .block_on(async {
-            let mut live = LiveProjector::spawn(&crate::TaskSet::new());
+            let mut live = LiveProjector::spawn(&crate::hosted::TaskSet::new());
             let reads = store.view_read_count();
             live.tick(target.clone());
             live.applied
@@ -314,7 +316,7 @@ fn a_failed_live_page_drops_its_views_and_the_next_pass_reloads() {
                 "the failed page cannot retain mutated views"
             );
             assert_eq!(actual, expected);
-            let mut live = LiveProjector::spawn(&crate::TaskSet::new());
+            let mut live = LiveProjector::spawn(&crate::hosted::TaskSet::new());
             live.tick(target.clone());
             live.applied
                 .wait_for(|applied| applied.generation == 1)
@@ -339,16 +341,18 @@ fn a_failed_live_page_drops_its_views_and_the_next_pass_reloads() {
 
 #[test]
 fn a_facade_read_failure_on_page_two_reloads_the_last_committed_page() {
-    use crate::sessions::projector::{ProductIntents, read_fault, run};
+    use crate::hosted::sessions::projector::{ProductIntents, read_fault, run};
     use plakous::sessions::feed::{FeedCursor, FeedPage, FeedPageRequest};
     let root = tempfile::tempdir().unwrap();
-    let (mut config, _) = crate::runtime::test_support::fresh_injected_attached_host(root.path());
+    let (mut config, _) =
+        crate::hosted::runtime::test_support::fresh_injected_attached_host(root.path());
     let store = Arc::new(MemoryStore::new());
     config.store = store.clone();
     let id = config.session.id.clone();
     super::super::tests::run_prompts(config, &["recorded turn"; 80]);
     let followed = store.load(&id).unwrap().plakous_locator.unwrap();
-    let (config, _) = crate::runtime::test_support::fresh_injected_attached_host(root.path());
+    let (config, _) =
+        crate::hosted::runtime::test_support::fresh_injected_attached_host(root.path());
     let sessions = config.state_roots.runtime_sessions().unwrap();
     let records = super::super::tests::feed_records(&sessions, followed.session_id());
     let executor = plakous::application::ApplicationExecutor::new().unwrap();
@@ -389,7 +393,7 @@ fn a_facade_read_failure_on_page_two_reloads_the_last_committed_page() {
                 emit_settled: Arc::new(|_| {}),
             };
             let reads = store.view_read_count();
-            let mut live = LiveProjector::spawn(&crate::TaskSet::new());
+            let mut live = LiveProjector::spawn(&crate::hosted::TaskSet::new());
             live.tick(target.clone());
             live.applied
                 .wait_for(|applied| applied.generation == 1)
@@ -416,7 +420,7 @@ fn a_facade_read_failure_on_page_two_reloads_the_last_committed_page() {
 
 #[test]
 fn changed_keys_emit_the_same_settled_rows_as_a_full_scan() {
-    use crate::sessions::projector::{Lane, ViewWrites};
+    use crate::hosted::sessions::projector::{Lane, ViewWrites};
     use std::cell::RefCell;
     let tool = |call: &str, state: &str| {
         TranscriptRow::Tool(ToolItem {
@@ -424,7 +428,7 @@ fn changed_keys_emit_the_same_settled_rows_as_a_full_scan() {
             call_id: call.into(),
             name: "bash".into(),
             exposed_name: None,
-            kind: crate::activity::tool_activity_kind("bash"),
+            kind: crate::hosted::activity::tool_activity_kind("bash"),
             state: state.into(),
             subject: None,
             detail: None,
@@ -511,19 +515,27 @@ fn changed_keys_emit_the_same_settled_rows_as_a_full_scan() {
 /// Sends `prompt` and waits for the turn's completion and the idle that
 /// follows its terminal publication. Returns the host events up to it.
 fn run_turn(
-    actions: &crate::surface_protocol::UserActionSender<crate::runtime::test_kit::TestExtension>,
-    events: &crate::surface_protocol::HostEventReceiver<crate::runtime::test_kit::TestExtension>,
+    actions: &crate::hosted::surface_protocol::UserActionSender<
+        crate::hosted::runtime::test_kit::TestExtension,
+    >,
+    events: &crate::hosted::surface_protocol::HostEventReceiver<
+        crate::hosted::runtime::test_kit::TestExtension,
+    >,
     prompt: &str,
-) -> Vec<crate::surface_protocol::HostEvent<crate::runtime::test_kit::TestExtension>> {
-    use crate::runtime::recover_tests::{turn_completed, wait_for};
-    crate::runtime::test_support::send_attached_action(
+) -> Vec<crate::hosted::surface_protocol::HostEvent<crate::hosted::runtime::test_kit::TestExtension>>
+{
+    use crate::hosted::runtime::recover_tests::{turn_completed, wait_for};
+    crate::hosted::runtime::test_support::send_attached_action(
         actions,
-        crate::surface_protocol::UserAction::Prompt(prompt.to_owned().into()),
+        crate::hosted::surface_protocol::UserAction::Prompt(prompt.to_owned().into()),
     );
     let mut seen = Vec::new();
     wait_for(events, &mut seen, "the turn's completion", turn_completed);
     wait_for(events, &mut seen, "the idle after the turn", |event| {
-        matches!(event, crate::surface_protocol::HostEvent::SetBusy(false))
+        matches!(
+            event,
+            crate::hosted::surface_protocol::HostEvent::SetBusy(false)
+        )
     });
     seen
 }
@@ -534,7 +546,7 @@ fn tool_turns_host(
     root: &std::path::Path,
     turns: usize,
 ) -> (
-    crate::runtime::HostConfig<crate::runtime::test_kit::TestExtension>,
+    crate::hosted::runtime::HostConfig<crate::hosted::runtime::test_kit::TestExtension>,
     std::path::PathBuf,
 ) {
     let steps: Vec<_> = (0..turns)
@@ -548,9 +560,9 @@ fn tool_turns_host(
             ]
         })
         .collect();
-    crate::runtime::recover_tests::scripted_host_with(
+    crate::hosted::runtime::recover_tests::scripted_host_with(
         root,
-        crate::runtime::recover_tests::script(&serde_json::Value::Array(steps)),
+        crate::hosted::runtime::recover_tests::script(&serde_json::Value::Array(steps)),
     )
 }
 
@@ -561,7 +573,7 @@ fn recording_target(
     store: &Arc<MemoryStore>,
     id: &str,
 ) -> (LiveTarget, Arc<std::sync::Mutex<Vec<String>>>) {
-    let (config, _) = crate::runtime::test_support::fresh_injected_attached_host(root);
+    let (config, _) = crate::hosted::runtime::test_support::fresh_injected_attached_host(root);
     let record = store.load(id).unwrap();
     let emitted = Arc::new(std::sync::Mutex::new(Vec::new()));
     let sink = Arc::clone(&emitted);
@@ -619,7 +631,7 @@ fn after_ack_uses_one_tail_join_and_refuses_an_unapplied_watermark() {
         .build()
         .unwrap();
     runtime.block_on(async {
-        let mut live = LiveProjector::spawn(&crate::TaskSet::new());
+        let mut live = LiveProjector::spawn(&crate::hosted::TaskSet::new());
         let facts = live.settle_after_ack(target.clone()).await.unwrap();
         assert_eq!(facts.applied.applied(), views.cursor);
         assert_eq!(facts.checkpoint, stored.plakous_locator);
@@ -657,19 +669,28 @@ fn an_attachment_keeps_its_live_views_and_shown_rows_across_turns() {
     config.store = store.clone();
     let id = config.session.id.clone();
     super::super::probe::track(&id);
-    let (actions, events, worker) = crate::runtime::startup::spawn_host_worker(config).unwrap();
+    let (actions, events, worker) =
+        crate::hosted::runtime::startup::spawn_host_worker(config).unwrap();
     let mut seen = Vec::new();
     // The attachment publishes a snapshot and goes idle before any prompt.
-    crate::runtime::recover_tests::wait_for(&events, &mut seen, "the attached idle", |event| {
-        matches!(event, crate::surface_protocol::HostEvent::SetBusy(false))
-    });
+    crate::hosted::runtime::recover_tests::wait_for(
+        &events,
+        &mut seen,
+        "the attached idle",
+        |event| {
+            matches!(
+                event,
+                crate::hosted::surface_protocol::HostEvent::SetBusy(false)
+            )
+        },
+    );
     for turn in 0..4 {
         let turn_events = run_turn(&actions, &events, &format!("turn {turn}"));
         seen.extend(turn_events);
     }
-    crate::runtime::test_support::send_attached_action(
+    crate::hosted::runtime::test_support::send_attached_action(
         &actions,
-        crate::surface_protocol::UserAction::Quit,
+        crate::hosted::surface_protocol::UserAction::Quit,
     );
     worker.join().unwrap().unwrap();
     assert_eq!(
@@ -680,7 +701,7 @@ fn an_attachment_keeps_its_live_views_and_shown_rows_across_turns() {
     seen.extend(events.try_iter());
     let mut emitted = std::collections::BTreeMap::<String, usize>::new();
     for event in &seen {
-        if let crate::surface_protocol::HostEvent::Row(TranscriptRow::Tool(tool)) = event
+        if let crate::hosted::surface_protocol::HostEvent::Row(TranscriptRow::Tool(tool)) = event
             && tool.state != "running"
         {
             *emitted.entry(tool.call_id.clone()).or_default() += 1;
@@ -704,13 +725,15 @@ fn an_attachment_keeps_its_live_views_and_shown_rows_across_turns() {
 #[test]
 fn settling_keeps_the_task_and_resyncs_after_a_refused_pass() {
     let root = tempfile::tempdir().unwrap();
-    let (mut config, _) = crate::runtime::test_support::fresh_injected_attached_host(root.path());
+    let (mut config, _) =
+        crate::hosted::runtime::test_support::fresh_injected_attached_host(root.path());
     let store = Arc::new(MemoryStore::new());
     config.store = store.clone();
     let id = config.session.id.clone();
     super::super::tests::run_prompts(config, &["recorded turn"]);
     let record = store.load(&id).unwrap();
-    let (config, _) = crate::runtime::test_support::fresh_injected_attached_host(root.path());
+    let (config, _) =
+        crate::hosted::runtime::test_support::fresh_injected_attached_host(root.path());
     let refuse = Arc::new(AtomicBool::new(false));
     let target = LiveTarget {
         sessions: config.state_roots.runtime_sessions().unwrap(),
@@ -739,7 +762,7 @@ fn settling_keeps_the_task_and_resyncs_after_a_refused_pass() {
     store.delete_views(&id);
     executor
         .block_on(async {
-            let mut live = LiveProjector::spawn(&crate::TaskSet::new());
+            let mut live = LiveProjector::spawn(&crate::hosted::TaskSet::new());
             refuse.store(true, Ordering::SeqCst);
             let reads = store.view_read_count();
             assert_eq!(
@@ -783,7 +806,7 @@ fn a_stopped_task_is_restarted_by_the_next_settle_with_one_cold_load() {
     let rebuilt = rebuilt(&executor, &store, &target);
     executor
         .block_on(async {
-            let mut live = LiveProjector::spawn(&crate::TaskSet::new());
+            let mut live = LiveProjector::spawn(&crate::hosted::TaskSet::new());
             assert_eq!(live.settle(target.clone()).await.unwrap(), rebuilt);
             let calls = emitted.lock().unwrap().clone();
             assert_eq!(calls.len(), 1, "the turn's tool call: {calls:?}");
@@ -826,7 +849,7 @@ fn a_settle_after_another_writer_moved_the_cursor_reloads_once() {
     let (target, emitted) = recording_target(root.path(), &store, &id);
     let executor = plakous::application::ApplicationExecutor::new().unwrap();
     let mut live = executor
-        .block_on(async { LiveProjector::spawn(&crate::TaskSet::new()) })
+        .block_on(async { LiveProjector::spawn(&crate::hosted::TaskSet::new()) })
         .unwrap();
     executor
         .block_on(live.settle(target.clone()))
@@ -875,7 +898,7 @@ fn a_settle_whose_task_stops_before_replying_restarts_it_once() {
     let rebuilt = rebuilt(&executor, &store, &target);
     executor
         .block_on(async {
-            let mut live = LiveProjector::spawn(&crate::TaskSet::new());
+            let mut live = LiveProjector::spawn(&crate::hosted::TaskSet::new());
             arm_stops(&id, 1);
             let reads = store.view_read_count();
             assert_eq!(live.settle(target.clone()).await.unwrap(), rebuilt);
@@ -918,7 +941,7 @@ fn aborting_after_a_settle_request_restarts_once_but_not_after_a_second_stop() {
         .unwrap();
     runtime.block_on(async {
         for second_stop in [false, true] {
-            let mut live = LiveProjector::spawn(&crate::TaskSet::new());
+            let mut live = LiveProjector::spawn(&crate::hosted::TaskSet::new());
             let abort = live.task.abort_handle();
             arm_stops(&id, usize::from(second_stop));
             let reads = store.view_read_count();

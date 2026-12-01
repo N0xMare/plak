@@ -1,7 +1,7 @@
 //! Standalone import custody and its executor outlive the imported interactive face.
 
+use crate::hosted::error::{CliFailure, CliFailureKind, CliResult};
 use crate::shell::services::Services;
-use plakous_hosted::error::{CliFailure, CliFailureKind, CliResult};
 use std::path::Path;
 
 pub(crate) struct ImportPlacement {

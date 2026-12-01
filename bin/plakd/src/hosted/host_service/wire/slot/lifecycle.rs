@@ -13,7 +13,7 @@ where
     P::Intent: Send,
     P::Observation: Send,
 {
-    pub(in crate::host_service::wire) fn mutate_lifecycle<T: Send>(
+    pub(in crate::hosted::host_service::wire) fn mutate_lifecycle<T: Send>(
         &self,
         expected: &str,
         release: bool,

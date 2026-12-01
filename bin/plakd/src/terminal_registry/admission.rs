@@ -100,7 +100,7 @@ impl TerminalRegistry {
         generation: &str,
         key: &TerminalKey,
     ) -> Result<String, TerminalError> {
-        Ok(plakous_hosted::workspace_maintenance::digest_text(
+        Ok(crate::hosted::workspace_maintenance::digest_text(
             &serde_json::to_string(&(generation, key)).map_err(|_| TerminalError::Conflict)?,
         ))
     }

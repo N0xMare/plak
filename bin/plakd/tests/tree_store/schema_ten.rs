@@ -9,11 +9,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
-use plakous_recursive_subagents::epoch::OrchestrationSnapshot;
-use plakous_recursive_subagents::protocol::{
-    AttemptId, CandidateId, SpawnAgentRequest, WriterMode,
-};
-use plakous_recursive_subagents::tree::{
+use plakd::test_hooks::contracts::orchestration::epoch::OrchestrationSnapshot;
+use plakd::test_hooks::contracts::orchestration::store::SqliteTreeStore;
+use plakd::test_hooks::contracts::orchestration::tree::{
     AttemptFailure, ContinuationAnchor, ContinuationCause, ContinuationDecision,
     ContinuationIntent, CustodyClaim, CustodyError, CustodyHost, EpochPending, FakeVcs, ForkedFrom,
     HostInstance, NodeLineId, NodePlacement, NodeWorkspace, OperationRecord, PersistedTree,
@@ -21,7 +19,7 @@ use plakous_recursive_subagents::tree::{
     TreeStoreErrorKind, VcsExpectedOutcome, VcsStageClass, VcsStageIntent, VcsStageKind,
     acquire_custody, custody_host, release_custody_hold,
 };
-use plakous_recursive_subagents_store::SqliteTreeStore;
+use plakous_host_protocol::topology::{AttemptId, CandidateId, SpawnAgentRequest, WriterMode};
 
 const TREE: &str = "schema-ten";
 const LINE: &str = "0190c3a1-5b7e-7c2d-9f00-0123456789ab";
@@ -239,7 +237,7 @@ fn schema_ten_rows_round_trip_through_both_save_paths() {
 
 fn rebuild(
     tree: &ProductAgentTree,
-    nodes: BTreeMap<String, plakous_recursive_subagents::tree::NodeRecord>,
+    nodes: BTreeMap<String, plakd::test_hooks::contracts::orchestration::tree::NodeRecord>,
     epochs: TreeEpochs,
     forked_from: Option<ForkedFrom>,
     ancestors: BTreeMap<String, BTreeSet<String>>,

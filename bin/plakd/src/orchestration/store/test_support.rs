@@ -7,8 +7,8 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-pub use crate::admission::test_registry::check_revision_paths;
-use crate::admission::{Revision, Schema};
+pub use crate::orchestration::store::admission::test_registry::check_revision_paths;
+use crate::orchestration::store::admission::{Revision, Schema};
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 const DDL: &str = "CREATE INDEX subagents_revision_fixture ON subagents_schema(fingerprint)";
@@ -43,8 +43,8 @@ pub(super) fn schema(base: Schema) -> Schema {
     if ENABLED.load(Ordering::Relaxed) {
         Schema {
             revisions: &[
-                crate::database::RETIREMENT_REVISION,
-                crate::database::ARCHIVE_RECEIPTS_REVISION,
+                crate::orchestration::store::database::RETIREMENT_REVISION,
+                crate::orchestration::store::database::ARCHIVE_RECEIPTS_REVISION,
                 Revision {
                     sql: DDL,
                     objects: &[("subagents_revision_fixture", DDL)],

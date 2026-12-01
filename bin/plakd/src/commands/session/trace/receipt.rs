@@ -1,4 +1,4 @@
-use plakous_hosted::agent_tree::{ChildArchiveReceipt, TreeStoreError};
+use crate::hosted::agent_tree::{ChildArchiveReceipt, TreeStoreError};
 
 use super::{
     AgentSessions, CliFailure, CliResult, PlakPaths, SessionLocator, SqliteTreeStore,

@@ -2,11 +2,11 @@
 
 use std::path::{Path, PathBuf};
 
-use plakous_recursive_subagents::tree::PersistedTree;
+use crate::orchestration::tree::PersistedTree;
 use rusqlite::{Connection, OpenFlags};
 
-use crate::admission::{AdmissionError, BUSY_TIMEOUT, Revision, Schema};
-use crate::rows::load_agent_tree;
+use crate::orchestration::store::admission::{AdmissionError, BUSY_TIMEOUT, Revision, Schema};
+use crate::orchestration::store::rows::load_agent_tree;
 
 /// The tree store's component of the host's state directory key.
 pub const GENERATION: i64 = 11;
@@ -126,7 +126,7 @@ const SCHEMA: Schema = Schema {
 /// Admission descriptors used by the host's stopped-store and scratch paths.
 #[must_use]
 pub fn schema() -> Schema {
-    crate::test_support::schema(SCHEMA)
+    crate::orchestration::store::test_support::schema(SCHEMA)
 }
 
 /// Why the tree database could not be admitted.
@@ -222,18 +222,12 @@ impl SubagentsDatabase {
     pub(crate) fn inspect_tree_with_custody(
         database: &Path,
         tree_id: &str,
-    ) -> Result<
-        Option<(
-            PersistedTree,
-            plakous_recursive_subagents::tree::CustodyRecord,
-        )>,
-        OpenError,
-    > {
+    ) -> Result<Option<(PersistedTree, crate::orchestration::tree::CustodyRecord)>, OpenError> {
         Self::inspect_rows(database, None, |tx| {
             let Some(tree) = load_agent_tree(tx, tree_id).map_err(OpenError::unavailable)? else {
                 return Ok(None);
             };
-            let custody = crate::custody::read(tx, tree_id)
+            let custody = crate::orchestration::store::custody::read(tx, tree_id)
                 .map_err(|error| OpenError::unavailable(error.detail))?
                 .ok_or_else(|| OpenError::unavailable("move source tree has no custody floor"))?;
             Ok(Some((tree, custody)))

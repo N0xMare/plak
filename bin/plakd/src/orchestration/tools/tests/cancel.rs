@@ -202,7 +202,7 @@ async fn retirement_fault_law_rejects_another_tree_attempt_or_turn() {
             message: "release failed".into(),
             failed_ids: vec![child.agent_id.clone()],
             joiner_expired_ids: Vec::new(),
-            owner_failures: vec![crate::hub::LiveRetirementFailure {
+            owner_failures: vec![crate::orchestration::hub::LiveRetirementFailure {
                 tree_id: if mismatch == 0 {
                     "another-tree"
                 } else {
@@ -215,7 +215,7 @@ async fn retirement_fault_law_rejects_another_tree_attempt_or_turn() {
                     child.agent_id.clone()
                 },
                 expected_attempt_id: Some(if mismatch == 1 {
-                    crate::protocol::AttemptId::new(&child.agent_id, 99)
+                    crate::orchestration::protocol::AttemptId::new(&child.agent_id, 99)
                 } else if mismatch == 3 {
                     sibling.attempt_id.clone()
                 } else {
@@ -415,7 +415,7 @@ async fn close_cancel_failure_keeps_close_intent_and_recovery_evidence() {
     );
     assert!(matches!(
         tree.lock().unwrap().recovery_need("c1").unwrap(),
-        crate::tree::RecoveryNeed::Session { .. }
+        crate::orchestration::tree::RecoveryNeed::Session { .. }
     ));
 }
 
@@ -443,7 +443,7 @@ async fn close_cancel_failure_without_ids_keeps_closed() {
 
 #[tokio::test]
 async fn fail_closed_session_does_not_project_unsaved_materialization() {
-    use plakous_workspace::occupancy_vcs::fake::{FakeOp, FakeVcs};
+    use crate::workspace::occupancy_vcs::fake::{FakeOp, FakeVcs};
 
     let root = tempfile::tempdir().unwrap();
     let vcs = Arc::new(FakeVcs::new());
@@ -491,7 +491,7 @@ async fn fail_closed_session_does_not_project_unsaved_materialization() {
         .read(|tree| {
             assert_eq!(
                 tree.attempt(&agent_id).unwrap().status,
-                crate::protocol::AttemptStatus::Running
+                crate::orchestration::protocol::AttemptStatus::Running
             );
             assert_eq!(tree.node(&agent_id).unwrap().status, NodeStatus::Running);
             assert!(tree.attempt(&agent_id).unwrap().failure.is_none());

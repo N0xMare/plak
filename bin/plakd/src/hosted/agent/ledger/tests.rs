@@ -1,20 +1,20 @@
 #![allow(clippy::unwrap_used, reason = "test assertions")]
-use crate::runtime::test_kit::BlockOn as _;
+use crate::hosted::runtime::test_kit::BlockOn as _;
 
 use super::{
     AgentCommand, AgentCommandKind, TreeDriver, acknowledge, command_attempt, duplicate_consumed,
     persist_context,
 };
-use crate::agent::ledger::ChildLedger;
-use crate::agent_tree::{MailDurableState, ProductAgentTree, TreeStore as _};
-use crate::agent_tree_protocol::{SpawnAgentRequest, SubmitResultRequest, WriterMode};
-use crate::driver::ledger::Settlement;
-use crate::driver::ledger::{BatchRule, CommandIntent, CommandKind, CommandLedger};
+use crate::hosted::agent::ledger::ChildLedger;
+use crate::hosted::agent_tree::{MailDurableState, ProductAgentTree, TreeStore as _};
+use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, SubmitResultRequest, WriterMode};
+use crate::hosted::driver::ledger::Settlement;
+use crate::hosted::driver::ledger::{BatchRule, CommandIntent, CommandKind, CommandLedger};
 
 #[test]
 fn explicit_child_intents_match_pre_port_rows_and_prompts() {
     use super::ChildLedger;
-    use crate::driver::ledger::{BatchRule, CommandIntent, CommandKind, CommandLedger};
+    use crate::hosted::driver::ledger::{BatchRule, CommandIntent, CommandKind, CommandLedger};
 
     // These are the exact pre-port spellings and batch rules, including
     // follow-up and steer's shared stored kind. Each runs against a fresh
@@ -85,16 +85,16 @@ fn explicit_child_intents_match_pre_port_rows_and_prompts() {
             kind,
             CommandKind::Wake | CommandKind::Resume | CommandKind::Corrective
         ) {
-            Some(crate::agent_tree_protocol::AttemptId::from_persisted(
-                "attempt".to_owned(),
-            ))
+            Some(
+                crate::hosted::agent_tree_protocol::AttemptId::from_persisted("attempt".to_owned()),
+            )
         } else {
             tree.attempt(&child)
                 .map(|attempt| attempt.attempt_id.clone())
         };
         let driver = TreeDriver::new(
             std::sync::Arc::new(std::sync::Mutex::new(tree.clone())),
-            std::sync::Arc::new(crate::agent_tree::MemoryTreeStore::new()),
+            std::sync::Arc::new(crate::hosted::agent_tree::MemoryTreeStore::new()),
             tree.vcs_port(),
             None,
         );
@@ -178,7 +178,7 @@ fn mail_start_batched_command_bytes() {
     tree.settle_for_test();
     let driver = TreeDriver::new(
         std::sync::Arc::new(std::sync::Mutex::new(tree.clone())),
-        std::sync::Arc::new(crate::agent_tree::MemoryTreeStore::new()),
+        std::sync::Arc::new(crate::hosted::agent_tree::MemoryTreeStore::new()),
         tree.vcs_port(),
         None,
     );
@@ -221,13 +221,13 @@ fn child_ledger_prechange_bytes() {
         .unwrap();
     let driver = TreeDriver::new(
         std::sync::Arc::new(std::sync::Mutex::new(tree.clone())),
-        std::sync::Arc::new(crate::agent_tree::MemoryTreeStore::new()),
+        std::sync::Arc::new(crate::hosted::agent_tree::MemoryTreeStore::new()),
         tree.vcs_port(),
         None,
     );
     let id = format!(
         "{}{child}:1:attempt:2",
-        crate::driver::wake::WakeIdentity::CHILD_PREFIX
+        crate::hosted::driver::wake::WakeIdentity::CHILD_PREFIX
     );
     let prepared = ChildLedger::new(&driver, &child)
         .prepare(CommandIntent {
@@ -262,12 +262,12 @@ fn child_ledger_prechange_bytes() {
 
 #[test]
 fn child_integrity_refusals_preserve_the_intent() {
-    use crate::driver::ledger::LedgerError;
+    use crate::hosted::driver::ledger::LedgerError;
     let dir = tempfile::tempdir().unwrap();
     let (tree, child) = root_with_child(dir.path(), "integrity");
     let driver = TreeDriver::new(
         std::sync::Arc::new(std::sync::Mutex::new(tree.clone())),
-        std::sync::Arc::new(crate::agent_tree::MemoryTreeStore::new()),
+        std::sync::Arc::new(crate::hosted::agent_tree::MemoryTreeStore::new()),
         tree.vcs_port(),
         None,
     );
@@ -296,7 +296,7 @@ fn child_integrity_refusals_preserve_the_intent() {
         Settlement::Recorded,
         Settlement::Refused {
             pause: Some(
-                crate::sessions::projector::HostPauseCause::UnrecordedRefusal {
+                crate::hosted::sessions::projector::HostPauseCause::UnrecordedRefusal {
                     reason: "refused".into(),
                 },
             ),
@@ -319,14 +319,14 @@ fn child_integrity_refusals_preserve_the_intent() {
 
 #[test]
 fn interrupted_tree_capacity_refusal_keeps_exact_child_intents_retryable() {
-    use crate::driver::ledger::LedgerError;
+    use crate::hosted::driver::ledger::LedgerError;
     use std::sync::atomic::{AtomicUsize, Ordering};
     let dir = tempfile::tempdir().unwrap();
     let (mut tree, child) = root_with_child(dir.path(), "ledger-capacity");
     tree.send_agent_message("root", &parent_mail(&child, "continue"), None)
         .unwrap();
     let store = std::sync::Arc::new(SecondSaveStore {
-        inner: crate::agent_tree::MemoryTreeStore::new(),
+        inner: crate::hosted::agent_tree::MemoryTreeStore::new(),
         saves: AtomicUsize::new(0),
         stale: false,
         full: true,
@@ -338,12 +338,12 @@ fn interrupted_tree_capacity_refusal_keeps_exact_child_intents_retryable() {
         None,
     );
     // A host shutting down ends the capacity park at once.
-    let host = crate::agent_tree_tools::HostShutdown::new();
+    let host = crate::hosted::agent_tree_tools::HostShutdown::new();
     host.signal();
     driver.bind_host_shutdown(host);
     let command = format!(
         "{}{child}:1:c1-a1:1",
-        crate::driver::wake::WakeIdentity::CHILD_PREFIX
+        crate::hosted::driver::wake::WakeIdentity::CHILD_PREFIX
     );
     let mut ledger = ChildLedger::new(&driver, &child);
     let prepare = |ledger: &mut ChildLedger<'_>| {
@@ -358,7 +358,7 @@ fn interrupted_tree_capacity_refusal_keeps_exact_child_intents_retryable() {
     };
     assert!(
         matches!(prepare(&mut ledger), Err(LedgerError::TreeStorageFull(error))
-        if error.code == crate::agent_tree_protocol::TopologyErrorCode::RecoveryStorageUnavailable)
+        if error.code == crate::hosted::agent_tree_protocol::TopologyErrorCode::RecoveryStorageUnavailable)
     );
     driver
         .read(|tree| {
@@ -376,10 +376,11 @@ fn interrupted_tree_capacity_refusal_keeps_exact_child_intents_retryable() {
     let Err(LedgerError::TreeStorageFull(error)) = refused else {
         panic!("tree capacity refusal must remain typed")
     };
-    let product = crate::session_store::RecordStoreError::from(LedgerError::TreeStorageFull(error));
+    let product =
+        crate::hosted::session_store::RecordStoreError::from(LedgerError::TreeStorageFull(error));
     assert_eq!(
         product.refusal(),
-        Some(crate::error::StoreRefusal::StorageFull)
+        Some(crate::hosted::error::StoreRefusal::StorageFull)
     );
     assert_eq!(
         before,
@@ -398,43 +399,50 @@ fn interrupted_tree_capacity_refusal_keeps_exact_child_intents_retryable() {
 }
 
 struct SecondSaveStore {
-    inner: crate::agent_tree::MemoryTreeStore,
+    inner: crate::hosted::agent_tree::MemoryTreeStore,
     saves: std::sync::atomic::AtomicUsize,
     stale: bool,
     full: bool,
 }
 
-impl crate::agent_tree::TreeStore for SecondSaveStore {
-    fn exists(&self, id: &str) -> Result<bool, crate::agent_tree::TreeStoreError> {
+impl crate::hosted::agent_tree::TreeStore for SecondSaveStore {
+    fn exists(&self, id: &str) -> Result<bool, crate::hosted::agent_tree::TreeStoreError> {
         self.inner.exists(id)
     }
-    fn ids(&self) -> Result<Vec<String>, crate::agent_tree::TreeStoreError> {
+    fn ids(&self) -> Result<Vec<String>, crate::hosted::agent_tree::TreeStoreError> {
         self.inner.ids()
     }
     fn load(
         &self,
         id: &str,
-    ) -> Result<Option<crate::agent_tree::PersistedTree>, crate::agent_tree::TreeStoreError> {
+    ) -> Result<
+        Option<crate::hosted::agent_tree::PersistedTree>,
+        crate::hosted::agent_tree::TreeStoreError,
+    > {
         self.inner.load(id)
     }
     fn save(
         &self,
         tree: &ProductAgentTree,
-        claim: &crate::agent_tree::CustodyClaim,
-    ) -> Result<crate::agent_tree::Revision, crate::agent_tree::TreeStoreError> {
+        claim: &crate::hosted::agent_tree::CustodyClaim,
+    ) -> Result<crate::hosted::agent_tree::Revision, crate::hosted::agent_tree::TreeStoreError>
+    {
         if self.saves.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
             return Err(if self.full {
-                crate::agent_tree::TreeStoreError::storage_full()
+                crate::hosted::agent_tree::TreeStoreError::storage_full()
             } else if self.stale {
-                crate::agent_tree::TreeStoreError::stale(tree.stored_revision + 1, tree.revision)
+                crate::hosted::agent_tree::TreeStoreError::stale(
+                    tree.stored_revision + 1,
+                    tree.revision,
+                )
             } else {
-                crate::agent_tree::TreeStoreError::unavailable("second save refused")
+                crate::hosted::agent_tree::TreeStoreError::unavailable("second save refused")
             });
         }
         self.inner.save(tree, claim)
     }
 
-    fn custody_port(&self) -> &dyn crate::agent_tree::TreeCustody {
+    fn custody_port(&self) -> &dyn crate::hosted::agent_tree::TreeCustody {
         self.inner.custody_port()
     }
 }
@@ -456,7 +464,7 @@ fn duplicate_projection_second_save_refusal_restores_command_and_cursor() {
         ))
         .unwrap();
         let store = std::sync::Arc::new(SecondSaveStore {
-            inner: crate::agent_tree::MemoryTreeStore::new(),
+            inner: crate::hosted::agent_tree::MemoryTreeStore::new(),
             saves: std::sync::atomic::AtomicUsize::new(0),
             stale,
             full: false,
@@ -494,14 +502,14 @@ fn duplicate_projection_second_save_refusal_restores_command_and_cursor() {
                 &projected,
                 "00000000-0000-4000-8000-000000000001",
                 std::slice::from_ref(&record),
-                &crate::agent_tree::TreeFeedReads::default(),
+                &crate::hosted::agent_tree::TreeFeedReads::default(),
             )
             .map(|_| ())
             .map_err(|error| error.to_string())
         };
         assert!(matches!(
             persist_context(&driver, project.clone()).block(),
-            Err(crate::driver::ledger::LedgerError::Unavailable(_))
+            Err(crate::hosted::driver::ledger::LedgerError::Unavailable(_))
         ));
         driver
             .read(|restored| {
@@ -518,13 +526,13 @@ fn duplicate_projection_second_save_refusal_restores_command_and_cursor() {
             driver
                 .read(|tree| tree.command("duplicate").unwrap().fact)
                 .unwrap(),
-            Some(crate::agent_tree::CommandFact::Accepted)
+            Some(crate::hosted::agent_tree::CommandFact::Accepted)
         );
     }
 }
 
 fn project_acceptance(
-    runtime: &crate::topology_runtime::ProductTopologyRuntime,
+    runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
     recipient: &str,
     command: &str,
 ) {
@@ -554,7 +562,7 @@ fn project_acceptance(
                 &recipient,
                 "00000000-0000-4000-8000-000000000001",
                 &[record],
-                &crate::agent_tree::TreeFeedReads::default(),
+                &crate::hosted::agent_tree::TreeFeedReads::default(),
             )
             .map(|_| ())
             .map_err(|error| error.to_string())
@@ -565,7 +573,7 @@ fn project_acceptance(
 
 #[test]
 fn duplicate_child_commands_settle_from_views_without_ack_feed_sequences() {
-    use crate::agent_tree::CommandFact;
+    use crate::hosted::agent_tree::CommandFact;
     for retained_from in [0, 1, 100] {
         assert_eq!(
             duplicate_consumed(Some(CommandFact::Accepted), retained_from),
@@ -613,10 +621,11 @@ async fn prepared_child_context_is_exact_with_new_mail_and_requires_ack_before_n
     )
     .unwrap();
     complete(&mut tree);
-    let store = std::sync::Arc::new(crate::agent_tree::MemoryTreeStore::new());
-    let runtime = crate::topology_runtime::insert_root_with(id.clone(), tree, store.clone(), None)
-        .await
-        .unwrap();
+    let store = std::sync::Arc::new(crate::hosted::agent_tree::MemoryTreeStore::new());
+    let runtime =
+        crate::hosted::topology_runtime::insert_root_with(id.clone(), tree, store.clone(), None)
+            .await
+            .unwrap();
     let prepared = ChildLedger::new(runtime.driver(), "root")
         .prepare(CommandIntent {
             command_id: "command-one",
@@ -633,9 +642,9 @@ async fn prepared_child_context_is_exact_with_new_mail_and_requires_ack_before_n
         })
         .await
         .unwrap();
-    crate::topology_runtime::force_release(&id).await;
+    crate::hosted::topology_runtime::force_release(&id).await;
     let persisted = store.load(&id).unwrap().unwrap();
-    let runtime = crate::topology_runtime::insert_root_with(
+    let runtime = crate::hosted::topology_runtime::insert_root_with(
         id.clone(),
         ProductAgentTree::reopen(persisted),
         store,
@@ -720,14 +729,14 @@ async fn prepared_child_context_is_exact_with_new_mail_and_requires_ack_before_n
             .is_err(),
         "a terminal rejected context cannot change outcome"
     );
-    crate::topology_runtime::force_release(&id).await;
+    crate::hosted::topology_runtime::force_release(&id).await;
 }
 
 fn parent_mail(
     agent_id: &str,
     message: &str,
-) -> crate::agent_tree_protocol::SendAgentMessageRequest {
-    crate::agent_tree_protocol::SendAgentMessageRequest {
+) -> crate::hosted::agent_tree_protocol::SendAgentMessageRequest {
+    crate::hosted::agent_tree_protocol::SendAgentMessageRequest {
         acknowledge_recovery: None,
         refresh: None,
         agent_id: agent_id.to_owned(),
@@ -770,7 +779,7 @@ async fn a_mail_start_carries_other_unread_mail_and_acknowledges_it() {
     let started = tree
         .send_agent_message("root", &parent_mail(&child, "resume"), None)
         .unwrap();
-    let runtime = crate::topology_runtime::insert_root(id.clone(), tree, None)
+    let runtime = crate::hosted::topology_runtime::insert_root(id.clone(), tree, None)
         .await
         .unwrap();
     let command = format!("plak:mail:{}:start", started.message_id);
@@ -800,7 +809,7 @@ async fn a_mail_start_carries_other_unread_mail_and_acknowledges_it() {
             .read(|tree| tree.wake_mail(&child).is_empty())
             .unwrap()
     );
-    crate::topology_runtime::force_release(&id).await;
+    crate::hosted::topology_runtime::force_release(&id).await;
 }
 
 #[tokio::test]
@@ -812,7 +821,7 @@ async fn followup_and_steer_primary_mail_acknowledgement_requires_a_feed_fact() 
         let sent = tree
             .send_agent_message("root", &parent_mail(&child, "status?"), None)
             .unwrap();
-        let runtime = crate::topology_runtime::insert_root(id.clone(), tree, None)
+        let runtime = crate::hosted::topology_runtime::insert_root(id.clone(), tree, None)
             .await
             .unwrap();
         let command = format!("plak:mail:{}:{kind}", sent.message_id);
@@ -847,7 +856,7 @@ async fn followup_and_steer_primary_mail_acknowledgement_requires_a_feed_fact() 
                 .unwrap(),
             MailDurableState::Acknowledged
         );
-        crate::topology_runtime::force_release(&id).await;
+        crate::hosted::topology_runtime::force_release(&id).await;
     }
 }
 
@@ -861,12 +870,12 @@ async fn another_attempts_prepared_wake_does_not_block_a_new_command() {
     tree.send_agent_message("root", &parent_mail(&child, "status?"), None)
         .unwrap();
     let attempt = tree.attempt(&child).unwrap().attempt_id.as_str().to_owned();
-    let runtime = crate::topology_runtime::insert_root(id.clone(), tree, None)
+    let runtime = crate::hosted::topology_runtime::insert_root(id.clone(), tree, None)
         .await
         .unwrap();
     let stale = format!(
         "{}{child}:1:{child}-a9:3",
-        crate::driver::wake::WakeIdentity::CHILD_PREFIX
+        crate::hosted::driver::wake::WakeIdentity::CHILD_PREFIX
     );
     assert_eq!(
         command_attempt(&stale),
@@ -894,7 +903,7 @@ async fn another_attempts_prepared_wake_does_not_block_a_new_command() {
         .unwrap();
     let current = format!(
         "{}{child}:1:{attempt}:3",
-        crate::driver::wake::WakeIdentity::CHILD_PREFIX
+        crate::hosted::driver::wake::WakeIdentity::CHILD_PREFIX
     );
     assert_eq!(command_attempt(&current), Some(attempt.as_str()));
     let blocking = ChildLedger::new(runtime.driver(), &child)
@@ -919,7 +928,7 @@ async fn another_attempts_prepared_wake_does_not_block_a_new_command() {
             .is_err(),
         "a prepared batch of the current attempt still blocks"
     );
-    crate::topology_runtime::force_release(&id).await;
+    crate::hosted::topology_runtime::force_release(&id).await;
 }
 
 #[tokio::test]
@@ -935,7 +944,7 @@ async fn command_prepared_without_results_does_not_gain_new_results_on_retry() {
         WriterMode::SingleLease,
     )
     .unwrap();
-    let runtime = crate::topology_runtime::insert_root(id.clone(), tree, None)
+    let runtime = crate::hosted::topology_runtime::insert_root(id.clone(), tree, None)
         .await
         .unwrap();
     let prepared = ChildLedger::new(runtime.driver(), "root")
@@ -971,7 +980,7 @@ async fn command_prepared_without_results_does_not_gain_new_results_on_retry() {
             .unwrap(),
         1
     );
-    crate::topology_runtime::force_release(&id).await;
+    crate::hosted::topology_runtime::force_release(&id).await;
 }
 
 /// A child that is itself a parent: its next command names the grandchild
@@ -1010,7 +1019,7 @@ async fn a_child_parents_next_command_names_its_held_grandchild_once() {
     tree.release_attempt_turn(&grandchild).unwrap();
     tree.park_child(&grandchild, Vec::new()).unwrap();
     tree.mark_owner_lost(&grandchild);
-    let runtime = crate::topology_runtime::insert_root(id.clone(), tree, None)
+    let runtime = crate::hosted::topology_runtime::insert_root(id.clone(), tree, None)
         .await
         .unwrap();
     let prepare = |command_id: &'static str| {
@@ -1051,7 +1060,7 @@ async fn a_child_parents_next_command_names_its_held_grandchild_once() {
     );
     let next = prepare("command-two").await;
     assert_eq!(next.prompt, "continue", "named once per host generation");
-    crate::topology_runtime::force_release(&id).await;
+    crate::hosted::topology_runtime::force_release(&id).await;
 }
 
 /// A child turn's start folds its feed through the record that accepted its
@@ -1084,14 +1093,14 @@ fn a_start_fold_stops_at_its_turns_acceptance() {
         FeedRecord::from_store(header, facts)
     };
     let feed = |records| {
-        std::sync::Arc::new(crate::agent_tree::TreeFeed {
+        std::sync::Arc::new(crate::hosted::agent_tree::TreeFeed {
             session_id: "00000000-0000-4000-8000-000000000001".into(),
             retained_from: 1,
             below_retained: None,
             heads: Vec::new(),
             head_turns: std::collections::BTreeMap::new(),
             records,
-            reads: crate::agent_tree::TreeFeedReads::default(),
+            reads: crate::hosted::agent_tree::TreeFeedReads::default(),
         })
     };
     let running = feed(vec![
@@ -1100,8 +1109,10 @@ fn a_start_fold_stops_at_its_turns_acceptance() {
         record(3, None),
         record(4, None),
     ]);
-    let bounded =
-        crate::agent::feed_projection::through_acceptance(std::sync::Arc::clone(&running), turn(7));
+    let bounded = crate::hosted::agent::feed_projection::through_acceptance(
+        std::sync::Arc::clone(&running),
+        turn(7),
+    );
     assert_eq!(
         bounded
             .records
@@ -1112,14 +1123,17 @@ fn a_start_fold_stops_at_its_turns_acceptance() {
         "the fold went past the turn's acceptance"
     );
     assert_eq!(
-        crate::agent::feed_projection::through_acceptance(std::sync::Arc::clone(&running), turn(8))
-            .records,
+        crate::hosted::agent::feed_projection::through_acceptance(
+            std::sync::Arc::clone(&running),
+            turn(8)
+        )
+        .records,
         running.records,
         "a feed without the acceptance is folded whole"
     );
     let accepted_last = feed(vec![record(1, None), record(2, Some(turn(7)))]);
     assert_eq!(
-        crate::agent::feed_projection::through_acceptance(
+        crate::hosted::agent::feed_projection::through_acceptance(
             std::sync::Arc::clone(&accepted_last),
             turn(7)
         )
@@ -1158,14 +1172,14 @@ fn a_turn_end_fold_stops_at_its_terminal() {
         FeedRecord::from_store(header, facts)
     };
     let feed = |records| {
-        std::sync::Arc::new(crate::agent_tree::TreeFeed {
+        std::sync::Arc::new(crate::hosted::agent_tree::TreeFeed {
             session_id: "00000000-0000-4000-8000-000000000001".into(),
             retained_from: 1,
             below_retained: None,
             heads: Vec::new(),
             head_turns: std::collections::BTreeMap::new(),
             records,
-            reads: crate::agent_tree::TreeFeedReads::default(),
+            reads: crate::hosted::agent_tree::TreeFeedReads::default(),
         })
     };
     let after = feed(vec![
@@ -1173,8 +1187,10 @@ fn a_turn_end_fold_stops_at_its_terminal() {
         record(2, Some(turn(7))),
         record(3, None),
     ]);
-    let bounded =
-        crate::agent::feed_projection::through_terminal(std::sync::Arc::clone(&after), turn(7));
+    let bounded = crate::hosted::agent::feed_projection::through_terminal(
+        std::sync::Arc::clone(&after),
+        turn(7),
+    );
     assert_eq!(
         bounded
             .records
@@ -1185,8 +1201,11 @@ fn a_turn_end_fold_stops_at_its_terminal() {
         "the fold went past the turn's terminal"
     );
     assert_eq!(
-        crate::agent::feed_projection::through_terminal(std::sync::Arc::clone(&after), turn(8))
-            .records,
+        crate::hosted::agent::feed_projection::through_terminal(
+            std::sync::Arc::clone(&after),
+            turn(8)
+        )
+        .records,
         after.records,
         "a feed without the terminal is folded whole"
     );

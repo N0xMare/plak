@@ -1,13 +1,13 @@
 //! Child mail wakes the real process observer, without steering or killing it.
 use super::recover_tests::{script, scripted_host_with, turn_completed, wait_for};
 use super::test_support::{install_live_descendant_on_hub, send_attached_action};
-use crate::agent_tree_protocol::{MessagePurpose, SendAgentMessageRequest};
-use crate::runtime::spawn_host_worker;
-use crate::runtime::test_kit::BlockOn as _;
-use crate::runtime::test_kit::TestExtension;
+use crate::hosted::agent_tree_protocol::{MessagePurpose, SendAgentMessageRequest};
+use crate::hosted::runtime::spawn_host_worker;
+use crate::hosted::runtime::test_kit::BlockOn as _;
+use crate::hosted::runtime::test_kit::TestExtension;
 
-type HostEvent = crate::surface_protocol::HostEvent<TestExtension>;
-type UserAction = crate::surface_protocol::UserAction<TestExtension>;
+type HostEvent = crate::hosted::surface_protocol::HostEvent<TestExtension>;
+type UserAction = crate::hosted::surface_protocol::UserAction<TestExtension>;
 
 mod admission;
 
@@ -23,7 +23,7 @@ fn child_mail_preempts_a_waiting_process_in_a_root_turn() {
     let id = config.session.id.clone();
     let jobs = config.state_roots.job_registry().clone();
     install_live_descendant_on_hub(&id, &config.cwd);
-    let hub = crate::topology_runtime::lookup(&id).unwrap();
+    let hub = crate::hosted::topology_runtime::lookup(&id).unwrap();
     let (actions, events, worker) = spawn_host_worker(config).unwrap();
     let mut seen = Vec::new();
     send_attached_action(&actions, UserAction::Prompt("run and observe".into()));
@@ -87,7 +87,7 @@ fn child_mail_preempts_a_waiting_process_in_a_root_turn() {
 fn process_host(
     root: &std::path::Path,
     steps: &serde_json::Value,
-) -> crate::runtime::HostConfig<TestExtension> {
+) -> crate::hosted::runtime::HostConfig<TestExtension> {
     use plakous_offline_crash_harness::{
         BoundaryController, protocol::CrashBoundary, scripted_runtime_binding_with_extensions,
     };
@@ -120,7 +120,7 @@ fn process_host(
         .map_err(|e| e.to_string())
     });
     let target = build().unwrap().target_binding();
-    config.runtime_factory = Arc::new(crate::runtime::ScriptedRuntimeFactory {
+    config.runtime_factory = Arc::new(crate::hosted::runtime::ScriptedRuntimeFactory {
         runtime: Arc::new(move |_| build()),
         rebind_target: target,
         observe: Arc::new(|_, _| {}),
@@ -144,7 +144,7 @@ fn poll_call(input: &str) -> serde_json::Value {
     }})
 }
 
-fn send_question(hub: &crate::topology_runtime::ProductTopologyRuntime) {
+fn send_question(hub: &crate::hosted::topology_runtime::ProductTopologyRuntime) {
     hub.mutate_then_emit(false, |tree| {
         let child = tree
             .nodes()
@@ -188,7 +188,7 @@ fn unread_mail_preempts_each_following_repeat_poll() {
     );
     let id = config.session.id.clone();
     install_live_descendant_on_hub(&id, &config.cwd);
-    let hub = crate::topology_runtime::lookup(&id).unwrap();
+    let hub = crate::hosted::topology_runtime::lookup(&id).unwrap();
     let (actions, events, worker) = spawn_host_worker(config).unwrap();
     let mut seen = Vec::new();
     send_attached_action(&actions, UserAction::Prompt("observe the quiet job".into()));
@@ -411,7 +411,7 @@ fn unread_mail_yields_are_bounded_within_one_tool_batch() {
     );
     let id = config.session.id.clone();
     install_live_descendant_on_hub(&id, &config.cwd);
-    let hub = crate::topology_runtime::lookup(&id).unwrap();
+    let hub = crate::hosted::topology_runtime::lookup(&id).unwrap();
     let (actions, events, worker) = spawn_host_worker(config).unwrap();
     let mut seen = Vec::new();
     send_attached_action(

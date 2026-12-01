@@ -8,21 +8,24 @@ fn production_host_compact_build_keeps_a_previous_presentation_on_native_and_api
         let executor = ApplicationExecutor::new().unwrap();
         let (mut config, current) = actual_api_topology_host(root.path(), &executor);
         let tree_id = durable_tree_id(&config.topology_rows(), &config.session);
-        let persisted = crate::topology_runtime::lookup(&tree_id)
+        let persisted = crate::hosted::topology_runtime::lookup(&tree_id)
             .unwrap()
-            .read(crate::agent_tree::ProductAgentTree::to_persisted)
+            .read(crate::hosted::agent_tree::ProductAgentTree::to_persisted)
             .unwrap();
         let tree = Arc::new(std::sync::Mutex::new(
-            crate::agent_tree::ProductAgentTree::reopen(persisted),
+            crate::hosted::agent_tree::ProductAgentTree::reopen(persisted),
         ));
         let extensions =
-            crate::topology_extensions::topology_tool_extensions(tree, &tree_id).unwrap();
-        let previous =
-            crate::agent::previous_send_extensions(&extensions, ProductComposition::Direct, false)
-                .unwrap();
+            crate::hosted::topology_extensions::topology_tool_extensions(tree, &tree_id).unwrap();
+        let previous = crate::hosted::agent::previous_send_extensions(
+            &extensions,
+            ProductComposition::Direct,
+            false,
+        )
+        .unwrap();
         let authority = info::plan_state_authority(&*config.store, &config.session).unwrap();
         let seed = if native {
-            let spec = crate::agent::native_fixture_spec(
+            let spec = crate::hosted::agent::native_fixture_spec(
                 &config.session.workspace_root,
                 config.state_roots.clone(),
                 &tree_id,
@@ -40,28 +43,28 @@ fn production_host_compact_build_keeps_a_previous_presentation_on_native_and_api
             config.session.effort = Some("high".into());
             config.effort = Some(ReasoningEffort::High);
             config.session.target_selection = TargetSelection::Native;
-            crate::agent::frozen_native_fixture_runtime(
+            crate::hosted::agent::frozen_native_fixture_runtime(
                 &previous,
                 &config.session.workspace_root,
                 &authority,
             )
             .unwrap()
         } else {
-            let spec = crate::agent::build::api::ApiRuntimeSpec {
+            let spec = crate::hosted::agent::build::api::ApiRuntimeSpec {
                 runner_services: None,
                 job_config: config.state_roots.job_config(),
                 account: "openai".parse().unwrap(),
-                sidecars: &crate::agent::roots::doubles::NoSidecars,
+                sidecars: &crate::hosted::agent::roots::doubles::NoSidecars,
                 product_home: Some(&config.product_home),
                 literal_model: &config.model_id,
                 effort: config.effort,
                 composition: ProductComposition::Direct,
-                wire: crate::binding::PlatformProvider::OpenAi.protocol(),
+                wire: crate::hosted::binding::PlatformProvider::OpenAi.protocol(),
                 workspace_root: &config.session.workspace_root,
                 cwd: &config.cwd,
                 plan_state_authority: &authority,
                 opening_durable_session: false,
-                tool_fence: crate::agent::SessionToolFence::Full,
+                tool_fence: crate::hosted::agent::SessionToolFence::Full,
                 scheduled_compaction: false,
                 max_model_rounds: config.max_model_rounds,
                 topology_extensions: &previous,
@@ -69,7 +72,7 @@ fn production_host_compact_build_keeps_a_previous_presentation_on_native_and_api
                 spawned_child: false,
             };
             executor
-                .block_on(crate::platform::tests::configured_fixture_runtime(
+                .block_on(crate::hosted::platform::tests::configured_fixture_runtime(
                     &spec,
                     config.state_roots.platform_credentials(),
                 ))

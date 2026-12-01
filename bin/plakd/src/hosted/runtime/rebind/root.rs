@@ -14,11 +14,14 @@ use super::{
 #[derive(Clone, Copy)]
 pub(super) enum RebindMode<'a> {
     /// A profile fork: a new line with a tree of its own frozen on `roster`.
-    Fork(&'a crate::orchestration::RosterInput, AccountChoices<'a>),
+    Fork(
+        &'a crate::hosted::orchestration::RosterInput,
+        AccountChoices<'a>,
+    ),
     /// Switch now: the root continues its line as the named profile.
     Switch(
         &'a str,
-        &'a crate::orchestration::RosterInput,
+        &'a crate::hosted::orchestration::RosterInput,
         AccountChoices<'a>,
     ),
     /// The root continues its line on another account of its kind with the
@@ -75,7 +78,9 @@ impl RebindMode<'_> {
 /// Forks the attached session onto a profile's root: the branch opens a
 /// tree of its own frozen on `roster`, so the source keeps its tree and cards.
 #[cfg(test)]
-pub(in crate::runtime) async fn handle_rebind<P: plakous_host_protocol::ProtocolExtension>(
+pub(in crate::hosted::runtime) async fn handle_rebind<
+    P: plakous_host_protocol::ProtocolExtension,
+>(
     watch: InterruptWatch<'_, P>,
     config: &mut HostConfig<P>,
     opened: &mut AttachedCodingSession,
@@ -85,9 +90,9 @@ pub(in crate::runtime) async fn handle_rebind<P: plakous_host_protocol::Protocol
     model: &str,
     effort: Option<&str>,
     extra: Option<&str>,
-    composition: Option<crate::binding::CompositionSelection>,
-    protocol: Option<crate::binding::ProtocolSelection>,
-    roster: &crate::orchestration::RosterInput,
+    composition: Option<crate::hosted::binding::CompositionSelection>,
+    protocol: Option<crate::hosted::binding::ProtocolSelection>,
+    roster: &crate::hosted::orchestration::RosterInput,
     switch: Option<&str>,
 ) -> CliResult<Rebound> {
     handle_profile_rebind(
@@ -112,22 +117,23 @@ pub(in crate::runtime) async fn handle_rebind<P: plakous_host_protocol::Protocol
 }
 
 /// One profile's root binding for [`handle_profile_rebind`].
-pub(in crate::runtime) struct ProfileRebind<'a> {
-    pub(in crate::runtime) account: &'a str,
-    pub(in crate::runtime) model: &'a str,
-    pub(in crate::runtime) effort: Option<&'a str>,
-    pub(in crate::runtime) extra: Option<&'a str>,
-    pub(in crate::runtime) composition: Option<crate::binding::CompositionSelection>,
-    pub(in crate::runtime) protocol: Option<crate::binding::ProtocolSelection>,
-    pub(in crate::runtime) roster: &'a crate::orchestration::RosterInput,
+pub(in crate::hosted::runtime) struct ProfileRebind<'a> {
+    pub(in crate::hosted::runtime) account: &'a str,
+    pub(in crate::hosted::runtime) model: &'a str,
+    pub(in crate::hosted::runtime) effort: Option<&'a str>,
+    pub(in crate::hosted::runtime) extra: Option<&'a str>,
+    pub(in crate::hosted::runtime) composition:
+        Option<crate::hosted::binding::CompositionSelection>,
+    pub(in crate::hosted::runtime) protocol: Option<crate::hosted::binding::ProtocolSelection>,
+    pub(in crate::hosted::runtime) roster: &'a crate::hosted::orchestration::RosterInput,
     /// `Some(profile)` continues the root's line as that profile.
-    pub(in crate::runtime) switch: Option<&'a str>,
+    pub(in crate::hosted::runtime) switch: Option<&'a str>,
     /// The profile's filled non-root account choices for the successor.
-    pub(in crate::runtime) account_choices: AccountChoices<'a>,
+    pub(in crate::hosted::runtime) account_choices: AccountChoices<'a>,
 }
 
 /// [`handle_rebind`] with the profile's account fill.
-pub(in crate::runtime) async fn handle_profile_rebind<
+pub(in crate::hosted::runtime) async fn handle_profile_rebind<
     P: plakous_host_protocol::ProtocolExtension,
 >(
     watch: InterruptWatch<'_, P>,
@@ -172,7 +178,7 @@ pub(in crate::runtime) async fn handle_profile_rebind<
 /// Continues the root on `account` (`ChooseAccount` for the root kind): an
 /// ordinary rebind workflow that keeps every other binding fact and the
 /// tree's epoch, published under `operation`.
-pub(in crate::runtime) async fn handle_account_rebind<
+pub(in crate::hosted::runtime) async fn handle_account_rebind<
     P: plakous_host_protocol::ProtocolExtension,
 >(
     watch: InterruptWatch<'_, P>,
@@ -222,7 +228,7 @@ struct RootRebind<'a> {
         TargetSelection,
         bool,
         Option<String>,
-        crate::binding::CompositionSelection,
+        crate::hosted::binding::CompositionSelection,
     )>,
     mode: RebindMode<'a>,
 }
@@ -245,7 +251,7 @@ async fn rebind_root<P: plakous_host_protocol::ProtocolExtension>(
         // A switch hands running processes to the successor on the same
         // line; a fork leaves them with the source.
         if !mode.continues_line() {
-            crate::runtime::jobs_transition_guard(config, opened)?;
+            crate::hosted::runtime::jobs_transition_guard(config, opened)?;
         }
         watch.begin();
         let started = Instant::now();
@@ -356,10 +362,10 @@ fn finish_root_rebind<P: plakous_host_protocol::ProtocolExtension>(
     // A switch onto another tree takes it for this root, so it runs the
     // custody-attach scan as a host's open does.
     if matches!(rebound, Ok(Rebound::Switched | Rebound::Succeeded)) {
-        crate::runtime::tree::finish_custody_attach_scan(
+        crate::hosted::runtime::tree::finish_custody_attach_scan(
             config,
             events,
-            crate::runtime::tree::HeldNotice::CHILDREN,
+            crate::hosted::runtime::tree::HeldNotice::CHILDREN,
         );
     }
 }

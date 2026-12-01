@@ -2,7 +2,7 @@
 //! through that turn's own terminal (spec 03, child commands).
 
 use super::*;
-use crate::topology_runtime::{LiveChildHandle, ProductTopologyRuntime};
+use crate::hosted::topology_runtime::{LiveChildHandle, ProductTopologyRuntime};
 use plakous::agent::TurnControl;
 use plakous::model::ModelErrorKind;
 use plakous::sessions::{
@@ -13,9 +13,12 @@ use plakous_offline_crash_harness::protocol::CrashBoundary;
 
 fn runtime(root: &Path) -> Arc<ProductTopologyRuntime> {
     Arc::new(ProductTopologyRuntime::new(
-        crate::topology_runtime::test_support::bootstrap("child-turn-end", root.to_path_buf()),
-        crate::topology_runtime::test_support::memory_store(),
-        Arc::new(crate::occupancy_vcs::fake::FakeVcs::new()),
+        crate::hosted::topology_runtime::test_support::bootstrap(
+            "child-turn-end",
+            root.to_path_buf(),
+        ),
+        crate::hosted::topology_runtime::test_support::memory_store(),
+        Arc::new(crate::hosted::occupancy_vcs::fake::FakeVcs::new()),
         None,
     ))
 }
@@ -90,7 +93,7 @@ async fn bound_child(
             let child = tree
                 .spawn_agent(
                     "root",
-                    &crate::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                    &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
                     None,
                 )
                 .map_err(|error| error.message)?
@@ -150,8 +153,11 @@ impl LiveChildHandle for HeldPublication {
     fn feed(
         &self,
         cursor: u64,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<crate::agent_tree::TreeFeed>, String>> + Send>>
-    {
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<Option<crate::hosted::agent_tree::TreeFeed>, String>> + Send,
+        >,
+    > {
         self.inner.feed(cursor)
     }
     fn follow_up(
@@ -344,7 +350,7 @@ async fn a_turn_end_fold_stops_at_its_terminal_when_the_child_committed_past_it(
     session.agent().shutdown().await.unwrap();
     drop(session);
     let child = bound_child(&runtime, turn, locator).await;
-    let records = crate::agent::read_tree_feed(&sessions, locator.session_id(), 0)
+    let records = crate::hosted::agent::read_tree_feed(&sessions, locator.session_id(), 0)
         .await
         .unwrap()
         .records;

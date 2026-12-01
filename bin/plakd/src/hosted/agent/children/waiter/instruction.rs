@@ -4,10 +4,10 @@ use super::{
     Arc, ChildTurnIdentity, CommandId, FailedTurnWaits, TreeDriver, TurnResultHandle,
     finalize_child_failure, persist_or_fault, resume_allowed, settle_or_fault,
 };
-use crate::driver::ledger::{BatchRule, CommandIntent, CommandKind, CommandLedger as _};
+use crate::hosted::driver::ledger::{BatchRule, CommandIntent, CommandKind, CommandLedger as _};
 
 #[derive(Debug)]
-pub(in crate::agent) enum InstructionStartError {
+pub(in crate::hosted::agent) enum InstructionStartError {
     Stopped,
     Drained,
     Failed(String),
@@ -31,23 +31,23 @@ impl std::fmt::Display for InstructionStartError {
 
 pub(super) async fn placement_admission(
     driver: &TreeDriver,
-    live: &Arc<tokio::sync::Mutex<crate::topology_runtime::LiveChildTable>>,
+    live: &Arc<tokio::sync::Mutex<crate::hosted::topology_runtime::LiveChildTable>>,
     agent_id: &str,
     identity: &ChildTurnIdentity,
 ) -> Result<(), InstructionStartError> {
-    match crate::agent::placement::wait_ready(driver, live, agent_id, identity).await {
-        crate::agent::placement::Admission::Ready => Ok(()),
-        crate::agent::placement::Admission::Stopped => Err(InstructionStartError::Stopped),
-        crate::agent::placement::Admission::Drained => Err(InstructionStartError::Drained),
-        crate::agent::placement::Admission::Failed => Err(InstructionStartError::Failed(
+    match crate::hosted::agent::placement::wait_ready(driver, live, agent_id, identity).await {
+        crate::hosted::agent::placement::Admission::Ready => Ok(()),
+        crate::hosted::agent::placement::Admission::Stopped => Err(InstructionStartError::Stopped),
+        crate::hosted::agent::placement::Admission::Drained => Err(InstructionStartError::Drained),
+        crate::hosted::agent::placement::Admission::Failed => Err(InstructionStartError::Failed(
             "child instruction is no longer admissible".into(),
         )),
     }
 }
 
-pub(in crate::agent) async fn start_instruction_turn(
+pub(in crate::hosted::agent) async fn start_instruction_turn(
     driver: &TreeDriver,
-    live: &Arc<tokio::sync::Mutex<crate::topology_runtime::LiveChildTable>>,
+    live: &Arc<tokio::sync::Mutex<crate::hosted::topology_runtime::LiveChildTable>>,
     agent_id: &str,
     identity: &ChildTurnIdentity,
     command_id: CommandId,
@@ -55,12 +55,12 @@ pub(in crate::agent) async fn start_instruction_turn(
     kind: CommandKind,
 ) -> Result<TurnResultHandle, InstructionStartError> {
     #[cfg(test)]
-    crate::agent::park::hooks::before_instruction_admission(agent_id).await;
+    crate::hosted::agent::park::hooks::before_instruction_admission(agent_id).await;
     loop {
         placement_admission(driver, live, agent_id, identity).await?;
         let command_text = command_id.as_str().to_owned();
         let transient = kind == CommandKind::Resume;
-        let result_context = crate::agent::ledger::ChildLedger::new(driver, agent_id)
+        let result_context = crate::hosted::agent::ledger::ChildLedger::new(driver, agent_id)
             .prepare(CommandIntent {
                 command_id: &command_text,
                 kind,
@@ -74,7 +74,7 @@ pub(in crate::agent) async fn start_instruction_turn(
             .await
             .map_err(String::from)?;
         let Ok((mut live_map, delivery)) =
-            crate::agent::live::lock_for_transition(live, agent_id, identity.turn).await
+            crate::hosted::agent::live::lock_for_transition(live, agent_id, identity.turn).await
         else {
             return Err(InstructionStartError::Drained);
         };
@@ -85,7 +85,7 @@ pub(in crate::agent) async fn start_instruction_turn(
                 .read(|tree| {
                     identity.still_owns(tree, agent_id)
                         && tree.node(agent_id).is_ok_and(|node| {
-                            node.status == crate::agent_tree_protocol::NodeStatus::Running
+                            node.status == crate::hosted::agent_tree_protocol::NodeStatus::Running
                         })
                         && tree.attempt(agent_id).is_some_and(|attempt| {
                             !attempt.status.is_stopped() && attempt.output_json.is_none()
@@ -94,10 +94,10 @@ pub(in crate::agent) async fn start_instruction_turn(
                 .unwrap_or(false)
         };
         if !admissible {
-            crate::agent::ledger::ChildLedger::settlement_only(driver)
+            crate::hosted::agent::ledger::ChildLedger::settlement_only(driver)
                 .settle(
                     &command_text,
-                    crate::driver::ledger::Settlement::Refused { pause: None },
+                    crate::hosted::driver::ledger::Settlement::Refused { pause: None },
                 )
                 .await
                 .map_err(String::from)?;
@@ -105,7 +105,8 @@ pub(in crate::agent) async fn start_instruction_turn(
                 if driver
                     .read(|tree| {
                         tree.node(agent_id).is_ok_and(|node| {
-                            node.status == crate::agent_tree_protocol::NodeStatus::Interrupted
+                            node.status
+                                == crate::hosted::agent_tree_protocol::NodeStatus::Interrupted
                         })
                     })
                     .unwrap_or(false)
@@ -124,7 +125,7 @@ pub(in crate::agent) async fn start_instruction_turn(
         if child.turn_id() != identity.turn {
             return Err(InstructionStartError::Drained);
         }
-        if !crate::agent::placement::ready(driver, agent_id) {
+        if !crate::hosted::agent::placement::ready(driver, agent_id) {
             drop(live_map);
             continue;
         }
@@ -140,15 +141,15 @@ pub(in crate::agent) async fn start_instruction_turn(
             Ok(result) => result,
             Err(error) => {
                 drop(live_map);
-                if error == crate::agent::live::RESTART_PLACEMENT_UNAVAILABLE {
+                if error == crate::hosted::agent::live::RESTART_PLACEMENT_UNAVAILABLE {
                     continue;
                 }
-                if error == crate::agent::live::RESTART_RECONCILIATION_REQUIRED {
+                if error == crate::hosted::agent::live::RESTART_RECONCILIATION_REQUIRED {
                     finalize_child_failure(
                         driver,
                         identity,
                         agent_id,
-                        crate::agent_tree::turn_outcome::FailedTurnDisposition::RecoveryRequired,
+                        crate::hosted::agent_tree::turn_outcome::FailedTurnDisposition::RecoveryRequired,
                         error.clone(),
                         FailedTurnWaits::Keep,
                         None,
@@ -159,7 +160,7 @@ pub(in crate::agent) async fn start_instruction_turn(
             }
         };
         let turn_id = child.turn_id();
-        let cursor = crate::agent::live::live_feed_cursor(driver, agent_id)?;
+        let cursor = crate::hosted::agent::live::live_feed_cursor(driver, agent_id)?;
         let read = child.feed(cursor);
         drop(live_map);
         let feed = read.await;
@@ -179,9 +180,12 @@ pub(in crate::agent) async fn start_instruction_turn(
                     // Through the restarted turn's acceptance only: the turn
                     // runs on, and its turn end folds the rest.
                     if let Some(feed) = feed? {
-                        crate::agent::feed_projection::through_acceptance(Arc::new(feed), turn_id)
-                            .apply(tree, agent_id)
-                            .map_err(|error| error.message)?;
+                        crate::hosted::agent::feed_projection::through_acceptance(
+                            Arc::new(feed),
+                            turn_id,
+                        )
+                        .apply(tree, agent_id)
+                        .map_err(|error| error.message)?;
                     }
                     // Once Start was admitted the result must retain a waiter even
                     // when persistence refuses this publication. The fault remains
@@ -194,28 +198,41 @@ pub(in crate::agent) async fn start_instruction_turn(
             .unwrap_or_else(|error| {
                 (
                     Err(error.message),
-                    driver.hold_effects(crate::agent_tree::Effects::default()),
+                    driver.hold_effects(crate::hosted::agent_tree::Effects::default()),
                 )
             });
         if let Err(error) = published {
             settle_or_fault(driver, effects, agent_id).await;
-            if let Err(retirement_error) =
-                crate::topology_runtime::retire_live(driver, live, agent_id, Some(turn_id), true)
-                    .await
+            if let Err(retirement_error) = crate::hosted::topology_runtime::retire_live(
+                driver,
+                live,
+                agent_id,
+                Some(turn_id),
+                true,
+            )
+            .await
             {
                 return Err(format!("{error}; {retirement_error}").into());
             }
             return Err(error.into());
         }
-        if let Err(error) = crate::agent::ledger::ChildLedger::settlement_only(driver)
-            .settle(&command_text, crate::driver::ledger::Settlement::Recorded)
+        if let Err(error) = crate::hosted::agent::ledger::ChildLedger::settlement_only(driver)
+            .settle(
+                &command_text,
+                crate::hosted::driver::ledger::Settlement::Recorded,
+            )
             .await
             .map_err(String::from)
         {
             settle_or_fault(driver, effects, agent_id).await;
-            if let Err(retirement_error) =
-                crate::topology_runtime::retire_live(driver, live, agent_id, Some(turn_id), true)
-                    .await
+            if let Err(retirement_error) = crate::hosted::topology_runtime::retire_live(
+                driver,
+                live,
+                agent_id,
+                Some(turn_id),
+                true,
+            )
+            .await
             {
                 return Err(format!("{error}; {retirement_error}").into());
             }

@@ -4,7 +4,7 @@ use plakous::sessions::SessionBackend;
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn previous_epoch_api_checkpoint_reopens_exactly() -> Result<(), Box<dyn std::error::Error>> {
-    use crate::agent_tree_protocol::WriterMode;
+    use crate::hosted::agent_tree_protocol::WriterMode;
     use plakous::sessions::{
         AgentSessions, AgentSessionsErrorKind, OpenSessionOutcome, OpenSessionRequest,
         SessionLocator, SessionOperationId,
@@ -19,7 +19,7 @@ async fn previous_epoch_api_checkpoint_reopens_exactly() -> Result<(), Box<dyn s
         &database,
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/runtime-epoch-38/runtime.sqlite3"
+            "/tests/hosted/fixtures/runtime-epoch-38/runtime.sqlite3"
         )),
     )?;
     std::fs::set_permissions(&database, std::fs::Permissions::from_mode(0o600))?;
@@ -29,11 +29,11 @@ async fn previous_epoch_api_checkpoint_reopens_exactly() -> Result<(), Box<dyn s
     let sessions = AgentSessions::new(SessionBackend::sqlite(&database)?)?;
     let locator: SessionLocator = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/runtime-epoch-38/locator.txt"
+        "/tests/hosted/fixtures/runtime-epoch-38/locator.txt"
     ))
     .trim()
     .parse()?;
-    let tree = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+    let tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
         "current-api",
         "root",
         "owner",
@@ -43,10 +43,12 @@ async fn previous_epoch_api_checkpoint_reopens_exactly() -> Result<(), Box<dyn s
     )
     .map_err(|error| error.message)?;
     let frozen = Arc::new(sessions.created_tool_presentation(locator).await?);
-    let extensions =
-        crate::topology_extensions::topology_tool_extensions(Arc::new(Mutex::new(tree)), "root")?
-            .with_frozen_presentation(Some(frozen));
-    let runtime = crate::platform::tests::previous_fixture_runtime(
+    let extensions = crate::hosted::topology_extensions::topology_tool_extensions(
+        Arc::new(Mutex::new(tree)),
+        "root",
+    )?
+    .with_frozen_presentation(Some(frozen));
+    let runtime = crate::hosted::platform::tests::previous_fixture_runtime(
         &extensions,
         Path::new("/"),
         "current-api",
@@ -81,18 +83,20 @@ async fn current_build_api_presentation_reopens_without_dispatch()
     let sessions = AgentSessions::new(SessionBackend::sqlite(
         directory.path().join("runtime.sqlite3"),
     )?)?;
-    let tree = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+    let tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
         "current-api",
         "root",
         "owner",
         "/".into(),
         "selected-tuple",
-        crate::agent_tree_protocol::WriterMode::SingleLease,
+        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
     )
     .map_err(|error| error.message)?;
-    let extensions =
-        crate::topology_extensions::topology_tool_extensions(Arc::new(Mutex::new(tree)), "root")?;
-    let runtime = crate::platform::tests::previous_fixture_runtime(
+    let extensions = crate::hosted::topology_extensions::topology_tool_extensions(
+        Arc::new(Mutex::new(tree)),
+        "root",
+    )?;
+    let runtime = crate::hosted::platform::tests::previous_fixture_runtime(
         &extensions,
         std::path::Path::new("/"),
         "current-api",
@@ -114,7 +118,7 @@ async fn current_build_api_presentation_reopens_without_dispatch()
     let frozen = Arc::new(sessions.created_tool_presentation(locator).await?);
     assert_ne!(frozen.selected_tools(), []);
     let extensions = extensions.with_frozen_presentation(Some(frozen));
-    let runtime = crate::platform::tests::previous_fixture_runtime(
+    let runtime = crate::hosted::platform::tests::previous_fixture_runtime(
         &extensions,
         std::path::Path::new("/"),
         "current-api",
@@ -181,7 +185,7 @@ async fn current_build_production_presentations_reopen_without_dispatch()
         let locator = session.release().await?;
         let frozen = sessions.created_tool_presentation(locator).await?;
         assert_ne!(frozen.selected_tools(), []);
-        assert_eq!(crate::agent::check_frozen_binding(&frozen)?, None);
+        assert_eq!(crate::hosted::agent::check_frozen_binding(&frozen)?, None);
         let runtime = production_predecessor::production_predecessor_runtime(
             roots(),
             &authority,
@@ -207,8 +211,8 @@ async fn current_build_production_presentations_reopen_without_dispatch()
 #[tokio::test]
 async fn previous_build_native_store_refuses_a_foreign_state_key_without_rewriting()
 -> Result<(), Box<dyn std::error::Error>> {
-    let fixtures =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/previous-release");
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/hosted/fixtures/previous-release");
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(fixtures.join("manifest.json"))?)?;
     assert_ne!(

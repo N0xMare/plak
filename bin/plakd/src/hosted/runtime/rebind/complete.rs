@@ -11,9 +11,11 @@ use super::{
     send_last_user_prompt_at, sessions, topology_state, watched,
 };
 
-use crate::binding::TargetSelection;
+use crate::hosted::binding::TargetSelection;
 
-pub(in crate::runtime) async fn complete_rebind<P: plakous_host_protocol::ProtocolExtension>(
+pub(in crate::hosted::runtime) async fn complete_rebind<
+    P: plakous_host_protocol::ProtocolExtension,
+>(
     watch: InterruptWatch<'_, P>,
     config: &mut HostConfig<P>,
     opened: &mut AttachedCodingSession,
@@ -27,7 +29,7 @@ pub(in crate::runtime) async fn complete_rebind<P: plakous_host_protocol::Protoc
     succession: Option<&Succession>,
 ) -> CliResult<()> {
     if succession.is_none() {
-        crate::runtime::jobs_transition_guard(config, opened)?;
+        crate::hosted::runtime::jobs_transition_guard(config, opened)?;
     }
     let source_was_detached = opened.agent().is_none();
     // Captured before the target overwrites them, so an effort-only fork is
@@ -255,7 +257,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RebindTransition<'_, '_, P> {
             // interrupt can stop catch-up on the saved, resumable target.
             watched(
                 watch,
-                crate::runtime::projection::project_to_tail(
+                crate::hosted::runtime::projection::project_to_tail(
                     opened.sessions(),
                     &config.store,
                     &config.session.id,
@@ -273,7 +275,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RebindTransition<'_, '_, P> {
                 .ok_or_else(|| CliFailure::new("rebind request is missing"))?;
             watched(
                 watch,
-                crate::runtime::projection::project_to_tail_interruptible(
+                crate::hosted::runtime::projection::project_to_tail_interruptible(
                     opened.sessions(),
                     &config.store,
                     &request.successor_product_id(),
@@ -459,7 +461,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RebindTransition<'_, '_, P> {
         let started = self.started;
 
         let previous = std::mem::replace(opened, replacement);
-        crate::runtime::surface::leaving_session(
+        crate::hosted::runtime::surface::leaving_session(
             config.surface.as_deref(),
             &config.session.id,
             &target_record.id,
@@ -534,7 +536,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RebindTransition<'_, '_, P> {
             config.runtime_factory.clone(),
         ));
         send_binding(events, config);
-        crate::runtime::admission::emit_prompt_history(events, &config.session);
+        crate::hosted::runtime::admission::emit_prompt_history(events, &config.session);
         emit_queue_snapshot(events, &config.session);
         let _ = events.replace_root_session(&config.session);
         send_last_user_prompt_at(events, config, opened);
@@ -588,7 +590,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RebindTransition<'_, '_, P> {
 
 /// The notice a completed switch prints: what kept running across it.
 fn switched_note(opened: &AttachedCodingSession, succession: &Succession) -> String {
-    let agents = crate::topology_runtime::lookup(&succession.tree_id)
+    let agents = crate::hosted::topology_runtime::lookup(&succession.tree_id)
         .and_then(|runtime| {
             runtime
                 .read(|tree| {
@@ -648,12 +650,12 @@ async fn install_rebind_epoch<P: plakous_host_protocol::ProtocolExtension>(
         .await
         .map_err(CliFailure::new)?;
         if let (Some(session_id), Some(tree_id_text)) = (
-            crate::product_observation::session_id_from_text(&tree_id),
-            crate::product_observation::BoundedText64::new(&tree_id),
+            crate::hosted::product_observation::session_id_from_text(&tree_id),
+            crate::hosted::product_observation::BoundedText64::new(&tree_id),
         ) {
             config.state_roots.emit_product(
-                crate::product_observation::ProductObservation::TreeRebound {
-                    at: crate::product_observation::wall_timestamp(),
+                crate::hosted::product_observation::ProductObservation::TreeRebound {
+                    at: crate::hosted::product_observation::wall_timestamp(),
                     session_id,
                     tree_id: tree_id_text,
                 },

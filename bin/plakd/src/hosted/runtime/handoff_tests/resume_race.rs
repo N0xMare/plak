@@ -1,11 +1,13 @@
 use super::*;
-use crate::agent_tree::{
+use crate::hosted::agent_tree::{
     CommandFact, ContinuationIntent, MemoryTreeStore, ProductAgentTree, TreeStore,
 };
-use crate::agent_tree_protocol::{AttemptStatus, MessagePurpose, SpawnAgentRequest, WriterMode};
-use crate::runtime::root_loss_open_tests::Lost;
-use crate::runtime::test_kit::{scripted_caller_topology_tools, scripted_root_topology};
-use crate::topology_runtime::{
+use crate::hosted::agent_tree_protocol::{
+    AttemptStatus, MessagePurpose, SpawnAgentRequest, WriterMode,
+};
+use crate::hosted::runtime::root_loss_open_tests::Lost;
+use crate::hosted::runtime::test_kit::{scripted_caller_topology_tools, scripted_root_topology};
+use crate::hosted::topology_runtime::{
     ProductTopologyRuntime, TopologyHubAttach, resolve_topology_runtime,
 };
 use plakous::agent::{CommandId, TurnResultOutcome};
@@ -26,9 +28,9 @@ const RESULT: &str = r#"{"ok":true}"#;
 /// Register the scripted binding before opening each host, through the
 /// ordinary custody take and recovery path.
 async fn attach(
-    config: &crate::runtime::HostConfig<TestExtension>,
+    config: &crate::hosted::runtime::HostConfig<TestExtension>,
     store: Arc<dyn TreeStore>,
-    child: Arc<crate::runtime::ScriptedChildBinding>,
+    child: Arc<crate::hosted::runtime::ScriptedChildBinding>,
 ) -> Arc<ProductTopologyRuntime> {
     let id = &config.session.id;
     let runtime = resolve_topology_runtime(
@@ -38,7 +40,7 @@ async fn attach(
         || Ok(store),
         None,
         |store| async move {
-            let vcs = Arc::new(crate::occupancy_vcs::fake::FakeVcs::new());
+            let vcs = Arc::new(crate::hosted::occupancy_vcs::fake::FakeVcs::new());
             let mut tree = if let Some(saved) = store.load(id)? {
                 ProductAgentTree::reopen(saved)
             } else {
@@ -68,7 +70,7 @@ async fn attach(
         &config.cwd,
         config.state_roots.clone(),
         child,
-        config.resume_after_loss == crate::runtime::ResumeAfterLoss::Continue,
+        config.resume_after_loss == crate::hosted::runtime::ResumeAfterLoss::Continue,
     )
     .await
     .unwrap();
@@ -77,8 +79,8 @@ async fn attach(
 
 async fn park_child(
     runtime: &ProductTopologyRuntime,
-    roots: &crate::agent::ProductStateRoots,
-    binding: &crate::runtime::ScriptedChildBinding,
+    roots: &crate::hosted::agent::ProductStateRoots,
+    binding: &crate::hosted::runtime::ScriptedChildBinding,
 ) -> String {
     let id = runtime
         .mutate_then_emit(false, |tree| {
@@ -130,13 +132,13 @@ fn child_binding(
     tree: String,
     evidence: std::path::PathBuf,
     steps: impl Fn() -> serde_json::Value + Send + Sync + 'static,
-) -> Arc<crate::runtime::ScriptedChildBinding> {
+) -> Arc<crate::hosted::runtime::ScriptedChildBinding> {
     Arc::new(move |agent, path, roots| {
         let workspace = std::path::Path::new(path);
         std::fs::create_dir_all(workspace).unwrap();
         let controller =
             BoundaryController::quiet_from_evidence_path(CrashBoundary::None, &evidence).unwrap();
-        let runtime = crate::topology_runtime::lookup(&tree).unwrap();
+        let runtime = crate::hosted::topology_runtime::lookup(&tree).unwrap();
         let tools =
             scripted_caller_topology_tools(runtime, agent, workspace, roots.clone()).unwrap();
         scripted_pi_runtime_binding_with_extensions(workspace, controller, &script(&steps()), tools)
@@ -233,8 +235,8 @@ fn release_source(hold_child: bool) -> HandoffFixture {
 fn retry_deferred(
     runtime: &ProductTopologyRuntime,
     child: &str,
-    events: &crate::surface_protocol::HostEventReceiver<TestExtension>,
-    seen: &mut Vec<crate::surface_protocol::HostEvent<TestExtension>>,
+    events: &crate::hosted::surface_protocol::HostEventReceiver<TestExtension>,
+    seen: &mut Vec<crate::hosted::surface_protocol::HostEvent<TestExtension>>,
     resume: impl Fn(),
 ) -> String {
     resume();
@@ -244,7 +246,9 @@ fn retry_deferred(
     let command = runtime
         .read(|tree| {
             tree.loss_continuation(child)
-                .filter(|loss| loss.state == crate::agent_tree::LossContinuationState::Pending)
+                .filter(|loss| {
+                    loss.state == crate::hosted::agent_tree::LossContinuationState::Pending
+                })
                 .and_then(|loss| loss.command_id)
         })
         .unwrap()
@@ -265,7 +269,7 @@ fn successor_binding(
     ready: tokio::sync::watch::Receiver<bool>,
     gate: std::path::PathBuf,
     retry: bool,
-) -> Arc<crate::runtime::ScriptedChildBinding> {
+) -> Arc<crate::hosted::runtime::ScriptedChildBinding> {
     // Model a provider that cannot settle work in the reattach window.
     // The schedule, not the provider fault itself, is what Resume changes.
     let second = child_binding(tree, evidence, move || {
@@ -301,11 +305,11 @@ fn handoff_child_while_recovery_is_pending(scenario: ResumeScenario) {
     } = release_source(retry);
     let mut next = next_host(home.path(), &lost, &json!([]), lost.store.clone());
     next.resume_after_loss = if retry {
-        crate::runtime::ResumeAfterLoss::Hold
+        crate::hosted::runtime::ResumeAfterLoss::Hold
     } else {
-        crate::runtime::ResumeAfterLoss::Continue
+        crate::hosted::runtime::ResumeAfterLoss::Continue
     };
-    let (entered, release) = crate::agent::resume_race_hook::install(lost.id.clone());
+    let (entered, release) = crate::hosted::agent::resume_race_hook::install(lost.id.clone());
     let answer_gate = home.path().join("answer-after-bind");
     let second = successor_binding(
         lost.id.clone(),
@@ -412,7 +416,7 @@ async fn wait_until(
 
 fn continuation_commands(
     tree: &ProductAgentTree,
-) -> impl Iterator<Item = &crate::agent_tree::AgentCommand> {
+) -> impl Iterator<Item = &crate::hosted::agent_tree::AgentCommand> {
     tree.commands().values().filter(|command| {
         command
             .command_id
@@ -448,9 +452,9 @@ fn assert_delivered_once(
     assert_eq!(resumptions.len(), 1);
     assert_eq!(resumptions[0].fact, Some(CommandFact::Accepted));
     let instruction = if owner_lost {
-        crate::child_prompts::PLAK_CHILD_LOSS_RESUME_TEMPLATE
+        crate::hosted::child_prompts::PLAK_CHILD_LOSS_RESUME_TEMPLATE
     } else {
-        crate::child_prompts::PLAK_CHILD_HANDOFF_RESUME_TEMPLATE
+        crate::hosted::child_prompts::PLAK_CHILD_HANDOFF_RESUME_TEMPLATE
     };
     assert!(resumptions[0].text.contains(instruction));
     let results: Vec<_> = stored
@@ -479,7 +483,7 @@ fn assert_delivered_once(
         .unwrap();
     let sessions = lost.state_roots.runtime_sessions().unwrap();
     let feed = executor
-        .block_on(crate::agent::read_tree_feed(
+        .block_on(crate::hosted::agent::read_tree_feed(
             &sessions,
             locator.session_id(),
             0,

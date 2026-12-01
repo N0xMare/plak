@@ -1,5 +1,5 @@
 //! The root column of the intent x role table, and the child cells that
-//! need a running host or name no child at all. See `crate::role_table`.
+//! need a running host or name no child at all. See `crate::hosted::role_table`.
 //!
 //! The root tests drive today's node actor through the host worker: an
 //! idle host, or one whose first turn is held at the provider gate. A
@@ -19,17 +19,17 @@ use serde_json::json;
 
 use super::recover_tests::{script, scripted_host_with};
 use super::test_support::{install_live_descendant_on_hub, send_attached_action};
-use crate::intent_dispatch::{DispatchPhase, Disposition, IntentClass, take_next};
-use crate::interrupt::{InterruptWatch, InterruptWatchState};
-use crate::role_table::{
+use crate::hosted::intent_dispatch::{DispatchPhase, Disposition, IntentClass, take_next};
+use crate::hosted::interrupt::{InterruptWatch, InterruptWatchState};
+use crate::hosted::role_table::{
     Cell, Class, Column, Covered, Row, UserAction, assert_today, child_address, intents_of,
 };
-use crate::runtime::test_kit::{ProbeIntent, RecordingSurface, TestExtension};
-use crate::runtime::{HostWorkerHandle, spawn_host_worker};
+use crate::hosted::runtime::test_kit::{ProbeIntent, RecordingSurface, TestExtension};
+use crate::hosted::runtime::{HostWorkerHandle, spawn_host_worker};
 
 use Class::{B, I, R, U, W};
 
-type HostEvent = crate::surface_protocol::HostEvent<TestExtension>;
+type HostEvent = crate::hosted::surface_protocol::HostEvent<TestExtension>;
 
 pub(crate) const COVERED: &[Covered] = &[
     Covered {
@@ -154,8 +154,8 @@ const WAIT: Duration = Duration::from_secs(30);
 
 struct Host {
     _root: tempfile::TempDir,
-    actions: crate::surface_protocol::UserActionSender<TestExtension>,
-    events: crate::surface_protocol::HostEventReceiver<TestExtension>,
+    actions: crate::hosted::surface_protocol::UserActionSender<TestExtension>,
+    events: crate::hosted::surface_protocol::HostEventReceiver<TestExtension>,
     worker: HostWorkerHandle,
     gate: GateHandle,
     surface: Arc<RecordingSurface>,
@@ -179,7 +179,7 @@ impl Host {
     fn busy_with_child() -> (Self, String) {
         let host = Self::with(true);
         host.hold();
-        let child = crate::topology_runtime::lookup(&host.session_id)
+        let child = crate::hosted::topology_runtime::lookup(&host.session_id)
             .unwrap()
             .read(|tree| {
                 tree.nodes()
@@ -318,7 +318,8 @@ fn assert_workflow_defers(row: Row) {
         .into_iter()
         .filter(|action| !matches!(action, UserAction::Promptable))
         .collect();
-    let (sender, receiver) = crate::surface_protocol::user_action_channel::<TestExtension>();
+    let (sender, receiver) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
     let state = RefCell::new(InterruptWatchState::default());
     let watch = InterruptWatch::new(&receiver, &state);
     watch.begin();
@@ -418,7 +419,8 @@ fn root_interrupt_cancels_the_turn_and_is_observed_by_a_workflow() {
         )),
         "{seen:#?}"
     );
-    let (sender, receiver) = crate::surface_protocol::user_action_channel::<TestExtension>();
+    let (sender, receiver) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
     let state = RefCell::new(InterruptWatchState::default());
     let watch = InterruptWatch::new(&receiver, &state);
     watch.begin();

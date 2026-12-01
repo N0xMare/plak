@@ -5,7 +5,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use crate::home::paths::{PlakPaths, SecretShelf};
-use plakous_hosted::account::{AccountRef, Vertical};
+use crate::hosted::account::{AccountRef, Vertical};
 
 mod private_read;
 
@@ -76,8 +76,8 @@ pub struct KeyStatus {
 
 /// Refuses a run whose API key is not configured, before any model is built,
 /// with an authentication failure (exit 3) that names the fix.
-pub fn require_api_key(paths: &PlakPaths, account: &str) -> plakous_hosted::error::CliResult<()> {
-    use plakous_hosted::error::{CliFailure, CliFailureKind};
+pub fn require_api_key(paths: &PlakPaths, account: &str) -> crate::hosted::error::CliResult<()> {
+    use crate::hosted::error::{CliFailure, CliFailureKind};
     match resolve_api_key(paths, account) {
         Ok(Some(_)) => Ok(()),
         Ok(None) => Err(CliFailure::classified(
@@ -114,7 +114,7 @@ pub fn resolve_api_key(paths: &PlakPaths, account: &str) -> Result<Option<String
     }
     let selected: AccountRef = account
         .parse()
-        .map_err(|error: plakous_hosted::capabilities::AccountAdmissionError| error.to_string())?;
+        .map_err(|error: crate::hosted::capabilities::AccountAdmissionError| error.to_string())?;
     if let Some(name) = selected.name() {
         return Ok(
             read_shelf_secret(paths, SecretShelf::Api(selected.vertical()), name.as_str())?
@@ -165,7 +165,7 @@ pub fn set_api_key(
     }
     let selected: AccountRef = account
         .parse()
-        .map_err(|error: plakous_hosted::capabilities::AccountAdmissionError| error.to_string())?;
+        .map_err(|error: crate::hosted::capabilities::AccountAdmissionError| error.to_string())?;
     if let Some(name) = selected.name() {
         return store_shelf_secret(
             paths,
@@ -189,7 +189,7 @@ pub fn clear_api_key(paths: &PlakPaths, account: &str) -> Result<bool, ApiKeyWri
     refuse_env_override(account)?;
     let selected: AccountRef = account
         .parse()
-        .map_err(|error: plakous_hosted::capabilities::AccountAdmissionError| error.to_string())?;
+        .map_err(|error: crate::hosted::capabilities::AccountAdmissionError| error.to_string())?;
     if let Some(name) = selected.name() {
         return remove_shelf_secret(paths, SecretShelf::Api(selected.vertical()), name.as_str())
             .map_err(Into::into);
@@ -386,25 +386,23 @@ impl ProductNamedSecrets {
     }
 }
 
-impl plakous_hosted::mcp_binding::NamedSecrets for ProductNamedSecrets {
+impl crate::hosted::mcp_binding::NamedSecrets for ProductNamedSecrets {
     fn read(
         &self,
         name: &str,
-    ) -> Result<Option<plakous_hosted::mcp_binding::NamedSecretValue>, String> {
+    ) -> Result<Option<crate::hosted::mcp_binding::NamedSecretValue>, String> {
         Ok(read_named_secret(&self.paths, name)?.map(|secret| {
-            plakous_hosted::mcp_binding::NamedSecretValue::new(secret.expose_secret().to_owned())
+            crate::hosted::mcp_binding::NamedSecretValue::new(secret.expose_secret().to_owned())
         }))
     }
 
     fn read_runner(
         &self,
         name: &str,
-    ) -> Result<Option<plakous_hosted::mcp_binding::NamedSecretValue>, String> {
+    ) -> Result<Option<crate::hosted::mcp_binding::NamedSecretValue>, String> {
         Ok(
             read_shelf_secret(&self.paths, SecretShelf::Runner, name)?.map(|secret| {
-                plakous_hosted::mcp_binding::NamedSecretValue::new(
-                    secret.expose_secret().to_owned(),
-                )
+                crate::hosted::mcp_binding::NamedSecretValue::new(secret.expose_secret().to_owned())
             }),
         )
     }

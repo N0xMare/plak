@@ -1,13 +1,13 @@
 #![allow(clippy::unwrap_used, reason = "unit tests")]
 
-use crate::runtime::test_kit::TestExtension;
-type HostEvent = crate::surface_protocol::HostEvent<TestExtension>;
-type UserAction = crate::surface_protocol::UserAction<TestExtension>;
+use crate::hosted::runtime::test_kit::TestExtension;
+type HostEvent = crate::hosted::surface_protocol::HostEvent<TestExtension>;
+type UserAction = crate::hosted::surface_protocol::UserAction<TestExtension>;
 
 use super::*;
 
-use crate::interrupt::{InterruptWatch, InterruptWatchState};
-use crate::runtime::test_support::*;
+use crate::hosted::interrupt::{InterruptWatch, InterruptWatchState};
+use crate::hosted::runtime::test_support::*;
 use plakous::application::ApplicationExecutor;
 use std::cell::RefCell;
 
@@ -49,9 +49,10 @@ fn interrupt_at_canonical_return_saves_resumable_fork_and_allows_another_fork() 
         .unwrap();
     config.store.save(&mut config.session).unwrap();
     let source_id = config.session.id.clone();
-    let (actions, receiver) = crate::surface_protocol::user_action_channel::<TestExtension>();
+    let (actions, receiver) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
     let sent = AtomicBool::new(false);
-    config.runtime_factory = Arc::new(crate::runtime::ScriptedRuntimeFactory {
+    config.runtime_factory = Arc::new(crate::hosted::runtime::ScriptedRuntimeFactory {
         runtime: Arc::clone(&injection.runtime),
         rebind_target: injection.rebind_target.clone(),
         observe: Arc::new(move |workflow, boundary| {
@@ -159,7 +160,8 @@ fn interrupted_source_projection_is_pre_dispatch_for_fork_and_rebind() {
             .bind_plakous_locator(opened.locator())
             .unwrap();
         config.store.save(&mut config.session).unwrap();
-        let (actions, receiver) = crate::surface_protocol::user_action_channel::<TestExtension>();
+        let (actions, receiver) =
+            crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
         super::super::projection::probe::after_next_write(config.session.id.clone(), move || {
             actions.send(UserAction::Interrupt).unwrap();
         });
@@ -180,7 +182,7 @@ fn interrupted_source_projection_is_pre_dispatch_for_fork_and_rebind() {
                     None,
                     None,
                     None,
-                    &crate::orchestration::RosterInput::unpinned("offline-loopback-v2"),
+                    &crate::hosted::orchestration::RosterInput::unpinned("offline-loopback-v2"),
                     None,
                 ))
                 .expect("the executor drives the call")
@@ -242,7 +244,8 @@ fn live_fork_refuses_without_withdrawing_another_pending_request() {
         .submit_workflow_request(&mut config.session, &request)
         .unwrap();
     let (events, rx) = host_event_sink();
-    let (_actions, actions_rx) = crate::surface_protocol::user_action_channel::<TestExtension>();
+    let (_actions, actions_rx) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
     let state = RefCell::new(InterruptWatchState::default());
     let error = executor
         .block_on(handle_fork(
@@ -330,7 +333,7 @@ fn a_fork_that_cannot_attach_is_saved_and_the_source_keeps_working() {
     let primaries = std::sync::Arc::new(AtomicUsize::new(0));
     let runtime = std::sync::Arc::clone(&injection.runtime);
     let counted = std::sync::Arc::clone(&primaries);
-    config.runtime_factory = std::sync::Arc::new(crate::runtime::ScriptedRuntimeFactory {
+    config.runtime_factory = std::sync::Arc::new(crate::hosted::runtime::ScriptedRuntimeFactory {
         // Primary runtimes: the source, the fork's compilation, then the
         // fork's own session.
         runtime: std::sync::Arc::new(move |role| {
@@ -423,7 +426,8 @@ fn interrupt_refuses_fork_before_any_durable_work() {
     let source = opened.locator();
     config.session.bind_plakous_locator(source).unwrap();
     let (events, _rx) = host_event_sink();
-    let (actions_tx, actions_rx) = crate::surface_protocol::user_action_channel::<TestExtension>();
+    let (actions_tx, actions_rx) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
     actions_tx.send(UserAction::Interrupt).unwrap();
     let interrupt_state = RefCell::new(InterruptWatchState::default());
     let watch = InterruptWatch::new(&actions_rx, &interrupt_state);

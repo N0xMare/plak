@@ -12,17 +12,17 @@ mod tools;
 
 use super::admission::commit_session_update;
 use super::logging::log_event;
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::surface_protocol::ContentEvent;
 // Row derivations the feed projector shares with the live path.
 pub(crate) use super::tool_facts::{wait_settled, wait_started};
 use super::turn::flush_assistant_delta;
 pub(crate) use super::turn::operator_facing_agent_error;
 use super::{Sender, ToolSubjectStash, TopologyRows, TreeSnapshotPush, TurnProjection};
-use crate::session_home::SessionHome;
-use crate::session_log::{SessionEvent, SessionLog};
-use crate::session_store::SessionRecordStore;
-use crate::sessions::SessionRecord;
-pub(super) use crate::sessions::live_tool_subject;
+use crate::hosted::session_home::SessionHome;
+use crate::hosted::session_log::{SessionEvent, SessionLog};
+use crate::hosted::session_store::SessionRecordStore;
+use crate::hosted::sessions::SessionRecord;
+pub(super) use crate::hosted::sessions::live_tool_subject;
 use plakous::agent::{AgentEvent, AgentEventKind};
 use std::time::Instant;
 
@@ -115,7 +115,7 @@ pub(super) fn commit_product_row_intents<P: plakous_host_protocol::ProtocolExten
 
 pub(super) fn apply_event<P: plakous_host_protocol::ProtocolExtension>(
     event: &AgentEvent,
-    roots: &crate::agent::ProductStateRoots,
+    roots: &crate::hosted::agent::ProductStateRoots,
     rows: &dyn TopologyRows,
     store: &dyn SessionRecordStore,
     home: &SessionHome,
@@ -183,7 +183,7 @@ pub(super) fn apply_event<P: plakous_host_protocol::ProtocolExtension>(
 /// fields it uses.
 struct EventApplier<'a, P: plakous_host_protocol::ProtocolExtension> {
     event: &'a AgentEvent,
-    roots: &'a crate::agent::ProductStateRoots,
+    roots: &'a crate::hosted::agent::ProductStateRoots,
     rows: &'a dyn TopologyRows,
     store: &'a dyn SessionRecordStore,
     home: &'a SessionHome,

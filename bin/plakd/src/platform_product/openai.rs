@@ -1,21 +1,21 @@
 use super::{Arc, ProductPlatformCredentials};
+use crate::hosted::error::{CliFailure, CliResult};
 use plakous::api_key::ApiKeyError;
 use plakous::openai::{
     ApiKey, CredentialAuthorityId, CredentialReference, EndpointOrigin, OpenAiKeyGeneration,
     OpenAiKeySource, StaticOpenAiKeySource,
 };
-use plakous_hosted::error::{CliFailure, CliResult};
 #[derive(Clone)]
 struct OpenAiSource {
     product: ProductPlatformCredentials,
-    account: plakous_hosted::account::AccountRef,
+    account: crate::hosted::account::AccountRef,
     openai_reference: CredentialReference,
     openai_authority: CredentialAuthorityId,
 }
 impl OpenAiSource {
     fn new(
         product: ProductPlatformCredentials,
-        account: plakous_hosted::account::AccountRef,
+        account: crate::hosted::account::AccountRef,
     ) -> CliResult<Self> {
         Ok(Self {
             product,
@@ -80,16 +80,16 @@ impl plakous::api_key::ApiKeySource<plakous::openai::OpenAiApiKeyRequest<'_>, Cr
     }
 }
 
-impl plakous_hosted::platform::OpenAiCredentials for ProductPlatformCredentials {
+impl crate::hosted::platform::OpenAiCredentials for ProductPlatformCredentials {
     fn custody(&self) -> plakous::custody::Custody {
         self.route_custody()
     }
 
     fn openai(
         &self,
-        account: &plakous_hosted::account::AccountRef,
+        account: &crate::hosted::account::AccountRef,
     ) -> CliResult<Arc<OpenAiKeySource>> {
-        self.require_account(account, plakous_hosted::account::Vertical::OpenAi)?;
+        self.require_account(account, crate::hosted::account::Vertical::OpenAi)?;
         if let Some(gateway) = self.gateway() {
             let reference = CredentialReference::application(account.credential_reference())
                 .map_err(|_| CliFailure::new("OpenAI credential reference is invalid"))?;
@@ -150,8 +150,8 @@ mod tests {
                 paths: paths.clone(),
                 custody: crate::gateway::HostCustody::Local,
             },
-            plakous_hosted::account::AccountRef::default_for(
-                plakous_hosted::account::Vertical::OpenAi,
+            crate::hosted::account::AccountRef::default_for(
+                crate::hosted::account::Vertical::OpenAi,
             ),
         )?))
     }
@@ -196,7 +196,7 @@ mod tests {
 
     #[test]
     fn named_openai_sources_never_select_defaults_or_another_slot() {
-        use plakous_hosted::platform::OpenAiCredentials as _;
+        use crate::hosted::platform::OpenAiCredentials as _;
         let directory = tempfile::tempdir().unwrap();
         let paths = PlakPaths::explicit(directory.path().join("home"));
         for name in ["openai/work", "openai/other"] {

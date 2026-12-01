@@ -357,7 +357,7 @@ fn a_session_selection_resolves_built_in_bodies_and_refuses_a_missing_template()
             .working_set
             .names()
             .iter()
-            .map(plakous_hosted::agent_tree_protocol::TemplateName::as_str)
+            .map(crate::hosted::agent_tree_protocol::TemplateName::as_str)
             .collect::<Vec<_>>(),
         ["claude-default-worker", "claude-default-reviewer"]
     );

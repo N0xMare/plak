@@ -1,8 +1,8 @@
 //! Reopen-owned reconciliation fences retries without failing unrelated effects.
 
 use super::{test_support::*, *};
-use crate::tools::TreeDriver;
-use plakous_workspace::occupancy_vcs::fake::FakeOp;
+use crate::orchestration::tools::TreeDriver;
+use crate::workspace::occupancy_vcs::fake::FakeOp;
 use std::sync::Mutex;
 
 struct Fixture {

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-pub(in crate::agent) enum Fault {
+pub(in crate::hosted::agent) enum Fault {
     LeaseFence,
     RestoredTurn,
     Release,
@@ -11,7 +11,7 @@ pub(in crate::agent) enum Fault {
 
 static FAULTS: Mutex<BTreeMap<String, Fault>> = Mutex::new(BTreeMap::new());
 
-pub(in crate::agent) fn install(driver: &TreeDriver, fault: Fault) {
+pub(in crate::hosted::agent) fn install(driver: &TreeDriver, fault: Fault) {
     FAULTS
         .lock()
         .unwrap()
@@ -50,8 +50,8 @@ pub(super) fn released<T>(driver: &TreeDriver, observed: Result<T, String>) -> R
 #[test]
 fn a_fence_terminal_for_a_different_turn_cannot_complete_the_submission() {
     let waited = "00000000-0000-4000-8000-000000000001".parse().unwrap();
-    let terminal = crate::agent_tree::ChildTerminal {
-        attempt_id: crate::agent_tree_protocol::AttemptId::new("child", 1),
+    let terminal = crate::hosted::agent_tree::ChildTerminal {
+        attempt_id: crate::hosted::agent_tree_protocol::AttemptId::new("child", 1),
         turn_id: "00000000-0000-4000-8000-000000000002".into(),
         committed_at_ms: 1,
         outcome: plakous::sessions::feed::FeedTurnOutcome::RecoveryRequired,

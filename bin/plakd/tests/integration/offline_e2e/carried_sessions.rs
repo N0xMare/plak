@@ -27,9 +27,9 @@ fn source_with_interrupted_carry(fixture: &Fixture) -> (String, String) {
     let source = first.session_id();
     let store = SqliteSessionStore::new(PlakPaths::explicit(fixture.home()));
     let record = store.load(&source).unwrap();
-    let mut intent = plakous_hosted::sessions::SessionRecord::new(record.workspace_root.clone());
+    let mut intent = plakd::store::sessions::SessionRecord::new(record.workspace_root.clone());
     intent.link_carried_forward(&source, &plakd::home::state::state_key());
-    intent.carry_intent = Some(plakous_hosted::sessions::CarryIntent {
+    intent.carry_intent = Some(plakd::store::sessions::CarryIntent {
         source: record.plakous_locator.expect("source locator"),
         continues_line: true,
         cause: "binding changed; carried into a new session".into(),

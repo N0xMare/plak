@@ -9,7 +9,7 @@ use plakous::agent::TurnUsage;
 use plakous::model::SessionId;
 use plakous_host_protocol::views::presentation::SessionLedgerView;
 
-use crate::agent_tree::{NodeDetach, ProjectedChildTurnUsage, TopologyObserver};
+use crate::hosted::agent_tree::{NodeDetach, ProjectedChildTurnUsage, TopologyObserver};
 
 #[derive(Clone, Copy, Default)]
 struct Totals {
@@ -53,7 +53,7 @@ pub(crate) fn ledger(session: SessionId) -> SessionLedgerView {
         .get(&session)
         .copied()
         .unwrap_or_default();
-    crate::subscription_usage::project_session_ledger(
+    crate::hosted::subscription_usage::project_session_ledger(
         totals.input_tokens,
         totals.cached_input_tokens,
         totals.output_tokens,

@@ -1,5 +1,5 @@
 use super::*;
-use crate::surface_protocol::UserAction;
+use crate::hosted::surface_protocol::UserAction;
 use plakous_host_protocol::status::HostPhase;
 
 fn next_non_idle_step(host: &mut RootActor<'_, TestExtension>) -> HostStep {
@@ -41,11 +41,16 @@ pub(super) fn stopped_preparation(
     let root = tempfile::tempdir().unwrap();
     let (mut config, _) = fresh_injected_attached_host(root.path());
     config.attached_one_shot = one_shot;
-    let (actions, receiver) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (wire, events) = crate::surface_protocol::host_event_channel::<TestExtension>();
-    let mut host =
-        RootActor::open_blocking(config, &receiver, crate::runtime::Sender::over(wire), None)
-            .unwrap();
+    let (actions, receiver) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (wire, events) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
+    let mut host = RootActor::open_blocking(
+        config,
+        &receiver,
+        crate::hosted::runtime::Sender::over(wire),
+        None,
+    )
+    .unwrap();
     actions
         .send(UserAction::Prompt("keep exact input".into()))
         .unwrap();
@@ -86,7 +91,7 @@ pub(super) fn stopped_preparation(
         Box::pin(async move {
             actions.send(stop).unwrap();
             if stage == preparation::Stage::Refresh {
-                use crate::runtime::startup::{
+                use crate::hosted::runtime::startup::{
                     native_refresh_tests::AwaitingNativeModel, refresh_native_authority,
                 };
                 let changed = refresh_native_authority(
@@ -109,7 +114,7 @@ pub(super) fn stopped_preparation(
             }
         }),
     ));
-    let mut invocation = crate::runtime::oneshot::OneShotState {
+    let mut invocation = crate::hosted::runtime::oneshot::OneShotState {
         attempted: true,
         result: None,
         run: None,
@@ -193,7 +198,7 @@ pub(super) fn stopped_preparation(
     if one_shot {
         assert_eq!(
             invocation.result.unwrap().unwrap(),
-            crate::runtime::oneshot::OneShotOutcome::Interrupted {
+            crate::hosted::runtime::oneshot::OneShotOutcome::Interrupted {
                 assistant: String::new()
             }
         );
@@ -223,11 +228,16 @@ pub(super) fn stopped_preparation(
 fn fork_clock_excludes_source_prompts_and_keeps_its_own_prompt_across_attach() {
     let root = tempfile::tempdir().unwrap();
     let (config, _) = fresh_injected_attached_host(root.path());
-    let (actions, receiver) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (wire, events) = crate::surface_protocol::host_event_channel::<TestExtension>();
-    let mut host =
-        RootActor::open_blocking(config, &receiver, crate::runtime::Sender::over(wire), None)
-            .unwrap();
+    let (actions, receiver) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (wire, events) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
+    let mut host = RootActor::open_blocking(
+        config,
+        &receiver,
+        crate::hosted::runtime::Sender::over(wire),
+        None,
+    )
+    .unwrap();
     actions
         .send(UserAction::Prompt("source input".into()))
         .unwrap();
@@ -272,10 +282,14 @@ fn fork_clock_excludes_source_prompts_and_keeps_its_own_prompt_across_attach() {
     let (mut config, _) = fresh_injected_attached_host(root.path());
     config.session = store.load(&fork).unwrap();
     config.store = store.clone();
-    let (wire, events) = crate::surface_protocol::host_event_channel::<TestExtension>();
-    let mut host =
-        RootActor::open_blocking(config, &receiver, crate::runtime::Sender::over(wire), None)
-            .unwrap();
+    let (wire, events) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
+    let mut host = RootActor::open_blocking(
+        config,
+        &receiver,
+        crate::hosted::runtime::Sender::over(wire),
+        None,
+    )
+    .unwrap();
     assert!(
         events
             .try_iter()
@@ -301,7 +315,7 @@ fn fork_clock_excludes_source_prompts_and_keeps_its_own_prompt_across_attach() {
     .unwrap();
     let committed_at = host.opened.last_operator_input_unix_ms().unwrap();
     drop(events.try_iter().collect::<Vec<_>>());
-    crate::runtime::info::send_last_user_prompt_at(
+    crate::hosted::runtime::info::send_last_user_prompt_at(
         &host.role.events,
         &host.role.config,
         &host.opened,
@@ -329,11 +343,16 @@ fn an_idle_queue_edit_has_exactly_one_receipt() {
     config.session.queue_drain_state = SessionQueueDrainState::RestoredPaused;
     config.store.save(&mut config.session).unwrap();
     let item = config.session.pending_queue[0].clone();
-    let (actions, receiver) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (wire, events) = crate::surface_protocol::host_event_channel::<TestExtension>();
-    let mut host =
-        RootActor::open_blocking(config, &receiver, crate::runtime::Sender::over(wire), None)
-            .unwrap();
+    let (actions, receiver) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (wire, events) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
+    let mut host = RootActor::open_blocking(
+        config,
+        &receiver,
+        crate::hosted::runtime::Sender::over(wire),
+        None,
+    )
+    .unwrap();
     actions
         .send(UserAction::EditQueued {
             id: item.id.clone(),

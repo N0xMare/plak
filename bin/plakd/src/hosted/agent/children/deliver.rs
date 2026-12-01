@@ -1,9 +1,9 @@
 //! Live mail delivery and turn cancellation for bound children.
 
-use crate::driver::ledger::CommandLedger as _;
+use crate::hosted::driver::ledger::CommandLedger as _;
 use std::fmt::Write as _;
 
-use crate::driver::ledger::{BatchRule, CommandIntent, CommandKind};
+use crate::hosted::driver::ledger::{BatchRule, CommandIntent, CommandKind};
 
 use super::{
     Arc, ChildAssignmentStartKind, ChildBoundBind, ChildReopen, ChildReopenMode, ChildStartFailure,
@@ -18,16 +18,20 @@ const LOST_TURN_SETTLED: &str = "the child's turn was lost with its host and is 
 
 /// Reminder (1) then force (2) after a Completed turn with no `submit_result`.
 /// Never copies assistant text into `output_json`.
-pub(in crate::agent) fn submit_harness_prompt(nudge: u8, turn_token: u64, schema: &str) -> String {
-    crate::child_prompts::SubmitNudge::after(nudge).render(turn_token, schema)
+pub(in crate::hosted::agent) fn submit_harness_prompt(
+    nudge: u8,
+    turn_token: u64,
+    schema: &str,
+) -> String {
+    crate::hosted::child_prompts::SubmitNudge::after(nudge).render(turn_token, schema)
 }
 
 /// A follow-up that reached an ended turn leaves its mail for the waiter.
-pub(in crate::agent) fn turn_ended_or(
+pub(in crate::hosted::agent) fn turn_ended_or(
     error: String,
-) -> crate::agent_tree_tools::MailDeliveryFailure {
-    if error == crate::agent::live::TURN_ENDED {
-        crate::agent_tree_tools::MailDeliveryFailure::TurnEnded
+) -> crate::hosted::agent_tree_tools::MailDeliveryFailure {
+    if error == crate::hosted::agent::live::TURN_ENDED {
+        crate::hosted::agent_tree_tools::MailDeliveryFailure::TurnEnded
     } else {
         error.into()
     }
@@ -37,12 +41,13 @@ fn mail_command_id(message_id: &str, kind: &str) -> Result<CommandId, String> {
     CommandId::new(format!("plak:mail:{message_id}:{kind}")).map_err(|error| error.to_string())
 }
 
-pub(in crate::agent) struct ProductLiveCanceller {
-    pub(in crate::agent) runtime: Arc<crate::topology_runtime::ProductTopologyRuntime>,
+pub(in crate::hosted::agent) struct ProductLiveCanceller {
+    pub(in crate::hosted::agent) runtime:
+        Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>,
 }
 
 impl ProductLiveCanceller {
-    pub(in crate::agent) fn cancel_agents(
+    pub(in crate::hosted::agent) fn cancel_agents(
         &self,
         agent_ids: Vec<String>,
         signalled: tokio::sync::oneshot::Sender<()>,
@@ -50,8 +55,8 @@ impl ProductLiveCanceller {
         Box<
             dyn Future<
                     Output = Result<
-                        crate::agent_tree_tools::LiveCancelOutcome,
-                        crate::agent_tree_tools::LiveCancelFailure,
+                        crate::hosted::agent_tree_tools::LiveCancelOutcome,
+                        crate::hosted::agent_tree_tools::LiveCancelFailure,
                     >,
                 > + Send
                 + '_,
@@ -62,12 +67,12 @@ impl ProductLiveCanceller {
             let _ = signalled.send(());
             let report = join.await;
             if report.is_clean() {
-                return Ok(crate::agent_tree_tools::LiveCancelOutcome {
+                return Ok(crate::hosted::agent_tree_tools::LiveCancelOutcome {
                     cancelled_ids: report.cancelled,
                     not_live_ids: report.not_live,
                 });
             }
-            Err(crate::agent_tree_tools::LiveCancelFailure {
+            Err(crate::hosted::agent_tree_tools::LiveCancelFailure {
                 message: report
                     .first_failure
                     .unwrap_or_else(|| "child turn could not be cancelled".to_owned()),
@@ -81,24 +86,32 @@ impl ProductLiveCanceller {
     }
 }
 
-pub(in crate::agent) struct ProductMailDeliverer {
-    pub(in crate::agent) parent: SpawnParent,
-    pub(in crate::agent) runtime: Arc<crate::topology_runtime::ProductTopologyRuntime>,
+pub(in crate::hosted::agent) struct ProductMailDeliverer {
+    pub(in crate::hosted::agent) parent: SpawnParent,
+    pub(in crate::hosted::agent) runtime:
+        Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>,
 }
 
 impl ProductMailDeliverer {
-    pub(in crate::agent) fn withdraw_followup(
+    pub(in crate::hosted::agent) fn withdraw_followup(
         &self,
         driver: TreeDriver,
         agent_id: String,
         message_id: String,
-        receipt: Option<(String, crate::agent_tree_protocol::TopologyErrorCode)>,
+        receipt: Option<(
+            String,
+            crate::hosted::agent_tree_protocol::TopologyErrorCode,
+        )>,
     ) -> Pin<
-        Box<dyn Future<Output = Result<(), crate::agent_tree_protocol::TopologyError>> + Send + '_>,
+        Box<
+            dyn Future<Output = Result<(), crate::hosted::agent_tree_protocol::TopologyError>>
+                + Send
+                + '_,
+        >,
     > {
         Box::pin(async move {
-            use crate::agent_tree_protocol::{TopologyError, TopologyErrorCode};
-            use crate::topology_runtime::LiveChildHandle as _;
+            use crate::hosted::agent_tree_protocol::{TopologyError, TopologyErrorCode};
+            use crate::hosted::topology_runtime::LiveChildHandle as _;
             let refused =
                 |message| TopologyError::new(TopologyErrorCode::OperationRecoveryRequired, message);
             let (path, locator) = driver.read(|tree| {
@@ -141,7 +154,9 @@ impl ProductMailDeliverer {
             let result = if recovered.is_some() {
                 Err(refused("child session has an admitted turn".to_owned()))
             } else {
-                match crate::agent::ledger::feed_bounds(&attached.sessions, session_id).await {
+                match crate::hosted::agent::ledger::feed_bounds(&attached.sessions, session_id)
+                    .await
+                {
                     Ok((_, tail)) => {
                         driver
                             .withdraw_unstarted_followup(
@@ -157,7 +172,7 @@ impl ProductMailDeliverer {
                 }
             };
             if let Some(recovered) = recovered {
-                let child = crate::agent::live::ChildActorHandle::without_observation(
+                let child = crate::hosted::agent::live::ChildActorHandle::without_observation(
                     &self.runtime.driver().release_owners(),
                     attached,
                     recovered.turn_id(),
@@ -179,15 +194,15 @@ impl ProductMailDeliverer {
         })
     }
 
-    pub(in crate::agent) fn deliver(
+    pub(in crate::hosted::agent) fn deliver(
         &self,
-        request: crate::agent_tree_tools::MailDeliveryRequest,
+        request: crate::hosted::agent_tree_tools::MailDeliveryRequest,
     ) -> Pin<
         Box<
             dyn Future<
                     Output = Result<
-                        crate::agent_tree_tools::MailDeliveryAck,
-                        crate::agent_tree_tools::MailDeliveryFailure,
+                        crate::hosted::agent_tree_tools::MailDeliveryAck,
+                        crate::hosted::agent_tree_tools::MailDeliveryFailure,
                     >,
                 > + Send
                 + '_,
@@ -198,24 +213,26 @@ impl ProductMailDeliverer {
 
     async fn deliver_mail(
         &self,
-        request: crate::agent_tree_tools::MailDeliveryRequest,
+        request: crate::hosted::agent_tree_tools::MailDeliveryRequest,
     ) -> Result<
-        crate::agent_tree_tools::MailDeliveryAck,
-        crate::agent_tree_tools::MailDeliveryFailure,
+        crate::hosted::agent_tree_tools::MailDeliveryAck,
+        crate::hosted::agent_tree_tools::MailDeliveryFailure,
     > {
         match request.disposition {
-            crate::agent_tree::MailDisposition::Started => self.start_child(request).await,
-            crate::agent_tree::MailDisposition::Queued => self.follow_up_child(request).await,
-            crate::agent_tree::MailDisposition::Steered => self.steer_child(request).await,
+            crate::hosted::agent_tree::MailDisposition::Started => self.start_child(request).await,
+            crate::hosted::agent_tree::MailDisposition::Queued => {
+                self.follow_up_child(request).await
+            }
+            crate::hosted::agent_tree::MailDisposition::Steered => self.steer_child(request).await,
         }
     }
 
     async fn start_child(
         &self,
-        request: crate::agent_tree_tools::MailDeliveryRequest,
+        request: crate::hosted::agent_tree_tools::MailDeliveryRequest,
     ) -> Result<
-        crate::agent_tree_tools::MailDeliveryAck,
-        crate::agent_tree_tools::MailDeliveryFailure,
+        crate::hosted::agent_tree_tools::MailDeliveryAck,
+        crate::hosted::agent_tree_tools::MailDeliveryFailure,
     > {
         if self.runtime.is_closed() {
             return Err("topology hub is shutting down".into());
@@ -230,10 +247,10 @@ impl ProductMailDeliverer {
         {
             let live = self.runtime.live.lock().await;
             if live.get(&request.agent_id).is_some() {
-                return Err(crate::agent_tree_tools::MailDeliveryFailure::TurnEnded);
+                return Err(crate::hosted::agent_tree_tools::MailDeliveryFailure::TurnEnded);
             }
             if live.contains_key(&request.agent_id) {
-                return Err(crate::agent_tree_tools::MailDeliveryFailure::SlotBusy);
+                return Err(crate::hosted::agent_tree_tools::MailDeliveryFailure::SlotBusy);
             }
         }
         self.refuse_while_recovery_owed(&request.agent_id)?;
@@ -247,7 +264,7 @@ impl ProductMailDeliverer {
             })
             .map_err(|error| error.message)??;
         if stored_turn.is_some() {
-            return Err(crate::agent_tree_tools::MailDeliveryFailure::TurnEnded);
+            return Err(crate::hosted::agent_tree_tools::MailDeliveryFailure::TurnEnded);
         }
         let (attached, recovered) = match reopen_spawned_child(
             &self.parent,
@@ -268,7 +285,7 @@ impl ProductMailDeliverer {
         // slot while this one still has the session open, before
         // `reserve_startup_admitted`. A test forces that window here.
         #[cfg(test)]
-        crate::agent::park::hooks::around_reopen_spawned_child(&request.agent_id).await;
+        crate::hosted::agent::park::hooks::around_reopen_spawned_child(&request.agent_id).await;
         // A turn the open restored is a lost owner's, never rejoined: it is
         // settled as lost and this mail stays unread for the child's
         // continuation or next wake.
@@ -288,7 +305,9 @@ impl ProductMailDeliverer {
                 );
                 let workspace_path = tree
                     .workspace(&node.workspace_id)
-                    .filter(|row| row.mode != crate::agent_tree_protocol::WorkspaceMode::Inherit)
+                    .filter(|row| {
+                        row.mode != crate::hosted::agent_tree_protocol::WorkspaceMode::Inherit
+                    })
                     .map(|_| node.path.display().to_string());
                 Ok::<_, String>((
                     template,
@@ -334,47 +353,53 @@ impl ProductMailDeliverer {
         .await
         .map_err(|failure| match failure {
             ChildStartFailure::Refused(message) => {
-                crate::agent_tree_tools::MailDeliveryFailure::Refused(message.into())
+                crate::hosted::agent_tree_tools::MailDeliveryFailure::Refused(message.into())
             }
             ChildStartFailure::SlotOccupied(_) => {
-                crate::agent_tree_tools::MailDeliveryFailure::SlotBusy
+                crate::hosted::agent_tree_tools::MailDeliveryFailure::SlotBusy
             }
             ChildStartFailure::Failed(message)
             | ChildStartFailure::HoldEndedAfterAdmission(message) => {
-                crate::agent_tree_tools::MailDeliveryFailure::RecoveryRequired(message.into())
+                crate::hosted::agent_tree_tools::MailDeliveryFailure::RecoveryRequired(
+                    message.into(),
+                )
             }
         })?;
-        Ok(crate::agent_tree_tools::MailDeliveryAck {
+        Ok(crate::hosted::agent_tree_tools::MailDeliveryAck {
             turn_id: Some(turn_id.to_string()),
         })
     }
 
     async fn follow_up_child(
         &self,
-        request: crate::agent_tree_tools::MailDeliveryRequest,
+        request: crate::hosted::agent_tree_tools::MailDeliveryRequest,
     ) -> Result<
-        crate::agent_tree_tools::MailDeliveryAck,
-        crate::agent_tree_tools::MailDeliveryFailure,
+        crate::hosted::agent_tree_tools::MailDeliveryAck,
+        crate::hosted::agent_tree_tools::MailDeliveryFailure,
     > {
         self.ensure_live(&request).await?;
         let command_id = mail_command_id(&request.message_id, "follow-up")?;
-        let context =
-            crate::agent::ledger::ChildLedger::new(self.runtime.driver(), &request.agent_id)
-                .prepare(CommandIntent {
-                    command_id: command_id.as_str(),
-                    kind: CommandKind::Followup,
-                    base_text: &request.body,
-                    batch: BatchRule::Delivered(&request.message_id),
-                })
-                .await
-                .map_err(String::from)?;
+        let context = crate::hosted::agent::ledger::ChildLedger::new(
+            self.runtime.driver(),
+            &request.agent_id,
+        )
+        .prepare(CommandIntent {
+            command_id: command_id.as_str(),
+            kind: CommandKind::Followup,
+            base_text: &request.body,
+            batch: BatchRule::Delivered(&request.message_id),
+        })
+        .await
+        .map_err(String::from)?;
         let (delivery, turn_id, read) = {
             let live = self.runtime.live.lock().await;
             let child = live
                 .get(&request.agent_id)
                 .ok_or_else(|| "child live session is missing after reopen".to_owned())?;
-            let cursor =
-                crate::agent::live::live_feed_cursor(self.runtime.driver(), &request.agent_id)?;
+            let cursor = crate::hosted::agent::live::live_feed_cursor(
+                self.runtime.driver(),
+                &request.agent_id,
+            )?;
             (
                 child.follow_up(command_id, context.prompt),
                 child.turn_id(),
@@ -397,30 +422,32 @@ impl ProductMailDeliverer {
                 })
                 .await?;
         }
-        Ok(crate::agent_tree_tools::MailDeliveryAck {
+        Ok(crate::hosted::agent_tree_tools::MailDeliveryAck {
             turn_id: Some(turn_id.to_string()),
         })
     }
 
     async fn steer_child(
         &self,
-        request: crate::agent_tree_tools::MailDeliveryRequest,
+        request: crate::hosted::agent_tree_tools::MailDeliveryRequest,
     ) -> Result<
-        crate::agent_tree_tools::MailDeliveryAck,
-        crate::agent_tree_tools::MailDeliveryFailure,
+        crate::hosted::agent_tree_tools::MailDeliveryAck,
+        crate::hosted::agent_tree_tools::MailDeliveryFailure,
     > {
         self.ensure_live(&request).await?;
         let command_id = mail_command_id(&request.message_id, "steer")?;
-        let context =
-            crate::agent::ledger::ChildLedger::new(self.runtime.driver(), &request.agent_id)
-                .prepare(CommandIntent {
-                    command_id: command_id.as_str(),
-                    kind: CommandKind::Followup,
-                    base_text: &request.body,
-                    batch: BatchRule::Delivered(&request.message_id),
-                })
-                .await
-                .map_err(String::from)?;
+        let context = crate::hosted::agent::ledger::ChildLedger::new(
+            self.runtime.driver(),
+            &request.agent_id,
+        )
+        .prepare(CommandIntent {
+            command_id: command_id.as_str(),
+            kind: CommandKind::Followup,
+            base_text: &request.body,
+            batch: BatchRule::Delivered(&request.message_id),
+        })
+        .await
+        .map_err(String::from)?;
         let (control, turn_id) = {
             let live = self.runtime.live.lock().await;
             let child = live
@@ -434,12 +461,12 @@ impl ProductMailDeliverer {
             .map_err(|error| error.to_string())?;
         if let Some(rejection) = ack.rejection() {
             if rejection.kind() == plakous::agent::ControlErrorKind::WrongPhase {
-                return Err(crate::agent_tree_tools::MailDeliveryFailure::TurnEnded);
+                return Err(crate::hosted::agent_tree_tools::MailDeliveryFailure::TurnEnded);
             }
             return Err(rejection.to_string().into());
         }
         let cursor =
-            crate::agent::live::live_feed_cursor(self.runtime.driver(), &request.agent_id)?;
+            crate::hosted::agent::live::live_feed_cursor(self.runtime.driver(), &request.agent_id)?;
         let read = {
             let live = self.runtime.live.lock().await;
             live.get(&request.agent_id).map(|child| child.feed(cursor))
@@ -456,7 +483,7 @@ impl ProductMailDeliverer {
                 })
                 .await?;
         }
-        Ok(crate::agent_tree_tools::MailDeliveryAck {
+        Ok(crate::hosted::agent_tree_tools::MailDeliveryAck {
             turn_id: Some(turn_id.to_string()),
         })
     }
@@ -467,21 +494,21 @@ impl ProductMailDeliverer {
     fn refuse_while_recovery_owed(
         &self,
         agent_id: &str,
-    ) -> Result<(), crate::agent_tree_tools::MailDeliveryFailure> {
+    ) -> Result<(), crate::hosted::agent_tree_tools::MailDeliveryFailure> {
         let owed = self
             .runtime
             .read(|tree| tree.recovery_owed(agent_id))
             .map_err(|error| error.message)?;
         if owed {
-            return Err(crate::agent_tree_tools::MailDeliveryFailure::SlotBusy);
+            return Err(crate::hosted::agent_tree_tools::MailDeliveryFailure::SlotBusy);
         }
         Ok(())
     }
 
     async fn ensure_live(
         &self,
-        request: &crate::agent_tree_tools::MailDeliveryRequest,
-    ) -> Result<(), crate::agent_tree_tools::MailDeliveryFailure> {
+        request: &crate::hosted::agent_tree_tools::MailDeliveryRequest,
+    ) -> Result<(), crate::hosted::agent_tree_tools::MailDeliveryFailure> {
         if self.runtime.is_closed() {
             return Err("topology hub is shutting down".into());
         }
@@ -493,7 +520,7 @@ impl ProductMailDeliverer {
             // A slot still starting or retiring has no turn to join yet: the
             // send looks again once it changes.
             if live.contains_key(&request.agent_id) {
-                return Err(crate::agent_tree_tools::MailDeliveryFailure::SlotBusy);
+                return Err(crate::hosted::agent_tree_tools::MailDeliveryFailure::SlotBusy);
             }
         }
         self.refuse_while_recovery_owed(&request.agent_id)?;
@@ -543,7 +570,7 @@ impl ProductMailDeliverer {
             .runtime
             .read(|tree| {
                 let interrupted = tree.node(&request.agent_id).is_ok_and(|node| {
-                    node.status == crate::agent_tree_protocol::NodeStatus::Interrupted
+                    node.status == crate::hosted::agent_tree_protocol::NodeStatus::Interrupted
                 });
                 let still_bound = tree
                     .attempt(&request.agent_id)
@@ -553,7 +580,7 @@ impl ProductMailDeliverer {
             })
             .unwrap_or(false);
         if unwinding {
-            return Err(crate::agent_tree_tools::MailDeliveryFailure::TurnEnded);
+            return Err(crate::hosted::agent_tree_tools::MailDeliveryFailure::TurnEnded);
         }
         Err(self.rejoin_refusal(&request.agent_id).into())
     }
@@ -568,7 +595,7 @@ impl ProductMailDeliverer {
                 tree.node(agent_id)
                     .ok()
                     .filter(|node| {
-                        node.status == crate::agent_tree_protocol::NodeStatus::Interrupted
+                        node.status == crate::hosted::agent_tree_protocol::NodeStatus::Interrupted
                     })
                     .and_then(|node| node.attempt_id.clone())
             })

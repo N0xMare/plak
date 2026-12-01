@@ -1,19 +1,19 @@
 #![allow(clippy::unwrap_used, reason = "test assertions")]
-use crate::runtime::test_kit::BlockOn as _;
+use crate::hosted::runtime::test_kit::BlockOn as _;
 
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
 
-use crate::agent_tree::{
+use crate::hosted::agent_tree::{
     CustodyClaim, MemoryTreeStore, PersistedTree, ProductAgentTree, Revision, TreeCustody,
     TreeStore, TreeStoreError,
 };
-use crate::agent_tree_protocol::{SpawnAgentRequest, SubmitResultRequest, WriterMode};
-use crate::runtime::topology_state::{TopologyRows, TreeRows};
-use crate::session_store::{MemoryStore, RecordStoreError, SessionRecordStore as _};
-use crate::sessions::{QueueItem, SessionRecord};
+use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, SubmitResultRequest, WriterMode};
+use crate::hosted::runtime::topology_state::{TopologyRows, TreeRows};
+use crate::hosted::session_store::{MemoryStore, RecordStoreError, SessionRecordStore as _};
+use crate::hosted::sessions::{QueueItem, SessionRecord};
 
 #[derive(Default)]
 struct CapacityStore {
@@ -63,7 +63,10 @@ impl TreeRows for Rows {
     fn tree_exists(&self, id: &str) -> Result<bool, String> {
         self.trees.exists(id).map_err(|error| error.detail)
     }
-    fn save_tree(&self, tree: &mut ProductAgentTree) -> Result<(), crate::runtime::TreeWriteError> {
+    fn save_tree(
+        &self,
+        tree: &mut ProductAgentTree,
+    ) -> Result<(), crate::hosted::runtime::TreeWriteError> {
         let revision = self.trees.save_in_custody(tree)?;
         tree.acknowledge_revision(revision);
         Ok(())
@@ -110,9 +113,9 @@ fn result_tree(session: &SessionRecord) -> ProductAgentTree {
 #[tokio::test]
 async fn root_batch_capacity_refusal_is_typed_and_exact_retry_is_not_duplicated() {
     use super::super::{record_root_batch, withdraw_root_batch};
-    use crate::driver::ledger::{CommandKind, LedgerError};
-    use crate::error::StoreRefusal;
-    use crate::runtime::result_mail::{LossNotice, prepare_with_command, select};
+    use crate::hosted::driver::ledger::{CommandKind, LedgerError};
+    use crate::hosted::error::StoreRefusal;
+    use crate::hosted::runtime::result_mail::{LossNotice, prepare_with_command, select};
     for live in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let rows = Rows::default();
@@ -124,7 +127,7 @@ async fn root_batch_capacity_refusal_is_typed_and_exact_retry_is_not_duplicated(
         let mut tree = result_tree(&session);
         rows.save_tree(&mut tree).unwrap();
         let runtime = live.then(|| {
-            let runtime = crate::topology_runtime::insert_root_with(
+            let runtime = crate::hosted::topology_runtime::insert_root_with(
                 session.id.clone(),
                 tree,
                 rows.trees.clone(),
@@ -133,7 +136,7 @@ async fn root_batch_capacity_refusal_is_typed_and_exact_retry_is_not_duplicated(
             .block()
             .unwrap();
             // The capacity park ends at once, as on a host shutting down.
-            let host = crate::agent_tree_tools::HostShutdown::new();
+            let host = crate::hosted::agent_tree_tools::HostShutdown::new();
             host.signal();
             runtime.driver().bind_host_shutdown(host);
             runtime
@@ -162,7 +165,7 @@ async fn root_batch_capacity_refusal_is_typed_and_exact_retry_is_not_duplicated(
         rows.trees.full.store(true, Ordering::SeqCst);
         let error = prepare().await.unwrap_err();
         assert_eq!(error.refusal(), Some(StoreRefusal::StorageFull));
-        let failure = crate::runtime::DriveTurnError::from(error)
+        let failure = crate::hosted::runtime::DriveTurnError::from(error)
             .refused_failure()
             .unwrap();
         assert_eq!(failure.store_refusal(), Some(StoreRefusal::StorageFull));
@@ -207,7 +210,7 @@ async fn root_batch_capacity_refusal_is_typed_and_exact_retry_is_not_duplicated(
         assert!(read_tree().command(&id).unwrap().withdrawn);
         assert_eq!(read_tree().pending_mail("root").len(), 1);
         if live {
-            crate::topology_runtime::force_release(&session.id).await;
+            crate::hosted::topology_runtime::force_release(&session.id).await;
         }
     }
 }
@@ -218,10 +221,10 @@ async fn root_batch_capacity_refusal_is_typed_and_exact_retry_is_not_duplicated(
 /// not an internal failure, and nothing is written.
 #[tokio::test]
 async fn another_hosts_custody_stays_typed_through_the_ledger_and_the_projector() {
-    use crate::agent_tree::{CustodyHost, HostInstance};
-    use crate::driver::ledger::CommandKind;
-    use crate::error::{CliFailure, ReadFailure, StoreRefusal};
-    use crate::runtime::result_mail::{LossNotice, prepare_with_command, select};
+    use crate::hosted::agent_tree::{CustodyHost, HostInstance};
+    use crate::hosted::driver::ledger::CommandKind;
+    use crate::hosted::error::{CliFailure, ReadFailure, StoreRefusal};
+    use crate::hosted::runtime::result_mail::{LossNotice, prepare_with_command, select};
     let dir = tempfile::tempdir().unwrap();
     let rows = Rows::default();
     let mut session = SessionRecord::new(dir.path().to_owned());
@@ -293,7 +296,7 @@ async fn another_hosts_custody_stays_typed_through_the_ledger_and_the_projector(
     .unwrap_err();
     assert_eq!(error.refusal(), Some(StoreRefusal::HostedElsewhere));
     assert_hosted_elsewhere(
-        crate::runtime::DriveTurnError::from(error)
+        crate::hosted::runtime::DriveTurnError::from(error)
             .refused_failure()
             .unwrap(),
     );

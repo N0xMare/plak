@@ -34,9 +34,11 @@ use plakous::sessions::{
     SessionRecoveryAction, SessionRuntimeBinding,
 };
 
-use crate::agent_tree::{RecoverAgentOutput, RecoveryNeed, RecoveryResolution, TopologyError};
-use crate::agent_tree_protocol::{AttemptId, AttemptStatus, NodeStatus, TopologyErrorCode};
-use crate::topology_runtime::ProductTopologyRuntime;
+use crate::hosted::agent_tree::{
+    RecoverAgentOutput, RecoveryNeed, RecoveryResolution, TopologyError,
+};
+use crate::hosted::agent_tree_protocol::{AttemptId, AttemptStatus, NodeStatus, TopologyErrorCode};
+use crate::hosted::topology_runtime::ProductTopologyRuntime;
 
 use super::children::{
     CHILD_LEASE_POLL, CHILD_LEASE_WAIT, ChildBoundBind, ChildReopen, ChildReopenError,
@@ -44,7 +46,7 @@ use super::children::{
     reopen_spawned_child, spawn_child_operation_id,
 };
 use super::{AttachedCodingSession, SpawnParent, occupancy_session_fence, spawn_parent_tree_id};
-use crate::driver::reopen::wait_evidence;
+use crate::hosted::driver::reopen::wait_evidence;
 
 /// A child session reopened for recovery, not yet released.
 pub(super) struct ChildReopened {
@@ -465,7 +467,7 @@ impl TerminalExchange {
 /// A run of one session's feed past the tree's cursor, with the
 /// `feed_terminal` reads the tree projector needs for it (spec 03 section
 /// 14.3). Read without a lease; applied under the tree's lock.
-use crate::agent_tree::TreeFeed;
+use crate::hosted::agent_tree::TreeFeed;
 
 async fn read_tree_feed_pages<F, Fut, E>(
     session_id: plakous::model::SessionId,
@@ -485,7 +487,7 @@ where
         heads: Vec::new(),
         head_turns: std::collections::BTreeMap::new(),
         records: Vec::new(),
-        reads: crate::agent_tree::TreeFeedReads::default(),
+        reads: crate::hosted::agent_tree::TreeFeedReads::default(),
     };
     let mut applied = cursor;
     let mut tail = None;
@@ -553,7 +555,7 @@ pub(crate) async fn read_tree_feed(
     sessions: &AgentSessions,
     session_id: plakous::model::SessionId,
     cursor: u64,
-) -> Result<TreeFeed, crate::error::ReadFailure> {
+) -> Result<TreeFeed, crate::hosted::error::ReadFailure> {
     read_tree_feed_from(
         sessions,
         session_id,
@@ -568,14 +570,14 @@ pub(crate) async fn read_tree_feed_from(
     session_id: plakous::model::SessionId,
     cursor: u64,
     origin: FeedTerminalOrigin,
-) -> Result<TreeFeed, crate::error::ReadFailure> {
-    use crate::error::ReadFailure;
+) -> Result<TreeFeed, crate::hosted::error::ReadFailure> {
+    use crate::hosted::error::ReadFailure;
     use plakous::sessions::feed::{
         FeedCursor, FeedPageRequest, FeedSeq, FeedTerminalOutcome, FeedTerminalRequest,
     };
     let mut feed = read_tree_feed_pages(session_id, cursor, |after| async move {
         #[cfg(test)]
-        if let Some(failure) = crate::runtime::observe_tree_feed_read(after, origin) {
+        if let Some(failure) = crate::hosted::runtime::observe_tree_feed_read(after, origin) {
             return Err(failure);
         }
         sessions
@@ -596,10 +598,10 @@ pub(crate) async fn read_tree_feed_from(
         })?;
         feed.head_turns.insert(*head, turn);
     }
-    let needed: Vec<_> = crate::agent_tree::terminal_reads_needed(&feed.records)
+    let needed: Vec<_> = crate::hosted::agent_tree::terminal_reads_needed(&feed.records)
         .into_iter().filter_map(|(index, turn_id)| {
             let record = &feed.records[index];
-            let checkpoint = crate::sessions::projector::record_checkpoint(record)?;
+            let checkpoint = crate::hosted::sessions::projector::record_checkpoint(record)?;
             let closure = !record.facts().iter().any(|fact| {
                 matches!(fact, plakous::sessions::feed::FeedFact::TurnTerminal { turn_id: ended, .. } if *ended == turn_id)
             });
@@ -637,7 +639,7 @@ pub(crate) async fn read_tree_feed_from(
                 .and_then(plakous::model::ModelError::context);
             feed.reads.insert_failure(
                 turn_id.to_string(),
-                crate::agent_tree::FailureRead {
+                crate::hosted::agent_tree::FailureRead {
                     kind: error.kind(),
                     retryability: error
                         .model_error()
@@ -657,9 +659,10 @@ pub(crate) async fn read_tree_feed_from(
         };
         feed.reads.insert_terminal(
             turn_id.to_string(),
-            crate::agent_tree::TerminalRead {
-                message: crate::runtime::events::abandoned_turn_operator_line(report).to_owned(),
-                abandoned: Some(crate::agent_tree::AbandonedChildTurn {
+            crate::hosted::agent_tree::TerminalRead {
+                message: crate::hosted::runtime::events::abandoned_turn_operator_line(report)
+                    .to_owned(),
+                abandoned: Some(crate::hosted::agent_tree::AbandonedChildTurn {
                     operations: report.operations().to_vec(),
                     claim: report.claim(),
                 }),
@@ -687,7 +690,7 @@ pub(super) enum ChildOwner {
 pub(super) async fn claim_child(
     runtime: &Arc<ProductTopologyRuntime>,
     agent_id: &str,
-) -> Result<crate::topology_runtime::RecoveryClaim, ChildOwner> {
+) -> Result<crate::hosted::topology_runtime::RecoveryClaim, ChildOwner> {
     if runtime.is_closed() {
         return Err(ChildOwner::Closed);
     }
@@ -697,8 +700,10 @@ pub(super) async fn claim_child(
     runtime
         .claim_recovery(agent_id)
         .map_err(|owner| match owner {
-            crate::topology_runtime::RecoveryClaimRefusal::Recycling => ChildOwner::Process,
-            crate::topology_runtime::RecoveryClaimRefusal::Recovering => ChildOwner::Recovery,
+            crate::hosted::topology_runtime::RecoveryClaimRefusal::Recycling => ChildOwner::Process,
+            crate::hosted::topology_runtime::RecoveryClaimRefusal::Recovering => {
+                ChildOwner::Recovery
+            }
         })
 }
 
@@ -736,7 +741,7 @@ async fn recover_claimed_child(
     agent_id: &str,
     expected_attempt_id: Option<&AttemptId>,
 ) -> Result<RecoverAgentOutput, TopologyError> {
-    if !crate::agent::placement::ready(runtime.driver(), agent_id) {
+    if !crate::hosted::agent::placement::ready(runtime.driver(), agent_id) {
         return Err(session_refusal(
             "child placement is unavailable; recovery is deferred",
         ));
@@ -877,7 +882,8 @@ async fn recover_claimed_child(
     let fence = if let Some(turn) = &turn
         && reopened.recovered.is_none()
     {
-        let classification = crate::runtime::root_loss::child_fence(&sessions, locator, turn).await;
+        let classification =
+            crate::hosted::runtime::root_loss::child_fence(&sessions, locator, turn).await;
         match classification {
             Ok(fence) => fence,
             Err(error) => {
@@ -902,7 +908,7 @@ async fn recover_claimed_child(
             .map_err(|error| {
                 refusal
                     .take()
-                    .unwrap_or(crate::agent_tree::TreeProjectorError::Tree(error))
+                    .unwrap_or(crate::hosted::agent_tree::TreeProjectorError::Tree(error))
             })
         })
         .await?;
@@ -990,7 +996,7 @@ async fn release_reopened(
             "plakd: {agent_id} recovered a resumable turn and cancelled it; nothing from it is \
              replayed"
         );
-        let cancellation = crate::interrupt::settle_cancel(
+        let cancellation = crate::hosted::interrupt::settle_cancel(
             turn.control().cancel(),
             plakous_host_protocol::limits::HOST_CANCEL_SETTLE_TIMEOUT,
         )
@@ -1010,7 +1016,7 @@ async fn release_reopened(
             .map_err(|error| {
                 session_refusal(&format!("the reopened child did not release: {error}"))
             })?;
-        if let crate::interrupt::CancelSettlement::Unsettled(failure) = cancellation {
+        if let crate::hosted::interrupt::CancelSettlement::Unsettled(failure) = cancellation {
             return Err(session_refusal(&format!(
                 "the reopened child's resumable turn did not cancel and release: {failure}"
             )));
@@ -1020,7 +1026,9 @@ async fn release_reopened(
     let observed = session
         .agent()
         .and_then(plakous::agent::Agent::abandoned_turn)
-        .map(|report| crate::runtime::events::abandoned_turn_operator_line(report).to_owned());
+        .map(|report| {
+            crate::hosted::runtime::events::abandoned_turn_operator_line(report).to_owned()
+        });
     let evidence = wait_evidence(session.sessions(), session.locator(), retained_waits)
         .await
         .map_err(|error| session_refusal(&error))?;
@@ -1048,11 +1056,11 @@ async fn release_reopened(
 
 /// Mark an exactly settled fence on the still-current attempt. Only a
 /// proven lease loss gets the ordinary durable consent anchor.
-pub(in crate::agent) async fn settle_child_fence(
+pub(in crate::hosted::agent) async fn settle_child_fence(
     runtime: &ProductTopologyRuntime,
     agent_id: &str,
     identity: super::children::ChildTurnIdentity,
-    fence: crate::runtime::root_loss::RecoveryFence,
+    fence: crate::hosted::runtime::root_loss::RecoveryFence,
     evidence: Vec<(String, bool)>,
 ) -> Result<bool, TopologyError> {
     let id = agent_id.to_owned();
@@ -1062,11 +1070,11 @@ pub(in crate::agent) async fn settle_child_fence(
         }
         tree.settle_wait_receipts(&id, &evidence)?;
         match fence {
-            crate::runtime::root_loss::RecoveryFence::LeaseLoss => {
+            crate::hosted::runtime::root_loss::RecoveryFence::LeaseLoss => {
                 tree.lose_owner(&id, Some(identity.attempt));
             }
-            crate::runtime::root_loss::RecoveryFence::Other
-            | crate::runtime::root_loss::RecoveryFence::Unproved => {
+            crate::hosted::runtime::root_loss::RecoveryFence::Other
+            | crate::hosted::runtime::root_loss::RecoveryFence::Unproved => {
                 tree.interrupt_after_fence(&id, identity.attempt)?;
             }
         }
@@ -1085,7 +1093,7 @@ pub(in crate::agent) async fn settle_child_fence(
 async fn mutate_and_publish<R: Send + 'static>(
     runtime: &ProductTopologyRuntime,
     agent_id: &str,
-    work: impl FnOnce(&mut crate::agent_tree::ProductAgentTree) -> Result<R, TopologyError>
+    work: impl FnOnce(&mut crate::hosted::agent_tree::ProductAgentTree) -> Result<R, TopologyError>
     + Send
     + 'static,
 ) -> Result<R, TopologyError> {
@@ -1149,7 +1157,8 @@ pub(super) async fn recover_unresolved_children(
     port: &dyn ChildSessionPort,
 ) -> ChildRecoveryReport {
     let mut report = ChildRecoveryReport::default();
-    let Ok(targets) = runtime.read(crate::agent_tree::ProductAgentTree::session_recovery_targets)
+    let Ok(targets) =
+        runtime.read(crate::hosted::agent_tree::ProductAgentTree::session_recovery_targets)
     else {
         return report;
     };
@@ -1276,13 +1285,13 @@ impl ProductChildRecoverer {
 pub(crate) fn refuse_operator_child_recover(
     revision: u64,
     expected_revision: u64,
-    state: crate::agent_tree_protocol::TreeAdmissionState,
+    state: crate::hosted::agent_tree_protocol::TreeAdmissionState,
     is_root: bool,
     status: NodeStatus,
     attempt_id: Option<&str>,
     expected_attempt_id: &str,
 ) -> Option<&'static str> {
-    use crate::agent_tree_protocol::TreeAdmissionState;
+    use crate::hosted::agent_tree_protocol::TreeAdmissionState;
     if revision != expected_revision {
         return Some("stale tree revision");
     }
@@ -1355,7 +1364,7 @@ pub(crate) async fn operator_recover_tool(
     runtime: &Arc<ProductTopologyRuntime>,
     arguments: &serde_json::Value,
 ) -> Result<RecoverAgentOutput, TopologyError> {
-    let request: crate::agent_tree_protocol::AttemptScopedRequest =
+    let request: crate::hosted::agent_tree_protocol::AttemptScopedRequest =
         serde_json::from_value(arguments.clone()).map_err(|error| {
             TopologyError::new(TopologyErrorCode::SchemaMismatch, error.to_string())
         })?;
@@ -1381,7 +1390,7 @@ pub(crate) async fn operator_recover_tool(
 /// never waits on a lease. `None` when this tree has no attached hub or no
 /// parent to reopen under.
 pub(crate) async fn recover_tree(tree_id: &str) -> Option<ChildRecoveryReport> {
-    let runtime = crate::topology_runtime::lookup(tree_id)?;
+    let runtime = crate::hosted::topology_runtime::lookup(tree_id)?;
     let parent = super::build::rejoin_parent(&runtime)?;
     #[cfg(test)]
     resume_race_hook::before_pass(tree_id).await;
@@ -1445,7 +1454,7 @@ pub(crate) fn start_tree_recovery(
     tree_id: String,
     notify: impl FnOnce(Option<ChildRecoveryReport>) + Send + 'static,
 ) -> TreeRecoveryStart {
-    let Some(runtime) = crate::topology_runtime::lookup(&tree_id) else {
+    let Some(runtime) = crate::hosted::topology_runtime::lookup(&tree_id) else {
         return TreeRecoveryStart::NoTree;
     };
     let pending = runtime
@@ -1482,14 +1491,14 @@ pub(super) async fn install_retirement_recovery(runtime: &ProductTopologyRuntime
     if !first {
         return;
     }
-    let Some(owner) = crate::topology_runtime::lookup(
+    let Some(owner) = crate::hosted::topology_runtime::lookup(
         &runtime
             .read(|tree| tree.tree_id.clone())
             .unwrap_or_default(),
     ) else {
         return;
     };
-    crate::agent::placement::watch_debt(&owner);
+    crate::hosted::agent::placement::watch_debt(&owner);
 }
 
 #[cfg(test)]
@@ -1498,7 +1507,7 @@ mod operator_recover_tests {
 
     #[test]
     fn operator_recover_refuses_a_stale_revision_a_mismatch_and_a_paused_tree() {
-        use crate::agent_tree_protocol::{NodeStatus, TreeAdmissionState};
+        use crate::hosted::agent_tree_protocol::{NodeStatus, TreeAdmissionState};
         let live = TreeAdmissionState::Live;
         let recover = NodeStatus::RecoveryRequired;
         assert_eq!(

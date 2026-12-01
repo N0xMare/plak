@@ -1,7 +1,7 @@
 //! Product presentation attached to the hosted route registry.
 
+use crate::hosted::capabilities::{RouteCapability, RouteKind};
 use plakous_host_protocol::views::AuthKind;
-use plakous_hosted::capabilities::{RouteCapability, RouteKind};
 
 use crate::product_doctor::{CheckKind, OauthCredentialProbe, OauthCredentialProbes};
 use crate::profiles::Builtin;
@@ -62,7 +62,7 @@ pub(crate) const ROUTES: &[&ProductCapability] = &[
     &anthropic::ANTHROPIC,
     &openrouter::OPENROUTER,
     &ProductCapability {
-        route: &plakous_hosted::capabilities::OPENAI_COMPAT,
+        route: &crate::hosted::capabilities::OPENAI_COMPAT,
         label: "OpenAI-compatible Chat",
         short_label: "Compatible Chat",
         recommendation: None,
@@ -96,8 +96,8 @@ mod tests {
 
     #[test]
     fn product_registry_is_the_hosted_registry_in_the_same_order() {
-        assert_eq!(ROUTES.len(), plakous_hosted::capabilities::ROUTES.len());
-        for (product, hosted) in ROUTES.iter().zip(plakous_hosted::capabilities::ROUTES) {
+        assert_eq!(ROUTES.len(), crate::hosted::capabilities::ROUTES.len());
+        for (product, hosted) in ROUTES.iter().zip(crate::hosted::capabilities::ROUTES) {
             assert!(std::ptr::eq(product.route, *hosted));
         }
         assert_eq!(
@@ -116,7 +116,7 @@ mod tests {
         assert_eq!(recommended_model("xai-oauth"), None);
         assert_eq!(recommended_model("chatgpt"), Some(RECOMMENDED_CODEX_MODEL));
         assert_eq!(recommended_model("openai"), None);
-        assert!(plakous_hosted::capabilities::for_account("xai").is_none());
+        assert!(crate::hosted::capabilities::for_account("xai").is_none());
     }
 
     #[test]

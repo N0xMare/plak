@@ -3,7 +3,7 @@ use std::path::Path;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _};
 
-use crate::{
+use crate::orchestration::store::{
     OpenError, SqliteTreeStore,
     database::{SubagentsDatabase, schema},
 };
@@ -17,7 +17,7 @@ type Custody = BTreeMap<String, (i64, String, String, Option<String>, String, bo
 pub struct TreeQualificationStamp {
     revision: u64,
     fence: u64,
-    holder: plakous_recursive_subagents::tree::HostInstance,
+    holder: crate::orchestration::tree::HostInstance,
     claimed_at_ms: u64,
     released: bool,
 }
@@ -62,13 +62,15 @@ impl SqliteTreeStore {
                 .iter()
                 .map(|id| {
                     let Some(revision) = revisions
-                        .query_row([id], |row| crate::from_i64(row.get(0)?))
+                        .query_row([id], |row| {
+                            crate::orchestration::store::from_i64(row.get(0)?)
+                        })
                         .optional()
                         .map_err(unavailable)?
                     else {
                         return Ok(None);
                     };
-                    let custody = crate::custody::read(tx, id)
+                    let custody = crate::orchestration::store::custody::read(tx, id)
                         .map_err(|error| OpenError::unavailable(error.detail))?
                         .ok_or_else(|| {
                             OpenError::unavailable("qualification tree has no custody floor")
@@ -149,7 +151,7 @@ impl TreeDirectoryProbe {
             .query_row(
                 "SELECT revision FROM agent_trees WHERE tree_id=?1",
                 [tree_id],
-                |row| crate::from_i64(row.get(0)?),
+                |row| crate::orchestration::store::from_i64(row.get(0)?),
             )
             .optional()
             .map_err(unavailable)
@@ -188,7 +190,12 @@ fn fingerprints(connection: &Connection) -> Result<(Images, Custody), OpenError>
     let images = tx
         .prepare("SELECT tree_id,revision FROM agent_trees")
         .map_err(unavailable)?
-        .query_map([], |row| Ok((row.get(0)?, crate::from_i64(row.get(1)?)?)))
+        .query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                crate::orchestration::store::from_i64(row.get(1)?)?,
+            ))
+        })
         .map_err(unavailable)?
         .collect::<Result<_, _>>()
         .map_err(unavailable)?;

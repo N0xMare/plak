@@ -49,11 +49,11 @@ async fn live_child_lease_fence_continues_once_then_holds_if_its_continuation_fe
                 .read(|tree| tree.loss_continuation(&id))
                 .unwrap();
             if let Some(loss) = hold
-                && loss.state == crate::agent_tree::LossContinuationState::Held
+                && loss.state == crate::hosted::agent_tree::LossContinuationState::Held
                 && loss.interrupted_continuation
             {
                 assert!(
-                    matches!(loss.anchor, crate::agent_tree::ContinuationAnchor::Turn { turn_id }
+                    matches!(loss.anchor, crate::hosted::agent_tree::ContinuationAnchor::Turn { turn_id }
                     if turn_id != turn.to_string())
                 );
                 break;
@@ -77,7 +77,7 @@ async fn live_child_lease_fence_continues_once_then_holds_if_its_continuation_fe
     recover_tree(&fixture.tree_id).await;
     assert_eq!(continuation_decisions(&fixture), 1);
     assert_eq!(fixture.dispatches(), 2, "no third provider dispatch");
-    crate::topology_runtime::force_release(&fixture.tree_id).await;
+    crate::hosted::topology_runtime::force_release(&fixture.tree_id).await;
 }
 
 async fn watch_child(
@@ -109,7 +109,7 @@ async fn watch_child(
     let locator = session.locator();
     let session_id = locator.session_id();
     fixture.bind_turn(id, &locator, turn);
-    let live = crate::agent::live::ChildActorHandle::new(
+    let live = crate::hosted::agent::live::ChildActorHandle::new(
         &fixture.runtime.driver().release_owners(),
         AttachedCodingSession {
             output_bound_rederived: None,
@@ -132,9 +132,12 @@ async fn watch_child(
             .is_ok()
     );
     watcher.watch(
-        crate::agent::children::TurnWaiterRegistration::register(fixture.runtime.driver(), id)
-            .await
-            .unwrap(),
+        crate::hosted::agent::children::TurnWaiterRegistration::register(
+            fixture.runtime.driver(),
+            id,
+        )
+        .await
+        .unwrap(),
         Arc::clone(&fixture.runtime.live),
         None,
         None,

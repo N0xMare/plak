@@ -1,11 +1,11 @@
 use super::*;
-use crate::runtime::fault_store::{FaultStore, StoreCall, StoreFaults};
-use crate::runtime::surface::{
+use crate::hosted::runtime::fault_store::{FaultStore, StoreCall, StoreFaults};
+use crate::hosted::runtime::surface::{
     AccountsRead, ReadinessRead, SurfaceEffect, SurfaceFacts, SurfaceHandler, SurfacePhase,
 };
-use crate::runtime::test_kit::ProbeIntent;
-use crate::runtime::turn_drive::wake_trace::{MAIL_REPLIES, WAITING_ENGINE, WaitingEngine};
-use crate::sessions::{NoticeScope, SessionRecord, TranscriptRow};
+use crate::hosted::runtime::test_kit::ProbeIntent;
+use crate::hosted::runtime::turn_drive::wake_trace::{MAIL_REPLIES, WAITING_ENGINE, WaitingEngine};
+use crate::hosted::sessions::{NoticeScope, SessionRecord, TranscriptRow};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -78,7 +78,7 @@ impl SurfaceHandler<TestExtension> for AccountSurface {
         &self,
         _: ProbeIntent,
         facts: SurfaceFacts<'_>,
-        _: &crate::runtime::Sender<TestExtension>,
+        _: &crate::hosted::runtime::Sender<TestExtension>,
     ) -> SurfaceEffect {
         assert!(matches!(facts.phase, SurfacePhase::Busy));
         assert!(matches!(facts.accounts, Some(Ok(rows)) if rows.is_empty()));
@@ -89,7 +89,7 @@ impl SurfaceHandler<TestExtension> for AccountSurface {
     fn publish_template_readiness(
         &self,
         _: &[plakous_host_protocol::views::ProviderSection],
-        _: &crate::runtime::Sender<TestExtension>,
+        _: &crate::hosted::runtime::Sender<TestExtension>,
     ) {
     }
 
@@ -128,7 +128,7 @@ async fn without_clock<F: Future>(future: F) -> F::Output {
     }
 }
 
-fn notice_present(store: &dyn crate::session_store::SessionRecordStore, id: &str) -> bool {
+fn notice_present(store: &dyn crate::hosted::session_store::SessionRecordStore, id: &str) -> bool {
     store
         .load_intents(id)
         .unwrap()

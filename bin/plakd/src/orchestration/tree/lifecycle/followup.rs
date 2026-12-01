@@ -16,7 +16,7 @@ impl ProductAgentTree {
     /// may be superseded only after session recovery settles and no owner or
     /// pending continuation remains. Closed nodes and unresolved recovery are
     /// refused, as is a spawn that never produced a session.
-    pub(in crate::tree) fn admit_followup(
+    pub(in crate::orchestration::tree) fn admit_followup(
         &self,
         agent_id: &str,
         status: NodeStatus,
@@ -206,7 +206,7 @@ impl ProductAgentTree {
     /// candidate: the node is re-tasked, its history is not overwritten. The
     /// turn token advances so a late submission against the old attempt is
     /// still refused as stale.
-    pub(in crate::tree) fn open_followup_attempt(
+    pub(in crate::orchestration::tree) fn open_followup_attempt(
         &mut self,
         agent_id: &str,
         opener: &str,

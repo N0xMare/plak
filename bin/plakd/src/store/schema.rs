@@ -1,6 +1,6 @@
 //! The product file's exact schema objects and admission descriptors.
 
-use plakous_recursive_subagents_store::admission::{Revision, Schema};
+use crate::orchestration::store::admission::{Revision, Schema};
 
 use super::GENERATION;
 

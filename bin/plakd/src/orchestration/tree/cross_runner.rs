@@ -19,8 +19,8 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use plakous_workspace::occupancy_vcs::stage::{self, VcsStage};
-use plakous_workspace::occupancy_vcs::{
+use crate::workspace::occupancy_vcs::stage::{self, VcsStage};
+use crate::workspace::occupancy_vcs::{
     BUNDLE_CHUNK_BYTES, BundleFacts, MintRequest, MintedCopy, VcsError, VcsErrorKind, VcsFuture,
     VcsOps, VcsSnapshot, candidate_ref, transfer_ref,
 };
@@ -29,7 +29,7 @@ use super::{
     AttemptId, MintTicket, ProductAgentTree, SealTicket, TopologyError, TopologyErrorCode,
     VcsExpectedOutcome, VcsStageClass, VcsStageIntent, VcsStageKind,
 };
-use crate::protocol::SpawnAgentRequest;
+use crate::orchestration::protocol::SpawnAgentRequest;
 
 /// The runners a cross-runner copy is carried between.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -394,7 +394,7 @@ pub(super) async fn seal_back(
         None => {}
     }
     let base_pin = (
-        plakous_workspace::occupancy_vcs::candidate_refs(
+        crate::workspace::occupancy_vcs::candidate_refs(
             &ticket.namespace,
             ticket.candidate_id.as_str(),
         )[1]
@@ -420,7 +420,7 @@ pub(super) async fn recover_seal_back(
     ticket: &SealTicket,
     commit: &str,
 ) -> Result<VcsSnapshot, VcsError> {
-    use plakous_workspace::occupancy_vcs::candidate_refs;
+    use crate::workspace::occupancy_vcs::candidate_refs;
 
     let disputed = || {
         VcsError::new(

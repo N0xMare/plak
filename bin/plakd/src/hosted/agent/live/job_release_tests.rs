@@ -24,19 +24,19 @@ async fn slow_follow_up_allows_list_steer_and_close_without_losing_or_duplicatin
     tokio::time::timeout(Duration::from_secs(10), async {
         let root = tempfile::tempdir().unwrap();
         let tree_id = uuid::Uuid::new_v4().to_string();
-        let tree = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+        let tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
             &tree_id,
             "root",
             "owner",
             root.path().to_owned(),
             "selected",
-            crate::agent_tree_protocol::WriterMode::SingleLease,
+            crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
         )
         .unwrap();
-        let runtime = crate::topology_runtime::insert_root_with(
+        let runtime = crate::hosted::topology_runtime::insert_root_with(
             tree_id,
             tree,
-            Arc::new(crate::agent_tree::MemoryTreeStore::new()),
+            Arc::new(crate::hosted::agent_tree::MemoryTreeStore::new()),
             None,
         )
         .await
@@ -72,7 +72,7 @@ async fn slow_follow_up_allows_list_steer_and_close_without_losing_or_duplicatin
         };
         let turn = session.agent().prompt("start").await.unwrap();
         let child = ChildActorHandle::new(
-            &crate::TaskSet::new(),
+            &crate::hosted::TaskSet::new(),
             AttachedCodingSession {
                 output_bound_rederived: None,
                 reachability_probe: None,
@@ -161,19 +161,19 @@ async fn slow_follow_up_allows_list_steer_and_close_without_losing_or_duplicatin
 async fn terminal_release_fixture(child: bool) {
     let root = tempfile::tempdir().unwrap();
     let tree_id = uuid::Uuid::new_v4().to_string();
-    let tree = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+    let tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
         &tree_id,
         "root",
         "owner",
         root.path().to_owned(),
         "selected",
-        crate::agent_tree_protocol::WriterMode::SingleLease,
+        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
     )
     .unwrap();
-    let runtime = crate::topology_runtime::insert_root_with(
+    let runtime = crate::hosted::topology_runtime::insert_root_with(
         tree_id,
         tree,
-        Arc::new(crate::agent_tree::MemoryTreeStore::new()),
+        Arc::new(crate::hosted::agent_tree::MemoryTreeStore::new()),
         None,
     )
     .await
@@ -198,7 +198,7 @@ async fn terminal_release_fixture(child: bool) {
         }))
         .unwrap(),
     );
-    let registry = Arc::new(crate::jobs::JobRegistry::default());
+    let registry = Arc::new(crate::hosted::jobs::JobRegistry::default());
     let binding = || {
         scripted_runtime_binding(root.path(), controller.clone(), plan.clone())
             .unwrap()
@@ -258,7 +258,7 @@ async fn terminal_release_fixture(child: bool) {
     };
     let locator = if child {
         let released = Box::new(ChildActorHandle::new(
-            &crate::TaskSet::new(),
+            &crate::hosted::TaskSet::new(),
             attached,
             result.turn_id(),
             control,
@@ -298,7 +298,7 @@ async fn terminal_release_fixture(child: bool) {
         // A new process has no exact registry authority: never reconstruct a PID.
         let fresh = scripted_runtime_binding(root.path(), controller.clone(), plan.clone())
             .unwrap()
-            .with_job_host(Arc::new(crate::jobs::JobRegistry::default()));
+            .with_job_host(Arc::new(crate::hosted::jobs::JobRegistry::default()));
         let OpenSessionOutcome::Opened { session, .. } = sessions
             .open(OpenSessionRequest::new(
                 SessionOperationId::new("child-job:after-crash").unwrap(),
@@ -326,7 +326,7 @@ async fn terminal_release_fixture(child: bool) {
     // A fresh registry cannot infer a stop: only a pre-release durable terminal proves it.
     let fresh = scripted_runtime_binding(root.path(), controller, plan)
         .unwrap()
-        .with_job_host(Arc::new(crate::jobs::JobRegistry::default()));
+        .with_job_host(Arc::new(crate::hosted::jobs::JobRegistry::default()));
     let OpenSessionOutcome::Opened { session, .. } = sessions
         .open(OpenSessionRequest::new(
             SessionOperationId::new("child-job:reopen").unwrap(),

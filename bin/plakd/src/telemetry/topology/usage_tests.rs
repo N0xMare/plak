@@ -1,21 +1,21 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "unit tests")]
-use plakous_hosted::runtime::test_kit::BlockOn as _;
+use crate::hosted::runtime::test_kit::BlockOn as _;
 
 use super::*;
 use crate::home::paths::PlakPaths;
+use crate::hosted::agent_tree::{
+    AgentCommand, AgentCommandKind, MemoryTreeStore, ProductAgentTree, TreeFeed, TreeFeedReads,
+    TreeStore,
+};
+use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
 use crate::telemetry_store::{TelemetryItem, TelemetryStore};
 use plakous::agent::{CommandId, TurnUsage};
 use plakous::model::{FinishReason, Usage};
 use plakous::sessions::feed::{FeedCommandKind, FeedFact, FeedHeader, FeedRecord, FeedTurnOutcome};
-use plakous_hosted::agent_tree::{
-    AgentCommand, AgentCommandKind, MemoryTreeStore, ProductAgentTree, TreeFeed, TreeFeedReads,
-    TreeStore,
-};
-use plakous_hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
 
 struct ChildUsageFixture {
     _workspace: tempfile::TempDir,
-    runtime: Arc<plakous_hosted::topology_runtime::ProductTopologyRuntime>,
+    runtime: Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>,
     child: String,
     feed: TreeFeed,
     receiver: std::sync::mpsc::Receiver<TelemetryItem>,
@@ -36,9 +36,9 @@ impl ChildUsageFixture {
         .unwrap();
         tree.pin_template(
             "review",
-            plakous_hosted::orchestration::RosterBinding::leaf("openai/child", "selected-tuple"),
+            crate::hosted::orchestration::RosterBinding::leaf("openai/child", "selected-tuple"),
         );
-        tree.pin_bind_hints_for_test(plakous_hosted::orchestration::BindHints::from_names(
+        tree.pin_bind_hints_for_test(crate::hosted::orchestration::BindHints::from_names(
             &["openai/child"],
             &[],
         ));
@@ -57,14 +57,10 @@ impl ChildUsageFixture {
         tree.acknowledge_revision(store.save_in_custody(&tree).unwrap());
         let (writer, receiver) = TelemetryWriter::detached(8);
         let observer = ProductTopologyObserver::port(Some(writer)).unwrap();
-        let runtime = plakous_hosted::topology_runtime::insert_root_with(
-            tree_id,
-            tree,
-            store,
-            Some(observer),
-        )
-        .block()
-        .unwrap();
+        let runtime =
+            crate::hosted::topology_runtime::insert_root_with(tree_id, tree, store, Some(observer))
+                .block()
+                .unwrap();
         let session = "00000000-0000-4000-8000-0000000000c1";
         let turn = "00000000-0000-4000-8000-000000001001".parse().unwrap();
         let header: FeedHeader = serde_json::from_value(serde_json::json!({
@@ -116,7 +112,7 @@ impl ChildUsageFixture {
         }
     }
 
-    fn project(&self) -> Result<plakous_hosted::agent_tree::TreeProjection, String> {
+    fn project(&self) -> Result<crate::hosted::agent_tree::TreeProjection, String> {
         let (feed, child) = (self.feed.clone(), self.child.clone());
         self.runtime
             .mutate_then_emit(false, move |tree| {
@@ -137,11 +133,11 @@ struct FailingStore {
 }
 
 impl TreeStore for FailingStore {
-    fn exists(&self, id: &str) -> Result<bool, plakous_hosted::agent_tree::TreeStoreError> {
+    fn exists(&self, id: &str) -> Result<bool, crate::hosted::agent_tree::TreeStoreError> {
         self.inner.exists(id)
     }
 
-    fn ids(&self) -> Result<Vec<String>, plakous_hosted::agent_tree::TreeStoreError> {
+    fn ids(&self) -> Result<Vec<String>, crate::hosted::agent_tree::TreeStoreError> {
         self.inner.ids()
     }
 
@@ -149,8 +145,8 @@ impl TreeStore for FailingStore {
         &self,
         id: &str,
     ) -> Result<
-        Option<plakous_hosted::agent_tree::PersistedTree>,
-        plakous_hosted::agent_tree::TreeStoreError,
+        Option<crate::hosted::agent_tree::PersistedTree>,
+        crate::hosted::agent_tree::TreeStoreError,
     > {
         self.inner.load(id)
     }
@@ -158,18 +154,18 @@ impl TreeStore for FailingStore {
     fn save(
         &self,
         tree: &ProductAgentTree,
-        claim: &plakous_hosted::agent_tree::CustodyClaim,
-    ) -> Result<plakous_hosted::agent_tree::Revision, plakous_hosted::agent_tree::TreeStoreError>
+        claim: &crate::hosted::agent_tree::CustodyClaim,
+    ) -> Result<crate::hosted::agent_tree::Revision, crate::hosted::agent_tree::TreeStoreError>
     {
         if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err(plakous_hosted::agent_tree::TreeStoreError::unavailable(
+            return Err(crate::hosted::agent_tree::TreeStoreError::unavailable(
                 "injected save failure",
             ));
         }
         self.inner.save(tree, claim)
     }
 
-    fn custody_port(&self) -> &dyn plakous_hosted::agent_tree::TreeCustody {
+    fn custody_port(&self) -> &dyn crate::hosted::agent_tree::TreeCustody {
         self.inner.custody_port()
     }
 }

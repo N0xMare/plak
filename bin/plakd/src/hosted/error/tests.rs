@@ -131,7 +131,9 @@ fn recovery_required_is_distinct_from_agent_kind() {
 /// code, the typed attach cause, and the refusal naming the holder's build.
 #[test]
 fn a_tree_hosted_elsewhere_refusal_is_typed_with_its_own_exit_code() {
-    use crate::agent_tree::{CustodyHost, HostInstance, TreeHostedElsewhere, TreeRuntimeError};
+    use crate::hosted::agent_tree::{
+        CustodyHost, HostInstance, TreeHostedElsewhere, TreeRuntimeError,
+    };
     let refusal = TreeHostedElsewhere {
         tree_id: "tree-1".to_owned(),
         holder: CustodyHost {

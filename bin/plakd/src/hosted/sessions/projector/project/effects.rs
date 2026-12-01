@@ -117,7 +117,7 @@ impl Applier<'_> {
             return Ok(());
         };
         tool.name.clone_from(&canonical);
-        tool.kind = crate::activity::tool_activity_kind(&canonical);
+        tool.kind = crate::hosted::activity::tool_activity_kind(&canonical);
         tool.exposed_name = (exposed != canonical).then(|| exposed.to_owned());
         if let Some(subject) = subject
             && !(tool.subject.is_some() && host_owns_subject(&canonical, exposed))

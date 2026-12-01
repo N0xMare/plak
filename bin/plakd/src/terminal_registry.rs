@@ -4,14 +4,14 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use crate::hosted::host_service::ResidencyHold;
+use crate::hosted::host_service::wire::{HostPrincipal, HostRequestContext};
+use crate::hosted::workspace_reclamation::{ReclamationAdmission, ReclamationFence, VcsError};
 use plakous::runner::RunnerClient;
 use plakous::runner::protocol::operator::{
     OperatorAnswer, OperatorId, OperatorNamespace, OperatorOperation, OperatorRefusal, TerminalKey,
     TerminalRow, TerminalStatus,
 };
-use plakous_hosted::host_service::ResidencyHold;
-use plakous_hosted::host_service::wire::{HostPrincipal, HostRequestContext};
-use plakous_hosted::workspace_reclamation::{ReclamationAdmission, ReclamationFence, VcsError};
 
 use crate::home::paths::PlakPaths;
 use crate::store::ProductStore;
@@ -54,7 +54,7 @@ pub(crate) struct TerminalRegistry {
 
 #[derive(Default)]
 struct State {
-    residents: BTreeMap<String, plakous_hosted::host_service::AttachmentCount>,
+    residents: BTreeMap<String, crate::hosted::host_service::AttachmentCount>,
     closing: bool,
     entries: BTreeMap<String, Entry>,
     bindings: BTreeMap<String, Binding>,
@@ -124,7 +124,7 @@ impl TerminalRegistry {
                 .map_err(str::to_owned)?,
             host_id: crate::commands::runner::host_id(&paths)
                 .map_err(|_| "terminal host identity unavailable")?,
-            runner_generation: plakous_recursive_subagents::tree::process_instance().to_string(),
+            runner_generation: crate::orchestration::tree::process_instance().to_string(),
             paths,
             generation,
             state: Arc::default(),
@@ -150,7 +150,7 @@ impl TerminalRegistry {
             HostPrincipal::Web(login) => {
                 format!(
                     "web:{}",
-                    plakous_hosted::workspace_maintenance::digest_text(login)
+                    crate::hosted::workspace_maintenance::digest_text(login)
                 )
             }
         };

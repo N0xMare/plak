@@ -9,7 +9,7 @@ pub struct IdleRelease {
     /// How long every residency condition must stay clear.
     pub after: Duration,
     /// The session's host service attachments.
-    pub attachments: crate::host_service::AttachmentCount,
+    pub attachments: crate::hosted::host_service::AttachmentCount,
 }
 
 /// The refusal's opening that names the live process holding a session's

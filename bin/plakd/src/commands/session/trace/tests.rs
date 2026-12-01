@@ -1,4 +1,6 @@
 use super::*;
+use crate::hosted::agent_tree::{AgentCommand, AgentCommandKind, TreeStore as _};
+use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, SubmitResultRequest};
 use plakous::model::{
     Actor, CallId, ContentBlock, ConversationItem, DataClassification, EntryId, HistorySegment,
     HistorySegmentKind, ImageBlock, MediaSource, ModelId, ProtocolId, Provenance, ReasoningBlock,
@@ -10,8 +12,6 @@ use plakous::sessions::{
     CreateSessionOutcome, CreateSessionRequest, PortableSessionHistory, SessionBackend,
     SessionOperationId,
 };
-use plakous_hosted::agent_tree::{AgentCommand, AgentCommandKind, TreeStore as _};
-use plakous_hosted::agent_tree_protocol::{SpawnAgentRequest, SubmitResultRequest};
 use plakous_offline_crash_harness::{
     BoundaryController, protocol::CrashBoundary, text_runtime_binding,
 };
@@ -150,11 +150,11 @@ fn create_quiescent(paths: &PlakPaths, operation: &str) -> SessionLocator {
 #[test]
 fn captures_one_settled_child_while_root_and_sibling_are_busy() {
     let (_home, paths) = PlakPaths::isolated_test_home();
-    let repo = plakous_recursive_subagents::tree::vcs_fixtures::git_repo();
+    let repo = crate::orchestration::tree::vcs_fixtures::git_repo();
     let paths = paths.for_workspace(paths.home());
     paths.ensure_layout().unwrap();
     let mut record = SessionRecord::new(repo.path().to_owned());
-    let mut tree = plakous_hosted::topology_runtime::test_support::bootstrap(
+    let mut tree = crate::hosted::topology_runtime::test_support::bootstrap(
         &record.id,
         repo.path().to_owned(),
     );
@@ -275,14 +275,14 @@ fn tree_fixture(paths: &PlakPaths, workspace: &std::path::Path) -> (String, Prod
         .commit(&mut record)
         .unwrap();
     let tree =
-        plakous_hosted::topology_runtime::test_support::bootstrap(&record.id, workspace.to_owned());
+        crate::hosted::topology_runtime::test_support::bootstrap(&record.id, workspace.to_owned());
     (record.id, tree)
 }
 
 #[test]
 fn trace_receipt_cli_refuses_mismatches_and_never_replaces_an_attestation() {
     let (_home, paths) = PlakPaths::isolated_test_home();
-    let repo = plakous_recursive_subagents::tree::vcs_fixtures::git_repo();
+    let repo = crate::orchestration::tree::vcs_fixtures::git_repo();
     let (root, mut tree) = tree_fixture(&paths, repo.path());
     let paths = paths.for_workspace(repo.path());
     let locator = create_quiescent(&paths, "trace-receipt");
@@ -356,7 +356,7 @@ fn trace_receipt_cli_refuses_mismatches_and_never_replaces_an_attestation() {
 #[test]
 fn post_read_recheck_refuses_a_child_that_changed_head() {
     let (_home, paths) = PlakPaths::isolated_test_home();
-    let repo = plakous_recursive_subagents::tree::vcs_fixtures::git_repo();
+    let repo = crate::orchestration::tree::vcs_fixtures::git_repo();
     let (root, mut tree) = tree_fixture(&paths, repo.path());
     let initial = create_quiescent(&paths, "trace-initial");
     let child = completed_child(&mut tree, initial);
@@ -388,7 +388,7 @@ fn post_read_recheck_refuses_a_child_that_changed_head() {
 #[test]
 fn capture_refuses_unfacted_child_input_at_a_quiescent_head() {
     let (_home, paths) = PlakPaths::isolated_test_home();
-    let repo = plakous_recursive_subagents::tree::vcs_fixtures::git_repo();
+    let repo = crate::orchestration::tree::vcs_fixtures::git_repo();
     let (root, mut tree) = tree_fixture(&paths, repo.path());
     let head = create_quiescent(&paths, "trace-pending-input");
     let child = completed_child(&mut tree, head);
@@ -432,7 +432,7 @@ fn ambiguous_root(paths: &PlakPaths, workspace: &std::path::Path) -> String {
 #[test]
 fn inventory_keeps_good_entries_and_reports_ambiguous_roots_and_stale_heads() {
     let (_home, paths) = PlakPaths::isolated_test_home();
-    let repo = plakous_recursive_subagents::tree::vcs_fixtures::git_repo();
+    let repo = crate::orchestration::tree::vcs_fixtures::git_repo();
     let (root, mut tree) = tree_fixture(&paths, repo.path());
     let healthy = completed_child(&mut tree, create_quiescent(&paths, "trace-healthy"));
     let current = create_quiescent(&paths, "trace-stale");
@@ -483,7 +483,7 @@ fn assert_inventory_fails_without_json(paths: &PlakPaths, store: &str) {
 #[test]
 fn inventory_refuses_a_removed_runtime_database() {
     let (_home, paths) = PlakPaths::isolated_test_home();
-    let repo = plakous_recursive_subagents::tree::vcs_fixtures::git_repo();
+    let repo = crate::orchestration::tree::vcs_fixtures::git_repo();
     populate_inventory(&paths, repo.path());
     let database = paths.runtime_database();
     fs::rename(&database, database.with_extension("removed")).unwrap();
@@ -500,7 +500,7 @@ fn inventory_distinguishes_an_empty_home_from_a_removed_tree_store() {
     assert!(!paths.runtime_database().exists());
     assert!(!paths.subagents_database().exists());
 
-    let repo = plakous_recursive_subagents::tree::vcs_fixtures::git_repo();
+    let repo = crate::orchestration::tree::vcs_fixtures::git_repo();
     populate_inventory(&paths, repo.path());
     let database = paths.subagents_database();
     fs::rename(&database, database.with_extension("removed")).unwrap();

@@ -5,11 +5,11 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use plakous_recursive_subagents::protocol::{AttemptScopedRequest, SpawnAgentRequest, WriterMode};
-use plakous_recursive_subagents::tree::{
+use plakd::test_hooks::contracts::orchestration::store::SqliteTreeStore;
+use plakd::test_hooks::contracts::orchestration::tree::{
     FakeVcs, LossContinuationState, ProductAgentTree, TreeStore,
 };
-use plakous_recursive_subagents_store::SqliteTreeStore;
+use plakous_host_protocol::topology::{AttemptScopedRequest, SpawnAgentRequest, WriterMode};
 
 fn parked(root: &Path, id: &str) -> (ProductAgentTree, String) {
     let mut tree = ProductAgentTree::bootstrap_root_for_test_with(

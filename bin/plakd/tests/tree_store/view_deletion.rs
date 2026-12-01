@@ -4,24 +4,24 @@
 
 use std::sync::Arc;
 
+use plakd::test_hooks::contracts::orchestration::store::SqliteTreeStore;
+use plakd::test_hooks::contracts::orchestration::tree::turn_outcome::FailedTurnDisposition;
+use plakd::test_hooks::contracts::orchestration::tree::{
+    AbandonedChildTurn, AgentCommand, AgentCommandKind, ChildFinalizationDecision, FakeVcs,
+    MailDurableState, ProductAgentTree, RecoveryResolution, TerminalRead, TreeFeed, TreeFeedReads,
+    TreeStore,
+};
+use plakd::test_hooks::contracts::workspace::occupancy_vcs::VcsError;
 use plakous::agent::{AbandonedTurnClaim, CommandId, TurnUsage};
 use plakous::model::{FinishReason, HistorySegmentKind, TurnOrigin};
 use plakous::sessions::feed::{
     FeedCommandKind, FeedFact, FeedHeader, FeedOperationKind, FeedOperationState, FeedRecord,
     FeedTurnOutcome,
 };
-use plakous_recursive_subagents::protocol::{
+use plakous_host_protocol::topology::{
     AdoptCandidateRequest, AttemptScopedRequest, NodeStatus, SpawnAgentRequest, SpawnWorkspace,
     SubmitResultRequest, Tier, WriterMode,
 };
-use plakous_recursive_subagents::tree::turn_outcome::FailedTurnDisposition;
-use plakous_recursive_subagents::tree::{
-    AbandonedChildTurn, AgentCommand, AgentCommandKind, ChildFinalizationDecision, FakeVcs,
-    MailDurableState, ProductAgentTree, RecoveryResolution, TerminalRead, TreeFeed, TreeFeedReads,
-    TreeStore,
-};
-use plakous_recursive_subagents_store::SqliteTreeStore;
-use plakous_workspace::occupancy_vcs::VcsError;
 use serde_json::json;
 
 const SESSION: &str = "00000000-0000-4000-8000-000000000100";
@@ -437,9 +437,11 @@ fn same_cursor_intents_after_an_intent_reserved_seal_rebuild_exactly() {
                 assert_eq!(law_rows(&rebuilt), expected);
                 assert!(rebuilt.take_effects().is_empty());
             }
-            let _ = live.complete(plakous_recursive_subagents::tree::block_on_for_test(
-                seals.run(&*vcs),
-            ));
+            let _ = live.complete(
+                plakd::test_hooks::contracts::orchestration::tree::block_on_for_test(
+                    seals.run(&*vcs),
+                ),
+            );
             let _ = settle_law_effects(&mut live, &vcs);
             assert_exact_single_session_rebuild(&live, child, &feed, &TreeFeedReads::default());
         }
@@ -549,9 +551,9 @@ fn settle_law_effects(tree: &mut ProductAgentTree, vcs: &FakeVcs) -> usize {
             return seals;
         }
         seals += effects.seals.len();
-        let _ = tree.complete(plakous_recursive_subagents::tree::block_on_for_test(
-            effects.run(vcs),
-        ));
+        let _ = tree.complete(
+            plakd::test_hooks::contracts::orchestration::tree::block_on_for_test(effects.run(vcs)),
+        );
     }
 }
 
@@ -1020,9 +1022,9 @@ fn assert_candidate_view_rebuild(sql: bool) {
     tree.record_host_cancellation(child).unwrap();
     tree.fold_due(child).unwrap();
     let effects = tree.take_effects();
-    let _ = tree.complete(plakous_recursive_subagents::tree::block_on_for_test(
-        effects.run(&*vcs),
-    ));
+    let _ = tree.complete(
+        plakd::test_hooks::contracts::orchestration::tree::block_on_for_test(effects.run(&*vcs)),
+    );
     let expected = tree.attempt(child).unwrap().clone();
     assert!(expected.candidate_id.is_some(), "successful divergent seal");
     let candidate = expected.candidate_id.clone().unwrap();
@@ -1061,10 +1063,10 @@ fn assert_candidate_view_rebuild(sql: bool) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sqlite_followup_open_save_and_withdrawal_cuts_rebuild_remaining_inputs() {
-    use plakous_recursive_subagents::protocol::{
+    use plakd::test_hooks::contracts::orchestration::tools::TreeDriver;
+    use plakous_host_protocol::topology::{
         AttemptScopedRequest, MessagePurpose, SendAgentMessageRequest,
     };
-    use plakous_recursive_subagents::tools::TreeDriver;
     use std::sync::Mutex;
 
     let tmp = tempfile::tempdir().unwrap();
@@ -1146,7 +1148,7 @@ async fn sqlite_followup_open_save_and_withdrawal_cuts_rebuild_remaining_inputs(
             0,
             Some((
                 "withdraw-send".to_owned(),
-                plakous_recursive_subagents::protocol::TopologyErrorCode::Capacity,
+                plakous_host_protocol::topology::TopologyErrorCode::Capacity,
             )),
         )
         .await
@@ -1159,7 +1161,7 @@ async fn sqlite_followup_open_save_and_withdrawal_cuts_rebuild_remaining_inputs(
     );
     assert_eq!(
         saved.rows().operations()["withdraw-send"].terminal_code,
-        Some(plakous_recursive_subagents::protocol::TopologyErrorCode::Capacity)
+        Some(plakous_host_protocol::topology::TopologyErrorCode::Capacity)
     );
     assert!(
         !saved
@@ -1217,7 +1219,7 @@ async fn sqlite_followup_open_save_and_withdrawal_cuts_rebuild_remaining_inputs(
 
 #[test]
 fn pruned_closed_attempt_result_is_not_pushed_again_after_view_deletion() {
-    use plakous_recursive_subagents::protocol::{
+    use plakous_host_protocol::topology::{
         AttemptScopedRequest, MessagePurpose, SendAgentMessageRequest,
     };
     for sql in [false, true] {
@@ -1441,7 +1443,7 @@ fn sqlite_submit_receipt_replays_by_full_digest_without_retaining_output() {
         child,
         "submit_result",
         &request,
-        plakous_recursive_subagents::protocol::TopologyErrorCode::LiveWork,
+        plakous_host_protocol::topology::TopologyErrorCode::LiveWork,
     )
     .unwrap();
     assert_eq!(
@@ -1469,7 +1471,7 @@ fn sqlite_submit_receipt_replays_by_full_digest_without_retaining_output() {
         cold.submit_result(child, &request, Some("refused"))
             .unwrap_err()
             .code,
-        plakous_recursive_subagents::protocol::TopologyErrorCode::LiveWork
+        plakous_host_protocol::topology::TopologyErrorCode::LiveWork
     );
     let different = SubmitResultRequest {
         output_json: "{\"ok\":false}".into(),
@@ -1479,13 +1481,13 @@ fn sqlite_submit_receipt_replays_by_full_digest_without_retaining_output() {
         cold.submit_result(child, &different, Some("submit"))
             .unwrap_err()
             .code,
-        plakous_recursive_subagents::protocol::TopologyErrorCode::OperationRecoveryRequired
+        plakous_host_protocol::topology::TopologyErrorCode::OperationRecoveryRequired
     );
     assert_eq!(
         cold.submit_result(child, &different, Some("another-submit"))
             .unwrap_err()
             .code,
-        plakous_recursive_subagents::protocol::TopologyErrorCode::SubmitDuplicateConflict
+        plakous_host_protocol::topology::TopologyErrorCode::SubmitDuplicateConflict
     );
 }
 
@@ -1741,9 +1743,11 @@ fn sqlite_spawn_adopt_and_cleanup_outcomes_survive_view_deletion() {
             tree.record_host_cancellation(child).unwrap();
             tree.fold_due(child).unwrap();
             let effects = tree.take_effects();
-            let _ = tree.complete(plakous_recursive_subagents::tree::block_on_for_test(
-                effects.run(&*vcs),
-            ));
+            let _ = tree.complete(
+                plakd::test_hooks::contracts::orchestration::tree::block_on_for_test(
+                    effects.run(&*vcs),
+                ),
+            );
             let candidate = tree.attempt(child).unwrap().candidate_id.clone().unwrap();
             tree.begin_adopt_for_test(
                 "root",
@@ -1765,9 +1769,11 @@ fn sqlite_spawn_adopt_and_cleanup_outcomes_survive_view_deletion() {
             }
         }
         let effects = tree.take_effects();
-        let _ = tree.complete(plakous_recursive_subagents::tree::block_on_for_test(
-            effects.run(&*vcs),
-        ));
+        let _ = tree.complete(
+            plakd::test_hooks::contracts::orchestration::tree::block_on_for_test(
+                effects.run(&*vcs),
+            ),
+        );
         let expected_attempt = tree.attempt(child).unwrap().clone();
         let expected_node = tree.node(child).unwrap().clone();
         let mut expected_fault = tree.fault_reason(child).map(str::to_owned);
@@ -1841,9 +1847,11 @@ fn sqlite_vcs_fault_captures_prior_diagnostic_and_replays_its_settlement() {
         tree.record_host_cancellation(child).unwrap();
         tree.fold_due(child).unwrap();
         let effects = tree.take_effects();
-        let _ = tree.complete(plakous_recursive_subagents::tree::block_on_for_test(
-            effects.run(&*vcs),
-        ));
+        let _ = tree.complete(
+            plakd::test_hooks::contracts::orchestration::tree::block_on_for_test(
+                effects.run(&*vcs),
+            ),
+        );
         tree.begin_adopt_for_test(
             "root",
             &AdoptCandidateRequest {
@@ -1860,9 +1868,11 @@ fn sqlite_vcs_fault_captures_prior_diagnostic_and_replays_its_settlement() {
         assert_eq!(tree.fault_reason(child), Some("earlier precise diagnostic"));
         if settled {
             let effects = tree.take_effects();
-            let _ = tree.complete(plakous_recursive_subagents::tree::block_on_for_test(
-                effects.run(&*vcs),
-            ));
+            let _ = tree.complete(
+                plakd::test_hooks::contracts::orchestration::tree::block_on_for_test(
+                    effects.run(&*vcs),
+                ),
+            );
         }
         let expected_attempt = tree.attempt(child).unwrap().clone();
         let expected_node = tree.node(child).unwrap().clone();
@@ -1930,7 +1940,7 @@ fn sqlite_fold_metadata_round_trips_and_rejects_invalid_positions() {
         .unwrap();
     assert_eq!(
         intent.fold,
-        Some(plakous_recursive_subagents::tree::FoldAnchor { seq: 1, order })
+        Some(plakd::test_hooks::contracts::orchestration::tree::FoldAnchor { seq: 1, order })
     );
     let _ = store.save_in_custody(&cold).unwrap();
     let loaded = store.load("tree").unwrap().unwrap();
@@ -2147,9 +2157,11 @@ fn sqlite_view_deletion_reopens_host_intents_without_repeating_effects() {
         if decision == 6 {
             vcs.seal_next_with(Err(VcsError::seal_failed("snapshot refused")));
         }
-        let _ = tree.complete(plakous_recursive_subagents::tree::block_on_for_test(
-            effects.run(&*vcs),
-        ));
+        let _ = tree.complete(
+            plakd::test_hooks::contracts::orchestration::tree::block_on_for_test(
+                effects.run(&*vcs),
+            ),
+        );
         if decision == 5 {
             assert!(tree.attempt(child).unwrap().candidate_id.is_none());
         }
@@ -2230,7 +2242,7 @@ fn sqlite_orphaned_seals_rebuild_finalize_and_submitted_cancellation_once() {
             .unwrap();
         assert_eq!(
             reopened.attempt(child).unwrap().status,
-            plakous_recursive_subagents::protocol::AttemptStatus::Completed
+            plakous_host_protocol::topology::AttemptStatus::Completed
         );
         let expected_attempt = reopened.attempt(child).unwrap().clone();
         let expected_node = reopened.node(child).unwrap().clone();
@@ -2264,7 +2276,7 @@ fn sqlite_orphaned_seals_rebuild_finalize_and_submitted_cancellation_once() {
 
 #[test]
 fn both_deletion_paths_reset_mail_and_return_receipts_and_rebuild_identically() {
-    use plakous_recursive_subagents::protocol::{MessagePurpose, SendAgentMessageRequest};
+    use plakous_host_protocol::topology::{MessagePurpose, SendAgentMessageRequest};
     let tmp = tempfile::tempdir().unwrap();
     let database = tmp.path().join("parity.sqlite3");
     let (mut live, vcs, spawned) = spawned_tree(tmp.path());
@@ -2512,9 +2524,11 @@ async fn assert_cold_host_anchor(below_retention: bool) {
             .unwrap();
         let effects = cold.take_effects();
         assert_eq!(effects.seals.len(), 1);
-        let _ = cold.complete(plakous_recursive_subagents::tree::block_on_for_test(
-            effects.run(&*vcs),
-        ));
+        let _ = cold.complete(
+            plakd::test_hooks::contracts::orchestration::tree::block_on_for_test(
+                effects.run(&*vcs),
+            ),
+        );
         // Once the feed becomes readable, both live and rebuilt views see
         // the same retained-head binding evidence.
         retained.apply(&mut cold, child).unwrap();
@@ -2572,9 +2586,11 @@ fn sqlite_below_retention_host_outcomes_equal_live_without_new_seals() {
         tree.fold_due(child).unwrap();
         let effects = tree.take_effects();
         assert_eq!(effects.seals.len(), 1);
-        let _ = tree.complete(plakous_recursive_subagents::tree::block_on_for_test(
-            effects.run(&*vcs),
-        ));
+        let _ = tree.complete(
+            plakd::test_hooks::contracts::orchestration::tree::block_on_for_test(
+                effects.run(&*vcs),
+            ),
+        );
         tree.seed_head_turn(child, None).unwrap();
         let mut expected = tree.attempt(child).unwrap().clone();
         expected.usage.turns = 0;
@@ -2646,9 +2662,11 @@ fn sqlite_orphaned_vcs_faults_survive_view_deletion_and_a_second_reopen() {
         tree.fold_due(child).unwrap();
         if adopt {
             let effects = tree.take_effects();
-            let _ = tree.complete(plakous_recursive_subagents::tree::block_on_for_test(
-                effects.run(&*vcs),
-            ));
+            let _ = tree.complete(
+                plakd::test_hooks::contracts::orchestration::tree::block_on_for_test(
+                    effects.run(&*vcs),
+                ),
+            );
             let candidate = tree.attempt(child).unwrap().candidate_id.clone().unwrap();
             tree.begin_adopt_for_test(
                 "root",
@@ -2697,7 +2715,7 @@ fn sqlite_orphaned_vcs_faults_survive_view_deletion_and_a_second_reopen() {
 }
 
 fn settle_only_reopen_base_pin(tree: &mut ProductAgentTree, vcs: &Arc<FakeVcs>, expected: bool) {
-    use plakous_workspace::occupancy_vcs::fake::FakeOp;
+    use plakd::test_hooks::contracts::workspace::occupancy_vcs::fake::FakeOp;
     let before = vcs.calls().len();
     assert!(tree.take_effects().is_empty());
     tree.set_vcs(vcs.clone());
@@ -2775,7 +2793,7 @@ fn spawned_tree(
 ) -> (
     ProductAgentTree,
     Arc<FakeVcs>,
-    plakous_recursive_subagents::tree::SpawnAgentOutput,
+    plakd::test_hooks::contracts::orchestration::tree::SpawnAgentOutput,
 ) {
     spawned_tree_with_session(root, true)
 }
@@ -2786,7 +2804,7 @@ fn spawned_tree_with_session(
 ) -> (
     ProductAgentTree,
     Arc<FakeVcs>,
-    plakous_recursive_subagents::tree::SpawnAgentOutput,
+    plakd::test_hooks::contracts::orchestration::tree::SpawnAgentOutput,
 ) {
     let vcs = Arc::new(FakeVcs::new());
     let mut tree = ProductAgentTree::bootstrap_root_for_test_with(

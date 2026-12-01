@@ -1,6 +1,6 @@
 use super::*;
-use plakous_hosted::sessions::NoticeScope;
-use plakous_hosted::sessions::projector::{
+use crate::hosted::sessions::NoticeScope;
+use crate::hosted::sessions::projector::{
     Delivery, SessionViews, Submission, SubmissionKind, ViewWrites,
 };
 use std::time::Duration;
@@ -67,7 +67,7 @@ fn doctor_reports_foreign_key_violation_but_open_admits_schema() {
 
 #[test]
 fn doctor_reports_corrupt_pages_and_store_open_returns_an_error() {
-    use plakous_recursive_subagents_store::database::SubagentsDatabase;
+    use crate::orchestration::store::database::SubagentsDatabase;
     let root = tempdir().unwrap();
     let paths = PlakPaths::explicit(root.path().join("home"));
     drop(ProductStore::open(&paths).unwrap());
@@ -76,7 +76,7 @@ fn doctor_reports_corrupt_pages_and_store_open_returns_an_error() {
     drop(SubagentsDatabase::open(&tree).unwrap());
     for (path, version) in [
         (&product, SCHEMA_VERSION),
-        (&tree, plakous_recursive_subagents_store::SCHEMA_VERSION),
+        (&tree, crate::orchestration::store::SCHEMA_VERSION),
     ] {
         let mut bytes = std::fs::read(path).unwrap();
         // Damage the sqlite_schema b-tree, leaving the database header intact.
@@ -202,8 +202,7 @@ fn commit_trace_product_and_tree_child() {
     let mut session = SessionRecord::new(root.clone());
     store.commit(&mut session).unwrap();
     let _tree =
-        plakous_recursive_subagents_store::SqliteTreeStore::open(&root.join("tree.sqlite3"))
-            .unwrap();
+        crate::orchestration::store::SqliteTreeStore::open(&root.join("tree.sqlite3")).unwrap();
     session.append_transcript(TranscriptRow::user("trace fixture"));
     store.commit(&mut session).unwrap();
 }
@@ -211,7 +210,7 @@ fn commit_trace_product_and_tree_child() {
 /// Commits `rows` as `session_id`'s projector rows (anchor 1, lane 0),
 /// replacing any views it had: the store side of a projector run.
 fn project_rows(store: &mut ProductStore, session_id: &str, rows: &[TranscriptRow]) {
-    use plakous_hosted::sessions::projector::{Lane, RowKey, SessionViews, ViewWrites};
+    use crate::hosted::sessions::projector::{Lane, RowKey, SessionViews, ViewWrites};
     store.delete_views(session_id).unwrap();
     let mut views = SessionViews::empty();
     views.cursor = plakous::sessions::feed::FeedSeq::new(1);
@@ -239,7 +238,7 @@ fn project_rows(store: &mut ProductStore, session_id: &str, rows: &[TranscriptRo
         store
             .commit_projection_views(session_id, &writes, &views.state)
             .unwrap(),
-        plakous_hosted::sessions::projector::ProjectionCommit::Applied
+        crate::hosted::sessions::projector::ProjectionCommit::Applied
     );
 }
 
@@ -248,7 +247,7 @@ fn project_rows(store: &mut ProductStore, session_id: &str, rows: &[TranscriptRo
 /// view commit for runtime rows and as operator notice intents.
 #[test]
 fn every_transcript_row_type_round_trips_through_the_store() {
-    use plakous_hosted::sessions::projector::{Lane, RowKey, SessionViews, ViewWrites};
+    use crate::hosted::sessions::projector::{Lane, RowKey, SessionViews, ViewWrites};
     let root = tempdir().unwrap();
     let paths = PlakPaths::explicit(root.path().join("p"));
     let mut session = SessionRecord::new(root.path().to_path_buf());
@@ -535,9 +534,9 @@ fn target_selection_round_trips_native_and_openrouter() {
 /// with others, keeps what the first creation froze.
 #[test]
 fn frozen_root_tools_round_trip_and_are_written_once() {
-    use plakous_hosted::binding::RootTemplateFact;
-    use plakous_hosted::frozen_tools::FrozenRootTools;
-    use plakous_hosted::tool_plan::TemplateToolSelection;
+    use crate::hosted::binding::RootTemplateFact;
+    use crate::hosted::frozen_tools::FrozenRootTools;
+    use crate::hosted::tool_plan::TemplateToolSelection;
 
     let fact = |tools: &[&str]| RootTemplateFact {
         name: "root-agent".into(),
@@ -576,7 +575,7 @@ fn frozen_root_tools_round_trip_and_are_written_once() {
 /// rewritten value refuses.
 #[test]
 fn a_record_writes_todays_node_profile_and_runner_and_refuses_malformed_ones() {
-    use plakous_hosted::sessions::{RootProfile, RunnerDisplay, SessionNode};
+    use crate::hosted::sessions::{RootProfile, RunnerDisplay, SessionNode};
     let root = tempdir().unwrap();
     let paths = PlakPaths::explicit(root.path().join("p"));
     let mut store = ProductStore::open(&paths).unwrap();
@@ -910,7 +909,7 @@ fn product_admission_refusals_and_fingerprint_are_exact() {
 #[test]
 fn real_product_registry_revisions_converge() {
     let directory = tempdir().unwrap();
-    plakous_recursive_subagents_store::test_support::check_revision_paths(
+    crate::orchestration::store::test_support::check_revision_paths(
         &schema::schema(),
         directory.path(),
     )
@@ -943,14 +942,14 @@ fn ultrafast_target_requires_the_new_product_revision() {
     let paths = PlakPaths::explicit(root.path().join("p"));
     paths.ensure_layout().unwrap();
     let path = paths.product_database();
-    let old = plakous_recursive_subagents_store::admission::Schema {
+    let old = crate::orchestration::store::admission::Schema {
         revisions: &[],
         ..SCHEMA
     };
     drop(old.open_writer(&path, |_| Ok(())).unwrap());
     assert!(matches!(
         SCHEMA.inspect(&path).unwrap(),
-        plakous_recursive_subagents_store::admission::Status::Pending(39)
+        crate::orchestration::store::admission::Status::Pending(39)
     ));
     SCHEMA
         .lock_upgrade(&path)
@@ -1567,7 +1566,7 @@ fn queued_attachments_round_trip_survive_edit_and_leave_with_their_item() {
     let image = |name: &str, width| plakous_host_protocol::DraftImage {
         name: name.to_owned(),
         media_type: "image/png".to_owned(),
-        bytes: plakous_hosted::attachments::png(width, 3, 100),
+        bytes: crate::hosted::attachments::png(width, 3, 100),
         source_dimensions: None,
     };
     let mut with_images = QueueItem::new("look at these");
@@ -1734,7 +1733,7 @@ fn a_rolled_back_submission_is_not_remembered() {
         .connection
         .execute_batch("CREATE TEMP TRIGGER fail_pause BEFORE INSERT ON host_intents BEGIN SELECT RAISE(ABORT,'cut'); END;")
         .unwrap();
-    let cause = plakous_hosted::sessions::projector::HostPauseCause::UnrecordedRefusal {
+    let cause = crate::hosted::sessions::projector::HostPauseCause::UnrecordedRefusal {
         reason: "cut".to_owned(),
     };
     assert!(
@@ -1977,7 +1976,7 @@ fn clear_publication_atomically_binds_distinct_workflow_and_create_identities() 
     source.bind_plakous_locator(locator(2, 3)).unwrap();
     store.commit(&mut source).unwrap();
     let operation = "plak:new:atomic-test";
-    let request = plakous_hosted::sessions::projector::WorkflowRequest {
+    let request = crate::hosted::sessions::projector::WorkflowRequest {
         operation_id: operation.to_owned(),
         source_locator: locator(2, 3),
         kind: SessionWorkflowKind::New,

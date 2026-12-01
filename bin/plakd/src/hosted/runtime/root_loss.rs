@@ -22,9 +22,9 @@ use plakous::sessions::feed::{
     FeedSeq, FeedTerminalOutcome, FeedTerminalRequest, FeedTurnOutcome,
 };
 
-use crate::session_store::SessionRecordStore;
-use crate::sessions::SessionRecord;
-use crate::sessions::projector::{
+use crate::hosted::session_store::SessionRecordStore;
+use crate::hosted::sessions::SessionRecord;
+use crate::hosted::sessions::projector::{
     Delivery, HostPauseCause, PauseCause, ProductIntents, RootContinuation, RootContinuationCause,
     RootContinuationDecision, RootInterrupt, RootInterruptCause, RootLossIntent, RootStopAnchor,
     SessionViews, SubmissionKind,
@@ -99,8 +99,7 @@ pub fn is_root_loss_command(command_id: &str) -> bool {
 }
 
 fn command_id(session_id: &str, identity: &str) -> String {
-    let digest =
-        plakous_workspace::occupancy_vcs::digest_text(&format!("{session_id}\n{identity}"));
+    let digest = crate::workspace::occupancy_vcs::digest_text(&format!("{session_id}\n{identity}"));
     format!("{ROOT_LOSS_RESUME_PREFIX}{}", &digest[..32])
 }
 
@@ -447,7 +446,7 @@ impl LossScanner {
                             turn_id: turn_id.to_string(),
                             applied_seq: seq.get(),
                         },
-                        request: crate::sessions::projector::record_checkpoint(record).map(
+                        request: crate::hosted::sessions::projector::record_checkpoint(record).map(
                             |checkpoint| FeedTerminalRequest {
                                 session: record.header().session_id,
                                 branch: record.header().branch_id,
@@ -872,7 +871,7 @@ pub(crate) fn record_root_consent(
         Some(RootLossState::Pending(command)) => {
             match store.submission_owner(&command)? {
                 Some(owner) if owner != session.id => {
-                    let digest = plakous_workspace::occupancy_vcs::digest_text(&loss.identity);
+                    let digest = crate::workspace::occupancy_vcs::digest_text(&loss.identity);
                     let legacy = format!("{ROOT_LOSS_RESUME_PREFIX}{}", &digest[..32]);
                     if command != legacy || intents.submission(&command).is_some() {
                         return Err("continuation submission ownership is inconsistent; continuation remains held".to_owned());

@@ -1,22 +1,22 @@
 #![allow(clippy::unwrap_used, reason = "unit tests")]
 
-use crate::runtime::logging::project_keyed_snapshot;
+use crate::hosted::runtime::logging::project_keyed_snapshot;
 
-use crate::runtime::test_kit::TestExtension;
-type HostEvent = crate::surface_protocol::HostEvent<TestExtension>;
+use crate::hosted::runtime::test_kit::TestExtension;
+type HostEvent = crate::hosted::surface_protocol::HostEvent<TestExtension>;
 
-use crate::runtime::TurnProjection;
-use crate::runtime::events::compose::{
+use crate::hosted::runtime::TurnProjection;
+use crate::hosted::runtime::events::compose::{
     compose_cancelled_state, compose_counts_label, compose_program_source, emit_compose_update,
     observe_compose_subject, observe_settled_compose_marker,
 };
-use crate::runtime::events::tools::{
+use crate::hosted::runtime::events::tools::{
     observe_cancelled_tool_activity, observe_terminal_tool_activity, observe_tool_activity,
 };
-use crate::runtime::test_support::{host_event_sink, nested_lineage};
-use crate::runtime::tree::continuation_parent_call_id;
-use crate::sessions;
-use crate::sessions::{SessionRecord, TranscriptRow};
+use crate::hosted::runtime::test_support::{host_event_sink, nested_lineage};
+use crate::hosted::runtime::tree::continuation_parent_call_id;
+use crate::hosted::sessions;
+use crate::hosted::sessions::{SessionRecord, TranscriptRow};
 
 /// The `wait` row sat flat between
 /// children three and four of its cell. The host knows the cell's marker,
@@ -167,7 +167,7 @@ fn a_compose_update_carries_the_cell_stamps() {
         call_id: "exec-1".into(),
         name: "exec".into(),
         exposed_name: None,
-        kind: crate::activity::tool_activity_kind("exec"),
+        kind: crate::hosted::activity::tool_activity_kind("exec"),
         state: "running".into(),
         subject: None,
         detail: None,
@@ -181,16 +181,17 @@ fn a_compose_update_carries_the_cell_stamps() {
     let mut projection = TurnProjection::<TestExtension>::default();
     projection.open_compose("exec-1", "exec", Some("cell-1"));
     projection.observe_child_start("exec-1", Some("child-1"), Some("cell-1"), Some(1));
-    let stamps =
-        |rx: &crate::surface_protocol::HostEventReceiver<TestExtension>| match rx.try_iter().last()
-        {
-            Some(HostEvent::ToolLine {
-                started_at_ms,
-                finished_at_ms,
-                ..
-            }) => (started_at_ms, finished_at_ms),
-            other => panic!("a compose line expected, got {other:?}"),
-        };
+    let stamps = |rx: &crate::hosted::surface_protocol::HostEventReceiver<TestExtension>| match rx
+        .try_iter()
+        .last()
+    {
+        Some(HostEvent::ToolLine {
+            started_at_ms,
+            finished_at_ms,
+            ..
+        }) => (started_at_ms, finished_at_ms),
+        other => panic!("a compose line expected, got {other:?}"),
+    };
     emit_compose_update(
         &events,
         &session,
@@ -228,7 +229,7 @@ fn a_reopened_compose_marker_re_terminalises_and_the_completed_sweep_skips_it() 
             call_id: "exec-1".into(),
             name: "exec".into(),
             exposed_name: None,
-            kind: crate::activity::tool_activity_kind("exec"),
+            kind: crate::hosted::activity::tool_activity_kind("exec"),
             state: "running".into(),
             subject: None,
             detail: None,
@@ -325,7 +326,7 @@ fn a_cancel_in_the_yield_window_sweeps_the_marker_and_states_the_remainder() {
             call_id: "exec-1".into(),
             name: "exec".into(),
             exposed_name: None,
-            kind: crate::activity::tool_activity_kind("exec"),
+            kind: crate::hosted::activity::tool_activity_kind("exec"),
             state: "running".into(),
             subject: Some("2 tools".into()),
             detail: None,
@@ -364,7 +365,7 @@ fn compose_counts_moved_by_wait_children_survive_resume() {
             call_id: "exec-1".into(),
             name: "exec".into(),
             exposed_name: None,
-            kind: crate::activity::tool_activity_kind("exec"),
+            kind: crate::hosted::activity::tool_activity_kind("exec"),
             state: "succeeded".into(),
             subject: Some("3 tools".into()),
             detail: None,
@@ -392,7 +393,7 @@ fn compose_counts_moved_by_wait_children_survive_resume() {
         .expect("the Compose head row is reloaded");
     assert_eq!(compose.subject.as_deref(), Some("5 tools"));
     assert_eq!(
-        crate::activity::tool_activity_kind(&compose.name),
+        crate::hosted::activity::tool_activity_kind(&compose.name),
         plakous_host_protocol::views::presentation::ActivityKind::Compose
     );
     assert_eq!(compose.cell_id.as_deref(), Some("1"));

@@ -17,7 +17,7 @@ pub use lifecycle::write_lifecycle;
 pub fn write_blob_refusal(
     out: &mut dyn std::io::Write,
     BlobRejection { id, reason }: BlobRejection,
-) -> plakous_hosted::CliResult<()> {
+) -> crate::hosted::CliResult<()> {
     let reason = match reason {
         BlobRejectionReason::Malformed => v13::BlobRefusal::Malformed,
         BlobRejectionReason::TooLarge => v13::BlobRefusal::TooLarge,
@@ -30,13 +30,13 @@ pub fn write_blob_refusal(
 fn write_frame(
     out: &mut dyn std::io::Write,
     frame: v13::HostFrameV13,
-) -> plakous_hosted::CliResult<()> {
+) -> crate::hosted::CliResult<()> {
     let frame = v13::HostFrame::Draft(Box::new(frame));
     let line = plakous_host_protocol::wire::encode_line(&frame)
-        .map_err(|error| plakous_hosted::CliFailure::new(error.to_string()))?;
+        .map_err(|error| crate::hosted::CliFailure::new(error.to_string()))?;
     out.write_all(line.as_bytes())
         .and_then(|()| out.flush())
-        .map_err(|_| plakous_hosted::CliFailure::new("stdout failed"))
+        .map_err(|_| crate::hosted::CliFailure::new("stdout failed"))
 }
 
 fn host_response(id: RequestId, response: v13::HostResponseV13) -> v13::HostFrame {

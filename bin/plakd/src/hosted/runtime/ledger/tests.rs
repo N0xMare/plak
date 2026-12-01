@@ -1,6 +1,6 @@
 use super::accepted_duplicate_consumed;
-use crate::runtime::test_kit::{BlockHere as _, BlockOn as _};
-use crate::sessions;
+use crate::hosted::runtime::test_kit::{BlockHere as _, BlockOn as _};
+use crate::hosted::sessions;
 
 #[cfg(test)]
 mod root_batch_tests;
@@ -9,11 +9,11 @@ mod root_batch_tests;
 #[test]
 fn reloaded_pending_steer_retries_the_identical_submission() {
     use super::RootLedger;
-    use crate::driver::ledger::{
+    use crate::hosted::driver::ledger::{
         BatchRule, CommandIntent, CommandKind, CommandLedger, LedgerError,
     };
-    use crate::runtime::test_kit::MemoryRows;
-    use crate::session_store::SessionRecordStore as _;
+    use crate::hosted::runtime::test_kit::MemoryRows;
+    use crate::hosted::session_store::SessionRecordStore as _;
     let rows = MemoryRows::new();
     let mut session = sessions::SessionRecord::new(std::path::PathBuf::from("workspace"));
     session.updated_at_unix = 1;
@@ -80,12 +80,12 @@ fn reloaded_pending_steer_retries_the_identical_submission() {
 #[test]
 fn live_steer_skips_intent_reads_and_preserves_typed_store_refusals() {
     use super::RootLedger;
-    use crate::driver::ledger::{
+    use crate::hosted::driver::ledger::{
         BatchRule, CommandIntent, CommandKind, CommandLedger, LedgerError, Settlement,
     };
-    use crate::error::StoreRefusal;
-    use crate::runtime::fault_store::{FaultStore, StoreCall, StoreFaults};
-    use crate::session_store::{MemoryStore, SessionRecordStore as _};
+    use crate::hosted::error::StoreRefusal;
+    use crate::hosted::runtime::fault_store::{FaultStore, StoreCall, StoreFaults};
+    use crate::hosted::session_store::{MemoryStore, SessionRecordStore as _};
 
     struct RefuseSteer;
     impl StoreFaults for RefuseSteer {
@@ -110,7 +110,7 @@ fn live_steer_skips_intent_reads_and_preserves_typed_store_refusals() {
         }
     }
 
-    let rows = crate::runtime::test_kit::MemoryRows::new();
+    let rows = crate::hosted::runtime::test_kit::MemoryRows::new();
     let inner = std::sync::Arc::new(MemoryStore::new());
     let store = FaultStore::new(inner.clone(), RefuseSteer);
     let mut session = sessions::SessionRecord::new(std::path::PathBuf::from("workspace"));

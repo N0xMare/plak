@@ -17,13 +17,13 @@ use super::{
 /// `storage_low` once the shared store's fill has reached the mark where child
 /// agents' new work stops (spec 03 §10.1).
 fn refuse_past_children_mark(
-    fill: crate::storage_pressure::StoreFill,
-) -> Result<(), crate::agent_tree::TopologyError> {
+    fill: crate::hosted::storage_pressure::StoreFill,
+) -> Result<(), crate::hosted::agent_tree::TopologyError> {
     if !fill.children_stopped() {
         return Ok(());
     }
-    Err(crate::agent_tree::TopologyError::new(
-        crate::agent_tree_protocol::TopologyErrorCode::StorageLow,
+    Err(crate::hosted::agent_tree::TopologyError::new(
+        crate::hosted::agent_tree_protocol::TopologyErrorCode::StorageLow,
         format!(
             "spawning is unavailable: {}; finish this work without new agents and tell the operator the session store needs reclaiming; do not delete files or retry",
             fill.children_refusal()
@@ -31,24 +31,24 @@ fn refuse_past_children_mark(
     ))
 }
 
-pub(in crate::agent) struct ProductChildSessionBinder {
-    pub(in crate::agent) parent: SpawnParent,
+pub(in crate::hosted::agent) struct ProductChildSessionBinder {
+    pub(in crate::hosted::agent) parent: SpawnParent,
 }
 
 impl ProductChildSessionBinder {
-    pub(in crate::agent) fn admit_spawn(
+    pub(in crate::hosted::agent) fn admit_spawn(
         &self,
         caller_id: &str,
-        request: &crate::agent_tree_protocol::SpawnAgentRequest,
-    ) -> Result<(), crate::agent_tree::TopologyError> {
-        if let crate::session_store::StorageAdmission::Refused(_) = self
+        request: &crate::hosted::agent_tree_protocol::SpawnAgentRequest,
+    ) -> Result<(), crate::hosted::agent_tree::TopologyError> {
+        if let crate::hosted::session_store::StorageAdmission::Refused(_) = self
             .parent
             .state_roots()
             .session_records()
             .storage_admission()
         {
-            return Err(crate::agent_tree::TopologyError::new(
-                crate::agent_tree_protocol::TopologyErrorCode::StorageLow,
+            return Err(crate::hosted::agent_tree::TopologyError::new(
+                crate::hosted::agent_tree_protocol::TopologyErrorCode::StorageLow,
                 "spawning is unavailable: the operator's storage is below the admission floor; do not delete files or retry",
             ));
         }
@@ -58,27 +58,29 @@ impl ProductChildSessionBinder {
             refuse_past_children_mark(fill)?;
         }
         let tree_id = spawn_parent_tree_id(&self.parent);
-        let Some(runtime) = crate::topology_runtime::lookup(tree_id) else {
+        let Some(runtime) = crate::hosted::topology_runtime::lookup(tree_id) else {
             return Ok(());
         };
         runtime.read(|tree| {
             // Spawn authority is the caller's epoch.
             let Some(binding) = tree.caller_epoch(caller_id)?.binding(&request.template) else {
-                return Err(crate::agent_tree::TopologyError::new(
-                    crate::agent_tree_protocol::TopologyErrorCode::TemplateUnknown,
+                return Err(crate::hosted::agent_tree::TopologyError::new(
+                    crate::hosted::agent_tree_protocol::TopologyErrorCode::TemplateUnknown,
                     "template is not in this tree epoch's roster",
                 ));
             };
             if !binding.account.is_empty()
-                && crate::runtime::oauth_provider_for_account(&binding.account).is_none()
+                && crate::hosted::runtime::oauth_provider_for_account(&binding.account).is_none()
                 && !binding
                     .account
-                    .parse::<crate::account::AccountRef>()
-                    .is_ok_and(|account| account.vertical() == crate::account::Vertical::OpenRouter)
-                && crate::binding::PlatformProvider::for_account(&binding.account).is_none()
+                    .parse::<crate::hosted::account::AccountRef>()
+                    .is_ok_and(|account| {
+                        account.vertical() == crate::hosted::account::Vertical::OpenRouter
+                    })
+                && crate::hosted::binding::PlatformProvider::for_account(&binding.account).is_none()
             {
-                return Err(crate::agent_tree::TopologyError::new(
-                    crate::agent_tree_protocol::TopologyErrorCode::SchemaMismatch,
+                return Err(crate::hosted::agent_tree::TopologyError::new(
+                    crate::hosted::agent_tree_protocol::TopologyErrorCode::SchemaMismatch,
                     "template account is not a supported tree account",
                 ));
             }
@@ -86,18 +88,20 @@ impl ProductChildSessionBinder {
         })?
     }
 
-    pub(in crate::agent) fn admit_binding<'a>(
+    pub(in crate::hosted::agent) fn admit_binding<'a>(
         &'a self,
-        template: &'a crate::agent_tree_protocol::TemplateName,
-        binding: &'a crate::orchestration::RosterBinding,
-    ) -> Pin<Box<dyn Future<Output = Result<(), crate::agent_tree::TopologyError>> + Send + 'a>>
-    {
+        template: &'a crate::hosted::agent_tree_protocol::TemplateName,
+        binding: &'a crate::hosted::orchestration::RosterBinding,
+    ) -> Pin<
+        Box<dyn Future<Output = Result<(), crate::hosted::agent_tree::TopologyError>> + Send + 'a>,
+    > {
         Box::pin(async move {
             // A fresh reading: the spawn may come long after the last one.
             if let Some(fill) = self.parent.state_roots().read_store_fill().await {
                 refuse_past_children_mark(fill)?;
             }
-            let Some(provider) = crate::runtime::oauth_provider_for_account(&binding.account)
+            let Some(provider) =
+                crate::hosted::runtime::oauth_provider_for_account(&binding.account)
             else {
                 return Ok(());
             };
@@ -110,8 +114,8 @@ impl ProductChildSessionBinder {
                         "could not be checked"
                     }
                 };
-                crate::agent_tree::TopologyError::new(
-                    crate::agent_tree_protocol::TopologyErrorCode::ModelNotAdmitted,
+                crate::hosted::agent_tree::TopologyError::new(
+                    crate::hosted::agent_tree_protocol::TopologyErrorCode::ModelNotAdmitted,
                     format!(
                         "template {template} binds account {}, which {detail}; no agent was spawned; choose another template or restore usable credentials",
                         binding.account
@@ -139,19 +143,19 @@ impl ProductChildSessionBinder {
         })
     }
 
-    pub(in crate::agent) fn bind(
+    pub(in crate::hosted::agent) fn bind(
         &self,
-        start: crate::agent_tree_tools::SpawnStart,
+        start: crate::hosted::agent_tree_tools::SpawnStart,
     ) -> Pin<
         Box<
-            dyn Future<Output = Result<crate::agent_tree_tools::SpawnBound, SpawnBindError>>
+            dyn Future<Output = Result<crate::hosted::agent_tree_tools::SpawnBound, SpawnBindError>>
                 + Send
                 + '_,
         >,
     > {
         let parent = self.parent.clone();
         Box::pin(async move {
-            let runtime = crate::topology_runtime::lookup(spawn_parent_tree_id(&parent))
+            let runtime = crate::hosted::topology_runtime::lookup(spawn_parent_tree_id(&parent))
                 .ok_or_else(|| SpawnBindError::Refused("topology hub is not attached".into()))?;
             let agent_id = start.spawned.agent_id.clone();
             let deadline = tokio::time::Instant::now() + SPAWN_MATERIALIZE_TIMEOUT;
@@ -246,7 +250,7 @@ impl ProductChildSessionBinder {
 // Unlike the caller guard, this guard ends ownership only after the worker
 // ends. Exact-reservation checking makes the fallback harmless after transfer.
 pub(super) struct StartupWorker {
-    pub(super) runtime: Arc<crate::topology_runtime::ProductTopologyRuntime>,
+    pub(super) runtime: Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>,
     pub(super) agent_id: String,
     pub(super) startup: ChildStartup,
     armed: bool,
@@ -254,7 +258,7 @@ pub(super) struct StartupWorker {
 
 impl StartupWorker {
     pub(super) fn new(
-        runtime: Arc<crate::topology_runtime::ProductTopologyRuntime>,
+        runtime: Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>,
         agent_id: String,
         startup: ChildStartup,
     ) -> Self {
@@ -307,7 +311,7 @@ impl Drop for StartupWorker {
 // is a release owner that neither its caller nor tree shutdown aborts: an
 // acknowledgement may still arrive after its caller left.
 pub(super) struct StartupCaller {
-    pub(super) runtime: Arc<crate::topology_runtime::ProductTopologyRuntime>,
+    pub(super) runtime: Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>,
     pub(super) agent_id: String,
     pub(super) startup: ChildStartup,
     armed: bool,
@@ -315,7 +319,7 @@ pub(super) struct StartupCaller {
 
 impl StartupCaller {
     pub(super) fn new(
-        runtime: Arc<crate::topology_runtime::ProductTopologyRuntime>,
+        runtime: Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>,
         agent_id: String,
         startup: ChildStartup,
     ) -> Self {
@@ -369,11 +373,11 @@ impl Drop for StartupCaller {
 /// head: the root kind is that head's account, any other kind its stored
 /// choice, else the product's best-effort fill. A store read failure or a
 /// kind nothing fills refuses the spawn; nothing falls back.
-pub(in crate::agent) async fn spawn_account(
+pub(in crate::hosted::agent) async fn spawn_account(
     parent: &SpawnParent,
     card: &str,
 ) -> Result<String, String> {
-    let Ok(card_ref) = card.parse::<crate::account::AccountRef>() else {
+    let Ok(card_ref) = card.parse::<crate::hosted::account::AccountRef>() else {
         return Ok(card.to_owned());
     };
     if card_ref.is_named() {
@@ -398,7 +402,9 @@ pub(in crate::agent) async fn spawn_account(
             .roster_source()
             .fill_spawn_account(kind.as_str())
         {
-            Some(read) => crate::off_loop::await_read("plak-spawn-account", read, || None).await,
+            Some(read) => {
+                crate::hosted::off_loop::await_read("plak-spawn-account", read, || None).await
+            }
             None => None,
         }
     };
@@ -409,7 +415,7 @@ pub(in crate::agent) async fn spawn_account(
         )
     })?;
     let account = filled
-        .parse::<crate::account::AccountRef>()
+        .parse::<crate::hosted::account::AccountRef>()
         .ok()
         .filter(|account| account.vertical() == kind)
         .ok_or_else(|| {
@@ -428,7 +434,7 @@ pub(in crate::agent) async fn spawn_account(
 /// here and the spawn tool fails it closed, so the tree never carries a
 /// `running` node with no turn behind it.
 /// A child session `create` produced, before its first turn starts.
-pub(in crate::agent) struct CreatedChild {
+pub(in crate::hosted::agent) struct CreatedChild {
     attached: AttachedCodingSession,
     tree_id: String,
     start_kind: ChildAssignmentStartKind,
@@ -437,9 +443,9 @@ pub(in crate::agent) struct CreatedChild {
 
 /// Runs on the retained startup owner. A caller deadline never drops a
 /// potentially admitted session creation operation.
-pub(in crate::agent) async fn create_spawned_child_session(
+pub(in crate::hosted::agent) async fn create_spawned_child_session(
     parent: &SpawnParent,
-    start: &crate::agent_tree_tools::SpawnStart,
+    start: &crate::hosted::agent_tree_tools::SpawnStart,
     deadline: tokio::time::Instant,
 ) -> Result<CreatedChild, SpawnBindError> {
     let attach_started = std::time::Instant::now();
@@ -527,13 +533,15 @@ pub(super) fn child_create_failure(
     error: &AgentSessionsError,
     nothing_created: bool,
 ) -> SpawnBindError {
-    if let Some(message) = crate::storage_pressure::sessions_storage_pressure(
+    if let Some(message) = crate::hosted::storage_pressure::sessions_storage_pressure(
         error,
         &format!("child session could not be created: {error}"),
     ) {
         return SpawnBindError::Refused(
-            crate::CliFailure::new(message)
-                .with_optional_remedy(crate::storage_pressure::sessions_remedy(error).as_ref())
+            crate::hosted::CliFailure::new(message)
+                .with_optional_remedy(
+                    crate::hosted::storage_pressure::sessions_remedy(error).as_ref(),
+                )
                 .host_failure(),
         );
     }
@@ -543,8 +551,10 @@ pub(super) fn child_create_failure(
     );
     if nothing_created && ChildReopenErrorKind::of(error).settles_never_created() {
         return SpawnBindError::Refused(
-            crate::CliFailure::new(message)
-                .with_optional_remedy(crate::storage_pressure::sessions_remedy(error).as_ref())
+            crate::hosted::CliFailure::new(message)
+                .with_optional_remedy(
+                    crate::hosted::storage_pressure::sessions_remedy(error).as_ref(),
+                )
                 .host_failure(),
         );
     }
@@ -558,11 +568,11 @@ pub(super) fn child_create_failure(
 /// releases the session before reporting.
 async fn start_spawned_child(
     parent: &SpawnParent,
-    start: crate::agent_tree_tools::SpawnStart,
+    start: crate::hosted::agent_tree_tools::SpawnStart,
     created: CreatedChild,
     startup: &ChildStartup,
-    runtime: &crate::topology_runtime::ProductTopologyRuntime,
-) -> Result<crate::agent_tree_tools::SpawnBound, ChildStartFailure> {
+    runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
+) -> Result<crate::hosted::agent_tree_tools::SpawnBound, ChildStartFailure> {
     let CreatedChild {
         attached,
         tree_id,
@@ -580,13 +590,13 @@ async fn start_spawned_child(
         {
             let session_locator = attached.locator().to_string();
             if let (Some(session_id), Some(tree_id), Some(node_id)) = (
-                crate::product_observation::session_id_from_text(&tree_id),
-                crate::product_observation::BoundedText64::new(&tree_id),
-                crate::product_observation::BoundedText64::new(&spawned.agent_id),
+                crate::hosted::product_observation::session_id_from_text(&tree_id),
+                crate::hosted::product_observation::BoundedText64::new(&tree_id),
+                crate::hosted::product_observation::BoundedText64::new(&spawned.agent_id),
             ) {
                 parent.state_roots().emit_product(
-                    crate::product_observation::ProductObservation::TreeNodeAttached {
-                        at: crate::product_observation::wall_timestamp(),
+                    crate::hosted::product_observation::ProductObservation::TreeNodeAttached {
+                        at: crate::hosted::product_observation::wall_timestamp(),
                         session_id,
                         tree_id,
                         node_id,
@@ -605,7 +615,7 @@ async fn start_spawned_child(
                     let workspace_path = tree
                         .workspace(&node.workspace_id)
                         .filter(|row| {
-                            row.mode != crate::agent_tree_protocol::WorkspaceMode::Inherit
+                            row.mode != crate::hosted::agent_tree_protocol::WorkspaceMode::Inherit
                         })
                         .map(|_| node.path.display().to_string());
                     Some((template, workspace_path))
@@ -639,12 +649,12 @@ async fn start_spawned_child(
                 command_id,
                 super::turns::ChildCommand::fresh(
                     prompt,
-                    crate::driver::ledger::CommandKind::Start,
+                    crate::hosted::driver::ledger::CommandKind::Start,
                 ),
                 startup,
             )
             .await?;
-            Ok(crate::agent_tree_tools::SpawnBound {
+            Ok(crate::hosted::agent_tree_tools::SpawnBound {
                 durably_registered: true,
                 session_locator,
                 turn_id: Some(turn_id.to_string()),
@@ -675,7 +685,7 @@ pub struct ChildBoundBind {
 impl ChildBoundBind {
     /// The bind three columns of one node.
     #[must_use]
-    pub fn of(node: &crate::agent_tree::NodeRecord) -> Self {
+    pub fn of(node: &crate::hosted::agent_tree::NodeRecord) -> Self {
         Self {
             account: Some(node.account.clone()).filter(|value| !value.is_empty()),
             tuple_id: Some(node.tuple_id.clone()).filter(|value| !value.is_empty()),
@@ -706,10 +716,10 @@ pub fn spawn_child_start_composition(
     let tree_id = spawn_parent_tree_id(parent).to_owned();
     let account = account.filter(|value| !value.is_empty());
     if account
-        .and_then(|account| account.parse::<crate::account::AccountRef>().ok())
-        .is_some_and(|account| account.vertical() == crate::account::Vertical::OpenRouter)
+        .and_then(|account| account.parse::<crate::hosted::account::AccountRef>().ok())
+        .is_some_and(|account| account.vertical() == crate::hosted::account::Vertical::OpenRouter)
         || account
-            .and_then(crate::binding::PlatformProvider::for_account)
+            .and_then(crate::hosted::binding::PlatformProvider::for_account)
             .is_some()
     {
         return frozen_openrouter_child_pin(&tree_id, agent_id)
@@ -721,9 +731,9 @@ pub fn spawn_child_start_composition(
     let target_account = account
         .map(str::to_owned)
         .ok_or_else(|| "spawn child account is missing".to_string())?;
-    let selection: crate::account::AccountRef = target_account
+    let selection: crate::hosted::account::AccountRef = target_account
         .parse()
-        .map_err(|error: crate::capabilities::AccountAdmissionError| error.to_string())?;
+        .map_err(|error: crate::hosted::capabilities::AccountAdmissionError| error.to_string())?;
     let target_provider = selection
         .vertical()
         .capability()
@@ -737,7 +747,7 @@ pub fn spawn_child_start_composition(
     spawn_child_composition(parent_composition, target_provider, roster_composition)
 }
 
-pub(in crate::agent) fn spawn_child_operation_id(
+pub(in crate::hosted::agent) fn spawn_child_operation_id(
     tree_id: &str,
     agent_id: &str,
 ) -> Result<SessionOperationId, String> {
@@ -747,7 +757,7 @@ pub(in crate::agent) fn spawn_child_operation_id(
         .map_err(|_| "child spawn operation identity is invalid".to_owned())
 }
 
-pub(in crate::agent) fn child_plan_state_authority(
+pub(in crate::hosted::agent) fn child_plan_state_authority(
     tree_id: &str,
     agent_id: &str,
 ) -> Result<String, String> {
@@ -759,7 +769,7 @@ pub(in crate::agent) fn child_plan_state_authority(
     Ok(authority)
 }
 
-pub(in crate::agent) async fn child_session_runtime_binding(
+pub(in crate::hosted::agent) async fn child_session_runtime_binding(
     parent: &SpawnParent,
     agent_id: &str,
     path: &str,
@@ -775,25 +785,25 @@ pub(in crate::agent) async fn child_session_runtime_binding(
     // admission gates compare the same identity.
     created_output_bound: Option<OutputBoundDisposition>,
     startup_deadline: Option<tokio::time::Instant>,
-) -> crate::CliResult<SessionRuntimeBinding> {
+) -> crate::hosted::CliResult<SessionRuntimeBinding> {
     // A new child uses current construction inputs, never a parent's reopen pin.
     let mut scoped_parent = parent.clone();
     let parent_roots = parent.state_roots();
     let tree_id = spawn_parent_tree_id(parent);
-    let read_placement = |tree: &crate::agent_tree::ProductAgentTree| {
+    let read_placement = |tree: &crate::hosted::agent_tree::ProductAgentTree| {
         tree.nodes()
             .get(agent_id)
             .map(|node| node.placement.runner_id.clone())
     };
-    let placement = if let Some(runtime) = crate::topology_runtime::lookup(tree_id) {
+    let placement = if let Some(runtime) = crate::hosted::topology_runtime::lookup(tree_id) {
         runtime
             .read(read_placement)
-            .map_err(|error| crate::CliFailure::recovery_required(error.message))?
+            .map_err(|error| crate::hosted::CliFailure::recovery_required(error.message))?
     } else {
         parent_roots
             .tree_store()?
             .load(tree_id)
-            .map_err(|error| crate::CliFailure::recovery_required(error.detail))?
+            .map_err(|error| crate::hosted::CliFailure::recovery_required(error.detail))?
             .and_then(|stored| read_placement(stored.rows()))
     };
     let mut roots = match placement {
@@ -841,7 +851,7 @@ pub(in crate::agent) async fn child_session_runtime_binding(
 
 pub(super) async fn production_child_runtime(
     request: super::runtime_factory::ChildRuntimeRequest<'_>,
-) -> crate::CliResult<SessionRuntimeBinding> {
+) -> crate::hosted::CliResult<SessionRuntimeBinding> {
     let super::runtime_factory::ChildRuntimeRequest {
         parent,
         agent_id,
@@ -856,10 +866,10 @@ pub(super) async fn production_child_runtime(
     } = request;
     let account = account.filter(|value| !value.is_empty());
     if account
-        .and_then(|account| account.parse::<crate::account::AccountRef>().ok())
-        .is_some_and(|account| account.vertical() == crate::account::Vertical::OpenRouter)
+        .and_then(|account| account.parse::<crate::hosted::account::AccountRef>().ok())
+        .is_some_and(|account| account.vertical() == crate::hosted::account::Vertical::OpenRouter)
         || account
-            .and_then(crate::binding::PlatformProvider::for_account)
+            .and_then(crate::hosted::binding::PlatformProvider::for_account)
             .is_some()
     {
         return openrouter_child_runtime_binding(
@@ -891,13 +901,13 @@ pub(super) async fn production_child_runtime(
         &mut sink,
         opening_durable_session,
         fence,
-        crate::topology_runtime::TopologyHubAttach::LookupOnly,
+        crate::hosted::topology_runtime::TopologyHubAttach::LookupOnly,
         &mut None,
     )
     .await
 }
 
-pub(in crate::agent) async fn openrouter_child_runtime_binding(
+pub(in crate::hosted::agent) async fn openrouter_child_runtime_binding(
     created_output_bound: Option<OutputBoundDisposition>,
     parent: &SpawnParent,
     agent_id: &str,
@@ -907,17 +917,17 @@ pub(in crate::agent) async fn openrouter_child_runtime_binding(
     effort: Option<&str>,
     opening_durable_session: bool,
     fence: SessionToolFence,
-) -> crate::CliResult<SessionRuntimeBinding> {
+) -> crate::hosted::CliResult<SessionRuntimeBinding> {
     let tree_id = spawn_parent_tree_id(parent);
     let account = account.ok_or_else(|| "API child account is missing".to_owned())?;
     let model = tuple_id
         .filter(|value| !value.is_empty())
         .ok_or_else(|| "API child model is missing".to_owned())?;
     let (composition, protocol) = frozen_openrouter_child_pin(tree_id, agent_id)?;
-    let selected: crate::account::AccountRef = account.parse()?;
-    let target = if selected.vertical() == crate::account::Vertical::OpenRouter {
-        crate::binding::ApiTarget::OpenRouter {
-            wire: crate::binding::WireBinding::resolve(protocol).resolved,
+    let selected: crate::hosted::account::AccountRef = account.parse()?;
+    let target = if selected.vertical() == crate::hosted::account::Vertical::OpenRouter {
+        crate::hosted::binding::ApiTarget::OpenRouter {
+            wire: crate::hosted::binding::WireBinding::resolve(protocol).resolved,
             account: selected,
         }
     } else {
@@ -926,12 +936,13 @@ pub(in crate::agent) async fn openrouter_child_runtime_binding(
             .capability()
             .platform_provider()
             .ok_or_else(|| "API child account is unsupported".to_owned())?;
-        if protocol != crate::binding::ProtocolSelection::Auto
-            && crate::binding::WireBinding::resolve(protocol).resolved != provider.protocol()
+        if protocol != crate::hosted::binding::ProtocolSelection::Auto
+            && crate::hosted::binding::WireBinding::resolve(protocol).resolved
+                != provider.protocol()
         {
             return Err("API child protocol does not match its exact account".into());
         }
-        crate::binding::ApiTarget::Platform {
+        crate::hosted::binding::ApiTarget::Platform {
             provider,
             account: selected,
         }
@@ -943,7 +954,7 @@ pub(in crate::agent) async fn openrouter_child_runtime_binding(
         &child_path,
         inputs.state_roots.workspace_probe().as_ref(),
     )?;
-    let selected_effort = crate::runtime::effort_from_record(effort)?;
+    let selected_effort = crate::hosted::runtime::effort_from_record(effort)?;
     let child = ApiTopologyParent {
         root_profile: None,
         created_output_bound,
@@ -966,7 +977,7 @@ pub(in crate::agent) async fn openrouter_child_runtime_binding(
         topology_enabled: inputs.topology_enabled,
         continue_after_loss: false,
     };
-    Box::pin(crate::agent::build::api_session_runtime_binding(
+    Box::pin(crate::hosted::agent::build::api_session_runtime_binding(
         &child,
         opening_durable_session,
         fence,
@@ -979,12 +990,12 @@ pub(in crate::agent) async fn openrouter_child_runtime_binding(
 /// A child's optional tools: its own frozen card's list, never its
 /// parent's, with its own epoch's frozen tables. A node with no template, or
 /// a card outside its epoch, has none.
-pub(in crate::agent) fn frozen_child_tool_selection(
+pub(in crate::hosted::agent) fn frozen_child_tool_selection(
     tree_id: &str,
     agent_id: &str,
-) -> Result<crate::tool_plan::NodeToolSelection, String> {
-    let Some(runtime) = crate::topology_runtime::lookup(tree_id) else {
-        return Ok(crate::tool_plan::NodeToolSelection::default());
+) -> Result<crate::hosted::tool_plan::NodeToolSelection, String> {
+    let Some(runtime) = crate::hosted::topology_runtime::lookup(tree_id) else {
+        return Ok(crate::hosted::tool_plan::NodeToolSelection::default());
     };
     runtime
         .read(|tree| {
@@ -994,14 +1005,14 @@ pub(in crate::agent) fn frozen_child_tool_selection(
                 .and_then(|node| node.template.as_ref())
                 .and_then(|template| tree.epoch_of(agent_id)?.binding(template))
             else {
-                return Ok(crate::tool_plan::NodeToolSelection::default());
+                return Ok(crate::hosted::tool_plan::NodeToolSelection::default());
             };
             let tool_sections = tree
                 .epoch_of(agent_id)
                 .map_or_default(|epoch| epoch.tool_sections.clone());
-            let selection = crate::tool_plan::TemplateToolSelection::parse(&binding.tools)
+            let selection = crate::hosted::tool_plan::TemplateToolSelection::parse(&binding.tools)
                 .map_err(|error| format!("child template {} tools: {error}", binding.template))?;
-            Ok(crate::tool_plan::NodeToolSelection {
+            Ok(crate::hosted::tool_plan::NodeToolSelection {
                 selection,
                 tool_sections,
                 mcp_tools: None,
@@ -1010,11 +1021,17 @@ pub(in crate::agent) fn frozen_child_tool_selection(
         .map_err(|error| error.message)?
 }
 
-pub(in crate::agent) fn frozen_openrouter_child_pin(
+pub(in crate::hosted::agent) fn frozen_openrouter_child_pin(
     tree_id: &str,
     agent_id: &str,
-) -> Result<(CompositionSelection, crate::binding::ProtocolSelection), String> {
-    let runtime = crate::topology_runtime::lookup(tree_id)
+) -> Result<
+    (
+        CompositionSelection,
+        crate::hosted::binding::ProtocolSelection,
+    ),
+    String,
+> {
+    let runtime = crate::hosted::topology_runtime::lookup(tree_id)
         .ok_or_else(|| "topology hub is not attached; cannot bind OpenRouter child".to_owned())?;
     runtime
         .read(|tree| {
@@ -1028,9 +1045,10 @@ pub(in crate::agent) fn frozen_openrouter_child_pin(
                 .and_then(|epoch| epoch.binding(template))
                 .ok_or_else(|| "OpenRouter child template is not in this tree epoch".to_owned())?;
             // A direct API child binds the composition its enrolled row admits.
-            if let Some(provider) = crate::binding::PlatformProvider::for_account(&binding.account)
+            if let Some(provider) =
+                crate::hosted::binding::PlatformProvider::for_account(&binding.account)
             {
-                let composition = crate::platform::api_composition(
+                let composition = crate::hosted::platform::api_composition(
                     provider,
                     &node.tuple_id,
                     binding
@@ -1041,7 +1059,7 @@ pub(in crate::agent) fn frozen_openrouter_child_pin(
                     composition,
                     binding
                         .protocol
-                        .map_or(crate::binding::ProtocolSelection::Auto, Into::into),
+                        .map_or(crate::hosted::binding::ProtocolSelection::Auto, Into::into),
                 ));
             }
             openrouter_frozen_pin(
@@ -1052,20 +1070,26 @@ pub(in crate::agent) fn frozen_openrouter_child_pin(
         .map_err(|error| error.message)?
 }
 
-pub(in crate::agent) fn openrouter_frozen_pin(
+pub(in crate::hosted::agent) fn openrouter_frozen_pin(
     composition: Option<CompositionSelection>,
-    protocol: Option<crate::binding::ProtocolSelection>,
-) -> Result<(CompositionSelection, crate::binding::ProtocolSelection), String> {
+    protocol: Option<crate::hosted::binding::ProtocolSelection>,
+) -> Result<
+    (
+        CompositionSelection,
+        crate::hosted::binding::ProtocolSelection,
+    ),
+    String,
+> {
     let composition = composition.unwrap_or(CompositionSelection::FollowCatalog);
     if composition == CompositionSelection::NativePtc {
         return Err(format!(
             "OpenRouter class pin: {}",
-            crate::binding::OPENROUTER_NATIVE_PTC_REFUSAL
+            crate::hosted::binding::OPENROUTER_NATIVE_PTC_REFUSAL
         ));
     }
     Ok((
         composition,
-        protocol.unwrap_or(crate::binding::ProtocolSelection::Auto),
+        protocol.unwrap_or(crate::hosted::binding::ProtocolSelection::Auto),
     ))
 }
 
@@ -1082,7 +1106,7 @@ pub async fn spawned_child_spec(
     tuple_id: Option<&str>,
     effort: Option<&str>,
     startup_deadline: Option<tokio::time::Instant>,
-) -> crate::CliResult<ProductAgentSpec> {
+) -> crate::hosted::CliResult<ProductAgentSpec> {
     let inputs = parent.child_inputs();
     let tree_id = inputs.tree_id.to_owned();
     let state_roots = inputs.state_roots.clone();
@@ -1100,7 +1124,7 @@ pub async fn spawned_child_spec(
     let target_account = account
         .map(str::to_owned)
         .or_else(|| {
-            crate::topology_runtime::lookup(&tree_id).and_then(|runtime| {
+            crate::hosted::topology_runtime::lookup(&tree_id).and_then(|runtime| {
                 runtime
                     .read(|tree| {
                         tree.node(agent_id)
@@ -1113,7 +1137,7 @@ pub async fn spawned_child_spec(
             })
         })
         .ok_or_else(|| "spawn child account is missing".to_string())?;
-    let selection: crate::account::AccountRef = target_account.parse()?;
+    let selection: crate::hosted::account::AccountRef = target_account.parse()?;
     let target_provider = selection
         .vertical()
         .capability()
@@ -1123,13 +1147,13 @@ pub async fn spawned_child_spec(
         .ok_or_else(|| "spawn child model is missing".to_string())?
         .to_owned();
     let (target_effort, effort_explicit) = if let Some(value) = effort {
-        let (effort, explicit) = crate::runtime::effort_from_config(Some(value));
+        let (effort, explicit) = crate::hosted::runtime::effort_from_config(Some(value));
         if !explicit {
             return Err("spawn child effort is invalid".into());
         }
         (effort, explicit)
     } else {
-        crate::runtime::effort_from_config(None)
+        crate::hosted::runtime::effort_from_config(None)
     };
     let roster_composition = spawn_roster_composition(&tree_id, agent_id);
     let child_composition =
@@ -1185,20 +1209,20 @@ pub async fn spawned_child_spec(
             .await
             .map_err(|error| match error.kind() {
                 kind @ NativeSubscriptionError::ProcessingTierNotAdvertised(_) => {
-                    crate::CliFailure::classified(
-                        crate::error::CliFailureKind::Usage,
+                    crate::hosted::CliFailure::classified(
+                        crate::hosted::error::CliFailureKind::Usage,
                         format!(
                             "cannot bind child model `{target_model}` on `{selection}`: {kind}; run `plakd models {selection}` to see offered tiers"
                         ),
                     )
                 }
-                kind => crate::CliFailure::new(child_provider_failure(kind, &selection)),
+                kind => crate::hosted::CliFailure::new(child_provider_failure(kind, &selection)),
             })?,
     );
     if resolved.native_tool_mode() != native_tool_mode {
         let row_mode = child_tool_mode_label(resolved.native_tool_mode());
         let enrolled_mode = child_tool_mode_label(native_tool_mode);
-        return Err(crate::CliFailure::new(format!(
+        return Err(crate::hosted::CliFailure::new(format!(
             "model {target_model}: authenticated row tool mode {row_mode} differs from its enrolled presentation {enrolled_mode}; choose another model",
         )));
     }
@@ -1242,15 +1266,15 @@ fn child_tool_mode_label(mode: Option<plakous::subscriptions::NativeToolMode>) -
 /// Inherit on the caller copy keeps the parent root; a minted/existing distinct
 /// copy is fenced to `child_path` so `../` cannot reach parent or siblings.
 /// A probe that cannot answer fails the spawn.
-pub(in crate::agent) fn child_session_workspace_root(
+pub(in crate::hosted::agent) fn child_session_workspace_root(
     parent_root: &Path,
     child_path: &Path,
     probe: &dyn plakous::tools::WorkspaceProbe,
-) -> crate::CliResult<PathBuf> {
+) -> crate::hosted::CliResult<PathBuf> {
     if parent_root == child_path {
         return Ok(parent_root.to_path_buf());
     }
-    let unavailable = crate::process_environment::probe_unavailable;
+    let unavailable = crate::hosted::process_environment::probe_unavailable;
     Ok(
         match (
             probe.canonicalize(parent_root).map_err(unavailable)?,
@@ -1270,7 +1294,7 @@ pub(in crate::agent) fn child_session_workspace_root(
 pub(crate) fn assignment_start_prompt(
     start_kind: ChildAssignmentStartKind,
     template: &str,
-    tier: crate::agent_tree_protocol::Tier,
+    tier: crate::hosted::agent_tree_protocol::Tier,
     description: &str,
     prompt: &str,
     schema: &str,
@@ -1278,7 +1302,7 @@ pub(crate) fn assignment_start_prompt(
     message: Option<&str>,
     workspace_path: Option<&str>,
 ) -> String {
-    crate::child_prompts::ChildAssignmentStart {
+    crate::hosted::child_prompts::ChildAssignmentStart {
         kind: start_kind,
         template,
         tier: prompt_agent_tier(tier),
@@ -1298,7 +1322,7 @@ pub(crate) fn assignment_start_prompt(
 )]
 fn child_provider_failure(
     error: NativeSubscriptionError,
-    account: &crate::account::AccountRef,
+    account: &crate::hosted::account::AccountRef,
 ) -> String {
     let detail = format!("spawn child provider could not be resolved: {error}");
     if account.is_named() {

@@ -4,7 +4,7 @@ use super::{
     SessionToolFence, coding_tool_registry_with_extensions, node_session,
     selected_coding_provider_configuration, stamped_workspace_policy, standard_claude_model,
 };
-use crate::binding::CompositionSelection;
+use crate::hosted::binding::CompositionSelection;
 use plakous::agent::{CapabilityRequirement, ReasoningEffort};
 use plakous::model::ModelId;
 use plakous::model::{ToolDefinition, ToolInputContract};
@@ -33,7 +33,7 @@ async fn binding_inspection_timing_for_two_hundred_checkpoint_heads()
         None,
     )?);
     let sessions = AgentSessions::new(SessionBackend::sqlite(&database)?)?;
-    let extensions = crate::tools::ProductToolExtensions::empty();
+    let extensions = crate::hosted::tools::ProductToolExtensions::empty();
     let registry = coding_tool_registry_with_extensions(
         PLAN_AUTHORITY,
         CompositionSelection::Direct,
@@ -85,7 +85,7 @@ async fn binding_inspection_timing_for_two_hundred_checkpoint_heads()
     let mut output = Vec::new();
     for head in heads {
         assert_eq!(
-            crate::agent::check_frozen_binding(&head.presentation.unwrap()?)?,
+            crate::hosted::agent::check_frozen_binding(&head.presentation.unwrap()?)?,
             None
         );
         output.push(serde_json::json!({"session":head.locator.session_id().to_string(), "branch":head.locator.branch_id().to_string(),
@@ -113,19 +113,19 @@ impl ToolExecutor for NeverInvoked {
 }
 
 pub(crate) fn previous_send_extensions(
-    extensions: &crate::tools::ProductToolExtensions,
+    extensions: &crate::hosted::tools::ProductToolExtensions,
     composition: CompositionSelection,
     incompatible: bool,
-) -> Result<crate::tools::ProductToolExtensions, Box<dyn std::error::Error>> {
+) -> Result<crate::hosted::tools::ProductToolExtensions, Box<dyn std::error::Error>> {
     previous_extensions(extensions, composition, incompatible, None)
 }
 
 fn previous_extensions(
-    extensions: &crate::tools::ProductToolExtensions,
+    extensions: &crate::hosted::tools::ProductToolExtensions,
     composition: CompositionSelection,
     incompatible: bool,
     executor_override: Option<&str>,
-) -> Result<crate::tools::ProductToolExtensions, Box<dyn std::error::Error>> {
+) -> Result<crate::hosted::tools::ProductToolExtensions, Box<dyn std::error::Error>> {
     let registry =
         coding_tool_registry_with_extensions(PLAN_AUTHORITY, composition, false, extensions)?;
     let mut registrations = Vec::new();
@@ -171,11 +171,11 @@ fn previous_extensions(
         .nested_eligible();
         registrations.push(replacement);
     }
-    Ok(crate::tools::ProductToolExtensions::from_nested_registrations(registrations)?)
+    Ok(crate::hosted::tools::ProductToolExtensions::from_nested_registrations(registrations)?)
 }
 
 fn builder(
-    node: crate::agent::build::NodeSession,
+    node: crate::hosted::agent::build::NodeSession,
     registry: plakous::tools::FrozenToolRegistry,
     workspace: Arc<plakous::tools::WorkspacePolicy>,
     fresh: bool,
@@ -222,7 +222,9 @@ fn builder(
         .unwrap()
     });
     let mut builder = plakous::agent::AgentBuilder::new(node.configured_model, registry, workspace)
-        .projection_admission(Arc::new(crate::coding_routes::ProductProjectionAdmission))
+        .projection_admission(Arc::new(
+            crate::hosted::coding_routes::ProductProjectionAdmission,
+        ))
         .tool_projection(node.surface.projection().clone())
         .request_policy(plakous::agent::AgentRequestPolicy::new(
             plakous::agent::GenerationLimits::new(bound, Vec::new()).unwrap(),
@@ -238,7 +240,7 @@ fn builder(
 }
 
 pub(crate) fn frozen_native_fixture_runtime(
-    extensions: &crate::tools::ProductToolExtensions,
+    extensions: &crate::hosted::tools::ProductToolExtensions,
     workspace: &Path,
     authority: &str,
 ) -> Result<SessionRuntimeBinding, Box<dyn std::error::Error>> {
@@ -276,7 +278,7 @@ pub(crate) fn frozen_native_fixture_runtime(
 #[tokio::test]
 async fn frozen_direct_presentations_reopen_roots_and_leaves_without_digest_changes()
 -> Result<(), Box<dyn std::error::Error>> {
-    use crate::agent_tree_protocol::{SpawnAgentRequest, Tier, WriterMode};
+    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, Tier, WriterMode};
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(stamped_workspace_policy(
         &std::fs::canonicalize(directory.path())?,
@@ -287,7 +289,7 @@ async fn frozen_direct_presentations_reopen_roots_and_leaves_without_digest_chan
         directory.path().join("runtime.sqlite3"),
     )?)?;
     for child in [false, true] {
-        let mut tree = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+        let mut tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
             "frozen-tree",
             "root",
             "owner",
@@ -312,7 +314,7 @@ async fn frozen_direct_presentations_reopen_roots_and_leaves_without_digest_chan
         } else {
             "root".to_owned()
         };
-        let current = crate::topology_extensions::topology_tool_extensions(
+        let current = crate::hosted::topology_extensions::topology_tool_extensions(
             Arc::new(Mutex::new(tree)),
             caller,
         )?;
@@ -368,14 +370,17 @@ async fn frozen_direct_presentations_reopen_roots_and_leaves_without_digest_chan
             }
             if let Some(presentation) = head.presentation {
                 let presentation = presentation?;
-                assert_eq!(crate::agent::check_frozen_binding(&presentation)?, None);
+                assert_eq!(
+                    crate::hosted::agent::check_frozen_binding(&presentation)?,
+                    None
+                );
             }
         }
         assert_eq!(std::fs::read(&database)?, before);
         assert_eq!(std::fs::read(&wal).ok(), before_wal);
         session.release().await?;
         let frozen = Arc::new(sessions.created_tool_presentation(locator).await?);
-        let roots = crate::agent::ProductStateRoots::with_doubles(
+        let roots = crate::hosted::agent::ProductStateRoots::with_doubles(
             directory.path().to_path_buf(),
             directory.path().join("state"),
         )
@@ -574,7 +579,7 @@ async fn frozen_direct_presentations_reopen_roots_and_leaves_without_digest_chan
         };
         let locator = session.release().await?;
         assert!(matches!(
-            crate::agent::check_frozen_binding(
+            crate::hosted::agent::check_frozen_binding(
                 &sessions.created_tool_presentation(locator).await?
             )?,
             Some(plakous::agent::BindingChange::ToolBinding { .. })
@@ -617,7 +622,7 @@ async fn frozen_direct_presentations_reopen_roots_and_leaves_without_digest_chan
                 panic!("create unknown executor fixture")
             };
             let locator = session.release().await?;
-            let unavailable = crate::agent::check_frozen_binding(
+            let unavailable = crate::hosted::agent::check_frozen_binding(
                 &sessions.created_tool_presentation(locator).await?,
             )
             .unwrap_err();
@@ -664,7 +669,7 @@ async fn frozen_direct_presentations_reopen_roots_and_leaves_without_digest_chan
             };
             let locator = session.release().await?;
             assert!(matches!(
-                crate::agent::check_frozen_binding(
+                crate::hosted::agent::check_frozen_binding(
                     &sessions.created_tool_presentation(locator).await?
                 )?,
                 Some(plakous::agent::BindingChange::ToolBinding { .. })
@@ -679,7 +684,7 @@ async fn frozen_direct_presentations_reopen_roots_and_leaves_without_digest_chan
             assert!(archived.archived);
             assert!(
                 matches!(
-                    crate::agent::check_frozen_binding(&archived.presentation.unwrap()?)?,
+                    crate::hosted::agent::check_frozen_binding(&archived.presentation.unwrap()?)?,
                     Some(plakous::agent::BindingChange::ToolBinding { .. })
                 ),
                 "archived heads retain their actual non-gating verdict"

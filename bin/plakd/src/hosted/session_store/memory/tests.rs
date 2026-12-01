@@ -1,5 +1,5 @@
 use super::*;
-use crate::sessions::projector::{Successor, WorkflowRequest};
+use crate::hosted::sessions::projector::{Successor, WorkflowRequest};
 use plakous::sessions::feed::{FeedBranchTransition, FeedLocator, FeedSeq};
 
 #[test]
@@ -112,7 +112,7 @@ fn deleted_successor_is_not_resurrected_by_memory_projection() {
 /// written once, in memory as in SQLite: a save that moved one is refused.
 #[test]
 fn a_save_that_moved_the_node_profile_or_runner_is_refused_in_memory() {
-    use crate::sessions::{RootProfile, SessionNode};
+    use crate::hosted::sessions::{RootProfile, SessionNode};
     let store = MemoryStore::new();
     let mut session = SessionRecord::new("/tmp/plak-memory-node".into());
     store.save(&mut session).unwrap();

@@ -56,7 +56,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
             None
         };
         let handed_off_tree = if handoff {
-            crate::topology_runtime::lookup(&super::durable_tree_id(
+            crate::hosted::topology_runtime::lookup(&super::durable_tree_id(
                 &self.role.config.topology_rows(),
                 &self.role.config.session,
             ))
@@ -88,7 +88,8 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
             );
             let root = self.opened.agent().cloned();
             async {
-                let mut agents = crate::topology_runtime::abandon_live_agents(&tree_id).await;
+                let mut agents =
+                    crate::hosted::topology_runtime::abandon_live_agents(&tree_id).await;
                 agents.extend(root);
                 for agent in &agents {
                     agent.begin_abandon();
@@ -261,7 +262,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
                 Err(error)
                     if self.quit_started_at.is_some()
                         && error.store_refusal()
-                            == Some(crate::error::StoreRefusal::StorageFull) =>
+                            == Some(crate::hosted::error::StoreRefusal::StorageFull) =>
                 {
                     super::log_ev(
                         self.role.log.as_ref(),
@@ -300,9 +301,9 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
             &self.role.config,
             super::SessionEvent::new("session.handoff_cut_short").str("children", &names),
         );
-        let _ = self.role.events.send(crate::surface_protocol::ContentEvent::Row(
-            crate::sessions::TranscriptRow::warning(
-                crate::sessions::NoticeScope::Tree,
+        let _ = self.role.events.send(crate::hosted::surface_protocol::ContentEvent::Row(
+            crate::hosted::sessions::TranscriptRow::warning(
+                crate::hosted::sessions::NoticeScope::Tree,
                 format!(
                     "handed off {names} with its turn still running; the next host continues it once"
                 ),
@@ -316,7 +317,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
 async fn end_handed_off_trees() -> Option<String> {
     match tokio::time::timeout(
         super::super::HOST_RELEASE_DEADLINE,
-        crate::topology_runtime::shut_down_handed_off_trees(),
+        crate::hosted::topology_runtime::shut_down_handed_off_trees(),
     )
     .await
     {

@@ -40,7 +40,7 @@ pub trait HostSessions<P: ProtocolExtension>: Send + Sync {
         &self,
         _session: &str,
         _generation: u64,
-        _root: Option<&crate::runtime::RootTranscript>,
+        _root: Option<&crate::hosted::runtime::RootTranscript>,
         _retained: Option<&ViewportRevision>,
     ) -> Result<Option<Box<dyn PreparedViewport>>, RequestRefusal> {
         Ok(None)

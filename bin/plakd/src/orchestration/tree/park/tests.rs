@@ -1,6 +1,8 @@
-use crate::protocol::{ListAgentsRequest, MessagePriority, MessagePurpose, TopologyErrorCode};
-use crate::tree::test_support::*;
-use crate::tree::*;
+use crate::orchestration::protocol::{
+    ListAgentsRequest, MessagePriority, MessagePurpose, TopologyErrorCode,
+};
+use crate::orchestration::tree::test_support::*;
+use crate::orchestration::tree::*;
 
 /// A spawned child that already ran one turn, as the turn waiter leaves
 /// it when that turn ended without `submit_result`.

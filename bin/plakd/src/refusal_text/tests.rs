@@ -148,7 +148,7 @@ fn hosted_tool_previews_preserve_refusal_targets_before_frontend_formatting() {
     })
     .to_value()
     .to_string();
-    let detail = plakous_hosted::activity::tool_detail_text(
+    let detail = crate::hosted::activity::tool_detail_text(
         Some(r#"{"template":"review","prompt":"work"}"#),
         Some(&raw),
     )
@@ -171,10 +171,9 @@ fn hosted_tool_previews_preserve_refusal_targets_before_frontend_formatting() {
     }
     let scope = vec!["a"; 512].join(" ");
     let raw = serde_json::json!({"mcp_authorization":{"message":"additional scope required; the call did not run","server":"docs","scope":scope}}).to_string();
-    assert!(raw.len() <= plakous_hosted::sessions::MAX_TOOL_ACTIVITY_DETAIL_BYTES);
+    assert!(raw.len() <= crate::hosted::sessions::MAX_TOOL_ACTIVITY_DETAIL_BYTES);
     let detail =
-        plakous_hosted::activity::tool_detail_text(Some(r#"{"query":"work"}"#), Some(&raw))
-            .unwrap();
+        crate::hosted::activity::tool_detail_text(Some(r#"{"query":"work"}"#), Some(&raw)).unwrap();
     for frontend in [Frontend::Wire, Frontend::Run, Frontend::Jsonl] {
         let text = tool_error_text(
             "mcp__docs__read",

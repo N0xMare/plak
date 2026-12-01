@@ -2,20 +2,24 @@ pub(super) fn mint(
     launch: &std::path::Path,
     id: &str,
     parent_cwd: &std::path::Path,
-    base: Option<&crate::occupancy_vcs::VcsSnapshot>,
-) -> Result<crate::occupancy_vcs::MintedCopy, crate::occupancy_vcs::VcsError> {
-    super::mint(&crate::occupancy_vcs::MintRequest {
+    base: Option<&crate::workspace::occupancy_vcs::VcsSnapshot>,
+) -> Result<crate::workspace::occupancy_vcs::MintedCopy, crate::workspace::occupancy_vcs::VcsError>
+{
+    super::mint(&crate::workspace::occupancy_vcs::MintRequest {
         launch,
         agent_id: id,
-        namespace: &crate::occupancy_vcs::digest_text("native-fixture"),
+        namespace: &crate::workspace::occupancy_vcs::digest_text("native-fixture"),
         parent_cwd,
         mode: plakous_host_protocol::topology::WorkspaceMode::Fork,
         base,
     })
 }
-fn forget(launch: &std::path::Path, id: &str) -> Result<(), crate::occupancy_vcs::VcsError> {
-    let namespace = crate::occupancy_vcs::digest_text("native-fixture");
-    let names = crate::occupancy_vcs::copy_names(&namespace[..8], id);
+fn forget(
+    launch: &std::path::Path,
+    id: &str,
+) -> Result<(), crate::workspace::occupancy_vcs::VcsError> {
+    let namespace = crate::workspace::occupancy_vcs::digest_text("native-fixture");
+    let names = crate::workspace::occupancy_vcs::copy_names(&namespace[..8], id);
     super::forget(
         launch,
         &launch.join(".plak/workspaces").join(names.dir),
@@ -24,12 +28,12 @@ fn forget(launch: &std::path::Path, id: &str) -> Result<(), crate::occupancy_vcs
 }
 
 fn set_base_pin(path: &std::path::Path, agent: &str, commit: Option<&str>) {
-    let namespace = crate::occupancy_vcs::digest_text("native-fixture");
+    let namespace = crate::workspace::occupancy_vcs::digest_text("native-fixture");
     super::pin_references(
         path,
         &namespace,
         &[(
-            crate::occupancy_vcs::copy_base_ref(&namespace, agent),
+            crate::workspace::occupancy_vcs::copy_base_ref(&namespace, agent),
             commit,
         )],
         false,
@@ -38,7 +42,7 @@ fn set_base_pin(path: &std::path::Path, agent: &str, commit: Option<&str>) {
 }
 
 use super::{adopt, snapshot};
-use crate::vcs_fixtures::{jj_available, jj_in, jj_repo};
+use crate::workspace::vcs_fixtures::{jj_available, jj_in, jj_repo};
 use jj_lib::object_id::ObjectId;
 use jj_lib::repo::Repo;
 #[test]
@@ -86,7 +90,8 @@ fn jj_copy_requires_a_matching_base_pin_and_a_recorded_row() {
             .detail
             .contains("jj copy base provenance is missing or differs")
     );
-    let missing = crate::git_redirect_fence::install_for_copy(&child.path, None).unwrap_err();
+    let missing =
+        crate::workspace::git_redirect_fence::install_for_copy(&child.path, None).unwrap_err();
     assert!(missing.contains("no recorded tree row"));
     assert!(
         super::validate_copy_base(&child.path, &snapshot(root.path()).unwrap().commit).is_err()
@@ -136,7 +141,7 @@ fn git_discovery_ceiling_is_honored_by_environment_aware_gix() {
         );
         return;
     }
-    let launch = crate::vcs_fixtures::git_repo();
+    let launch = crate::workspace::vcs_fixtures::git_repo();
     let copy = launch.path().join("copies/child");
     std::fs::create_dir_all(copy.join("sub")).unwrap();
     assert!(gix::discover(&copy).is_ok());
@@ -144,7 +149,7 @@ fn git_discovery_ceiling_is_honored_by_environment_aware_gix() {
         std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "native_jj::tests::git_discovery_ceiling_is_honored_by_environment_aware_gix"
+                "workspace::native_jj::tests::git_discovery_ceiling_is_honored_by_environment_aware_gix"
             ])
             .current_dir(copy.join("sub"))
             .env_clear()
@@ -229,7 +234,7 @@ fn mint_base_is_a_sibling_of_parent_working_copy() {
             .downcast_ref::<jj_lib::git_backend::GitBackend>()
             .unwrap()
             .git_repo();
-        let namespace = crate::occupancy_vcs::digest_text("native-fixture");
+        let namespace = crate::workspace::occupancy_vcs::digest_text("native-fixture");
         let reference = format!("refs/plak/{}/bases/sibling-base", &namespace[..16]);
         assert!(git.try_find_reference(&reference).unwrap().is_some());
     });
@@ -243,7 +248,7 @@ fn mint_base_is_a_sibling_of_parent_working_copy() {
             .downcast_ref::<jj_lib::git_backend::GitBackend>()
             .unwrap()
             .git_repo();
-        let namespace = crate::occupancy_vcs::digest_text("native-fixture");
+        let namespace = crate::workspace::occupancy_vcs::digest_text("native-fixture");
         assert!(
             git.try_find_reference(
                 format!("refs/plak/{}/bases/sibling-base", &namespace[..16]).as_str()
@@ -301,7 +306,7 @@ fn parent_rewrite_refuses_recovery_and_preserves_dirty_and_untracked_files() {
     match result {
         Err(error) => assert_eq!(
             error.kind,
-            crate::occupancy_vcs::VcsErrorKind::RecoveryRequired
+            crate::workspace::occupancy_vcs::VcsErrorKind::RecoveryRequired
         ),
         Ok(saved) => assert_eq!(snapshot(&child.path).unwrap().content, saved.content),
     }
@@ -347,7 +352,7 @@ fn ancestor_rewrite_still_refuses_and_preserves_files() {
         let error = snapshot(&child.path).unwrap_err();
         assert_eq!(
             error.kind,
-            crate::occupancy_vcs::VcsErrorKind::RecoveryRequired
+            crate::workspace::occupancy_vcs::VcsErrorKind::RecoveryRequired
         );
         assert_eq!(
             std::fs::read_to_string(child.path.join("SEED.txt")).unwrap(),
@@ -625,7 +630,7 @@ fn candidate_ref_stays_exact_after_rewrite_and_workspace_removal() {
     let repo = native_repo();
     let child = mint(repo.path(), "pinned", repo.path(), None).unwrap();
     std::fs::write(child.path.join("candidate.txt"), "candidate").unwrap();
-    let candidate = crate::occupancy_vcs::seal_candidate(
+    let candidate = crate::workspace::occupancy_vcs::seal_candidate(
         &child.path,
         &super::super::occupancy_vcs::digest_text("fixture"),
         "candidate-pinned",
@@ -1078,7 +1083,7 @@ fn jj_divergent_heads_remain_untouched_by_probes_and_snapshot() {
 
 #[test]
 fn jj_ancestry_requires_both_exact_objects_in_the_live_operation() {
-    use crate::occupancy_vcs::{SystemVcs, VcsOps};
+    use crate::workspace::occupancy_vcs::{SystemVcs, VcsOps};
 
     let root = native_repo();
     let copy = mint(root.path(), "ancestry", root.path(), None).unwrap();

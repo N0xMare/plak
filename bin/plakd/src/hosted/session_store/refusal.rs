@@ -1,4 +1,4 @@
-use crate::error::StoreRefusal;
+use crate::hosted::error::StoreRefusal;
 
 /// A product-store failure. With a [`StoreRefusal`] it wrote nothing and the
 /// same call may succeed when retried; without one it is final for the call.

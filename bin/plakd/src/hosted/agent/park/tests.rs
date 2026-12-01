@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, reason = "offline park fixtures")]
 
-use crate::agent::ledger::ChildLedger;
-use crate::driver::ledger::{BatchRule, CommandIntent, CommandKind, CommandLedger};
+use crate::hosted::agent::ledger::ChildLedger;
+use crate::hosted::driver::ledger::{BatchRule, CommandIntent, CommandKind, CommandLedger};
 use std::time::Duration;
 
 use plakous::sessions::{
@@ -12,31 +12,31 @@ use plakous_offline_crash_harness::{BoundaryController, scripted_runtime_binding
 use serde_json::json;
 
 use super::*;
-use crate::agent::AttachedCodingSession;
-use crate::agent::live::ChildActorHandle;
-use crate::agent_tree::ProductAgentTree;
-use crate::agent_tree_protocol::{
+use crate::hosted::agent::AttachedCodingSession;
+use crate::hosted::agent::live::ChildActorHandle;
+use crate::hosted::agent_tree::ProductAgentTree;
+use crate::hosted::agent_tree_protocol::{
     AttemptStatus, NodeStatus, SendAgentMessageRequest, SpawnAgentRequest, SubmitResultRequest,
     TemplateName,
 };
-use crate::topology_runtime::ProductTopologyRuntime;
+use crate::hosted::topology_runtime::ProductTopologyRuntime;
 
 mod binding;
 mod drain;
 
-pub(in crate::agent) struct Fixture {
+pub(in crate::hosted::agent) struct Fixture {
     provider_gates: Vec<plakous_offline_crash_harness::gate::GateHandle>,
-    pub(in crate::agent) root: tempfile::TempDir,
-    pub(in crate::agent) runtime: Arc<ProductTopologyRuntime>,
-    pub(in crate::agent) agent: plakous::agent::Agent,
-    pub(in crate::agent) registry: Arc<crate::jobs::JobRegistry>,
+    pub(in crate::hosted::agent) root: tempfile::TempDir,
+    pub(in crate::hosted::agent) runtime: Arc<ProductTopologyRuntime>,
+    pub(in crate::hosted::agent) agent: plakous::agent::Agent,
+    pub(in crate::hosted::agent) registry: Arc<crate::hosted::jobs::JobRegistry>,
     sessions: Arc<AgentSessions>,
     binding: Box<dyn Fn() -> plakous::sessions::SessionRuntimeBinding + Send + Sync>,
-    pub(in crate::agent) child: String,
+    pub(in crate::hosted::agent) child: String,
 }
 
 impl Fixture {
-    pub(in crate::agent) async fn until(
+    pub(in crate::hosted::agent) async fn until(
         &self,
         what: &str,
         done: impl Fn(&ProductAgentTree, &str) -> bool,
@@ -74,7 +74,7 @@ impl Fixture {
                     .values()
                     .filter(|command| {
                         command.recipient == self.child
-                            && command.kind == crate::agent_tree::AgentCommandKind::Wake
+                            && command.kind == crate::hosted::agent_tree::AgentCommandKind::Wake
                     })
                     .map(|command| command.text.clone())
                     .collect()
@@ -82,7 +82,7 @@ impl Fixture {
             .unwrap()
     }
 
-    pub(in crate::agent) async fn mutate<R>(
+    pub(in crate::hosted::agent) async fn mutate<R>(
         &self,
         work: impl FnOnce(&mut ProductAgentTree) -> R,
     ) -> R {
@@ -92,7 +92,7 @@ impl Fixture {
             .unwrap()
     }
 
-    pub(in crate::agent) async fn submit(&self) {
+    pub(in crate::hosted::agent) async fn submit(&self) {
         self.mutate(|tree| {
             tree.submit_result(
                 &self.child,
@@ -111,18 +111,18 @@ impl Fixture {
     }
 
     /// Waits until the child's model reaches its first held stream.
-    pub(in crate::agent) async fn held_reached(&self) {
+    pub(in crate::hosted::agent) async fn held_reached(&self) {
         tokio::time::timeout(Duration::from_secs(30), self.provider_gates[0].entered())
             .await
             .expect("the held stream is reached");
     }
 }
 
-pub(in crate::agent) fn parked(tree: &ProductAgentTree, child: &str) -> bool {
+pub(in crate::hosted::agent) fn parked(tree: &ProductAgentTree, child: &str) -> bool {
     tree.waiting_on(child).is_some()
 }
 
-pub(in crate::agent) fn turns(count: u32) -> impl Fn(&ProductAgentTree, &str) -> bool {
+pub(in crate::hosted::agent) fn turns(count: u32) -> impl Fn(&ProductAgentTree, &str) -> bool {
     // Acceptance is durable; the projected live turn can already be gone
     // when a loaded test next polls, even though the wake ran successfully.
     move |tree, child| {
@@ -131,14 +131,14 @@ pub(in crate::agent) fn turns(count: u32) -> impl Fn(&ProductAgentTree, &str) ->
     }
 }
 
-pub(in crate::agent) fn settled(tree: &ProductAgentTree, child: &str) -> bool {
+pub(in crate::hosted::agent) fn settled(tree: &ProductAgentTree, child: &str) -> bool {
     tree.attempt(child)
         .is_some_and(|attempt| attempt.status.is_stopped())
 }
 
 /// One child with a real scripted session whose first turn is admitted
 /// and handed to the production turn waiter, exactly as a spawn does.
-pub(in crate::agent) async fn fixture(
+pub(in crate::hosted::agent) async fn fixture(
     steps: serde_json::Value,
     setup: impl FnOnce(&mut ProductAgentTree) -> String,
 ) -> Fixture {
@@ -146,7 +146,7 @@ pub(in crate::agent) async fn fixture(
 }
 
 /// A fixture whose child's tool calls wait for an operator decision.
-pub(in crate::agent) async fn fixture_deciding(
+pub(in crate::hosted::agent) async fn fixture_deciding(
     steps: serde_json::Value,
     setup: impl FnOnce(&mut ProductAgentTree) -> String,
 ) -> Fixture {
@@ -155,7 +155,7 @@ pub(in crate::agent) async fn fixture_deciding(
 
 /// [`fixture_deciding`] whose child's actor gets the turn only once the
 /// turn waits on its first decision.
-pub(in crate::agent) async fn fixture_decided_late(
+pub(in crate::hosted::agent) async fn fixture_decided_late(
     steps: serde_json::Value,
     setup: impl FnOnce(&mut ProductAgentTree) -> String,
 ) -> Fixture {
@@ -179,9 +179,12 @@ async fn fixture_with(
 ) -> Fixture {
     let root = tempfile::tempdir().unwrap();
     let runtime = Arc::new(ProductTopologyRuntime::new(
-        crate::topology_runtime::test_support::bootstrap("park-wake", root.path().to_owned()),
-        crate::topology_runtime::test_support::memory_store(),
-        Arc::new(crate::occupancy_vcs::fake::FakeVcs::new()),
+        crate::hosted::topology_runtime::test_support::bootstrap(
+            "park-wake",
+            root.path().to_owned(),
+        ),
+        crate::hosted::topology_runtime::test_support::memory_store(),
+        Arc::new(crate::hosted::occupancy_vcs::fake::FakeVcs::new()),
         None,
     ));
     let child = runtime
@@ -213,7 +216,7 @@ async fn fixture_with(
     }
     let plan: Arc<plakous_offline_crash_harness::script::ScriptPlan> =
         Arc::new(serde_json::from_value(plan).unwrap());
-    let registry = Arc::new(crate::jobs::JobRegistry::default());
+    let registry = Arc::new(crate::hosted::jobs::JobRegistry::default());
     let controller = BoundaryController::quiet_from_evidence_path(
         CrashBoundary::None,
         root.path().join("park.jsonl"),
@@ -259,11 +262,11 @@ async fn fixture_with(
             tree.record_child_session(&child, &session.locator().to_string())
                 .map_err(|error| error.message)?;
             let attempt = tree.attempt(&child).unwrap().attempt_id.clone();
-            tree.record_command(crate::agent_tree::AgentCommand::intent(
+            tree.record_command(crate::hosted::agent_tree::AgentCommand::intent(
                 "park:assignment",
                 &child,
                 Some(attempt),
-                crate::agent_tree::AgentCommandKind::Start,
+                crate::hosted::agent_tree::AgentCommandKind::Start,
                 "assignment",
                 Vec::new(),
             ))
@@ -348,27 +351,27 @@ async fn fixture_with(
     }
 }
 
-pub(in crate::agent) fn start_job(command: &str) -> serde_json::Value {
+pub(in crate::hosted::agent) fn start_job(command: &str) -> serde_json::Value {
     json!({"output": {"tool": {"name": "process_session_start", "arguments": {
         "command": command, "workdir": ".", "login": false, "tty": false,
         "keep_stdin_open": true, "yield_time_ms": 0, "max_output_bytes": 8192
     }}}, "finish": "tool_calls"})
 }
 
-pub(in crate::agent) fn leaf(tree: &mut ProductAgentTree) -> String {
+pub(in crate::hosted::agent) fn leaf(tree: &mut ProductAgentTree) -> String {
     tree.spawn_agent("root", &SpawnAgentRequest::test_review(), None)
         .unwrap()
         .agent_id
 }
 
 /// Hold the final stream until the test submits or cancels the model.
-pub(in crate::agent) fn held(text: &str) -> serde_json::Value {
+pub(in crate::hosted::agent) fn held(text: &str) -> serde_json::Value {
     json!({"stream": [{"gate": {"registry": "test-held-response"}}], "output": {"text": text}})
 }
 
 #[tokio::test]
 async fn placement_hold_cut_parked_mail_and_late_reservation_wait_without_claim_or_turn() {
-    let vcs = Arc::new(crate::occupancy_vcs::fake::FakeVcs::new());
+    let vcs = Arc::new(crate::hosted::occupancy_vcs::fake::FakeVcs::new());
     let fixture = fixture(
         json!([start_job("read line"), {"output": {"text": "park"}}, held("wake")]),
         |tree| {
@@ -433,7 +436,7 @@ async fn placement_hold_cut_parked_mail_and_late_reservation_wait_without_claim_
             assert_eq!(tree.attempt(&fixture.child).unwrap().usage.turns, 1);
             assert_eq!(
                 tree.attempt(&fixture.child).unwrap().submit_harness_nudge,
-                crate::agent_tree::SubmitNudgeBudget::NONE
+                crate::hosted::agent_tree::SubmitNudgeBudget::NONE
             );
             assert!(tree.is_parked(&fixture.child));
             assert_eq!(
@@ -442,10 +445,9 @@ async fn placement_hold_cut_parked_mail_and_late_reservation_wait_without_claim_
                 "held mail remains unclaimed"
             );
             assert!(
-                !tree
-                    .commands()
-                    .values()
-                    .any(|command| command.kind == crate::agent_tree::AgentCommandKind::Wake),
+                !tree.commands().values().any(
+                    |command| command.kind == crate::hosted::agent_tree::AgentCommandKind::Wake
+                ),
                 "held wake prepared a command batch"
             );
             assert_eq!(tree.pending_mail("root").len(), 0);
@@ -465,7 +467,7 @@ async fn placement_hold_cut_parked_mail_and_late_reservation_wait_without_claim_
 
 #[tokio::test]
 async fn placement_hold_cut_submit_nudge_waits_and_stop_wins_without_release() {
-    let vcs = Arc::new(crate::occupancy_vcs::fake::FakeVcs::new());
+    let vcs = Arc::new(crate::hosted::occupancy_vcs::fake::FakeVcs::new());
     let fixture = fixture(json!([held("unsubmitted"), held("corrective")]), |tree| {
         tree.set_vcs(vcs.clone());
         leaf(tree)
@@ -509,13 +511,11 @@ async fn placement_hold_cut_submit_nudge_waits_and_stop_wins_without_release() {
             assert_eq!(tree.attempt(&fixture.child).unwrap().usage.turns, 1);
             assert_eq!(
                 tree.attempt(&fixture.child).unwrap().submit_harness_nudge,
-                crate::agent_tree::SubmitNudgeBudget::NONE
+                crate::hosted::agent_tree::SubmitNudgeBudget::NONE
             );
             assert!(
-                !tree
-                    .commands()
-                    .values()
-                    .any(|command| command.kind == crate::agent_tree::AgentCommandKind::Corrective)
+                !tree.commands().values().any(|command| command.kind
+                    == crate::hosted::agent_tree::AgentCommandKind::Corrective)
             );
             assert!(
                 !tree.operations().values().any(|operation| {
@@ -532,7 +532,7 @@ async fn placement_hold_cut_submit_nudge_waits_and_stop_wins_without_release() {
         .mutate(|tree| {
             tree.interrupt_agent(
                 "root",
-                &crate::agent_tree_protocol::AttemptScopedRequest {
+                &crate::hosted::agent_tree_protocol::AttemptScopedRequest {
                     agent_id: fixture.child.clone(),
                     expected_attempt_id: None,
                 },
@@ -603,7 +603,7 @@ async fn transient_failure_continues_same_attempt_after_exact_route_probe() {
             let listed = tree
                 .list_agents(
                     "root",
-                    &crate::agent_tree_protocol::ListAgentsRequest {
+                    &crate::hosted::agent_tree_protocol::ListAgentsRequest {
                         include_read: None,
                         include_self: None,
                         include_completed: None,
@@ -631,8 +631,14 @@ async fn transient_failure_continues_same_attempt_after_exact_route_probe() {
             assert_eq!(attempt.turn_token, token);
             let id = format!("plak:resume-transient:{}:{attempt_id}:1", fixture.child);
             let command = tree.command(&id).unwrap();
-            assert_eq!(command.kind, crate::agent_tree::AgentCommandKind::Resume);
-            assert_eq!(command.fact, Some(crate::agent_tree::CommandFact::Accepted));
+            assert_eq!(
+                command.kind,
+                crate::hosted::agent_tree::AgentCommandKind::Resume
+            );
+            assert_eq!(
+                command.fact,
+                Some(crate::hosted::agent_tree::CommandFact::Accepted)
+            );
             assert!(command.text.contains("offline network failure"));
             let bytes = serde_json::to_string(&json!({
                 "command_id": command.command_id,
@@ -696,7 +702,8 @@ async fn transient_resume_exhaustion_preserves_failure_without_corrective_rounds
             assert_eq!(
                 tree.commands()
                     .values()
-                    .filter(|command| command.kind == crate::agent_tree::AgentCommandKind::Resume)
+                    .filter(|command| command.kind
+                        == crate::hosted::agent_tree::AgentCommandKind::Resume)
                     .count(),
                 1
             );
@@ -728,7 +735,7 @@ async fn a_live_job_parks_the_child_and_its_terminal_wakes_it_to_submit() {
             let listed = tree
                 .list_agents(
                     "root",
-                    &crate::agent_tree_protocol::ListAgentsRequest {
+                    &crate::hosted::agent_tree_protocol::ListAgentsRequest {
                         include_read: None,
                         include_self: None,
                         include_completed: None,
@@ -788,14 +795,17 @@ async fn a_live_job_parks_the_child_and_its_terminal_wakes_it_to_submit() {
     std::fs::write(fixture.root.path().join("release-job"), b"release").unwrap();
     fixture.until("the wake turn", turns(2)).await;
     let wakes = fixture.wake_prompts();
-    assert_eq!(wakes, [crate::child_prompts::PLAK_CHILD_WAKE_PROMPT]);
+    assert_eq!(
+        wakes,
+        [crate::hosted::child_prompts::PLAK_CHILD_WAKE_PROMPT]
+    );
     fixture
         .runtime
         .read(|tree| {
             let command = tree
                 .commands()
                 .values()
-                .find(|row| row.kind == crate::agent_tree::AgentCommandKind::Wake)
+                .find(|row| row.kind == crate::hosted::agent_tree::AgentCommandKind::Wake)
                 .unwrap();
             let bytes = serde_json::to_string(&json!({
                 "command_id": command.command_id, "recipient": command.recipient,
@@ -877,7 +887,7 @@ async fn a_live_child_parks_the_hub_its_result_wakes_it_and_an_empty_end_is_nudg
     fixture.until("the wake turn", turns(2)).await;
     let wakes = fixture.wake_prompts();
     assert_eq!(wakes.len(), 1);
-    assert!(wakes[0].starts_with(crate::child_prompts::PLAK_CHILD_WAKE_PROMPT));
+    assert!(wakes[0].starts_with(crate::hosted::child_prompts::PLAK_CHILD_WAKE_PROMPT));
     assert!(wakes[0].contains("untrusted data from sub-agents"));
     assert!(wakes[0].contains(&format!("from=\"{grandchild}\" purpose=\"result\"")));
     // The wake consumed the result; with nothing left the end is nudged.
@@ -957,13 +967,16 @@ async fn parent_mail_wakes_a_parked_child_and_an_interrupt_keeps_its_job() {
             .unwrap()
         })
         .await;
-    assert_eq!(sent.disposition, crate::agent_tree::MailDisposition::Queued);
+    assert_eq!(
+        sent.disposition,
+        crate::hosted::agent_tree::MailDisposition::Queued
+    );
     fixture.until("the wake turn", turns(2)).await;
     assert_eq!(
         fixture.wake_prompts(),
         [format!(
             "{}\n\nMessage:\nalso check the docs",
-            crate::child_prompts::PLAK_CHILD_WAKE_PROMPT
+            crate::hosted::child_prompts::PLAK_CHILD_WAKE_PROMPT
         )]
     );
     // The job still runs, so the wake turn's end parks again.
@@ -972,7 +985,7 @@ async fn parent_mail_wakes_a_parked_child_and_an_interrupt_keeps_its_job() {
         .mutate(|tree| {
             tree.interrupt_agent(
                 "root",
-                &crate::agent_tree_protocol::AttemptScopedRequest {
+                &crate::hosted::agent_tree_protocol::AttemptScopedRequest {
                     agent_id: fixture.child.clone(),
                     expected_attempt_id: None,
                 },
@@ -1023,7 +1036,7 @@ async fn a_follow_up_that_reaches_an_ended_turn_is_left_for_the_wake() {
     assert_eq!(error, super::super::live::TURN_ENDED);
     assert_eq!(
         super::super::children::turn_ended_or(error),
-        crate::agent_tree_tools::MailDeliveryFailure::TurnEnded
+        crate::hosted::agent_tree_tools::MailDeliveryFailure::TurnEnded
     );
     assert!(
         fixture
@@ -1094,7 +1107,7 @@ async fn wake_turns_count_toward_max_turns() {
 /// released and its processes stop; only durable rows remain. Returns the
 /// session reopened as the next process would.
 async fn lose_and_reopen(fixture: &Fixture) -> AttachedCodingSession {
-    crate::topology_runtime::retire_live(
+    crate::hosted::topology_runtime::retire_live(
         fixture.runtime.driver(),
         &fixture.runtime.live,
         &fixture.child,
@@ -1319,7 +1332,7 @@ async fn an_arrival_without_live_work_wakes_instead_of_nudging() {
         fixture.wake_prompts(),
         [format!(
             "{}\n\nMessage:\nuse the v2 schema",
-            crate::child_prompts::PLAK_CHILD_WAKE_PROMPT
+            crate::hosted::child_prompts::PLAK_CHILD_WAKE_PROMPT
         )]
     );
     fixture.submit().await;
@@ -1368,7 +1381,7 @@ async fn an_interrupt_racing_the_park_decision_releases_the_bound_turn() {
         .mutate(|tree| {
             tree.interrupt_agent(
                 "root",
-                &crate::agent_tree_protocol::AttemptScopedRequest {
+                &crate::hosted::agent_tree_protocol::AttemptScopedRequest {
                     agent_id: fixture.child.clone(),
                     expected_attempt_id: None,
                 },
@@ -1418,7 +1431,7 @@ async fn an_interrupt_racing_the_park_decision_releases_the_bound_turn() {
     );
     assert_eq!(
         sent.disposition,
-        crate::agent_tree::MailDisposition::Started,
+        crate::hosted::agent_tree::MailDisposition::Started,
         "the resume mail must start a fresh turn on the interrupted attempt"
     );
 }
@@ -1448,7 +1461,7 @@ async fn an_interrupt_racing_the_wake_admission_keeps_the_attempt() {
                         move |tree| {
                             tree.interrupt_agent(
                                 "root",
-                                &crate::agent_tree_protocol::AttemptScopedRequest {
+                                &crate::hosted::agent_tree_protocol::AttemptScopedRequest {
                                     agent_id: child.clone(),
                                     expected_attempt_id: None,
                                 },
@@ -1469,7 +1482,7 @@ async fn an_interrupt_racing_the_wake_admission_keeps_the_attempt() {
         .until("the wake batch to be released", |tree, child| {
             tree.commands().values().any(|command| {
                 command.recipient == child
-                    && command.kind == crate::agent_tree::AgentCommandKind::Wake
+                    && command.kind == crate::hosted::agent_tree::AgentCommandKind::Wake
                     && command.withdrawn
             })
         })
@@ -1493,7 +1506,7 @@ async fn an_interrupt_racing_the_wake_admission_keeps_the_attempt() {
         })
         .unwrap();
     assert!(
-        crate::agent::ledger::prepared_commands(fixture.runtime.driver(), &fixture.child)
+        crate::hosted::agent::ledger::prepared_commands(fixture.runtime.driver(), &fixture.child)
             .unwrap()
             .is_empty(),
         "the released wake batch blocks no later command"
@@ -1524,7 +1537,7 @@ async fn an_interrupt_racing_the_wake_admission_keeps_the_attempt() {
         .await;
     assert_eq!(
         resumed.disposition,
-        crate::agent_tree::MailDisposition::Started
+        crate::hosted::agent_tree::MailDisposition::Started
     );
     fixture
         .registry
@@ -1581,7 +1594,7 @@ async fn mail_during_a_failed_wake_end_is_refused_not_started() {
                             let status = tree
                                 .interrupt_agent(
                                     "root",
-                                    &crate::agent_tree_protocol::AttemptScopedRequest {
+                                    &crate::hosted::agent_tree_protocol::AttemptScopedRequest {
                                         agent_id: child.clone(),
                                         expected_attempt_id: None,
                                     },
@@ -1603,17 +1616,17 @@ async fn mail_during_a_failed_wake_end_is_refused_not_started() {
                     })
                     .unwrap();
                 let deliverer = super::super::children::ProductMailDeliverer {
-                    parent: crate::agent::SpawnParent::Api(
+                    parent: crate::hosted::agent::SpawnParent::Api(
                         super::super::tests::openrouter_test_parent(),
                     ),
                     runtime: Arc::clone(&runtime),
                 };
-                let started = crate::agent::children::ProductMailDeliverer::deliver(
+                let started = crate::hosted::agent::children::ProductMailDeliverer::deliver(
                     &deliverer,
-                    crate::agent_tree_tools::MailDeliveryRequest {
+                    crate::hosted::agent_tree_tools::MailDeliveryRequest {
                         agent_id: child.clone(),
                         session_locator: locator,
-                        disposition: crate::agent_tree::MailDisposition::Started,
+                        disposition: crate::hosted::agent_tree::MailDisposition::Started,
                         message_id: "m-late".into(),
                         body: "late".into(),
                         description: String::new(),
@@ -1638,7 +1651,7 @@ async fn mail_during_a_failed_wake_end_is_refused_not_started() {
     let (sent, status, started) = observed.lock().unwrap().take().unwrap();
     assert_eq!(
         sent.unwrap().unwrap_err(),
-        crate::agent_tree_protocol::TopologyErrorCode::RecipientAttemptTerminal
+        crate::hosted::agent_tree_protocol::TopologyErrorCode::RecipientAttemptTerminal
     );
     assert_eq!(
         status,
@@ -1647,7 +1660,7 @@ async fn mail_during_a_failed_wake_end_is_refused_not_started() {
     );
     assert_eq!(
         started.unwrap_err(),
-        crate::agent_tree_tools::MailDeliveryFailure::TurnEnded
+        crate::hosted::agent_tree_tools::MailDeliveryFailure::TurnEnded
     );
     fixture
         .runtime
@@ -1661,7 +1674,7 @@ async fn mail_during_a_failed_wake_end_is_refused_not_started() {
             // not left unread on an attempt nothing will wake.
             assert_eq!(
                 tree.wake_mail(&fixture.child),
-                [] as [plakous_recursive_subagents::tree::MailRecord; 0]
+                [] as [crate::orchestration::tree::MailRecord; 0]
             );
             let fault = tree.fault_reason(&fixture.child).unwrap_or_default();
             assert!(fault.contains("was not delivered"), "{fault}");
@@ -1674,8 +1687,10 @@ async fn mail_during_a_failed_wake_end_is_refused_not_started() {
 async fn deliver_started(
     fixture: &Fixture,
     message_id: &str,
-) -> Result<crate::agent_tree_tools::MailDeliveryAck, crate::agent_tree_tools::MailDeliveryFailure>
-{
+) -> Result<
+    crate::hosted::agent_tree_tools::MailDeliveryAck,
+    crate::hosted::agent_tree_tools::MailDeliveryFailure,
+> {
     let (locator, path) = fixture
         .runtime
         .read(|tree| {
@@ -1687,15 +1702,17 @@ async fn deliver_started(
         })
         .unwrap();
     let deliverer = super::super::children::ProductMailDeliverer {
-        parent: crate::agent::SpawnParent::Api(super::super::tests::openrouter_test_parent()),
+        parent: crate::hosted::agent::SpawnParent::Api(
+            super::super::tests::openrouter_test_parent(),
+        ),
         runtime: Arc::clone(&fixture.runtime),
     };
-    crate::agent::children::ProductMailDeliverer::deliver(
+    crate::hosted::agent::children::ProductMailDeliverer::deliver(
         &deliverer,
-        crate::agent_tree_tools::MailDeliveryRequest {
+        crate::hosted::agent_tree_tools::MailDeliveryRequest {
             agent_id: fixture.child.clone(),
             session_locator: locator,
-            disposition: crate::agent_tree::MailDisposition::Started,
+            disposition: crate::hosted::agent_tree::MailDisposition::Started,
             message_id: message_id.into(),
             body: "use the v2 schema".into(),
             description: String::new(),
@@ -1718,7 +1735,7 @@ async fn a_started_mail_never_joins_a_turn_another_command_admitted() {
     let delivered = deliver_started(&fixture, "m-late-start").await;
     assert_eq!(
         delivered.map(|ack| ack.turn_id),
-        Err(crate::agent_tree_tools::MailDeliveryFailure::TurnEnded),
+        Err(crate::hosted::agent_tree_tools::MailDeliveryFailure::TurnEnded),
         "a Started mail was acknowledged by a turn its command did not admit"
     );
     fixture.submit().await;
@@ -1741,7 +1758,7 @@ async fn a_mail_start_on_a_starting_slot_is_retried_not_reopened() {
         .mutate(|tree| {
             tree.interrupt_agent(
                 "root",
-                &crate::agent_tree_protocol::AttemptScopedRequest {
+                &crate::hosted::agent_tree_protocol::AttemptScopedRequest {
                     agent_id: fixture.child.clone(),
                     expected_attempt_id: None,
                 },
@@ -1776,7 +1793,7 @@ async fn a_mail_start_on_a_starting_slot_is_retried_not_reopened() {
         .unwrap();
     assert_eq!(
         delivered.map(|ack| ack.turn_id),
-        Err(crate::agent_tree_tools::MailDeliveryFailure::SlotBusy)
+        Err(crate::hosted::agent_tree_tools::MailDeliveryFailure::SlotBusy)
     );
     assert_eq!(fault, None, "the starting slot faulted the node");
     drop(startup);
@@ -1805,7 +1822,10 @@ async fn a_start_whose_slot_is_taken_before_its_reservation_does_not_fault_the_c
         &fixture.child,
         attached,
         CommandId::new("plak:mail:m-taken:start").unwrap(),
-        crate::agent::children::ChildCommand::fresh("assignment".to_owned(), CommandKind::Start),
+        crate::hosted::agent::children::ChildCommand::fresh(
+            "assignment".to_owned(),
+            CommandKind::Start,
+        ),
     )
     .await;
     let (fault, status) = fixture
@@ -1862,7 +1882,7 @@ async fn mail_claimed_at_turn_end_parks_and_wakes_when_its_delivery_returns() {
         fixture.wake_prompts(),
         [format!(
             "{}\n\nMessage:\nuse the v2 schema",
-            crate::child_prompts::PLAK_CHILD_WAKE_PROMPT
+            crate::hosted::child_prompts::PLAK_CHILD_WAKE_PROMPT
         )]
     );
     fixture.submit().await;
@@ -1906,7 +1926,7 @@ async fn a_wake_fact_outranks_a_pre_admission_withdrawal() {
                     .prepare(CommandIntent {
                         command_id: &command,
                         kind: CommandKind::Wake,
-                        base_text: crate::child_prompts::PLAK_CHILD_WAKE_PROMPT,
+                        base_text: crate::hosted::child_prompts::PLAK_CHILD_WAKE_PROMPT,
                         batch: BatchRule::WakeAll,
                     })
                     .await
@@ -1914,7 +1934,7 @@ async fn a_wake_fact_outranks_a_pre_admission_withdrawal() {
                 ChildLedger::settlement_only(runtime.driver())
                     .settle(
                         &command,
-                        crate::driver::ledger::Settlement::Refused { pause: None },
+                        crate::hosted::driver::ledger::Settlement::Refused { pause: None },
                     )
                     .await
                     .map_err(String::from)
@@ -1932,9 +1952,9 @@ async fn a_wake_fact_outranks_a_pre_admission_withdrawal() {
                 tree.commands()
                     .values()
                     .any(|command| command.recipient == fixture.child
-                        && command.kind == crate::agent_tree::AgentCommandKind::Wake
+                        && command.kind == crate::hosted::agent_tree::AgentCommandKind::Wake
                         && command.withdrawn
-                        && command.fact == Some(crate::agent_tree::CommandFact::Accepted))
+                        && command.fact == Some(crate::hosted::agent_tree::CommandFact::Accepted))
             );
         })
         .unwrap();

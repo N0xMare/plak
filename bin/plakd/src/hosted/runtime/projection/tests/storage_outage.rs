@@ -1,5 +1,5 @@
 use super::*;
-use crate::runtime::fault_store::{FaultStore, StoreCall, StoreFaults};
+use crate::hosted::runtime::fault_store::{FaultStore, StoreCall, StoreFaults};
 use plakous_host_protocol::status::HostStatusDetail;
 use std::sync::{
     Mutex,
@@ -32,15 +32,15 @@ impl StoreFaults for Arc<ParkedProduct> {
     fn before(
         &self,
         _: StoreCall,
-        _: Option<&crate::sessions::SessionRecord>,
+        _: Option<&crate::hosted::sessions::SessionRecord>,
     ) -> Result<(), String> {
         Ok(())
     }
     fn before_write(
         &self,
         call: StoreCall,
-        _: Option<&crate::sessions::SessionRecord>,
-    ) -> Result<(), crate::session_store::RecordStoreError> {
+        _: Option<&crate::hosted::sessions::SessionRecord>,
+    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
         if self.full.load(Ordering::Acquire)
             && (call == self.site || self.parked.load(Ordering::Acquire))
         {
@@ -48,8 +48,8 @@ impl StoreFaults for Arc<ParkedProduct> {
             while !self.storage_wait_cancelled() {
                 std::thread::park_timeout(Duration::from_millis(10));
             }
-            return Err(crate::session_store::RecordStoreError::refused(
-                crate::error::StoreRefusal::StorageFull,
+            return Err(crate::hosted::session_store::RecordStoreError::refused(
+                crate::hosted::error::StoreRefusal::StorageFull,
                 "injected capacity outage",
             ));
         }
@@ -69,9 +69,9 @@ fn assert_interrupted_product_write(site: StoreCall) {
     let (mut config, _) = fresh_injected_attached_host(root.path());
     config.surface = None;
     let store = Arc::new(MemoryStore::new());
-    let queued = crate::sessions::QueueItem::new("retained queue identity");
+    let queued = crate::hosted::sessions::QueueItem::new("retained queue identity");
     config.session.pending_queue.push(queued.clone());
-    config.session.queue_drain_state = crate::sessions::QueueDrainState::RestoredPaused;
+    config.session.queue_drain_state = crate::hosted::sessions::QueueDrainState::RestoredPaused;
     store.save(&mut config.session).unwrap();
     let id = config.session.id.clone();
     let faults = Arc::new(ParkedProduct {
@@ -81,7 +81,8 @@ fn assert_interrupted_product_write(site: StoreCall) {
         site,
     });
     config.store = Arc::new(FaultStore::new(store.clone(), faults.clone()));
-    let (actions, events, worker) = crate::runtime::startup::spawn_host_worker(config).unwrap();
+    let (actions, events, worker) =
+        crate::hosted::runtime::startup::spawn_host_worker(config).unwrap();
     send_attached_action(
         &actions,
         UserAction::Steer("confirm host loop readiness".into()),
@@ -118,7 +119,7 @@ fn assert_interrupted_product_write(site: StoreCall) {
     send_attached_action(&actions, UserAction::Interrupt);
     send_attached_action(
         &actions,
-        UserAction::Extension(crate::runtime::test_kit::ProbeIntent::InspectUsage),
+        UserAction::Extension(crate::hosted::runtime::test_kit::ProbeIntent::InspectUsage),
     );
     let mut seen = Vec::new();
     loop {
@@ -130,7 +131,7 @@ fn assert_interrupted_product_write(site: StoreCall) {
                     worker.is_finished()
                 )
             });
-        if matches!(event, HostEvent::Row(TranscriptRow::Notice(ref notice)) if notice.text == crate::runtime::surface::SurfaceRefusal::NoHandler.note())
+        if matches!(event, HostEvent::Row(TranscriptRow::Notice(ref notice)) if notice.text == crate::hosted::runtime::surface::SurfaceRefusal::NoHandler.note())
         {
             break;
         }

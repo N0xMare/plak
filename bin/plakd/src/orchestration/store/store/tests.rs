@@ -8,7 +8,7 @@ fn commit_trace_frameless_tree_helpers_release_for_another_thread()
     let output = std::process::Command::new(std::env::current_exe()?)
         .args([
             "--exact",
-            "store::tests::commit_trace_frameless_tree_child",
+            "orchestration::store::store::tests::commit_trace_frameless_tree_child",
             "--nocapture",
         ])
         .env("PLAK_SW1_TREE_FRAMELESS_ROOT", root.path())
@@ -82,11 +82,7 @@ fn custody_notices_distinguish_renewal_from_placement_changes() {
             observed.fetch_add(1, Ordering::Relaxed);
         });
     let claim = store
-        .take_custody(
-            "root",
-            plakous_recursive_subagents::tree::custody_host(),
-            None,
-        )
+        .take_custody("root", crate::orchestration::tree::custody_host(), None)
         .unwrap();
     assert_eq!(notices.load(Ordering::Relaxed), 1);
     store
@@ -165,7 +161,7 @@ fn inspection_distinguishes_missing_store_and_tree_without_creating_state() {
 
 #[test]
 fn save_failure_identifies_sqlite_cause_without_backend_text() {
-    use plakous_recursive_subagents::tree::TreeStoreErrorKind;
+    use crate::orchestration::tree::TreeStoreErrorKind;
     for (code, kind, detail) in [
         (
             rusqlite::ffi::SQLITE_FULL,
@@ -196,8 +192,8 @@ fn save_failure_identifies_sqlite_cause_without_backend_text() {
 mod images {
     use std::sync::Arc;
 
-    use plakous_recursive_subagents::protocol::{TopologyGrant, WriterMode};
-    use plakous_recursive_subagents::tree::{
+    use crate::orchestration::protocol::{TopologyGrant, WriterMode};
+    use crate::orchestration::tree::{
         FakeVcs, PersistedTree, ProductAgentTree, TreeCustody, TreeStore, TreeStoreErrorKind,
     };
 
@@ -227,7 +223,7 @@ mod images {
         let claim = store
             .take_custody(
                 &tree.tree_id,
-                plakous_recursive_subagents::tree::custody_host(),
+                crate::orchestration::tree::custody_host(),
                 None,
             )
             .unwrap();
@@ -306,8 +302,7 @@ mod images {
         let Fixture {
             store, mut tree, ..
         } = fixture();
-        let custody =
-            plakous_recursive_subagents::tree::acquire_custody(&store, &tree.tree_id).unwrap();
+        let custody = crate::orchestration::tree::acquire_custody(&store, &tree.tree_id).unwrap();
         store
             .writer
             .lock()
@@ -334,7 +329,7 @@ mod images {
         let revision = store.save_in_custody(&tree).unwrap();
         tree.acknowledge_revision(revision);
         assert_eq!(images(&store), 1);
-        plakous_recursive_subagents::tree::release_custody_hold(&store, custody).unwrap();
+        crate::orchestration::tree::release_custody_hold(&store, custody).unwrap();
     }
 
     #[test]

@@ -27,7 +27,7 @@ fn fixture() -> (tempfile::TempDir, Arc<Console>) {
 }
 fn owner(connection: u64) -> HostRequestContext {
     HostRequestContext {
-        principal: plakous_hosted::host_service::wire::HostPrincipal::Socket(7),
+        principal: crate::hosted::host_service::wire::HostPrincipal::Socket(7),
         connection_id: connection,
         host_generation: 1,
         request_id: 1,
@@ -156,7 +156,7 @@ async fn settings_metadata_follows_effective_write_capability() -> TestResult {
         );
         let mut context = owner(1);
         if !socket {
-            context.principal = plakous_hosted::host_service::wire::HostPrincipal::Web(
+            context.principal = crate::hosted::host_service::wire::HostPrincipal::Web(
                 "operator@example.test".into(),
             );
         }
@@ -441,7 +441,7 @@ async fn templates_profiles_and_defaults_publish_in_separate_validated_steps() -
         .config;
     let new_roster =
         crate::roster_input::snapshot_from_config(&after, "codex/work", "gpt-5.6-luna", None);
-    let name = plakous_hosted::agent_tree_protocol::TemplateName::parse("worker")?;
+    let name = crate::hosted::agent_tree_protocol::TemplateName::parse("worker")?;
     assert_eq!(
         frozen_roster
             .binding(&name)

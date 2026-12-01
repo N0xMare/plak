@@ -3,8 +3,8 @@
 use super::{
     TranscriptPart, TranscriptRead, bound_rows, read_rows, read_rows_within, rows_from_items,
 };
-use crate::runtime::test_support::{direct_transcript_lineage, empty_transcript_call};
-use crate::sessions::{NoticeScope, TranscriptRow};
+use crate::hosted::runtime::test_support::{direct_transcript_lineage, empty_transcript_call};
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
 use plakous::model::{Actor, ReasoningVisibility};
 use plakous::sessions::{
     AgentSessions, CompactReason, CompactSessionOutcome, CompactSessionRequest,
@@ -18,7 +18,7 @@ use std::sync::atomic::AtomicU64;
 const SECRET: &str = "sk-abcdefghijklmnopqrstuvwxyz0123";
 const CALL: &str = "00000000-0000-4000-8000-0000000000ca";
 
-pub(in crate::runtime) fn assert_full_and_narrow_source_keys(
+pub(in crate::hosted::runtime) fn assert_full_and_narrow_source_keys(
     source: &plakous::sessions::SessionTranscriptSource,
 ) {
     let full = super::items_from_source(source, &[], false);
@@ -48,7 +48,7 @@ pub(in crate::runtime) fn assert_full_and_narrow_source_keys(
 
 #[test]
 fn child_history_keeps_image_chips_in_the_same_user_row_as_root_history() {
-    let chip = crate::sessions::image_chip("image/png", 1234, Some((80, 60)));
+    let chip = crate::hosted::sessions::image_chip("image/png", 1234, Some((80, 60)));
     let rows = rows_from_items(
         &[item(
             Actor::User,
@@ -403,7 +403,7 @@ fn item(actor: Actor, parts: Vec<TranscriptPart<'_>>) -> TranscriptRead<'_> {
 
 #[test]
 fn hidden_reasoning_keeps_the_same_prose_run_as_the_root_mapper() {
-    let chip = crate::sessions::image_chip("image/png", 1234, Some((80, 60)));
+    let chip = crate::hosted::sessions::image_chip("image/png", 1234, Some((80, 60)));
     let mut read = item(
         Actor::Assistant,
         vec![
@@ -570,12 +570,12 @@ fn rows_past_the_bound_keep_the_newest_behind_one_truncated_row() {
     let mut marked = vec![TranscriptRow::Truncated];
     marked.extend(rows.iter().cloned());
     assert_eq!(bound_rows(rows.clone(), true, 64, usize::MAX), marked);
-    let big = vec![TranscriptRow::Tool(crate::sessions::ToolItem {
+    let big = vec![TranscriptRow::Tool(crate::hosted::sessions::ToolItem {
         wire_operation: None,
         call_id: CALL.to_owned(),
         name: "exec_command".to_owned(),
         exposed_name: None,
-        kind: crate::activity::tool_activity_kind("exec_command"),
+        kind: crate::hosted::activity::tool_activity_kind("exec_command"),
         state: "succeeded".to_owned(),
         subject: Some("s".repeat(4096)),
         detail: Some("d".repeat(64 * 1024)),
@@ -1053,7 +1053,7 @@ fn grok_calls_naming_a_child_read_as_the_await_and_the_interrupt() {
     );
     assert_eq!(
         tools[0].kind,
-        crate::activity::tool_activity_kind("wait_agent")
+        crate::hosted::activity::tool_activity_kind("wait_agent")
     );
     assert!(
         tools[0]
@@ -1248,7 +1248,10 @@ fn a_bare_pi_wait_that_ran_the_await_restores_as_the_await() {
         .collect::<Vec<_>>();
     for tool in &tools[..2] {
         assert_eq!(tool.name, "wait_agent", "{tool:?}");
-        assert_eq!(tool.kind, crate::activity::tool_activity_kind("wait_agent"));
+        assert_eq!(
+            tool.kind,
+            crate::hosted::activity::tool_activity_kind("wait_agent")
+        );
         assert_eq!(tool.subject.as_deref(), Some("c1,c2"), "{tool:?}");
         let wait = tool.wait.as_ref().unwrap();
         assert_eq!(wait.woke_by.as_deref(), Some("mail from c1"), "{tool:?}");
@@ -1375,13 +1378,13 @@ fn aliased_history_calls_are_labelled_by_exposed_name_and_classified_by_canonica
                 "apply_patch",
                 Some("edit"),
                 "edit",
-                crate::activity::tool_activity_kind("apply_patch")
+                crate::hosted::activity::tool_activity_kind("apply_patch")
             ),
             (
                 "apply_patch",
                 Some("write"),
                 "write",
-                crate::activity::tool_activity_kind("apply_patch")
+                crate::hosted::activity::tool_activity_kind("apply_patch")
             ),
         ]
     );
@@ -1436,7 +1439,7 @@ async fn committed_pi_aliases_read_back_labelled_by_exposed_name() -> TestResult
             )
         })
         .collect::<Vec<_>>();
-    let kind = crate::activity::tool_activity_kind("apply_patch");
+    let kind = crate::hosted::activity::tool_activity_kind("apply_patch");
     assert_eq!(
         tools,
         [
@@ -1451,7 +1454,7 @@ async fn committed_pi_aliases_read_back_labelled_by_exposed_name() -> TestResult
 
 #[test]
 fn child_mail_riding_a_prompt_is_one_tree_row_per_child_not_part_of_the_user_row() {
-    let frame = crate::runtime::result_mail::CHILD_MAIL_FRAME;
+    let frame = crate::hosted::runtime::result_mail::CHILD_MAIL_FRAME;
     let command = format!(
         "do the task\n\n{frame}\n\n<child_message message_id=\"m1\" from=\"tree-c7\" purpose=\"finding\">\nsaw it\n</child_message>"
     );

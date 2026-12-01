@@ -2,9 +2,9 @@
 
 use std::collections::BTreeSet;
 
+use crate::hosted::host_service::wire::PickerProgress;
 use plakous_host_protocol::views::{ProfilesView, ReadyCatalog, TemplateRow};
 use plakous_host_protocol::wire::{self, RequestRefusal};
-use plakous_hosted::host_service::wire::PickerProgress;
 
 use super::{ProductSessions, runner_views};
 use crate::home::paths::PlakPaths;

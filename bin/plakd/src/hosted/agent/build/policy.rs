@@ -1,6 +1,6 @@
 //! Session execution policy and budgets.
 
-use crate::binding::CompositionSelection;
+use crate::hosted::binding::CompositionSelection;
 use plakous::model::ToolEffect;
 use plakous::subscriptions::{NativeProvider, NativeToolMode, SubscriptionRequestLimits};
 use plakous::tools::{
@@ -53,7 +53,7 @@ pub(crate) fn composition_is_py_ptc(composition: CompositionSelection) -> bool {
     composition == CompositionSelection::PyPtc
 }
 
-use crate::error::{CliFailure, CliResult};
+use crate::hosted::error::{CliFailure, CliResult};
 
 #[allow(
     clippy::unnecessary_wraps,
@@ -136,7 +136,7 @@ pub const NATIVE_RUN_TURN_INFERENCE_ALLOWANCE: usize =
 pub const NATIVE_RUN_TURN_RETRY_RESERVE: usize = 64;
 /// Largest byte-derived liability one admitted round can carry: a full 2M
 /// token envelope serialized at up to four bytes per token.
-pub(in crate::agent) const NATIVE_RUN_ROUND_INPUT_LIABILITY_CEILING: u64 = 8_000_000;
+pub(in crate::hosted::agent) const NATIVE_RUN_ROUND_INPUT_LIABILITY_CEILING: u64 = 8_000_000;
 
 /// Product (run + client host + spawned children) subscription gate limits.
 ///
@@ -185,7 +185,7 @@ pub fn product_effect_policy() -> Arc<AlwaysAllowPolicy> {
 /// `ReadOnlyToolPolicy` is the wrong fence here: it denies every
 /// `ToolEffect::Mutating` definition, including those topology tools.
 #[derive(Clone, Copy, Debug)]
-pub(in crate::agent) struct OccupancyReadOnlyPolicy {
+pub(in crate::hosted::agent) struct OccupancyReadOnlyPolicy {
     /// Distinguishes `execute` occupancy identity from `read_only`.
     execute_copy: bool,
 }
@@ -194,19 +194,19 @@ pub(in crate::agent) struct OccupancyReadOnlyPolicy {
 /// `plakous_tools::coding::PROCESS_SESSION_*` register (shell start,
 /// write, poll, terminate). Spelled here because the CLI's pinned plakous facade surface
 /// does not export the constants.
-pub(in crate::agent) const PROCESS_SESSION_TOOLS: [&str; 4] = [
+pub(in crate::hosted::agent) const PROCESS_SESSION_TOOLS: [&str; 4] = [
     "process_session_start",
     "process_session_write",
     "process_session_poll",
     "process_session_terminate",
 ];
 
-pub(in crate::agent) fn is_process_session_tool(name: &str) -> bool {
+pub(in crate::hosted::agent) fn is_process_session_tool(name: &str) -> bool {
     PROCESS_SESSION_TOOLS.contains(&name)
 }
 
 /// Provider-visible shell names that lower to the process-session family.
-pub(in crate::agent) fn is_process_presentation_tool(name: &str) -> bool {
+pub(in crate::hosted::agent) fn is_process_presentation_tool(name: &str) -> bool {
     matches!(
         name,
         "exec_command"
@@ -320,34 +320,34 @@ pub(crate) fn stamped_workspace_policy(
     let runner_id = runner_id
         .as_ref()
         .map_or("local", |backend| backend.runner_id().as_str());
-    if let Some(stamp) = crate::topology_runtime::generation_stamp_for_workspace_root(
+    if let Some(stamp) = crate::hosted::topology_runtime::generation_stamp_for_workspace_root(
         runner_id,
         physical_root,
         probe.as_ref(),
     )
-    .map_err(crate::process_environment::probe_unavailable)?
+    .map_err(crate::hosted::process_environment::probe_unavailable)?
     {
         policy = policy.with_generation_stamp(stamp);
     }
     Ok(policy)
 }
 
-pub(in crate::agent) fn install_occupancy_fence(
+pub(in crate::hosted::agent) fn install_occupancy_fence(
     copy: &Path,
     runner: Option<&plakous::runner::RunnerServices>,
 ) -> CliResult<()> {
     if runner.is_some() {
         return Ok(());
     }
-    if crate::git_redirect_fence::is_minted_occupancy_copy(copy)
-        && let Err(error) = crate::git_redirect_fence::install_for_copy(
+    if crate::hosted::git_redirect_fence::is_minted_occupancy_copy(copy)
+        && let Err(error) = crate::hosted::git_redirect_fence::install_for_copy(
             copy,
-            crate::topology_runtime::workspace_base_for_root(
+            crate::hosted::topology_runtime::workspace_base_for_root(
                 "local",
                 copy,
                 &plakous::tools::LocalWorkspaceProbe,
             )
-            .map_err(crate::process_environment::probe_unavailable)?
+            .map_err(crate::hosted::process_environment::probe_unavailable)?
             .as_deref(),
         )
     {
@@ -360,11 +360,13 @@ pub(in crate::agent) fn install_occupancy_fence(
 
 /// The tier fence: `read_only` and `execute` refuse Plak file writes and
 /// allow process tools; `mutate` is unfenced.
-pub(crate) fn occupancy_session_fence(tier: crate::agent_tree_protocol::Tier) -> SessionToolFence {
+pub(crate) fn occupancy_session_fence(
+    tier: crate::hosted::agent_tree_protocol::Tier,
+) -> SessionToolFence {
     match tier {
-        crate::agent_tree_protocol::Tier::ReadOnly => SessionToolFence::OccupancyReadOnly,
-        crate::agent_tree_protocol::Tier::Execute => SessionToolFence::OccupancyExecute,
-        crate::agent_tree_protocol::Tier::Mutate => SessionToolFence::Full,
+        crate::hosted::agent_tree_protocol::Tier::ReadOnly => SessionToolFence::OccupancyReadOnly,
+        crate::hosted::agent_tree_protocol::Tier::Execute => SessionToolFence::OccupancyExecute,
+        crate::hosted::agent_tree_protocol::Tier::Mutate => SessionToolFence::Full,
     }
 }
 

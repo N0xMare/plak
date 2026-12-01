@@ -135,7 +135,7 @@ async fn response_fence_refuses_config_and_template_changes() -> TestResult {
         };
         std::fs::write(&file, format!("{body}# before\n"))?;
         let context = super::super::HostRequestContext {
-            principal: plakous_hosted::host_service::wire::HostPrincipal::Socket(7),
+            principal: crate::hosted::host_service::wire::HostPrincipal::Socket(7),
             connection_id: 1,
             host_generation: 1,
             request_id: 1,
@@ -316,7 +316,7 @@ async fn encoded_definition_refuses_response_overflow_without_opening_a_session(
         },
     );
     let context = super::super::HostRequestContext {
-        principal: plakous_hosted::host_service::wire::HostPrincipal::Socket(7),
+        principal: crate::hosted::host_service::wire::HostPrincipal::Socket(7),
         connection_id: 1,
         host_generation: 1,
         request_id: 1,
@@ -374,10 +374,10 @@ fn missing_home_stays_missing_and_config_is_the_exact_home_allowlist() -> TestRe
 
 #[test]
 fn definition_tool_menu_uses_the_composition_and_access_fence() -> TestResult {
+    use crate::hosted::agent_tree_protocol::Tier;
+    use crate::hosted::binding::CompositionSelection;
+    use crate::hosted::tool_plan::TemplateToolSelection;
     use plakd_wire_types::v13::ToolOrigin;
-    use plakous_hosted::agent_tree_protocol::Tier;
-    use plakous_hosted::binding::CompositionSelection;
-    use plakous_hosted::tool_plan::TemplateToolSelection;
 
     let config = ProductConfig::default_product();
     let mut template = AgentTemplate {

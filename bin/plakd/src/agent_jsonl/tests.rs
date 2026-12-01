@@ -216,7 +216,7 @@ fn prompt_maps_by_busy_and_steer() {
 fn prompt_images_are_read_from_paths_and_may_stand_alone() {
     let dir = tempfile::tempdir().unwrap();
     let shot = dir.path().join("shot.png");
-    std::fs::write(&shot, plakous_hosted::attachments::png(4, 3, 10)).unwrap();
+    std::fs::write(&shot, crate::hosted::attachments::png(4, 3, 10)).unwrap();
     let line = |fields: Value| {
         let mut object = serde_json::json!({"v": 1, "kind": "prompt", "id": "p"});
         object
@@ -246,14 +246,10 @@ fn prompt_images_are_read_from_paths_and_may_stand_alone() {
     assert_eq!((draft.text.as_str(), draft.images.len()), ("", 2));
 
     let largest = dir.path().join("largest.png");
-    let header = plakous_hosted::attachments::png(4, 3, 0).len();
+    let header = crate::hosted::attachments::png(4, 3, 0).len();
     std::fs::write(
         &largest,
-        plakous_hosted::attachments::png(
-            4,
-            3,
-            plakous_hosted::attachments::MAX_IMAGE_BYTES - header,
-        ),
+        crate::hosted::attachments::png(4, 3, crate::hosted::attachments::MAX_IMAGE_BYTES - header),
     )
     .unwrap();
     let parsed = line(serde_json::json!({"images": [&largest, &largest, &largest]}));
@@ -922,7 +918,7 @@ fn hello_ready_bye_are_stable() {
         Some("aarch64-apple-darwin"),
         Some("bundled"),
         Some("aarch64-apple-darwin"),
-        Some(plakous_hosted::capabilities::PRODUCT_CAPABILITIES),
+        Some(crate::hosted::capabilities::PRODUCT_CAPABILITIES),
         None,
     );
     let object = object_from_line(&hello);
@@ -978,7 +974,7 @@ mod default_build {
             None,
             None,
             None,
-            Some(plakous_hosted::capabilities::PRODUCT_CAPABILITIES),
+            Some(crate::hosted::capabilities::PRODUCT_CAPABILITIES),
             None,
         );
         assert_eq!(

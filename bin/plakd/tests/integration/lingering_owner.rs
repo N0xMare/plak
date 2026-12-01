@@ -71,12 +71,12 @@ fn dispatches(fixture: &Fixture) -> usize {
         .count()
 }
 
-fn user_rows(views: &plakous_hosted::sessions::projector::SessionViews) -> Vec<String> {
+fn user_rows(views: &plakd::store::sessions::projector::SessionViews) -> Vec<String> {
     views
         .rows
         .values()
         .filter_map(|row| match row {
-            plakous_hosted::sessions::TranscriptRow::User { text, .. } => Some(text.clone()),
+            plakd::store::sessions::TranscriptRow::User { text, .. } => Some(text.clone()),
             _ => None,
         })
         .collect()

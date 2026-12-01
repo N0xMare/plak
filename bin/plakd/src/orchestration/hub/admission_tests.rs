@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used, reason = "test-owned runtime")]
 
 use super::*;
-use crate::tree::TreeAdmissionState;
+use crate::orchestration::tree::TreeAdmissionState;
 
 #[tokio::test]
 async fn restored_nonquiescent_tree_is_live_immediately_after_insert() {
@@ -12,7 +12,7 @@ async fn restored_nonquiescent_tree_is_live_immediately_after_insert() {
     let mut tree = test_support::bootstrap(&id, root.path().to_owned());
     tree.spawn_agent(
         "root",
-        &crate::protocol::SpawnAgentRequest::test_review(),
+        &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
         None,
     )
     .unwrap();

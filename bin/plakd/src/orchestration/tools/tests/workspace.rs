@@ -56,37 +56,41 @@ struct RefuseRefreshPlanStore {
 }
 
 impl TreeStore for RefuseRefreshPlanStore {
-    fn exists(&self, id: &str) -> Result<bool, crate::tree::TreeStoreError> {
+    fn exists(&self, id: &str) -> Result<bool, crate::orchestration::tree::TreeStoreError> {
         self.inner.exists(id)
     }
-    fn ids(&self) -> Result<Vec<String>, crate::tree::TreeStoreError> {
+    fn ids(&self) -> Result<Vec<String>, crate::orchestration::tree::TreeStoreError> {
         self.inner.ids()
     }
     fn load(
         &self,
         id: &str,
-    ) -> Result<Option<crate::tree::PersistedTree>, crate::tree::TreeStoreError> {
+    ) -> Result<
+        Option<crate::orchestration::tree::PersistedTree>,
+        crate::orchestration::tree::TreeStoreError,
+    > {
         self.inner.load(id)
     }
     fn save(
         &self,
         tree: &ProductAgentTree,
-        claim: &crate::tree::CustodyClaim,
-    ) -> Result<crate::tree::Revision, crate::tree::TreeStoreError> {
+        claim: &crate::orchestration::tree::CustodyClaim,
+    ) -> Result<crate::orchestration::tree::Revision, crate::orchestration::tree::TreeStoreError>
+    {
         let publishes_plan = tree.operations().values().any(|op| {
             op.tool_name == "workspace_refresh"
                 && serde_json::from_str::<Value>(&op.canonical_request)
                     .is_ok_and(|value| value["phase"] == "applying")
         });
         if publishes_plan && !self.refused.swap(true, Ordering::SeqCst) {
-            return Err(crate::tree::TreeStoreError::unavailable(
+            return Err(crate::orchestration::tree::TreeStoreError::unavailable(
                 "refresh plan publication refused",
             ));
         }
         self.inner.save(tree, claim)
     }
 
-    fn custody_port(&self) -> &dyn crate::tree::TreeCustody {
+    fn custody_port(&self) -> &dyn crate::orchestration::tree::TreeCustody {
         self.inner.custody_port()
     }
 }
@@ -152,11 +156,16 @@ async fn hub_working_copy_is_shared_across_compiles_and_persists() {
     let mut tree = bootstrap_tree(&tree_id, root.path());
     let store: Arc<dyn TreeStore> = Arc::new(MemoryTreeStore::new());
     tree.acknowledge_revision(store.save_in_custody(&tree).unwrap());
-    let runtime = crate::hub::insert_root_with(tree_id.clone(), tree, Arc::clone(&store), None)
-        .await
-        .unwrap();
+    let runtime = crate::orchestration::hub::insert_root_with(
+        tree_id.clone(),
+        tree,
+        Arc::clone(&store),
+        None,
+    )
+    .await
+    .unwrap();
     let parent_tree = Arc::clone(runtime.tree_handle_for_test());
-    let child_lookup = crate::hub::lookup(&tree_id).unwrap();
+    let child_lookup = crate::orchestration::hub::lookup(&tree_id).unwrap();
     assert!(Arc::ptr_eq(
         &parent_tree,
         child_lookup.tree_handle_for_test()
@@ -183,7 +192,7 @@ async fn hub_working_copy_is_shared_across_compiles_and_persists() {
             "00000000-0000-4000-8000-0000000000c1/00000000-0000-4000-8000-00000000000b/00000000-0000-4000-8000-000000003001"
         )
     );
-    crate::hub::force_release(&tree_id).await;
+    crate::orchestration::hub::force_release(&tree_id).await;
 }
 
 #[tokio::test]
@@ -275,7 +284,7 @@ async fn git_mint_tool_forks_from_the_parent_and_reloads() {
 
 #[tokio::test]
 async fn discard_wire_waits_for_cleanup_and_replays_only_its_acknowledged_outcome() {
-    use plakous_workspace::occupancy_vcs::{
+    use crate::workspace::occupancy_vcs::{
         VcsError,
         fake::{FakeOp, FakeVcs},
     };
@@ -401,27 +410,31 @@ struct CleanupCutStore {
 }
 
 impl TreeStore for CleanupCutStore {
-    fn exists(&self, id: &str) -> Result<bool, crate::tree::TreeStoreError> {
+    fn exists(&self, id: &str) -> Result<bool, crate::orchestration::tree::TreeStoreError> {
         self.inner.exists(id)
     }
-    fn ids(&self) -> Result<Vec<String>, crate::tree::TreeStoreError> {
+    fn ids(&self) -> Result<Vec<String>, crate::orchestration::tree::TreeStoreError> {
         self.inner.ids()
     }
     fn load(
         &self,
         id: &str,
-    ) -> Result<Option<crate::tree::PersistedTree>, crate::tree::TreeStoreError> {
+    ) -> Result<
+        Option<crate::orchestration::tree::PersistedTree>,
+        crate::orchestration::tree::TreeStoreError,
+    > {
         self.inner.load(id)
     }
     fn save(
         &self,
         tree: &ProductAgentTree,
-        claim: &crate::tree::CustodyClaim,
-    ) -> Result<crate::tree::Revision, crate::tree::TreeStoreError> {
+        claim: &crate::orchestration::tree::CustodyClaim,
+    ) -> Result<crate::orchestration::tree::Revision, crate::orchestration::tree::TreeStoreError>
+    {
         let mut remaining = self.remaining.lock().unwrap();
         if let Some(count) = remaining.as_mut() {
             if *count == 0 {
-                return Err(crate::tree::TreeStoreError::unavailable(
+                return Err(crate::orchestration::tree::TreeStoreError::unavailable(
                     "cleanup publication cut",
                 ));
             }
@@ -430,14 +443,14 @@ impl TreeStore for CleanupCutStore {
         self.inner.save(tree, claim)
     }
 
-    fn custody_port(&self) -> &dyn crate::tree::TreeCustody {
+    fn custody_port(&self) -> &dyn crate::orchestration::tree::TreeCustody {
         self.inner.custody_port()
     }
 }
 
 #[tokio::test]
 async fn discard_publication_cuts_never_remove_unprepared_or_replay_unpublished_success() {
-    use plakous_workspace::occupancy_vcs::fake::{FakeOp, FakeVcs};
+    use crate::workspace::occupancy_vcs::fake::{FakeOp, FakeVcs};
     for cut in [1, 2] {
         let root = tempfile::tempdir().unwrap();
         let vcs = Arc::new(FakeVcs::new());

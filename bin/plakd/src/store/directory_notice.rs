@@ -3,7 +3,7 @@
 use std::os::unix::net::UnixDatagram;
 use std::path::PathBuf;
 
-use plakous_recursive_subagents_store::TreeChange;
+use crate::orchestration::store::TreeChange;
 
 use crate::home::paths::PlakPaths;
 
@@ -66,9 +66,9 @@ pub(crate) mod local {
     use std::sync::{Arc, Condvar, LazyLock, Mutex, PoisonError, Weak};
     use std::time::Instant;
 
-    use plakous_hosted::orchestration::OrchestrationSnapshot;
-    use plakous_hosted::runtime::{ResumeAfterLoss, operator_attention::PendingTreeWork};
-    use plakous_recursive_subagents::tree::ProductAgentTree;
+    use crate::hosted::orchestration::OrchestrationSnapshot;
+    use crate::hosted::runtime::{ResumeAfterLoss, operator_attention::PendingTreeWork};
+    use crate::orchestration::tree::ProductAgentTree;
 
     use super::{Change, PathBuf, PlakPaths, TreeChange};
     use crate::store::directory_projection::cost::Member;
@@ -93,8 +93,8 @@ pub(crate) mod local {
 
     impl TreeFacts {
         pub(crate) fn of(tree: &ProductAgentTree) -> Self {
+            use crate::orchestration::tree::{ContinuationCause, LossContinuationState};
             use plakous_host_protocol::topology::{AttemptStatus, NodeStatus};
-            use plakous_recursive_subagents::tree::{ContinuationCause, LossContinuationState};
 
             let mut costs = BTreeMap::<&str, (u64, u64)>::new();
             for attempt in tree.attempts().values() {

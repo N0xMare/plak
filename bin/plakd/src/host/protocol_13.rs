@@ -2,6 +2,14 @@
 
 use std::io::Write;
 
+use crate::hosted::error::{CliFailure, CliResult};
+use crate::hosted::host_service::wire::{
+    AttachmentStatus, HistoryBinding, PreparedViewport, TranscriptRead, ViewportMode,
+    ViewportRevision, ViewportStart,
+};
+#[cfg(test)]
+use crate::hosted::host_service::wire::{ViewportRead, WireConnection};
+use crate::hosted::runtime::{LiveRowReadError, RootTranscript};
 use plakd_wire_types::v13::{
     Answer, AnswerV13, AttachTranscript, HostFrameV13, LiveRowLength, Observation, ObservationV13,
     OpV13, Outcome, RequestRefusal, RequestRefusalV13, RetainedRevision, TranscriptStream,
@@ -11,14 +19,6 @@ use plakous_host_protocol::views::transcript::{
     TranscriptItem, TranscriptScope, TranscriptStreamDelta,
 };
 use plakous_host_protocol::wire::{self, AttachmentId, RequestId};
-use plakous_hosted::error::{CliFailure, CliResult};
-use plakous_hosted::host_service::wire::{
-    AttachmentStatus, HistoryBinding, PreparedViewport, TranscriptRead, ViewportMode,
-    ViewportRevision, ViewportStart,
-};
-#[cfg(test)]
-use plakous_hosted::host_service::wire::{ViewportRead, WireConnection};
-use plakous_hosted::runtime::{LiveRowReadError, RootTranscript};
 
 use super::sessions::history::{self, AttachedHistory, BaselineTarget, HistoryAttachment};
 use crate::home::paths::PlakPaths;

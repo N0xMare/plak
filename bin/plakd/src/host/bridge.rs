@@ -6,6 +6,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::hosted::host_service::wire::HELLO_DEADLINE;
 use crate::test_hooks::host_lifecycle::{bridge_discovery_window, bridge_start_blocked};
 use crate::wire_transport::hosts;
 use crate::{CliFailure, CliResult, ProcessOutcome, product_paths::PlakPaths};
@@ -14,7 +15,6 @@ use plakous_host_protocol::wire::{
     BridgeUnavailableReason, ClientFrame, HandshakeRefusal, HostFrame, MAX_LINE_BYTES,
     WIRE_VERSION, decode_line, encode_line,
 };
-use plakous_hosted::host_service::wire::HELLO_DEADLINE;
 
 const DISCOVERY_WINDOW: Duration = Duration::from_secs(10);
 

@@ -60,19 +60,21 @@ pub(crate) fn transition<P: plakous_host_protocol::ProtocolExtension>(
 }
 
 /// The transcript row of a job's terminal transition.
-fn process_row(job: &JobView) -> Option<crate::sessions::TranscriptRow> {
+fn process_row(job: &JobView) -> Option<crate::hosted::sessions::TranscriptRow> {
     use plakous_host_protocol::views::transcript::{ProcessNotice, ProcessOutcome};
     let outcome = match job.status {
         JobStatus::Exited(code) => ProcessOutcome::Exited { code },
         JobStatus::Stopped(_) => ProcessOutcome::Stopped,
         JobStatus::Running | JobStatus::OutcomeUnknown | JobStatus::Released => return None,
     };
-    Some(crate::sessions::TranscriptRow::Process(ProcessNotice {
-        job_id: format!("p{}", job.number),
-        outcome,
-        duration_ms: Some(u64::try_from(job.elapsed.as_millis()).unwrap_or(u64::MAX)),
-        subject: process_subject(&job.command),
-    }))
+    Some(crate::hosted::sessions::TranscriptRow::Process(
+        ProcessNotice {
+            job_id: format!("p{}", job.number),
+            outcome,
+            duration_ms: Some(u64::try_from(job.elapsed.as_millis()).unwrap_or(u64::MAX)),
+            subject: process_subject(&job.command),
+        },
+    ))
 }
 
 /// The command a process row names: redacted as the raw command it shows
@@ -80,7 +82,9 @@ fn process_row(job: &JobView) -> Option<crate::sessions::TranscriptRow> {
 fn process_subject(command: &str) -> Option<String> {
     let command = command.trim();
     (!command.is_empty()).then(|| {
-        super::events::live_tool_subject(&crate::jobs::display::redacted_job_command(command))
+        super::events::live_tool_subject(&crate::hosted::jobs::display::redacted_job_command(
+            command,
+        ))
     })
 }
 
@@ -112,9 +116,9 @@ impl JobEvents {
     /// republishes observations only, so a child terminal there persists no row.
     pub(crate) fn emit<P: plakous_host_protocol::ProtocolExtension>(
         &mut self,
-        registry: &crate::jobs::JobRegistry,
+        registry: &crate::hosted::jobs::JobRegistry,
         sender: &super::Sender<P>,
-    ) -> Vec<crate::sessions::TranscriptRow> {
+    ) -> Vec<crate::hosted::sessions::TranscriptRow> {
         let mut send = |event| sender.send(event);
         let mut rows = Vec::new();
         let root_branches = registry.root_branches();
@@ -227,7 +231,8 @@ mod tests {
     }
 
     fn subject(command: &str) -> Option<String> {
-        let Some(crate::sessions::TranscriptRow::Process(notice)) = process_row(&exited(command))
+        let Some(crate::hosted::sessions::TranscriptRow::Process(notice)) =
+            process_row(&exited(command))
         else {
             panic!("an exited job has a process row");
         };

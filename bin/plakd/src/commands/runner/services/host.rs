@@ -112,7 +112,7 @@ async fn bind_local(
         .map_err(|error| {
             super::reconcile_unavailable("local", ProbePhase::ReconcileObsoleteLines, &error)
         })?;
-    plakous_hosted::runner_adoption::report_obsolete_lines(&sessions, obsolete).await;
+    crate::hosted::runner_adoption::report_obsolete_lines(&sessions, obsolete).await;
     finish_local_bind(services, catalog, client).await
 }
 

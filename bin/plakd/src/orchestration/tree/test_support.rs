@@ -1,7 +1,7 @@
 //! Shared fixtures for the `agent_tree` unit tests.
 
-use crate::epoch::BindHints;
-pub(super) use crate::protocol::{DEFAULT_WAIT_TIMEOUT_MS, MAX_WAIT_TIMEOUT_MS};
+use crate::orchestration::epoch::BindHints;
+pub(super) use crate::orchestration::protocol::{DEFAULT_WAIT_TIMEOUT_MS, MAX_WAIT_TIMEOUT_MS};
 
 use super::{
     AdoptCandidateRequest, Arc, AttemptScopedRequest, AwaitAgents, CandidateId, MailRecord,
@@ -33,8 +33,8 @@ pub(super) fn tree() -> (tempfile::TempDir, ProductAgentTree) {
     (root, tree)
 }
 
-pub(super) use plakous_workspace::occupancy_vcs::VcsOps;
-pub(super) use plakous_workspace::occupancy_vcs::fake::FakeVcs;
+pub(super) use crate::workspace::occupancy_vcs::VcsOps;
+pub(super) use crate::workspace::occupancy_vcs::fake::FakeVcs;
 
 #[test]
 fn completion_and_block_helpers_rebuild_from_recorded_intents() {
@@ -122,7 +122,7 @@ pub(super) fn pin(
     };
     if name == "orchestrate" {
         binding.spawns = ["review", "explore", "implement"]
-            .map(|leaf| crate::protocol::TemplateName::parse(leaf).unwrap())
+            .map(|leaf| crate::orchestration::protocol::TemplateName::parse(leaf).unwrap())
             .to_vec();
         binding.may_adopt = true;
     }
@@ -212,7 +212,7 @@ pub(super) fn test_bind_hints() -> BindHints {
             "xai-oauth",
             "claude",
             "openrouter",
-            crate::epoch::RosterInput::TEST_ACCOUNT,
+            crate::orchestration::epoch::RosterInput::TEST_ACCOUNT,
         ],
         &["openrouter"],
     )

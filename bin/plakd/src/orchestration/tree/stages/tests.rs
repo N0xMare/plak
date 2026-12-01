@@ -8,10 +8,10 @@ use plakous::tools::{
 };
 
 use super::*;
-use crate::protocol::{SpawnWorkspace, TopologyErrorCode, WriterMode};
-use crate::tree::block_on_for_test;
-use crate::tree::test_support::*;
-use crate::tree::vcs_fixtures::*;
+use crate::orchestration::protocol::{SpawnWorkspace, TopologyErrorCode, WriterMode};
+use crate::orchestration::tree::block_on_for_test;
+use crate::orchestration::tree::test_support::*;
+use crate::orchestration::tree::vcs_fixtures::*;
 
 /// A loopback runner over this machine's filesystem, with the tree's
 /// version control registered, and the tree's port to it.
@@ -39,7 +39,7 @@ fn loopback_runner(root: &Path) -> Runner {
             binary_id: None,
         },
         RunnerOptions {
-            extension: Some(crate::remote_vcs::vcs_runner_extension(
+            extension: Some(crate::orchestration::remote_vcs::vcs_runner_extension(
                 Arc::new(|_| true),
                 None,
             )),
@@ -59,7 +59,7 @@ fn loopback_runner(root: &Path) -> Runner {
             ClientWindows::default(),
         ))
         .unwrap();
-    let vcs: Arc<dyn VcsOps> = Arc::new(crate::remote_vcs::RemoteVcs::new(
+    let vcs: Arc<dyn VcsOps> = Arc::new(crate::orchestration::remote_vcs::RemoteVcs::new(
         loopback.backend().link(),
         "loopback".into(),
         "tree1".into(),
@@ -247,7 +247,7 @@ fn a_rerun_stage_waits_for_the_lost_step_instead_of_overlapping_it() {
     );
     let step = |stage: Arc<VcsStage>| {
         let (vcs, cwd) = (Arc::clone(&runner.vcs), repo.path().to_owned());
-        plakous_workspace::occupancy_vcs::stage::run(Some(stage), async move {
+        crate::workspace::occupancy_vcs::stage::run(Some(stage), async move {
             vcs.run_mint_hook(
                 &cwd,
                 "echo start >> steps; sleep 1; echo end >> steps",

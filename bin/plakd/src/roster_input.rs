@@ -1,7 +1,7 @@
 //! The product's half of one tree epoch: `ProductConfig` -> `RosterInput`.
 //!
 //!
-//! `plakous-recursive-subagents` freezes a `RosterInput` and reads nothing
+//! product orchestration freezes a `RosterInput` and reads nothing
 //! else — not a `ProductConfig`, not a template file, not a rendered card. It
 //! is the product that knows what a template file is, how it renders, and
 //! which of them the working set names, so resolving one into the other is
@@ -13,15 +13,15 @@ use std::sync::Mutex;
 use plakous::model::sha256_hex;
 
 use crate::home::paths::PlakPaths;
+use crate::hosted::agent_tree_protocol::{Delegation, TemplateName};
+use crate::hosted::orchestration::{
+    BindHints, EpochBounds, OrchestrationSnapshot, RootBind, RosterBinding, RosterInput,
+};
+use crate::hosted::{CliFailure, CliResult};
 use crate::product_config::metadata::{ConfigSources, config_sources};
 use crate::product_config::{
     AgentTemplate, ProductConfig, no_native_protocol_accounts, template_accounts,
 };
-use plakous_hosted::agent_tree_protocol::{Delegation, TemplateName};
-use plakous_hosted::orchestration::{
-    BindHints, EpochBounds, OrchestrationSnapshot, RootBind, RosterBinding, RosterInput,
-};
-use plakous_hosted::{CliFailure, CliResult};
 
 /// Freezes one template file's contents into the epoch's card.
 #[must_use]
@@ -114,7 +114,7 @@ fn roster_input_with_root(
     let root_template = saved_root_template.map(str::to_owned).or_else(|| {
         config.root_agent.clone().filter(|_| {
             config.root_template().is_some_and(|template| {
-                plakous_hosted::binding::account_runs_template(&template.account, &root_account)
+                crate::hosted::binding::account_runs_template(&template.account, &root_account)
                     && template.model == root_tuple
             })
         })
@@ -195,7 +195,7 @@ fn bind_hints_for_accounts<'a>(accounts: impl Iterator<Item = &'a str>) -> BindH
     let mut pinnable: BTreeSet<_> = template_accounts().map(str::to_owned).collect();
     let mut no_native: BTreeSet<_> = no_native_protocol_accounts().map(str::to_owned).collect();
     for account in accounts {
-        let Ok(selected) = account.parse::<plakous_hosted::account::AccountRef>() else {
+        let Ok(selected) = account.parse::<crate::hosted::account::AccountRef>() else {
             continue;
         };
         if !selected.is_named() {
@@ -418,13 +418,13 @@ impl ProductRosterSource {
     }
 }
 
-impl plakous_hosted::agent::RosterSource for ProductRosterSource {
+impl crate::hosted::agent::RosterSource for ProductRosterSource {
     fn roster(
         &self,
         root_account: &str,
         root_tuple: &str,
         root_effort: Option<&str>,
-        root_profile: Option<&plakous_hosted::sessions::RootProfile>,
+        root_profile: Option<&crate::hosted::sessions::RootProfile>,
     ) -> CliResult<RosterInput> {
         let mut config = genesis_orchestration_config(self.paths.as_ref())?;
         let saved = root_profile.map(|profile| crate::profiles::SessionSelection {
@@ -450,7 +450,7 @@ impl plakous_hosted::agent::RosterSource for ProductRosterSource {
         crate::oauth_ui::account_cli_name(provider)
     }
 
-    fn fill_spawn_account(&self, kind: &str) -> Option<plakous_hosted::agent::SpawnAccountRead> {
+    fn fill_spawn_account(&self, kind: &str) -> Option<crate::hosted::agent::SpawnAccountRead> {
         let paths = self.paths.clone()?;
         let custody = self.custody.clone();
         let kind = kind.to_owned();

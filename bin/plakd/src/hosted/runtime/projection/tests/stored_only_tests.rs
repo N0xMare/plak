@@ -7,14 +7,14 @@ use std::sync::{
 };
 use std::time::Duration;
 
-use crate::agent_tree::{
+use crate::hosted::agent_tree::{
     AgentCommandKind, CustodyClaim, MemoryTreeStore, PersistedTree, ProductAgentTree, Revision,
     TreeCustody, TreeStore, TreeStoreError,
 };
-use crate::agent_tree_protocol::{SpawnAgentRequest, SubmitResultRequest, WriterMode};
-use crate::runtime::test_support::{fresh_injected_attached_host, send_attached_action};
-use crate::session_store::{MemoryStore, SessionRecordStore as _};
-use crate::surface_protocol::{HostEvent, UserAction};
+use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, SubmitResultRequest, WriterMode};
+use crate::hosted::runtime::test_support::{fresh_injected_attached_host, send_attached_action};
+use crate::hosted::session_store::{MemoryStore, SessionRecordStore as _};
+use crate::hosted::surface_protocol::{HostEvent, UserAction};
 
 #[derive(Default)]
 struct FullRootBatches {
@@ -25,8 +25,8 @@ struct FullRootBatches {
 
 struct TreeFactory(Arc<FullRootBatches>);
 
-impl crate::agent::TreeStoreFactory for TreeFactory {
-    fn open(&self) -> crate::CliResult<Arc<dyn TreeStore>> {
+impl crate::hosted::agent::TreeStoreFactory for TreeFactory {
+    fn open(&self) -> crate::hosted::CliResult<Arc<dyn TreeStore>> {
         Ok(self.0.clone())
     }
 }
@@ -53,7 +53,7 @@ impl TreeStore for FullRootBatches {
                 .any(|row| row.kind == AgentCommandKind::RootBatch)
         {
             assert!(
-                crate::topology_runtime::lookup(&tree.tree_id).is_none(),
+                crate::hosted::topology_runtime::lookup(&tree.tree_id).is_none(),
                 "exercise the unattached branch"
             );
             self.refused.fetch_add(1, Ordering::AcqRel);
@@ -73,9 +73,9 @@ fn uncancelled_stored_only_root_batch_full_keeps_run_loop_alive_and_retries_once
     let (mut config, _) = fresh_injected_attached_host(root.path());
     config.surface = None;
     let records = Arc::new(MemoryStore::new());
-    let item = crate::sessions::QueueItem::new("retry exactly once");
+    let item = crate::hosted::sessions::QueueItem::new("retry exactly once");
     config.session.pending_queue.push(item.clone());
-    config.session.queue_drain_state = crate::sessions::QueueDrainState::RestoredPaused;
+    config.session.queue_drain_state = crate::hosted::sessions::QueueDrainState::RestoredPaused;
     records.save(&mut config.session).unwrap();
     let id = config.session.id.clone();
     let trees = Arc::new(FullRootBatches::default());
@@ -105,21 +105,22 @@ fn uncancelled_stored_only_root_batch_full_keeps_run_loop_alive_and_retries_once
     let revision = trees.save_in_custody(&tree).unwrap();
     tree.acknowledge_revision(revision);
     let original = &config.state_roots;
-    config.state_roots = crate::agent::ProductStateRoots::new(
+    config.state_roots = crate::hosted::agent::ProductStateRoots::new(
         config.product_home.clone(),
         config.product_home.join("runtime.sqlite3"),
         config.product_home.join("state"),
-        Arc::new(crate::agent::roots::doubles::NoTelemetry),
+        Arc::new(crate::hosted::agent::roots::doubles::NoTelemetry),
         Arc::new(TreeFactory(trees.clone())),
         original.roster_source().clone(),
         original.sidecars().clone(),
         original.openrouter_credentials(),
-        Arc::new(crate::platform::UnavailableCredentials),
+        Arc::new(crate::hosted::platform::UnavailableCredentials),
         records.clone(),
     )
     .unwrap();
     config.store = records.clone();
-    let (actions, events, worker) = crate::runtime::startup::spawn_host_worker(config).unwrap();
+    let (actions, events, worker) =
+        crate::hosted::runtime::startup::spawn_host_worker(config).unwrap();
     send_attached_action(&actions, UserAction::Steer("ready?".into()));
     loop {
         if matches!(events.recv_timeout(Duration::from_secs(15)).unwrap(), HostEvent::Status { ref detail, .. } if matches!(detail, Some(HostStatusDetail::NoActiveTurn)))
@@ -131,7 +132,7 @@ fn uncancelled_stored_only_root_batch_full_keeps_run_loop_alive_and_retries_once
     send_attached_action(&actions, UserAction::ResumeQueueDrain);
     loop {
         let event = events.recv_timeout(Duration::from_secs(15)).unwrap();
-        if matches!(event, HostEvent::Row(crate::sessions::TranscriptRow::Notice(ref row)) if row.text == "storage write unavailable; retained work and queued inputs remain available")
+        if matches!(event, HostEvent::Row(crate::hosted::sessions::TranscriptRow::Notice(ref row)) if row.text == "storage write unavailable; retained work and queued inputs remain available")
         {
             break;
         }

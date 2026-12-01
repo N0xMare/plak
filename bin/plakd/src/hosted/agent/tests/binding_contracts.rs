@@ -4,7 +4,9 @@ use super::{
     CompositionSelection, SessionToolFence, node_session, selected_coding_provider_configuration,
     selected_harness_profile, standard_model,
 };
-use crate::agent::rendered_prompts::suite::{self as prompts, Occupancy, ProviderKind, RouteSpec};
+use crate::hosted::agent::rendered_prompts::suite::{
+    self as prompts, Occupancy, ProviderKind, RouteSpec,
+};
 use plakous::agent::{HarnessProfileSpec, ReasoningEffort, ResolvedContextSourceFact};
 use plakous::model::{CompiledProviderConfiguration, Digest, DigestDomain, ModelId, Timestamp};
 use serde_json::{Value, json};
@@ -272,7 +274,7 @@ fn normalized_facts(mut facts: Value, workspace: &Path) -> TestResult<Value> {
 
 fn native_facts(
     route: &RouteSpec,
-    extensions: &crate::tools::ProductToolExtensions,
+    extensions: &crate::hosted::tools::ProductToolExtensions,
 ) -> TestResult<Value> {
     let provider = route.provider.native().unwrap();
     let selected = selected_coding_provider_configuration(
@@ -427,7 +429,7 @@ async fn canonical_route_bindings_and_plans_match_the_reviewed_matrix() -> TestR
                 let ProviderKind::Platform(provider) = route.provider else {
                     unreachable!();
                 };
-                let facts = crate::platform::tests::binding_matrix_facts(
+                let facts = crate::hosted::platform::tests::binding_matrix_facts(
                     provider,
                     &route,
                     &extensions,
@@ -455,9 +457,12 @@ async fn canonical_route_bindings_and_plans_match_the_reviewed_matrix() -> TestR
         }
         let extensions = prompts::extras_for(&route, &tools);
         let facts = match route.provider {
-            ProviderKind::OpenRouter { wire } => {
-                crate::openrouter::binding_matrix_facts(&route, wire, &extensions, &workspace)?
-            }
+            ProviderKind::OpenRouter { wire } => crate::hosted::openrouter::binding_matrix_facts(
+                &route,
+                wire,
+                &extensions,
+                &workspace,
+            )?,
             _ => native_facts(&route, &extensions)?,
         };
         output.insert(
@@ -466,7 +471,8 @@ async fn canonical_route_bindings_and_plans_match_the_reviewed_matrix() -> TestR
         );
     }
     let mut actual = Value::Object(output);
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/binding-contracts.json");
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/hosted/fixtures/binding-contracts.json");
     if std::env::var("PLAK_UPDATE_BINDING_CONTRACTS").is_ok_and(|value| value == "1") {
         let fixture = compact_fixture(actual.clone())?;
         std::fs::write(&path, serde_json::to_vec_pretty(&fixture)?)?;

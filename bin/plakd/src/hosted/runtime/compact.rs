@@ -18,15 +18,15 @@ use super::{
     CONTEXT_CAPACITY_PROTECTED_GUIDANCE, HostBoundary, HostConfig, HostWorkflow, RuntimeRole,
     Sender, queue,
 };
-use crate::agent::AttachedCodingSession;
-use crate::context::ContextDisposition;
-use crate::interrupt::{InterruptWatch, watched};
-use crate::session_log::SessionLog;
-use crate::sessions::{
+use crate::hosted::agent::AttachedCodingSession;
+use crate::hosted::context::ContextDisposition;
+use crate::hosted::interrupt::{InterruptWatch, watched};
+use crate::hosted::session_log::SessionLog;
+use crate::hosted::sessions::{
     NoticeScope, QueueDrainState as SessionQueueDrainState, SessionRecord, TranscriptRow,
 };
-use crate::surface_protocol::ContentEvent;
-use crate::{CliFailure, CliResult, sessions};
+use crate::hosted::surface_protocol::ContentEvent;
+use crate::hosted::{CliFailure, CliResult, sessions};
 use plakous::agent::UserInput;
 use plakous::sessions::{
     AgentSessionsErrorKind, CompactReason, CompactSessionOutcome, ContextQuery, SessionOperationId,
@@ -394,7 +394,7 @@ pub(super) async fn frozen_compact_runtime<P: plakous_host_protocol::ProtocolExt
     // A compaction keeps the session's tools: its skills follow what the
     // session froze, never the live setting (spec 02 §6.1.1).
     let sessions = config.state_roots.runtime_sessions()?;
-    let frozen = crate::skills::frozen_skills(&sessions, source)
+    let frozen = crate::hosted::skills::frozen_skills(&sessions, source)
         .await
         .map_err(|error| {
             CliFailure::new(format!(

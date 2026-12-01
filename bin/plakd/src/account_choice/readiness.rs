@@ -2,10 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::hosted::account::{AccountRef, Vertical};
 use plakous::gateway::protocol::GatewayAccount;
 use plakous::gateway::protocol::admin::{AdminRequest, AdminResponse};
 use plakous::gateway::protocol::facts::CredentialStatus;
-use plakous_hosted::account::{AccountRef, Vertical};
 
 use super::ReadyAccount;
 use crate::gateway::{AdminLink, HostCustody};

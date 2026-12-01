@@ -1,11 +1,13 @@
 //! Stop durable work without opening a driver or admitting a continuation.
 
-use crate::agent::ProductStateRoots;
-use crate::agent_tree::{InterruptCause, ProductAgentTree, acquire_custody, release_custody_hold};
-use crate::error::{CliFailure, CliResult};
-use crate::session_store::SessionRecordStore;
-use crate::sessions::SessionRecord;
-use crate::sessions::projector::{
+use crate::hosted::agent::ProductStateRoots;
+use crate::hosted::agent_tree::{
+    InterruptCause, ProductAgentTree, acquire_custody, release_custody_hold,
+};
+use crate::hosted::error::{CliFailure, CliResult};
+use crate::hosted::session_store::SessionRecordStore;
+use crate::hosted::sessions::SessionRecord;
+use crate::hosted::sessions::projector::{
     RootInterrupt, RootInterruptCause, RootLossIntent, RootStopAnchor,
 };
 use plakous::sessions::{LeaseOnlyHead, SessionOperationId};
@@ -27,7 +29,7 @@ pub async fn stop_dormant_session(
     let custody =
         acquire_custody(tree_store.custody_port(), &session.node.tree_id).map_err(|error| {
             match error {
-                crate::agent_tree::CustodyError::HostedElsewhere(refusal) => {
+                crate::hosted::agent_tree::CustodyError::HostedElsewhere(refusal) => {
                     CliFailure::hosted_elsewhere(refusal.to_string())
                 }
                 error => CliFailure::new(error.to_string()),
@@ -44,7 +46,7 @@ enum StopHead {
     Pending,
     Held {
         head: Box<LeaseOnlyHead>,
-        permit: crate::runner_adoption::ReconciliationPermit,
+        permit: crate::hosted::runner_adoption::ReconciliationPermit,
     },
 }
 
@@ -67,8 +69,8 @@ async fn stop_head(
         if roots.runner_pending() && recorded_stop_ordinal(store, session)?.is_some() {
             return Ok(StopHead::Pending);
         }
-        let permit =
-            crate::runner_adoption::try_lease_only(roots, line.line())?.ok_or_else(|| {
+        let permit = crate::hosted::runner_adoption::try_lease_only(roots, line.line())?
+            .ok_or_else(|| {
                 CliFailure::retryable_open(
                     "this host is opening or reconciling the session; retry shortly",
                 )
@@ -179,9 +181,9 @@ async fn record(
     }
     *session = store.load(&session.id).map_err(CliFailure::new)?;
     if !session.pending_queue.is_empty()
-        && session.queue_drain_state != crate::sessions::QueueDrainState::RestoredPaused
+        && session.queue_drain_state != crate::hosted::sessions::QueueDrainState::RestoredPaused
     {
-        session.queue_drain_state = crate::sessions::QueueDrainState::RestoredPaused;
+        session.queue_drain_state = crate::hosted::sessions::QueueDrainState::RestoredPaused;
         store.save(session).map_err(CliFailure::from)?;
     }
     super::root_loss::stop_root_continuation(store, session, RootInterruptCause::Stopped)
@@ -231,7 +233,7 @@ fn recorded_stop_ordinal(
                     && views.as_ref().is_some_and(|views| {
                         matches!(
                             views.state.deliveries.get(&submission.command_id),
-                            Some(crate::sessions::projector::Delivery::Accepted)
+                            Some(crate::hosted::sessions::projector::Delivery::Accepted)
                         )
                     })
             })

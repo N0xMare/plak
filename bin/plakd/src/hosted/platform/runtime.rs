@@ -32,10 +32,10 @@ use super::{
     ApiCatalogSource, ApiModelCatalog, ApiModelLists, ApiToolMode, PlatformAdmission,
     PlatformModel, api_composition, bundled_catalog, catalog,
 };
-use crate::agent::build::api::ApiRuntimeSpec;
+use crate::hosted::agent::build::api::ApiRuntimeSpec;
 mod retention;
-use crate::binding::{CompositionSelection, PlatformProvider};
-use crate::error::{CliFailure, CliResult};
+use crate::hosted::binding::{CompositionSelection, PlatformProvider};
+use crate::hosted::error::{CliFailure, CliResult};
 
 pub(super) use anthropic::AdmittedModel;
 pub use anthropic::Credentials as AnthropicCredentials;
@@ -49,7 +49,7 @@ pub trait PlatformCredentials: OpenAiCredentials + AnthropicCredentials + XaiCre
     /// Refuses unavailable configuration or credentials without trying another route.
     fn configured_chat<'a>(
         &'a self,
-        account: &'a crate::account::AccountRef,
+        account: &'a crate::hosted::account::AccountRef,
         model: &'a str,
         tools: Vec<plakous::model::ConfiguredTool>,
     ) -> std::pin::Pin<Box<dyn Future<Output = CliResult<ConfiguredLanguageModel>> + Send + 'a>>
@@ -67,7 +67,7 @@ struct Construction<'a, 's> {
     behavior: plakous::model::ProviderBehaviorConfiguration,
     maximum: NonZeroU64,
     window: u64,
-    observer: crate::exchange_observation::Observer,
+    observer: crate::hosted::exchange_observation::Observer,
 }
 
 #[cfg(test)]
@@ -75,7 +75,7 @@ pub(crate) async fn construct_platform_runtime(
     provider: PlatformProvider,
     credentials: &dyn PlatformCredentials,
     spec: &ApiRuntimeSpec<'_>,
-    observer: crate::exchange_observation::Observer,
+    observer: crate::hosted::exchange_observation::Observer,
 ) -> CliResult<plakous::sessions::SessionRuntimeBinding> {
     construct_platform_runtime_with(
         provider,
@@ -90,10 +90,10 @@ pub(crate) async fn construct_platform_runtime(
 
 pub(crate) async fn build_runtime(
     provider: PlatformProvider,
-    parent: &crate::agent::ApiTopologyParent,
+    parent: &crate::hosted::agent::ApiTopologyParent,
     opening_durable_session: bool,
-    tool_fence: crate::agent::SessionToolFence,
-    topology_extensions: &crate::tools::ProductToolExtensions,
+    tool_fence: crate::hosted::agent::SessionToolFence,
+    topology_extensions: &crate::hosted::tools::ProductToolExtensions,
 ) -> CliResult<plakous::sessions::SessionRuntimeBinding> {
     let telemetry = parent.state_roots.telemetry_emitter();
     let admission = parent.state_roots.platform_admission();
@@ -133,12 +133,13 @@ pub(crate) async fn construct_platform_runtime_with(
     provider: PlatformProvider,
     credentials: &dyn PlatformCredentials,
     spec: &ApiRuntimeSpec<'_>,
-    observer: crate::exchange_observation::Observer,
+    observer: crate::hosted::exchange_observation::Observer,
     admission: &PlatformAdmission,
     clock: Arc<dyn plakous::model::Clock>,
 ) -> CliResult<plakous::sessions::SessionRuntimeBinding> {
-    crate::capabilities::require(spec.account.as_str())?;
-    crate::binding::TargetSelection::Platform { provider }.validate_account(&spec.account)?;
+    crate::hosted::capabilities::require(spec.account.as_str())?;
+    crate::hosted::binding::TargetSelection::Platform { provider }
+        .validate_account(&spec.account)?;
     if provider.protocol() != spec.wire {
         return Err(CliFailure::new(
             "API target/account/protocol binding is inconsistent",
@@ -151,7 +152,7 @@ pub(crate) async fn construct_platform_runtime_with(
         ..spec.clone()
     };
     let native_ptc = composition == CompositionSelection::NativePtc;
-    let registry = crate::agent::build::coding_tool_registry_with_extensions(
+    let registry = crate::hosted::agent::build::coding_tool_registry_with_extensions(
         spec.plan_state_authority,
         composition,
         native_ptc,
@@ -170,7 +171,7 @@ pub(crate) async fn construct_platform_runtime_with(
         }
         let tools = match spec.topology_extensions.frozen_presentation() {
             Some(frozen) => frozen.selected_tools().to_vec(),
-            None => crate::agent::build::api::configured_tools(
+            None => crate::hosted::agent::build::api::configured_tools(
                 plakous::tools::CodingPresentation::Pi,
                 composition,
                 spec.wire,
@@ -181,7 +182,9 @@ pub(crate) async fn construct_platform_runtime_with(
         let configured = credentials
             .configured_chat(&spec.account, spec.literal_model, tools)
             .await?;
-        return crate::agent::build::api::runtime_binding(spec, configured, registry, clock);
+        return crate::hosted::agent::build::api::runtime_binding(
+            spec, configured, registry, clock,
+        );
     }
     let effort = spec
         .effort
@@ -213,8 +216,8 @@ pub(crate) async fn construct_platform_runtime_with(
         native_ptc,
         match spec.topology_extensions.frozen_presentation() {
             Some(frozen) => frozen.selected_tools().to_vec(),
-            None => crate::agent::build::api::configured_tools(
-                crate::coding_routes::platform_presentation(provider),
+            None => crate::hosted::agent::build::api::configured_tools(
+                crate::hosted::coding_routes::platform_presentation(provider),
                 composition,
                 spec.wire,
                 &registry,
@@ -240,7 +243,7 @@ pub(crate) async fn construct_platform_runtime_with(
         PlatformProvider::Xai => xai::construct(input, Arc::clone(&clock)).await?,
         PlatformProvider::OpenAiCompat => return Err(configured_chat_requires_binding()),
     };
-    crate::agent::build::api::runtime_binding(spec, configured, registry, clock)
+    crate::hosted::agent::build::api::runtime_binding(spec, configured, registry, clock)
 }
 
 fn api_error(error: impl std::fmt::Display) -> CliFailure {
@@ -249,7 +252,7 @@ fn api_error(error: impl std::fmt::Display) -> CliFailure {
 
 fn configured_chat_requires_binding() -> CliFailure {
     CliFailure::classified(
-        crate::error::CliFailureKind::Usage,
+        crate::hosted::error::CliFailureKind::Usage,
         "configured Chat requires an exact account binding",
     )
 }
@@ -328,7 +331,7 @@ pub(crate) mod tests;
 
 pub(crate) fn carry_input_window<P: plakous_host_protocol::ProtocolExtension>(
     provider: PlatformProvider,
-    config: &crate::runtime::HostConfig<P>,
+    config: &crate::hosted::runtime::HostConfig<P>,
 ) -> CliResult<plakous::sessions::SessionInputWindow> {
     let account = config
         .session

@@ -5,9 +5,9 @@
 //! topology tool left at its boundary, never from the bounded preview. The
 //! same values are persisted on the transcript row and emitted live.
 
+use crate::orchestration::call_facts::TopologyCallFacts;
 use plakous_host_protocol::topology::WaitAgentRequest;
 use plakous_host_protocol::views::transcript::{AgentMilestone, MilestoneEvent, WaitFacts};
-use plakous_recursive_subagents::call_facts::TopologyCallFacts;
 use serde_json::Value;
 
 /// Conflict paths a milestone keeps.

@@ -6,15 +6,15 @@ use super::*;
 use crate::gateway_process::GatewayProcess;
 use plakd::home::paths::PlakPaths;
 use plakd::store::session_records::{SessionRecordStore as _, SqliteSessionStore};
+use plakd::test_hooks::contracts::orchestration::store::SqliteTreeStore;
+use plakd::test_hooks::contracts::orchestration::{
+    protocol::MessagePurpose,
+    tree::{ProductAgentTree, TreeStore as _},
+};
 use plakd_wire_types::lifecycle::{HostLifecyclePhase, HostLifecycleReason};
 use plakous_offline_crash_harness::ledger_signature::{
     inspect_branch_checkpoint, inspect_process_notices, inspect_root_lifecycles,
 };
-use plakous_recursive_subagents::{
-    protocol::MessagePurpose,
-    tree::{ProductAgentTree, TreeStore as _},
-};
-use plakous_recursive_subagents_store::SqliteTreeStore;
 use serde_json::Value;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::Path;
@@ -187,7 +187,13 @@ fn verify_predecessor_fork(fixture: &Fixture, client: &mut Client, root: &Root) 
     // The child can submit before its turn and attempt have settled.
     eventually(
         "the predecessor's child did not settle before the fork",
-        || plakous_hosted::runtime::epoch_rebind_refusal(&paths, &root.node.tree_id).is_none(),
+        || {
+            plakd::test_hooks::contracts::hosted::runtime::epoch_rebind_refusal(
+                &paths,
+                &root.node.tree_id,
+            )
+            .is_none()
+        },
     );
     let db = paths.runtime_database();
     let attachment = client.attach(101, &root.node);

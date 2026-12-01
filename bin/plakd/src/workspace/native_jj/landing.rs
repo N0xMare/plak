@@ -8,7 +8,7 @@ use jj_lib::merged_tree::MergedTree;
 
 use super::handles::{Stamp, optional};
 use super::{Result, git, protected, recovery};
-use crate::occupancy_vcs::{ADOPT_RECEIPT_FILE_LIMIT, ChangeKind, ChangedPath};
+use crate::workspace::occupancy_vcs::{ADOPT_RECEIPT_FILE_LIMIT, ChangeKind, ChangedPath};
 
 const MAX_CHECKOUT_ENTRIES: usize = 100_000;
 

@@ -6,9 +6,9 @@ use std::pin::Pin;
 use plakous::model::SessionId;
 use plakous::sessions::AgentSessions;
 
-use crate::session_store::RecordStoreError;
-use crate::sessions::ResultMailBatch;
-use crate::sessions::projector::HostPauseCause;
+use crate::hosted::session_store::RecordStoreError;
+use crate::hosted::sessions::ResultMailBatch;
+use crate::hosted::sessions::projector::HostPauseCause;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CommandKind {
@@ -72,7 +72,7 @@ pub(crate) enum Settlement {
 #[derive(Debug)]
 pub(crate) enum LedgerError {
     Store(RecordStoreError),
-    TreeStorageFull(crate::agent_tree_protocol::TopologyError),
+    TreeStorageFull(crate::hosted::agent_tree_protocol::TopologyError),
     /// Another live host process holds the tree; the refusal's text.
     TreeHostedElsewhere(String),
     Integrity(String),
@@ -109,9 +109,11 @@ impl From<RecordStoreError> for LedgerError {
     }
 }
 
-impl From<crate::agent_tree_protocol::TopologyError> for LedgerError {
-    fn from(error: crate::agent_tree_protocol::TopologyError) -> Self {
-        if error.code == crate::agent_tree_protocol::TopologyErrorCode::RecoveryStorageUnavailable {
+impl From<crate::hosted::agent_tree_protocol::TopologyError> for LedgerError {
+    fn from(error: crate::hosted::agent_tree_protocol::TopologyError) -> Self {
+        if error.code
+            == crate::hosted::agent_tree_protocol::TopologyErrorCode::RecoveryStorageUnavailable
+        {
             Self::TreeStorageFull(error)
         } else {
             Self::Unavailable(error.message)
@@ -119,13 +121,13 @@ impl From<crate::agent_tree_protocol::TopologyError> for LedgerError {
     }
 }
 
-impl From<crate::runtime::TreeWriteError> for LedgerError {
-    fn from(error: crate::runtime::TreeWriteError) -> Self {
+impl From<crate::hosted::runtime::TreeWriteError> for LedgerError {
+    fn from(error: crate::hosted::runtime::TreeWriteError) -> Self {
         match error {
-            crate::runtime::TreeWriteError::HostedElsewhere(refusal) => {
+            crate::hosted::runtime::TreeWriteError::HostedElsewhere(refusal) => {
                 Self::TreeHostedElsewhere(refusal.to_string())
             }
-            crate::runtime::TreeWriteError::Refused(error) => error.into(),
+            crate::hosted::runtime::TreeWriteError::Refused(error) => error.into(),
         }
     }
 }
@@ -134,11 +136,12 @@ impl From<LedgerError> for RecordStoreError {
     fn from(error: LedgerError) -> Self {
         match error {
             LedgerError::Store(error) => error,
-            LedgerError::TreeStorageFull(error) => {
-                Self::refused(crate::error::StoreRefusal::StorageFull, error.message)
-            }
+            LedgerError::TreeStorageFull(error) => Self::refused(
+                crate::hosted::error::StoreRefusal::StorageFull,
+                error.message,
+            ),
             LedgerError::TreeHostedElsewhere(message) => {
-                Self::refused(crate::error::StoreRefusal::HostedElsewhere, message)
+                Self::refused(crate::hosted::error::StoreRefusal::HostedElsewhere, message)
             }
             other => other.to_string().into(),
         }

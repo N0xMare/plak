@@ -698,7 +698,7 @@ const STEERING_GIT_VARIABLES: &[&str] = &[
     "GIT_WORK_TREE",
 ];
 
-#[cfg(feature = "jj-lib")]
+#[cfg(feature = "jj")]
 pub(crate) fn native_git_objects_are_local() -> bool {
     [
         "GIT_NAMESPACE",

@@ -6,11 +6,11 @@ use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::hosted::error::{CliFailure, CliResult, ProcessOutcome};
 use plakous::mcp::{
     McpError, McpLocalRetirement, McpLoginOptions, McpLogoutOutcome, McpOAuthStatus, McpPool,
     McpRemoteLogin, McpServerSpec,
 };
-use plakous_hosted::error::{CliFailure, CliResult, ProcessOutcome};
 
 use super::login_flow::LoginUi;
 use crate::home::paths::PlakPaths;
@@ -247,7 +247,7 @@ fn oauth_spec(paths: &PlakPaths, config: &ProductConfig, id: &str) -> CliResult<
             "no MCP server {id}; `plakd mcp list` shows the configured servers"
         ))
     })?;
-    plakous_hosted::mcp_binding::mcp_oauth_spec(
+    crate::hosted::mcp_binding::mcp_oauth_spec(
         id,
         &rendered,
         secrets::ProductNamedSecrets::shared(paths),

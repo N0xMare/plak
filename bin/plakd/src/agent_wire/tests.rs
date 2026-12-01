@@ -1,3 +1,4 @@
+use crate::hosted::host_service::HostService;
 use plakous_host_protocol::intent::{Draft, DraftImage};
 use plakous_host_protocol::observation::ObservationClass;
 use plakous_host_protocol::wire::{
@@ -5,7 +6,6 @@ use plakous_host_protocol::wire::{
     RequestRefusal, encode_line, take_images,
 };
 use plakous_host_protocol::{SessionIntent, SessionObservation};
-use plakous_hosted::host_service::HostService;
 
 use super::*;
 
@@ -257,12 +257,12 @@ fn the_hidden_wire_flag_selects_v2() {
 #[test]
 fn a_child_face_reads_its_nodes_usage() {
     struct Open;
-    impl plakous_hosted::host_service::ChildNodes for Open {
-        fn state(&self, _agent_id: &str) -> plakous_hosted::host_service::NodeState {
-            plakous_hosted::host_service::NodeState::Open
+    impl crate::hosted::host_service::ChildNodes for Open {
+        fn state(&self, _agent_id: &str) -> crate::hosted::host_service::NodeState {
+            crate::hosted::host_service::NodeState::Open
         }
 
-        fn interrupt(&self, _agent_id: &str, done: plakous_hosted::host_service::ControlDone) {
+        fn interrupt(&self, _agent_id: &str, done: crate::hosted::host_service::ControlDone) {
             done(Ok(()));
         }
     }
@@ -323,7 +323,7 @@ fn a_failure_before_dispatch_is_a_v2_refusal() {
 /// names its face is a remote one.
 #[test]
 fn only_a_local_face_may_probe_or_check_the_installed_build() {
-    use plakous_hosted::host_service::wire::Face;
+    use crate::hosted::host_service::wire::Face;
     for face in [None, Some(Face::Remote), Some(Face::Local)] {
         let (actions, intents) = user_action_channel();
         let (observations, events) = plakous_host_protocol::observation_channel();
@@ -506,7 +506,7 @@ fn numbered_without_gaps(frames: &[Host]) -> usize {
 /// session receives each of them.
 #[test]
 fn a_remote_face_never_receives_a_local_only_observation() {
-    use plakous_hosted::host_service::wire::WireSession;
+    use crate::hosted::host_service::wire::WireSession;
     let root_of = |id: &str| NodeAddress {
         tree_id: format!("tree-{id}"),
         agent_id: format!("tree-{id}"),

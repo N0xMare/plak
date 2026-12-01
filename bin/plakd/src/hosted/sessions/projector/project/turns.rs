@@ -1,4 +1,4 @@
-use crate::sessions::projector::{LastRootOutcome, LastRootTurn};
+use crate::hosted::sessions::projector::{LastRootOutcome, LastRootTurn};
 
 use super::{
     Anchored, Applier, FeedCancelCause, FeedFact, FeedTurnOutcome, NoticeScope, PauseCause,
@@ -43,7 +43,7 @@ impl Applier<'_> {
                 };
                 self.push(TranscriptRow::warning(
                     NoticeScope::Turn,
-                    crate::runtime::truncation_note(bound),
+                    crate::hosted::runtime::truncation_note(bound),
                 ));
             }
             FeedTurnOutcome::Failed {
@@ -74,7 +74,7 @@ impl Applier<'_> {
                 )
                 .to_owned();
                 if steering_unapplied {
-                    line.push_str(crate::runtime::STEERING_NOT_APPLIED_CLAUSE);
+                    line.push_str(crate::hosted::runtime::STEERING_NOT_APPLIED_CLAUSE);
                 }
                 self.push(TranscriptRow::warning(NoticeScope::Recovery, line));
             }
@@ -83,7 +83,7 @@ impl Applier<'_> {
                     self.push(
                         TranscriptRow::error(
                             NoticeScope::Recovery,
-                            crate::runtime::RECOVERY_PENDING_NOTE,
+                            crate::hosted::runtime::RECOVERY_PENDING_NOTE,
                         )
                         .with_remedy(
                             plakous_host_protocol::notice_remedy::NoticeRemedy::RecoverSession {},
@@ -107,7 +107,7 @@ impl Applier<'_> {
         if steering_unapplied && matches!(outcome, FeedTurnOutcome::Completed { .. }) {
             self.push(TranscriptRow::info(
                 NoticeScope::Recovery,
-                crate::runtime::RECOVERED_COMPLETED_STEERING_NOTICE,
+                crate::hosted::runtime::RECOVERED_COMPLETED_STEERING_NOTICE,
             ));
         }
         Ok(())
@@ -127,7 +127,7 @@ impl Applier<'_> {
             }
             // Retention may leave the terminal but not the admission. Keep
             // the exact command without overwriting a different turn.
-            slot @ None if crate::runtime::is_root_loss_command(command_id) => {
+            slot @ None if crate::hosted::runtime::is_root_loss_command(command_id) => {
                 *slot = Some(LastRootTurn {
                     turn_id: turn.to_owned(),
                     command_id: command_id.to_owned(),

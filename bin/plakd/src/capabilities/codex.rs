@@ -6,7 +6,7 @@ use crate::profiles::{Builtin, BuiltinFile};
 pub(super) const RECOMMENDED_MODEL: &str = "gpt-5.6-sol";
 
 pub(super) static CODEX: ProductCapability = ProductCapability {
-    route: &plakous_hosted::capabilities::CODEX,
+    route: &crate::hosted::capabilities::CODEX,
     label: "Codex (ChatGPT)",
     short_label: "Codex",
     recommendation: Some(Recommendation {

@@ -1,7 +1,7 @@
 use super::NodeOccupancy;
-use crate::tree::test_support::*;
-use crate::tree::vcs_fixtures::*;
-use crate::tree::*;
+use crate::orchestration::tree::test_support::*;
+use crate::orchestration::tree::vcs_fixtures::*;
+use crate::orchestration::tree::*;
 
 #[test]
 fn failed_candidate_rows_name_the_partial_candidate_and_fresh_spawn_recipe() {

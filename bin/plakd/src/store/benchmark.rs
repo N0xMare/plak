@@ -25,10 +25,10 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::home::paths::PlakPaths;
+use crate::hosted::sessions::projector::{Lane, RowKey, SessionViews, ViewWrites};
 use crate::store::session_records::{SessionRecordStore, SqliteSessionStore};
 use crate::store::sessions::{SessionRecord, ToolItem};
 use plakous::sessions::feed::FeedSeq;
-use plakous_hosted::sessions::projector::{Lane, RowKey, SessionViews, ViewWrites};
 
 const CALLS: usize = 1_000;
 const CALLS_PER_TURN: usize = 30;

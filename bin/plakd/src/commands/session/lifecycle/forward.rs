@@ -2,9 +2,9 @@
 
 use plakous_host_protocol::wire::{Answer, Op, Outcome};
 
+use crate::hosted::error::{CliFailure, CliResult};
 use crate::shell::services::Services;
 use crate::surface_protocol::PlakExtension;
-use plakous_hosted::error::{CliFailure, CliResult};
 
 pub(super) enum Change {
     Rename(Option<String>),

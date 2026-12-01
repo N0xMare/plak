@@ -12,7 +12,7 @@ pub(super) fn record_has_named_sibling(record: &std::path::Path, provider: &str)
             let Ok(entry) = entry else { return true };
             let reference = format!("{vertical}/{}", entry.file_name().to_string_lossy());
             reference
-                .parse::<plakous_hosted::account::AccountRef>()
+                .parse::<crate::hosted::account::AccountRef>()
                 .is_ok()
                 && entry
                     .file_type()

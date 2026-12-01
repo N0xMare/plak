@@ -35,7 +35,7 @@ fn key_usage_rejection_names_status_source_and_remedy_only() {
         assert!(!file.contains("plakd key"));
     }
 }
-use crate::agent::enroll_product_instructions;
+use crate::hosted::agent::enroll_product_instructions;
 use plakous::agent::InstructionCompositionStrategy;
 use std::cell::Cell;
 use std::num::NonZeroU32;
@@ -45,7 +45,7 @@ use plakous::tools::ToolRegistryBuilder;
 
 /// The pi surface with no topology extensions.
 fn pi_surface() -> CompiledSurface {
-    crate::tools::test_support::surface(CodingPresentation::Pi, &[])
+    crate::hosted::tools::test_support::surface(CodingPresentation::Pi, &[])
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -634,7 +634,7 @@ fn every_openrouter_protocol_wears_the_six_tool_pi_pack() {
     .map(|name| name.as_str().to_owned())
     .collect::<Vec<_>>();
     assert_eq!(names, ["bash", "edit", "read", "stop", "wait", "write"]);
-    let routes = crate::coding_routes::product_presentation_routes().expect("catalog");
+    let routes = crate::hosted::coding_routes::product_presentation_routes().expect("catalog");
     for (protocol, route, profile) in [
         (
             "openrouter.chat-completions.v1",
@@ -670,10 +670,10 @@ fn every_openrouter_protocol_wears_the_six_tool_pi_pack() {
 /// entries raise the tree's own text unchanged.
 #[test]
 fn an_openrouter_hub_presents_the_tree_await_as_pis_wait_and_stop_once() {
-    use crate::agent_tree::ProductAgentTree;
-    use crate::agent_tree_protocol::WriterMode;
-    use crate::agent_tree_tools::TopologyVocabulary;
-    use crate::topology_extensions::topology_tool_extensions_in;
+    use crate::hosted::agent_tree::ProductAgentTree;
+    use crate::hosted::agent_tree_protocol::WriterMode;
+    use crate::hosted::agent_tree_tools::TopologyVocabulary;
+    use crate::hosted::topology_extensions::topology_tool_extensions_in;
     use std::sync::{Arc, Mutex};
 
     let root = tempfile::tempdir().unwrap();
@@ -692,18 +692,18 @@ fn an_openrouter_hub_presents_the_tree_await_as_pis_wait_and_stop_once() {
         TopologyVocabulary::WaitStop,
     )
     .unwrap();
-    let registry = crate::agent::coding_tool_registry_with_extensions(
+    let registry = crate::hosted::agent::coding_tool_registry_with_extensions(
         "pi-hub",
         CompositionSelection::Direct,
         false,
         &extensions,
     )
     .unwrap();
-    let surface = crate::tools::product_surface(
+    let surface = crate::hosted::tools::product_surface(
         plakous::tools::JobConfig::default(),
         CodingPresentation::Pi,
         registry,
-        crate::agent::rendered_prompts::suite::synthetic_target(b"pi-hub"),
+        crate::hosted::agent::rendered_prompts::suite::synthetic_target(b"pi-hub"),
         &extensions,
     )
     .unwrap();
@@ -743,10 +743,15 @@ fn an_openrouter_hub_presents_the_tree_await_as_pis_wait_and_stop_once() {
 fn pi_hub_tree(
     workspace: &Path,
     tree_id: &str,
-) -> (Arc<Mutex<crate::agent_tree::ProductAgentTree>>, String) {
-    use crate::agent_tree_protocol::{SendAgentMessageRequest, SpawnAgentRequest, WriterMode};
+) -> (
+    Arc<Mutex<crate::hosted::agent_tree::ProductAgentTree>>,
+    String,
+) {
+    use crate::hosted::agent_tree_protocol::{
+        SendAgentMessageRequest, SpawnAgentRequest, WriterMode,
+    };
 
-    let mut tree = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+    let mut tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
         tree_id,
         "root",
         "owner",
@@ -781,21 +786,21 @@ fn pi_hub_tree(
 /// The pi surface a node compiles: a hub with the tree's capability, or a
 /// leaf with none.
 fn pi_surface_on(
-    tree: Option<&Arc<Mutex<crate::agent_tree::ProductAgentTree>>>,
+    tree: Option<&Arc<Mutex<crate::hosted::agent_tree::ProductAgentTree>>>,
     composition: CompositionSelection,
 ) -> CompiledSurface {
     let extensions = tree.map_or_else(
-        || crate::tools::ProductToolExtensions::new([]).unwrap(),
+        || crate::hosted::tools::ProductToolExtensions::new([]).unwrap(),
         |tree| {
-            crate::topology_extensions::topology_tool_extensions_in(
+            crate::hosted::topology_extensions::topology_tool_extensions_in(
                 Arc::clone(tree),
                 "root",
-                crate::agent_tree_tools::TopologyVocabulary::WaitStop,
+                crate::hosted::agent_tree_tools::TopologyVocabulary::WaitStop,
             )
             .unwrap()
         },
     );
-    let registry = crate::agent::coding_tool_registry_with_extensions(
+    let registry = crate::hosted::agent::coding_tool_registry_with_extensions(
         "pi-hub-calls",
         composition,
         false,
@@ -804,13 +809,13 @@ fn pi_surface_on(
     .unwrap();
     let runtime = (composition == CompositionSelection::JsPtc)
         .then_some(plakous::tools::CompositionRuntime::ProductJavaScript);
-    crate::tools::product_surface_with_fence(
+    crate::hosted::tools::product_surface_with_fence(
         plakous::tools::JobConfig::default(),
         CodingPresentation::Pi,
         registry,
-        crate::agent::rendered_prompts::suite::synthetic_target(b"pi-hub-calls"),
+        crate::hosted::agent::rendered_prompts::suite::synthetic_target(b"pi-hub-calls"),
         &extensions,
-        crate::agent::SessionToolFence::Full,
+        crate::hosted::agent::SessionToolFence::Full,
         runtime,
     )
     .unwrap()
@@ -1013,7 +1018,7 @@ async fn an_openrouter_hubs_wait_and_stop_run_through_the_compiled_projection() 
         let running = tree
             .spawn_agent(
                 "root",
-                &crate::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
                 Some("op-spawn-running"),
             )
             .unwrap()
@@ -1454,11 +1459,11 @@ async fn the_session_request_policy_follows_the_route_bound_not_the_constant() {
     )
     .await;
     let bound = openrouter_output_bound(&evidence, wire, true).unwrap();
-    let registry = crate::agent::coding_tool_registry_with_extensions(
+    let registry = crate::hosted::agent::coding_tool_registry_with_extensions(
         "output-bound-policy-test",
         CompositionSelection::FollowCatalog,
         false,
-        &crate::tools::ProductToolExtensions::default(),
+        &crate::hosted::tools::ProductToolExtensions::default(),
     )
     .unwrap();
     let behavior = openrouter_behavior(
@@ -1509,7 +1514,8 @@ async fn the_session_request_policy_follows_the_route_bound_not_the_constant() {
         None,
         "a new session has nothing to compare"
     );
-    let note = crate::runtime::events::output_bound_rederived_note(Some(created), Some(attested));
+    let note =
+        crate::hosted::runtime::events::output_bound_rederived_note(Some(created), Some(attested));
     assert!(note.contains("4096"), "{note}");
     assert!(note.contains("32768"), "{note}");
     assert!(note.contains("start a new session"), "{note}");
@@ -1541,7 +1547,7 @@ async fn the_session_request_policy_follows_the_route_bound_not_the_constant() {
         .unwrap();
         assert_eq!(reopened.output_bound, disposition);
         assert_eq!(
-            crate::agent::build::api::behavior_generation_limits(&reopened)
+            crate::hosted::agent::build::api::behavior_generation_limits(&reopened)
                 .unwrap()
                 .max_output_tokens(),
             Some(created),
@@ -1550,7 +1556,7 @@ async fn the_session_request_policy_follows_the_route_bound_not_the_constant() {
     }
     // This is the figure the agent will compare against, and it is the
     // route's, not the product constant that used to be read here.
-    let limits = crate::agent::build::api::behavior_generation_limits(&behavior).unwrap();
+    let limits = crate::hosted::agent::build::api::behavior_generation_limits(&behavior).unwrap();
     assert_eq!(limits.max_output_tokens(), Some(bound));
     assert_ne!(bound.get(), NATIVE_RUN_MAX_OUTPUT_TOKENS);
 }
@@ -1587,10 +1593,13 @@ async fn the_deepseek_route_shape_still_admits_with_a_workable_budget() {
 // AgentSessions, offline. The loopback route replaces live discovery.
 struct PiHubOpenRouterCredentials;
 impl OpenRouterCredentials for PiHubOpenRouterCredentials {
-    fn preflight(&self, _account: &crate::account::AccountRef) -> CliResult<()> {
+    fn preflight(&self, _account: &crate::hosted::account::AccountRef) -> CliResult<()> {
         Ok(())
     }
-    fn source(&self, _account: &crate::account::AccountRef) -> CliResult<Arc<OpenRouterKeySource>> {
+    fn source(
+        &self,
+        _account: &crate::hosted::account::AccountRef,
+    ) -> CliResult<Arc<OpenRouterKeySource>> {
         use plakous::openrouter::ApiKey;
         Ok(Arc::new(
             plakous::openrouter::static_openrouter_api_key_source(
@@ -1601,7 +1610,7 @@ impl OpenRouterCredentials for PiHubOpenRouterCredentials {
             .expect("source"),
         ))
     }
-    fn key_label(&self, _account: &crate::account::AccountRef) -> CliResult<String> {
+    fn key_label(&self, _account: &crate::hosted::account::AccountRef) -> CliResult<String> {
         Ok("PROBE".to_owned())
     }
 }
@@ -1618,18 +1627,18 @@ impl plakous::tools::SidecarLocator for PiHubWorkers {
 
 fn pi_hub_extensions(
     directory: &Path,
-    vocabulary: crate::agent_tree_tools::TopologyVocabulary,
-) -> crate::tools::ProductToolExtensions {
-    let tree = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+    vocabulary: crate::hosted::agent_tree_tools::TopologyVocabulary,
+) -> crate::hosted::tools::ProductToolExtensions {
+    let tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
         "tree-pi-hub",
         "root",
         "owner",
         directory.to_path_buf(),
         "vendor/admission-test",
-        crate::agent_tree_protocol::WriterMode::SingleLease,
+        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
     )
     .expect("tree");
-    crate::topology_extensions::topology_tool_extensions_in(
+    crate::hosted::topology_extensions::topology_tool_extensions_in(
         Arc::new(Mutex::new(tree)),
         "root",
         vocabulary,
@@ -1909,9 +1918,9 @@ fn pi_hub_context_contract(
 async fn pi_hub_local(
     composition: CompositionSelection,
     spawned_child: bool,
-    create_vocabulary: crate::agent_tree_tools::TopologyVocabulary,
-    reopen_vocabulary: crate::agent_tree_tools::TopologyVocabulary,
-    fence: crate::agent::SessionToolFence,
+    create_vocabulary: crate::hosted::agent_tree_tools::TopologyVocabulary,
+    reopen_vocabulary: crate::hosted::agent_tree_tools::TopologyVocabulary,
+    fence: crate::hosted::agent::SessionToolFence,
     drift: Option<CatalogDrift>,
 ) -> Result<(), String> {
     use plakous::sessions::{
@@ -1954,9 +1963,9 @@ async fn pi_hub_local(
         cwd: directory.path().to_path_buf(),
         plan_state_authority: "fixture-pi-hub".to_owned(),
         opening_durable_session: opening,
-        occupancy_tier: crate::agent_tree_protocol::Tier::Mutate,
+        occupancy_tier: crate::hosted::agent_tree_protocol::Tier::Mutate,
         scheduled_compaction: false,
-        max_model_rounds: crate::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
+        max_model_rounds: crate::hosted::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
         topology_extensions: pi_hub_extensions(directory.path(), vocabulary),
         cached_evidence: None,
         telemetry: None,
@@ -1965,7 +1974,7 @@ async fn pi_hub_local(
     let binding = |spec: &ProductOpenRouterSpec,
                    evidence: &OpenRouterChatModelEvidence|
      -> Result<SessionRuntimeBinding, String> {
-        let registry = crate::agent::coding_tool_registry_with_extensions(
+        let registry = crate::hosted::agent::coding_tool_registry_with_extensions(
             &spec.plan_state_authority,
             spec.composition,
             false,
@@ -2113,8 +2122,8 @@ async fn pi_hub_local(
 /// alternates so each of its values meets every composition and fence.
 #[tokio::test]
 async fn pi_hub_local_route_creates_and_reopens() {
-    use crate::agent::SessionToolFence;
-    use crate::agent_tree_tools::TopologyVocabulary;
+    use crate::hosted::agent::SessionToolFence;
+    use crate::hosted::agent_tree_tools::TopologyVocabulary;
     let mut failures = Vec::new();
     let compositions = [
         CompositionSelection::Direct,
@@ -2150,8 +2159,8 @@ async fn pi_hub_local_route_creates_and_reopens() {
 
 #[tokio::test]
 async fn catalog_drift_reopens_persisted_session_and_refuses_changed_admission() {
-    use crate::agent::SessionToolFence;
-    use crate::agent_tree_tools::TopologyVocabulary;
+    use crate::hosted::agent::SessionToolFence;
+    use crate::hosted::agent_tree_tools::TopologyVocabulary;
     for changed_fact in [false, true] {
         let result = pi_hub_local(
             CompositionSelection::Direct,
@@ -2179,8 +2188,8 @@ async fn catalog_drift_reopens_persisted_session_and_refuses_changed_admission()
 
 #[tokio::test]
 async fn previous_openrouter_input_envelope_refuses_exact_reopen() {
-    use crate::agent::SessionToolFence;
-    use crate::agent_tree_tools::TopologyVocabulary;
+    use crate::hosted::agent::SessionToolFence;
+    use crate::hosted::agent_tree_tools::TopologyVocabulary;
     let error = pi_hub_local(
         CompositionSelection::Direct,
         false,
@@ -2196,8 +2205,8 @@ async fn previous_openrouter_input_envelope_refuses_exact_reopen() {
 
 #[tokio::test]
 async fn chat_tool_omitting_catalog_drift_refuses_persisted_resume_before_inference() {
-    use crate::agent::SessionToolFence;
-    use crate::agent_tree_tools::TopologyVocabulary;
+    use crate::hosted::agent::SessionToolFence;
+    use crate::hosted::agent_tree_tools::TopologyVocabulary;
     let result = pi_hub_local(
         CompositionSelection::Direct,
         false,
@@ -2219,8 +2228,8 @@ async fn chat_tool_omitting_catalog_drift_refuses_persisted_resume_before_infere
 /// [`plakous::sessions::AgentSessionsErrorKind::Internal`].
 #[tokio::test]
 async fn pre_w3_b_pi_hub_local_route_is_refused() {
-    use crate::agent::SessionToolFence;
-    use crate::agent_tree_tools::TopologyVocabulary;
+    use crate::hosted::agent::SessionToolFence;
+    use crate::hosted::agent_tree_tools::TopologyVocabulary;
     let mut failures = Vec::new();
     for composition in [
         CompositionSelection::Direct,

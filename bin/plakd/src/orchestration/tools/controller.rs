@@ -249,7 +249,7 @@ pub trait ChildController: Send + Sync {
     fn recover_followup(
         &self,
         agent_id: String,
-        expected_attempt_id: crate::protocol::AttemptId,
+        expected_attempt_id: crate::orchestration::protocol::AttemptId,
     ) -> Pin<Box<dyn Future<Output = Result<(), TopologyError>> + Send + '_>> {
         let _ = (agent_id, expected_attempt_id);
         Box::pin(async { Err(unprovided()) })

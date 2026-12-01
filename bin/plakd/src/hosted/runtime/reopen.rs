@@ -54,13 +54,13 @@ pub fn verify_exact_reopen<P: plakous_host_protocol::ProtocolExtension>(
         return Ok(ReopenVerdict::Unknown("mcp_tools_unfrozen".to_owned()));
     }
     let executor = plakous::application::ApplicationExecutor::new()
-        .map_err(|error| crate::CliFailure::new(error.to_string()))?;
+        .map_err(|error| crate::hosted::CliFailure::new(error.to_string()))?;
     let factory = Arc::clone(&config.runtime_factory);
     let mut stderr = Vec::new();
     let mut checked = head;
     let mut verified = executor
         .block_on(factory.verify_head(&mut config, head, &mut stderr))
-        .map_err(|error| crate::CliFailure::new(error.to_string()))?;
+        .map_err(|error| crate::hosted::CliFailure::new(error.to_string()))?;
     // A caller's head may trail the runtime by projection; the open adopts
     // the current head once, and so does its verification.
     if let Err(failure) = &verified
@@ -70,7 +70,7 @@ pub fn verify_exact_reopen<P: plakous_host_protocol::ProtocolExtension>(
         checked = current;
         verified = executor
             .block_on(factory.verify_head(&mut config, current, &mut stderr))
-            .map_err(|error| crate::CliFailure::new(error.to_string()))?;
+            .map_err(|error| crate::hosted::CliFailure::new(error.to_string()))?;
     }
     Ok(match verified {
         Ok(()) => ReopenVerdict::Opens,

@@ -12,11 +12,11 @@
 use std::sync::Arc;
 
 use super::{CliFailure, CliResult, HostConfig, durable_tree_id, sessions, topology_state};
-use crate::orchestration::OrchestrationSnapshot;
+use crate::hosted::orchestration::OrchestrationSnapshot;
 
 /// What a switch changes in the tree.
 #[derive(Clone, Debug)]
-pub(in crate::runtime) enum SuccessionChange {
+pub(in crate::hosted::runtime) enum SuccessionChange {
     /// A tree with rows takes the successor epoch: recorded pending before
     /// the publication, appended after it.
     Append(Arc<OrchestrationSnapshot>),
@@ -33,27 +33,27 @@ pub(in crate::runtime) enum SuccessionChange {
 
 /// One switch's tree half.
 #[derive(Clone, Debug)]
-pub(in crate::runtime) struct Succession {
+pub(in crate::hosted::runtime) struct Succession {
     /// The profile switched to, as the Agents list names it, or the account
     /// an account switch continues on.
-    pub(in crate::runtime) profile: String,
+    pub(in crate::hosted::runtime) profile: String,
     /// The tree the root node belongs to.
-    pub(in crate::runtime) tree_id: String,
+    pub(in crate::hosted::runtime) tree_id: String,
     /// The digest of the successor epoch the profile freezes.
     roster_digest: String,
     /// Its root template and working set.
     root: sessions::RootProfile,
     /// What changes in that tree.
-    pub(in crate::runtime) change: SuccessionChange,
+    pub(in crate::hosted::runtime) change: SuccessionChange,
 }
 
 impl Succession {
     /// Decides what switching to `profile`, frozen as `roster`, changes in
     /// the session's tree.
-    pub(in crate::runtime) fn plan<P: plakous_host_protocol::ProtocolExtension>(
+    pub(in crate::hosted::runtime) fn plan<P: plakous_host_protocol::ProtocolExtension>(
         config: &HostConfig<P>,
         profile: &str,
-        roster: &crate::orchestration::RosterInput,
+        roster: &crate::hosted::orchestration::RosterInput,
     ) -> CliResult<Self> {
         let rows = config.topology_rows();
         let tree_id = durable_tree_id(&rows, &config.session);
@@ -86,7 +86,7 @@ impl Succession {
 
     /// The root continuing its line on `account`: it keeps its epoch, cards
     /// and profile, so nothing of the tree moves.
-    pub(in crate::runtime) fn account<P: plakous_host_protocol::ProtocolExtension>(
+    pub(in crate::hosted::runtime) fn account<P: plakous_host_protocol::ProtocolExtension>(
         config: &HostConfig<P>,
         account: &str,
     ) -> Self {
@@ -100,13 +100,13 @@ impl Succession {
     }
 
     /// Whether this is an account switch rather than a profile switch.
-    pub(in crate::runtime) const fn is_account(&self) -> bool {
+    pub(in crate::hosted::runtime) const fn is_account(&self) -> bool {
         matches!(self.change, SuccessionChange::Account)
     }
 
     /// The epoch the successor's root compiles against before its
     /// publication, when it is not the tree's current one.
-    pub(in crate::runtime) fn pending_epoch(&self) -> Option<Arc<OrchestrationSnapshot>> {
+    pub(in crate::hosted::runtime) fn pending_epoch(&self) -> Option<Arc<OrchestrationSnapshot>> {
         match &self.change {
             SuccessionChange::Append(snapshot) => Some(Arc::clone(snapshot)),
             SuccessionChange::RootBind
@@ -116,7 +116,7 @@ impl Succession {
     }
 
     /// The product `Switch` workflow for this switch onto `rebind`.
-    pub(in crate::runtime) fn workflow_kind(
+    pub(in crate::hosted::runtime) fn workflow_kind(
         &self,
         rebind: sessions::RebindSelection,
     ) -> CliResult<sessions::SessionWorkflowKind> {
@@ -143,7 +143,7 @@ impl Succession {
 
     /// Step 2: records the successor epoch's bytes in the tree, after the
     /// product intent and before the publication.
-    pub(in crate::runtime) async fn record<P: plakous_host_protocol::ProtocolExtension>(
+    pub(in crate::hosted::runtime) async fn record<P: plakous_host_protocol::ProtocolExtension>(
         &self,
         config: &HostConfig<P>,
         operation: &str,
@@ -163,7 +163,9 @@ impl Succession {
 
     /// Withdraws step 2 for a switch whose publication definitely did not
     /// land.
-    pub(in crate::runtime) async fn withdraw<P: plakous_host_protocol::ProtocolExtension>(
+    pub(in crate::hosted::runtime) async fn withdraw<
+        P: plakous_host_protocol::ProtocolExtension,
+    >(
         &self,
         config: &HostConfig<P>,
         operation: &str,
@@ -178,7 +180,7 @@ impl Succession {
 
     /// Step 5: once the successor is published and projected, the tree takes
     /// its epoch from the recorded bytes, or its root-binding view moves.
-    pub(in crate::runtime) async fn settle<P: plakous_host_protocol::ProtocolExtension>(
+    pub(in crate::hosted::runtime) async fn settle<P: plakous_host_protocol::ProtocolExtension>(
         &self,
         config: &HostConfig<P>,
         operation: &str,
@@ -208,7 +210,9 @@ impl Succession {
 /// epoch as pending (a crash after the publication) installs it from those
 /// bytes, so the successor compiles against exactly what it was published
 /// with.
-pub(in crate::runtime) async fn settle_before_open<P: plakous_host_protocol::ProtocolExtension>(
+pub(in crate::hosted::runtime) async fn settle_before_open<
+    P: plakous_host_protocol::ProtocolExtension,
+>(
     config: &HostConfig<P>,
 ) -> CliResult<()> {
     let rows = config.topology_rows();
@@ -224,7 +228,9 @@ pub(in crate::runtime) async fn settle_before_open<P: plakous_host_protocol::Pro
 
 /// After a root opened at its line's head: any epoch still pending belongs
 /// to a switch that never published onto this head, so it is withdrawn.
-pub(in crate::runtime) async fn withdraw_after_open<P: plakous_host_protocol::ProtocolExtension>(
+pub(in crate::hosted::runtime) async fn withdraw_after_open<
+    P: plakous_host_protocol::ProtocolExtension,
+>(
     config: &HostConfig<P>,
 ) -> Result<Vec<String>, String> {
     let rows = config.topology_rows();

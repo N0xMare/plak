@@ -1,13 +1,13 @@
 //! Binding and session-info projections.
 
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::surface_protocol::ContentEvent;
 use plakous::agent::ReasoningEffort;
 use plakous::subscriptions::NativeProvider;
 use plakous_host_protocol::status::{DiagnosticText, HostPhase, HostStatusDetail};
 
-use crate::binding::RootTemplateFact;
-use crate::binding::{OpenRouterRoutingSelection, ProtocolSelection, TargetSelection};
-use crate::sessions::SessionRecord;
+use crate::hosted::binding::RootTemplateFact;
+use crate::hosted::binding::{OpenRouterRoutingSelection, ProtocolSelection, TargetSelection};
+use crate::hosted::sessions::SessionRecord;
 
 use super::rebind::durable_tree_id;
 use super::{HostConfig, HostTargetAuthority, Sender, SessionInfoFacts, TopologyRows};
@@ -70,7 +70,7 @@ pub fn effort_label(effort: ReasoningEffort) -> String {
 pub(super) fn send_last_user_prompt_at<P: plakous_host_protocol::ProtocolExtension>(
     events: &Sender<P>,
     config: &HostConfig<P>,
-    opened: &crate::agent::AttachedCodingSession,
+    opened: &crate::hosted::agent::AttachedCodingSession,
 ) {
     let _ = events.send(ContentEvent::LastUserPromptAt(fork_scoped_prompt_at(
         config.store.as_ref(),
@@ -83,12 +83,12 @@ pub(super) fn send_last_user_prompt_at<P: plakous_host_protocol::ProtocolExtensi
 /// projected lineage and rows prove an operator has written since that fork;
 /// rebinds preserve the boundary, and host-authored wakes create no user row.
 fn fork_scoped_prompt_at(
-    store: &dyn crate::session_store::SessionRecordStore,
+    store: &dyn crate::hosted::session_store::SessionRecordStore,
     session: &SessionRecord,
     canonical: Option<u64>,
 ) -> Option<u64> {
-    use crate::sessions::TranscriptRow;
-    use crate::sessions::projector::WorkflowSettlement;
+    use crate::hosted::sessions::TranscriptRow;
+    use crate::hosted::sessions::projector::WorkflowSettlement;
     let mut current = session.clone();
     let mut seen = std::collections::HashSet::new();
     loop {
@@ -107,7 +107,7 @@ fn fork_scoped_prompt_at(
         let source_intents = store.load_intents(source).ok()?;
         let request = source_intents.workflow_request(operation)?;
         match request.kind {
-            crate::sessions::SessionWorkflowKind::Fork => {
+            crate::hosted::sessions::SessionWorkflowKind::Fork => {
                 let source_views = store.load_views(source).ok()??;
                 let WorkflowSettlement::Published { target } = source_views
                     .state
@@ -138,8 +138,8 @@ fn fork_scoped_prompt_at(
                     .then_some(canonical)
                     .flatten();
             }
-            crate::sessions::SessionWorkflowKind::Rebind(_)
-            | crate::sessions::SessionWorkflowKind::Switch(_) => {
+            crate::hosted::sessions::SessionWorkflowKind::Rebind(_)
+            | crate::hosted::sessions::SessionWorkflowKind::Switch(_) => {
                 current = store.load(source).ok()?;
             }
             _ => return canonical,
@@ -170,13 +170,13 @@ pub(super) fn send_binding<P: plakous_host_protocol::ProtocolExtension>(
                 ProtocolSelection::Messages => plakous_host_protocol::ProtocolSelection::Messages,
             },
             TargetSelection::Platform { provider } => match provider.protocol() {
-                crate::binding::ResolvedProtocol::Responses => {
+                crate::hosted::binding::ResolvedProtocol::Responses => {
                     plakous_host_protocol::ProtocolSelection::Responses
                 }
-                crate::binding::ResolvedProtocol::Messages => {
+                crate::hosted::binding::ResolvedProtocol::Messages => {
                     plakous_host_protocol::ProtocolSelection::Messages
                 }
-                crate::binding::ResolvedProtocol::Chat => {
+                crate::hosted::binding::ResolvedProtocol::Chat => {
                     plakous_host_protocol::ProtocolSelection::Chat
                 }
             },
@@ -184,7 +184,7 @@ pub(super) fn send_binding<P: plakous_host_protocol::ProtocolExtension>(
             | TargetSelection::NativePriority
             | TargetSelection::NativeUltrafast => plakous_host_protocol::ProtocolSelection::Auto,
         },
-        effective_presentation: crate::agent::effective_presentation_label(
+        effective_presentation: crate::hosted::agent::effective_presentation_label(
             config.session.composition,
             config.target.native_provider(),
             config
@@ -211,7 +211,7 @@ pub(super) fn send_session_info<P: plakous_host_protocol::ProtocolExtension>(
 pub(super) fn send_session_info_with_storage<P: plakous_host_protocol::ProtocolExtension>(
     events: &Sender<P>,
     config: &HostConfig<P>,
-    storage: &crate::session_store::StorageAdmission,
+    storage: &crate::hosted::session_store::StorageAdmission,
 ) {
     let _ = events.send(ContentEvent::SessionInfo(session_info_view_with_storage(
         config, storage,
@@ -227,7 +227,7 @@ pub(super) fn session_info_view<P: plakous_host_protocol::ProtocolExtension>(
 
 fn session_info_view_with_storage<P: plakous_host_protocol::ProtocolExtension>(
     config: &HostConfig<P>,
-    storage: &crate::session_store::StorageAdmission,
+    storage: &crate::hosted::session_store::StorageAdmission,
 ) -> plakous_host_protocol::views::presentation::SessionInfoView {
     let facts = session_info_facts(
         &config.session.target_selection,
@@ -237,7 +237,7 @@ fn session_info_view_with_storage<P: plakous_host_protocol::ProtocolExtension>(
         &config.model_id,
     );
     let tree_id = durable_tree_id(&config.topology_rows(), &config.session);
-    let tree_epoch = crate::topology_runtime::lookup(&tree_id)
+    let tree_epoch = crate::hosted::topology_runtime::lookup(&tree_id)
         .and_then(|runtime| runtime.read(|tree| tree.state).ok())
         .map(|state| state.as_str().to_owned());
     let context = match &config.target {
@@ -256,7 +256,7 @@ fn session_info_view_with_storage<P: plakous_host_protocol::ProtocolExtension>(
             plakous_host_protocol::views::presentation::SessionContextView {
                 reported_window: Some(evidence.evidence.context_length()),
                 admitted_input: None,
-                evidence: crate::context::EvidenceClass::CustomEnvelope
+                evidence: crate::hosted::context::EvidenceClass::CustomEnvelope
                     .label()
                     .to_owned(),
             }
@@ -272,13 +272,13 @@ fn session_info_view_with_storage<P: plakous_host_protocol::ProtocolExtension>(
             },
         ),
         storage_level: match storage {
-            crate::session_store::StorageAdmission::Available => {
+            crate::hosted::session_store::StorageAdmission::Available => {
                 plakous_host_protocol::views::presentation::StorageLevel::Available
             }
-            crate::session_store::StorageAdmission::Warning(_) => {
+            crate::hosted::session_store::StorageAdmission::Warning(_) => {
                 plakous_host_protocol::views::presentation::StorageLevel::Warning
             }
-            crate::session_store::StorageAdmission::Refused(_) => {
+            crate::hosted::session_store::StorageAdmission::Refused(_) => {
                 plakous_host_protocol::views::presentation::StorageLevel::Refused
             }
         },
@@ -352,17 +352,17 @@ pub(super) fn session_info_facts(
             })
         }
         TargetSelection::Platform { provider } => Some(match provider.protocol() {
-            crate::binding::ResolvedProtocol::Responses => "Responses",
-            crate::binding::ResolvedProtocol::Messages => "Messages",
-            crate::binding::ResolvedProtocol::Chat => "Chat Completions",
+            crate::hosted::binding::ResolvedProtocol::Responses => "Responses",
+            crate::hosted::binding::ResolvedProtocol::Messages => "Messages",
+            crate::hosted::binding::ResolvedProtocol::Chat => "Chat Completions",
         }),
         TargetSelection::OpenRouter { wire, routing } => {
             admitted_options.push(format!(
                 "protocol = {}{}",
                 match wire.resolved {
-                    crate::binding::ResolvedProtocol::Chat => "chat",
-                    crate::binding::ResolvedProtocol::Responses => "responses",
-                    crate::binding::ResolvedProtocol::Messages => "messages",
+                    crate::hosted::binding::ResolvedProtocol::Chat => "chat",
+                    crate::hosted::binding::ResolvedProtocol::Responses => "responses",
+                    crate::hosted::binding::ResolvedProtocol::Messages => "messages",
                 },
                 if wire.selection == ProtocolSelection::Auto {
                     " (auto)"
@@ -376,9 +376,9 @@ pub(super) fn session_info_facts(
                 }
             }
             Some(match wire.resolved {
-                crate::binding::ResolvedProtocol::Chat => "Chat Completions",
-                crate::binding::ResolvedProtocol::Responses => "Responses",
-                crate::binding::ResolvedProtocol::Messages => "Messages",
+                crate::hosted::binding::ResolvedProtocol::Chat => "Chat Completions",
+                crate::hosted::binding::ResolvedProtocol::Responses => "Responses",
+                crate::hosted::binding::ResolvedProtocol::Messages => "Messages",
             })
         }
     };
@@ -392,7 +392,7 @@ pub(super) fn session_info_facts(
 
 /// What the bound route is asked for by way of visible reasoning, stated from
 /// the same request policy the provider configuration is compiled from
-/// (`crate::agent`, `ResponsesRequestPolicy`, `translate_reasoning`), so the
+/// (`crate::hosted::agent`, `ResponsesRequestPolicy`, `translate_reasoning`), so the
 /// Session tab can say why a thought block did or did not appear.
 ///
 /// Without a chosen effort the harness sends no reasoning configuration at all
@@ -435,19 +435,20 @@ pub(super) fn thinking_request_statement(
         // OpenRouter requests effort only; no summary is asked for, and the
         // route streams reasoning only when the upstream model emits it.
         TargetSelection::Platform {
-            provider: crate::binding::PlatformProvider::OpenAi,
+            provider: crate::hosted::binding::PlatformProvider::OpenAi,
         } => {
             format!("reasoning summaries (auto) requested at {effort}")
         }
         TargetSelection::Platform {
-            provider: crate::binding::PlatformProvider::Anthropic,
+            provider: crate::hosted::binding::PlatformProvider::Anthropic,
         } => {
             format!("adaptive thinking requested at {effort}; shown if returned")
         }
         TargetSelection::OpenRouter { .. }
         | TargetSelection::Platform {
             provider:
-                crate::binding::PlatformProvider::Xai | crate::binding::PlatformProvider::OpenAiCompat,
+                crate::hosted::binding::PlatformProvider::Xai
+                | crate::hosted::binding::PlatformProvider::OpenAiCompat,
         } => {
             format!("not requested from {model} at {effort}; shown only if the route streams it")
         }
@@ -474,14 +475,16 @@ pub(super) fn session_context_facts(
         _ => (None, None),
     };
     let evidence = match evidence_class {
-        ContextEvidenceClass::ReleaseVerified => crate::context::EvidenceClass::ReleaseVerified,
+        ContextEvidenceClass::ReleaseVerified => {
+            crate::hosted::context::EvidenceClass::ReleaseVerified
+        }
         ContextEvidenceClass::ReferenceClientEnvelope { .. } => {
-            crate::context::EvidenceClass::ReferenceClientEnvelope
+            crate::hosted::context::EvidenceClass::ReferenceClientEnvelope
         }
         ContextEvidenceClass::CustomEnvelope { .. } => {
-            crate::context::EvidenceClass::CustomEnvelope
+            crate::hosted::context::EvidenceClass::CustomEnvelope
         }
-        _ => crate::context::EvidenceClass::Unavailable,
+        _ => crate::hosted::context::EvidenceClass::Unavailable,
     };
     plakous_host_protocol::views::presentation::SessionContextView {
         reported_window,
@@ -506,7 +509,7 @@ pub(super) fn session_root_template(
     session: &SessionRecord,
     configured: Option<&RootTemplateFact>,
 ) -> Option<String> {
-    if let Some(frozen) = crate::topology_runtime::lookup(&durable_tree_id(rows, session))
+    if let Some(frozen) = crate::hosted::topology_runtime::lookup(&durable_tree_id(rows, session))
         .and_then(|runtime| {
             runtime
                 .read(|tree| tree.current_epoch().root_template.clone())
@@ -523,14 +526,14 @@ pub(super) fn session_root_template(
 }
 
 pub(super) fn plan_state_authority(
-    store: &dyn crate::session_store::SessionRecordStore,
+    store: &dyn crate::hosted::session_store::SessionRecordStore,
     session: &SessionRecord,
-) -> crate::CliResult<String> {
+) -> crate::hosted::CliResult<String> {
     let mut current = session.clone();
     let mut seen = std::collections::HashSet::new();
     loop {
         if !seen.insert(current.id.clone()) {
-            return Err(crate::CliFailure::new(
+            return Err(crate::hosted::CliFailure::new(
                 "fork plan authority has cyclic lineage",
             ));
         }
@@ -543,14 +546,15 @@ pub(super) fn plan_state_authority(
         if current.carried_forward_from().is_some() {
             return Ok(current.id);
         }
-        let intents = store.load_intents(source).map_err(crate::CliFailure::new)?;
-        if !intents
-            .workflow_request(operation)
-            .is_some_and(|request| request.kind == crate::sessions::SessionWorkflowKind::Fork)
-        {
+        let intents = store
+            .load_intents(source)
+            .map_err(crate::hosted::CliFailure::new)?;
+        if !intents.workflow_request(operation).is_some_and(|request| {
+            request.kind == crate::hosted::sessions::SessionWorkflowKind::Fork
+        }) {
             return Ok(current.id);
         }
-        current = store.load(source).map_err(crate::CliFailure::new)?;
+        current = store.load(source).map_err(crate::hosted::CliFailure::new)?;
     }
 }
 

@@ -1,16 +1,16 @@
 //! Turn projection bookkeeping.
 
 use super::reasoning::{reasoning_location_key, reasoning_visibility_admits, sealed_reasoning};
-use crate::runtime::{
+use crate::hosted::runtime::{
     ComposeProjection, MAX_PENDING_REASONING_BYTES, ReasoningLocation, SealedReasoning,
     TurnProjection,
 };
-use crate::session_log::redact_text_preview;
+use crate::hosted::session_log::redact_text_preview;
 use std::collections::HashMap;
 use std::time::Instant;
 
 impl<P: plakous_host_protocol::ProtocolExtension> TurnProjection<P> {
-    pub(in crate::runtime) fn observe_block_start(
+    pub(in crate::hosted::runtime) fn observe_block_start(
         &mut self,
         started: &plakous::model::BlockStarted,
     ) {
@@ -44,7 +44,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> TurnProjection<P> {
     }
 
     /// Returns the text to project, or `None` when the location does not admit.
-    pub(in crate::runtime) fn observe_reasoning_delta(
+    pub(in crate::hosted::runtime) fn observe_reasoning_delta(
         &mut self,
         delta: &plakous::model::ReasoningDelta,
     ) -> Option<String> {
@@ -96,7 +96,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> TurnProjection<P> {
     /// on a later bound would emit a partial reasoning tail whose head the host
     /// already dropped. An `Admitted` location keeps the `emitted` flag it
     /// earned, so a redundant bound cannot cost it its seal.
-    pub(in crate::runtime) fn bind_reasoning_visibility(
+    pub(in crate::hosted::runtime) fn bind_reasoning_visibility(
         &mut self,
         bound: plakous::model::ReasoningVisibilityBound,
     ) -> Option<String> {
@@ -138,7 +138,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> TurnProjection<P> {
     }
 
     /// Retires one location, returning its body when a seal is owed.
-    pub(in crate::runtime) fn seal_reasoning(
+    pub(in crate::hosted::runtime) fn seal_reasoning(
         &mut self,
         location: plakous::model::OutputLocation,
     ) -> Option<SealedReasoning> {
@@ -158,13 +158,13 @@ impl<P: plakous_host_protocol::ProtocolExtension> TurnProjection<P> {
     }
 
     /// Holds a sealed block until its response settles.
-    pub(in crate::runtime) fn hold_thinking(&mut self, sealed: SealedReasoning) {
+    pub(in crate::hosted::runtime) fn hold_thinking(&mut self, sealed: SealedReasoning) {
         self.unsettled_thinking.push(sealed);
     }
 
     /// Releases the held blocks of a response that completed or a turn that
     /// ended, for persisting.
-    pub(in crate::runtime) fn settle_thinking(&mut self) -> Vec<SealedReasoning> {
+    pub(in crate::hosted::runtime) fn settle_thinking(&mut self) -> Vec<SealedReasoning> {
         std::mem::take(&mut self.unsettled_thinking)
     }
 
@@ -172,7 +172,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> TurnProjection<P> {
     /// retry policy discarded, returning the open keys a renderer had opened.
     /// Earlier responses of the turn settled at their completion and are not
     /// here.
-    pub(in crate::runtime) fn discard_reasoning(&mut self) -> Vec<String> {
+    pub(in crate::hosted::runtime) fn discard_reasoning(&mut self) -> Vec<String> {
         self.unsettled_thinking.clear();
         let mut keys = self
             .reasoning
@@ -190,7 +190,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> TurnProjection<P> {
     ///
     /// A location that never received a bound is non-admitting, so its buffer
     /// is dropped rather than flushed.
-    pub(in crate::runtime) fn seal_all_reasoning(&mut self) -> Vec<SealedReasoning> {
+    pub(in crate::hosted::runtime) fn seal_all_reasoning(&mut self) -> Vec<SealedReasoning> {
         let mut sealed = self
             .reasoning
             .drain()
@@ -212,11 +212,14 @@ impl<P: plakous_host_protocol::ProtocolExtension> TurnProjection<P> {
     }
 
     /// The marker call owning `cell_id`, when the host has observed both.
-    pub(in crate::runtime) fn marker_for_cell(&self, cell_id: Option<&str>) -> Option<String> {
+    pub(in crate::hosted::runtime) fn marker_for_cell(
+        &self,
+        cell_id: Option<&str>,
+    ) -> Option<String> {
         self.marker_by_cell.get(cell_id?).cloned()
     }
 
-    pub(in crate::runtime) fn learn_cell_owner(
+    pub(in crate::hosted::runtime) fn learn_cell_owner(
         &mut self,
         marker_call: &str,
         cell_id: Option<&str>,
@@ -227,7 +230,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> TurnProjection<P> {
         }
     }
 
-    pub(in crate::runtime) fn open_compose(
+    pub(in crate::hosted::runtime) fn open_compose(
         &mut self,
         marker_call: &str,
         name: &str,
@@ -254,7 +257,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> TurnProjection<P> {
     /// so `open_compose` learnt nothing, the `wait*` continuation had no row to
     /// fold under, and the wait terminal never re-terminalised the compose. The
     /// terminal lineage carries the retired cell.
-    pub(in crate::runtime) fn learn_marker_cell(
+    pub(in crate::hosted::runtime) fn learn_marker_cell(
         &mut self,
         marker_call: &str,
         cell_id: Option<&str>,
@@ -274,7 +277,11 @@ impl<P: plakous_host_protocol::ProtocolExtension> TurnProjection<P> {
     /// A `wait*` continuation of the same cell reports the cell's later state,
     /// so the last observed terminal wins and the row never regresses to
     /// `running` behind it.
-    pub(in crate::runtime) fn observe_compose_terminal(&mut self, marker_call: &str, state: &str) {
+    pub(in crate::hosted::runtime) fn observe_compose_terminal(
+        &mut self,
+        marker_call: &str,
+        state: &str,
+    ) {
         if let Some(compose) = self.cells.get_mut(marker_call) {
             compose.terminal_state = Some(state.to_owned());
         }
@@ -283,7 +290,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> TurnProjection<P> {
     /// Records one child start, and reports whether it put a yielded cell back
     /// in flight — a compose whose marker already terminalised now owns a
     /// non-terminal child, so its row must paint `running` again (§5.8).
-    pub(in crate::runtime) fn observe_child_start(
+    pub(in crate::hosted::runtime) fn observe_child_start(
         &mut self,
         parent_call_id: &str,
         child_call_id: Option<&str>,
@@ -311,7 +318,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> TurnProjection<P> {
     }
 
     /// Records one child's terminal state and returns the owning compose.
-    pub(in crate::runtime) fn observe_child_terminal(
+    pub(in crate::hosted::runtime) fn observe_child_terminal(
         &mut self,
         parent_call_id: &str,
         child_call_id: Option<&str>,

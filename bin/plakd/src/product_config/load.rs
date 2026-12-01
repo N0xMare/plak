@@ -18,10 +18,10 @@ use super::{
     project_trust, toml_file,
 };
 use crate::home::paths::PlakPaths;
-use plakous_hosted::agent_tree_protocol::{
+use crate::hosted::agent_tree_protocol::{
     DEFAULT_DIRECT_CHILDREN, DEFAULT_TREE_ATTEMPTS, DEFAULT_TREE_NODES, WorkingSet, WriterMode,
 };
-use plakous_hosted::tool_plan::SelectedTool;
+use crate::hosted::tool_plan::SelectedTool;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -312,19 +312,19 @@ mod equality;
 /// tree epoch may pin. The product owns this roster; the tree reads it as
 /// frozen `bind_hints` and only checks membership.
 pub fn template_accounts() -> impl Iterator<Item = &'static str> {
-    plakous_hosted::capabilities::account_ids()
+    crate::hosted::capabilities::account_ids()
 }
 
 /// Accounts with no Codex Code Mode, so a `native-ptc` card on them is a
 /// wire-vocabulary error. The `openai` API wears the Codex pack: its cards are
 /// checked against the enrolled model table at load instead.
 pub fn no_native_protocol_accounts() -> impl Iterator<Item = &'static str> {
-    plakous_hosted::capabilities::no_native_protocol_accounts()
+    crate::hosted::capabilities::no_native_protocol_accounts()
 }
 
 pub(super) fn is_template_account(account: &str) -> bool {
     account
-        .parse::<plakous_hosted::account::AccountRef>()
+        .parse::<crate::hosted::account::AccountRef>()
         .is_ok()
 }
 
@@ -356,7 +356,7 @@ impl ProductConfig {
     ) -> ProductCompositionSelection {
         match (self.root_template(), account, model) {
             (Some(template), Some(account), Some(model))
-                if plakous_hosted::binding::account_runs_template(&template.account, account)
+                if crate::hosted::binding::account_runs_template(&template.account, account)
                     && template.model == model =>
             {
                 self.root_composition
@@ -513,8 +513,8 @@ impl ProductConfig {
     pub(crate) fn resume_after_loss(
         &self,
         hosted: bool,
-    ) -> plakous_hosted::runtime::ResumeAfterLoss {
-        use plakous_hosted::runtime::ResumeAfterLoss as Policy;
+    ) -> crate::hosted::runtime::ResumeAfterLoss {
+        use crate::hosted::runtime::ResumeAfterLoss as Policy;
         match self.resume_after_loss {
             Some(ResumeAfterLoss::Hold) => Policy::Hold,
             Some(ResumeAfterLoss::Continue) => Policy::Continue,
@@ -566,7 +566,7 @@ impl ProductConfig {
             child_retention_days: 7,
             child_retention_count: 128,
             max_nodes: DEFAULT_TREE_NODES as u16,
-            max_agents_per_cell: plakous_hosted::cell_budget::DEFAULT_MAX_AGENTS_PER_CELL,
+            max_agents_per_cell: crate::hosted::cell_budget::DEFAULT_MAX_AGENTS_PER_CELL,
             max_attempts: DEFAULT_TREE_ATTEMPTS as u16,
             transient_resumes: 1,
             requests_per_account: 8,

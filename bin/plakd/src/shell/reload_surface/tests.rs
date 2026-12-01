@@ -110,7 +110,7 @@ fn a_probe_with_no_session_is_refused_as_such() {
     probe(
         &paths,
         None,
-        plakous_hosted::runtime::SurfacePhase::Idle,
+        crate::hosted::runtime::SurfacePhase::Idle,
         &Sender::over(sender),
     );
     assert!(matches!(
@@ -197,7 +197,7 @@ fn a_session_switch_settles_its_reload_requests_before_completing() {
                 crate::composition_tests::product_injected_attached_host(root.path());
             crate::store::sessions::save_session(&paths, &mut target.session).unwrap();
             let id = target.session.id.clone();
-            plakous_hosted::runtime::run_scripted_host(
+            crate::hosted::runtime::run_scripted_host(
                 target,
                 target_runtime,
                 vec![UserAction::Quit],
@@ -209,7 +209,7 @@ fn a_session_switch_settles_its_reload_requests_before_completing() {
         };
         crate::store::sessions::save_session(&paths, &mut config.session).unwrap();
         let source = config.session.id.clone();
-        let (actions, events, worker) = plakous_hosted::runtime::spawn_host_worker(config).unwrap();
+        let (actions, events, worker) = crate::hosted::runtime::spawn_host_worker(config).unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         // The first event `hit` matches; an offer before it fails `strict`.
         let next = |what: &str, strict: bool, hit: &dyn Fn(&HostEvent) -> bool| loop {

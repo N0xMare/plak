@@ -1,9 +1,9 @@
 use std::path::{Path, PathBuf};
 
-use plakous_hosted::sessions::projector::{
+use crate::hosted::sessions::projector::{
     CallView, Counters, OpenTurn, ProcessTrack, SessionViewState, SubmissionKind,
 };
-use plakous_hosted::sessions::{
+use crate::hosted::sessions::{
     NoticeScope, ProductCompactReason, SessionRecord, SessionWorkflowKind,
 };
 use tempfile::tempdir;
@@ -92,7 +92,7 @@ fn queue_command_join_does_not_decode_transcript_rows() {
 
 #[test]
 fn runner_probe_reads_stop_and_placement_without_decoding_history() {
-    use plakous_hosted::sessions::projector::{RootInterruptCause, RootStopAnchor};
+    use crate::hosted::sessions::projector::{RootInterruptCause, RootStopAnchor};
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 
     let root = tempdir().unwrap();
@@ -116,7 +116,7 @@ fn runner_probe_reads_stop_and_placement_without_decoding_history() {
     store
         .write_root_loss_at_cursor(
             &id,
-            &plakous_hosted::sessions::projector::RootLossIntent::Interrupt(RootInterrupt {
+            &crate::hosted::sessions::projector::RootLossIntent::Interrupt(RootInterrupt {
                 anchor: RootStopAnchor::Turn {
                     turn_id: "turn-1".to_owned(),
                 },
@@ -390,11 +390,11 @@ fn historical_clear_and_submissions_are_consumed_without_withdrawal_after_retent
         assert_eq!(intents.submission_anchors[&submission.command_id], 0);
         assert_eq!(intents.workflow_anchors[&request.operation_id], 0);
         assert_eq!(
-            plakous_hosted::sessions::projector::pending_command_ids(&views, &intents),
+            crate::hosted::sessions::projector::pending_command_ids(&views, &intents),
             [] as [String; 0]
         );
         assert_eq!(
-            plakous_hosted::sessions::projector::pending_workflow_operation_ids(&views, &intents),
+            crate::hosted::sessions::projector::pending_workflow_operation_ids(&views, &intents),
             [] as [String; 0]
         );
         assert_eq!(
@@ -407,7 +407,7 @@ fn historical_clear_and_submissions_are_consumed_without_withdrawal_after_retent
         );
         assert!(store.load(&request.successor_product_id()).is_ok());
         assert!(store.load(&id).unwrap().queue_commands.is_consumed(
-            &plakous_hosted::sessions::QueueItem {
+            &crate::hosted::sessions::QueueItem {
                 id: submission.queue_item_id.clone(),
                 revision: 1,
                 text: "old item".into(),
@@ -425,7 +425,7 @@ fn historical_clear_and_submissions_are_consumed_without_withdrawal_after_retent
     let intents = store.load_intents(&id).unwrap();
     assert_eq!(intents.workflow_anchors[&newer.operation_id], 10);
     assert_eq!(
-        plakous_hosted::sessions::projector::pending_workflow_operation_ids(
+        crate::hosted::sessions::projector::pending_workflow_operation_ids(
             &store.load_views(&id).unwrap().unwrap(),
             &intents,
         ),
@@ -639,8 +639,8 @@ fn clear_creation_join_is_atomic_rebuildable_and_survives_same_cursor_writers() 
 
 #[test]
 fn fork_successor_publication_is_atomic_idempotent_and_copies_only_prefix_notices() {
+    use crate::hosted::sessions::projector::Successor;
     use plakous::sessions::feed::{FeedBranchTransition, FeedLocator};
-    use plakous_hosted::sessions::projector::Successor;
 
     let root = tempdir().unwrap();
     let (mut store, id) = store_with_session(root.path());
@@ -764,8 +764,8 @@ fn fork_successor_publication_is_atomic_idempotent_and_copies_only_prefix_notice
 
 #[test]
 fn successor_publication_skips_an_existing_target_cursor_even_at_zero() {
+    use crate::hosted::sessions::projector::Successor;
     use plakous::sessions::feed::{FeedBranchTransition, FeedLocator};
-    use plakous_hosted::sessions::projector::Successor;
     let root = tempdir().unwrap();
     let (mut store, id) = store_with_session(root.path());
     let source = SessionLocator::new(
@@ -830,7 +830,7 @@ fn writes(from: &SessionViews, to: &SessionViews) -> ViewWrites {
 
 #[test]
 fn long_session_projection_write_measurement() {
-    use plakous_hosted::sessions::projector::CallView;
+    use crate::hosted::sessions::projector::CallView;
     let root = tempdir().unwrap();
     let (mut store, session) = store_with_session(root.path());
     let mut views = views_at(1, &[]);
@@ -1493,14 +1493,10 @@ fn a_projection_commits_by_cursor_cas_and_a_stale_applier_changes_nothing() {
 #[test]
 fn only_the_projector_commit_writes_view_tables() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let roots = [
-        manifest.join("src"),
-        manifest.join("../../crates/hosting/hosted/src"),
-    ];
     let own = manifest.join("src/store/views.rs");
     let own_tests = manifest.join("src/store/views/tests.rs");
     let mut offenders = Vec::new();
-    let mut stack: Vec<PathBuf> = roots.to_vec();
+    let mut stack = vec![manifest.join("src")];
     while let Some(path) = stack.pop() {
         if path.is_dir() {
             for entry in std::fs::read_dir(&path).unwrap() {
@@ -1540,7 +1536,7 @@ fn only_the_projector_commit_writes_view_tables() {
 /// each after the host intents already there.
 #[test]
 fn root_loss_intents_are_written_at_the_applied_cursor_in_order() {
-    use plakous_hosted::sessions::projector::{
+    use crate::hosted::sessions::projector::{
         RootContinuation, RootContinuationCause, RootContinuationDecision, RootInterrupt,
         RootInterruptCause, RootLossIntent, RootStopAnchor,
     };
@@ -1596,7 +1592,7 @@ fn root_loss_intents_are_written_at_the_applied_cursor_in_order() {
 /// trip, and a malformed row refuses the load.
 #[test]
 fn root_interrupt_and_continuation_intents_round_trip_and_refuse_malformed_rows() {
-    use plakous_hosted::sessions::projector::{
+    use crate::hosted::sessions::projector::{
         RootContinuation, RootContinuationCause, RootContinuationDecision, RootInterrupt,
         RootInterruptCause, RootStopAnchor,
     };
@@ -1640,7 +1636,7 @@ fn root_interrupt_and_continuation_intents_round_trip_and_refuse_malformed_rows(
     // Readers ignore them until their step: the record loads unchanged.
     assert_eq!(
         store.load(&session).unwrap().queue_drain_state,
-        plakous_hosted::sessions::QueueDrainState::LiveAutoDrain
+        crate::hosted::sessions::QueueDrainState::LiveAutoDrain
     );
 
     let mut incoherent = continuation.clone();
@@ -1709,11 +1705,11 @@ fn host_intent_kinds(store: &ProductStore, session: &str) -> Vec<String> {
 /// load.
 #[test]
 fn a_switch_request_round_trips_and_a_corrupt_selection_refuses_the_load() {
-    use plakous_hosted::sessions::{RebindSelection, RootProfile, SwitchSelection};
+    use crate::hosted::sessions::{RebindSelection, RootProfile, SwitchSelection};
     let root = tempdir().unwrap();
     let (mut store, session) = store_with_session(root.path());
-    let snapshot = plakous_hosted::orchestration::OrchestrationSnapshot::freeze(
-        plakous_hosted::orchestration::RosterInput::unpinned("gpt-5.6-sol"),
+    let snapshot = crate::hosted::orchestration::OrchestrationSnapshot::freeze(
+        crate::hosted::orchestration::RosterInput::unpinned("gpt-5.6-sol"),
     );
     let request = WorkflowRequest {
         operation_id: "plak:switch:one".to_owned(),

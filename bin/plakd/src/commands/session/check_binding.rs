@@ -2,8 +2,8 @@
 
 use crate::command::BindingScope;
 use crate::home::paths::PlakPaths;
+use crate::hosted::error::{CliFailure, CliResult, ProcessOutcome};
 use plakous::sessions::SessionLocator;
-use plakous_hosted::error::{CliFailure, CliResult, ProcessOutcome};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::Path;
@@ -144,7 +144,7 @@ fn inspect_runtime(
                 error.binding_change().map(ToString::to_string),
                 Some(error.to_string()),
             ),
-            Some(Ok(frozen)) => match plakous_hosted::agent::check_frozen_binding(&frozen) {
+            Some(Ok(frozen)) => match crate::hosted::agent::check_frozen_binding(&frozen) {
                 Ok(change) => (
                     qualified_change(change, child).map(|change| change.to_string()),
                     None,

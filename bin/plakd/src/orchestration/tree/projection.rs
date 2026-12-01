@@ -75,7 +75,7 @@ pub struct OccupancyProbe {
 impl OccupancyProbe {
     /// Probes every listed copy with the mutex released.
     pub async fn run(self, vcs: &dyn VcsOps) -> Occupancy {
-        let mut parents = plakous_workspace::occupancy_vcs::ParentBehindCache::new();
+        let mut parents = crate::workspace::occupancy_vcs::ParentBehindCache::new();
         let mut occupancy = BTreeMap::new();
         for (agent_id, path, parent_path, base) in self.rows {
             let dirty = vcs.dirty(&path).await;
@@ -359,7 +359,7 @@ impl ProductAgentTree {
                     // has not claimed the child yet is pending, and says
                     // nothing about closing it. close_agent is the remedy
                     // only when no recovery will run.
-                    let runtime = crate::hub::lookup(&self.tree_id);
+                    let runtime = crate::orchestration::hub::lookup(&self.tree_id);
                     let recovering = runtime
                         .as_ref()
                         .is_some_and(|runtime| runtime.is_recovering(&node.agent_id));

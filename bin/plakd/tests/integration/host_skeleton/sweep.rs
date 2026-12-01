@@ -219,12 +219,12 @@ pub(crate) fn recover(
     answer: &str,
     unknown_jobs: &[u32],
 ) -> BTreeSet<String> {
-    use plakous_hosted::runtime::RootStanding;
+    use plakd::test_hooks::contracts::hosted::runtime::RootStanding;
     let store = plakd::store::session_records::SqliteSessionStore::new(
         plakd::home::paths::PlakPaths::explicit(fixture.home()),
     );
     let owes = matches!(
-        plakous_hosted::runtime::root_standing(&store, session).unwrap(),
+        plakd::test_hooks::contracts::hosted::runtime::root_standing(&store, session).unwrap(),
         RootStanding::Continuing { handoff: true, .. }
             | RootStanding::Continuing { held: false, .. }
     );
@@ -244,7 +244,7 @@ pub(crate) fn recover(
 
 pub(super) fn record_stop(fixture: &Fixture, session: &str) {
     use plakd::store::session_records::SessionRecordStore as _;
-    use plakous_hosted::sessions::projector::{RootInterrupt, RootLossIntent, RootStopAnchor};
+    use plakd::store::sessions::projector::{RootInterrupt, RootLossIntent, RootStopAnchor};
     let store = plakd::store::session_records::SqliteSessionStore::new(
         plakd::home::paths::PlakPaths::explicit(fixture.home()),
     );

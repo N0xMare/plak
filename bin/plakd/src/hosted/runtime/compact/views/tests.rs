@@ -4,10 +4,10 @@ use super::{
     COMPACT_SHRINK_REFUSAL_DIAGNOSTIC, COMPACT_SHRINK_REFUSAL_NOTE, apply_compact_views,
     compact_operator_detail, manual_compact_operator_text,
 };
-use crate::runtime::COMPACT_FAILED_DETAIL;
-use crate::runtime::compact::{compact_answer_is_unadmitted, compact_error_is_unadmitted};
-use crate::runtime::test_support::{fresh_injected_attached_host, memory_attached_stub};
-use crate::sessions;
+use crate::hosted::runtime::COMPACT_FAILED_DETAIL;
+use crate::hosted::runtime::compact::{compact_answer_is_unadmitted, compact_error_is_unadmitted};
+use crate::hosted::runtime::test_support::{fresh_injected_attached_host, memory_attached_stub};
+use crate::hosted::sessions;
 use plakous::sessions::{AgentSessionsErrorKind, CompactSessionOutcome, SessionOperationId};
 
 #[test]

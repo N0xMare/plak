@@ -4,16 +4,16 @@
 //! Durable tree identity across rebinds, the roster/orchestration apply flows,
 //! successor-epoch install, and the CLI-facing pause/resume/interrupt marks:
 //! everything the hub does that needs a `PlakPaths`, a `ProductConfig`, a
-//! `ProductStore`, or a product session record. `plakous-recursive-subagents`
+//! `ProductStore`, or a product session record. product orchestration
 //! keeps the hub itself — the working copy, the lease, the driver — and knows
 //! none of this.
 
 use std::sync::Arc;
 
+use crate::hosted::agent_tree::{EpochRebindRefusal, ProductAgentTree};
+use crate::hosted::topology_runtime::lookup;
+use crate::orchestration::store::{SqliteTreeStore, TreeInspection};
 use crate::telemetry_sink::TelemetryWriter;
-use plakous_hosted::agent_tree::{EpochRebindRefusal, ProductAgentTree};
-use plakous_hosted::topology_runtime::lookup;
-use plakous_recursive_subagents_store::{SqliteTreeStore, TreeInspection};
 
 /// Inspects the persisted topology tree of this product session and its
 /// bounded rebind lineage. Unlike runtime resolution, every store/read error
@@ -21,18 +21,18 @@ use plakous_recursive_subagents_store::{SqliteTreeStore, TreeInspection};
 pub(crate) fn inspect_session_tree(
     paths: &crate::home::paths::PlakPaths,
     session: &crate::store::sessions::SessionRecord,
-) -> plakous_hosted::CliResult<(String, TreeInspection)> {
+) -> crate::hosted::CliResult<(String, TreeInspection)> {
     let mut candidate = session.id.clone();
     let mut next_source = session.inherited_tree_source().map(str::to_owned);
     let mut seen = std::collections::BTreeSet::new();
     for _ in 0..64 {
         if !seen.insert(candidate.clone()) {
-            return Err(plakous_hosted::CliFailure::new(
+            return Err(crate::hosted::CliFailure::new(
                 "topology session lineage contains a cycle",
             ));
         }
         let observed = SqliteTreeStore::inspect(&paths.subagents_database(), &candidate)
-            .map_err(|error| plakous_hosted::CliFailure::new(error.message()))?;
+            .map_err(|error| crate::hosted::CliFailure::new(error.message()))?;
         match observed {
             TreeInspection::Tree(_) | TreeInspection::StoreAbsent => {
                 return Ok((candidate, observed));
@@ -44,14 +44,14 @@ pub(crate) fn inspect_session_tree(
         };
         let source = crate::store::ProductStore::inspect_session_read_only(paths, &source_id)
             .map_err(|error| {
-                plakous_hosted::CliFailure::new(format!(
+                crate::hosted::CliFailure::new(format!(
                     "could not inspect topology lineage: {error}"
                 ))
             })?;
         next_source = source.inherited_tree_source().map(str::to_owned);
         candidate = source.id;
     }
-    Err(plakous_hosted::CliFailure::new(
+    Err(crate::hosted::CliFailure::new(
         "topology session lineage exceeds its inspection bound",
     ))
 }
@@ -60,18 +60,18 @@ pub(crate) fn inspect_session_tree(
 /// `source_product_session_id`
 /// until a hub or store tree exists, then that genesis id.
 pub fn durable_topology_tree_id(
-    roots: &plakous_hosted::agent::ProductStateRoots,
+    roots: &crate::hosted::agent::ProductStateRoots,
     session: &crate::store::sessions::SessionRecord,
 ) -> String {
-    plakous_hosted::runtime::durable_topology_tree_id(
-        &plakous_hosted::runtime::HostRows::new(roots, roots.session_records().as_ref()),
+    crate::hosted::runtime::durable_topology_tree_id(
+        &crate::hosted::runtime::HostRows::new(roots, roots.session_records().as_ref()),
         session,
     )
 }
 
 /// Tree-only queries for headless flows. Session ancestry uses the record
 /// service supplied to the state roots, never a database reopened from paths.
-impl plakous_hosted::runtime::TreeRows for crate::home::paths::PlakPaths {
+impl crate::hosted::runtime::TreeRows for crate::home::paths::PlakPaths {
     fn tree(&self, tree_id: &str) -> Result<Option<ProductAgentTree>, String> {
         crate::store::tree::load_tree(self, tree_id)
     }
@@ -83,14 +83,14 @@ impl plakous_hosted::runtime::TreeRows for crate::home::paths::PlakPaths {
     fn save_tree(
         &self,
         tree: &mut ProductAgentTree,
-    ) -> Result<(), plakous_hosted::runtime::TreeWriteError> {
+    ) -> Result<(), crate::hosted::runtime::TreeWriteError> {
         crate::store::tree::save_tree(self, tree)
     }
 }
 
 #[cfg(test)]
 pub(crate) fn epoch_blocks_rebind(paths: &crate::home::paths::PlakPaths, tree_id: &str) -> bool {
-    plakous_hosted::runtime::epoch_rebind_refusal(paths, tree_id).is_some()
+    crate::hosted::runtime::epoch_rebind_refusal(paths, tree_id).is_some()
 }
 
 pub(crate) async fn install_successor_epoch(
@@ -108,7 +108,7 @@ pub(crate) async fn install_successor_epoch(
         tuple_id,
         effort.map(str::to_owned),
     );
-    plakous_hosted::runtime::install_successor_epoch(paths, snapshot, tree_id, &|observation| {
+    crate::hosted::runtime::install_successor_epoch(paths, snapshot, tree_id, &|observation| {
         crate::telemetry_sink::try_emit_product(product_telemetry, observation);
     })
     .await

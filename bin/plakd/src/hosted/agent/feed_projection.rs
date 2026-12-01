@@ -4,10 +4,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use plakous::sessions::feed::FeedTerminalOrigin;
 
-use crate::agent_tree::{TopologyError, TreeFeed, TreeProjection, TreeProjectorError};
-use crate::agent_tree_protocol::TopologyErrorCode;
-use crate::agent_tree_tools::TreeDriver;
-use crate::topology_runtime::ProductTopologyRuntime;
+use crate::hosted::agent_tree::{TopologyError, TreeFeed, TreeProjection, TreeProjectorError};
+use crate::hosted::agent_tree_protocol::TopologyErrorCode;
+use crate::hosted::agent_tree_tools::TreeDriver;
+use crate::hosted::topology_runtime::ProductTopologyRuntime;
 
 /// Applies `feed`, and once more from the session's first retained record
 /// when the tree needs a refold or the feed has a gap. The feed is shared

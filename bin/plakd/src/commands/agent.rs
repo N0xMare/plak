@@ -10,10 +10,10 @@ use super::host_config::build_host_config;
 use super::session::{
     load_admitted_product_session, resolve_api_composition, seed_new_session_binding,
 };
+use crate::hosted::error::{CliFailure, CliFailureKind, CliResult, ProcessOutcome};
+use crate::hosted::runtime as product_host;
 use crate::product_config;
 use crate::store::sessions as product_sessions;
-use plakous_hosted::error::{CliFailure, CliFailureKind, CliResult, ProcessOutcome};
-use plakous_hosted::runtime as product_host;
 
 /// Runs one `plakd agent` invocation over the exact or newly seeded session.
 ///
@@ -30,9 +30,9 @@ use plakous_hosted::runtime as product_host;
 pub(crate) fn run_agent(
     services: &crate::shell::services::Services,
     session_id: Option<String>,
-    account: Option<plakous_hosted::account::AccountRef>,
+    account: Option<crate::hosted::account::AccountRef>,
     provider: Option<NativeProvider>,
-    platform: Option<plakous_hosted::binding::PlatformProvider>,
+    platform: Option<crate::hosted::binding::PlatformProvider>,
     wire: Option<product_config::ProductWireBinding>,
     model: Option<String>,
     effort: Option<ReasoningEffort>,
@@ -129,9 +129,9 @@ fn report_pre_dispatch_rejection(stdout: &mut dyn io::Write, failure: CliFailure
 pub(crate) fn new_agent_record(
     cfg: &product_config::ProductConfig,
     cwd: std::path::PathBuf,
-    account: Option<plakous_hosted::account::AccountRef>,
+    account: Option<crate::hosted::account::AccountRef>,
     provider: Option<NativeProvider>,
-    platform: Option<plakous_hosted::binding::PlatformProvider>,
+    platform: Option<crate::hosted::binding::PlatformProvider>,
     wire: Option<product_config::ProductWireBinding>,
     model: Option<String>,
     effort: Option<ReasoningEffort>,
@@ -149,7 +149,7 @@ pub(crate) fn new_agent_record(
         record.account = Some(account.to_string());
     } else if provider.is_some() || platform.is_some() || wire.is_some() {
         return Err(
-            plakous_hosted::capabilities::AccountAdmissionError::AccountTargetMismatch {
+            crate::hosted::capabilities::AccountAdmissionError::AccountTargetMismatch {
                 account: "<unbound>".into(),
             }
             .into(),
@@ -205,11 +205,11 @@ pub(crate) fn new_agent_record(
         record.effort = None;
     }
     if let (Some(account), Some(model)) = (record.account.as_deref(), record.model.as_deref()) {
-        plakous_hosted::capabilities::require(account)?;
+        crate::hosted::capabilities::require(account)?;
         super::support::admit_account_model(account, model)
             .map_err(|refusal| CliFailure::classified(CliFailureKind::Usage, refusal))?;
     }
-    plakous_hosted::binding::RootTemplateFact::root_tool_selection(
+    crate::hosted::binding::RootTemplateFact::root_tool_selection(
         cfg.root_template_fact().as_ref(),
         record.account.as_deref(),
         record.model.as_deref(),
@@ -238,14 +238,14 @@ pub(crate) enum AgentSession {
 fn fill_agent_accounts(
     cfg: &product_config::ProductConfig,
     catalog: impl FnOnce() -> Result<Vec<crate::account_choice::ReadyAccount>, String>,
-    account: Option<plakous_hosted::account::AccountRef>,
+    account: Option<crate::hosted::account::AccountRef>,
     provider: Option<NativeProvider>,
-    platform: Option<plakous_hosted::binding::PlatformProvider>,
+    platform: Option<crate::hosted::binding::PlatformProvider>,
     wire: Option<product_config::ProductWireBinding>,
     explicit: &[plakous_host_protocol::wire::AccountChoice],
 ) -> CliResult<(
-    Option<plakous_hosted::account::AccountRef>,
-    Option<plakous_hosted::binding::PlatformProvider>,
+    Option<crate::hosted::account::AccountRef>,
+    Option<crate::hosted::binding::PlatformProvider>,
     Option<product_config::ProductWireBinding>,
     std::collections::BTreeMap<String, String>,
 )> {
@@ -271,17 +271,17 @@ fn fill_agent_accounts(
     let account = filled
         .root_account
         .as_deref()
-        .map(str::parse::<plakous_hosted::account::AccountRef>)
+        .map(str::parse::<crate::hosted::account::AccountRef>)
         .transpose()?;
     let platform = platform.or_else(|| {
         account.as_ref().and_then(|account| {
-            plakous_hosted::binding::PlatformProvider::for_account(account.as_str())
+            crate::hosted::binding::PlatformProvider::for_account(account.as_str())
         })
     });
     let wire = wire.or_else(|| {
         account
             .as_ref()
-            .filter(|account| account.vertical() == plakous_hosted::account::Vertical::OpenRouter)
+            .filter(|account| account.vertical() == crate::hosted::account::Vertical::OpenRouter)
             .map(|_| product_config::ProductWireBinding::resolve(cfg.default_protocol()))
     });
     Ok((account, platform, wire, filled.choices))
@@ -292,9 +292,9 @@ pub(crate) fn run_agent_after_admission(
     services: &crate::shell::services::Services,
     context: Option<&crate::home::paths::PlakPaths>,
     session: AgentSession,
-    account: Option<plakous_hosted::account::AccountRef>,
+    account: Option<crate::hosted::account::AccountRef>,
     provider: Option<NativeProvider>,
-    platform: Option<plakous_hosted::binding::PlatformProvider>,
+    platform: Option<crate::hosted::binding::PlatformProvider>,
     wire: Option<product_config::ProductWireBinding>,
     model: Option<String>,
     effort: Option<ReasoningEffort>,
@@ -303,7 +303,7 @@ pub(crate) fn run_agent_after_admission(
     accounts: Vec<plakous_host_protocol::wire::AccountChoice>,
 ) -> CliResult<product_host::HostConfig<crate::surface_protocol::PlakExtension>> {
     if let Some(provider) = provider {
-        plakous_hosted::capabilities::require_native(provider)?;
+        crate::hosted::capabilities::require_native(provider)?;
     }
     // The session's product context: the CLI's launch directory unless the
     // caller names another workspace's.
@@ -381,8 +381,8 @@ pub(crate) fn run_agent_after_admission(
             "plakd agent requires --model or a configured [root] agent template model",
         )
     })?;
-    let selected: plakous_hosted::account::AccountRef = account.parse()?;
-    let is_openrouter = selected.vertical() == plakous_hosted::account::Vertical::OpenRouter;
+    let selected: crate::hosted::account::AccountRef = account.parse()?;
+    let is_openrouter = selected.vertical() == crate::hosted::account::Vertical::OpenRouter;
     let (resolved_effort, resolved_explicit) = if is_openrouter {
         if effort_explicit {
             (
@@ -401,7 +401,7 @@ pub(crate) fn run_agent_after_admission(
         product_host::effort_from_config(record.effort.as_deref())
     };
     if !is_openrouter
-        && selected.vertical() != plakous_hosted::account::Vertical::OpenAiCompat
+        && selected.vertical() != crate::hosted::account::Vertical::OpenAiCompat
         && !resolved_explicit
     {
         return Err(CliFailure::classified(
@@ -440,7 +440,7 @@ pub(crate) fn run_agent_after_admission(
 #[allow(clippy::unwrap_used, reason = "unit tests")]
 mod tests {
     use super::report_pre_dispatch_rejection;
-    use plakous_hosted::error::{CliFailure, CliFailureKind};
+    use crate::hosted::error::{CliFailure, CliFailureKind};
 
     /// A rejection before the host opens terminates the stream properly.
     ///

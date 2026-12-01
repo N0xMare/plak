@@ -3,7 +3,7 @@
 //! The client never opens an Agent or store. This module snapshots `ProductAgentTree`
 //! in deterministic preorder. Missing hub fails closed.
 
-use crate::surface_protocol::{ContentEvent, UserAction};
+use crate::hosted::surface_protocol::{ContentEvent, UserAction};
 use plakous::sessions::{
     SESSION_HISTORY_VISIBILITY_REVISION, SessionHistoryDirection, SessionHistoryPageRequest,
     SessionHistoryVisibility, SessionLocator,
@@ -14,11 +14,11 @@ use plakous_host_protocol::views::transcript::{
 use plakous_host_protocol::views::{PresentationSnapshot, TreeView};
 use std::fmt::Write as _;
 
-use crate::agent_tree::ProductAgentTree;
-use crate::agent_tree_protocol::AttemptScopedRequest;
-use crate::sessions::SessionRecord;
-use crate::sessions::{NoticeScope, TranscriptRow};
-use crate::topology_runtime::ProductTopologyRuntime;
+use crate::hosted::agent_tree::ProductAgentTree;
+use crate::hosted::agent_tree_protocol::AttemptScopedRequest;
+use crate::hosted::sessions::SessionRecord;
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
+use crate::hosted::topology_runtime::ProductTopologyRuntime;
 
 const HISTORY_PAGE_MAX_ITEMS: u32 = 32;
 const HISTORY_PAGE_MAX_BYTES: u32 = 4096;
@@ -33,18 +33,21 @@ pub(crate) fn emit_navigator_unavailable<P: plakous_host_protocol::ProtocolExten
     });
 }
 
-fn tree_id_for_session(rows: &dyn crate::runtime::TopologyRows, session: &SessionRecord) -> String {
-    crate::runtime::durable_topology_tree_id(rows, session)
+fn tree_id_for_session(
+    rows: &dyn crate::hosted::runtime::TopologyRows,
+    session: &SessionRecord,
+) -> String {
+    crate::hosted::runtime::durable_topology_tree_id(rows, session)
 }
 
 /// Dispatch one navigator intent against the process hub. Never `load_tree`.
 pub(crate) async fn dispatch_topology_navigator_action<
     P: plakous_host_protocol::ProtocolExtension,
 >(
-    rows: &dyn crate::runtime::TopologyRows,
+    rows: &dyn crate::hosted::runtime::TopologyRows,
     session: &SessionRecord,
-    events: &crate::runtime::Sender<P>,
-    jobs: &crate::jobs::JobRegistry,
+    events: &crate::hosted::runtime::Sender<P>,
+    jobs: &crate::hosted::jobs::JobRegistry,
     action: &UserAction<P>,
 ) {
     let send = |event| {
@@ -56,7 +59,7 @@ pub(crate) async fn dispatch_topology_navigator_action<
         let _ = answers.send(event);
     };
     let tree_id = tree_id_for_session(rows, session);
-    let Some(runtime) = crate::topology_runtime::lookup(&tree_id) else {
+    let Some(runtime) = crate::hosted::topology_runtime::lookup(&tree_id) else {
         match action {
             UserAction::OpenAgentTranscript { agent_id } => {
                 events.replace_transcript(PresentationSnapshot {
@@ -181,7 +184,7 @@ pub(crate) async fn background_node(
 /// its account's, as the session last read them.
 pub(crate) fn node_usage<P: plakous_host_protocol::ProtocolExtension>(
     runtime: &ProductTopologyRuntime,
-    events: &crate::runtime::Sender<P>,
+    events: &crate::hosted::runtime::Sender<P>,
     agent_id: &str,
 ) -> Result<plakous_host_protocol::views::presentation::UsageLimitsView, String> {
     let locator = runtime
@@ -199,7 +202,7 @@ pub(crate) fn node_usage<P: plakous_host_protocol::ProtocolExtension>(
             stale_age_seconds: None,
         }
     });
-    usage.session = crate::node_usage::ledger(locator.session_id());
+    usage.session = crate::hosted::node_usage::ledger(locator.session_id());
     Ok(usage)
 }
 
@@ -213,7 +216,7 @@ pub(crate) fn node_usage<P: plakous_host_protocol::ProtocolExtension>(
 pub(crate) fn spawn_operator_mail<P: plakous_host_protocol::ProtocolExtension>(
     runtime: &std::sync::Arc<ProductTopologyRuntime>,
     tree_id: &str,
-    events: &crate::runtime::Sender<P>,
+    events: &crate::hosted::runtime::Sender<P>,
     agent_id: &str,
     message: &str,
     urgent: bool,
@@ -226,16 +229,16 @@ pub(crate) fn spawn_operator_mail<P: plakous_host_protocol::ProtocolExtension>(
         )));
         return;
     }
-    let request = crate::agent_tree_protocol::SendAgentMessageRequest {
+    let request = crate::hosted::agent_tree_protocol::SendAgentMessageRequest {
         acknowledge_recovery: None,
         refresh: None,
         agent_id: agent_id.to_owned(),
         message: message.to_owned(),
         purpose: None,
         priority: Some(if urgent {
-            crate::agent_tree_protocol::MessagePriority::Urgent
+            crate::hosted::agent_tree_protocol::MessagePriority::Urgent
         } else {
-            crate::agent_tree_protocol::MessagePriority::Deferred
+            crate::hosted::agent_tree_protocol::MessagePriority::Deferred
         }),
         in_reply_to: None,
         output_schema_json: None,
@@ -276,7 +279,7 @@ pub(crate) fn spawn_operator_mail<P: plakous_host_protocol::ProtocolExtension>(
         }
         let _ = events.send(ContentEvent::DraftAccepted(accepted));
         // The recorded send replays and delivers.
-        let sent = crate::agent::invoke_topology_tool_on_hub(
+        let sent = crate::hosted::agent::invoke_topology_tool_on_hub(
             &tree_id,
             None,
             "send_agent_message",
@@ -307,7 +310,7 @@ pub(crate) fn spawn_operator_mail<P: plakous_host_protocol::ProtocolExtension>(
 fn spawn_loss_resume<P: plakous_host_protocol::ProtocolExtension>(
     runtime: &std::sync::Arc<ProductTopologyRuntime>,
     session: &SessionRecord,
-    events: &crate::runtime::Sender<P>,
+    events: &crate::hosted::runtime::Sender<P>,
     agent_id: Option<String>,
     send: impl Fn(ContentEvent<P>) + Copy,
 ) {
@@ -325,7 +328,7 @@ fn spawn_loss_resume<P: plakous_host_protocol::ProtocolExtension>(
         let send = |event| {
             let _ = task_events.send(event);
         };
-        let row = match crate::agent::children::operator_resume_after_loss(
+        let row = match crate::hosted::agent::children::operator_resume_after_loss(
             &task_runtime,
             agent_id.as_deref(),
         )
@@ -348,9 +351,9 @@ fn spawn_loss_resume<P: plakous_host_protocol::ProtocolExtension>(
 /// One note for a Resume: what started, what was not held, what waits.
 fn loss_resume_note(
     requested: Option<&str>,
-    resumed: &[(String, crate::agent::children::LossResume)],
+    resumed: &[(String, crate::hosted::agent::children::LossResume)],
 ) -> TranscriptRow {
-    use crate::agent::children::LossResume;
+    use crate::hosted::agent::children::LossResume;
     if resumed.is_empty() {
         return TranscriptRow::info(NoticeScope::Tree, "no agent is held after a lost host");
     }
@@ -396,7 +399,7 @@ fn loss_resume_note(
 fn spawn_operator_child_recover<P: plakous_host_protocol::ProtocolExtension>(
     runtime: &std::sync::Arc<ProductTopologyRuntime>,
     session: &SessionRecord,
-    events: &crate::runtime::Sender<P>,
+    events: &crate::hosted::runtime::Sender<P>,
     revision: u64,
     agent_id: String,
     expected_attempt_id: String,
@@ -416,7 +419,7 @@ fn spawn_operator_child_recover<P: plakous_host_protocol::ProtocolExtension>(
         let send = |event| {
             let _ = task_events.send(event);
         };
-        match crate::agent::operator_child_recover(
+        match crate::hosted::agent::operator_child_recover(
             &task_runtime,
             revision,
             &agent_id,
@@ -483,7 +486,7 @@ pub(crate) fn apply_session_root_binding(snapshot: &mut TreeView, session: &Sess
 /// the two readers, and each chooses its own spelling from these enums.
 #[must_use]
 pub fn project_snapshot(tree: &ProductAgentTree) -> TreeView {
-    crate::agent_tree::view::project_tree_view(tree)
+    crate::hosted::agent_tree::view::project_tree_view(tree)
 }
 
 const HUB_POISONED: &str = "agent tree navigator unavailable: hub lock is poisoned";
@@ -590,7 +593,7 @@ pub(crate) fn mail_row(text: &str) -> Option<String> {
         .or_else(|| object.get("body"))
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default();
-    if let Some(body) = crate::runtime::bounded_notice_text(body, 2048) {
+    if let Some(body) = crate::hosted::runtime::bounded_notice_text(body, 2048) {
         let _ = write!(row, " · {body}");
     }
     Some(row)
@@ -609,8 +612,12 @@ pub(crate) fn mail_row(text: &str) -> Option<String> {
 /// transcript renders it as its own row). Returns `None` for text that
 /// carries no batch.
 pub(crate) fn split_child_mail(text: &str) -> Option<(String, Vec<String>)> {
-    let text = crate::agent_tree::split_loss_notice(text).map_or(text, |(before, _)| before);
-    let frame = format!("\n\n{}", crate::runtime::result_mail::CHILD_MAIL_FRAME);
+    let text =
+        crate::hosted::agent_tree::split_loss_notice(text).map_or(text, |(before, _)| before);
+    let frame = format!(
+        "\n\n{}",
+        crate::hosted::runtime::result_mail::CHILD_MAIL_FRAME
+    );
     text.rmatch_indices(&frame).find_map(|(start, _)| {
         let rows = child_mail_rows(&text[start + frame.len()..])?;
         Some((text[..start].to_owned(), rows))
@@ -627,7 +634,8 @@ fn child_mail_rows(mut rest: &str) -> Option<Vec<String>> {
         // Bodies are escaped, so the first closing tag ends this block.
         let (body, after) = block.split_once("\n</child_message>")?;
         let mut row = format!("{purpose} · {}", short_agent(&unescape_mail(from)));
-        if let Some(body) = crate::runtime::bounded_notice_text(&unescape_mail(body), 2048) {
+        if let Some(body) = crate::hosted::runtime::bounded_notice_text(&unescape_mail(body), 2048)
+        {
             let _ = write!(row, " · {body}");
         }
         rows.push(row);
@@ -688,7 +696,7 @@ pub(crate) fn operator_interrupt(
     tree: &mut ProductAgentTree,
     agent_id: &str,
     operation_id: &str,
-) -> Result<crate::agent_tree_protocol::NodeStatus, String> {
+) -> Result<crate::hosted::agent_tree_protocol::NodeStatus, String> {
     let root = tree.root_agent_id.clone();
     tree.interrupt_agent_for(
         &root,
@@ -697,7 +705,7 @@ pub(crate) fn operator_interrupt(
             expected_attempt_id: None,
         },
         Some(operation_id),
-        Some(crate::agent_tree::InterruptCause::Operator),
+        Some(crate::hosted::agent_tree::InterruptCause::Operator),
     )
     .map_err(|error| error.message)
 }
@@ -770,7 +778,7 @@ async fn signal_retirement(runtime: &ProductTopologyRuntime, ids: &[String]) {
             .mutate(move |tree| {
                 for id in &detached {
                     if let Some(status) = tree.node(id).ok().and_then(|node| {
-                        crate::agent_tree::NodeDetach::from_node_status(node.status)
+                        crate::hosted::agent_tree::NodeDetach::from_node_status(node.status)
                     }) {
                         tree.try_emit_tree_node_detached(observer.as_ref(), id, status);
                     }

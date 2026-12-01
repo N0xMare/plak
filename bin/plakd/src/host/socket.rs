@@ -18,11 +18,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use plakous_host_protocol::wire::{HandshakeRefusal, LineReader, WireError};
-use plakous_hosted::error::{CliFailure, CliResult};
-use plakous_hosted::host_service::wire::{
+use crate::hosted::error::{CliFailure, CliResult};
+use crate::hosted::host_service::wire::{
     Face, HELLO_DEADLINE, SessionHost, handshake, lines, refuse,
 };
+use plakous_host_protocol::wire::{HandshakeRefusal, LineReader, WireError};
 use tokio::io::{AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::task::JoinSet;
@@ -412,7 +412,7 @@ async fn connection(
     let _ = first.send(hello);
     drop(first);
     let stop = Arc::clone(&stopped);
-    let principal = plakous_hosted::host_service::wire::HostPrincipal::Socket(uid);
+    let principal = crate::hosted::host_service::wire::HostPrincipal::Socket(uid);
     let welcome = host.welcome_for(&principal);
     let generation = welcome.host_generation;
     let admitted =

@@ -1,6 +1,6 @@
 //! The session tree's children, looked up on the process's topology hub.
 
-use crate::agent_tree_protocol::NodeStatus;
+use crate::hosted::agent_tree_protocol::NodeStatus;
 
 use super::{ChildNodes, NodeState};
 
@@ -12,13 +12,14 @@ pub(super) struct ChildCounts {
 }
 
 pub(super) fn try_child_work_counts(tree_id: &str) -> Option<ChildCounts> {
-    crate::topology_runtime::lookup(tree_id).map_or(Some(ChildCounts::default()), |runtime| {
-        runtime.try_read(|tree| count_children(tree, runtime.continues_after_loss()))
-    })
+    crate::hosted::topology_runtime::lookup(tree_id)
+        .map_or(Some(ChildCounts::default()), |runtime| {
+            runtime.try_read(|tree| count_children(tree, runtime.continues_after_loss()))
+        })
 }
 
 pub(super) fn lifecycle_children(tree_id: &str) -> Result<Vec<String>, ()> {
-    let Some(runtime) = crate::topology_runtime::lookup(tree_id) else {
+    let Some(runtime) = crate::hosted::topology_runtime::lookup(tree_id) else {
         return Ok(Vec::new());
     };
     runtime
@@ -41,8 +42,11 @@ pub(super) fn lifecycle_children(tree_id: &str) -> Result<Vec<String>, ()> {
         .map_err(|_| ())
 }
 
-fn count_children(tree: &crate::agent_tree::ProductAgentTree, continues: bool) -> ChildCounts {
-    use crate::agent_tree::{ContinuationCause, LossContinuationState};
+fn count_children(
+    tree: &crate::hosted::agent_tree::ProductAgentTree,
+    continues: bool,
+) -> ChildCounts {
+    use crate::hosted::agent_tree::{ContinuationCause, LossContinuationState};
     let mut counts = ChildCounts::default();
     for (id, node) in tree.nodes() {
         if *id == tree.root_agent_id {
@@ -101,10 +105,10 @@ impl ChildNodes for TreeNodes {
         &self,
         agent_id: &str,
     ) -> Option<plakous_host_protocol::views::SessionInfoView> {
-        let runtime = crate::topology_runtime::lookup(&self.tree_id)?;
+        let runtime = crate::hosted::topology_runtime::lookup(&self.tree_id)?;
         runtime
             .read(|tree| {
-                let node = crate::topology_navigator::project_snapshot(tree)
+                let node = crate::hosted::topology_navigator::project_snapshot(tree)
                     .nodes
                     .into_iter()
                     .find(|node| node.agent_id == agent_id)?;
@@ -122,7 +126,7 @@ impl ChildNodes for TreeNodes {
     }
 
     fn state(&self, agent_id: &str) -> NodeState {
-        let Some(runtime) = crate::topology_runtime::lookup(&self.tree_id) else {
+        let Some(runtime) = crate::hosted::topology_runtime::lookup(&self.tree_id) else {
             return NodeState::Unknown;
         };
         if runtime.is_closed() {
@@ -148,7 +152,7 @@ impl ChildNodes for TreeNodes {
     }
 
     fn interrupt(&self, agent_id: &str, done: super::ControlDone) {
-        let Some(runtime) = crate::topology_runtime::lookup(&self.tree_id) else {
+        let Some(runtime) = crate::hosted::topology_runtime::lookup(&self.tree_id) else {
             done(Err("no agent tree is attached".to_owned()));
             return;
         };
@@ -159,7 +163,7 @@ impl ChildNodes for TreeNodes {
         let agent = agent_id.to_owned();
         let done = Answer(Some(done));
         drop(executor.spawn(async move {
-            done.send(crate::topology_navigator::interrupt_child(&runtime, &agent).await);
+            done.send(crate::hosted::topology_navigator::interrupt_child(&runtime, &agent).await);
         }));
     }
 }

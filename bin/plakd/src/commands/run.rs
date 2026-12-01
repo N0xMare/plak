@@ -7,14 +7,14 @@ use super::support::{
     run_composition, warn_catalog_snapshot,
 };
 use crate::cli_output::{TerminalMode, safe_terminal_block};
+use crate::hosted::agent as product_agent;
+use crate::hosted::error::{CliFailure, CliFailureKind, CliResult, ProcessOutcome};
+use crate::hosted::runtime as product_host;
 use crate::product_config;
 use crate::store::sessions as product_sessions;
 use plakous::agent::ReasoningEffort;
 use plakous::application::ApplicationExecutor;
 use plakous::subscriptions::NativeSubscriptionError;
-use plakous_hosted::agent as product_agent;
-use plakous_hosted::error::{CliFailure, CliFailureKind, CliResult, ProcessOutcome};
-use plakous_hosted::runtime as product_host;
 use std::{io, sync::Arc};
 
 fn require_available_model(model: &crate::presentation::CliModelSummary) -> CliResult<()> {
@@ -44,7 +44,7 @@ fn run_effort(
             CliFailureKind::Usage,
             format!(
                 "model `{id}` is a reasoning model and needs an explicit effort: --effort <{}>",
-                plakous_hosted::effort::levels_pipe_list()
+                crate::hosted::effort::levels_pipe_list()
             ),
         )
     })?;
@@ -71,7 +71,7 @@ impl PlakousApplication {
     pub(crate) fn run(
         &mut self,
         config: &product_config::ProductConfig,
-        selection: &plakous_hosted::account::AccountRef,
+        selection: &crate::hosted::account::AccountRef,
         model: &str,
         effort: Option<ReasoningEffort>,
         composition: Option<product_config::ProductCompositionSelection>,
@@ -90,7 +90,7 @@ impl PlakousApplication {
         }
         let configured = config.default_binding();
         let composition = run_composition(composition, &configured, selection, model);
-        plakous_hosted::capabilities::require(account)?;
+        crate::hosted::capabilities::require(account)?;
         let paths = self.product_paths()?;
         let choices = crate::account_choice::fill_cli(
             config,
@@ -121,7 +121,7 @@ impl PlakousApplication {
             return self.run_hosted(
                 config,
                 session,
-                plakous_hosted::runtime::test_kit::registered_authority(provider),
+                crate::hosted::runtime::test_kit::registered_authority(provider),
                 prompt,
                 print_session_id,
                 stdout,
@@ -233,7 +233,7 @@ impl PlakousApplication {
     fn resolution_failure(
         &self,
         error: NativeSubscriptionError,
-        account: &plakous_hosted::account::AccountRef,
+        account: &crate::hosted::account::AccountRef,
     ) -> CliFailure {
         let usage_refusal = matches!(
             error,
@@ -253,7 +253,7 @@ impl PlakousApplication {
     pub(crate) fn run_api(
         &mut self,
         config: &product_config::ProductConfig,
-        account: plakous_hosted::account::AccountRef,
+        account: crate::hosted::account::AccountRef,
         model: &str,
         effort: Option<ReasoningEffort>,
         composition: product_config::ProductCompositionSelection,
@@ -285,13 +285,13 @@ impl PlakousApplication {
             .ensure_layout()
             .map_err(CliFailure::new)?;
         let target = match api {
-            plakous_hosted::binding::ApiTarget::OpenRouter { .. } => {
+            crate::hosted::binding::ApiTarget::OpenRouter { .. } => {
                 product_host::HostTargetAuthority::OpenRouter {
                     subscriptions: self.subscriptions.clone(),
                     evidence: None,
                 }
             }
-            plakous_hosted::binding::ApiTarget::Platform { provider, .. } => {
+            crate::hosted::binding::ApiTarget::Platform { provider, .. } => {
                 product_host::HostTargetAuthority::Platform {
                     provider,
                     subscriptions: self.subscriptions.clone(),
@@ -335,7 +335,7 @@ impl PlakousApplication {
             return self.run_hosted(
                 config,
                 session,
-                plakous_hosted::runtime::test_kit::registered_authority(
+                crate::hosted::runtime::test_kit::registered_authority(
                     plakous::subscriptions::NativeProvider::Codex,
                 ),
                 prompt,
@@ -363,13 +363,13 @@ impl PlakousApplication {
                 .route(account)
                 .map_err(|refusal| CliFailure::new(refusal.message(account)))?;
             let target = match api {
-                plakous_hosted::binding::ApiTarget::OpenRouter { .. } => {
+                crate::hosted::binding::ApiTarget::OpenRouter { .. } => {
                     product_host::HostTargetAuthority::OpenRouter {
                         subscriptions: self.subscriptions.clone(),
                         evidence: None,
                     }
                 }
-                plakous_hosted::binding::ApiTarget::Platform { provider, .. } => {
+                crate::hosted::binding::ApiTarget::Platform { provider, .. } => {
                     product_host::HostTargetAuthority::Platform {
                         provider,
                         subscriptions: self.subscriptions.clone(),
@@ -391,7 +391,7 @@ impl PlakousApplication {
             .account
             .clone()
             .ok_or_else(|| CliFailure::new("session has no exact account binding"))?;
-        let selection: plakous_hosted::account::AccountRef = account.parse()?;
+        let selection: crate::hosted::account::AccountRef = account.parse()?;
         let subscriptions = self.subscriptions_for(&selection)?;
         let provider = product_host::oauth_provider_for_account(&account).ok_or_else(|| {
             CliFailure::new(format!(
@@ -568,7 +568,7 @@ impl PlakousApplication {
             ready_catalog: plakous_host_protocol::views::ReadyCatalog::default(),
             surface: None,
             resume_publication: None,
-            runtime_factory: Arc::new(plakous_hosted::runtime::ProductionRuntimeFactory),
+            runtime_factory: Arc::new(crate::hosted::runtime::ProductionRuntimeFactory),
             ready_path: product_host::ReadyPathTiming::default(),
             seed_history: None,
             seed_line: None,
@@ -794,7 +794,7 @@ fn assistant_stdout(assistant: String, stdout_mode: TerminalMode) -> String {
 /// account (`plakous-default` binds `direct` on OpenRouter).
 pub(crate) fn api_run_record(
     cwd: std::path::PathBuf,
-    account: &plakous_hosted::account::AccountRef,
+    account: &crate::hosted::account::AccountRef,
     model: &str,
     effort: Option<ReasoningEffort>,
     composition: product_config::ProductCompositionSelection,
@@ -806,7 +806,7 @@ pub(crate) fn api_run_record(
     let api = selection
         .api_target(account)?
         .ok_or_else(|| CliFailure::new("API run requires an API target"))?;
-    if let plakous_hosted::binding::ApiTarget::Platform { provider, .. } = api {
+    if let crate::hosted::binding::ApiTarget::Platform { provider, .. } = api {
         crate::platform_catalog::validate(provider, model, effort, composition)
             .map_err(|message| CliFailure::classified(CliFailureKind::Usage, message))?;
     }
@@ -815,8 +815,8 @@ pub(crate) fn api_run_record(
     session.model = Some(model.to_owned());
     session.effort = effort.map(product_host::effort_label);
     session.composition = match (api, composition) {
-        (plakous_hosted::binding::ApiTarget::Platform { provider, .. }, _) => {
-            plakous_hosted::platform::api_composition(provider, model, composition)
+        (crate::hosted::binding::ApiTarget::Platform { provider, .. }, _) => {
+            crate::hosted::platform::api_composition(provider, model, composition)
                 .map_err(|message| CliFailure::classified(CliFailureKind::Usage, message))?
         }
         (_, product_config::ProductCompositionSelection::FollowCatalog) => {

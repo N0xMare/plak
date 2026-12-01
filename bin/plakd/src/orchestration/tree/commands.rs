@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::{ProductAgentTree, TopologyError, TopologyErrorCode};
-use crate::protocol::AttemptId;
+use crate::orchestration::protocol::AttemptId;
 
 /// The most command intents one tree holds; exhaustion refuses admission
 /// rather than evicting an unresolved command (spec 03 §8).
@@ -312,7 +312,11 @@ impl ProductAgentTree {
         self.clear_scoped_feed_views(None);
     }
 
-    pub(in crate::tree) fn clear_agent_feed_views(&mut self, agent: &str, session: &str) {
+    pub(in crate::orchestration::tree) fn clear_agent_feed_views(
+        &mut self,
+        agent: &str,
+        session: &str,
+    ) {
         self.clear_scoped_feed_views(Some((agent, session)));
     }
 

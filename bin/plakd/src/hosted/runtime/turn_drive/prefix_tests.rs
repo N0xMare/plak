@@ -1,7 +1,7 @@
 //! Real runtime commits ahead of a deliberately delayed hosted observer.
 
 #![allow(clippy::unwrap_used, reason = "test-owned commits and rendezvous")]
-use crate::runtime::test_kit::BlockOn as _;
+use crate::hosted::runtime::test_kit::BlockOn as _;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
@@ -11,10 +11,10 @@ use plakous::sessions::feed::FeedFact;
 use plakous_offline_crash_harness::gate::GateHandle;
 
 use super::{HostBoundary, HostWorkflow};
-use crate::runtime::projection::live::LiveTarget;
-use crate::runtime::recover_tests::{script, scripted_host_with, turn_completed, wait_for};
-use crate::runtime::test_support::send_attached_action;
-use crate::surface_protocol::UserAction;
+use crate::hosted::runtime::projection::live::LiveTarget;
+use crate::hosted::runtime::recover_tests::{script, scripted_host_with, turn_completed, wait_for};
+use crate::hosted::runtime::test_support::send_attached_action;
+use crate::hosted::surface_protocol::UserAction;
 
 struct RoundProbe {
     passes: Vec<(u64, u64)>,
@@ -32,7 +32,7 @@ pub(super) fn after_round_pass(target: &LiveTarget, prefix: u64) {
     let Some(probe) = probes.get_mut(&target.product_id) else {
         return;
     };
-    let cursor = crate::topology_runtime::lookup(&target.tree_id)
+    let cursor = crate::hosted::topology_runtime::lookup(&target.tree_id)
         .unwrap()
         .read(|tree| tree.feed_cursor(&target.followed.session_id().to_string()))
         .unwrap();
@@ -50,26 +50,29 @@ struct Observation {
 }
 
 fn pause_admission(
-    config: &mut crate::runtime::HostConfig<crate::runtime::test_kit::TestExtension>,
+    config: &mut crate::hosted::runtime::HostConfig<
+        crate::hosted::runtime::test_kit::TestExtension,
+    >,
 ) -> (mpsc::Sender<()>, mpsc::Receiver<HostBoundary>) {
     let (boundaries, observed) = mpsc::channel();
     let (allow, allowed) = mpsc::channel();
     let allowed = Mutex::new(allowed);
-    crate::runtime::test_kit::scripted_mut(config).observe = Arc::new(move |workflow, boundary| {
-        if workflow == HostWorkflow::RootDelivery
-            && matches!(
-                boundary,
-                HostBoundary::ProductPublished | HostBoundary::ProductCommitted
-            )
-        {
-            boundaries.send(boundary).unwrap();
-            allowed
-                .lock()
-                .unwrap()
-                .recv_timeout(Duration::from_secs(30))
-                .unwrap();
-        }
-    });
+    crate::hosted::runtime::test_kit::scripted_mut(config).observe =
+        Arc::new(move |workflow, boundary| {
+            if workflow == HostWorkflow::RootDelivery
+                && matches!(
+                    boundary,
+                    HostBoundary::ProductPublished | HostBoundary::ProductCommitted
+                )
+            {
+                boundaries.send(boundary).unwrap();
+                allowed
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(30))
+                    .unwrap();
+            }
+        });
     (allow, observed)
 }
 
@@ -88,16 +91,16 @@ fn observe_delayed_turn(rounds: usize) -> Observation {
     let id = config.session.id.clone();
     let store = config.store.clone();
     let sessions = config.state_roots.runtime_sessions().unwrap();
-    let tree = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+    let tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
         &id,
         "root",
         "owner",
         config.cwd.clone(),
         "selected-tuple",
-        crate::agent_tree_protocol::WriterMode::SingleLease,
+        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
     )
     .unwrap();
-    let _runtime = crate::topology_runtime::insert_root(id.clone(), tree, None)
+    let _runtime = crate::hosted::topology_runtime::insert_root(id.clone(), tree, None)
         .block()
         .unwrap();
     let (allow, observed) = pause_admission(&mut config);
@@ -109,7 +112,8 @@ fn observe_delayed_turn(rounds: usize) -> Observation {
             last_stream: gate.clone(),
         },
     );
-    let (actions, events, worker) = crate::runtime::startup::spawn_host_worker(config).unwrap();
+    let (actions, events, worker) =
+        crate::hosted::runtime::startup::spawn_host_worker(config).unwrap();
     send_attached_action(
         &actions,
         UserAction::Prompt("observe delayed prefixes".into()),
@@ -130,7 +134,7 @@ fn observe_delayed_turn(rounds: usize) -> Observation {
         .unwrap();
     let locator = store.load(&id).unwrap().plakous_locator.unwrap();
     let feed = executor
-        .block_on(crate::agent::read_tree_feed(
+        .block_on(crate::hosted::agent::read_tree_feed(
             &sessions,
             locator.session_id(),
             0,
@@ -156,7 +160,7 @@ fn observe_delayed_turn(rounds: usize) -> Observation {
         observed.recv_timeout(Duration::from_secs(30)).unwrap(),
         HostBoundary::ProductCommitted
     );
-    let admission_cursor = crate::topology_runtime::lookup(&id)
+    let admission_cursor = crate::hosted::topology_runtime::lookup(&id)
         .unwrap()
         .read(|tree| tree.feed_cursor(&locator.session_id().to_string()))
         .unwrap();

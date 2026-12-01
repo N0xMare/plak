@@ -1,13 +1,13 @@
 #![allow(clippy::unwrap_used, reason = "unit tests")]
 
-use crate::runtime::test_kit::TestExtension;
-type HostEvent = crate::surface_protocol::HostEvent<TestExtension>;
-type Sender = crate::runtime::Sender<TestExtension>;
+use crate::hosted::runtime::test_kit::TestExtension;
+type HostEvent = crate::hosted::surface_protocol::HostEvent<TestExtension>;
+type Sender = crate::hosted::runtime::Sender<TestExtension>;
 
-use crate::runtime::events::model::{project_live_usage, publish_model_diagnostic};
-use crate::session_home::SessionHome;
-use crate::session_log::SessionLog;
-use crate::sessions::{NoticeScope, SessionRecord, TranscriptRow};
+use crate::hosted::runtime::events::model::{project_live_usage, publish_model_diagnostic};
+use crate::hosted::session_home::SessionHome;
+use crate::hosted::session_log::SessionLog;
+use crate::hosted::sessions::{NoticeScope, SessionRecord, TranscriptRow};
 
 #[test]
 fn a_history_projection_diagnostic_goes_to_the_session_log_only() {
@@ -17,7 +17,7 @@ fn a_history_projection_diagnostic_goes_to_the_session_log_only() {
     let home = SessionHome::new(dir.path().join("sessions"));
     let session = SessionRecord::new(dir.path().to_path_buf());
     let log = SessionLog::open(&home, &session.id).unwrap();
-    let (tx, rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (tx, rx) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(tx);
     let identity = Digest::sha256(DigestDomain::HistoryProjection, 1, &[b"first"]).unwrap();
     publish_model_diagnostic(
@@ -28,7 +28,7 @@ fn a_history_projection_diagnostic_goes_to_the_session_log_only() {
     );
     assert!(rx.try_iter().next().is_none(), "never rendered");
     assert!(session.transcript.is_empty(), "never persisted");
-    let logged = crate::session_log::read_tail_for_kind(
+    let logged = crate::hosted::session_log::read_tail_for_kind(
         &home,
         &session.id,
         4,
@@ -45,7 +45,7 @@ fn a_generic_model_diagnostic_is_a_live_turn_notice_and_never_persisted() {
 
     let dir = tempfile::tempdir().unwrap();
     let session = SessionRecord::new(dir.path().to_path_buf());
-    let (tx, rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (tx, rx) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(tx);
     for _ in 0..2 {
         publish_model_diagnostic(
@@ -71,7 +71,7 @@ fn live_usage_projects_as_a_non_terminal_snapshot() {
     let update = plakous::model::UsageUpdate::new(plakous::model::Usage::new(11, 3, 2, 7, 0));
     assert_eq!(
         project_live_usage(&update),
-        crate::surface_protocol::ContentEvent::<TestExtension>::TurnUsage {
+        crate::hosted::surface_protocol::ContentEvent::<TestExtension>::TurnUsage {
             input_tokens: 11,
             output_tokens: 3,
             reasoning_tokens: 2,

@@ -5,11 +5,11 @@ use plakous::model::FinishReason;
 #[test]
 fn capacity_commit_failure_requires_recovery_and_pauses_live_drain() {
     use super::SessionQueueDrainState;
-    use crate::runtime::host_loop::RootActor;
-    use crate::runtime::test_kit::TestExtension;
-    use crate::runtime::test_support::{SaveFailure, fresh_injected_attached_host};
-    use crate::runtime::{Sender, TurnHostOutcome};
-    use crate::surface_protocol::HostEvent;
+    use crate::hosted::runtime::host_loop::RootActor;
+    use crate::hosted::runtime::test_kit::TestExtension;
+    use crate::hosted::runtime::test_support::{SaveFailure, fresh_injected_attached_host};
+    use crate::hosted::runtime::{Sender, TurnHostOutcome};
+    use crate::hosted::surface_protocol::HostEvent;
     use std::sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -21,12 +21,12 @@ fn capacity_commit_failure_requires_recovery_and_pauses_live_drain() {
     ] {
         let root = tempfile::tempdir().unwrap();
         let (config, _) = fresh_injected_attached_host(root.path());
-        let (_, rx) = crate::surface_protocol::user_action_channel::<TestExtension>();
-        let (tx, events) = crate::surface_protocol::host_event_channel::<TestExtension>();
+        let (_, rx) = crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+        let (tx, events) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
         let mut host = RootActor::open_blocking(config, &rx, Sender::over(tx), None).unwrap();
         host.role.config.compaction_enabled = true;
         host.role.config.session.queue_drain_state = SessionQueueDrainState::LiveAutoDrain;
-        crate::sessions::queue::enqueue(
+        crate::hosted::sessions::queue::enqueue(
             &mut host.role.config.session.pending_queue,
             "queued follow-up",
         )
@@ -50,7 +50,7 @@ fn capacity_commit_failure_requires_recovery_and_pauses_live_drain() {
             .unwrap();
         let head = host.opened.locator();
         assert_ne!(source, Some(head));
-        let store = Arc::new(crate::runtime::fault_store::FaultStore::new(
+        let store = Arc::new(crate::hosted::runtime::fault_store::FaultStore::new(
             host.role.config.store.clone(),
             SaveFailure {
                 fail: AtomicBool::new(true),
@@ -98,26 +98,26 @@ fn capacity_commit_failure_requires_recovery_and_pauses_live_drain() {
 
 #[test]
 fn capacity_auto_compact_sees_the_terminal_head_binding() {
-    use crate::runtime::host_loop::RootActor;
-    use crate::runtime::test_kit::TestExtension;
-    use crate::runtime::test_support::fresh_injected_attached_host;
-    use crate::runtime::{Sender, TurnHostOutcome};
-    use crate::surface_protocol::HostEvent;
+    use crate::hosted::runtime::host_loop::RootActor;
+    use crate::hosted::runtime::test_kit::TestExtension;
+    use crate::hosted::runtime::test_support::fresh_injected_attached_host;
+    use crate::hosted::runtime::{Sender, TurnHostOutcome};
+    use crate::hosted::surface_protocol::HostEvent;
     let root = tempfile::tempdir().unwrap();
     let (mut config, _) = fresh_injected_attached_host(root.path());
     let prepared = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let captured = std::sync::Arc::clone(&prepared);
     let store = std::sync::Arc::clone(&config.store);
     let id = config.session.id.clone();
-    crate::runtime::test_kit::scripted_mut(&mut config).observe =
+    crate::hosted::runtime::test_kit::scripted_mut(&mut config).observe =
         std::sync::Arc::new(move |workflow, boundary| {
             if workflow == super::HostWorkflow::Compact && boundary == super::HostBoundary::Prepared
             {
                 *captured.lock().unwrap() = store.load_intents(&id).unwrap().workflow_requests;
             }
         });
-    let (_, rx) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (tx, events) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (_, rx) = crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (tx, events) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut host = RootActor::open_blocking(config, &rx, Sender::over(tx), None).unwrap();
     host.role.config.compaction_enabled = true;
     host.role
@@ -170,8 +170,8 @@ fn capacity_auto_compact_sees_the_terminal_head_binding() {
     assert!(
         requests.iter().any(|workflow| matches!(
             workflow.kind,
-            crate::sessions::SessionWorkflowKind::Compact(
-                crate::sessions::ProductCompactReason::CapacityRecovery
+            crate::hosted::sessions::SessionWorkflowKind::Compact(
+                crate::hosted::sessions::ProductCompactReason::CapacityRecovery
             )
         )),
         "auto-compaction never prepared its capacity-recovery workflow"
@@ -198,11 +198,11 @@ fn capacity_auto_compact_sees_the_terminal_head_binding() {
 /// operator gets the guidance instead of "compacting once".
 #[test]
 fn capacity_auto_compact_waits_after_a_failed_paid_fold() {
-    use crate::runtime::host_loop::RootActor;
-    use crate::runtime::test_kit::TestExtension;
-    use crate::runtime::test_support::fresh_injected_attached_host;
-    use crate::runtime::{Sender, TurnHostOutcome};
-    use crate::surface_protocol::HostEvent;
+    use crate::hosted::runtime::host_loop::RootActor;
+    use crate::hosted::runtime::test_kit::TestExtension;
+    use crate::hosted::runtime::test_support::fresh_injected_attached_host;
+    use crate::hosted::runtime::{Sender, TurnHostOutcome};
+    use crate::hosted::surface_protocol::HostEvent;
     use plakous::model::{
         Actor, ContentBlock, ConversationItem, EntryId, HistorySegment, HistorySegmentKind,
         ModelId, Provenance, TextBlock,
@@ -225,7 +225,7 @@ fn capacity_auto_compact_waits_after_a_failed_paid_fold() {
         }))
         .unwrap(),
     );
-    crate::runtime::test_kit::scripted_mut(&mut config).runtime = Arc::new(move |_| {
+    crate::hosted::runtime::test_kit::scripted_mut(&mut config).runtime = Arc::new(move |_| {
         plakous_offline_crash_harness::scripted_runtime_binding(
             &workspace,
             controller.clone(),
@@ -235,7 +235,7 @@ fn capacity_auto_compact_waits_after_a_failed_paid_fold() {
     });
     let host_compacts = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&host_compacts);
-    crate::runtime::test_kit::scripted_mut(&mut config).observe =
+    crate::hosted::runtime::test_kit::scripted_mut(&mut config).observe =
         Arc::new(move |workflow, boundary| {
             if workflow == super::HostWorkflow::Compact && boundary == super::HostBoundary::Prepared
             {
@@ -281,8 +281,8 @@ fn capacity_auto_compact_waits_after_a_failed_paid_fold() {
         "synthetic-no-replay".into(),
         ModelId::new("offline-loopback-v1").unwrap(),
     ));
-    let (_, rx) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (tx, events) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (_, rx) = crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (tx, events) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut host = RootActor::open_blocking(config, &rx, Sender::over(tx), None).unwrap();
     host.role.config.compaction_enabled = true;
     host.role
@@ -308,7 +308,7 @@ fn capacity_auto_compact_waits_after_a_failed_paid_fold() {
             .block_on(submission.result())
             .unwrap()
             .unwrap();
-        let outcome = crate::runtime::turn::terminal_turn_outcome(&result);
+        let outcome = crate::hosted::runtime::turn::terminal_turn_outcome(&result);
         assert!(
             matches!(
                 outcome,
@@ -354,7 +354,8 @@ fn capacity_auto_compact_waits_after_a_failed_paid_fold() {
     assert_eq!(
         notes
             .iter()
-            .filter(|note| note.as_str() == crate::runtime::CONTEXT_CAPACITY_SEGMENT_LIMIT_GUIDANCE)
+            .filter(|note| note.as_str()
+                == crate::hosted::runtime::CONTEXT_CAPACITY_SEGMENT_LIMIT_GUIDANCE)
             .count(),
         2,
         "{notes:?}"
@@ -362,7 +363,8 @@ fn capacity_auto_compact_waits_after_a_failed_paid_fold() {
     assert!(
         !notes
             .iter()
-            .any(|note| note.as_str() == crate::runtime::CONTEXT_CAPACITY_COMPACTABLE_GUIDANCE),
+            .any(|note| note.as_str()
+                == crate::hosted::runtime::CONTEXT_CAPACITY_COMPACTABLE_GUIDANCE),
         "{notes:?}"
     );
     host.block(async |host| host.release().await).unwrap();
@@ -370,23 +372,26 @@ fn capacity_auto_compact_waits_after_a_failed_paid_fold() {
 
 #[test]
 fn completed_terminal_projector_publishes_once_and_tracks_head() {
-    use crate::runtime::host_loop::RootActor;
-    use crate::runtime::test_kit::TestExtension;
-    use crate::runtime::test_support::fresh_injected_attached_host;
-    use crate::runtime::{Sender, TurnHostOutcome};
-    use crate::sessions::projector::{Submission, SubmissionKind};
+    use crate::hosted::runtime::host_loop::RootActor;
+    use crate::hosted::runtime::test_kit::TestExtension;
+    use crate::hosted::runtime::test_support::fresh_injected_attached_host;
+    use crate::hosted::runtime::{Sender, TurnHostOutcome};
+    use crate::hosted::sessions::projector::{Submission, SubmissionKind};
     use plakous::agent::{CommandId, TurnResultOutcome};
     let root = tempfile::tempdir().unwrap();
     let (mut config, _) = fresh_injected_attached_host(root.path());
-    let records = std::sync::Arc::new(crate::session_store::MemoryStore::new());
+    let records = std::sync::Arc::new(crate::hosted::session_store::MemoryStore::new());
     config.store = records.clone();
-    let (_, rx) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (tx, _) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (_, rx) = crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (tx, _) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut host = RootActor::open_blocking(config, &rx, Sender::over(tx), None).unwrap();
     let store = host.role.config.store.clone();
     let id = host.role.config.session.id.clone();
-    let item = crate::sessions::queue::enqueue(&mut host.role.config.session.pending_queue, "root")
-        .unwrap();
+    let item = crate::hosted::sessions::queue::enqueue(
+        &mut host.role.config.session.pending_queue,
+        "root",
+    )
+    .unwrap();
     store.save(&mut host.role.config.session).unwrap();
     let command = format!("plak.queue.{}.{}", item.id, item.revision);
     store
@@ -418,7 +423,7 @@ fn completed_terminal_projector_publishes_once_and_tracks_head() {
     let after_ack = host
         .block(async |host| {
             let target = host.live_target();
-            crate::runtime::projection::queue_after_ack(
+            crate::hosted::runtime::projection::queue_after_ack(
                 &target.sessions,
                 &store,
                 &id,
@@ -479,7 +484,7 @@ fn completed_terminal_projector_publishes_once_and_tracks_head() {
     let (mut config, _) = fresh_injected_attached_host(root.path());
     config.store = store.clone();
     config.session = store.load(&id).unwrap();
-    let (tx, _) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (tx, _) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     {
         let mut host = RootActor::open_blocking(config, &rx, Sender::over(tx), None).unwrap();
         host.block(async |host| host.release().await).unwrap();
@@ -496,19 +501,19 @@ fn completed_terminal_projector_publishes_once_and_tracks_head() {
 
 #[test]
 fn cached_terminal_publication_matches_the_stored_projection_and_preserves_pending_notices() {
-    use crate::runtime::test_kit::TestExtension;
-    use crate::runtime::test_support::fresh_injected_attached_host;
-    use crate::runtime::{Sender, host_loop::RootActor};
-    use crate::session_store::SessionRecordStore;
-    use crate::sessions::projector::{Lane, RowKey, ViewWrites};
-    use crate::sessions::{MAX_TRANSCRIPT_LINES, NoticeScope, TranscriptRow};
+    use crate::hosted::runtime::test_kit::TestExtension;
+    use crate::hosted::runtime::test_support::fresh_injected_attached_host;
+    use crate::hosted::runtime::{Sender, host_loop::RootActor};
+    use crate::hosted::session_store::SessionRecordStore;
+    use crate::hosted::sessions::projector::{Lane, RowKey, ViewWrites};
+    use crate::hosted::sessions::{MAX_TRANSCRIPT_LINES, NoticeScope, TranscriptRow};
     for pending_notice in [false, true] {
         let root = tempfile::tempdir().unwrap();
         let (mut config, _) = fresh_injected_attached_host(root.path());
-        let records = std::sync::Arc::new(crate::session_store::MemoryStore::new());
+        let records = std::sync::Arc::new(crate::hosted::session_store::MemoryStore::new());
         config.store = records.clone();
-        let (_, actions) = crate::surface_protocol::user_action_channel::<TestExtension>();
-        let (events, _) = crate::surface_protocol::host_event_channel::<TestExtension>();
+        let (_, actions) = crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+        let (events, _) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
         let mut host =
             RootActor::open_blocking(config, &actions, Sender::over(events), None).unwrap();
         records.save(&mut host.role.config.session).unwrap();
@@ -548,8 +553,9 @@ fn cached_terminal_publication_matches_the_stored_projection_and_preserves_pendi
             .commit_projection_views(&id, &ViewWrites::between(&before, &views), &views.state)
             .unwrap();
         let mut stored = records.load(&id).unwrap();
-        let kept = crate::sessions::queue::enqueue(&mut stored.pending_queue, "stored queue text")
-            .unwrap();
+        let kept =
+            crate::hosted::sessions::queue::enqueue(&mut stored.pending_queue, "stored queue text")
+                .unwrap();
         stored.record_notice(TranscriptRow::info(
             NoticeScope::Session,
             "at the current cursor",
@@ -625,11 +631,11 @@ fn cached_terminal_publication_matches_the_stored_projection_and_preserves_pendi
 
 #[test]
 fn terminal_head_changes_only_after_the_projector_pass() {
-    use crate::agent::TerminalExchange;
-    use crate::runtime::host_loop::RootActor;
-    use crate::runtime::test_kit::TestExtension;
-    use crate::runtime::test_support::{SaveFailure, fresh_injected_attached_host};
-    use crate::runtime::{Sender, TurnHostOutcome};
+    use crate::hosted::agent::TerminalExchange;
+    use crate::hosted::runtime::host_loop::RootActor;
+    use crate::hosted::runtime::test_kit::TestExtension;
+    use crate::hosted::runtime::test_support::{SaveFailure, fresh_injected_attached_host};
+    use crate::hosted::runtime::{Sender, TurnHostOutcome};
     use std::sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -637,8 +643,8 @@ fn terminal_head_changes_only_after_the_projector_pass() {
     for outcome in 0..3 {
         let root = tempfile::tempdir().unwrap();
         let (config, _) = fresh_injected_attached_host(root.path());
-        let (_, rx) = crate::surface_protocol::user_action_channel::<TestExtension>();
-        let (tx, _) = crate::surface_protocol::host_event_channel::<TestExtension>();
+        let (_, rx) = crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+        let (tx, _) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
         let mut host = RootActor::open_blocking(config, &rx, Sender::over(tx), None).unwrap();
         host.role
             .config
@@ -659,7 +665,7 @@ fn terminal_head_changes_only_after_the_projector_pass() {
             .unwrap();
         let head = host.opened.locator();
         assert_ne!(source, Some(head));
-        let store = Arc::new(crate::runtime::fault_store::FaultStore::new(
+        let store = Arc::new(crate::hosted::runtime::fault_store::FaultStore::new(
             host.role.config.store.clone(),
             SaveFailure {
                 fail: AtomicBool::new(true),

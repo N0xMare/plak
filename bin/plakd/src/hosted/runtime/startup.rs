@@ -1,5 +1,5 @@
 //! Host startup: worker spawn, lifecycle phases, and session opening.
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::surface_protocol::ContentEvent;
 use plakous_host_protocol::status::{AttachFailure, DetachedReason, HostPhase, HostStatusDetail};
 use std::fmt::Write as _;
 use std::future::Future;
@@ -17,14 +17,14 @@ use plakous::subscriptions::{
     NativeAuthStatus, NativeProvider, NativeSubscriptions, ResolvedProvider,
 };
 
-use crate::agent::{
+use crate::hosted::agent::{
     AttachedCodingSession, ProductAgentSpec, SessionToolFence, api_session_runtime_binding,
     api_topology_parent, coding_session_runtime_binding, open_api_coding_session_with_fence,
     open_coding_session,
 };
-use crate::binding::TargetSelection;
-use crate::sessions::SessionRecord;
-use crate::{CliFailure, CliResult};
+use crate::hosted::binding::TargetSelection;
+use crate::hosted::sessions::SessionRecord;
+use crate::hosted::{CliFailure, CliResult};
 
 use super::HostWorkerHandle;
 use super::host_loop::{SessionExecutor, drive_shared, run_host_loop};
@@ -36,7 +36,7 @@ use super::{
     HostConfig, HostLaunchMode, HostLaunchPreparation, HostLifecyclePhase, HostTargetAuthority,
     OpenRouterHostEvidence, RuntimeRole, Sender, ShellHostConfig,
 };
-use crate::sessions::{NoticeScope, TranscriptRow};
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
 
 pub(super) fn observe_phase<P: plakous_host_protocol::ProtocolExtension>(
     events: &Sender<P>,
@@ -69,8 +69,8 @@ pub(super) async fn bounded_transition_stage<T>(
 
 /// Control mailbox, bounded observations, and the worker owned by one driver.
 pub type HostWorker<P = plakous_host_protocol::Core> = (
-    crate::surface_protocol::UserActionSender<P>,
-    crate::surface_protocol::HostEventReceiver<P>,
+    crate::hosted::surface_protocol::UserActionSender<P>,
+    crate::hosted::surface_protocol::HostEventReceiver<P>,
     HostWorkerHandle,
 );
 
@@ -100,8 +100,8 @@ fn spawn_worker<P: plakous_host_protocol::ProtocolExtension>(
     config: HostConfig<P>,
     workers: Option<&SharedSessionWorkers>,
 ) -> CliResult<HostWorker<P>> {
-    let (action_tx, action_rx) = crate::surface_protocol::user_action_channel();
-    let (event_tx, event_rx) = crate::surface_protocol::host_event_channel();
+    let (action_tx, action_rx) = crate::hosted::surface_protocol::user_action_channel();
+    let (event_tx, event_rx) = crate::hosted::surface_protocol::host_event_channel();
     let (startup_tx, startup_rx) = std::sync::mpsc::sync_channel(1);
     let (event_tx, root) = if workers.is_some() {
         let (sender, root) = Sender::over_keyed_root(event_tx);
@@ -190,8 +190,8 @@ fn report_worker_failure<P: plakous_host_protocol::ProtocolExtension>(
 )]
 pub(super) fn await_host_startup<P: plakous_host_protocol::ProtocolExtension>(
     startup_rx: std::sync::mpsc::Receiver<Result<(), CliFailure>>,
-    action_tx: crate::surface_protocol::UserActionSender<P>,
-    event_rx: crate::surface_protocol::HostEventReceiver<P>,
+    action_tx: crate::hosted::surface_protocol::UserActionSender<P>,
+    event_rx: crate::hosted::surface_protocol::HostEventReceiver<P>,
     handle: HostWorkerHandle,
 ) -> CliResult<HostWorker<P>> {
     match startup_rx.recv() {
@@ -229,8 +229,8 @@ pub(super) fn await_host_startup<P: plakous_host_protocol::ProtocolExtension>(
 pub fn spawn_deferred_host<P: plakous_host_protocol::ProtocolExtension>(
     prepare: impl FnOnce() -> HostLaunchPreparation<P> + Send + 'static,
 ) -> (
-    crate::surface_protocol::UserActionSender<P>,
-    crate::surface_protocol::HostEventReceiver<P>,
+    crate::hosted::surface_protocol::UserActionSender<P>,
+    crate::hosted::surface_protocol::HostEventReceiver<P>,
     HostWorkerHandle,
 ) {
     spawn_deferred_host_with_clear_publication(prepare, None)
@@ -243,12 +243,12 @@ pub fn spawn_deferred_host_with_clear_publication<P: plakous_host_protocol::Prot
     prepare: impl FnOnce() -> HostLaunchPreparation<P> + Send + 'static,
     clear_publication: Option<std::sync::Arc<std::sync::Mutex<Option<String>>>>,
 ) -> (
-    crate::surface_protocol::UserActionSender<P>,
-    crate::surface_protocol::HostEventReceiver<P>,
+    crate::hosted::surface_protocol::UserActionSender<P>,
+    crate::hosted::surface_protocol::HostEventReceiver<P>,
     HostWorkerHandle,
 ) {
-    let (action_tx, action_rx) = crate::surface_protocol::user_action_channel();
-    let (event_tx, event_rx) = crate::surface_protocol::host_event_channel();
+    let (action_tx, action_rx) = crate::hosted::surface_protocol::user_action_channel();
+    let (event_tx, event_rx) = crate::hosted::surface_protocol::host_event_channel();
     let event_tx = Sender::over(event_tx);
     let handle = HostWorkerHandle::spawn_with_receipt(move |receipt| {
         let mut event_tx = event_tx;
@@ -390,7 +390,7 @@ pub fn create_seeded_session_with_preflight<P: plakous_host_protocol::ProtocolEx
         .seed_history
         .take()
         .ok_or_else(|| CliFailure::new("no carried history to seed the session with"))?;
-    let seed = crate::agent::SeededHistory::with_preflight(history, preflight)
+    let seed = crate::hosted::agent::SeededHistory::with_preflight(history, preflight)
         .with_line(config.seed_line.take());
     let executor = ApplicationExecutor::new().map_err(|e| CliFailure::new(e.to_string()))?;
     let mut stderr_buf = Vec::new();
@@ -443,15 +443,15 @@ pub fn create_seeded_session_with_preflight<P: plakous_host_protocol::ProtocolEx
 }
 
 fn record_replay_fallback(
-    home: &crate::session_home::SessionHome,
+    home: &crate::hosted::session_home::SessionHome,
     session: &mut SessionRecord,
     error: Option<&plakous::agent::AgentError>,
 ) {
     let Some(error) = error else { return };
-    crate::session_log::emit(
+    crate::hosted::session_log::emit(
         home,
         &session.id,
-        crate::session_log::SessionEvent::new("session.replay_stripped")
+        crate::hosted::session_log::SessionEvent::new("session.replay_stripped")
             .str("reason", error.message()),
     );
     session.record_notice(TranscriptRow::warning(
@@ -498,7 +498,7 @@ pub(super) async fn build_session_from_config<P: plakous_host_protocol::Protocol
         let line = config.seed_line.take();
         return create_session(
             config,
-            seed.map(|history| crate::agent::SeededHistory::new(history).with_line(line)),
+            seed.map(|history| crate::hosted::agent::SeededHistory::new(history).with_line(line)),
             stderr_buf,
         )
         .await;
@@ -506,7 +506,7 @@ pub(super) async fn build_session_from_config<P: plakous_host_protocol::Protocol
     // Spec 02 §4.2: step 0 names the head, step 1 opens exactly it. A stale
     // refusal means another owner committed in between: step 0 runs once
     // more, and a second stale answer is lease contention.
-    let mut retry = crate::driver::reopen::ExactRetry::default();
+    let mut retry = crate::hosted::driver::reopen::ExactRetry::default();
     loop {
         let (head, projection_error) = projected_head(config).await?;
         match open_head(config, head, stderr_buf).await {
@@ -557,12 +557,12 @@ pub(super) async fn production_open_head<P: plakous_host_protocol::ProtocolExten
     config: &mut HostConfig<P>,
     head: plakous::sessions::SessionLocator,
     stderr_buf: &mut Vec<u8>,
-) -> Result<AttachedCodingSession, crate::agent::CodingSessionOpenFailure> {
+) -> Result<AttachedCodingSession, crate::hosted::agent::CodingSessionOpenFailure> {
     if config.target.is_api() {
         return Box::pin(open_api_coding_session_with_fence(
             api_parent_from_config(config, &config.session)?,
             head,
-            crate::topology_runtime::TopologyHubAttach::AttachRoot,
+            crate::hosted::topology_runtime::TopologyHubAttach::AttachRoot,
             openrouter_cached_evidence(config),
             SessionToolFence::Full,
         ))
@@ -578,9 +578,9 @@ pub(super) async fn production_verify_head<P: plakous_host_protocol::ProtocolExt
     config: &mut HostConfig<P>,
     head: plakous::sessions::SessionLocator,
     stderr_buf: &mut Vec<u8>,
-) -> Result<(), crate::agent::CodingSessionOpenFailure> {
+) -> Result<(), crate::hosted::agent::CodingSessionOpenFailure> {
     if config.target.is_api() {
-        return Box::pin(crate::agent::verify_api_coding_session(
+        return Box::pin(crate::hosted::agent::verify_api_coding_session(
             api_parent_from_config(config, &config.session)?,
             head,
             openrouter_cached_evidence(config),
@@ -588,7 +588,7 @@ pub(super) async fn production_verify_head<P: plakous_host_protocol::ProtocolExt
         .await;
     }
     refresh_native_target(config).await?;
-    Box::pin(crate::agent::verify_coding_session(
+    Box::pin(crate::hosted::agent::verify_coding_session(
         native_spec(config)?,
         head,
         stderr_buf,
@@ -598,22 +598,22 @@ pub(super) async fn production_verify_head<P: plakous_host_protocol::ProtocolExt
 
 pub(super) async fn production_create_session<P: plakous_host_protocol::ProtocolExtension>(
     config: &mut HostConfig<P>,
-    seed: Option<crate::agent::SeededHistory>,
+    seed: Option<crate::hosted::agent::SeededHistory>,
     stderr_buf: &mut Vec<u8>,
 ) -> CliResult<AttachedCodingSession> {
     if config.target.is_api() {
-        return Box::pin(crate::agent::build_api_coding_session_seed(
+        return Box::pin(crate::hosted::agent::build_api_coding_session_seed(
             api_parent_from_config(config, &config.session)?,
             &config.session.create_operation_id,
             seed,
-            crate::topology_runtime::TopologyHubAttach::AttachRoot,
+            crate::hosted::topology_runtime::TopologyHubAttach::AttachRoot,
             openrouter_cached_evidence(config),
         ))
         .await;
     }
     refresh_native_target(config).await?;
     let spec = native_spec(config)?;
-    Box::pin(crate::agent::build_coding_session_seed(
+    Box::pin(crate::hosted::agent::build_coding_session_seed(
         spec,
         &config.session.create_operation_id,
         seed,
@@ -652,7 +652,8 @@ pub(super) fn native_spec<P: plakous_host_protocol::ProtocolExtension>(
         scheduled_compaction: config.compaction_enabled,
         max_model_rounds: config.max_model_rounds,
         topology_enabled: config.topology_enabled,
-        continue_after_loss: config.resume_after_loss == crate::runtime::ResumeAfterLoss::Continue,
+        continue_after_loss: config.resume_after_loss
+            == crate::hosted::runtime::ResumeAfterLoss::Continue,
     })
 }
 
@@ -676,16 +677,16 @@ pub(super) async fn refresh_native_target<P: plakous_host_protocol::ProtocolExte
     let subscriptions = subscriptions.clone();
     let selection = native_refresh_account(&config.session, provider)?;
     let label = match selection.vertical() {
-        crate::account::Vertical::Codex => "Codex",
-        crate::account::Vertical::Grok => "xAI",
-        crate::account::Vertical::Claude => "Claude",
-        crate::account::Vertical::Anthropic
-        | crate::account::Vertical::OpenAi
-        | crate::account::Vertical::XaiApi
-        | crate::account::Vertical::OpenRouter
-        | crate::account::Vertical::OpenAiCompat => {
+        crate::hosted::account::Vertical::Codex => "Codex",
+        crate::hosted::account::Vertical::Grok => "xAI",
+        crate::hosted::account::Vertical::Claude => "Claude",
+        crate::hosted::account::Vertical::Anthropic
+        | crate::hosted::account::Vertical::OpenAi
+        | crate::hosted::account::Vertical::XaiApi
+        | crate::hosted::account::Vertical::OpenRouter
+        | crate::hosted::account::Vertical::OpenAiCompat => {
             return Err(
-                crate::capabilities::AccountAdmissionError::AccountTargetMismatch {
+                crate::hosted::capabilities::AccountAdmissionError::AccountTargetMismatch {
                     account: selection.to_string(),
                 }
                 .into(),
@@ -701,7 +702,7 @@ pub(super) async fn refresh_native_target<P: plakous_host_protocol::ProtocolExte
         async {
             let previous = resolved.as_ref();
             let selected = previous.configuration().selected().clone();
-            let limits = crate::agent::product_subscription_request_limits()?;
+            let limits = crate::hosted::agent::product_subscription_request_limits()?;
             let fresh = match subscriptions
                 .resolve_turn_scoped_provider(selected, limits, SessionLineage::Root)
                 .await
@@ -762,11 +763,11 @@ pub(super) async fn refresh_native_authority(
 fn native_refresh_account(
     record: &SessionRecord,
     provider: NativeProvider,
-) -> CliResult<crate::account::AccountRef> {
+) -> CliResult<crate::hosted::account::AccountRef> {
     let selection = record.account_ref()?;
     if selection.vertical().capability().native_provider() != Some(provider) {
         return Err(
-            crate::capabilities::AccountAdmissionError::AccountTargetMismatch {
+            crate::hosted::capabilities::AccountAdmissionError::AccountTargetMismatch {
                 account: selection.to_string(),
             }
             .into(),
@@ -776,7 +777,7 @@ fn native_refresh_account(
 }
 
 #[cfg(test)]
-pub(in crate::runtime) mod native_refresh_tests;
+pub(in crate::hosted::runtime) mod native_refresh_tests;
 
 async fn native_credential_failure(
     subscriptions: &NativeSubscriptions,
@@ -853,7 +854,7 @@ pub(super) fn native_authority_unavailable(label: &str, account: &str) -> CliFai
 /// A named diagnostic identifies its slot, never the vertical's default.
 fn native_account_label<'a>(label: &'a str, account: &'a str) -> &'a str {
     if account
-        .parse::<crate::account::AccountRef>()
+        .parse::<crate::hosted::account::AccountRef>()
         .is_ok_and(|selection| selection.is_named())
     {
         account
@@ -964,7 +965,7 @@ impl FreshNativeBinding {
 pub(super) fn api_parent_from_config<P: plakous_host_protocol::ProtocolExtension>(
     config: &HostConfig<P>,
     session: &SessionRecord,
-) -> CliResult<crate::agent::ApiTopologyParent> {
+) -> CliResult<crate::hosted::agent::ApiTopologyParent> {
     let target = session
         .target_selection
         .api_target(&session.account_ref()?)?
@@ -988,7 +989,7 @@ pub(super) fn api_parent_from_config<P: plakous_host_protocol::ProtocolExtension
         config.topology_enabled,
     );
     parent.continue_after_loss =
-        config.resume_after_loss == crate::runtime::ResumeAfterLoss::Continue;
+        config.resume_after_loss == crate::hosted::runtime::ResumeAfterLoss::Continue;
     parent.prompt_host_facts = config.prompt_host_facts();
     parent.tool_selection = root_tool_selection(session);
     Ok(parent)
@@ -997,11 +998,13 @@ pub(super) fn api_parent_from_config<P: plakous_host_protocol::ProtocolExtension
 /// The root's optional tools: the `[root] agent` template's list frozen when
 /// the session was created on that template's tuple, whatever tuple it runs
 /// now. A record not yet frozen has none.
-pub(super) fn root_tool_selection(session: &SessionRecord) -> crate::tool_plan::NodeToolSelection {
+pub(super) fn root_tool_selection(
+    session: &SessionRecord,
+) -> crate::hosted::tool_plan::NodeToolSelection {
     session
         .frozen_tools
         .as_ref()
-        .map_or_default(crate::frozen_tools::FrozenRootTools::selection)
+        .map_or_default(crate::hosted::frozen_tools::FrozenRootTools::selection)
 }
 
 /// The profile `session`'s genesis freezes (spec 02 §2.6): the root
@@ -1011,9 +1014,9 @@ pub(super) fn root_tool_selection(session: &SessionRecord) -> crate::tool_plan::
 /// # Errors
 /// The roster cannot be read (an unreadable product policy).
 pub(super) fn genesis_root_profile(
-    roots: &crate::agent::ProductStateRoots,
+    roots: &crate::hosted::agent::ProductStateRoots,
     session: &SessionRecord,
-) -> CliResult<Option<crate::sessions::RootProfile>> {
+) -> CliResult<Option<crate::hosted::sessions::RootProfile>> {
     let (Some(account), Some(model)) = (session.account.as_deref(), session.model.as_deref())
     else {
         return Ok(None);
@@ -1024,7 +1027,9 @@ pub(super) fn genesis_root_profile(
         session.effort.as_deref(),
         session.root_profile.as_ref(),
     )?;
-    Ok(Some(crate::sessions::RootProfile::from_roster(&roster)))
+    Ok(Some(crate::hosted::sessions::RootProfile::from_roster(
+        &roster,
+    )))
 }
 
 /// Freezes the root's optional tools into the record before its runtime is
@@ -1038,20 +1043,20 @@ fn freeze_root_tools<P: plakous_host_protocol::ProtocolExtension>(
     if config.session.frozen_tools.is_some() {
         return Ok(());
     }
-    let mut frozen = crate::frozen_tools::FrozenRootTools::at_creation(
+    let mut frozen = crate::hosted::frozen_tools::FrozenRootTools::at_creation(
         config.root_template.clone(),
         config.session.account.as_deref(),
         config.session.model.as_deref(),
     );
     let tools = frozen.selection();
     if tools.selection.mcp_servers().next().is_some() {
-        let bound = crate::mcp_binding::bind_mcp_tools(
+        let bound = crate::hosted::mcp_binding::bind_mcp_tools(
             &tools.selection,
             &tools.tool_sections,
             &config.session.workspace_root,
             config.state_roots.named_secrets(),
             None,
-            crate::mcp_binding::McpNodeServices {
+            crate::hosted::mcp_binding::McpNodeServices {
                 runner: config.state_roots.runner_services().cloned(),
                 product_home: Some(config.product_home.clone()),
             },
@@ -1069,7 +1074,7 @@ fn freeze_root_tools<P: plakous_host_protocol::ProtocolExtension>(
 
 pub(super) fn openrouter_cached_evidence<P: plakous_host_protocol::ProtocolExtension>(
     config: &HostConfig<P>,
-) -> Option<crate::openrouter::OpenRouterChatModelEvidence> {
+) -> Option<crate::hosted::openrouter::OpenRouterChatModelEvidence> {
     let TargetSelection::OpenRouter { wire, .. } = &config.session.target_selection else {
         return None;
     };
@@ -1102,7 +1107,7 @@ pub(super) async fn production_api_runtime_for_record<
     config: &HostConfig<P>,
     record: &SessionRecord,
     opening_durable_session: bool,
-    topology_attach: crate::topology_runtime::TopologyHubAttach,
+    topology_attach: crate::hosted::topology_runtime::TopologyHubAttach,
     tree_id: Option<&str>,
     attached_tree: &mut Option<String>,
 ) -> CliResult<SessionRuntimeBinding> {
@@ -1110,16 +1115,16 @@ pub(super) async fn production_api_runtime_for_record<
     if let Some(tree_id) = tree_id {
         parent.topology_tree_id = Some(tree_id.to_owned());
     }
-    Ok(
-        Box::pin(crate::agent::build::api_session_runtime_binding_for(
+    Ok(Box::pin(
+        crate::hosted::agent::build::api_session_runtime_binding_for(
             &parent,
             opening_durable_session,
             topology_attach,
             attached_tree,
-        ))
-        .await?
-        .runtime,
+        ),
     )
+    .await?
+    .runtime)
 }
 
 pub(super) async fn api_compaction_runtime_binding<P: plakous_host_protocol::ProtocolExtension>(
@@ -1154,7 +1159,7 @@ pub(super) async fn api_compaction_runtime_binding<P: plakous_host_protocol::Pro
         config.topology_enabled,
     );
     parent.continue_after_loss =
-        config.resume_after_loss == crate::runtime::ResumeAfterLoss::Continue;
+        config.resume_after_loss == crate::hosted::runtime::ResumeAfterLoss::Continue;
     parent.tool_selection = root_tool_selection(&config.session);
     api_session_runtime_binding(&parent, true, SessionToolFence::Full, cached_evidence)
         .await?
@@ -1198,16 +1203,18 @@ pub(super) async fn clear_api_runtime_for_record<P: plakous_host_protocol::Proto
         config.topology_enabled,
     );
     parent.continue_after_loss =
-        config.resume_after_loss == crate::runtime::ResumeAfterLoss::Continue;
+        config.resume_after_loss == crate::hosted::runtime::ResumeAfterLoss::Continue;
     parent.tool_selection = root_tool_selection(record);
-    let prepared = Box::pin(crate::agent::build::api_session_runtime_binding_with_owner(
-        &parent,
-        false,
-        SessionToolFence::Full,
-        crate::topology_runtime::TopologyHubAttach::AttachRoot,
-        cached_evidence,
-        &mut None,
-    ))
+    let prepared = Box::pin(
+        crate::hosted::agent::build::api_session_runtime_binding_with_owner(
+            &parent,
+            false,
+            SessionToolFence::Full,
+            crate::hosted::topology_runtime::TopologyHubAttach::AttachRoot,
+            cached_evidence,
+            &mut None,
+        ),
+    )
     .await?;
     if let HostTargetAuthority::OpenRouter { evidence, .. } = &mut config.target {
         *evidence = Some(Box::new(OpenRouterHostEvidence {
@@ -1259,7 +1266,8 @@ pub(super) async fn production_host_runtime_binding<P: plakous_host_protocol::Pr
         scheduled_compaction: config.compaction_enabled,
         max_model_rounds: config.max_model_rounds,
         topology_enabled: config.topology_enabled,
-        continue_after_loss: config.resume_after_loss == crate::runtime::ResumeAfterLoss::Continue,
+        continue_after_loss: config.resume_after_loss
+            == crate::hosted::runtime::ResumeAfterLoss::Continue,
     };
     Box::pin(native_runtime_for_record(spec, role, stderr_buf)).await
 }
@@ -1293,15 +1301,15 @@ pub(super) async fn production_open_session_for_host<
     locator: plakous::sessions::SessionLocator,
     stderr_buf: &mut Vec<u8>,
     role: RuntimeRole,
-) -> Result<AttachedCodingSession, crate::agent::CodingSessionOpenFailure> {
+) -> Result<AttachedCodingSession, crate::hosted::agent::CodingSessionOpenFailure> {
     let _ = role;
     if session.target_selection.is_api() {
         let parent = api_parent_from_config(config, session)
-            .map_err(crate::agent::CodingSessionOpenFailure::from)?;
+            .map_err(crate::hosted::agent::CodingSessionOpenFailure::from)?;
         return Box::pin(open_api_coding_session_with_fence(
             parent,
             locator,
-            crate::topology_runtime::TopologyHubAttach::AttachRoot,
+            crate::hosted::topology_runtime::TopologyHubAttach::AttachRoot,
             openrouter_cached_evidence(config),
             SessionToolFence::Full,
         ))
@@ -1334,7 +1342,8 @@ pub(super) async fn production_open_session_for_host<
         scheduled_compaction: config.compaction_enabled,
         max_model_rounds: config.max_model_rounds,
         topology_enabled: config.topology_enabled,
-        continue_after_loss: config.resume_after_loss == crate::runtime::ResumeAfterLoss::Continue,
+        continue_after_loss: config.resume_after_loss
+            == crate::hosted::runtime::ResumeAfterLoss::Continue,
     };
 
     Box::pin(open_coding_session(spec, locator, stderr_buf)).await
@@ -1344,8 +1353,9 @@ async fn open_head<P: plakous_host_protocol::ProtocolExtension>(
     config: &mut HostConfig<P>,
     head: plakous::sessions::SessionLocator,
     stderr: &mut Vec<u8>,
-) -> Result<AttachedCodingSession, crate::agent::CodingSessionOpenFailure> {
-    let mut admission = crate::runner_adoption::admit_open(&config.state_roots, head).await?;
+) -> Result<AttachedCodingSession, crate::hosted::agent::CodingSessionOpenFailure> {
+    let mut admission =
+        crate::hosted::runner_adoption::admit_open(&config.state_roots, head).await?;
     let factory = config.runtime_factory.clone();
     let opened = factory.open_head(config, head, stderr).await;
     if opened.is_ok() {
@@ -1358,10 +1368,10 @@ async fn open_head<P: plakous_host_protocol::ProtocolExtension>(
 /// it (`HostConfig::lease_holder`), typed `tree_hosted_elsewhere`; the
 /// lease's own refusal follows, so its retry time is kept.
 fn name_lease_holder(
-    lease_holder: Option<&crate::runtime::LeaseHolder>,
+    lease_holder: Option<&crate::hosted::runtime::LeaseHolder>,
     head: plakous::sessions::SessionLocator,
-    opened: Result<AttachedCodingSession, crate::agent::CodingSessionOpenFailure>,
-) -> Result<AttachedCodingSession, crate::agent::CodingSessionOpenFailure> {
+    opened: Result<AttachedCodingSession, crate::hosted::agent::CodingSessionOpenFailure>,
+) -> Result<AttachedCodingSession, crate::hosted::agent::CodingSessionOpenFailure> {
     opened.map_err(|mut refused| {
         if refused.lease_held
             && let Some(holder) = lease_holder.and_then(|name| name(head))
@@ -1376,7 +1386,7 @@ fn name_lease_holder(
 }
 async fn create_session<P: plakous_host_protocol::ProtocolExtension>(
     config: &mut HostConfig<P>,
-    seed: Option<crate::agent::SeededHistory>,
+    seed: Option<crate::hosted::agent::SeededHistory>,
     stderr: &mut Vec<u8>,
 ) -> CliResult<AttachedCodingSession> {
     freeze_root_tools(config)?;
@@ -1399,7 +1409,7 @@ pub(super) async fn open_session_for_host<P: plakous_host_protocol::ProtocolExte
     head: plakous::sessions::SessionLocator,
     stderr: &mut Vec<u8>,
     role: RuntimeRole,
-) -> Result<AttachedCodingSession, crate::agent::CodingSessionOpenFailure> {
+) -> Result<AttachedCodingSession, crate::hosted::agent::CodingSessionOpenFailure> {
     let opened = config
         .runtime_factory
         .open(config, record, head, role, stderr)
@@ -1411,7 +1421,7 @@ pub(super) async fn api_runtime_for_record<P: plakous_host_protocol::ProtocolExt
     config: &HostConfig<P>,
     record: &SessionRecord,
     opening_durable_session: bool,
-    topology_attach: crate::topology_runtime::TopologyHubAttach,
+    topology_attach: crate::hosted::topology_runtime::TopologyHubAttach,
     tree_id: Option<&str>,
     attached_tree: &mut Option<String>,
 ) -> CliResult<SessionRuntimeBinding> {

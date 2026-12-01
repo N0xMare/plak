@@ -85,7 +85,7 @@ pub struct RootTemplateFact {
     /// Exact model id the template binds.
     pub model: String,
     /// The optional tools the template selects.
-    pub tools: crate::tool_plan::TemplateToolSelection,
+    pub tools: crate::hosted::tool_plan::TemplateToolSelection,
     /// The canonical `[tools.*]` / `[mcp_servers.*]` tables those tools
     /// reach, keyed `tools.<name>` / `mcp_servers.<id>`.
     pub tool_sections: std::collections::BTreeMap<String, String>,
@@ -97,8 +97,8 @@ pub struct RootTemplateFact {
 #[must_use]
 pub fn account_runs_template(template: &str, account: &str) -> bool {
     match (
-        template.parse::<crate::account::AccountRef>(),
-        account.parse::<crate::account::AccountRef>(),
+        template.parse::<crate::hosted::account::AccountRef>(),
+        account.parse::<crate::hosted::account::AccountRef>(),
     ) {
         (Ok(template), Ok(account)) => template.vertical() == account.vertical(),
         _ => template == account,
@@ -121,10 +121,10 @@ impl RootTemplateFact {
         configured: Option<&Self>,
         account: Option<&str>,
         model: Option<&str>,
-    ) -> crate::tool_plan::NodeToolSelection {
+    ) -> crate::hosted::tool_plan::NodeToolSelection {
         configured
             .filter(|fact| fact.binds(account, model))
-            .map_or_default(|fact| crate::tool_plan::NodeToolSelection {
+            .map_or_default(|fact| crate::hosted::tool_plan::NodeToolSelection {
                 selection: fact.tools.clone(),
                 tool_sections: fact.tool_sections.clone(),
                 mcp_tools: None,
@@ -212,28 +212,28 @@ impl PlatformProvider {
     /// Canonical default-account prefix for this exact API route.
     #[must_use]
     pub const fn account(self) -> &'static str {
-        crate::capabilities::for_platform(self).account
+        crate::hosted::capabilities::for_platform(self).account
     }
 
     /// Refusal for an explicit `native-ptc` on an API model that enrolls no
     /// native programmatic tool calling.
     #[must_use]
     pub const fn native_ptc_refusal(self) -> &'static str {
-        crate::capabilities::for_platform(self).native_ptc_refusal
+        crate::hosted::capabilities::for_platform(self).native_ptc_refusal
     }
 
     /// Parse a default or named direct-API account; gateway, subscription and
     /// invalid account identities return `None` rather than being coerced.
     #[must_use]
     pub fn for_account(account: &str) -> Option<Self> {
-        crate::capabilities::for_account(account)
-            .and_then(crate::capabilities::RouteCapability::platform_provider)
+        crate::hosted::capabilities::for_account(account)
+            .and_then(crate::hosted::capabilities::RouteCapability::platform_provider)
     }
 
     /// The route's fixed wire family, independent of optional runtime features.
     #[must_use]
     pub const fn protocol(self) -> ResolvedProtocol {
-        match crate::capabilities::for_platform(self).protocol {
+        match crate::hosted::capabilities::for_platform(self).protocol {
             Some(protocol) => protocol,
             None => unreachable!(),
         }
@@ -248,14 +248,14 @@ pub enum ApiTarget {
         /// Wire frozen at binding construction, not selected per request.
         wire: ResolvedProtocol,
         /// Exact gateway credential scope, including a named suffix when present.
-        account: crate::account::AccountRef,
+        account: crate::hosted::account::AccountRef,
     },
     /// Direct API selection, with no gateway or subscription fallback.
     Platform {
         /// Provider whose catalog and authentication contract govern the model.
         provider: PlatformProvider,
         /// Exact credential scope that must agree with the provider.
-        account: crate::account::AccountRef,
+        account: crate::hosted::account::AccountRef,
     },
 }
 
@@ -268,7 +268,7 @@ impl ApiTarget {
 
     /// Parsed exact account identity, without credential resolution.
     #[must_use]
-    pub fn selection(&self) -> &crate::account::AccountRef {
+    pub fn selection(&self) -> &crate::hosted::account::AccountRef {
         match self {
             Self::OpenRouter { account, .. } | Self::Platform { account, .. } => account,
         }
@@ -349,10 +349,10 @@ impl TargetSelection {
     /// Refuses an API target or an invalid provider tier id.
     pub fn native_processing_tier(
         &self,
-    ) -> crate::CliResult<plakous::model::ProcessingTierDisposition> {
+    ) -> crate::hosted::CliResult<plakous::model::ProcessingTierDisposition> {
         use plakous::model::{ProcessingTierDisposition, ProviderServiceTierId};
         if self.is_api() {
-            return Err(crate::CliFailure::new(
+            return Err(crate::hosted::CliFailure::new(
                 "API target has no native subscription processing tier",
             ));
         }
@@ -360,7 +360,9 @@ impl TargetSelection {
             .map_or(Ok(ProcessingTierDisposition::Standard), |id| {
                 ProviderServiceTierId::new(id)
                     .map(ProcessingTierDisposition::ProviderNamed)
-                    .map_err(|_| crate::CliFailure::new("native service tier identity is invalid"))
+                    .map_err(|_| {
+                        crate::hosted::CliFailure::new("native service tier identity is invalid")
+                    })
             })
     }
 
@@ -374,13 +376,13 @@ impl TargetSelection {
         account: &str,
         model: &str,
         tier_ids: impl IntoIterator<Item = &'a str>,
-    ) -> crate::CliResult<()> {
+    ) -> crate::hosted::CliResult<()> {
         if let Some(id) = self.native_service_tier()
             && !tier_ids.into_iter().any(|tier| tier == id)
         {
             let label = self.native_service_tier_label().unwrap_or(id);
-            return Err(crate::CliFailure::classified(
-                crate::error::CliFailureKind::Usage,
+            return Err(crate::hosted::CliFailure::classified(
+                crate::hosted::error::CliFailureKind::Usage,
                 format!(
                     "{label} (`{id}`) is not advertised for `{model}` on `{account}`; run `plakd models {account}` and choose an offered tier or omit service_tier for Standard"
                 ),
@@ -402,8 +404,8 @@ impl TargetSelection {
     /// Returns an account-target mismatch when the selected route disagrees.
     pub fn api_target(
         &self,
-        account: &crate::account::AccountRef,
-    ) -> Result<Option<ApiTarget>, crate::capabilities::AccountAdmissionError> {
+        account: &crate::hosted::account::AccountRef,
+    ) -> Result<Option<ApiTarget>, crate::hosted::capabilities::AccountAdmissionError> {
         self.validate_account(account)?;
         Ok(match self {
             Self::OpenRouter { wire, .. } => Some(ApiTarget::OpenRouter {
@@ -425,9 +427,9 @@ impl TargetSelection {
     /// Returns an account-target mismatch; no alternate account is tried.
     pub fn validate_account(
         &self,
-        account: &crate::account::AccountRef,
-    ) -> Result<(), crate::capabilities::AccountAdmissionError> {
-        use crate::account::Vertical;
+        account: &crate::hosted::account::AccountRef,
+    ) -> Result<(), crate::hosted::capabilities::AccountAdmissionError> {
+        use crate::hosted::account::Vertical;
         let matches = match self {
             Self::Platform { provider } => {
                 account.vertical().capability().platform_provider() == Some(*provider)
@@ -440,7 +442,7 @@ impl TargetSelection {
             Ok(())
         } else {
             Err(
-                crate::capabilities::AccountAdmissionError::AccountTargetMismatch {
+                crate::hosted::capabilities::AccountAdmissionError::AccountTargetMismatch {
                     account: account.to_string(),
                 },
             )
@@ -508,7 +510,7 @@ impl RouteRefusal {
         match self {
             Self::AccountMismatch => "target/account binding is inconsistent".to_owned(),
             Self::NotOauth => {
-                let accounts = crate::capabilities::ROUTES
+                let accounts = crate::hosted::capabilities::ROUTES
                     .iter()
                     .filter(|route| route.native_provider().is_some())
                     .map(|route| route.account)
@@ -547,7 +549,7 @@ pub const fn account_target(
 /// API-key account) has none.
 #[must_use]
 pub fn oauth_provider_for_account(account: &str) -> Option<NativeProvider> {
-    match crate::capabilities::for_account(account) {
+    match crate::hosted::capabilities::for_account(account) {
         Some(route) => route.native_provider(),
         None => None,
     }
@@ -562,12 +564,12 @@ pub fn oauth_provider_for_account(account: &str) -> Option<NativeProvider> {
 /// # Errors
 /// The refusal names the account and the catalog the model is absent from,
 /// with the command that lists the catalog.
-pub fn admit_account_model(account: &str, model: &str) -> crate::CliResult<()> {
+pub fn admit_account_model(account: &str, model: &str) -> crate::hosted::CliResult<()> {
     let (catalog, listing) = if let Some(provider) = oauth_provider_for_account(account) {
         if provider.enrolls(model) {
             return Ok(());
         }
-        let route = crate::capabilities::for_account(account)
+        let route = crate::hosted::capabilities::for_account(account)
             .ok_or_else(|| RouteRefusal::NotOauth.message(account))?;
         (route.catalog_label, account)
     } else if let Some(provider) = PlatformProvider::for_account(account) {
@@ -575,23 +577,23 @@ pub fn admit_account_model(account: &str, model: &str) -> crate::CliResult<()> {
             return plakous::model::ModelId::new(model)
                 .map(|_| ())
                 .map_err(|_| {
-                    crate::CliFailure::new("openai-compat requires an exact model literal")
+                    crate::hosted::CliFailure::new("openai-compat requires an exact model literal")
                 });
         }
-        if crate::platform::platform_model(provider, model).is_some() {
+        if crate::hosted::platform::platform_model(provider, model).is_some() {
             return Ok(());
         }
-        let route = crate::capabilities::for_platform(provider);
+        let route = crate::hosted::capabilities::for_platform(provider);
         (route.catalog_label, account)
     } else if account
-        .parse::<crate::account::AccountRef>()
-        .is_ok_and(|account| account.vertical() == crate::account::Vertical::OpenRouter)
+        .parse::<crate::hosted::account::AccountRef>()
+        .is_ok_and(|account| account.vertical() == crate::hosted::account::Vertical::OpenRouter)
     {
         return Ok(());
     } else {
         return Err(RouteRefusal::NotOauth.message(account).into());
     };
-    Err(crate::CliFailure::new(format!(
+    Err(crate::hosted::CliFailure::new(format!(
         "model `{model}` is not in the {catalog} catalog of account `{account}`; inspect the account's available models"
     )).with_advice(plakous_host_protocol::refusal::RefusalAdvice::UnknownModel { model: model.to_owned(), account: listing.to_owned(), catalog: catalog.to_owned() }))
 }
@@ -601,7 +603,7 @@ pub fn admit_account_model(account: &str, model: &str) -> crate::CliResult<()> {
 /// on `CodeModeOnly` rows.
 #[must_use]
 pub const fn native_ptc_refusal(provider: NativeProvider) -> &'static str {
-    match crate::capabilities::for_native(provider) {
+    match crate::hosted::capabilities::for_native(provider) {
         Some(route) => route.native_ptc_refusal,
         None => unreachable!(),
     }
@@ -609,7 +611,8 @@ pub const fn native_ptc_refusal(provider: NativeProvider) -> &'static str {
 
 /// Refusal for an explicit `native-ptc` on `OpenRouter`, which enrolls no
 /// native programmatic tool calling.
-pub const OPENROUTER_NATIVE_PTC_REFUSAL: &str = crate::capabilities::OPENROUTER.native_ptc_refusal;
+pub const OPENROUTER_NATIVE_PTC_REFUSAL: &str =
+    crate::hosted::capabilities::OPENROUTER.native_ptc_refusal;
 
 impl TargetSelection {
     /// The route this target takes on `account`, or why it takes none.
@@ -619,7 +622,7 @@ impl TargetSelection {
     /// disagree about the gateway; [`RouteRefusal::NotOauth`] when a native
     /// target names an account with no OAuth subscription.
     pub fn route<'a>(&'a self, account: &str) -> Result<AttachRoute<'a>, RouteRefusal> {
-        let selected: crate::account::AccountRef = account.parse().map_err(|_| {
+        let selected: crate::hosted::account::AccountRef = account.parse().map_err(|_| {
             if self.is_api() {
                 RouteRefusal::AccountMismatch
             } else {
@@ -644,7 +647,7 @@ impl TargetSelection {
                 }
             }
             Self::OpenRouter { wire, routing } => {
-                if selected.vertical() == crate::account::Vertical::OpenRouter {
+                if selected.vertical() == crate::hosted::account::Vertical::OpenRouter {
                     Ok(AttachRoute::OpenRouter { wire, routing })
                 } else {
                     Err(RouteRefusal::AccountMismatch)
@@ -700,9 +703,9 @@ impl CompositionSelection {
         matches!(self, Self::PyPtc | Self::PySdk)
     }
 
-    pub(crate) fn admit_role(self, spawned_child: bool) -> crate::CliResult<()> {
+    pub(crate) fn admit_role(self, spawned_child: bool) -> crate::hosted::CliResult<()> {
         if self == Self::PySdk && spawned_child {
-            return Err(crate::CliFailure::new(
+            return Err(crate::hosted::CliFailure::new(
                 "py-sdk is root-only and has no child result channel",
             ));
         }

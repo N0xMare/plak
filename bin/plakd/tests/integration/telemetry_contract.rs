@@ -353,8 +353,8 @@ fn jobs_telemetry_records_only_closed_classifications_and_numeric_hints() {
 #[test]
 fn run_bound_exits_record_a_closed_product_status() {
     use plakd::telemetry_store::TelemetryItem;
+    use plakd::test_hooks::contracts::hosted::product_observation::{ProductObservation, RunBound};
     use plakous::model::{SessionId, Timestamp};
-    use plakous_hosted::product_observation::{ProductObservation, RunBound};
     let (_guard, paths) = PlakPaths::isolated_test_home();
     paths.ensure_layout().unwrap();
     let mut store = TelemetryStore::open(&paths).unwrap();

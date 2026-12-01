@@ -2,15 +2,15 @@
 #![cfg(feature = "test-support")]
 #![allow(clippy::unwrap_used, reason = "real Git adoption fixtures")]
 
-use plakous_recursive_subagents::{
+use plakd::test_hooks::contracts::orchestration::store::SqliteTreeStore;
+use plakd::test_hooks::contracts::orchestration::{
     protocol::{
         AdoptCandidateRequest, CandidateId, MessagePurpose, SendAgentMessageRequest,
         SpawnAgentRequest, Tier, TopologyErrorCode, WriterMode,
     },
     tree::{AwaitAgents, ProductAgentTree, TreeStore},
 };
-use plakous_recursive_subagents_store::SqliteTreeStore;
-use plakous_workspace::vcs_fixtures::git_repo;
+use plakd::test_hooks::contracts::workspace::vcs_fixtures::git_repo;
 
 struct Fixture {
     repo: tempfile::TempDir,
@@ -127,7 +127,8 @@ fn revert_removes_only_the_adopted_delta_keeping_later_edits_and_original_pins()
     assert!(record.adopted_by.is_none());
     assert_eq!(record.target_before, adopted.target_before);
     assert_eq!(record.merged_at, adopted.merged_at);
-    let namespace = &plakous_workspace::occupancy_vcs::digest_text("revert-tests")[..16];
+    let namespace =
+        &plakd::test_hooks::contracts::workspace::occupancy_vcs::digest_text("revert-tests")[..16];
     for (suffix, commit) in [
         ("before", adopted.target_before.unwrap()),
         ("after", adopted.merged_at.unwrap()),
@@ -190,7 +191,8 @@ fn revert_restores_base_and_readoptability() {
             .as_ref(),
         Some(&candidate.base_commit)
     );
-    let namespace = &plakous_workspace::occupancy_vcs::digest_text("revert-tests")[..16];
+    let namespace =
+        &plakd::test_hooks::contracts::workspace::occupancy_vcs::digest_text("revert-tests")[..16];
     let pin = std::process::Command::new("git")
         .arg("-C")
         .arg(f.repo.path())
@@ -280,7 +282,8 @@ fn revert_of_pruned_copy_candidate_readopts_through_launch() {
 #[test]
 fn revert_refuses_missing_provenance_without_changing_the_target() {
     let mut f = Fixture::new();
-    let namespace = &plakous_workspace::occupancy_vcs::digest_text("revert-tests")[..16];
+    let namespace =
+        &plakd::test_hooks::contracts::workspace::occupancy_vcs::digest_text("revert-tests")[..16];
     let status = std::process::Command::new("git")
         .arg("-C")
         .arg(f.repo.path())

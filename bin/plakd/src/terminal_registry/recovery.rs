@@ -63,7 +63,7 @@ impl TerminalRegistry {
             let hold = state
                 .residents
                 .get(pin.key.session.as_str())
-                .and_then(plakous_hosted::host_service::AttachmentCount::hold)
+                .and_then(crate::hosted::host_service::AttachmentCount::hold)
                 .or(hold);
             if let Some(entry) = state.entries.get_mut(&identity) {
                 // A same-instance live inventory always restores its pin and hold.

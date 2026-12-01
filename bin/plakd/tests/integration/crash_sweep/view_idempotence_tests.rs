@@ -41,7 +41,7 @@ pub(super) fn assert_idempotent(fixture: &Fixture, id: &str, shape: &str) {
                 else {
                     panic!("fixture feed was pruned")
                 };
-                let replayed = plakous_hosted::sessions::projector::run(
+                let replayed = plakd::store::sessions::projector::run(
                     &sessions,
                     views.clone(),
                     &intents,
@@ -57,7 +57,7 @@ pub(super) fn assert_idempotent(fixture: &Fixture, id: &str, shape: &str) {
                 assert!(replayed.writes.is_empty(), "{shape}: replay planned writes");
                 assert_eq!(
                     replayed.writes.successors,
-                    [] as [plakous_hosted::sessions::projector::Successor; 0]
+                    [] as [plakd::store::sessions::projector::Successor; 0]
                 );
                 let applied = records
                     .last()
@@ -71,9 +71,11 @@ pub(super) fn assert_idempotent(fixture: &Fixture, id: &str, shape: &str) {
         .unwrap();
     let records: std::sync::Arc<dyn SessionRecordStore> = std::sync::Arc::new(store);
     executor
-        .block_on(plakous_hosted::runtime::project_session(
-            &sessions, &records, &record,
-        ))
+        .block_on(
+            plakd::test_hooks::contracts::hosted::runtime::project_session(
+                &sessions, &records, &record,
+            ),
+        )
         .unwrap()
         .unwrap()
         .unwrap();

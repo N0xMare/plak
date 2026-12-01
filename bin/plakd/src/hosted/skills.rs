@@ -28,7 +28,7 @@ use plakous::tools::{
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::error::{CliFailure, CliResult};
+use crate::hosted::error::{CliFailure, CliResult};
 
 /// Whether new constructions discover skills, and the home the user root is
 /// under (`~/.agents/skills`). The product resolves both; nothing here reads
@@ -65,7 +65,7 @@ impl SkillsSetting {
         let mut roots = vec![SkillRoot::project(workspace_root)];
         match runner {
             Some(runner) => roots.extend(
-                crate::runner_reader::user_skill_home(runner)?
+                crate::hosted::runner_reader::user_skill_home(runner)?
                     .as_deref()
                     .map(SkillRoot::user),
             ),
@@ -154,7 +154,7 @@ impl NodeSkills {
         runner: Option<&plakous::runner::RunnerServices>,
     ) -> CliResult<Self> {
         let reader: Arc<dyn InstructionSourceReader> =
-            crate::runner_reader::instruction_reader(runner);
+            crate::hosted::runner_reader::instruction_reader(runner);
         let unreadable =
             |error| CliFailure::new(format!("skills could not be discovered: {error}"));
         let on = match mode {

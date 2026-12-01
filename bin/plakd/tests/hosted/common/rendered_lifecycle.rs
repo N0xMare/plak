@@ -55,19 +55,19 @@ mod suite {
         )
         .expect("lifecycle surface")
     }
-    use crate::agent_tree::text::errors::{
+    use crate::hosted::agent_tree::text::errors::{
         topology_mail_request_invalid_message, topology_output_schema_mismatch_message,
         topology_submit_request_invalid_message, topology_wait_request_invalid_message,
     };
-    use crate::agent_tree::{AwaitAgents, ProductAgentTree};
-    use crate::agent_tree_protocol::{
+    use crate::hosted::agent_tree::{AwaitAgents, ProductAgentTree};
+    use crate::hosted::agent_tree_protocol::{
         AttemptScopedRequest, ListAgentsRequest, MAX_MESSAGE_BYTES, MAX_OUTPUT_JSON_BYTES,
         MAX_WAIT_TARGETS, MessagePurpose, SendAgentMessageRequest, SpawnAgentRequest,
         SubmitResultRequest, TopologyErrorCode, WaitAgentRequest, WriterMode,
     };
-    use crate::binding::CompositionSelection as ProductCompositionSelection;
-    use crate::child_prompts::ChildAssignmentStartKind;
-    use crate::tools::{ProductToolExtensions, product_surface};
+    use crate::hosted::binding::CompositionSelection as ProductCompositionSelection;
+    use crate::hosted::child_prompts::ChildAssignmentStartKind;
+    use crate::hosted::tools::{ProductToolExtensions, product_surface};
     use plakous::prompts::identity::{
         PLAK_PRODUCT_ENVIRONMENT_TEMPLATE, PLAK_PRODUCT_IDENTITY_ENVIRONMENT_MARKER,
         PLAK_PRODUCT_MODEL_IDENTITY_TEMPLATE,
@@ -422,7 +422,7 @@ mod suite {
         let claude = direct_map(ProviderKind::Claude, b"lifecycle-claude");
         let pi = direct_map(
             ProviderKind::OpenRouter {
-                wire: crate::binding::ResolvedProtocol::Chat,
+                wire: crate::hosted::binding::ResolvedProtocol::Chat,
             },
             b"lifecycle-chat",
         );
@@ -679,7 +679,7 @@ mod suite {
         let pi_direct_hub = compile_projection(
             &lifecycle_route(
                 ProviderKind::OpenRouter {
-                    wire: crate::binding::ResolvedProtocol::Chat,
+                    wire: crate::hosted::binding::ResolvedProtocol::Chat,
                 },
                 ProductCompositionSelection::Direct,
                 "test-model",
@@ -1306,7 +1306,7 @@ mod suite {
         md.push_str("| Field | Value |\n| --- | --- |\n");
         md.push_str("| what | Child Start/reminder/force prompts, parent-visible topology tool JSON, topology error samples |\n");
         md.push_str("| why | First-turn route Markdown embeds genesis Start in the child wire user turn; this file shows the rest of the child lifecycle |\n");
-        md.push_str("| production fns | `assignment_start_prompt` / `submit_harness_prompt` (`crates/hosting/hosted/src/agent/children.rs` filling `crates/harness/prompts/src/child.rs`); `ProductAgentTree::{list_agents,timeout_wait,send_agent_message,interrupt_agent,close_agent,record_turn_completed,record_host_materialization,submit_result}`; topology tools wrap payloads with `serde_json::json!(output).to_string()`; errors from `prompts/errors.rs` |\n");
+        md.push_str("| production fns | `assignment_start_prompt` / `submit_harness_prompt` (`bin/plakd/src/hosted/agent/children.rs` filling `crates/harness/prompts/src/child.rs`); `ProductAgentTree::{list_agents,timeout_wait,send_agent_message,interrupt_agent,close_agent,record_turn_completed,record_host_materialization,submit_result}`; topology tools wrap payloads with `serde_json::json!(output).to_string()`; errors from `prompts/errors.rs` |\n");
         md.push_str("| faithful vs synthetic | Prompt fills and tree JSON are faithful. Workspace `path` is pinned to `/work/repo`. `list_agents` occupancy (`dirty`/`branch`/`ahead`/`behind`) is pinned (live VCS would drift). Mail ids are tree-assigned `m1`. |\n\n");
 
         md.push_str("## Start prompt\n\n");
@@ -1329,7 +1329,7 @@ mod suite {
         let start_with_mail = assignment_start_prompt(
             ChildAssignmentStartKind::ToolsPtc,
             "reviewer",
-            crate::agent_tree_protocol::Tier::ReadOnly,
+            crate::hosted::agent_tree_protocol::Tier::ReadOnly,
             "reviewer",
             "Review src/parser.rs for missing error paths and return a summary.",
             CHILD_SCHEMA,
@@ -1348,11 +1348,11 @@ mod suite {
         // the other two tier lines are shown here.
         for (tier, label) in [
             (
-                crate::agent_tree_protocol::Tier::Execute,
+                crate::hosted::agent_tree_protocol::Tier::Execute,
                 "Start prompt, tier execute (own snapshot copy)",
             ),
             (
-                crate::agent_tree_protocol::Tier::Mutate,
+                crate::hosted::agent_tree_protocol::Tier::Mutate,
                 "Start prompt, tier mutate (own fork)",
             ),
         ] {
@@ -1375,15 +1375,16 @@ mod suite {
             ));
         }
 
-        let mut tree = crate::agent_tree::block_on_for_test(ProductAgentTree::bootstrap_root(
-            "golden-tree",
-            "root",
-            "root",
-            root.to_path_buf(),
-            "gpt-5.6-sol",
-            WriterMode::SingleLease,
-        ))
-        .expect("tree");
+        let mut tree =
+            crate::hosted::agent_tree::block_on_for_test(ProductAgentTree::bootstrap_root(
+                "golden-tree",
+                "root",
+                "root",
+                root.to_path_buf(),
+                "gpt-5.6-sol",
+                WriterMode::SingleLease,
+            ))
+            .expect("tree");
         tree.install_snapshot(golden_epoch(
             ["implementer", "reviewer"]
                 .into_iter()
@@ -1401,7 +1402,7 @@ mod suite {
                 "root",
                 &SpawnAgentRequest::test_named(
                     "reviewer",
-                    crate::agent_tree_protocol::Tier::ReadOnly,
+                    crate::hosted::agent_tree_protocol::Tier::ReadOnly,
                     "reviewer",
                     "review the diff",
                 ),
@@ -1424,7 +1425,7 @@ mod suite {
                 "root",
                 &SpawnAgentRequest::test_named(
                     "reviewer",
-                    crate::agent_tree_protocol::Tier::ReadOnly,
+                    crate::hosted::agent_tree_protocol::Tier::ReadOnly,
                     "reviewer",
                     "review the diff",
                 ),
@@ -1452,7 +1453,7 @@ mod suite {
                 "root",
                 &SpawnAgentRequest::test_named(
                     "reviewer",
-                    crate::agent_tree_protocol::Tier::ReadOnly,
+                    crate::hosted::agent_tree_protocol::Tier::ReadOnly,
                     "reviewer",
                     "review the diff",
                 ),
@@ -1549,7 +1550,7 @@ mod suite {
                 "root",
                 &SpawnAgentRequest::test_named(
                     "reviewer",
-                    crate::agent_tree_protocol::Tier::ReadOnly,
+                    crate::hosted::agent_tree_protocol::Tier::ReadOnly,
                     "reviewer",
                     "review the diff",
                 ),

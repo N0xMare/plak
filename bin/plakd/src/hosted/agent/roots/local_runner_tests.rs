@@ -1,6 +1,6 @@
 use super::ProductStateRoots;
-use crate::agent_tree::ProductAgentTree;
-use crate::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+use crate::hosted::agent_tree::ProductAgentTree;
+use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
 
 #[tokio::test]
 async fn an_unresolvable_child_refuses_embedded_daemon_inspection_with_a_remedy() {

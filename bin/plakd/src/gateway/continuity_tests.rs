@@ -4,15 +4,15 @@
 
 use std::sync::Arc;
 
+use crate::hosted::account::AccountRef;
+use crate::hosted::platform::{
+    AnthropicCredentials as _, OpenAiCredentials as _, XaiCredentials as _,
+};
 use plakous::api_key::{ApiKeyRequest, CredentialProviderTag};
 use plakous::gateway::protocol::GatewayAccount;
 use plakous::gateway::protocol::admin::{AdminRequest, AdminResponse};
 use plakous::gateway::protocol::facts::{CredentialStatus, KeySource};
 use plakous::subscriptions::{NativeAuthStatus, NativeProvider};
-use plakous_hosted::account::AccountRef;
-use plakous_hosted::platform::{
-    AnthropicCredentials as _, OpenAiCredentials as _, XaiCredentials as _,
-};
 
 use super::test_service::GatewayFixture;
 use crate::home::paths::PlakPaths;
@@ -142,7 +142,7 @@ fn assert_gateway_roots(
         paths,
         host_state.to_path_buf(),
         records,
-        &plakous_hosted::agent::ProcessJobs::default(),
+        &crate::hosted::agent::ProcessJobs::default(),
         &super::HostCustody::resolve(paths).unwrap(),
     )
     .unwrap();

@@ -126,9 +126,9 @@ fn actual_host_sigkill_relaunch_matrix_uses_real_handlers_and_reconcilers() -> T
                 let paths = PlakPaths::explicit(fixture.home.clone());
                 let mut store = crate::store::ProductStore::open(&paths)?;
                 let kind = if workflow == ProductWorkflow::RootDelivery {
-                    plakous_hosted::sessions::projector::SubmissionKind::RootStart
+                    crate::hosted::sessions::projector::SubmissionKind::RootStart
                 } else {
-                    plakous_hosted::sessions::projector::SubmissionKind::SendNowSteer
+                    crate::hosted::sessions::projector::SubmissionKind::SendNowSteer
                 };
                 assert_eq!(
                     store
@@ -340,7 +340,7 @@ fn actual_host_sigkill_relaunch_matrix_uses_real_handlers_and_reconcilers() -> T
             if cut == ProductCrashBoundary::Prepared {
                 assert_eq!(
                     intents.workflow_requests,
-                    [] as [plakous_hosted::sessions::projector::WorkflowRequest; 0]
+                    [] as [crate::hosted::sessions::projector::WorkflowRequest; 0]
                 );
                 assert_eq!(
                     intents
@@ -388,7 +388,7 @@ fn actual_host_sigkill_relaunch_matrix_uses_real_handlers_and_reconcilers() -> T
 /// the tree holds the recorded epoch with no row left pending.
 #[test]
 fn switch_cuts_reconcile_onto_one_line_head() -> TestResult {
-    use plakous_hosted::runtime::TreeRows as _;
+    use crate::hosted::runtime::TreeRows as _;
     for cut in [
         ProductCrashBoundary::Prepared,
         ProductCrashBoundary::TreePrepared,
@@ -467,7 +467,7 @@ fn switch_cuts_reconcile_onto_one_line_head() -> TestResult {
             assert_eq!(tree.epochs().current, 0, "{cut:?}");
             assert_eq!(
                 intents.workflow_requests,
-                [] as [plakous_hosted::sessions::projector::WorkflowRequest; 0]
+                [] as [crate::hosted::sessions::projector::WorkflowRequest; 0]
             );
             assert_eq!(
                 intents
@@ -494,8 +494,8 @@ fn switch_cuts_reconcile_onto_one_line_head() -> TestResult {
 /// switch recorded, and no pending row.
 #[test]
 fn a_switch_cut_after_publication_reopens_onto_the_settled_successor() -> TestResult {
-    use plakous_hosted::runtime::TreeRows as _;
-    use plakous_hosted::sessions::SessionWorkflowKind;
+    use crate::hosted::runtime::TreeRows as _;
+    use crate::hosted::sessions::SessionWorkflowKind;
     let fixture = Fixture::new()?;
     let cut = ProductCrashBoundary::RuntimeReturned;
     let run = ControlCommand::ProductRun {
@@ -623,7 +623,7 @@ fn account_continue_sigkill_cuts_reopen_without_resubmitting() -> TestResult {
             .state
             .last_root_turn
             .ok_or("missing source turn")?;
-        let digest = plakous_hosted::sessions::digest_parts(&[
+        let digest = crate::hosted::sessions::digest_parts(&[
             "plak:account-continue",
             &source.id,
             &failed.turn_id,
@@ -654,7 +654,7 @@ fn account_continue_sigkill_cuts_reopen_without_resubmitting() -> TestResult {
             .submissions
             .iter()
             .filter(|submission| {
-                submission.kind == plakous_hosted::sessions::projector::SubmissionKind::RootStart
+                submission.kind == crate::hosted::sessions::projector::SubmissionKind::RootStart
             })
             .map(|submission| submission.command_id.as_str())
             .collect::<Vec<_>>();

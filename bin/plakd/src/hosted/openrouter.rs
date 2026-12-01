@@ -28,9 +28,9 @@ use plakous::tools::CodingPresentation;
 use plakous::tools::CompiledSurface;
 
 #[cfg(test)]
-use crate::agent::NATIVE_RUN_MAX_OUTPUT_TOKENS;
-use crate::binding::{CompositionSelection, ResolvedProtocol};
-use crate::error::{CliFailure, CliFailureKind, CliResult};
+use crate::hosted::agent::NATIVE_RUN_MAX_OUTPUT_TOKENS;
+use crate::hosted::binding::{CompositionSelection, ResolvedProtocol};
+use crate::hosted::error::{CliFailure, CliFailureKind, CliResult};
 
 /// Exact `OpenRouter` runtime inputs for creation, reopen and compaction over
 /// the resolved Chat, Responses or Messages wire. Reopen revalidates the frozen
@@ -39,7 +39,7 @@ pub struct ProductOpenRouterSpec {
     /// Explicit workspace authority of this node.
     pub runner_services: Option<plakous::runner::RunnerServices>,
     /// Exact local credential selection, independent of the gateway protocol.
-    pub account: crate::account::AccountRef,
+    pub account: crate::hosted::account::AccountRef,
     /// Construction-bound process budgets.
     pub job_config: plakous::tools::JobConfig,
     /// The per-request output bound a session being reopened was created with.
@@ -47,7 +47,7 @@ pub struct ProductOpenRouterSpec {
     /// `None` for a new session, which takes the figure this route attests now.
     pub created_output_bound: Option<OutputBoundDisposition>,
     /// Optional product-supplied observation; never credential or dispatch authority.
-    pub exchange_observer: crate::exchange_observation::Observer,
+    pub exchange_observer: crate::hosted::exchange_observation::Observer,
     /// The credentials this binding dispatches under, resolved by the product.
     pub credentials: Arc<dyn OpenRouterCredentials>,
     /// Where the evaluator workers a local composition dispatches into are
@@ -74,13 +74,13 @@ pub struct ProductOpenRouterSpec {
     /// Revalidate frozen creation evidence instead of admitting a fresh session.
     pub opening_durable_session: bool,
     /// Spawn tier of this session's node; the root is `mutate`.
-    pub occupancy_tier: crate::agent_tree_protocol::Tier,
+    pub occupancy_tier: crate::hosted::agent_tree_protocol::Tier,
     /// Product `compaction.enabled`; gates tool-group scheduled compact.
     pub scheduled_compaction: bool,
     /// Product `turn.max_model_rounds`: the round cap each root turn is admitted under.
     pub max_model_rounds: usize,
     /// Frozen canonical tool registrations and their execution authorities.
-    pub topology_extensions: crate::tools::ProductToolExtensions,
+    pub topology_extensions: crate::hosted::tools::ProductToolExtensions,
     /// Admitted catalog facts for exact reconstruction, never credential authority.
     pub cached_evidence: Option<OpenRouterChatModelEvidence>,
     /// Optional content-safe observation sink; not execution or recovery authority.
@@ -176,7 +176,10 @@ pub trait OpenRouterCredentials: Send + Sync + 'static {
     ///
     /// # Errors
     /// The selected source or its safe label cannot be read.
-    fn usage_read(&self, account: &crate::account::AccountRef) -> CliResult<OpenRouterUsageRead> {
+    fn usage_read(
+        &self,
+        account: &crate::hosted::account::AccountRef,
+    ) -> CliResult<OpenRouterUsageRead> {
         Ok(OpenRouterUsageRead {
             source: self.source(account)?,
             label: self.key_label(account)?,
@@ -188,14 +191,17 @@ pub trait OpenRouterCredentials: Send + Sync + 'static {
     /// # Errors
     ///
     /// Returns a redaction-safe failure when no credential is available.
-    fn preflight(&self, _account: &crate::account::AccountRef) -> CliResult<()>;
+    fn preflight(&self, _account: &crate::hosted::account::AccountRef) -> CliResult<()>;
 
     /// The source the client re-resolves through at every attempt fence.
     ///
     /// # Errors
     ///
     /// Returns a redaction-safe failure when the credential binding is invalid.
-    fn source(&self, _account: &crate::account::AccountRef) -> CliResult<Arc<OpenRouterKeySource>>;
+    fn source(
+        &self,
+        _account: &crate::hosted::account::AccountRef,
+    ) -> CliResult<Arc<OpenRouterKeySource>>;
 
     /// The selected key's safe account label: its environment variable name
     /// or `sha256:` plus eight hex digits, never a key prefix or suffix.
@@ -203,7 +209,7 @@ pub trait OpenRouterCredentials: Send + Sync + 'static {
     /// # Errors
     ///
     /// Returns a redaction-safe failure when the selected key cannot be read.
-    fn key_label(&self, _account: &crate::account::AccountRef) -> CliResult<String>;
+    fn key_label(&self, _account: &crate::hosted::account::AccountRef) -> CliResult<String>;
 }
 
 /// One physical allowance read, including an optional observation lifetime.
@@ -224,13 +230,13 @@ pub struct OpenRouterUsageRead {
 pub async fn construct_openrouter_runtime(
     spec: ProductOpenRouterSpec,
 ) -> CliResult<ProductOpenRouterRuntime> {
-    let fence = crate::agent::occupancy_session_fence(spec.occupancy_tier);
+    let fence = crate::hosted::agent::occupancy_session_fence(spec.occupancy_tier);
     construct_openrouter_runtime_with_fence(spec, fence).await
 }
 
 pub(crate) async fn construct_openrouter_runtime_with_fence(
     spec: ProductOpenRouterSpec,
-    fence: crate::agent::SessionToolFence,
+    fence: crate::hosted::agent::SessionToolFence,
 ) -> CliResult<ProductOpenRouterRuntime> {
     let prepared = prepare_openrouter(&spec).await?;
     spec.topology_extensions.connect_retrieval(Some(Arc::new(
@@ -266,9 +272,9 @@ pub async fn construct_openrouter_compaction_runtime(
 }
 
 async fn prepare_openrouter(spec: &ProductOpenRouterSpec) -> CliResult<PreparedOpenRouter> {
-    if spec.account.vertical() != crate::account::Vertical::OpenRouter {
+    if spec.account.vertical() != crate::hosted::account::Vertical::OpenRouter {
         return Err(
-            crate::capabilities::AccountAdmissionError::AccountTargetMismatch {
+            crate::hosted::capabilities::AccountAdmissionError::AccountTargetMismatch {
                 account: spec.account.to_string(),
             }
             .into(),
@@ -276,7 +282,7 @@ async fn prepare_openrouter(spec: &ProductOpenRouterSpec) -> CliResult<PreparedO
     }
     if spec.composition == CompositionSelection::NativePtc {
         return Err(CliFailure::new(
-            crate::binding::OPENROUTER_NATIVE_PTC_REFUSAL,
+            crate::hosted::binding::OPENROUTER_NATIVE_PTC_REFUSAL,
         ));
     }
     // Resolve once for an immediate, safe construction diagnostic. The source
@@ -318,7 +324,7 @@ async fn prepare_openrouter(spec: &ProductOpenRouterSpec) -> CliResult<PreparedO
     }
     let reasoning_effort = reasoning_disposition(spec.wire, spec.effort, &evidence)?;
 
-    let registry = crate::agent::build::coding_tool_registry_with_extensions(
+    let registry = crate::hosted::agent::build::coding_tool_registry_with_extensions(
         &spec.plan_state_authority,
         spec.composition,
         false,
@@ -435,7 +441,7 @@ fn api_compaction_runtime_binding(
         spec,
         source.clone(),
         registry.clone(),
-        crate::agent::occupancy_session_fence(spec.occupancy_tier),
+        crate::hosted::agent::occupancy_session_fence(spec.occupancy_tier),
         Arc::new(plakous::model::SystemClock),
     )?
     .with_compaction_output_limit()
@@ -495,7 +501,7 @@ fn openrouter_behavior(
     extra_names: &[&str],
     output_bound: OutputBoundDisposition,
 ) -> CliResult<ProviderBehaviorConfiguration> {
-    let tools = crate::agent::build::api::configured_tools(
+    let tools = crate::hosted::agent::build::api::configured_tools(
         CodingPresentation::Pi,
         composition,
         wire,
@@ -770,11 +776,11 @@ fn openrouter_runtime_binding(
     spec: &ProductOpenRouterSpec,
     configured: ConfiguredLanguageModel,
     registry: plakous::tools::FrozenToolRegistry,
-    fence: crate::agent::SessionToolFence,
+    fence: crate::hosted::agent::SessionToolFence,
     clock: Arc<dyn plakous::model::Clock>,
 ) -> CliResult<SessionRuntimeBinding> {
-    crate::agent::build::api::runtime_binding(
-        &crate::agent::build::api::ApiRuntimeSpec {
+    crate::hosted::agent::build::api::runtime_binding(
+        &crate::hosted::agent::build::api::ApiRuntimeSpec {
             runner_services: spec.runner_services.clone(),
             job_config: spec.job_config,
             account: spec.account.clone(),
@@ -811,7 +817,7 @@ pub(crate) fn openrouter_product_profile(
     workspace: plakous::prompts::identity::PromptWorkspace<'_>,
     surface: &CompiledSurface,
 ) -> CliResult<plakous::agent::HarnessProfileSpec> {
-    crate::agent::build::api::api_product_profile(
+    crate::hosted::agent::build::api::api_product_profile(
         &"openrouter".parse()?,
         composition,
         effort,
@@ -832,7 +838,7 @@ pub(crate) fn openrouter_product_profile(
 #[must_use]
 pub fn probe_openrouter_key_usage(
     credentials: &dyn OpenRouterCredentials,
-    account: &crate::account::AccountRef,
+    account: &crate::hosted::account::AccountRef,
 ) -> OpenRouterKeyUsageProbe {
     let prepared = match prepare_key_usage(credentials, account) {
         Ok(prepared) => prepared,
@@ -852,7 +858,7 @@ pub fn probe_openrouter_key_usage(
 /// caller owns its deadline; the legacy synchronous probe keeps its policy.
 pub async fn read_openrouter_key_usage(
     credentials: &dyn OpenRouterCredentials,
-    account: &crate::account::AccountRef,
+    account: &crate::hosted::account::AccountRef,
 ) -> OpenRouterKeyUsageProbe {
     match prepare_key_usage(credentials, account) {
         Ok(prepared) => read_key_usage(credentials.custody(), prepared).await,
@@ -862,7 +868,7 @@ pub async fn read_openrouter_key_usage(
 
 fn prepare_key_usage(
     credentials: &dyn OpenRouterCredentials,
-    account: &crate::account::AccountRef,
+    account: &crate::hosted::account::AccountRef,
 ) -> Result<OpenRouterUsageRead, OpenRouterKeyUsageProbe> {
     // "Is a key configured at all" is the credential's own preflight; an
     // unconfigured product is `NotConfigured`, not a failure.
@@ -946,7 +952,7 @@ fn key_usage_failure(error: &plakous::openrouter::OpenRouterKeyUsageError, label
 }
 
 pub(crate) fn carry_input_window<P: plakous_host_protocol::ProtocolExtension>(
-    config: &crate::runtime::HostConfig<P>,
+    config: &crate::hosted::runtime::HostConfig<P>,
 ) -> CliResult<plakous::sessions::SessionInputWindow> {
     let credentials = config.state_roots.openrouter_credentials();
     let account = config.session.account_ref()?;

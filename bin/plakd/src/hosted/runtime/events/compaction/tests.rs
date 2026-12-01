@@ -2,12 +2,12 @@
 
 use super::{compaction_event_outcome_detail, format_compact_tokens};
 
-use crate::runtime::events::compaction::{
+use crate::hosted::runtime::events::compaction::{
     compact_finished_note, compact_finished_record, compact_row_token_pair,
     compact_terminal_subject, compaction_rung_label,
 };
-use crate::session_home::SessionHome;
-use crate::session_log::SessionLog;
+use crate::hosted::session_home::SessionHome;
+use crate::hosted::session_log::SessionLog;
 use plakous::agent::{CompactionEventOutcome, CompactionRung, CompactionSummary};
 
 #[test]
@@ -81,7 +81,7 @@ fn a_failed_compaction_records_and_reports_why_it_failed() {
     ))
     .unwrap();
     log.flush().unwrap();
-    let lines = crate::session_log::read_tail(&home, id, 10).unwrap();
+    let lines = crate::hosted::session_log::read_tail(&home, id, 10).unwrap();
     let record: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
     assert_eq!(record["kind"], "compact.finished");
     assert_eq!(record["outcome"], "failed");
@@ -110,7 +110,7 @@ fn a_failed_compaction_records_and_reports_why_it_failed() {
     ))
     .unwrap();
     log.flush().unwrap();
-    let lines = crate::session_log::read_tail(&home, id, 10).unwrap();
+    let lines = crate::hosted::session_log::read_tail(&home, id, 10).unwrap();
     assert!(
         !lines[1].contains("\"detail\""),
         "a committed compaction must not carry an empty detail: {}",
@@ -148,7 +148,7 @@ fn a_committed_compaction_records_and_reports_what_it_did() {
     ))
     .unwrap();
     log.flush().unwrap();
-    let lines = crate::session_log::read_tail(&home, id, 10).unwrap();
+    let lines = crate::hosted::session_log::read_tail(&home, id, 10).unwrap();
     let record: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
     assert_eq!(record["kind"], "compact.finished");
     assert_eq!(record["outcome"], "committed");

@@ -12,7 +12,7 @@
 
 use std::sync::Arc;
 
-use plakous_workspace::occupancy_vcs::stage::VcsStage;
+use crate::workspace::occupancy_vcs::stage::VcsStage;
 
 use super::{
     AttemptId, CandidateId, Effects, MintTicket, ProductAgentTree, TopologyError, VcsStageClass,

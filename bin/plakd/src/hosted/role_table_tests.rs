@@ -19,11 +19,11 @@
 
 #![allow(clippy::unwrap_used, reason = "role table tests")]
 
-use crate::intent_dispatch::{DispatchPhase, Disposition, IntentClass};
-use crate::runtime::test_kit::{ProbeIntent, TestExtension};
+use crate::hosted::intent_dispatch::{DispatchPhase, Disposition, IntentClass};
+use crate::hosted::runtime::test_kit::{ProbeIntent, TestExtension};
 use plakous_host_protocol::views::transcript::TranscriptScope;
 
-pub(crate) type UserAction = crate::surface_protocol::UserAction<TestExtension>;
+pub(crate) type UserAction = crate::hosted::surface_protocol::UserAction<TestExtension>;
 
 /// How a loop takes an intent.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -336,7 +336,7 @@ pub(crate) fn every_intent() -> Vec<UserAction> {
         },
         UserAction::Quit,
         UserAction::StopSession {
-            ticket: crate::runtime::test_kit::stop_ticket(),
+            ticket: crate::hosted::runtime::test_kit::stop_ticket(),
         },
         UserAction::NewSession,
         UserAction::Compact,
@@ -507,9 +507,9 @@ fn the_divergent_cells_are_exactly_where_today_differs_from_the_design() {
 
 #[test]
 fn every_cell_has_exactly_one_test() {
-    let covered = crate::runtime::role_table_tests::COVERED
+    let covered = crate::hosted::runtime::role_table_tests::COVERED
         .iter()
-        .chain(crate::agent::role_table_tests::COVERED);
+        .chain(crate::hosted::agent::role_table_tests::COVERED);
     let mut cells = std::collections::HashMap::new();
     let mut tests: Vec<fn()> = Vec::new();
     for cell in covered {

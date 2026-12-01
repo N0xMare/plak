@@ -1,9 +1,9 @@
 //! Prepare a local carry with explicit rebind fallback policy.
 
 use super::import_export::{PreparedImport, import_prepared_with_fallback};
+use crate::hosted::error::{CliFailure, CliResult};
 use crate::product_config;
 use crate::store::sessions as product_sessions;
-use plakous_hosted::error::{CliFailure, CliResult};
 
 pub(crate) fn rebind_document(
     services: &crate::shell::services::Services,

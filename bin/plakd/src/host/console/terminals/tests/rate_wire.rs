@@ -1,13 +1,13 @@
 //! A deliberately small test client, not a supported connection scheduler.
 
 use super::*;
-use plakous_host_protocol::wire::{
-    Answer, ClientFrame, NodeAddress, Op, Outcome, SessionRow, decode_line, encode_line,
-};
-use plakous_hosted::error::{CliFailure, CliResult};
-use plakous_hosted::host_service::wire::{
+use crate::hosted::error::{CliFailure, CliResult};
+use crate::hosted::host_service::wire::{
     Created, Creation, Face, HostConnection, HostReadLimits, HostReadTask, HostSessions,
     OpenedSession, SessionHost,
+};
+use plakous_host_protocol::wire::{
+    Answer, ClientFrame, NodeAddress, Op, Outcome, SessionRow, decode_line, encode_line,
 };
 use std::io::Write;
 use std::sync::Mutex;

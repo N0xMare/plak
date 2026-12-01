@@ -1,6 +1,6 @@
 //! Product-only command grammar in existing session-log detail fields.
 
-use plakous_hosted::session_log::{JsonVal, SessionEvent, SessionEventPresentation};
+use crate::hosted::session_log::{JsonVal, SessionEvent, SessionEventPresentation};
 
 pub(crate) fn render(event: &mut SessionEvent) {
     if event.presentation == Some(SessionEventPresentation::CompactCommittedOverflow) {

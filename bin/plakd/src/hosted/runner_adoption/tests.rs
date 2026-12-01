@@ -34,8 +34,11 @@ fn scope() -> ExecutionEnvironmentScope {
     ExecutionEnvironmentScope::Run("00000000-0000-0000-0000-000000000061".parse().unwrap())
 }
 
-fn state_roots(directory: &Path) -> crate::agent::ProductStateRoots {
-    crate::agent::ProductStateRoots::with_doubles(directory.to_path_buf(), directory.join("state"))
+fn state_roots(directory: &Path) -> crate::hosted::agent::ProductStateRoots {
+    crate::hosted::agent::ProductStateRoots::with_doubles(
+        directory.to_path_buf(),
+        directory.join("state"),
+    )
 }
 
 fn version() -> VersionTriple {
@@ -164,7 +167,7 @@ async fn another_store_skips_the_line(directory: &Path, client: &RunnerClient, f
     let other = state_roots(&other_home);
     let (sibling, _) = bind(directory, "instance-3").await;
     let (readopted, failed) =
-        crate::runner_adoption::readopt_lines(&sibling, &other, "plak:readopt")
+        crate::hosted::runner_adoption::readopt_lines(&sibling, &other, "plak:readopt")
             .await
             .unwrap();
     assert_eq!((readopted, failed), (Vec::new(), Vec::new()));
@@ -185,7 +188,7 @@ async fn a_returning_host_readopts_its_line_under_a_lease_only_head() {
     let mut runner = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "runner_adoption::tests::readoption_daemon_process",
+            "hosted::runner_adoption::tests::readoption_daemon_process",
             "--nocapture",
             "--test-threads=1",
         ])
@@ -227,7 +230,7 @@ async fn a_returning_host_readopts_its_line_under_a_lease_only_head() {
     // The same host identity returns.
     let (client, backend) = bind(directory.path(), "instance-2").await;
     let (readopted, failed) =
-        crate::runner_adoption::readopt_lines(&client, &roots, "plak:readopt")
+        crate::hosted::runner_adoption::readopt_lines(&client, &roots, "plak:readopt")
             .await
             .unwrap();
     assert_eq!(failed, Vec::new());
@@ -298,9 +301,9 @@ async fn obsolete_inspection_preserves_jobs(
     let inspected = client.lines().await.unwrap();
     let mut malformed = inspected[0].clone();
     malformed.jobs = serde_json::Value::Null;
-    crate::runner_adoption::report_obsolete_lines(sessions, vec![malformed]).await;
-    crate::runner_adoption::report_obsolete_lines(sessions, inspected.clone()).await;
-    crate::runner_adoption::report_obsolete_lines(sessions, inspected).await;
+    crate::hosted::runner_adoption::report_obsolete_lines(sessions, vec![malformed]).await;
+    crate::hosted::runner_adoption::report_obsolete_lines(sessions, inspected.clone()).await;
+    crate::hosted::runner_adoption::report_obsolete_lines(sessions, inspected).await;
     let still_held = client.lines().await.unwrap();
     assert_eq!(still_held[0].owner.as_ref().unwrap().fence, fence);
     let (_, jobs) =
@@ -372,9 +375,10 @@ async fn a_held_line_does_not_prevent_the_next_lines_sweep() {
     let free_line = free.line();
     free.release().await.unwrap();
     let held = heads.pop().unwrap();
-    let (readopted, failed) = crate::runner_adoption::readopt_lines(&client, &roots, "sweep:retry")
-        .await
-        .unwrap();
+    let (readopted, failed) =
+        crate::hosted::runner_adoption::readopt_lines(&client, &roots, "sweep:retry")
+            .await
+            .unwrap();
     assert_eq!(failed.len(), 1);
     assert_eq!(failed[0].line, held.line().to_string());
     assert!(

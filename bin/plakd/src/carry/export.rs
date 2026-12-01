@@ -6,12 +6,12 @@ use super::document::{
 };
 use super::history;
 use crate::home::paths::PlakPaths;
+use crate::orchestration::store::TreeInspection;
 use crate::store::sessions::SessionRecord;
 use plakous::sessions::{AgentSessions, AgentSessionsErrorKind};
 use plakous_host_protocol::topology::{
     NodeDisposition, NodeStatus, WorkspaceMode, WorkspaceStatus,
 };
-use plakous_recursive_subagents_store::TreeInspection;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -115,7 +115,7 @@ fn export_after_projection(
     let executor = plakous::application::ApplicationExecutor::new()
         .map_err(|_| runtime("application executor unavailable".to_owned()))?;
     let projected = executor
-        .block_on(plakous_hosted::runtime::project_session(
+        .block_on(crate::hosted::runtime::project_session(
             &sessions, &records, record,
         ))
         .map_err(|_| runtime("application execution failed".to_owned()))?
@@ -130,11 +130,9 @@ fn export_after_projection(
 fn current_projection(
     paths: &PlakPaths,
     record: &SessionRecord,
-) -> Result<Option<plakous_hosted::runtime::ProjectedSession>, ExportRefusal> {
+) -> Result<Option<crate::hosted::runtime::ProjectedSession>, ExportRefusal> {
+    use crate::hosted::sessions::projector::{pending_command_ids, pending_workflow_operation_ids};
     use plakous::sessions::feed::{FeedCursor, FeedPage, FeedPageRequest};
-    use plakous_hosted::sessions::projector::{
-        pending_command_ids, pending_workflow_operation_ids,
-    };
 
     let (_, recorded, intents, views) =
         crate::store::ProductStore::inspect_projection_read_only(paths, &record.id)
@@ -150,8 +148,8 @@ fn current_projection(
     .map_err(|error| ExportRefusal::Runtime(error.to_string()))?
     {
         FeedPage::Records { records, tail, .. } if records.is_empty() && tail == views.cursor => {
-            Ok(Some(plakous_hosted::runtime::ProjectedSession {
-                head: plakous_hosted::runtime::projected_head(recorded, &views),
+            Ok(Some(crate::hosted::runtime::ProjectedSession {
+                head: crate::hosted::runtime::projected_head(recorded, &views),
                 pending_commands: pending_command_ids(&views, &intents),
                 pending_workflows: pending_workflow_operation_ids(&views, &intents),
             }))
@@ -164,7 +162,7 @@ fn current_projection(
 fn export_projected(
     paths: &PlakPaths,
     record: &SessionRecord,
-    projected: &plakous_hosted::runtime::ProjectedSession,
+    projected: &crate::hosted::runtime::ProjectedSession,
 ) -> Result<CarryDocument, ExportRefusal> {
     if !projected.pending_commands.is_empty() || !projected.pending_workflows.is_empty() {
         return Err(ExportRefusal::UnsettledIntent);
@@ -245,9 +243,9 @@ fn export_projected(
 pub(super) fn session_profile(
     paths: &PlakPaths,
     record: &SessionRecord,
-) -> Result<plakous_hosted::sessions::RootProfile, ExportRefusal> {
+) -> Result<crate::hosted::sessions::RootProfile, ExportRefusal> {
     if let Some(selection) = crate::profiles::session_selection(paths, record) {
-        return Ok(plakous_hosted::sessions::RootProfile {
+        return Ok(crate::hosted::sessions::RootProfile {
             root_template: selection.root,
             working_set: selection.working_set,
         });
@@ -332,7 +330,7 @@ fn tree_reference_facts(
                     || (matches!(
                         workspace.status,
                         WorkspaceStatus::Active | WorkspaceStatus::Adopted
-                    ) && plakous_hosted::workspace_maintenance::dirty(&workspace.path)
+                    ) && crate::hosted::workspace_maintenance::dirty(&workspace.path)
                         .unwrap_or(true))
             })
             .map(|workspace| PendingWorkEntry {

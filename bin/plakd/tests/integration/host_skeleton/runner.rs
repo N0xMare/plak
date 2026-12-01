@@ -1,7 +1,7 @@
 //! Daemon-held jobs survive the serving host and keep its start environment.
 
 use super::*;
-use plakous_hosted::test_support_runner::HostCut;
+use plakd::test_hooks::contracts::hosted::test_support_runner::HostCut;
 
 /// Ready is published only after the ownership sweep, answered-key recovery,
 /// recorded stops and foreground cleanup have completed.
@@ -1280,7 +1280,7 @@ fn host_crash_mid_readopt_converges_after_every_transfer_boundary() {
 #[test]
 fn host_crash_mid_stop_finishes_the_recorded_stop_once_after_retransfer() {
     use plakd::store::session_records::SessionRecordStore as _;
-    use plakous_hosted::sessions::projector::{RootInterrupt, RootLossIntent, RootStopAnchor};
+    use plakd::store::sessions::projector::{RootInterrupt, RootLossIntent, RootStopAnchor};
     use std::os::unix::process::ExitStatusExt as _;
 
     let Some(probe) = fixture() else { return };

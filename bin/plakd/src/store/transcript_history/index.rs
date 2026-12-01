@@ -5,7 +5,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
-use plakous_recursive_subagents_store::admission::BUSY_TIMEOUT;
+use crate::orchestration::store::admission::BUSY_TIMEOUT;
 use rusqlite::Connection;
 
 use super::{History, HistoryError, PlakPaths, ProductStore, Totals, unavailable};

@@ -1,5 +1,5 @@
+use crate::hosted::host_service::wire::HostReadLimits;
 use plakd_wire_types::console::ConsoleLimits;
-use plakous_hosted::host_service::wire::HostReadLimits;
 use std::time::Duration;
 
 pub(super) const RESPONSE_BYTES: usize = 256 * 1024;

@@ -262,7 +262,7 @@ async fn account_selectors_and_page_limits_are_exact_and_refused_before_network(
 fn raw_invalid_names_consume_the_account_scan_budget() -> Result<(), Box<dyn std::error::Error>> {
     let root = tempfile::tempdir()?;
     let paths = PlakPaths::explicit(root.path().join("home"));
-    let shelf = crate::home::paths::SecretShelf::Api(plakous_hosted::account::Vertical::OpenAi);
+    let shelf = crate::home::paths::SecretShelf::Api(crate::hosted::account::Vertical::OpenAi);
     paths.ensure_secret_shelf_dir(shelf)?;
     for index in 0..4 {
         std::fs::write(

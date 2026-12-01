@@ -17,7 +17,7 @@ pub trait Credentials: Send + Sync + 'static {
     /// Refuses unavailable credentials or an account outside this route.
     fn xai(
         &self,
-        _account: &crate::account::AccountRef,
+        _account: &crate::hosted::account::AccountRef,
     ) -> CliResult<Arc<plakous::xai::XaiPlatformKeySource>>;
     /// Who holds this route's credentials; routes relay through a credential
     /// gateway under gateway custody. Local by default.
@@ -90,7 +90,7 @@ pub(super) async fn construct(
 /// bundled table and family rules. A live window or effort above the reviewed
 /// row is `NeedsReview`; a lower one narrows the row. The full input window is
 /// the context less the reserved output bound.
-pub(in crate::platform) fn catalog(
+pub(in crate::hosted::platform) fn catalog(
     listed: &[plakous::xai::XaiListedModel],
     source: ApiCatalogSource,
 ) -> Result<ApiModelCatalog, String> {
@@ -142,12 +142,12 @@ pub(super) fn rows_valid(models: &[ListedModel]) -> bool {
 
 pub(super) async fn listing(
     provider: PlatformProvider,
-    account: &crate::account::AccountRef,
+    account: &crate::hosted::account::AccountRef,
     credentials: &dyn PlatformCredentials,
     product_home: Option<&std::path::Path>,
     lists: ApiModelLists,
     now: u64,
-    observer: crate::exchange_observation::Observer,
+    observer: crate::hosted::exchange_observation::Observer,
 ) -> ApiModelCatalog {
     let source = match credentials.xai(account) {
         Ok(source) => source,

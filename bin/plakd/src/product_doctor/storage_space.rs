@@ -1,7 +1,7 @@
 use super::{CheckKind, DoctorCheck, Severity};
 
-pub(super) fn check(admission: plakous_hosted::session_store::StorageAdmission) -> DoctorCheck {
-    use plakous_hosted::session_store::StorageAdmission;
+pub(super) fn check(admission: crate::hosted::session_store::StorageAdmission) -> DoctorCheck {
+    use crate::hosted::session_store::StorageAdmission;
     let (severity, result, detail) = match admission {
         StorageAdmission::Available => (
             Severity::Ok,
@@ -26,7 +26,7 @@ pub(super) fn check(admission: plakous_hosted::session_store::StorageAdmission) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use plakous_hosted::session_store::StorageAdmission;
+    use crate::hosted::session_store::StorageAdmission;
 
     #[test]
     fn doctor_distinguishes_warning_and_admission_refusal() {

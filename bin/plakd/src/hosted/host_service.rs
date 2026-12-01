@@ -128,7 +128,7 @@ use retained::{Payload, RetainedBaseline};
 pub use tree_nodes::TreeNodes;
 
 /// The prefix marking an `IntentStarted` whose window holds only that
-/// intent's answer ([`crate::runtime::Sender::answering`]).
+/// intent's answer ([`crate::hosted::runtime::Sender::answering`]).
 pub(crate) const ANSWER: &str = "answer:";
 /// Transport-only provenance, before any untrusted client correlation.
 pub(crate) const REMOTE_ATTACHMENT: &str = "remote-attachment:";
@@ -387,7 +387,7 @@ struct CountWord {
     /// nothing keeps it, without waiting out the idle release
     /// (`release_session`).
     release_now: std::sync::atomic::AtomicU32,
-    attention: Mutex<Option<crate::runtime::operator_attention::SessionAttention>>,
+    attention: Mutex<Option<crate::hosted::runtime::operator_attention::SessionAttention>>,
     directory: std::sync::OnceLock<tokio::sync::watch::Sender<u64>>,
     #[cfg(test)]
     seam: Mutex<MarkSeam>,
@@ -416,7 +416,7 @@ impl CountSeen {
 impl AttachmentCount {
     pub(crate) fn publish_attention(
         &self,
-        attention: Option<crate::runtime::operator_attention::SessionAttention>,
+        attention: Option<crate::hosted::runtime::operator_attention::SessionAttention>,
     ) {
         let mut current = self
             .0
@@ -440,7 +440,7 @@ impl AttachmentCount {
         }
     }
 
-    fn attention(&self) -> Option<crate::runtime::operator_attention::SessionAttention> {
+    fn attention(&self) -> Option<crate::hosted::runtime::operator_attention::SessionAttention> {
         *self
             .0
             .attention

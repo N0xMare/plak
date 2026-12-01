@@ -7,7 +7,7 @@ use super::{
     HostConfig, HostEvent, OneShot, OneShotOutcome, ScriptedRuntimeFactory, Sender, SurfaceEffect,
     SurfaceFacts, SurfaceHandler, SurfacePhase, SurfaceRefusal, UserAction,
 };
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::surface_protocol::ContentEvent;
 use plakous_host_protocol::views::ProviderSection;
 use plakous_host_protocol::{Core, ProtocolExtension};
 use std::sync::{Arc, Mutex};
@@ -349,7 +349,7 @@ fn independent_extension_uses_the_interactive_host_and_bounded_observations() {
             .count(),
         1
     );
-    let (sender, receiver) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (sender, receiver) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let publisher = Sender::over(sender);
     for _ in 0..10_000 {
         assert!(publisher.send(ContentEvent::Extension(ProbeObservation::UsageObserved)));

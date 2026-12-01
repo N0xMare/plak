@@ -70,7 +70,7 @@ impl Fixture {
             .load(journal.product_session_id())?;
         let mut intent = SessionRecord::new(workspace.clone());
         intent.link_carried_forward(&source.id, &crate::home::state::state_key());
-        intent.carry_intent = Some(plakous_hosted::sessions::CarryIntent {
+        intent.carry_intent = Some(crate::hosted::sessions::CarryIntent {
             source: locator,
             continues_line: true,
             cause: "carried".into(),

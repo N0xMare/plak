@@ -1,14 +1,14 @@
 use super::super::presentation::{PresentingStore, ProcessUsage};
 use super::*;
-use crate::runtime::{Sender, SessionLedger};
-use crate::session_home::SessionHome;
-use crate::session_log::SessionLog;
+use crate::hosted::runtime::{Sender, SessionLedger};
+use crate::hosted::session_home::SessionHome;
+use crate::hosted::session_log::SessionLog;
 use std::sync::Mutex;
 
 #[test]
 fn resumed_fork_and_rebind_do_not_present_inherited_terminal_usage() {
-    use crate::interrupt::{InterruptWatch, InterruptWatchState};
-    use crate::runtime::test_support::host_event_sink;
+    use crate::hosted::interrupt::{InterruptWatch, InterruptWatchState};
+    use crate::hosted::runtime::test_support::host_event_sink;
     use std::cell::RefCell;
 
     for rebind in [false, true] {
@@ -22,7 +22,8 @@ fn resumed_fork_and_rebind_do_not_present_inherited_terminal_usage() {
         assert_eq!(before.len(), 1);
         let mut config = reopened(root.path(), &store, &source);
         config.ready_catalog =
-            crate::runtime::test_support::code_mode_source_with_a_prefix(root.path()).ready_catalog;
+            crate::hosted::runtime::test_support::code_mode_source_with_a_prefix(root.path())
+                .ready_catalog;
         if rebind {
             let workspace = config.cwd.clone();
             let controller =
@@ -31,7 +32,7 @@ fn resumed_fork_and_rebind_do_not_present_inherited_terminal_usage() {
                     root.path().join("rebind-usage-evidence.jsonl"),
                 )
                 .unwrap();
-            let injection = crate::runtime::test_kit::scripted_mut(&mut config);
+            let injection = crate::hosted::runtime::test_kit::scripted_mut(&mut config);
             injection.rebind_target = plakous_offline_crash_harness::runtime_binding_for_account(
                 &workspace,
                 controller.clone(),
@@ -41,7 +42,7 @@ fn resumed_fork_and_rebind_do_not_present_inherited_terminal_usage() {
             .target_binding();
             let primary = injection.runtime.clone();
             injection.runtime = Arc::new(move |role| {
-                if role == crate::runtime::RuntimeRole::Rebind {
+                if role == crate::hosted::runtime::RuntimeRole::Rebind {
                     plakous_offline_crash_harness::runtime_binding_for_account(
                         &workspace,
                         controller.clone(),
@@ -62,22 +63,23 @@ fn resumed_fork_and_rebind_do_not_present_inherited_terminal_usage() {
         });
         let executor = plakous::application::ApplicationExecutor::new().unwrap();
         let mut opened = executor
-            .block_on(crate::runtime::startup::open_session_for_host(
+            .block_on(crate::hosted::runtime::startup::open_session_for_host(
                 &config,
                 &config.session,
                 locator,
                 &mut Vec::new(),
-                crate::runtime::RuntimeRole::Primary,
+                crate::hosted::runtime::RuntimeRole::Primary,
             ))
             .unwrap()
             .unwrap_or_else(|_| panic!("source opens"));
         let (events, rx) = host_event_sink();
-        let (_actions, receiver) = crate::surface_protocol::user_action_channel::<TestExtension>();
+        let (_actions, receiver) =
+            crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
         let state = RefCell::new(InterruptWatchState::default());
         let watch = InterruptWatch::new(&receiver, &state);
         if rebind {
             executor
-                .block_on(crate::runtime::rebind::handle_rebind(
+                .block_on(crate::hosted::runtime::rebind::handle_rebind(
                     watch,
                     &mut config,
                     &mut opened,
@@ -89,14 +91,14 @@ fn resumed_fork_and_rebind_do_not_present_inherited_terminal_usage() {
                     None,
                     None,
                     None,
-                    &crate::orchestration::RosterInput::unpinned("offline-loopback-v2"),
+                    &crate::hosted::orchestration::RosterInput::unpinned("offline-loopback-v2"),
                     None,
                 ))
                 .expect("the executor drives the call")
                 .unwrap();
         } else {
             executor
-                .block_on(crate::runtime::fork::handle_fork(
+                .block_on(crate::hosted::runtime::fork::handle_fork(
                     watch,
                     &mut config,
                     &mut opened,
@@ -115,7 +117,7 @@ fn resumed_fork_and_rebind_do_not_present_inherited_terminal_usage() {
         let log = SessionLog::open(&home, &config.session.id).unwrap();
         let ledger = SessionLedger::default();
         for terminal in std::mem::take(&mut process.lock().unwrap().pending) {
-            crate::runtime::usage::emit_projected_turn_usage(
+            crate::hosted::runtime::usage::emit_projected_turn_usage(
                 &events,
                 &config.session.id,
                 terminal.turn_id,
@@ -131,7 +133,7 @@ fn resumed_fork_and_rebind_do_not_present_inherited_terminal_usage() {
                 .any(|event| matches!(event, HostEvent::TurnUsage { .. }))
         );
         assert_eq!(
-            crate::session_log::read_tail(&home, &config.session.id, 10).unwrap(),
+            crate::hosted::session_log::read_tail(&home, &config.session.id, 10).unwrap(),
             [] as [String; 0]
         );
 
@@ -148,7 +150,7 @@ fn resumed_fork_and_rebind_do_not_present_inherited_terminal_usage() {
         assert_eq!(store.projected_usage_emissions(), before);
         assert_eq!(
             process.lock().unwrap().pending,
-            [] as [crate::sessions::projector::ProjectedTurnUsage; 0]
+            [] as [crate::hosted::sessions::projector::ProjectedTurnUsage; 0]
         );
     }
 }
@@ -178,7 +180,7 @@ fn non_live_passes_present_usage_once_to_ledger_events_and_log() {
         let home = SessionHome::new(root.path().join("presentation-log"));
         let log = SessionLog::open(&home, &id).unwrap();
         let ledger = SessionLedger::default();
-        let (tx, rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+        let (tx, rx) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
         let events = Sender::over(tx);
         let executor = plakous::application::ApplicationExecutor::new().unwrap();
         store.delete_views(&id);
@@ -228,7 +230,7 @@ fn non_live_passes_present_usage_once_to_ledger_events_and_log() {
                 "{entry}, replay {replay}"
             );
             for terminal in pending {
-                crate::runtime::usage::emit_projected_turn_usage(
+                crate::hosted::runtime::usage::emit_projected_turn_usage(
                     &events,
                     &id,
                     terminal.turn_id,
@@ -248,7 +250,7 @@ fn non_live_passes_present_usage_once_to_ledger_events_and_log() {
             1,
             "{entry}"
         );
-        let rows = crate::session_log::read_tail(&home, &id, 10).unwrap();
+        let rows = crate::hosted::session_log::read_tail(&home, &id, 10).unwrap();
         assert_eq!(rows.len(), 1, "{entry}");
         let row: serde_json::Value = serde_json::from_str(&rows[0]).unwrap();
         assert_eq!(row["kind"], "turn.usage");

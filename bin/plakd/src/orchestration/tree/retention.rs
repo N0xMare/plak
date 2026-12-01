@@ -353,7 +353,7 @@ impl ProductAgentTree {
         format!("plak:{CARRIER_TERMINAL}:{command}")
     }
 
-    pub(in crate::tree) fn record_retirement_carrier_terminal(
+    pub(in crate::orchestration::tree) fn record_retirement_carrier_terminal(
         &mut self,
         agent: &str,
         command: &str,
@@ -401,7 +401,11 @@ impl ProductAgentTree {
         self.bump();
     }
 
-    pub(in crate::tree) fn retirement_carrier_unsettled(&self, parent: &str, mail: &str) -> bool {
+    pub(in crate::orchestration::tree) fn retirement_carrier_unsettled(
+        &self,
+        parent: &str,
+        mail: &str,
+    ) -> bool {
         self.commands.values().any(|row| {
             row.recipient == parent
                 && row.fact == Some(CommandFact::Accepted)
@@ -535,7 +539,10 @@ impl ProductAgentTree {
         self.prepare_child_retention_guarded(now, None, None, |_| {})
     }
 
-    pub(in crate::tree) fn retirement_summary(&self, agent: &str) -> Option<RetiredChild> {
+    pub(in crate::orchestration::tree) fn retirement_summary(
+        &self,
+        agent: &str,
+    ) -> Option<RetiredChild> {
         let RetirementSource {
             parent,
             depth,
@@ -616,10 +623,9 @@ impl ProductAgentTree {
         // Absence is not proof of disposition. A closed in-flight attempt
         // which never published results and has no witness is left alone.
         if attempt.ended_at.is_none()
-            || attempt
-                .output_json
-                .as_ref()
-                .is_some_and(|text| text.len() > crate::protocol::MAX_OUTPUT_JSON_BYTES)
+            || attempt.output_json.as_ref().is_some_and(|text| {
+                text.len() > crate::orchestration::protocol::MAX_OUTPUT_JSON_BYTES
+            })
         {
             return None;
         }

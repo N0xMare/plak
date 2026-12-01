@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use crate::tree::{MessagePurpose, OperationRecord, ProductAgentTree, operator_intents};
+use crate::orchestration::tree::{
+    MessagePurpose, OperationRecord, ProductAgentTree, operator_intents,
+};
 
 impl ProductAgentTree {
     pub(super) fn assert_agent_local_applier(

@@ -12,9 +12,9 @@ use plakous::sessions::feed::{
 use proptest::prelude::*;
 
 use super::{CHILD_SESSION_KIND, ChildTerminal};
-use crate::tree::test_support::*;
-use crate::tree::turn_outcome::FailedTurnDisposition;
-use crate::tree::*;
+use crate::orchestration::tree::test_support::*;
+use crate::orchestration::tree::turn_outcome::FailedTurnDisposition;
+use crate::orchestration::tree::*;
 
 const ROOT_SESSION: &str = "00000000-0000-4000-8000-0000000000a1";
 const CHILD_SESSION: &str = "00000000-0000-4000-8000-0000000000c1";

@@ -49,13 +49,14 @@ fn long_lineage_host_ready_fork_and_status() {
         "synthetic-no-replay".into(),
         ModelId::new("offline-loopback-v1").unwrap(),
     ));
-    let (source, _) = crate::runtime::startup::create_seeded_session(config).unwrap();
+    let (source, _) = crate::hosted::runtime::startup::create_seeded_session(config).unwrap();
     let objects =
-        crate::runtime::test_support::durable_authority_count(&database, "runtime_objects");
+        crate::hosted::runtime::test_support::durable_authority_count(&database, "runtime_objects");
     assert!(u64::try_from(objects).unwrap() > 2 * count);
     let config = reopened(root.path(), &store, &source.id);
     let started = Instant::now();
-    let (actions, events, worker) = crate::runtime::startup::spawn_host_worker(config).unwrap();
+    let (actions, events, worker) =
+        crate::hosted::runtime::startup::spawn_host_worker(config).unwrap();
     loop {
         if matches!(
             events.recv_timeout(Duration::from_secs(90)).unwrap(),
@@ -85,7 +86,7 @@ fn long_lineage_host_ready_fork_and_status() {
         if let HostEvent::Row(TranscriptRow::Notice(notice)) = event {
             assert_ne!(
                 notice.tone,
-                crate::sessions::NoticeTone::Error,
+                crate::hosted::sessions::NoticeTone::Error,
                 "{}",
                 notice.text
             );

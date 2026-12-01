@@ -459,7 +459,7 @@ pub(super) fn host_config(
             crate::gateway::HostCustody::Local,
         )),
         auto_continue: true,
-        resume_after_loss: plakous_hosted::runtime::ResumeAfterLoss::Hold,
+        resume_after_loss: crate::hosted::runtime::ResumeAfterLoss::Hold,
         topology_admission: None,
         state_roots: crate::shell::host::product_state_roots(paths),
         product_home: paths.home().to_path_buf(),
@@ -468,7 +468,7 @@ pub(super) fn host_config(
             paths.clone(),
         )),
         session,
-        target: plakous_hosted::runtime::test_kit::registered_authority(NativeProvider::Codex),
+        target: crate::hosted::runtime::test_kit::registered_authority(NativeProvider::Codex),
         model_id: "offline-loopback-v1".to_owned(),
         effort: Some(ReasoningEffort::Medium),
         effort_explicit: true,
@@ -483,7 +483,7 @@ pub(super) fn host_config(
         cwd: workspace.to_path_buf(),
         ready_catalog: plakous_host_protocol::views::ReadyCatalog::default(),
         resume_publication: None,
-        runtime_factory: Arc::new(plakous_hosted::runtime::ProductionRuntimeFactory),
+        runtime_factory: Arc::new(crate::hosted::runtime::ProductionRuntimeFactory),
         ready_path: crate::product_host::ReadyPathTiming::default(),
         seed_history: None,
         seed_line: None,
@@ -741,7 +741,7 @@ fn profile_fork_persists_the_target_service_tier() -> Result<(), Box<dyn Error +
     source.account = Some("codex".to_owned());
     source.model = Some("offline-loopback-v1".to_owned());
     source.effort = Some("medium".to_owned());
-    source.target_selection = plakous_hosted::binding::TargetSelection::NativePriority;
+    source.target_selection = crate::hosted::binding::TargetSelection::NativePriority;
     product_sessions::save_session(&paths, &mut source)?;
     let source_id = source.id.clone();
     let fork_onto = profile_fork_action;
@@ -803,7 +803,7 @@ fn profile_fork_from_native_ptc_onto_direct_commits_a_turn()
     source.account = Some("codex".to_owned());
     source.model = Some("offline-loopback-v1".to_owned());
     source.effort = Some("medium".to_owned());
-    source.composition = plakous_hosted::binding::CompositionSelection::NativePtc;
+    source.composition = crate::hosted::binding::CompositionSelection::NativePtc;
     product_sessions::save_session(&paths, &mut source)?;
     let source_id = source.id.clone();
     let mut config = profile_host_config(&paths, &workspace, source, &gateway);
@@ -860,7 +860,7 @@ fn profile_fork_from_native_ptc_onto_direct_commits_a_turn()
         .ok_or("native-ptc source missing")?;
     assert_eq!(
         kept.composition,
-        plakous_hosted::binding::CompositionSelection::NativePtc
+        crate::hosted::binding::CompositionSelection::NativePtc
     );
     let target = rows
         .iter()
@@ -868,7 +868,7 @@ fn profile_fork_from_native_ptc_onto_direct_commits_a_turn()
         .ok_or("direct branch missing")?;
     assert_eq!(
         target.composition,
-        plakous_hosted::binding::CompositionSelection::Direct
+        crate::hosted::binding::CompositionSelection::Direct
     );
     assert!(
         target
@@ -1174,8 +1174,8 @@ fn same_profile_fork(with_tree: bool) -> Result<(), Box<dyn Error + Send + Sync>
             "binding-b-model",
             Some("low".to_owned()),
         );
-        let mut tree = plakous_recursive_subagents::tree::block_on_for_test(
-            plakous_hosted::agent_tree::ProductAgentTree::bootstrap_root(
+        let mut tree = crate::orchestration::tree::block_on_for_test(
+            crate::hosted::agent_tree::ProductAgentTree::bootstrap_root(
                 &source.id,
                 &source.id,
                 "root",
@@ -1185,7 +1185,9 @@ fn same_profile_fork(with_tree: bool) -> Result<(), Box<dyn Error + Send + Sync>
             ),
         )
         .map_err(|error| error.message)?;
-        tree.install_snapshot(plakous_hosted::orchestration::OrchestrationSnapshot::freeze(roster));
+        tree.install_snapshot(crate::hosted::orchestration::OrchestrationSnapshot::freeze(
+            roster,
+        ));
         let _revision = crate::store::tree::tree_store(&paths)?
             .save_in_custody(&tree)
             .map_err(|error| error.detail)?;
@@ -1241,8 +1243,8 @@ fn same_profile_fork(with_tree: bool) -> Result<(), Box<dyn Error + Send + Sync>
             .into_iter()
             .find(|row| row.id != source_id)
             .ok_or("profile fork missing")?;
-        assert!(plakous_hosted::runtime::TreeRows::tree(&paths, &target.id)?.is_some());
-        assert!(plakous_hosted::runtime::TreeRows::tree(&paths, &source_id)?.is_none());
+        assert!(crate::hosted::runtime::TreeRows::tree(&paths, &target.id)?.is_some());
+        assert!(crate::hosted::runtime::TreeRows::tree(&paths, &source_id)?.is_none());
     }
     Ok(())
 }
@@ -1273,7 +1275,7 @@ fn a_live_follow_up_drains_after_a_resume_with_a_stale_pause()
         &source.id,
         false,
         Some(
-            plakous_hosted::sessions::projector::HostPauseCause::UnrecordedRefusal {
+            crate::hosted::sessions::projector::HostPauseCause::UnrecordedRefusal {
                 reason: "earlier refusal".to_owned(),
             },
         ),
@@ -1282,7 +1284,7 @@ fn a_live_follow_up_drains_after_a_resume_with_a_stale_pause()
     let source = product_sessions::load_session(&paths, &id)?;
     assert_eq!(
         source.queue_drain_state,
-        plakous_hosted::sessions::QueueDrainState::RestoredPaused
+        crate::hosted::sessions::QueueDrainState::RestoredPaused
     );
 
     let mut config = host_config(&paths, &workspace, source);
@@ -1316,7 +1318,7 @@ fn a_live_follow_up_drains_after_a_resume_with_a_stale_pause()
     let after = product_sessions::load_session(&paths, &id)?;
     assert_eq!(
         after.pending_queue,
-        [] as [plakous_hosted::sessions::QueueItem; 0]
+        [] as [crate::hosted::sessions::QueueItem; 0]
     );
     assert_eq!(
         after.prompt_history.last().map(String::as_str),
@@ -1342,7 +1344,7 @@ fn verify_binding_b(
     assert_ne!(branch_b.id, source_id);
     assert_eq!(
         branch_b.pending_queue,
-        [] as [plakous_hosted::sessions::QueueItem; 0]
+        [] as [crate::hosted::sessions::QueueItem; 0]
     );
     assert_eq!(
         branch_b.prompt_history,
@@ -1429,7 +1431,7 @@ fn verify_reverse_binding(
     );
     assert_eq!(
         final_a.pending_queue,
-        [] as [plakous_hosted::sessions::QueueItem; 0]
+        [] as [crate::hosted::sessions::QueueItem; 0]
     );
     let physical = read_evidence(evidence)?;
     assert_eq!(
@@ -1460,7 +1462,7 @@ fn verify_ultrafast_return(
         .ok_or("fast source missing")?;
     assert_eq!(
         kept.target_selection,
-        plakous_hosted::binding::TargetSelection::NativePriority
+        crate::hosted::binding::TargetSelection::NativePriority
     );
     let standard = rows
         .iter()
@@ -1468,7 +1470,7 @@ fn verify_ultrafast_return(
         .ok_or("non-fast branch missing")?;
     assert_eq!(
         standard.target_selection,
-        plakous_hosted::binding::TargetSelection::Native
+        crate::hosted::binding::TargetSelection::Native
     );
     let standard_id = standard.id.clone();
 
@@ -1509,7 +1511,7 @@ fn verify_ultrafast_return(
         .ok_or("ultrafast branch missing")?;
     assert_eq!(
         ultrafast.target_selection,
-        plakous_hosted::binding::TargetSelection::NativeUltrafast
+        crate::hosted::binding::TargetSelection::NativeUltrafast
     );
     assert_eq!(ultrafast.model.as_deref(), Some("offline-loopback-v1"));
     Ok(())
@@ -1523,12 +1525,12 @@ fn verify_profile_tree_and_reopen(
     injection: Arc<ScriptedRuntimeFactory>,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     let source = product_sessions::load_session(paths, source_id)?;
-    let store: Arc<dyn plakous_hosted::session_store::SessionRecordStore> = Arc::new(
+    let store: Arc<dyn crate::hosted::session_store::SessionRecordStore> = Arc::new(
         crate::store::session_records::SqliteSessionStore::new(paths.clone()),
     );
     let sessions = AgentSessions::new(SessionBackend::sqlite(paths.runtime_database())?)?;
     let projected = ApplicationExecutor::new()?
-        .block_on(plakous_hosted::runtime::project_session(
+        .block_on(crate::hosted::runtime::project_session(
             &sessions, &store, &source,
         ))?
         .map_err(|error| format!("source projection failed: {error}"))?
@@ -1548,7 +1550,7 @@ fn verify_profile_tree_and_reopen(
     let target = product_sessions::load_session(paths, &target.id)?;
     assert_eq!(target.model.as_deref(), Some("binding-b-model"));
     // The new session's tree is its own and froze the profile's card.
-    let target_tree = plakous_hosted::runtime::TreeRows::tree(paths, &target.id)?
+    let target_tree = crate::hosted::runtime::TreeRows::tree(paths, &target.id)?
         .ok_or("the profile fork opened no tree of its own")?;
     assert!(
         target_tree
@@ -1563,7 +1565,7 @@ fn verify_profile_tree_and_reopen(
         Some("pb-root")
     );
     // The source's tree, if it has one, never received the profile's cards.
-    if let Some(source_tree) = plakous_hosted::runtime::TreeRows::tree(paths, source_id)? {
+    if let Some(source_tree) = crate::hosted::runtime::TreeRows::tree(paths, source_id)? {
         assert!(
             !source_tree
                 .current_epoch()

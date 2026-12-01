@@ -1,7 +1,7 @@
 //! Buffered transport output tracking for a host connection.
 
 use super::HostConnection;
-use crate::error::CliResult;
+use crate::hosted::error::CliResult;
 use plakous_host_protocol::{
     ProtocolExtension,
     wire::{ClientFrame, HostFrame},

@@ -14,7 +14,7 @@ static EXPIRED_JOINS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Resume the next quit join with its result ready and its deadline expired.
 /// Arm before the turn starts so the fixture can observe result readiness.
-pub(in crate::runtime) fn expire_next_join(session: &str) {
+pub(in crate::hosted::runtime) fn expire_next_join(session: &str) {
     EXPIRED_JOINS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -73,7 +73,7 @@ pub(super) fn step(session: &str, step: &'static str) {
 }
 
 /// The quit steps `session` reached, in order.
-pub(in crate::runtime) fn steps(session: &str) -> Vec<&'static str> {
+pub(in crate::hosted::runtime) fn steps(session: &str) -> Vec<&'static str> {
     STEPS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -84,7 +84,10 @@ pub(in crate::runtime) fn steps(session: &str) -> Vec<&'static str> {
 }
 
 /// The next interrupt of `session` is refused at ingress with `error`.
-pub(in crate::runtime) fn refuse_next_cancel(session: &str, error: plakous::agent::ControlError) {
+pub(in crate::hosted::runtime) fn refuse_next_cancel(
+    session: &str,
+    error: plakous::agent::ControlError,
+) {
     CANCEL_REFUSALS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

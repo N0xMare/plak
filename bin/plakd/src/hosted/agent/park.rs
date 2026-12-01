@@ -6,8 +6,12 @@
 //! processes need it); [`park_until_wake`] watches its own processes, its
 //! children and its mail, and [`start_wake_turn`] admits the wake as an
 //! ordinary host instruction on the same attempt and turn token.
-use crate::driver::ledger::{BatchRule, CommandIntent, CommandKind, CommandLedger, LedgerError};
-use crate::driver::wake::{WakeCoalescer, WakeDecision, WakeIdentity, WakePolicy, WakeSources};
+use crate::hosted::driver::ledger::{
+    BatchRule, CommandIntent, CommandKind, CommandLedger, LedgerError,
+};
+use crate::hosted::driver::wake::{
+    WakeCoalescer, WakeDecision, WakeIdentity, WakePolicy, WakeSources,
+};
 
 use std::future::Future;
 use std::sync::Arc;
@@ -16,8 +20,8 @@ use std::time::Duration;
 use plakous::agent::{CommandId, TurnResultHandle};
 
 use super::children::{ChildTurnIdentity, mutate_child, persist_or_fault, settle_or_fault};
-use crate::agent_tree_tools::TreeDriver;
-use crate::topology_runtime::LiveChildTable;
+use crate::hosted::agent_tree_tools::TreeDriver;
+use crate::hosted::topology_runtime::LiveChildTable;
 
 /// Safety tick behind the tree and process notifications, as `wait_agent` has.
 const SAFETY_TICK: Duration = Duration::from_secs(1);
@@ -36,7 +40,7 @@ async fn settle_wake(
     command_id: &str,
     outcome: WakeSubmission,
 ) -> Result<(), LedgerError> {
-    use crate::driver::ledger::Settlement;
+    use crate::hosted::driver::ledger::Settlement;
     let settlement = match outcome {
         WakeSubmission::Recorded => Settlement::Recorded,
         WakeSubmission::Consumed => Settlement::Consumed,
@@ -78,7 +82,7 @@ pub(super) enum ParkEnd {
 }
 
 /// Unread mail ids and unconsumed process notices (`p<N>`) a wake carried.
-pub(super) use crate::driver::wake::Arrivals;
+pub(super) use crate::hosted::driver::wake::Arrivals;
 
 /// Reads the facts after the turn result: the actor has finished that turn,
 /// so a process that ends now is either still `running` here (its terminal
@@ -126,7 +130,7 @@ fn interrupted(driver: &TreeDriver, agent_id: &str, identity: &ChildTurnIdentity
         .read(|tree| {
             identity.still_owns(tree, agent_id)
                 && tree.node(agent_id).is_ok_and(|node| {
-                    node.status == crate::agent_tree_protocol::NodeStatus::Interrupted
+                    node.status == crate::hosted::agent_tree_protocol::NodeStatus::Interrupted
                 })
         })
         .unwrap_or(false)
@@ -143,7 +147,7 @@ pub(super) async fn turn_end(
     let follow_up = match super::live::lock_for_transition(live, agent_id, identity.turn).await {
         Ok((mut children, _delivery)) => children
             .get_mut(agent_id)
-            .and_then(crate::topology_runtime::LiveChildHandle::take_follow_up),
+            .and_then(crate::hosted::topology_runtime::LiveChildHandle::take_follow_up),
         Err(_) => None,
     };
     if let Some(handle) = follow_up {
@@ -212,7 +216,7 @@ pub(super) async fn park_until_wake(
                 .record_child_finalization(
                     agent_id,
                     &identity.turn.to_string(),
-                    crate::agent_tree::ChildFinalizationDecision::Park,
+                    crate::hosted::agent_tree::ChildFinalizationDecision::Park,
                     true,
                     None,
                 )
@@ -235,7 +239,7 @@ pub(super) async fn park_until_wake(
     loop {
         // Subscribe before reading, so an edge during the read still wakes
         // the next wait instead of waiting out the tick.
-        let Ok(notify) = driver.read(crate::agent_tree::ProductAgentTree::waiters) else {
+        let Ok(notify) = driver.read(crate::hosted::agent_tree::ProductAgentTree::waiters) else {
             return end_park(driver, live, agent_id, identity).await;
         };
         let mut notified = Box::pin(notify.notified_owned());
@@ -257,9 +261,10 @@ pub(super) async fn park_until_wake(
                 continue;
             }
             WakeDecision::Fire(arrivals) => {
-                if !crate::agent::placement::ready(driver, agent_id)
-                    && crate::agent::placement::wait_ready(driver, live, agent_id, identity).await
-                        != crate::agent::placement::Admission::Ready
+                if !crate::hosted::agent::placement::ready(driver, agent_id)
+                    && crate::hosted::agent::placement::wait_ready(driver, live, agent_id, identity)
+                        .await
+                        != crate::hosted::agent::placement::Admission::Ready
                 {
                     return end_park(driver, live, agent_id, identity).await;
                 }
@@ -342,7 +347,7 @@ async fn still_parked(
                 identity.still_owns(tree, agent_id)
                     && tree.is_parked(agent_id)
                     && tree.node(agent_id).is_ok_and(|node| {
-                        node.status == crate::agent_tree_protocol::NodeStatus::Running
+                        node.status == crate::hosted::agent_tree_protocol::NodeStatus::Running
                     })
             })
             .unwrap_or(false)
@@ -372,11 +377,11 @@ async fn end_park(
     }
     let finished = driver
         .read(|tree| {
-            tree.node(agent_id)
-                .is_ok_and(|node| node.status != crate::agent_tree_protocol::NodeStatus::Running)
-                || tree
-                    .attempt(agent_id)
-                    .is_none_or(|attempt| attempt.status.is_stopped())
+            tree.node(agent_id).is_ok_and(|node| {
+                node.status != crate::hosted::agent_tree_protocol::NodeStatus::Running
+            }) || tree
+                .attempt(agent_id)
+                .is_none_or(|attempt| attempt.status.is_stopped())
         })
         .unwrap_or(true);
     if finished {
@@ -388,7 +393,7 @@ async fn end_park(
 /// The command a wake admits: unique per attempt and bound turn count, so an
 /// exact retry keeps its identity and every later wake gets its own.
 pub(super) fn wake_command(
-    tree: &crate::agent_tree::ProductAgentTree,
+    tree: &crate::hosted::agent_tree::ProductAgentTree,
     agent_id: &str,
 ) -> Result<String, String> {
     WakeIdentity::next_child(tree, agent_id).map_err(|error| error.to_string())
@@ -418,12 +423,12 @@ async fn start_wake_turn(
     identity: &ChildTurnIdentity,
 ) -> Result<TurnResultHandle, WakeRefusal> {
     if let Ok(tree_id) = driver.read(|tree| tree.tree_id.clone())
-        && let Some(runtime) = crate::topology_runtime::lookup(&tree_id)
+        && let Some(runtime) = crate::hosted::topology_runtime::lookup(&tree_id)
         && runtime.is_closed()
     {
         return Err(WakeRefusal::ParkEnded);
     }
-    if !crate::agent::placement::ready(driver, agent_id) {
+    if !crate::hosted::agent::placement::ready(driver, agent_id) {
         return Err(WakeRefusal::Placement);
     }
     let (begun, effects) = driver
@@ -439,23 +444,23 @@ async fn start_wake_turn(
         .map_err(|error| WakeRefusal::Failed(error.message))?;
     settle_or_fault(driver, effects, agent_id).await;
     let Some(command_text) = begun.map_err(WakeRefusal::Failed)? else {
-        if !crate::agent::placement::ready(driver, agent_id) {
+        if !crate::hosted::agent::placement::ready(driver, agent_id) {
             return Err(WakeRefusal::Placement);
         }
         return Err(WakeRefusal::ParkEnded);
     };
     #[cfg(test)]
     hooks::before_wake_admission(agent_id).await;
-    if !crate::agent::placement::ready(driver, agent_id)
-        && crate::agent::placement::wait_ready(driver, live, agent_id, identity).await
-            != crate::agent::placement::Admission::Ready
+    if !crate::hosted::agent::placement::ready(driver, agent_id)
+        && crate::hosted::agent::placement::wait_ready(driver, live, agent_id, identity).await
+            != crate::hosted::agent::placement::Admission::Ready
     {
         return Err(WakeRefusal::ParkEnded);
     }
-    let prompt = crate::child_prompts::PLAK_CHILD_WAKE_PROMPT;
+    let prompt = crate::hosted::child_prompts::PLAK_CHILD_WAKE_PROMPT;
     let command_id = CommandId::new(command_text.clone())
         .map_err(|error| WakeRefusal::Failed(error.to_string()))?;
-    let context = crate::agent::ledger::ChildLedger::new(driver, agent_id)
+    let context = crate::hosted::agent::ledger::ChildLedger::new(driver, agent_id)
         .prepare(CommandIntent {
             command_id: &command_text,
             kind: CommandKind::Wake,
@@ -471,7 +476,7 @@ async fn start_wake_turn(
         super::live::lock_for_transition(live, agent_id, identity.turn).await
     else {
         settle_wake(
-            &mut crate::agent::ledger::ChildLedger::settlement_only(driver),
+            &mut crate::hosted::agent::ledger::ChildLedger::settlement_only(driver),
             &command_text,
             WakeSubmission::Refused,
         )
@@ -485,10 +490,10 @@ async fn start_wake_turn(
     let admissible = driver
         .read(|tree| identity.still_owns(tree, agent_id) && tree.wake_admissible(agent_id))
         .unwrap_or(false);
-    if !crate::agent::placement::ready(driver, agent_id) {
+    if !crate::hosted::agent::placement::ready(driver, agent_id) {
         drop(live_map);
         settle_wake(
-            &mut crate::agent::ledger::ChildLedger::settlement_only(driver),
+            &mut crate::hosted::agent::ledger::ChildLedger::settlement_only(driver),
             &command_text,
             WakeSubmission::Refused,
         )
@@ -508,7 +513,7 @@ async fn start_wake_turn(
     let Some(child) = child else {
         drop(live_map);
         settle_wake(
-            &mut crate::agent::ledger::ChildLedger::settlement_only(driver),
+            &mut crate::hosted::agent::ledger::ChildLedger::settlement_only(driver),
             &command_text,
             WakeSubmission::Refused,
         )
@@ -526,7 +531,7 @@ async fn start_wake_turn(
             drop(live_map);
             if error == super::live::RESTART_PLACEMENT_UNAVAILABLE {
                 settle_wake(
-                    &mut crate::agent::ledger::ChildLedger::settlement_only(driver),
+                    &mut crate::hosted::agent::ledger::ChildLedger::settlement_only(driver),
                     &command_text,
                     WakeSubmission::Refused,
                 )
@@ -545,7 +550,7 @@ async fn start_wake_turn(
                     driver,
                     identity,
                     agent_id,
-                    crate::agent_tree::turn_outcome::FailedTurnDisposition::RecoveryRequired,
+                    crate::hosted::agent_tree::turn_outcome::FailedTurnDisposition::RecoveryRequired,
                     error.clone(),
                     super::children::FailedTurnWaits::Keep,
                     None,
@@ -563,7 +568,7 @@ async fn start_wake_turn(
                     WakeSubmission::Uncertain
                 };
                 settle_wake(
-                    &mut crate::agent::ledger::ChildLedger::new(driver, agent_id),
+                    &mut crate::hosted::agent::ledger::ChildLedger::new(driver, agent_id),
                     &command_text,
                     settlement,
                 )
@@ -591,9 +596,12 @@ async fn start_wake_turn(
                 // Through the wake turn's acceptance only: the turn runs
                 // on, and its turn end folds the rest.
                 if let Some(feed) = feed? {
-                    crate::agent::feed_projection::through_acceptance(Arc::new(feed), turn_id)
-                        .apply(tree, agent_id)
-                        .map_err(|error| error.message)?;
+                    crate::hosted::agent::feed_projection::through_acceptance(
+                        Arc::new(feed),
+                        turn_id,
+                    )
+                    .apply(tree, agent_id)
+                    .map_err(|error| error.message)?;
                 }
                 tree.unpark_child(agent_id);
                 persist_or_fault(driver, tree, agent_id);
@@ -604,13 +612,13 @@ async fn start_wake_turn(
         .unwrap_or_else(|error| {
             (
                 Err(error.message),
-                driver.hold_effects(crate::agent_tree::Effects::default()),
+                driver.hold_effects(crate::hosted::agent_tree::Effects::default()),
             )
         });
     settle_or_fault(driver, effects, agent_id).await;
     let acknowledged = match published {
         Ok(()) => settle_wake(
-            &mut crate::agent::ledger::ChildLedger::settlement_only(driver),
+            &mut crate::hosted::agent::ledger::ChildLedger::settlement_only(driver),
             &command_text,
             WakeSubmission::Recorded,
         )
@@ -624,8 +632,14 @@ async fn start_wake_turn(
         // turn is cancelled and the attempt falls to recovery under the wake
         // turn's identity, its context left for the reopen reconcile. The
         // parent's wait settles on the `recovery_required` node.
-        let retired =
-            crate::topology_runtime::retire_live(driver, live, agent_id, Some(turn_id), true).await;
+        let retired = crate::hosted::topology_runtime::retire_live(
+            driver,
+            live,
+            agent_id,
+            Some(turn_id),
+            true,
+        )
+        .await;
         let message = match retired {
             Ok(_) => format!("parked child wake could not be settled: {error}"),
             Err(retirement) => {
@@ -639,7 +653,7 @@ async fn start_wake_turn(
                 turn: turn_id,
             },
             agent_id,
-            crate::agent_tree::turn_outcome::FailedTurnDisposition::RecoveryRequired,
+            crate::hosted::agent_tree::turn_outcome::FailedTurnDisposition::RecoveryRequired,
             message.clone(),
             super::children::FailedTurnWaits::Keep,
             None,
@@ -657,4 +671,4 @@ async fn start_wake_turn(
 pub(super) mod hooks;
 
 #[cfg(test)]
-pub(in crate::agent) mod tests;
+pub(in crate::hosted::agent) mod tests;

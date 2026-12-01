@@ -159,8 +159,8 @@ impl From<String> for ReadFailure {
     }
 }
 
-impl From<crate::session_store::RecordStoreError> for ReadFailure {
-    fn from(error: crate::session_store::RecordStoreError) -> Self {
+impl From<crate::hosted::session_store::RecordStoreError> for ReadFailure {
+    fn from(error: crate::hosted::session_store::RecordStoreError) -> Self {
         Self {
             refusal: error.refusal(),
             message: error.to_string(),
@@ -194,8 +194,8 @@ impl From<ReadFailure> for CliFailure {
     }
 }
 
-impl From<crate::session_store::RecordStoreError> for CliFailure {
-    fn from(error: crate::session_store::RecordStoreError) -> Self {
+impl From<crate::hosted::session_store::RecordStoreError> for CliFailure {
+    fn from(error: crate::hosted::session_store::RecordStoreError) -> Self {
         let refusal = error.refusal();
         if refusal == Some(StoreRefusal::HostedElsewhere) {
             return Self::hosted_elsewhere(String::from(error));
@@ -215,8 +215,8 @@ impl From<crate::session_store::RecordStoreError> for CliFailure {
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum LookupFailure {
     Recovery(plakous::sessions::AgentSessionsError),
-    Capability(crate::capabilities::CapabilityUnavailable),
-    Account(crate::capabilities::AccountAdmissionError),
+    Capability(crate::hosted::capabilities::CapabilityUnavailable),
+    Account(crate::hosted::capabilities::AccountAdmissionError),
 }
 impl std::error::Error for CliFailure {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
@@ -235,7 +235,7 @@ impl std::fmt::Display for CliFailure {
 impl From<plakous::sessions::AgentSessionsError> for CliFailure {
     fn from(error: plakous::sessions::AgentSessionsError) -> Self {
         let mut failure = Self::new(collapse_repeated_causes(&error.to_string()));
-        failure.remedy = crate::storage_pressure::sessions_remedy(&error);
+        failure.remedy = crate::hosted::storage_pressure::sessions_remedy(&error);
         failure.advice = incompatible_session_advice(&error).map(Box::new);
         failure.attach_failure = sessions_attach_failure(&error);
         failure.source = Some(Box::new(LookupFailure::Recovery(error)));
@@ -271,13 +271,13 @@ pub(crate) fn incompatible_session_advice(
     })
 }
 
-impl From<crate::capabilities::CapabilityUnavailable> for CliFailure {
-    fn from(error: crate::capabilities::CapabilityUnavailable) -> Self {
+impl From<crate::hosted::capabilities::CapabilityUnavailable> for CliFailure {
+    fn from(error: crate::hosted::capabilities::CapabilityUnavailable) -> Self {
         let mut failure = Self::classified(
             CliFailureKind::Usage,
             format!(
                 "{error}; available: {}",
-                crate::capabilities::PRODUCT_CAPABILITIES.join(", ")
+                crate::hosted::capabilities::PRODUCT_CAPABILITIES.join(", ")
             ),
         );
         failure.source = Some(Box::new(LookupFailure::Capability(error)));
@@ -285,13 +285,13 @@ impl From<crate::capabilities::CapabilityUnavailable> for CliFailure {
     }
 }
 
-impl From<crate::capabilities::AccountAdmissionError> for CliFailure {
-    fn from(error: crate::capabilities::AccountAdmissionError) -> Self {
+impl From<crate::hosted::capabilities::AccountAdmissionError> for CliFailure {
+    fn from(error: crate::hosted::capabilities::AccountAdmissionError) -> Self {
         let kind = if matches!(
             error,
-            crate::capabilities::AccountAdmissionError::AccountUnavailable { .. }
-                | crate::capabilities::AccountAdmissionError::AccountBusy { .. }
-                | crate::capabilities::AccountAdmissionError::AccountSignedIn { .. }
+            crate::hosted::capabilities::AccountAdmissionError::AccountUnavailable { .. }
+                | crate::hosted::capabilities::AccountAdmissionError::AccountBusy { .. }
+                | crate::hosted::capabilities::AccountAdmissionError::AccountSignedIn { .. }
         ) {
             CliFailureKind::Auth
         } else {
@@ -303,13 +303,13 @@ impl From<crate::capabilities::AccountAdmissionError> for CliFailure {
     }
 }
 
-impl From<crate::runtime::TreeWriteError> for CliFailure {
-    fn from(error: crate::runtime::TreeWriteError) -> Self {
+impl From<crate::hosted::runtime::TreeWriteError> for CliFailure {
+    fn from(error: crate::hosted::runtime::TreeWriteError) -> Self {
         match error {
-            crate::runtime::TreeWriteError::HostedElsewhere(refusal) => {
+            crate::hosted::runtime::TreeWriteError::HostedElsewhere(refusal) => {
                 Self::hosted_elsewhere(refusal.to_string())
             }
-            crate::runtime::TreeWriteError::Refused(error) => Self::new(error.message),
+            crate::hosted::runtime::TreeWriteError::Refused(error) => Self::new(error.message),
         }
     }
 }
@@ -324,8 +324,8 @@ pub(crate) struct ShutdownFailures {
 /// The tree runtime's plumbing failures are internal product failures: no
 /// model asked for them and none carries a wire code. The one typed refusal
 /// among them, another host process's custody of the tree, keeps its kind.
-impl From<crate::agent_tree::TreeRuntimeError> for CliFailure {
-    fn from(error: crate::agent_tree::TreeRuntimeError) -> Self {
+impl From<crate::hosted::agent_tree::TreeRuntimeError> for CliFailure {
+    fn from(error: crate::hosted::agent_tree::TreeRuntimeError) -> Self {
         if error.hosted_elsewhere_refusal().is_some() {
             return Self::hosted_elsewhere(error.message());
         }

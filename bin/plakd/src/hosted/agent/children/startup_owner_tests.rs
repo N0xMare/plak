@@ -1,9 +1,9 @@
 //! Startup owners belong to the tree's retained release owners: neither the
 //! tree's last-lease shutdown nor a closed tree task set cuts their release.
-use crate::runtime::test_kit::BlockOn as _;
+use crate::hosted::runtime::test_kit::BlockOn as _;
 
 use super::bind::StartupWorker;
-use crate::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,11 +11,11 @@ fn tree_with_child(
     workspace: &std::path::Path,
 ) -> (
     String,
-    Arc<crate::topology_runtime::ProductTopologyRuntime>,
+    Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>,
     String,
 ) {
     let tree_id = uuid::Uuid::new_v4().to_string();
-    let mut tree = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+    let mut tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
         &tree_id,
         "root",
         "owner",
@@ -28,14 +28,14 @@ fn tree_with_child(
         .spawn_agent("root", &SpawnAgentRequest::test_review(), Some("op-spawn"))
         .unwrap()
         .agent_id;
-    let runtime = crate::topology_runtime::insert_root(tree_id.clone(), tree, None)
+    let runtime = crate::hosted::topology_runtime::insert_root(tree_id.clone(), tree, None)
         .block()
         .unwrap();
     (tree_id, runtime, child)
 }
 
 fn holds_turn_owner(
-    runtime: &crate::topology_runtime::ProductTopologyRuntime,
+    runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
     child: &str,
 ) -> bool {
     runtime.read(|tree| tree.has_turn_owner(child)).unwrap()
@@ -65,7 +65,7 @@ async fn a_startup_owner_dropped_after_the_tree_closes_still_frees_its_reservati
     .await
     .expect("the drop cleanup released the reservation");
     assert!(runtime.driver().tasks().is_closed());
-    crate::topology_runtime::force_release(&tree_id).await;
+    crate::hosted::topology_runtime::force_release(&tree_id).await;
 }
 
 /// A startup in flight when the tree's last lease shuts it down keeps
@@ -82,7 +82,7 @@ async fn a_startup_in_flight_at_the_last_lease_shutdown_finishes_its_release() {
         worker.finish().await;
     });
 
-    crate::topology_runtime::force_release(&tree_id).await;
+    crate::hosted::topology_runtime::force_release(&tree_id).await;
 
     assert!(runtime.driver().tasks().is_closed());
     assert!(

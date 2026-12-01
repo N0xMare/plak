@@ -10,9 +10,9 @@
 
 use plakous::subscriptions::{NativeSubscriptions, SubscriptionPaths};
 
+use crate::hosted::runtime::shell::run_shell_host_loop;
+use crate::hosted::runtime::{Sender, ShellHostConfig};
 use crate::product_config::ProductConfig;
-use plakous_hosted::runtime::shell::run_shell_host_loop;
-use plakous_hosted::runtime::{Sender, ShellHostConfig};
 
 use crate::surface_protocol::PlakExtension;
 
@@ -82,12 +82,12 @@ pub fn spawn_shell_host(
 ) -> (
     crate::surface_protocol::FaceActionSender,
     crate::surface_protocol::HostEventReceiver,
-    plakous_hosted::runtime::HostWorkerHandle,
+    crate::hosted::runtime::HostWorkerHandle,
 ) {
     let (action_tx, action_rx) = crate::surface_protocol::user_action_channel();
     let (event_tx, event_rx) = plakous_host_protocol::observation_channel();
     let event_tx = Sender::over(event_tx);
-    let handle = plakous_hosted::runtime::HostWorkerHandle::spawn(move || {
+    let handle = crate::hosted::runtime::HostWorkerHandle::spawn(move || {
         run_shell_host_loop(config, action_rx, event_tx, None);
         Ok(())
     });
@@ -108,11 +108,11 @@ pub fn spawn_shell_host(
 #[must_use]
 pub fn product_state_roots(
     paths: &crate::home::paths::PlakPaths,
-) -> plakous_hosted::agent::ProductStateRoots {
+) -> crate::hosted::agent::ProductStateRoots {
     // The runtime store cannot create its parent: the temporary home's state
     // root exists before the roots bind it.
     std::fs::create_dir_all(paths.state_dir()).expect("test state root");
-    plakous_hosted::agent::ProductStateRoots::new(
+    crate::hosted::agent::ProductStateRoots::new(
         paths.home().to_path_buf(),
         paths.runtime_database(),
         paths.home().join("test-state"),

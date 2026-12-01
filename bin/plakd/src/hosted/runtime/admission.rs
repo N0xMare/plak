@@ -1,16 +1,16 @@
 //! Editable queue mutation, drain admission, and prompt history.
 
-use crate::session_home::SessionHome;
-use crate::session_log::{self, SessionEvent};
-use crate::session_store::SessionRecordStore;
-use crate::sessions::{
+use crate::hosted::session_home::SessionHome;
+use crate::hosted::session_log::{self, SessionEvent};
+use crate::hosted::session_store::SessionRecordStore;
+use crate::hosted::sessions::{
     QueueDrainState as SessionQueueDrainState, QueueItem as SessionQueueItem, SessionRecord,
 };
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::surface_protocol::ContentEvent;
 use plakous_host_protocol::status::HostPause;
 
 use super::{MAX_PENDING_PROMPTS, MAX_PROMPT_BYTES, Sender, UserAction, queue};
-use crate::sessions::{NoticeScope, TranscriptRow};
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
 
 pub(super) fn emit_queue_snapshot<P: plakous_host_protocol::ProtocolExtension>(
     events: &Sender<P>,
@@ -88,9 +88,11 @@ pub(super) fn admit_idle_immediate_prompt<P: plakous_host_protocol::ProtocolExte
     if echo {
         let _ = events.send(ContentEvent::PromptStarted(Some(identity)));
         let _ = events.send(ContentEvent::UserMessage {
-            text: crate::sessions::with_image_chips(
+            text: crate::hosted::sessions::with_image_chips(
                 &item.text,
-                item.images.iter().map(crate::sessions::draft_image_chip),
+                item.images
+                    .iter()
+                    .map(crate::hosted::sessions::draft_image_chip),
             ),
             sent_at_ms: Some(item.submitted_at_ms),
         });
@@ -284,7 +286,7 @@ pub(super) fn queue_refusal<P: plakous_host_protocol::ProtocolExtension>(
         queue::Refusal::MessageTooLarge(error) => error.to_string(),
         queue::Refusal::ImagesFull => format!(
             "queued prompts already hold {} MiB of images",
-            crate::sessions::MAX_PENDING_QUEUE_IMAGE_BYTES / (1024 * 1024)
+            crate::hosted::sessions::MAX_PENDING_QUEUE_IMAGE_BYTES / (1024 * 1024)
         ),
     };
     let _ = events.notice(TranscriptRow::error(
@@ -334,7 +336,7 @@ pub(super) fn recovery_blocked_action<P: plakous_host_protocol::ProtocolExtensio
 pub(super) fn refuse_recovery_blocked_action<P: plakous_host_protocol::ProtocolExtension>(
     events: &Sender<P>,
     action: &UserAction<P>,
-    failure: &crate::CliFailure,
+    failure: &crate::hosted::CliFailure,
 ) {
     let _ = events.notice(
         TranscriptRow::error(NoticeScope::Queue, failure.message().to_owned())

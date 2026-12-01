@@ -1,14 +1,14 @@
 //! Attached session lifecycle and build/open operations.
 
-use crate::driver::reopen::classify_opened;
-use crate::{CliFailure, CliResult};
+use crate::hosted::driver::reopen::classify_opened;
+use crate::hosted::{CliFailure, CliResult};
 
 use super::binding::{api_session_runtime_binding_with_owner, coding_session_runtime_binding_for};
 use super::policy::SessionToolFence;
 use super::topology::{
     ApiTopologyParent, ProductAgentSpec, SpawnParent, claim_root_topology_owner, topology_tree_id,
 };
-use crate::agent::{
+use crate::hosted::agent::{
     ProductStateRoots, format_session_reopen_error, incompatible_session_message,
     recover_owed_children,
 };
@@ -59,7 +59,7 @@ impl From<CliFailure> for CodingSessionOpenFailure {
 
 /// What one build/open call does with the runtime its source compiles.
 #[derive(Clone, Copy, Debug)]
-pub(in crate::agent) enum RuntimeTarget {
+pub(in crate::hosted::agent) enum RuntimeTarget {
     /// Create a new session.
     Create,
     /// Open this exact head and attach it.
@@ -84,13 +84,13 @@ impl RuntimeTarget {
     /// How a root compile under this target reaches its agent tree: an
     /// attaching open owns the hub, and a verification compiles over a
     /// detached copy that it never inserts, leases or saves.
-    pub(in crate::agent) const fn root_topology_attach(
+    pub(in crate::hosted::agent) const fn root_topology_attach(
         self,
-    ) -> crate::topology_runtime::TopologyHubAttach {
+    ) -> crate::hosted::topology_runtime::TopologyHubAttach {
         if self.verifies() {
-            crate::topology_runtime::TopologyHubAttach::Inspect
+            crate::hosted::topology_runtime::TopologyHubAttach::Inspect
         } else {
-            crate::topology_runtime::TopologyHubAttach::AttachRoot
+            crate::hosted::topology_runtime::TopologyHubAttach::AttachRoot
         }
     }
 }
@@ -108,7 +108,7 @@ impl From<AgentSessionsError> for CodingSessionOpenFailure {
         let lease_held = error.kind() == AgentSessionsErrorKind::Ownership;
         let failure = if error.kind() == AgentSessionsErrorKind::IncompatibleBuild {
             CliFailure::new(incompatible_session_message(&error))
-                .with_optional_advice(crate::error::incompatible_session_advice(&error))
+                .with_optional_advice(crate::hosted::error::incompatible_session_advice(&error))
                 .with_recovery_source(error)
         } else {
             CliFailure::from(error)
@@ -128,7 +128,7 @@ impl From<AgentSessionsError> for CodingSessionOpenFailure {
 #[derive(Debug)]
 pub struct AttachedReleaseError {
     released_locator: Option<SessionLocator>,
-    topology: Option<crate::topology_runtime::TopologyShutdownError>,
+    topology: Option<crate::hosted::topology_runtime::TopologyShutdownError>,
     canonical: Option<AgentSessionsError>,
 }
 
@@ -148,7 +148,7 @@ impl AttachedReleaseError {
         }
         self.topology
             .as_ref()
-            .and_then(crate::topology_runtime::TopologyShutdownError::only_cut_short)
+            .and_then(crate::hosted::topology_runtime::TopologyShutdownError::only_cut_short)
     }
 }
 
@@ -189,7 +189,7 @@ impl std::error::Error for AttachedReleaseError {
 /// and the user stops trying, when the remedy is to wait. The lease is the
 /// store's, so the wait is an upper bound rather than a countdown: the holder
 /// renews for at most that long.
-pub(in crate::agent) fn reopen_refusal(
+pub(in crate::hosted::agent) fn reopen_refusal(
     reason: &str,
     retry_after_seconds: Option<u64>,
 ) -> CliFailure {
@@ -211,17 +211,17 @@ pub(in crate::agent) fn reopen_refusal(
 /// workflows. This wrapper composes that public authority; it does not own a
 /// second agent loop or persistence implementation.
 pub struct AttachedCodingSession {
-    pub(in crate::agent) reachability_probe: Option<plakous::model::ReachabilityProbe>,
+    pub(in crate::hosted::agent) reachability_probe: Option<plakous::model::ReachabilityProbe>,
     /// Set when this reopen kept a budget the route has since moved. Reported
     /// once at session open, never during a turn.
-    pub(crate) output_bound_rederived: Option<crate::openrouter::OutputBoundRederived>,
-    pub(in crate::agent) sessions: Arc<AgentSessions>,
-    pub(in crate::agent) opened: Option<OpenedSession>,
-    pub(in crate::agent) recovered_turn: Option<RecoveredTurnHandle>,
-    pub(in crate::agent) locator: SessionLocator,
+    pub(crate) output_bound_rederived: Option<crate::hosted::openrouter::OutputBoundRederived>,
+    pub(in crate::hosted::agent) sessions: Arc<AgentSessions>,
+    pub(in crate::hosted::agent) opened: Option<OpenedSession>,
+    pub(in crate::hosted::agent) recovered_turn: Option<RecoveredTurnHandle>,
+    pub(in crate::hosted::agent) locator: SessionLocator,
     /// Tree id when this session holds a root hub lease. Child/mail sessions
     /// never own the hub; their `release` must not drop the working copy.
-    pub(in crate::agent) topology_owner: Option<String>,
+    pub(in crate::hosted::agent) topology_owner: Option<String>,
 }
 
 impl AttachedCodingSession {
@@ -305,7 +305,7 @@ impl AttachedCodingSession {
         Arc::clone(&self.sessions)
     }
 
-    pub(crate) fn schedule_passive_checkpoint(&self, tasks: &crate::TaskSet) {
+    pub(crate) fn schedule_passive_checkpoint(&self, tasks: &crate::hosted::TaskSet) {
         let sessions = Arc::clone(&self.sessions);
         tasks.spawn(async move {
             let _ = sessions.passive_checkpoint().await;
@@ -337,9 +337,12 @@ impl AttachedCodingSession {
                     error.kind()
                 );
                 CliFailure::new(
-                    crate::storage_pressure::sessions_storage_pressure(&error, &raw).unwrap_or(raw),
+                    crate::hosted::storage_pressure::sessions_storage_pressure(&error, &raw)
+                        .unwrap_or(raw),
                 )
-                .with_optional_remedy(crate::storage_pressure::sessions_remedy(&error).as_ref())
+                .with_optional_remedy(
+                    crate::hosted::storage_pressure::sessions_remedy(&error).as_ref(),
+                )
             })? {
             CreateSessionOutcome::Created { session, .. } => {
                 let locator = session.locator();
@@ -514,16 +517,16 @@ impl AttachedCodingSession {
         // Boxed: either release may run the tree's joined shutdown, which
         // every open path's failure cleanup would otherwise carry inline.
         let topology = match self.topology_owner.take() {
-            Some(tree_id) if shutdown => {
-                Box::pin(crate::topology_runtime::release_root_lease(&tree_id))
+            Some(tree_id) if shutdown => Box::pin(
+                crate::hosted::topology_runtime::release_root_lease(&tree_id),
+            )
+            .await
+            .err(),
+            Some(tree_id) => {
+                Box::pin(crate::hosted::topology_runtime::release_root_lease_for_handoff(&tree_id))
                     .await
                     .err()
             }
-            Some(tree_id) => Box::pin(crate::topology_runtime::release_root_lease_for_handoff(
-                &tree_id,
-            ))
-            .await
-            .err(),
             None => None,
         };
         // A child's failure cannot retain the parent's canonical lease.
@@ -556,7 +559,7 @@ impl AttachedCodingSession {
         job_budget: Duration,
     ) -> Result<SessionLocator, AttachedReleaseError> {
         let peers = match self.topology_owner.take() {
-            Some(tree_id) => crate::topology_runtime::abandon_live_agents(&tree_id).await,
+            Some(tree_id) => crate::hosted::topology_runtime::abandon_live_agents(&tree_id).await,
             None => Vec::new(),
         };
         match self.opened.take() {
@@ -580,11 +583,11 @@ impl AttachedCodingSession {
     /// Returns the hub's release failure.
     pub(crate) async fn hand_off_topology(&mut self) -> Result<(), String> {
         match self.topology_owner.take() {
-            Some(tree_id) => Box::pin(crate::topology_runtime::release_root_lease_for_handoff(
-                &tree_id,
-            ))
-            .await
-            .map_err(|error| error.to_string()),
+            Some(tree_id) => {
+                Box::pin(crate::hosted::topology_runtime::release_root_lease_for_handoff(&tree_id))
+                    .await
+                    .map_err(|error| error.to_string())
+            }
             None => Ok(()),
         }
     }
@@ -734,8 +737,8 @@ pub(super) enum SessionSource<'a> {
     /// attached.
     Api {
         parent: Box<ApiTopologyParent>,
-        topology_attach: crate::topology_runtime::TopologyHubAttach,
-        cached_evidence: Option<Box<crate::openrouter::OpenRouterChatModelEvidence>>,
+        topology_attach: crate::hosted::topology_runtime::TopologyHubAttach,
+        cached_evidence: Option<Box<crate::hosted::openrouter::OpenRouterChatModelEvidence>>,
         tool_fence: SessionToolFence,
     },
     /// A runtime binding the caller already sealed.
@@ -743,7 +746,7 @@ pub(super) enum SessionSource<'a> {
         sessions: Arc<AgentSessions>,
         runtime: Box<SessionRuntimeBinding>,
         topology_owner: Option<String>,
-        output_bound_rederived: Option<crate::openrouter::OutputBoundRederived>,
+        output_bound_rederived: Option<crate::hosted::openrouter::OutputBoundRederived>,
         wording: &'a RuntimeWording,
     },
 }
@@ -957,7 +960,7 @@ pub(crate) async fn verify_coding_session(
 pub(crate) async fn verify_api_coding_session(
     parent: ApiTopologyParent,
     locator: SessionLocator,
-    cached_evidence: Option<crate::openrouter::OpenRouterChatModelEvidence>,
+    cached_evidence: Option<crate::hosted::openrouter::OpenRouterChatModelEvidence>,
 ) -> Result<(), CodingSessionOpenFailure> {
     let operation_id = SessionOperationId::new(format!("plak:verify:{}", uuid::Uuid::new_v4()))
         .map_err(|_| CliFailure::new("plak verify operation identity is invalid"))?;
@@ -1037,7 +1040,9 @@ async fn attach_native_source(
     {
         Ok(runtime) => runtime,
         Err(error) => {
-            if let Err(cleanup) = crate::topology_runtime::release_root_lease(&tree_id).await {
+            if let Err(cleanup) =
+                crate::hosted::topology_runtime::release_root_lease(&tree_id).await
+            {
                 return Err(CodingSessionOpenFailure::from(
                     error.with_cleanup_failure(cleanup),
                 ));
@@ -1046,7 +1051,7 @@ async fn attach_native_source(
         }
     };
     let topology_owner = claim_root_topology_owner(&tree_id, is_root);
-    if let Some(topology) = crate::topology_runtime::lookup(&tree_id) {
+    if let Some(topology) = crate::hosted::topology_runtime::lookup(&tree_id) {
         super::topology::park_rejoin_parent(&topology, &tree_id, &reattach_parent).await;
     }
     // A reattach recompiles nothing, so it has no moved budget to report.
@@ -1062,7 +1067,7 @@ async fn attach_native_source(
     )
     .await;
     if result.is_err() {
-        if let Err(cleanup) = crate::topology_runtime::release_root_lease(&tree_id).await {
+        if let Err(cleanup) = crate::hosted::topology_runtime::release_root_lease(&tree_id).await {
             return result.map_err(|error| CodingSessionOpenFailure {
                 failure: Box::new(error.failure.with_cleanup_failure(cleanup)),
                 current_locator: error.current_locator,
@@ -1074,7 +1079,7 @@ async fn attach_native_source(
         return result;
     }
     if is_root
-        && let Some(topology) = crate::topology_runtime::lookup(&tree_id)
+        && let Some(topology) = crate::hosted::topology_runtime::lookup(&tree_id)
         && topology.begin_attach_scan()
     {
         recover_owed_children(&reattach_parent, &topology).await;
@@ -1090,13 +1095,13 @@ async fn attach_native_source(
 pub async fn build_api_root_coding_session(
     parent: ApiTopologyParent,
     create_operation_id: &str,
-    cached_evidence: Option<crate::openrouter::OpenRouterChatModelEvidence>,
+    cached_evidence: Option<crate::hosted::openrouter::OpenRouterChatModelEvidence>,
 ) -> CliResult<AttachedCodingSession> {
     Box::pin(build_api_coding_session(
         parent,
         create_operation_id,
         None,
-        crate::topology_runtime::TopologyHubAttach::AttachRoot,
+        crate::hosted::topology_runtime::TopologyHubAttach::AttachRoot,
         cached_evidence,
     ))
     .await
@@ -1106,8 +1111,8 @@ pub(crate) async fn build_api_coding_session(
     parent: ApiTopologyParent,
     create_operation_id: &str,
     seed: Option<PortableSessionHistory>,
-    topology_attach: crate::topology_runtime::TopologyHubAttach,
-    cached_evidence: Option<crate::openrouter::OpenRouterChatModelEvidence>,
+    topology_attach: crate::hosted::topology_runtime::TopologyHubAttach,
+    cached_evidence: Option<crate::hosted::openrouter::OpenRouterChatModelEvidence>,
 ) -> CliResult<AttachedCodingSession> {
     build_api_coding_session_seed(
         parent,
@@ -1123,8 +1128,8 @@ pub(crate) async fn build_api_coding_session_seed(
     parent: ApiTopologyParent,
     create_operation_id: &str,
     seed: Option<SeededHistory>,
-    topology_attach: crate::topology_runtime::TopologyHubAttach,
-    cached_evidence: Option<crate::openrouter::OpenRouterChatModelEvidence>,
+    topology_attach: crate::hosted::topology_runtime::TopologyHubAttach,
+    cached_evidence: Option<crate::hosted::openrouter::OpenRouterChatModelEvidence>,
 ) -> CliResult<AttachedCodingSession> {
     let operation_id = SessionOperationId::new(create_operation_id)
         .map_err(|_| CliFailure::new("plak create operation identity is invalid"))?;
@@ -1151,12 +1156,12 @@ pub(crate) async fn build_api_coding_session_seed(
 pub async fn open_api_root_coding_session(
     parent: ApiTopologyParent,
     locator: SessionLocator,
-    cached_evidence: Option<crate::openrouter::OpenRouterChatModelEvidence>,
+    cached_evidence: Option<crate::hosted::openrouter::OpenRouterChatModelEvidence>,
 ) -> Result<AttachedCodingSession, CodingSessionOpenFailure> {
     Box::pin(open_api_coding_session(
         parent,
         locator,
-        crate::topology_runtime::TopologyHubAttach::AttachRoot,
+        crate::hosted::topology_runtime::TopologyHubAttach::AttachRoot,
         cached_evidence,
     ))
     .await
@@ -1165,8 +1170,8 @@ pub async fn open_api_root_coding_session(
 pub(crate) async fn open_api_coding_session(
     parent: ApiTopologyParent,
     locator: SessionLocator,
-    topology_attach: crate::topology_runtime::TopologyHubAttach,
-    cached_evidence: Option<crate::openrouter::OpenRouterChatModelEvidence>,
+    topology_attach: crate::hosted::topology_runtime::TopologyHubAttach,
+    cached_evidence: Option<crate::hosted::openrouter::OpenRouterChatModelEvidence>,
 ) -> Result<AttachedCodingSession, CodingSessionOpenFailure> {
     Box::pin(open_api_coding_session_with_fence(
         parent,
@@ -1181,8 +1186,8 @@ pub(crate) async fn open_api_coding_session(
 pub(crate) async fn open_api_coding_session_with_fence(
     parent: ApiTopologyParent,
     locator: SessionLocator,
-    topology_attach: crate::topology_runtime::TopologyHubAttach,
-    cached_evidence: Option<crate::openrouter::OpenRouterChatModelEvidence>,
+    topology_attach: crate::hosted::topology_runtime::TopologyHubAttach,
+    cached_evidence: Option<crate::hosted::openrouter::OpenRouterChatModelEvidence>,
     tool_fence: SessionToolFence,
 ) -> Result<AttachedCodingSession, CodingSessionOpenFailure> {
     let operation_id = SessionOperationId::new(format!("plak:open:{}", uuid::Uuid::new_v4()))
@@ -1206,8 +1211,8 @@ async fn attach_api_source(
     target: RuntimeTarget,
     seed: Option<SeededHistory>,
     operation_id: SessionOperationId,
-    topology_attach: crate::topology_runtime::TopologyHubAttach,
-    cached_evidence: Option<crate::openrouter::OpenRouterChatModelEvidence>,
+    topology_attach: crate::hosted::topology_runtime::TopologyHubAttach,
+    cached_evidence: Option<crate::hosted::openrouter::OpenRouterChatModelEvidence>,
     tool_fence: SessionToolFence,
 ) -> Result<AttachedCodingSession, CodingSessionOpenFailure> {
     let tree_id = parent
@@ -1269,7 +1274,8 @@ async fn attach_api_source(
         }
         Err(error) => {
             if let Some(acquired) = topology_owner.take()
-                && let Err(cleanup) = crate::topology_runtime::release_root_lease(&acquired).await
+                && let Err(cleanup) =
+                    crate::hosted::topology_runtime::release_root_lease(&acquired).await
             {
                 return Err(CodingSessionOpenFailure::from(
                     error.with_cleanup_failure(cleanup),
@@ -1292,7 +1298,8 @@ async fn attach_api_source(
     .await;
     if result.is_err() || target.verifies() {
         if let Some(acquired) = acquired_owner
-            && let Err(cleanup) = crate::topology_runtime::release_root_lease(&acquired).await
+            && let Err(cleanup) =
+                crate::hosted::topology_runtime::release_root_lease(&acquired).await
         {
             return result.map_err(|error| CodingSessionOpenFailure {
                 failure: Box::new(error.failure.with_cleanup_failure(cleanup)),
@@ -1304,14 +1311,14 @@ async fn attach_api_source(
         }
         return result;
     }
-    if topology_attach == crate::topology_runtime::TopologyHubAttach::AttachRoot
-        && let Some(topology) = crate::topology_runtime::lookup(&tree_id)
+    if topology_attach == crate::hosted::topology_runtime::TopologyHubAttach::AttachRoot
+        && let Some(topology) = crate::hosted::topology_runtime::lookup(&tree_id)
     {
         super::topology::park_rejoin_parent(&topology, &tree_id, &reattach_parent).await;
     }
     if is_root
-        && topology_attach == crate::topology_runtime::TopologyHubAttach::AttachRoot
-        && let Some(topology) = crate::topology_runtime::lookup(&tree_id)
+        && topology_attach == crate::hosted::topology_runtime::TopologyHubAttach::AttachRoot
+        && let Some(topology) = crate::hosted::topology_runtime::lookup(&tree_id)
         && topology.begin_attach_scan()
     {
         recover_owed_children(&reattach_parent, &topology).await;
@@ -1328,7 +1335,7 @@ async fn attach_runtime_source(
     topology_owner: Option<String>,
     // Set only by a reopen whose route has moved its output budget; carried to
     // the attached session so it is reported once, at open.
-    output_bound_rederived: Option<crate::openrouter::OutputBoundRederived>,
+    output_bound_rederived: Option<crate::hosted::openrouter::OutputBoundRederived>,
     wording: &RuntimeWording,
 ) -> Result<AttachedCodingSession, CodingSessionOpenFailure> {
     if wording.checked
@@ -1340,7 +1347,7 @@ async fn attach_runtime_source(
     let reopen_failure = |error: AgentSessionsError| CodingSessionOpenFailure {
         failure: Box::new(
             CliFailure::new((wording.reopen_failed)(&error))
-                .with_attach_failure(crate::error::sessions_attach_failure(&error)),
+                .with_attach_failure(crate::hosted::error::sessions_attach_failure(&error)),
         ),
         current_locator: error.current_locator(),
         binding_change: error.binding_change().cloned().map(Box::new),
@@ -1452,7 +1459,7 @@ fn create_request(
 
 /// An open that needs recovery; a retry time is the lease's, whose holder is
 /// alive, or not provably gone, and renews it.
-pub(in crate::agent) fn recovery_refusal(
+pub(in crate::hosted::agent) fn recovery_refusal(
     reason: &str,
     retry_after_seconds: Option<u64>,
 ) -> CodingSessionOpenFailure {
@@ -1470,7 +1477,7 @@ fn unsettled_work_refusal(wording: &RuntimeWording) -> CodingSessionOpenFailure 
     refusal
 }
 
-pub(in crate::agent) fn require_reconstructed_coding_projection(
+pub(in crate::hosted::agent) fn require_reconstructed_coding_projection(
     session: &OpenedSession,
 ) -> Result<(), CodingSessionOpenFailure> {
     if session
@@ -1492,7 +1499,7 @@ pub(in crate::agent) fn require_reconstructed_coding_projection(
 #[allow(clippy::unwrap_used, reason = "unit tests")]
 mod tests {
     use super::RuntimeTarget;
-    use crate::topology_runtime::TopologyHubAttach;
+    use crate::hosted::topology_runtime::TopologyHubAttach;
 
     /// Both the native and the API root compile under a verification reach
     /// their tree as an inspection; only an open or create attaches it.

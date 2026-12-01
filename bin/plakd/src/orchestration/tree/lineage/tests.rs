@@ -5,11 +5,11 @@ use std::sync::Arc;
 use plakous_host_protocol::selection::CompositionSelection;
 
 use super::{ForkedFrom, NodeLineId, NodePlacement, NodeWorkspace, TreeEpochs};
-use crate::tree::test_support::{
+use crate::orchestration::tree::test_support::{
     adopt_req, candidate_of, close_req, fake_tree, mint_req, spawn_req, tree, tree_at,
 };
-use crate::tree::vcs_fixtures::git_repo;
-use crate::tree::{
+use crate::orchestration::tree::vcs_fixtures::git_repo;
+use crate::orchestration::tree::{
     MemoryTreeStore, ProductAgentTree, TopologyErrorCode, TreeAdmissionState, TreeStore,
 };
 
@@ -136,16 +136,16 @@ fn lineage_rows_round_trip_through_the_memory_store() {
 /// The current epoch with `edit` applied and its digest recomputed.
 fn successor_of(
     tree: &ProductAgentTree,
-    edit: impl FnOnce(&mut crate::epoch::OrchestrationSnapshot),
-) -> crate::epoch::OrchestrationSnapshot {
+    edit: impl FnOnce(&mut crate::orchestration::epoch::OrchestrationSnapshot),
+) -> crate::orchestration::epoch::OrchestrationSnapshot {
     let mut successor = tree.current_epoch().clone();
     edit(&mut successor);
     successor.digest = successor.compute_digest();
     successor
 }
 
-fn template(name: &str) -> crate::protocol::TemplateName {
-    crate::protocol::TemplateName::parse(name).unwrap()
+fn template(name: &str) -> crate::orchestration::protocol::TemplateName {
+    crate::orchestration::protocol::TemplateName::parse(name).unwrap()
 }
 
 /// Every reader resolves to the one header snapshot while a tree is on
@@ -235,9 +235,9 @@ fn an_append_moves_the_root_and_keeps_live_children_on_their_epoch() {
             .code,
         TopologyErrorCode::TemplateUnknown
     );
-    let explore = crate::protocol::SpawnAgentRequest::test_named(
+    let explore = crate::orchestration::protocol::SpawnAgentRequest::test_named(
         "explore",
-        crate::protocol::Tier::ReadOnly,
+        crate::orchestration::protocol::Tier::ReadOnly,
         "scout",
         "look",
     );
@@ -365,14 +365,14 @@ fn a_pending_epoch_past_the_bound_is_not_recorded() {
 /// candidates) comes with it, so a source candidate is not adoptable there.
 #[test]
 fn a_fork_genesis_is_an_independent_tree_seeded_with_the_source_epoch() {
-    use crate::tree::test_support::{adopt_req, candidate_of, fake_tree, mint_req};
+    use crate::orchestration::tree::test_support::{adopt_req, candidate_of, fake_tree, mint_req};
     let (root, _vcs, mut source) = fake_tree();
     let child = source.spawn_agent("root", &mint_req(), None).unwrap();
     source.record_turn_completed(&child.agent_id).unwrap();
     source.settle_for_test();
     let candidate = candidate_of(&source, &child.agent_id);
     let line = NodeLineId::parse(LINE).unwrap();
-    let mut fork = crate::tree::block_on_for_test(ProductAgentTree::fork_genesis(
+    let mut fork = crate::orchestration::tree::block_on_for_test(ProductAgentTree::fork_genesis(
         &source,
         "fork1",
         root.path().to_path_buf(),
@@ -425,10 +425,10 @@ fn a_fork_genesis_is_an_independent_tree_seeded_with_the_source_epoch() {
 }
 
 /// `orchestrate`, read-only by default, as a forked mutating lead.
-fn lead_req() -> crate::protocol::SpawnAgentRequest {
-    let mut request = crate::protocol::SpawnAgentRequest::test_orchestrate();
-    request.tier = crate::protocol::Tier::Mutate;
-    request.workspace = crate::protocol::SpawnWorkspace::Fork;
+fn lead_req() -> crate::orchestration::protocol::SpawnAgentRequest {
+    let mut request = crate::orchestration::protocol::SpawnAgentRequest::test_orchestrate();
+    request.tier = crate::orchestration::protocol::Tier::Mutate;
+    request.workspace = crate::orchestration::protocol::SpawnWorkspace::Fork;
     request
 }
 
@@ -448,7 +448,7 @@ fn a_caller_on_an_older_epoch_spawns_from_its_own_roster() {
     let lead = tree
         .spawn_agent(
             "root",
-            &crate::protocol::SpawnAgentRequest::test_orchestrate(),
+            &crate::orchestration::protocol::SpawnAgentRequest::test_orchestrate(),
             None,
         )
         .unwrap()
@@ -482,9 +482,9 @@ fn a_caller_on_an_older_epoch_spawns_from_its_own_roster() {
         .agent_id;
     assert_eq!(tree.node(&reviewer).unwrap().epoch_no, 0);
     // The child's delegation authority is its template's menu in that epoch.
-    let explore = crate::protocol::SpawnAgentRequest::test_named(
+    let explore = crate::orchestration::protocol::SpawnAgentRequest::test_named(
         "explore",
-        crate::protocol::Tier::ReadOnly,
+        crate::orchestration::protocol::Tier::ReadOnly,
         "scout",
         "look",
     );
@@ -547,7 +547,7 @@ fn an_adopter_on_a_successor_epoch_keeps_its_review_evidence_rule() {
     let repo = git_repo();
     let mut tree = tree_at(
         repo.path().to_path_buf(),
-        crate::protocol::WriterMode::SingleLease,
+        crate::orchestration::protocol::WriterMode::SingleLease,
     );
     let first = successor_of(&tree, |epoch| {
         epoch.require_review_evidence = true;
@@ -556,7 +556,7 @@ fn an_adopter_on_a_successor_epoch_keeps_its_review_evidence_rule() {
             .roster
             .get_mut(&template("orchestrate"))
             .unwrap()
-            .max_tier = crate::protocol::Tier::Mutate;
+            .max_tier = crate::orchestration::protocol::Tier::Mutate;
     });
     assert_eq!(tree.append_epoch(first).unwrap(), 1);
     let lead = tree

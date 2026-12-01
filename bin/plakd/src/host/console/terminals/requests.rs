@@ -11,7 +11,7 @@ impl Console {
         context: HostRequestContext,
         request: HostRequest,
         registry: Option<Arc<TerminalRegistry>>,
-    ) -> plakous_hosted::host_service::wire::HostReadTask<PlakExtension> {
+    ) -> crate::hosted::host_service::wire::HostReadTask<PlakExtension> {
         let this = Arc::clone(self);
         Box::pin(async move {
             this.terminal_capability(&context.principal)?;

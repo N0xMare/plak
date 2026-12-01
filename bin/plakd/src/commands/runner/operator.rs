@@ -43,6 +43,6 @@ pub(super) fn workspace(
         {
             return Err(OperatorRefusal::WorkspaceUnavailable);
         }
-        plakous_hosted::operator_launch(&canonical, path.clone(), fallback.clone())
+        crate::hosted::operator_launch(&canonical, path.clone(), fallback.clone())
     }))
 }

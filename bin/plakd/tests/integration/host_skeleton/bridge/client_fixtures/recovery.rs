@@ -37,7 +37,7 @@ fn seed(fixture: &Fixture, variant: &str) -> String {
     if submitted {
         assert_eq!(
             submitted_root[0].kind,
-            plakous_hosted::sessions::projector::SubmissionKind::RootStart
+            plakd::store::sessions::projector::SubmissionKind::RootStart
         );
         assert_eq!(submitted_root[0].queue_item_id, record.pending_queue[0].id);
     }

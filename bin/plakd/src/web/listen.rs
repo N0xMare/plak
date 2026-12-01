@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::hosted::error::{CliFailure, CliResult};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
-use plakous_hosted::error::{CliFailure, CliResult};
 
 use super::Served;
 

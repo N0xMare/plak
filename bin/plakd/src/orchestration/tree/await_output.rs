@@ -7,7 +7,9 @@
 use serde::Serialize;
 
 use super::{AttemptId, InboxMail, MessagePurpose, WaitAgentRequest, WaitAgentRow, WaitWakeReason};
-use crate::protocol::{MAX_WAIT_TARGETS, MAX_WAIT_TIMEOUT_MS, TopologyError, TopologyErrorCode};
+use crate::orchestration::protocol::{
+    MAX_WAIT_TARGETS, MAX_WAIT_TIMEOUT_MS, TopologyError, TopologyErrorCode,
+};
 
 /// Serialized bytes one await return may carry beyond its first budgeted
 /// item; the admission order is spec 03 §4.4 "Output budget".

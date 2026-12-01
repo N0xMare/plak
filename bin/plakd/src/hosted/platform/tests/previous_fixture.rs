@@ -2,7 +2,7 @@
 use super::*;
 
 pub(crate) async fn previous_fixture_runtime(
-    extensions: &crate::tools::ProductToolExtensions,
+    extensions: &crate::hosted::tools::ProductToolExtensions,
     workspace: &std::path::Path,
     authority: &str,
     opening: bool,
@@ -33,12 +33,12 @@ pub(crate) async fn previous_fixture_runtime(
         plan_state_authority: authority,
         opening_durable_session: opening,
         tool_fence: if child {
-            crate::agent::SessionToolFence::OccupancyReadOnly
+            crate::hosted::agent::SessionToolFence::OccupancyReadOnly
         } else {
-            crate::agent::SessionToolFence::Full
+            crate::hosted::agent::SessionToolFence::Full
         },
         scheduled_compaction: false,
-        max_model_rounds: crate::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
+        max_model_rounds: crate::hosted::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
         topology_extensions: extensions,
         telemetry: None,
         spawned_child: child,

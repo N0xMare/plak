@@ -237,7 +237,7 @@ fn template_summary(
         name: id.into(),
         account: template
             .account
-            .parse::<plakous_hosted::account::AccountRef>()
+            .parse::<crate::hosted::account::AccountRef>()
             .map_or_else(|_| template.account.clone(), |account| account.to_string()),
         model: template.model.clone(),
         effort: template.effort.clone(),
@@ -251,7 +251,7 @@ fn template_body(template: &AgentTemplate) -> TemplateBody {
     TemplateBody {
         account: template
             .account
-            .parse::<plakous_hosted::account::AccountRef>()
+            .parse::<crate::hosted::account::AccountRef>()
             .map_or_else(|_| template.account.clone(), |account| account.to_string()),
         model: template.model.clone(),
         effort: template.effort.clone(),
@@ -346,7 +346,7 @@ impl super::Console {
                     .map(|mut row| {
                         row.read_only = !matches!(
                             context.principal,
-                            plakous_hosted::host_service::wire::HostPrincipal::Socket(_)
+                            crate::hosted::host_service::wire::HostPrincipal::Socket(_)
                         ) && !self.switches.web_config_write;
                         row
                     })
@@ -404,12 +404,12 @@ fn resolved_tools(
 ) -> Result<Vec<plakd_wire_types::v13::ResolvedTool>, ()> {
     use plakd_wire_types::v13::{MAX_RESOLVED_TEMPLATE_TOOLS, ResolvedTool, ToolOrigin};
     let account = template.account.parse().map_err(|_| ())?;
-    let tools = plakous_hosted::agent::template_tools(
+    let tools = crate::hosted::agent::template_tools(
         &account,
         &template.model,
         template.composition_or_default(),
         template.max_tier,
-        &plakous_hosted::tool_plan::NodeToolSelection {
+        &crate::hosted::tool_plan::NodeToolSelection {
             selection: template.tools.clone(),
             tool_sections: config.tool_sections.reached(&template.tools),
             mcp_tools: None,

@@ -1,8 +1,8 @@
 //! Opt-in startup timing over a synthetic home with large, varied tree ledgers.
 
 use super::*;
-use plakous_hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
-use plakous_hosted::occupancy_vcs::fake::FakeVcs;
+use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+use crate::hosted::occupancy_vcs::fake::FakeVcs;
 use rusqlite::params;
 use sha2::{Digest as _, Sha256};
 use std::sync::Arc;

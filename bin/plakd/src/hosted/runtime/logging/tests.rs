@@ -1,14 +1,14 @@
 use super::{TranscriptItem, project_keyed_snapshot};
-use crate::runtime::test_kit::TestExtension;
+use crate::hosted::runtime::test_kit::TestExtension;
 use plakous_host_protocol::status::HostStatusDetail;
-type HostEvent = crate::surface_protocol::HostEvent<TestExtension>;
-type Sender = crate::runtime::Sender<TestExtension>;
+type HostEvent = crate::hosted::surface_protocol::HostEvent<TestExtension>;
+type Sender = crate::hosted::runtime::Sender<TestExtension>;
 
-use crate::runtime::*;
+use crate::hosted::runtime::*;
 
-use crate::runtime::startup::*;
+use crate::hosted::runtime::startup::*;
 
-use crate::sessions::TranscriptRow;
+use crate::hosted::sessions::TranscriptRow;
 use std::time::Instant;
 
 fn snapshot_rows(transcript: &[TranscriptRow]) -> Vec<TranscriptRow> {
@@ -36,7 +36,7 @@ fn tool(index: usize) -> sessions::ToolItem {
         call_id: format!("call-{index}"),
         name: "exec".into(),
         exposed_name: None,
-        kind: crate::activity::tool_activity_kind("exec"),
+        kind: crate::hosted::activity::tool_activity_kind("exec"),
         state: "succeeded".into(),
         subject: Some(format!("command-{index}")),
         detail: None,
@@ -100,13 +100,14 @@ fn restored_process_start_alias_takes_the_live_shell_label() {
     let rows = snapshot_rows(&[TranscriptRow::Tool(start)]);
     assert_eq!(
         rows[0].as_tool().unwrap().name,
-        crate::activity::PROCESS_ACTIVITY_LABEL
+        crate::hosted::activity::PROCESS_ACTIVITY_LABEL
     );
 }
 
 #[test]
 fn lifecycle_milestones_name_cumulative_elapsed_time() {
-    let (event_tx, event_rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (event_tx, event_rx) =
+        crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(event_tx);
     observe_phase(
         &events,

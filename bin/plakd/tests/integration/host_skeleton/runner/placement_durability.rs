@@ -1,5 +1,5 @@
 use super::*;
-use plakous_hosted::agent_tree_protocol::NodeStatus;
+use plakous_host_protocol::topology::NodeStatus;
 
 #[test]
 fn a_pre_placement_same_runner_tree_reopens_through_routed_vcs() {
@@ -98,8 +98,11 @@ fn crossed_copy(pair: &Pair, node: &NodeAddress) -> PathBuf {
     copy
 }
 
-fn recorded_tree(pair: &Pair, node: &NodeAddress) -> plakous_hosted::agent_tree::ProductAgentTree {
-    use plakous_recursive_subagents_store::{SqliteTreeStore, TreeInspection};
+fn recorded_tree(
+    pair: &Pair,
+    node: &NodeAddress,
+) -> plakd::test_hooks::contracts::hosted::agent_tree::ProductAgentTree {
+    use plakd::test_hooks::contracts::orchestration::store::{SqliteTreeStore, TreeInspection};
     let paths = plakd::home::paths::PlakPaths::explicit(pair.host.home());
     let TreeInspection::Tree(stored) =
         SqliteTreeStore::inspect(&paths.subagents_database(), &node.tree_id).unwrap()

@@ -1,9 +1,9 @@
 //! Canonical tool rows; callers supply their authoritative text and lineage.
 
-use crate::runtime::events::{
+use crate::hosted::runtime::events::{
     completed_tool_detail, completed_tool_state, projected_tool_subject, wait_settled, wait_started,
 };
-use crate::sessions::ToolItem;
+use crate::hosted::sessions::ToolItem;
 use plakous_host_protocol::views::transcript::WaitFacts;
 
 pub(super) struct CanonicalToolText {
@@ -23,7 +23,7 @@ pub(super) fn canonical_tool_row(
         call_id: call_id.to_owned(),
         name: canonical.to_owned(),
         exposed_name: (exposed != canonical).then(|| exposed.to_owned()),
-        kind: crate::activity::tool_activity_kind(canonical),
+        kind: crate::hosted::activity::tool_activity_kind(canonical),
         state: "running".to_owned(),
         subject: text.subject,
         detail: text.detail,
@@ -49,7 +49,7 @@ pub(crate) fn projected_tool_row(
         exposed,
         CanonicalToolText {
             subject: projected_tool_subject(canonical, arguments),
-            detail: crate::activity::tool_detail_text_for(
+            detail: crate::hosted::activity::tool_detail_text_for(
                 canonical,
                 Some(exposed),
                 arguments,

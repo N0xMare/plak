@@ -19,16 +19,16 @@ use plakous::tools::{
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::cell_budget::{CellAgentBudget, CellIdentity};
-use crate::epoch::RosterBinding;
-use crate::protocol::{
+use crate::orchestration::cell_budget::{CellAgentBudget, CellIdentity};
+use crate::orchestration::epoch::RosterBinding;
+use crate::orchestration::protocol::{
     AdoptCandidateRequest, AttemptScopedRequest, ListAgentsRequest, MAX_DIRECT_CHILDREN,
     MAX_TREE_NODES, MessagePurpose, SendAgentMessageRequest, SpawnAgentRequest,
     SubmitResultRequest, TemplateName, Tier, TopologyErrorCode, WaitAgentRequest,
     WorkspaceIdRequest,
 };
-use crate::tree::text::errors::topology_wait_request_invalid_message;
-use crate::tree::text::{
+use crate::orchestration::tree::text::errors::topology_wait_request_invalid_message;
+use crate::orchestration::tree::text::{
     PLAK_TOPOLOGY_ADOPT_DESCRIPTION_TEMPLATE, PLAK_TOPOLOGY_CLOSE_DESCRIPTION,
     PLAK_TOPOLOGY_DISCARD_DESCRIPTION, PLAK_TOPOLOGY_INTERRUPT_DESCRIPTION,
     PLAK_TOPOLOGY_JOBS_STOP_DESCRIPTION, PLAK_TOPOLOGY_JOBS_WAIT_DESCRIPTION,
@@ -37,14 +37,14 @@ use crate::tree::text::{
     PLAK_TOPOLOGY_SUBMIT_DESCRIPTION, PLAK_TOPOLOGY_TASK_KILL_DESCRIPTION,
     PLAK_TOPOLOGY_TASK_OUTPUT_DESCRIPTION, PLAK_TOPOLOGY_WAIT_DESCRIPTION,
 };
-use crate::tree::{
+use crate::orchestration::tree::{
     AWAIT_RECEIPT_KIND, AwaitAgents, AwaitJobRow, AwaitOutput, AwaitRequest, Effects,
     MailDisposition, MailDurableState, MintTicket, NodeDetach, ProductAgentTree, SendMessageOutput,
     Settled, SpawnAdmission, SpawnAgentOutput, SpawnReservation, TopologyError, TopologyObserver,
     TreeStore, bounded_text, topology_error_from_vcs,
 };
-use crate::tree::{TreeRuntimeError, TreeRuntimeResult};
-use plakous_workspace::occupancy_vcs::{VcsError, VcsOps};
+use crate::orchestration::tree::{TreeRuntimeError, TreeRuntimeResult};
+use crate::workspace::occupancy_vcs::{VcsError, VcsOps};
 
 mod cancel;
 mod controller;

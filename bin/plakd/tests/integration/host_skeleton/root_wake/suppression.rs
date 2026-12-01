@@ -118,9 +118,10 @@ fn wait_for_result(fixture: &Fixture, node: &NodeAddress) {
     let deadline = Instant::now() + WAIT;
     loop {
         let tree = ProductAgentTree::reopen(trees.load(&node.tree_id).unwrap().unwrap());
-        if tree.unread_mail(&tree.root_agent_id).any(|mail| {
-            mail.purpose == plakous_recursive_subagents::protocol::MessagePurpose::Result
-        }) {
+        if tree
+            .unread_mail(&tree.root_agent_id)
+            .any(|mail| mail.purpose == plakous_host_protocol::topology::MessagePurpose::Result)
+        {
             return;
         }
         assert!(

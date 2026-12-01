@@ -31,11 +31,11 @@ pub type UserActionSendError = IntentSendError<PlakExtension>;
 pub type HostEventSender = plakous_host_protocol::ObservationSender<PlakExtension>;
 /// What a Plak face receives: its observation mailbox, taken as an
 /// attachment of the host service.
-pub type HostEventReceiver = plakous_hosted::host_service::FaceReceiver<PlakExtension>;
+pub type HostEventReceiver = crate::hosted::host_service::FaceReceiver<PlakExtension>;
 
 /// What a Plak face sends with: its intents pass through its session's host
 /// service as its attachment's.
-pub type FaceActionSender = plakous_hosted::host_service::FaceSender<PlakExtension>;
+pub type FaceActionSender = crate::hosted::host_service::FaceSender<PlakExtension>;
 
 /// Construct Plak's bounded intent mailbox.
 #[must_use]
@@ -54,15 +54,15 @@ pub fn host_event_channel() -> (HostEventSender, HostEventReceiver) {
 /// The mailbox ends a Plak face holds on a host worker: the face is an
 /// attachment of the worker's session's host service, its intents passing
 /// through the service and its observations taken from it
-/// ([`plakous_hosted::host_service::face`]).
+/// ([`crate::hosted::host_service::face`]).
 #[must_use]
 pub fn face_of(
-    (actions, events, worker): plakous_hosted::runtime::HostWorker<PlakExtension>,
+    (actions, events, worker): crate::hosted::runtime::HostWorker<PlakExtension>,
 ) -> (
     FaceActionSender,
     HostEventReceiver,
-    plakous_hosted::runtime::HostWorkerHandle,
+    crate::hosted::runtime::HostWorkerHandle,
 ) {
-    let (actions, events) = plakous_hosted::host_service::face(actions, events);
+    let (actions, events) = crate::hosted::host_service::face(actions, events);
     (actions, events, worker)
 }

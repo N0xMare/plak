@@ -139,7 +139,7 @@ async fn followup_recompiles_changed_provider_configuration_and_continues() {
     .expect("recompiled follow-up settles");
     assert_ne!(fixture.status(&id), NodeStatus::RecoveryRequired);
     assert_ne!(fixture.attempt_status(&id), AttemptStatus::RecoveryRequired);
-    crate::topology_runtime::force_release(&fixture.tree_id).await;
+    crate::hosted::topology_runtime::force_release(&fixture.tree_id).await;
 }
 
 #[tokio::test]
@@ -176,7 +176,7 @@ async fn followup_refuses_a_changed_account_and_leaves_the_child_settled() {
         .await;
     assert!(closed, "{close}");
     assert_eq!(fixture.status(&id), NodeStatus::Closed);
-    crate::topology_runtime::force_release(&fixture.tree_id).await;
+    crate::hosted::topology_runtime::force_release(&fixture.tree_id).await;
 }
 
 #[tokio::test]
@@ -207,7 +207,7 @@ async fn list_says_the_host_is_recovering_only_while_recovery_holds_the_child() 
             .contains("recovery has not started"),
         "{row}"
     );
-    crate::topology_runtime::force_release(&fixture.tree_id).await;
+    crate::hosted::topology_runtime::force_release(&fixture.tree_id).await;
 }
 
 async fn listed_row(fixture: &Fixture, id: &str) -> serde_json::Value {
@@ -243,7 +243,7 @@ async fn send(
     operation: &str,
     arguments: serde_json::Value,
 ) -> (bool, serde_json::Value) {
-    let receipt = crate::agent::invoke_topology_tool_on_hub(
+    let receipt = crate::hosted::agent::invoke_topology_tool_on_hub(
         &fixture.tree_id,
         caller,
         "send_agent_message",
@@ -312,7 +312,7 @@ async fn a_non_parent_followup_does_not_rebind() {
     assert_eq!(code(&receipt), "grant_denied", "{receipt}");
     assert_eq!(rebind_checkpoints(&fixture), 0);
     assert_eq!(fixture.locator(&id).as_deref(), Some(locator.as_str()));
-    crate::topology_runtime::force_release(&fixture.tree_id).await;
+    crate::hosted::topology_runtime::force_release(&fixture.tree_id).await;
 }
 
 #[tokio::test]
@@ -335,7 +335,7 @@ async fn a_capacity_refusal_does_not_rebind() {
         .store
         .capacity_waiting
         .store(false, Ordering::Release);
-    crate::topology_runtime::force_release(&fixture.tree_id).await;
+    crate::hosted::topology_runtime::force_release(&fixture.tree_id).await;
 }
 
 #[tokio::test]
@@ -359,7 +359,7 @@ async fn replaying_a_followup_returns_the_notice_and_does_not_rebind_again() {
     );
     assert_eq!(rebind_checkpoints(&fixture), 1);
     assert_ne!(fixture.locator(&id).as_deref(), Some(before.as_str()));
-    crate::topology_runtime::force_release(&fixture.tree_id).await;
+    crate::hosted::topology_runtime::force_release(&fixture.tree_id).await;
 }
 
 #[tokio::test]
@@ -380,7 +380,7 @@ async fn followup_refuses_a_changed_model() {
     );
     assert_eq!(rebind_checkpoints(&fixture), 0);
     assert_eq!(fixture.locator(&id).as_deref(), Some(locator.as_str()));
-    crate::topology_runtime::force_release(&fixture.tree_id).await;
+    crate::hosted::topology_runtime::force_release(&fixture.tree_id).await;
 }
 
 #[tokio::test]
@@ -404,7 +404,7 @@ async fn followup_refuses_a_changed_adapter_profile() {
     );
     assert_eq!(rebind_checkpoints(&fixture), 0);
     assert_eq!(fixture.locator(&id).as_deref(), Some(locator.as_str()));
-    crate::topology_runtime::force_release(&fixture.tree_id).await;
+    crate::hosted::topology_runtime::force_release(&fixture.tree_id).await;
 }
 
 #[tokio::test]
@@ -500,7 +500,7 @@ async fn followup_refuses_a_head_that_is_not_quiescent() {
     assert_eq!(fixture.locator(&id).as_deref(), Some(recorded.as_str()));
     std::fs::write(&release, "release").unwrap();
     drop(turn);
-    crate::topology_runtime::force_release(&fixture.tree_id).await;
+    crate::hosted::topology_runtime::force_release(&fixture.tree_id).await;
 }
 
 #[tokio::test]
@@ -528,7 +528,7 @@ async fn followup_refuses_running_jobs_without_a_job_host() {
         }))
         .unwrap(),
     );
-    let registry = Arc::new(crate::jobs::JobRegistry::default());
+    let registry = Arc::new(crate::hosted::jobs::JobRegistry::default());
     let binding = plakous_offline_crash_harness::scripted_runtime_binding(
         &workspace,
         controller,
@@ -591,7 +591,7 @@ async fn followup_refuses_running_jobs_without_a_job_host() {
     assert_eq!(rebind_checkpoints(&fixture), 0);
     let head = locator.to_string();
     assert_eq!(fixture.locator(&id).as_deref(), Some(head.as_str()));
-    crate::topology_runtime::force_release(&fixture.tree_id).await;
+    crate::hosted::topology_runtime::force_release(&fixture.tree_id).await;
 }
 
 #[tokio::test]
@@ -645,15 +645,15 @@ async fn an_acknowledged_interrupted_followup_recompiles_after_recovery_settles(
     );
     assert_eq!(rebind_checkpoints(&fixture), 1);
     assert_ne!(fixture.status(&id), NodeStatus::RecoveryRequired);
-    crate::topology_runtime::force_release(&fixture.tree_id).await;
+    crate::hosted::topology_runtime::force_release(&fixture.tree_id).await;
 }
 
 struct ClearCut;
 
 impl Drop for ClearCut {
     fn drop(&mut self) {
-        crate::agent::children::CUT_AFTER_REBIND.store(false, Ordering::Release);
-        crate::agent::children::CUT_AFTER_REBIND_HELD.store(false, Ordering::Release);
+        crate::hosted::agent::children::CUT_AFTER_REBIND.store(false, Ordering::Release);
+        crate::hosted::agent::children::CUT_AFTER_REBIND_HELD.store(false, Ordering::Release);
     }
 }
 
@@ -683,7 +683,7 @@ async fn list_says_recovery_is_pending_until_the_claim_is_held() {
         "{row}"
     );
     drop(claim);
-    crate::topology_runtime::force_release(&fixture.tree_id).await;
+    crate::hosted::topology_runtime::force_release(&fixture.tree_id).await;
 }
 
 #[tokio::test]
@@ -693,12 +693,12 @@ async fn a_crash_after_rebind_and_before_the_tree_save_converges() {
     install_script(&fixture, b"offline-loopback-account", 8_000_000);
     let dispatched = fixture.dispatches();
     let _clear = ClearCut;
-    crate::agent::children::CUT_AFTER_REBIND_HELD.store(false, Ordering::Release);
-    crate::agent::children::CUT_AFTER_REBIND.store(true, Ordering::Release);
+    crate::hosted::agent::children::CUT_AFTER_REBIND_HELD.store(false, Ordering::Release);
+    crate::hosted::agent::children::CUT_AFTER_REBIND.store(true, Ordering::Release);
     let tree_id = fixture.tree_id.clone();
     let child = id.clone();
     let task = tokio::spawn(async move {
-        let _ = crate::agent::invoke_topology_tool_on_hub(
+        let _ = crate::hosted::agent::invoke_topology_tool_on_hub(
             &tree_id,
             None,
             "send_agent_message",
@@ -713,7 +713,7 @@ async fn a_crash_after_rebind_and_before_the_tree_save_converges() {
         .await;
     });
     tokio::time::timeout(Duration::from_secs(30), async {
-        while !crate::agent::children::CUT_AFTER_REBIND_HELD.load(Ordering::Acquire) {
+        while !crate::hosted::agent::children::CUT_AFTER_REBIND_HELD.load(Ordering::Acquire) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
@@ -723,10 +723,10 @@ async fn a_crash_after_rebind_and_before_the_tree_save_converges() {
     assert_eq!(fixture.locator(&id).as_deref(), Some(before.as_str()));
     task.abort();
     let _ = task.await;
-    crate::agent::children::CUT_AFTER_REBIND.store(false, Ordering::Release);
+    crate::hosted::agent::children::CUT_AFTER_REBIND.store(false, Ordering::Release);
     let persisted = fixture.store.load(&fixture.tree_id).unwrap().unwrap();
-    crate::topology_runtime::force_release(&fixture.tree_id).await;
-    let runtime = crate::topology_runtime::insert_root_with(
+    crate::hosted::topology_runtime::force_release(&fixture.tree_id).await;
+    let runtime = crate::hosted::topology_runtime::insert_root_with(
         fixture.tree_id.clone(),
         ProductAgentTree::reopen(persisted),
         Arc::clone(&fixture.store) as Arc<dyn TreeStore>,
@@ -775,5 +775,5 @@ async fn a_crash_after_rebind_and_before_the_tree_save_converges() {
         .delete(archived.session_id(), archived.archived_revision())
         .await
         .expect("delete");
-    crate::topology_runtime::force_release(&fixture.tree_id).await;
+    crate::hosted::topology_runtime::force_release(&fixture.tree_id).await;
 }

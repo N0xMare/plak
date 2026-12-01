@@ -21,9 +21,11 @@ fn project(fixture: &Fixture, ids: &[String]) {
     for id in ids {
         let record = store.load(id).unwrap();
         let projected = executor
-            .block_on(plakous_hosted::runtime::project_session(
-                &sessions, &store, &record,
-            ))
+            .block_on(
+                plakd::test_hooks::contracts::hosted::runtime::project_session(
+                    &sessions, &store, &record,
+                ),
+            )
             .unwrap()
             .unwrap()
             .unwrap();
@@ -64,10 +66,10 @@ fn text_script() -> Value {
 }
 
 fn rebind(fixture: &Fixture, source: &str, script: &Value) -> (String, Value) {
-    use plakous::sessions::{RebindSessionOutcome, RebindSessionRequest, SessionOperationId};
-    use plakous_hosted::sessions::{
+    use plakd::store::sessions::{
         RebindSelection, SessionWorkflowKind, projector::WorkflowRequest,
     };
+    use plakous::sessions::{RebindSessionOutcome, RebindSessionRequest, SessionOperationId};
 
     let store = SqliteSessionStore::new(summary::paths(fixture));
     let mut record = store.load(source).unwrap();
@@ -112,7 +114,7 @@ fn rebind(fixture: &Fixture, source: &str, script: &Value) -> (String, Value) {
             )
             .unwrap(),
             account_binding: serde_json::to_string(&binding.account_binding()).unwrap(),
-            own_tree: Some(plakous_hosted::sessions::RootProfile::default()),
+            own_tree: Some(plakd::store::sessions::RootProfile::default()),
             account_choices: None,
         })),
     };
@@ -252,10 +254,8 @@ fn refused_successor_projection_keeps_live_fork_source_promptable() {
 
 #[test]
 fn unpublished_runtime_fork_projects_its_own_prefix_after_source_advances() {
+    use plakd::store::sessions::{SessionWorkflowKind, TranscriptRow, projector::WorkflowRequest};
     use plakous::sessions::{ForkSessionOutcome, ForkSessionRequest, SessionOperationId};
-    use plakous_hosted::sessions::{
-        SessionWorkflowKind, TranscriptRow, projector::WorkflowRequest,
-    };
 
     let script = text_script();
     let fixture = Fixture::new(&script);
@@ -294,9 +294,11 @@ fn unpublished_runtime_fork_projects_its_own_prefix_after_source_advances() {
     )).unwrap();
     assert!(
         executor
-            .block_on(plakous_hosted::runtime::project_session(
-                &sessions, &store, &record
-            ))
+            .block_on(
+                plakd::test_hooks::contracts::hosted::runtime::project_session(
+                    &sessions, &store, &record
+                )
+            )
             .unwrap()
             .is_err()
     );
@@ -419,7 +421,7 @@ fn retained_successor_laws(is_rebind: bool) {
             .unwrap()
             .workflow_requests
             .iter()
-            .find(|r| matches!(r.kind, plakous_hosted::sessions::SessionWorkflowKind::Fork))
+            .find(|r| matches!(r.kind, plakd::store::sessions::SessionWorkflowKind::Fork))
             .unwrap()
             .successor_product_id();
         (successor, script.clone())
@@ -449,7 +451,7 @@ fn retained_successor_laws(is_rebind: bool) {
         .unwrap()
         .workflow_requests
         .iter()
-        .find(|r| matches!(r.kind, plakous_hosted::sessions::SessionWorkflowKind::New))
+        .find(|r| matches!(r.kind, plakd::store::sessions::SessionWorkflowKind::New))
         .unwrap()
         .successor_product_id();
     let ids = [source, successor, clear];
@@ -494,7 +496,7 @@ fn retained_successor_laws(is_rebind: bool) {
 }
 
 fn assert_own_prose(store: &SqliteSessionStore, ids: &[String; 3]) {
-    use plakous_hosted::sessions::TranscriptRow;
+    use plakd::store::sessions::TranscriptRow;
     for (index, expected) in [
         "source only after branch",
         "successor only after branch",

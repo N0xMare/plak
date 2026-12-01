@@ -15,7 +15,7 @@ pub(crate) trait Placement: Send + Sync {
 
 pub(crate) struct Validated {
     pub workspace: PathBuf,
-    pub runner: Option<plakous_hosted::sessions::RunnerDisplay>,
+    pub runner: Option<crate::hosted::sessions::RunnerDisplay>,
     pub probe: std::sync::Arc<dyn plakous::tools::WorkspaceProbe>,
 }
 
@@ -38,7 +38,7 @@ impl Placement for RegistryPlacement {
             .map_err(|failure| super::runner_views::refusal(runner, failure, &registry.rows()))?;
         let selected = super::runner_views::label(&bound.runner_id, &registry.rows());
         let display =
-            (bound.runner_id != "local").then(|| plakous_hosted::sessions::RunnerDisplay {
+            (bound.runner_id != "local").then(|| crate::hosted::sessions::RunnerDisplay {
                 name: selected.name,
                 runner_id: bound.runner_id,
                 workspace_root: bound.root.clone().into(),

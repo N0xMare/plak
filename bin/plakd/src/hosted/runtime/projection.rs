@@ -10,10 +10,10 @@ use plakous::model::SessionId;
 use plakous::sessions::AgentSessions;
 use plakous::sessions::feed::{FeedCursor, FeedLocator, FeedPage, FeedPageRequest, FeedSeq};
 
-use crate::error::ReadFailure;
-use crate::session_store::SessionRecordStore;
-use crate::sessions::SessionRecord;
-use crate::sessions::projector::{
+use crate::hosted::error::ReadFailure;
+use crate::hosted::session_store::SessionRecordStore;
+use crate::hosted::sessions::SessionRecord;
+use crate::hosted::sessions::projector::{
     LineageStep, ProjectionCommit, ReadItem, SessionViews, ViewWrites, read_item,
     rebuild_behind_retention,
 };
@@ -29,10 +29,10 @@ pub(crate) mod probe;
 /// pass continues from the stored cursor.
 const MAX_PASS_PAGES: usize = 4_096;
 
-pub(in crate::runtime) async fn queue_join(
+pub(in crate::hosted::runtime) async fn queue_join(
     store: &Arc<dyn SessionRecordStore>,
     product_id: &str,
-) -> Result<crate::sessions::QueueCommands, String> {
+) -> Result<crate::hosted::sessions::QueueCommands, String> {
     blocking(store, product_id, |store, id| {
         store.load_queue_commands(id).map_err(ReadFailure::from)
     })
@@ -42,10 +42,10 @@ pub(in crate::runtime) async fn queue_join(
 
 /// What the after-ack pass leaves: the queue the projected views and the
 /// stored intents name, and the views' root-turn count and wake permission.
-pub(in crate::runtime) struct AfterAck {
-    pub(in crate::runtime) commands: crate::sessions::QueueCommands,
-    pub(in crate::runtime) root_turns: u64,
-    pub(in crate::runtime) wake_suppressed: bool,
+pub(in crate::hosted::runtime) struct AfterAck {
+    pub(in crate::hosted::runtime) commands: crate::hosted::sessions::QueueCommands,
+    pub(in crate::hosted::runtime) root_turns: u64,
+    pub(in crate::hosted::runtime) wake_suppressed: bool,
     checkpoint: Option<plakous::sessions::SessionLocator>,
     applied: FeedCursor,
 }
@@ -61,7 +61,7 @@ impl AfterAck {
             .as_ref()
             .ok_or_else(|| "the after-ack projector pass did not reach the feed tail".to_owned())?;
         Ok(Self {
-            commands: crate::sessions::QueueCommands::from_join(intents, Some(views)),
+            commands: crate::hosted::sessions::QueueCommands::from_join(intents, Some(views)),
             root_turns: views.state.counters.root_turns,
             wake_suppressed: views.wake_suppressed(intents),
             checkpoint: views.state.projected_locator(None),
@@ -92,7 +92,7 @@ impl AfterAck {
 /// The projector pass after an acknowledged command. The session's live
 /// projector serves it when there is one, so its cached views stay current
 /// and nothing reloads them; otherwise a pass from the stored views.
-pub(in crate::runtime) async fn queue_after_ack(
+pub(in crate::hosted::runtime) async fn queue_after_ack(
     sessions: &AgentSessions,
     store: &Arc<dyn SessionRecordStore>,
     product_id: &str,
@@ -196,8 +196,8 @@ pub async fn project_session(
     let head = projected_head(recorded, &views);
     Ok(Some(ProjectedSession {
         head,
-        pending_commands: crate::sessions::projector::pending_command_ids(&views, &intents),
-        pending_workflows: crate::sessions::projector::pending_workflow_operation_ids(
+        pending_commands: crate::hosted::sessions::projector::pending_command_ids(&views, &intents),
+        pending_workflows: crate::hosted::sessions::projector::pending_workflow_operation_ids(
             &views, &intents,
         ),
     }))
@@ -285,9 +285,9 @@ pub(super) async fn project_to_tail_interruptible(
 pub(super) struct ProjectedViews {
     pub(super) views: SessionViews,
     /// None after a store reload: reconcile all retained settled rows once.
-    changed: Option<std::collections::BTreeSet<crate::sessions::projector::RowKey>>,
+    changed: Option<std::collections::BTreeSet<crate::hosted::sessions::projector::RowKey>>,
     /// Local intents read after the empty tail page, never ancestor deliveries.
-    tail_intents: Option<crate::sessions::projector::ProductIntents>,
+    tail_intents: Option<crate::hosted::sessions::projector::ProductIntents>,
 }
 
 async fn project_to_tail_cached(
@@ -406,7 +406,7 @@ async fn project_to_tail_controlled(
                     continue;
                 }
                 for request in &intents.workflow_requests {
-                    if request.kind != crate::sessions::SessionWorkflowKind::New
+                    if request.kind != crate::hosted::sessions::SessionWorkflowKind::New
                         || intents
                             .workflow_consumed(&request.operation_id, views.state.retained_from)
                         || views.state.workflows.contains_key(&request.operation_id)
@@ -451,11 +451,13 @@ async fn project_to_tail_controlled(
                     }
                     let target_views =
                         Box::pin(project_to_tail(sessions, store, &target_id, locator)).await?;
-                    if let Some(completion) = crate::sessions::projector::new_session_completion(
-                        request,
-                        &target,
-                        &target_views.state,
-                    ) {
+                    if let Some(completion) =
+                        crate::hosted::sessions::projector::new_session_completion(
+                            request,
+                            &target,
+                            &target_views.state,
+                        )
+                    {
                         views
                             .state
                             .workflows
@@ -477,7 +479,7 @@ async fn project_to_tail_controlled(
                 ..
             } => {
                 let mut projection =
-                    crate::sessions::projector::run(sessions, views, &intents, &records)
+                    crate::hosted::sessions::projector::run(sessions, views, &intents, &records)
                         .await
                         .map_err(|error| error.to_string())?;
                 if retained_from.get() > 1 {
@@ -568,9 +570,9 @@ async fn load_views(
 async fn page_with_intents(
     store: &Arc<dyn SessionRecordStore>,
     product_id: &str,
-    inherited: &[crate::sessions::projector::Submission],
+    inherited: &[crate::hosted::sessions::projector::Submission],
     page: impl Future<Output = Result<FeedPage, ReadFailure>>,
-) -> Result<(FeedPage, crate::sessions::projector::ProductIntents), ReadFailure> {
+) -> Result<(FeedPage, crate::hosted::sessions::projector::ProductIntents), ReadFailure> {
     let page = page.await?;
     // Every intent precedes its submission, so a page read before this
     // snapshot cannot name an intent the snapshot missed.
@@ -615,7 +617,7 @@ fn rejoin_clear_source(
     };
     let intents = store.load_intents(source_id)?;
     let Some(completion) = intents.workflow_request(operation).and_then(|request| {
-        crate::sessions::projector::new_session_completion(request, &target, &views.state)
+        crate::hosted::sessions::projector::new_session_completion(request, &target, &views.state)
     }) else {
         return Ok(ProjectionCommit::Applied);
     };
@@ -752,8 +754,8 @@ async fn behind_retention(
         .map_err(|error| format!("the projector could not read the head's history: {error}"))?;
     let history: Vec<ReadItem> = source
         .tail(
-            crate::sessions::MAX_TRANSCRIPT_LINES,
-            crate::sessions::MAX_TRANSCRIPT_BYTES,
+            crate::hosted::sessions::MAX_TRANSCRIPT_LINES,
+            crate::hosted::sessions::MAX_TRANSCRIPT_BYTES,
         )
         .items()
         .iter()
@@ -892,8 +894,8 @@ pub(crate) async fn project_tree_as(
     origin: plakous::sessions::feed::FeedTerminalOrigin,
 ) -> Result<TreePassOutcome, ReadFailure> {
     let session_key = runtime_session.to_string();
-    let runtime = crate::topology_runtime::lookup(tree_id);
-    let read = |tree: &crate::agent_tree::ProductAgentTree| {
+    let runtime = crate::hosted::topology_runtime::lookup(tree_id);
+    let read = |tree: &crate::hosted::agent_tree::ProductAgentTree| {
         (tree.root_agent_id.clone(), tree.feed_cursor(&session_key))
     };
     let (root, cursor) = match (&runtime, pass) {
@@ -904,14 +906,18 @@ pub(crate) async fn project_tree_as(
             None => return Ok(TreePassOutcome::Idle),
         },
     };
-    let feed = crate::agent::read_tree_feed_from(sessions, runtime_session, cursor, origin).await?;
+    let feed = crate::hosted::agent::read_tree_feed_from(sessions, runtime_session, cursor, origin)
+        .await?;
     if let Some(runtime) = runtime {
         if let TreePass::RunningTurn { through } = pass {
             return Ok(apply_running_root_feed(&runtime, &feed, &root, through).await?);
         }
-        crate::agent::feed_projection::retry_tree_feed_from(sessions, feed, origin, |feed| {
-            crate::agent::feed_projection::apply_on_runtime(&runtime, feed, &root)
-        })
+        crate::hosted::agent::feed_projection::retry_tree_feed_from(
+            sessions,
+            feed,
+            origin,
+            |feed| crate::hosted::agent::feed_projection::apply_on_runtime(&runtime, feed, &root),
+        )
         .await
         .map_err(|error| error.message)?;
         return Ok(TreePassOutcome::Applied);
@@ -920,7 +926,7 @@ pub(crate) async fn project_tree_as(
         return Ok(TreePassOutcome::Idle);
     };
     let before = tree.feed_cursor(&session_key);
-    crate::agent::feed_projection::retry_tree_feed_from(sessions, feed, origin, |feed| {
+    crate::hosted::agent::feed_projection::retry_tree_feed_from(sessions, feed, origin, |feed| {
         std::future::ready(feed.apply_checked(&mut tree, &root))
     })
     .await
@@ -940,8 +946,8 @@ pub(crate) async fn project_tree_as(
 ///
 /// Any other projector refusal or a refused tree save, with nothing applied.
 pub(crate) async fn apply_running_root_feed(
-    runtime: &crate::topology_runtime::ProductTopologyRuntime,
-    feed: &crate::agent_tree::TreeFeed,
+    runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
+    feed: &crate::hosted::agent_tree::TreeFeed,
     root: &str,
     through: u64,
 ) -> Result<TreePassOutcome, String> {
@@ -957,14 +963,18 @@ pub(crate) async fn apply_running_root_feed(
         return Ok(TreePassOutcome::Idle);
     }
     running_pass_outcome(
-        crate::agent::feed_projection::apply_on_runtime(runtime, Arc::new(feed), root).await,
+        crate::hosted::agent::feed_projection::apply_on_runtime(runtime, Arc::new(feed), root)
+            .await,
     )
 }
 
-pub(in crate::runtime) fn running_pass_outcome(
-    applied: Result<crate::agent_tree::TreeProjection, crate::agent_tree::TreeProjectorError>,
+pub(in crate::hosted::runtime) fn running_pass_outcome(
+    applied: Result<
+        crate::hosted::agent_tree::TreeProjection,
+        crate::hosted::agent_tree::TreeProjectorError,
+    >,
 ) -> Result<TreePassOutcome, String> {
-    use crate::agent_tree::TreeProjectorError;
+    use crate::hosted::agent_tree::TreeProjectorError;
     match applied {
         Ok(_) => Ok(TreePassOutcome::Applied),
         Err(error @ (TreeProjectorError::RefoldRequired | TreeProjectorError::Gap { .. })) => {

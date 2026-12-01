@@ -1,11 +1,11 @@
 use super::{Console, accounts, diagnostic, recorded, unavailable};
+use crate::hosted::account::{AccountRef, Vertical};
+use crate::hosted::subscription_usage::{self, VerticalObservation};
 use plakd_wire_types::console::{
     AccountUsage, Allowance, CoverageReason, HostResponse, Page, ReadAction, ReadRefusal,
     ReadRemedy, ReadScope, UnavailableCode, UsageWindow,
 };
 use plakous_host_protocol::views::presentation::SessionLedgerView;
-use plakous_hosted::account::{AccountRef, Vertical};
-use plakous_hosted::subscription_usage::{self, VerticalObservation};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;

@@ -1,7 +1,9 @@
 use super::CandidateId;
-use crate::tree::AwaitAgents;
-use crate::tree::test_support::{adopt_req, candidate_of, mint_req, spawn_req, tree, tree_at};
-use crate::tree::{ListAgentsRequest, NodeStatus, WorkspaceStatus, WriterMode};
+use crate::orchestration::tree::AwaitAgents;
+use crate::orchestration::tree::test_support::{
+    adopt_req, candidate_of, mint_req, spawn_req, tree, tree_at,
+};
+use crate::orchestration::tree::{ListAgentsRequest, NodeStatus, WorkspaceStatus, WriterMode};
 
 #[test]
 fn child_retention_requires_delivery_and_sealed_work() {
@@ -15,7 +17,7 @@ fn child_retention_requires_delivery_and_sealed_work() {
     );
     assert_eq!(
         tree.prepare_child_retention(u64::MAX).unwrap(),
-        [] as [crate::tree::retention::RetirementTicket; 0]
+        [] as [crate::orchestration::tree::retention::RetirementTicket; 0]
     );
     let result = tree
         .poll_wait("root", &AwaitAgents::Pending)
@@ -158,8 +160,8 @@ fn child_retention_keeps_unadopted_work_listable_adoptable_and_as_spawn_input() 
 
 #[test]
 fn collected_records_keep_durable_pin_cleanup_until_acknowledged() {
-    use crate::tree::{MemoryTreeStore, ProductAgentTree, TreeStore as _};
-    let (_tmp, _vcs, mut tree) = crate::tree::test_support::fake_tree();
+    use crate::orchestration::tree::{MemoryTreeStore, ProductAgentTree, TreeStore as _};
+    let (_tmp, _vcs, mut tree) = crate::orchestration::tree::test_support::fake_tree();
     let child = tree.spawn_agent("root", &mint_req(), None).unwrap();
     let rescue = CandidateId::from_persisted("failed-c1-a1-turn".into());
     tree.record_rescue_pin(&child.agent_id, rescue.clone())
@@ -172,7 +174,7 @@ fn collected_records_keep_durable_pin_cleanup_until_acknowledged() {
         .unwrap();
     tree.close_agent(
         "root",
-        &crate::tree::test_support::close_req(&child.agent_id),
+        &crate::orchestration::tree::test_support::close_req(&child.agent_id),
         None,
     )
     .unwrap();
@@ -214,13 +216,13 @@ fn child_retention_intent_is_idempotent_and_close_is_immediate() {
     tree.finish_child_retention(&ticket).unwrap();
     assert_eq!(
         tree.prepare_child_retention(u64::MAX).unwrap(),
-        [] as [crate::tree::retention::RetirementTicket; 0]
+        [] as [crate::orchestration::tree::retention::RetirementTicket; 0]
     );
 }
 
 #[test]
 fn child_retirement_abort_clears_the_ticket_and_restores_followup_for_the_attempt() {
-    use crate::protocol::{MessagePurpose, SendAgentMessageRequest};
+    use crate::orchestration::protocol::{MessagePurpose, SendAgentMessageRequest};
     let (_tmp, mut tree) = tree();
     let id = tree
         .spawn_agent("root", &spawn_req(), None)
@@ -334,7 +336,9 @@ fn child_retirement_summary_bound_preserves_pending_and_evicts_oldest_finished()
 
 #[test]
 fn child_retirement_and_followup_are_serialized_by_the_attempt() {
-    use crate::protocol::{MessagePurpose, SendAgentMessageRequest, TopologyErrorCode};
+    use crate::orchestration::protocol::{
+        MessagePurpose, SendAgentMessageRequest, TopologyErrorCode,
+    };
 
     for followup_wins in [true, false] {
         let (tmp, mut tree) = tree();
@@ -397,13 +401,16 @@ fn child_retirement_and_followup_are_serialized_by_the_attempt() {
             assert!(row.dormancy.conversation_retired);
             assert!(!row.has_session);
             assert_eq!(row.prompt, "");
-            let fork = crate::tree::block_on_for_test(super::ProductAgentTree::fork_genesis(
-                &tree,
-                "summary-free-fork",
-                tmp.path().to_path_buf(),
-                super::super::NodeLineId::parse("0190c3a1-5b7e-7c2d-9f00-00000000b001").unwrap(),
-                "0190c3a1-5b7e-7c2d-9f00-00000000b002".to_owned(),
-            ))
+            let fork = crate::orchestration::tree::block_on_for_test(
+                super::ProductAgentTree::fork_genesis(
+                    &tree,
+                    "summary-free-fork",
+                    tmp.path().to_path_buf(),
+                    super::super::NodeLineId::parse("0190c3a1-5b7e-7c2d-9f00-00000000b001")
+                        .unwrap(),
+                    "0190c3a1-5b7e-7c2d-9f00-00000000b002".to_owned(),
+                ),
+            )
             .unwrap();
             assert!(fork.retired_children().is_empty());
             assert!(fork.node(&id).is_err());

@@ -7,10 +7,10 @@ use std::fs;
 
 #[test]
 fn settled_export_matches_the_writable_projector_path() {
+    use crate::hosted::session_store::SessionRecordStore;
     use plakous::sessions::{
         CreateSessionOutcome, CreateSessionRequest, SessionBackend, SessionOperationId,
     };
-    use plakous_hosted::session_store::SessionRecordStore;
     use plakous_offline_crash_harness::protocol::CrashBoundary;
     use plakous_offline_crash_harness::{BoundaryController, text_runtime_binding};
 
@@ -24,7 +24,7 @@ fn settled_export_matches_the_writable_projector_path() {
         ..
     } = document.into_import().unwrap();
     // A product create writes the genesis profile; this direct create stands in.
-    record.root_profile = Some(plakous_hosted::sessions::RootProfile::default());
+    record.root_profile = Some(crate::hosted::sessions::RootProfile::default());
     let sessions =
         AgentSessions::new(SessionBackend::sqlite(paths.runtime_database()).unwrap()).unwrap();
     let binding = text_runtime_binding(
@@ -169,12 +169,12 @@ fn inert_children_are_archivable_but_live_or_sealing_children_refuse() {
 
 #[test]
 fn tree_reference_facts_omit_settled_rows_and_count_them() {
-    use plakous_hosted::agent_tree_protocol::{AttemptScopedRequest, SpawnAgentRequest};
+    use crate::hosted::agent_tree_protocol::{AttemptScopedRequest, SpawnAgentRequest};
     let (_home, paths) = PlakPaths::isolated_test_home();
-    let repo = plakous_recursive_subagents::tree::vcs_fixtures::git_repo();
+    let repo = crate::orchestration::tree::vcs_fixtures::git_repo();
     paths.ensure_layout().unwrap();
     let record = SessionRecord::new(repo.path().to_path_buf());
-    let mut tree = plakous_hosted::topology_runtime::test_support::bootstrap(
+    let mut tree = crate::hosted::topology_runtime::test_support::bootstrap(
         &record.id,
         repo.path().to_path_buf(),
     );
@@ -207,12 +207,12 @@ fn tree_reference_facts_omit_settled_rows_and_count_them() {
 
 #[test]
 fn closed_child_dirty_copy_remains_in_reference_ledger() {
-    use plakous_hosted::agent_tree_protocol::{AttemptScopedRequest, SpawnAgentRequest, Tier};
+    use crate::hosted::agent_tree_protocol::{AttemptScopedRequest, SpawnAgentRequest, Tier};
     let (_home, paths) = PlakPaths::isolated_test_home();
-    let repo = plakous_recursive_subagents::tree::vcs_fixtures::git_repo();
+    let repo = crate::orchestration::tree::vcs_fixtures::git_repo();
     paths.ensure_layout().unwrap();
     let record = SessionRecord::new(repo.path().to_path_buf());
-    let mut tree = plakous_hosted::topology_runtime::test_support::bootstrap(
+    let mut tree = crate::hosted::topology_runtime::test_support::bootstrap(
         &record.id,
         repo.path().to_path_buf(),
     );
@@ -259,7 +259,7 @@ fn a_command_or_workflow_intent_without_a_fact_refuses_export() {
     let mut record = SessionRecord::new(root.path().to_path_buf());
     record.plakous_locator = Some(test_locator());
     let projected =
-        |commands: &[&str], workflows: &[&str]| plakous_hosted::runtime::ProjectedSession {
+        |commands: &[&str], workflows: &[&str]| crate::hosted::runtime::ProjectedSession {
             head: test_locator(),
             pending_commands: commands.iter().map(|id| (*id).to_owned()).collect(),
             pending_workflows: workflows.iter().map(|id| (*id).to_owned()).collect(),

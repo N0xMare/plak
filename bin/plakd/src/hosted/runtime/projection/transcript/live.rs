@@ -8,7 +8,7 @@ use plakous_host_protocol::views::transcript::{
     Lane, RowKey, ThinkingRow, ToolItem, TranscriptItem, TranscriptRow, TranscriptStreamDelta,
 };
 
-use crate::surface_protocol::HostEvent;
+use crate::hosted::surface_protocol::HostEvent;
 
 #[derive(Default)]
 pub(super) struct LiveRows {
@@ -61,7 +61,7 @@ impl LiveRows {
     }
 
     fn key(&mut self) -> RowKey {
-        let key = crate::sessions::provisional_key();
+        let key = crate::hosted::sessions::provisional_key();
         self.last_issued = Some(key);
         key
     }
@@ -154,7 +154,7 @@ impl LiveRows {
             TranscriptRow::Assistant { text } => (text, super::repair::MAX_LIVE_ASSISTANT_BYTES),
             TranscriptRow::Thinking(thinking) => (
                 &mut thinking.text,
-                crate::sessions::MAX_THINKING_ACTIVITY_BYTES,
+                crate::hosted::sessions::MAX_THINKING_ACTIVITY_BYTES,
             ),
             _ => return None,
         };
@@ -200,7 +200,7 @@ impl LiveRows {
                         .unwrap_or_else(|| TranscriptRow::assistant(""))
                 });
                 if let TranscriptRow::Assistant { text } = row {
-                    append_bounded(text, delta, crate::sessions::MAX_TRANSCRIPT_BYTES);
+                    append_bounded(text, delta, crate::hosted::sessions::MAX_TRANSCRIPT_BYTES);
                 }
                 return None;
             }
@@ -234,7 +234,7 @@ impl LiveRows {
                     append_reasoning(
                         &mut thinking.text,
                         delta,
-                        crate::sessions::MAX_THINKING_ACTIVITY_BYTES,
+                        crate::hosted::sessions::MAX_THINKING_ACTIVITY_BYTES,
                     );
                 }
                 return None;
@@ -263,7 +263,7 @@ impl LiveRows {
                 .and_then(TranscriptRow::as_tool)
                 .is_some_and(|tool| tool.state == *state);
             let (key, row) = self.tool(event, rows)?;
-            let row = crate::sessions::bound_row(row);
+            let row = crate::hosted::sessions::bound_row(row);
             if fresh && self.repeats_settled(&row, rows) {
                 self.calls.remove(id);
                 return None;
@@ -293,7 +293,7 @@ impl LiveRows {
             .into_iter()
             .map(|(key, row)| TranscriptItem {
                 key,
-                row: crate::sessions::bound_row(row),
+                row: crate::hosted::sessions::bound_row(row),
             })
             .collect()
     }
@@ -388,7 +388,7 @@ impl LiveRows {
         Some(LiveChange {
             upserts: vec![TranscriptItem {
                 key,
-                row: crate::sessions::bound_row(row),
+                row: crate::hosted::sessions::bound_row(row),
             }],
             deletes: Vec::new(),
         })
@@ -429,7 +429,7 @@ impl LiveRows {
         row.call_id()
             .and_then(|id| self.settled.get(id))
             .is_some_and(|keys| {
-                let row = crate::sessions::bound_row(row.clone());
+                let row = crate::hosted::sessions::bound_row(row.clone());
                 keys.iter().any(|key| rows.get(key) == Some(&row))
             })
     }
@@ -527,7 +527,7 @@ fn append_bounded(text: &mut String, delta: &str, limit: usize) {
 fn append_reasoning(text: &mut String, delta: &str, limit: usize) {
     text.push_str(delta);
     if text.len() > limit {
-        let marker = crate::sessions::TRUNCATED_ACTIVITY_MARKER;
+        let marker = crate::hosted::sessions::TRUNCATED_ACTIVITY_MARKER;
         let mut end = limit.saturating_sub(marker.len());
         while !text.is_char_boundary(end) {
             end -= 1;

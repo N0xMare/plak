@@ -1,5 +1,5 @@
 //! Direct API vocabulary with independent route implementations.
-use crate::binding::{CompositionSelection, PlatformProvider};
+use crate::hosted::binding::{CompositionSelection, PlatformProvider};
 mod catalog;
 mod runtime;
 pub use catalog::{

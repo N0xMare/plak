@@ -109,7 +109,7 @@ fn transcript_part<'a>(
             media_type,
             byte_len,
             dimensions,
-        } => Some(TranscriptPart::Image(crate::sessions::image_chip(
+        } => Some(TranscriptPart::Image(crate::hosted::sessions::image_chip(
             media_type,
             *byte_len,
             *dimensions,

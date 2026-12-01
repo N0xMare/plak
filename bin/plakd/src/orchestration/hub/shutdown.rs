@@ -108,7 +108,7 @@ async fn join_turn_waiters(runtime: &ProductTopologyRuntime) {
     let deadline = tokio::time::Instant::now() + HOST_SHUTDOWN_RELEASE_TIMEOUT;
     while runtime
         .driver
-        .read(crate::tree::ProductAgentTree::has_turn_waiters)
+        .read(crate::orchestration::tree::ProductAgentTree::has_turn_waiters)
         .unwrap_or(false)
         && tokio::time::Instant::now() < deadline
     {
@@ -231,7 +231,7 @@ async fn join_runtime_children(
 struct Settling {
     id: String,
     startup: ChildStartup,
-    task: crate::task_set::TaskHandle<Result<(), String>>,
+    task: crate::orchestration::task_set::TaskHandle<Result<(), String>>,
     result: Option<Result<(), String>>,
 }
 

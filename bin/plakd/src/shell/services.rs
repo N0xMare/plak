@@ -33,7 +33,7 @@ pub(crate) struct Services {
     home: Home,
     session_records: OnceLock<Arc<crate::store::session_records::SqliteSessionStore>>,
     /// The process's one job bound, shared by every state root it opens.
-    jobs: plakous_hosted::agent::ProcessJobs,
+    jobs: crate::hosted::agent::ProcessJobs,
     /// Credential custody, latched by the first resolution and shared by
     /// every clone: a host resolves it at startup and never re-reads it.
     custody: Arc<OnceLock<crate::gateway::HostCustody>>,
@@ -129,7 +129,7 @@ impl Services {
             clock: crate::commands::application::test_clock(),
             home: Home::explicit(paths, state),
             session_records: OnceLock::new(),
-            jobs: plakous_hosted::agent::ProcessJobs::default(),
+            jobs: crate::hosted::agent::ProcessJobs::default(),
             custody: Arc::default(),
             runtime_store_bounds: Arc::default(),
             child_retirement_policy: Arc::default(),
@@ -183,7 +183,7 @@ impl Services {
             clock: Arc::new(plakous::model::SystemClock),
             home,
             session_records: OnceLock::new(),
-            jobs: plakous_hosted::agent::ProcessJobs::default(),
+            jobs: crate::hosted::agent::ProcessJobs::default(),
             custody: Arc::default(),
             runtime_store_bounds: Arc::default(),
             child_retirement_policy: Arc::default(),
@@ -272,7 +272,7 @@ impl Services {
         &self,
         context: &PlakPaths,
         runner_id: &str,
-    ) -> CliResult<plakous_hosted::agent::ProductStateRoots> {
+    ) -> CliResult<crate::hosted::agent::ProductStateRoots> {
         let roots = self.state_roots_for(context)?;
         if let Some(placement) = &self.upgrade_placement
             && placement.id == runner_id
@@ -350,7 +350,7 @@ impl Services {
     }
 
     /// Product state roots of the launch directory's context.
-    pub(crate) fn state_roots(&self) -> CliResult<plakous_hosted::agent::ProductStateRoots> {
+    pub(crate) fn state_roots(&self) -> CliResult<crate::hosted::agent::ProductStateRoots> {
         self.state_roots_for(self.paths()?)
     }
 
@@ -360,7 +360,7 @@ impl Services {
     pub(crate) fn state_roots_for(
         &self,
         context: &PlakPaths,
-    ) -> CliResult<plakous_hosted::agent::ProductStateRoots> {
+    ) -> CliResult<crate::hosted::agent::ProductStateRoots> {
         let (retire_finished, require_receipt, max_age) = self.child_retirement_policy()?;
         let roots = crate::commands::support::product_state_roots_from(
             context,
@@ -439,7 +439,7 @@ impl Services {
     }
 
     /// The process's one job bound.
-    pub(crate) const fn process_jobs(&self) -> &plakous_hosted::agent::ProcessJobs {
+    pub(crate) const fn process_jobs(&self) -> &crate::hosted::agent::ProcessJobs {
         &self.jobs
     }
 }

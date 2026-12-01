@@ -2,7 +2,7 @@ use super::{
     CustodyClaim, CustodyError, CustodyHost, CustodyLiveness, CustodyRecord, CustodyTake,
     HolderGone, HostInstance, TreeCustody, sealed,
 };
-use crate::tree::MemoryTreeStore;
+use crate::orchestration::tree::MemoryTreeStore;
 
 fn instance(index: u64) -> HostInstance {
     HostInstance::parse(&format!("{}-{index:016x}", 100 + index)).unwrap()

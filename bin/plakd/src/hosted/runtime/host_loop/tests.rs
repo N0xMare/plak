@@ -1,20 +1,20 @@
-use crate::runtime::test_kit::BlockOn as _;
-use crate::runtime::test_kit::TestExtension;
-type HostEvent = crate::surface_protocol::HostEvent<TestExtension>;
-type Sender = crate::runtime::Sender<TestExtension>;
-type UserAction = crate::surface_protocol::UserAction<TestExtension>;
+use crate::hosted::runtime::test_kit::BlockOn as _;
+use crate::hosted::runtime::test_kit::TestExtension;
+type HostEvent = crate::hosted::surface_protocol::HostEvent<TestExtension>;
+type Sender = crate::hosted::runtime::Sender<TestExtension>;
+type UserAction = crate::hosted::surface_protocol::UserAction<TestExtension>;
 
 use super::*;
 
-use crate::interrupt::{InterruptWatch, InterruptWatchState, watched};
-use crate::runtime::test_support::*;
+use crate::hosted::interrupt::{InterruptWatch, InterruptWatchState, watched};
+use crate::hosted::runtime::test_support::*;
 use plakous::application::ApplicationExecutor;
 use std::cell::RefCell;
 use std::time::Duration;
 
 #[test]
 fn one_shot_drive_does_not_refuse_a_live_tree_under_contention() {
-    use crate::runtime::fault_store::{FaultStore, StoreCall, StoreFaults};
+    use crate::hosted::runtime::fault_store::{FaultStore, StoreCall, StoreFaults};
     use std::sync::{Arc, Mutex, mpsc};
 
     struct ReleaseAfterGate(Mutex<Option<mpsc::Sender<()>>>);
@@ -33,20 +33,21 @@ fn one_shot_drive_does_not_refuse_a_live_tree_under_contention() {
     let root = tempfile::tempdir().unwrap();
     let (config, _) = fresh_injected_attached_host(root.path());
     let id = config.session.id.clone();
-    let tree = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+    let tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
         &id,
         "root",
         "owner",
         config.cwd.clone(),
         "selected-tuple",
-        crate::agent_tree_protocol::WriterMode::SingleLease,
+        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
     )
     .unwrap();
-    let runtime = crate::topology_runtime::insert_root(id, tree, None)
+    let runtime = crate::hosted::topology_runtime::insert_root(id, tree, None)
         .block()
         .unwrap();
-    let (actions, receiver) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (sender, _events) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (actions, receiver) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (sender, _events) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut host = RootActor::open_blocking(config, &receiver, Sender::over(sender), None).unwrap();
     send_attached_action(
         &actions,
@@ -93,7 +94,7 @@ fn one_shot_drive_does_not_refuse_a_live_tree_under_contention() {
 
 #[test]
 fn unavailable_session_workflows_never_guess_or_mutate() {
-    let (events, received) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (events, received) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(events);
     emit_unavailable_context(&events);
     // A liveness bound only: generous, so load never trips it.
@@ -110,7 +111,8 @@ fn unavailable_session_workflows_never_guess_or_mutate() {
 /// the drive loop asks before it starts a queued turn.
 #[test]
 fn a_deferred_action_is_visible_before_the_queue_opens_a_turn() {
-    let (actions, receiver) = crate::surface_protocol::user_action_channel::<TestExtension>();
+    let (actions, receiver) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
     let state = RefCell::new(InterruptWatchState::default());
     let watch = InterruptWatch::new(&receiver, &state);
     assert!(!state.borrow().has_deferred());
@@ -127,7 +129,8 @@ fn a_deferred_action_is_visible_before_the_queue_opens_a_turn() {
 #[test]
 fn watched_observes_an_interrupt_within_one_round_trip() {
     let executor = ApplicationExecutor::new().unwrap();
-    let (actions_tx, actions_rx) = crate::surface_protocol::user_action_channel::<TestExtension>();
+    let (actions_tx, actions_rx) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
     let interrupt_state = RefCell::new(InterruptWatchState::default());
     let watch = InterruptWatch::new(&actions_rx, &interrupt_state);
     watch.begin();
@@ -163,7 +166,7 @@ fn watched_does_not_poll_a_quiet_or_closed_mailbox() {
     let executor = ApplicationExecutor::new().unwrap();
     for producers_gone in [false, true] {
         let (actions_tx, actions_rx) =
-            crate::surface_protocol::user_action_channel::<TestExtension>();
+            crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
         let interrupt_state = RefCell::new(InterruptWatchState::default());
         let watch = InterruptWatch::new(&actions_rx, &interrupt_state);
         let _producer = (!producers_gone).then_some(actions_tx);

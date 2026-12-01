@@ -11,7 +11,7 @@ fn an_unavailable_compaction_endpoint_preserves_the_item_and_names_the_queue_rem
         .block_here()
         .unwrap();
     let opened = executor
-        .block_on(crate::agent::build_or_open_bound_session(
+        .block_on(crate::hosted::agent::build_or_open_bound_session(
             config.state_roots.runtime_sessions().unwrap(),
             None,
             None,
@@ -37,7 +37,8 @@ fn an_unavailable_compaction_endpoint_preserves_the_item_and_names_the_queue_rem
         .unwrap()
         .unwrap();
     let (events, rx) = host_event_sink();
-    let (_actions, actions) = crate::surface_protocol::user_action_channel::<TestExtension>();
+    let (_actions, actions) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
     let state = RefCell::new(InterruptWatchState::default());
     let outcome = executor
         .block_on(super::super::super::run_scheduled_compaction_until_fits(

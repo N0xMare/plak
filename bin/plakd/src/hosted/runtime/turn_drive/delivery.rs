@@ -3,11 +3,13 @@
 use super::super::admission::{QueuePersistAction, report_queue_persist_failed};
 use super::{CommandId, RootTurn, emit_queue_snapshot, queue, reject_stale_queue_action, sessions};
 use super::{HostBoundary, HostWorkflow, observe_boundary};
-use crate::driver::ledger::{BatchRule, CommandIntent, CommandKind, CommandLedger, Settlement};
-use crate::runtime::ledger::RootLedger;
-use crate::sessions::projector::{Submission, SubmissionKind};
-use crate::sessions::{NoticeScope, TranscriptRow};
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::driver::ledger::{
+    BatchRule, CommandIntent, CommandKind, CommandLedger, Settlement,
+};
+use crate::hosted::runtime::ledger::RootLedger;
+use crate::hosted::sessions::projector::{Submission, SubmissionKind};
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
+use crate::hosted::surface_protocol::ContentEvent;
 use plakous_host_protocol::status::{HostPhase, HostStatusDetail, SteerSource};
 
 impl<P: plakous_host_protocol::ProtocolExtension> RootTurn<'_, P> {

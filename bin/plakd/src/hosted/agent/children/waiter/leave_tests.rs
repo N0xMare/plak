@@ -5,11 +5,11 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::agent_tree::{
+use crate::hosted::agent_tree::{
     CustodyClaim, MemoryTreeStore, PersistedTree, ProductAgentTree, Revision, TreeCustody,
     TreeStore, TreeStoreError,
 };
-use crate::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
 
 /// A tree store that refuses every save as full until told otherwise.
 #[derive(Default)]
@@ -64,10 +64,14 @@ async fn a_leave_queued_during_an_outage_survives_its_agents_cancel() {
         .unwrap()
         .agent_id;
     let store = Arc::new(FullStore::default());
-    let runtime =
-        crate::topology_runtime::insert_root_with(tree_id.clone(), tree, store.clone(), None)
-            .await
-            .unwrap();
+    let runtime = crate::hosted::topology_runtime::insert_root_with(
+        tree_id.clone(),
+        tree,
+        store.clone(),
+        None,
+    )
+    .await
+    .unwrap();
     let driver = runtime.driver().clone();
     // The child's own writer, as a reopened child's waiter registers.
     let registration = super::TurnWaiterRegistration::register(&driver.for_agent(&child), &child)
@@ -99,5 +103,5 @@ async fn a_leave_queued_during_an_outage_survives_its_agents_cancel() {
         !driver.read(|tree| tree.has_turn_waiter(&child)).unwrap(),
         "the waiter count dropped"
     );
-    crate::topology_runtime::force_release(&tree_id).await;
+    crate::hosted::topology_runtime::force_release(&tree_id).await;
 }

@@ -1,6 +1,6 @@
 use super::*;
+use crate::hosted::host_service::wire::HostSessions;
 use plakous::tools::runner::{RunnerBackend, RunnerCall, RunnerCallFuture, RunnerLink, RunnerVerb};
-use plakous_hosted::host_service::wire::HostSessions;
 
 #[tokio::test]
 async fn failed_page_retry_keeps_cursor_and_capacity_is_checked_before_io() {
@@ -251,7 +251,7 @@ fn audit_requests(target: WorkspaceTarget) -> [HostRequest; 5] {
 async fn check_audit_requests(
     console: Arc<Console>,
     services: crate::shell::services::Services,
-    tree: Arc<plakous_recursive_subagents_store::SqliteTreeStore>,
+    tree: Arc<crate::orchestration::store::SqliteTreeStore>,
     requests: [HostRequest; 5],
     session: &str,
 ) {
@@ -424,7 +424,7 @@ async fn saved_ready_remote_reads_remote_bytes_and_stalled_resolution_releases_s
         )
         .await;
         let mut record = crate::store::sessions::SessionRecord::new(work.clone());
-        record.runner = Some(plakous_hosted::sessions::RunnerDisplay {
+        record.runner = Some(crate::hosted::sessions::RunnerDisplay {
             name: "remote".into(),
             runner_id: "remote".into(),
             workspace_root: work.clone(),

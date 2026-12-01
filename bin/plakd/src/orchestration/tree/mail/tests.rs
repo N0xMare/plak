@@ -1,8 +1,8 @@
 use plakous_host_protocol::topology::CandidateId;
 
-use crate::tree::test_support::*;
-use crate::tree::vcs_fixtures::*;
-use crate::tree::*;
+use crate::orchestration::tree::test_support::*;
+use crate::orchestration::tree::vcs_fixtures::*;
+use crate::orchestration::tree::*;
 
 #[test]
 fn wait_mail_wake_set_and_deferred_delivery() {

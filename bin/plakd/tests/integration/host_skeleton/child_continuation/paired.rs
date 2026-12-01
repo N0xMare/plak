@@ -2,10 +2,14 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use plakd::store::session_records::{SessionRecordStore as _, SqliteSessionStore};
-use plakous_hosted::agent_tree_protocol::NodeStatus;
-use plakous_hosted::runtime::{ResumeAfterLoss, operator_attention::PendingTreeWork};
-use plakous_recursive_subagents::tree::{CommandFact, ContinuationCause, LossContinuationState};
-use plakous_recursive_subagents_store::TreeInspection;
+use plakd::test_hooks::contracts::hosted::runtime::{
+    ResumeAfterLoss, operator_attention::PendingTreeWork,
+};
+use plakd::test_hooks::contracts::orchestration::store::TreeInspection;
+use plakd::test_hooks::contracts::orchestration::tree::{
+    CommandFact, ContinuationCause, LossContinuationState,
+};
+use plakous_host_protocol::topology::NodeStatus;
 
 #[test]
 fn paired_child_continuation_does_not_report_an_operator_hold() {
@@ -88,7 +92,7 @@ fn paired_child_continuation_does_not_report_an_operator_hold() {
 }
 
 fn wait_for_child(
-    read: impl Fn() -> Box<plakous_recursive_subagents::tree::PersistedTree>,
+    read: impl Fn() -> Box<plakd::test_hooks::contracts::orchestration::tree::PersistedTree>,
     what: &str,
     condition: impl Fn(&ProductAgentTree) -> bool,
 ) {

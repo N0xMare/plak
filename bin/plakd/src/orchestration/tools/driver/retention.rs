@@ -1,7 +1,7 @@
 //! Child conversation retirement and candidate-pin cleanup.
 
 use super::{ProductAgentTree, TopologyError, TopologyErrorCode, TreeDriver, VcsError};
-use crate::tree::retention::{
+use crate::orchestration::tree::retention::{
     ApprovedHead, HistoricalCarrierBatch, MAX_RETIREMENT_BATCH, RetirementIssue, RetirementTicket,
 };
 use plakous::sessions::{AgentSessions, AgentSessionsErrorKind, SessionLocator};
@@ -232,7 +232,7 @@ impl TreeDriver {
         &self,
         now: u64,
         max_age: Option<Duration>,
-        mut approved: crate::tree::retention::ApprovedHeads,
+        mut approved: crate::orchestration::tree::retention::ApprovedHeads,
         occupied: &std::collections::BTreeSet<String>,
         requires_archive_receipt: bool,
     ) -> Result<Vec<RetirementTicket>, TopologyError> {
@@ -476,7 +476,7 @@ impl TreeDriver {
                     namespace.clone(),
                     ticket.candidates.clone(),
                 );
-                plakous_workspace::occupancy_vcs::stage::unstaged(
+                crate::workspace::occupancy_vcs::stage::unstaged(
                     "candidate unpin, retained as an intent until acknowledged",
                     async move {
                         for candidate in &candidates {
@@ -536,9 +536,9 @@ mod tests {
         Action, ApprovedHead, ArchiveStall, Duration, HOUSEKEEPING_WARNING_INTERVAL,
         HousekeepingWarnings, Instant, Retries, TopologyErrorCode, Warning,
     };
-    use crate::protocol::SpawnAgentRequest;
-    use crate::tools::tests::{bootstrap_tree, driver_on};
-    use crate::tree::{ChildArchiveReceipt, MemoryTreeStore, ProductAgentTree};
+    use crate::orchestration::protocol::SpawnAgentRequest;
+    use crate::orchestration::tools::tests::{bootstrap_tree, driver_on};
+    use crate::orchestration::tree::{ChildArchiveReceipt, MemoryTreeStore, ProductAgentTree};
     use plakous::sessions::*;
     use plakous_offline_crash_harness::{
         BoundaryController, protocol::CrashBoundary, text_runtime_binding,

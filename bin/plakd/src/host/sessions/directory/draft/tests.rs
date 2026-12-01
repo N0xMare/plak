@@ -1,10 +1,10 @@
 #![allow(clippy::unwrap_used, reason = "directory fixtures")]
 
 use super::*;
+use crate::hosted::host_service::{KeptActivity, KeptDirectoryAttention};
+use crate::hosted::sessions::projector::{SessionViews, ViewWrites};
 use plakous_host_protocol::views::transcript::{Lane, RowKey, TranscriptRow};
 use plakous_host_protocol::wire::SessionResidency;
-use plakous_hosted::host_service::{KeptActivity, KeptDirectoryAttention};
-use plakous_hosted::sessions::projector::{SessionViews, ViewWrites};
 use std::sync::Arc;
 
 #[test]

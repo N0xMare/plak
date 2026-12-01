@@ -155,7 +155,7 @@ impl ProductTopologyRuntime {
     pub fn read<R>(
         &self,
         work: impl FnOnce(&ProductAgentTree) -> R,
-    ) -> Result<R, crate::tree::TopologyError> {
+    ) -> Result<R, crate::orchestration::tree::TopologyError> {
         self.driver.read(work)
     }
 
@@ -172,7 +172,7 @@ impl ProductTopologyRuntime {
     pub async fn mutate_and_settle<R, W>(
         &self,
         work: W,
-    ) -> Result<(R, crate::tree::Settled), crate::tree::TopologyError>
+    ) -> Result<(R, crate::orchestration::tree::Settled), crate::orchestration::tree::TopologyError>
     where
         W: FnOnce(&mut ProductAgentTree) -> R + Send + 'static,
         R: Send + 'static,
@@ -199,8 +199,8 @@ impl ProductTopologyRuntime {
     {
         self.mutate_then_emit_typed(epoch_advanced, |tree| {
             work(tree).map_err(|message| {
-                crate::tree::TopologyError::new(
-                    crate::protocol::TopologyErrorCode::OperationRecoveryRequired,
+                crate::orchestration::tree::TopologyError::new(
+                    crate::orchestration::protocol::TopologyErrorCode::OperationRecoveryRequired,
                     message,
                 )
             })
@@ -218,9 +218,11 @@ impl ProductTopologyRuntime {
         &self,
         epoch_advanced: bool,
         work: W,
-    ) -> Result<R, crate::tree::TopologyError>
+    ) -> Result<R, crate::orchestration::tree::TopologyError>
     where
-        W: FnOnce(&mut ProductAgentTree) -> Result<R, crate::tree::TopologyError> + Send + 'static,
+        W: FnOnce(&mut ProductAgentTree) -> Result<R, crate::orchestration::tree::TopologyError>
+            + Send
+            + 'static,
         R: Send + 'static,
     {
         let owner = self.driver.clone();
@@ -238,12 +240,12 @@ impl ProductTopologyRuntime {
                         if epoch_advanced && let Some(observer) = observer.as_ref() {
                             observer.epoch_advanced(&tree.tree_id);
                         }
-                        Ok::<_, crate::tree::TopologyError>((result, tree.take_effects()))
+                        Ok::<_, crate::orchestration::tree::TopologyError>((result, tree.take_effects()))
                     })
                     .await
                     .map_err(|_| {
-                        crate::tree::TopologyError::new(
-                            crate::protocol::TopologyErrorCode::OperationRecoveryRequired,
+                        crate::orchestration::tree::TopologyError::new(
+                            crate::orchestration::protocol::TopologyErrorCode::OperationRecoveryRequired,
                             "topology tree lock is poisoned",
                         )
                     })??;
@@ -303,7 +305,9 @@ impl ProductTopologyRuntime {
     /// Reports a failed recording, either publish, or effect settlement.
     pub async fn record_then_apply<R, W>(&self, agent_id: &str, record: W) -> Result<R, String>
     where
-        W: FnOnce(&mut ProductAgentTree) -> Result<R, crate::tree::TopologyError> + Send + 'static,
+        W: FnOnce(&mut ProductAgentTree) -> Result<R, crate::orchestration::tree::TopologyError>
+            + Send
+            + 'static,
         R: Send + 'static,
     {
         let owner = self.driver.clone();
@@ -415,7 +419,7 @@ impl ProductTopologyRuntime {
         max_age: Option<std::time::Duration>,
         root: Option<plakous::sessions::SessionLocator>,
     ) -> Result<(), String> {
-        use crate::protocol::{TopologyError, TopologyErrorCode};
+        use crate::orchestration::protocol::{TopologyError, TopologyErrorCode};
 
         let live = self.live.lock().await;
         if self.is_closed() {
@@ -505,7 +509,7 @@ impl ProductTopologyRuntime {
 
     /// Remembers one `recover_node` run. A closed hub aborts it instead.
     /// Finished runs are dropped so the list stays the live set.
-    pub fn track_recovery(&self, task: crate::task_set::TaskHandle<()>) -> bool {
+    pub fn track_recovery(&self, task: crate::orchestration::task_set::TaskHandle<()>) -> bool {
         let Ok(mut tasks) = self.recoveries.lock() else {
             task.abort();
             return false;
@@ -523,7 +527,7 @@ impl ProductTopologyRuntime {
     }
 
     /// Takes every running `recover_node` run, for shutdown.
-    pub fn take_recoveries(&self) -> Vec<crate::task_set::TaskHandle<()>> {
+    pub fn take_recoveries(&self) -> Vec<crate::orchestration::task_set::TaskHandle<()>> {
         self.recoveries
             .lock()
             .map_or_default(|mut tasks| std::mem::take(&mut *tasks))

@@ -8,7 +8,7 @@
 //! by the earlier acknowledgement. A `followup` opens a new attempt, which
 //! needs none of the old one's acknowledgements.
 
-use plakous_hosted::session_store::RecordStoreError;
+use crate::hosted::session_store::RecordStoreError;
 
 use super::{ProductStore, from_i64, to_i64};
 use crate::surface_protocol::AgentAcknowledgement;

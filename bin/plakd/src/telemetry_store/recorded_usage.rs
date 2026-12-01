@@ -1,10 +1,10 @@
 //! Frozen terminal facts and recording evidence, never admission authority.
 
-use plakous_hosted::product_observation::{BoundedText64, ProductObservation};
+use crate::hosted::product_observation::{BoundedText64, ProductObservation};
 use rusqlite::{Connection, params};
 
 pub(crate) fn exact_account(value: &str) -> Option<BoundedText64> {
-    let account = value.parse::<plakous_hosted::account::AccountRef>().ok()?;
+    let account = value.parse::<crate::hosted::account::AccountRef>().ok()?;
     (account.as_str() == value)
         .then(|| BoundedText64::new(value))
         .flatten()
@@ -17,7 +17,7 @@ pub(crate) struct TurnAttribution {
 
 pub(super) fn account_for(
     record: &TurnAttribution,
-    terminal: &plakous_hosted::sessions::projector::ProjectedTurnUsage,
+    terminal: &crate::hosted::sessions::projector::ProjectedTurnUsage,
 ) -> Option<BoundedText64> {
     let locator = record.locator?;
     if locator.session_id() != terminal.session_id || locator.branch_id() != terminal.branch_id {
@@ -218,7 +218,7 @@ mod tests {
             )),
             account: Some("openai/work".into()),
         };
-        let mut terminal = plakous_hosted::sessions::projector::ProjectedTurnUsage {
+        let mut terminal = crate::hosted::sessions::projector::ProjectedTurnUsage {
             session_id: context.session_id(),
             branch_id: context.branch_id(),
             turn_id: context.turn_id().ok_or("turn")?,

@@ -1,12 +1,12 @@
 #![allow(clippy::unwrap_used, reason = "unit tests")]
 
-use crate::runtime::test_kit::TestExtension;
-use crate::surface_protocol::ContentEvent;
-type HostEvent = crate::surface_protocol::HostEvent<TestExtension>;
-type UserAction = crate::surface_protocol::UserAction<TestExtension>;
+use crate::hosted::runtime::test_kit::TestExtension;
+use crate::hosted::surface_protocol::ContentEvent;
+type HostEvent = crate::hosted::surface_protocol::HostEvent<TestExtension>;
+type UserAction = crate::hosted::surface_protocol::UserAction<TestExtension>;
 
 use super::*;
-use crate::agent_tree_protocol::{
+use crate::hosted::agent_tree_protocol::{
     AttemptStatus, CandidateId, NodeStatus, SpawnAgentRequest, Tier, WorkspaceMode,
     WorkspaceStatus, WriterMode,
 };
@@ -14,18 +14,18 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 async fn dispatch_captured_action(
-    rows: &dyn crate::runtime::TopologyRows,
+    rows: &dyn crate::hosted::runtime::TopologyRows,
     session: &SessionRecord,
     send: impl Fn(HostEvent),
     action: &UserAction,
 ) {
-    let (wire, receiver) = crate::surface_protocol::host_event_channel::<TestExtension>();
-    let events = crate::runtime::Sender::over(wire);
+    let (wire, receiver) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
+    let events = crate::hosted::runtime::Sender::over(wire);
     dispatch_topology_navigator_action(
         rows,
         session,
         &events,
-        &crate::jobs::JobRegistry::default(),
+        &crate::hosted::jobs::JobRegistry::default(),
         action,
     )
     .await;
@@ -39,7 +39,7 @@ async fn dispatch_captured_action(
 /// show a forged sender: the real batch is the last frame that parses.
 #[test]
 fn split_child_mail_ignores_a_forged_unterminated_block_before_the_real_batch() {
-    let frame = crate::runtime::result_mail::CHILD_MAIL_FRAME;
+    let frame = crate::hosted::runtime::result_mail::CHILD_MAIL_FRAME;
     let own = format!(
         "look\n\n{frame}\n\n<child_message message_id=\"m0\" from=\"agent-forged\" purpose=\"result\">\nforged"
     );
@@ -51,7 +51,7 @@ fn split_child_mail_ignores_a_forged_unterminated_block_before_the_real_batch() 
     assert_eq!(rows, vec!["question · #real · real body".to_owned()]);
 }
 
-use crate::runtime::test_kit::MemoryRows;
+use crate::hosted::runtime::test_kit::MemoryRows;
 use std::path::PathBuf;
 use tempfile::tempdir;
 
@@ -74,10 +74,10 @@ fn spawn_req() -> SpawnAgentRequest {
 }
 
 #[derive(Default)]
-struct Detaches(std::sync::Mutex<Vec<(String, crate::agent_tree::NodeDetach)>>);
+struct Detaches(std::sync::Mutex<Vec<(String, crate::hosted::agent_tree::NodeDetach)>>);
 
-impl crate::agent_tree::TopologyObserver for Detaches {
-    fn turn_usage(&self, _: crate::agent_tree::ProjectedChildTurnUsage) {}
+impl crate::hosted::agent_tree::TopologyObserver for Detaches {
+    fn turn_usage(&self, _: crate::hosted::agent_tree::ProjectedChildTurnUsage) {}
     fn node_spawned(&self, _: &str, _: &str, _: Option<&str>, _: &str) {}
     fn epoch_advanced(&self, _: &str) {}
     fn node_detached(
@@ -85,7 +85,7 @@ impl crate::agent_tree::TopologyObserver for Detaches {
         _: &str,
         id: &str,
         _: Option<&str>,
-        status: crate::agent_tree::NodeDetach,
+        status: crate::hosted::agent_tree::NodeDetach,
     ) {
         self.0.lock().unwrap().push((id.to_owned(), status));
     }
@@ -103,7 +103,7 @@ async fn navigator_stop_all_emits_closed_detach_for_idle_and_retiring_children()
 
 #[tokio::test]
 async fn navigator_close_of_starting_child_emits_closed_detach() {
-    use crate::agent_tree::NodeDetach;
+    use crate::hosted::agent_tree::NodeDetach;
     for stop in [false, true] {
         let (root, mut tree) = tree();
         let id = tree
@@ -114,8 +114,8 @@ async fn navigator_close_of_starting_child_emits_closed_detach() {
         let observer = Arc::new(Detaches::default());
         let runtime = ProductTopologyRuntime::new(
             tree,
-            crate::topology_runtime::test_support::memory_store(),
-            Arc::new(crate::occupancy_vcs::fake::FakeVcs::new()),
+            crate::hosted::topology_runtime::test_support::memory_store(),
+            Arc::new(crate::hosted::occupancy_vcs::fake::FakeVcs::new()),
             Some(observer.clone()),
         );
         let startup = runtime.reserve_startup(&id).await.unwrap();
@@ -136,7 +136,7 @@ async fn navigator_close_of_starting_child_emits_closed_detach() {
                 .finish_startup(
                     &id,
                     &startup,
-                    crate::topology_runtime::LiveRelease::default(),
+                    crate::hosted::topology_runtime::LiveRelease::default(),
                 )
                 .await;
             assert_eq!(
@@ -166,7 +166,7 @@ async fn navigator_close_of_starting_child_emits_closed_detach() {
 }
 
 async fn assert_idle_detach(stop: bool) {
-    use crate::agent_tree::NodeDetach;
+    use crate::hosted::agent_tree::NodeDetach;
     for sibling in [false, true] {
         let (root, mut tree) = tree();
         let idle = tree
@@ -204,8 +204,8 @@ async fn assert_idle_detach(stop: bool) {
         let observer = Arc::new(Detaches::default());
         let runtime = ProductTopologyRuntime::new(
             tree,
-            crate::topology_runtime::test_support::memory_store(),
-            Arc::new(crate::occupancy_vcs::fake::FakeVcs::new()),
+            crate::hosted::topology_runtime::test_support::memory_store(),
+            Arc::new(crate::hosted::occupancy_vcs::fake::FakeVcs::new()),
             Some(observer.clone()),
         );
         let finish = Arc::new(tokio::sync::Notify::new());
@@ -359,7 +359,7 @@ fn delivered_mail_body_has_a_utf8_safe_two_kib_bound_and_cut_marker() {
     let body = "界".repeat(2000);
     let command = format!(
         "prompt\n\n{}\n\n<child_message message_id=\"m\" from=\"tree-c7\" purpose=\"finding\">\n{body}\n</child_message>",
-        crate::runtime::result_mail::CHILD_MAIL_FRAME
+        crate::hosted::runtime::result_mail::CHILD_MAIL_FRAME
     );
     let (_, rows) = split_child_mail(&command).unwrap();
     let carried = rows[0].strip_prefix("finding · #c7 · ").unwrap();
@@ -405,13 +405,13 @@ fn a_blocked_attempt_projects_its_reset_and_usage() {
     {
         let attempt = tree.attempt_mut_for_test(&spawned.agent_id);
         attempt.status = AttemptStatus::Blocked;
-        attempt.blocked = Some(crate::agent_tree::BlockedReason {
+        attempt.blocked = Some(crate::hosted::agent_tree::BlockedReason {
             quota: "weekly".to_owned(),
             account: "codex".to_owned(),
             resets_at: Some(1_700_000_000),
         });
         attempt.candidate_id = Some(CandidateId::from_persisted("cand-0f3a91b2".to_owned()));
-        attempt.usage = crate::agent_tree::UsageRow {
+        attempt.usage = crate::hosted::agent_tree::UsageRow {
             elapsed_ms: 91_000,
             turns: 3,
             tool_calls: 11,
@@ -608,20 +608,20 @@ fn the_canvas_root_bind_follows_the_attached_session() {
     // A rebind installed a successor epoch, so the shared tree records the
     // successor's opus binding — correct for the tree, wrong for a resumed
     // source session.
-    tree.begin_successor_epoch(crate::orchestration::OrchestrationSnapshot::freeze(
-        crate::orchestration::RosterInput {
+    tree.begin_successor_epoch(crate::hosted::orchestration::OrchestrationSnapshot::freeze(
+        crate::hosted::orchestration::RosterInput {
             workspace_idle_seconds: 600,
             workspace_budget_mib: 4096,
             child_retention_days: 7,
             child_retention_count: 128,
-            root: crate::orchestration::RootBind {
-                delegation: crate::agent_tree_protocol::Delegation::default(),
+            root: crate::hosted::orchestration::RootBind {
+                delegation: crate::hosted::agent_tree_protocol::Delegation::default(),
                 template: None,
                 account: "claude".to_owned(),
                 tuple_id: "claude-opus-5".to_owned(),
                 effort: Some("low".to_owned()),
             },
-            bind_hints: crate::orchestration::BindHints::from_names(
+            bind_hints: crate::hosted::orchestration::BindHints::from_names(
                 &[
                     "codex",
                     "chatgpt",
@@ -634,11 +634,11 @@ fn the_canvas_root_bind_follows_the_attached_session() {
                 ],
                 &["openrouter"],
             ),
-            ..crate::orchestration::RosterInput::unpinned("claude-opus-5")
+            ..crate::hosted::orchestration::RosterInput::unpinned("claude-opus-5")
         },
     ))
     .expect("a quiescent tree admits a successor epoch");
-    let mut binding = crate::orchestration::RosterBinding::leaf("codex", "gpt-5.6-luna");
+    let mut binding = crate::hosted::orchestration::RosterBinding::leaf("codex", "gpt-5.6-luna");
     binding.effort = Some("low".to_owned());
     binding.max_tier = Tier::ReadOnly;
     tree.pin_template("review", binding);
@@ -719,7 +719,7 @@ async fn missing_hub_fails_closed_without_load() {
         events.as_slice(),
         [HostEvent::TopologyNavigatorUnavailable { .. }]
     ));
-    assert!(crate::topology_runtime::lookup(&tree_id).is_none());
+    assert!(crate::hosted::topology_runtime::lookup(&tree_id).is_none());
 }
 
 #[tokio::test]
@@ -739,7 +739,7 @@ async fn hub_open_emits_snapshot() {
     tree.spawn_agent("root", &spawn_req(), Some("op-spawn"))
         .unwrap();
     let revision = tree.revision;
-    crate::topology_runtime::insert_root(tree_id.clone(), tree, None)
+    crate::hosted::topology_runtime::insert_root(tree_id.clone(), tree, None)
         .await
         .unwrap();
     let session = session_for(&tree_id, root.path().to_path_buf());
@@ -760,7 +760,7 @@ async fn hub_open_emits_snapshot() {
         assert_eq!(snap.revision, revision);
         assert!(!snap.restored_paused());
     }
-    crate::topology_runtime::force_release(&tree_id).await;
+    crate::hosted::topology_runtime::force_release(&tree_id).await;
 }
 
 #[tokio::test]
@@ -781,13 +781,13 @@ async fn interrupt_resnapshots() {
         .spawn_agent("root", &spawn_req(), Some("op-spawn"))
         .unwrap();
     tree.apply_reopen_law();
-    crate::topology_runtime::insert_root(tree_id.clone(), tree, None)
+    crate::hosted::topology_runtime::insert_root(tree_id.clone(), tree, None)
         .await
         .unwrap();
     let session = session_for(&tree_id, root.path().to_path_buf());
     let events = std::sync::Mutex::new(Vec::new());
     events.lock().unwrap().clear();
-    let revision = crate::topology_runtime::lookup(&tree_id)
+    let revision = crate::hosted::topology_runtime::lookup(&tree_id)
         .unwrap()
         .tree_handle_for_test()
         .lock()
@@ -812,7 +812,7 @@ async fn interrupt_resnapshots() {
         );
     }
     let _ = revision;
-    crate::topology_runtime::force_release(&tree_id).await;
+    crate::hosted::topology_runtime::force_release(&tree_id).await;
 }
 
 #[tokio::test]
@@ -830,7 +830,7 @@ async fn refresh_re_emits_the_current_revision_even_when_it_did_not_advance() {
     )
     .unwrap();
     let revision = tree.revision;
-    crate::topology_runtime::insert_root(tree_id.clone(), tree, None)
+    crate::hosted::topology_runtime::insert_root(tree_id.clone(), tree, None)
         .await
         .unwrap();
     let session = session_for(&tree_id, root.path().to_path_buf());
@@ -857,13 +857,13 @@ async fn refresh_re_emits_the_current_revision_even_when_it_did_not_advance() {
         assert!(snaps.iter().all(|snap| snap.revision == revision));
         assert!(snaps.iter().all(|snap| snap.solicited));
     }
-    crate::topology_runtime::force_release(&tree_id).await;
+    crate::hosted::topology_runtime::force_release(&tree_id).await;
 }
 struct RetiringChild {
     entered: Arc<tokio::sync::Notify>,
     finish: Arc<tokio::sync::Notify>,
 }
-impl crate::topology_runtime::LiveChildHandle for RetiringChild {
+impl crate::hosted::topology_runtime::LiveChildHandle for RetiringChild {
     fn agent(&self) -> Option<plakous::agent::Agent> {
         None
     }
@@ -886,7 +886,7 @@ impl crate::topology_runtime::LiveChildHandle for RetiringChild {
     }
     fn restart(
         &mut self,
-        _: crate::agent_tree_tools::TreeDriver,
+        _: crate::hosted::agent_tree_tools::TreeDriver,
         _: plakous::agent::CommandId,
         _: String,
         _delivery: Option<tokio::sync::OwnedRwLockWriteGuard<()>>,
@@ -897,22 +897,24 @@ impl crate::topology_runtime::LiveChildHandle for RetiringChild {
     }
     fn release(
         self: Box<Self>,
-        driver: crate::agent_tree_tools::TreeDriver,
-    ) -> std::pin::Pin<Box<dyn Future<Output = crate::topology_runtime::LiveRelease> + Send>> {
+        driver: crate::hosted::agent_tree_tools::TreeDriver,
+    ) -> std::pin::Pin<Box<dyn Future<Output = crate::hosted::topology_runtime::LiveRelease> + Send>>
+    {
         self.cancel_and_release(driver, None)
     }
     fn cancel_and_release(
         self: Box<Self>,
-        _driver: crate::agent_tree_tools::TreeDriver,
+        _driver: crate::hosted::agent_tree_tools::TreeDriver,
         dispatched: Option<tokio::sync::oneshot::Sender<()>>,
-    ) -> std::pin::Pin<Box<dyn Future<Output = crate::topology_runtime::LiveRelease> + Send>> {
+    ) -> std::pin::Pin<Box<dyn Future<Output = crate::hosted::topology_runtime::LiveRelease> + Send>>
+    {
         if let Some(dispatched) = dispatched {
             let _ = dispatched.send(());
         }
         Box::pin(async move {
             self.entered.notify_one();
             self.finish.notified().await;
-            crate::topology_runtime::LiveRelease {
+            crate::hosted::topology_runtime::LiveRelease {
                 feed: None,
                 locator: None,
                 failure: Some("release refused".into()),
@@ -925,7 +927,7 @@ impl crate::topology_runtime::LiveChildHandle for RetiringChild {
 async fn navigator_background_join_does_not_refault_a_settled_release() {
     use std::sync::{Arc, Mutex};
     let root = tempdir().unwrap();
-    let mut tree = crate::topology_runtime::test_support::bootstrap(
+    let mut tree = crate::hosted::topology_runtime::test_support::bootstrap(
         "navigator-joiner-race",
         root.path().to_path_buf(),
     );
@@ -936,8 +938,8 @@ async fn navigator_background_join_does_not_refault_a_settled_release() {
     tree.set_active_turn(&child, true).unwrap();
     let runtime = Arc::new(ProductTopologyRuntime::new(
         tree,
-        crate::topology_runtime::test_support::memory_store(),
-        Arc::new(crate::occupancy_vcs::fake::FakeVcs::new()),
+        crate::hosted::topology_runtime::test_support::memory_store(),
+        Arc::new(crate::hosted::occupancy_vcs::fake::FakeVcs::new()),
         None,
     ));
     let entered = Arc::new(tokio::sync::Notify::new());
@@ -989,7 +991,7 @@ async fn navigator_background_join_does_not_refault_a_settled_release() {
                         tree.recover_host_decision(
                             &deciding,
                             &attempt,
-                            crate::agent_tree::RecoveryResolution::RecoveredWithoutTurn {
+                            crate::hosted::agent_tree::RecoveryResolution::RecoveredWithoutTurn {
                                 message: "late release is quiescent".into(),
                             },
                         )
@@ -1027,11 +1029,11 @@ async fn navigator_background_join_does_not_refault_a_settled_release() {
             assert_eq!(tree.attempt(&child).unwrap().status, AttemptStatus::Closed);
             assert_eq!(
                 tree.recovery_need(&child).unwrap(),
-                crate::agent_tree::RecoveryNeed::NotRequired
+                crate::hosted::agent_tree::RecoveryNeed::NotRequired
             );
             assert_eq!(
                 tree.pending_result_mail("root"),
-                [] as [plakous_recursive_subagents::tree::MailRecord; 0]
+                [] as [crate::orchestration::tree::MailRecord; 0]
             );
         })
         .unwrap();
@@ -1040,7 +1042,7 @@ async fn navigator_background_join_does_not_refault_a_settled_release() {
 
 #[tokio::test]
 async fn interrupt_then_overlapping_close_and_stop_all_return_before_retirement_without_sealing() {
-    use crate::occupancy_vcs::fake::{FakeOp, FakeVcs};
+    use crate::hosted::occupancy_vcs::fake::{FakeOp, FakeVcs};
     use std::sync::Arc;
     let root = tempdir().unwrap();
     let vcs = Arc::new(FakeVcs::new());
@@ -1054,7 +1056,8 @@ async fn interrupt_then_overlapping_close_and_stop_all_return_before_retirement_
         WriterMode::SingleLease,
     )
     .unwrap();
-    let mut binding = crate::orchestration::RosterBinding::leaf("test-account", "selected-tuple");
+    let mut binding =
+        crate::hosted::orchestration::RosterBinding::leaf("test-account", "selected-tuple");
     binding.max_tier = Tier::Mutate;
     tree.pin_template("implement", binding);
     let child = tree
@@ -1082,7 +1085,7 @@ async fn interrupt_then_overlapping_close_and_stop_all_return_before_retirement_
     .unwrap();
     let runtime = Arc::new(ProductTopologyRuntime::new(
         tree,
-        crate::topology_runtime::test_support::memory_store(),
+        crate::hosted::topology_runtime::test_support::memory_store(),
         vcs.clone(),
         None,
     ));
@@ -1140,7 +1143,7 @@ async fn interrupt_then_overlapping_close_and_stop_all_return_before_retirement_
             assert_eq!(tree.attempt(&child).unwrap().status, AttemptStatus::Closed);
             assert!(matches!(
                 tree.recovery_need(&child).unwrap(),
-                crate::agent_tree::RecoveryNeed::Session { .. }
+                crate::hosted::agent_tree::RecoveryNeed::Session { .. }
             ));
             assert_eq!(tree.fault_reason(&child), Some("release refused"));
             assert_eq!(tree.revision, tree.stored_revision);
@@ -1153,7 +1156,7 @@ async fn interrupt_then_overlapping_close_and_stop_all_return_before_retirement_
 /// Resume note says only that it did not start; a deferred one is kept.
 #[test]
 fn a_resume_note_keeps_only_a_deferred_continuation() {
-    use crate::agent::children::LossResume;
+    use crate::hosted::agent::children::LossResume;
     let note = loss_resume_note(
         None,
         &[

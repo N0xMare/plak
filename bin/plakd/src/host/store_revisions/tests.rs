@@ -1,8 +1,8 @@
 #![allow(clippy::unwrap_used, reason = "unit tests")]
 
 use super::*;
+use crate::orchestration::store::admission::{Schema, Status};
 use crate::store::revisions::refuse_incompatible;
-use plakous_recursive_subagents_store::admission::{Schema, Status};
 
 #[test]
 fn rehearsal_revises_private_copies_without_migrating_the_live_store() {

@@ -157,11 +157,12 @@ fn stop_recovered(
         std::thread::sleep(Duration::from_millis(20));
     };
     if child && child_dispatches(fixture) == 0 {
-        use plakous_recursive_subagents::tree::TreeStore as _;
+        use plakd::test_hooks::contracts::orchestration::tree::TreeStore as _;
         let paths = plakd::home::paths::PlakPaths::explicit(fixture.home());
-        let store =
-            plakous_recursive_subagents_store::SqliteTreeStore::open(&paths.subagents_database())
-                .unwrap();
+        let store = plakd::test_hooks::contracts::orchestration::store::SqliteTreeStore::open(
+            &paths.subagents_database(),
+        )
+        .unwrap();
         let tree = store.load(&row.node.tree_id).unwrap().unwrap();
         let tree = tree.rows();
         assert!(tree.nodes().values().all(|node| !node.active_turn));

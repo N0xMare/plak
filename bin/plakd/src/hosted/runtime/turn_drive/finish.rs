@@ -7,7 +7,7 @@ use super::{
     reconcile_authoritative_assistant, settle_late_cancel, settle_live_thinking,
     terminal_turn_outcome, turn_lifecycle, unresolved_turn_lifecycle,
 };
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::surface_protocol::ContentEvent;
 
 impl<P: plakous_host_protocol::ProtocolExtension> RootTurn<'_, P> {
     pub(super) async fn finish(mut self) -> Result<DrivenTurn, DriveTurnError> {
@@ -55,16 +55,17 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootTurn<'_, P> {
         match self.turn_result {
             Some(Ok(result)) => {
                 let mut lifecycle = turn_lifecycle(&result);
-                lifecycle.usage_limit = crate::runtime::turn::usage_limit_notice(
+                lifecycle.usage_limit = crate::hosted::runtime::turn::usage_limit_notice(
                     &result,
                     self.host.session.account.as_deref(),
                 );
                 if let Some(notice) = lifecycle.usage_limit.as_mut() {
-                    let read = crate::runtime::surface::alternatives_read(
+                    let read = crate::hosted::runtime::surface::alternatives_read(
                         self.host.surface.as_deref(),
                         &notice.account,
                     );
-                    notice.alternatives = crate::runtime::surface::ready_alternatives(read).await;
+                    notice.alternatives =
+                        crate::hosted::runtime::surface::ready_alternatives(read).await;
                 }
                 let outcome = match result.outcome() {
                     TurnResultOutcome::Completed(response) => {
@@ -107,7 +108,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootTurn<'_, P> {
                         .await;
                         Ok(TurnHostOutcome::Interrupted {
                             assistant: self.assistant,
-                            exchange: crate::agent::TerminalExchange::Closed,
+                            exchange: crate::hosted::agent::TerminalExchange::Closed,
                         })
                     }
                     TurnResultOutcome::Failed(_) | TurnResultOutcome::RecoveryRequired(_) => {
@@ -161,7 +162,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootTurn<'_, P> {
                     Ok(DrivenTurn {
                         outcome: TurnHostOutcome::Interrupted {
                             assistant: self.assistant,
-                            exchange: crate::agent::TerminalExchange::Unresolved,
+                            exchange: crate::hosted::agent::TerminalExchange::Unresolved,
                         },
                         quit_after_terminal: self.quit_after_terminal,
                     })

@@ -6,21 +6,21 @@ use std::time::Duration;
 
 use plakous::agent::Agent;
 
-use crate::session_store::SessionRecordStore;
-use crate::sessions::{NoticeScope, TranscriptRow};
-use crate::storage_pressure::{FillWarnings, StoreFill};
+use crate::hosted::session_store::SessionRecordStore;
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
+use crate::hosted::storage_pressure::{FillWarnings, StoreFill};
 
-pub(super) struct StorageNotices(crate::TaskHandle<()>);
+pub(super) struct StorageNotices(crate::hosted::TaskHandle<()>);
 
 impl StorageNotices {
     /// Also warns once at each fill step of the shared session store and
     /// keeps the session facts' fill current (spec 02 §2.2).
     pub(super) fn start<P: plakous_host_protocol::ProtocolExtension>(
-        tasks: &crate::TaskSet,
+        tasks: &crate::hosted::TaskSet,
         agent: Agent,
         store: Arc<dyn SessionRecordStore>,
         events: super::Sender<P>,
-        roots: crate::agent::ProductStateRoots,
+        roots: crate::hosted::agent::ProductStateRoots,
     ) -> Self {
         let runtime_database = roots.runtime_database().to_path_buf();
         Self::observe(
@@ -37,7 +37,7 @@ impl StorageNotices {
     }
 
     fn observe<P, F>(
-        tasks: &crate::TaskSet,
+        tasks: &crate::hosted::TaskSet,
         store: Arc<dyn SessionRecordStore>,
         events: super::Sender<P>,
         probe: impl Fn() -> bool + Send + 'static,
@@ -103,18 +103,18 @@ impl Drop for StorageNotices {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::{Sender, test_kit::TestExtension};
+    use crate::hosted::runtime::{Sender, test_kit::TestExtension};
     use std::sync::atomic::{AtomicBool, Ordering};
 
     #[tokio::test(start_paused = true)]
     async fn outage_notices_are_coalesced_live_only_and_clear_after_recovery() {
-        let (tx, rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+        let (tx, rx) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
         let events = Sender::over(tx);
         let full = Arc::new(AtomicBool::new(true));
         let probe = full.clone();
         let _notices = StorageNotices::observe(
-            &crate::TaskSet::new(),
-            Arc::new(crate::session_store::MemoryStore::new()),
+            &crate::hosted::TaskSet::new(),
+            Arc::new(crate::hosted::session_store::MemoryStore::new()),
             events.clone(),
             move || probe.load(Ordering::Acquire),
             PathBuf::from("/state/runtime.sqlite3"),
@@ -123,7 +123,7 @@ mod tests {
         tokio::task::yield_now().await;
         let first = rx.try_recv().expect("outage notice");
         assert!(
-            matches!(first, crate::surface_protocol::HostEvent::Row(TranscriptRow::Notice(ref notice)) if notice.scope == NoticeScope::Settings && notice.text.contains("storage unavailable"))
+            matches!(first, crate::hosted::surface_protocol::HostEvent::Row(TranscriptRow::Notice(ref notice)) if notice.scope == NoticeScope::Settings && notice.text.contains("storage unavailable"))
         );
         tokio::time::advance(Duration::from_secs(10)).await;
         tokio::task::yield_now().await;
@@ -133,17 +133,17 @@ mod tests {
         tokio::task::yield_now().await;
         let recovered = rx.try_recv().expect("recovery notice");
         assert!(
-            matches!(recovered, crate::surface_protocol::HostEvent::Row(TranscriptRow::Notice(ref notice)) if notice.text.contains("storage writes resumed"))
+            matches!(recovered, crate::hosted::surface_protocol::HostEvent::Row(TranscriptRow::Notice(ref notice)) if notice.text.contains("storage writes resumed"))
         );
         assert!(events.take_product_row_intents().is_empty());
     }
 
     #[tokio::test(start_paused = true)]
     async fn store_fill_warnings_are_live_name_the_store_and_carry_the_reclaim_remedy() {
-        let (tx, rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+        let (tx, rx) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
         let events = Sender::over(tx);
         assert!(
-            events.send(crate::surface_protocol::ContentEvent::SessionInfo(
+            events.send(crate::hosted::surface_protocol::ContentEvent::SessionInfo(
                 plakous_host_protocol::views::presentation::SessionInfoView::default(),
             ))
         );
@@ -151,13 +151,13 @@ mod tests {
         let used = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let reading = used.clone();
         let _notices = StorageNotices::observe(
-            &crate::TaskSet::new(),
-            Arc::new(crate::session_store::MemoryStore::new()),
+            &crate::hosted::TaskSet::new(),
+            Arc::new(crate::hosted::session_store::MemoryStore::new()),
             events.clone(),
             || false,
             PathBuf::from("/state/runtime.sqlite3"),
             move || {
-                std::future::ready(Some(crate::storage_pressure::test_fill(
+                std::future::ready(Some(crate::hosted::storage_pressure::test_fill(
                     reading.load(Ordering::Acquire),
                 )))
             },
@@ -171,7 +171,9 @@ mod tests {
             tokio::task::yield_now().await;
             while let Ok(event) = rx.try_recv() {
                 match event {
-                    crate::surface_protocol::HostEvent::Row(TranscriptRow::Notice(notice)) => {
+                    crate::hosted::surface_protocol::HostEvent::Row(TranscriptRow::Notice(
+                        notice,
+                    )) => {
                         assert_eq!(notice.scope, NoticeScope::Settings);
                         assert!(
                             notice.text.contains("/state/runtime.sqlite3"),
@@ -184,7 +186,7 @@ mod tests {
                         );
                         warned.push(notice.text);
                     }
-                    crate::surface_protocol::HostEvent::SessionInfo(view) => {
+                    crate::hosted::surface_protocol::HostEvent::SessionInfo(view) => {
                         shown.push(view.session_store_percent);
                     }
                     _ => {}

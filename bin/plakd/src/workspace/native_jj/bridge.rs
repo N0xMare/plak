@@ -130,17 +130,17 @@ pub(super) fn run_sync<T: Send + 'static>(
     }
 }
 
-#[cfg(all(test, feature = "git-cli"))]
+#[cfg(test)]
 mod tests {
     use std::time::Duration;
 
     use plakous_host_protocol::topology::WorkspaceMode;
 
-    use crate::occupancy_vcs::{MintRequest, SystemVcs, VcsOps, digest_text};
+    use crate::workspace::occupancy_vcs::{MintRequest, SystemVcs, VcsOps, digest_text};
 
     #[test]
     fn git_copy_probe_completes_while_jj_admission_is_saturated() {
-        let root = crate::vcs_fixtures::git_repo();
+        let root = crate::workspace::vcs_fixtures::git_repo();
         let copy = SystemVcs
             .mint_from(&MintRequest {
                 launch: root.path(),

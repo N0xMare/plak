@@ -9,8 +9,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use crate::hosted::account::{AccountRef, Vertical};
 use plakous_host_protocol::wire::{AccountChoice, AccountOption, KindAccounts, RequestRefusal};
-use plakous_hosted::account::{AccountRef, Vertical};
 
 use crate::home::paths::PlakPaths;
 use crate::product_config::{AgentTemplate, ProductConfig};
@@ -18,7 +18,7 @@ use crate::store::sessions::SessionRecord;
 
 pub(crate) mod readiness;
 
-pub use plakous_hosted::runtime::ReadyAccount;
+pub use crate::hosted::runtime::ReadyAccount;
 
 /// Whether an unfilled kind refuses.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -319,7 +319,7 @@ pub fn parse_kind_choice(value: &str) -> Result<AccountChoice, String> {
     }
     let parsed = account
         .parse::<AccountRef>()
-        .map_err(|error: plakous_hosted::capabilities::AccountAdmissionError| error.to_string())?;
+        .map_err(|error: crate::hosted::capabilities::AccountAdmissionError| error.to_string())?;
     if parsed.vertical().as_str() != kind {
         return Err(format!(
             "--account {value} names an account of a different kind"

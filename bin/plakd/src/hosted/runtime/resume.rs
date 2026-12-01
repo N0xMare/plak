@@ -6,12 +6,12 @@
 //! `ResumeSessionEntry` rows, and `note_idle_only` is the loop's own refusal
 //! vocabulary. Settings policy belongs to the product binary.
 
-use crate::sessions::SessionRecord;
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::sessions::SessionRecord;
+use crate::hosted::surface_protocol::ContentEvent;
 
 use super::clear::exact_resume_target_matches;
 use super::{HostConfig, MAX_RESUME_CHOICES, Sender};
-use crate::sessions::{NoticeScope, TranscriptRow};
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
 
 pub(super) fn emit_resume_choices<P: plakous_host_protocol::ProtocolExtension>(
     events: &Sender<P>,

@@ -6,8 +6,8 @@ pub(crate) use start::detached_helper;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::hosted::error::{CliFailure, CliResult};
 use plakous::runner::{ClientWindows, ConnectError, FileCallJournal, RunnerClient};
-use plakous_hosted::error::{CliFailure, CliResult};
 
 use super::home::LocalRunnerHome;
 use crate::home::paths::PlakPaths;

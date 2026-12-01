@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 use std::sync::{Mutex, PoisonError};
 
-use plakous_hosted::runtime::Sender;
+use crate::hosted::runtime::Sender;
 
 use crate::home::paths::PlakPaths;
 use crate::reload_request::{Listener, ReloadOutcome, ReloadRequest};
@@ -173,8 +173,8 @@ fn not_taken(paths: &PlakPaths, request: &ReloadRequest, why: &str) {
 /// run, and as a refusal when the host serves no session.
 pub(super) fn probe(
     paths: &PlakPaths,
-    session: Option<plakous_hosted::runtime::SurfaceSession>,
-    phase: plakous_hosted::runtime::SurfacePhase,
+    session: Option<crate::hosted::runtime::SurfaceSession>,
+    phase: crate::hosted::runtime::SurfacePhase,
     events: &Sender<PlakExtension>,
 ) {
     let answer = ProbeAnswer(Some(events.answering()));
@@ -187,7 +187,7 @@ pub(super) fn probe(
     };
     // The work in flight now, which only a reload resuming this session
     // hands off.
-    let in_flight = if phase == plakous_hosted::runtime::SurfacePhase::Busy {
+    let in_flight = if phase == crate::hosted::runtime::SurfacePhase::Busy {
         Some(crate::carry::CARRY_REFUSED_TURN)
     } else if session.live_children {
         Some(crate::carry::CARRY_REFUSED_CHILDREN)

@@ -7,12 +7,12 @@ use super::login::ensure_catalog_compatibility;
 use super::support::{
     native_tool_mode_label, native_visibility_label, require_ready, warn_catalog_snapshot,
 };
-use plakous_hosted::error::{CliFailure, CliResult, ProcessOutcome};
+use crate::hosted::error::{CliFailure, CliResult, ProcessOutcome};
 
 /// Lists the authenticated catalog rows exactly as the provider admits them.
 pub fn list_models(
     backend: &mut impl AccountOps,
-    provider: &plakous_hosted::account::AccountRef,
+    provider: &crate::hosted::account::AccountRef,
     stdin: &mut dyn io::BufRead,
     stdout: &mut dyn io::Write,
     stderr: &mut dyn io::Write,
@@ -54,7 +54,7 @@ pub fn list_models(
                 model
                     .reasoning_efforts
                     .iter()
-                    .map(|effort| plakous_hosted::runtime::effort_label(*effort))
+                    .map(|effort| crate::hosted::runtime::effort_label(*effort))
                     .collect::<Vec<_>>()
                     .join(",")
             },
@@ -70,7 +70,7 @@ pub fn list_models(
 /// Lists OpenRouter catalog IDs; presence alone makes no capability claim.
 pub fn list_openrouter_models(
     backend: &mut impl AccountOps,
-    account: &plakous_hosted::account::AccountRef,
+    account: &crate::hosted::account::AccountRef,
     stdout: &mut dyn io::Write,
 ) -> CliResult<ProcessOutcome> {
     let models = backend.openrouter_models(account)?;
@@ -85,12 +85,12 @@ pub fn list_openrouter_models(
 /// status, efforts, working and full window and output bound, and for a
 /// usable row the compositions `platform::api_composition` admits.
 pub fn list_platform_models(
-    catalog: &plakous_hosted::platform::ApiModelCatalog,
-    account: &plakous_hosted::account::AccountRef,
+    catalog: &crate::hosted::platform::ApiModelCatalog,
+    account: &crate::hosted::account::AccountRef,
     stdout: &mut dyn io::Write,
 ) -> CliResult<ProcessOutcome> {
-    use plakous_hosted::binding::CompositionSelection;
-    use plakous_hosted::platform::{ApiCatalogSource, ApiWindow, api_composition, effort_names};
+    use crate::hosted::binding::CompositionSelection;
+    use crate::hosted::platform::{ApiCatalogSource, ApiWindow, api_composition, effort_names};
     let write = |stdout: &mut dyn io::Write, line: String| {
         writeln!(stdout, "{line}").map_err(|_| CliFailure::new("stdout failed"))
     };

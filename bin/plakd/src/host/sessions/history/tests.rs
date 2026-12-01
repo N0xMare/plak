@@ -2,6 +2,8 @@ use std::path::Path;
 use std::sync::{Arc, atomic::AtomicU64};
 use std::time::Instant;
 
+use crate::hosted::sessions::SessionRecord;
+use crate::hosted::sessions::projector::{ProductIntents, SessionViews, ViewWrites, run};
 use plakd_wire_types::v13::{LiveRowLength, RetainedRevision};
 use plakous::agent::CommandId;
 use plakous::sessions::{
@@ -10,8 +12,6 @@ use plakous::sessions::{
     feed::{FeedCursor, FeedPage, FeedPageRequest, FeedSeq},
 };
 use plakous_host_protocol::views::transcript::{Lane, TranscriptRow, TranscriptScope};
-use plakous_hosted::sessions::SessionRecord;
-use plakous_hosted::sessions::projector::{ProductIntents, SessionViews, ViewWrites, run};
 use plakous_offline_crash_harness::{
     BoundaryController,
     protocol::CrashBoundary,

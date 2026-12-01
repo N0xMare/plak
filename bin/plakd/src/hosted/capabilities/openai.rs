@@ -1,6 +1,6 @@
 use super::{RouteCapability, RouteKind};
-use crate::binding::PlatformProvider;
-use crate::binding::ResolvedProtocol;
+use crate::hosted::binding::PlatformProvider;
+use crate::hosted::binding::ResolvedProtocol;
 
 /// `OpenAI` direct-API route facts, independent of a `ChatGPT` subscription.
 pub static OPENAI: RouteCapability = RouteCapability {

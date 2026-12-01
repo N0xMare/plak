@@ -24,19 +24,20 @@ impl ChildRuntimeFactory for ProductionChildRuntimeFactory {
     }
 }
 
-pub(crate) type ChildRuntimeFuture<'a> =
-    std::pin::Pin<Box<dyn Future<Output = crate::CliResult<SessionRuntimeBinding>> + Send + 'a>>;
+pub(crate) type ChildRuntimeFuture<'a> = std::pin::Pin<
+    Box<dyn Future<Output = crate::hosted::CliResult<SessionRuntimeBinding>> + Send + 'a>,
+>;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "deterministic scoped route fixtures")]
 mod tests {
     use super::*;
-    use crate::agent::{ProductStateRoots, api_topology_parent};
-    use crate::runtime::test_kit::SwitchableChildRuntime;
+    use crate::hosted::agent::{ProductStateRoots, api_topology_parent};
+    use crate::hosted::runtime::test_kit::SwitchableChildRuntime;
     use std::sync::Arc;
 
     fn parent(roots: ProductStateRoots, path: &std::path::Path) -> SpawnParent {
-        let record = crate::sessions::SessionRecord::new(path.to_path_buf());
+        let record = crate::hosted::sessions::SessionRecord::new(path.to_path_buf());
         SpawnParent::Api(api_topology_parent(
             path.to_path_buf(),
             "scoped-factory".into(),
@@ -45,8 +46,8 @@ mod tests {
             roots,
             "offline".into(),
             None,
-            crate::binding::ApiTarget::OpenRouter {
-                wire: crate::binding::ResolvedProtocol::Chat,
+            crate::hosted::binding::ApiTarget::OpenRouter {
+                wire: crate::hosted::binding::ResolvedProtocol::Chat,
                 account: "openrouter".parse().unwrap(),
             },
             "scoped-factory".into(),

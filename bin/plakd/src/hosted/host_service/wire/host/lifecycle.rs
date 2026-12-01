@@ -1,7 +1,7 @@
 //! Advisory product notices share the sole connection writer, not admission.
 
 use super::{ClientFrame, HostConnection, HostFrame, PoisonError, ProtocolExtension, SessionHost};
-use crate::error::CliResult;
+use crate::hosted::error::CliResult;
 use plakous_host_protocol::wire::HostLifecycle;
 /// Product projection called by the connection writer.
 pub type LifecycleOutput<P> = fn(&mut dyn std::io::Write, HostLifecycle<P>) -> CliResult<()>;

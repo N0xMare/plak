@@ -1,14 +1,14 @@
 use super::*;
+use crate::hosted::agent_tree::text::{
+    PLAK_DELEGATION_EXPLICIT, PLAK_DELEGATION_PROACTIVE, PLAK_TEMPLATE_CARDS_HEADER,
+};
+use crate::hosted::agent_tree_protocol::{
+    Delegation, MAX_TREE_ATTEMPTS, MAX_TREE_DEPTH, MAX_TREE_NODES, Tier, WorkingSet,
+};
+use crate::hosted::cell_budget::CEILING_MAX_AGENTS_PER_CELL;
 use crate::product_config::{ProductCompositionSelection, ProductProtocolSelection};
 use plakous::model::ProcessingTierDisposition;
 use plakous_host_protocol::selection::{CompositionSelection, ProtocolSelection};
-use plakous_hosted::agent_tree::text::{
-    PLAK_DELEGATION_EXPLICIT, PLAK_DELEGATION_PROACTIVE, PLAK_TEMPLATE_CARDS_HEADER,
-};
-use plakous_hosted::agent_tree_protocol::{
-    Delegation, MAX_TREE_ATTEMPTS, MAX_TREE_DEPTH, MAX_TREE_NODES, Tier, WorkingSet,
-};
-use plakous_hosted::cell_budget::CEILING_MAX_AGENTS_PER_CELL;
 
 fn template(account: &str, model: &str) -> AgentTemplate {
     AgentTemplate {
@@ -25,7 +25,7 @@ fn name(value: &str) -> TemplateName {
 
 #[test]
 fn live_compaction_policy_uses_template_over_home_and_excludes_it_from_template_binding() {
-    use plakous_hosted::agent::RosterSource as _;
+    use crate::hosted::agent::RosterSource as _;
     let dir = tempfile::tempdir().unwrap();
     let paths = PlakPaths::explicit(dir.path().to_owned());
     let source = ProductRosterSource::new(Some(paths.clone()), crate::gateway::HostCustody::Local);
@@ -142,8 +142,8 @@ fn compaction_policy_reparses_only_when_an_input_stamp_changes() {
 
 #[test]
 fn one_shared_source_resolves_each_saved_profile_without_selector_leakage() {
-    use plakous_hosted::agent::RosterSource as _;
-    use plakous_hosted::sessions::RootProfile;
+    use crate::hosted::agent::RosterSource as _;
+    use crate::hosted::sessions::RootProfile;
 
     let source = ProductRosterSource::new(None, crate::gateway::HostCustody::Local);
     let first = RootProfile {
@@ -195,9 +195,9 @@ fn one_shared_source_resolves_each_saved_profile_without_selector_leakage() {
 
 #[test]
 fn frozen_root_overrides_do_not_change_a_child_card_with_the_same_template_name() {
-    use plakous_hosted::agent::RosterSource as _;
+    use crate::hosted::agent::RosterSource as _;
     let source = ProductRosterSource::new(None, crate::gateway::HostCustody::Local);
-    let selection = plakous_hosted::sessions::RootProfile {
+    let selection = crate::hosted::sessions::RootProfile {
         root_template: Some("claude-default-root".into()),
         working_set: vec!["claude-default-root".into()],
     };
@@ -218,9 +218,9 @@ fn frozen_root_overrides_do_not_change_a_child_card_with_the_same_template_name(
 fn named_epoch_membership_is_explicit_and_preserves_vertical_protocol_rules() {
     let mut config = ProductConfig::default_product();
     let mut expected = Vec::new();
-    for (index, vertical) in plakous_hosted::account::Vertical::ALL
+    for (index, vertical) in crate::hosted::account::Vertical::ALL
         .into_iter()
-        .filter(|vertical| *vertical != plakous_hosted::account::Vertical::OpenAiCompat)
+        .filter(|vertical| *vertical != crate::hosted::account::Vertical::OpenAiCompat)
         .enumerate()
     {
         let account = format!("{}/work", vertical.as_str());
@@ -245,7 +245,7 @@ fn named_epoch_membership_is_explicit_and_preserves_vertical_protocol_rules() {
     assert!(!input.bind_hints.admits_account("claude/root"));
     assert!(!input.bind_hints.admits_account("claude/not-enrolled"));
     for account in expected {
-        let selected: plakous_hosted::account::AccountRef = account.parse().unwrap();
+        let selected: crate::hosted::account::AccountRef = account.parse().unwrap();
         assert!(input.bind_hints.admits_account(&account), "{account}");
         assert_eq!(
             input.bind_hints.refuses_native_protocol(&account),
@@ -289,7 +289,7 @@ fn named_epoch_membership_is_explicit_and_preserves_vertical_protocol_rules() {
 /// epoch state, and spelling a default out changes nothing.
 #[test]
 fn the_epoch_freezes_reached_tool_tables_and_ignores_the_rest() {
-    use plakous_hosted::tool_plan::TemplateToolSelection;
+    use crate::hosted::tool_plan::TemplateToolSelection;
     let mut config = ProductConfig::parse(concat!(
         "[mcp_servers.github]\ntransport = \"stdio\"\ncommand = \"gh\"\n",
         "[mcp_servers.linear]\ntransport = \"stdio\"\ncommand = \"lin\"\n",
@@ -887,7 +887,7 @@ fn a_named_root_account_runs_its_kind_only_root_template() {
             .unwrap();
     let mut lead = template("codex", "gpt");
     lead.tools =
-        plakous_hosted::tool_plan::TemplateToolSelection::parse(["web_search", "mcp:linear"])
+        crate::hosted::tool_plan::TemplateToolSelection::parse(["web_search", "mcp:linear"])
             .unwrap();
     config.templates.insert("lead".to_owned(), lead);
     config.root_agent = Some("lead".to_owned());
@@ -903,14 +903,14 @@ fn a_named_root_account_runs_its_kind_only_root_template() {
     );
 
     let fact = config.root_template_fact();
-    let frozen = plakous_hosted::frozen_tools::FrozenRootTools::at_creation(
+    let frozen = crate::hosted::frozen_tools::FrozenRootTools::at_creation(
         fact.clone(),
         Some("codex/work"),
         Some("gpt"),
     );
     assert_eq!(
         frozen.selection(),
-        plakous_hosted::binding::RootTemplateFact::root_tool_selection(
+        crate::hosted::binding::RootTemplateFact::root_tool_selection(
             fact.as_ref(),
             Some("codex"),
             Some("gpt"),
@@ -918,7 +918,7 @@ fn a_named_root_account_runs_its_kind_only_root_template() {
     );
     assert_ne!(
         frozen.selection(),
-        plakous_hosted::tool_plan::NodeToolSelection::default()
+        crate::hosted::tool_plan::NodeToolSelection::default()
     );
     assert_eq!(
         config.composition_for_tuple(Some("codex/work"), Some("gpt")),

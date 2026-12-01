@@ -166,7 +166,7 @@ impl ProductAgentTree {
     fn settle_failed(
         &mut self,
         agent_id: &str,
-        attempt_id: &crate::protocol::AttemptId,
+        attempt_id: &crate::orchestration::protocol::AttemptId,
         turn_id: &str,
         (kind, model_kind): (
             plakous::agent::AgentErrorKind,

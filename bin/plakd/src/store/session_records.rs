@@ -1,18 +1,18 @@
 //! The product's SQLite implementation of the hosted session-record port.
 //!
-//! The port itself is `plakous_hosted::session_store`, re-exported here so a
+//! The port itself is `crate::hosted::session_store`, re-exported here so a
 //! consumer's `crate::store::session_records::…` path does not change twice.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use plakous_hosted::sessions::projector::{
+use crate::hosted::sessions::projector::{
     ProductIntents, ProjectionCommit, RowKey, SessionViews, ViewWrites,
 };
 
 #[cfg(any(test, feature = "test-support"))]
-pub use plakous_hosted::session_store::MemoryStore;
-pub use plakous_hosted::session_store::SessionRecordStore;
+pub use crate::hosted::session_store::MemoryStore;
+pub use crate::hosted::session_store::SessionRecordStore;
 
 use crate::home::paths::PlakPaths;
 use crate::store::sessions::SessionRecord;
@@ -24,7 +24,7 @@ type StorageInterrupt = Arc<dyn Fn() -> bool + Send + Sync>;
 pub struct SqliteSessionStore {
     paths: PlakPaths,
     connection: Arc<Mutex<Option<crate::store::ProductStore>>>,
-    storage_override: Option<plakous_hosted::session_store::StorageAdmission>,
+    storage_override: Option<crate::hosted::session_store::StorageAdmission>,
     /// This handle's operator interrupt; other handles keep their own.
     storage_interrupt: Option<StorageInterrupt>,
     storage_waiting: Arc<std::sync::atomic::AtomicBool>,
@@ -50,7 +50,7 @@ impl SqliteSessionStore {
             storage_waiting: Arc::default(),
             capacity_retry_interval: std::time::Duration::from_secs(5),
             #[cfg(test)]
-            storage_override: Some(plakous_hosted::session_store::StorageAdmission::Available),
+            storage_override: Some(crate::hosted::session_store::StorageAdmission::Available),
             #[cfg(not(test))]
             storage_override: None,
             #[cfg(test)]
@@ -63,7 +63,7 @@ impl SqliteSessionStore {
     #[must_use]
     pub(crate) fn with_storage_admission(
         mut self,
-        admission: plakous_hosted::session_store::StorageAdmission,
+        admission: crate::hosted::session_store::StorageAdmission,
     ) -> Self {
         self.storage_override = Some(admission);
         self
@@ -110,15 +110,15 @@ impl SqliteSessionStore {
         &self,
         mut operation: impl FnMut(
             &mut crate::store::ProductStore,
-        ) -> Result<T, plakous_hosted::session_store::RecordStoreError>,
-    ) -> Result<T, plakous_hosted::session_store::RecordStoreError> {
+        ) -> Result<T, crate::hosted::session_store::RecordStoreError>,
+    ) -> Result<T, crate::hosted::session_store::RecordStoreError> {
         loop {
             let result = self.with_store(&mut operation);
             if result.is_ok() {
                 self.storage_waiting
                     .store(false, std::sync::atomic::Ordering::Release);
             }
-            if !matches!(&result, Err(error) if error.refusal() == Some(plakous_hosted::error::StoreRefusal::StorageFull))
+            if !matches!(&result, Err(error) if error.refusal() == Some(crate::hosted::error::StoreRefusal::StorageFull))
             {
                 return result;
             }
@@ -139,7 +139,7 @@ impl SqliteSessionStore {
                 }
                 !self.storage_wait_cancelled()
             };
-            let retry = if !plakous_hosted::runtime::SharedSessionWorkers::is_running_session()
+            let retry = if !crate::hosted::runtime::SharedSessionWorkers::is_running_session()
                 && tokio::runtime::Handle::try_current().is_ok_and(|handle| {
                     handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
                 }) {
@@ -173,7 +173,7 @@ impl SessionRecordStore for SqliteSessionStore {
         self.storage_interrupt.as_ref().is_some_and(|probe| probe())
     }
 
-    fn recover_storage(&self) -> Result<(), plakous_hosted::session_store::RecordStoreError> {
+    fn recover_storage(&self) -> Result<(), crate::hosted::session_store::RecordStoreError> {
         self.with_store(super::ProductStore::recover_storage)?;
         self.storage_waiting
             .store(false, std::sync::atomic::Ordering::Release);
@@ -189,7 +189,7 @@ impl SessionRecordStore for SqliteSessionStore {
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
-    fn storage_admission(&self) -> plakous_hosted::session_store::StorageAdmission {
+    fn storage_admission(&self) -> crate::hosted::session_store::StorageAdmission {
         if let Some(admission) = &self.storage_override {
             return admission.clone();
         }
@@ -199,7 +199,7 @@ impl SessionRecordStore for SqliteSessionStore {
     fn emit_projected_turn_usages(
         &self,
         id: &str,
-        terminals: &[plakous_hosted::sessions::projector::ProjectedTurnUsage],
+        terminals: &[crate::hosted::sessions::projector::ProjectedTurnUsage],
     ) {
         if terminals.is_empty() {
             return;
@@ -213,15 +213,15 @@ impl SessionRecordStore for SqliteSessionStore {
         &self,
         id: &str,
         suppress_wake: bool,
-        pause: Option<plakous_hosted::sessions::projector::HostPauseCause>,
-    ) -> Result<(), plakous_hosted::session_store::RecordStoreError> {
+        pause: Option<crate::hosted::sessions::projector::HostPauseCause>,
+    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
         self.with_write(|store| store.write_host_controls(id, suppress_wake, pause.clone()))
     }
     fn write_root_loss(
         &self,
         id: &str,
-        intent: plakous_hosted::sessions::projector::RootLossIntent,
-    ) -> Result<(), plakous_hosted::session_store::RecordStoreError> {
+        intent: crate::hosted::sessions::projector::RootLossIntent,
+    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
         crate::store::sessions::canonical_product_session_id(id)?;
         self.with_write(|store| store.write_root_loss_at_cursor(id, &intent))
     }
@@ -243,7 +243,7 @@ impl SessionRecordStore for SqliteSessionStore {
     fn load_queue_head(
         &self,
         id: &str,
-    ) -> Result<plakous_hosted::session_store::SessionQueueHead, String> {
+    ) -> Result<crate::hosted::session_store::SessionQueueHead, String> {
         crate::store::sessions::canonical_product_session_id(id)?;
         self.with_store(|store| store.load_queue_head(id))
     }
@@ -251,15 +251,15 @@ impl SessionRecordStore for SqliteSessionStore {
     fn save(
         &self,
         session: &mut SessionRecord,
-    ) -> Result<(), plakous_hosted::session_store::RecordStoreError> {
+    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
         self.with_write(|store| store.commit(session))
     }
 
     fn save_submission(
         &self,
         session: &mut SessionRecord,
-        submission: &plakous_hosted::sessions::projector::Submission,
-    ) -> Result<(), plakous_hosted::session_store::RecordStoreError> {
+        submission: &crate::hosted::sessions::projector::Submission,
+    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
         self.with_write(|store| store.commit_submission(session, submission))
     }
 
@@ -267,16 +267,16 @@ impl SessionRecordStore for SqliteSessionStore {
         &self,
         session: &mut SessionRecord,
         command_id: &str,
-        pause_cause: Option<plakous_hosted::sessions::projector::HostPauseCause>,
-    ) -> Result<(), plakous_hosted::session_store::RecordStoreError> {
+        pause_cause: Option<crate::hosted::sessions::projector::HostPauseCause>,
+    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
         self.with_write(|store| store.discard_submission(session, command_id, pause_cause.clone()))
     }
 
     fn submit_workflow_request(
         &self,
         session: &mut SessionRecord,
-        request: &plakous_hosted::sessions::projector::WorkflowRequest,
-    ) -> Result<(), plakous_hosted::session_store::RecordStoreError> {
+        request: &crate::hosted::sessions::projector::WorkflowRequest,
+    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
         self.with_write(|store| store.submit_workflow_request(session, request))
     }
 
@@ -284,7 +284,7 @@ impl SessionRecordStore for SqliteSessionStore {
         &self,
         session: &mut SessionRecord,
         operation_id: &str,
-    ) -> Result<(), plakous_hosted::session_store::RecordStoreError> {
+    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
         self.with_write(|store| store.discard_unadmitted_workflow(session, operation_id))
     }
 
@@ -292,8 +292,8 @@ impl SessionRecordStore for SqliteSessionStore {
         &self,
         session: &mut SessionRecord,
     ) -> Result<
-        Vec<plakous_hosted::sessions::TranscriptRow>,
-        plakous_hosted::session_store::RecordStoreError,
+        Vec<crate::hosted::sessions::TranscriptRow>,
+        crate::hosted::session_store::RecordStoreError,
     > {
         self.with_write(|store| store.withdraw_unadmitted_workflows(session))
     }
@@ -325,15 +325,15 @@ impl SessionRecordStore for SqliteSessionStore {
     fn load_wake_controls(
         &self,
         id: &str,
-    ) -> Result<plakous_hosted::session_store::WakeControls, String> {
+    ) -> Result<crate::hosted::session_store::WakeControls, String> {
         self.with_store(|store| store.load_wake_controls(id))
     }
 
     fn load_attention_reason(
         &self,
         id: &str,
-        policy: plakous_hosted::runtime::ResumeAfterLoss,
-    ) -> Result<Option<plakous_hosted::runtime::operator_attention::AttentionReason>, String> {
+        policy: crate::hosted::runtime::ResumeAfterLoss,
+    ) -> Result<Option<crate::hosted::runtime::operator_attention::AttentionReason>, String> {
         self.with_store(|store| store.load_attention_reason(id, policy))
     }
 
@@ -344,7 +344,7 @@ impl SessionRecordStore for SqliteSessionStore {
     fn load_inherited_submissions(
         &self,
         id: &str,
-    ) -> Result<Vec<plakous_hosted::sessions::projector::Submission>, String> {
+    ) -> Result<Vec<crate::hosted::sessions::projector::Submission>, String> {
         self.with_store(|store| store.load_inherited_submissions(id))
     }
 
@@ -363,7 +363,7 @@ impl SessionRecordStore for SqliteSessionStore {
     fn load_queue_commands(
         &self,
         id: &str,
-    ) -> Result<plakous_hosted::sessions::QueueCommands, String> {
+    ) -> Result<crate::hosted::sessions::QueueCommands, String> {
         self.with_store(|store| store.load_queue_commands(id))
     }
 
@@ -371,8 +371,8 @@ impl SessionRecordStore for SqliteSessionStore {
         &self,
         id: &str,
         writes: &ViewWrites,
-        views: &plakous_hosted::sessions::projector::SessionViewState,
-    ) -> Result<ProjectionCommit, plakous_hosted::session_store::RecordStoreError> {
+        views: &crate::hosted::sessions::projector::SessionViewState,
+    ) -> Result<ProjectionCommit, crate::hosted::session_store::RecordStoreError> {
         self.with_write(|store| store.commit_projection_views(id, writes, views))
     }
 }

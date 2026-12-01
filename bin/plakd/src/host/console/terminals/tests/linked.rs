@@ -1,13 +1,13 @@
 //! Product consent and byte streams over a real runner PTY, without an agent runtime.
 
 use super::*;
+use crate::hosted::host_service::AttachmentCount;
+use crate::orchestration::tree::{FakeVcs, ProductAgentTree, TreeCustody, TreeStore};
 use plakous::runner::protocol::{Bind, VersionTriple};
 use plakous::runner::{ClientWindows, RunnerClient, RunnerIdentity, RunnerOptions, RunnerService};
 use plakous::tools::{
     ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope, RunnerId,
 };
-use plakous_hosted::host_service::AttachmentCount;
-use plakous_recursive_subagents::tree::{FakeVcs, ProductAgentTree, TreeCustody, TreeStore};
 
 struct Linked {
     _home: tempfile::TempDir,
@@ -26,7 +26,7 @@ impl Linked {
         let work = tempfile::tempdir().unwrap();
         let cwd = std::fs::canonicalize(work.path()).unwrap();
         let mut record = crate::store::sessions::SessionRecord::new(cwd.clone());
-        record.node = plakous_hosted::sessions::SessionNode {
+        record.node = crate::hosted::sessions::SessionNode {
             tree_id: "terminal-tree".into(),
             agent_id: "root".into(),
         };
@@ -45,7 +45,7 @@ impl Linked {
         let claim = store
             .take_custody(
                 "terminal-tree",
-                plakous_recursive_subagents::tree::custody_host(),
+                crate::orchestration::tree::custody_host(),
                 None,
             )
             .unwrap();
@@ -130,7 +130,7 @@ impl Linked {
             host,
             Bind {
                 host_id: crate::commands::runner::host_id(&self.paths).unwrap(),
-                host_instance: plakous_recursive_subagents::tree::process_instance().to_string(),
+                host_instance: crate::orchestration::tree::process_instance().to_string(),
                 version: VersionTriple::current("revision", "debug"),
                 inspect: false,
             },

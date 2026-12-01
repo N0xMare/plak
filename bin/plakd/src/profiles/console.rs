@@ -42,7 +42,7 @@ pub(crate) fn validate_user(
             "working_set must contain at least one template",
         ));
     }
-    plakous_hosted::agent_tree_protocol::WorkingSet::parse(file.working_set.clone()).map_err(
+    crate::hosted::agent_tree_protocol::WorkingSet::parse(file.working_set.clone()).map_err(
         |_| {
             issue(
                 "working_set",
@@ -191,6 +191,6 @@ pub(super) fn resolve_user(
     let file: UserFile = toml::from_str(text).map_err(|error| error.message().to_owned())?;
     // A listed profile must be selectable under the existing working-set
     // grammar before any repeated template bodies are cloned.
-    plakous_hosted::agent_tree_protocol::WorkingSet::parse(file.working_set.clone())?;
+    crate::hosted::agent_tree_protocol::WorkingSet::parse(file.working_set.clone())?;
     resolve_profile_file(config, id, file)
 }

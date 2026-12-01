@@ -19,9 +19,9 @@ pub(super) fn leave_wait_facts(operation_id: &str, outcome: &ToolOutcome) -> boo
         )
     });
     if let Some(result) = result {
-        crate::call_facts::leave(
+        crate::orchestration::call_facts::leave(
             operation_id,
-            crate::call_facts::TopologyCallFacts::Wait(result),
+            crate::orchestration::call_facts::TopologyCallFacts::Wait(result),
         );
     }
     yielded
@@ -30,7 +30,7 @@ pub(super) fn leave_wait_facts(operation_id: &str, outcome: &ToolOutcome) -> boo
 /// The content-free wait fact of one await: how many children and processes
 /// it watched and what ended it.
 fn await_wait_fact(output: &AwaitOutput) -> plakous::tools::WaitFact {
-    use crate::tree::WaitWakeReason;
+    use crate::orchestration::tree::WaitWakeReason;
     use plakous::tools::WaitWake;
     let wake = match output.woke_by {
         WaitWakeReason::Settled | WaitWakeReason::Process => WaitWake::Settled,
@@ -190,8 +190,8 @@ impl TopologyTool {
                     )))
                 })?
         {
-            let receipt: crate::tree::WaitReceipt =
-                serde_json::from_str(&response).map_err(|_| {
+            let receipt: crate::orchestration::tree::WaitReceipt = serde_json::from_str(&response)
+                .map_err(|_| {
                     Box::new(Err(ToolRuntimeError::new(
                         ToolRuntimeErrorKind::Execution,
                         "wait receipt could not be reconstructed",
@@ -337,16 +337,16 @@ impl TopologyTool {
                     })?;
                 // Recheck under the lock: mail may have arrived after the first poll.
                 output.processes = processes;
-                if output.woke_by == crate::tree::WaitWakeReason::Timeout {
+                if output.woke_by == crate::orchestration::tree::WaitWakeReason::Timeout {
                     output.timed_out = false;
                     output.woke_by = if steer {
-                        crate::tree::WaitWakeReason::Steer
+                        crate::orchestration::tree::WaitWakeReason::Steer
                     } else if !output.processes.is_empty() {
-                        crate::tree::WaitWakeReason::Process
+                        crate::orchestration::tree::WaitWakeReason::Process
                     } else if notice {
-                        crate::tree::WaitWakeReason::Notice
+                        crate::orchestration::tree::WaitWakeReason::Notice
                     } else {
-                        crate::tree::WaitWakeReason::Process
+                        crate::orchestration::tree::WaitWakeReason::Process
                     };
                 }
                 call.finish(tree, jobs.as_ref(), output)
@@ -419,14 +419,16 @@ impl TopologyTool {
         presented: &R,
         output: &AwaitOutput,
     ) -> Result<(), TopologyError> {
-        if output.mail.is_empty() && output.woke_by != crate::tree::WaitWakeReason::Settled {
+        if output.mail.is_empty()
+            && output.woke_by != crate::orchestration::tree::WaitWakeReason::Settled
+        {
             return Ok(());
         }
         // A failed publish must not hide mail from the next wait or listing.
         let mut acknowledged = tree.clone();
         acknowledged.acknowledge_wait_mail(caller, output);
         acknowledged.mark_wait_delivered(caller, output);
-        let receipt = crate::tree::WaitReceipt {
+        let receipt = crate::orchestration::tree::WaitReceipt {
             output: json!(output),
             newly_delivered: output
                 .agents

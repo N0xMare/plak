@@ -26,8 +26,8 @@ fn only_explicit_rebind_classifies_an_unknown_account_as_unresolvable() {
         assert!(matches!(
             std::error::Error::source(&failure)
                 .unwrap()
-                .downcast_ref::<plakous_hosted::capabilities::AccountAdmissionError>(),
-            Some(plakous_hosted::capabilities::AccountAdmissionError::UnknownAccount { .. })
+                .downcast_ref::<crate::hosted::capabilities::AccountAdmissionError>(),
+            Some(crate::hosted::capabilities::AccountAdmissionError::UnknownAccount { .. })
         ));
         assert_eq!(services.product_store_opens(), 0);
     }

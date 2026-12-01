@@ -1,8 +1,8 @@
 //! The turn waiter: what runs when a child turn ends, and resuming it.
 
-use crate::driver::ledger::CommandKind;
-use crate::driver::transient::{self, ResumeGate, ResumeOwner};
-use crate::node::AfterTerminal;
+use crate::hosted::driver::ledger::CommandKind;
+use crate::hosted::driver::transient::{self, ResumeGate, ResumeOwner};
+use crate::hosted::node::AfterTerminal;
 
 use super::{
     Arc, AttachedCodingSession, ChildReopen, ChildReopenMode, ChildTurnIdentity, CommandId,
@@ -19,21 +19,21 @@ mod instruction;
 #[cfg(test)]
 mod leave_tests;
 #[cfg(test)]
-pub(in crate::agent) mod recycle_tests;
+pub(in crate::hosted::agent) mod recycle_tests;
 mod resume;
 
-pub(in crate::agent) use instruction::{InstructionStartError, start_instruction_turn};
+pub(in crate::hosted::agent) use instruction::{InstructionStartError, start_instruction_turn};
 
-pub(in crate::agent) use resume::resume_allowed;
+pub(in crate::hosted::agent) use resume::resume_allowed;
 #[cfg(test)]
-pub(in crate::agent) use resume::transient_resume_bound;
+pub(in crate::hosted::agent) use resume::transient_resume_bound;
 use resume::try_transient_resume;
 #[cfg(test)]
 pub(super) use resume::wait_transient_gate;
 
 fn warn_recovery_required(
     agent_id: &str,
-    attempt: &crate::agent_tree_protocol::AttemptId,
+    attempt: &crate::hosted::agent_tree_protocol::AttemptId,
     turn_id: TurnId,
     error_kind: plakous::agent::AgentErrorKind,
 ) {
@@ -51,15 +51,15 @@ fn warn_recovery_required(
 /// Leave it with [`Self::release`]; a registration dropped instead (a
 /// panic, an aborted task) leaves through an owed tree writer run by a
 /// release owner, or on a thread of its own when no runtime will run one.
-pub(in crate::agent) struct TurnWaiterRegistration {
+pub(in crate::hosted::agent) struct TurnWaiterRegistration {
     pub(super) driver: TreeDriver,
     pub(super) agent_id: String,
-    pub(super) attempt: crate::agent_tree_protocol::AttemptId,
+    pub(super) attempt: crate::hosted::agent_tree_protocol::AttemptId,
     entered: bool,
 }
 
 pub(super) async fn register_admitted_turn(
-    runtime: &crate::topology_runtime::ProductTopologyRuntime,
+    runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
     admission: StartAdmission,
     agent_id: &str,
     turn_id: TurnId,
@@ -80,9 +80,9 @@ pub(super) async fn register_admitted_turn(
 impl TurnWaiterRegistration {
     /// Registers a waiter for `agent_id`'s current attempt under the
     /// caller's tree lock; `None` when the child has no attempt.
-    pub(in crate::agent) fn enter(
+    pub(in crate::hosted::agent) fn enter(
         driver: &TreeDriver,
-        tree: &mut crate::agent_tree::ProductAgentTree,
+        tree: &mut crate::hosted::agent_tree::ProductAgentTree,
         agent_id: &str,
     ) -> Option<Self> {
         let attempt = tree.attempt(agent_id)?.attempt_id.clone();
@@ -97,7 +97,10 @@ impl TurnWaiterRegistration {
 
     /// [`Self::enter`] under its own tree lock.
     #[cfg(test)]
-    pub(in crate::agent) async fn register(driver: &TreeDriver, agent_id: &str) -> Option<Self> {
+    pub(in crate::hosted::agent) async fn register(
+        driver: &TreeDriver,
+        agent_id: &str,
+    ) -> Option<Self> {
         let writer = driver.clone();
         let id = agent_id.to_owned();
         let (registration, effects) = driver
@@ -109,7 +112,7 @@ impl TurnWaiterRegistration {
     }
 
     /// Ends the registration before its holder goes on.
-    pub(in crate::agent) async fn release(mut self) {
+    pub(in crate::hosted::agent) async fn release(mut self) {
         self.entered = false;
         // A release owner: a holder that leaves mid-way still leaves it.
         let leave = Self::leave(self.driver.clone(), self.agent_id.clone());
@@ -117,7 +120,7 @@ impl TurnWaiterRegistration {
     }
 
     /// Releases an optional registration.
-    pub(in crate::agent) async fn release_taken(registration: &mut Option<Self>) {
+    pub(in crate::hosted::agent) async fn release_taken(registration: &mut Option<Self>) {
         if let Some(registration) = registration.take() {
             registration.release().await;
         }
@@ -188,13 +191,13 @@ impl Drop for PendingLeave {
 /// the hub still lists this tree when the turn ends (a root that quit
 /// releases the hub entry while a child turn can still be unwinding). The
 /// actor runs as a release owner, which the tree's shutdown does not abort.
-pub(in crate::agent) fn turn_watch(
+pub(in crate::hosted::agent) fn turn_watch(
     registration: TurnWaiterRegistration,
-    live: Arc<tokio::sync::Mutex<crate::topology_runtime::LiveChildTable>>,
-    observer: Option<Arc<dyn crate::agent_tree::TopologyObserver>>,
+    live: Arc<tokio::sync::Mutex<crate::hosted::topology_runtime::LiveChildTable>>,
+    observer: Option<Arc<dyn crate::hosted::agent_tree::TopologyObserver>>,
     feed: Option<ChildFeedSource>,
     result: TurnResultHandle,
-) -> crate::agent::live::TurnWatch {
+) -> crate::hosted::agent::live::TurnWatch {
     Box::pin(async move {
         let registration = registration;
         let mut turns = ChildTurns {
@@ -205,9 +208,14 @@ pub(in crate::agent) fn turn_watch(
             observer,
             feed,
             // What the last wake carried, so leftovers cannot wake forever.
-            carried: crate::agent::park::Arrivals::new(),
+            carried: crate::hosted::agent::park::Arrivals::new(),
         };
-        Box::pin(crate::node::drive_turns(&mut turns, &mut (), result)).await;
+        Box::pin(crate::hosted::node::drive_turns(
+            &mut turns,
+            &mut (),
+            result,
+        ))
+        .await;
         registration.release().await;
     })
 }
@@ -216,11 +224,11 @@ pub(in crate::agent) fn turn_watch(
 struct ChildTurns {
     driver: TreeDriver,
     agent_id: String,
-    attempt: crate::agent_tree_protocol::AttemptId,
-    live: Arc<tokio::sync::Mutex<crate::topology_runtime::LiveChildTable>>,
-    observer: Option<Arc<dyn crate::agent_tree::TopologyObserver>>,
+    attempt: crate::hosted::agent_tree_protocol::AttemptId,
+    live: Arc<tokio::sync::Mutex<crate::hosted::topology_runtime::LiveChildTable>>,
+    observer: Option<Arc<dyn crate::hosted::agent_tree::TopologyObserver>>,
     feed: Option<ChildFeedSource>,
-    carried: crate::agent::park::Arrivals,
+    carried: crate::hosted::agent::park::Arrivals,
 }
 
 /// A child turn at its terminal.
@@ -230,7 +238,7 @@ struct ChildTerminal {
     terminal: Result<Arc<TurnResult>, plakous::agent::AgentError>,
 }
 
-impl crate::node::TurnRole<()> for ChildTurns {
+impl crate::hosted::node::TurnRole<()> for ChildTurns {
     type Turn = TurnResultHandle;
     type Terminal = ChildTerminal;
     type Settled = ();
@@ -248,7 +256,7 @@ impl crate::node::TurnRole<()> for ChildTurns {
             .lock()
             .await
             .get(&self.agent_id)
-            .and_then(crate::runtime::child_projection::of)
+            .and_then(crate::hosted::runtime::child_projection::of)
             .filter(|observation| observation.turn() == completed_turn);
         let terminal = match observation {
             Some(observation) => observation.drive(handle.result()).await,
@@ -280,7 +288,12 @@ impl crate::node::TurnRole<()> for ChildTurns {
         // this waiter's fold of the turn's end always comes after the
         // release's, whichever of the two the scheduler ran first.
         if child_turn_was_cancelled(&terminal) {
-            crate::topology_runtime::join_release_in_flight(live, &agent_id, completed_turn).await;
+            crate::hosted::topology_runtime::join_release_in_flight(
+                live,
+                &agent_id,
+                completed_turn,
+            )
+            .await;
         }
         // A child has no operator to wait for, so a turn its owner fenced
         // is recovered at once: release the stopped session and reopen it,
@@ -291,7 +304,9 @@ impl crate::node::TurnRole<()> for ChildTurns {
             && let TurnResultOutcome::RecoveryRequired(error) = result.outcome()
         {
             project_turn_end(&driver, feed.as_ref(), &agent_id, completed_turn).await;
-            crate::test_support_runner::cut(crate::test_support_runner::HostCut::AfterChildFence);
+            crate::hosted::test_support_runner::cut(
+                crate::hosted::test_support_runner::HostCut::AfterChildFence,
+            );
             if driver
                 .read(|tree| identity.still_owns(tree, &agent_id))
                 .unwrap_or(false)
@@ -310,7 +325,7 @@ impl crate::node::TurnRole<()> for ChildTurns {
             let recycling = driver
                 .read(|tree| tree.tree_id.clone())
                 .ok()
-                .and_then(|tree_id| crate::topology_runtime::lookup(&tree_id))
+                .and_then(|tree_id| crate::hosted::topology_runtime::lookup(&tree_id))
                 .map(|runtime| runtime.mark_recycling(&agent_id));
             retire_live_child(&driver, live, &agent_id, completed_turn).await;
             let lease_fence = error.is_durable_lease_loss().then_some(completed_turn);
@@ -344,37 +359,37 @@ impl crate::node::TurnRole<()> for ChildTurns {
             warn_recovery_required(&agent_id, attempt, completed_turn, error.kind());
             let (disposition, message) = match recycled {
                 Some(FencedChildRecycle::Abandoned(report)) => (
-                    crate::agent_tree::turn_outcome::FailedTurnDisposition::Failed {
-                        kind: crate::agent_tree::TURN_ABANDONED,
+                    crate::hosted::agent_tree::turn_outcome::FailedTurnDisposition::Failed {
+                        kind: crate::hosted::agent_tree::TURN_ABANDONED,
                     },
-                    crate::runtime::events::abandoned_turn_operator_line(&report).to_owned(),
+                    crate::hosted::runtime::events::abandoned_turn_operator_line(&report).to_owned(),
                 ),
                 Some(FencedChildRecycle::Quiescent { .. }) => (
-                    crate::agent_tree::turn_outcome::FailedTurnDisposition::Failed {
-                        kind: crate::agent_tree::TURN_ABANDONED,
+                    crate::hosted::agent_tree::turn_outcome::FailedTurnDisposition::Failed {
+                        kind: crate::hosted::agent_tree::TURN_ABANDONED,
                     },
                     "child session reopened quiescent after local finalization; \
                      the attempt left no result"
                         .to_owned(),
                 ),
                 Some(FencedChildRecycle::QuiescenceUnproved) => (
-                    crate::agent_tree::turn_outcome::FailedTurnDisposition::RecoveryRequired,
+                    crate::hosted::agent_tree::turn_outcome::FailedTurnDisposition::RecoveryRequired,
                     "child session reopened but quiescence could not be established".to_owned(),
                 ),
                 Some(FencedChildRecycle::ReleaseFailed(message)) => (
-                    crate::agent_tree::turn_outcome::FailedTurnDisposition::RecoveryRequired,
+                    crate::hosted::agent_tree::turn_outcome::FailedTurnDisposition::RecoveryRequired,
                     message,
                 ),
                 Some(FencedChildRecycle::LeaseLoss(evidence)) => {
                     if let Some(runtime) = driver
                         .read(|tree| tree.tree_id.clone())
                         .ok()
-                        .and_then(|id| crate::topology_runtime::lookup(&id))
-                        && let Ok(held) = crate::agent::recovery::settle_child_fence(
+                        .and_then(|id| crate::hosted::topology_runtime::lookup(&id))
+                        && let Ok(held) = crate::hosted::agent::recovery::settle_child_fence(
                             &runtime,
                             &agent_id,
                             identity.clone(),
-                            crate::runtime::root_loss::RecoveryFence::LeaseLoss,
+                            crate::hosted::runtime::root_loss::RecoveryFence::LeaseLoss,
                             evidence,
                         )
                         .await
@@ -386,12 +401,12 @@ impl crate::node::TurnRole<()> for ChildTurns {
                         return AfterTerminal::Settled(());
                     }
                     (
-                        crate::agent_tree::turn_outcome::FailedTurnDisposition::RecoveryRequired,
+                        crate::hosted::agent_tree::turn_outcome::FailedTurnDisposition::RecoveryRequired,
                         "reopened child lease-loss settlement could not be published".to_owned(),
                     )
                 }
                 None => (
-                    crate::agent_tree::turn_outcome::FailedTurnDisposition::RecoveryRequired,
+                    crate::hosted::agent_tree::turn_outcome::FailedTurnDisposition::RecoveryRequired,
                     "child turn outcome is unknown and its session could not be reopened \
                      to recover it"
                         .to_owned(),
@@ -399,7 +414,7 @@ impl crate::node::TurnRole<()> for ChildTurns {
             };
             if !matches!(
                 disposition,
-                crate::agent_tree::turn_outcome::FailedTurnDisposition::RecoveryRequired
+                crate::hosted::agent_tree::turn_outcome::FailedTurnDisposition::RecoveryRequired
             ) && end_attempt_work(&driver, live, &agent_id, &identity)
                 .await
                 .is_err()
@@ -512,13 +527,13 @@ impl crate::node::TurnRole<()> for ChildTurns {
                         tree.try_emit_tree_node_detached(
                             observer.as_ref(),
                             agent_id,
-                            crate::agent_tree::NodeDetach::Failed,
+                            crate::hosted::agent_tree::NodeDetach::Failed,
                         );
                     }
                 })
                 .await
                 .map_or_else(
-                    |_| driver.hold_effects(crate::agent_tree::Effects::default()),
+                    |_| driver.hold_effects(crate::hosted::agent_tree::Effects::default()),
                     |((), effects)| effects,
                 );
             settle_or_fault(&driver, pending, &agent_id).await;
@@ -553,15 +568,15 @@ impl crate::node::TurnRole<()> for ChildTurns {
                 // parks instead of being nudged; its wake is a new turn.
                 let mut turns_spent = false;
                 if !submitted {
-                    use crate::agent::park::{ParkEnd, TurnEnd};
-                    let end = match crate::agent::park::turn_end(
+                    use crate::hosted::agent::park::{ParkEnd, TurnEnd};
+                    let end = match crate::hosted::agent::park::turn_end(
                         &driver, live, &agent_id, &identity, carried,
                     )
                     .await
                     {
                         TurnEnd::FollowUp(next) => Some(ParkEnd::Woken(next, carried.clone())),
                         TurnEnd::Park => Some(
-                            crate::agent::park::park_until_wake(
+                            crate::hosted::agent::park::park_until_wake(
                                 &driver, live, &agent_id, &identity, carried,
                             )
                             .await,
@@ -650,7 +665,8 @@ impl crate::node::TurnRole<()> for ChildTurns {
                 if driver
                     .read(|tree| {
                         tree.node(&agent_id).is_ok_and(|node| {
-                            node.status == crate::agent_tree_protocol::NodeStatus::Interrupted
+                            node.status
+                                == crate::hosted::agent_tree_protocol::NodeStatus::Interrupted
                         })
                     })
                     .unwrap_or(false)
@@ -663,7 +679,7 @@ impl crate::node::TurnRole<()> for ChildTurns {
                     .read(|tree| {
                         tree.attempt(&agent_id).is_some_and(|attempt| {
                             attempt.status
-                                == crate::agent_tree_protocol::AttemptStatus::RecoveryRequired
+                                == crate::hosted::agent_tree_protocol::AttemptStatus::RecoveryRequired
                         })
                     })
                     .unwrap_or(false);
@@ -725,7 +741,7 @@ impl crate::node::TurnRole<()> for ChildTurns {
                     &driver,
                     &identity,
                     &agent_id,
-                    crate::agent_tree::turn_outcome::FailedTurnDisposition::RecoveryRequired,
+                    crate::hosted::agent_tree::turn_outcome::FailedTurnDisposition::RecoveryRequired,
                     format!(
                         "child terminal publication failed ({:?}): {}",
                         error.kind(),
@@ -754,10 +770,10 @@ impl crate::node::TurnRole<()> for ChildTurns {
 /// admission, ends here too.
 async fn finish_interrupted_turn(
     driver: &TreeDriver,
-    live: &Arc<tokio::sync::Mutex<crate::topology_runtime::LiveChildTable>>,
+    live: &Arc<tokio::sync::Mutex<crate::hosted::topology_runtime::LiveChildTable>>,
     agent_id: &str,
     identity: &ChildTurnIdentity,
-    observer: Option<&Arc<dyn crate::agent_tree::TopologyObserver>>,
+    observer: Option<&Arc<dyn crate::hosted::agent_tree::TopologyObserver>>,
 ) {
     finalize_child_turn(
         driver,
@@ -779,12 +795,12 @@ async fn finish_interrupted_turn(
 /// than starting a turn on a session whose turn the tree no longer binds.
 async fn end_failed_wake(
     driver: &TreeDriver,
-    live: &Arc<tokio::sync::Mutex<crate::topology_runtime::LiveChildTable>>,
+    live: &Arc<tokio::sync::Mutex<crate::hosted::topology_runtime::LiveChildTable>>,
     agent_id: &str,
     identity: &ChildTurnIdentity,
-    terminal: Option<crate::agent_tree::ChildTerminal>,
+    terminal: Option<crate::hosted::agent_tree::ChildTerminal>,
     error: &str,
-    observer: Option<&Arc<dyn crate::agent_tree::TopologyObserver>>,
+    observer: Option<&Arc<dyn crate::hosted::agent_tree::TopologyObserver>>,
 ) {
     tracing::error!(target: "plak.topology", agent_id, error = %error,
         "parked child wake was not admitted; ending the attempt");
@@ -795,7 +811,8 @@ async fn end_failed_wake(
     let reconciliation_required = driver
         .read(|tree| {
             tree.attempt(agent_id).is_some_and(|attempt| {
-                attempt.status == crate::agent_tree_protocol::AttemptStatus::RecoveryRequired
+                attempt.status
+                    == crate::hosted::agent_tree_protocol::AttemptStatus::RecoveryRequired
             })
         })
         .unwrap_or(false);
@@ -818,7 +835,7 @@ async fn end_failed_wake(
             .read(|tree| {
                 identity.still_owns(tree, agent_id)
                     && tree.node(agent_id).is_ok_and(|node| {
-                        node.status == crate::agent_tree_protocol::NodeStatus::Interrupted
+                        node.status == crate::hosted::agent_tree_protocol::NodeStatus::Interrupted
                     })
             })
             .unwrap_or(false);
@@ -851,7 +868,7 @@ async fn end_failed_wake(
     })
     .await;
     #[cfg(test)]
-    crate::agent::park::hooks::before_failed_wake_end(agent_id).await;
+    crate::hosted::agent::park::hooks::before_failed_wake_end(agent_id).await;
     if end_attempt_work(driver, live, agent_id, identity)
         .await
         .is_err()
@@ -885,8 +902,8 @@ fn recyclable_fence_terminal(
     recycled: Option<&FencedChildRecycle>,
     lease_fence: Option<TurnId>,
     completed_turn: TurnId,
-    ended: Option<crate::agent_tree::ChildTerminal>,
-) -> Option<crate::agent_tree::ChildTerminal> {
+    ended: Option<crate::hosted::agent_tree::ChildTerminal>,
+) -> Option<crate::hosted::agent_tree::ChildTerminal> {
     if lease_fence.is_none()
         && matches!(
             recycled,
@@ -909,7 +926,7 @@ async fn recycle_fenced_child(
     result: &TurnResult,
 ) -> (
     Option<FencedChildRecycle>,
-    Option<crate::agent_tree::ChildTerminal>,
+    Option<crate::hosted::agent_tree::ChildTerminal>,
 ) {
     let Some((recycled, sessions, session_id)) =
         reopen_fenced_child(driver, agent_id, lease_fence).await
@@ -936,8 +953,8 @@ async fn reopen_fenced_child(
     plakous::model::SessionId,
 )> {
     let tree_id = driver.read(|tree| tree.tree_id.clone()).ok()?;
-    let runtime = crate::topology_runtime::lookup(&tree_id)?;
-    let parent = crate::agent::build::rejoin_parent(&runtime)?;
+    let runtime = crate::hosted::topology_runtime::lookup(&tree_id)?;
+    let parent = crate::hosted::agent::build::rejoin_parent(&runtime)?;
     let (locator, path) = driver
         .read(|tree| {
             tree.node(agent_id).ok().and_then(|node| {
@@ -966,7 +983,7 @@ async fn reopen_fenced_child(
     #[cfg(test)]
     let restored_turn = recycle_tests::restored_turn(driver, restored_turn);
     if let Some(recovered) = recovered {
-        let _ = crate::interrupt::settle_cancel(
+        let _ = crate::hosted::interrupt::settle_cancel(
             recovered.control().cancel(),
             plakous_host_protocol::limits::HOST_CANCEL_SETTLE_TIMEOUT,
         )
@@ -994,13 +1011,13 @@ async fn reopen_fenced_child(
             recycled @ (FencedChildRecycle::Quiescent { .. } | FencedChildRecycle::Abandoned(_)),
             Some(turn_id),
         ) => {
-            use crate::runtime::root_loss::{RecoveryFence, child_fence};
+            use crate::hosted::runtime::root_loss::{RecoveryFence, child_fence};
             match child_fence(session.sessions(), session.locator(), &turn_id.to_string()).await {
                 Ok(Some(RecoveryFence::LeaseLoss)) => {
                     let retained = driver
                         .read(|tree| tree.retained_wait_receipts(agent_id))
                         .ok()?;
-                    match crate::driver::reopen::wait_evidence(
+                    match crate::hosted::driver::reopen::wait_evidence(
                         session.sessions(),
                         session.locator(),
                         retained,
@@ -1026,7 +1043,7 @@ async fn reopen_fenced_child(
     #[cfg(test)]
     let release = recycle_tests::released(driver, release);
     let projected =
-        crate::agent::ledger::project_feed(&runtime, agent_id, &sessions, session_id).await;
+        crate::hosted::agent::ledger::project_feed(&runtime, agent_id, &sessions, session_id).await;
     if let Err(error) = release
         && matches!(
             recycled,
@@ -1051,7 +1068,7 @@ async fn bound_fence_terminal(
     session: plakous::model::SessionId,
     agent_id: &str,
     result: &TurnResult,
-) -> Option<crate::agent_tree::ChildTerminal> {
+) -> Option<crate::hosted::agent_tree::ChildTerminal> {
     use plakous::sessions::feed::{FeedCursor, FeedPage, FeedPageRequest, FeedSeq};
     let Some(seq) = result.feed_seq() else {
         return read_accepted_terminal(
@@ -1087,9 +1104,9 @@ async fn bound_fence_terminal(
 async fn finalize_recycled_submission(
     driver: &TreeDriver,
     agent_id: &str,
-    terminal: crate::agent_tree::ChildTerminal,
+    terminal: crate::hosted::agent_tree::ChildTerminal,
     result: &TurnResult,
-    observer: Option<&Arc<dyn crate::agent_tree::TopologyObserver>>,
+    observer: Option<&Arc<dyn crate::hosted::agent_tree::TopologyObserver>>,
 ) {
     let attempt = terminal.attempt_id.clone();
     let completed = mutate_child(driver, agent_id, {
@@ -1098,7 +1115,8 @@ async fn finalize_recycled_submission(
             if !tree.has_recyclable_submission(&id, &terminal) {
                 return false;
             }
-            let waits = crate::agent::wait_evidence_in(&result, tree.retained_wait_receipts(&id));
+            let waits =
+                crate::hosted::agent::wait_evidence_in(&result, tree.retained_wait_receipts(&id));
             let completed = tree
                 .settle_wait_receipts(&id, &waits)
                 .and_then(|_| tree.record_recycled_submission(&id, &terminal))
@@ -1122,7 +1140,8 @@ async fn finalize_recycled_submission(
         mutate_child(driver, agent_id, move |tree| {
             if let Ok(node) = tree.node(&id)
                 && node.attempt_id.as_ref() == Some(&attempt)
-                && let Some(detach) = crate::agent_tree::NodeDetach::from_node_status(node.status)
+                && let Some(detach) =
+                    crate::hosted::agent_tree::NodeDetach::from_node_status(node.status)
             {
                 tree.try_emit_tree_node_detached(observer.as_ref(), &id, detach);
             }
@@ -1145,7 +1164,7 @@ async fn finalize_failed_child_result(
     agent_id: &str,
     feed: Option<&ChildFeedSource>,
     result: &TurnResult,
-    observer: Option<&Arc<dyn crate::agent_tree::TopologyObserver>>,
+    observer: Option<&Arc<dyn crate::hosted::agent_tree::TopologyObserver>>,
 ) -> bool {
     if !matches!(result.outcome(), TurnResultOutcome::Failed(_)) {
         return false;
@@ -1193,11 +1212,9 @@ async fn finalize_failed_child_result(
             if !identity.still_owns(tree, agent_id) {
                 return;
             }
-            if let Some(detach) = tree
-                .node(agent_id)
-                .ok()
-                .and_then(|node| crate::agent_tree::NodeDetach::from_node_status(node.status))
-            {
+            if let Some(detach) = tree.node(agent_id).ok().and_then(|node| {
+                crate::hosted::agent_tree::NodeDetach::from_node_status(node.status)
+            }) {
                 tree.try_emit_tree_node_detached(observer, agent_id, detach);
             }
         }
@@ -1209,7 +1226,7 @@ async fn finalize_failed_child_result(
 /// How a failed child terminal settles the child's await receipts before
 /// any followup can open the next attempt (spec 03 section 4.4).
 #[derive(Clone, Copy)]
-pub(in crate::agent) enum FailedTurnWaits<'a> {
+pub(in crate::hosted::agent) enum FailedTurnWaits<'a> {
     /// It did not: each receipt settles by whether this terminal's committed
     /// history holds its call.
     Settle(&'a TurnResult),
@@ -1217,14 +1234,14 @@ pub(in crate::agent) enum FailedTurnWaits<'a> {
     Keep,
 }
 
-pub(in crate::agent) async fn finalize_child_failure(
+pub(in crate::hosted::agent) async fn finalize_child_failure(
     driver: &TreeDriver,
     identity: &ChildTurnIdentity,
     agent_id: &str,
-    disposition: crate::agent_tree::turn_outcome::FailedTurnDisposition,
+    disposition: crate::hosted::agent_tree::turn_outcome::FailedTurnDisposition,
     mut message: String,
     waits: FailedTurnWaits<'_>,
-    observer: Option<&Arc<dyn crate::agent_tree::TopologyObserver>>,
+    observer: Option<&Arc<dyn crate::hosted::agent_tree::TopologyObserver>>,
 ) {
     if !driver
         .read(|tree| identity.still_owns(tree, agent_id))
@@ -1258,7 +1275,7 @@ pub(in crate::agent) async fn finalize_child_failure(
                     return;
                 }
                 let evidence = match &waits {
-                    Some(terminal) => crate::agent::wait_evidence_in(
+                    Some(terminal) => crate::hosted::agent::wait_evidence_in(
                         terminal,
                         tree.retained_wait_receipts(agent_id),
                     ),
@@ -1274,7 +1291,7 @@ pub(in crate::agent) async fn finalize_child_failure(
         })
         .await
         .map_or_else(
-            |_| driver.hold_effects(crate::agent_tree::Effects::default()),
+            |_| driver.hold_effects(crate::hosted::agent_tree::Effects::default()),
             |((), effects)| effects,
         );
     settle_or_fault(driver, pending, agent_id).await;
@@ -1286,11 +1303,9 @@ pub(in crate::agent) async fn finalize_child_failure(
             if !identity.still_owns(tree, agent_id) {
                 return;
             }
-            if let Some(detach) = tree
-                .node(agent_id)
-                .ok()
-                .and_then(|node| crate::agent_tree::NodeDetach::from_node_status(node.status))
-            {
+            if let Some(detach) = tree.node(agent_id).ok().and_then(|node| {
+                crate::hosted::agent_tree::NodeDetach::from_node_status(node.status)
+            }) {
                 tree.try_emit_tree_node_detached(observer, agent_id, detach);
             }
         }
@@ -1299,13 +1314,13 @@ pub(in crate::agent) async fn finalize_child_failure(
 }
 
 /// The child session whose feed a turn waiter projects when a turn ends.
-pub(in crate::agent) struct ChildFeedSource {
+pub(in crate::hosted::agent) struct ChildFeedSource {
     pub(super) sessions: Arc<plakous::sessions::AgentSessions>,
     pub(super) session: plakous::model::SessionId,
 }
 
 impl ChildFeedSource {
-    pub(in crate::agent) fn of(attached: &AttachedCodingSession) -> Self {
+    pub(in crate::hosted::agent) fn of(attached: &AttachedCodingSession) -> Self {
         Self {
             sessions: Arc::clone(&attached.sessions),
             session: attached.locator().session_id(),
@@ -1326,17 +1341,22 @@ async fn project_turn_end(
     feed: Option<&ChildFeedSource>,
     agent_id: &str,
     turn: TurnId,
-) -> Option<crate::agent_tree::ChildTerminal> {
+) -> Option<crate::hosted::agent_tree::ChildTerminal> {
     let source = feed?;
     let key = source.session.to_string();
     let cursor = driver.read(|tree| tree.feed_read_cursor(&key)).ok()?;
-    let applied = match crate::agent::read_tree_feed(&source.sessions, source.session, cursor).await
+    let applied = match crate::hosted::agent::read_tree_feed(
+        &source.sessions,
+        source.session,
+        cursor,
+    )
+    .await
     {
         Ok(feed) => {
-            crate::agent::feed_projection::retry_tree_feed(&source.sessions, feed, |feed| {
-                crate::agent::feed_projection::apply_on_driver(
+            crate::hosted::agent::feed_projection::retry_tree_feed(&source.sessions, feed, |feed| {
+                crate::hosted::agent::feed_projection::apply_on_driver(
                     driver,
-                    crate::agent::feed_projection::through_terminal(feed, turn),
+                    crate::hosted::agent::feed_projection::through_terminal(feed, turn),
                     agent_id,
                 )
             })
@@ -1395,12 +1415,12 @@ async fn project_turn_end(
 
 /// Reads only the latest accepted command of this attempt for a late Finalize.
 /// The returned terminal belongs to the caller; it is never cached in the tree.
-pub(in crate::agent) async fn read_finalize_terminal(
+pub(in crate::hosted::agent) async fn read_finalize_terminal(
     driver: &TreeDriver,
     sessions: &plakous::sessions::AgentSessions,
     session_id: plakous::model::SessionId,
     agent_id: &str,
-) -> Result<crate::agent_tree::ChildTerminal, String> {
+) -> Result<crate::hosted::agent_tree::ChildTerminal, String> {
     read_accepted_terminal(driver, sessions, session_id, agent_id, None).await
 }
 
@@ -1410,7 +1430,7 @@ async fn read_accepted_terminal(
     session_id: plakous::model::SessionId,
     agent_id: &str,
     bound_turn: Option<&str>,
-) -> Result<crate::agent_tree::ChildTerminal, String> {
+) -> Result<crate::hosted::agent_tree::ChildTerminal, String> {
     let (attempt_id, turn, accepted_seq) = driver
         .read(|tree| {
             let attempt = tree.attempt(agent_id)?;
@@ -1433,7 +1453,7 @@ async fn read_accepted_terminal(
         })
         .map_err(|error| error.message)?
         .ok_or_else(|| "child finalization has no accepted command evidence".to_owned())?;
-    let feed = crate::agent::read_tree_feed(sessions, session_id, accepted_seq).await?;
+    let feed = crate::hosted::agent::read_tree_feed(sessions, session_id, accepted_seq).await?;
     driver
         .read(|tree| {
             feed.records
@@ -1448,7 +1468,7 @@ async fn read_accepted_terminal(
 /// Whether a child turn ended by cancellation. The runtime reports a joined
 /// cancel as `Ok(TurnResult)` with a `Cancelled` outcome — a normal terminal,
 /// not an error. Failure to publish terminal authority requires recovery.
-pub(in crate::agent) fn child_turn_was_cancelled(
+pub(in crate::hosted::agent) fn child_turn_was_cancelled(
     terminal: &Result<Arc<TurnResult>, plakous::agent::AgentError>,
 ) -> bool {
     match terminal {
@@ -1463,7 +1483,7 @@ pub async fn finalize_topology_child_turn(
     agent_id: &str,
     cancelled: bool,
     terminal_ok: bool,
-    observer: Option<&Arc<dyn crate::agent_tree::TopologyObserver>>,
+    observer: Option<&Arc<dyn crate::hosted::agent_tree::TopologyObserver>>,
 ) {
     finalize_child_turn(
         driver,
@@ -1481,10 +1501,10 @@ pub(super) async fn finalize_child_turn(
     driver: &TreeDriver,
     agent_id: &str,
     identity: Option<&ChildTurnIdentity>,
-    terminal: Option<crate::agent_tree::ChildTerminal>,
+    terminal: Option<crate::hosted::agent_tree::ChildTerminal>,
     cancelled: bool,
     terminal_ok: bool,
-    observer: Option<&Arc<dyn crate::agent_tree::TopologyObserver>>,
+    observer: Option<&Arc<dyn crate::hosted::agent_tree::TopologyObserver>>,
 ) {
     // the seal's snapshot is a VCS subprocess and MUST NOT run
     // under the tree mutex. Phase one marks the node `Sealing` and queues the
@@ -1506,7 +1526,7 @@ pub(super) async fn finalize_child_turn(
                 }
                 if cancelled
                     && tree.node(agent_id).is_ok_and(|node| {
-                        node.status != crate::agent_tree_protocol::NodeStatus::Closed
+                        node.status != crate::hosted::agent_tree_protocol::NodeStatus::Closed
                     })
                 {
                     tree.release_turn_owner(agent_id);
@@ -1516,7 +1536,7 @@ pub(super) async fn finalize_child_turn(
                 if !terminal_ok && !cancelled {
                     let recorded = tree.record_host_turn_failure(
                         agent_id,
-                        crate::agent_tree::turn_outcome::FailedTurnDisposition::RecoveryRequired,
+                        crate::hosted::agent_tree::turn_outcome::FailedTurnDisposition::RecoveryRequired,
                         "child session materialization did not complete".to_owned(),
                         Vec::new(),
                     );
@@ -1538,7 +1558,7 @@ pub(super) async fn finalize_child_turn(
                         .record_child_finalization(
                             agent_id,
                             &turn,
-                            crate::agent_tree::ChildFinalizationDecision::Finalize,
+                            crate::hosted::agent_tree::ChildFinalizationDecision::Finalize,
                             true,
                             terminal.clone(),
                         )
@@ -1571,7 +1591,7 @@ pub(super) async fn finalize_child_turn(
                     }
                     if cancelled
                         && tree.node(agent_id).is_ok_and(|node| {
-                            node.status == crate::agent_tree_protocol::NodeStatus::Closed
+                            node.status == crate::hosted::agent_tree_protocol::NodeStatus::Closed
                         })
                     {
                         tree.begin_seal(agent_id);
@@ -1582,7 +1602,7 @@ pub(super) async fn finalize_child_turn(
         })
         .await
         .map_or_else(
-            |_| driver.hold_effects(crate::agent_tree::Effects::default()),
+            |_| driver.hold_effects(crate::hosted::agent_tree::Effects::default()),
             |((), effects)| effects,
         );
     settle_or_fault(driver, pending, agent_id).await;
@@ -1606,11 +1626,13 @@ pub(super) async fn finalize_child_turn(
             let status = tree
                 .node(agent_id)
                 .ok()
-                .and_then(|node| crate::agent_tree::NodeDetach::from_node_status(node.status))
+                .and_then(|node| {
+                    crate::hosted::agent_tree::NodeDetach::from_node_status(node.status)
+                })
                 .unwrap_or(if terminal_ok {
-                    crate::agent_tree::NodeDetach::Completed
+                    crate::hosted::agent_tree::NodeDetach::Completed
                 } else {
-                    crate::agent_tree::NodeDetach::Failed
+                    crate::hosted::agent_tree::NodeDetach::Failed
                 });
             tree.try_emit_tree_node_detached(observer, agent_id, status);
         }
@@ -1620,13 +1642,13 @@ pub(super) async fn finalize_child_turn(
 
 pub(super) async fn start_submit_harness_turn(
     driver: &TreeDriver,
-    live: &Arc<tokio::sync::Mutex<crate::topology_runtime::LiveChildTable>>,
+    live: &Arc<tokio::sync::Mutex<crate::hosted::topology_runtime::LiveChildTable>>,
     agent_id: &str,
     identity: &ChildTurnIdentity,
     nudge: SubmitNudgeBudget,
 ) -> Result<TurnResultHandle, InstructionStartError> {
     #[cfg(test)]
-    crate::agent::park::hooks::before_submit_nudge(agent_id).await;
+    crate::hosted::agent::park::hooks::before_submit_nudge(agent_id).await;
     instruction::placement_admission(driver, live, agent_id, identity).await?;
     let (prompt, command_id) = driver
         .read(|tree| {
@@ -1658,7 +1680,7 @@ pub(super) async fn start_submit_harness_turn(
                 tree.record_child_finalization(
                     agent_id,
                     &identity.turn.to_string(),
-                    crate::agent_tree::ChildFinalizationDecision::Nudge,
+                    crate::hosted::agent_tree::ChildFinalizationDecision::Nudge,
                     false,
                     None,
                 )

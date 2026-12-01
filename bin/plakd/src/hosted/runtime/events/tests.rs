@@ -1,20 +1,20 @@
 #![allow(clippy::unwrap_used, reason = "unit tests")]
 
-use crate::session_store::SessionRecordStore;
-use crate::sessions::{NoticeScope, live_tool_subject};
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::session_store::SessionRecordStore;
+use crate::hosted::sessions::{NoticeScope, live_tool_subject};
+use crate::hosted::surface_protocol::ContentEvent;
 
-use crate::runtime::test_kit::TestExtension;
-type HostEvent = crate::surface_protocol::HostEvent<TestExtension>;
-type Sender = crate::runtime::Sender<TestExtension>;
+use crate::hosted::runtime::test_kit::TestExtension;
+type HostEvent = crate::hosted::surface_protocol::HostEvent<TestExtension>;
+type Sender = crate::hosted::runtime::Sender<TestExtension>;
 
-use crate::runtime::events::{apply_event, commit_product_row_intents};
-use crate::runtime::test_support::host_event_sink;
-use crate::runtime::usage::record_operation_prepared_input;
-use crate::runtime::{ToolSubjectStash, TreeSnapshotPush, TurnProjection, test_kit};
-use crate::session_home::SessionHome;
-use crate::sessions;
-use crate::sessions::{SessionRecord, TranscriptRow};
+use crate::hosted::runtime::events::{apply_event, commit_product_row_intents};
+use crate::hosted::runtime::test_support::host_event_sink;
+use crate::hosted::runtime::usage::record_operation_prepared_input;
+use crate::hosted::runtime::{ToolSubjectStash, TreeSnapshotPush, TurnProjection, test_kit};
+use crate::hosted::session_home::SessionHome;
+use crate::hosted::sessions;
+use crate::hosted::sessions::{SessionRecord, TranscriptRow};
 use plakous::agent::AgentEvent;
 use std::time::{Duration, Instant};
 
@@ -22,12 +22,12 @@ use std::time::{Duration, Instant};
 fn retry_notice_names_the_network_phase() {
     use plakous::model::{ModelRetry, ModelRetryCause, ModelRetryLoss, ModelRetryPhase};
     let dir = tempfile::tempdir().unwrap();
-    let roots = crate::agent::ProductStateRoots::with_doubles(
+    let roots = crate::hosted::agent::ProductStateRoots::with_doubles(
         dir.path().to_path_buf(),
         dir.path().join("state"),
     );
     let rows = test_kit::MemoryRows::new();
-    let store = crate::session_store::MemoryStore::new();
+    let store = crate::hosted::session_store::MemoryStore::new();
     let home = SessionHome::new(dir.path().join("sessions"));
     let mut session = SessionRecord::new(dir.path().to_path_buf());
     let uuid = uuid::Uuid::from_u128(1);
@@ -106,12 +106,12 @@ fn apply_kind(
     projection: &mut TurnProjection<TestExtension>,
 ) -> Vec<HostEvent> {
     let dir = tempfile::tempdir().unwrap();
-    let roots = crate::agent::ProductStateRoots::with_doubles(
+    let roots = crate::hosted::agent::ProductStateRoots::with_doubles(
         dir.path().to_path_buf(),
         dir.path().join("state"),
     );
     let rows = test_kit::MemoryRows::new();
-    let store = crate::session_store::MemoryStore::new();
+    let store = crate::hosted::session_store::MemoryStore::new();
     let home = SessionHome::new(dir.path().join("sessions"));
     let mut session = SessionRecord::new(dir.path().to_path_buf());
     let (events, rx) = host_event_sink();
@@ -254,12 +254,12 @@ fn apply_with(
     events: &Sender,
 ) {
     let dir = tempfile::tempdir().unwrap();
-    let roots = crate::agent::ProductStateRoots::with_doubles(
+    let roots = crate::hosted::agent::ProductStateRoots::with_doubles(
         dir.path().to_path_buf(),
         dir.path().join("state"),
     );
     let rows = test_kit::MemoryRows::new();
-    let store = crate::session_store::MemoryStore::new();
+    let store = crate::hosted::session_store::MemoryStore::new();
     let home = SessionHome::new(dir.path().join("sessions"));
     let mut session = SessionRecord::new(dir.path().to_path_buf());
     apply_event(
@@ -378,10 +378,10 @@ fn completed_adopt_event(operation: uuid::Uuid) -> AgentEvent {
 
 #[tokio::test]
 async fn conflict_notices_use_operation_ids_with_reused_absent_and_empty_display_ids() {
-    use crate::agent_tree_protocol::{AdoptCandidateRequest, TopologyErrorCode};
-    use crate::occupancy_vcs::{AdoptFailure, ConflictPath};
+    use crate::hosted::agent_tree_protocol::{AdoptCandidateRequest, TopologyErrorCode};
+    use crate::hosted::occupancy_vcs::{AdoptFailure, ConflictPath};
     let dir = tempfile::tempdir().unwrap();
-    let roots = crate::agent::ProductStateRoots::with_doubles(
+    let roots = crate::hosted::agent::ProductStateRoots::with_doubles(
         dir.path().to_owned(),
         dir.path().join("state"),
     );
@@ -390,8 +390,8 @@ async fn conflict_notices_use_operation_ids_with_reused_absent_and_empty_display
     let mut session = SessionRecord::new(dir.path().to_owned());
     let tree_id = session.id.clone();
     let (tree, vcs, candidate) =
-        crate::runtime::test_support::finished_fork_tree(dir.path(), &tree_id);
-    let runtime = crate::topology_runtime::insert_root(tree_id.clone(), tree, None)
+        crate::hosted::runtime::test_support::finished_fork_tree(dir.path(), &tree_id);
+    let runtime = crate::hosted::topology_runtime::insert_root(tree_id.clone(), tree, None)
         .await
         .unwrap();
     let (events, received) = host_event_sink();
@@ -419,13 +419,13 @@ async fn conflict_notices_use_operation_ids_with_reused_absent_and_empty_display
             }],
             candidate: None,
         }));
-        let _outcome = crate::agent_tree_tools::invoke_granted_topology_tool_on(
+        let _outcome = crate::hosted::agent_tree_tools::invoke_granted_topology_tool_on(
             runtime.driver().clone(),
             "root".into(),
             "adopt_candidate",
             &request,
             operation.to_string(),
-            crate::agent_tree_tools::TopologyHostPorts::default(),
+            crate::hosted::agent_tree_tools::TopologyHostPorts::default(),
         )
         .await
         .unwrap();
@@ -480,7 +480,7 @@ async fn conflict_notices_use_operation_ids_with_reused_absent_and_empty_display
     }
     assert_eq!(received.try_iter().filter(|event| matches!(event,
         HostEvent::Row(TranscriptRow::Milestone(row)) if row.event == plakous_host_protocol::views::transcript::MilestoneEvent::AdoptConflict)).count(), 4);
-    crate::topology_runtime::force_release(&tree_id).await;
+    crate::hosted::topology_runtime::force_release(&tree_id).await;
 }
 
 #[test]
@@ -504,7 +504,7 @@ fn live_and_restored_subjects_match_at_the_byte_bound() {
             cell_id: None,
             name: "read_file".into(),
             exposed_name: None,
-            kind: crate::activity::tool_activity_kind("read_file"),
+            kind: crate::hosted::activity::tool_activity_kind("read_file"),
             state: "done".into(),
             subject: Some(subject.clone()),
             detail: None,
@@ -553,7 +553,7 @@ fn the_prepared_input_peak_records_a_terminal_response_usage() {
 /// The exact host activity classification table.
 #[test]
 fn activity_kind_mapping_table_is_host_authoritative() {
-    use crate::activity::tool_activity_kind;
+    use crate::hosted::activity::tool_activity_kind;
     use plakous_host_protocol::views::presentation::ActivityKind;
 
     for marker in ["exec", "exec_js", "exec_py"] {
@@ -604,7 +604,7 @@ fn activity_kind_mapping_table_is_host_authoritative() {
     }
     assert_eq!(tool_activity_kind("compact"), ActivityKind::Compact);
     // Process rows normalize onto one label, host-side.
-    let row = crate::activity::normalize_process_start(
+    let row = crate::hosted::activity::normalize_process_start(
         plakous_host_protocol::views::presentation::ActivityItem {
             parent_call_id: None,
             cell_id: None,
@@ -626,12 +626,12 @@ fn activity_kind_mapping_table_is_host_authoritative() {
 
 #[test]
 fn notice_intents_commit_by_scope_and_session_not_by_observation() {
-    use crate::sessions::NoticeScope;
+    use crate::hosted::sessions::NoticeScope;
     let root = tempfile::tempdir().unwrap();
     let mut session = SessionRecord::new(root.path().to_path_buf());
-    let store = crate::session_store::MemoryStore::new();
+    let store = crate::hosted::session_store::MemoryStore::new();
     store.save(&mut session).unwrap();
-    let (tx, _rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (tx, _rx) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(tx);
     let scopes = [
         NoticeScope::Retry,
@@ -717,9 +717,9 @@ fn storage_notice_operator_path_never_reaches_session_log_or_exportable_transcri
     let root = tempfile::tempdir().unwrap();
     let home = SessionHome::new(root.path().join("sessions"));
     let mut session = SessionRecord::new(root.path().to_path_buf());
-    let store = crate::session_store::MemoryStore::new();
+    let store = crate::hosted::session_store::MemoryStore::new();
     store.save(&mut session).unwrap();
-    let log = crate::session_log::SessionLog::open(&home, &session.id).unwrap();
+    let log = crate::hosted::session_log::SessionLog::open(&home, &session.id).unwrap();
     let (events, receiver) = host_event_sink();
     let private_path = "/private/operator-home/storage-notice-only";
     events.notice(TranscriptRow::info(NoticeScope::Settings,
@@ -733,7 +733,7 @@ fn storage_notice_operator_path_never_reaches_session_log_or_exportable_transcri
     assert!(
         !format!(
             "{:?}",
-            crate::session_log::read_tail(&home, &session.id, 10).unwrap()
+            crate::hosted::session_log::read_tail(&home, &session.id, 10).unwrap()
         )
         .contains(private_path)
     );
@@ -749,12 +749,12 @@ fn storage_notice_operator_path_never_reaches_session_log_or_exportable_transcri
 fn live_grok_child_calls_do_not_read_as_process_calls() {
     use plakous::model::{Digest, DigestDomain};
     let dir = tempfile::tempdir().unwrap();
-    let roots = crate::agent::ProductStateRoots::with_doubles(
+    let roots = crate::hosted::agent::ProductStateRoots::with_doubles(
         dir.path().to_path_buf(),
         dir.path().join("state"),
     );
     let rows = test_kit::MemoryRows::new();
-    let store = crate::session_store::MemoryStore::new();
+    let store = crate::hosted::session_store::MemoryStore::new();
     let home = SessionHome::new(dir.path().join("sessions"));
     let mut session = SessionRecord::new(dir.path().to_path_buf());
     let locator: plakous::sessions::SessionLocator = "00000000-0000-0000-0000-000000000001/00000000-0000-0000-0000-000000000002/00000000-0000-0000-0000-000000000003".parse().unwrap();
@@ -873,12 +873,12 @@ fn live_grok_child_calls_do_not_read_as_process_calls() {
 fn live_bare_pi_wait_that_ran_the_await_reads_as_the_await() {
     use plakous::model::{Digest, DigestDomain};
     let dir = tempfile::tempdir().unwrap();
-    let roots = crate::agent::ProductStateRoots::with_doubles(
+    let roots = crate::hosted::agent::ProductStateRoots::with_doubles(
         dir.path().to_path_buf(),
         dir.path().join("state"),
     );
     let rows = test_kit::MemoryRows::new();
-    let store = crate::session_store::MemoryStore::new();
+    let store = crate::hosted::session_store::MemoryStore::new();
     let home = SessionHome::new(dir.path().join("sessions"));
     let mut session = SessionRecord::new(dir.path().to_path_buf());
     let locator: plakous::sessions::SessionLocator = "00000000-0000-0000-0000-000000000001/00000000-0000-0000-0000-000000000002/00000000-0000-0000-0000-000000000003".parse().unwrap();
@@ -980,7 +980,10 @@ fn live_bare_pi_wait_that_ran_the_await_reads_as_the_await() {
         .tool_activity(&uuid::Uuid::from_u128(31).to_string())
         .unwrap();
     assert_eq!(row.name, "wait_agent", "{row:?}");
-    assert_eq!(row.kind, crate::activity::tool_activity_kind("wait_agent"));
+    assert_eq!(
+        row.kind,
+        crate::hosted::activity::tool_activity_kind("wait_agent")
+    );
     assert_eq!(row.subject.as_deref(), Some("c1"), "{row:?}");
     let wait = row.wait.clone().unwrap();
     assert_eq!(wait.woke_by.as_deref(), Some("mail from c1"), "{row:?}");

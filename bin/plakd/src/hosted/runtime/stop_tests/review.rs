@@ -1,8 +1,10 @@
 //! Adversarial recorded-stop retries: admission, ownership and failed settlement.
 
 use super::*;
-use crate::agent::ProductStateRoots;
-use crate::sessions::projector::{Delivery, SessionViews, Submission, SubmissionKind, ViewWrites};
+use crate::hosted::agent::ProductStateRoots;
+use crate::hosted::sessions::projector::{
+    Delivery, SessionViews, Submission, SubmissionKind, ViewWrites,
+};
 use plakous::runner::{ConfiguredRunner, RunnerRegistry, WorkspaceCatalog};
 use plakous::sessions::{LeaseOnlyHead, SessionOperationId};
 
@@ -41,7 +43,7 @@ impl Recorded {
         }
     }
 
-    fn stop(&self) -> crate::error::CliResult<()> {
+    fn stop(&self) -> crate::hosted::error::CliResult<()> {
         let mut record = self.lost.store.load(&self.lost.id).unwrap();
         super::super::stop_dormant_session(&self.roots, self.lost.store.as_ref(), &mut record)
             .block()
@@ -192,13 +194,13 @@ struct CutAfterRootStop {
     cut: std::sync::atomic::AtomicBool,
 }
 
-impl crate::runtime::fault_store::StoreFaults for CutAfterRootStop {
+impl crate::hosted::runtime::fault_store::StoreFaults for CutAfterRootStop {
     fn before(
         &self,
-        call: crate::runtime::fault_store::StoreCall,
-        _: Option<&crate::sessions::SessionRecord>,
+        call: crate::hosted::runtime::fault_store::StoreCall,
+        _: Option<&crate::hosted::sessions::SessionRecord>,
     ) -> Result<(), String> {
-        use crate::runtime::fault_store::StoreCall;
+        use crate::hosted::runtime::fault_store::StoreCall;
         use std::sync::atomic::Ordering::SeqCst;
         if call == StoreCall::WriteRootLoss && !self.cut.load(SeqCst) {
             self.written.store(true, SeqCst);
@@ -215,10 +217,10 @@ impl crate::runtime::fault_store::StoreFaults for CutAfterRootStop {
 
 #[test]
 fn a_recorded_stop_cut_repairs_descendants_without_taking_the_head() {
-    use crate::agent_tree::{
+    use crate::hosted::agent_tree::{
         AgentCommand, AgentCommandKind, ProductAgentTree, acquire_custody, release_custody_hold,
     };
-    use crate::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
     let case = Recorded::unrecorded();
     let mut record = case.lost.store.load(&case.lost.id).unwrap();
     let trees = case.roots.tree_store().unwrap();
@@ -252,7 +254,7 @@ fn a_recorded_stop_cut_repairs_descendants_without_taking_the_head() {
     let revision = trees.save_in_custody(&tree).unwrap();
     tree.acknowledge_revision(revision);
     release_custody_hold(trees.custody_port(), custody).unwrap();
-    let cut = crate::runtime::fault_store::FaultStore::new(
+    let cut = crate::hosted::runtime::fault_store::FaultStore::new(
         case.lost.store.clone(),
         CutAfterRootStop {
             written: std::sync::atomic::AtomicBool::new(false),
@@ -301,7 +303,9 @@ fn a_failed_settlement_fences_a_skipping_pass_before_releasing_its_head() {
     let mut releasing = Box::pin(super::super::dormant_stop::release_after_settlement(
         &case.roots,
         head,
-        Err(crate::error::CliFailure::new("injected failed settlement")),
+        Err(crate::hosted::error::CliFailure::new(
+            "injected failed settlement",
+        )),
     ));
     probe.runtime.block_on(std::future::poll_fn(|cx| {
         assert!(

@@ -1,17 +1,17 @@
 #![allow(clippy::unwrap_used, reason = "unit tests")]
 
-use crate::runtime::test_kit::TestExtension;
+use crate::hosted::runtime::test_kit::TestExtension;
 use plakous_host_protocol::status::HostPause;
-type HostEvent = crate::surface_protocol::HostEvent<TestExtension>;
-type Sender = crate::runtime::Sender<TestExtension>;
-type UserAction = crate::surface_protocol::UserAction<TestExtension>;
-use crate::runtime::test_kit::ProbeIntent;
+type HostEvent = crate::hosted::surface_protocol::HostEvent<TestExtension>;
+type Sender = crate::hosted::runtime::Sender<TestExtension>;
+type UserAction = crate::hosted::surface_protocol::UserAction<TestExtension>;
+use crate::hosted::runtime::test_kit::ProbeIntent;
 
 use super::*;
-use crate::runtime::*;
+use crate::hosted::runtime::*;
 
-use crate::runtime::test_kit::MemoryRows;
-use crate::sessions::{
+use crate::hosted::runtime::test_kit::MemoryRows;
+use crate::hosted::sessions::{
     QueueDrainState as SessionQueueDrainState, QueueItem as SessionQueueItem, SessionRecord,
 };
 use std::path::PathBuf;
@@ -104,7 +104,7 @@ fn idle_immediate_prompt_emits_user_message_without_one_item_queue_chip() {
         "enqueue stamps the operator's submit time"
     );
     session.record_prompt(item.text.clone());
-    let (tx, rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (tx, rx) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(tx);
     let (text, queued, echoed) = admit_idle_immediate_prompt(
         &events,
@@ -138,7 +138,7 @@ fn idle_prompt_with_existing_queue_projects_remaining_chip() {
     let _first = queue::enqueue(&mut session.pending_queue, "older").unwrap();
     let item = queue::enqueue(&mut session.pending_queue, "newer").unwrap();
     session.record_prompt(item.text.clone());
-    let (tx, rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (tx, rx) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(tx);
     let _ = admit_idle_immediate_prompt(
         &events,
@@ -187,7 +187,7 @@ fn prompt_history_is_current_session_adjacent_deduped_and_newest_500() {
     for index in 0..501 {
         session.record_prompt(format!("prompt-{index}"));
     }
-    let (tx, rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (tx, rx) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(tx);
     emit_prompt_history(&events, &session);
     let snapshot = rx.try_iter().find_map(|event| match event {
@@ -214,14 +214,14 @@ fn exact_resume_snapshot_uses_only_durable_session_prompt_history() {
     session.record_prompt("durable prompt".into());
     let id = session.id.clone();
     {
-        use crate::session_store::SessionRecordStore as _;
+        use crate::hosted::session_store::SessionRecordStore as _;
         paths.records().save(&mut session).unwrap();
     }
     let resumed = {
-        use crate::session_store::SessionRecordStore as _;
+        use crate::hosted::session_store::SessionRecordStore as _;
         paths.records().load(&id).unwrap()
     };
-    let (tx, rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (tx, rx) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(tx);
     emit_prompt_history(&events, &resumed);
     assert!(rx.try_iter().any(|event| matches!(
@@ -294,7 +294,7 @@ fn a_paused_queue_is_named_in_the_status_row_and_in_an_attach_note() {
     session.pending_queue.push(SessionQueueItem::new("later"));
     assert_eq!(queue_pause(&session), HostPause { queue: true });
 
-    let (tx, rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (tx, rx) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(tx);
     emit_queue_pause_note(&events, &session);
     assert!(

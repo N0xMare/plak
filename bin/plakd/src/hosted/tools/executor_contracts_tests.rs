@@ -3,7 +3,7 @@
 //! removing predecessors. External MCP server schemas are not release-owned.
 
 use super::*;
-use crate::agent::rendered_prompts::suite;
+use crate::hosted::agent::rendered_prompts::suite;
 use plakous::model::{Digest, DigestDomain, ToolInputContract};
 use plakous::tools::web::*;
 use plakous::tools::{OperationContext, ToolExecutorBindingIdentity};
@@ -99,7 +99,7 @@ fn current() -> TestResult<Contracts> {
         let extensions = suite::extras_for(&route, &tools);
         // Use one explicit plan authority: production varies it per session,
         // but not the release's update-plan executor revision or input language.
-        let registry = crate::agent::build::coding_tool_registry_with_extensions(
+        let registry = crate::hosted::agent::build::coding_tool_registry_with_extensions(
             "executor-contract",
             route.composition,
             true,
@@ -248,7 +248,8 @@ fn schema_digest(schema: &Value) -> TestResult<String> {
 #[test]
 fn release_executor_accepted_inputs_match_the_reviewed_contracts() -> TestResult {
     let current = current()?;
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tools/executor-contracts.json");
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/hosted/tools/executor-contracts.json");
     if std::env::var("PLAK_UPDATE_EXECUTOR_CONTRACTS").is_ok_and(|value| value == "1") {
         let mut updated = if path.exists() {
             serde_json::from_slice::<Contracts>(&std::fs::read(&path)?)?

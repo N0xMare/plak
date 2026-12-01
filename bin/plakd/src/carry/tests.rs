@@ -2,8 +2,8 @@ use super::document::{ImportError, sample_document};
 use super::export::ExportRefusal;
 use super::*;
 use crate::home::paths::PlakPaths;
+use crate::hosted::sessions::{MAX_TRANSCRIPT_LINES, ThinkingRow, ToolItem, TranscriptRow};
 use crate::store::sessions::{QueueDrainState, SessionRecord};
-use plakous_hosted::sessions::{MAX_TRANSCRIPT_LINES, ThinkingRow, ToolItem, TranscriptRow};
 use std::fs;
 
 mod bootstrap;
@@ -17,7 +17,7 @@ fn import_refuses_an_unknown_account_before_opening_the_store() {
     document.workspace_root = root.path().to_owned();
     document.binding.account = Some("unknown".into());
     document.binding.target_selection = crate::product_config::ProductTargetSelection::Platform {
-        provider: plakous_hosted::binding::PlatformProvider::OpenAi,
+        provider: crate::hosted::binding::PlatformProvider::OpenAi,
     };
     let path = root.path().join("export.json");
     fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
@@ -27,16 +27,16 @@ fn import_refuses_an_unknown_account_before_opening_the_store() {
     assert_eq!(failure.exit_code(), 2);
     assert!(matches!(
         std::error::Error::source(&failure).unwrap()
-            .downcast_ref::<plakous_hosted::capabilities::AccountAdmissionError>(),
-        Some(plakous_hosted::capabilities::AccountAdmissionError::UnknownAccount { account })
+            .downcast_ref::<crate::hosted::capabilities::AccountAdmissionError>(),
+        Some(crate::hosted::capabilities::AccountAdmissionError::UnknownAccount { account })
             if account == "unknown"
     ));
 }
 
 #[test]
 fn import_and_resume_refuse_account_target_mismatches_before_credentials() {
-    use plakous_hosted::binding::{PlatformProvider, TargetSelection};
-    use plakous_hosted::capabilities::AccountAdmissionError;
+    use crate::hosted::binding::{PlatformProvider, TargetSelection};
+    use crate::hosted::capabilities::AccountAdmissionError;
     let root = tempfile::tempdir().unwrap();
     let paths = PlakPaths::explicit(root.path().join("home")).for_workspace(root.path());
     paths.ensure_layout().unwrap();
@@ -163,12 +163,12 @@ fn an_import_bounds_rows_the_way_live_rows_are_bounded() {
     assert!(subject.len() <= 240 && !subject.contains('\n'), "{subject}");
     assert!(
         tool.detail.as_deref().unwrap().len()
-            <= plakous_hosted::sessions::MAX_TOOL_ACTIVITY_DETAIL_BYTES
+            <= crate::hosted::sessions::MAX_TOOL_ACTIVITY_DETAIL_BYTES
     );
     let TranscriptRow::Thinking(thinking) = &rows[3] else {
         panic!("a thinking row: {:?}", rows[3]);
     };
-    assert!(thinking.text.len() <= plakous_hosted::sessions::MAX_THINKING_ACTIVITY_BYTES);
+    assert!(thinking.text.len() <= crate::hosted::sessions::MAX_THINKING_ACTIVITY_BYTES);
 }
 
 /// A document whose transcript holds more rows than any session can is

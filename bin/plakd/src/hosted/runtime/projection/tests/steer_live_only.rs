@@ -1,7 +1,7 @@
 //! Accepted steering stays in chrome until committed history proves application.
 
 use super::*;
-use crate::runtime::recover_tests::{script, scripted_host_with};
+use crate::hosted::runtime::recover_tests::{script, scripted_host_with};
 
 const STEER: &str = "steer toward the fixture answer";
 
@@ -18,7 +18,8 @@ fn an_accepted_steer_commits_no_revision_and_rebuilds_only_after_application() {
     let store = Arc::new(MemoryStore::new());
     config.store = store.clone();
     let id = config.session.id.clone();
-    let (actions, events, worker) = crate::runtime::startup::spawn_host_worker(config).unwrap();
+    let (actions, events, worker) =
+        crate::hosted::runtime::startup::spawn_host_worker(config).unwrap();
     send_attached_action(
         &actions,
         UserAction::Prompt("start the turn".to_owned().into()),

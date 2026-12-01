@@ -51,7 +51,7 @@ pub enum SpawnBindError {
     /// Ownership remains with an independent worker; sealing is forbidden.
     RecoveryRequired {
         /// The last observed startup stage.
-        stage: crate::hub::ChildStartupStage,
+        stage: crate::orchestration::hub::ChildStartupStage,
         /// Actionable diagnostic without provider or credential payloads.
         message: String,
     },
@@ -78,7 +78,7 @@ enum SpawnPhase {
     Minting(
         Box<SpawnReservation>,
         MintTicket,
-        Option<Arc<plakous_workspace::occupancy_vcs::stage::VcsStage>>,
+        Option<Arc<crate::workspace::occupancy_vcs::stage::VcsStage>>,
     ),
 }
 
@@ -196,9 +196,11 @@ impl TopologyTool {
                                 .and_then(|receipt| receipt.get("files_changed")?.as_u64())
                                 .and_then(|files| u32::try_from(files).ok())
                             {
-                                crate::call_facts::leave(
+                                crate::orchestration::call_facts::leave(
                                     &operation_id,
-                                    crate::call_facts::TopologyCallFacts::Adopted { files_changed },
+                                    crate::orchestration::call_facts::TopologyCallFacts::Adopted {
+                                        files_changed,
+                                    },
                                 );
                             }
                             return Err(Box::new(ToolOutcome::success_text(prior)));
@@ -249,9 +251,9 @@ impl TopologyTool {
                 let conflict = tree.take_adopt_conflict(request.candidate_id.as_str());
                 match landed {
                     Ok(outcome) => {
-                        crate::call_facts::leave(
+                        crate::orchestration::call_facts::leave(
                             &operation_id,
-                            crate::call_facts::TopologyCallFacts::Adopted {
+                            crate::orchestration::call_facts::TopologyCallFacts::Adopted {
                                 files_changed: outcome.files_changed,
                             },
                         );
@@ -277,9 +279,9 @@ impl TopologyTool {
                         if let Some((paths, candidate)) =
                             conflict.filter(|_| error.code == TopologyErrorCode::MergeConflict)
                         {
-                            crate::call_facts::leave(
+                            crate::orchestration::call_facts::leave(
                                 &operation_id,
-                                crate::call_facts::TopologyCallFacts::AdoptConflict {
+                                crate::orchestration::call_facts::TopologyCallFacts::AdoptConflict {
                                     paths,
                                     candidate,
                                 },
@@ -459,7 +461,7 @@ impl TopologyTool {
                 let port = driver.vcs();
                 let staged = stage.clone();
                 let minted = tokio::spawn(driver.with_stage_ledger(async move {
-                    plakous_workspace::occupancy_vcs::stage::run(staged, ticket.mint(port.as_ref()))
+                    crate::workspace::occupancy_vcs::stage::run(staged, ticket.mint(port.as_ref()))
                         .await
                 }))
                 .await
@@ -932,7 +934,7 @@ impl TopologyTool {
                                 &agent_id,
                                 &locator.session_id().to_string(),
                                 &[],
-                                &crate::tree::TreeFeedReads::default(),
+                                &crate::orchestration::tree::TreeFeedReads::default(),
                             ) {
                                 return BoundSession::ProjectionRefused(TopologyError::from(error));
                             }

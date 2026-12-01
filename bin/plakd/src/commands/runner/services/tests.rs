@@ -163,7 +163,7 @@ async fn stopped_runtime() -> StoppedLine {
 }
 
 async fn stopped_runtime_named(operation: &str) -> StoppedLine {
-    use plakous_hosted::sessions::projector::{
+    use crate::hosted::sessions::projector::{
         RootInterrupt, RootInterruptCause, RootLossIntent, RootStopAnchor,
     };
     use plakous_offline_crash_harness::protocol::CrashBoundary;
@@ -480,7 +480,7 @@ async fn a_resident_held_for_twenty_seconds_keeps_ready_and_effect_admission() {
 
 #[tokio::test]
 async fn a_delayed_stop_revalidates_a_later_accepted_submission_under_the_head() {
-    use plakous_hosted::sessions::projector::{
+    use crate::hosted::sessions::projector::{
         Delivery, SessionViews, Submission, SubmissionKind, ViewWrites,
     };
     let mut harness = StopHarness::new(true).await;

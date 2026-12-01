@@ -6,21 +6,21 @@ fn block_on<F: Future>(future: F) -> F::Output {
         .block_on(future)
         .unwrap()
 }
-use crate::runtime::test_kit::TestExtension;
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::runtime::test_kit::TestExtension;
+use crate::hosted::surface_protocol::ContentEvent;
 use plakous_host_protocol::status::{CancelUnsettled, DiagnosticText, HostPhase, HostStatusDetail};
-type HostEvent = crate::surface_protocol::HostEvent<TestExtension>;
-type Sender = crate::runtime::Sender<TestExtension>;
+type HostEvent = crate::hosted::surface_protocol::HostEvent<TestExtension>;
+type Sender = crate::hosted::runtime::Sender<TestExtension>;
 
 use super::*;
-use crate::runtime::*;
+use crate::hosted::runtime::*;
 
-use crate::runtime::test_support::*;
+use crate::hosted::runtime::test_support::*;
 use plakous::agent::{AgentError, AgentErrorKind};
 use std::time::Duration;
 
-use crate::interrupt::CancelSettlement;
-use crate::sessions::{self, QueueDrainState as SessionQueueDrainState, SessionRecord};
+use crate::hosted::interrupt::CancelSettlement;
+use crate::hosted::sessions::{self, QueueDrainState as SessionQueueDrainState, SessionRecord};
 
 #[test]
 fn refusal_detail_removes_terminal_controls_and_credentials() {
@@ -85,7 +85,7 @@ fn definite_failure_allows_continuation_but_recovery_required_blocks_it() {
         TurnHostOutcome::Failed {
             error: "redacted definite rejection".into(),
             transient: None,
-            exchange: crate::agent::TerminalExchange::Closed,
+            exchange: crate::hosted::agent::TerminalExchange::Closed,
             remedy: None,
         }
     )));
@@ -98,7 +98,7 @@ fn definite_failure_allows_continuation_but_recovery_required_blocks_it() {
     assert!(!host_outcome_blocks_continuation(&Ok(
         TurnHostOutcome::Interrupted {
             assistant: "partial answer".into(),
-            exchange: crate::agent::TerminalExchange::Closed,
+            exchange: crate::hosted::agent::TerminalExchange::Closed,
         }
     )));
     assert!(host_outcome_blocks_continuation(&Err(
@@ -133,7 +133,7 @@ fn operator_facing_model_context_suffix_includes_http_status_and_provider_code()
 
 #[test]
 fn saturated_observation_channel_resnapshots_authoritative_assistant() {
-    let (tx, rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (tx, rx) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(tx);
     let initial = SessionRecord::new(PathBuf::from("/workspace"));
     assert!(events.replace_transcript(logging::project_session_snapshot(&initial)));
@@ -226,7 +226,7 @@ fn untyped_failures_render_raw_whatever_their_words() {
 #[test]
 fn store_capacity_presentation_is_typed_and_branches_on_the_refused_class() {
     let raw = "agent turn failed: checkpoints 14/16";
-    let ordinary = crate::storage_pressure::storage_pressure_message(None, raw);
+    let ordinary = crate::hosted::storage_pressure::storage_pressure_message(None, raw);
     assert!(ordinary.contains("new work is refused"));
     let gc = ordinary.find("reclaim superseded history").unwrap();
     assert!(gc < ordinary.find("remove unneeded sessions").unwrap());
@@ -331,7 +331,7 @@ fn a_settled_cancel_defers_interrupted_behind_an_open_tool_row() {
         call_id: "call-1".into(),
         name: "loopback_effect".into(),
         exposed_name: None,
-        kind: crate::activity::tool_activity_kind("loopback_effect"),
+        kind: crate::hosted::activity::tool_activity_kind("loopback_effect"),
         state: "running".into(),
         subject: None,
         detail: None,
@@ -376,7 +376,7 @@ fn a_settled_cancel_defers_interrupted_behind_an_open_tool_row() {
         call_id: "call-1".into(),
         name: "loopback_effect".into(),
         exposed_name: None,
-        kind: crate::activity::tool_activity_kind("loopback_effect"),
+        kind: crate::hosted::activity::tool_activity_kind("loopback_effect"),
         state: "cancelled".into(),
         subject: None,
         detail: None,
@@ -614,7 +614,7 @@ fn turn_lifecycle_maps_the_canonical_result_outcomes() {
 #[test]
 fn turn_lifecycle_reports_admitted_and_unresolved_without_terminal_evidence() {
     use std::str::FromStr as _;
-    let (tx, rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (tx, rx) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(tx);
     let session = SessionRecord::new(PathBuf::from("lifecycle-workspace"));
     let turn_id = plakous::model::TurnId::from_str("00000000-0000-0000-0000-0000000000c7").unwrap();

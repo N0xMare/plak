@@ -7,18 +7,18 @@ use std::collections::{BTreeSet, VecDeque};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Default)]
-pub(in crate::runtime) struct Progress {
-    pub(in crate::runtime) account: Option<String>,
-    pub(in crate::runtime) waiting_for_login: bool,
+pub(in crate::hosted::runtime) struct Progress {
+    pub(in crate::hosted::runtime) account: Option<String>,
+    pub(in crate::hosted::runtime) waiting_for_login: bool,
     started: BTreeSet<(AttemptId, CallId)>,
-    pub(in crate::runtime) view: ChildProgress,
-    pub(in crate::runtime) terminal: bool,
-    pub(in crate::runtime) base: [u64; 5],
-    pub(in crate::runtime) subjects: VecDeque<(String, Option<String>)>,
+    pub(in crate::hosted::runtime) view: ChildProgress,
+    pub(in crate::hosted::runtime) terminal: bool,
+    pub(in crate::hosted::runtime) base: [u64; 5],
+    pub(in crate::hosted::runtime) subjects: VecDeque<(String, Option<String>)>,
 }
 
 impl Progress {
-    pub(in crate::runtime) fn observe(
+    pub(in crate::hosted::runtime) fn observe(
         &mut self,
         kind: &AgentEventKind,
         call: Option<(AttemptId, CallId)>,
@@ -69,7 +69,7 @@ impl Progress {
                 self.view.activity = Some(
                     plakous_host_protocol::views::presentation::activity_label(
                         name,
-                        crate::activity::tool_activity_kind(name),
+                        crate::hosted::activity::tool_activity_kind(name),
                     )
                     .into(),
                 );
@@ -99,7 +99,7 @@ impl Progress {
         clippy::unused_self,
         reason = "progress rendering stays on the event projection interface even when this notice needs no held state"
     )]
-    pub(in crate::runtime) fn login_notice(&self) -> String {
+    pub(in crate::hosted::runtime) fn login_notice(&self) -> String {
         "waiting for login".to_owned()
     }
 

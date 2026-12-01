@@ -10,12 +10,12 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use super::{HostStep, RootActor};
-use crate::interrupt::InterruptWatch;
-use crate::runtime::fault_store::{FaultStore, StoreCall, StoreFaults};
-use crate::runtime::test_kit::TestExtension;
-use crate::runtime::test_support::fresh_injected_attached_host;
-use crate::runtime::{HostBoundary, HostConfig, HostWorkflow, RuntimeRole};
-use crate::sessions::SessionRecord;
+use crate::hosted::interrupt::InterruptWatch;
+use crate::hosted::runtime::fault_store::{FaultStore, StoreCall, StoreFaults};
+use crate::hosted::runtime::test_kit::TestExtension;
+use crate::hosted::runtime::test_support::fresh_injected_attached_host;
+use crate::hosted::runtime::{HostBoundary, HostConfig, HostWorkflow, RuntimeRole};
+use crate::hosted::sessions::SessionRecord;
 use plakous::sessions::SessionLocator;
 
 /// Holds projector passes while armed. A pass's first store call reads the
@@ -69,7 +69,7 @@ fn idle_behind_its_head(
     config.store = store;
     let arm_at_terminal = Arc::new(AtomicBool::new(false));
     let (arm, faults) = (Arc::clone(&arm_at_terminal), Arc::clone(&passes));
-    crate::runtime::test_kit::scripted_mut(&mut config).observe =
+    crate::hosted::runtime::test_kit::scripted_mut(&mut config).observe =
         Arc::new(move |workflow, boundary| {
             if workflow == HostWorkflow::RootDelivery
                 && boundary == HostBoundary::TerminalReady
@@ -78,18 +78,22 @@ fn idle_behind_its_head(
                 faults.armed.store(true, Ordering::SeqCst);
             }
         });
-    let (actions, receiver) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (events, _observed) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (actions, receiver) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (events, _observed) =
+        crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut host = RootActor::open_blocking(
         config,
         &receiver,
-        crate::runtime::Sender::over(events),
+        crate::hosted::runtime::Sender::over(events),
         None,
     )
     .unwrap();
     let turn = |host: &mut RootActor<'_, TestExtension>, text: &str| {
         actions
-            .send(crate::surface_protocol::UserAction::Prompt(text.into()))
+            .send(crate::hosted::surface_protocol::UserAction::Prompt(
+                text.into(),
+            ))
             .unwrap();
         let HostStep::Prompt {
             text,
@@ -141,7 +145,7 @@ fn a_fork_after_a_terminal_pass_ran_out_forks_the_attached_head() {
         |host, head| {
             let source = host.role.config.session.id.clone();
             host.block(async |host| {
-                Box::pin(crate::runtime::fork::handle_fork(
+                Box::pin(crate::hosted::runtime::fork::handle_fork(
                     InterruptWatch::new(host.role.actions, &host.role.interrupt_state),
                     &mut host.role.config,
                     &mut host.opened,
@@ -167,7 +171,7 @@ fn a_clear_after_a_terminal_pass_ran_out_starts_a_new_session() {
         |host, head| {
             let source = host.role.config.session.id.clone();
             host.block(async |host| {
-                crate::runtime::clear_session_rebuild(
+                crate::hosted::runtime::clear_session_rebuild(
                     &mut host.role.config,
                     &mut host.opened,
                     &mut host.role.stderr_buf,
@@ -210,7 +214,7 @@ fn a_profile_switch_after_a_terminal_pass_ran_out_switches_from_the_attached_hea
                 )
                 .map_err(|error| error.to_string())
             };
-            let injection = crate::runtime::test_kit::scripted_mut(config);
+            let injection = crate::hosted::runtime::test_kit::scripted_mut(config);
             injection.rebind_target = successor().unwrap().target_binding();
             let primary = injection.runtime.clone();
             injection.runtime = Arc::new(move |role| {
@@ -238,12 +242,13 @@ fn a_profile_switch_after_a_terminal_pass_ran_out_switches_from_the_attached_hea
         },
         |host, head| {
             let source = host.role.config.session.id.clone();
-            let mut roster = crate::orchestration::RosterInput::unpinned("offline-loopback-v2");
+            let mut roster =
+                crate::hosted::orchestration::RosterInput::unpinned("offline-loopback-v2");
             roster.root.account = "codex".to_owned();
             roster.root.effort = Some("medium".to_owned());
             let rebound = host
                 .block(async |host| {
-                    crate::runtime::rebind::handle_rebind(
+                    crate::hosted::runtime::rebind::handle_rebind(
                         InterruptWatch::new(host.role.actions, &host.role.interrupt_state),
                         &mut host.role.config,
                         &mut host.opened,
@@ -261,7 +266,7 @@ fn a_profile_switch_after_a_terminal_pass_ran_out_switches_from_the_attached_hea
                     .await
                 })
                 .unwrap();
-            assert_eq!(rebound, crate::runtime::rebind::Rebound::Succeeded);
+            assert_eq!(rebound, crate::hosted::runtime::rebind::Rebound::Succeeded);
             assert_ne!(
                 host.role.config.session.id, source,
                 "the successor is attached"

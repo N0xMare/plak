@@ -2,11 +2,11 @@
 
 use super::lifecycle::{LifecycleError, LifecycleRefusal};
 use super::lookup::{load_exact_product_session, load_metadata_product_session};
+use crate::hosted::error::{CliFailure, CliFailureKind, CliResult};
+use crate::hosted::runtime as product_host;
+use crate::orchestration::store::{SqliteTreeStore, TreeInspection};
 use crate::store::sessions as product_sessions;
 use plakous::sessions::{AgentSessions, AgentSessionsErrorKind, SessionLocator};
-use plakous_hosted::error::{CliFailure, CliFailureKind, CliResult};
-use plakous_hosted::runtime as product_host;
-use plakous_recursive_subagents_store::{SqliteTreeStore, TreeInspection};
 use std::io;
 
 pub fn confirm_session_mutation(
@@ -333,7 +333,7 @@ fn delete_confirmed_session(
     #[cfg(test)]
     crate::store::lifecycle_crash_cut("delete_runtime_deleted");
     if let Some((tree_id, revision)) = &plan.tree {
-        use plakous_recursive_subagents::tree::TreeStore as _;
+        use crate::orchestration::tree::TreeStore as _;
         crate::home::state_artifacts::remember_deleted_tree(paths, tree_id)
             .map_err(CliFailure::new)?;
         // The tree's rows and its custody record go together, under this
@@ -364,7 +364,7 @@ fn publish_abandoned_children(
     paths: &crate::home::paths::PlakPaths,
     plan: &mut DeletionPlan,
 ) -> CliResult<()> {
-    use plakous_hosted::agent_tree::TreeStore as _;
+    use crate::hosted::agent_tree::TreeStore as _;
     if plan.abandon.is_empty() {
         return Ok(());
     }

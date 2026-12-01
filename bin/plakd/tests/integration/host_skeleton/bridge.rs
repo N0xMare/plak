@@ -640,9 +640,9 @@ fn root_baseline_keys(
 
 #[test]
 fn a_stopped_session_has_one_canonical_notice_in_the_fresh_wire_baseline() {
+    use plakd::test_hooks::contracts::hosted::runtime::RootTranscript;
     use plakous_host_protocol::SessionObservation;
     use plakous_host_protocol::views::transcript::Lane;
-    use plakous_hosted::runtime::RootTranscript;
 
     let Some(fixture) = fixture() else { return };
     fixture.write_script(&json!({"version": 1, "steps": [{"output": {"text": ANSWER}}]}));
@@ -774,9 +774,9 @@ fn a_stopped_session_has_one_canonical_notice_in_the_fresh_wire_baseline() {
 
 #[test]
 fn a_child_finishing_after_root_idle_has_one_durable_key_live_and_in_baselines() {
+    use plakd::test_hooks::contracts::hosted::runtime::RootTranscript;
     use plakous_host_protocol::SessionObservation;
     use plakous_host_protocol::views::transcript::{Lane, MilestoneEvent};
-    use plakous_hosted::runtime::RootTranscript;
 
     let Some(fixture) = fixture() else { return };
     crash::client_control::script(&fixture, true);

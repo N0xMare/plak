@@ -2,10 +2,10 @@ use super::*;
 
 #[test]
 fn unknown_accounts_refuse_selection_and_resume_before_credentials() {
-    use plakous_hosted::capabilities::AccountAdmissionError;
+    use crate::hosted::capabilities::AccountAdmissionError;
     for account in ["openai/work/extra", "missing", "", "xai", "OPENAI"] {
         let failure =
-            crate::CliFailure::from(plakous_hosted::capabilities::require(account).unwrap_err());
+            crate::CliFailure::from(crate::hosted::capabilities::require(account).unwrap_err());
         assert_eq!(failure.exit_code(), 2);
         assert!(!failure.is_capability_unavailable());
         assert_eq!(

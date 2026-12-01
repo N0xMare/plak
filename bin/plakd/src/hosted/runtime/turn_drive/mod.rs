@@ -22,29 +22,29 @@ use super::{
     unresolved_turn_lifecycle,
 };
 use super::{HostBoundary, HostWorkflow, RuntimeFactory, TurnObserver, observe_boundary};
-use crate::node::wait_deadline;
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::node::wait_deadline;
+use crate::hosted::surface_protocol::ContentEvent;
 use plakous_host_protocol::status::CancelUnsettled;
 
 pub(super) struct TurnHost<'a, P: plakous_host_protocol::ProtocolExtension> {
     pub(super) job_agent: &'a Agent,
     pub(super) host_wakes: bool,
     pub(super) quit_started_at: &'a mut Option<Instant>,
-    pub(super) quit_job_stops: &'a mut Option<crate::TaskHandle<Result<(), String>>>,
-    pub(super) actions: &'a crate::surface_protocol::UserActionReceiver<P>,
+    pub(super) quit_job_stops: &'a mut Option<crate::hosted::TaskHandle<Result<(), String>>>,
+    pub(super) actions: &'a crate::hosted::surface_protocol::UserActionReceiver<P>,
     pub(super) deferred: &'a RefCell<InterruptWatchState<P>>,
     pub(super) events: &'a Sender<P>,
     pub(super) rows: &'a (dyn TopologyRows + Sync),
-    pub(super) roots: &'a crate::agent::ProductStateRoots,
+    pub(super) roots: &'a crate::hosted::agent::ProductStateRoots,
     pub(super) store: &'a dyn SessionRecordStore,
     pub(super) projection_store: &'a std::sync::Arc<dyn SessionRecordStore>,
     pub(super) live_projector: Option<&'a mut super::projection::live::LiveProjector>,
     pub(super) live_target: super::projection::live::LiveTarget,
     pub(super) home: &'a SessionHome,
     pub(super) session: &'a mut SessionRecord,
-    pub(super) context_projection: crate::context::ContextProjection,
+    pub(super) context_projection: crate::hosted::context::ContextProjection,
     pub(super) enrolled_source_bytes: u64,
-    pub(super) root_template: &'a mut Option<crate::binding::RootTemplateFact>,
+    pub(super) root_template: &'a mut Option<crate::hosted::binding::RootTemplateFact>,
     pub(super) attached_one_shot: bool,
     pub(super) ready_catalog: &'a [plakous_host_protocol::views::ProviderSection],
     pub(super) surface: &'a Surface<P>,
@@ -71,7 +71,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> TurnHost<'_, P> {
         if self.job_agent.retains_background_jobs() {
             let tree_id = super::topology_state::durable_tree_id(self.rows, self.session);
             *self.quit_job_stops = Some(self.roots.session_tasks().spawn(async move {
-                let _ = crate::topology_runtime::abandon_live_agents(&tree_id).await;
+                let _ = crate::hosted::topology_runtime::abandon_live_agents(&tree_id).await;
                 Ok(())
             }));
             let running = self
@@ -96,7 +96,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> TurnHost<'_, P> {
         let root_owner = self.job_agent.id().to_string();
         let registry = self.roots.job_registry().clone();
         *self.quit_job_stops = Some(self.roots.session_tasks().spawn(async move {
-            let agents = crate::topology_runtime::abandon_live_agents(&tree_id).await;
+            let agents = crate::hosted::topology_runtime::abandon_live_agents(&tree_id).await;
             for agent in &agents {
                 agent.begin_job_stop();
             }
@@ -175,7 +175,7 @@ pub(super) use admission::drive_one_turn;
 #[cfg(test)]
 pub(super) use admission::duplicate_consumed;
 #[cfg(test)]
-pub(in crate::runtime) use admission::{stub_ingress_backpressure, stub_start_refusal};
+pub(in crate::hosted::runtime) use admission::{stub_ingress_backpressure, stub_start_refusal};
 mod control;
 mod delivery;
 mod finish;
@@ -185,7 +185,7 @@ mod queue_projection;
 mod wakes;
 use wakes::{changed, wait_children, wait_projection, wait_queue, wait_reply};
 
-pub(in crate::runtime) async fn drive_recovered_turn<
+pub(in crate::hosted::runtime) async fn drive_recovered_turn<
     P: plakous_host_protocol::ProtocolExtension,
 >(
     turn: plakous::agent::Turn,
@@ -217,10 +217,10 @@ pub(in crate::runtime) async fn drive_recovered_turn<
 }
 #[cfg(test)]
 #[path = "quit_trace_tests.rs"]
-pub(in crate::runtime) mod quit_trace;
+pub(in crate::hosted::runtime) mod quit_trace;
 #[cfg(test)]
 #[path = "wake_trace_tests.rs"]
-pub(in crate::runtime) mod wake_trace;
+pub(in crate::hosted::runtime) mod wake_trace;
 
 impl<'a, P: plakous_host_protocol::ProtocolExtension> RootTurn<'a, P> {
     fn new(
@@ -289,7 +289,7 @@ impl<'a, P: plakous_host_protocol::ProtocolExtension> RootTurn<'a, P> {
             self.quit_result_ready = ready;
             result
         };
-        let mut drive = crate::node::TurnDrive { port: self };
+        let mut drive = crate::hosted::node::TurnDrive { port: self };
         drive.run(&mut event_stream, result_fut).await;
         self = drive.port;
         if let Some(refresh) = self.queue_refresh.take() {
@@ -322,12 +322,14 @@ enum RootWake {
     Usage,
 }
 
-impl<P: plakous_host_protocol::ProtocolExtension> crate::node::TurnPort for RootTurn<'_, P> {
+impl<P: plakous_host_protocol::ProtocolExtension> crate::hosted::node::TurnPort
+    for RootTurn<'_, P>
+{
     type Result = Result<TurnResult, AgentError>;
     type Event = Result<std::sync::Arc<plakous::agent::AgentEvent>, TurnEventError>;
     type Wake = RootWake;
 
-    async fn pass(&mut self) -> crate::node::Pass {
+    async fn pass(&mut self) -> crate::hosted::node::Pass {
         #[cfg(test)]
         let _ = wake_trace::PASSES.try_with(|passes| passes.set(passes.get() + 1));
         if let Some(through) = self.root_tree_pass_due.take() {
@@ -360,7 +362,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> crate::node::TurnPort for Root
         )
         .await;
         if self.poll_actions().await {
-            return crate::node::Pass::Again;
+            return crate::hosted::node::Pass::Again;
         }
         self.observe_housekeeping();
 
@@ -368,9 +370,9 @@ impl<P: plakous_host_protocol::ProtocolExtension> crate::node::TurnPort for Root
         // Checking elapsed time here would abandon an already-published
         // terminal when this pass was descheduled past that deadline.
         if self.turn_result.is_some() && (self.events_done || self.events_drained) {
-            return crate::node::Pass::Done;
+            return crate::hosted::node::Pass::Done;
         }
-        crate::node::Pass::Wait
+        crate::hosted::node::Pass::Wait
     }
 
     fn awaits_result(&self) -> bool {
@@ -449,20 +451,20 @@ impl<P: plakous_host_protocol::ProtocolExtension> crate::node::TurnPort for Root
 
     async fn on_wake(
         &mut self,
-        wake: crate::node::TurnWake<Self::Result, Self::Event, RootWake>,
-    ) -> crate::node::Flow {
+        wake: crate::hosted::node::TurnWake<Self::Result, Self::Event, RootWake>,
+    ) -> crate::hosted::node::Flow {
         match wake {
-            crate::node::TurnWake::Result(res) => {
+            crate::hosted::node::TurnWake::Result(res) => {
                 self.turn_result = Some(res);
                 if let Some(observer) = &self.turn_observer {
                     observer.observe(HostBoundary::RuntimeReturned);
                 }
             }
-            crate::node::TurnWake::Urgent => {
+            crate::hosted::node::TurnWake::Urgent => {
                 self.abandoned_by_quit = true;
-                return crate::node::Flow::Done;
+                return crate::hosted::node::Flow::Done;
             }
-            crate::node::TurnWake::Event(ev) => {
+            crate::hosted::node::TurnWake::Event(ev) => {
                 match ev {
                     Ok(event) => {
                         #[cfg(test)]
@@ -672,8 +674,8 @@ impl<P: plakous_host_protocol::ProtocolExtension> crate::node::TurnPort for Root
                     }
                 }
             }
-            crate::node::TurnWake::Ready(wake) => self.serve_work(wake),
+            crate::hosted::node::TurnWake::Ready(wake) => self.serve_work(wake),
         }
-        crate::node::Flow::Continue
+        crate::hosted::node::Flow::Continue
     }
 }

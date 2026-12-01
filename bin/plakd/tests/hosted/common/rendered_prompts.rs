@@ -31,23 +31,25 @@ pub(crate) mod suite {
         assignment_start_prompt, coding_tool_registry_with_extensions, enroll_product_instructions,
         selected_harness_profile,
     };
-    use crate::agent_tree::ProductAgentTree;
-    use crate::agent_tree_protocol::{
+    use crate::hosted::agent_tree::ProductAgentTree;
+    use crate::hosted::agent_tree_protocol::{
         Delegation, MAX_DIRECT_CHILDREN, MAX_TREE_ATTEMPTS, MAX_TREE_DEPTH, MAX_TREE_NODES,
         TemplateName,
     };
-    use crate::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
-    use crate::binding::{
+    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+    use crate::hosted::binding::{
         CompositionSelection as ProductCompositionSelection, PlatformProvider,
         ResolvedProtocol as ProductResolvedProtocol,
     };
-    use crate::cell_budget::DEFAULT_MAX_AGENTS_PER_CELL;
-    use crate::child_prompts::ChildAssignmentStartKind;
-    use crate::orchestration::{
+    use crate::hosted::cell_budget::DEFAULT_MAX_AGENTS_PER_CELL;
+    use crate::hosted::child_prompts::ChildAssignmentStartKind;
+    use crate::hosted::orchestration::{
         BindHints, EpochBounds, OrchestrationSnapshot, RootBind, RosterBinding, RosterInput,
     };
-    use crate::tools::{ProductToolExtensions, product_surface_with_fence};
-    use crate::topology_extensions::{topology_tool_extensions, topology_tool_extensions_in};
+    use crate::hosted::tools::{ProductToolExtensions, product_surface_with_fence};
+    use crate::hosted::topology_extensions::{
+        topology_tool_extensions, topology_tool_extensions_in,
+    };
 
     pub(crate) const SYNTHETIC_ROOT: &str = "/work/repo";
     pub(crate) const SYNTHETIC_CWD: &str = "/work/repo/src";
@@ -154,7 +156,9 @@ pub(crate) mod suite {
                 Self::Grok => CodingPresentation::Grok,
                 Self::Claude => CodingPresentation::Claude,
                 Self::OpenRouter { .. } => CodingPresentation::Pi,
-                Self::Platform(provider) => crate::coding_routes::platform_presentation(provider),
+                Self::Platform(provider) => {
+                    crate::hosted::coding_routes::platform_presentation(provider)
+                }
             }
         }
     }
@@ -163,12 +167,12 @@ pub(crate) mod suite {
         composition: ProductCompositionSelection,
     ) -> String {
         assignment_start_prompt(
-            ChildAssignmentStartKind::from_composition(crate::prompt_inputs::prompt_composition(
-                composition,
-            ))
+            ChildAssignmentStartKind::from_composition(
+                crate::hosted::prompt_inputs::prompt_composition(composition),
+            )
             .expect("child composition has a result channel"),
             "reviewer",
-            crate::agent_tree_protocol::Tier::ReadOnly,
+            crate::hosted::agent_tree_protocol::Tier::ReadOnly,
             "reviewer",
             CHILD_TASK,
             CHILD_SCHEMA,
@@ -182,12 +186,12 @@ pub(crate) mod suite {
         composition: ProductCompositionSelection,
     ) -> String {
         assignment_start_prompt(
-            ChildAssignmentStartKind::from_composition(crate::prompt_inputs::prompt_composition(
-                composition,
-            ))
+            ChildAssignmentStartKind::from_composition(
+                crate::hosted::prompt_inputs::prompt_composition(composition),
+            )
             .expect("child composition has a result channel"),
             "supervisor",
-            crate::agent_tree_protocol::Tier::ReadOnly,
+            crate::hosted::agent_tree_protocol::Tier::ReadOnly,
             "supervisor",
             NESTED_PARENT_TASK,
             CHILD_SCHEMA,
@@ -523,7 +527,7 @@ pub(crate) mod suite {
         .into_iter()
         .map(|(provider, model, composition)| {
             assert_eq!(
-                crate::platform::api_composition(provider, model, composition),
+                crate::hosted::platform::api_composition(provider, model, composition),
                 Ok(composition),
                 "API render rows are compositions the API table admits"
             );
@@ -566,7 +570,7 @@ pub(crate) mod suite {
         let cwd = std::env::current_dir().expect("cwd");
         let mut dir = cwd.clone();
         loop {
-            if dir.join("AGENTS.md").is_file() && dir.join("crates/hosting/hosted").is_dir() {
+            if dir.join("AGENTS.md").is_file() && dir.join("bin/plakd/src/hosted").is_dir() {
                 return dir;
             }
             assert!(
@@ -699,10 +703,10 @@ pub(crate) mod suite {
         root: &Path,
     ) -> RegisteredContextSource {
         let user_home = root.parent().expect("fixture base").join("user");
-        let setting = crate::skills::SkillsSetting::new(true, Some(user_home.clone()));
-        let skills = crate::skills::NodeSkills::discover(
+        let setting = crate::hosted::skills::SkillsSetting::new(true, Some(user_home.clone()));
+        let skills = crate::hosted::skills::NodeSkills::discover(
             &setting,
-            crate::skills::SkillsMode::New,
+            crate::hosted::skills::SkillsMode::New,
             root,
             presentation,
             None,
@@ -811,7 +815,7 @@ pub(crate) mod suite {
 
     fn implement_review_cards() -> Vec<RosterBinding> {
         let mut reviewer = golden_card("reviewer", "gpt-5.6-sol", false);
-        reviewer.max_tier = crate::agent_tree_protocol::Tier::ReadOnly;
+        reviewer.max_tier = crate::hosted::agent_tree_protocol::Tier::ReadOnly;
         vec![golden_card("implementer", "gpt-5.6-sol", false), reviewer]
     }
 
@@ -822,15 +826,16 @@ pub(crate) mod suite {
     }
 
     fn bootstrap_golden_tree(workspace: &Path, cards: Vec<RosterBinding>) -> ProductAgentTree {
-        let mut tree = crate::agent_tree::block_on_for_test(ProductAgentTree::bootstrap_root(
-            "golden-tree",
-            "root",
-            "root",
-            workspace.to_path_buf(),
-            "gpt-5.6-sol",
-            WriterMode::SingleLease,
-        ))
-        .expect("tree");
+        let mut tree =
+            crate::hosted::agent_tree::block_on_for_test(ProductAgentTree::bootstrap_root(
+                "golden-tree",
+                "root",
+                "root",
+                workspace.to_path_buf(),
+                "gpt-5.6-sol",
+                WriterMode::SingleLease,
+            ))
+            .expect("tree");
         tree.install_snapshot(golden_epoch(cards));
         tree
     }
@@ -842,7 +847,7 @@ pub(crate) mod suite {
                 "root",
                 &SpawnAgentRequest::test_named(
                     "reviewer",
-                    crate::agent_tree_protocol::Tier::ReadOnly,
+                    crate::hosted::agent_tree_protocol::Tier::ReadOnly,
                     "reviewer",
                     "review the diff",
                 ),
@@ -855,13 +860,13 @@ pub(crate) mod suite {
         let grok_root = topology_tool_extensions_in(
             Arc::clone(&leaf_shared),
             "root",
-            crate::agent_tree_tools::TopologyVocabulary::TaskTools,
+            crate::hosted::agent_tree_tools::TopologyVocabulary::TaskTools,
         )
         .expect("grok root extensions");
         let pi_root = topology_tool_extensions_in(
             Arc::clone(&leaf_shared),
             "root",
-            crate::agent_tree_tools::TopologyVocabulary::WaitStop,
+            crate::hosted::agent_tree_tools::TopologyVocabulary::WaitStop,
         )
         .expect("pi root extensions");
         let child =
@@ -873,7 +878,7 @@ pub(crate) mod suite {
                 "root",
                 &SpawnAgentRequest::test_named(
                     "supervisor",
-                    crate::agent_tree_protocol::Tier::ReadOnly,
+                    crate::hosted::agent_tree_protocol::Tier::ReadOnly,
                     "supervisor",
                     "Coordinate implementer and reviewer children for src/parser.rs and return a summary.",
                 ),
@@ -884,13 +889,13 @@ pub(crate) mod suite {
         let grok_nested_parent = topology_tool_extensions_in(
             Arc::clone(&nest_shared),
             spawned_parent.agent_id.clone(),
-            crate::agent_tree_tools::TopologyVocabulary::TaskTools,
+            crate::hosted::agent_tree_tools::TopologyVocabulary::TaskTools,
         )
         .expect("grok nested-parent extensions");
         let pi_nested_parent = topology_tool_extensions_in(
             Arc::clone(&nest_shared),
             spawned_parent.agent_id.clone(),
-            crate::agent_tree_tools::TopologyVocabulary::WaitStop,
+            crate::hosted::agent_tree_tools::TopologyVocabulary::WaitStop,
         )
         .expect("pi nested-parent extensions");
         let nested_parent = topology_tool_extensions(nest_shared, spawned_parent.agent_id)
@@ -1000,7 +1005,7 @@ pub(crate) mod suite {
         root: &Path,
         cwd: &Path,
     ) -> (HarnessProfileSpec, Vec<ResolvedContextSourceFact>) {
-        let profile = crate::openrouter::openrouter_product_profile(
+        let profile = crate::hosted::openrouter::openrouter_product_profile(
             composition,
             None,
             wire,
@@ -1048,9 +1053,9 @@ pub(crate) mod suite {
     }
 
     pub(crate) fn extras_for(spec: &RouteSpec, tools: &OccupancyTools) -> ProductToolExtensions {
-        let skills = crate::skills::NodeSkills::discover(
-            &crate::skills::SkillsSetting::new(true, None),
-            crate::skills::SkillsMode::New,
+        let skills = crate::hosted::skills::NodeSkills::discover(
+            &crate::hosted::skills::SkillsSetting::new(true, None),
+            crate::hosted::skills::SkillsMode::New,
             &tools.workspace,
             skills_presentation(spec),
             None,
@@ -1274,7 +1279,7 @@ pub(crate) mod suite {
         root: &Path,
         cwd: &Path,
     ) -> (HarnessProfileSpec, Vec<ResolvedContextSourceFact>) {
-        let profile = crate::agent::build::api::api_product_profile(
+        let profile = crate::hosted::agent::build::api::api_product_profile(
             &provider.account().parse().unwrap(),
             spec.composition,
             Some(API_EFFORT),
@@ -1346,7 +1351,7 @@ pub(crate) mod suite {
                 // Production hides `view_image` and `inspect_image` from the
                 // cell: image results are not a cell's text catalog, and the
                 // native Code Mode outer surface does not list `view_image`.
-                let nested = crate::agent::build::api::code_mode_nested_names(&surface);
+                let nested = crate::hosted::agent::build::api::code_mode_nested_names(&surface);
                 CodexMinimalLocalCodeModeV1::compile_for_catalog(
                     plakous::tools::JobConfig::default(),
                     registry,

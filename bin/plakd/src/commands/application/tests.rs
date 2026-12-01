@@ -10,7 +10,7 @@ use crate::presentation::CredentialState;
 
 #[test]
 fn named_removal_refusals_are_typed_and_never_offer_a_default_or_remote_action() {
-    use plakous_hosted::capabilities::AccountAdmissionError;
+    use crate::hosted::capabilities::AccountAdmissionError;
     let root = tempfile::tempdir().unwrap();
     let app = super::PlakousApplication::for_test_accounts(root.path().join("state")).unwrap();
     let account = "claude/work".parse().unwrap();

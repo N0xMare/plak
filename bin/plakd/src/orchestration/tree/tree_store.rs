@@ -8,7 +8,7 @@
 //! `load` hands back raw rows
 //! that [`ProductAgentTree::reopen`] applies the reopen law to, so the law
 //! lives in the tree, not in SQL. The SQLite implementation lives beside the
-//! product store today and becomes `plakous-recursive-subagents-store` with
+//! product store today and becomes the tree store with
 //! its own `subagents.sqlite3` at the crate cut; [`MemoryTreeStore`] is the
 //! in-process implementation the conformance suite runs alongside it.
 
@@ -174,13 +174,13 @@ impl PersistedTree {
         revision: u64,
         host_generation: u64,
         state: super::TreeAdmissionState,
-        writer_mode: crate::protocol::WriterMode,
+        writer_mode: crate::orchestration::protocol::WriterMode,
         selected_tuple: String,
         launch_checkout: std::path::PathBuf,
-        snapshot: crate::epoch::OrchestrationSnapshot,
+        snapshot: crate::orchestration::epoch::OrchestrationSnapshot,
         nodes: BTreeMap<String, super::NodeRecord>,
-        grants: BTreeMap<String, crate::protocol::TopologyGrant>,
-        attempts: BTreeMap<crate::protocol::AttemptId, super::AttemptRecord>,
+        grants: BTreeMap<String, crate::orchestration::protocol::TopologyGrant>,
+        attempts: BTreeMap<crate::orchestration::protocol::AttemptId, super::AttemptRecord>,
         candidates: BTreeMap<CandidateId, super::CandidateRecord>,
         workspaces: BTreeMap<String, super::WorkspaceRecord>,
         messages: BTreeMap<String, super::MailRecord>,

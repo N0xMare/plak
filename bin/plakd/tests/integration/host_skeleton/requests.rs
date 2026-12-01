@@ -2,7 +2,7 @@
 
 use super::crash::dispatches;
 use super::*;
-use plakous_hosted::test_support_runner::HostCut;
+use plakd::test_hooks::contracts::hosted::test_support_runner::HostCut;
 
 pub(super) fn seeded(fixture: &Fixture, host: &Host) -> (Client, String, NodeAddress, u64) {
     let mut client = Client::connect(host);

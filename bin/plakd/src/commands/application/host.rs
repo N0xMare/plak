@@ -14,9 +14,10 @@ pub(crate) enum HostAccountError {
 impl HostAccountError {
     fn effectful_call(error: CliFailure) -> Self {
         use std::error::Error as _;
-        if error.source().is_some_and(|source| {
-            source.is::<plakous_hosted::capabilities::AccountAdmissionError>()
-        }) {
+        if error
+            .source()
+            .is_some_and(|source| source.is::<crate::hosted::capabilities::AccountAdmissionError>())
+        {
             Self::Refused(error)
         } else {
             Self::OutcomeUnknown(error)

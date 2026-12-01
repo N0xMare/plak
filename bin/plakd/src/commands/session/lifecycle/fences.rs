@@ -1,11 +1,11 @@
 //! Collect lifecycle activity while holding the runtime branches against admission.
 
+use crate::hosted::error::CliFailure;
+use crate::orchestration::store::TreeInspection;
 use plakous::application::ApplicationExecutor;
 use plakous::sessions::{
     AgentSessions, AgentSessionsErrorKind, SessionLocator, SessionOperationId,
 };
-use plakous_hosted::error::CliFailure;
-use plakous_recursive_subagents_store::TreeInspection;
 
 use super::{LifecycleError, LifecycleRefusal, SessionActivity};
 use crate::shell::services::Services;
@@ -188,12 +188,12 @@ pub(super) fn archive(
 }
 
 fn inspect_product(
-    records: &dyn plakous_hosted::session_store::SessionRecordStore,
-    record: &plakous_hosted::sessions::SessionRecord,
+    records: &dyn crate::hosted::session_store::SessionRecordStore,
+    record: &crate::hosted::sessions::SessionRecord,
     activity: &mut SessionActivity,
 ) -> Result<(), LifecycleError> {
     let standing =
-        plakous_hosted::runtime::root_standing(records, &record.id).map_err(CliFailure::new)?;
+        crate::hosted::runtime::root_standing(records, &record.id).map_err(CliFailure::new)?;
     activity.turn |= standing.is_continuing()
         || !record.pending_queue.is_empty()
         || record.queue_commands.has_pending();

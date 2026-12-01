@@ -11,8 +11,8 @@
 
 use super::templates::{toml_key, toml_text};
 use super::toml_file::{Entry, located, table_header};
-use plakous_hosted::frozen_tools::McpPlacement;
-use plakous_hosted::tool_plan::{OptionalTool, SelectedTool, TemplateToolSelection};
+use crate::hosted::frozen_tools::McpPlacement;
+use crate::hosted::tool_plan::{OptionalTool, SelectedTool, TemplateToolSelection};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Range, RangeInclusive};
@@ -44,7 +44,7 @@ const MCP_STARTUP_SECONDS: RangeInclusive<i64> = 1..=120;
 const MCP_CALL_SECONDS: RangeInclusive<i64> = 1..=3600;
 const MCP_OAUTH_CALLBACK_PORT: RangeInclusive<i64> = 1024..=65535;
 const MAX_OAUTH_CLIENT_ID_BYTES: usize = 255;
-const MAX_MCP_TOOL_NAME_BYTES: usize = plakous_hosted::tool_plan::MAX_MCP_TOOL_NAME_BYTES;
+const MAX_MCP_TOOL_NAME_BYTES: usize = crate::hosted::tool_plan::MAX_MCP_TOOL_NAME_BYTES;
 
 /// `[tools.fetch_url]`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

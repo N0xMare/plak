@@ -5,9 +5,9 @@ use plakous::model::ToolExecutionOwner;
 use plakous::tools::{CodingPresentation, CompositionRuntime, ToolOwnerClass};
 
 use super::*;
-use crate::binding::CompositionSelection;
-use crate::tool_plan::ToolPlan;
-use crate::tools::ProductToolExtensions;
+use crate::hosted::binding::CompositionSelection;
+use crate::hosted::tool_plan::ToolPlan;
+use crate::hosted::tools::ProductToolExtensions;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -105,7 +105,7 @@ fn a_frozen_table_rebuilds_its_definition_and_names_every_refusal() -> TestResul
         server_spec(&fake()?, &table, &secrets(&[]))
             .err()
             .as_ref()
-            .map(crate::CliFailure::message),
+            .map(crate::hosted::CliFailure::message),
         Some("mcp server fake: secret \"tok\" is not set; supply the named secret")
     );
     let http = |url: &str| {
@@ -127,7 +127,7 @@ fn a_frozen_table_rebuilds_its_definition_and_names_every_refusal() -> TestResul
         server_spec(&fake()?, &http("https://mcp.example/mcp"), &secrets(&[]))
             .err()
             .as_ref()
-            .map(crate::CliFailure::message),
+            .map(crate::hosted::CliFailure::message),
         Some("mcp server fake: secret \"tok\" is not set; supply the named secret")
     );
     let plain = server_spec(
@@ -154,7 +154,7 @@ fn a_frozen_table_rebuilds_its_definition_and_names_every_refusal() -> TestResul
             server_spec(&fake()?, &broken, &secrets(&[("tok", "v")]))
                 .err()
                 .as_ref()
-                .map(crate::CliFailure::message),
+                .map(crate::hosted::CliFailure::message),
             invalid,
             "{broken}"
         );
@@ -175,7 +175,7 @@ fn an_unconfigured_server_refuses_with_its_remedy() -> TestResult {
     )
     .err();
     assert_eq!(
-        refused.as_ref().map(crate::CliFailure::message),
+        refused.as_ref().map(crate::hosted::CliFailure::message),
         Some(
             "mcp server github is not configured; remedy: add [mcp_servers.github] to \
              config.toml or remove mcp:github from the template's tools"
@@ -236,7 +236,7 @@ fn a_template_naming_mcp_fake_binds_into_every_presentation_and_nested_catalog()
             CodingPresentation::Claude,
         ),
     ] {
-        let registry = crate::agent::coding_tool_registry_with_extensions(
+        let registry = crate::hosted::agent::coding_tool_registry_with_extensions(
             "mcp-binding",
             composition,
             false,
@@ -246,19 +246,19 @@ fn a_template_naming_mcp_fake_binds_into_every_presentation_and_nested_catalog()
         assert_eq!(identity.owner(), &ToolOwnerClass::Mcp(fake()?));
         let definition = registry.definition(&echo).ok_or("echo has no definition")?;
         assert_eq!(
-            crate::agent::direct_extension_tool(definition.clone(), identity.owner())?
+            crate::hosted::agent::direct_extension_tool(definition.clone(), identity.owner())?
                 .local_owner(),
             Some(ToolExecutionOwner::Mcp {
                 server: fake()?.canonical().clone()
             })
         );
-        let surface = crate::tools::product_surface_with_fence(
+        let surface = crate::hosted::tools::product_surface_with_fence(
             plakous::tools::JobConfig::default(),
             presentation,
             registry,
-            crate::agent::rendered_prompts::suite::synthetic_target(b"mcp-binding"),
+            crate::hosted::agent::rendered_prompts::suite::synthetic_target(b"mcp-binding"),
             &extensions,
-            crate::agent::SessionToolFence::Full,
+            crate::hosted::agent::SessionToolFence::Full,
             runtime,
         )?;
         assert!(
@@ -626,7 +626,7 @@ fn an_oauth_table_without_a_login_refuses_before_connecting() -> TestResult {
         server_spec(&fake()?, &table(""), &logins)
             .err()
             .as_ref()
-            .map(crate::CliFailure::message),
+            .map(crate::hosted::CliFailure::message),
         Some("mcp server fake is not logged in; authenticate this server")
     );
     assert_eq!(
@@ -642,14 +642,14 @@ fn an_oauth_table_without_a_login_refuses_before_connecting() -> TestResult {
         server_spec(&fake()?, &table(client), &logins)
             .err()
             .as_ref()
-            .map(crate::CliFailure::message),
+            .map(crate::hosted::CliFailure::message),
         Some("mcp server fake: secret \"fake-client\" is not set; supply the named secret")
     );
     assert_eq!(
         server_spec(&fake()?, &table(""), &secrets(&[]))
             .err()
             .as_ref()
-            .map(crate::CliFailure::message),
+            .map(crate::hosted::CliFailure::message),
         Some("mcp server fake uses oauth, and this product stores no MCP logins")
     );
     let bearer = "[mcp_servers.fake]\ntransport = \"http\"\nurl = \"https://mcp.example/mcp\"\n\
@@ -777,8 +777,8 @@ fn a_verification_rebuilds_frozen_mcp_tools_without_starting_a_server() -> TestR
 
 #[test]
 fn only_a_verification_compiles_mcp_tools_from_records() {
-    use crate::mcp_binding::McpBinding;
-    use crate::topology_runtime::TopologyHubAttach;
+    use crate::hosted::mcp_binding::McpBinding;
+    use crate::hosted::topology_runtime::TopologyHubAttach;
     assert_eq!(
         McpBinding::for_attach(TopologyHubAttach::Inspect),
         McpBinding::Recorded

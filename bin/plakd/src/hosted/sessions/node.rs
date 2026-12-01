@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::agent_tree_protocol::TemplateName;
+use crate::hosted::agent_tree_protocol::TemplateName;
 
 /// The agent node a session is: its tree and its agent in that tree. Written
 /// once, when the record is created, and never rewritten.
@@ -78,7 +78,7 @@ impl RootProfile {
     /// The profile a tree genesis freezes from `roster`: its root template
     /// and its working set.
     #[must_use]
-    pub fn from_roster(roster: &crate::orchestration::RosterInput) -> Self {
+    pub fn from_roster(roster: &crate::hosted::orchestration::RosterInput) -> Self {
         Self {
             root_template: roster.root.template.clone(),
             working_set: roster

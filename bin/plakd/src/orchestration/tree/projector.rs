@@ -42,8 +42,8 @@ mod applier_diff;
 mod child_finalization;
 mod compaction;
 mod fold;
-pub(in crate::tree) mod host_decision;
-pub(in crate::tree) mod host_recovery;
+pub(in crate::orchestration::tree) mod host_decision;
+pub(in crate::orchestration::tree) mod host_recovery;
 mod mail_join;
 pub use child_finalization::{ChildFinalizationDecision, ChildTerminal};
 
@@ -66,7 +66,7 @@ enum HostFailureDisposition {
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct HostTurnFailure {
-    attempt_id: crate::protocol::AttemptId,
+    attempt_id: crate::orchestration::protocol::AttemptId,
     turn_id: Option<String>,
     disposition: HostFailureDisposition,
     message: String,
@@ -292,7 +292,7 @@ pub struct TreeProjection {
 }
 
 impl TreeProjection {
-    pub(in crate::tree) fn retain_new_usage(
+    pub(in crate::orchestration::tree) fn retain_new_usage(
         &mut self,
         records: &[FeedRecord],
         previous_cursor: u64,
@@ -401,7 +401,7 @@ fn record_locator(header: &FeedHeader) -> Option<plakous::sessions::SessionLocat
 }
 
 impl ProductAgentTree {
-    pub(in crate::tree) fn project_retained_head_waits(
+    pub(in crate::orchestration::tree) fn project_retained_head_waits(
         &mut self,
         agent_id: &str,
         heads: &[plakous::sessions::SessionLocator],
@@ -1159,7 +1159,7 @@ impl ProductAgentTree {
     pub fn record_failed_turn_notice(
         &mut self,
         agent_id: &str,
-        attempt_id: &crate::protocol::AttemptId,
+        attempt_id: &crate::orchestration::protocol::AttemptId,
         turn_id: &str,
         notice: String,
     ) -> Result<(), TopologyError> {

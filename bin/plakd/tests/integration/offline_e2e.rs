@@ -4106,7 +4106,7 @@ fn assert_bound_child_job_exact_reopen(fixture: &Fixture, result: &CliRun, sigin
     let child = tree.node("c1").unwrap();
     assert_eq!(
         child.status,
-        plakous_hosted::agent_tree_protocol::NodeStatus::Interrupted
+        plakous_host_protocol::topology::NodeStatus::Interrupted
     );
     assert_owned_process_stopped(&child.path);
     let locator: SessionLocator = child.session_locator.as_ref().unwrap().parse().unwrap();
@@ -6337,8 +6337,8 @@ fn answered_run(fixture: &Fixture, prompt: &str) -> String {
 /// runtime session and the tree.
 #[test]
 fn an_open_root_is_refused_deletion_before_its_finished_child_is_touched() {
-    use plakous_hosted::agent_tree::ProductAgentTree;
-    use plakous_hosted::agent_tree_protocol::{NodeStatus, SpawnAgentRequest, WriterMode};
+    use plakd::test_hooks::contracts::hosted::agent_tree::ProductAgentTree;
+    use plakous_host_protocol::topology::{NodeStatus, SpawnAgentRequest, WriterMode};
 
     let fixture = Fixture::new(&json!({
         "version": 1,
@@ -6413,8 +6413,8 @@ fn an_open_root_is_refused_deletion_before_its_finished_child_is_touched() {
 /// the product record all go, exactly as a rerun of `plakd session delete`.
 #[test]
 fn gc_finishes_a_delete_cut_short_after_its_archive_through_the_delete_path() {
-    use plakous_hosted::agent_tree::ProductAgentTree;
-    use plakous_hosted::agent_tree_protocol::{NodeStatus, SpawnAgentRequest, WriterMode};
+    use plakd::test_hooks::contracts::hosted::agent_tree::ProductAgentTree;
+    use plakous_host_protocol::topology::{NodeStatus, SpawnAgentRequest, WriterMode};
 
     let fixture = Fixture::new(&json!({
         "version": 1,
@@ -6901,8 +6901,8 @@ fn a_v13_import_keeps_its_profile_after_the_home_default_changes() {
 /// home default it would get now.
 #[test]
 fn a_spawn_bearing_session_exports_its_tree_epoch_after_the_home_default_changes() {
-    use plakous_hosted::agent_tree::ProductAgentTree;
-    use plakous_hosted::agent_tree_protocol::{NodeStatus, SpawnAgentRequest, WriterMode};
+    use plakd::test_hooks::contracts::hosted::agent_tree::ProductAgentTree;
+    use plakous_host_protocol::topology::{NodeStatus, SpawnAgentRequest, WriterMode};
 
     let fixture = Fixture::new(&json!({
         "version": 1, "repeat_last_step": true,
@@ -6951,8 +6951,8 @@ fn a_spawn_bearing_session_exports_its_tree_epoch_after_the_home_default_changes
 // ---------------------------------------------------------------------------
 
 fn child_inspection_fixture() -> (Fixture, String, String, String, String) {
-    use plakous_hosted::agent_tree::ProductAgentTree;
-    use plakous_hosted::agent_tree_protocol::{NodeStatus, SpawnAgentRequest, WriterMode};
+    use plakd::test_hooks::contracts::hosted::agent_tree::ProductAgentTree;
+    use plakous_host_protocol::topology::{NodeStatus, SpawnAgentRequest, WriterMode};
 
     let fixture = Fixture::new(&json!({
         "version": 1, "repeat_last_step": true,
@@ -7172,8 +7172,8 @@ fn session_show_distinguishes_live_working_owner_from_interrupted_head() {
 
 #[test]
 fn session_child_log_working_head_shows_only_committed_history_without_writes() {
-    use plakous_hosted::agent_tree::ProductAgentTree;
-    use plakous_hosted::agent_tree_protocol::{NodeStatus, SpawnAgentRequest, WriterMode};
+    use plakd::test_hooks::contracts::hosted::agent_tree::ProductAgentTree;
+    use plakous_host_protocol::topology::{NodeStatus, SpawnAgentRequest, WriterMode};
 
     let fixture = Fixture::new(&json!({
         "version": 1, "repeat_last_step": true,
@@ -7263,8 +7263,8 @@ fn session_child_log_working_head_shows_only_committed_history_without_writes() 
 /// A committed fold is a `compaction` row. The summary ciphertext is not.
 #[test]
 fn session_child_log_names_a_committed_compaction_and_hides_the_summary() {
-    use plakous_hosted::agent_tree::ProductAgentTree;
-    use plakous_hosted::agent_tree_protocol::{NodeStatus, SpawnAgentRequest, WriterMode};
+    use plakd::test_hooks::contracts::hosted::agent_tree::ProductAgentTree;
+    use plakous_host_protocol::topology::{NodeStatus, SpawnAgentRequest, WriterMode};
 
     let fixture = Fixture::new(&json!({
         "version": 1,
@@ -7953,7 +7953,7 @@ mod durability {
             .unwrap();
         assert!(views.state.workflows.values().any(|workflow| matches!(
             workflow.settled,
-            Some(plakous_hosted::sessions::projector::WorkflowSettlement::Compacted { .. })
+            Some(plakd::store::sessions::projector::WorkflowSettlement::Compacted { .. })
         )));
         let before = session_event_files(&fixture);
         let dispatched = read_evidence(fixture.root.join("evidence.jsonl"))

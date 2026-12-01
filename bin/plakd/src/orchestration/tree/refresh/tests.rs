@@ -4,9 +4,9 @@
 )]
 
 use super::*;
-use crate::protocol::{AdoptCandidateRequest, WriterMode};
-use crate::tree::test_support::{candidate_of, mint_req, tree_at};
-use crate::tree::{AwaitAgents, MemoryTreeStore, TreeStore};
+use crate::orchestration::protocol::{AdoptCandidateRequest, WriterMode};
+use crate::orchestration::tree::test_support::{candidate_of, mint_req, tree_at};
+use crate::orchestration::tree::{AwaitAgents, MemoryTreeStore, TreeStore};
 use std::{
     io::Write,
     path::{Path, PathBuf},
@@ -49,7 +49,7 @@ fn text(path: &Path, args: &[&str]) -> String {
 
 impl Fixture {
     fn new(conflict: bool) -> Self {
-        let repo = plakous_workspace::vcs_fixtures::git_repo();
+        let repo = crate::workspace::vcs_fixtures::git_repo();
         let mut tree = tree_at(repo.path().to_path_buf(), WriterMode::SingleLease);
         let child = tree.spawn_agent("root", &mint_req(), None).unwrap();
         let path = tree.node(&child.agent_id).unwrap().path.clone();
@@ -196,7 +196,7 @@ fn refresh_false_opts_out_without_changing_the_copy() {
 
 #[test]
 fn jj_live_fork_followup_reports_refresh_skipped_without_blocking_the_next_attempt() {
-    use plakous_workspace::vcs_fixtures::{jj_available, jj_repo};
+    use crate::workspace::vcs_fixtures::{jj_available, jj_repo};
     assert!(jj_available(), "real jj is required for the refresh law");
     let repo = jj_repo();
     let mut tree = tree_at(repo.path().to_path_buf(), WriterMode::SingleLease);
@@ -354,7 +354,7 @@ fn snapshot_copies_keep_their_base_and_explicit_refresh_is_refused() {
         .tree
         .spawn_agent(
             "root",
-            &crate::protocol::SpawnAgentRequest::test_review().with_fork(),
+            &crate::orchestration::protocol::SpawnAgentRequest::test_review().with_fork(),
             None,
         )
         .unwrap();
@@ -388,7 +388,8 @@ fn refresh_recovery_retains_diverged_work_and_its_pending_intent() {
     f.tree
         .prepare_followup_refresh("root", &f.request(None), "followup", false)
         .unwrap();
-    let prepared = crate::tree::block_on_for_test(f.tree.take_effects().run(f.tree.vcs()));
+    let prepared =
+        crate::orchestration::tree::block_on_for_test(f.tree.take_effects().run(f.tree.vcs()));
     assert_eq!(f.tree.complete(prepared).cleanup_failures, Vec::new());
     f.tree
         .acknowledge_revision(store.save_in_custody(&f.tree).unwrap());
@@ -397,7 +398,9 @@ fn refresh_recovery_retains_diverged_work_and_its_pending_intent() {
     let attach = f.tree.take_attach_effects();
     let settled = f
         .tree
-        .complete(crate::tree::block_on_for_test(attach.run(f.tree.vcs())));
+        .complete(crate::orchestration::tree::block_on_for_test(
+            attach.run(f.tree.vcs()),
+        ));
     assert!(f.tree.refresh_pending(&f.workspace));
     assert!(
         settled
@@ -412,7 +415,7 @@ fn refresh_recovery_retains_diverged_work_and_its_pending_intent() {
     assert_eq!(f.pin(), f.base);
     assert_eq!(
         f.tree.node(&f.agent).unwrap().status,
-        crate::protocol::NodeStatus::RecoveryRequired
+        crate::orchestration::protocol::NodeStatus::RecoveryRequired
     );
 }
 
@@ -429,12 +432,13 @@ fn a_followup_reconciles_a_failed_refresh_after_the_copy_is_restored_to_a_known_
     f.tree
         .prepare_followup_refresh("root", &f.request(None), "followup", false)
         .unwrap();
-    let prepared = crate::tree::block_on_for_test(f.tree.take_effects().run(f.tree.vcs()));
+    let prepared =
+        crate::orchestration::tree::block_on_for_test(f.tree.take_effects().run(f.tree.vcs()));
     assert_eq!(f.tree.complete(prepared).cleanup_failures, Vec::new());
     let mut ticket = f.tree.take_effects().refreshes.remove(0);
     ticket.recover = true;
     std::fs::write(f.path.join("CHILD.txt"), "operator edit\n").unwrap();
-    let answer = crate::tree::block_on_for_test(ticket.run(f.tree.vcs()));
+    let answer = crate::orchestration::tree::block_on_for_test(ticket.run(f.tree.vcs()));
     let error = f.tree.complete_refresh(ticket, answer).unwrap_err();
     assert_eq!(error.code, TopologyErrorCode::WorkspaceRecoveryRequired);
     assert!(!f.tree.inflight_refreshes.contains(&f.workspace));
@@ -542,7 +546,8 @@ fn refresh_cut(cut: &str) {
         .unwrap();
     f.tree
         .acknowledge_revision(store.save_in_custody(&f.tree).unwrap());
-    let prepared = crate::tree::block_on_for_test(f.tree.take_effects().run(f.tree.vcs()));
+    let prepared =
+        crate::orchestration::tree::block_on_for_test(f.tree.take_effects().run(f.tree.vcs()));
     assert_eq!(f.tree.complete(prepared).cleanup_failures, Vec::new());
     f.tree
         .acknowledge_revision(store.save_in_custody(&f.tree).unwrap());

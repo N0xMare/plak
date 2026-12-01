@@ -1,4 +1,4 @@
-use crate::host_service::{KeptActivity, KeptDirectoryAttention};
+use crate::hosted::host_service::{KeptActivity, KeptDirectoryAttention};
 
 use super::{
     BTreeMap, ClientFrame, DeserializeOwned, HostFrame, ProtocolExtension, Serialize, SessionHost,

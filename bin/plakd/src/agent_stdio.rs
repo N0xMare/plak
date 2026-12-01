@@ -1,4 +1,4 @@
-//! Long-lived stdio client of [`plakous_hosted::runtime::spawn_host_worker`].
+//! Long-lived stdio client of [`crate::hosted::runtime::spawn_host_worker`].
 
 use std::collections::VecDeque;
 use std::io::{BufRead, Write};
@@ -12,10 +12,10 @@ use crate::agent_jsonl::{
     self, AgentCommand, JsonlCorrelation, ParseOutcome, bye_line, diagnostic_line, hello_line,
     parse_command_line, project_host_event, ready_line,
 };
+use crate::hosted::error::{CliFailure, CliResult, ProcessOutcome};
+use crate::hosted::runtime::{HostConfig, effort_label, spawn_host_worker};
+use crate::hosted::topology_runtime;
 use crate::topology_product::durable_topology_tree_id;
-use plakous_hosted::error::{CliFailure, CliResult, ProcessOutcome};
-use plakous_hosted::runtime::{HostConfig, effort_label, spawn_host_worker};
-use plakous_hosted::topology_runtime;
 
 const JOIN_TIMEOUT: Duration = Duration::from_secs(30);
 const EVENT_POLL: Duration = Duration::from_millis(20);
@@ -150,7 +150,7 @@ fn run_agent_stdio_stopping_on(
     let mut navigator_opened = false;
     let mut pending_command: Option<(
         Instant,
-        plakous_hosted::product_observation::JsonlCommandKind,
+        crate::hosted::product_observation::JsonlCommandKind,
     )> = None;
 
     // A panic anywhere in the drive would unwind past the terminal record and
@@ -216,13 +216,13 @@ fn run_agent_stdio_stopping_on(
                         if !lines.is_empty()
                             && let Some((started, kind)) = pending_command.take()
                             && let Some(session_id) =
-                                plakous_hosted::product_observation::session_id_from_text(
+                                crate::hosted::product_observation::session_id_from_text(
                                     &session_id,
                                 )
                         {
                             telemetry.emit(
-                            plakous_hosted::product_observation::ProductObservation::JsonlCommand {
-                                at: plakous_hosted::product_observation::wall_timestamp(),
+                            crate::hosted::product_observation::ProductObservation::JsonlCommand {
+                                at: crate::hosted::product_observation::wall_timestamp(),
                                 session_id,
                                 kind,
                                 admitted_to_completed: started.elapsed(),
@@ -293,7 +293,7 @@ fn run_agent_stdio_stopping_on(
                             Some(javascript_host_target),
                             Some(python_host.as_str()),
                             Some(python_host_target),
-                            Some(plakous_hosted::capabilities::PRODUCT_CAPABILITIES),
+                            Some(crate::hosted::capabilities::PRODUCT_CAPABILITIES),
                             Some(elapsed_ms),
                         ),
                         ready_line(None, Some(elapsed_ms))
@@ -363,14 +363,14 @@ fn run_agent_stdio_stopping_on(
                             let _ = writeln!(stderr, "plakd agent: {message}");
                             write_line(&mut stdout, &diagnostic_line(id.as_deref(), &message))?;
                             if let Some(session_id) =
-                                plakous_hosted::product_observation::session_id_from_text(
+                                crate::hosted::product_observation::session_id_from_text(
                                     &session_id,
                                 )
                                 && let Some((started, kind)) = pending_command.take()
                             {
                                 telemetry.emit(
-                            plakous_hosted::product_observation::ProductObservation::JsonlCommand {
-                                at: plakous_hosted::product_observation::wall_timestamp(),
+                            crate::hosted::product_observation::ProductObservation::JsonlCommand {
+                                at: crate::hosted::product_observation::wall_timestamp(),
                                 session_id,
                                 kind,
                                 admitted_to_completed: started.elapsed(),
@@ -382,7 +382,7 @@ fn run_agent_stdio_stopping_on(
                             let cmd_id = command.id().to_owned();
                             pending_command = Some((
                         Instant::now(),
-                        plakous_hosted::product_observation::JsonlCommandKind::from_command_name(
+                        crate::hosted::product_observation::JsonlCommandKind::from_command_name(
                             command.kind_name(),
                         ),
                     ));
@@ -420,14 +420,14 @@ fn run_agent_stdio_stopping_on(
                                         &diagnostic_line(Some(&cmd_id), IDLE_STEER_MESSAGE),
                                     )?;
                                     if let Some(session_id) =
-                                        plakous_hosted::product_observation::session_id_from_text(
+                                        crate::hosted::product_observation::session_id_from_text(
                                             &session_id,
                                         )
                                         && let Some((started, kind)) = pending_command.take()
                                     {
                                         telemetry.emit(
-                                    plakous_hosted::product_observation::ProductObservation::JsonlCommand {
-                                        at: plakous_hosted::product_observation::wall_timestamp(),
+                                    crate::hosted::product_observation::ProductObservation::JsonlCommand {
+                                        at: crate::hosted::product_observation::wall_timestamp(),
                                         session_id,
                                         kind,
                                         admitted_to_completed: started.elapsed(),
@@ -472,7 +472,7 @@ fn run_agent_stdio_stopping_on(
     let join_result = join_worker(worker, deadline);
     let escalated_quit = matches!(
         &join_result,
-        Ok(plakous_hosted::runtime::HostQuitOutcome::Escalated)
+        Ok(crate::hosted::runtime::HostQuitOutcome::Escalated)
     );
     if stdin_thread.is_finished() {
         let _ = stdin_thread.join();
@@ -936,9 +936,9 @@ fn write_line(stdout: &mut dyn Write, line: &str) -> CliResult<()> {
 }
 
 fn join_worker(
-    worker: plakous_hosted::runtime::HostWorkerHandle,
+    worker: crate::hosted::runtime::HostWorkerHandle,
     deadline: Instant,
-) -> CliResult<plakous_hosted::runtime::HostQuitOutcome> {
+) -> CliResult<crate::hosted::runtime::HostQuitOutcome> {
     while !worker.is_finished() {
         if Instant::now() >= deadline {
             drop(worker);

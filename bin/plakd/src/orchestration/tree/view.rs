@@ -315,7 +315,7 @@ mod tests {
 
     #[test]
     fn runner_labels_project_each_nodes_saved_identity_not_its_roots_identity() {
-        use crate::tree::test_support::{spawn_req, tree};
+        use crate::orchestration::tree::test_support::{spawn_req, tree};
         let (_directory, mut agents) = tree();
         assert_eq!(
             project_tree_view(&agents).nodes[0].runner,
@@ -355,7 +355,7 @@ mod tests {
 
     #[test]
     fn dormancy_comes_from_the_tree_and_a_missing_locator_is_not_retirement() {
-        use crate::tree::test_support::{close_req, spawn_req, tree};
+        use crate::orchestration::tree::test_support::{close_req, spawn_req, tree};
         use plakous_host_protocol::views::NodeDormancy;
 
         let (_root, mut agents) = tree();

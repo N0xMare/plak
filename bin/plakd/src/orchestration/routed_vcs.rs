@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
 
-use plakous_workspace::occupancy_vcs::{
+use crate::workspace::occupancy_vcs::{
     AdoptFailure, AdoptLanding, AdoptRequest, BundleFacts, MintRequest, MintedCopy,
     ParentBehindCache, RefreshApplied, RefreshPlan, RefreshPreparation, RefreshRequest, VcsError,
     VcsFuture, VcsOps, VcsSnapshot,

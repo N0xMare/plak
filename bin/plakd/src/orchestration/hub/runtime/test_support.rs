@@ -24,8 +24,8 @@ impl ProductTopologyRuntime {
                 }
                 let result = driver.fold_and_commit_guarded(tree, |tree| {
                     work(tree).map_err(|message| {
-                        crate::tree::TopologyError::new(
-                            crate::protocol::TopologyErrorCode::OperationRecoveryRequired,
+                        crate::orchestration::tree::TopologyError::new(
+                            crate::orchestration::protocol::TopologyErrorCode::OperationRecoveryRequired,
                             message,
                         )
                     })
@@ -33,7 +33,7 @@ impl ProductTopologyRuntime {
                 if epoch_advanced && let Some(observer) = self.observer.as_ref() {
                     observer.epoch_advanced(&tree.tree_id);
                 }
-                Ok::<_, crate::tree::TopologyError>((result, tree.take_effects()))
+                Ok::<_, crate::orchestration::tree::TopologyError>((result, tree.take_effects()))
             })
             .await
             .map_err(|error| error.message)?

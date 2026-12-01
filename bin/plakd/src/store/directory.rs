@@ -60,8 +60,8 @@ pub struct DirectoryEntry {
     pub archived: bool,
     pub account: Option<String>,
     pub model: Option<String>,
-    pub node: plakous_hosted::sessions::SessionNode,
-    pub root_profile: Option<plakous_hosted::sessions::RootProfile>,
+    pub node: crate::hosted::sessions::SessionNode,
+    pub root_profile: Option<crate::hosted::sessions::RootProfile>,
     /// The runtime head the session's lease is on, once a face opened it.
     pub locator: Option<plakous::sessions::SessionLocator>,
 }
@@ -135,8 +135,8 @@ impl ProductStore {
             let intents =
                 super::views::intents_of(&transaction, &mut self.verified_submissions, &id)?;
             let views = super::views::views_of(&transaction, &id)?
-                .unwrap_or_else(plakous_hosted::sessions::projector::SessionViews::empty);
-            if plakous_hosted::runtime::root_standing_from_intents(&intents, &views).is_continuing()
+                .unwrap_or_else(crate::hosted::sessions::projector::SessionViews::empty);
+            if crate::hosted::runtime::root_standing_from_intents(&intents, &views).is_continuing()
             {
                 continuing = true;
             }
@@ -146,7 +146,7 @@ impl ProductStore {
                 .max_by_key(|intent| (intent.anchor, intent.ordinal))
                 .filter(|intent| {
                     intent.value.cause
-                        == plakous_hosted::sessions::projector::RootInterruptCause::Stopped
+                        == crate::hosted::sessions::projector::RootInterruptCause::Stopped
                 })
                 .is_some_and(|stop| {
                     !intents.submissions.iter().any(|submission| {
@@ -156,7 +156,7 @@ impl ProductStore {
                             .is_some_and(|anchor| *anchor >= stop.anchor)
                             && matches!(
                                 views.state.deliveries.get(&submission.command_id),
-                                Some(plakous_hosted::sessions::projector::Delivery::Accepted)
+                                Some(crate::hosted::sessions::projector::Delivery::Accepted)
                             )
                     })
                 });
@@ -451,7 +451,7 @@ mod tests {
         let tree = source.node.tree_id.clone();
         assert_eq!(store.root_line_head(&tree).unwrap().unwrap().id, source.id);
         let mut child = sessions::SessionRecord::new(paths.home().to_owned());
-        child.node = plakous_hosted::sessions::SessionNode::parse(&tree, "child-1").unwrap();
+        child.node = crate::hosted::sessions::SessionNode::parse(&tree, "child-1").unwrap();
         child.updated_at_unix = source.updated_at_unix + 5;
         store.commit(&mut child).unwrap();
         let mut successor = sessions::SessionRecord::new(paths.home().to_owned());
@@ -463,7 +463,7 @@ mod tests {
         let head = store.root_line_head(&tree).unwrap().unwrap();
         assert_eq!(head.id, successor.id);
         assert_eq!(
-            head.chosen_account(plakous_hosted::account::Vertical::Codex)
+            head.chosen_account(crate::hosted::account::Vertical::Codex)
                 .as_deref(),
             Some("codex/b")
         );
@@ -534,7 +534,7 @@ mod tests {
         carried.link_carried_forward(&source, key);
         carried.updated_at_unix = 10;
         carried.archived = true;
-        carried.runner = Some(plakous_hosted::sessions::RunnerDisplay {
+        carried.runner = Some(crate::hosted::sessions::RunnerDisplay {
             name: "peer".into(),
             runner_id: "runner-a".into(),
             workspace_root: alias.clone(),
@@ -696,7 +696,7 @@ mod tests {
         let remote_root = root.path().join("older-24");
         let mut remote = sessions::SessionRecord::new(remote_root.clone());
         remote.updated_at_unix = 9999;
-        remote.runner = Some(plakous_hosted::sessions::RunnerDisplay {
+        remote.runner = Some(crate::hosted::sessions::RunnerDisplay {
             name: "peer".into(),
             runner_id: "runner-a".into(),
             workspace_root: remote_root.clone(),
@@ -735,7 +735,7 @@ mod tests {
         std::os::unix::fs::symlink(&actual, &alias).unwrap();
         let mut store = ProductStore::open(&paths).unwrap();
         let mut remote = sessions::SessionRecord::new(alias.clone());
-        remote.runner = Some(plakous_hosted::sessions::RunnerDisplay {
+        remote.runner = Some(crate::hosted::sessions::RunnerDisplay {
             name: "peer".into(),
             runner_id: "runner-a".into(),
             workspace_root: alias.clone(),
@@ -766,7 +766,7 @@ mod tests {
         std::os::unix::fs::symlink(&actual, &alias).unwrap();
         let mut remote_target = sessions::SessionRecord::new(actual.clone());
         remote_target.updated_at_unix = remote.updated_at_unix + 1;
-        remote_target.runner = Some(plakous_hosted::sessions::RunnerDisplay {
+        remote_target.runner = Some(crate::hosted::sessions::RunnerDisplay {
             name: "peer".into(),
             runner_id: "runner-a".into(),
             workspace_root: actual.clone(),

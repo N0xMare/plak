@@ -17,9 +17,9 @@
 //!   that ended well says so after the fact rather than leaving the reader with
 //!   the failure as the last word.
 
+use crate::hosted::sessions::{NoticePlacement, TranscriptRow};
 use crate::surface_protocol::HostEvent;
 use plakous::tools::PROCESS_OBSERVATION_BYTES;
-use plakous_hosted::sessions::{NoticePlacement, TranscriptRow};
 
 /// The marker a process tool appends when it cut its own output.
 ///

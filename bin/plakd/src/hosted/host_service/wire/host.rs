@@ -36,7 +36,7 @@ use super::slot::{OpenedSession, SessionSlot, SlotView};
 use super::{
     BlobRefusalOutput, Face, FrameOutput, WireConnection, WireSession, host_welcome, write_encoded,
 };
-use crate::error::{CliFailure, CliResult};
+use crate::hosted::error::{CliFailure, CliResult};
 
 use super::super::retained::ViewportBase;
 use super::{AttachmentStatusOutput, ViewportRead, ViewportRevision, ViewportStart, served};
@@ -416,7 +416,7 @@ where
     /// The acceptor supplies the same verified principal used for welcome.
     /// ```
     /// use plakous_host_protocol::Core;
-    /// use plakous_hosted::host_service::wire::{Face, HostPrincipal, SessionHost};
+    /// use crate::hosted::host_service::wire::{Face, HostPrincipal, SessionHost};
     /// use std::sync::Arc;
     /// fn verified(host: Arc<SessionHost<Core>>, verified_uid: u32) {
     ///     let principal = HostPrincipal::Socket(verified_uid);
@@ -428,7 +428,7 @@ where
     /// A connection cannot be constructed without that identity:
     /// ```compile_fail
     /// use plakous_host_protocol::Core;
-    /// use plakous_hosted::host_service::wire::{Face, SessionHost};
+    /// use crate::hosted::host_service::wire::{Face, SessionHost};
     /// use std::sync::Arc;
     /// fn missing_identity(host: Arc<SessionHost<Core>>) {
     ///     host.connect(std::io::sink(), Face::Remote, || false);
@@ -1767,7 +1767,7 @@ mod host_reads_tests;
 /// whose own placement's link or reconnect barrier is down. Parked or live
 /// children alone do not raise it; a refused placement is not unreachable.
 fn needs_operator(
-    kept: &crate::host_service::KeptActivity,
+    kept: &crate::hosted::host_service::KeptActivity,
     status: &plakous_host_protocol::wire::RunnerStatus,
 ) -> bool {
     kept.awaiting_operator

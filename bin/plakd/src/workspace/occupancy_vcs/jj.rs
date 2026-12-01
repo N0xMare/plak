@@ -14,7 +14,7 @@ use super::{AdoptFailure, AdoptLanding, Path, PathBuf, VcsError, VcsSnapshot, mi
 /// rebase a range the launch repo has never heard of. Only minted copies are
 /// asked; the launch checkout's own `.jj/repo` is a directory by definition.
 pub(super) fn jj_detached_copy(path: &Path) -> Option<PathBuf> {
-    if !crate::git_redirect_fence::is_minted_occupancy_copy(path) {
+    if !crate::workspace::git_redirect_fence::is_minted_occupancy_copy(path) {
         return None;
     }
     let pointer = path.join(".jj").join("repo");
@@ -38,12 +38,12 @@ pub(crate) fn jj_copy_is_over_candidate(
     agent_id: &str,
     candidate: &VcsSnapshot,
 ) -> Result<bool, VcsError> {
-    crate::native_jj::over(launch, agent_id, candidate)
+    crate::workspace::native_jj::over(launch, agent_id, candidate)
 }
 
 pub(super) fn jj_snapshot(path: &Path) -> Result<VcsSnapshot, VcsError> {
     jj_require_workspace(path)?;
-    crate::native_jj::snapshot(path)
+    crate::workspace::native_jj::snapshot(path)
 }
 
 /// Compare the current native tree against the immutable minted base tree.
@@ -54,12 +54,12 @@ pub(crate) fn jj_diverged_from_base(
 ) -> Result<bool, VcsError> {
     let _ = base_change_id;
     jj_require_workspace(path)?;
-    crate::native_jj::diverged(path, base_commit)
+    crate::workspace::native_jj::diverged(path, base_commit)
 }
 
 pub(super) fn jj_adopt(request: &super::AdoptRequest<'_>) -> Result<AdoptLanding, AdoptFailure> {
     jj_require_workspace(request.child_path).map_err(|e| AdoptFailure::Unavailable(e.detail))?;
-    crate::native_jj::adopt_with_pins(
+    crate::workspace::native_jj::adopt_with_pins(
         request.target_path,
         request.child_path,
         request.base_commit,
@@ -70,7 +70,7 @@ pub(super) fn jj_adopt(request: &super::AdoptRequest<'_>) -> Result<AdoptLanding
 }
 
 pub(super) fn jj_workspace_dirty(path: &Path) -> bool {
-    crate::native_jj::dirty(path)
+    crate::workspace::native_jj::dirty(path)
 }
 
 pub(super) fn jj_ahead_behind(
@@ -78,10 +78,10 @@ pub(super) fn jj_ahead_behind(
     parent: &Path,
     base: Option<&str>,
 ) -> Option<(u64, u64)> {
-    crate::native_jj::ahead_behind(child, parent, base)
+    crate::workspace::native_jj::ahead_behind(child, parent, base)
 }
 
 /// Proves the copy still owns the exact recorded base, independent of ancestry.
 pub fn validate_jj_copy_base(path: &Path, base: &str) -> Result<(), VcsError> {
-    crate::native_jj::validate_copy_base(path, base)
+    crate::workspace::native_jj::validate_copy_base(path, base)
 }

@@ -2,13 +2,13 @@
 
 fn assert_live_compact_id(
     outcome: &AgentOutcome,
-    views: &plakous_hosted::sessions::projector::SessionViews,
+    views: &plakd::store::sessions::projector::SessionViews,
 ) {
     let projected_ids = views
         .rows
         .values()
         .filter_map(|row| match row {
-            plakous_hosted::sessions::TranscriptRow::Tool(tool) if tool.name == "compact" => {
+            plakd::store::sessions::TranscriptRow::Tool(tool) if tool.name == "compact" => {
                 Some(tool.call_id.as_str())
             }
             _ => None,
@@ -116,9 +116,9 @@ fn failed_manual_and_scheduled_compacts_rebuild_one_failure_line() {
                 .iter()
                 .any(|request| request.compact_reason()
                     == Some(if scheduled {
-                        plakous_hosted::sessions::ProductCompactReason::Scheduled
+                        plakd::store::sessions::ProductCompactReason::Scheduled
                     } else {
-                        plakous_hosted::sessions::ProductCompactReason::Manual
+                        plakd::store::sessions::ProductCompactReason::Manual
                     })),
             "the intended workflow ran: {intents:?}"
         );
@@ -135,8 +135,8 @@ fn failed_manual_and_scheduled_compacts_rebuild_one_failure_line() {
             .values()
             .filter(|row| {
                 matches!(row,
-                    plakous_hosted::sessions::TranscriptRow::Notice(notice)
-                        if notice.scope == plakous_hosted::sessions::NoticeScope::Compaction
+                    plakd::store::sessions::TranscriptRow::Notice(notice)
+                        if notice.scope == plakd::store::sessions::NoticeScope::Compaction
                             && !notice.text.contains("the prompt fits")
                             && !notice.text.starts_with("scheduled compaction produced")
                             && !notice.text.starts_with("interrupt observed")
@@ -242,7 +242,7 @@ fn real_jsonl_rows_equal_exact_resume_rebuilt_from_deleted_views_without_redispa
         let record =
             plakd::store::ProductStore::inspect_session_read_only(&paths, &session).unwrap();
         if folding {
-            assert_eq!(record.transcript.iter().filter(|row| matches!(row, plakous_hosted::sessions::TranscriptRow::Tool(tool) if tool.name == "compact")).count(), 1, "{shape}: one compact row");
+            assert_eq!(record.transcript.iter().filter(|row| matches!(row, plakd::store::sessions::TranscriptRow::Tool(tool) if tool.name == "compact")).count(), 1, "{shape}: one compact row");
         }
         let before = plakous_offline_crash_harness::evidence::read_evidence(
             fixture.root.join("evidence.jsonl"),

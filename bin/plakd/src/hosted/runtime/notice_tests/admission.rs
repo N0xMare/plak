@@ -16,7 +16,7 @@ fn a_user_prompt_after_an_idle_interrupt_can_receive_notice_in_turn() {
     let id = config.session.id.clone();
     let records = config.store.clone();
     install_live_descendant_on_hub(&id, &config.cwd);
-    let hub = crate::topology_runtime::lookup(&id).unwrap();
+    let hub = crate::hosted::topology_runtime::lookup(&id).unwrap();
     let (actions, events, worker) = spawn_host_worker(config).unwrap();
     let mut seen = Vec::new();
     send_attached_action(&actions, UserAction::Prompt("first turn".into()));

@@ -1,5 +1,5 @@
 use super::*;
-use crate::tree::text::PLAK_DELEGATION_EXPLICIT;
+use crate::orchestration::tree::text::PLAK_DELEGATION_EXPLICIT;
 
 /// An epoch whose templates list no optional tools serializes and
 /// digests exactly as it did before cards could carry tools: the fixture

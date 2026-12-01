@@ -117,12 +117,15 @@ impl<P: plakous_host_protocol::ProtocolExtension> Sender<P> {
         session: &str,
         applied: FeedSeq,
         snapshot: PresentationSnapshot,
-        transcript: Option<&crate::sessions::ProductTranscript>,
+        transcript: Option<&crate::hosted::sessions::ProductTranscript>,
     ) -> bool {
         self.root_projection(session, Some(applied), snapshot, transcript, false)
     }
 
-    pub(crate) fn replace_root_session(&self, session: &crate::sessions::SessionRecord) -> bool {
+    pub(crate) fn replace_root_session(
+        &self,
+        session: &crate::hosted::sessions::SessionRecord,
+    ) -> bool {
         self.root_projection(
             &session.id,
             session.transcript.applied(),
@@ -137,7 +140,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> Sender<P> {
         session: &str,
         applied: Option<FeedSeq>,
         mut snapshot: PresentationSnapshot,
-        transcript: Option<&crate::sessions::ProductTranscript>,
+        transcript: Option<&crate::hosted::sessions::ProductTranscript>,
         replace: bool,
     ) -> bool {
         if snapshot.scope != TranscriptScope::Root {
@@ -165,7 +168,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> Sender<P> {
 
     /// Wrap a bounded observation channel.
     #[must_use]
-    pub fn over(inner: crate::surface_protocol::HostEventSender<P>) -> Self {
+    pub fn over(inner: crate::hosted::surface_protocol::HostEventSender<P>) -> Self {
         Self {
             inner,
             product_row_intents: Arc::default(),
@@ -188,7 +191,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> Sender<P> {
     /// appends. This does not change the separate JSONL projection.
     #[must_use]
     pub fn over_keyed_root(
-        inner: crate::surface_protocol::HostEventSender<P>,
+        inner: crate::hosted::surface_protocol::HostEventSender<P>,
     ) -> (Self, RootTranscript) {
         let mut sender = Self::over(inner);
         sender.presentations = Arc::new(Mutex::new(Presentations::keyed_root()));

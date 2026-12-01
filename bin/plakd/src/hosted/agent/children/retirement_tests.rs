@@ -1,4 +1,4 @@
-use crate::runtime::test_kit::BlockOn as _;
+use crate::hosted::runtime::test_kit::BlockOn as _;
 
 use super::bind::{StartupWorker, child_create_failure};
 
@@ -6,9 +6,9 @@ use super::reopen::reconcile_reopened_child_results;
 use super::turns::await_child_start;
 use super::waiter::{start_submit_harness_turn, wait_transient_gate};
 use super::*;
-use crate::agent::ledger::ChildLedger;
-use crate::driver::ledger::{BatchRule, CommandIntent, CommandKind, CommandLedger};
-use crate::topology_runtime::{LiveChildHandle, LiveRelease, ProductTopologyRuntime};
+use crate::hosted::agent::ledger::ChildLedger;
+use crate::hosted::driver::ledger::{BatchRule, CommandIntent, CommandKind, CommandLedger};
+use crate::hosted::topology_runtime::{LiveChildHandle, LiveRelease, ProductTopologyRuntime};
 use plakous::agent::TurnControl;
 
 struct CleanupChild {
@@ -72,7 +72,7 @@ impl LiveChildHandle for CleanupChild {
 
 #[tokio::test]
 async fn attempt_end_retires_self_and_all_descendants_after_one_retirement_fails() {
-    use crate::agent_tree_protocol::SpawnAgentRequest;
+    use crate::hosted::agent_tree_protocol::SpawnAgentRequest;
     let root = tempfile::tempdir().unwrap();
     let runtime = runtime(root.path());
     let turn = TurnId::from_str("00000000-0000-0000-0000-000000000001").unwrap();
@@ -134,19 +134,22 @@ async fn attempt_end_retires_self_and_all_descendants_after_one_retirement_fails
 
 fn runtime(root: &Path) -> Arc<ProductTopologyRuntime> {
     Arc::new(ProductTopologyRuntime::new(
-        crate::topology_runtime::test_support::bootstrap("child-retirement", root.to_path_buf()),
-        crate::topology_runtime::test_support::memory_store(),
-        Arc::new(crate::occupancy_vcs::fake::FakeVcs::new()),
+        crate::hosted::topology_runtime::test_support::bootstrap(
+            "child-retirement",
+            root.to_path_buf(),
+        ),
+        crate::hosted::topology_runtime::test_support::memory_store(),
+        Arc::new(crate::hosted::occupancy_vcs::fake::FakeVcs::new()),
         None,
     ))
 }
 
 struct CloseSaveStore {
-    inner: crate::agent_tree::MemoryTreeStore,
+    inner: crate::hosted::agent_tree::MemoryTreeStore,
     saves: std::sync::atomic::AtomicUsize,
     fail_at: std::sync::atomic::AtomicUsize,
     stale: bool,
-    prepared: std::sync::Mutex<Option<crate::agent_tree::PersistedTree>>,
+    prepared: std::sync::Mutex<Option<crate::hosted::agent_tree::PersistedTree>>,
 }
 
 #[test]
@@ -155,19 +158,19 @@ fn refused_waiter_bind_does_not_unregister_a_concurrent_waiter() {
     for stale in [false, true] {
         let root = tempfile::tempdir().unwrap();
         let store = Arc::new(CloseSaveStore {
-            inner: crate::agent_tree::MemoryTreeStore::new(),
+            inner: crate::hosted::agent_tree::MemoryTreeStore::new(),
             saves: AtomicUsize::new(0),
             fail_at: AtomicUsize::new(0),
             stale,
             prepared: std::sync::Mutex::new(None),
         });
         let runtime = ProductTopologyRuntime::new(
-            crate::topology_runtime::test_support::bootstrap(
+            crate::hosted::topology_runtime::test_support::bootstrap(
                 "waiter-bind-refusal",
                 root.path().to_path_buf(),
             ),
             store.clone(),
-            Arc::new(crate::occupancy_vcs::fake::FakeVcs::new()),
+            Arc::new(crate::hosted::occupancy_vcs::fake::FakeVcs::new()),
             None,
         );
         let child = runtime
@@ -175,7 +178,7 @@ fn refused_waiter_bind_does_not_unregister_a_concurrent_waiter() {
                 Ok(tree
                     .spawn_agent(
                         "root",
-                        &crate::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                        &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
                         None,
                     )
                     .unwrap()
@@ -217,62 +220,69 @@ fn refused_waiter_bind_does_not_unregister_a_concurrent_waiter() {
     }
 }
 
-impl crate::agent_tree::TreeStore for CloseSaveStore {
-    fn exists(&self, id: &str) -> Result<bool, crate::agent_tree::TreeStoreError> {
-        crate::agent_tree::TreeStore::exists(&self.inner, id)
+impl crate::hosted::agent_tree::TreeStore for CloseSaveStore {
+    fn exists(&self, id: &str) -> Result<bool, crate::hosted::agent_tree::TreeStoreError> {
+        crate::hosted::agent_tree::TreeStore::exists(&self.inner, id)
     }
-    fn ids(&self) -> Result<Vec<String>, crate::agent_tree::TreeStoreError> {
-        crate::agent_tree::TreeStore::ids(&self.inner)
+    fn ids(&self) -> Result<Vec<String>, crate::hosted::agent_tree::TreeStoreError> {
+        crate::hosted::agent_tree::TreeStore::ids(&self.inner)
     }
     fn load(
         &self,
         id: &str,
-    ) -> Result<Option<crate::agent_tree::PersistedTree>, crate::agent_tree::TreeStoreError> {
-        crate::agent_tree::TreeStore::load(&self.inner, id)
+    ) -> Result<
+        Option<crate::hosted::agent_tree::PersistedTree>,
+        crate::hosted::agent_tree::TreeStoreError,
+    > {
+        crate::hosted::agent_tree::TreeStore::load(&self.inner, id)
     }
     fn save(
         &self,
-        tree: &crate::agent_tree::ProductAgentTree,
-        claim: &crate::agent_tree::CustodyClaim,
-    ) -> Result<crate::agent_tree::Revision, crate::agent_tree::TreeStoreError> {
+        tree: &crate::hosted::agent_tree::ProductAgentTree,
+        claim: &crate::hosted::agent_tree::CustodyClaim,
+    ) -> Result<crate::hosted::agent_tree::Revision, crate::hosted::agent_tree::TreeStoreError>
+    {
         use std::sync::atomic::Ordering;
         let count = self.saves.fetch_add(1, Ordering::SeqCst) + 1;
         if count == self.fail_at.load(Ordering::SeqCst) {
             return Err(if self.stale {
-                crate::agent_tree::TreeStoreError::stale(tree.stored_revision + 1, tree.revision)
+                crate::hosted::agent_tree::TreeStoreError::stale(
+                    tree.stored_revision + 1,
+                    tree.revision,
+                )
             } else {
-                crate::agent_tree::TreeStoreError::unavailable("close consequence refused")
+                crate::hosted::agent_tree::TreeStoreError::unavailable("close consequence refused")
             });
         }
-        let revision = crate::agent_tree::TreeStore::save(&self.inner, tree, claim)?;
+        let revision = crate::hosted::agent_tree::TreeStore::save(&self.inner, tree, claim)?;
         if tree
             .operations()
             .values()
             .any(|op| op.tool_name == "seal_effect" && op.terminal_response.is_none())
         {
             *self.prepared.lock().unwrap() =
-                crate::agent_tree::TreeStore::load(&self.inner, &tree.tree_id)?;
+                crate::hosted::agent_tree::TreeStore::load(&self.inner, &tree.tree_id)?;
         }
         Ok(revision)
     }
 
-    fn custody_port(&self) -> &dyn crate::agent_tree::TreeCustody {
-        crate::agent_tree::TreeStore::custody_port(&self.inner)
+    fn custody_port(&self) -> &dyn crate::hosted::agent_tree::TreeCustody {
+        crate::hosted::agent_tree::TreeStore::custody_port(&self.inner)
     }
 }
 
 #[tokio::test]
 async fn hosted_descendant_close_refusal_and_commit_cut_never_dispatch_unpublished_seals() {
-    use crate::agent_tree::{ProductAgentTree, TreeStore as _};
-    use crate::agent_tree_protocol::{SpawnAgentRequest, Tier, WriterMode};
-    use crate::occupancy_vcs::fake::{FakeOp, FakeVcs};
+    use crate::hosted::agent_tree::{ProductAgentTree, TreeStore as _};
+    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, Tier, WriterMode};
+    use crate::hosted::occupancy_vcs::fake::{FakeOp, FakeVcs};
     use std::sync::atomic::{AtomicUsize, Ordering};
     {
         for stale in [false, true] {
             let root = tempfile::tempdir().unwrap();
             let vcs = Arc::new(FakeVcs::new());
             let store = Arc::new(CloseSaveStore {
-                inner: crate::agent_tree::MemoryTreeStore::new(),
+                inner: crate::hosted::agent_tree::MemoryTreeStore::new(),
                 saves: AtomicUsize::new(0),
                 fail_at: AtomicUsize::new(0),
                 stale,
@@ -429,7 +439,7 @@ async fn late_terminal_cannot_mutate_a_replacement_turn() {
                 let child = tree
                     .spawn_agent(
                         "root",
-                        &crate::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                        &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
                         None,
                     )
                     .unwrap()
@@ -460,7 +470,7 @@ async fn late_terminal_cannot_mutate_a_replacement_turn() {
         runtime.driver(),
         &identity,
         &child,
-        crate::agent_tree::turn_outcome::FailedTurnDisposition::RecoveryRequired,
+        crate::hosted::agent_tree::turn_outcome::FailedTurnDisposition::RecoveryRequired,
         "late failure".into(),
         FailedTurnWaits::Keep,
         None,
@@ -475,7 +485,7 @@ async fn late_terminal_cannot_mutate_a_replacement_turn() {
             );
             assert_eq!(
                 tree.node(&child).unwrap().status,
-                crate::agent_tree_protocol::NodeStatus::Running
+                crate::hosted::agent_tree_protocol::NodeStatus::Running
             );
         })
         .unwrap();
@@ -483,17 +493,17 @@ async fn late_terminal_cannot_mutate_a_replacement_turn() {
 
 #[tokio::test]
 async fn failed_child_snapshot_error_keeps_original_failure_and_partial_candidate() {
-    use crate::agent_tree::turn_outcome::FailedTurnDisposition;
-    use crate::agent_tree_protocol::{SpawnAgentRequest, Tier};
-    use crate::occupancy_vcs::{VcsError, fake::FakeVcs};
+    use crate::hosted::agent_tree::turn_outcome::FailedTurnDisposition;
+    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, Tier};
+    use crate::hosted::occupancy_vcs::{VcsError, fake::FakeVcs};
     let root = tempfile::tempdir().unwrap();
     let vcs = Arc::new(FakeVcs::new());
     let runtime = ProductTopologyRuntime::new(
-        crate::topology_runtime::test_support::bootstrap(
+        crate::hosted::topology_runtime::test_support::bootstrap(
             "failed-snapshot",
             root.path().to_path_buf(),
         ),
-        crate::topology_runtime::test_support::memory_store(),
+        crate::hosted::topology_runtime::test_support::memory_store(),
         vcs.clone(),
         None,
     );
@@ -556,8 +566,8 @@ async fn failed_child_snapshot_error_keeps_original_failure_and_partial_candidat
 
 #[tokio::test]
 async fn failed_child_snapshot_is_reported_for_forks_only() {
-    use crate::agent_tree::turn_outcome::FailedTurnDisposition;
-    use crate::agent_tree_protocol::{SpawnAgentRequest, Tier};
+    use crate::hosted::agent_tree::turn_outcome::FailedTurnDisposition;
+    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, Tier};
     for fork in [false, true] {
         for recovery in [false, true] {
             let root = tempfile::tempdir().unwrap();
@@ -621,7 +631,7 @@ async fn failed_child_snapshot_is_reported_for_forks_only() {
 
 #[tokio::test]
 async fn submitted_child_uses_authoritative_failed_terminal_instead_of_channel_success() {
-    use crate::agent_tree_protocol::{
+    use crate::hosted::agent_tree_protocol::{
         AttemptScopedRequest, AttemptStatus, NodeStatus, SpawnAgentRequest, SubmitResultRequest,
         Tier,
     };
@@ -763,7 +773,7 @@ async fn submitted_child_uses_authoritative_failed_terminal_instead_of_channel_s
                 .await
                 .unwrap();
             let locator = session.locator();
-            let registry = Arc::new(crate::jobs::JobRegistry::default());
+            let registry = Arc::new(crate::hosted::jobs::JobRegistry::default());
             let environment = plakous::tools::ExecutionEnvironment::host(
                 plakous::tools::ExecutionEnvironmentScope::Run(
                     plakous::model::RunId::from_str("00000000-0000-0000-0000-000000000706")
@@ -823,13 +833,13 @@ async fn submitted_child_uses_authoritative_failed_terminal_instead_of_channel_s
                 })
                 .await
                 .unwrap();
-            crate::agent_tree_tools::invoke_granted_topology_tool_on(
+            crate::hosted::agent_tree_tools::invoke_granted_topology_tool_on(
                 runtime.driver().clone(),
                 "root".into(),
                 "list_agents",
                 &serde_json::json!({}),
                 "bind-test-jobs".into(),
-                crate::agent_tree_tools::TopologyHostPorts {
+                crate::hosted::agent_tree_tools::TopologyHostPorts {
                     job_host: Some(registry.clone()),
                     ..Default::default()
                 },
@@ -1043,7 +1053,7 @@ impl LiveChildHandle for EndingChild {
 
 #[tokio::test]
 async fn retired_duplicate_restart_marks_child_recovery_required() {
-    use crate::agent_tree_protocol::{AttemptStatus, NodeStatus, SpawnAgentRequest};
+    use crate::hosted::agent_tree_protocol::{AttemptStatus, NodeStatus, SpawnAgentRequest};
     let root = tempfile::tempdir().unwrap();
     let runtime = runtime(root.path());
     let turn = TurnId::from_str("00000000-0000-0000-0000-000000000001").unwrap();
@@ -1118,7 +1128,7 @@ async fn transient_gate_interrupt_wins_without_waiting_for_delay() {
                 let child = tree
                     .spawn_agent(
                         "root",
-                        &crate::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                        &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
                         None,
                     )
                     .unwrap();
@@ -1151,7 +1161,7 @@ async fn transient_gate_interrupt_wins_without_waiting_for_delay() {
         &runtime.live,
         &child.agent_id,
         &identity,
-        crate::driver::transient::ResumeGate::Delay(Duration::from_secs(60)),
+        crate::hosted::driver::transient::ResumeGate::Delay(Duration::from_secs(60)),
     );
     tokio::pin!(gate);
     assert!(
@@ -1163,7 +1173,7 @@ async fn transient_gate_interrupt_wins_without_waiting_for_delay() {
         .mutate_then_emit_borrowed_for_test(false, |tree| {
             tree.interrupt_agent(
                 "root",
-                &crate::agent_tree_protocol::AttemptScopedRequest {
+                &crate::hosted::agent_tree_protocol::AttemptScopedRequest {
                     agent_id: child.agent_id.clone(),
                     expected_attempt_id: None,
                 },
@@ -1179,7 +1189,7 @@ async fn transient_gate_interrupt_wins_without_waiting_for_delay() {
 
 #[tokio::test]
 async fn submit_harness_receives_results_and_supports_followup_attempts() {
-    use crate::agent_tree_protocol::{SpawnAgentRequest, SubmitResultRequest};
+    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, SubmitResultRequest};
     use plakous::sessions::{AgentSessions, SessionBackend};
     use plakous_offline_crash_harness::protocol::CrashBoundary;
     use plakous_offline_crash_harness::{BoundaryController, runtime_binding};
@@ -1256,8 +1266,8 @@ async fn submit_harness_receives_results_and_supports_followup_attempts() {
     runtime
         .try_occupy_live(
             parent.agent_id.clone(),
-            Box::new(crate::agent::live::ChildActorHandle::new(
-                &crate::TaskSet::new(),
+            Box::new(crate::hosted::agent::live::ChildActorHandle::new(
+                &crate::hosted::TaskSet::new(),
                 AttachedCodingSession {
                     output_bound_rederived: None,
                     reachability_probe: None,
@@ -1297,9 +1307,9 @@ async fn submit_harness_receives_results_and_supports_followup_attempts() {
     assert!(
         runtime
             .read(|tree| tree.commands().values().any(|command| {
-                command.kind == crate::agent_tree::AgentCommandKind::Corrective
+                command.kind == crate::hosted::agent_tree::AgentCommandKind::Corrective
                     && command.text.contains("child_result")
-                    && command.fact == Some(crate::agent_tree::CommandFact::Accepted)
+                    && command.fact == Some(crate::hosted::agent_tree::CommandFact::Accepted)
             }))
             .unwrap()
     );
@@ -1337,7 +1347,8 @@ async fn submit_harness_receives_results_and_supports_followup_attempts() {
                         .values()
                         .find(|command| {
                             command.recipient == parent.agent_id
-                                && command.kind == crate::agent_tree::AgentCommandKind::Corrective
+                                && command.kind
+                                    == crate::hosted::agent_tree::AgentCommandKind::Corrective
                                 && command.attempt_id.as_ref() == Some(&identity.attempt)
                                 && command.command_id.ends_with(&suffix)
                         })
@@ -1363,7 +1374,10 @@ async fn submit_harness_receives_results_and_supports_followup_attempts() {
                 .await
                 .expect("same-attempt corrective context replays exactly");
             ChildLedger::settlement_only(runtime.driver())
-                .settle(&command, crate::driver::ledger::Settlement::Recorded)
+                .settle(
+                    &command,
+                    crate::hosted::driver::ledger::Settlement::Recorded,
+                )
                 .await
                 .map_err(String::from)
                 .unwrap();
@@ -1394,12 +1408,14 @@ async fn submit_harness_receives_results_and_supports_followup_attempts() {
                 .mutate_then_emit_borrowed_for_test(false, |tree| {
                     tree.send_agent_message(
                         "root",
-                        &crate::agent_tree_protocol::SendAgentMessageRequest {
+                        &crate::hosted::agent_tree_protocol::SendAgentMessageRequest {
                             acknowledge_recovery: None,
                             refresh: None,
                             agent_id: parent.agent_id.clone(),
                             message: "followup assignment".into(),
-                            purpose: Some(crate::agent_tree_protocol::MessagePurpose::Followup),
+                            purpose: Some(
+                                crate::hosted::agent_tree_protocol::MessagePurpose::Followup,
+                            ),
                             priority: None,
                             in_reply_to: None,
                             output_schema_json: None,
@@ -1415,7 +1431,7 @@ async fn submit_harness_receives_results_and_supports_followup_attempts() {
                 })
                 .await
                 .unwrap();
-            let (mut live_map, delivery) = crate::agent::live::lock_for_transition(
+            let (mut live_map, delivery) = crate::hosted::agent::live::lock_for_transition(
                 &runtime.live,
                 &parent.agent_id,
                 completed_turn,
@@ -1450,7 +1466,7 @@ async fn submit_harness_receives_results_and_supports_followup_attempts() {
                 .unwrap();
         }
     }
-    crate::topology_runtime::retire_live(
+    crate::hosted::topology_runtime::retire_live(
         runtime.driver(),
         &runtime.live,
         &parent.agent_id,
@@ -1477,8 +1493,8 @@ async fn reopened_corrective_child_without_results_preserves_round_budget() {
 }
 
 async fn assert_reopened_result_reconciliation(corrective: bool, empty: bool) {
-    use crate::agent_tree::{MemoryTreeStore, ProductAgentTree, TreeStore as _};
-    use crate::agent_tree_protocol::{SpawnAgentRequest, SubmitResultRequest};
+    use crate::hosted::agent_tree::{MemoryTreeStore, ProductAgentTree, TreeStore as _};
+    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, SubmitResultRequest};
     use plakous::sessions::{AgentSessions, SessionBackend};
     use plakous_offline_crash_harness::protocol::CrashBoundary;
     use plakous_offline_crash_harness::{BoundaryController, runtime_binding};
@@ -1486,9 +1502,12 @@ async fn assert_reopened_result_reconciliation(corrective: bool, empty: bool) {
     let root = tempfile::tempdir().unwrap();
     let tree_store = Arc::new(MemoryTreeStore::new());
     let runtime = ProductTopologyRuntime::new(
-        crate::topology_runtime::test_support::bootstrap("result-recovery", root.path().to_owned()),
+        crate::hosted::topology_runtime::test_support::bootstrap(
+            "result-recovery",
+            root.path().to_owned(),
+        ),
         tree_store.clone(),
-        Arc::new(crate::occupancy_vcs::fake::FakeVcs::new()),
+        Arc::new(crate::hosted::occupancy_vcs::fake::FakeVcs::new()),
         None,
     );
     let parent = runtime
@@ -1614,7 +1633,7 @@ async fn assert_reopened_result_reconciliation(corrective: bool, empty: bool) {
     let runtime = ProductTopologyRuntime::new(
         ProductAgentTree::reopen(persisted),
         tree_store,
-        Arc::new(crate::occupancy_vcs::fake::FakeVcs::new()),
+        Arc::new(crate::hosted::occupancy_vcs::fake::FakeVcs::new()),
         None,
     );
     let before = std::fs::read(&evidence).unwrap();
@@ -1729,7 +1748,7 @@ async fn reclaimed_child_start_settles_consumed_without_binding() {
             Ok(tree
                 .spawn_agent(
                     "root",
-                    &crate::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                    &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
                     None,
                 )
                 .unwrap()
@@ -1845,7 +1864,10 @@ async fn reclaimed_child_start_settles_consumed_without_binding() {
     runtime
         .read(|tree| {
             let intent = tree.command(command.as_str()).unwrap();
-            assert_eq!(intent.fact, Some(crate::agent_tree::CommandFact::Accepted));
+            assert_eq!(
+                intent.fact,
+                Some(crate::hosted::agent_tree::CommandFact::Accepted)
+            );
             assert!(!intent.withdrawn);
             assert!(intent.turn_id.is_none());
             assert!(tree.attempt(&child).unwrap().turn_id.is_none());
@@ -1860,7 +1882,7 @@ async fn child_start_control_fixture(
     terminal_before_ack: bool,
     below_retention: bool,
 ) {
-    use crate::agent_tree_protocol::{AttemptStatus, NodeStatus, SpawnAgentRequest, Tier};
+    use crate::hosted::agent_tree_protocol::{AttemptStatus, NodeStatus, SpawnAgentRequest, Tier};
     use plakous::model::ModelErrorKind;
     use plakous::sessions::{AgentSessions, SessionBackend};
     use plakous_offline_crash_harness::protocol::CrashBoundary;
@@ -1993,7 +2015,10 @@ async fn child_start_control_fixture(
         runtime
             .read(|tree| {
                 let intent = tree.command(command.as_str()).unwrap();
-                assert_eq!(intent.fact, Some(crate::agent_tree::CommandFact::Accepted));
+                assert_eq!(
+                    intent.fact,
+                    Some(crate::hosted::agent_tree::CommandFact::Accepted)
+                );
                 assert!(!intent.withdrawn);
                 // The startup's initial feed pass already observed the
                 // original admission, before the fixture pruned its feed.
@@ -2023,7 +2048,10 @@ async fn child_start_control_fixture(
         runtime
             .read(|tree| {
                 let intent = tree.command(command.as_str()).unwrap();
-                assert_eq!(intent.fact, Some(crate::agent_tree::CommandFact::Accepted));
+                assert_eq!(
+                    intent.fact,
+                    Some(crate::hosted::agent_tree::CommandFact::Accepted)
+                );
                 assert!(intent.turn_id.is_some());
                 assert!(!tree.node(&id).unwrap().active_turn);
                 assert!(tree.attempt(&id).unwrap().turn_id.is_none());
@@ -2079,7 +2107,9 @@ async fn child_start_control_fixture(
 
 #[tokio::test]
 async fn real_session_late_start_ack_releases_after_deadline_without_redispatch() {
-    use crate::agent_tree_protocol::{AttemptScopedRequest, NodeStatus, SpawnAgentRequest, Tier};
+    use crate::hosted::agent_tree_protocol::{
+        AttemptScopedRequest, NodeStatus, SpawnAgentRequest, Tier,
+    };
     use plakous::model::ModelErrorKind;
     use plakous::sessions::{AgentSessions, SessionBackend};
     use plakous_offline_crash_harness::protocol::CrashBoundary;
@@ -2139,7 +2169,7 @@ async fn real_session_late_start_ack_releases_after_deadline_without_redispatch(
     let worker_id = id.clone();
     let gate_entered = entered.clone();
     let gate_release = deliver_ack.clone();
-    let worker = crate::TaskSet::new().spawn(async move {
+    let worker = crate::hosted::TaskSet::new().spawn(async move {
         start_child_turn_owned_with_ack(
             &worker_runtime,
             &worker_id,
@@ -2373,7 +2403,7 @@ async fn a_child_create_refused_for_a_held_lease_is_not_a_definite_spawn_refusal
 }
 
 async fn child_start_refusal_under_pressure(delete_fresh_session: bool, cancel_at_ack: bool) {
-    use crate::agent_tree_protocol::{NodeStatus, SpawnAgentRequest, Tier};
+    use crate::hosted::agent_tree_protocol::{NodeStatus, SpawnAgentRequest, Tier};
     use plakous::model::ModelErrorKind;
     use plakous::sessions::{AgentSessions, AgentSessionsErrorKind, SessionBackend};
     use plakous_offline_crash_harness::protocol::CrashBoundary;
@@ -2504,7 +2534,7 @@ async fn cancellation_at_cleanup_retains_uncertain_fresh_genesis() {
 
 #[tokio::test]
 async fn aborted_startup_worker_frees_its_unpolled_reservation() {
-    use crate::agent_tree_protocol::NodeStatus;
+    use crate::hosted::agent_tree_protocol::NodeStatus;
 
     let root = tempfile::tempdir().unwrap();
     let runtime = runtime(root.path());
@@ -2542,7 +2572,7 @@ async fn aborted_startup_worker_frees_its_unpolled_reservation() {
 
 #[tokio::test]
 async fn startup_worker_fallback_does_not_fault_a_transferred_owner() {
-    use crate::agent_tree_protocol::NodeStatus;
+    use crate::hosted::agent_tree_protocol::NodeStatus;
 
     let root = tempfile::tempdir().unwrap();
     let runtime = runtime(root.path());
@@ -2573,9 +2603,15 @@ async fn startup_worker_fallback_does_not_fault_a_transferred_owner() {
             assert!(tree.fault_reason("root").is_none());
         })
         .unwrap();
-    crate::topology_runtime::retire_live(runtime.driver(), &runtime.live, "root", None, false)
-        .await
-        .unwrap();
+    crate::hosted::topology_runtime::retire_live(
+        runtime.driver(),
+        &runtime.live,
+        "root",
+        None,
+        false,
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -2701,7 +2737,7 @@ async fn completion_reservation_survives_concurrent_cancel_and_reopen() {
     retired.await.unwrap();
     assert_eq!(
         cancel.await.unwrap(),
-        crate::topology_runtime::LiveCancelOutcome::Cancelled
+        crate::hosted::topology_runtime::LiveCancelOutcome::Cancelled
     );
     assert!(runtime.live.lock().await.is_empty());
     runtime
@@ -2723,7 +2759,7 @@ async fn failed_normal_release_clears_slot_and_fails_joined_close_canceller() {
             Ok(tree
                 .spawn_agent(
                     "root",
-                    &crate::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                    &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
                     None,
                 )
                 .unwrap()
@@ -2769,7 +2805,7 @@ async fn failed_normal_release_clears_slot_and_fails_joined_close_canceller() {
     assert_eq!(failure.message, "release refused");
     assert_eq!(
         runtime.cancel_live(&child_id).await.unwrap(),
-        crate::topology_runtime::LiveCancelOutcome::NotLive
+        crate::hosted::topology_runtime::LiveCancelOutcome::NotLive
     );
     assert!(!runtime.live.lock().await.contains_key(&child_id));
     runtime
@@ -2848,7 +2884,8 @@ async fn exact_operation_replay_never_claims_pending_cancel_or_cancels_replaceme
                         let child = tree
                             .spawn_agent(
                                 "root",
-                                &crate::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                                &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(
+                                ),
                                 None,
                             )
                             .unwrap()
@@ -2882,13 +2919,13 @@ async fn exact_operation_replay_never_claims_pending_cancel_or_cancels_replaceme
             );
             let arguments = serde_json::json!({ "agent_id": child_id });
             let invoke = || {
-                crate::agent_tree_tools::invoke_granted_topology_tool_on(
+                crate::hosted::agent_tree_tools::invoke_granted_topology_tool_on(
                     runtime.driver().clone(),
                     "root".into(),
                     name,
                     &arguments,
                     "exact-cancel".into(),
-                    crate::agent_tree_tools::TopologyHostPorts {
+                    crate::hosted::agent_tree_tools::TopologyHostPorts {
                         controller: Some(Arc::new(CancelOnly(ProductLiveCanceller {
                             runtime: runtime.clone(),
                         }))),
@@ -2902,13 +2939,13 @@ async fn exact_operation_replay_never_claims_pending_cancel_or_cancels_replaceme
                 let (driver, arguments, runtime) =
                     (runtime.driver().clone(), arguments.clone(), runtime.clone());
                 async move {
-                    crate::agent_tree_tools::invoke_granted_topology_tool_on(
+                    crate::hosted::agent_tree_tools::invoke_granted_topology_tool_on(
                         driver,
                         "root".into(),
                         name,
                         &arguments,
                         "exact-cancel".into(),
-                        crate::agent_tree_tools::TopologyHostPorts {
+                        crate::hosted::agent_tree_tools::TopologyHostPorts {
                             controller: Some(Arc::new(CancelOnly(ProductLiveCanceller {
                                 runtime,
                             }))),
@@ -3025,7 +3062,7 @@ async fn fast_release_failure_acknowledges_intent_and_emits_one_owner_notice_for
                 Ok(tree
                     .spawn_agent(
                         "root",
-                        &crate::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                        &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
                         None,
                     )
                     .unwrap()
@@ -3047,13 +3084,13 @@ async fn fast_release_failure_acknowledges_intent_and_emits_one_owner_notice_for
                 .is_ok()
         );
         let mut faults = runtime.observe_retirement_faults();
-        let outcome = crate::agent_tree_tools::invoke_granted_topology_tool_on(
+        let outcome = crate::hosted::agent_tree_tools::invoke_granted_topology_tool_on(
             runtime.driver().clone(),
             "root".into(),
             name,
             &serde_json::json!({"agent_id": child}),
             "fast-failure".into(),
-            crate::agent_tree_tools::TopologyHostPorts {
+            crate::hosted::agent_tree_tools::TopologyHostPorts {
                 controller: Some(Arc::new(CancelOnly(ProductLiveCanceller {
                     runtime: runtime.clone(),
                 }))),
@@ -3072,7 +3109,7 @@ async fn fast_release_failure_acknowledges_intent_and_emits_one_owner_notice_for
             .read(|tree| {
                 assert_eq!(
                     tree.node(&child).unwrap().status,
-                    crate::agent_tree_protocol::NodeStatus::RecoveryRequired
+                    crate::hosted::agent_tree_protocol::NodeStatus::RecoveryRequired
                 );
                 assert!(tree.operations()["fast-failure"].terminal_code.is_some());
             })
@@ -3089,7 +3126,7 @@ async fn stale_startup_caller_cannot_fault_a_new_turn_on_the_same_attempt() {
             Ok(tree
                 .spawn_agent(
                     "root",
-                    &crate::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                    &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
                     None,
                 )
                 .unwrap()
@@ -3153,7 +3190,7 @@ async fn stale_startup_caller_cannot_fault_a_new_turn_on_the_same_attempt() {
         })
         .await
         .unwrap();
-    let snapshot = |tree: &crate::agent_tree::ProductAgentTree| {
+    let snapshot = |tree: &crate::hosted::agent_tree::ProductAgentTree| {
         (
             tree.revision,
             tree.node(&child).unwrap().clone(),
@@ -3187,7 +3224,9 @@ async fn stale_startup_caller_cannot_fault_a_new_turn_on_the_same_attempt() {
 }
 
 fn assert_late_caller_fault_is_scoped(site: &str) {
-    use crate::agent_tree_protocol::{MessagePurpose, SendAgentMessageRequest, SpawnAgentRequest};
+    use crate::hosted::agent_tree_protocol::{
+        MessagePurpose, SendAgentMessageRequest, SpawnAgentRequest,
+    };
     let root = tempfile::tempdir().unwrap();
     let runtime = runtime(root.path());
     let (child, identity) = runtime
@@ -3224,7 +3263,7 @@ fn assert_late_caller_fault_is_scoped(site: &str) {
         })
         .block()
         .unwrap();
-    let snapshot = |tree: &crate::agent_tree::ProductAgentTree| {
+    let snapshot = |tree: &crate::hosted::agent_tree::ProductAgentTree| {
         (
             tree.revision,
             tree.node(&child).unwrap().clone(),
@@ -3293,7 +3332,9 @@ fn reopen_failure_cannot_fault_a_followup_attempt() {
 
 #[tokio::test]
 async fn stale_startup_caller_is_scoped_to_its_tree_and_attempt() {
-    use crate::agent_tree_protocol::{MessagePurpose, SendAgentMessageRequest, SpawnAgentRequest};
+    use crate::hosted::agent_tree_protocol::{
+        MessagePurpose, SendAgentMessageRequest, SpawnAgentRequest,
+    };
     let root = tempfile::tempdir().unwrap();
     let runtime = runtime(root.path());
     let child = runtime
@@ -3383,9 +3424,9 @@ async fn stale_startup_caller_is_scoped_to_its_tree_and_attempt() {
     );
 }
 
-impl crate::agent_tree_tools::ChildController for CancelOnly {
-    fn services(&self) -> crate::agent_tree_tools::ChildServices {
-        crate::agent_tree_tools::ChildServices::CANCEL
+impl crate::hosted::agent_tree_tools::ChildController for CancelOnly {
+    fn services(&self) -> crate::hosted::agent_tree_tools::ChildServices {
+        crate::hosted::agent_tree_tools::ChildServices::CANCEL
     }
 
     fn cancel_agents(
@@ -3396,8 +3437,8 @@ impl crate::agent_tree_tools::ChildController for CancelOnly {
         Box<
             dyn Future<
                     Output = Result<
-                        crate::agent_tree_tools::LiveCancelOutcome,
-                        crate::agent_tree_tools::LiveCancelFailure,
+                        crate::hosted::agent_tree_tools::LiveCancelOutcome,
+                        crate::hosted::agent_tree_tools::LiveCancelFailure,
                     >,
                 > + Send
                 + '_,

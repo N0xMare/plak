@@ -3,7 +3,7 @@
 //! never this host's login home (spec 02 §6.1.1).
 
 use super::*;
-use crate::runner_reader::test_kit::{runner_serving, write_skill};
+use crate::hosted::runner_reader::test_kit::{runner_serving, write_skill};
 
 fn listing(opened: &AttachedCodingSession) -> Option<String> {
     instruction_sources(opened)
@@ -33,9 +33,9 @@ fn a_runner_placed_session_opens_with_skills_on() {
     let (mut config, mut parent) = api_topology_root_parent(
         &root,
         None,
-        crate::binding::PlatformProvider::Anthropic,
+        crate::hosted::binding::PlatformProvider::Anthropic,
         "claude-sonnet-5",
-        crate::skills::SkillsSetting::new(true, Some(login_home)),
+        crate::hosted::skills::SkillsSetting::new(true, Some(login_home)),
         None,
     );
     let workspace = std::fs::canonicalize(&config.session.workspace_root).unwrap();
@@ -54,7 +54,7 @@ fn a_runner_placed_session_opens_with_skills_on() {
         .with_runner_services(services)
         .with_runner_client(client.clone());
     let opened = executor
-        .block_on(crate::agent::build_api_root_coding_session(
+        .block_on(crate::hosted::agent::build_api_root_coding_session(
             parent,
             "offline-topology-root",
             None,
@@ -68,7 +68,7 @@ fn a_runner_placed_session_opens_with_skills_on() {
     executor.block_on(opened.release()).unwrap().unwrap();
     let sessions = config.state_roots.runtime_sessions().unwrap();
     let frozen = executor
-        .block_on(crate::skills::frozen_skills(
+        .block_on(crate::hosted::skills::frozen_skills(
             &sessions,
             config.session.plakous_locator.unwrap(),
         ))
@@ -78,9 +78,9 @@ fn a_runner_placed_session_opens_with_skills_on() {
 
     // An exact reopen discovers again against the listing it froze, through
     // the same runner.
-    let reopened = crate::skills::NodeSkills::discover(
+    let reopened = crate::hosted::skills::NodeSkills::discover(
         config.state_roots.skills(),
-        crate::skills::SkillsMode::Frozen(&frozen),
+        crate::hosted::skills::SkillsMode::Frozen(&frozen),
         &workspace,
         plakous::prompts::skills::SkillsPresentation::Claude,
         config.state_roots.runner_services(),
@@ -106,13 +106,13 @@ fn a_runner_placed_session_cold_reopens_through_the_host() {
     write_skill(&login_home, "host-only");
     let trees = root.join("trees/subagents.sqlite3");
     std::fs::create_dir_all(trees.parent().unwrap()).unwrap();
-    let setting = crate::skills::SkillsSetting::new(true, Some(login_home));
+    let setting = crate::hosted::skills::SkillsSetting::new(true, Some(login_home));
     let runner_home = root.join("runner-login");
     write_skill(&runner_home, "runner-only");
     let (mut config, parent) = api_topology_root_parent(
         &root,
         None,
-        crate::binding::PlatformProvider::Anthropic,
+        crate::hosted::binding::PlatformProvider::Anthropic,
         "claude-sonnet-5",
         setting.clone(),
         Some(Arc::new(SqliteTrees(trees.clone()))),
@@ -132,14 +132,14 @@ fn a_runner_placed_session_cold_reopens_through_the_host() {
     run_attached_actions(config, Vec::new());
     let locator = store.load(&id).unwrap().plakous_locator.unwrap();
     let executor = ApplicationExecutor::new().unwrap();
-    let sessions = crate::agent::ProductStateRoots::with_doubles(
+    let sessions = crate::hosted::agent::ProductStateRoots::with_doubles(
         product_home.clone(),
         product_home.join("state"),
     )
     .runtime_sessions()
     .unwrap();
     let frozen = executor
-        .block_on(crate::skills::frozen_skills(&sessions, locator))
+        .block_on(crate::hosted::skills::frozen_skills(&sessions, locator))
         .unwrap()
         .unwrap();
     let first = frozen.listing.unwrap();
@@ -150,14 +150,14 @@ fn a_runner_placed_session_cold_reopens_through_the_host() {
         "{first}"
     );
     drop(sessions);
-    assert!(crate::topology_runtime::lookup(&id).is_none());
+    assert!(crate::hosted::topology_runtime::lookup(&id).is_none());
 
     // Fresh roots open new SQLite actors and a new tree-store handle. The
     // product port supplies only the stored record, not a live attachment.
     let (mut config, parent) = api_topology_root_parent(
         &root,
         None,
-        crate::binding::PlatformProvider::Anthropic,
+        crate::hosted::binding::PlatformProvider::Anthropic,
         "claude-sonnet-5",
         setting,
         Some(Arc::new(SqliteTrees(trees))),
@@ -178,7 +178,7 @@ fn a_runner_placed_session_cold_reopens_through_the_host() {
     assert_eq!(records.load(&id).unwrap().plakous_locator, Some(locator));
     let sessions = state_roots.runtime_sessions().unwrap();
     let frozen = executor
-        .block_on(crate::skills::frozen_skills(&sessions, locator))
+        .block_on(crate::hosted::skills::frozen_skills(&sessions, locator))
         .unwrap()
         .unwrap();
     assert_eq!(frozen.listing.as_deref(), Some(first.as_str()));
@@ -199,9 +199,9 @@ fn an_unreachable_runner_fails_skills_discovery_closed_and_names_why() {
         .unwrap();
     let (services, client) = runner_serving(&runner_runtime, &workspace, None);
     client.disconnect();
-    let error = crate::skills::NodeSkills::discover(
-        &crate::skills::SkillsSetting::new(true, None),
-        crate::skills::SkillsMode::New,
+    let error = crate::hosted::skills::NodeSkills::discover(
+        &crate::hosted::skills::SkillsSetting::new(true, None),
+        crate::hosted::skills::SkillsMode::New,
         &workspace,
         plakous::prompts::skills::SkillsPresentation::Claude,
         Some(&services),

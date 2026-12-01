@@ -2,12 +2,12 @@
 
 use super::tool_rows::{CanonicalToolText, canonical_tool_row, settle_tool_row};
 use super::{CanonicalPart, CanonicalRow, canonical_rows};
-use crate::runtime::events::{
+use crate::hosted::runtime::events::{
     ProcessContext, StartedToolText, completed_tool_summary, live_tool_subject,
     reasoning_visibility_admits, settled_process_wait_subject, started_tool_text,
 };
-use crate::sessions::projector::{ReadActor, TranscriptPart, TranscriptRead};
-use crate::sessions::{ToolItem, TranscriptRow};
+use crate::hosted::sessions::projector::{ReadActor, TranscriptPart, TranscriptRead};
+use crate::hosted::sessions::{ToolItem, TranscriptRow};
 use plakous::agent::{ToolCallerClass, ToolCallerLineageView};
 use plakous::model::Actor;
 use plakous::sessions::SessionLocator;
@@ -22,7 +22,7 @@ const UNSETTLED_STATE: &str = "interrupted";
 /// Maps committed items to rows, oldest first. `locator` is the session the
 /// items belong to, for a process call's subject; `processes` is the job
 /// registry as the host sees it now.
-pub(in crate::runtime) fn canonical_items(
+pub(in crate::hosted::runtime) fn canonical_items(
     items: &[TranscriptRead<'_>],
     locator: SessionLocator,
     processes: &[ProcessView],
@@ -303,7 +303,7 @@ fn settle_bare_await(
         return;
     }
     let name = name.to_owned();
-    tool.kind = crate::activity::tool_activity_kind(&name);
+    tool.kind = crate::hosted::activity::tool_activity_kind(&name);
     tool.name = name;
     tool.wait = Some(super::tool_facts::bare_await_started(tool.wait.take()));
     tool.subject = subject

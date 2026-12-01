@@ -4,10 +4,12 @@
 //! (spec 02 §2.6).
 
 use super::*;
-use crate::runtime::host_loop::transcript_keys_tests::{child_result, fold, is_repair, results};
-use crate::runtime::recover_tests::{script, scripted_host_with};
-use crate::sessions::projector::{Lane, RowKey};
-use crate::sessions::{ProductTranscript, SessionRecord};
+use crate::hosted::runtime::host_loop::transcript_keys_tests::{
+    child_result, fold, is_repair, results,
+};
+use crate::hosted::runtime::recover_tests::{script, scripted_host_with};
+use crate::hosted::sessions::projector::{Lane, RowKey};
+use crate::hosted::sessions::{ProductTranscript, SessionRecord};
 use plakous_host_protocol::views::transcript::TranscriptState;
 use std::path::PathBuf;
 
@@ -50,7 +52,8 @@ fn a_steer_over_a_reused_committed_call_id_publishes_only_valid_presentations() 
         {"stream": [{"stall": 1500}], "output": {"text": "the steered round"}},
         {"output": {"text": "the steered answer"}}
     ]));
-    let (actions, events, worker) = crate::runtime::startup::spawn_host_worker(config).unwrap();
+    let (actions, events, worker) =
+        crate::hosted::runtime::startup::spawn_host_worker(config).unwrap();
     send_attached_action(
         &actions,
         UserAction::Prompt("start the turn".to_owned().into()),
@@ -114,7 +117,7 @@ fn a_truncated_stored_view_presents_its_marker_beside_the_session_header() {
             TranscriptRow::user("kept"),
         ),
     ]);
-    let snapshot = crate::runtime::logging::project_session_snapshot(&session);
+    let snapshot = crate::hosted::runtime::logging::project_session_snapshot(&session);
     assert_eq!(snapshot.validate(), Ok(()));
     let keys: Vec<_> = snapshot.items.iter().map(|item| item.key).collect();
     assert_eq!(

@@ -1,9 +1,9 @@
 //! Turn outcome publication, cancel settlement, and approvals.
 
-use crate::session_home::SessionHome;
-use crate::session_log::{SessionEvent, SessionLog};
-use crate::session_store::SessionRecordStore;
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::session_home::SessionHome;
+use crate::hosted::session_log::{SessionEvent, SessionLog};
+use crate::hosted::session_store::SessionRecordStore;
+use crate::hosted::surface_protocol::ContentEvent;
 use plakous_host_protocol::status::{CancelUnsettled, HostPhase, HostStatusDetail};
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use plakous::agent::{AgentError, TurnControl, TurnResult, TurnResultOutcome};
 use plakous_host_protocol::{TurnLifecycle, TurnPhase};
 
-use crate::interrupt::CancelSettlement;
-use crate::sessions::{QueueDrainState as SessionQueueDrainState, SessionRecord};
+use crate::hosted::interrupt::CancelSettlement;
+use crate::hosted::sessions::{QueueDrainState as SessionQueueDrainState, SessionRecord};
 
 use super::admission::{commit_session_update, emit_queue_snapshot};
 use super::logging::log_event;
@@ -31,7 +31,7 @@ use super::{
     DriveTurnError, DrivenTurn, HOST_CANCEL_SETTLE_TIMEOUT, PendingApproval, Sender, TopologyRows,
     TurnHostOutcome, TurnProjection, topology_state,
 };
-use crate::sessions::{NoticeScope, TranscriptRow};
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
 
 impl DrivenTurn {
     pub(super) const fn continuing(outcome: TurnHostOutcome) -> Self {
@@ -52,8 +52,8 @@ impl From<String> for DriveTurnError {
     }
 }
 
-impl From<crate::session_store::RecordStoreError> for DriveTurnError {
-    fn from(error: crate::session_store::RecordStoreError) -> Self {
+impl From<crate::hosted::session_store::RecordStoreError> for DriveTurnError {
+    fn from(error: crate::hosted::session_store::RecordStoreError) -> Self {
         Self {
             store_refusal: error.refusal(),
             message: error.to_string(),
@@ -65,15 +65,18 @@ impl From<crate::session_store::RecordStoreError> for DriveTurnError {
 impl DriveTurnError {
     /// The typed failure a refused write ends the turn with: exhausted
     /// storage, or another host's custody of the tree.
-    pub(super) fn refused_failure(&self) -> Option<crate::error::CliFailure> {
+    pub(super) fn refused_failure(&self) -> Option<crate::hosted::error::CliFailure> {
         let refusal = self.store_refusal.filter(|refusal| {
             matches!(
                 refusal,
-                crate::error::StoreRefusal::StorageFull
-                    | crate::error::StoreRefusal::HostedElsewhere
+                crate::hosted::error::StoreRefusal::StorageFull
+                    | crate::hosted::error::StoreRefusal::HostedElsewhere
             )
         })?;
-        Some(crate::session_store::RecordStoreError::refused(refusal, self.message.clone()).into())
+        Some(
+            crate::hosted::session_store::RecordStoreError::refused(refusal, self.message.clone())
+                .into(),
+        )
     }
 }
 
@@ -124,7 +127,7 @@ pub(super) fn terminal_turn_outcome(result: &TurnResult) -> TurnHostOutcome {
         },
         TurnResultOutcome::Cancelled(_) => TurnHostOutcome::Interrupted {
             assistant: String::new(),
-            exchange: crate::agent::TerminalExchange::Closed,
+            exchange: crate::hosted::agent::TerminalExchange::Closed,
         },
         TurnResultOutcome::Failed(error) => {
             let rendered = operator_facing_agent_error("agent turn failed", error);
@@ -145,13 +148,13 @@ pub(super) fn terminal_turn_outcome(result: &TurnResult) -> TurnHostOutcome {
             } else {
                 TurnHostOutcome::Failed {
                     error: rendered,
-                    transient: crate::driver::transient::failure_gate(result).map(|gate| {
+                    transient: crate::hosted::driver::transient::failure_gate(result).map(|gate| {
                         super::TransientFailure {
                             failed_turn: result.turn_id(),
                             gate,
                         }
                     }),
-                    exchange: crate::agent::TerminalExchange::of(result),
+                    exchange: crate::hosted::agent::TerminalExchange::of(result),
                     remedy: agent_error_remedy(error),
                 }
             }
@@ -203,7 +206,9 @@ pub(super) fn usage_limit_notice(
     if error.model_kind() != Some(plakous::model::ModelErrorKind::QuotaExceeded) {
         return None;
     }
-    let account = account?.parse::<crate::account::AccountRef>().ok()?;
+    let account = account?
+        .parse::<crate::hosted::account::AccountRef>()
+        .ok()?;
     let resets_at = error
         .model_context()
         .and_then(|context| match context.retryability() {
@@ -302,10 +307,10 @@ pub(super) fn operator_facing_model_context_suffix(
 pub(crate) fn operator_facing_agent_error(prefix: &str, error: &AgentError) -> String {
     let mut raw = format!("{prefix}: {}", error.message());
     if error.is_storage_full() {
-        return crate::storage_pressure::storage_full_message(&raw);
+        return crate::hosted::storage_pressure::storage_full_message(&raw);
     }
     if let Some(pressure) = plakous::sessions::SessionStorePressure::from_agent_error(error) {
-        return crate::storage_pressure::storage_pressure_message(Some(pressure), &raw);
+        return crate::hosted::storage_pressure::storage_pressure_message(Some(pressure), &raw);
     }
     let retry_after = error.model_context().and_then(|context| {
         raw.push_str(&operator_facing_model_context_suffix(context));

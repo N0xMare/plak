@@ -23,7 +23,7 @@ pub enum ChildFinalizationDecision {
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct ChildFinalization {
-    attempt_id: crate::protocol::AttemptId,
+    attempt_id: crate::orchestration::protocol::AttemptId,
     turn_id: String,
     decision: ChildFinalizationDecision,
     owner_released: bool,
@@ -35,7 +35,7 @@ struct ChildFinalization {
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ChildTerminal {
     /// Attempt served by the terminal command.
-    pub attempt_id: crate::protocol::AttemptId,
+    pub attempt_id: crate::orchestration::protocol::AttemptId,
     /// Exact ended runtime turn.
     pub turn_id: String,
     /// Runtime commit timestamp, in milliseconds since the Unix epoch.
@@ -54,7 +54,7 @@ impl ProductAgentTree {
     #[must_use]
     pub fn transient_resume_command_id(
         agent_id: &str,
-        attempt: &crate::protocol::AttemptId,
+        attempt: &crate::orchestration::protocol::AttemptId,
         round: u8,
     ) -> String {
         format!(
@@ -173,7 +173,7 @@ impl ProductAgentTree {
     fn child_finalizations(
         &self,
         agent_id: &str,
-        attempt_id: &crate::protocol::AttemptId,
+        attempt_id: &crate::orchestration::protocol::AttemptId,
     ) -> Result<Vec<ChildFinalization>, TopologyError> {
         self.operations
             .values()
@@ -203,7 +203,7 @@ impl ProductAgentTree {
     pub fn transient_resume_count(
         &self,
         agent_id: &str,
-        attempt_id: &crate::protocol::AttemptId,
+        attempt_id: &crate::orchestration::protocol::AttemptId,
     ) -> Result<u8, TopologyError> {
         Ok(self
             .child_finalizations(agent_id, attempt_id)?
@@ -222,7 +222,7 @@ impl ProductAgentTree {
     pub(super) fn has_transient_resume(
         &self,
         agent_id: &str,
-        attempt_id: &crate::protocol::AttemptId,
+        attempt_id: &crate::orchestration::protocol::AttemptId,
         turn_id: &str,
     ) -> Result<bool, TopologyError> {
         Ok(self

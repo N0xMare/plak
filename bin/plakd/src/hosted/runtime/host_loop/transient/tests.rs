@@ -2,16 +2,16 @@
 
 use super::super::*;
 use super::{PendingResume, ResumeGate, TransientFailure};
-use crate::runtime::test_kit::TestExtension;
-use crate::runtime::test_support::fresh_injected_attached_host;
-use crate::sessions::TranscriptRow;
-use crate::surface_protocol::HostEvent;
+use crate::hosted::runtime::test_kit::TestExtension;
+use crate::hosted::runtime::test_support::fresh_injected_attached_host;
+use crate::hosted::sessions::TranscriptRow;
+use crate::hosted::surface_protocol::HostEvent;
 use std::time::Duration;
 
-fn plan(gate: ResumeGate, message: &str) -> crate::driver::transient::ResumePlan {
-    crate::driver::transient::plan(
+fn plan(gate: ResumeGate, message: &str) -> crate::hosted::driver::transient::ResumePlan {
+    crate::hosted::driver::transient::plan(
         gate,
-        crate::driver::transient::ResumeOwner::Root {
+        crate::hosted::driver::transient::ResumeOwner::Root {
             failed_turn: failure(gate).failed_turn,
         },
         message,
@@ -34,8 +34,9 @@ fn queued_transcript_reads_do_not_prevent_scheduling_a_transient_resume() {
         let root = tempfile::tempdir().unwrap();
         let (mut config, _) = fresh_injected_attached_host(root.path());
         config.store.save(&mut config.session).unwrap();
-        let (sender, actions) = crate::surface_protocol::user_action_channel::<TestExtension>();
-        let (events, _) = crate::surface_protocol::host_event_channel::<TestExtension>();
+        let (sender, actions) =
+            crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+        let (events, _) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
         let mut host =
             RootActor::open_blocking(config, &actions, Sender::over(events), None).unwrap();
         for _ in 0..reads {
@@ -62,8 +63,8 @@ fn queued_transcript_reads_do_not_cancel_a_transient_resume() {
     let root = tempfile::tempdir().unwrap();
     let (mut config, _) = fresh_injected_attached_host(root.path());
     config.store.save(&mut config.session).unwrap();
-    let (sender, actions) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (events, _) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (sender, actions) = crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (events, _) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut host = RootActor::open_blocking(config, &actions, Sender::over(events), None).unwrap();
     assert!(host.in_runtime(|host| {
         host.schedule_transient_resume(failure(ResumeGate::Network), "temporary connection failure")
@@ -111,7 +112,7 @@ async fn root_transient_waits_for_exact_route_and_cancels_probe() {
         }
     });
     let pending = PendingResume::spawn(
-        &crate::TaskSet::new(),
+        &crate::hosted::TaskSet::new(),
         "session".into(),
         plan(ResumeGate::Network, "connection unavailable"),
         Some(probe),
@@ -140,7 +141,7 @@ async fn root_transient_waits_for_exact_route_and_cancels_probe() {
         }
     });
     let pending = PendingResume::spawn(
-        &crate::TaskSet::new(),
+        &crate::hosted::TaskSet::new(),
         "session".into(),
         plan(ResumeGate::Network, "connection unavailable"),
         Some(probe),
@@ -160,7 +161,7 @@ async fn root_transient_delay_and_no_probe_fallback_use_paused_time() {
         ResumeGate::Delay(Duration::from_secs(30)),
     ] {
         let pending = PendingResume::spawn(
-            &crate::TaskSet::new(),
+            &crate::hosted::TaskSet::new(),
             "session".into(),
             plan(gate, "temporary failure"),
             None,
@@ -180,8 +181,8 @@ fn placement_hold_root_ready_transient_retains_pending_instruction_until_placeme
     let root = tempfile::tempdir().unwrap();
     let (mut config, _) = fresh_injected_attached_host(root.path());
     config.store.save(&mut config.session).unwrap();
-    let (_, actions) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (events, _) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (_, actions) = crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (events, _) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut host = RootActor::open_blocking(config, &actions, Sender::over(events), None).unwrap();
     assert!(host.in_runtime(|host| {
         host.schedule_transient_resume(failure(ResumeGate::Network), "temporary failure")
@@ -222,8 +223,8 @@ fn root_transient_ready_enqueues_one_instruction_without_user_history_or_mail() 
     let root = tempfile::tempdir().unwrap();
     let (mut config, _) = fresh_injected_attached_host(root.path());
     config.store.save(&mut config.session).unwrap();
-    let (_, actions) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (events, _) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (_, actions) = crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (events, _) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut host = RootActor::open_blocking(config, &actions, Sender::over(events), None).unwrap();
     let before = host.role.config.session.prompt_history.clone();
     assert!(host.in_runtime(|host| {
@@ -261,7 +262,7 @@ fn root_transient_ready_enqueues_one_instruction_without_user_history_or_mail() 
         submission.command_id,
         format!(
             "{}{}",
-            crate::driver::transient::ROOT_COMMAND_PREFIX,
+            crate::hosted::driver::transient::ROOT_COMMAND_PREFIX,
             failure(ResumeGate::Network).failed_turn
         )
     );
@@ -312,8 +313,10 @@ fn root_transient_user_input_cancels_without_swallowing_prompt_steer_escape_or_q
         let root = tempfile::tempdir().unwrap();
         let (mut config, _) = fresh_injected_attached_host(root.path());
         config.store.save(&mut config.session).unwrap();
-        let (sender, actions) = crate::surface_protocol::user_action_channel::<TestExtension>();
-        let (events, observations) = crate::surface_protocol::host_event_channel::<TestExtension>();
+        let (sender, actions) =
+            crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+        let (events, observations) =
+            crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
         let mut host =
             RootActor::open_blocking(config, &actions, Sender::over(events), None).unwrap();
         assert!(host.in_runtime(|host| host.schedule_transient_resume(
@@ -354,8 +357,9 @@ fn root_transient_idle_escape_without_pending_work_is_a_noop() {
     let root = tempfile::tempdir().unwrap();
     let (mut config, _) = fresh_injected_attached_host(root.path());
     config.store.save(&mut config.session).unwrap();
-    let (sender, actions) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (events, observations) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (sender, actions) = crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (events, observations) =
+        crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut host = RootActor::open_blocking(config, &actions, Sender::over(events), None).unwrap();
     host.block(async |host| host.next_prompt(None).await)
         .unwrap();
@@ -381,8 +385,8 @@ fn root_transient_budget_resets_on_user_prompt_and_reload_drops_wait() {
     let root = tempfile::tempdir().unwrap();
     let (mut config, _) = fresh_injected_attached_host(root.path());
     config.store.save(&mut config.session).unwrap();
-    let (sender, actions) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (events, _) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (sender, actions) = crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (events, _) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut host = RootActor::open_blocking(config, &actions, Sender::over(events), None).unwrap();
     assert!(host.in_runtime(|host| {
         host.schedule_transient_resume(failure(ResumeGate::Network), "temporary connection failure")
@@ -405,7 +409,7 @@ fn root_transient_budget_resets_on_user_prompt_and_reload_drops_wait() {
     let (mut config, _) = fresh_injected_attached_host(root.path());
     config.session = store.load(&id).unwrap();
     config.store = store;
-    let (events, _) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (events, _) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut reopened =
         RootActor::open_blocking(config, &actions, Sender::over(events), None).unwrap();
     assert!(reopened.role.pending_resume.is_none());
@@ -419,8 +423,9 @@ fn root_transient_failure_announces_automatic_continue() {
     let root = tempfile::tempdir().unwrap();
     let (mut config, _) = fresh_injected_attached_host(root.path());
     config.store.save(&mut config.session).unwrap();
-    let (_, actions) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (events, observations) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (_, actions) = crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (events, observations) =
+        crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut host = RootActor::open_blocking(config, &actions, Sender::over(events), None).unwrap();
     let _ = observations.try_iter().collect::<Vec<_>>();
     host.block(async |host| {
@@ -432,7 +437,7 @@ fn root_transient_failure_announces_automatic_continue() {
                     gate: ResumeGate::Network,
                 }),
                 error: "connection temporarily unavailable".into(),
-                exchange: crate::agent::TerminalExchange::Closed,
+                exchange: crate::hosted::agent::TerminalExchange::Closed,
                 remedy: None,
             }),
             Instant::now(),
@@ -449,9 +454,9 @@ fn root_transient_failure_announces_automatic_continue() {
 
 #[test]
 fn root_transient_uncancelled_product_full_pauses_without_submission_or_retry() {
-    use crate::runtime::fault_store::{FaultStore, StoreCall, StoreFaults};
-    use crate::runtime::oneshot::{OneShotOutcome, OneShotState, RunBounds, RunState};
-    use crate::session_store::SessionRecordStore as _;
+    use crate::hosted::runtime::fault_store::{FaultStore, StoreCall, StoreFaults};
+    use crate::hosted::runtime::oneshot::{OneShotOutcome, OneShotState, RunBounds, RunState};
+    use crate::hosted::session_store::SessionRecordStore as _;
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
 
@@ -460,12 +465,12 @@ fn root_transient_uncancelled_product_full_pauses_without_submission_or_retry() 
         fn before(&self, _: StoreCall, _: Option<&sessions::SessionRecord>) -> Result<(), String> {
             Ok(())
         }
-        fn refusal(&self, call: StoreCall) -> Option<crate::error::StoreRefusal> {
+        fn refusal(&self, call: StoreCall) -> Option<crate::hosted::error::StoreRefusal> {
             if call != StoreCall::SaveSubmission {
                 return None;
             }
             self.0.store(true, Ordering::Release);
-            Some(crate::error::StoreRefusal::StorageFull)
+            Some(crate::hosted::error::StoreRefusal::StorageFull)
         }
         fn storage_unavailable(&self) -> bool {
             self.0.load(Ordering::Acquire)
@@ -474,15 +479,16 @@ fn root_transient_uncancelled_product_full_pauses_without_submission_or_retry() 
 
     let root = tempfile::tempdir().unwrap();
     let (mut config, _) = fresh_injected_attached_host(root.path());
-    let records = Arc::new(crate::session_store::MemoryStore::new());
+    let records = Arc::new(crate::hosted::session_store::MemoryStore::new());
     records.save(&mut config.session).unwrap();
     let id = config.session.id.clone();
     config.store = Arc::new(FaultStore::new(
         records.clone(),
         FullSubmission(AtomicBool::new(false)),
     ));
-    let (_, actions) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (events, observations) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (_, actions) = crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (events, observations) =
+        crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut host = RootActor::open_blocking(config, &actions, Sender::over(events), None).unwrap();
     assert!(host.in_runtime(|host| {
         host.schedule_transient_resume(failure(ResumeGate::Network), "temporary failure")
@@ -554,14 +560,14 @@ fn root_transient_uncancelled_product_full_pauses_without_submission_or_retry() 
 
 #[test]
 fn root_transient_run_bounds_cancel_the_pending_wait() {
-    use crate::runtime::oneshot::{OneShotOutcome, OneShotState, RunBounds, RunState};
+    use crate::hosted::runtime::oneshot::{OneShotOutcome, OneShotState, RunBounds, RunState};
     use std::sync::Arc;
     for timeout in [true, false] {
         let root = tempfile::tempdir().unwrap();
         let (mut config, _) = fresh_injected_attached_host(root.path());
         config.store.save(&mut config.session).unwrap();
-        let (_, actions) = crate::surface_protocol::user_action_channel::<TestExtension>();
-        let (events, _) = crate::surface_protocol::host_event_channel::<TestExtension>();
+        let (_, actions) = crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+        let (events, _) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
         let mut host =
             RootActor::open_blocking(config, &actions, Sender::over(events), None).unwrap();
         assert!(host.in_runtime(|host| host.schedule_transient_resume(
@@ -625,7 +631,7 @@ fn root_transient_canonical_failure_continues_in_a_new_turn() {
         cursor.clone(),
     )
     .unwrap();
-    config.runtime_factory = Arc::new(crate::runtime::ScriptedRuntimeFactory {
+    config.runtime_factory = Arc::new(crate::hosted::runtime::ScriptedRuntimeFactory {
         rebind_target: binding.target_binding(),
         runtime: Arc::new(move |_| {
             scripted_runtime_binding_with_cursor(
@@ -641,8 +647,9 @@ fn root_transient_canonical_failure_continues_in_a_new_turn() {
         profile_route: None,
         rebind_builds: std::sync::Mutex::new(Vec::new()),
     });
-    let (sender, actions) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (events, observations) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (sender, actions) = crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (events, observations) =
+        crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut host = RootActor::open_blocking(config, &actions, Sender::over(events), None).unwrap();
     sender
         .send(UserAction::Prompt("continue my task".into()))
@@ -672,7 +679,7 @@ fn root_transient_canonical_failure_continues_in_a_new_turn() {
         .plan
         .command_id
         .as_str()
-        .strip_prefix(crate::driver::transient::ROOT_COMMAND_PREFIX)
+        .strip_prefix(crate::hosted::driver::transient::ROOT_COMMAND_PREFIX)
         .unwrap()
         .to_owned();
     pending.ready.store(true, Ordering::Release);

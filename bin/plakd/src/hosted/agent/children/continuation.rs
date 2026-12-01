@@ -8,9 +8,9 @@ use std::sync::Arc;
 
 use plakous::agent::CommandId;
 
-use crate::agent_tree::{ContinuationCause, LossContinuation, LossContinuationState};
-use crate::driver::ledger::CommandKind;
-use crate::topology_runtime::ProductTopologyRuntime;
+use crate::hosted::agent_tree::{ContinuationCause, LossContinuation, LossContinuationState};
+use crate::hosted::driver::ledger::CommandKind;
+use crate::hosted::topology_runtime::ProductTopologyRuntime;
 
 use super::turns::ChildCommand;
 use super::{
@@ -51,9 +51,9 @@ impl LossResume {
 /// The instruction of a continuation turn, by what stopped the node.
 fn continuation_instruction(cause: ContinuationCause) -> String {
     if cause == ContinuationCause::Handoff {
-        crate::child_prompts::PLAK_CHILD_HANDOFF_RESUME_TEMPLATE
+        crate::hosted::child_prompts::PLAK_CHILD_HANDOFF_RESUME_TEMPLATE
     } else {
-        crate::child_prompts::PLAK_CHILD_LOSS_RESUME_TEMPLATE
+        crate::hosted::child_prompts::PLAK_CHILD_LOSS_RESUME_TEMPLATE
     }
     .to_owned()
 }
@@ -62,7 +62,7 @@ fn continuation_instruction(cause: ContinuationCause) -> String {
 /// and relinquished its old process-local owner.
 pub(super) async fn continue_fenced_child(runtime: &Arc<ProductTopologyRuntime>, agent_id: &str) {
     if runtime.continues_after_loss()
-        && let Some(parent) = crate::agent::build::rejoin_parent(runtime)
+        && let Some(parent) = crate::hosted::agent::build::rejoin_parent(runtime)
     {
         let _ = resume_after_loss(&parent, runtime, agent_id, true).await;
     }
@@ -78,7 +78,7 @@ async fn resume_after_loss(
     agent_id: &str,
     automatic: bool,
 ) -> LossResume {
-    let Ok(claim) = crate::agent::recovery::claim_child(runtime, agent_id).await else {
+    let Ok(claim) = crate::hosted::agent::recovery::claim_child(runtime, agent_id).await else {
         if !automatic
             && automatic_standing(runtime, agent_id)
                 .ok()
@@ -201,7 +201,7 @@ async fn resume_claimed(
             }
             Err(error) => return Resumed::Settled(LossResume::Deferred(error)),
         };
-    if !crate::agent::placement::ready(runtime.driver(), agent_id) {
+    if !crate::hosted::agent::placement::ready(runtime.driver(), agent_id) {
         return Resumed::Settled(LossResume::Deferred(
             "child placement is unavailable".into(),
         ));
@@ -257,7 +257,7 @@ async fn resume_claimed(
                 Err(error) => return Resumed::Settled(LossResume::Deferred(error)),
             };
             #[cfg(test)]
-            crate::agent::park::hooks::before_loss_continuation_reserve(agent_id).await;
+            crate::hosted::agent::park::hooks::before_loss_continuation_reserve(agent_id).await;
             Resumed::Settled(
                 match super::turns::start_child_turn_as(
                     runtime,
@@ -289,7 +289,7 @@ async fn resume_claimed(
 /// Withdraws a continuation command a hold that ended left prepared, so
 /// its batch returns to unread and the child takes commands again.
 async fn withdraw_ended_continuation(runtime: &ProductTopologyRuntime, agent_id: &str) {
-    crate::agent::ledger::withdraw_ended_continuation(runtime.driver(), agent_id).await;
+    crate::hosted::agent::ledger::withdraw_ended_continuation(runtime.driver(), agent_id).await;
 }
 
 fn due_automatically(continuation: &LossContinuation, continues: bool) -> bool {
@@ -323,7 +323,7 @@ fn automatic_standing(
 /// unadmitted continuation is resubmitted, each one a planned handoff left
 /// is resumed by itself, and when the attached root continues after a loss
 /// (`resume_after_loss = "continue"`) each held one is resumed, once.
-pub(in crate::agent) async fn continue_after_loss(
+pub(in crate::hosted::agent) async fn continue_after_loss(
     parent: &SpawnParent,
     runtime: &Arc<ProductTopologyRuntime>,
 ) {
@@ -331,7 +331,8 @@ pub(in crate::agent) async fn continue_after_loss(
         return;
     }
     let continues = runtime.continues_after_loss();
-    let Ok(continuations) = runtime.read(crate::agent_tree::ProductAgentTree::loss_continuations)
+    let Ok(continuations) =
+        runtime.read(crate::hosted::agent_tree::ProductAgentTree::loss_continuations)
     else {
         return;
     };
@@ -344,7 +345,7 @@ pub(in crate::agent) async fn continue_after_loss(
 
 /// The nodes the operator's Resume with no agent tries: every held or
 /// pending continuation after a loss.
-fn resumable_after_loss(tree: &crate::agent_tree::ProductAgentTree) -> Vec<String> {
+fn resumable_after_loss(tree: &crate::hosted::agent_tree::ProductAgentTree) -> Vec<String> {
     tree.loss_continuations()
         .into_iter()
         .filter(|(_, continuation)| continuation.state != LossContinuationState::Running)
@@ -366,7 +367,7 @@ pub(crate) async fn operator_resume_after_loss(
     runtime: &Arc<ProductTopologyRuntime>,
     agent_id: Option<&str>,
 ) -> Result<Vec<(String, LossResume)>, String> {
-    let parent = crate::agent::build::rejoin_parent(runtime)
+    let parent = crate::hosted::agent::build::rejoin_parent(runtime)
         .ok_or_else(|| "no parent session is attached".to_owned())?;
     let targets = match agent_id {
         Some(agent_id) => vec![agent_id.to_owned()],

@@ -1,7 +1,7 @@
 //! Remote skills discovery with the native Claude route and harness profile.
 
 use super::*;
-use crate::runner_reader::test_kit::{runner_serving, write_skill};
+use crate::hosted::runner_reader::test_kit::{runner_serving, write_skill};
 use plakous::model::CancellationToken;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -163,10 +163,10 @@ fn a_native_claude_profile_lists_and_reads_runner_home_skills()
     // The same standard Claude OAuth model used by the native projection
     // fixtures. Opening must never ask it to dispatch paid inference.
     let resolved = standard_claude_model(&selected)?;
-    let setting = crate::skills::SkillsSetting::new(true, Some(login_home));
-    let skills = crate::skills::NodeSkills::discover(
+    let setting = crate::hosted::skills::SkillsSetting::new(true, Some(login_home));
+    let skills = crate::hosted::skills::NodeSkills::discover(
         &setting,
-        crate::skills::SkillsMode::New,
+        crate::hosted::skills::SkillsMode::New,
         &workspace_root,
         plakous::prompts::skills::SkillsPresentation::Claude,
         Some(&services),
@@ -277,7 +277,9 @@ fn a_native_claude_profile_lists_and_reads_runner_home_skills()
     )?;
     let builder =
         plakous::agent::AgentBuilder::new(node.configured_model, registry.clone(), workspace)
-            .projection_admission(Arc::new(crate::coding_routes::ProductProjectionAdmission))
+            .projection_admission(Arc::new(
+                crate::hosted::coding_routes::ProductProjectionAdmission,
+            ))
             .job_config(jobs)
             .tool_policy(session_tool_policy(SessionToolFence::Full))
             .tool_projection(node.surface.projection().clone())
@@ -310,7 +312,7 @@ fn a_native_claude_profile_lists_and_reads_runner_home_skills()
         let plakous::sessions::CreateSessionOutcome::Created { session, .. } = created else {
             return Err("expected a new native session".into());
         };
-        let frozen = crate::skills::frozen_skills(&sessions, session.locator()).await?;
+        let frozen = crate::hosted::skills::frozen_skills(&sessions, session.locator()).await?;
         assert!(frozen.on);
         let listing = frozen.listing.ok_or("missing native skill listing")?;
         assert!(

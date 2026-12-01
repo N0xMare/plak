@@ -1,7 +1,9 @@
 //! The attached host control loop.
 
-use crate::sessions::queue::{drop_last_mutable, edit_mutable, move_mutable, remove_mutable};
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::sessions::queue::{
+    drop_last_mutable, edit_mutable, move_mutable, remove_mutable,
+};
+use crate::hosted::surface_protocol::ContentEvent;
 
 use std::cell::RefCell;
 use std::sync::atomic::Ordering;
@@ -10,14 +12,14 @@ use std::time::{Duration, Instant};
 
 use plakous::sessions::ContextQuery;
 
-use crate::context::{ContextDisposition, scheduled_compaction_disabled_note};
-use crate::interrupt::{InterruptWatch, InterruptWatchState};
-use crate::node::NodeActor;
-use crate::session_log::{SessionEvent, SessionLog};
-use crate::sessions::{
+use crate::hosted::context::{ContextDisposition, scheduled_compaction_disabled_note};
+use crate::hosted::interrupt::{InterruptWatch, InterruptWatchState};
+use crate::hosted::node::NodeActor;
+use crate::hosted::session_log::{SessionEvent, SessionLog};
+use crate::hosted::sessions::{
     self, QueueDrainState as SessionQueueDrainState, QueueItem as SessionQueueItem,
 };
-use crate::{CliFailure, CliResult};
+use crate::hosted::{CliFailure, CliResult};
 
 use super::admission::{
     admit_idle_immediate_prompt, commit_session_update, emit_prompt_history, emit_queue_pause_note,
@@ -65,7 +67,7 @@ use super::{HostBoundary, HostWorkflow};
 
 pub(super) fn run_host_loop<P: plakous_host_protocol::ProtocolExtension>(
     config: HostConfig<P>,
-    actions: &crate::surface_protocol::UserActionReceiver<P>,
+    actions: &crate::hosted::surface_protocol::UserActionReceiver<P>,
     events: Sender<P>,
     startup: Option<std::sync::mpsc::SyncSender<Result<(), CliFailure>>>,
 ) -> CliResult<()> {
@@ -78,7 +80,7 @@ pub(super) fn run_host_loop<P: plakous_host_protocol::ProtocolExtension>(
 /// the executor, before the session executor that ends its tasks.
 pub(super) fn run<P: plakous_host_protocol::ProtocolExtension>(
     config: HostConfig<P>,
-    actions: &crate::surface_protocol::UserActionReceiver<P>,
+    actions: &crate::hosted::surface_protocol::UserActionReceiver<P>,
     events: Sender<P>,
     startup: Option<std::sync::mpsc::SyncSender<Result<(), CliFailure>>>,
     one_shot: Option<&mut super::oneshot::OneShotState>,
@@ -111,7 +113,7 @@ pub(super) use session_executor::SessionExecutor;
 
 pub(super) async fn drive_shared<P: plakous_host_protocol::ProtocolExtension>(
     config: HostConfig<P>,
-    actions: crate::surface_protocol::UserActionReceiver<P>,
+    actions: crate::hosted::surface_protocol::UserActionReceiver<P>,
     events: Sender<P>,
     startup: std::sync::mpsc::SyncSender<CliResult<()>>,
     executor: std::rc::Rc<SessionExecutor>,
@@ -162,7 +164,7 @@ type RootActor<'a, P> = NodeActor<RootRole<'a, P>>;
 struct RootRole<'a, P: plakous_host_protocol::ProtocolExtension> {
     _storage_notices: Option<super::storage::StorageNotices>,
     config: HostConfig<P>,
-    actions: &'a crate::surface_protocol::UserActionReceiver<P>,
+    actions: &'a crate::hosted::surface_protocol::UserActionReceiver<P>,
     events: Sender<P>,
     /// The attachment's executor, shared with the thread that drives the
     /// actor; the actor spawns only onto its task set.
@@ -175,7 +177,7 @@ struct RootRole<'a, P: plakous_host_protocol::ProtocolExtension> {
     pending_start: Option<SessionQueueItem>,
     pending_context_refresh: Option<plakous::sessions::SessionLocator>,
     /// The idle prompt's one capacity sample, shared by echo and admission.
-    pending_storage_admission: Option<crate::session_store::StorageAdmission>,
+    pending_storage_admission: Option<crate::hosted::session_store::StorageAdmission>,
     /// The queue item of the idle prompt whose row the host echoed before
     /// running it.
     echoed_prompt: Option<String>,
@@ -200,7 +202,7 @@ struct RootRole<'a, P: plakous_host_protocol::ProtocolExtension> {
     /// The session's projector task, spawned on the first tick.
     live: Option<super::projection::live::LiveProjector>,
     projection_finished: bool,
-    shown_skill_notices: crate::skills::ShownSkillNotices,
+    shown_skill_notices: crate::hosted::skills::ShownSkillNotices,
     prep_hooks: prompt::preparation::Hooks,
     /// The actor entered idle without a settled turn's tree pass (a
     /// workflow); the next idle pass runs the root's settled tree pass.
@@ -232,7 +234,7 @@ pub use account::CONTINUATION_PROMPT;
 pub(crate) use account::unsent_continue_notice;
 mod handoff;
 #[cfg(test)]
-pub(in crate::runtime) use handoff::hooks as handoff_hooks;
+pub(in crate::hosted::runtime) use handoff::hooks as handoff_hooks;
 mod idle;
 mod loss_resume;
 mod open;
@@ -246,8 +248,8 @@ mod restored;
 mod run_until_idle;
 mod session_executor;
 mod stop;
-pub(in crate::runtime) mod transient;
-pub(in crate::runtime) mod wake;
+pub(in crate::hosted::runtime) mod transient;
+pub(in crate::hosted::runtime) mod wake;
 
 impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
     /// What the live projector follows now: the attached session's feed.
@@ -542,7 +544,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
         self.publish_projected_usage();
         match refused {
             Some(error) if one_shot => Err(CliFailure::classified(
-                crate::error::CliFailureKind::Internal,
+                crate::hosted::error::CliFailureKind::Internal,
                 format!("the session's final projection failed: {error}"),
             )),
             Some(error) => {
@@ -652,7 +654,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
         // A one-shot's initial prompt belongs after the recovered turn, not
         // in its busy follow-up queue. Keep its delivery/provenance intact.
         let initial_prompt = if one_shot.is_some() && self.opened.has_recovered_turn() {
-            crate::intent_dispatch::take_next(&self.role.interrupt_state, || {
+            crate::hosted::intent_dispatch::take_next(&self.role.interrupt_state, || {
                 self.role.actions.try_recv()
             })
             .ok()
@@ -678,7 +680,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
     }
 
     fn retain_interrupted_storage(&mut self, error: &CliFailure) -> bool {
-        if error.store_refusal() != Some(crate::error::StoreRefusal::StorageFull) {
+        if error.store_refusal() != Some(crate::hosted::error::StoreRefusal::StorageFull) {
             return false;
         }
         self.role.storage_interrupted = true;
@@ -706,7 +708,7 @@ struct RootPrompt {
     user_echoed: bool,
 }
 
-impl<'a, 'o, P: plakous_host_protocol::ProtocolExtension> crate::node::Role<RootLoop<'o>>
+impl<'a, 'o, P: plakous_host_protocol::ProtocolExtension> crate::hosted::node::Role<RootLoop<'o>>
     for RootRole<'a, P>
 {
     type Input = RootPrompt;
@@ -716,7 +718,7 @@ impl<'a, 'o, P: plakous_host_protocol::ProtocolExtension> crate::node::Role<Root
     async fn next(
         actor: &mut RootActor<'a, P>,
         cx: &mut RootLoop<'o>,
-    ) -> crate::node::Next<RootPrompt, CliResult<()>> {
+    ) -> crate::hosted::node::Next<RootPrompt, CliResult<()>> {
         if actor.role.config.store.storage_unavailable() {
             actor.role.storage_interrupted |= actor.role.config.store.storage_wait_cancelled();
         } else {
@@ -734,7 +736,7 @@ impl<'a, 'o, P: plakous_host_protocol::ProtocolExtension> crate::node::Role<Root
             && state.attempted
             && state.run.is_none()
         {
-            return crate::node::Next::End(Ok(()));
+            return crate::hosted::node::Next::End(Ok(()));
         }
         let next = if let Some(state) = cx.one_shot.as_deref_mut()
             && state.attempted
@@ -746,18 +748,18 @@ impl<'a, 'o, P: plakous_host_protocol::ProtocolExtension> crate::node::Role<Root
         let next = match next {
             Ok(next) => next,
             Err(error) if actor.retain_interrupted_storage(&error) => {
-                return crate::node::Next::Again;
+                return crate::hosted::node::Next::Again;
             }
-            Err(error) => return crate::node::Next::End(Err(error)),
+            Err(error) => return crate::hosted::node::Next::End(Err(error)),
         };
         match next {
-            HostStep::Continue => crate::node::Next::Again,
-            HostStep::Quit => crate::node::Next::End(Ok(())),
+            HostStep::Continue => crate::hosted::node::Next::Again,
+            HostStep::Quit => crate::hosted::node::Next::End(Ok(())),
             HostStep::Prompt {
                 text,
                 queued_delivery,
                 user_echoed,
-            } => crate::node::Next::Input(RootPrompt {
+            } => crate::hosted::node::Next::Input(RootPrompt {
                 text,
                 queued_delivery,
                 user_echoed,
@@ -769,7 +771,7 @@ impl<'a, 'o, P: plakous_host_protocol::ProtocolExtension> crate::node::Role<Root
         actor: &mut RootActor<'a, P>,
         cx: &mut RootLoop<'o>,
         prompt: RootPrompt,
-    ) -> crate::node::Served<CliResult<()>> {
+    ) -> crate::hosted::node::Served<CliResult<()>> {
         let RootPrompt {
             text: raw_text,
             queued_delivery,
@@ -787,9 +789,9 @@ impl<'a, 'o, P: plakous_host_protocol::ProtocolExtension> crate::node::Role<Root
         {
             Ok(step) => step,
             Err(error) if actor.retain_interrupted_storage(&error) => {
-                return crate::node::Served::Continue;
+                return crate::hosted::node::Served::Continue;
             }
-            Err(error) => return crate::node::Served::End(Err(error)),
+            Err(error) => return crate::hosted::node::Served::End(Err(error)),
         };
         if let Some(run) = cx
             .one_shot
@@ -801,9 +803,9 @@ impl<'a, 'o, P: plakous_host_protocol::ProtocolExtension> crate::node::Role<Root
                 .saturating_add(u8::from(actor.role.config.session.root_turn_count > before));
         }
         if matches!(step, HostStep::Quit) {
-            return crate::node::Served::End(Ok(()));
+            return crate::hosted::node::Served::End(Ok(()));
         }
-        crate::node::Served::Continue
+        crate::hosted::node::Served::Continue
     }
 }
 
@@ -812,7 +814,7 @@ impl<'a, P: plakous_host_protocol::ProtocolExtension> RootActor<'a, P> {
     /// Opens the actor on an executor of its own, for synchronous tests.
     fn open_blocking(
         config: HostConfig<P>,
-        actions: &'a crate::surface_protocol::UserActionReceiver<P>,
+        actions: &'a crate::hosted::surface_protocol::UserActionReceiver<P>,
         events: Sender<P>,
         startup: Option<std::sync::mpsc::SyncSender<Result<(), CliFailure>>>,
     ) -> CliResult<Self> {
@@ -883,16 +885,16 @@ fn take_projected_abandonments(
 }
 
 /// How long an interactive release waits for the final projector pass outside quit.
-pub(in crate::runtime) const FINAL_PROJECTION_BOUND: Duration = Duration::from_millis(400);
+pub(in crate::hosted::runtime) const FINAL_PROJECTION_BOUND: Duration = Duration::from_millis(400);
 
 #[cfg(test)]
-pub(in crate::runtime) mod loss_policy_tests;
+pub(in crate::hosted::runtime) mod loss_policy_tests;
 #[cfg(test)]
 mod stale_head_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "unit tests")]
 mod tests;
 #[cfg(test)]
-pub(in crate::runtime) mod transcript_keys_tests;
+pub(in crate::hosted::runtime) mod transcript_keys_tests;
 #[cfg(test)]
 mod tree_points_tests;

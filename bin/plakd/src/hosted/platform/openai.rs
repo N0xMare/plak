@@ -46,7 +46,7 @@ pub trait Credentials: Send + Sync + 'static {
     /// Refuses unavailable credentials or an account outside this route.
     fn openai(
         &self,
-        _account: &crate::account::AccountRef,
+        _account: &crate::hosted::account::AccountRef,
     ) -> CliResult<Arc<plakous::openai::OpenAiKeySource>>;
     /// Who holds this route's credentials; routes relay through a credential
     /// gateway under gateway custody. Local by default.
@@ -117,7 +117,7 @@ pub(super) async fn construct(
 /// The credential reference the `OpenAI` API route resolves its key under, for
 /// both session construction and the model listing.
 pub(super) fn openai_credential_reference(
-    account: &crate::account::AccountRef,
+    account: &crate::hosted::account::AccountRef,
 ) -> CliResult<plakous::openai::CredentialReference> {
     plakous::openai::CredentialReference::application(account.credential_reference())
         .map_err(api_error)
@@ -125,7 +125,7 @@ pub(super) fn openai_credential_reference(
 
 /// The `OpenAI` catalog over one id list, classified by the provider crate's
 /// bundled table and family rules. The live list publishes ids only.
-pub(in crate::platform) fn catalog(
+pub(in crate::hosted::platform) fn catalog(
     listed: &[plakous::openai::OpenAiListedModel],
     source: ApiCatalogSource,
 ) -> Result<ApiModelCatalog, String> {
@@ -179,12 +179,12 @@ pub(super) fn rows_valid(models: &[ListedModel]) -> bool {
 
 pub(super) async fn listing(
     provider: PlatformProvider,
-    account: &crate::account::AccountRef,
+    account: &crate::hosted::account::AccountRef,
     credentials: &dyn PlatformCredentials,
     product_home: Option<&std::path::Path>,
     lists: ApiModelLists,
     now: u64,
-    observer: crate::exchange_observation::Observer,
+    observer: crate::hosted::exchange_observation::Observer,
 ) -> ApiModelCatalog {
     let source = match credentials.openai(account) {
         Ok(source) => source,

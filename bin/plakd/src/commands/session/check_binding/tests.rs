@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 fn seeded(directory: &Path) -> PathBuf {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../crates/hosting/hosted/tests/fixtures/current-bindings/runtime.sqlite3");
+        .join("tests/hosted/fixtures/current-bindings/runtime.sqlite3");
     let runtime = directory.join("runtime.sqlite3");
     std::fs::copy(fixture, &runtime).unwrap();
     std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o600)).unwrap();

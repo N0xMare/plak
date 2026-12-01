@@ -6,7 +6,7 @@ use crate::profiles::{Builtin, BuiltinFile};
 pub(super) const RECOMMENDED_MODEL: &str = "grok-4.6";
 
 pub(super) static GROK: ProductCapability = ProductCapability {
-    route: &plakous_hosted::capabilities::GROK,
+    route: &crate::hosted::capabilities::GROK,
     label: "Grok (SuperGrok)",
     short_label: "Grok",
     recommendation: Some(Recommendation {

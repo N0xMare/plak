@@ -2,7 +2,7 @@
 //!
 //! Three loops take intents from the control mailbox: the idle loop, the
 //! drive loop of a running turn, and a long workflow (compact, fork, rebind,
-//! pre-turn preparation) under [`crate::interrupt::watched`]. They share
+//! pre-turn preparation) under [`crate::hosted::interrupt::watched`]. They share
 //! one reading order and one classification:
 //!
 //! * Every pass takes at most one action: a deferred one first, in arrival
@@ -13,12 +13,12 @@
 //! * A workflow observes only the urgent `Interrupt` and defers everything
 //!   else, `Quit` included, back to the loop that takes the next pass.
 //! * `Quit` keeps its place in that FIFO, but preparation never starts a
-//!   turn ahead of a deferred `Quit` ([`crate::interrupt::InterruptWatch`]).
+//!   turn ahead of a deferred `Quit` ([`crate::hosted::interrupt::InterruptWatch`]).
 
 use std::cell::RefCell;
 
-use crate::interrupt::InterruptWatchState;
-use crate::surface_protocol::{UserAction, UserActionDelivery};
+use crate::hosted::interrupt::InterruptWatchState;
+use crate::hosted::surface_protocol::{UserAction, UserActionDelivery};
 
 /// What an intent is to the loops that take it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

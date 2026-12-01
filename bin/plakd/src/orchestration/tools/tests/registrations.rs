@@ -1,7 +1,7 @@
 //! Catalogs, schemas and granted invocation.
 
 use super::*;
-use crate::tools::registrations::schema;
+use crate::orchestration::tools::registrations::schema;
 
 #[test]
 fn topology_kinds_match_presentation_order() {
@@ -188,13 +188,14 @@ fn spawn_documents_tier_and_output_schema_exactly_once() {
     // The advice must quote a shape the admission actually accepts. The
     // keywords admission fills in are stated by the refusal, not here
     // (luna emitted the example shape and was refused).
-    assert!(description.contains(crate::tree::OUTPUT_SCHEMA_EXAMPLE));
-    assert!(!output.contains(crate::tree::OUTPUT_SCHEMA_EXAMPLE));
+    assert!(description.contains(crate::orchestration::tree::OUTPUT_SCHEMA_EXAMPLE));
+    assert!(!output.contains(crate::orchestration::tree::OUTPUT_SCHEMA_EXAMPLE));
     assert!(output.contains("no $ref and no combinators"));
     assert!(!output.contains("filled in when omitted"));
     assert!(!output.contains("PortableToolSchemaV2"));
-    let mut example: Value = serde_json::from_str(crate::tree::OUTPUT_SCHEMA_EXAMPLE).unwrap();
-    example["$schema"] = crate::tree::OUTPUT_SCHEMA_DIALECT.into();
+    let mut example: Value =
+        serde_json::from_str(crate::orchestration::tree::OUTPUT_SCHEMA_EXAMPLE).unwrap();
+    example["$schema"] = crate::orchestration::tree::OUTPUT_SCHEMA_DIALECT.into();
     example["additionalProperties"] = false.into();
     assert!(PortableToolSchemaV2::new(example).is_ok());
 }

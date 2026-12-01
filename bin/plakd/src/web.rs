@@ -22,9 +22,9 @@ mod ui;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::hosted::error::{CliFailure, CliResult};
+use crate::hosted::host_service::wire::SessionHost;
 use plakd_wire_types::console::ConfiguredSwitches;
-use plakous_hosted::error::{CliFailure, CliResult};
-use plakous_hosted::host_service::wire::SessionHost;
 
 use crate::product_config::ProductConfig;
 use crate::shell::services::Services;

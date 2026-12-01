@@ -14,8 +14,8 @@ use plakous::openrouter::{
 };
 
 use crate::home::paths::PlakPaths;
-use plakous_hosted::openrouter::OpenRouterCredentials;
-use plakous_hosted::{CliFailure, CliResult};
+use crate::hosted::openrouter::OpenRouterCredentials;
+use crate::hosted::{CliFailure, CliResult};
 
 pub(crate) mod usage;
 pub(crate) use usage::legacy as legacy_key_usage;
@@ -34,7 +34,7 @@ impl ProductOpenRouterCredentials {
         Self { paths, custody }
     }
 
-    /// A handle for a [`plakous_hosted::openrouter::ProductOpenRouterSpec`].
+    /// A handle for a [`crate::hosted::openrouter::ProductOpenRouterSpec`].
     #[must_use]
     pub(crate) fn shared(
         paths: &PlakPaths,
@@ -49,7 +49,7 @@ impl OpenRouterCredentials for ProductOpenRouterCredentials {
         self.custody.route_custody()
     }
 
-    fn key_label(&self, account: &plakous_hosted::account::AccountRef) -> CliResult<String> {
+    fn key_label(&self, account: &crate::hosted::account::AccountRef) -> CliResult<String> {
         require_openrouter(account)?;
         if self.custody.gateway().is_some() {
             return Ok(account.as_str().to_owned());
@@ -59,7 +59,7 @@ impl OpenRouterCredentials for ProductOpenRouterCredentials {
         key_usage_label(&status)
     }
 
-    fn preflight(&self, account: &plakous_hosted::account::AccountRef) -> CliResult<()> {
+    fn preflight(&self, account: &crate::hosted::account::AccountRef) -> CliResult<()> {
         require_openrouter(account)?;
         if self.custody.gateway().is_some() {
             return Ok(());
@@ -69,7 +69,7 @@ impl OpenRouterCredentials for ProductOpenRouterCredentials {
 
     fn source(
         &self,
-        account: &plakous_hosted::account::AccountRef,
+        account: &crate::hosted::account::AccountRef,
     ) -> CliResult<Arc<OpenRouterKeySource>> {
         require_openrouter(account)?;
         if let Some(gateway) = self.custody.gateway() {
@@ -95,10 +95,10 @@ impl OpenRouterCredentials for ProductOpenRouterCredentials {
     }
 }
 
-fn require_openrouter(account: &plakous_hosted::account::AccountRef) -> CliResult<()> {
-    if account.vertical() != plakous_hosted::account::Vertical::OpenRouter {
+fn require_openrouter(account: &crate::hosted::account::AccountRef) -> CliResult<()> {
+    if account.vertical() != crate::hosted::account::Vertical::OpenRouter {
         return Err(
-            plakous_hosted::capabilities::AccountAdmissionError::AccountTargetMismatch {
+            crate::hosted::capabilities::AccountAdmissionError::AccountTargetMismatch {
                 account: account.to_string(),
             }
             .into(),
@@ -111,7 +111,7 @@ pub(crate) fn gateway_usage(
     view: serde_json::Value,
     observed_ms: u64,
     account: &str,
-) -> CliResult<plakous_hosted::subscription_usage::VerticalObservation> {
+) -> CliResult<crate::hosted::subscription_usage::VerticalObservation> {
     let nanos = u32::try_from(observed_ms % 1000).unwrap_or(0) * 1_000_000;
     let observed = plakous::model::Timestamp::new(observed_ms / 1000, nanos)
         .map_err(|_| CliFailure::new("invalid gateway observation time"))?;
@@ -120,7 +120,7 @@ pub(crate) fn gateway_usage(
     let usage = plakous::openrouter::decode_openrouter_key_usage(&body, observed)
         .map_err(|_| CliFailure::new("invalid gateway OpenRouter allowance"))?;
     Ok(
-        plakous_hosted::subscription_usage::VerticalObservation::OpenRouterKey(
+        crate::hosted::subscription_usage::VerticalObservation::OpenRouterKey(
             Box::new(usage),
             account.to_owned(),
         ),
@@ -141,12 +141,12 @@ fn key_usage_label(status: &crate::home::secrets::KeyStatus) -> CliResult<String
 /// every authority check and physical dispatch re-resolves the current key.
 struct ProductOpenRouterApiKeySource {
     paths: PlakPaths,
-    account: plakous_hosted::account::AccountRef,
+    account: crate::hosted::account::AccountRef,
     binding: OpenRouterCredentialBinding,
 }
 
 impl ProductOpenRouterApiKeySource {
-    fn new(paths: PlakPaths, account: plakous_hosted::account::AccountRef) -> CliResult<Self> {
+    fn new(paths: PlakPaths, account: crate::hosted::account::AccountRef) -> CliResult<Self> {
         let binding = OpenRouterCredentialBinding::platform(
             "plak.openrouter",
             account.source_authority("plak.product-secrets.openrouter.v1"),
@@ -222,7 +222,7 @@ impl plakous::api_key::ApiKeySource<OpenRouterCredentialRequest<'_>, OpenRouterC
 pub(crate) async fn list_models(
     paths: &PlakPaths,
     custody: crate::gateway::HostCustody,
-    account: &plakous_hosted::account::AccountRef,
+    account: &crate::hosted::account::AccountRef,
 ) -> CliResult<Vec<String>> {
     let credentials = ProductOpenRouterCredentials::new(paths.clone(), custody);
     credentials.preflight(account)?;

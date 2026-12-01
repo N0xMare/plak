@@ -1,5 +1,5 @@
 use super::*;
-use plakous_hosted::topology_runtime::test_support::bootstrap;
+use crate::hosted::topology_runtime::test_support::bootstrap;
 
 #[test]
 fn holder_status_probe_is_read_only_and_distinguishes_live_absent_and_elsewhere() {
@@ -50,9 +50,9 @@ fn holder_status_probe_is_read_only_and_distinguishes_live_absent_and_elsewhere(
 
 #[test]
 fn session_show_reports_candidate_merged_at() {
-    use plakous_hosted::agent_tree_protocol::{AdoptCandidateRequest, SpawnAgentRequest};
+    use crate::hosted::agent_tree_protocol::{AdoptCandidateRequest, SpawnAgentRequest};
     let (_home, paths) = crate::home::paths::PlakPaths::isolated_test_home();
-    let repo = plakous_recursive_subagents::tree::vcs_fixtures::git_repo();
+    let repo = crate::orchestration::tree::vcs_fixtures::git_repo();
     paths.ensure_layout().unwrap();
     let record = product_sessions::SessionRecord::new(repo.path().to_path_buf());
     let mut tree = bootstrap(&record.id, repo.path().to_path_buf());
@@ -61,7 +61,7 @@ fn session_show_reports_candidate_merged_at() {
             "root",
             &SpawnAgentRequest::test_named(
                 "implement",
-                plakous_hosted::agent_tree_protocol::Tier::Mutate,
+                crate::hosted::agent_tree_protocol::Tier::Mutate,
                 "editor",
                 "implement",
             )
@@ -118,14 +118,14 @@ fn child_inspection_continues_past_bad_first_locator_and_returns_incomplete() {
     let first = tree
         .spawn_agent(
             "root",
-            &plakous_hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+            &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
             None,
         )
         .unwrap();
     let second = tree
         .spawn_agent(
             "root",
-            &plakous_hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+            &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
             None,
         )
         .unwrap();

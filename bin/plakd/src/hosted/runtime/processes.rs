@@ -5,8 +5,8 @@ use plakous_host_protocol::ProtocolExtension;
 use plakous_host_protocol::views::ProcessView;
 
 use super::Sender;
-use crate::jobs::display;
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::jobs::display;
+use crate::hosted::surface_protocol::ContentEvent;
 
 impl<P: ProtocolExtension> Sender<P> {
     /// Publishes the session's process rows when they changed since the
@@ -56,7 +56,7 @@ fn same_processes(held: &[ProcessView], next: &[ProcessView]) -> bool {
 /// ([`display::redacted_job_tail`]).
 fn redacted_process(mut view: ProcessView) -> ProcessView {
     view.command =
-        crate::sessions::live_tool_subject(&display::redacted_job_command(&view.command));
+        crate::hosted::sessions::live_tool_subject(&display::redacted_job_command(&view.command));
     view.output = display::redacted_job_tail(&view.output);
     view
 }

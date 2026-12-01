@@ -1,6 +1,6 @@
+use crate::hosted::host_service::wire::{ClientInput, TranscriptRead, ViewportRevision};
 use plakd_wire_types::{PlakExtension, SurfaceObservation, console, v13};
 use plakous_host_protocol::{SessionObservation, wire};
-use plakous_hosted::host_service::wire::{ClientInput, TranscriptRead, ViewportRevision};
 use wire::{ClientFrame, HostFrame, Op, WireError};
 
 pub(in crate::host) fn decode(line: &str) -> Result<ClientInput<PlakExtension>, WireError> {

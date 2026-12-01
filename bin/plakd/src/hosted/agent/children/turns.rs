@@ -1,8 +1,8 @@
 //! Starting a child turn, and the attempt bookkeeping around it.
 
-use crate::driver::ledger::CommandLedger as _;
+use crate::hosted::driver::ledger::CommandLedger as _;
 
-use crate::driver::ledger::{BatchRule, CommandIntent, CommandKind};
+use crate::hosted::driver::ledger::{BatchRule, CommandIntent, CommandKind};
 
 use super::{
     Arc, AttachedCodingSession, ChildFeedSource, ChildStartup, ChildStartupStage, CommandId,
@@ -14,8 +14,8 @@ use super::{
 /// child, with the turn waiter that terminalizes the node when the turn ends.
 /// Losing the live slot to a concurrent starter releases this session and
 /// reports the occupant's turn instead; a closed hub is an error.
-pub(in crate::agent) async fn release_startup(
-    runtime: &crate::topology_runtime::ProductTopologyRuntime,
+pub(in crate::hosted::agent) async fn release_startup(
+    runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
     agent_id: &str,
     startup: &ChildStartup,
     attached: AttachedCodingSession,
@@ -25,8 +25,11 @@ pub(in crate::agent) async fn release_startup(
     let (released, release) = match attached.release_opened().await {
         Ok(locator) => (Some(locator), {
             let (cursor, recorded) =
-                crate::agent::live::release_observation(runtime.driver(), locator);
-            crate::agent::live::released_with_feed(&sessions, locator, None, cursor, recorded).await
+                crate::hosted::agent::live::release_observation(runtime.driver(), locator);
+            crate::hosted::agent::live::released_with_feed(
+                &sessions, locator, None, cursor, recorded,
+            )
+            .await
         }),
         Err(error) => (
             None,
@@ -42,7 +45,7 @@ pub(in crate::agent) async fn release_startup(
 }
 
 /// Why a created child's assignment did not start.
-pub(in crate::agent) enum ChildStartFailure {
+pub(in crate::hosted::agent) enum ChildStartFailure {
     /// Storage pressure refused the start before anything ran, and the child
     /// session was released and deleted: a definite spawn refusal.
     Refused(String),
@@ -84,7 +87,7 @@ impl From<ChildStartFailure> for String {
 /// What a child Start must find before it reserves the child and binds its
 /// turn.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(in crate::agent) enum StartAdmission {
+pub(in crate::hosted::agent) enum StartAdmission {
     /// Any Start the tree already admitted (a spawn, a mail Start).
     Ordinary,
     /// A continuation after a loss under its recorded command id: its
@@ -96,12 +99,12 @@ pub(in crate::agent) enum StartAdmission {
 
 /// The refusal a continuation's admission checks return once something
 /// ended it.
-pub(in crate::agent) const LOSS_CONTINUATION_ENDED: &str = "the continuation after the loss ended before it started; a close, an interrupt or another turn won the race";
+pub(in crate::hosted::agent) const LOSS_CONTINUATION_ENDED: &str = "the continuation after the loss ended before it started; a close, an interrupt or another turn won the race";
 const PLACEMENT_UNAVAILABLE: &str = "child placement is unavailable before turn admission";
 
 /// Whether `error` is an admission check's refusal for a hold that ended:
 /// nothing started or bound, and nothing is at fault.
-pub(in crate::agent) const ADMITTED_TURN_REACHED_PROVIDER: &str =
+pub(in crate::hosted::agent) const ADMITTED_TURN_REACHED_PROVIDER: &str =
     "its admitted turn had already reached its provider when the hold ended";
 
 /// Whether the child's feed shows `turn` dispatched a provider request.
@@ -111,7 +114,7 @@ async fn reached_provider(
     turn: TurnId,
 ) -> bool {
     use plakous::sessions::feed::{FeedFact, FeedOperationKind, FeedOperationState, FeedRecord};
-    crate::agent::read_tree_feed(sessions, session_id, 0)
+    crate::hosted::agent::read_tree_feed(sessions, session_id, 0)
         .await
         .is_ok_and(|feed| {
             feed.records.iter().flat_map(FeedRecord::facts).any(|fact| {
@@ -125,14 +128,14 @@ async fn reached_provider(
         })
 }
 
-pub(in crate::agent) fn hold_ended(error: &str) -> bool {
+pub(in crate::hosted::agent) fn hold_ended(error: &str) -> bool {
     error == LOSS_CONTINUATION_ENDED
 }
 
 impl StartAdmission {
     pub(super) fn check(
         &self,
-        tree: &crate::agent_tree::ProductAgentTree,
+        tree: &crate::hosted::agent_tree::ProductAgentTree,
         agent_id: &str,
     ) -> Result<(), String> {
         if !tree.placement_ready(agent_id) {
@@ -151,13 +154,13 @@ impl StartAdmission {
 
     pub(super) fn check_binding(
         &self,
-        tree: &crate::agent_tree::ProductAgentTree,
+        tree: &crate::hosted::agent_tree::ProductAgentTree,
         agent_id: &str,
         turn_id: TurnId,
     ) -> Result<(), String> {
         if let Self::LossContinuation(command_id) = self
             && tree.loss_continuation(agent_id).is_some_and(|loss| {
-                loss.state == crate::agent_tree::LossContinuationState::Running
+                loss.state == crate::hosted::agent_tree::LossContinuationState::Running
                     && loss.command_id.as_deref() == Some(command_id.as_str())
             })
             && tree
@@ -177,8 +180,8 @@ impl StartAdmission {
     }
 }
 
-pub(in crate::agent) async fn start_child_turn(
-    runtime: &Arc<crate::topology_runtime::ProductTopologyRuntime>,
+pub(in crate::hosted::agent) async fn start_child_turn(
+    runtime: &Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>,
     agent_id: &str,
     attached: AttachedCodingSession,
     command_id: CommandId,
@@ -197,11 +200,11 @@ pub(in crate::agent) async fn start_child_turn(
 
 /// A resubmitted child command whose original the runtime recorded below
 /// the feed's retention: it settled consumed and started no turn.
-pub(in crate::agent) const CHILD_COMMAND_CONSUMED: &str = "the child command was recorded below the feed's retention; it settled consumed and started \
+pub(in crate::hosted::agent) const CHILD_COMMAND_CONSUMED: &str = "the child command was recorded below the feed's retention; it settled consumed and started \
      no turn";
 
-pub(in crate::agent) async fn start_child_turn_as(
-    runtime: &Arc<crate::topology_runtime::ProductTopologyRuntime>,
+pub(in crate::hosted::agent) async fn start_child_turn_as(
+    runtime: &Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>,
     agent_id: &str,
     attached: AttachedCodingSession,
     command_id: CommandId,
@@ -234,7 +237,7 @@ pub(in crate::agent) async fn start_child_turn_as(
         }
         // Another turn or startup won the slot: it owns the child, so this
         // Start only gives back its own attachment.
-        Err(error) if error == crate::topology_runtime::STARTUP_SLOT_OCCUPIED => {
+        Err(error) if error == crate::hosted::topology_runtime::STARTUP_SLOT_OCCUPIED => {
             let _ = attached.release_opened().await;
             return Err(ChildStartFailure::SlotOccupied(error));
         }
@@ -275,7 +278,7 @@ pub(in crate::agent) async fn start_child_turn_as(
             );
             async move {
                 if continuation {
-                    crate::agent::park::hooks::after_loss_continuation_admission(&id).await;
+                    crate::hosted::agent::park::hooks::after_loss_continuation_admission(&id).await;
                 }
             }
         };
@@ -298,9 +301,9 @@ pub(in crate::agent) async fn start_child_turn_as(
 }
 
 pub(super) async fn record_start_failure(
-    runtime: &crate::topology_runtime::ProductTopologyRuntime,
+    runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
     agent_id: &str,
-    expected: Option<&crate::agent_tree_protocol::AttemptId>,
+    expected: Option<&crate::hosted::agent_tree_protocol::AttemptId>,
     error: &str,
 ) -> Result<(), String> {
     let (id, expected, error) = (agent_id.to_owned(), expected.cloned(), error.to_owned());
@@ -314,7 +317,7 @@ pub(super) async fn record_start_failure(
 
 pub(super) async fn await_child_start(
     mut caller: StartupCaller,
-    task: crate::TaskHandle<Result<TurnId, ChildStartFailure>>,
+    task: crate::hosted::TaskHandle<Result<TurnId, ChildStartFailure>>,
     deadline: tokio::time::Instant,
 ) -> Result<TurnId, ChildStartFailure> {
     let result = match tokio::time::timeout_at(deadline, task).await {
@@ -338,7 +341,7 @@ pub(super) async fn await_child_start(
 }
 
 pub(super) async fn start_child_turn_owned(
-    runtime: &crate::topology_runtime::ProductTopologyRuntime,
+    runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
     agent_id: &str,
     attached: AttachedCodingSession,
     command_id: CommandId,
@@ -360,14 +363,14 @@ pub(super) async fn start_child_turn_owned(
 }
 
 /// What a child Start admits: a prompt the result journal prepares.
-pub(in crate::agent) struct ChildCommand {
+pub(in crate::hosted::agent) struct ChildCommand {
     prompt: String,
     kind: CommandKind,
     mail_id: Option<String>,
 }
 
 impl ChildCommand {
-    pub(in crate::agent) fn fresh(prompt: String, kind: CommandKind) -> Self {
+    pub(in crate::hosted::agent) fn fresh(prompt: String, kind: CommandKind) -> Self {
         Self {
             prompt,
             kind,
@@ -386,8 +389,8 @@ impl ChildCommand {
 
 // Keeping acknowledgement delivery separate from admission lets the offline
 // fixture lose/delay the response while the real runtime owns an admitted turn.
-pub(in crate::agent) async fn start_child_turn_owned_with_ack(
-    runtime: &crate::topology_runtime::ProductTopologyRuntime,
+pub(in crate::hosted::agent) async fn start_child_turn_owned_with_ack(
+    runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
     agent_id: &str,
     attached: AttachedCodingSession,
     command_id: CommandId,
@@ -410,7 +413,8 @@ pub(in crate::agent) async fn start_child_turn_owned_with_ack(
         release_startup(runtime, agent_id, startup, attached).await;
         return Err(error.into());
     }
-    if let Err(error) = crate::agent::ledger::project_child_feed(runtime, agent_id, &attached).await
+    if let Err(error) =
+        crate::hosted::agent::ledger::project_child_feed(runtime, agent_id, &attached).await
     {
         release_startup(runtime, agent_id, startup, attached).await;
         return Err(error.into());
@@ -434,22 +438,23 @@ pub(in crate::agent) async fn start_child_turn_owned_with_ack(
         ),
         _ => BatchRule::Results,
     };
-    let result_context = match crate::agent::ledger::ChildLedger::new(runtime.driver(), agent_id)
-        .prepare(CommandIntent {
-            command_id: &command_text,
-            kind,
-            base_text: &prompt,
-            batch,
-        })
-        .await
-        .map_err(String::from)
-    {
-        Ok(context) => context,
-        Err(error) => {
-            release_startup(runtime, agent_id, startup, attached).await;
-            return Err(error.into());
-        }
-    };
+    let result_context =
+        match crate::hosted::agent::ledger::ChildLedger::new(runtime.driver(), agent_id)
+            .prepare(CommandIntent {
+                command_id: &command_text,
+                kind,
+                base_text: &prompt,
+                batch,
+            })
+            .await
+            .map_err(String::from)
+        {
+            Ok(context) => context,
+            Err(error) => {
+                release_startup(runtime, agent_id, startup, attached).await;
+                return Err(error.into());
+            }
+        };
     startup.set_stage(ChildStartupStage::Starting);
     let Some(agent) = attached.agent() else {
         release_startup(runtime, agent_id, startup, attached).await;
@@ -467,7 +472,9 @@ pub(in crate::agent) async fn start_child_turn_owned_with_ack(
         }
     };
     let mut submission = match agent.command(command).await {
-        Ok(submission) => crate::runtime::child_projection::ChildAdmission::new(submission, agent),
+        Ok(submission) => {
+            crate::hosted::runtime::child_projection::ChildAdmission::new(submission, agent)
+        }
         Err(error) => {
             let message = format!("child turn start was refused: {error}");
             release_startup(runtime, agent_id, startup, attached).await;
@@ -477,11 +484,11 @@ pub(in crate::agent) async fn start_child_turn_owned_with_ack(
     acknowledged.await;
     #[cfg(test)]
     if let Some(control) = submission.control.clone() {
-        crate::agent::park::hooks::after_child_admission(agent_id, control).await;
+        crate::hosted::agent::park::hooks::after_child_admission(agent_id, control).await;
     }
     // A resubmission whose original was recorded below the feed's retention
     // started nothing now: it settles consumed (spec 03 section 14.1).
-    match crate::agent::ledger::consumed_below_retention(
+    match crate::hosted::agent::ledger::consumed_below_retention(
         runtime.driver(),
         &attached.sessions,
         attached.locator().session_id(),
@@ -499,10 +506,15 @@ pub(in crate::agent) async fn start_child_turn_owned_with_ack(
         Ok(false) => {}
         consumed => {
             let settled = match consumed {
-                Ok(_) => crate::agent::ledger::ChildLedger::settlement_only(runtime.driver())
-                    .settle(&command_text, crate::driver::ledger::Settlement::Consumed)
-                    .await
-                    .map_err(String::from),
+                Ok(_) => {
+                    crate::hosted::agent::ledger::ChildLedger::settlement_only(runtime.driver())
+                        .settle(
+                            &command_text,
+                            crate::hosted::driver::ledger::Settlement::Consumed,
+                        )
+                        .await
+                        .map_err(String::from)
+                }
                 Err(error) => Err(error),
             };
             release_startup(runtime, agent_id, startup, attached).await;
@@ -516,10 +528,10 @@ pub(in crate::agent) async fn start_child_turn_owned_with_ack(
         let storage_pressure =
             rejection.kind() == plakous::agent::ControlErrorKind::StoragePressure;
         let rejection = rejection.to_string();
-        let settled = crate::agent::ledger::ChildLedger::settlement_only(runtime.driver())
+        let settled = crate::hosted::agent::ledger::ChildLedger::settlement_only(runtime.driver())
             .settle(
                 &command_text,
-                crate::driver::ledger::Settlement::Refused { pause: None },
+                crate::hosted::driver::ledger::Settlement::Refused { pause: None },
             )
             .await
             .map_err(String::from);
@@ -577,7 +589,7 @@ pub(in crate::agent) async fn start_child_turn_owned_with_ack(
         // Projection precedes release: the construction attachment is not
         // itself evidence that the command was admitted.
         let projection =
-            crate::agent::ledger::project_child_feed(runtime, agent_id, &attached).await;
+            crate::hosted::agent::ledger::project_child_feed(runtime, agent_id, &attached).await;
         let (sessions, session_id) = (
             Arc::clone(&attached.sessions),
             attached.locator().session_id(),
@@ -608,8 +620,11 @@ pub(in crate::agent) async fn start_child_turn_owned_with_ack(
                 })
                 .await;
             }
-            crate::agent::ledger::ChildLedger::settlement_only(runtime.driver())
-                .settle(&command_text, crate::driver::ledger::Settlement::Recorded)
+            crate::hosted::agent::ledger::ChildLedger::settlement_only(runtime.driver())
+                .settle(
+                    &command_text,
+                    crate::hosted::driver::ledger::Settlement::Recorded,
+                )
                 .await
                 .map_err(String::from)
                 .map_err(ChildStartFailure::from)?;
@@ -624,7 +639,7 @@ pub(in crate::agent) async fn start_child_turn_owned_with_ack(
         }
         return Err(error.into());
     }
-    if let Err(error) = crate::agent::ledger::project_child_feed_through_acceptance(
+    if let Err(error) = crate::hosted::agent::ledger::project_child_feed_through_acceptance(
         runtime, agent_id, &attached, turn_id,
     )
     .await
@@ -659,12 +674,12 @@ pub(in crate::agent) async fn start_child_turn_owned_with_ack(
     };
     let feed = ChildFeedSource::of(&attached);
     let projection = submission.projection.take().unwrap_or_else(|| {
-        crate::runtime::child_projection::ChildTurnProjection::recovered(
+        crate::hosted::runtime::child_projection::ChildTurnProjection::recovered(
             Some(agent.clone()),
             turn_id,
         )
     });
-    let actor = crate::agent::live::ChildActorHandle::admitted(
+    let actor = crate::hosted::agent::live::ChildActorHandle::admitted(
         &runtime.driver().release_owners(),
         attached,
         turn_id,
@@ -672,7 +687,7 @@ pub(in crate::agent) async fn start_child_turn_owned_with_ack(
         projection,
     );
     let watcher = actor.watcher();
-    let child: Box<dyn crate::topology_runtime::LiveChildHandle> = Box::new(actor);
+    let child: Box<dyn crate::hosted::topology_runtime::LiveChildHandle> = Box::new(actor);
     startup.set_stage(ChildStartupStage::Registering);
     let accepted = matches!(
         submission.acknowledgement.disposition(),
@@ -680,8 +695,11 @@ pub(in crate::agent) async fn start_child_turn_owned_with_ack(
             | plakous::agent::CommandAckDisposition::Duplicate
     );
     let bound = if accepted {
-        crate::agent::ledger::ChildLedger::settlement_only(runtime.driver())
-            .settle(&command_text, crate::driver::ledger::Settlement::Recorded)
+        crate::hosted::agent::ledger::ChildLedger::settlement_only(runtime.driver())
+            .settle(
+                &command_text,
+                crate::hosted::driver::ledger::Settlement::Recorded,
+            )
             .await
             .map_err(String::from)
     } else {
@@ -744,13 +762,18 @@ pub(in crate::agent) async fn start_child_turn_owned_with_ack(
 /// needs: the old path dropped the `OpenedSession` without `release`.
 pub async fn retire_live_child(
     driver: &TreeDriver,
-    live: &Arc<tokio::sync::Mutex<crate::topology_runtime::LiveChildTable>>,
+    live: &Arc<tokio::sync::Mutex<crate::hosted::topology_runtime::LiveChildTable>>,
     agent_id: &str,
     expected_turn: TurnId,
 ) {
-    if let Err(error) =
-        crate::topology_runtime::retire_live(driver, live, agent_id, Some(expected_turn), false)
-            .await
+    if let Err(error) = crate::hosted::topology_runtime::retire_live(
+        driver,
+        live,
+        agent_id,
+        Some(expected_turn),
+        false,
+    )
+    .await
     {
         tracing::error!(target: "plak.topology", agent_id, error = %error, "finished child retirement failed");
     }
@@ -758,10 +781,10 @@ pub async fn retire_live_child(
 
 /// Applies one child mutation and settles its effects after releasing the lock.
 /// Callers explicitly publish their durable mutation within `work`.
-pub(in crate::agent) async fn mutate_child<R: Send + 'static>(
+pub(in crate::hosted::agent) async fn mutate_child<R: Send + 'static>(
     driver: &TreeDriver,
     agent_id: &str,
-    work: impl FnOnce(&mut crate::agent_tree::ProductAgentTree) -> R + Send + 'static,
+    work: impl FnOnce(&mut crate::hosted::agent_tree::ProductAgentTree) -> R + Send + 'static,
 ) -> Option<R> {
     let (result, effects) = driver.mutate(work).await.ok()?;
     settle_or_fault(driver, effects, agent_id).await;
@@ -777,13 +800,15 @@ pub(in crate::agent) async fn mutate_child<R: Send + 'static>(
 /// Returns whether the publish succeeded.
 pub fn persist_or_fault(
     driver: &TreeDriver,
-    tree: &mut crate::agent_tree::ProductAgentTree,
+    tree: &mut crate::hosted::agent_tree::ProductAgentTree,
     agent_id: &str,
 ) -> bool {
     let Err(error) = driver.for_agent(agent_id).save(tree) else {
         return true;
     };
-    if error.code == crate::agent_tree_protocol::TopologyErrorCode::RecoveryStorageUnavailable {
+    if error.code
+        == crate::hosted::agent_tree_protocol::TopologyErrorCode::RecoveryStorageUnavailable
+    {
         return false;
     }
     tracing::error!(
@@ -809,7 +834,7 @@ pub fn persist_or_fault(
 /// refusal is then surfaced like [`persist_or_fault`].
 pub async fn settle_or_fault(
     driver: &TreeDriver,
-    effects: crate::agent_tree_tools::HeldEffects,
+    effects: crate::hosted::agent_tree_tools::HeldEffects,
     agent_id: &str,
 ) {
     if effects.is_empty() {
@@ -818,7 +843,9 @@ pub async fn settle_or_fault(
     let Err(error) = driver.for_agent(agent_id).settle(effects).await else {
         return;
     };
-    if error.code == crate::agent_tree_protocol::TopologyErrorCode::RecoveryStorageUnavailable {
+    if error.code
+        == crate::hosted::agent_tree_protocol::TopologyErrorCode::RecoveryStorageUnavailable
+    {
         return;
     }
     tracing::error!(
@@ -839,15 +866,15 @@ pub async fn settle_or_fault(
 }
 
 #[derive(Clone)]
-pub(in crate::agent) struct ChildTurnIdentity {
-    pub(in crate::agent) attempt: crate::agent_tree_protocol::AttemptId,
-    pub(in crate::agent) turn: TurnId,
+pub(in crate::hosted::agent) struct ChildTurnIdentity {
+    pub(in crate::hosted::agent) attempt: crate::hosted::agent_tree_protocol::AttemptId,
+    pub(in crate::hosted::agent) turn: TurnId,
 }
 
 impl ChildTurnIdentity {
-    pub(in crate::agent) fn still_owns(
+    pub(in crate::hosted::agent) fn still_owns(
         &self,
-        tree: &crate::agent_tree::ProductAgentTree,
+        tree: &crate::hosted::agent_tree::ProductAgentTree,
         agent_id: &str,
     ) -> bool {
         tree.attempt(agent_id).is_some_and(|attempt| {
@@ -860,9 +887,9 @@ impl ChildTurnIdentity {
     }
 }
 
-pub(in crate::agent) async fn end_attempt_work(
+pub(in crate::hosted::agent) async fn end_attempt_work(
     driver: &TreeDriver,
-    live: &Arc<tokio::sync::Mutex<crate::topology_runtime::LiveChildTable>>,
+    live: &Arc<tokio::sync::Mutex<crate::hosted::topology_runtime::LiveChildTable>>,
     agent_id: &str,
     identity: &ChildTurnIdentity,
 ) -> Result<(), String> {
@@ -881,10 +908,10 @@ pub(in crate::agent) async fn end_attempt_work(
                     if !owner.still_owns(tree, agent_id)
                         || tree.node(agent_id).is_ok_and(|node| {
                             matches!(
-                                node.status,
-                                crate::agent_tree_protocol::NodeStatus::Interrupted
-                                    | crate::agent_tree_protocol::NodeStatus::RecoveryRequired
-                            )
+                            node.status,
+                            crate::hosted::agent_tree_protocol::NodeStatus::Interrupted
+                                | crate::hosted::agent_tree_protocol::NodeStatus::RecoveryRequired
+                        )
                         })
                     {
                         return Ok((Vec::new(), None, false));
@@ -894,7 +921,7 @@ pub(in crate::agent) async fn end_attempt_work(
                     for child in tree.live_child_ids(agent_id) {
                         match tree.close_agent(
                             agent_id,
-                            &crate::agent_tree_protocol::AttemptScopedRequest {
+                            &crate::hosted::agent_tree_protocol::AttemptScopedRequest {
                                 agent_id: child,
                                 expected_attempt_id: None,
                             },
@@ -926,7 +953,8 @@ pub(in crate::agent) async fn end_attempt_work(
             let driver = driver.clone();
             let live = Arc::clone(live);
             retirements.spawn(async move {
-                crate::topology_runtime::retire_live(&driver, &live, &child, None, true).await
+                crate::hosted::topology_runtime::retire_live(&driver, &live, &child, None, true)
+                    .await
             });
         }
         while let Some(result) = retirements.join_next().await {

@@ -18,8 +18,8 @@ fn a_product_lifecycle_refusal_is_not_discarded() {
             if *reason == PlacementReason::RunnerUnreachable { phase: RunnerPhase::Reconcile, timed_out: true }
     ));
 }
+use crate::hosted::host_service::wire::{Face, WireSession, handshake, session_welcome};
 use plakous_host_protocol::wire::{Hello, LineReader, NEUTRAL_WIRE_VERSION};
-use plakous_hosted::host_service::wire::{Face, WireSession, handshake, session_welcome};
 
 use super::*;
 use crate::surface_protocol::{PlakExtension, SurfaceIntent, user_action_channel};
@@ -246,9 +246,9 @@ fn the_host_socket_must_be_this_users_and_private() {
     assert_eq!(refused(&path), Some(io::ErrorKind::PermissionDenied));
 }
 
-fn lines_of(stream: UnixStream) -> plakous_hosted::host_service::wire::Lines {
+fn lines_of(stream: UnixStream) -> crate::hosted::host_service::wire::Lines {
     use std::io::Read as _;
-    let (sender, lines) = plakous_hosted::host_service::wire::lines(64);
+    let (sender, lines) = crate::hosted::host_service::wire::lines(64);
     std::thread::spawn(move || {
         let mut stream = stream;
         let mut reader = LineReader::default();

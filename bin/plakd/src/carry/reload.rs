@@ -2,7 +2,7 @@
 
 use super::document::IMPORTABLE_VERSIONS;
 use crate::home::paths::PlakPaths;
-use plakous_hosted::sessions::SessionRecord;
+use crate::hosted::sessions::SessionRecord;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -227,7 +227,7 @@ fn probe_root(
         .or(record.plakous_locator)
         .ok_or_else(|| "the session has no runtime to reopen".to_owned())?;
     let head = views.as_ref().map_or(recorded, |views| {
-        plakous_hosted::runtime::projected_head(recorded, views)
+        crate::hosted::runtime::projected_head(recorded, views)
     });
     match restart {
         Some(commands) => {
@@ -238,19 +238,19 @@ fn probe_root(
     .map_err(|error| error.message().to_owned())
 }
 
-impl From<plakous_hosted::runtime::ReopenVerdict> for ReopenProbe {
-    fn from(verdict: plakous_hosted::runtime::ReopenVerdict) -> Self {
+impl From<crate::hosted::runtime::ReopenVerdict> for ReopenProbe {
+    fn from(verdict: crate::hosted::runtime::ReopenVerdict) -> Self {
         match verdict {
-            plakous_hosted::runtime::ReopenVerdict::Opens => Self::Opens,
-            plakous_hosted::runtime::ReopenVerdict::BindingChanged {
+            crate::hosted::runtime::ReopenVerdict::Opens => Self::Opens,
+            crate::hosted::runtime::ReopenVerdict::BindingChanged {
                 change,
                 current_revision,
             } => Self::BindingChanged {
                 change: binding_change_words(&change, current_revision.as_deref()),
             },
-            plakous_hosted::runtime::ReopenVerdict::Refused(reason)
-            | plakous_hosted::runtime::ReopenVerdict::HeadAdvanced(reason) => Self::refused(reason),
-            plakous_hosted::runtime::ReopenVerdict::Unknown(reason) => Self::Unknown { reason },
+            crate::hosted::runtime::ReopenVerdict::Refused(reason)
+            | crate::hosted::runtime::ReopenVerdict::HeadAdvanced(reason) => Self::refused(reason),
+            crate::hosted::runtime::ReopenVerdict::Unknown(reason) => Self::Unknown { reason },
         }
     }
 }
@@ -282,7 +282,7 @@ pub(crate) fn reopen_credential_gate(
     use plakous::subscriptions::{NativeSubscriptionError, NativeSubscriptions};
 
     let account = account?;
-    let provider = plakous_hosted::capabilities::for_account(account)?.native_provider()?;
+    let provider = crate::hosted::capabilities::for_account(account)?.native_provider()?;
     let state_home = crate::home::paths::application_state_home().ok()?;
     let paths = plakous::subscriptions::SubscriptionPaths::from_xdg_state_home(state_home).ok()?;
     let mut subscriptions = custody.subscriptions(NativeSubscriptions::new(paths));

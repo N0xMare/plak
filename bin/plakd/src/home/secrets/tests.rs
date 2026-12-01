@@ -329,7 +329,7 @@ proptest! {
 
 #[test]
 fn runner_secrets_are_a_shelf_apart_from_named_secrets() {
-    use plakous_hosted::mcp_binding::NamedSecrets as _;
+    use crate::hosted::mcp_binding::NamedSecrets as _;
     let dir = tempdir().unwrap();
     let paths = PlakPaths::explicit(dir.path().join("home"));
     set_shelf_secret(&paths, SecretShelf::Runner, "github", "runner-value").unwrap();

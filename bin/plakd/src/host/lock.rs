@@ -7,7 +7,7 @@ use std::fs::File;
 use std::io::Read as _;
 use std::path::Path;
 
-use plakous_hosted::error::{CliFailure, CliResult};
+use crate::hosted::error::{CliFailure, CliResult};
 
 /// The held lock; dropping it releases the home's state to the next host.
 #[derive(Debug)]

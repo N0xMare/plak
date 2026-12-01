@@ -237,7 +237,10 @@ fn tool_results(fixture: &Fixture, session: &str, count: usize) -> Vec<Value> {
     results
 }
 
-fn tree(pair: &Pair, node: &NodeAddress) -> plakous_hosted::agent_tree::ProductAgentTree {
+fn tree(
+    pair: &Pair,
+    node: &NodeAddress,
+) -> plakd::test_hooks::contracts::hosted::agent_tree::ProductAgentTree {
     let paths = plakd::home::paths::PlakPaths::explicit(pair.host.home());
     plakd::store::tree::load_tree(&paths, &node.tree_id)
         .unwrap()
@@ -471,7 +474,10 @@ fn cross_runner_child_retains_text_conflict_on_parent_runner() {
     let conflict = saved
         .candidates()
         .values()
-        .find(|candidate| candidate.kind == plakous_hosted::agent_tree::CandidateKind::Conflict)
+        .find(|candidate| {
+            candidate.kind
+                == plakd::test_hooks::contracts::hosted::agent_tree::CandidateKind::Conflict
+        })
         .expect("cross-runner conflict pins a conflict candidate");
     git(
         &pair.host.workspace(),

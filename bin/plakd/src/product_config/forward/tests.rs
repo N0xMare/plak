@@ -4,7 +4,7 @@ use super::super::{
     LOCAL_RUNNER_NAME, ProductConfig, ResumeAfterLoss, RunnerConfig, init_if_missing,
 };
 use crate::home::paths::PlakPaths;
-use plakous_hosted::frozen_tools::McpPlacement;
+use crate::hosted::frozen_tools::McpPlacement;
 
 const SERVER: &str = "[mcp_servers.notes]\ntransport = \"stdio\"\ncommand = \"notes-mcp\"\n";
 

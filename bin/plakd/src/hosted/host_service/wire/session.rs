@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
-use crate::error::{CliFailure, CliResult};
+use crate::hosted::error::{CliFailure, CliResult};
 use plakous_host_protocol::wire::{ClientFrame, HostFrame, NodeAddress};
 use plakous_host_protocol::{
     IntentSender, ObservationReceiver, ProtocolExtension, SessionIntent, SessionObservation,
@@ -26,7 +26,7 @@ use super::{ATTACHMENT_CAPACITY, Face, Leave, LostTranscripts, POLL, WireConnect
 
 /// A session served to any number of connections over time.
 pub struct WireSession<P: ProtocolExtension> {
-    pub(super) root_transcript: Option<crate::runtime::RootTranscript>,
+    pub(super) root_transcript: Option<crate::hosted::runtime::RootTranscript>,
     runner_pending: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     actions: IntentSender<P>,
     served: Shared<P>,

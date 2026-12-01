@@ -9,6 +9,7 @@ mod resolve;
 mod tests;
 
 use super::{Console, HostPrincipal, HostRequestContext, refused};
+use crate::hosted::host_service::wire::HostReadTask;
 use base64::Engine as _;
 use plakd_wire_types::console::{
     FileContent, FileEntry, FileKind, FileMatch, FileQuerySummary, FileStopReason, HostRequest,
@@ -21,7 +22,6 @@ use plakous::tools::{
     WorkspaceReadSliceRequest,
 };
 use plakous_host_protocol::wire::{ConsoleCapability, RequestRefusal};
-use plakous_hosted::host_service::wire::HostReadTask;
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
@@ -96,7 +96,7 @@ impl Console {
         context: HostRequestContext,
         request: HostRequest,
         services: crate::shell::services::Services,
-        tree: Arc<plakous_recursive_subagents_store::SqliteTreeStore>,
+        tree: Arc<crate::orchestration::store::SqliteTreeStore>,
     ) -> HostReadTask<plakd_wire_types::PlakExtension> {
         let mut audit = super::audit::Guard::new(Arc::clone(self), context.clone(), &request);
         let task = self.workspace_request_inner(context, request, services, tree);
@@ -112,7 +112,7 @@ impl Console {
         context: HostRequestContext,
         request: HostRequest,
         services: crate::shell::services::Services,
-        tree: Arc<plakous_recursive_subagents_store::SqliteTreeStore>,
+        tree: Arc<crate::orchestration::store::SqliteTreeStore>,
     ) -> HostReadTask<plakd_wire_types::PlakExtension> {
         let this = Arc::clone(self);
         Box::pin(async move {

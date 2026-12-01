@@ -1,8 +1,8 @@
-use crate::runtime::test_kit::BlockOn as _;
+use crate::hosted::runtime::test_kit::BlockOn as _;
 
 use super::*;
-use crate::runtime::test_support::empty_transcript_call;
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::runtime::test_support::empty_transcript_call;
+use crate::hosted::surface_protocol::ContentEvent;
 use plakous::model::UsageUpdate;
 
 mod coverage;
@@ -52,7 +52,7 @@ fn child_subject_capacity_evicts_the_oldest_started_call() {
 
 #[tokio::test]
 async fn real_finished_cells_restore_nested_rows_and_failure_tally_from_the_ledger() {
-    use crate::sessions::TranscriptRow;
+    use crate::hosted::sessions::TranscriptRow;
     use plakous::sessions::{
         AgentSessions, CreateSessionOutcome, CreateSessionRequest, SessionBackend,
         SessionOperationId,
@@ -132,7 +132,10 @@ async fn real_finished_cells_restore_nested_rows_and_failure_tally_from_the_ledg
                         row.4 = subject;
                     }
                     if let Some(detail) = detail {
-                        row.5 = crate::activity::tool_detail_text(row.5.as_deref(), Some(&detail));
+                        row.5 = crate::hosted::activity::tool_detail_text(
+                            row.5.as_deref(),
+                            Some(&detail),
+                        );
                     }
                 }
             }
@@ -145,8 +148,8 @@ async fn real_finished_cells_restore_nested_rows_and_failure_tally_from_the_ledg
         }
         turn.result().await.unwrap();
         let source = sessions.transcript_source(session.locator()).await.unwrap();
-        crate::runtime::agent_transcript::assert_full_and_narrow_source_keys(&source);
-        let rows = crate::runtime::agent_transcript::rows_from_source(&source, &[], false);
+        crate::hosted::runtime::agent_transcript::assert_full_and_narrow_source_keys(&source);
+        let rows = crate::hosted::runtime::agent_transcript::rows_from_source(&source, &[], false);
         let tools = rows
             .iter()
             .filter_map(TranscriptRow::as_tool)
@@ -181,7 +184,7 @@ async fn real_finished_cells_restore_nested_rows_and_failure_tally_from_the_ledg
     }
 }
 
-pub(in crate::runtime) fn tool_lifecycle_event(
+pub(in crate::hosted::runtime) fn tool_lifecycle_event(
     name: &str,
     call_id: &str,
     kind: &str,
@@ -209,8 +212,8 @@ pub(in crate::runtime) fn tool_lifecycle_event(
 
 #[test]
 fn live_and_rebuilt_marker_and_continuation_rows_match_after_a_yield() {
-    use crate::runtime::agent_transcript::rows_from_items;
-    use crate::sessions::projector::{TranscriptPart, TranscriptRead};
+    use crate::hosted::runtime::agent_transcript::rows_from_items;
+    use crate::hosted::sessions::projector::{TranscriptPart, TranscriptRead};
     use plakous::agent::ToolCallerLineageView;
     use plakous::model::Actor;
     let parent = uuid::Uuid::from_u128(1).to_string();
@@ -347,8 +350,8 @@ fn live_and_rebuilt_marker_and_continuation_rows_match_after_a_yield() {
 
 #[test]
 fn live_and_rebuilt_nested_rows_match_for_the_same_tool_history() {
-    use crate::runtime::agent_transcript::rows_from_items;
-    use crate::sessions::projector::{TranscriptPart, TranscriptRead};
+    use crate::hosted::runtime::agent_transcript::rows_from_items;
+    use crate::hosted::sessions::projector::{TranscriptPart, TranscriptRead};
     use plakous::agent::{ToolCallObservation, ToolCallerLineageView};
     use plakous::model::{Actor, ToolCallerLineage};
     let parent = uuid::Uuid::from_u128(1).to_string();
@@ -470,7 +473,10 @@ fn live_and_rebuilt_nested_rows_match_for_the_same_tool_history() {
         );
         assert_eq!(
             rebuilt.detail,
-            crate::activity::tool_detail_text(start_detail.as_deref(), end_detail.as_deref())
+            crate::hosted::activity::tool_detail_text(
+                start_detail.as_deref(),
+                end_detail.as_deref()
+            )
         );
     }
 }
@@ -597,11 +603,11 @@ async fn agent_view_marks_an_uncommitted_prefix_and_never_blocks_the_child() {
             }
         }
     }).await.unwrap();
-    let (wire, received) = crate::surface_protocol::host_event_channel();
+    let (wire, received) = crate::hosted::surface_protocol::host_event_channel();
     let sender: Sender = Sender::over(wire);
     let mut observations = ChildObservers::default();
     observations.start_agent_view(
-        &crate::TaskSet::new(),
+        &crate::hosted::TaskSet::new(),
         false,
         "s1",
         "c1",
@@ -643,29 +649,32 @@ async fn agent_view_marks_an_uncommitted_prefix_and_never_blocks_the_child() {
     attached.release().await.unwrap();
 }
 
-pub(in crate::runtime) struct LiveFixture {
-    pub(in crate::runtime) owner: super::super::child_projection::ChildTurnProjection,
+pub(in crate::hosted::runtime) struct LiveFixture {
+    pub(in crate::hosted::runtime) owner: super::super::child_projection::ChildTurnProjection,
     admission: plakous::agent::EventSubscription,
 }
 
 impl LiveFixture {
     fn start_reducer(mut self) -> Self {
-        self.owner = self.owner.drive_in(&crate::TaskSet::new());
+        self.owner = self.owner.drive_in(&crate::hosted::TaskSet::new());
         self
     }
 }
 
-pub(in crate::runtime) fn start_attach_probe(
+pub(in crate::hosted::runtime) fn start_attach_probe(
     sessions: Arc<AgentSessions>,
     session: &plakous::sessions::OpenedSession,
     turn: TurnId,
     observation: Arc<ChildObservation>,
-) -> (ChildObservers, crate::surface_protocol::HostEventReceiver) {
-    let (wire, received) = crate::surface_protocol::host_event_channel();
+) -> (
+    ChildObservers,
+    crate::hosted::surface_protocol::HostEventReceiver,
+) {
+    let (wire, received) = crate::hosted::surface_protocol::host_event_channel();
     let sender: Sender = Sender::over(wire);
     let mut observers = ChildObservers::default();
     observers.start_agent_view(
-        &crate::TaskSet::new(),
+        &crate::hosted::TaskSet::new(),
         false,
         "s1",
         "attach-order",
@@ -731,11 +740,11 @@ async fn lagged_face_emits_one_resync_gap_and_converges_to_committed_history() {
             })
         }),
     );
-    let (wire, received) = crate::surface_protocol::host_event_channel();
+    let (wire, received) = crate::hosted::surface_protocol::host_event_channel();
     let sender: Sender = Sender::over(wire);
     let mut observers = ChildObservers::default();
     observers.start_agent_view(
-        &crate::TaskSet::new(),
+        &crate::hosted::TaskSet::new(),
         false,
         "s1",
         "lagged-face",
@@ -837,7 +846,7 @@ async fn fixture() -> (
     .await
 }
 
-pub(in crate::runtime) async fn fixture_with(
+pub(in crate::hosted::runtime) async fn fixture_with(
     steps: serde_json::Value,
 ) -> (
     tempfile::TempDir,
@@ -965,8 +974,8 @@ async fn child_observer_selection_keeps_existing_children() {
     attached.release().await.unwrap();
 }
 
-pub(in crate::runtime) async fn next_event(
-    received: &crate::surface_protocol::HostEventReceiver,
+pub(in crate::hosted::runtime) async fn next_event(
+    received: &crate::hosted::surface_protocol::HostEventReceiver,
 ) -> HostEvent {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
@@ -988,7 +997,7 @@ struct TestView {
 }
 
 async fn next_agent_transcript(
-    received: &crate::surface_protocol::HostEventReceiver,
+    received: &crate::hosted::surface_protocol::HostEventReceiver,
     state: &mut plakous_host_protocol::views::transcript::TranscriptState,
     ops: &mut Vec<HostEvent>,
 ) -> TestView {
@@ -1055,19 +1064,19 @@ fn carries_text(op: &HostEvent, text: &str) -> bool {
 
 fn test_runtime(root: &std::path::Path) -> (String, Arc<ProductTopologyRuntime>) {
     let tree_id = format!("agent-view-{}", uuid::Uuid::new_v4());
-    let tree = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+    let tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
         tree_id.clone(),
         "root",
         "owner",
         root.to_path_buf(),
         "tuple",
-        crate::agent_tree_protocol::WriterMode::SingleLease,
+        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
     )
     .unwrap();
-    crate::topology_runtime::insert_root(tree_id.clone(), tree, None)
+    crate::hosted::topology_runtime::insert_root(tree_id.clone(), tree, None)
         .block()
         .unwrap();
-    let runtime = crate::topology_runtime::lookup(&tree_id).unwrap();
+    let runtime = crate::hosted::topology_runtime::lookup(&tree_id).unwrap();
     (tree_id, runtime)
 }
 
@@ -1075,14 +1084,14 @@ fn test_runtime(root: &std::path::Path) -> (String, Arc<ProductTopologyRuntime>)
 async fn placement_hold_label_tracks_live_progress_but_not_a_refused_runner() {
     let root = tempfile::tempdir().unwrap();
     let (id, runtime) = test_runtime(root.path());
-    let vcs = Arc::new(crate::occupancy_vcs::fake::FakeVcs::new());
+    let vcs = Arc::new(crate::hosted::occupancy_vcs::fake::FakeVcs::new());
     let (child, path) = runtime
         .mutate_then_emit_borrowed_for_test(false, |tree| {
             tree.set_vcs(vcs.clone());
             let child = tree
                 .spawn_agent(
                     "root",
-                    &crate::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                    &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
                     None,
                 )
                 .unwrap()
@@ -1102,7 +1111,7 @@ async fn placement_hold_label_tracks_live_progress_but_not_a_refused_runner() {
         },
     );
     let mut view = runtime
-        .read(crate::agent_tree::view::project_tree_view)
+        .read(crate::hosted::agent_tree::view::project_tree_view)
         .unwrap();
     vcs.set_placement_ready(path.clone(), false);
     observers.project(&mut view);
@@ -1134,21 +1143,21 @@ async fn placement_hold_label_tracks_live_progress_but_not_a_refused_runner() {
         progress.activity.is_none(),
         "refused placement is not waiting"
     );
-    crate::topology_runtime::force_release(&id).await;
+    crate::hosted::topology_runtime::force_release(&id).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn placement_hold_child_only_attention_and_activity_clear_without_a_tree_revision() {
     let root = tempfile::tempdir().unwrap();
     let (id, runtime) = test_runtime(root.path());
-    let vcs = Arc::new(crate::occupancy_vcs::fake::FakeVcs::new());
+    let vcs = Arc::new(crate::hosted::occupancy_vcs::fake::FakeVcs::new());
     let (child, path) = runtime
         .mutate_then_emit_borrowed_for_test(false, |tree| {
             tree.set_vcs(vcs.clone());
             let child = tree
                 .spawn_agent(
                     "root",
-                    &crate::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                    &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
                     None,
                 )
                 .unwrap()
@@ -1159,7 +1168,7 @@ async fn placement_hold_child_only_attention_and_activity_clear_without_a_tree_r
         .unwrap();
     let mut observations = ChildObservers::default();
     let mut view = runtime
-        .read(crate::agent_tree::view::project_tree_view)
+        .read(crate::hosted::agent_tree::view::project_tree_view)
         .unwrap();
     observations.project(&mut view);
     assert!(!super::super::child_projection::tree_needs_operator(&id));
@@ -1201,7 +1210,7 @@ async fn placement_hold_child_only_attention_and_activity_clear_without_a_tree_r
             .live_progress
             .is_none()
     );
-    crate::topology_runtime::force_release(&id).await;
+    crate::hosted::topology_runtime::force_release(&id).await;
 }
 
 /// A running agent's view: committed rows first, naming the live turn, then
@@ -1217,11 +1226,11 @@ async fn agent_view_streams_its_live_turn_and_follows_the_next_one() {
     ]))
     .await;
     let agent = attached.agent().clone();
-    let (wire, received) = crate::surface_protocol::host_event_channel();
+    let (wire, received) = crate::hosted::surface_protocol::host_event_channel();
     let sender: Sender = Sender::over(wire);
     let mut observations = ChildObservers::default();
     observations.start_agent_view(
-        &crate::TaskSet::new(),
+        &crate::hosted::TaskSet::new(),
         false,
         "s1",
         "c1",
@@ -1279,7 +1288,7 @@ async fn agent_view_streams_its_live_turn_and_follows_the_next_one() {
     let mut follow_up = agent.prompt("again").await.unwrap();
     let next_projection =
         super::super::child_projection::ChildTurnProjection::admitted(&mut follow_up, &agent)
-            .drive_in(&crate::TaskSet::new());
+            .drive_in(&crate::hosted::TaskSet::new());
     observations.sync_children(vec![(
         "c1".to_owned(),
         follow_up.id(),
@@ -1296,7 +1305,7 @@ async fn agent_view_streams_its_live_turn_and_follows_the_next_one() {
     let (tree_id, runtime) = test_runtime(root.path());
     observations
         .action(
-            &crate::TaskSet::new(),
+            &crate::hosted::TaskSet::new(),
             &runtime,
             Some(Arc::clone(&sessions)),
             "s1",
@@ -1318,18 +1327,18 @@ async fn agent_view_streams_its_live_turn_and_follows_the_next_one() {
         )),
         "nothing arrives for a closed view"
     );
-    crate::topology_runtime::force_release(&tree_id).await;
+    crate::hosted::topology_runtime::force_release(&tree_id).await;
     attached.release().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn another_session_drops_the_agent_view() {
     let (_root, sessions, attached, turn, _live) = fixture().await;
-    let (wire, _received) = crate::surface_protocol::host_event_channel();
+    let (wire, _received) = crate::hosted::surface_protocol::host_event_channel();
     let sender: Sender = Sender::over(wire);
     let mut observations = ChildObservers::default();
     observations.start_agent_view(
-        &crate::TaskSet::new(),
+        &crate::hosted::TaskSet::new(),
         false,
         "s1",
         "c1",
@@ -1351,7 +1360,7 @@ async fn another_session_drops_the_agent_view() {
 /// else answers at once with empty rows and a note, and opens nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unknown_root_unbound_and_another_trees_agents_answer_with_a_note() {
-    use crate::agent_tree_protocol::SpawnAgentRequest;
+    use crate::hosted::agent_tree_protocol::SpawnAgentRequest;
     let (root, sessions, attached, turn, _live) = fixture().await;
     let (tree_id, runtime) = test_runtime(root.path());
     let unbound = runtime
@@ -1363,13 +1372,13 @@ async fn unknown_root_unbound_and_another_trees_agents_answer_with_a_note() {
         .await
         .unwrap();
     let other_tree = format!("agent-view-other-{}", uuid::Uuid::new_v4());
-    let mut other = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+    let mut other = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
         other_tree.clone(),
         "root",
         "owner",
         root.path().to_path_buf(),
         "tuple",
-        crate::agent_tree_protocol::WriterMode::SingleLease,
+        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
     )
     .unwrap();
     let mut foreign = String::new();
@@ -1383,13 +1392,13 @@ async fn unknown_root_unbound_and_another_trees_agents_answer_with_a_note() {
         .bind_session_locator(&foreign, attached.locator().to_string())
         .unwrap();
     assert!(runtime.read(|tree| tree.node(&foreign).is_err()).unwrap());
-    let (wire, received) = crate::surface_protocol::host_event_channel();
+    let (wire, received) = crate::hosted::surface_protocol::host_event_channel();
     let sender: Sender = Sender::over(wire);
     let mut observations = ChildObservers::default();
     for agent_id in ["nope", "root", unbound.as_str(), foreign.as_str()] {
         observations
             .action(
-                &crate::TaskSet::new(),
+                &crate::hosted::TaskSet::new(),
                 &runtime,
                 Some(Arc::clone(&sessions)),
                 "s1",
@@ -1413,7 +1422,7 @@ async fn unknown_root_unbound_and_another_trees_agents_answer_with_a_note() {
     }
     turn.control().cancel().await.unwrap();
     turn.result().await.unwrap();
-    crate::topology_runtime::force_release(&tree_id).await;
+    crate::hosted::topology_runtime::force_release(&tree_id).await;
     attached.release().await.unwrap();
 }
 
@@ -1428,11 +1437,11 @@ async fn turn_end_resend_holds_the_finished_turn() {
     ]))
     .await;
     let agent = attached.agent().clone();
-    let (wire, received) = crate::surface_protocol::host_event_channel();
+    let (wire, received) = crate::hosted::surface_protocol::host_event_channel();
     let sender: Sender = Sender::over(wire);
     let mut observations = ChildObservers::default();
     observations.start_agent_view(
-        &crate::TaskSet::new(),
+        &crate::hosted::TaskSet::new(),
         false,
         "s1",
         "c1",
@@ -1508,11 +1517,11 @@ async fn a_commit_while_the_view_opens_is_in_its_rows() {
             })
         }),
     );
-    let (wire, received) = crate::surface_protocol::host_event_channel();
+    let (wire, received) = crate::hosted::surface_protocol::host_event_channel();
     let sender: Sender = Sender::over(wire);
     let mut observations = ChildObservers::default();
     observations.start_agent_view(
-        &crate::TaskSet::new(),
+        &crate::hosted::TaskSet::new(),
         false,
         "s1",
         "c-commit",
@@ -1543,7 +1552,7 @@ async fn a_commit_while_the_view_opens_is_in_its_rows() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_read_keeps_the_last_good_rows_and_stale_serves_send_nothing() {
     let (_root, sessions, attached, turn, _live) = fixture().await;
-    let (wire, received) = crate::surface_protocol::host_event_channel();
+    let (wire, received) = crate::hosted::surface_protocol::host_event_channel();
     let sender: Sender = Sender::over(wire);
     let gate = Arc::new(ViewGate::default());
     let context = ServeContext {
@@ -1560,9 +1569,9 @@ async fn a_failed_read_keeps_the_last_good_rows_and_stale_serves_send_nothing() 
     };
     let rows = vec![TranscriptRow::user("kept")];
     let items = vec![TranscriptItem {
-        key: crate::sessions::projector::RowKey::new(
+        key: crate::hosted::sessions::projector::RowKey::new(
             1,
-            crate::sessions::projector::Lane::Runtime,
+            crate::hosted::sessions::projector::Lane::Runtime,
             0,
         ),
         row: rows[0].clone(),
@@ -1604,11 +1613,11 @@ async fn a_failed_read_keeps_the_last_good_rows_and_stale_serves_send_nothing() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn close_and_session_switch_retire_the_views_generation() {
     let (_root, sessions, attached, turn, live) = fixture().await;
-    let (wire, _received) = crate::surface_protocol::host_event_channel();
+    let (wire, _received) = crate::hosted::surface_protocol::host_event_channel();
     let sender: Sender = Sender::over(wire);
     let mut observations = ChildObservers::default();
     observations.start_agent_view(
-        &crate::TaskSet::new(),
+        &crate::hosted::TaskSet::new(),
         false,
         "s1",
         "c1",
@@ -1633,7 +1642,7 @@ async fn close_and_session_switch_retire_the_views_generation() {
     assert!(observations.agent_view.is_none());
     assert!(!observations.gate.send_if_current(open, || true));
     observations.start_agent_view(
-        &crate::TaskSet::new(),
+        &crate::hosted::TaskSet::new(),
         false,
         "s2",
         "c1",
@@ -1682,7 +1691,7 @@ fn has_tool_call(agent: &Agent) -> bool {
 }
 
 async fn wait_for_held(
-    received: &crate::surface_protocol::HostEventReceiver,
+    received: &crate::hosted::surface_protocol::HostEventReceiver,
     state: &mut plakous_host_protocol::views::transcript::TranscriptState,
     expected: plakous_host_protocol::views::presentation::ActivityState,
 ) -> plakous_host_protocol::views::transcript::RowKey {
@@ -1787,7 +1796,7 @@ async fn an_in_flight_call_attaches_running_and_settles_before_turn_end() {
     let mut turn = agent.prompt("live").await.unwrap();
     let projection =
         super::super::child_projection::ChildTurnProjection::admitted(&mut turn, &agent)
-            .drive_in(&crate::TaskSet::new());
+            .drive_in(&crate::hosted::TaskSet::new());
     tokio::time::timeout(Duration::from_secs(10), started.notified())
         .await
         .expect("the tool starts");
@@ -1799,11 +1808,11 @@ async fn an_in_flight_call_attaches_running_and_settles_before_turn_end() {
     })
     .await
     .expect("the admission-owned reducer sees the start before attach");
-    let (wire, received) = crate::surface_protocol::host_event_channel();
+    let (wire, received) = crate::hosted::surface_protocol::host_event_channel();
     let sender: Sender = Sender::over(wire);
     let mut observations = ChildObservers::default();
     observations.start_agent_view(
-        &crate::TaskSet::new(),
+        &crate::hosted::TaskSet::new(),
         false,
         "s1",
         "c-held",

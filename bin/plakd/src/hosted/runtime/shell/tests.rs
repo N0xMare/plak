@@ -1,17 +1,17 @@
 #![allow(clippy::unwrap_used, reason = "unit tests")]
 
-use crate::runtime::test_kit::TestExtension;
-type HostConfig = crate::runtime::HostConfig<TestExtension>;
-type HostEvent = crate::surface_protocol::HostEvent<TestExtension>;
-type Sender = crate::runtime::Sender<TestExtension>;
-type ShellHostConfig = crate::runtime::ShellHostConfig<TestExtension>;
+use crate::hosted::runtime::test_kit::TestExtension;
+type HostConfig = crate::hosted::runtime::HostConfig<TestExtension>;
+type HostEvent = crate::hosted::surface_protocol::HostEvent<TestExtension>;
+type Sender = crate::hosted::runtime::Sender<TestExtension>;
+type ShellHostConfig = crate::hosted::runtime::ShellHostConfig<TestExtension>;
 
 use super::*;
-use crate::runtime::*;
+use crate::hosted::runtime::*;
 
-use crate::binding::CompositionSelection as ProductComposition;
-use crate::binding::TargetSelection;
-use crate::sessions::SessionRecord;
+use crate::hosted::binding::CompositionSelection as ProductComposition;
+use crate::hosted::binding::TargetSelection;
+use crate::hosted::sessions::SessionRecord;
 use plakous::agent::ReasoningEffort;
 use plakous::subscriptions::NativeProvider;
 use std::thread;
@@ -54,10 +54,10 @@ fn detached_clear_publishes_binding_before_clear_view_and_target_transcript() {
         None,
     );
     let source_id = fixture.config.session.id.clone();
-    let (actions, input) = crate::surface_protocol::user_action_channel::<TestExtension>();
+    let (actions, input) = crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
     actions.send(UserAction::NewSession).unwrap();
     drop(actions);
-    let (tx, rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (tx, rx) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     run_shell_host_loop(fixture.config, input, Sender::over(tx), None);
     let observed = rx.try_iter().collect::<Vec<_>>();
     let boundary = observed.iter().position(|event| matches!(event, HostEvent::Binding { session_id: Some(id), .. } if id != &source_id)).unwrap();
@@ -79,7 +79,7 @@ fn detached_clear_publishes_binding_before_clear_view_and_target_transcript() {
 fn a_shell_queue_edit_emits_exactly_one_success_receipt() {
     let root = tempfile::tempdir().unwrap();
     let home_dir = root.path().join("home");
-    let store = Arc::new(crate::session_store::MemoryStore::new());
+    let store = Arc::new(crate::hosted::session_store::MemoryStore::new());
     let mut session = SessionRecord::new(root.path().to_path_buf());
     queue::enqueue(&mut session.pending_queue, "before").unwrap();
     store.save(&mut session).unwrap();
@@ -88,7 +88,9 @@ fn a_shell_queue_edit_emits_exactly_one_success_receipt() {
         surface: test_kit::recording_surface(),
         binding: Arc::new(test_kit::MemoryBindingDocument::empty()),
         subscriptions: None,
-        openrouter_credentials: Arc::new(crate::agent::roots::doubles::NoOpenRouterCredential),
+        openrouter_credentials: Arc::new(
+            crate::hosted::agent::roots::doubles::NoOpenRouterCredential,
+        ),
         home: SessionHome::new(home_dir.join("sessions")),
         store,
         product_home: home_dir,
@@ -97,7 +99,7 @@ fn a_shell_queue_edit_emits_exactly_one_success_receipt() {
         reason: "test".into(),
         ready_catalog: plakous_host_protocol::views::ReadyCatalog::default(),
     };
-    let (wire, events) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (wire, events) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let sender = Sender::over(wire);
     handle_shell_queue_edit(
         &mut config,
@@ -146,7 +148,7 @@ fn a_profile_root_names_its_api_or_openrouter_target_exactly() {
     assert_eq!(
         platform,
         TargetSelection::Platform {
-            provider: crate::binding::PlatformProvider::OpenAi
+            provider: crate::hosted::binding::PlatformProvider::OpenAi
         }
     );
 
@@ -240,10 +242,12 @@ fn a_profile_root_names_its_api_or_openrouter_target_exactly() {
         .is_err()
     );
     for provider in [
-        crate::binding::PlatformProvider::Anthropic,
-        crate::binding::PlatformProvider::Xai,
+        crate::hosted::binding::PlatformProvider::Anthropic,
+        crate::hosted::binding::PlatformProvider::Xai,
     ] {
-        let model = crate::platform::platform_models(provider)[0].model.clone();
+        let model = crate::hosted::platform::platform_models(provider)[0]
+            .model
+            .clone();
         let target = TargetSelection::Platform { provider };
         assert!(
             api_root_binding(&target, &model, Some("low"), ProductComposition::NativePtc).is_err(),
@@ -310,7 +314,7 @@ fn native_model_transition_selects_named_tiers_only_for_codex() {
 fn shell_binding_config_failure_rolls_back_session_and_live_candidate() {
     let root = tempfile::tempdir().unwrap();
     let home_dir = root.path().join("p");
-    let record_store = Arc::new(crate::session_store::MemoryStore::new());
+    let record_store = Arc::new(crate::hosted::session_store::MemoryStore::new());
     let binding_document = test_kit::MemoryBindingDocument::empty();
     let mut session = SessionRecord::new(root.path().to_path_buf());
     session.account = Some("codex".into());
@@ -320,7 +324,9 @@ fn shell_binding_config_failure_rolls_back_session_and_live_candidate() {
         surface: test_kit::recording_surface(),
         binding: Arc::new(Arc::clone(&binding_document)) as Arc<dyn RootBindingDocument>,
         subscriptions: None,
-        openrouter_credentials: Arc::new(crate::agent::roots::doubles::NoOpenRouterCredential),
+        openrouter_credentials: Arc::new(
+            crate::hosted::agent::roots::doubles::NoOpenRouterCredential,
+        ),
         home: SessionHome::new(home_dir.join("sessions")),
         store: Arc::clone(&record_store) as Arc<dyn SessionRecordStore>,
         product_home: home_dir.clone(),
@@ -331,7 +337,7 @@ fn shell_binding_config_failure_rolls_back_session_and_live_candidate() {
     };
     let mut candidate = session.clone();
     candidate.account = Some("grok".into());
-    let (tx, rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (tx, rx) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(tx);
 
     assert_eq!(
@@ -362,7 +368,7 @@ fn shell_binding_config_failure_rolls_back_session_and_live_candidate() {
     second.effort = Some("low".into());
     second.composition = ProductComposition::Direct;
     second.target_selection = TargetSelection::Platform {
-        provider: crate::binding::PlatformProvider::OpenAi,
+        provider: crate::hosted::binding::PlatformProvider::OpenAi,
     };
 
     assert_eq!(
@@ -375,7 +381,7 @@ fn shell_binding_config_failure_rolls_back_session_and_live_candidate() {
     assert_eq!(
         config.session.target_selection,
         TargetSelection::Platform {
-            provider: crate::binding::PlatformProvider::OpenAi,
+            provider: crate::hosted::binding::PlatformProvider::OpenAi,
         }
     );
 
@@ -406,7 +412,9 @@ fn shell_binding_session_failure_never_publishes_config_or_live_candidate() {
         surface: test_kit::recording_surface(),
         binding: Arc::new(Arc::clone(&binding_document)) as Arc<dyn RootBindingDocument>,
         subscriptions: None,
-        openrouter_credentials: Arc::new(crate::agent::roots::doubles::NoOpenRouterCredential),
+        openrouter_credentials: Arc::new(
+            crate::hosted::agent::roots::doubles::NoOpenRouterCredential,
+        ),
         home: SessionHome::new(home_dir.join("sessions")),
         store: Arc::clone(&record_store) as Arc<dyn SessionRecordStore>,
         product_home: home_dir.clone(),
@@ -417,7 +425,7 @@ fn shell_binding_session_failure_never_publishes_config_or_live_candidate() {
     };
     let mut candidate = session;
     candidate.account = Some("grok".into());
-    let (tx, rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (tx, rx) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(tx);
     let config_published = std::cell::Cell::new(false);
 
@@ -441,7 +449,7 @@ fn shell_binding_session_failure_never_publishes_config_or_live_candidate() {
 fn shell_binding_durability_uncertainty_keeps_published_authorities_aligned() {
     let root = tempfile::tempdir().unwrap();
     let home_dir = root.path().join("p");
-    let record_store = Arc::new(crate::session_store::MemoryStore::new());
+    let record_store = Arc::new(crate::hosted::session_store::MemoryStore::new());
     let binding_document = test_kit::MemoryBindingDocument::empty();
     let mut session = SessionRecord::new(root.path().to_path_buf());
     session.account = Some("codex".into());
@@ -451,7 +459,9 @@ fn shell_binding_durability_uncertainty_keeps_published_authorities_aligned() {
         surface: test_kit::recording_surface(),
         binding: Arc::new(Arc::clone(&binding_document)) as Arc<dyn RootBindingDocument>,
         subscriptions: None,
-        openrouter_credentials: Arc::new(crate::agent::roots::doubles::NoOpenRouterCredential),
+        openrouter_credentials: Arc::new(
+            crate::hosted::agent::roots::doubles::NoOpenRouterCredential,
+        ),
         home: SessionHome::new(home_dir.join("sessions")),
         store: Arc::clone(&record_store) as Arc<dyn SessionRecordStore>,
         product_home: home_dir.clone(),
@@ -462,7 +472,7 @@ fn shell_binding_durability_uncertainty_keeps_published_authorities_aligned() {
     };
     let mut candidate = session;
     candidate.account = Some("grok".into());
-    let (tx, rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (tx, rx) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(tx);
 
     assert_eq!(
@@ -495,7 +505,7 @@ fn shell_binding_durability_uncertainty_keeps_published_authorities_aligned() {
 fn attached_oauth_ready_refresh_never_rebinds_canonical_agent() {
     let root = tempfile::tempdir().unwrap();
     let home_dir = root.path().join("p");
-    let record_store = Arc::new(crate::session_store::MemoryStore::new());
+    let record_store = Arc::new(crate::hosted::session_store::MemoryStore::new());
     let _binding_document = test_kit::MemoryBindingDocument::empty();
     let mut session = SessionRecord::new(root.path().to_path_buf());
     session.account = Some("codex".into());
@@ -505,7 +515,7 @@ fn attached_oauth_ready_refresh_never_rebinds_canonical_agent() {
         auto_continue: true,
         resume_after_loss: ResumeAfterLoss::Hold,
         topology_admission: None,
-        state_roots: crate::agent::ProductStateRoots::with_doubles(
+        state_roots: crate::hosted::agent::ProductStateRoots::with_doubles(
             home_dir.clone(),
             home_dir.join("state"),
         ),
@@ -519,7 +529,7 @@ fn attached_oauth_ready_refresh_never_rebinds_canonical_agent() {
         effort: Some(ReasoningEffort::High),
         effort_explicit: true,
         compaction_enabled: true,
-        max_model_rounds: crate::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
+        max_model_rounds: crate::hosted::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
         root_template: None,
         attached_one_shot: false,
         interactive: true,
@@ -536,7 +546,7 @@ fn attached_oauth_ready_refresh_never_rebinds_canonical_agent() {
         continuation: None,
         event_renderer: None,
     };
-    let (tx, rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (tx, rx) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(tx);
 
     // A readiness refresh re-reads external credential authority only: the
@@ -616,7 +626,7 @@ fn readiness_reads_run_off_the_loop_and_only_the_newest_applies() {
         catalog: plakous_host_protocol::views::ReadyCatalog::default(),
         surface: GatedReadiness(std::sync::Mutex::new(vec![(0, older), (1, newer)])),
     };
-    let (tx, _rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (tx, _rx) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(tx);
     let mut readiness = ReadinessRefresh::new();
     // Both reads are still blocked; neither start waited for its read.

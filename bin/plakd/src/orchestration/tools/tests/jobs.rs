@@ -1,7 +1,7 @@
 //! Process jobs and the task/jobs presentations.
 
 use super::*;
-use crate::tools::jobs::{
+use crate::orchestration::tools::jobs::{
     JobsStopRequest, JobsWaitPlan, JobsWaitRequest, TaskKillRequest, TaskOutputRequest,
     task_process_number, unlisted_job_admitted,
 };
@@ -9,7 +9,7 @@ use crate::tools::jobs::{
 async fn joined_cancel_receipt(
     driver: &TreeDriver,
     operation: &str,
-) -> crate::tree::OperationRecord {
+) -> crate::orchestration::tree::OperationRecord {
     loop {
         let receipt = driver
             .read(|tree| tree.operations()[operation].clone())
@@ -238,8 +238,8 @@ fn refuse_reclamation_job_stop(root: &Path) -> plakous::tools::JoinedSessionsPor
 
 #[tokio::test]
 async fn reclamation_job_stop_refusal_does_not_abandon_an_unrelated_ready_seal() {
-    use crate::protocol::{NodeStatus, SubmitResultRequest};
-    use plakous_workspace::occupancy_vcs::fake::{FakeOp, FakeVcs};
+    use crate::orchestration::protocol::{NodeStatus, SubmitResultRequest};
+    use crate::workspace::occupancy_vcs::fake::{FakeOp, FakeVcs};
 
     let root = tempfile::tempdir().unwrap();
     let vcs = Arc::new(FakeVcs::new());
@@ -347,7 +347,7 @@ impl plakous::tools::JobHost for RecoverDuringJobStop {
                     tree.recover_host_decision(
                         &child,
                         &attempt,
-                        crate::tree::RecoveryResolution::RecoveredWithoutTurn {
+                        crate::orchestration::tree::RecoveryResolution::RecoveredWithoutTurn {
                             message: "late release returned during job stop".into(),
                         },
                     )
@@ -403,15 +403,15 @@ async fn close_joiner_expiry_does_not_refault_recovery_during_job_stop() {
             assert_eq!(tree.node(&child).unwrap().status, NodeStatus::Closed);
             assert_eq!(
                 tree.attempt(&child).unwrap().status,
-                crate::protocol::AttemptStatus::Closed
+                crate::orchestration::protocol::AttemptStatus::Closed
             );
             assert_eq!(
                 tree.recovery_need(&child).unwrap(),
-                crate::tree::RecoveryNeed::NotRequired
+                crate::orchestration::tree::RecoveryNeed::NotRequired
             );
             assert_eq!(
                 tree.pending_result_mail("root"),
-                [] as [crate::tree::MailRecord; 0]
+                [] as [crate::orchestration::tree::MailRecord; 0]
             );
         })
         .unwrap();
@@ -597,7 +597,7 @@ fn task_ids_split_into_process_numbers_and_agent_ids() {
     ] {
         assert_eq!(task_process_number(id), number, "{id}");
         assert_eq!(
-            crate::protocol::is_process_task_id(id),
+            crate::orchestration::protocol::is_process_task_id(id),
             number.is_some(),
             "{id}"
         );
@@ -730,7 +730,7 @@ async fn grok_output_over_a_child_is_the_await_with_its_receipt_and_replay() {
         let tree = driver.tree.lock().unwrap();
         assert_eq!(
             tree.pending_mail("root"),
-            [] as [crate::tree::MailRecord; 0]
+            [] as [crate::orchestration::tree::MailRecord; 0]
         );
         assert_eq!(tree.retained_wait_receipts("root"), ["grok-await"]);
     }
@@ -752,7 +752,7 @@ async fn grok_output_over_a_child_is_the_await_with_its_receipt_and_replay() {
     assert_eq!(replay.joined_text(), settled.joined_text());
     assert_eq!(
         reopened.driver.tree.lock().unwrap().pending_mail("root"),
-        [] as [crate::tree::MailRecord; 0]
+        [] as [crate::orchestration::tree::MailRecord; 0]
     );
     let unknown = tool
         .task_output_with(
@@ -1028,7 +1028,7 @@ async fn pi_wait_plans_split_processes_children_and_the_bare_wait() {
         JobsWaitPlan::Await(AwaitRequest {
             agents: AwaitAgents::Pending,
             processes: Vec::new(),
-            timeout_ms: crate::protocol::DEFAULT_WAIT_TIMEOUT_MS,
+            timeout_ms: crate::orchestration::protocol::DEFAULT_WAIT_TIMEOUT_MS,
         })
     );
     assert_eq!(
@@ -1037,7 +1037,7 @@ async fn pi_wait_plans_split_processes_children_and_the_bare_wait() {
         JobsWaitPlan::Await(AwaitRequest {
             agents: AwaitAgents::Named(vec!["c1".into()]),
             processes: vec!["p1".into()],
-            timeout_ms: crate::protocol::MAX_WAIT_TIMEOUT_MS,
+            timeout_ms: crate::orchestration::protocol::MAX_WAIT_TIMEOUT_MS,
         })
     );
     // A running own job joins the bare await.
@@ -1101,7 +1101,7 @@ async fn pi_wait_over_a_child_is_the_await_with_its_receipt_and_replay() {
         let tree = driver.tree.lock().unwrap();
         assert_eq!(
             tree.pending_mail("root"),
-            [] as [crate::tree::MailRecord; 0]
+            [] as [crate::orchestration::tree::MailRecord; 0]
         );
         assert_eq!(tree.retained_wait_receipts("root"), ["pi-await"]);
     }

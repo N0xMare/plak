@@ -4,6 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::Path;
 
+use crate::hosted::error::{CliFailure, CliResult};
+use crate::hosted::sessions::projector::{self, LineageStep, ProductIntents, SessionViews};
+use crate::orchestration::store::{SqliteTreeStore, TreeInspection};
 use plakous::sessions::feed::{
     FeedChange, FeedCommandKind, FeedCursor, FeedFact, FeedLocator, FeedPage, FeedPageRequest,
 };
@@ -12,9 +15,6 @@ use plakous::sessions::{AgentSessions, SessionLocator};
 use plakous_host_protocol::views::presentation::{
     MAX_PRESENTATION_BYTES, MAX_SNAPSHOT_ROWS, PresentationSnapshot,
 };
-use plakous_hosted::error::{CliFailure, CliResult};
-use plakous_hosted::sessions::projector::{self, LineageStep, ProductIntents, SessionViews};
-use plakous_recursive_subagents_store::{SqliteTreeStore, TreeInspection};
 
 use crate::home::paths::PlakPaths;
 
@@ -69,7 +69,7 @@ pub(crate) fn rehearse(paths: &PlakPaths, id: &str, output: &mut dyn Write) -> C
                 valid = false;
                 format!("invalid-child-{}", index + 1)
             };
-            if node.status == plakous_hosted::agent_tree_protocol::NodeStatus::Closed
+            if node.status == crate::hosted::agent_tree_protocol::NodeStatus::Closed
                 || node.session_locator.is_none()
             {
                 writeln!(output, "{label}: skipped:{}", node.status.as_str())
@@ -77,7 +77,7 @@ pub(crate) fn rehearse(paths: &PlakPaths, id: &str, output: &mut dyn Write) -> C
                 continue;
             }
             if node.active_turn
-                && node.status == plakous_hosted::agent_tree_protocol::NodeStatus::Running
+                && node.status == crate::hosted::agent_tree_protocol::NodeStatus::Running
             {
                 writeln!(output, "{label}: busy: active_turn").map_err(stdout_failure)?;
                 valid = false;
@@ -173,7 +173,7 @@ fn report_head(
         writeln!(output, "{label}: refuses: projection_integrity").map_err(stdout_failure)?;
         return Ok(false);
     };
-    let head = plakous_hosted::runtime::projected_head(followed, &views);
+    let head = crate::hosted::runtime::projected_head(followed, &views);
     writeln!(output, "{label}: step=runtime_inspection").map_err(stdout_failure)?;
     output.flush().map_err(stdout_failure)?;
     let report = match inspect_sqlite(paths.runtime_database(), head) {
@@ -197,7 +197,7 @@ fn report_head(
         .map(|(key, row)| plakous_host_protocol::views::transcript::TranscriptItem { key, row })
         .collect();
     let row_count = rows.len();
-    let snapshot = plakous_hosted::runtime::rehearse_presentation_snapshot(rows);
+    let snapshot = crate::hosted::runtime::rehearse_presentation_snapshot(rows);
     let presentation_valid = report_snapshot(label, row_count, &snapshot, output)?;
     Ok(report.outcome != OfflineReopenOutcome::RefusesRecoveryScope
         && report.evaluator_verified
@@ -268,8 +268,8 @@ fn dry_run(
             let history = plakous::sessions::rehearsal::inspect_history_tail_sqlite(
                 paths.runtime_database(),
                 head,
-                plakous_hosted::sessions::MAX_TRANSCRIPT_LINES,
-                plakous_hosted::sessions::MAX_TRANSCRIPT_BYTES,
+                crate::hosted::sessions::MAX_TRANSCRIPT_LINES,
+                crate::hosted::sessions::MAX_TRANSCRIPT_BYTES,
             )
             .map_err(CliFailure::from)?;
             let lineage = if views.state.lineage.is_empty() {

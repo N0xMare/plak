@@ -148,7 +148,7 @@ fn a_latched_gateway_custody_survives_a_config_that_breaks_or_drops_the_gateway(
         );
         // No key file exists: a local read would refuse this account.
         {
-            use plakous_hosted::platform::OpenAiCredentials as _;
+            use crate::hosted::platform::OpenAiCredentials as _;
             let platform = crate::platform_product::ProductPlatformCredentials::shared(
                 &paths,
                 custody.clone(),

@@ -4,9 +4,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use plakous_workspace::occupancy_vcs::is_jj_copy_root as jj_layout_copy;
+use crate::workspace::occupancy_vcs::is_jj_copy_root as jj_layout_copy;
 
-use plakous_workspace::occupancy_vcs::ConflictPath;
+use crate::workspace::occupancy_vcs::ConflictPath;
 
 use super::{
     AdoptCandidateRequest, AdoptFailure, AdoptLanding, AdoptOutcome, AdoptTicket, AttemptFailure,
@@ -306,7 +306,7 @@ impl ProductAgentTree {
         let sealed = match sealed.and_then(|sealed| {
             resolver.as_ref().map(|_| sealed).map_err(|error| {
                 VcsError::new(
-                    plakous_workspace::occupancy_vcs::VcsErrorKind::RecoveryRequired,
+                    crate::workspace::occupancy_vcs::VcsErrorKind::RecoveryRequired,
                     error.message.clone(),
                 )
             })

@@ -12,7 +12,7 @@
 //! and releases the lease. The head's next full open folds those terminals
 //! into its ledger and transfers the line again under its own, newer fence.
 
-use crate::test_support_runner::{HostCut, cut};
+use crate::hosted::test_support_runner::{HostCut, cut};
 use std::str::FromStr as _;
 
 mod admission;
@@ -82,10 +82,10 @@ impl From<String> for AdoptionFailure {
 /// The runtime store could not open, or the runner could not list its lines.
 pub async fn readopt_lines(
     client: &RunnerClient,
-    roots: &crate::agent::ProductStateRoots,
+    roots: &crate::hosted::agent::ProductStateRoots,
     operation_prefix: &str,
 ) -> Result<(Vec<Readopted>, Vec<ReadoptFailure>), RunnerFailure> {
-    if crate::test_support_runner::selected(HostCut::SkipReadopt) {
+    if crate::hosted::test_support_runner::selected(HostCut::SkipReadopt) {
         return Ok((Vec::new(), Vec::new()));
     }
     let sessions = roots
@@ -166,7 +166,7 @@ pub async fn report_obsolete_lines(
 /// The lease, transfer, stop or terminal recording failed.
 pub async fn finish_recorded_stop(
     client: &RunnerClient,
-    roots: &crate::agent::ProductStateRoots,
+    roots: &crate::hosted::agent::ProductStateRoots,
     line: LineId,
     intent: &str,
 ) -> Result<Readopted, String> {
@@ -203,7 +203,7 @@ pub async fn finish_recorded_stop_held(
 async fn readopt_line(
     client: &RunnerClient,
     sessions: &AgentSessions,
-    roots: &crate::agent::ProductStateRoots,
+    roots: &crate::hosted::agent::ProductStateRoots,
     operation_prefix: &str,
     line: &str,
     stop: Option<&str>,
@@ -230,7 +230,7 @@ async fn readopt_line(
             reason: format!("the line's head could not be held: {error}"),
         })?;
     cut(HostCut::Lease);
-    crate::test_support_runner::hold_readoption().await;
+    crate::hosted::test_support_runner::hold_readoption().await;
     let adopted = readopt_held(client, &head, stop).await;
     let released = head
         .release()

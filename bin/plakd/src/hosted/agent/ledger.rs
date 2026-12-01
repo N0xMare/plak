@@ -9,11 +9,11 @@
 #[cfg(test)]
 mod tests;
 
-use crate::agent_tree::{AgentCommand, AgentCommandKind, MailDurableState};
-use crate::agent_tree_protocol::AttemptId;
-use crate::agent_tree_tools::TreeDriver;
+use crate::hosted::agent_tree::{AgentCommand, AgentCommandKind, MailDurableState};
+use crate::hosted::agent_tree_protocol::AttemptId;
+use crate::hosted::agent_tree_tools::TreeDriver;
 
-use crate::driver::ledger::{
+use crate::hosted::driver::ledger::{
     BatchRule, CommandIntent, CommandKind, CommandLedger, LedgerError, LedgerFuture, LedgerStep,
     Prepared, Settlement,
 };
@@ -87,7 +87,9 @@ impl CommandLedger for ChildLedger<'_> {
 
 async fn persist_context<T: Send + 'static>(
     driver: &TreeDriver,
-    work: impl FnOnce(&mut crate::agent_tree::ProductAgentTree) -> Result<T, String> + Send + 'static,
+    work: impl FnOnce(&mut crate::hosted::agent_tree::ProductAgentTree) -> Result<T, String>
+    + Send
+    + 'static,
 ) -> Result<T, LedgerError> {
     let writer = driver.clone();
     let ((result, integrity), effects) = driver
@@ -101,8 +103,8 @@ async fn persist_context<T: Send + 'static>(
             let result = writer.fold_and_commit(tree, |tree| {
                 work(tree).map_err(|message| {
                     integrity = Some(message.clone());
-                    crate::agent_tree_protocol::TopologyError::new(
-                        crate::agent_tree_protocol::TopologyErrorCode::OperationRecoveryRequired,
+                    crate::hosted::agent_tree_protocol::TopologyError::new(
+                        crate::hosted::agent_tree_protocol::TopologyErrorCode::OperationRecoveryRequired,
                         message,
                     )
                 })
@@ -127,11 +129,12 @@ const SUBMIT_HARNESS_PREFIX: &str = "plak:submit-harness:";
 /// identities end `{attempt}:{count}`. Other commands do not name theirs.
 pub(super) fn command_attempt(command_id: &str) -> Option<&str> {
     let rest = command_id
-        .strip_prefix(crate::driver::wake::WakeIdentity::CHILD_PREFIX)
+        .strip_prefix(crate::hosted::driver::wake::WakeIdentity::CHILD_PREFIX)
         .or_else(|| command_id.strip_prefix(SUBMIT_HARNESS_PREFIX))
         .or_else(|| {
-            command_id
-                .strip_prefix(crate::agent_tree::ProductAgentTree::TRANSIENT_RESUME_COMMAND_PREFIX)
+            command_id.strip_prefix(
+                crate::hosted::agent_tree::ProductAgentTree::TRANSIENT_RESUME_COMMAND_PREFIX,
+            )
         })?;
     let mut parts = rest.rsplitn(3, ':');
     let _count = parts.next()?;
@@ -147,10 +150,10 @@ pub(super) fn command_attempt(command_id: &str) -> Option<&str> {
 /// `Message:` delivery; other mail carries the root's untrusted
 /// `<child_message>` framing.
 fn mail_batch(
-    tree: &crate::agent_tree::ProductAgentTree,
+    tree: &crate::hosted::agent_tree::ProductAgentTree,
     recipient: &str,
     prepared: &mut Prepared,
-    include: impl Fn(&crate::agent_tree::MailRecord) -> bool,
+    include: impl Fn(&crate::hosted::agent_tree::MailRecord) -> bool,
 ) {
     let parent = tree
         .node(recipient)
@@ -161,13 +164,14 @@ fn mail_batch(
         let addition = if parent.as_deref() == Some(mail.from.as_str()) {
             format!(
                 "{}{}",
-                crate::child_prompts::PLAK_CHILD_ASSIGNMENT_MESSAGE_PREFIX,
+                crate::hosted::child_prompts::PLAK_CHILD_ASSIGNMENT_MESSAGE_PREFIX,
                 mail.body
             )
         } else {
-            crate::runtime::result_mail::child_message_block(&mail, !framed)
+            crate::hosted::runtime::result_mail::child_message_block(&mail, !framed)
         };
-        if prepared.prompt.len().saturating_add(addition.len()) > crate::sessions::MAX_PROMPT_BYTES
+        if prepared.prompt.len().saturating_add(addition.len())
+            > crate::hosted::sessions::MAX_PROMPT_BYTES
         {
             break;
         }
@@ -198,13 +202,13 @@ enum OwnedBatch {
 /// Records one child command's intent and its batch in the tree, or answers
 /// the exact command already recorded.
 fn prepare_in(
-    tree: &mut crate::agent_tree::ProductAgentTree,
+    tree: &mut crate::hosted::agent_tree::ProductAgentTree,
     command_id: &str,
     recipient: &str,
     prompt: &str,
     kind: CommandKind,
     batch: &OwnedBatch,
-    loss_notice: impl FnOnce(&crate::agent_tree::ProductAgentTree, usize) -> Option<String>,
+    loss_notice: impl FnOnce(&crate::hosted::agent_tree::ProductAgentTree, usize) -> Option<String>,
 ) -> Result<Prepared, String> {
     if let Some(stored) = tree.command(command_id) {
         // A recorded continuation's bytes are authoritative even if the
@@ -264,7 +268,7 @@ fn prepare_in(
     // (spec 03 section 14.1), once per host generation.
     if let Some(notice) = loss_notice(
         tree,
-        crate::sessions::MAX_PROMPT_BYTES.saturating_sub(prepared.prompt.len()),
+        crate::hosted::sessions::MAX_PROMPT_BYTES.saturating_sub(prepared.prompt.len()),
     ) {
         prepared.prompt.push_str(&notice);
     }
@@ -310,16 +314,19 @@ pub(super) async fn withdraw_ended_continuation(driver: &TreeDriver, recipient: 
 /// The ended continuations' withdrawal, inside a mutation. A Start or a
 /// wake prepares under the child's startup slot, so no continuation Start
 /// is in flight then.
-fn withdraw_ended_continuations(tree: &mut crate::agent_tree::ProductAgentTree, recipient: &str) {
+fn withdraw_ended_continuations(
+    tree: &mut crate::hosted::agent_tree::ProductAgentTree,
+    recipient: &str,
+) {
     let ended = tree
         .commands()
         .values()
         .filter(|command| {
             command.recipient == recipient
                 && command.unresolved()
-                && command
-                    .command_id
-                    .starts_with(crate::agent_tree::ProductAgentTree::LOSS_RESUME_COMMAND_PREFIX)
+                && command.command_id.starts_with(
+                    crate::hosted::agent_tree::ProductAgentTree::LOSS_RESUME_COMMAND_PREFIX,
+                )
                 && !tree.loss_continuation_admissible(recipient, &command.command_id)
         })
         .map(|command| command.command_id.clone())
@@ -331,7 +338,7 @@ fn withdraw_ended_continuations(tree: &mut crate::agent_tree::ProductAgentTree, 
 
 /// Adds the mail a command carries to its prompt and batch.
 fn gather_batch(
-    tree: &crate::agent_tree::ProductAgentTree,
+    tree: &crate::hosted::agent_tree::ProductAgentTree,
     recipient: &str,
     batch: &OwnedBatch,
     prepared: &mut Prepared,
@@ -353,7 +360,7 @@ fn gather_batch(
         if let OwnedBatch::MailStart(started) = batch {
             mail_batch(tree, recipient, prepared, |mail| {
                 &mail.message_id != started
-                    && mail.purpose != crate::agent_tree_protocol::MessagePurpose::Result
+                    && mail.purpose != crate::hosted::agent_tree_protocol::MessagePurpose::Result
             });
         }
         for mail in tree.pending_result_mail(recipient) {
@@ -362,7 +369,7 @@ fn gather_batch(
                 mail.message_id, mail.body
             );
             if prepared.prompt.len().saturating_add(addition.len())
-                > crate::sessions::MAX_PROMPT_BYTES
+                > crate::hosted::sessions::MAX_PROMPT_BYTES
             {
                 break;
             }
@@ -461,12 +468,12 @@ async fn reconcile_duplicate(
                 "duplicate child command has no intent; integrity refusal".to_owned(),
             )
         })?;
-    let feed = crate::agent::read_tree_feed(sessions, session, cursor)
+    let feed = crate::hosted::agent::read_tree_feed(sessions, session, cursor)
         .await
         .map_err(|error| LedgerError::Unavailable(error.to_string()))?;
     let (projection, _feed) =
-        crate::agent::feed_projection::retry_tree_feed(sessions, feed, |feed| {
-            crate::agent::feed_projection::apply_on_driver(driver, feed, &recipient)
+        crate::hosted::agent::feed_projection::retry_tree_feed(sessions, feed, |feed| {
+            crate::hosted::agent::feed_projection::apply_on_driver(driver, feed, &recipient)
         })
         .await
         .map_err(LedgerError::from)?;
@@ -496,18 +503,19 @@ async fn reconcile_duplicate(
 }
 
 fn duplicate_consumed(
-    fact: Option<crate::agent_tree::CommandFact>,
+    fact: Option<crate::hosted::agent_tree::CommandFact>,
     retained_from: u64,
 ) -> Result<bool, String> {
-    crate::driver::ledger::duplicate_consumed(
+    crate::hosted::driver::ledger::duplicate_consumed(
         match fact {
             Some(
-                crate::agent_tree::CommandFact::Accepted | crate::agent_tree::CommandFact::Returned,
-            ) => crate::driver::ledger::AcceptanceFact::Present,
-            Some(crate::agent_tree::CommandFact::Rejected) => {
-                crate::driver::ledger::AcceptanceFact::Rejected
+                crate::hosted::agent_tree::CommandFact::Accepted
+                | crate::hosted::agent_tree::CommandFact::Returned,
+            ) => crate::hosted::driver::ledger::AcceptanceFact::Present,
+            Some(crate::hosted::agent_tree::CommandFact::Rejected) => {
+                crate::hosted::driver::ledger::AcceptanceFact::Rejected
             }
-            None => crate::driver::ledger::AcceptanceFact::Absent,
+            None => crate::hosted::driver::ledger::AcceptanceFact::Absent,
         },
         retained_from,
         "duplicate child command has no matching acceptance; integrity refusal",
@@ -560,7 +568,7 @@ async fn acknowledge(
         .map_or_else(|| driver.clone(), |recipient| driver.for_agent(recipient));
     let command_id = command_id.to_owned();
     persist_context(&driver, move |tree| {
-        use crate::agent_tree::CommandFact;
+        use crate::hosted::agent_tree::CommandFact;
         let command_id = command_id.as_str();
         match submission {
             Settlement::Recorded => match tree.command(command_id).and_then(|command| command.fact)
@@ -645,9 +653,9 @@ pub(super) fn prepared_commands(
 /// batches are acknowledged and accepted commands bind their turns. A
 /// command with neither fact afterwards was never recorded.
 pub(super) async fn project_child_feed(
-    runtime: &crate::topology_runtime::ProductTopologyRuntime,
+    runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
     recipient: &str,
-    attached: &crate::agent::AttachedCodingSession,
+    attached: &crate::hosted::agent::AttachedCodingSession,
 ) -> Result<bool, String> {
     project_feed(
         runtime,
@@ -667,9 +675,9 @@ pub(super) async fn project_child_feed(
 /// meanwhile. When the feed shows no such acceptance, the fold goes to the
 /// tail as [`project_child_feed`]'s does.
 pub(super) async fn project_child_feed_through_acceptance(
-    runtime: &crate::topology_runtime::ProductTopologyRuntime,
+    runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
     recipient: &str,
-    attached: &crate::agent::AttachedCodingSession,
+    attached: &crate::hosted::agent::AttachedCodingSession,
     turn_id: plakous::model::TurnId,
 ) -> Result<bool, String> {
     project_feed_until(
@@ -686,9 +694,9 @@ pub(super) async fn project_child_feed_through_acceptance(
 /// the tree makes now orders after each command a child's runtime accepted.
 /// The children's sessions are read where their parent created them.
 pub(crate) async fn project_running_children(
-    runtime: &crate::topology_runtime::ProductTopologyRuntime,
+    runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
 ) -> Result<(), String> {
-    let Some(parent) = crate::agent::build::rejoin_parent(runtime) else {
+    let Some(parent) = crate::hosted::agent::build::rejoin_parent(runtime) else {
         return Ok(());
     };
     let sessions = parent
@@ -701,7 +709,7 @@ pub(crate) async fn project_running_children(
                 .values()
                 .filter(|node| {
                     node.parent_agent_id.is_some()
-                        && node.status == crate::agent_tree_protocol::NodeStatus::Running
+                        && node.status == crate::hosted::agent_tree_protocol::NodeStatus::Running
                 })
                 .filter_map(|node| Some((node.agent_id.clone(), node.session_locator.clone()?)))
                 .collect::<Vec<_>>()
@@ -719,7 +727,7 @@ pub(crate) async fn project_running_children(
 /// [`project_child_feed`] for a session by id, with no lease. Returns
 /// whether the pass went behind the feed's retention.
 pub(super) async fn project_feed(
-    runtime: &crate::topology_runtime::ProductTopologyRuntime,
+    runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
     recipient: &str,
     sessions: &plakous::sessions::AgentSessions,
     session: plakous::model::SessionId,
@@ -730,7 +738,7 @@ pub(super) async fn project_feed(
 /// [`project_feed`], through the acceptance of `until`'s command when given
 /// ([`project_child_feed_through_acceptance`]).
 async fn project_feed_until(
-    runtime: &crate::topology_runtime::ProductTopologyRuntime,
+    runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
     recipient: &str,
     sessions: &plakous::sessions::AgentSessions,
     session: plakous::model::SessionId,
@@ -740,14 +748,16 @@ async fn project_feed_until(
     let cursor = runtime
         .read(|tree| tree.feed_read_cursor(&key))
         .map_err(|error| error.message)?;
-    let feed = crate::agent::read_tree_feed(sessions, session, cursor).await?;
+    let feed = crate::hosted::agent::read_tree_feed(sessions, session, cursor).await?;
     let (projection, feed) =
-        crate::agent::feed_projection::retry_tree_feed(sessions, feed, |feed| {
+        crate::hosted::agent::feed_projection::retry_tree_feed(sessions, feed, |feed| {
             let feed = match until {
-                Some(turn_id) => crate::agent::feed_projection::through_acceptance(feed, turn_id),
+                Some(turn_id) => {
+                    crate::hosted::agent::feed_projection::through_acceptance(feed, turn_id)
+                }
                 None => feed,
             };
-            crate::agent::feed_projection::apply_on_runtime(runtime, feed, recipient)
+            crate::hosted::agent::feed_projection::apply_on_runtime(runtime, feed, recipient)
         })
         .await
         .map_err(|error| error.message)?;

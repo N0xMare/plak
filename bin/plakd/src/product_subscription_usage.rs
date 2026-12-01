@@ -5,9 +5,9 @@
 
 use std::io::{self, Write};
 
+use crate::hosted::subscription_usage as host_usage;
 use crate::product_paths::PlakPaths;
 use plakous_host_protocol::views::presentation::{UsageLimitsView, VerticalUsageState};
-use plakous_hosted::subscription_usage as host_usage;
 
 /// Writes the shared Limits block for one complete projection.
 pub(crate) fn write_limits(

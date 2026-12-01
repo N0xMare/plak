@@ -9,7 +9,7 @@
 use serde::Serialize;
 
 use super::{AttemptStatus, MailRecord, NodeStatus, ProductAgentTree, TopologyError};
-use crate::protocol::TopologyErrorCode;
+use crate::orchestration::protocol::TopologyErrorCode;
 
 /// What a parked child waits on, as `wait_agent` and `list_agents` rows show it.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]

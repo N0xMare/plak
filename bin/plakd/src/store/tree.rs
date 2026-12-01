@@ -2,20 +2,18 @@
 //!
 //! The tree's rows live in
 //! `subagents.sqlite3`, with their own schema version and their own DDL
-//! fingerprint, and `plakous-recursive-subagents-store` owns the file and the
+//! fingerprint, and the tree store owns the file and the
 //! codecs. What is left here is the product opening it by `PlakPaths`, and the
 //! `String`-typed convenience the CLI flows read.
 
 use std::sync::Arc;
 
-use plakous_recursive_subagents::tree::{
-    PersistedTree, ProductAgentTree, TreeStore, TreeStoreError,
-};
-use plakous_recursive_subagents_store::{SqliteTreeStore, TreeInspection};
+use crate::orchestration::store::{SqliteTreeStore, TreeInspection};
+use crate::orchestration::tree::{PersistedTree, ProductAgentTree, TreeStore, TreeStoreError};
 
 use crate::home::paths::PlakPaths;
-use plakous_hosted::runtime::TreeWriteError;
-use plakous_hosted::{CliFailure, CliResult};
+use crate::hosted::runtime::TreeWriteError;
+use crate::hosted::{CliFailure, CliResult};
 
 /// Names this process's custody host before its first take: the home's
 /// stable host id (`<home>/host-id`, created on first use, the identity
@@ -48,9 +46,9 @@ pub(crate) fn bind_custody_host(paths: &PlakPaths) -> Result<(), String> {
             file.display()
         )
     })?;
-    let bound = plakous_recursive_subagents::tree::bind_custody_host(
+    let bound = crate::orchestration::tree::bind_custody_host(
         host_id.clone(),
-        plakous_recursive_subagents::tree::machine_name(),
+        crate::orchestration::tree::machine_name(),
         crate::build_identity::known_binary_id().filter(|binary| !binary.is_empty()),
     );
     match bound {
@@ -139,7 +137,7 @@ impl ProductTreeStoreFactory {
     }
 }
 
-impl plakous_hosted::agent::TreeStoreFactory for ProductTreeStoreFactory {
+impl crate::hosted::agent::TreeStoreFactory for ProductTreeStoreFactory {
     fn open(&self) -> CliResult<Arc<dyn TreeStore>> {
         tree_store(&self.paths).map_err(CliFailure::new)
     }

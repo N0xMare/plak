@@ -1,8 +1,10 @@
 #![allow(clippy::unwrap_used, reason = "real Git resolver retention probes")]
 
-use crate::protocol::{CandidateId, NodeStatus, WriterMode};
-use crate::tree::test_support::{adopt_req, candidate_of, close_req, mint_req, tree_at};
-use crate::tree::{AwaitAgents, ListAgentsRequest, ProductAgentTree};
+use crate::orchestration::protocol::{CandidateId, NodeStatus, WriterMode};
+use crate::orchestration::tree::test_support::{
+    adopt_req, candidate_of, close_req, mint_req, tree_at,
+};
+use crate::orchestration::tree::{AwaitAgents, ListAgentsRequest, ProductAgentTree};
 
 fn acknowledge(tree: &mut ProductAgentTree, agent: &str) {
     let mail = tree
@@ -22,7 +24,7 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let repo = plakous_workspace::vcs_fixtures::git_repo();
+        let repo = crate::workspace::vcs_fixtures::git_repo();
         let mut tree = tree_at(repo.path().to_path_buf(), WriterMode::SingleLease);
         let child = tree.spawn_agent("root", &mint_req(), None).unwrap();
         let path = tree.node(&child.agent_id).unwrap().path.clone();
@@ -149,7 +151,7 @@ fn collected_source_and_winning_resolver_cannot_erase_a_live_resolvers_marker_fe
         .unwrap_err();
     assert_eq!(
         error.code,
-        crate::protocol::TopologyErrorCode::MergeConflict
+        crate::orchestration::protocol::TopologyErrorCode::MergeConflict
     );
     assert!(error.message.contains("unresolved markers"));
     assert_eq!(
@@ -177,7 +179,7 @@ fn a_late_resolver_seal_is_superseded_and_a_spent_conflict_cannot_mint_another()
     let error = f.tree.spawn_agent("root", &request, None).unwrap_err();
     assert_eq!(
         error.code,
-        crate::protocol::TopologyErrorCode::AdoptNotApplicable
+        crate::orchestration::protocol::TopologyErrorCode::AdoptNotApplicable
     );
     assert!(
         error
@@ -204,7 +206,7 @@ fn inconsistent_persisted_resolver_lineage_fails_sealing_closed() {
 #[test]
 fn ordinary_stacked_child_over_collected_input_seals_at_turn_end_and_dormancy() {
     for dormant in [false, true] {
-        let repo = plakous_workspace::vcs_fixtures::git_repo();
+        let repo = crate::workspace::vcs_fixtures::git_repo();
         let mut tree = tree_at(repo.path().to_path_buf(), WriterMode::SingleLease);
         let first = tree.spawn_agent("root", &mint_req(), None).unwrap();
         let path = tree.node(&first.agent_id).unwrap().path.clone();
@@ -261,7 +263,7 @@ fn ordinary_stacked_child_over_collected_input_seals_at_turn_end_and_dormancy() 
 
 #[test]
 fn accepted_resolver_rehydrates_after_its_source_and_conflict_are_collected_then_seals_work() {
-    use crate::protocol::{MessagePurpose, SendAgentMessageRequest};
+    use crate::orchestration::protocol::{MessagePurpose, SendAgentMessageRequest};
     let mut f = Fixture::new();
     let resolver = f.resolver();
     let accepted = f.finish(&resolver, true);
@@ -363,7 +365,7 @@ fn superseded_resolutions_explain_that_the_accepting_candidate_was_reverted() {
         .unwrap_err();
     assert_eq!(
         error.code,
-        crate::protocol::TopologyErrorCode::AdoptNotApplicable
+        crate::orchestration::protocol::TopologyErrorCode::AdoptNotApplicable
     );
     assert_eq!(error.message, expected);
     let mut spawn = mint_req();

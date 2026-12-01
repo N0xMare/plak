@@ -17,7 +17,7 @@ use plakous::agent::{
 use plakous::model::{ConfiguredLanguageModel, Timestamp};
 use plakous::subscriptions::{NativeProvider, NativeSubscriptionError, ResolvedProvider};
 
-use crate::CliResult;
+use crate::hosted::CliResult;
 
 /// Recompiles the node's session configuration from a fresh resolution.
 pub(super) type SessionCompile =
@@ -138,7 +138,7 @@ fn refusal(provider: NativeProvider, kind: NativeSubscriptionError) -> ModelRere
     if let NativeSubscriptionError::CompatibilityDrift { .. } = &kind {
         return ModelReresolutionError::new(kind.to_string());
     }
-    let target = crate::binding::account_target(provider);
+    let target = crate::hosted::binding::account_target(provider);
     let (label, account) = match &target {
         plakous_host_protocol::notice_remedy::AccountTarget::Codex => ("Codex", "codex"),
         plakous_host_protocol::notice_remedy::AccountTarget::Grok => ("xAI", "grok"),

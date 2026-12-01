@@ -1,9 +1,11 @@
 use super::{AttemptStatus, NodeStatus, ProductAgentTree, TopologyError, TopologyErrorCode};
-use crate::protocol::AttemptId;
-use crate::tree::{AttemptFailure, OperationRecord, bounded_text, canonical_json, digest_text};
+use crate::orchestration::protocol::AttemptId;
+use crate::orchestration::tree::{
+    AttemptFailure, OperationRecord, bounded_text, canonical_json, digest_text,
+};
 
-pub(in crate::tree) const HOST_DECISION_KIND: &str = "host_decision";
-pub(in crate::tree) const SESSION_BOUND_KIND: &str = "session_bound_after_failure";
+pub(in crate::orchestration::tree) const HOST_DECISION_KIND: &str = "host_decision";
+pub(in crate::orchestration::tree) const SESSION_BOUND_KIND: &str = "session_bound_after_failure";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct SessionBound {

@@ -23,7 +23,7 @@ async fn streaming_children_and_faces_cost() {
                 None,
                 std::future::ready(Some(Source::Fixture(receiver))),
             )
-            .drive_in(&crate::TaskSet::new());
+            .drive_in(&crate::hosted::TaskSet::new());
             tails.push(
                 (0..faces)
                     .map(|_| owner.observation.attach().1)

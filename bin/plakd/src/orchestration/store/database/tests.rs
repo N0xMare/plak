@@ -42,7 +42,7 @@ fn a_fresh_tree_database_is_versioned_and_reopens() {
 
 #[test]
 fn revision_thirteen_backs_up_the_child_summary_store() {
-    use crate::admission::{AdmissionError, Schema, Status};
+    use crate::orchestration::store::admission::{AdmissionError, Schema, Status};
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("subagents.sqlite3");
     let previous = Schema {

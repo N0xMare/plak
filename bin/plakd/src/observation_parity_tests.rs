@@ -3,7 +3,7 @@
 //! For a fixed set of scripted, fully offline scenarios the three drivers of
 //! the one hosted session
 //!
-//!   1. `plakd run` one-shot (`plakous_hosted::runtime::OneShot::run`),
+//!   1. `plakd run` one-shot (`crate::hosted::runtime::OneShot::run`),
 //!   2. the host loop as `plakd agent` drives it (`agent_stdio` + the v1 JSONL
 //!      projection in `plakous_host_protocol::jsonl`), and
 //!   3. the host loop through typed intents (`SessionIntent` in,
@@ -28,7 +28,7 @@
 //! `PLAK_UPDATE_GOLDENS=1 cargo test -p plakd --lib observation_parity`
 //! rewrites them.
 //!
-//! `plakous-hosted` owns OneShot and the host worker. The binary owns CLI
+//! the hosted module owns OneShot and the host worker. The binary owns CLI
 //! presentation and JSONL transport, while the host-protocol crate owns the
 //! JSONL projection. This binary-internal suite can exercise all three faces
 //! against the same product-store fixture.
@@ -57,11 +57,11 @@ use plakous_offline_crash_harness::{
 };
 
 use crate::home::paths::PlakPaths;
-use crate::store::sessions::SessionRecord;
-use crate::surface_protocol::{HostEvent, UserAction};
-use plakous_hosted::runtime::{
+use crate::hosted::runtime::{
     HostConfig, ReadyPathTiming, ScriptedRuntimeFactory, spawn_host_worker,
 };
+use crate::store::sessions::SessionRecord;
+use crate::surface_protocol::{HostEvent, UserAction};
 
 pub(crate) mod abandoned_open;
 
@@ -738,10 +738,10 @@ fn binding_for(
 /// in for a real child session — it binds a locator and then, once the tree has
 /// recorded that bind, completes the child's one turn so the parent's
 /// `wait_agent` settles and leaves a candidate to adopt.
-fn topology_driver(workspace: &Path) -> plakous_hosted::agent_tree_tools::TreeDriver {
-    use plakous_hosted::agent_tree::{FakeVcs, MemoryTreeStore, ProductAgentTree, TreeStore};
-    use plakous_hosted::agent_tree_protocol::WriterMode;
-    use plakous_hosted::occupancy_vcs::VcsOps;
+fn topology_driver(workspace: &Path) -> crate::hosted::agent_tree_tools::TreeDriver {
+    use crate::hosted::agent_tree::{FakeVcs, MemoryTreeStore, ProductAgentTree, TreeStore};
+    use crate::hosted::agent_tree_protocol::WriterMode;
+    use crate::hosted::occupancy_vcs::VcsOps;
 
     let vcs: Arc<dyn VcsOps> = Arc::new(FakeVcs::new());
     let mut tree = ProductAgentTree::bootstrap_root_for_test_with(
@@ -756,7 +756,7 @@ fn topology_driver(workspace: &Path) -> plakous_hosted::agent_tree_tools::TreeDr
     .expect("parity tree");
     let store: Arc<dyn TreeStore> = Arc::new(MemoryTreeStore::new());
     tree.acknowledge_revision(store.save_in_custody(&tree).expect("parity tree saved"));
-    plakous_hosted::agent_tree_tools::TreeDriver::new(
+    crate::hosted::agent_tree_tools::TreeDriver::new(
         Arc::new(std::sync::Mutex::new(tree)),
         store,
         vcs,
@@ -767,23 +767,23 @@ fn topology_driver(workspace: &Path) -> plakous_hosted::agent_tree_tools::TreeDr
 /// Stands in for the product's child session: binds a locator, then completes
 /// the child's turn once the tree has recorded the bind.
 struct ParityChildBinder {
-    tree: Arc<std::sync::Mutex<plakous_hosted::agent_tree::ProductAgentTree>>,
+    tree: Arc<std::sync::Mutex<crate::hosted::agent_tree::ProductAgentTree>>,
 }
 
-impl plakous_hosted::agent_tree_tools::ChildController for ParityChildBinder {
-    fn services(&self) -> plakous_hosted::agent_tree_tools::ChildServices {
-        plakous_hosted::agent_tree_tools::ChildServices::BIND
+impl crate::hosted::agent_tree_tools::ChildController for ParityChildBinder {
+    fn services(&self) -> crate::hosted::agent_tree_tools::ChildServices {
+        crate::hosted::agent_tree_tools::ChildServices::BIND
     }
 
     fn bind(
         &self,
-        start: plakous_hosted::agent_tree_tools::SpawnStart,
+        start: crate::hosted::agent_tree_tools::SpawnStart,
     ) -> std::pin::Pin<
         Box<
             dyn Future<
                     Output = Result<
-                        plakous_hosted::agent_tree_tools::SpawnBound,
-                        plakous_hosted::agent_tree_tools::SpawnBindError,
+                        crate::hosted::agent_tree_tools::SpawnBound,
+                        crate::hosted::agent_tree_tools::SpawnBindError,
                     >,
                 > + Send
                 + '_,
@@ -815,7 +815,7 @@ impl plakous_hosted::agent_tree_tools::ChildController for ParityChildBinder {
                                 .map_or(1, |attempt| attempt.turn_token);
                             tree.submit_result(
                                 &agent_id,
-                                &plakous_hosted::agent_tree_protocol::SubmitResultRequest {
+                                &crate::hosted::agent_tree_protocol::SubmitResultRequest {
                                     turn_token,
                                     output_json: "{\"summary\":\"offline parity child done\"}"
                                         .to_owned(),
@@ -835,7 +835,7 @@ impl plakous_hosted::agent_tree_tools::ChildController for ParityChildBinder {
                 }
                 panic!("the parity child was never bound");
             });
-            Ok(plakous_hosted::agent_tree_tools::SpawnBound {
+            Ok(crate::hosted::agent_tree_tools::SpawnBound {
                 durably_registered: false,
                 session_locator: "00000000-0000-4000-8000-0000000000c1/00000000-0000-4000-8000-00000000000b/00000000-0000-4000-8000-000000003001".to_owned(),
                 turn_id: None,
@@ -868,7 +868,7 @@ fn parity_ready_catalog() -> plakous_host_protocol::views::ReadyCatalog {
 /// topology script with this fixture's tree compiled into its tool set.
 fn script_binding(
     script: Script,
-    tree: Option<plakous_hosted::agent_tree_tools::TreeDriver>,
+    tree: Option<crate::hosted::agent_tree_tools::TreeDriver>,
     workspace: &Path,
     controller: BoundaryController,
 ) -> Result<plakous::sessions::SessionRuntimeBinding, String> {
@@ -883,11 +883,11 @@ fn script_binding(
         .clone();
     let binder = Arc::new(ParityChildBinder {
         tree: Arc::clone(driver.tree_handle_for_test()),
-    }) as Arc<dyn plakous_hosted::agent_tree_tools::ChildController>;
-    let registrations = plakous_hosted::agent_tree_tools::topology_tool_registrations_on(
+    }) as Arc<dyn crate::hosted::agent_tree_tools::ChildController>;
+    let registrations = crate::hosted::agent_tree_tools::topology_tool_registrations_on(
         driver,
         caller_id,
-        plakous_hosted::agent_tree_tools::TopologyHostPorts {
+        crate::hosted::agent_tree_tools::TopologyHostPorts {
             controller: Some(binder),
             ..Default::default()
         },
@@ -902,7 +902,7 @@ pub(crate) struct Fixture {
     script: Script,
     /// The tree the topology script drives, kept on the fixture so every
     /// runtime role the host asks for compiles its tools against one tree.
-    tree: std::sync::OnceLock<plakous_hosted::agent_tree_tools::TreeDriver>,
+    tree: std::sync::OnceLock<crate::hosted::agent_tree_tools::TreeDriver>,
 }
 
 impl Fixture {
@@ -915,7 +915,7 @@ impl Fixture {
     }
 
     /// This fixture's one tree, created on first use.
-    fn tree_driver(&self, workspace: &Path) -> plakous_hosted::agent_tree_tools::TreeDriver {
+    fn tree_driver(&self, workspace: &Path) -> crate::hosted::agent_tree_tools::TreeDriver {
         self.tree.get_or_init(|| topology_driver(workspace)).clone()
     }
 
@@ -956,7 +956,7 @@ impl Fixture {
         let injection = Arc::new(ScriptedRuntimeFactory {
             runtime: Arc::new(move |role| {
                 let script = match role {
-                    plakous_hosted::runtime::RuntimeRole::Compact => Script::CompactionSummary,
+                    crate::hosted::runtime::RuntimeRole::Compact => Script::CompactionSummary,
                     _ => script,
                 };
                 script_binding(script, tree.clone(), &primary_workspace, controller.clone())
@@ -978,14 +978,14 @@ impl Fixture {
                 crate::gateway::HostCustody::Local,
             )),
             auto_continue: true,
-            resume_after_loss: plakous_hosted::runtime::ResumeAfterLoss::Hold,
+            resume_after_loss: crate::hosted::runtime::ResumeAfterLoss::Hold,
             topology_admission: None,
             state_roots: crate::shell::host::product_state_roots(&paths),
             home: paths.session_home(),
             store: Arc::new(
                 crate::store::session_records::SqliteSessionStore::new(paths.clone())
                     .with_storage_admission(
-                        plakous_hosted::session_store::StorageAdmission::Available,
+                        crate::hosted::session_store::StorageAdmission::Available,
                     ),
             ),
             topology_enabled: crate::product_config::SessionPolicy::load(&paths)
@@ -993,7 +993,7 @@ impl Fixture {
                 .topology_enabled,
             product_home: paths.home().to_path_buf(),
             session,
-            target: plakous_hosted::runtime::test_kit::registered_authority(NativeProvider::Codex),
+            target: crate::hosted::runtime::test_kit::registered_authority(NativeProvider::Codex),
             model_id: "offline-loopback-v1".into(),
             effort: Some(ReasoningEffort::Medium),
             effort_explicit: true,
@@ -1223,8 +1223,7 @@ fn drive_config(
                 attach_actions_sent = true;
                 for action in crate::agent_stdio::actions_on_successful_attach(
                     true,
-                    topology_enabled
-                        && plakous_hosted::topology_runtime::lookup(&tree_id).is_some(),
+                    topology_enabled && crate::hosted::topology_runtime::lookup(&tree_id).is_some(),
                 ) {
                     actions.send(action).expect("attach intent");
                 }
@@ -1248,7 +1247,7 @@ fn drive_config(
 /// Driver 1 invokes the production one-shot host; no model or turn loop lives here.
 fn drive_oneshot(fixture: &Fixture, prompt: &str) -> Vec<Record> {
     let mut events = Vec::new();
-    let result = plakous_hosted::runtime::OneShot::run(
+    let result = crate::hosted::runtime::OneShot::run(
         fixture.host_config(),
         prompt.to_owned(),
         |event, _| {
@@ -1658,8 +1657,8 @@ fn prompt_step(text: &'static str) -> Step {
 
 #[test]
 fn injected_product_capacity_controls_real_store_admission_without_persisting_paths() {
+    use crate::hosted::session_store::{SessionRecordStore as _, StorageAdmission};
     use plakous_host_protocol::views::presentation::StorageLevel;
-    use plakous_hosted::session_store::{SessionRecordStore as _, StorageAdmission};
     for (admission, level, admitted) in [
         (StorageAdmission::Available, StorageLevel::Available, true),
         (
@@ -1685,7 +1684,7 @@ fn injected_product_capacity_controls_real_store_admission_without_persisting_pa
         let id = config.session.id.clone();
         let mut events = Vec::new();
         let result =
-            plakous_hosted::runtime::OneShot::run(config, "capacity probe".into(), |event, _| {
+            crate::hosted::runtime::OneShot::run(config, "capacity probe".into(), |event, _| {
                 if let Some(event) = event {
                     events.push(event.clone());
                 }
@@ -2097,7 +2096,7 @@ fn a_cancelled_tool_terminalises_once_before_the_interrupted_status() {
 
 /// One turn that spawns a child, waits for it, and adopts what it sealed.
 ///
-/// The tree is real — `plakous-recursive-subagents` over `FakeVcs` and a
+/// The tree is real — product orchestration over `FakeVcs` and a
 /// `MemoryTreeStore`, with its own ten tool executors compiled into the
 /// session's tool set — so the three drivers are compared on the observations
 /// a topology turn actually produces: three tool lines, their terminal states,

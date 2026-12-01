@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::binding::PlatformProvider;
+use crate::hosted::binding::PlatformProvider;
 
 use super::ApiModelLists;
 use super::PlatformCredentials;
@@ -48,7 +48,7 @@ pub(crate) struct CachedList {
 
 pub(crate) fn cache_path(
     home: &Path,
-    account: &crate::account::AccountRef,
+    account: &crate::hosted::account::AccountRef,
     fingerprint: &str,
 ) -> PathBuf {
     home.join("cache").join("api-models").join(format!(
@@ -60,7 +60,7 @@ pub(crate) fn cache_path(
 pub(crate) fn read_cache(
     path: &Path,
     provider: PlatformProvider,
-    account: &crate::account::AccountRef,
+    account: &crate::hosted::account::AccountRef,
     fingerprint: &str,
 ) -> Option<CachedList> {
     let bytes = read_owned_file(path)?;
@@ -230,14 +230,14 @@ pub(crate) fn after_fetch<T>(
 /// catalog provenance and reviewed bundled facts, not a different route.
 pub async fn api_model_catalog(
     provider: PlatformProvider,
-    account: &crate::account::AccountRef,
+    account: &crate::hosted::account::AccountRef,
     credentials: &dyn PlatformCredentials,
     product_home: Option<&Path>,
     lists: ApiModelLists,
     now: u64,
-) -> crate::CliResult<ApiModelCatalog> {
-    crate::capabilities::require(account.as_str())?;
-    crate::binding::TargetSelection::Platform { provider }.validate_account(account)?;
+) -> crate::hosted::CliResult<ApiModelCatalog> {
+    crate::hosted::capabilities::require(account.as_str())?;
+    crate::hosted::binding::TargetSelection::Platform { provider }.validate_account(account)?;
     Ok(api_model_catalog_observed(
         provider,
         account,
@@ -254,12 +254,12 @@ pub async fn api_model_catalog(
 /// listing requests when a fetch happens.
 pub(crate) async fn api_model_catalog_observed(
     provider: PlatformProvider,
-    account: &crate::account::AccountRef,
+    account: &crate::hosted::account::AccountRef,
     credentials: &dyn PlatformCredentials,
     product_home: Option<&Path>,
     lists: ApiModelLists,
     now: u64,
-    observer: crate::exchange_observation::Observer,
+    observer: crate::hosted::exchange_observation::Observer,
 ) -> ApiModelCatalog {
     match provider {
         PlatformProvider::OpenAiCompat => {
@@ -307,7 +307,7 @@ pub(crate) async fn api_model_catalog_observed(
 /// One route's cache decision for one key.
 pub(super) struct Lookup {
     provider: PlatformProvider,
-    account: crate::account::AccountRef,
+    account: crate::hosted::account::AccountRef,
     fingerprint: String,
     path: Option<PathBuf>,
     cached: Option<CachedList>,
@@ -318,7 +318,7 @@ pub(super) struct Lookup {
 impl Lookup {
     pub(super) fn new(
         provider: PlatformProvider,
-        account: &crate::account::AccountRef,
+        account: &crate::hosted::account::AccountRef,
         product_home: Option<&Path>,
         fingerprint: &str,
         lists: ApiModelLists,

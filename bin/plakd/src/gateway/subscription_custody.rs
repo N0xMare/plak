@@ -1,8 +1,8 @@
 //! Subscription logins held by a configured gateway.
 
+use crate::hosted::agent::ProductStateRoots;
 use plakous::gateway::GatewayCustody;
 use plakous::subscriptions::NativeSubscriptions;
-use plakous_hosted::agent::ProductStateRoots;
 
 /// `subscriptions` with `gateway` holding their logins.
 pub(crate) fn subscriptions_under(

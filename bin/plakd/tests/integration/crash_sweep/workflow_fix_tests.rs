@@ -52,7 +52,7 @@ fn unadmitted_compact_request_is_withdrawn_once_without_dispatch() {
         let intents = store.load_intents(&session).unwrap();
         assert_eq!(
             intents.workflow_requests,
-            [] as [plakous_hosted::sessions::projector::WorkflowRequest; 0]
+            [] as [plakd::store::sessions::projector::WorkflowRequest; 0]
         );
         assert_eq!(
             intents
@@ -271,9 +271,9 @@ fn interrupted_compact_notices(fixture: &Fixture) -> i64 {
 fn receipt_with_reason(
     fixture: &Fixture,
     session: &str,
-    reason: plakous_hosted::sessions::ProductCompactReason,
-) -> plakous_hosted::sessions::SessionRecord {
-    use plakous_hosted::sessions::SessionWorkflowKind;
+    reason: plakd::store::sessions::ProductCompactReason,
+) -> plakd::store::sessions::SessionRecord {
+    use plakd::store::sessions::SessionWorkflowKind;
     let paths = summary::paths(fixture);
     let record = load_session(&paths, session).unwrap();
     let mut store = plakd::store::ProductStore::open(&paths).unwrap();
@@ -305,7 +305,7 @@ fn receipt_with_reason(
 
 #[test]
 fn committed_prepared_receipt_keeps_base_count_drain_and_rows() {
-    use plakous_hosted::sessions::{ProductCompactReason, QueueDrainState, QueueItem};
+    use plakd::store::sessions::{ProductCompactReason, QueueDrainState, QueueItem};
     let shape = "scheduled_compaction_workflow";
     let (seed, session) = setup(shape);
     let commits = pilot(&seed, &session, shape);
@@ -343,7 +343,7 @@ fn committed_prepared_receipt_keeps_base_count_drain_and_rows() {
 
 #[test]
 fn committed_scheduled_request_keeps_reopened_queue_paused() {
-    use plakous_hosted::sessions::{ProductCompactReason, QueueItem};
+    use plakd::store::sessions::{ProductCompactReason, QueueItem};
     let shape = "scheduled_compaction_workflow";
     let (seed, session) = setup(shape);
     let commits = pilot(&seed, &session, shape);

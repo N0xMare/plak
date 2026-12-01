@@ -4,7 +4,7 @@ use plakous_host_protocol::wire::{LiveWork, RequestId, decode_line, encode_line}
 use plakous_host_protocol::{Core, SessionIntent, SessionObservation};
 
 use super::*;
-use crate::runtime::HostWorkerHandle;
+use crate::hosted::runtime::HostWorkerHandle;
 
 mod lifecycle;
 
@@ -136,7 +136,7 @@ struct Script {
     /// An open waits for this to be sent (or dropped) before it opens.
     gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     viewport_gate: Mutex<Option<ViewportGate>>,
-    viewport_publisher: Mutex<Option<crate::runtime::Sender<Core>>>,
+    viewport_publisher: Mutex<Option<crate::hosted::runtime::Sender<Core>>>,
     /// How long a releasing session's worker lingers before it ends.
     linger: AtomicU64,
     /// The image byte counts of every prompt a session took.
@@ -144,7 +144,7 @@ struct Script {
     /// The sessions take stops and settle none until this is cleared.
     hold_stops: std::sync::atomic::AtomicBool,
     /// Each opened session's attachment count.
-    counts: Mutex<BTreeMap<String, crate::host_service::AttachmentCount>>,
+    counts: Mutex<BTreeMap<String, crate::hosted::host_service::AttachmentCount>>,
 }
 
 #[derive(Clone, Default)]
@@ -197,7 +197,7 @@ impl HistoryBinding for TestViewport {
         &self,
         _: &mut dyn Write,
         _: RequestId,
-        _: Option<&crate::runtime::RootTranscript>,
+        _: Option<&crate::hosted::runtime::RootTranscript>,
         _: TranscriptRead,
     ) -> CliResult<()> {
         unreachable!("this test only attaches")
@@ -478,7 +478,7 @@ impl HostSessions<Core> for Fake {
             .unwrap()
             .insert(session.to_owned(), observations.clone());
         let busy = observations.clone();
-        let attachments = crate::host_service::AttachmentCount::default();
+        let attachments = crate::hosted::host_service::AttachmentCount::default();
         let count = attachments.clone();
         self.0
             .counts
@@ -490,7 +490,8 @@ impl HostSessions<Core> for Fake {
         let identity = session.to_owned();
         script.active_workers.fetch_add(1, Ordering::SeqCst);
         let keyed = self.0.viewport_gate.lock().unwrap().is_some().then(|| {
-            let (publisher, root) = crate::runtime::Sender::over_keyed_root(observations.clone());
+            let (publisher, root) =
+                crate::hosted::runtime::Sender::over_keyed_root(observations.clone());
             *self.0.viewport_publisher.lock().unwrap() = Some(publisher);
             root
         });
@@ -545,7 +546,7 @@ impl HostSessions<Core> for Fake {
                 }
             }
             if let Some(lease) = lease {
-                crate::runtime::test_kit::BlockOn::block(lease.release()).unwrap();
+                crate::hosted::runtime::test_kit::BlockOn::block(lease.release()).unwrap();
             }
             script.active_workers.fetch_sub(1, Ordering::SeqCst);
             Ok(())
@@ -570,7 +571,7 @@ impl HostSessions<Core> for Fake {
         &self,
         session: &str,
         _: u64,
-        root: Option<&crate::runtime::RootTranscript>,
+        root: Option<&crate::hosted::runtime::RootTranscript>,
         _: Option<&ViewportRevision>,
     ) -> Result<Option<Box<dyn PreparedViewport>>, RequestRefusal> {
         let gate = self.0.viewport_gate.lock().unwrap().take();
@@ -783,7 +784,7 @@ fn held_lease(
     plakous::sessions::AgentSessions,
     plakous::sessions::LeaseOnlyHead,
 ) {
-    use crate::runtime::test_kit::BlockOn as _;
+    use crate::hosted::runtime::test_kit::BlockOn as _;
     use plakous::sessions::{
         AgentSessions, CreateSessionOutcome, CreateSessionRequest, SessionBackend,
         SessionOperationId,
@@ -825,7 +826,7 @@ fn held_lease(
 }
 
 fn cancelled_reopen(mode: u8) {
-    use crate::runtime::test_kit::BlockOn as _;
+    use crate::hosted::runtime::test_kit::BlockOn as _;
     let root = tempfile::tempdir().unwrap();
     let (challenger, lease) = held_lease(root.path());
     let line = lease.line();
@@ -927,7 +928,7 @@ fn assert_lease_available(
     line: plakous::model::LineId,
     operation: &str,
 ) {
-    use crate::runtime::test_kit::BlockOn as _;
+    use crate::hosted::runtime::test_kit::BlockOn as _;
     sessions
         .open_lease_only(
             &plakous::sessions::SessionOperationId::new(operation).unwrap(),
@@ -942,12 +943,12 @@ fn assert_lease_available(
 
 #[test]
 fn directory_rows_count_live_and_held_children_without_counting_the_root() {
-    use crate::agent_tree::{AgentCommand, AgentCommandKind};
-    use crate::agent_tree_protocol::SpawnAgentRequest;
-    use crate::runtime::test_kit::BlockOn as _;
+    use crate::hosted::agent_tree::{AgentCommand, AgentCommandKind};
+    use crate::hosted::agent_tree_protocol::SpawnAgentRequest;
+    use crate::hosted::runtime::test_kit::BlockOn as _;
     let dir = tempfile::tempdir().unwrap();
     let id = uuid::Uuid::new_v4().to_string();
-    let runtime = crate::runtime::test_kit::install_idle_topology_hub(&id, dir.path());
+    let runtime = crate::hosted::runtime::test_kit::install_idle_topology_hub(&id, dir.path());
     runtime
         .mutate_then_emit(false, |tree| {
             tree.spawn_agent("root", &SpawnAgentRequest::test_review(), None)
@@ -993,7 +994,7 @@ fn directory_rows_count_live_and_held_children_without_counting_the_root() {
     assert_eq!(row.activity, SessionActivity::Busy);
     connection.leave();
     handed_off(&host);
-    crate::topology_runtime::force_release(&id).block();
+    crate::hosted::topology_runtime::force_release(&id).block();
 }
 
 /// Hands every resident session off, each in time.
@@ -1357,7 +1358,7 @@ async fn disconnect_cancels_queued_attach_and_releases_a_new_unattached_actor() 
                 .lock()
                 .unwrap()
                 .get("s1")
-                .is_some_and(crate::host_service::AttachmentCount::release_now);
+                .is_some_and(crate::hosted::host_service::AttachmentCount::release_now);
             if released && fake.0.active_workers.load(Ordering::SeqCst) == 0 {
                 break;
             }
@@ -3929,15 +3930,15 @@ fn a_running_root_turn_on_an_unreachable_placement_needs_the_operator() {
             timed_out: false,
         },
     };
-    let busy = crate::host_service::KeptActivity {
+    let busy = crate::hosted::host_service::KeptActivity {
         busy: true,
         turn_busy: true,
         ..Default::default()
     };
-    let idle = crate::host_service::KeptActivity::default();
+    let idle = crate::hosted::host_service::KeptActivity::default();
     // Children alone, live or parked, keep the row busy but are not the
     // root turn waiting on its runner.
-    let children_only = crate::host_service::KeptActivity {
+    let children_only = crate::hosted::host_service::KeptActivity {
         busy: true,
         children: 2,
         held_children: 1,
@@ -3957,7 +3958,7 @@ fn a_running_root_turn_on_an_unreachable_placement_needs_the_operator() {
             reason: PlacementReason::RunnerNotPaired
         }
     ));
-    let awaiting = crate::host_service::KeptActivity {
+    let awaiting = crate::hosted::host_service::KeptActivity {
         awaiting_operator: true,
         ..Default::default()
     };

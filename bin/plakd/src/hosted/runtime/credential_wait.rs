@@ -1,18 +1,18 @@
 //! Idle session-workflow credential notices, without a root-turn subscription.
 
-use crate::sessions::{NoticeScope, TranscriptRow};
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
 use plakous::agent::{Agent, CredentialWait};
 use std::sync::{Arc, Mutex};
 
 pub(super) struct CredentialNotices<P: plakous_host_protocol::ProtocolExtension> {
-    task: crate::TaskHandle<()>,
+    task: crate::hosted::TaskHandle<()>,
     state: Arc<Mutex<Option<bool>>>,
     events: super::Sender<P>,
 }
 
 impl<P: plakous_host_protocol::ProtocolExtension> CredentialNotices<P> {
     pub(super) fn start(
-        tasks: &crate::TaskSet,
+        tasks: &crate::hosted::TaskSet,
         agent: Agent,
         account: String,
         events: super::Sender<P>,
@@ -31,7 +31,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> CredentialNotices<P> {
     }
 
     fn observe(
-        tasks: &crate::TaskSet,
+        tasks: &crate::hosted::TaskSet,
         probe: impl Fn() -> bool + Send + 'static,
         account: String,
         events: super::Sender<P>,
@@ -106,14 +106,14 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn workflow_login_wait_has_one_live_notice_and_clears_without_persisting_state() {
-        let (tx, rx) = crate::surface_protocol::host_event_channel::<
-            crate::runtime::test_kit::TestExtension,
+        let (tx, rx) = crate::hosted::surface_protocol::host_event_channel::<
+            crate::hosted::runtime::test_kit::TestExtension,
         >();
-        let events = crate::runtime::Sender::over(tx);
+        let events = crate::hosted::runtime::Sender::over(tx);
         let flag = Arc::new(AtomicBool::new(true));
         let probe = Arc::clone(&flag);
         let _notices = CredentialNotices::observe(
-            &crate::TaskSet::new(),
+            &crate::hosted::TaskSet::new(),
             move || probe.load(Ordering::Acquire),
             "claude".to_owned(),
             events.clone(),

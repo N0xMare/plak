@@ -22,9 +22,9 @@ use plakous::tools::{
     ToolRuntimeError, validate_process_presentation_candidate_v2,
 };
 
-use crate::binding::PlatformProvider;
-use crate::error::{CliFailure, CliResult};
-use crate::platform::platform_model;
+use crate::hosted::binding::PlatformProvider;
+use crate::hosted::error::{CliFailure, CliResult};
+use crate::hosted::platform::platform_model;
 
 /// A model id used only to read a vertical's route ids; the route tuple does
 /// not depend on it, and no request is built from it.
@@ -114,7 +114,7 @@ impl ProjectionCandidateAdmission for ProductProjectionAdmission {
                     registry
                         .definition(identity.name())
                         .is_some_and(|definition| {
-                            !crate::agent::occupancy_read_only_allows(
+                            !crate::hosted::agent::occupancy_read_only_allows(
                                 definition.name().as_str(),
                                 definition.effect(),
                             )
@@ -318,7 +318,7 @@ pub(crate) const fn platform_presentation(provider: PlatformProvider) -> CodingP
 
 /// The reviewed `OpenAI` Platform profile an enrolled literal runs under.
 fn openai_platform_profile(model: &str) -> Option<&'static str> {
-    crate::platform::openai_profile(model)
+    crate::hosted::platform::openai_profile(model)
 }
 
 fn native_route(

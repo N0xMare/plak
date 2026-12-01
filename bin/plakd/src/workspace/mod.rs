@@ -28,9 +28,9 @@
     )
 )]
 
-pub mod git_redirect_fence;
-pub mod occupancy_vcs;
-pub mod workspace;
+pub(crate) mod git_redirect_fence;
+pub(crate) mod occupancy_vcs;
+pub(crate) mod workspace;
 
 /// Real-`git`/`jj` repository fixtures for the crates whose tests drive a copy.
 /// Behind `test-support`; never compiled into the product.
@@ -40,11 +40,11 @@ pub mod workspace;
     clippy::expect_used,
     reason = "test fixtures panic on a broken repository rather than typing an error"
 )]
-pub mod vcs_fixtures;
+pub(crate) mod vcs_fixtures;
 
-#[cfg(feature = "jj-lib")]
+#[cfg(feature = "jj")]
 mod native_jj;
-#[cfg(not(feature = "jj-lib"))]
+#[cfg(not(feature = "jj"))]
 #[path = "native_jj_disabled.rs"]
 mod native_jj;
 

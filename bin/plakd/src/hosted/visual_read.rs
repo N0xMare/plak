@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use plakous::tools::{ImageNormalizer, PreparedImage};
 
-use crate::attachments::{NormalizeError, normalize_tool};
+use crate::hosted::attachments::{NormalizeError, normalize_tool};
 
 const UNSUPPORTED_IMAGE: &str = "unable to process image: invalid or unsupported image data";
 const IMAGE_BUDGET: &str = "image does not fit the 1 MiB tool-result budget even downscaled";

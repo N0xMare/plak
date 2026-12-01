@@ -35,7 +35,7 @@ impl tracing::Subscriber for Warnings {
 #[test]
 fn recovery_warning_identifies_the_turn_without_content() {
     let warnings = Warnings::default();
-    let attempt = crate::agent_tree_protocol::AttemptId::new("child-test", 1);
+    let attempt = crate::hosted::agent_tree_protocol::AttemptId::new("child-test", 1);
     let turn: TurnId = "00000000-0000-0000-0000-000000000102".parse().unwrap();
     tracing::subscriber::with_default(warnings.clone(), || {
         warn_recovery_required(

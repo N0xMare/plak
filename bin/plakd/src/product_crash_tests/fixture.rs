@@ -17,10 +17,10 @@ use plakous::sessions::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::hosted::session_store::SessionRecordStore;
+use crate::hosted::sessions::projector::WorkflowRequest;
 use crate::product_paths::PlakPaths;
 use crate::product_sessions::SessionWorkflowKind;
-use plakous_hosted::session_store::SessionRecordStore;
-use plakous_hosted::sessions::projector::WorkflowRequest;
 
 use super::protocol::{
     ChildReply, CrashBoundary, PROTOCOL_VERSION, ProductCrashBoundary, ProductProbeReport,
@@ -774,7 +774,7 @@ async fn project_branch_request(
             PlakPaths::explicit(home.to_path_buf()),
         ));
     let mut record = store.load(product_id)?;
-    plakous_hosted::runtime::project_session(sessions, &store, &record).await?;
+    crate::hosted::runtime::project_session(sessions, &store, &record).await?;
     store.withdraw_unadmitted_workflows(&mut record)?;
     Ok(())
 }
@@ -855,7 +855,7 @@ async fn run_rebind(
                     &binding.effective_provider_configuration(),
                 )?,
                 account_binding: serde_json::to_string(&binding.account_binding())?,
-                own_tree: Some(plakous_hosted::sessions::RootProfile::default()),
+                own_tree: Some(crate::hosted::sessions::RootProfile::default()),
                 account_choices: None,
             })),
         },
@@ -896,7 +896,7 @@ async fn run_switch(
     state_path: &Path,
     cuts: &ProductBoundaryController,
 ) -> ProductResult {
-    use plakous_hosted::runtime::TreeRows as _;
+    use crate::hosted::runtime::TreeRows as _;
     const OPERATION: &str = "plak:switch:crash-harness";
     let paths = PlakPaths::explicit(home.to_path_buf());
     let tree_id = journal.product_session_id().to_owned();
@@ -912,35 +912,32 @@ async fn run_switch(
         &WorkflowRequest {
             operation_id: OPERATION.into(),
             source_locator: source,
-            kind: SessionWorkflowKind::Switch(Box::new(
-                plakous_hosted::sessions::SwitchSelection {
-                    rebind: crate::product_sessions::RebindSelection {
-                        provider: "codex".into(),
-                        account: "offline-switch".into(),
-                        model: "offline-loopback-v1".into(),
-                        effort: Some("medium".into()),
-                        composition:
-                            crate::product_config::ProductCompositionSelection::FollowCatalog,
-                        target_selection: crate::product_config::ProductTargetSelection::Native,
-                        protocol: binding.protocol().as_str().into(),
-                        route: binding.route().as_str().into(),
-                        requested_model: binding.model().as_str().into(),
-                        selected_configuration: serde_json::to_string(
-                            &binding.selected_provider_configuration(),
-                        )?,
-                        effective_configuration: serde_json::to_string(
-                            &binding.effective_provider_configuration(),
-                        )?,
-                        account_binding: serde_json::to_string(&binding.account_binding())?,
-                        own_tree: None,
-                        account_choices: None,
-                    },
-                    profile: "crash-switch".into(),
-                    root: plakous_hosted::sessions::RootProfile::default(),
-                    roster_digest: successor.digest.clone(),
-                    pending_snapshot: None,
+            kind: SessionWorkflowKind::Switch(Box::new(crate::hosted::sessions::SwitchSelection {
+                rebind: crate::product_sessions::RebindSelection {
+                    provider: "codex".into(),
+                    account: "offline-switch".into(),
+                    model: "offline-loopback-v1".into(),
+                    effort: Some("medium".into()),
+                    composition: crate::product_config::ProductCompositionSelection::FollowCatalog,
+                    target_selection: crate::product_config::ProductTargetSelection::Native,
+                    protocol: binding.protocol().as_str().into(),
+                    route: binding.route().as_str().into(),
+                    requested_model: binding.model().as_str().into(),
+                    selected_configuration: serde_json::to_string(
+                        &binding.selected_provider_configuration(),
+                    )?,
+                    effective_configuration: serde_json::to_string(
+                        &binding.effective_provider_configuration(),
+                    )?,
+                    account_binding: serde_json::to_string(&binding.account_binding())?,
+                    own_tree: None,
+                    account_choices: None,
                 },
-            )),
+                profile: "crash-switch".into(),
+                root: crate::hosted::sessions::RootProfile::default(),
+                roster_digest: successor.digest.clone(),
+                pending_snapshot: None,
+            })),
         },
     )?;
     cuts.reach(ProductCrashBoundary::Prepared).await?;
@@ -975,9 +972,9 @@ async fn run_switch(
 
 /// The source's tree rows, so the switch has an epoch to append to.
 fn seed_switch_tree(home: &Path, workspace: &Path, tree_id: &str) -> ProductResult {
-    use plakous_hosted::runtime::TreeRows as _;
+    use crate::hosted::runtime::TreeRows as _;
     let mut tree =
-        plakous_hosted::topology_runtime::test_support::bootstrap(tree_id, workspace.to_path_buf());
+        crate::hosted::topology_runtime::test_support::bootstrap(tree_id, workspace.to_path_buf());
     PlakPaths::explicit(home.to_path_buf())
         .save_tree(&mut tree)
         .map_err(|error| error.message())?;
@@ -994,9 +991,9 @@ async fn recover_switch_tree(home: &Path, source_id: &str, state: &ProductState)
     if let Some(target) = state.target_product_session_id.as_deref()
         && let Ok(successor) = store.load(target)
     {
-        plakous_hosted::runtime::settle_switch_epoch_on_open(&paths, source_id, &successor).await?;
+        crate::hosted::runtime::settle_switch_epoch_on_open(&paths, source_id, &successor).await?;
     }
-    plakous_hosted::runtime::withdraw_stale_switch_epochs(&paths, source_id).await?;
+    crate::hosted::runtime::withdraw_stale_switch_epochs(&paths, source_id).await?;
     Ok(())
 }
 
@@ -1116,7 +1113,7 @@ pub(crate) async fn recover_compact(
             PlakPaths::explicit(home.to_path_buf()),
         ));
     let record = store.load(journal.product_session_id())?;
-    plakous_hosted::runtime::project_session(sessions, &store, &record).await?;
+    crate::hosted::runtime::project_session(sessions, &store, &record).await?;
     let record = store.load(journal.product_session_id())?;
     let source = record
         .plakous_locator

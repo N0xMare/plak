@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::home::paths::PlakPaths;
-use plakous_hosted::agent_tree_protocol::{Tier, WorkingSet};
+use crate::hosted::agent_tree_protocol::{Tier, WorkingSet};
 use std::collections::BTreeMap;
 use std::fs;
 

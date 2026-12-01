@@ -35,7 +35,7 @@ pub mod stage;
 mod transfer;
 
 pub(crate) use git::git_query;
-#[cfg(feature = "jj-lib")]
+#[cfg(feature = "jj")]
 pub(crate) use git::native_git_objects_are_local;
 #[cfg(test)]
 use git::{
@@ -66,10 +66,7 @@ pub use transfer::{BUNDLE_CHUNK_BYTES, BundleFacts, transfer_ref};
 
 use plakous_host_protocol::topology::WorkspaceMode;
 
-#[cfg(feature = "git-cli")]
 const GIT_CLI_ENABLED: bool = true;
-#[cfg(not(feature = "git-cli"))]
-const GIT_CLI_ENABLED: bool = false;
 
 /// Whether this build admits fixed Git CLI operations, including operator reads.
 pub const fn git_cli_enabled() -> bool {
@@ -449,7 +446,7 @@ pub(crate) fn seal_candidate(
     let vcs = SessionVcs::of_copy(child_path)?;
     if vcs == SessionVcs::Jj {
         jj::jj_require_workspace(child_path)?;
-        return crate::native_jj::seal(child_path, namespace, candidate_id, base_commit);
+        return crate::workspace::native_jj::seal(child_path, namespace, candidate_id, base_commit);
     }
     let namespace_guard = {
         let output = git_query(child_path, &["rev-parse", "--git-common-dir"])
@@ -508,7 +505,7 @@ pub(crate) fn candidate_base_ref(namespace: &str, candidate_id: &str) -> String 
     pins::reference(namespace, "candidate-bases", candidate_id)
 }
 
-#[cfg(feature = "jj-lib")]
+#[cfg(feature = "jj")]
 pub(crate) fn native_adoption_pins(
     request: &AdoptRequest<'_>,
     before: &str,
@@ -523,7 +520,7 @@ pub fn copy_base_ref(namespace: &str, agent: &str) -> String {
     pins::reference(namespace, "bases", agent)
 }
 
-#[cfg(feature = "jj-lib")]
+#[cfg(feature = "jj")]
 pub(crate) fn reserve_candidate_namespace(
     common: &Path,
     digest: &str,
@@ -571,7 +568,9 @@ pub(crate) fn unpin_candidate(
     ];
     match SessionVcs::of_copy(child_path)? {
         SessionVcs::Git => pins::update(child_path, namespace, &refs, false),
-        SessionVcs::Jj => crate::native_jj::pin_references(child_path, namespace, &refs, false),
+        SessionVcs::Jj => {
+            crate::workspace::native_jj::pin_references(child_path, namespace, &refs, false)
+        }
     }
 }
 
@@ -671,7 +670,7 @@ pub(crate) fn unmint_copy(launch: &Path, path: &Path, namespace: &str) -> Result
     }
     match SessionVcs::of_copy(path)? {
         SessionVcs::Jj => {
-            crate::native_jj::forget(launch, path, namespace)?;
+            crate::workspace::native_jj::forget(launch, path, namespace)?;
         }
         SessionVcs::Git => {
             let common = pins::common(launch)?;

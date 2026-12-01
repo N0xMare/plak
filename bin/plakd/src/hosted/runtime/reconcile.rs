@@ -1,9 +1,9 @@
 //! Reconciliation of prepared workflows on session open.
 
 use super::ExceptionalTerminalProjection;
-use crate::session_store::SessionRecordStore;
-use crate::sessions::{NoticeScope, TranscriptRow};
-use crate::sessions::{QueueDrainState as SessionQueueDrainState, SessionRecord};
+use crate::hosted::session_store::SessionRecordStore;
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
+use crate::hosted::sessions::{QueueDrainState as SessionQueueDrainState, SessionRecord};
 
 pub(super) fn persist(store: &dyn SessionRecordStore, session: &mut SessionRecord) {
     session.touch();
@@ -15,7 +15,7 @@ pub(super) fn persist(store: &dyn SessionRecordStore, session: &mut SessionRecor
 pub(super) fn commit_definite_failure_projection(
     session: &mut SessionRecord,
     error: &str,
-    save: impl FnOnce(&mut SessionRecord) -> Result<(), crate::session_store::RecordStoreError>,
+    save: impl FnOnce(&mut SessionRecord) -> Result<(), crate::hosted::session_store::RecordStoreError>,
     remedy: Option<&plakous_host_protocol::notice_remedy::NoticeRemedy>,
 ) -> Result<(), String> {
     let mut candidate = session.clone();
@@ -31,7 +31,7 @@ pub(super) fn commit_definite_failure_projection(
 pub(super) fn commit_exceptional_terminal_projection(
     session: &mut SessionRecord,
     projection: ExceptionalTerminalProjection<'_>,
-    save: impl FnOnce(&mut SessionRecord) -> Result<(), crate::session_store::RecordStoreError>,
+    save: impl FnOnce(&mut SessionRecord) -> Result<(), crate::hosted::session_store::RecordStoreError>,
     remedy: Option<&plakous_host_protocol::notice_remedy::NoticeRemedy>,
 ) -> Result<(), String> {
     let mut candidate = session.clone();

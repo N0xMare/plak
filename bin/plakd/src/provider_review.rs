@@ -50,7 +50,7 @@ pub(crate) fn notices(now: u64, route: Option<&str>) -> impl Iterator<Item = Rev
             return None;
         }
         let due_at_unix_seconds =
-            plakous_hosted::capabilities::for_account(account)?.review_deadline()?;
+            crate::hosted::capabilities::for_account(account)?.review_deadline()?;
         if due_at_unix_seconds > now.saturating_add(WARNING_WINDOW) {
             return None;
         }
@@ -82,12 +82,12 @@ pub(crate) fn write_warnings(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use plakous_hosted::capabilities::RouteCapability;
+    use crate::hosted::capabilities::RouteCapability;
 
     #[test]
     fn each_route_reports_a_typed_advisory_across_its_review_date() {
         for (route, _) in SURFACES {
-            let Some(due) = plakous_hosted::capabilities::for_account(route)
+            let Some(due) = crate::hosted::capabilities::for_account(route)
                 .and_then(RouteCapability::review_deadline)
             else {
                 panic!("missing review date for {route}");

@@ -9,7 +9,7 @@ pub(super) fn assert_main_bytes(
     binding: &plakous::sessions::SessionTargetBinding,
 ) {
     let golden: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/default-api-bindings.json"
+        "../../../../tests/hosted/fixtures/default-api-bindings.json"
     ))
     .unwrap();
     let key = format!("{}/{model}/{effort:?}", provider.account());

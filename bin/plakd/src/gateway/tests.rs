@@ -1816,11 +1816,11 @@ fn gateway_key_file_io_file_and_api_key_writes_refuse_symlinks_and_aliases() {
     let home_paths = PlakPaths::explicit(dir.path().join("plak-home"));
     home_paths.ensure_layout().unwrap();
     let named_dir = home_paths.secret_shelf_dir(crate::home::paths::SecretShelf::Api(
-        plakous_hosted::account::Vertical::OpenAi,
+        crate::hosted::account::Vertical::OpenAi,
     ));
     home_paths
         .ensure_secret_shelf_dir(crate::home::paths::SecretShelf::Api(
-            plakous_hosted::account::Vertical::OpenAi,
+            crate::hosted::account::Vertical::OpenAi,
         ))
         .unwrap();
     let key_link = named_dir.join("sym.secret");

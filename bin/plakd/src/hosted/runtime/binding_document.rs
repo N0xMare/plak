@@ -13,7 +13,7 @@
 //! depends on the distinction: a failure before publication is recoverable by
 //! restoring the session record, one after it is not.
 
-use crate::binding::{CompositionSelection, ProtocolSelection};
+use crate::hosted::binding::{CompositionSelection, ProtocolSelection};
 
 /// The six identity rows of a root binding (spec 02 §5.5).
 #[derive(Clone, Debug, Default, Eq, PartialEq)]

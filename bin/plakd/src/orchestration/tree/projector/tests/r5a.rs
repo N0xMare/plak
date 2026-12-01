@@ -74,7 +74,7 @@ fn close_drain_never_restarts_a_deleted_fold() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn startup_defers_ancestor_cascade_until_deleted_descendant_rebuilds() {
-    use crate::hub::TopologyHub;
+    use crate::orchestration::hub::TopologyHub;
     let (_tmp, mut tree) = tree();
     tree.grants_mut_for_test("root").max_depth = 2;
     let parent = tree

@@ -12,8 +12,8 @@ use plakous_providers::transport::{Client, Limits, Origin, TlsConfigIdentity};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::*;
-use crate::binding::PlatformProvider;
-use crate::runtime::test_support::fresh_injected_attached_host;
+use crate::hosted::binding::PlatformProvider;
+use crate::hosted::runtime::test_support::fresh_injected_attached_host;
 
 const THINKING: &str = "Synthetic plan: the fixture asks for one short answer.";
 const ANSWER: &str = "Synthetic answer from the sealed-reasoning fixture.";
@@ -145,7 +145,7 @@ async fn endpoint(bodies: Vec<String>) -> (Client, Origin, tokio::task::JoinHand
 /// Injects the production binding of `provider` as the root runtime: built
 /// on a scoped thread so the host's own runtime never nests a `block_on`.
 fn inject(
-    config: &mut crate::runtime::HostConfig<TestExtension>,
+    config: &mut crate::hosted::runtime::HostConfig<TestExtension>,
     server: &tokio::runtime::Handle,
     provider: PlatformProvider,
     model: &'static str,
@@ -164,15 +164,17 @@ fn inject(
             origin.clone(),
         );
         std::thread::spawn(move || {
-            handle.block_on(crate::platform::tests::compaction::platform_binding(
-                provider, model, &workspace, opening, client, origin,
-            ))
+            handle.block_on(
+                crate::hosted::platform::tests::compaction::platform_binding(
+                    provider, model, &workspace, opening, client, origin,
+                ),
+            )
         })
         .join()
         .unwrap()
     };
     let target = build().target_binding();
-    config.runtime_factory = Arc::new(crate::runtime::ScriptedRuntimeFactory {
+    config.runtime_factory = Arc::new(crate::hosted::runtime::ScriptedRuntimeFactory {
         runtime: Arc::new(move |_| Ok(build())),
         rebind_target: target,
         observe: Arc::new(|_, _| {}),
@@ -193,8 +195,12 @@ fn live_reasoning(events: &[HostEvent]) -> String {
         .collect()
 }
 
-fn run_prompt(config: crate::runtime::HostConfig<TestExtension>, prompt: &str) -> Vec<HostEvent> {
-    let (actions, events, worker) = crate::runtime::startup::spawn_host_worker(config).unwrap();
+fn run_prompt(
+    config: crate::hosted::runtime::HostConfig<TestExtension>,
+    prompt: &str,
+) -> Vec<HostEvent> {
+    let (actions, events, worker) =
+        crate::hosted::runtime::startup::spawn_host_worker(config).unwrap();
     // This law compares what was streamed with the rebuilt rows. Drain on
     // publication so a final presentation snapshot cannot supersede a delta
     // merely because the test's consumer thread was descheduled.
@@ -433,9 +439,13 @@ fn carry_stripped_thinking_stays_log_only_across_a_messages_tool_round() {
             .iter()
             .any(|row| matches!(row, TranscriptRow::Notice(_)))
     );
-    let logged =
-        crate::session_log::read_tail_for_kind(&home, &id, 4, Some("model.history_projection"))
-            .unwrap();
+    let logged = crate::hosted::session_log::read_tail_for_kind(
+        &home,
+        &id,
+        4,
+        Some("model.history_projection"),
+    )
+    .unwrap();
     assert_eq!(
         logged.len(),
         2,

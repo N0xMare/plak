@@ -313,7 +313,10 @@ async fn a_child_that_cannot_start_is_faulted_with_a_reason_and_settles_waits() 
         assert!(!tree.node("c1").unwrap().active_turn);
         assert_eq!(tree.fault_reason("c1"), Some(message.as_str()));
         let attempt = tree.attempt("c1").unwrap();
-        assert_eq!(attempt.status, crate::protocol::AttemptStatus::Failed);
+        assert_eq!(
+            attempt.status,
+            crate::orchestration::protocol::AttemptStatus::Failed
+        );
         assert_eq!(
             attempt
                 .failure
@@ -459,7 +462,7 @@ async fn committed_wait_evidence_retires_and_uncommitted_evidence_restores() {
     let mut tree = driver.tree.lock().unwrap();
     assert_eq!(
         tree.pending_mail("root"),
-        [] as [crate::tree::MailRecord; 0]
+        [] as [crate::orchestration::tree::MailRecord; 0]
     );
     let mut retained = tree.retained_wait_receipts("root");
     retained.sort();
@@ -471,7 +474,7 @@ async fn committed_wait_evidence_retires_and_uncommitted_evidence_restores() {
     let settled = tree.settle_wait_receipts("root", &evidence).unwrap();
     assert_eq!(
         settled,
-        crate::tree::WaitReceiptSettlement {
+        crate::orchestration::tree::WaitReceiptSettlement {
             retired: 1,
             rolled_back: 1,
             restored_mail: 1,
@@ -484,7 +487,7 @@ async fn committed_wait_evidence_retires_and_uncommitted_evidence_restores() {
     assert_eq!(pending[0].body, "uncommitted note");
     assert_eq!(
         tree.settle_wait_receipts("root", &evidence).unwrap(),
-        crate::tree::WaitReceiptSettlement::default()
+        crate::orchestration::tree::WaitReceiptSettlement::default()
     );
 }
 
@@ -529,7 +532,7 @@ async fn wait_recovery_only_undoes_deliveries_consumed_by_that_operation() {
     assert!(tree.delivered_to("root", "c1"));
     assert_eq!(
         tree.pending_mail("root"),
-        [] as [crate::tree::MailRecord; 0]
+        [] as [crate::orchestration::tree::MailRecord; 0]
     );
 }
 
@@ -682,7 +685,10 @@ async fn child_receipts_retire_by_terminal_kind_and_never_at_followup() {
             .await
             .unwrap();
         let mut tree = driver.tree.lock().unwrap();
-        assert_eq!(tree.pending_mail("c1"), [] as [crate::tree::MailRecord; 0]);
+        assert_eq!(
+            tree.pending_mail("c1"),
+            [] as [crate::orchestration::tree::MailRecord; 0]
+        );
         if wait == "interrupted-wait" {
             tree.release_attempt_turn("c1").unwrap();
             assert_eq!(tree.retained_wait_receipts("c1"), [] as [String; 0]);
@@ -692,7 +698,7 @@ async fn child_receipts_retire_by_terminal_kind_and_never_at_followup() {
     let mut tree = driver.tree.lock().unwrap();
     tree.record_turn_failure(
         "c1",
-        crate::tree::turn_outcome::FailedTurnDisposition::Failed {
+        crate::orchestration::tree::turn_outcome::FailedTurnDisposition::Failed {
             kind: "turn_failed",
         },
         "contained panic".into(),
@@ -901,7 +907,7 @@ async fn a_fan_out_wait_past_the_outcome_limit_returns_in_budgeted_batches() {
         let ToolResultPart::Text(block) = &outcome.parts()[0] else {
             panic!("expected text tool outcome");
         };
-        assert!(block.text().len() <= crate::tree::WAIT_OUTPUT_BUDGET_BYTES);
+        assert!(block.text().len() <= crate::orchestration::tree::WAIT_OUTPUT_BUDGET_BYTES);
         let output = outcome_json(&outcome);
         let delivered: Vec<String> = output["agents"]
             .as_array()
@@ -1231,7 +1237,7 @@ async fn parked_hub_wait_is_the_only_consumer_of_a_child_question() {
     assert!(deliverer.calls.lock().unwrap().is_empty());
     assert_eq!(
         driver.tree.lock().unwrap().pending_mail("c1"),
-        [] as [crate::tree::MailRecord; 0]
+        [] as [crate::orchestration::tree::MailRecord; 0]
     );
 }
 
@@ -1281,7 +1287,7 @@ async fn watched_urgent_mail_beats_a_simultaneous_steer_flag() {
     assert!(deliverer.calls.lock().unwrap().is_empty());
     assert_eq!(
         driver.tree.lock().unwrap().pending_mail("c1"),
-        [] as [crate::tree::MailRecord; 0]
+        [] as [crate::orchestration::tree::MailRecord; 0]
     );
 }
 
@@ -1336,7 +1342,7 @@ async fn cancelling_a_parked_hub_wait_releases_mail_to_the_deliverer() {
     assert_eq!(deliverer.calls.lock().unwrap().len(), 1);
     assert_eq!(
         driver.tree.lock().unwrap().pending_mail("c1"),
-        [] as [crate::tree::MailRecord; 0]
+        [] as [crate::orchestration::tree::MailRecord; 0]
     );
 }
 

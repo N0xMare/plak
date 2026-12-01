@@ -6,9 +6,9 @@
 )]
 use super::retention::exact_route_retention;
 use super::*;
-use crate::binding::CompositionSelection;
-use crate::platform::ApiWindow;
-use crate::platform::{platform_model, platform_models};
+use crate::hosted::binding::CompositionSelection;
+use crate::hosted::platform::ApiWindow;
+use crate::hosted::platform::{platform_model, platform_models};
 use plakous::agent::ReasoningEffort;
 #[path = "tests/binding_matrix.rs"]
 mod binding_matrix;
@@ -27,7 +27,7 @@ impl PlatformCredentials for Credentials {}
 impl OpenAiCredentials for Credentials {
     fn openai(
         &self,
-        account: &crate::account::AccountRef,
+        account: &crate::hosted::account::AccountRef,
     ) -> CliResult<Arc<plakous::openai::OpenAiKeySource>> {
         use plakous::openai::{ApiKey, CredentialAuthorityId, CredentialReference};
         Ok(Arc::new(plakous::openai::static_openai_api_key_source(
@@ -41,7 +41,7 @@ impl OpenAiCredentials for Credentials {
 impl AnthropicCredentials for Credentials {
     fn anthropic(
         &self,
-        _account: &crate::account::AccountRef,
+        _account: &crate::hosted::account::AccountRef,
     ) -> CliResult<Arc<plakous::anthropic::AnthropicKeySource>> {
         Ok(Arc::new(plakous::api_key::StaticApiKeySource::for_key(
             plakous::api_key::ApiKey::new(self.0).map_err(api_error)?,
@@ -55,7 +55,7 @@ impl AnthropicCredentials for Credentials {
 impl XaiCredentials for Credentials {
     fn xai(
         &self,
-        account: &crate::account::AccountRef,
+        account: &crate::hosted::account::AccountRef,
     ) -> CliResult<Arc<plakous::xai::XaiPlatformKeySource>> {
         Ok(Arc::new(plakous::api_key::StaticApiKeySource::for_key(
             plakous::api_key::ApiKey::new(self.0).map_err(api_error)?,
@@ -84,7 +84,7 @@ impl plakous::tools::SidecarLocator for NoWorkers {
 #[tokio::test]
 async fn product_api_bindings_compile_exact_tools_and_reconstruct_same_credential_only() {
     let directory = tempfile::tempdir().unwrap();
-    let extensions = crate::tools::ProductToolExtensions::default();
+    let extensions = crate::hosted::tools::ProductToolExtensions::default();
     for (provider, model) in [
         (PlatformProvider::OpenAi, "gpt-5.6-luna"),
         (PlatformProvider::OpenAi, "gpt-5.6-sol"),
@@ -108,9 +108,9 @@ async fn product_api_bindings_compile_exact_tools_and_reconstruct_same_credentia
                 cwd: directory.path(),
                 plan_state_authority: "fixture-session",
                 opening_durable_session: false,
-                tool_fence: crate::agent::SessionToolFence::Full,
+                tool_fence: crate::hosted::agent::SessionToolFence::Full,
                 scheduled_compaction: false,
-                max_model_rounds: crate::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
+                max_model_rounds: crate::hosted::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
                 topology_extensions: &extensions,
                 telemetry: None,
                 spawned_child: false,
@@ -167,8 +167,8 @@ impl plakous::tools::SidecarLocator for FixtureWorkers {
 
 #[tokio::test]
 async fn resumed_js_session_keeps_construction_jobs_after_policy_change() {
-    use crate::agent::roots::doubles;
-    use crate::agent::{ApiTopologyParent, ProductStateRoots};
+    use crate::hosted::agent::roots::doubles;
+    use crate::hosted::agent::{ApiTopologyParent, ProductStateRoots};
 
     let directory = tempfile::tempdir().unwrap();
     let worker = directory.path().join("uninvoked-worker");
@@ -183,7 +183,7 @@ async fn resumed_js_session_keeps_construction_jobs_after_policy_change() {
         Arc::new(FixtureWorkers(worker)),
         Arc::new(doubles::NoOpenRouterCredential),
         Arc::new(Credentials("fixture-key-one")),
-        Arc::new(crate::session_store::MemoryStore::new()),
+        Arc::new(crate::hosted::session_store::MemoryStore::new()),
     )
     .unwrap();
     let mut parent = ApiTopologyParent {
@@ -199,21 +199,24 @@ async fn resumed_js_session_keeps_construction_jobs_after_policy_change() {
         state_roots: roots,
         model: "gpt-5.6-luna".into(),
         effort: Some(ReasoningEffort::Low),
-        target: crate::binding::ApiTarget::Platform {
+        target: crate::hosted::binding::ApiTarget::Platform {
             provider: PlatformProvider::OpenAi,
             account: (PlatformProvider::OpenAi).account().parse().unwrap(),
         },
         scheduled_compaction: false,
-        max_model_rounds: crate::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
+        max_model_rounds: crate::hosted::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
         topology_enabled: false,
         continue_after_loss: false,
         product_home: Some(directory.path().to_path_buf()),
-        tool_selection: crate::tool_plan::NodeToolSelection::default(),
+        tool_selection: crate::hosted::tool_plan::NodeToolSelection::default(),
     };
-    let original =
-        crate::agent::build_api_root_coding_session(parent.clone(), "fixture:jobs:create", None)
-            .await
-            .unwrap();
+    let original = crate::hosted::agent::build_api_root_coding_session(
+        parent.clone(),
+        "fixture:jobs:create",
+        None,
+    )
+    .await
+    .unwrap();
     let original_plan = original.agent().unwrap().harness_plan().clone();
     assert_eq!(
         original
@@ -228,7 +231,7 @@ async fn resumed_js_session_keeps_construction_jobs_after_policy_change() {
     parent.state_roots = parent
         .state_roots
         .with_job_config(plakous::tools::JobConfig::new(47, 3).unwrap());
-    let resumed = crate::agent::open_api_root_coding_session(parent.clone(), locator, None)
+    let resumed = crate::hosted::agent::open_api_root_coding_session(parent.clone(), locator, None)
         .await
         .unwrap_or_else(|error| panic!("resume: {}", error.failure.message()));
     assert_eq!(resumed.agent().unwrap().harness_plan(), &original_plan);
@@ -243,9 +246,10 @@ async fn resumed_js_session_keeps_construction_jobs_after_policy_change() {
     resumed.release().await.unwrap();
 
     parent.plan_state_authority = "fixture-new-jobs".into();
-    let fresh = crate::agent::build_api_root_coding_session(parent, "fixture:jobs:new", None)
-        .await
-        .unwrap();
+    let fresh =
+        crate::hosted::agent::build_api_root_coding_session(parent, "fixture:jobs:new", None)
+            .await
+            .unwrap();
     assert_ne!(fresh.agent().unwrap().harness_plan(), &original_plan);
     assert_eq!(
         fresh
@@ -279,7 +283,7 @@ async fn api_compositions_create_and_reopen_required_durable_sessions_without_di
             // Construction binds artifact bytes; worker execution is covered by runtime tests.
             std::fs::write(&worker, b"offline artifact identity fixture").unwrap();
             let workers = FixtureWorkers(worker);
-            let extensions = crate::tools::ProductToolExtensions::default();
+            let extensions = crate::hosted::tools::ProductToolExtensions::default();
             let mut spec = ApiRuntimeSpec {
                 runner_services: None,
                 job_config: plakous::tools::JobConfig::default(),
@@ -294,9 +298,9 @@ async fn api_compositions_create_and_reopen_required_durable_sessions_without_di
                 cwd: directory.path(),
                 plan_state_authority: "fixture-session",
                 opening_durable_session: false,
-                tool_fence: crate::agent::SessionToolFence::Full,
+                tool_fence: crate::hosted::agent::SessionToolFence::Full,
                 scheduled_compaction: false,
-                max_model_rounds: crate::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
+                max_model_rounds: crate::hosted::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
                 topology_extensions: &extensions,
                 telemetry: None,
                 spawned_child: false,
@@ -435,15 +439,15 @@ fn api_routes_configure_their_oauth_pack_tools() {
             }
             let composition = api_composition(provider, model, composition).unwrap();
             let native_ptc = composition == CompositionSelection::NativePtc;
-            let registry = crate::agent::coding_tool_registry_with_extensions(
+            let registry = crate::hosted::agent::coding_tool_registry_with_extensions(
                 "provider-selection",
                 composition,
                 native_ptc,
-                &crate::tools::ProductToolExtensions::default(),
+                &crate::hosted::tools::ProductToolExtensions::default(),
             )
             .unwrap();
-            let mut api = crate::agent::build::api::configured_tools(
-                crate::coding_routes::platform_presentation(provider),
+            let mut api = crate::hosted::agent::build::api::configured_tools(
+                crate::hosted::coding_routes::platform_presentation(provider),
                 composition,
                 provider.protocol(),
                 &registry,
@@ -454,7 +458,7 @@ fn api_routes_configure_their_oauth_pack_tools() {
             .map(|tool| tool.definition().clone())
             .collect::<Vec<_>>();
             api.sort_by(|left, right| left.name().cmp(right.name()));
-            let oauth = crate::agent::selected_coding_provider_configuration(
+            let oauth = crate::hosted::agent::selected_coding_provider_configuration(
                 native,
                 plakous::model::ModelId::new(model).unwrap(),
                 ReasoningEffort::Low,
@@ -478,7 +482,7 @@ fn api_routes_configure_their_oauth_pack_tools() {
 #[tokio::test]
 async fn openai_api_native_ptc_without_the_javascript_host_names_the_sidecar() {
     let directory = tempfile::tempdir().unwrap();
-    let extensions = crate::tools::ProductToolExtensions::default();
+    let extensions = crate::hosted::tools::ProductToolExtensions::default();
     let provider = PlatformProvider::OpenAi;
     let spec = ApiRuntimeSpec {
         runner_services: None,
@@ -494,9 +498,9 @@ async fn openai_api_native_ptc_without_the_javascript_host_names_the_sidecar() {
         cwd: directory.path(),
         plan_state_authority: "fixture-session",
         opening_durable_session: false,
-        tool_fence: crate::agent::SessionToolFence::Full,
+        tool_fence: crate::hosted::agent::SessionToolFence::Full,
         scheduled_compaction: false,
-        max_model_rounds: crate::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
+        max_model_rounds: crate::hosted::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
         topology_extensions: &extensions,
         telemetry: None,
         spawned_child: false,
@@ -565,7 +569,7 @@ async fn openai_api_native_ptc_creates_and_reopens_from_the_enrolled_table() {
         let worker = directory.path().join("uninvoked-worker");
         std::fs::write(&worker, b"offline artifact identity fixture").unwrap();
         let workers = FixtureWorkers(worker);
-        let extensions = crate::tools::ProductToolExtensions::default();
+        let extensions = crate::hosted::tools::ProductToolExtensions::default();
         let mut spec = ApiRuntimeSpec {
             runner_services: None,
             job_config: plakous::tools::JobConfig::default(),
@@ -580,9 +584,9 @@ async fn openai_api_native_ptc_creates_and_reopens_from_the_enrolled_table() {
             cwd: directory.path(),
             plan_state_authority: "fixture-session",
             opening_durable_session: false,
-            tool_fence: crate::agent::SessionToolFence::Full,
+            tool_fence: crate::hosted::agent::SessionToolFence::Full,
             scheduled_compaction: false,
-            max_model_rounds: crate::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
+            max_model_rounds: crate::hosted::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
             topology_extensions: &extensions,
             telemetry: None,
             spawned_child: false,
@@ -669,7 +673,7 @@ async fn pre_pack_openai_api_direct_session_reopen_fails_closed() {
     let provider = PlatformProvider::OpenAi;
     let model = "gpt-5.6-luna";
     let directory = tempfile::tempdir().unwrap();
-    let extensions = crate::tools::ProductToolExtensions::default();
+    let extensions = crate::hosted::tools::ProductToolExtensions::default();
     let mut spec = ApiRuntimeSpec {
         runner_services: None,
         job_config: plakous::tools::JobConfig::default(),
@@ -684,9 +688,9 @@ async fn pre_pack_openai_api_direct_session_reopen_fails_closed() {
         cwd: directory.path(),
         plan_state_authority: "fixture-pre-pack",
         opening_durable_session: false,
-        tool_fence: crate::agent::SessionToolFence::Full,
+        tool_fence: crate::hosted::agent::SessionToolFence::Full,
         scheduled_compaction: false,
-        max_model_rounds: crate::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
+        max_model_rounds: crate::hosted::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
         topology_extensions: &extensions,
         telemetry: None,
         spawned_child: false,
@@ -694,7 +698,7 @@ async fn pre_pack_openai_api_direct_session_reopen_fails_closed() {
 
     // The runtime another build bound for this record: the generic vocabulary.
     let other = plakous::tools::CodingPresentation::Pi;
-    let registry = crate::agent::coding_tool_registry_with_extensions(
+    let registry = crate::hosted::agent::coding_tool_registry_with_extensions(
         spec.plan_state_authority,
         CompositionSelection::Direct,
         false,
@@ -707,7 +711,7 @@ async fn pre_pack_openai_api_direct_session_reopen_fails_closed() {
         ReasoningEffort::Low,
         &row,
         false,
-        crate::agent::build::api::configured_tools(
+        crate::hosted::agent::build::api::configured_tools(
             other,
             CompositionSelection::Direct,
             spec.wire,
@@ -748,16 +752,18 @@ async fn pre_pack_openai_api_direct_session_reopen_fails_closed() {
     let configuration = configured.configuration().clone();
     let physical = std::fs::canonicalize(directory.path()).unwrap();
     let workspace = Arc::new(
-        crate::agent::stamped_workspace_policy(&physical, std::path::Path::new(""), None).unwrap(),
+        crate::hosted::agent::stamped_workspace_policy(&physical, std::path::Path::new(""), None)
+            .unwrap(),
     );
-    let target = crate::agent::projection_target(&configuration, "pre-pack fixture").unwrap();
-    let surface = crate::tools::product_surface_with_fence(
+    let target =
+        crate::hosted::agent::projection_target(&configuration, "pre-pack fixture").unwrap();
+    let surface = crate::hosted::tools::product_surface_with_fence(
         spec.job_config,
         other,
         registry.clone(),
         target.clone(),
         &extensions,
-        crate::agent::SessionToolFence::Full,
+        crate::hosted::agent::SessionToolFence::Full,
         None,
     )
     .unwrap();
@@ -785,7 +791,7 @@ async fn pre_pack_openai_api_direct_session_reopen_fails_closed() {
     };
     let instructions = plakous::prompts::plan::target_instructions(
         &plakous::prompts::bases::pi_base_instructions(surface.exposed_names()),
-        crate::prompt_inputs::prompt_composition(CompositionSelection::Direct),
+        crate::hosted::prompt_inputs::prompt_composition(CompositionSelection::Direct),
         &surface,
         plakous::prompts::identity::PromptWorkspace::new(
             workspace.root(),
@@ -799,10 +805,11 @@ async fn pre_pack_openai_api_direct_session_reopen_fails_closed() {
         .as_deref(),
     );
     let profile = HarnessProfileSpecBuilder::new()
-        .id(
-            crate::agent::subagent_catalog_profile_id("plak.openai.responses.direct.v1", false)
-                .unwrap(),
+        .id(crate::hosted::agent::subagent_catalog_profile_id(
+            "plak.openai.responses.direct.v1",
+            false,
         )
+        .unwrap())
         .semantic_version(ProfileSemanticVersion::new(0, 1, 0))
         .provenance(HarnessProfileProvenance::Operator)
         .base_instructions(instructions)
@@ -814,7 +821,7 @@ async fn pre_pack_openai_api_direct_session_reopen_fails_closed() {
         .cache_strategy(CachePreferenceStrategy::Disabled)
         .build()
         .unwrap();
-    let (profile, context_sources) = crate::agent::enroll_product_instructions(
+    let (profile, context_sources) = crate::hosted::agent::enroll_product_instructions(
         &profile,
         None,
         workspace.root(),
@@ -833,9 +840,10 @@ async fn pre_pack_openai_api_direct_session_reopen_fails_closed() {
         context_sources,
     )
     .unwrap();
-    let limits =
-        crate::agent::build::api::behavior_generation_limits(configuration.effective().behavior())
-            .unwrap();
+    let limits = crate::hosted::agent::build::api::behavior_generation_limits(
+        configuration.effective().behavior(),
+    )
+    .unwrap();
     let request = AgentRequestPolicy::new(
         limits,
         ReasoningPolicy::Enabled {
@@ -846,20 +854,23 @@ async fn pre_pack_openai_api_direct_session_reopen_fails_closed() {
     .with_context_admission_requirement(plakous::model::ContextAdmissionRequirement::AnyBounded);
     let config = AgentConfig::default()
         .with_max_model_rounds(spec.max_model_rounds)
-        .with_model_cleanup_timeout(crate::agent::NATIVE_RUN_MODEL_CLEANUP_TIMEOUT)
-        .with_model_operation_timeout(crate::agent::NATIVE_RUN_MODEL_OPERATION_TIMEOUT)
+        .with_model_cleanup_timeout(crate::hosted::agent::NATIVE_RUN_MODEL_CLEANUP_TIMEOUT)
+        .with_model_operation_timeout(crate::hosted::agent::NATIVE_RUN_MODEL_OPERATION_TIMEOUT)
         .with_event_capacity(4_096)
         .with_event_byte_capacity(16 * 1024 * 1024)
         .with_scheduled_compaction_enabled(false);
     let builder = AgentBuilder::new(configured, registry.clone(), Arc::clone(&workspace))
         .projection_admission(Arc::new(AdmitPrePack))
         .post_compaction_note(Arc::new(plakous::tools::plan_restoration_note))
-        .tool_policy(crate::agent::session_tool_policy(
-            crate::agent::SessionToolFence::Full,
+        .tool_policy(crate::hosted::agent::session_tool_policy(
+            crate::hosted::agent::SessionToolFence::Full,
         ))
         .host_process_options(
-            crate::process_environment::options_on(&physical, &plakous::tools::LocalWorkspaceProbe)
-                .unwrap(),
+            crate::hosted::process_environment::options_on(
+                &physical,
+                &plakous::tools::LocalWorkspaceProbe,
+            )
+            .unwrap(),
         )
         .job_config(spec.job_config)
         .tool_projection(projection)
@@ -948,19 +959,19 @@ async fn pre_w3_b_grok_session_reopen_fails_closed() {
     let provider = PlatformProvider::Xai;
     let model = "grok-4.6";
     let directory = tempfile::tempdir().unwrap();
-    let tree = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+    let tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
         "tree-pre-w3b-grok",
         "root",
         "owner",
         directory.path().to_path_buf(),
         "selected-tuple",
-        crate::agent_tree_protocol::WriterMode::SingleLease,
+        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
     )
     .unwrap();
-    let extensions = crate::topology_extensions::topology_tool_extensions_in(
+    let extensions = crate::hosted::topology_extensions::topology_tool_extensions_in(
         Arc::new(std::sync::Mutex::new(tree)),
         "root",
-        crate::agent_tree_tools::TopologyVocabulary::Plak,
+        crate::hosted::agent_tree_tools::TopologyVocabulary::Plak,
     )
     .unwrap();
     let mut spec = ApiRuntimeSpec {
@@ -977,16 +988,16 @@ async fn pre_w3_b_grok_session_reopen_fails_closed() {
         cwd: directory.path(),
         plan_state_authority: "fixture-pre-w3b-grok",
         opening_durable_session: false,
-        tool_fence: crate::agent::SessionToolFence::Full,
+        tool_fence: crate::hosted::agent::SessionToolFence::Full,
         scheduled_compaction: false,
-        max_model_rounds: crate::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
+        max_model_rounds: crate::hosted::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
         topology_extensions: &extensions,
         telemetry: None,
         spawned_child: false,
     };
 
     let presentation = plakous::tools::CodingPresentation::Grok;
-    let registry = crate::agent::coding_tool_registry_with_extensions(
+    let registry = crate::hosted::agent::coding_tool_registry_with_extensions(
         spec.plan_state_authority,
         CompositionSelection::Direct,
         false,
@@ -1000,7 +1011,7 @@ async fn pre_w3_b_grok_session_reopen_fails_closed() {
         ReasoningEffort::Low,
         &row,
         false,
-        crate::agent::build::api::configured_tools(
+        crate::hosted::agent::build::api::configured_tools(
             presentation,
             CompositionSelection::Direct,
             spec.wire,
@@ -1040,16 +1051,18 @@ async fn pre_w3_b_grok_session_reopen_fails_closed() {
     let configuration = configured.configuration().clone();
     let physical = std::fs::canonicalize(directory.path()).unwrap();
     let workspace = Arc::new(
-        crate::agent::stamped_workspace_policy(&physical, std::path::Path::new(""), None).unwrap(),
+        crate::hosted::agent::stamped_workspace_policy(&physical, std::path::Path::new(""), None)
+            .unwrap(),
     );
-    let target = crate::agent::projection_target(&configuration, "legacy Grok fixture").unwrap();
-    let surface = crate::tools::product_surface_with_fence(
+    let target =
+        crate::hosted::agent::projection_target(&configuration, "legacy Grok fixture").unwrap();
+    let surface = crate::hosted::tools::product_surface_with_fence(
         spec.job_config,
         presentation,
         registry.clone(),
         target.clone(),
         &extensions,
-        crate::agent::SessionToolFence::Full,
+        crate::hosted::agent::SessionToolFence::Full,
         None,
     )
     .unwrap();
@@ -1088,13 +1101,14 @@ async fn pre_w3_b_grok_session_reopen_fails_closed() {
             .any(|entry| entry.exposed_name().as_str() == "wait_agent"),
         "legacy fixture must still present wait_agent"
     );
-    let base = plakous::profiles::grok::recommended_for(crate::agent::product_prompt_variant())
-        .unwrap()
-        .base_instructions()
-        .to_owned();
+    let base =
+        plakous::profiles::grok::recommended_for(crate::hosted::agent::product_prompt_variant())
+            .unwrap()
+            .base_instructions()
+            .to_owned();
     let instructions = plakous::prompts::plan::target_instructions(
         &base,
-        crate::prompt_inputs::prompt_composition(CompositionSelection::Direct),
+        crate::hosted::prompt_inputs::prompt_composition(CompositionSelection::Direct),
         &surface,
         plakous::prompts::identity::PromptWorkspace::new(
             workspace.root(),
@@ -1108,10 +1122,11 @@ async fn pre_w3_b_grok_session_reopen_fails_closed() {
         .as_deref(),
     );
     let profile = HarnessProfileSpecBuilder::new()
-        .id(
-            crate::agent::subagent_catalog_profile_id("plak.xai-api.responses.direct.v1", true)
-                .unwrap(),
+        .id(crate::hosted::agent::subagent_catalog_profile_id(
+            "plak.xai-api.responses.direct.v1",
+            true,
         )
+        .unwrap())
         .semantic_version(ProfileSemanticVersion::new(0, 1, 0))
         .provenance(HarnessProfileProvenance::Operator)
         .base_instructions(instructions)
@@ -1123,7 +1138,7 @@ async fn pre_w3_b_grok_session_reopen_fails_closed() {
         .cache_strategy(CachePreferenceStrategy::Disabled)
         .build()
         .unwrap();
-    let (profile, context_sources) = crate::agent::enroll_product_instructions(
+    let (profile, context_sources) = crate::hosted::agent::enroll_product_instructions(
         &profile,
         None,
         workspace.root(),
@@ -1142,9 +1157,10 @@ async fn pre_w3_b_grok_session_reopen_fails_closed() {
         context_sources,
     )
     .unwrap();
-    let limits =
-        crate::agent::build::api::behavior_generation_limits(configuration.effective().behavior())
-            .unwrap();
+    let limits = crate::hosted::agent::build::api::behavior_generation_limits(
+        configuration.effective().behavior(),
+    )
+    .unwrap();
     let request = AgentRequestPolicy::new(
         limits,
         ReasoningPolicy::Enabled {
@@ -1155,20 +1171,23 @@ async fn pre_w3_b_grok_session_reopen_fails_closed() {
     .with_context_admission_requirement(plakous::model::ContextAdmissionRequirement::AnyBounded);
     let config = AgentConfig::default()
         .with_max_model_rounds(spec.max_model_rounds)
-        .with_model_cleanup_timeout(crate::agent::NATIVE_RUN_MODEL_CLEANUP_TIMEOUT)
-        .with_model_operation_timeout(crate::agent::NATIVE_RUN_MODEL_OPERATION_TIMEOUT)
+        .with_model_cleanup_timeout(crate::hosted::agent::NATIVE_RUN_MODEL_CLEANUP_TIMEOUT)
+        .with_model_operation_timeout(crate::hosted::agent::NATIVE_RUN_MODEL_OPERATION_TIMEOUT)
         .with_event_capacity(4_096)
         .with_event_byte_capacity(16 * 1024 * 1024)
         .with_scheduled_compaction_enabled(false);
     let builder = AgentBuilder::new(configured, registry.clone(), Arc::clone(&workspace))
         .projection_admission(Arc::new(AdmitPrePack))
         .post_compaction_note(Arc::new(plakous::tools::plan_restoration_note))
-        .tool_policy(crate::agent::session_tool_policy(
-            crate::agent::SessionToolFence::Full,
+        .tool_policy(crate::hosted::agent::session_tool_policy(
+            crate::hosted::agent::SessionToolFence::Full,
         ))
         .host_process_options(
-            crate::process_environment::options_on(&physical, &plakous::tools::LocalWorkspaceProbe)
-                .unwrap(),
+            crate::hosted::process_environment::options_on(
+                &physical,
+                &plakous::tools::LocalWorkspaceProbe,
+            )
+            .unwrap(),
         )
         .job_config(spec.job_config)
         .tool_projection(projection)
@@ -1222,19 +1241,19 @@ async fn pre_w3_b_grok_session_reopen_fails_closed() {
         "admission refusal must name the retired presentation: {create_error}"
     );
 
-    let live_tree = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+    let live_tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
         "tree-pre-w3b-grok",
         "root",
         "owner",
         directory.path().to_path_buf(),
         "selected-tuple",
-        crate::agent_tree_protocol::WriterMode::SingleLease,
+        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
     )
     .unwrap();
-    let live_extensions = crate::topology_extensions::topology_tool_extensions_in(
+    let live_extensions = crate::hosted::topology_extensions::topology_tool_extensions_in(
         Arc::new(std::sync::Mutex::new(live_tree)),
         "root",
-        crate::agent_tree_tools::TopologyVocabulary::TaskTools,
+        crate::hosted::agent_tree_tools::TopologyVocabulary::TaskTools,
     )
     .unwrap();
     spec.topology_extensions = &live_extensions;
@@ -1283,23 +1302,23 @@ async fn grok_api_hub_creates_and_reopens(
     let worker = directory.path().join("uninvoked-worker");
     std::fs::write(&worker, b"offline artifact identity fixture").unwrap();
     let workers = FixtureWorkers(worker);
-    let tree = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+    let tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
         "tree-grok-hub",
         "root",
         "owner",
         directory.path().to_path_buf(),
         "selected-tuple",
-        crate::agent_tree_protocol::WriterMode::SingleLease,
+        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
     )
     .unwrap();
-    let current_extensions = crate::topology_extensions::topology_tool_extensions_in(
+    let current_extensions = crate::hosted::topology_extensions::topology_tool_extensions_in(
         Arc::new(std::sync::Mutex::new(tree)),
         "root",
-        crate::agent_tree_tools::TopologyVocabulary::TaskTools,
+        crate::hosted::agent_tree_tools::TopologyVocabulary::TaskTools,
     )
     .unwrap();
     let extensions =
-        crate::agent::previous_send_extensions(&current_extensions, composition, false)
+        crate::hosted::agent::previous_send_extensions(&current_extensions, composition, false)
             .map_err(|error| error.to_string())?;
     let mut spec = ApiRuntimeSpec {
         runner_services: None,
@@ -1315,9 +1334,9 @@ async fn grok_api_hub_creates_and_reopens(
         cwd: directory.path(),
         plan_state_authority: "fixture-grok-hub",
         opening_durable_session: false,
-        tool_fence: crate::agent::SessionToolFence::Full,
+        tool_fence: crate::hosted::agent::SessionToolFence::Full,
         scheduled_compaction: false,
-        max_model_rounds: crate::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
+        max_model_rounds: crate::hosted::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
         topology_extensions: &extensions,
         telemetry: None,
         spawned_child,
@@ -1392,22 +1411,22 @@ async fn grok_api_hub_with_claimed_slots_creates_and_reopens_on_every_compositio
     assert!(failures.is_empty(), "{failures:#?}");
 
     let directory = tempfile::tempdir().unwrap();
-    let tree = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+    let tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
         "tree-grok-hub-surface",
         "root",
         "owner",
         directory.path().to_path_buf(),
         "selected-tuple",
-        crate::agent_tree_protocol::WriterMode::SingleLease,
+        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
     )
     .unwrap();
-    let extensions = crate::topology_extensions::topology_tool_extensions_in(
+    let extensions = crate::hosted::topology_extensions::topology_tool_extensions_in(
         Arc::new(std::sync::Mutex::new(tree)),
         "root",
-        crate::agent_tree_tools::TopologyVocabulary::TaskTools,
+        crate::hosted::agent_tree_tools::TopologyVocabulary::TaskTools,
     )
     .unwrap();
-    let registry = crate::agent::coding_tool_registry_with_extensions(
+    let registry = crate::hosted::agent::coding_tool_registry_with_extensions(
         "fixture-grok-hub-surface",
         CompositionSelection::Direct,
         false,
@@ -1486,24 +1505,24 @@ async fn pre_w3_b_grok_ptc_session_reopen_fails_closed() {
         std::fs::write(&worker, b"offline artifact identity fixture").unwrap();
         let workers = FixtureWorkers(worker);
         let extensions_for = |vocabulary| {
-            let tree = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+            let tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
                 "tree-pre-w3b-ptc",
                 "root",
                 "owner",
                 directory.path().to_path_buf(),
                 "selected-tuple",
-                crate::agent_tree_protocol::WriterMode::SingleLease,
+                crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
             )
             .unwrap();
-            crate::topology_extensions::topology_tool_extensions_in(
+            crate::hosted::topology_extensions::topology_tool_extensions_in(
                 Arc::new(std::sync::Mutex::new(tree)),
                 "root",
                 vocabulary,
             )
             .unwrap()
         };
-        let plak = extensions_for(crate::agent_tree_tools::TopologyVocabulary::Plak);
-        let task = extensions_for(crate::agent_tree_tools::TopologyVocabulary::TaskTools);
+        let plak = extensions_for(crate::hosted::agent_tree_tools::TopologyVocabulary::Plak);
+        let task = extensions_for(crate::hosted::agent_tree_tools::TopologyVocabulary::TaskTools);
         let mut spec = ApiRuntimeSpec {
             runner_services: None,
             job_config: plakous::tools::JobConfig::default(),
@@ -1518,9 +1537,9 @@ async fn pre_w3_b_grok_ptc_session_reopen_fails_closed() {
             cwd: directory.path(),
             plan_state_authority: "fixture-pre-w3b-ptc",
             opening_durable_session: false,
-            tool_fence: crate::agent::SessionToolFence::Full,
+            tool_fence: crate::hosted::agent::SessionToolFence::Full,
             scheduled_compaction: false,
-            max_model_rounds: crate::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
+            max_model_rounds: crate::hosted::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
             topology_extensions: &plak,
             telemetry: None,
             spawned_child: false,

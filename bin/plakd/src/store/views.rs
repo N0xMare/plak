@@ -5,18 +5,18 @@
 //! run read, so a concurrent applier's transaction changes nothing. This is
 //! the only module that writes the projector view tables.
 
-use plakous_hosted::session_store::RecordStoreError;
+use crate::hosted::session_store::RecordStoreError;
 
 use std::collections::BTreeMap;
 
-use plakous::sessions::SessionLocator;
-use plakous::sessions::feed::FeedSeq;
-use plakous_hosted::sessions::projector::{
+use crate::hosted::sessions::projector::{
     AnchoredIntent, HostPauseCause, Lane, OperatorNotice, ProductIntents, ProjectionCommit,
     RootContinuation, RootInterrupt, RowKey, SessionViewState, SessionViews, Submission,
     ViewWrites, WorkflowRequest,
 };
-use plakous_hosted::sessions::{TranscriptRow, encode_workflow_kind};
+use crate::hosted::sessions::{TranscriptRow, encode_workflow_kind};
+use plakous::sessions::SessionLocator;
+use plakous::sessions::feed::FeedSeq;
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
 
 use super::{ProductStore, from_i64, to_i64};
@@ -79,7 +79,7 @@ impl ProductStore {
                 .map_err(unavailable)?;
             Ok(
                 if operation.as_deref().is_some_and(|operation| {
-                    operation.starts_with(plakous_hosted::sessions::CARRY_FORWARD_OPERATION_PREFIX)
+                    operation.starts_with(crate::hosted::sessions::CARRY_FORWARD_OPERATION_PREFIX)
                 }) {
                     None
                 } else {
@@ -132,7 +132,7 @@ impl ProductStore {
                     )
                     .map_err(unavailable)?;
                 if operation.as_deref().is_some_and(|operation| {
-                    operation.starts_with(plakous_hosted::sessions::CARRY_FORWARD_OPERATION_PREFIX)
+                    operation.starts_with(crate::hosted::sessions::CARRY_FORWARD_OPERATION_PREFIX)
                 }) {
                     break;
                 }
@@ -229,7 +229,7 @@ impl ProductStore {
     /// Writes a live request under the authoring session's revision CAS.
     pub fn submit_workflow_request(
         &mut self,
-        session: &mut plakous_hosted::sessions::SessionRecord,
+        session: &mut crate::hosted::sessions::SessionRecord,
         request: &WorkflowRequest,
     ) -> Result<(), RecordStoreError> {
         plakous::sessions::SessionOperationId::new(&request.operation_id).map_err(|error| {
@@ -271,7 +271,7 @@ impl ProductStore {
         )?;
         let next = workflow_intent_cas(&tx, session)?;
         let mut added = None;
-        if request.kind == plakous_hosted::sessions::SessionWorkflowKind::New {
+        if request.kind == crate::hosted::sessions::SessionWorkflowKind::New {
             let target = session.new_session_from_request(request)?;
             let exists: bool = tx
                 .query_row(
@@ -309,7 +309,7 @@ impl ProductStore {
     /// Removes a definitively unadmitted live request under the session CAS.
     pub fn discard_unadmitted_workflow(
         &mut self,
-        session: &mut plakous_hosted::sessions::SessionRecord,
+        session: &mut crate::hosted::sessions::SessionRecord,
         operation_id: &str,
     ) -> Result<(), RecordStoreError> {
         self.durability(true)?;
@@ -323,7 +323,7 @@ impl ProductStore {
         let Some(request) = intents.workflow_request(operation_id) else {
             return Ok(());
         };
-        if !plakous_hosted::sessions::projector::pending_workflow_operation_ids(&views, &intents)
+        if !crate::hosted::sessions::projector::pending_workflow_operation_ids(&views, &intents)
             .iter()
             .any(|id| id == operation_id)
         {
@@ -357,7 +357,7 @@ impl ProductStore {
     /// Withdraws unadmitted requests and their notices in one FULL commit.
     pub fn withdraw_unadmitted_workflows(
         &mut self,
-        session: &mut plakous_hosted::sessions::SessionRecord,
+        session: &mut crate::hosted::sessions::SessionRecord,
     ) -> Result<Vec<TranscriptRow>, RecordStoreError> {
         self.durability(true)?;
         let tx = self
@@ -368,7 +368,7 @@ impl ProductStore {
             .ok_or_else(|| "workflow withdrawal requires projected views".to_owned())?;
         let intents = intents_of(&tx, &mut self.verified_submissions, &session.id)?;
         let withdrawals =
-            plakous_hosted::sessions::projector::workflow_withdrawals(&views, &intents);
+            crate::hosted::sessions::projector::workflow_withdrawals(&views, &intents);
         if withdrawals.is_empty() {
             return Ok(Vec::new());
         }
@@ -377,7 +377,7 @@ impl ProductStore {
         let mut removed = Vec::new();
         for (id, notice) in withdrawals {
             if let Some(request) = intents.workflow_request(&id)
-                && request.kind == plakous_hosted::sessions::SessionWorkflowKind::New
+                && request.kind == crate::hosted::sessions::SessionWorkflowKind::New
             {
                 let target_id = request.successor_product_id();
                 let target =
@@ -537,7 +537,7 @@ impl ProductStore {
     pub fn load_queue_commands(
         &mut self,
         session_id: &str,
-    ) -> Result<plakous_hosted::sessions::QueueCommands, String> {
+    ) -> Result<crate::hosted::sessions::QueueCommands, String> {
         let transaction = self
             .connection
             .unchecked_transaction()
@@ -571,7 +571,7 @@ impl ProductStore {
         let mut joined = views.clone();
         let intents = intents_of(&tx, &mut self.verified_submissions, session_id)?;
         for request in &intents.workflow_requests {
-            if request.kind != plakous_hosted::sessions::SessionWorkflowKind::New
+            if request.kind != crate::hosted::sessions::SessionWorkflowKind::New
                 || intents.workflow_consumed(&request.operation_id, views.retained_from)
                 || views
                     .workflows
@@ -583,13 +583,11 @@ impl ProductStore {
             let target_id = request.successor_product_id();
             if let Some(target_views) = views_of(&tx, &target_id)? {
                 let target = super::load_record(&tx, &mut self.verified_submissions, &target_id)?;
-                if let Some(completion) =
-                    plakous_hosted::sessions::projector::new_session_completion(
-                        request,
-                        &target,
-                        &target_views.state,
-                    )
-                {
+                if let Some(completion) = crate::hosted::sessions::projector::new_session_completion(
+                    request,
+                    &target,
+                    &target_views.state,
+                ) {
                     joined
                         .workflows
                         .insert(request.operation_id.clone(), completion);
@@ -614,7 +612,7 @@ impl ProductStore {
             ) {
                 let intents = intents_of(&tx, &mut self.verified_submissions, source_id)?;
                 if let Some(completion) = intents.workflow_request(operation).and_then(|request| {
-                    plakous_hosted::sessions::projector::new_session_completion(
+                    crate::hosted::sessions::projector::new_session_completion(
                         request, &target, views,
                     )
                 }) {
@@ -1002,7 +1000,7 @@ pub(super) fn queue_commands_of(
     connection: &Connection,
     verified: &mut VerifiedSubmissions,
     session_id: &str,
-) -> Result<plakous_hosted::sessions::QueueCommands, String> {
+) -> Result<crate::hosted::sessions::QueueCommands, String> {
     let intents = ProductIntents {
         submission_anchors: intent_anchors(connection, session_id, "submissions", "command_id")?,
         submissions: load_submissions_where(connection, verified, "session_id=?1", session_id)?
@@ -1024,7 +1022,7 @@ pub(super) fn queue_commands_of(
         views.state = serde_json::from_str(&state)
             .map_err(|_| "product session views are invalid".to_owned())?;
     }
-    Ok(plakous_hosted::sessions::QueueCommands::from_join(
+    Ok(crate::hosted::sessions::QueueCommands::from_join(
         &intents,
         Some(&views),
     ))
@@ -1088,7 +1086,7 @@ fn inherited_submissions_of(
     let mut seen = std::collections::BTreeSet::from([id.to_owned()]);
     let mut submissions = Vec::new();
     while !operation.as_deref().is_some_and(|operation| {
-        operation.starts_with(plakous_hosted::sessions::CARRY_FORWARD_OPERATION_PREFIX)
+        operation.starts_with(crate::hosted::sessions::CARRY_FORWARD_OPERATION_PREFIX)
     }) {
         let Some(source_id) = source else { break };
         if !seen.insert(source_id.clone()) {
@@ -1187,7 +1185,7 @@ pub(super) fn views_of(
 /// before that commit follow it as notices, under their own identities.
 pub(super) fn write_notices(
     connection: &Connection,
-    session: &plakous_hosted::sessions::SessionRecord,
+    session: &crate::hosted::sessions::SessionRecord,
     first_commit: bool,
 ) -> Result<Option<&'static str>, RecordStoreError> {
     if first_commit && session.carried_forward_from().is_some() {
@@ -1260,18 +1258,18 @@ pub(super) fn transcript_of(
     session_id: &str,
 ) -> Result<
     (
-        plakous_hosted::sessions::ProductTranscript,
+        crate::hosted::sessions::ProductTranscript,
         Option<SessionViews>,
-        plakous_hosted::sessions::QueueCommands,
+        crate::hosted::sessions::QueueCommands,
     ),
     String,
 > {
     let intents = intents_of(connection, verified, session_id)?;
     let views = views_of(connection, session_id)?;
     let queue_commands =
-        plakous_hosted::sessions::QueueCommands::from_join(&intents, views.as_ref());
+        crate::hosted::sessions::QueueCommands::from_join(&intents, views.as_ref());
     Ok((
-        plakous_hosted::sessions::ProductTranscript::projected(
+        crate::hosted::sessions::ProductTranscript::projected(
             views.as_ref().unwrap_or(&SessionViews::empty()),
             &intents,
         ),
@@ -1300,7 +1298,7 @@ pub(super) fn write_import_intents<'a>(
 
 fn workflow_intent_cas(
     tx: &Connection,
-    session: &plakous_hosted::sessions::SessionRecord,
+    session: &crate::hosted::sessions::SessionRecord,
 ) -> Result<u64, RecordStoreError> {
     let next = session
         .store_revision

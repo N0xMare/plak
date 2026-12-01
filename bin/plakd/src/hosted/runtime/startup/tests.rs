@@ -1,10 +1,10 @@
 #![allow(clippy::unwrap_used, reason = "unit tests")]
 
-use crate::runtime::test_kit::TestExtension;
+use crate::hosted::runtime::test_kit::TestExtension;
 use plakous_host_protocol::status::AttachFailure;
-type HostConfig = crate::runtime::HostConfig<TestExtension>;
-type HostEvent = crate::surface_protocol::HostEvent<TestExtension>;
-type UserAction = crate::surface_protocol::UserAction<TestExtension>;
+type HostConfig = crate::hosted::runtime::HostConfig<TestExtension>;
+type HostEvent = crate::hosted::surface_protocol::HostEvent<TestExtension>;
+type UserAction = crate::hosted::surface_protocol::UserAction<TestExtension>;
 
 fn edit_shared_factory(
     config: &mut HostConfig,
@@ -28,7 +28,9 @@ fn shared_runtime() -> tokio::runtime::Runtime {
 
 #[test]
 fn a_shared_root_releases_its_source_on_the_same_runtime() {
-    use crate::runtime::source_release::{Settlement, SourceRelease, release_source_attachment};
+    use crate::hosted::runtime::source_release::{
+        Settlement, SourceRelease, release_source_attachment,
+    };
     let runtime = shared_runtime();
     let expected_runtime = runtime.handle().id();
     let workers = SharedSessionWorkers::new(runtime.handle().clone());
@@ -90,8 +92,8 @@ fn a_shared_root_releases_its_source_on_the_same_runtime() {
 
 #[test]
 fn shared_worker_panics_keep_the_startup_diagnostic_and_publish_late_failure() {
-    use crate::runtime::recover_tests::wait_for;
-    use crate::runtime::test_support::send_attached_action;
+    use crate::hosted::runtime::recover_tests::wait_for;
+    use crate::hosted::runtime::test_support::send_attached_action;
     let runtime = shared_runtime();
     let workers = SharedSessionWorkers::new(runtime.handle().clone());
 
@@ -137,8 +139,8 @@ fn shared_worker_panics_keep_the_startup_diagnostic_and_publish_late_failure() {
 
 #[test]
 fn a_synchronously_parked_root_does_not_delay_a_peer_interrupt() {
-    use crate::runtime::recover_tests::{script, scripted_host_with, wait_for};
-    use crate::runtime::test_support::send_attached_action;
+    use crate::hosted::runtime::recover_tests::{script, scripted_host_with, wait_for};
+    use crate::hosted::runtime::test_support::send_attached_action;
     use plakous_offline_crash_harness::gate::GateHandle;
     let runtime = shared_runtime();
     let workers = SharedSessionWorkers::new(runtime.handle().clone());
@@ -273,7 +275,7 @@ fn replay_fallback_authors_one_persistable_notice_only_when_needed() {
 }
 
 use super::*;
-use crate::runtime::*;
+use crate::hosted::runtime::*;
 
 #[test]
 fn an_archived_record_never_opens_or_creates_a_runtime() {
@@ -291,14 +293,16 @@ fn an_archived_record_never_opens_or_creates_a_runtime() {
     assert!(!config.product_home.join("runtime.sqlite3").exists());
 }
 
-use crate::runtime::clear::*;
+use crate::hosted::runtime::clear::*;
 
-use crate::runtime::shell::*;
+use crate::hosted::runtime::shell::*;
 
-use crate::binding::{OpenRouterRoutingSelection, ProtocolSelection, TargetSelection, WireBinding};
-use crate::session_log::{self};
-use crate::session_store::SessionRecordStore;
-use crate::sessions::SessionRecord;
+use crate::hosted::binding::{
+    OpenRouterRoutingSelection, ProtocolSelection, TargetSelection, WireBinding,
+};
+use crate::hosted::session_log::{self};
+use crate::hosted::session_store::SessionRecordStore;
+use crate::hosted::sessions::SessionRecord;
 use plakous::agent::ReasoningEffort;
 use plakous::application::ApplicationExecutor;
 use plakous::subscriptions::NativeProvider;
@@ -306,12 +310,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-fn root_template(tools: &[&str]) -> crate::binding::RootTemplateFact {
-    crate::binding::RootTemplateFact {
+fn root_template(tools: &[&str]) -> crate::hosted::binding::RootTemplateFact {
+    crate::hosted::binding::RootTemplateFact {
         name: "root-agent".to_owned(),
         account: "codex".to_owned(),
         model: "offline-loopback-v1".to_owned(),
-        tools: crate::tool_plan::TemplateToolSelection::parse(tools).unwrap(),
+        tools: crate::hosted::tool_plan::TemplateToolSelection::parse(tools).unwrap(),
         tool_sections: std::collections::BTreeMap::from([(
             "tools.fetch_url".to_owned(),
             format!("[tools.fetch_url]\nmax_bytes = {}\n", tools.len()),
@@ -364,7 +368,10 @@ fn creation_freezes_listed_mcp_tools_and_records_the_omission_notice() {
     let stored = config.session.frozen_tools.as_ref().unwrap();
     assert_eq!(
         stored.mcp_placements(),
-        std::collections::BTreeMap::from([("fake", crate::frozen_tools::McpPlacement::Host)])
+        std::collections::BTreeMap::from([(
+            "fake",
+            crate::hosted::frozen_tools::McpPlacement::Host
+        )])
     );
     let encoded: serde_json::Value = serde_json::from_str(&stored.encode().unwrap()).unwrap();
     let records = encoded["mcp_tools"].as_array().unwrap();
@@ -376,7 +383,7 @@ fn creation_freezes_listed_mcp_tools_and_records_the_omission_notice() {
     // A record without a placement, with an unknown one, or a server frozen
     // under two placements does not decode.
     let decode = |value: &serde_json::Value| {
-        crate::frozen_tools::FrozenRootTools::decode(&value.to_string()).is_ok()
+        crate::hosted::frozen_tools::FrozenRootTools::decode(&value.to_string()).is_ok()
     };
     assert!(decode(&encoded));
     let mut missing = encoded.clone();
@@ -398,7 +405,7 @@ fn creation_freezes_listed_mcp_tools_and_records_the_omission_notice() {
 /// its carry's create operation: only the carry's settlement creates it.
 #[test]
 fn an_interrupted_carry_record_is_never_created_empty() {
-    use crate::sessions::CarryIntent;
+    use crate::hosted::sessions::CarryIntent;
     let root = tempfile::tempdir().unwrap();
     let executor = ApplicationExecutor::new().unwrap();
     let (mut config, _) = test_support::fresh_injected_attached_host(root.path());
@@ -495,7 +502,7 @@ fn root_tools_are_frozen_at_creation_and_an_edit_changes_new_sessions_only() {
     let frozen = root_tool_selection(&reopened);
     assert_eq!(
         frozen.selection,
-        crate::tool_plan::TemplateToolSelection::parse(["web_search"]).unwrap()
+        crate::hosted::tool_plan::TemplateToolSelection::parse(["web_search"]).unwrap()
     );
     assert_eq!(
         frozen.tool_sections["tools.fetch_url"],
@@ -511,7 +518,7 @@ fn root_tools_are_frozen_at_creation_and_an_edit_changes_new_sessions_only() {
     freeze_root_tools(&mut config).unwrap();
     assert_eq!(
         root_tool_selection(&config.session).selection,
-        crate::tool_plan::TemplateToolSelection::parse(["fetch_url", "image_gen"]).unwrap()
+        crate::hosted::tool_plan::TemplateToolSelection::parse(["fetch_url", "image_gen"]).unwrap()
     );
 
     let mut off_tuple = SessionRecord::new(config.session.workspace_root.clone());
@@ -521,7 +528,7 @@ fn root_tools_are_frozen_at_creation_and_an_edit_changes_new_sessions_only() {
     freeze_root_tools(&mut config).unwrap();
     assert_eq!(
         config.session.frozen_tools,
-        Some(crate::frozen_tools::FrozenRootTools::new(None)),
+        Some(crate::hosted::frozen_tools::FrozenRootTools::new(None)),
         "a session created off the template's tuple has no tools for life"
     );
 }
@@ -632,7 +639,7 @@ fn named_runtime_credential_failures_keep_full_reference_and_exact_remedy() {
 #[test]
 fn native_freshness_keeps_the_recorded_slot_and_refuses_vertical_disagreement() {
     for reference in ["claude/work", "codex/work", "grok/work"] {
-        let selected: crate::account::AccountRef = reference.parse().unwrap();
+        let selected: crate::hosted::account::AccountRef = reference.parse().unwrap();
         let provider = selected.vertical().capability().native_provider().unwrap();
         let mut record = SessionRecord::new(std::env::temp_dir());
         record.account = Some(reference.to_owned());
@@ -642,8 +649,8 @@ fn native_freshness_keeps_the_recorded_slot_and_refuses_vertical_disagreement() 
         assert!(matches!(
             std::error::Error::source(&failure)
                 .unwrap()
-                .downcast_ref::<crate::capabilities::AccountAdmissionError>(),
-            Some(crate::capabilities::AccountAdmissionError::AccountTargetMismatch { .. })
+                .downcast_ref::<crate::hosted::capabilities::AccountAdmissionError>(),
+            Some(crate::hosted::capabilities::AccountAdmissionError::AccountTargetMismatch { .. })
         ));
     }
 }
@@ -798,7 +805,7 @@ fn exact_openrouter_resume_binds_selected_and_resolved_wire() {
     let mut current = SessionRecord::new("/work/openrouter".into());
     current.account = Some("openrouter".into());
     current.model = Some("vendor/model".into());
-    current.composition = crate::binding::CompositionSelection::Direct;
+    current.composition = crate::hosted::binding::CompositionSelection::Direct;
     current.target_selection = TargetSelection::OpenRouter {
         wire: WireBinding::resolve(ProtocolSelection::Auto),
         routing: OpenRouterRoutingSelection::GatewayManaged,
@@ -855,8 +862,10 @@ fn product_javascript_attach_failure_names_the_sidecar_repair() {
 fn failed_startup_is_joined_before_error_returns() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    let (action_tx, _action_rx) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (event_tx, event_rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (action_tx, _action_rx) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (event_tx, event_rx) =
+        crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     drop(event_tx);
     let (startup_tx, startup_rx) = std::sync::mpsc::channel();
     let joined = Arc::new(AtomicBool::new(false));
@@ -879,8 +888,10 @@ fn failed_startup_is_joined_before_error_returns() {
 
 #[test]
 fn failed_startup_preserves_recovery_required_class_after_join() {
-    let (action_tx, _action_rx) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (event_tx, event_rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (action_tx, _action_rx) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (event_tx, event_rx) =
+        crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     drop(event_tx);
     let (startup_tx, startup_rx) = std::sync::mpsc::channel();
     let handle = HostWorkerHandle::spawn(move || {
@@ -902,7 +913,7 @@ fn deferred_startup_never_claims_attachment_before_failed_open_falls_back() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("p");
     let session_home = SessionHome::new(home.join("sessions"));
-    let store = Arc::new(crate::session_store::MemoryStore::new());
+    let store = Arc::new(crate::hosted::session_store::MemoryStore::new());
     let mut session = SessionRecord::new(root.path().to_path_buf());
     session.account = Some("codex".into());
     session.model = Some("gpt-existing".into());
@@ -915,7 +926,7 @@ fn deferred_startup_never_claims_attachment_before_failed_open_falls_back() {
         auto_continue: true,
         resume_after_loss: ResumeAfterLoss::Hold,
         topology_admission: None,
-        state_roots: crate::agent::ProductStateRoots::with_doubles(
+        state_roots: crate::hosted::agent::ProductStateRoots::with_doubles(
             home.clone(),
             home.join("state"),
         ),
@@ -928,7 +939,7 @@ fn deferred_startup_never_claims_attachment_before_failed_open_falls_back() {
         effort: Some(ReasoningEffort::High),
         effort_explicit: true,
         compaction_enabled: true,
-        max_model_rounds: crate::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
+        max_model_rounds: crate::hosted::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
         topology_enabled: true,
         root_template: None,
         attached_one_shot: false,
@@ -1060,7 +1071,7 @@ impl ReopenFixture {
         changed: bool,
     ) -> (
         plakous::sessions::AgentSessionsError,
-        crate::agent::CodingSessionOpenFailure,
+        crate::hosted::agent::CodingSessionOpenFailure,
     ) {
         let opened = self
             .executor
@@ -1075,7 +1086,7 @@ impl ReopenFixture {
         };
         let reopened = self
             .executor
-            .block_on(crate::agent::build_or_open_bound_session(
+            .block_on(crate::hosted::agent::build_or_open_bound_session(
                 Arc::clone(sessions),
                 Some(locator),
                 None,
@@ -1160,7 +1171,7 @@ fn an_account_switch_is_the_attach_failure_while_its_binding_change_stays_named(
     let message = direct.to_string();
     let reopened = fixture
         .executor
-        .block_on(crate::agent::build_or_open_bound_session(
+        .block_on(crate::hosted::agent::build_or_open_bound_session(
             Arc::clone(&sessions),
             Some(locator),
             None,
@@ -1230,9 +1241,13 @@ fn api_target_runtime_builds_run_inside_the_host_executor() {
     );
     let executor = ApplicationExecutor::new().unwrap();
     let mut platform = config.session.clone();
-    platform.account = Some(crate::binding::PlatformProvider::Anthropic.account().into());
+    platform.account = Some(
+        crate::hosted::binding::PlatformProvider::Anthropic
+            .account()
+            .into(),
+    );
     platform.target_selection = TargetSelection::Platform {
-        provider: crate::binding::PlatformProvider::Anthropic,
+        provider: crate::hosted::binding::PlatformProvider::Anthropic,
     };
     platform.effort = Some("medium".into());
     for (target, session, expected) in [
@@ -1246,7 +1261,7 @@ fn api_target_runtime_builds_run_inside_the_host_executor() {
         ),
         (
             HostTargetAuthority::Platform {
-                provider: crate::binding::PlatformProvider::Anthropic,
+                provider: crate::hosted::binding::PlatformProvider::Anthropic,
                 subscriptions: subscriptions.clone(),
             },
             platform.clone(),
@@ -1288,8 +1303,9 @@ fn only_a_held_lease_refusal_names_its_holder() {
         .parse()
         .unwrap();
     let refused = |lease_held| {
-        let mut failure =
-            crate::agent::CodingSessionOpenFailure::from(CliFailure::new("the binding changed"));
+        let mut failure = crate::hosted::agent::CodingSessionOpenFailure::from(CliFailure::new(
+            "the binding changed",
+        ));
         failure.lease_held = lease_held;
         Err::<AttachedCodingSession, _>(failure)
     };

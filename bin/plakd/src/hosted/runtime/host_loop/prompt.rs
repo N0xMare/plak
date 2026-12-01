@@ -11,9 +11,9 @@ use super::{
     scheduled_compaction_disabled_note, send_session_info, sessions, topology_state,
 };
 use super::{HostBoundary, HostWorkflow, observe_boundary};
-use crate::runtime::admission::{QueuePersistAction, log_queue_persist_failed};
-use crate::sessions::{NoticeScope, TranscriptRow};
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::runtime::admission::{QueuePersistAction, log_queue_persist_failed};
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
+use crate::hosted::surface_protocol::ContentEvent;
 use plakous_host_protocol::status::HostPhase;
 
 pub(super) mod preparation;
@@ -68,12 +68,12 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
                 &self.role.config,
                 &admission,
             );
-            if let crate::session_store::StorageAdmission::Refused(_) = admission {
+            if let crate::hosted::session_store::StorageAdmission::Refused(_) = admission {
                 let reason = "new turns refused: operator storage is below the admission floor; input remains queued; inspect storage health";
                 if let Some(state) = one_shot {
                     state.result = Some(Err(CliFailure::from(
-                        crate::session_store::RecordStoreError::refused(
-                            crate::error::StoreRefusal::LowSpace,
+                        crate::hosted::session_store::RecordStoreError::refused(
+                            crate::hosted::error::StoreRefusal::LowSpace,
                             reason,
                         ),
                     )));
@@ -287,8 +287,10 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
                 .is_some_and(|submission| {
                     submission
                         .command_id
-                        .starts_with(crate::driver::transient::ROOT_COMMAND_PREFIX)
-                        || crate::runtime::root_loss::is_root_loss_command(&submission.command_id)
+                        .starts_with(crate::hosted::driver::transient::ROOT_COMMAND_PREFIX)
+                        || crate::hosted::runtime::root_loss::is_root_loss_command(
+                            &submission.command_id,
+                        )
                 })
         });
         if !host_authored {
@@ -671,7 +673,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
             {
                 if let Some(state) = one_shot.as_deref_mut() {
                     state.result = Some(Err(CliFailure::classified(
-                        crate::error::CliFailureKind::Agent,
+                        crate::hosted::error::CliFailureKind::Agent,
                         scheduled_compaction_disabled_note(pending_context.disposition()),
                     )));
                 }
@@ -724,7 +726,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
         &mut self,
         input: PromptInput,
         mail: PromptMail,
-        pending_context: crate::context::ContextProjection,
+        pending_context: crate::hosted::context::ContextProjection,
         enrolled_source_bytes: u64,
         mut one_shot: Option<&mut super::super::oneshot::OneShotState>,
     ) -> CliResult<HostStep> {
@@ -734,7 +736,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
             pending_context,
             enrolled_source_bytes,
         };
-        crate::node::drive_turns(self, &mut one_shot, turn).await
+        crate::hosted::node::drive_turns(self, &mut one_shot, turn).await
     }
 
     async fn finish_prompt(
@@ -857,7 +859,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
                         ))
                 {
                     Err(CliFailure::classified(
-                        crate::error::CliFailureKind::Agent,
+                        crate::hosted::error::CliFailureKind::Agent,
                         "turn terminalized but its product projection could not be committed; the session recovers the next time it is used",
                     ))
                 } else {
@@ -963,7 +965,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
         selected_mail: &mut Option<sessions::ResultMailBatch>,
         user_text: &str,
         images: &[plakous_host_protocol::DraftImage],
-        pending_context: &mut crate::context::ContextProjection,
+        pending_context: &mut crate::hosted::context::ContextProjection,
     ) -> bool {
         if selected_mail.is_none() {
             return false;
@@ -993,7 +995,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
     ) -> CliResult<HostStep> {
         if let Some(state) = one_shot {
             state.result = Some(Err(CliFailure::classified(
-                crate::error::CliFailureKind::Agent,
+                crate::hosted::error::CliFailureKind::Agent,
                 note,
             )
             .with_remedy(plakous_host_protocol::notice_remedy::NoticeRemedy::StartFresh {})));
@@ -1065,7 +1067,7 @@ const fn mail_after_scheduled_send(
 pub(super) struct RootTurn {
     input: PromptInput,
     mail: PromptMail,
-    pending_context: crate::context::ContextProjection,
+    pending_context: crate::hosted::context::ContextProjection,
     enrolled_source_bytes: u64,
 }
 
@@ -1079,7 +1081,7 @@ pub(super) struct RootTerminal {
 /// The root's turns: one per admitted prompt. What follows a root terminal
 /// (a queued item, a transient resume, a child wake) is the idle step's.
 impl<'o, P: plakous_host_protocol::ProtocolExtension>
-    crate::node::TurnRole<Option<&'o mut super::super::oneshot::OneShotState>>
+    crate::hosted::node::TurnRole<Option<&'o mut super::super::oneshot::OneShotState>>
     for RootActor<'_, P>
 {
     type Turn = RootTurn;
@@ -1197,8 +1199,8 @@ impl<'o, P: plakous_host_protocol::ProtocolExtension>
         &mut self,
         one_shot: &mut Option<&'o mut super::super::oneshot::OneShotState>,
         terminal: CliResult<RootTerminal>,
-    ) -> crate::node::AfterTerminal<RootTurn, CliResult<HostStep>> {
-        crate::node::AfterTerminal::Settled(
+    ) -> crate::hosted::node::AfterTerminal<RootTurn, CliResult<HostStep>> {
+        crate::hosted::node::AfterTerminal::Settled(
             self.settle_terminal(one_shot.as_deref_mut(), terminal)
                 .await,
         )

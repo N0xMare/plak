@@ -8,7 +8,7 @@ pub(crate) fn install_pending_gate() -> Result<(), String> {
         if hook_environment("PLAK_TEST_MODEL").as_deref() != Some(std::ffi::OsStr::new(SELECTOR)) {
             return Err("recovery fixture requires the offline test model".into());
         }
-        plakous_hosted::host_service::test_open_observations::install(
+        crate::hosted::host_service::test_open_observations::install(
             session
                 .into_string()
                 .map_err(|_| "invalid recovery fixture session")?,
@@ -43,7 +43,7 @@ pub(crate) fn install_pending_gate() -> Result<(), String> {
     {
         return Err("draft gate needs distinct new absolute barrier files".into());
     }
-    plakous_hosted::host_service::test_draft_gate::install(
+    crate::hosted::host_service::test_draft_gate::install(
         id,
         Arc::new(move |reserved_id| {
             use std::io::Write;

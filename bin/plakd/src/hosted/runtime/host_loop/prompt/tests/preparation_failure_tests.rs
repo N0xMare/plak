@@ -1,6 +1,6 @@
 use super::*;
-use crate::runtime::fault_store::{FaultStore, StoreCall, StoreFaults};
-use crate::surface_protocol::UserAction;
+use crate::hosted::runtime::fault_store::{FaultStore, StoreCall, StoreFaults};
+use crate::hosted::surface_protocol::UserAction;
 use plakous_host_protocol::status::{HostPhase, HostStatusDetail};
 
 struct PauseWriteFailure;
@@ -19,11 +19,16 @@ impl StoreFaults for PauseWriteFailure {
 fn stopped_preparation_publishes_stop_status_even_when_the_pause_write_fails() {
     let root = tempfile::tempdir().unwrap();
     let (config, _) = fresh_injected_attached_host(root.path());
-    let (actions, receiver) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (wire, events) = crate::surface_protocol::host_event_channel::<TestExtension>();
-    let mut host =
-        RootActor::open_blocking(config, &receiver, crate::runtime::Sender::over(wire), None)
-            .unwrap();
+    let (actions, receiver) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (wire, events) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
+    let mut host = RootActor::open_blocking(
+        config,
+        &receiver,
+        crate::hosted::runtime::Sender::over(wire),
+        None,
+    )
+    .unwrap();
     let item = host
         .role
         .config

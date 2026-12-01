@@ -1126,7 +1126,7 @@ impl TopologyTool {
         snapshot: &MailDeliverySnapshot,
         look: TurnEndedLook,
     ) -> Result<Option<TurnEndedMail>, ToolRuntimeError> {
-        use crate::protocol::NodeStatus;
+        use crate::orchestration::protocol::NodeStatus;
         let agent_id = snapshot.agent_id.as_str();
         let state = tree.attempt(agent_id).map(|attempt| {
             (

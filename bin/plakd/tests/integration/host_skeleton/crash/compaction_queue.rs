@@ -8,9 +8,9 @@
 
 use super::*;
 use plakd::store::session_records::SessionRecordStore as _;
+use plakd::store::sessions::QueueItem as StoredQueueItem;
 use plakous_host_protocol::SessionObservation;
 use plakous_host_protocol::wire::{ClientDraftId, RequestRefusal};
-use plakous_hosted::sessions::QueueItem as StoredQueueItem;
 
 const SEED: &str = "seed for compaction owner loss";
 const TRIGGER: &str = "input waiting for the paid fold";
@@ -461,10 +461,10 @@ fn paid_workflows(
     fixture: &Fixture,
     store: &plakd::store::session_records::SqliteSessionStore,
     session: &str,
-    requests: &[plakous_hosted::sessions::projector::WorkflowRequest],
-    record: &plakous_hosted::sessions::SessionRecord,
+    requests: &[plakd::store::sessions::projector::WorkflowRequest],
+    record: &plakd::store::sessions::SessionRecord,
 ) {
-    use plakous_hosted::sessions::projector::WorkflowSettlement;
+    use plakd::store::sessions::projector::WorkflowSettlement;
     let views = store.load_views(session).unwrap().unwrap();
     let settled: Vec<_> = requests
         .iter()

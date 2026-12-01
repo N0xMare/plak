@@ -204,13 +204,13 @@ impl LiveChildTable {
                             tree.release_turn_owner(&agent);
                             if released
                                 && tree.node(&agent).is_ok_and(|node| {
-                                    node.status == crate::protocol::NodeStatus::Closed
+                                    node.status == crate::orchestration::protocol::NodeStatus::Closed
                                 })
                             {
                                 tree.try_emit_tree_node_detached(
                                     writer.observer(),
                                     &agent,
-                                    crate::tree::NodeDetach::Closed,
+                                    crate::orchestration::tree::NodeDetach::Closed,
                                 );
                             }
                         })

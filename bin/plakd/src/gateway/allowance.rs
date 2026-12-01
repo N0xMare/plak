@@ -1,11 +1,11 @@
 //! Allowance reads return the held account's usage observation. API-key kinds
 //! other than OpenRouter have no provider allowance endpoint.
 
+use crate::hosted::subscription_usage::{VerticalObservation, project_limits};
 use plakous::gateway::protocol::admin::AdminResponse;
 use plakous::gateway::protocol::{BoundedText, GatewayAccount};
 use plakous::model::{SubscriptionUsageRead, SubscriptionUsageUnavailable, Timestamp};
 use plakous_host_protocol::views::presentation::SessionLedgerView;
-use plakous_hosted::subscription_usage::{VerticalObservation, project_limits};
 
 use crate::home::paths::PlakPaths;
 
@@ -107,9 +107,9 @@ mod openrouter {
     pub(super) async fn read(home: &PlakPaths, account: &GatewayAccount) -> AdminResponse {
         let Some(parsed) = account
             .as_str()
-            .parse::<plakous_hosted::account::AccountRef>()
+            .parse::<crate::hosted::account::AccountRef>()
             .ok()
-            .filter(|parsed| parsed.vertical() == plakous_hosted::account::Vertical::OpenRouter)
+            .filter(|parsed| parsed.vertical() == crate::hosted::account::Vertical::OpenRouter)
         else {
             return not_observed(account);
         };

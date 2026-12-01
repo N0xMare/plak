@@ -396,10 +396,10 @@ impl PlakPaths {
     ///
     /// An inherent method rather than `impl From<&PlakPaths> for SessionHome`,
     /// because the orphan rule forbids that once `SessionHome` lives in
-    /// `plakous-hosted`: the self type would be foreign and in first position.
+    /// the hosted module: the self type would be foreign and in first position.
     #[must_use]
-    pub fn session_home(&self) -> plakous_hosted::session_home::SessionHome {
-        plakous_hosted::session_home::SessionHome::new(self.sessions_dir())
+    pub fn session_home(&self) -> crate::hosted::session_home::SessionHome {
+        crate::hosted::session_home::SessionHome::new(self.sessions_dir())
     }
 
     /// Append-only agent-readable event log for one session.
@@ -608,7 +608,7 @@ fn discover_project_root(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SecretShelf {
     /// `secrets/api/<vertical>/`: named, file-only API accounts.
-    Api(plakous_hosted::account::Vertical),
+    Api(crate::hosted::account::Vertical),
     /// `secrets/named/` (`plakd secret set`).
     Named,
     /// `secrets/runner/` (`plakd runner secret set`).

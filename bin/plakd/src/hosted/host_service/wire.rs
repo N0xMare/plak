@@ -37,7 +37,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::{HostService, Outbound, Pending, TreeNodes, fanout::Publication};
-use crate::error::{CliFailure, CliResult};
+use crate::hosted::error::{CliFailure, CliResult};
 use lines::Next;
 mod drafts;
 mod paced;
@@ -103,7 +103,9 @@ fn write_encoded(stdout: &mut dyn Write, line: Result<Option<String>, WireError>
 /// The recorded root node of the session `config` opens, shared with its
 /// directory entry even when its tree has no rows or live hub.
 #[must_use]
-pub fn session_root<P: ProtocolExtension>(config: &crate::runtime::HostConfig<P>) -> NodeAddress {
+pub fn session_root<P: ProtocolExtension>(
+    config: &crate::hosted::runtime::HostConfig<P>,
+) -> NodeAddress {
     root_of(&config.session)
 }
 
@@ -111,14 +113,14 @@ pub fn session_root<P: ProtocolExtension>(config: &crate::runtime::HostConfig<P>
 /// when it cannot be read.
 #[must_use]
 pub fn session_root_of(
-    roots: &crate::agent::ProductStateRoots,
+    roots: &crate::hosted::agent::ProductStateRoots,
     session_id: &str,
 ) -> Option<NodeAddress> {
     let session = roots.session_records().load(session_id).ok()?;
     Some(root_of(&session))
 }
 
-fn root_of(session: &crate::sessions::SessionRecord) -> NodeAddress {
+fn root_of(session: &crate::hosted::sessions::SessionRecord) -> NodeAddress {
     NodeAddress {
         tree_id: session.node.tree_id.clone(),
         agent_id: session.node.agent_id.clone(),
@@ -471,7 +473,7 @@ impl SessionChange {
 /// surface, so they reach it redacted as a process row's are (spec 04
 /// §2.10). JSONL v1 projects them as they are.
 fn shown<P: ProtocolExtension>(observation: SessionObservation<P>) -> SessionObservation<P> {
-    use crate::jobs::display::{redacted_job_command, redacted_job_tail};
+    use crate::hosted::jobs::display::{redacted_job_command, redacted_job_tail};
     match observation {
         SessionObservation::JobStarted {
             job_id,

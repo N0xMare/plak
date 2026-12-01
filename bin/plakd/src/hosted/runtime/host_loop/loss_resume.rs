@@ -8,15 +8,15 @@ use super::{
     commit_session_update, dispatch_topology_navigator, durable_tree_id, emit_queue_snapshot,
     queue, record_emitted_tree_revision,
 };
-use crate::runtime::RootStanding;
-use crate::runtime::admission::{
+use crate::hosted::runtime::RootStanding;
+use crate::hosted::runtime::admission::{
     QueuePersistAction, report_queue_persist_failed as queue_persist_failed,
 };
-use crate::runtime::root_loss::{
+use crate::hosted::runtime::root_loss::{
     ROOT_HANDOFF_RESUME_TEXT, ROOT_LOSS_RESUME_TEXT, RootLossState, record_preparation_refusal,
     record_root_consent, root_loss_is_handoff, root_loss_state,
 };
-use crate::sessions::{NoticeScope, TranscriptRow};
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
 
 /// The live notice of a root a lost host left held.
 pub(super) const ROOT_LOSS_HELD_NOTE: &str =
@@ -61,8 +61,8 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
     /// load); with no run to carry it, the open sends it itself.
     pub(super) fn arm_root_loss_resume(&mut self) {
         let continues =
-            self.role.config.resume_after_loss == crate::runtime::ResumeAfterLoss::Continue;
-        let root_held = match crate::runtime::root_standing(
+            self.role.config.resume_after_loss == crate::hosted::runtime::ResumeAfterLoss::Continue;
+        let root_held = match crate::hosted::runtime::root_standing(
             self.role.config.store.as_ref(),
             &self.role.config.session.id,
         ) {
@@ -85,9 +85,9 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
         };
         let root = root_held.then_some(ROOT_LOSS_HELD_NOTE);
         let notice = if continues && !root_held {
-            crate::runtime::tree::HeldNotice::Silent
+            crate::hosted::runtime::tree::HeldNotice::Silent
         } else {
-            crate::runtime::tree::HeldNotice::Name { root }
+            crate::hosted::runtime::tree::HeldNotice::Name { root }
         };
         if self.finish_attach_scan(notice) || (continues && !root_held) {
             return;
@@ -95,11 +95,11 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
         let tree_id = durable_tree_id(&self.role.config.topology_rows(), &self.role.config.session);
         // Live only: it is shown again by the next open while the hold
         // stands, and never stored.
-        if let Some(note) = crate::runtime::tree::loss_attention_note(&tree_id, root) {
+        if let Some(note) = crate::hosted::runtime::tree::loss_attention_note(&tree_id, root) {
             let _ = self
                 .role
                 .events
-                .send(crate::surface_protocol::ContentEvent::Row(
+                .send(crate::hosted::surface_protocol::ContentEvent::Row(
                     TranscriptRow::warning(NoticeScope::Recovery, note).with_remedy(
                         plakous_host_protocol::notice_remedy::NoticeRemedy::ResumeAfterLoss {},
                     ),
@@ -115,10 +115,10 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
     /// The stop could not be recorded; the error notice is already shown.
     pub(super) fn stop_root_continuation(
         &mut self,
-        cause: crate::sessions::projector::RootInterruptCause,
+        cause: crate::hosted::sessions::projector::RootInterruptCause,
     ) -> Result<(), String> {
         self.role.root_loss_resume_due = false;
-        match crate::runtime::root_loss::stop_root_continuation(
+        match crate::hosted::runtime::root_loss::stop_root_continuation(
             self.role.config.store.as_ref(),
             &mut self.role.config.session,
             cause,
@@ -128,7 +128,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
                 let _ = self
                     .role
                     .events
-                    .send(crate::surface_protocol::ContentEvent::Row(
+                    .send(crate::hosted::surface_protocol::ContentEvent::Row(
                         TranscriptRow::info(NoticeScope::Recovery, ROOT_LOSS_STOPPED_NOTE),
                     ));
             }
@@ -233,12 +233,12 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
             .map_err(|_| CliFailure::new("the continuation was refused by the queue"))?;
         // The continuation is the root's next turn, so it carries the
         // children the lost host interrupted.
-        let command_text = crate::runtime::result_mail::with_root_loss_notice(
+        let command_text = crate::hosted::runtime::result_mail::with_root_loss_notice(
             &rows,
             &self.role.config.session,
             text,
         );
-        self.role.config.session = crate::runtime::result_mail::prepare_with_command(
+        self.role.config.session = crate::hosted::runtime::result_mail::prepare_with_command(
             &rows,
             self.role.config.store.as_ref(),
             &candidate,
@@ -246,7 +246,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
             &command_text,
             None,
             &command,
-            crate::driver::ledger::CommandKind::HostWake,
+            crate::hosted::driver::ledger::CommandKind::HostWake,
         )
         .await
         .map_err(CliFailure::from)?;
@@ -260,8 +260,8 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
         let rows = self.role.config.topology_rows();
         let tree_id = durable_tree_id(&rows, &self.role.config.session);
         // A paused queue alone is resumed without a tree note.
-        if crate::topology_runtime::lookup(&tree_id)
-            .is_some_and(|runtime| crate::agent::children::holds_after_loss(&runtime))
+        if crate::hosted::topology_runtime::lookup(&tree_id)
+            .is_some_and(|runtime| crate::hosted::agent::children::holds_after_loss(&runtime))
         {
             dispatch_topology_navigator(
                 &rows,

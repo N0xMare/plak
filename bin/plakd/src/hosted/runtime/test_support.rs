@@ -1,11 +1,11 @@
 //! Shared fixtures for the `runtime` unit tests.
-use crate::runtime::test_kit::BlockOn as _;
+use crate::hosted::runtime::test_kit::BlockOn as _;
 
-use crate::runtime::test_kit::TestExtension;
-type HostConfig = crate::runtime::HostConfig<TestExtension>;
-type HostEvent = crate::surface_protocol::HostEvent<TestExtension>;
-type Sender = crate::runtime::Sender<TestExtension>;
-type UserAction = crate::surface_protocol::UserAction<TestExtension>;
+use crate::hosted::runtime::test_kit::TestExtension;
+type HostConfig = crate::hosted::runtime::HostConfig<TestExtension>;
+type HostEvent = crate::hosted::surface_protocol::HostEvent<TestExtension>;
+type Sender = crate::hosted::runtime::Sender<TestExtension>;
+type UserAction = crate::hosted::surface_protocol::UserAction<TestExtension>;
 
 use plakous::agent::ReasoningEffort;
 use plakous::sessions::AgentSessions;
@@ -15,15 +15,17 @@ use plakous_offline_crash_harness::{
     BoundaryController, overflow_runtime_binding, runtime_binding,
 };
 
-use crate::CliFailure;
-use crate::agent::{AttachedCodingSession, ProductStateRoots};
-use crate::binding::CompositionSelection as ProductComposition;
-use crate::binding::{OpenRouterRoutingSelection, ProtocolSelection, TargetSelection, WireBinding};
-use crate::sessions::{self, SessionRecord};
+use crate::hosted::CliFailure;
+use crate::hosted::agent::{AttachedCodingSession, ProductStateRoots};
+use crate::hosted::binding::CompositionSelection as ProductComposition;
+use crate::hosted::binding::{
+    OpenRouterRoutingSelection, ProtocolSelection, TargetSelection, WireBinding,
+};
+use crate::hosted::sessions::{self, SessionRecord};
 
 use super::*;
-use crate::runtime::rebind::*;
-use crate::runtime::startup::*;
+use crate::hosted::runtime::rebind::*;
+use crate::hosted::runtime::startup::*;
 
 pub(super) struct TopologyApiCredentials;
 struct NoInferenceSource(plakous::openai::StaticOpenAiKeySource);
@@ -50,12 +52,12 @@ impl
         self.0.generation_grant(request)
     }
 }
-impl crate::platform::PlatformCredentials for TopologyApiCredentials {}
+impl crate::hosted::platform::PlatformCredentials for TopologyApiCredentials {}
 
-impl crate::platform::OpenAiCredentials for TopologyApiCredentials {
+impl crate::hosted::platform::OpenAiCredentials for TopologyApiCredentials {
     fn openai(
         &self,
-        _account: &crate::account::AccountRef,
+        _account: &crate::hosted::account::AccountRef,
     ) -> CliResult<Arc<plakous::openai::OpenAiKeySource>> {
         use plakous::openai::*;
         Ok(Arc::new(NoInferenceSource(static_openai_api_key_source(
@@ -65,10 +67,10 @@ impl crate::platform::OpenAiCredentials for TopologyApiCredentials {
         ))))
     }
 }
-impl crate::platform::AnthropicCredentials for TopologyApiCredentials {
+impl crate::hosted::platform::AnthropicCredentials for TopologyApiCredentials {
     fn anthropic(
         &self,
-        _account: &crate::account::AccountRef,
+        _account: &crate::hosted::account::AccountRef,
     ) -> CliResult<Arc<plakous::anthropic::AnthropicKeySource>> {
         Ok(Arc::new(plakous::api_key::StaticApiKeySource::for_key(
             plakous::api_key::ApiKey::new("synthetic-topology-lifecycle-key").unwrap(),
@@ -79,10 +81,10 @@ impl crate::platform::AnthropicCredentials for TopologyApiCredentials {
         )))
     }
 }
-impl crate::platform::XaiCredentials for TopologyApiCredentials {
+impl crate::hosted::platform::XaiCredentials for TopologyApiCredentials {
     fn xai(
         &self,
-        _account: &crate::account::AccountRef,
+        _account: &crate::hosted::account::AccountRef,
     ) -> CliResult<Arc<plakous::xai::XaiPlatformKeySource>> {
         Err(CliFailure::new("unselected provider"))
     }
@@ -240,7 +242,7 @@ pub(super) fn fresh_injected_attached_host_for<P: plakous_host_protocol::Protoco
     session.account = Some("codex".into());
     session.model = Some("offline-loopback-v1".into());
     session.effort = Some("medium".into());
-    session.composition = crate::binding::CompositionSelection::JsPtc;
+    session.composition = crate::hosted::binding::CompositionSelection::JsPtc;
     (
         super::HostConfig {
             surface: test_kit::recording_surface(),
@@ -249,7 +251,7 @@ pub(super) fn fresh_injected_attached_host_for<P: plakous_host_protocol::Protoco
             topology_admission: Some(Arc::new(|| Ok(true))),
             state_roots: ProductStateRoots::with_doubles(home.clone(), home.join("state")),
             home: SessionHome::new(home.join("sessions")),
-            store: Arc::new(crate::session_store::MemoryStore::new()),
+            store: Arc::new(crate::hosted::session_store::MemoryStore::new()),
             topology_enabled: true,
             product_home: home.clone(),
             session,
@@ -258,7 +260,7 @@ pub(super) fn fresh_injected_attached_host_for<P: plakous_host_protocol::Protoco
             effort: Some(ReasoningEffort::Medium),
             effort_explicit: true,
             compaction_enabled: false,
-            max_model_rounds: crate::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
+            max_model_rounds: crate::hosted::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
             root_template: None,
             attached_one_shot: false,
             interactive: true,
@@ -363,7 +365,7 @@ pub(super) fn overflow_injected_attached_host(
             topology_admission: Some(Arc::new(|| Ok(true))),
             state_roots: ProductStateRoots::with_doubles(home.clone(), home.join("state")),
             home: SessionHome::new(home.join("sessions")),
-            store: Arc::new(crate::session_store::MemoryStore::new()),
+            store: Arc::new(crate::hosted::session_store::MemoryStore::new()),
             topology_enabled: true,
             product_home: home.clone(),
             session,
@@ -372,7 +374,7 @@ pub(super) fn overflow_injected_attached_host(
             effort: Some(ReasoningEffort::Medium),
             effort_explicit: true,
             compaction_enabled: true,
-            max_model_rounds: crate::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
+            max_model_rounds: crate::hosted::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
             root_template: None,
             attached_one_shot: false,
             interactive: true,
@@ -394,7 +396,7 @@ pub(super) fn overflow_injected_attached_host(
 }
 
 pub(super) fn send_attached_action(
-    actions: &crate::surface_protocol::UserActionSender<TestExtension>,
+    actions: &crate::hosted::surface_protocol::UserActionSender<TestExtension>,
     action: UserAction,
 ) {
     actions
@@ -483,15 +485,15 @@ pub(super) fn finished_fork_tree(
     workspace: &std::path::Path,
     tree_id: &str,
 ) -> (
-    crate::agent_tree::ProductAgentTree,
-    Arc<crate::agent_tree::FakeVcs>,
-    crate::agent_tree_protocol::CandidateId,
+    crate::hosted::agent_tree::ProductAgentTree,
+    Arc<crate::hosted::agent_tree::FakeVcs>,
+    crate::hosted::agent_tree_protocol::CandidateId,
 ) {
-    use crate::agent_tree_protocol::{
+    use crate::hosted::agent_tree_protocol::{
         SpawnAgentRequest, SpawnWorkspace, SubmitResultRequest, Tier, WriterMode,
     };
-    let vcs = Arc::new(crate::agent_tree::FakeVcs::new());
-    let mut tree = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test_with(
+    let vcs = Arc::new(crate::hosted::agent_tree::FakeVcs::new());
+    let mut tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test_with(
         vcs.clone(),
         tree_id,
         "root",
@@ -526,10 +528,10 @@ pub(super) fn finished_fork_tree(
 }
 
 pub(super) fn install_live_descendant_on_hub(tree_id: &str, workspace: &std::path::Path) {
-    use crate::agent_tree::ProductAgentTree;
-    use crate::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+    use crate::hosted::agent_tree::ProductAgentTree;
+    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
 
-    if let Some(runtime) = crate::topology_runtime::lookup(tree_id) {
+    if let Some(runtime) = crate::hosted::topology_runtime::lookup(tree_id) {
         let mut tree = runtime
             .tree_handle_for_test()
             .lock()
@@ -550,14 +552,14 @@ pub(super) fn install_live_descendant_on_hub(tree_id: &str, workspace: &std::pat
     .unwrap();
     tree.spawn_agent("root", &SpawnAgentRequest::test_review(), None)
         .unwrap();
-    crate::topology_runtime::insert_root(tree_id, tree, None)
+    crate::hosted::topology_runtime::insert_root(tree_id, tree, None)
         .block()
         .unwrap();
 }
 
 pub(super) fn code_mode_source_with_a_prefix(root: &std::path::Path) -> HostConfig {
     let (mut config, _) = fresh_injected_attached_host(root);
-    config.session.composition = crate::binding::CompositionSelection::NativePtc;
+    config.session.composition = crate::hosted::binding::CompositionSelection::NativePtc;
     config.ready_catalog = plakous_host_protocol::views::ReadyCatalog::new(vec![
         plakous_host_protocol::views::ProviderSection {
             account: "codex".into(),
@@ -579,9 +581,9 @@ pub(super) fn code_mode_source_with_a_prefix(root: &std::path::Path) -> HostConf
 
 pub(super) fn host_event_sink() -> (
     Sender,
-    crate::surface_protocol::HostEventReceiver<TestExtension>,
+    crate::hosted::surface_protocol::HostEventReceiver<TestExtension>,
 ) {
-    let (tx, rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (tx, rx) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     (Sender::over(tx), rx)
 }
 

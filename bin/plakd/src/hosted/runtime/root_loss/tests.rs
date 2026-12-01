@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, reason = "unit tests")]
 
 use super::*;
-use crate::sessions::projector::{AnchoredIntent, OpenTurn, Submission, SubmissionKind};
+use crate::hosted::sessions::projector::{AnchoredIntent, OpenTurn, Submission, SubmissionKind};
 
 #[test]
 fn root_loss_resume_prompt_is_pinned() {
@@ -51,7 +51,7 @@ fn read(intents: &ProductIntents, views: &SessionViews) -> Option<RootLossState>
 #[test]
 fn root_continuation_equal_loss_positions_in_distinct_sessions_do_not_collide() {
     let directory = tempfile::tempdir().unwrap();
-    let rows = crate::runtime::test_kit::MemoryRows::new();
+    let rows = crate::hosted::runtime::test_kit::MemoryRows::new();
     let store: &dyn SessionRecordStore = rows.records();
     let mut commands = Vec::new();
     for _ in 0..2 {
@@ -78,8 +78,8 @@ fn root_continuation_equal_loss_positions_in_distinct_sessions_do_not_collide() 
 
 #[test]
 fn root_continuation_recorded_legacy_decisions_are_reused_not_rederived() {
-    use crate::runtime::fault_store::{FaultStore, StoreCall, StoreFaults};
-    use crate::sessions::projector::ViewWrites;
+    use crate::hosted::runtime::fault_store::{FaultStore, StoreCall, StoreFaults};
+    use crate::hosted::sessions::projector::ViewWrites;
     struct UnknownOwner;
     impl StoreFaults for UnknownOwner {
         fn before(&self, call: StoreCall, _: Option<&SessionRecord>) -> Result<(), String> {
@@ -91,7 +91,7 @@ fn root_continuation_recorded_legacy_decisions_are_reused_not_rederived() {
     }
     for consumed in [false, true] {
         let directory = tempfile::tempdir().unwrap();
-        let rows = std::sync::Arc::new(crate::session_store::MemoryStore::new());
+        let rows = std::sync::Arc::new(crate::hosted::session_store::MemoryStore::new());
         let store: &dyn SessionRecordStore = rows.as_ref();
         let mut session = SessionRecord::new(directory.path().to_path_buf());
         store.save(&mut session).unwrap();
@@ -106,7 +106,7 @@ fn root_continuation_recorded_legacy_decisions_are_reused_not_rederived() {
         .unwrap();
         let intents = store.load_intents(&session.id).unwrap();
         let loss = latest_loss(&intents).unwrap();
-        let digest = plakous_workspace::occupancy_vcs::digest_text(&loss.identity);
+        let digest = crate::workspace::occupancy_vcs::digest_text(&loss.identity);
         let legacy = format!("{ROOT_LOSS_RESUME_PREFIX}{}", &digest[..32]);
         assert_ne!(legacy, command_id(&session.id, &loss.identity));
         store
@@ -169,9 +169,9 @@ fn root_continuation_recorded_legacy_decisions_are_reused_not_rederived() {
 
 #[test]
 fn root_continuation_foreign_legacy_submission_is_superseded_once_without_touching_its_owner() {
-    use crate::sessions::projector::ViewWrites;
+    use crate::hosted::sessions::projector::ViewWrites;
     let directory = tempfile::tempdir().unwrap();
-    let rows = crate::runtime::test_kit::MemoryRows::new();
+    let rows = crate::hosted::runtime::test_kit::MemoryRows::new();
     let store: &dyn SessionRecordStore = rows.records();
     let mut sessions = [
         SessionRecord::new(directory.path().to_path_buf()),
@@ -190,7 +190,7 @@ fn root_continuation_foreign_legacy_submission_is_superseded_once_without_touchi
         )
         .unwrap();
         let loss = latest_loss(&store.load_intents(&session.id).unwrap()).unwrap();
-        let digest = plakous_workspace::occupancy_vcs::digest_text(&loss.identity);
+        let digest = crate::workspace::occupancy_vcs::digest_text(&loss.identity);
         legacy = format!("{ROOT_LOSS_RESUME_PREFIX}{}", &digest[..32]);
         store
             .write_root_loss(
@@ -355,7 +355,7 @@ fn a_later_root_turn_ends_the_hold_and_a_stop_is_never_held() {
 #[test]
 fn the_root_records_its_loss_and_consent_in_the_product_store() {
     let root = tempfile::tempdir().unwrap();
-    let rows = crate::runtime::test_kit::MemoryRows::new();
+    let rows = crate::hosted::runtime::test_kit::MemoryRows::new();
     let mut session = SessionRecord::new(root.path().to_path_buf());
     rows.records().save(&mut session).unwrap();
     let store: &dyn SessionRecordStore = rows.records();
@@ -400,7 +400,7 @@ fn the_root_records_its_loss_and_consent_in_the_product_store() {
 #[test]
 fn the_loss_waits_for_the_views_to_apply_the_lost_terminal() {
     let root = tempfile::tempdir().unwrap();
-    let rows = crate::runtime::test_kit::MemoryRows::new();
+    let rows = crate::hosted::runtime::test_kit::MemoryRows::new();
     let mut session = SessionRecord::new(root.path().to_path_buf());
     rows.records().save(&mut session).unwrap();
     let store: &dyn SessionRecordStore = rows.records();

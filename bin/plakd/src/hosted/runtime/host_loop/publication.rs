@@ -9,8 +9,8 @@ use super::{
     log_ev, native_compact_facet, report_context, sessions,
 };
 use super::{HostBoundary, HostWorkflow, observe_boundary};
-use crate::sessions::{NoticeScope, TranscriptRow};
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
+use crate::hosted::surface_protocol::ContentEvent;
 
 /// One-shot callers return terminal failures; interactive hosts publish them.
 #[derive(Clone, Copy)]
@@ -51,7 +51,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
         let mut completed = matches!(&drive, Ok(TurnHostOutcome::Completed { .. }));
         let exchange = match &drive {
             Ok(TurnHostOutcome::Completed { .. } | TurnHostOutcome::ContextCapacity { .. }) => {
-                Some(crate::agent::TerminalExchange::Closed)
+                Some(crate::hosted::agent::TerminalExchange::Closed)
             }
             Ok(
                 TurnHostOutcome::Failed { exchange, .. }
@@ -491,7 +491,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
     /// Settles the root's await receipts for the terminal being published,
     /// before anything below can compact (spec 03 section 4.4). A failure
     /// leaves them for the settlement at the next admission or open.
-    async fn settle_terminal_waits(&self, exchange: crate::agent::TerminalExchange) {
+    async fn settle_terminal_waits(&self, exchange: crate::hosted::agent::TerminalExchange) {
         let settled = super::super::result_mail::settle_terminal_waits(
             &self.role.config.topology_rows(),
             &self.role.config.session,

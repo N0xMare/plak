@@ -4,13 +4,13 @@ use plakous::agent::{TelemetryObservationKind, TurnUsage};
 use plakous::model::Usage;
 use std::sync::Arc;
 
+use crate::hosted::runtime::project_session;
+use crate::hosted::sessions::SessionRecord;
 use crate::store::session_records::{SessionRecordStore, SqliteSessionStore};
 use plakous::agent::CommandId;
 use plakous::sessions::{
     AgentSessions, CreateSessionOutcome, CreateSessionRequest, SessionBackend, SessionOperationId,
 };
-use plakous_hosted::runtime::project_session;
-use plakous_hosted::sessions::SessionRecord;
 use plakous_offline_crash_harness::protocol::CrashBoundary;
 use plakous_offline_crash_harness::script::{SCRIPT_VERSION, ScriptPlan};
 use plakous_offline_crash_harness::{BoundaryController, scripted_runtime_binding_with_cursor};
@@ -25,14 +25,14 @@ fn projected_terminal_batch_is_one_atomic_telemetry_write() -> TestResult {
         "CREATE TRIGGER reject_second BEFORE INSERT ON turns WHEN (SELECT count(*) FROM turns)=1 BEGIN SELECT RAISE(ABORT,'second terminal'); END;",
     )?;
     let context = fixture_context()?;
-    let first = plakous_hosted::sessions::projector::ProjectedTurnUsage {
+    let first = crate::hosted::sessions::projector::ProjectedTurnUsage {
         session_id: context.session_id(),
         branch_id: context.branch_id(),
         turn_id: context.turn_id().unwrap(),
         committed_at_ms: 0,
         usage: TurnUsage::default(),
     };
-    let second = plakous_hosted::sessions::projector::ProjectedTurnUsage {
+    let second = crate::hosted::sessions::projector::ProjectedTurnUsage {
         turn_id: plakous::model::TurnId::try_from(uuid::Uuid::new_v4())?,
         ..first
     };

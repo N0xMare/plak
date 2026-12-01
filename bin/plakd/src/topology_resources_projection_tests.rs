@@ -21,13 +21,13 @@ use std::path::PathBuf;
 
 use plakous_host_protocol::views::{NodeView, TreeView};
 
-use plakous_hosted::agent_tree::ProductAgentTree;
-use plakous_hosted::agent_tree_protocol::{
+use crate::hosted::agent_tree::ProductAgentTree;
+use crate::hosted::agent_tree_protocol::{
     MAX_DESCRIPTION_PROMPT_SCHEMA_BYTES, MAX_DIRECT_CHILDREN, MAX_TREE_DEPTH, MAX_TREE_NODES,
     SpawnAgentRequest, SpawnWorkspace, TemplateName, Tier, WriterMode,
 };
-use plakous_hosted::orchestration::{OrchestrationSnapshot, RosterBinding};
-use plakous_hosted::topology_navigator::project_snapshot;
+use crate::hosted::orchestration::{OrchestrationSnapshot, RosterBinding};
+use crate::hosted::topology_navigator::project_snapshot;
 
 const SCHEMA: &str = r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}"#;
 
@@ -60,7 +60,7 @@ fn request(template: &str, description: &str) -> SpawnAgentRequest {
 /// read-only with an inherited workspace, so no git repository is involved.
 fn recursive_epoch() -> OrchestrationSnapshot {
     let mut epoch = OrchestrationSnapshot::unpinned("selected-tuple");
-    epoch.bind_hints = plakous_hosted::orchestration::BindHints::from_names(&["test-account"], &[]);
+    epoch.bind_hints = crate::hosted::orchestration::BindHints::from_names(&["test-account"], &[]);
     let mut scout = RosterBinding::leaf("test-account", "selected-tuple");
     scout.max_tier = Tier::ReadOnly;
     epoch
@@ -109,16 +109,15 @@ fn snapshot_bytes(snapshot: &TreeView) -> usize {
 
 /// A deep, wide tree grown until every spawn budget refuses.
 fn saturated_tree(root: &std::path::Path) -> ProductAgentTree {
-    let mut tree =
-        plakous_recursive_subagents::tree::block_on_for_test(ProductAgentTree::bootstrap_root(
-            "tree1",
-            "root",
-            "owner",
-            PathBuf::from(root),
-            "selected-tuple",
-            WriterMode::SingleLease,
-        ))
-        .expect("bootstrap");
+    let mut tree = crate::orchestration::tree::block_on_for_test(ProductAgentTree::bootstrap_root(
+        "tree1",
+        "root",
+        "owner",
+        PathBuf::from(root),
+        "selected-tuple",
+        WriterMode::SingleLease,
+    ))
+    .expect("bootstrap");
     tree.install_snapshot(recursive_epoch());
 
     let mut caller = "root".to_owned();

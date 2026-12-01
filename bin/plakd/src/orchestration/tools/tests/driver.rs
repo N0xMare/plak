@@ -5,7 +5,7 @@ use super::*;
 #[test]
 #[ignore = "manual large-tree lock cost measurement"]
 fn large_tree_lock_cost() {
-    use crate::tree::{MailRecord, PersistedTree};
+    use crate::orchestration::tree::{MailRecord, PersistedTree};
     use std::collections::BTreeMap;
     let directory = tempfile::tempdir().unwrap();
     let base = bootstrap_tree("lock-cost", directory.path());
@@ -83,35 +83,39 @@ struct CapacityStore {
 }
 
 impl TreeStore for CapacityStore {
-    fn exists(&self, id: &str) -> Result<bool, crate::tree::TreeStoreError> {
+    fn exists(&self, id: &str) -> Result<bool, crate::orchestration::tree::TreeStoreError> {
         self.inner.exists(id)
     }
-    fn ids(&self) -> Result<Vec<String>, crate::tree::TreeStoreError> {
+    fn ids(&self) -> Result<Vec<String>, crate::orchestration::tree::TreeStoreError> {
         self.inner.ids()
     }
     fn load(
         &self,
         id: &str,
-    ) -> Result<Option<crate::tree::PersistedTree>, crate::tree::TreeStoreError> {
+    ) -> Result<
+        Option<crate::orchestration::tree::PersistedTree>,
+        crate::orchestration::tree::TreeStoreError,
+    > {
         self.inner.load(id)
     }
     fn save(
         &self,
         tree: &ProductAgentTree,
-        claim: &crate::tree::CustodyClaim,
-    ) -> Result<crate::tree::Revision, crate::tree::TreeStoreError> {
+        claim: &crate::orchestration::tree::CustodyClaim,
+    ) -> Result<crate::orchestration::tree::Revision, crate::orchestration::tree::TreeStoreError>
+    {
         self.saves.fetch_add(1, Ordering::SeqCst);
         self.offered
             .lock()
             .unwrap()
             .push((tree.stored_revision, tree.revision));
         if self.remain_full.load(Ordering::Acquire) || self.refuse.swap(false, Ordering::SeqCst) {
-            return Err(crate::tree::TreeStoreError::storage_full());
+            return Err(crate::orchestration::tree::TreeStoreError::storage_full());
         }
         self.inner.save(tree, claim)
     }
 
-    fn custody_port(&self) -> &dyn crate::tree::TreeCustody {
+    fn custody_port(&self) -> &dyn crate::orchestration::tree::TreeCustody {
         self.inner.custody_port()
     }
 }
@@ -414,7 +418,7 @@ async fn refused_startup_consequence_does_not_install_or_dispatch() {
     tree.acknowledge_revision(store.save_in_custody(&tree).unwrap());
     let id = tree.tree_id.clone();
     let loaded = ProductAgentTree::reopen(store.load(&id).unwrap().unwrap());
-    let hub = crate::hub::TopologyHub::new();
+    let hub = crate::orchestration::hub::TopologyHub::new();
     assert!(
         hub.insert_root(&id, loaded, store.clone(), tree.vcs_port(), None)
             .await
@@ -438,7 +442,7 @@ async fn refused_startup_consequence_does_not_install_or_dispatch() {
 
 #[test]
 fn scratch_and_refused_folds_do_not_publish_workspace_generation() {
-    use plakous_workspace::occupancy_vcs::fake::FakeVcs;
+    use crate::workspace::occupancy_vcs::fake::FakeVcs;
     for scratch in [false, true] {
         let root = tempfile::tempdir().unwrap();
         let vcs = Arc::new(FakeVcs::new());
@@ -499,7 +503,7 @@ fn scratch_and_refused_folds_do_not_publish_workspace_generation() {
 
 #[tokio::test]
 async fn historical_child_retirement_waits_for_the_cursor_but_not_for_a_later_working_turn() {
-    use crate::tree::{AgentCommand, AgentCommandKind, TreeFeedReads};
+    use crate::orchestration::tree::{AgentCommand, AgentCommandKind, TreeFeedReads};
     use plakous::agent::CommandId;
     use plakous::sessions::feed::{FeedCursor, FeedFact, FeedPage, FeedPageRequest};
     use plakous::sessions::{
@@ -868,7 +872,7 @@ async fn deleted_fold_stays_deleted_without_a_live_refold_callback() {
 
 #[tokio::test]
 async fn tool_consequence_second_save_refusal_restores_views_and_dispatches_nothing() {
-    use plakous_workspace::occupancy_vcs::fake::{FakeOp, FakeVcs};
+    use crate::workspace::occupancy_vcs::fake::{FakeOp, FakeVcs};
     for stale in [false, true] {
         for kind in [
             TopologyKind::Close,
@@ -988,45 +992,52 @@ async fn tool_consequence_second_save_refusal_restores_views_and_dispatches_noth
 }
 
 impl TreeStore for SecondSaveStore {
-    fn exists(&self, id: &str) -> Result<bool, crate::tree::TreeStoreError> {
+    fn exists(&self, id: &str) -> Result<bool, crate::orchestration::tree::TreeStoreError> {
         self.inner.exists(id)
     }
 
-    fn ids(&self) -> Result<Vec<String>, crate::tree::TreeStoreError> {
+    fn ids(&self) -> Result<Vec<String>, crate::orchestration::tree::TreeStoreError> {
         self.inner.ids()
     }
 
     fn load(
         &self,
         id: &str,
-    ) -> Result<Option<crate::tree::PersistedTree>, crate::tree::TreeStoreError> {
+    ) -> Result<
+        Option<crate::orchestration::tree::PersistedTree>,
+        crate::orchestration::tree::TreeStoreError,
+    > {
         self.inner.load(id)
     }
 
     fn save(
         &self,
         tree: &ProductAgentTree,
-        claim: &crate::tree::CustodyClaim,
-    ) -> Result<crate::tree::Revision, crate::tree::TreeStoreError> {
+        claim: &crate::orchestration::tree::CustodyClaim,
+    ) -> Result<crate::orchestration::tree::Revision, crate::orchestration::tree::TreeStoreError>
+    {
         let save = self.saves.fetch_add(1, Ordering::SeqCst) + 1;
         if save == self.fail_at.load(Ordering::SeqCst) {
             return Err(if self.stale {
-                crate::tree::TreeStoreError::stale(tree.stored_revision + 1, tree.revision)
+                crate::orchestration::tree::TreeStoreError::stale(
+                    tree.stored_revision + 1,
+                    tree.revision,
+                )
             } else {
-                crate::tree::TreeStoreError::unavailable("second save refused")
+                crate::orchestration::tree::TreeStoreError::unavailable("second save refused")
             });
         }
         self.inner.save(tree, claim)
     }
 
-    fn custody_port(&self) -> &dyn crate::tree::TreeCustody {
+    fn custody_port(&self) -> &dyn crate::orchestration::tree::TreeCustody {
         self.inner.custody_port()
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn recorded_intent_second_save_refusal_reverts_and_reserves_once_on_retry() {
-    use plakous_workspace::occupancy_vcs::fake::{FakeOp, FakeVcs};
+    use crate::workspace::occupancy_vcs::fake::{FakeOp, FakeVcs};
     for stale in [false, true] {
         let root = tempfile::tempdir().unwrap();
         let vcs = Arc::new(FakeVcs::new());
@@ -1084,8 +1095,8 @@ async fn recorded_intent_second_save_refusal_reverts_and_reserves_once_on_retry(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn runtime_second_save_refusal_reverts_and_dispatches_only_after_retry() {
-    use crate::hub::ProductTopologyRuntime;
-    use plakous_workspace::occupancy_vcs::fake::{FakeOp, FakeVcs};
+    use crate::orchestration::hub::ProductTopologyRuntime;
+    use crate::workspace::occupancy_vcs::fake::{FakeOp, FakeVcs};
     for stale in [false, true] {
         let root = tempfile::tempdir().unwrap();
         let vcs = Arc::new(FakeVcs::new());
@@ -1158,7 +1169,7 @@ async fn runtime_second_save_refusal_reverts_and_dispatches_only_after_retry() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fail_closed_second_save_refusal_dispatches_nothing_until_retry() {
-    use plakous_workspace::occupancy_vcs::fake::{FakeOp, FakeVcs};
+    use crate::workspace::occupancy_vcs::fake::{FakeOp, FakeVcs};
     for stale in [false, true] {
         let root = tempfile::tempdir().unwrap();
         let vcs = Arc::new(FakeVcs::new());
@@ -1237,8 +1248,8 @@ fn fold_commit_refuses_dirty_input_and_reverts_work_refusal() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn recorded_runtime_intent_survives_consequence_refusal_without_resurrecting_owner() {
-    use crate::hub::ProductTopologyRuntime;
-    use plakous_workspace::occupancy_vcs::fake::{FakeOp, FakeVcs};
+    use crate::orchestration::hub::ProductTopologyRuntime;
+    use crate::workspace::occupancy_vcs::fake::{FakeOp, FakeVcs};
     for stale in [false, true] {
         let root = tempfile::tempdir().unwrap();
         let vcs = Arc::new(FakeVcs::new());
@@ -1312,8 +1323,8 @@ async fn recorded_runtime_intent_survives_consequence_refusal_without_resurrecti
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refused_effect_result_save_keeps_follow_on_removal_queued_until_acknowledged() {
-    use crate::hub::ProductTopologyRuntime;
-    use plakous_workspace::occupancy_vcs::fake::{FakeOp, FakeVcs};
+    use crate::orchestration::hub::ProductTopologyRuntime;
+    use crate::workspace::occupancy_vcs::fake::{FakeOp, FakeVcs};
     for stale in [false, true] {
         let root = tempfile::tempdir().unwrap();
         let vcs = Arc::new(FakeVcs::new());
@@ -1454,8 +1465,8 @@ async fn followup_withdrawal_cas_refusal_restores_the_complete_opening() {
 /// stale or absent store.
 #[tokio::test]
 async fn settle_records_every_effect_before_reporting_a_refused_publish() {
-    use crate::protocol::NodeStatus;
-    use plakous_workspace::occupancy_vcs::fake::FakeVcs;
+    use crate::orchestration::protocol::NodeStatus;
+    use crate::workspace::occupancy_vcs::fake::FakeVcs;
 
     let root = tempfile::tempdir().unwrap();
     let vcs = Arc::new(FakeVcs::new());
@@ -1539,8 +1550,8 @@ async fn refused_tree_change_requeues_the_ready_seal_until_publication() {
 }
 
 async fn refused_watcher_save(change_tree: bool) {
-    use crate::protocol::{NodeStatus, SubmitResultRequest};
-    use plakous_workspace::occupancy_vcs::fake::{FakeOp, FakeVcs};
+    use crate::orchestration::protocol::{NodeStatus, SubmitResultRequest};
+    use crate::workspace::occupancy_vcs::fake::{FakeOp, FakeVcs};
     use std::time::Duration;
 
     let root = tempfile::tempdir().unwrap();
@@ -1628,8 +1639,8 @@ async fn refused_watcher_save(change_tree: bool) {
 
 #[tokio::test]
 async fn settle_reports_a_seal_failure_after_recording_and_publishing_it() {
-    use crate::protocol::NodeStatus;
-    use plakous_workspace::occupancy_vcs::fake::FakeVcs;
+    use crate::orchestration::protocol::NodeStatus;
+    use crate::workspace::occupancy_vcs::fake::FakeVcs;
 
     let root = tempfile::tempdir().unwrap();
     let vcs = Arc::new(FakeVcs::new());
@@ -1707,7 +1718,7 @@ async fn settle_reports_a_seal_failure_after_recording_and_publishing_it() {
 /// snapshot taken before the render.
 #[tokio::test]
 async fn no_vcs_subprocess_runs_under_the_tree_mutex() {
-    use plakous_workspace::occupancy_vcs::fake::{FakeOp, FakeVcs};
+    use crate::workspace::occupancy_vcs::fake::{FakeOp, FakeVcs};
 
     let root = tempfile::tempdir().unwrap();
     let vcs = Arc::new(FakeVcs::new());

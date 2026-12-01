@@ -10,12 +10,12 @@ use super::{
     reject_draft, reject_stale_queue_action, remove_mutable, request_subscription_usage_service,
     resolve_approval_intent, settle_cancel, surface,
 };
-use crate::intent_dispatch::{DispatchPhase, Disposition, IntentClass, take_next};
-use crate::runtime::admission::{
+use crate::hosted::intent_dispatch::{DispatchPhase, Disposition, IntentClass, take_next};
+use crate::hosted::runtime::admission::{
     QueuePersistAction, report_queue_persist_failed as queue_persist_failed,
 };
-use crate::sessions::{NoticeScope, TranscriptRow};
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
+use crate::hosted::surface_protocol::ContentEvent;
 use plakous_host_protocol::status::{
     CancelUnsettled, ControlFailure, DiagnosticText, HostPhase, HostStatusDetail, SteerSource,
 };
@@ -76,7 +76,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootTurn<'_, P> {
     #[cfg(test)]
     fn cut_stop(&self, at: &str) {
         assert!(
-            !crate::runtime::test_seams::stop_cut(&self.host.session.id, at),
+            !crate::hosted::runtime::test_seams::stop_cut(&self.host.session.id, at),
             "injected stop cut at {at}"
         );
     }
@@ -102,11 +102,11 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootTurn<'_, P> {
             return None;
         }
         let record = || {
-            crate::runtime::root_loss::record_root_stop(
+            crate::hosted::runtime::root_loss::record_root_stop(
                 self.host.store,
                 self.host.session,
                 &turn_id,
-                crate::sessions::projector::RootInterruptCause::Stopped,
+                crate::hosted::sessions::projector::RootInterruptCause::Stopped,
             )
         };
         let error = record().or_else(|_| record()).err()?;
@@ -126,7 +126,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootTurn<'_, P> {
         if through == 0 {
             return false;
         }
-        crate::runtime::root_loss::root_turn_terminal_applied(
+        crate::hosted::runtime::root_loss::root_turn_terminal_applied(
             &self.host.live_target.sessions,
             self.host.live_target.followed.session_id(),
             turn_id,
@@ -157,7 +157,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootTurn<'_, P> {
         reason = "readiness reads, template refreshes, unreachable mailbox flags and empty polls retain distinct control meanings"
     )]
     pub(super) async fn poll_actions(&mut self) -> bool {
-        crate::call_detail::note_attached(&self.host.session.id);
+        crate::hosted::call_detail::note_attached(&self.host.session.id);
         self.host
             .last_tree_revision
             .child_live
@@ -394,7 +394,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootTurn<'_, P> {
                         // quit must not depend on whether an event arrives.
                         #[cfg(test)]
                         let revision = self.host.session.store_revision;
-                        crate::runtime::events::commit_product_row_intents(
+                        crate::hosted::runtime::events::commit_product_row_intents(
                             self.host.events,
                             self.host.store,
                             self.host.home,
@@ -567,11 +567,11 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootTurn<'_, P> {
                     // write is tried once more before the cancel.
                     let turn_id = self.control.turn_id().to_string();
                     let record = || {
-                        crate::runtime::root_loss::record_root_stop(
+                        crate::hosted::runtime::root_loss::record_root_stop(
                             self.host.store,
                             self.host.session,
                             &turn_id,
-                            crate::sessions::projector::RootInterruptCause::Operator,
+                            crate::hosted::sessions::projector::RootInterruptCause::Operator,
                         )
                     };
                     if self.host.session.store_revision != 0
@@ -679,12 +679,16 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootTurn<'_, P> {
                     let routed = if self.projection.approvals.contains_key(&approval_id) {
                         None
                     } else {
-                        let tree_id = crate::runtime::rebind::durable_tree_id(
+                        let tree_id = crate::hosted::runtime::rebind::durable_tree_id(
                             self.host.rows,
                             self.host.session,
                         );
-                        crate::runtime::events::decide_on_child(&tree_id, &approval_id, choice)
-                            .await
+                        crate::hosted::runtime::events::decide_on_child(
+                            &tree_id,
+                            &approval_id,
+                            choice,
+                        )
+                        .await
                     };
                     let applied = match routed {
                         Some(Ok(())) => true,
@@ -782,13 +786,16 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootTurn<'_, P> {
                 // ended that), so the one Resume resumes the held children
                 // and the restored queue.
                 Ok(action @ UserAction::ResumeLossContinuation { agent_id: None }) => {
-                    if crate::topology_runtime::lookup(&crate::runtime::durable_topology_tree_id(
-                        self.host.rows,
-                        self.host.session,
-                    ))
-                    .is_some_and(|runtime| crate::agent::children::holds_after_loss(&runtime))
-                    {
-                        crate::topology_navigator::dispatch_topology_navigator_action(
+                    if crate::hosted::topology_runtime::lookup(
+                        &crate::hosted::runtime::durable_topology_tree_id(
+                            self.host.rows,
+                            self.host.session,
+                        ),
+                    )
+                    .is_some_and(|runtime| {
+                        crate::hosted::agent::children::holds_after_loss(&runtime)
+                    }) {
+                        crate::hosted::topology_navigator::dispatch_topology_navigator_action(
                             self.host.rows,
                             self.host.session,
                             self.host.events,
@@ -850,7 +857,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootTurn<'_, P> {
                     agent_id,
                     session_id,
                 }) => {
-                    if let Some(request) = crate::call_detail::prepare(
+                    if let Some(request) = crate::hosted::call_detail::prepare(
                         self.host.rows,
                         self.host.session,
                         call_id,
@@ -929,7 +936,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootTurn<'_, P> {
                     | UserAction::RecoverTopologyNode { .. }
                     | UserAction::ResumeLossContinuation { .. }),
                 ) => {
-                    crate::topology_navigator::dispatch_topology_navigator_action(
+                    crate::hosted::topology_navigator::dispatch_topology_navigator_action(
                         self.host.rows,
                         self.host.session,
                         self.host.events,
@@ -954,7 +961,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootTurn<'_, P> {
                                 self.host.events,
                             )
                             .await;
-                        crate::runtime::tree::emit_child_progress_on_refresh(
+                        crate::hosted::runtime::tree::emit_child_progress_on_refresh(
                             &runtime,
                             self.host.session,
                             self.host.last_tree_revision,
@@ -1023,7 +1030,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootTurn<'_, P> {
             },
             Err(error) => {
                 surface::AccountChoiceOutcome::Refused(surface::AccountChoiceRefusal::Failed(
-                    crate::CliFailure::new(format!(
+                    crate::hosted::CliFailure::new(format!(
                         "the account choice could not be saved: {error}"
                     ))
                     .host_failure(),

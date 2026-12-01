@@ -1,6 +1,6 @@
 //! `plakd host` in a build without the `web` feature: a typed refusal.
 
-use plakous_hosted::error::{CliResult, ProcessOutcome};
+use crate::hosted::error::{CliResult, ProcessOutcome};
 
 use crate::shell::services::Services;
 
@@ -12,7 +12,7 @@ pub(crate) fn abort_child_retirement(
     _child: &str,
     _stdout: &mut dyn std::io::Write,
 ) -> CliResult<()> {
-    Err(plakous_hosted::error::CliFailure::new(
+    Err(crate::hosted::error::CliFailure::new(
         "stopped-home retirement abort is unavailable",
     ))
 }
@@ -26,9 +26,9 @@ pub(crate) fn run_host_command(
     _services: &Services,
     _command: &crate::command::HostCommand,
 ) -> CliResult<ProcessOutcome> {
-    Err(plakous_hosted::capabilities::CapabilityUnavailable {
+    Err(crate::hosted::capabilities::CapabilityUnavailable {
         id: "host",
-        kind: plakous_hosted::capabilities::CapabilityKind::Surface,
+        kind: crate::hosted::capabilities::CapabilityKind::Surface,
         feature: "web",
     }
     .into())

@@ -1,7 +1,7 @@
 //! Recovery evidence independent of a terminal renderer or its feature.
 
 use super::*;
-use plakous_hosted::sessions::QueueItem;
+use crate::hosted::sessions::QueueItem;
 
 pub(crate) struct AbandonedOpen {
     _fixture: Fixture,
@@ -56,9 +56,9 @@ pub(crate) fn recover(with_submission: bool) -> AbandonedOpen {
     if with_submission {
         let item = QueueItem::new("fenced face prompt");
         config.session.pending_queue.push(item.clone());
-        let submission = plakous_hosted::sessions::projector::Submission {
+        let submission = crate::hosted::sessions::projector::Submission {
             command_id: "face-fenced-root".into(),
-            kind: plakous_hosted::sessions::projector::SubmissionKind::RootStart,
+            kind: crate::hosted::sessions::projector::SubmissionKind::RootStart,
             queue_item_id: item.id.clone(),
             queue_item_revision: item.revision,
             target_turn_id: None,

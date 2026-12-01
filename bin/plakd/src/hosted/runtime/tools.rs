@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use plakous::model::ContentBlock;
 
-use crate::session_log::{redact_json_preview, redact_text_preview};
+use crate::hosted::session_log::{redact_json_preview, redact_text_preview};
 
 use super::{
     PendingToolInfo, TOOL_OBSERVATION_PREVIEW_BYTES, TOOL_PREVIEW_TRUNCATION_MARKER,
@@ -85,7 +85,7 @@ pub(super) fn process_subject(
     wait_result: Option<&serde_json::Value>,
 ) -> String {
     if label == "Shell" {
-        return crate::sessions::bound_subject(&redact_text_preview(
+        return crate::hosted::sessions::bound_subject(&redact_text_preview(
             &tool_subject_from_args("process_session_start", args).unwrap_or_default(),
         ));
     }
@@ -130,7 +130,7 @@ pub(super) fn process_subject_for_ids(
                         .map(|process| process.command.as_str())
                         .or_else(|| start_commands.get(&key).map(String::as_str))
                 })
-                .map(crate::jobs::display::redacted_job_command);
+                .map(crate::hosted::jobs::display::redacted_job_command);
             let mut subject = id.clone();
             if label == "process_session_write" {
                 let _ = write!(subject, " · {} bytes", input.unwrap_or_default().len());
@@ -146,14 +146,14 @@ pub(super) fn process_subject_for_ids(
             };
             format!(
                 "{}{outcome}",
-                crate::sessions::bound_subject_to(
+                crate::hosted::sessions::bound_subject_to(
                     &redact_text_preview(&subject),
                     limit - outcome.len()
                 )
             )
         })
         .collect::<Vec<_>>();
-    crate::sessions::bound_subject_to(&redact_text_preview(&subjects.join(", ")), limit)
+    crate::hosted::sessions::bound_subject_to(&redact_text_preview(&subjects.join(", ")), limit)
 }
 
 pub(super) fn process_wait_outcome(result: &serde_json::Value, id: &str) -> Option<String> {
@@ -211,7 +211,7 @@ pub(super) fn process_action_subject(label: &str, subject: &str, completed: bool
     };
     format!(
         "{verb} {}",
-        crate::sessions::bound_subject_to(subject, 240 - verb.len() - 1)
+        crate::hosted::sessions::bound_subject_to(subject, 240 - verb.len() - 1)
     )
 }
 

@@ -7,7 +7,7 @@ use plakous::sessions::feed::{FeedLocator, FeedSeq};
 use serde::{Deserialize, Serialize};
 
 use super::intents::{HostPauseCause, ProductIntents};
-use crate::sessions::TranscriptRow;
+use crate::hosted::sessions::TranscriptRow;
 
 pub use plakous_host_protocol::views::transcript::{Lane, RowKey};
 

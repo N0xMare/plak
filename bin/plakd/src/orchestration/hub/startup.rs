@@ -32,10 +32,10 @@ pub struct ChildStartup {
     ownership: Arc<AtomicU8>,
     stage: Arc<Mutex<ChildStartupStage>>,
     completion: tokio::sync::watch::Sender<Option<Result<(), String>>>,
-    driver: crate::tools::TreeDriver,
+    driver: crate::orchestration::tools::TreeDriver,
     tree_id: String,
     agent_id: String,
-    pub(super) expected_attempt: Option<crate::protocol::AttemptId>,
+    pub(super) expected_attempt: Option<crate::orchestration::protocol::AttemptId>,
     transferred_turn: Arc<Mutex<Option<TurnId>>>,
 }
 
@@ -44,7 +44,7 @@ impl ChildStartup {
     const CANCELLED: u8 = 1;
     const CLEANUP: u8 = 2;
 
-    fn new(driver: crate::tools::TreeDriver, agent_id: String) -> Self {
+    fn new(driver: crate::orchestration::tools::TreeDriver, agent_id: String) -> Self {
         let tree_id = driver.read(|tree| tree.tree_id.clone()).unwrap_or_default();
         let expected_attempt = driver
             .read(|tree| {
@@ -77,7 +77,7 @@ impl ChildStartup {
 
     /// Attempt captured by this reservation, never a later current attempt.
     #[must_use]
-    pub fn attempt_id(&self) -> Option<&crate::protocol::AttemptId> {
+    pub fn attempt_id(&self) -> Option<&crate::orchestration::protocol::AttemptId> {
         self.expected_attempt.as_ref()
     }
 
@@ -89,7 +89,7 @@ impl ChildStartup {
         &self,
         tree: &mut ProductAgentTree,
         message: String,
-    ) -> Result<bool, crate::protocol::TopologyError> {
+    ) -> Result<bool, crate::orchestration::protocol::TopologyError> {
         let turn = *self
             .transferred_turn
             .lock()
@@ -378,13 +378,13 @@ impl ProductTopologyRuntime {
                         tree.release_turn_owner(&agent);
                         if released
                             && tree.node(&agent).is_ok_and(|node| {
-                                node.status == crate::protocol::NodeStatus::Closed
+                                node.status == crate::orchestration::protocol::NodeStatus::Closed
                             })
                         {
                             tree.try_emit_tree_node_detached(
                                 writer.observer(),
                                 &agent,
-                                crate::tree::NodeDetach::Closed,
+                                crate::orchestration::tree::NodeDetach::Closed,
                             );
                         }
                     })

@@ -1,4 +1,4 @@
-use crate::epoch::BindHints;
+use crate::orchestration::epoch::BindHints;
 
 use super::{
     AdoptCandidateRequest, AdoptOutcome, Arc, AttemptRecord, ListAgentsOutput, ListAgentsRequest,
@@ -63,7 +63,7 @@ impl ProductAgentTree {
         Ok(())
     }
 
-    /// `bootstrap_root` plus [`crate::epoch::RosterInput::test_working_set`], so a test
+    /// `bootstrap_root` plus [`crate::orchestration::epoch::RosterInput::test_working_set`], so a test
     /// tree can spawn `SpawnAgentRequest::test_review()` /
     /// `test_orchestrate()` without installing a config-derived epoch.
     pub fn bootstrap_root_for_test(
@@ -106,7 +106,8 @@ impl ProductAgentTree {
             selected_tuple.clone(),
             writer_mode,
         ))?;
-        let working_set = crate::epoch::RosterInput::test_working_set(selected_tuple);
+        let working_set =
+            crate::orchestration::epoch::RosterInput::test_working_set(selected_tuple);
         for (name, binding) in working_set.templates {
             tree.pin_template(name.as_str(), binding);
         }

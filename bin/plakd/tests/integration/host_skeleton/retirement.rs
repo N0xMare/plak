@@ -1,16 +1,18 @@
 use super::*;
 use plakd::home::paths::PlakPaths;
+use plakd::test_hooks::contracts::orchestration::store::SqliteTreeStore;
+use plakd::test_hooks::contracts::orchestration::tree::{
+    ProductAgentTree, TreeStore as _, vcs_fixtures,
+};
 use plakous::sessions::{
     AgentSessions, CreateSessionOutcome, CreateSessionRequest, SessionBackend, SessionLocator,
     SessionOperationId,
 };
 use plakous_host_protocol::topology::WriterMode;
-use plakous_hosted::agent_tree_protocol::{SpawnAgentRequest, SubmitResultRequest};
+use plakous_host_protocol::topology::{SpawnAgentRequest, SubmitResultRequest};
 use plakous_offline_crash_harness::{
     BoundaryController, protocol::CrashBoundary, text_runtime_binding,
 };
-use plakous_recursive_subagents::tree::{ProductAgentTree, TreeStore as _, vcs_fixtures};
-use plakous_recursive_subagents_store::SqliteTreeStore;
 use serde_json::Value;
 use std::time::{Duration, Instant};
 

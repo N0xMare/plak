@@ -6,9 +6,9 @@ pub(crate) mod children;
 
 use std::process::{Command, ExitStatus};
 
+use crate::hosted::error::{CliFailure, CliResult};
 use plakous::runner::protocol::{Hello, VersionTriple};
 use plakous::runner::{CallJournal, FileCallJournal, RunnerClient};
-use plakous_hosted::error::{CliFailure, CliResult};
 
 use crate::home::paths::PlakPaths;
 

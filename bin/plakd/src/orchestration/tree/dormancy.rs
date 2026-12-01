@@ -125,7 +125,7 @@ impl DormancyTicket {
         {
             if self.trim_target
                 && error.reclamation_refusal
-                    == Some(plakous_workspace::occupancy_vcs::ReclamationRefusal::StaticCoverage)
+                    == Some(crate::workspace::occupancy_vcs::ReclamationRefusal::StaticCoverage)
             {
                 self.trim_outcome = Some(
                     match vcs.trim_disposable_target(&self.workspace.path).await {

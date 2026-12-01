@@ -1,5 +1,5 @@
 use super::*;
-use crate::surface_protocol::HostEvent;
+use crate::hosted::surface_protocol::HostEvent;
 use plakous::agent::CommandId;
 
 #[test]
@@ -23,7 +23,7 @@ fn live_holders_take_precedence_over_both_runner_inspection_refusals() {
 fn unpublished_fixture(
     root: &std::path::Path,
 ) -> (
-    std::sync::Arc<dyn crate::session_store::SessionRecordStore>,
+    std::sync::Arc<dyn crate::hosted::session_store::SessionRecordStore>,
     String,
     plakous::sessions::SessionLocator,
 ) {
@@ -43,8 +43,8 @@ enum RootControlCut {
 fn control_cut_host(
     root: &std::path::Path,
     cut: RootControlCut,
-) -> HostConfig<crate::runtime::test_kit::TestExtension> {
-    use crate::runtime::test_support::fresh_injected_attached_host;
+) -> HostConfig<crate::hosted::runtime::test_kit::TestExtension> {
+    use crate::hosted::runtime::test_support::fresh_injected_attached_host;
     use plakous_offline_crash_harness::{BoundaryController, protocol::CrashBoundary};
     let (mut config, injection) = fresh_injected_attached_host(root);
     drop(injection);
@@ -63,26 +63,28 @@ fn control_cut_host(
     )
     .unwrap();
     let workspace = config.cwd.clone();
-    crate::runtime::test_kit::scripted_mut(&mut config).runtime = std::sync::Arc::new(move |_| {
-        if approval {
-            let script = serde_json::from_value(serde_json::json!({
+    crate::hosted::runtime::test_kit::scripted_mut(&mut config).runtime = std::sync::Arc::new(
+        move |_| {
+            if approval {
+                let script = serde_json::from_value(serde_json::json!({
                     "version": 1, "tool_policy": "decision_required",
                     "steps": [
                         {"output": {"tool": {"name": "loopback_effect", "arguments": {}}}, "finish": "tool_calls"},
                         {"output": {"text": "approved terminal"}, "finish": "stop"}
                     ]
                 })).unwrap();
-            plakous_offline_crash_harness::scripted_runtime_binding(
-                &workspace,
-                controller.clone(),
-                std::sync::Arc::new(script),
-            )
-            .map_err(|error| error.to_string())
-        } else {
-            plakous_offline_crash_harness::runtime_binding(&workspace, controller.clone())
+                plakous_offline_crash_harness::scripted_runtime_binding(
+                    &workspace,
+                    controller.clone(),
+                    std::sync::Arc::new(script),
+                )
                 .map_err(|error| error.to_string())
-        }
-    });
+            } else {
+                plakous_offline_crash_harness::runtime_binding(&workspace, controller.clone())
+                    .map_err(|error| error.to_string())
+            }
+        },
+    );
     config
 }
 
@@ -90,20 +92,20 @@ fn unpublished_control_fixture(
     root: &std::path::Path,
     cut: Option<RootControlCut>,
 ) -> (
-    std::sync::Arc<dyn crate::session_store::SessionRecordStore>,
+    std::sync::Arc<dyn crate::hosted::session_store::SessionRecordStore>,
     String,
     plakous::sessions::SessionLocator,
 ) {
-    use crate::runtime::test_kit::TestExtension;
-    use crate::runtime::test_support::fresh_injected_attached_host;
+    use crate::hosted::runtime::test_kit::TestExtension;
+    use crate::hosted::runtime::test_support::fresh_injected_attached_host;
     let config = cut.map_or_else(
         || fresh_injected_attached_host(root).0,
         |cut| control_cut_host(root, cut),
     );
     let evidence = root.join("control-cut.jsonl");
     let gate = root.join("control-release");
-    let (_, rx) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (tx, _) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (_, rx) = crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (tx, _) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut host = RootActor::open_blocking(config, &rx, Sender::over(tx), None).unwrap();
     let store = host.role.config.store.clone();
     let id = host.role.config.session.id.clone();
@@ -269,14 +271,14 @@ fn approval_cuts_project_the_terminal_once() {
 }
 
 fn control_cut_publication(cut: RootControlCut) {
-    use crate::runtime::test_kit::TestExtension;
+    use crate::hosted::runtime::test_kit::TestExtension;
     let root = tempfile::tempdir().unwrap();
     let (store, id, head) = unpublished_control_fixture(root.path(), Some(cut));
     let mut config = control_cut_host(root.path(), cut);
     config.store = store.clone();
     config.session = store.load(&id).unwrap();
-    let (_, rx) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (tx, _) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (_, rx) = crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (tx, _) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut reopened = RootActor::open_blocking(config, &rx, Sender::over(tx), None).unwrap();
     let published = store.load(&id).unwrap();
     assert_eq!(published.plakous_locator, Some(head));
@@ -291,7 +293,7 @@ fn control_cut_publication(cut: RootControlCut) {
     let mut config = control_cut_host(root.path(), cut);
     config.store = store.clone();
     config.session = store.load(&id).unwrap();
-    let (tx, _) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (tx, _) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut reopened = RootActor::open_blocking(config, &rx, Sender::over(tx), None).unwrap();
     assert_eq!(
         store.load(&id).unwrap().transcript.len(),
@@ -305,27 +307,27 @@ fn control_cut_publication(cut: RootControlCut) {
 
 #[test]
 fn terminal_projection_survives_attachment_save_failure_and_repeated_open() {
-    use crate::runtime::test_kit::TestExtension;
-    use crate::runtime::test_support::{SaveFailure, fresh_injected_attached_host};
+    use crate::hosted::runtime::test_kit::TestExtension;
+    use crate::hosted::runtime::test_support::{SaveFailure, fresh_injected_attached_host};
     use std::sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     };
     let root = tempfile::tempdir().unwrap();
     let (store, id, head) = unpublished_fixture(root.path());
-    let fail = Arc::new(crate::runtime::fault_store::FaultStore::new(
+    let fail = Arc::new(crate::hosted::runtime::fault_store::FaultStore::new(
         store.clone(),
         SaveFailure {
             fail: AtomicBool::new(true),
         },
     ));
-    let (_, rx) = crate::surface_protocol::user_action_channel::<TestExtension>();
+    let (_, rx) = crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
     for failing in [true, false, false] {
         let (mut config, _) = fresh_injected_attached_host(root.path());
         config.session = store.load(&id).unwrap();
         config.store = fail.clone();
         fail.faults.fail.store(failing, Ordering::SeqCst);
-        let (tx, _) = crate::surface_protocol::host_event_channel::<TestExtension>();
+        let (tx, _) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
         let opened = RootActor::open_blocking(config, &rx, Sender::over(tx), None);
         if failing {
             assert!(opened.is_err());
@@ -359,13 +361,13 @@ fn terminal_projection_survives_attachment_save_failure_and_repeated_open() {
 
 #[test]
 fn unrecorded_wake_submission_reopens_without_a_legacy_delivery_receipt() {
-    use crate::runtime::test_kit::TestExtension;
-    use crate::runtime::test_support::fresh_injected_attached_host;
+    use crate::hosted::runtime::test_kit::TestExtension;
+    use crate::hosted::runtime::test_support::fresh_injected_attached_host;
 
     let root = tempfile::tempdir().unwrap();
     let (config, _) = fresh_injected_attached_host(root.path());
-    let (_, actions) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (events, _) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (_, actions) = crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (events, _) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut host = RootActor::open_blocking(config, &actions, Sender::over(events), None).unwrap();
     let store = host.role.config.store.clone();
     let id = host.role.config.session.id.clone();
@@ -397,7 +399,7 @@ fn unrecorded_wake_submission_reopens_without_a_legacy_delivery_receipt() {
     let (mut config, _) = fresh_injected_attached_host(root.path());
     config.store = store.clone();
     config.session = store.load(&id).unwrap();
-    let (events, _) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (events, _) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut reopened =
         RootActor::open_blocking(config, &actions, Sender::over(events), None).unwrap();
     assert_eq!(
@@ -416,14 +418,15 @@ fn unrecorded_wake_submission_reopens_without_a_legacy_delivery_receipt() {
 
 #[test]
 fn pending_commands_reopen_paused_and_resubmit_their_stored_kind_bytes_and_target() {
-    use crate::runtime::test_kit::TestExtension;
-    use crate::runtime::test_support::fresh_injected_attached_host;
-    use crate::sessions::projector::{Delivery, Submission};
+    use crate::hosted::runtime::test_kit::TestExtension;
+    use crate::hosted::runtime::test_support::fresh_injected_attached_host;
+    use crate::hosted::sessions::projector::{Delivery, Submission};
     for steer in [false, true] {
         let root = tempfile::tempdir().unwrap();
         let (config, _) = fresh_injected_attached_host(root.path());
-        let (actions, action_rx) = crate::surface_protocol::user_action_channel::<TestExtension>();
-        let (event_tx, _) = crate::surface_protocol::host_event_channel::<TestExtension>();
+        let (actions, action_rx) =
+            crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+        let (event_tx, _) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
         let mut host =
             RootActor::open_blocking(config, &action_rx, Sender::over(event_tx), None).unwrap();
         let store = host.role.config.store.clone();
@@ -467,7 +470,7 @@ fn pending_commands_reopen_paused_and_resubmit_their_stored_kind_bytes_and_targe
         let (mut config, _) = fresh_injected_attached_host(root.path());
         config.store = store.clone();
         config.session = store.load(&id).unwrap();
-        let (event_tx, _) = crate::surface_protocol::host_event_channel::<TestExtension>();
+        let (event_tx, _) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
         let mut reopened =
             RootActor::open_blocking(config, &action_rx, Sender::over(event_tx), None).unwrap();
         assert_eq!(
@@ -493,7 +496,7 @@ fn pending_commands_reopen_paused_and_resubmit_their_stored_kind_bytes_and_targe
         );
         let count = reopened.role.config.session.root_turn_count;
         actions
-            .send(crate::surface_protocol::UserAction::SendQueuedNow {
+            .send(crate::hosted::surface_protocol::UserAction::SendQueuedNow {
                 id: item.id.clone(),
                 revision: item.revision,
             })
@@ -562,12 +565,13 @@ fn pending_commands_reopen_paused_and_resubmit_their_stored_kind_bytes_and_targe
 
 #[test]
 fn submission_anchored_below_retention_is_consumed_silently_without_counting_a_turn() {
-    use crate::runtime::test_kit::TestExtension;
-    use crate::runtime::test_support::fresh_injected_attached_host;
+    use crate::hosted::runtime::test_kit::TestExtension;
+    use crate::hosted::runtime::test_support::fresh_injected_attached_host;
     let root = tempfile::tempdir().unwrap();
     let (config, _) = fresh_injected_attached_host(root.path());
-    let (actions, action_rx) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (event_tx, _) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (actions, action_rx) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (event_tx, _) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut host =
         RootActor::open_blocking(config, &action_rx, Sender::over(event_tx), None).unwrap();
     let store = host.role.config.store.clone();
@@ -618,12 +622,13 @@ fn submission_anchored_below_retention_is_consumed_silently_without_counting_a_t
     let (mut config, _) = fresh_injected_attached_host(root.path());
     config.store = store.clone();
     config.session = store.load(&id).unwrap();
-    let (event_tx, event_rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (event_tx, event_rx) =
+        crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut reopened =
         RootActor::open_blocking(config, &action_rx, Sender::over(event_tx), None).unwrap();
     assert_eq!(reopened.role.config.session.root_turn_count, 0);
     actions
-        .send(crate::surface_protocol::UserAction::ResumeQueueDrain)
+        .send(crate::hosted::surface_protocol::UserAction::ResumeQueueDrain)
         .unwrap();
     assert!(matches!(
         reopened

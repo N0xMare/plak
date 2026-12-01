@@ -1,11 +1,11 @@
 //! Tool registries, plans and presentation choices.
 
-use crate::{CliFailure, CliResult};
+use crate::hosted::{CliFailure, CliResult};
 
 use super::policy::SessionToolFence;
-use crate::agent::ProductStateRoots;
-use crate::binding::CompositionSelection;
-use crate::tools::{ProductToolExtensions, product_surface_with_fence};
+use crate::hosted::agent::ProductStateRoots;
+use crate::hosted::binding::CompositionSelection;
+use crate::hosted::tools::{ProductToolExtensions, product_surface_with_fence};
 use plakous::model::{
     CompiledProviderConfiguration, ConfiguredLanguageModel, ConfiguredTool,
     EffectiveProviderConfiguration, ModelId, ProcessingTierDisposition,
@@ -158,7 +158,8 @@ pub(super) fn fork_projection(
     // Fresh Claude roots can omit Skill without changing their canonical
     // authority. If a fork finds its first skill, enroll that already
     // configured tool so the new listing can actually call it.
-    let skill = |name: &plakous::model::ToolName| name.as_str() == crate::skills::SKILL_TOOL_NAME;
+    let skill =
+        |name: &plakous::model::ToolName| name.as_str() == crate::hosted::skills::SKILL_TOOL_NAME;
     let adds_skill = !recorded
         .entries()
         .iter()
@@ -181,11 +182,11 @@ pub(super) fn fork_projection(
 
 /// The model and provider configuration a node's session is constructed with,
 /// and its callable surface compiled for exactly that configuration.
-pub(in crate::agent) struct NodeSession {
-    pub(in crate::agent) configured_model: ConfiguredLanguageModel,
-    pub(in crate::agent) configuration: CompiledProviderConfiguration,
-    pub(in crate::agent) presentation: CodingPresentation,
-    pub(in crate::agent) surface: CompiledSurface,
+pub(in crate::hosted::agent) struct NodeSession {
+    pub(in crate::hosted::agent) configured_model: ConfiguredLanguageModel,
+    pub(in crate::hosted::agent) configuration: CompiledProviderConfiguration,
+    pub(in crate::hosted::agent) presentation: CodingPresentation,
+    pub(in crate::hosted::agent) surface: CompiledSurface,
 }
 
 /// Compiles a node's session configuration and its callable surface together.
@@ -195,7 +196,7 @@ pub(in crate::agent) struct NodeSession {
 /// effective identity, so a tier-filtered projection compiled for the
 /// unextended configuration names a target the projection admission refuses.
 /// Returning both from one place keeps that pairing out of the caller's hands.
-pub(in crate::agent) fn node_session(
+pub(in crate::hosted::agent) fn node_session(
     job_config: plakous::tools::JobConfig,
     resolved: ConfiguredLanguageModel,
     registry: &FrozenToolRegistry,
@@ -227,7 +228,7 @@ pub(in crate::agent) fn node_session(
     };
     let presentation = CodingPresentation::admit(
         &configuration,
-        crate::coding_routes::product_presentation_routes()?,
+        crate::hosted::coding_routes::product_presentation_routes()?,
     )
     .map_err(|_| CliFailure::new("native provider is unsupported"))?;
     let surface = product_surface_with_fence(
@@ -247,7 +248,7 @@ pub(in crate::agent) fn node_session(
     })
 }
 
-pub(in crate::agent) fn is_codex_code_mode_candidate(
+pub(in crate::hosted::agent) fn is_codex_code_mode_candidate(
     provider: NativeProvider,
     model: &ModelId,
 ) -> bool {
@@ -258,11 +259,11 @@ pub(in crate::agent) fn is_codex_code_mode_candidate(
 /// Frozen processing tier for this child's template: a child runs on its own
 /// card's tier, never its parent's. A node whose card is not in its own
 /// epoch is Standard.
-pub(in crate::agent) fn spawn_roster_processing_tier(
+pub(in crate::hosted::agent) fn spawn_roster_processing_tier(
     tree_id: &str,
     agent_id: &str,
 ) -> ProcessingTierDisposition {
-    crate::topology_runtime::lookup(tree_id)
+    crate::hosted::topology_runtime::lookup(tree_id)
         .and_then(|runtime| {
             runtime
                 .read(|tree| {
@@ -284,11 +285,11 @@ pub(in crate::agent) fn spawn_roster_processing_tier(
 /// that omits `composition` resolves to plakous-default for that template's
 /// own account/model, never to the parent's presentation. `None` here means
 /// the child has no template binding at all, not "the template said nothing".
-pub(in crate::agent) fn spawn_roster_composition(
+pub(in crate::hosted::agent) fn spawn_roster_composition(
     tree_id: &str,
     agent_id: &str,
 ) -> Option<CompositionSelection> {
-    crate::topology_runtime::lookup(tree_id).and_then(|runtime| {
+    crate::hosted::topology_runtime::lookup(tree_id).and_then(|runtime| {
         runtime
             .read(|tree| {
                 let node = tree.node(agent_id).ok()?;
@@ -307,11 +308,11 @@ pub(in crate::agent) fn spawn_roster_composition(
 /// The composition `agent_id`'s spawning parent ran when it spawned it,
 /// frozen on the node; `None` for a node spawned before it was recorded,
 /// which reads its parent's live composition.
-pub(in crate::agent) fn frozen_parent_composition(
+pub(in crate::hosted::agent) fn frozen_parent_composition(
     tree_id: &str,
     agent_id: &str,
 ) -> Option<CompositionSelection> {
-    crate::topology_runtime::lookup(tree_id).and_then(|runtime| {
+    crate::hosted::topology_runtime::lookup(tree_id).and_then(|runtime| {
         runtime
             .read(|tree| {
                 tree.node(agent_id)
@@ -363,13 +364,13 @@ pub fn spawn_child_composition(
         return Err(format!(
             "spawn child: {}; or drop `composition = \"native-ptc\"` from its [agent] template \
              so it resolves its own presentation",
-            crate::binding::native_ptc_refusal(target_provider)
+            crate::hosted::binding::native_ptc_refusal(target_provider)
         ));
     }
     Ok(child_composition)
 }
 
-pub(in crate::agent) fn is_exact_code_mode_attachment(
+pub(in crate::hosted::agent) fn is_exact_code_mode_attachment(
     provider: NativeProvider,
     model: &ModelId,
     native_tool_mode: Option<NativeToolMode>,
@@ -397,7 +398,7 @@ pub fn direct_composition_capable(
     }
 }
 
-pub(in crate::agent) fn exact_process_presentation_candidate(
+pub(in crate::hosted::agent) fn exact_process_presentation_candidate(
     job_config: plakous::tools::JobConfig,
     provider: NativeProvider,
     resolved: &ResolvedProvider,
@@ -424,7 +425,7 @@ pub(in crate::agent) fn exact_process_presentation_candidate(
         job_config,
         registry,
         configuration,
-        crate::coding_routes::product_presentation_routes()?,
+        crate::hosted::coding_routes::product_presentation_routes()?,
         extra_nested,
     )
     .map_err(|error| {
@@ -438,7 +439,7 @@ pub(in crate::agent) fn exact_process_presentation_candidate(
 ///
 /// Children inherit `parent.resolved` and apply grant-compiled extras at bind.
 /// Topology names are never stored on the resolved provider.
-pub(in crate::agent) fn compiled_configuration_with_direct_extensions(
+pub(in crate::hosted::agent) fn compiled_configuration_with_direct_extensions(
     source: &CompiledProviderConfiguration,
     registry: &FrozenToolRegistry,
     extra_nested: &[plakous::model::ToolName],
@@ -492,14 +493,14 @@ pub(in crate::agent) fn compiled_configuration_with_direct_extensions(
 mod tests;
 
 pub(super) async fn bind_node_tool_plan_async(
-    tools: &crate::tool_plan::NodeToolSelection,
-    route: Option<crate::tool_plan::ToolRoute>,
+    tools: &crate::hosted::tool_plan::NodeToolSelection,
+    route: Option<crate::hosted::tool_plan::ToolRoute>,
     route_label: &str,
     workspace_root: &Path,
     state_roots: &ProductStateRoots,
-    mcp_binding: crate::mcp_binding::McpBinding,
-) -> CliResult<crate::tool_plan::ToolPlan> {
-    if mcp_binding == crate::mcp_binding::McpBinding::Lease
+    mcp_binding: crate::hosted::mcp_binding::McpBinding,
+) -> CliResult<crate::hosted::tool_plan::ToolPlan> {
+    if mcp_binding == crate::hosted::mcp_binding::McpBinding::Lease
         && tools.selection.mcp_servers().next().is_some()
     {
         let tools = tools.clone();
@@ -533,17 +534,17 @@ pub(super) async fn bind_node_tool_plan_async(
 /// The tool plan of one node, bound before anything attaches or compiles;
 /// a refusal fails the session's creation, or the spawn, with its one line.
 /// MCP servers are started or leased in the node's workspace root.
-pub(in crate::agent) fn bind_node_tool_plan(
-    tools: &crate::tool_plan::NodeToolSelection,
-    route: Option<crate::tool_plan::ToolRoute>,
+pub(in crate::hosted::agent) fn bind_node_tool_plan(
+    tools: &crate::hosted::tool_plan::NodeToolSelection,
+    route: Option<crate::hosted::tool_plan::ToolRoute>,
     route_label: &str,
     workspace_root: &Path,
     state_roots: &ProductStateRoots,
-    mcp_binding: crate::mcp_binding::McpBinding,
-) -> CliResult<crate::tool_plan::ToolPlan> {
+    mcp_binding: crate::hosted::mcp_binding::McpBinding,
+) -> CliResult<crate::hosted::tool_plan::ToolPlan> {
     let selection = &tools.selection;
     if selection.is_empty() {
-        return Ok(crate::tool_plan::ToolPlan::default());
+        return Ok(crate::hosted::tool_plan::ToolPlan::default());
     }
     let route = route.ok_or_else(|| CliFailure::new("native provider is unsupported"))?;
     // Optional tools first: hosted-retrieval wrappers bind on the route's
@@ -551,50 +552,54 @@ pub(in crate::agent) fn bind_node_tool_plan(
     // MCP entries then bind on the process pool.
     let plan = bind_optional_tool_plan(tools, route, route_label)?;
     let mcp = match mcp_binding {
-        crate::mcp_binding::McpBinding::Lease => crate::mcp_binding::bind_mcp_tools(
-            selection,
-            &tools.tool_sections,
-            workspace_root,
-            state_roots.named_secrets(),
-            tools.mcp_tools.as_deref(),
-            crate::mcp_binding::McpNodeServices {
-                runner: state_roots.runner_services().cloned(),
-                product_home: Some(state_roots.paths()[0].clone()),
-            },
-        ),
-        crate::mcp_binding::McpBinding::Recorded => crate::mcp_binding::recorded_mcp_tools(
-            selection,
-            &tools.tool_sections,
-            &state_roots.named_secrets(),
-            tools.mcp_tools.as_deref(),
-            crate::mcp_binding::McpNodeServices {
-                runner: state_roots.runner_services().cloned(),
-                product_home: Some(state_roots.paths()[0].clone()),
-            },
-        ),
+        crate::hosted::mcp_binding::McpBinding::Lease => {
+            crate::hosted::mcp_binding::bind_mcp_tools(
+                selection,
+                &tools.tool_sections,
+                workspace_root,
+                state_roots.named_secrets(),
+                tools.mcp_tools.as_deref(),
+                crate::hosted::mcp_binding::McpNodeServices {
+                    runner: state_roots.runner_services().cloned(),
+                    product_home: Some(state_roots.paths()[0].clone()),
+                },
+            )
+        }
+        crate::hosted::mcp_binding::McpBinding::Recorded => {
+            crate::hosted::mcp_binding::recorded_mcp_tools(
+                selection,
+                &tools.tool_sections,
+                &state_roots.named_secrets(),
+                tools.mcp_tools.as_deref(),
+                crate::hosted::mcp_binding::McpNodeServices {
+                    runner: state_roots.runner_services().cloned(),
+                    product_home: Some(state_roots.paths()[0].clone()),
+                },
+            )
+        }
     }?;
     Ok(plan.with_mcp(selection, mcp))
 }
 
 pub(super) fn bind_optional_tool_plan(
-    tools: &crate::tool_plan::NodeToolSelection,
-    route: crate::tool_plan::ToolRoute,
+    tools: &crate::hosted::tool_plan::NodeToolSelection,
+    route: crate::hosted::tool_plan::ToolRoute,
     route_label: &str,
-) -> CliResult<crate::tool_plan::ToolPlan> {
+) -> CliResult<crate::hosted::tool_plan::ToolPlan> {
     if tools.selection.is_empty() {
-        return Ok(crate::tool_plan::ToolPlan::default());
+        return Ok(crate::hosted::tool_plan::ToolPlan::default());
     }
-    crate::tool_plan::bind_tool_plan(&tools.selection, route, route_label)
+    crate::hosted::tool_plan::bind_tool_plan(&tools.selection, route, route_label)
         .map_err(|refusal| CliFailure::new(refusal.to_string()))?
         .with_fetch_url_limits(
-            crate::frozen_tables::fetch_url_limits(&tools.tool_sections)
+            crate::hosted::frozen_tables::fetch_url_limits(&tools.tool_sections)
                 .map_err(CliFailure::new)?,
         )
         .with_retrieval_options(
             &tools.selection,
             route,
             route_label,
-            crate::frozen_tables::retrieval_options(&tools.tool_sections)
+            crate::hosted::frozen_tables::retrieval_options(&tools.tool_sections)
                 .map_err(CliFailure::new)?,
         )
         .map_err(|refusal| CliFailure::new(refusal.to_string()))

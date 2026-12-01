@@ -2,7 +2,7 @@
 
 use super::*;
 use plakd::store::session_records::{SessionRecordStore as _, SqliteSessionStore};
-use plakous_hosted::sessions::projector::{
+use plakd::store::sessions::projector::{
     Delivery, RootContinuation, RootContinuationCause, RootContinuationDecision, RootLossIntent,
 };
 use plakous_offline_crash_harness::evidence::{EvidenceKind, read_evidence};

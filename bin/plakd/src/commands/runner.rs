@@ -26,6 +26,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::hosted::error::{CliFailure, CliResult, ProcessOutcome};
 use plakous::runner::daemon;
 use plakous::runner::protocol::{Bind, LineStatus, Refusal, retention};
 use plakous::runner::{
@@ -35,7 +36,6 @@ use plakous::runner::{
 use plakous::tools::{
     ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope, RunnerId,
 };
-use plakous_hosted::error::{CliFailure, CliResult, ProcessOutcome};
 
 use crate::home::paths::{PlakPaths, SecretShelf};
 use dial::ssh_status;
@@ -59,7 +59,7 @@ pub(crate) fn retention_versions() -> Vec<u32> {
 pub(crate) fn bind(host_id: String, inspect: bool) -> Bind {
     Bind {
         host_id,
-        host_instance: plakous_recursive_subagents::tree::process_instance().to_string(),
+        host_instance: crate::orchestration::tree::process_instance().to_string(),
         version: version(),
         inspect,
     }
@@ -223,7 +223,7 @@ async fn serve(paths: &PlakPaths) -> CliResult<()> {
             lease_clock: crate::test_hooks::runner_lease_clock(home.root()),
             machine_id: plakous::runner::machine_id().ok(),
             workspace_catalog: Some(Arc::new(workspace_catalog)),
-            changes_git_enabled: plakous_hosted::git_cli_enabled(),
+            changes_git_enabled: crate::hosted::git_cli_enabled(),
             limits: RunnerLimits::default(),
             workspaces: Some(workspaces),
             extension: Some(extension),
@@ -427,11 +427,11 @@ fn vcs_extension(
     let roots: Vec<_> = config.roots.iter().chain(&config.copies).cloned().collect();
     let admits: Arc<dyn Fn(&Path) -> bool + Send + Sync> =
         Arc::new(move |candidate: &Path| home::admitted_probe_path(&roots, &excluded, candidate));
-    let vcs = plakous_recursive_subagents::remote_vcs::vcs_runner_extension(
+    let vcs = crate::orchestration::remote_vcs::vcs_runner_extension(
         admits.clone(),
         config.copies.clone(),
     );
-    plakous_hosted::runner_reader::runner_extension(vcs, admits, crate::home::paths::user_home())
+    crate::hosted::runner_reader::runner_extension(vcs, admits, crate::home::paths::user_home())
 }
 
 /// This build's daemon socket in `home`, refused by name when the platform
@@ -729,12 +729,11 @@ fn unpair(
         .map_err(CliFailure::new)?
         .into_iter()
         .collect();
-    let child_trees =
-        plakous_recursive_subagents_store::SqliteTreeStore::tree_ids_with_children_on(
-            &paths.subagents_database(),
-            &pin.runner_id,
-        )
-        .map_err(|error| CliFailure::new(error.message()))?;
+    let child_trees = crate::orchestration::store::SqliteTreeStore::tree_ids_with_children_on(
+        &paths.subagents_database(),
+        &pin.runner_id,
+    )
+    .map_err(|error| CliFailure::new(error.message()))?;
     sessions.extend(child_trees);
     let mut blocked = Vec::new();
     for id in sessions {

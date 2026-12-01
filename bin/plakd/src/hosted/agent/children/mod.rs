@@ -22,13 +22,13 @@ use plakous::sessions::{
 use plakous::subscriptions::NativeSubscriptionError;
 use plakous::tools::{ToolExecutorId, ToolOutcome};
 
-use crate::agent_tree::SubmitNudgeBudget;
-use crate::agent_tree::turn_outcome::TurnOutcome;
-use crate::agent_tree_tools::{SpawnBindError, TreeDriver};
-use crate::binding::CompositionSelection;
-use crate::child_prompts::ChildAssignmentStartKind;
-use crate::prompt_inputs::{prompt_agent_tier, prompt_composition};
-use crate::topology_runtime::{ChildStartup, ChildStartupStage, LiveRelease};
+use crate::hosted::agent_tree::SubmitNudgeBudget;
+use crate::hosted::agent_tree::turn_outcome::TurnOutcome;
+use crate::hosted::agent_tree_tools::{SpawnBindError, TreeDriver};
+use crate::hosted::binding::CompositionSelection;
+use crate::hosted::child_prompts::ChildAssignmentStartKind;
+use crate::hosted::prompt_inputs::{prompt_agent_tier, prompt_composition};
+use crate::hosted::topology_runtime::{ChildStartup, ChildStartupStage, LiveRelease};
 
 mod bind;
 mod continuation;
@@ -41,7 +41,7 @@ pub(crate) use followup_recompile::{CUT_AFTER_REBIND, CUT_AFTER_REBIND_HELD};
 mod reopen;
 mod turns;
 mod waiter;
-pub(in crate::agent) use waiter::resume_allowed;
+pub(in crate::hosted::agent) use waiter::resume_allowed;
 
 #[cfg(test)]
 pub(super) use reopen_error_tests::REOPEN_OPERATIONS;
@@ -54,7 +54,7 @@ pub use turns::{persist_or_fault, retire_live_child, settle_or_fault};
 #[cfg(any(test, feature = "test-support"))]
 pub use waiter::finalize_topology_child_turn;
 #[cfg(test)]
-pub(in crate::agent) use waiter::recycle_tests;
+pub(in crate::hosted::agent) use waiter::recycle_tests;
 
 pub(crate) use bind::assignment_start_prompt;
 pub(crate) use reopen::incompatible_session_message;

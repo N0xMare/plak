@@ -15,7 +15,7 @@ fn jj_command() -> Command {
 
 /// Installs the current managed fence in an explicitly constructed Git copy.
 pub fn install_git_copy_fence(path: &Path) {
-    crate::git_redirect_fence::install_for_copy(path, None).unwrap();
+    crate::workspace::git_redirect_fence::install_for_copy(path, None).unwrap();
 }
 
 /// A seeded git repository on `main` with one commit and a local identity.

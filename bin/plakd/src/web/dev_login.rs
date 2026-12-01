@@ -1,7 +1,7 @@
 //! Unsupported loopback development access, never linked into the default release.
 
+use crate::hosted::error::CliResult;
 use crate::web::WebAccess;
-use plakous_hosted::error::CliResult;
 
 pub(crate) fn access(address: &std::net::SocketAddr, login: String) -> CliResult<WebAccess> {
     Ok(WebAccess::Dev {

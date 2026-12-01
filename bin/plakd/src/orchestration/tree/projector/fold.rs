@@ -2,7 +2,7 @@ use super::{
     CHILD_SESSION_KIND, HOST_TURN_FAILURE_KIND, IntentJoinRefusal, ProductAgentTree, TopologyError,
     TopologyErrorCode, child_finalization, host_decision, host_recovery,
 };
-use crate::tree::{FoldAnchor, NodeStatus};
+use crate::orchestration::tree::{FoldAnchor, NodeStatus};
 
 pub(super) type FoldIntent = (u64, u64, String, String);
 
@@ -47,7 +47,7 @@ impl ProductAgentTree {
             .map(|locator| locator.session_id().to_string()))
     }
 
-    pub(in crate::tree) fn fold_anchor_now(
+    pub(in crate::orchestration::tree) fn fold_anchor_now(
         &self,
         agent_id: &str,
     ) -> Result<FoldAnchor, TopologyError> {
@@ -68,7 +68,7 @@ impl ProductAgentTree {
         ))
     }
 
-    pub(in crate::tree) fn fold_position_now(
+    pub(in crate::orchestration::tree) fn fold_position_now(
         &self,
         agent_id: &str,
     ) -> Result<FoldAnchor, TopologyError> {
@@ -79,7 +79,11 @@ impl ProductAgentTree {
         })
     }
 
-    pub(in crate::tree) fn fold_anchor_applied(&self, agent_id: &str, anchor: FoldAnchor) -> bool {
+    pub(in crate::orchestration::tree) fn fold_anchor_applied(
+        &self,
+        agent_id: &str,
+        anchor: FoldAnchor,
+    ) -> bool {
         self.fold_position(agent_id).is_ok_and(|(cursor, order)| {
             order.is_some_and(|order| {
                 anchor.seq < cursor || anchor.seq == cursor && anchor.order <= order
@@ -136,7 +140,7 @@ impl ProductAgentTree {
         Ok(refused)
     }
 
-    pub(in crate::tree) fn require_fold_started(
+    pub(in crate::orchestration::tree) fn require_fold_started(
         &self,
         agent_id: &str,
     ) -> Result<(), TopologyError> {
@@ -267,7 +271,7 @@ impl ProductAgentTree {
         self.fold_agent_due_indexed(agent_id, Some(intents))
     }
 
-    pub(in crate::tree) fn fold_onto_seed(
+    pub(in crate::orchestration::tree) fn fold_onto_seed(
         &mut self,
         agent_id: &str,
         boundary: u64,
@@ -278,7 +282,7 @@ impl ProductAgentTree {
         self.fold_intents_through(agent_id, boundary, None)
     }
 
-    pub(in crate::tree) fn fold_before_head_seed(
+    pub(in crate::orchestration::tree) fn fold_before_head_seed(
         &mut self,
         agent_id: &str,
         session_id: &str,
@@ -375,7 +379,7 @@ impl ProductAgentTree {
                 node.fold_order = Some(order);
             }
             let result = match kind.as_str() {
-                crate::tree::followup::FOLLOWUP_OPENED_KIND => {
+                crate::orchestration::tree::followup::FOLLOWUP_OPENED_KIND => {
                     joined.join_followup_opening(agent_id, &id)
                 }
                 HOST_TURN_FAILURE_KIND => joined.join_host_turn_failure(agent_id, &id),
@@ -385,22 +389,24 @@ impl ProductAgentTree {
                 child_finalization::CHILD_FINALIZATION_KIND => {
                     joined.join_child_finalization(agent_id, &id)
                 }
-                crate::tree::candidates::SEAL_OUTCOME_KIND => {
+                crate::orchestration::tree::candidates::SEAL_OUTCOME_KIND => {
                     joined.join_seal_outcome(agent_id, &id)
                 }
-                crate::tree::workspaces::VCS_FAULT_KIND => joined.join_vcs_fault(agent_id, &id),
-                crate::tree::workspaces::VCS_FAULT_SETTLED_KIND => {
+                crate::orchestration::tree::workspaces::VCS_FAULT_KIND => {
+                    joined.join_vcs_fault(agent_id, &id)
+                }
+                crate::orchestration::tree::workspaces::VCS_FAULT_SETTLED_KIND => {
                     joined.join_vcs_fault_settled(&id)
                 }
-                crate::tree::effect_outcomes::SPAWN_REFUSED_KIND
-                | crate::tree::effect_outcomes::ATTEMPT_ADOPTED_KIND
-                | crate::tree::effect_outcomes::WORKSPACE_CLEANUP_KIND => {
+                crate::orchestration::tree::effect_outcomes::SPAWN_REFUSED_KIND
+                | crate::orchestration::tree::effect_outcomes::ATTEMPT_ADOPTED_KIND
+                | crate::orchestration::tree::effect_outcomes::WORKSPACE_CLEANUP_KIND => {
                     joined.join_effect_outcome(agent_id, &id)
                 }
-                crate::tree::operator_intents::SUBMITTED_KIND
-                | crate::tree::operator_intents::CLOSE_KIND
-                | crate::tree::operator_intents::INTERRUPT_KIND
-                | crate::tree::operator_intents::RECOVERY_ABANDONED_KIND => {
+                crate::orchestration::tree::operator_intents::SUBMITTED_KIND
+                | crate::orchestration::tree::operator_intents::CLOSE_KIND
+                | crate::orchestration::tree::operator_intents::INTERRUPT_KIND
+                | crate::orchestration::tree::operator_intents::RECOVERY_ABANDONED_KIND => {
                     joined.join_operator_intent(agent_id, &id)
                 }
                 #[cfg(test)]

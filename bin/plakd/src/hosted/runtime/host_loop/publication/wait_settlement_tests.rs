@@ -2,15 +2,15 @@
 //! what its checkpoint did with the turn's exchange.
 
 #![allow(clippy::unwrap_used, reason = "unit tests")]
-use crate::runtime::test_kit::BlockOn as _;
+use crate::hosted::runtime::test_kit::BlockOn as _;
 
 use super::{RootActor, TerminalErrorPresentation, TurnHostOutcome};
-use crate::agent::TerminalExchange;
-use crate::agent_tree::{MailDurableState, ProductAgentTree};
-use crate::agent_tree_protocol::{SpawnAgentRequest, SubmitResultRequest, WriterMode};
-use crate::runtime::test_kit::TestExtension;
-use crate::runtime::test_support::fresh_injected_attached_host;
-use crate::topology_runtime::ProductTopologyRuntime;
+use crate::hosted::agent::TerminalExchange;
+use crate::hosted::agent_tree::{MailDurableState, ProductAgentTree};
+use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, SubmitResultRequest, WriterMode};
+use crate::hosted::runtime::test_kit::TestExtension;
+use crate::hosted::runtime::test_support::fresh_injected_attached_host;
+use crate::hosted::topology_runtime::ProductTopologyRuntime;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -43,15 +43,18 @@ pub(super) fn with_unread_result(
     .unwrap();
     tree.record_turn_completed(&child.agent_id).unwrap();
     tree.settle_for_test();
-    let runtime = crate::topology_runtime::insert_root(config.session.id.clone(), tree, None)
-        .block()
-        .unwrap();
-    let (_actions, receiver) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (events, _observed) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let runtime =
+        crate::hosted::topology_runtime::insert_root(config.session.id.clone(), tree, None)
+            .block()
+            .unwrap();
+    let (_actions, receiver) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (events, _observed) =
+        crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut host = RootActor::open_blocking(
         config,
         &receiver,
-        crate::runtime::Sender::over(events),
+        crate::hosted::runtime::Sender::over(events),
         None,
     )
     .unwrap();
@@ -69,7 +72,7 @@ pub(super) fn wait_outside_history(
     let receipt = host
         .role
         .executor
-        .block_on(crate::agent::invoke_topology_tool_on_hub(
+        .block_on(crate::hosted::agent::invoke_topology_tool_on_hub(
             &tree_id,
             None,
             "wait_agent",
@@ -133,9 +136,11 @@ fn a_failure_without_a_committed_exchange_returns_wait_mail_to_unread() {
         let message_id = runtime
             .read(|tree| tree.messages().keys().next().cloned().unwrap())
             .unwrap();
-        let item =
-            crate::sessions::queue::enqueue(&mut host.role.config.session.pending_queue, "next")
-                .unwrap();
+        let item = crate::hosted::sessions::queue::enqueue(
+            &mut host.role.config.session.pending_queue,
+            "next",
+        )
+        .unwrap();
         host.role.config.session.record_prompt(item.text.clone());
         host.role
             .config
@@ -196,7 +201,7 @@ let seq = tree.feed_cursor(&session.to_string()) + 1;
                 closed_exchange: true, steering_settled_unapplied: false,
                 usage: plakous::agent::TurnUsage::default(),
             }]);
-            tree.project_feed("root", &session.to_string(), &[record], &crate::agent_tree::TreeFeedReads::default())
+            tree.project_feed("root", &session.to_string(), &[record], &crate::hosted::agent_tree::TreeFeedReads::default())
                 .map(|_| ()).map_err(|error| error.to_string())
 }).block().unwrap();
         host.block(async |host| {

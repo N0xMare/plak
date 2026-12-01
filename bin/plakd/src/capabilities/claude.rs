@@ -6,7 +6,7 @@ use crate::profiles::{Builtin, BuiltinFile};
 pub(super) const RECOMMENDED_MODEL: &str = "claude-sonnet-5";
 
 pub(super) static CLAUDE: ProductCapability = ProductCapability {
-    route: &plakous_hosted::capabilities::CLAUDE,
+    route: &crate::hosted::capabilities::CLAUDE,
     label: "Claude (Max)",
     short_label: "Claude",
     recommendation: Some(Recommendation {

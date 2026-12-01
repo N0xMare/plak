@@ -4,16 +4,16 @@
 //! a refold as debt for a later pass.
 
 #![allow(clippy::unwrap_used, reason = "unit tests")]
-use crate::runtime::test_kit::BlockOn as _;
+use crate::hosted::runtime::test_kit::BlockOn as _;
 
 use super::RootActor;
 use super::wait_settlement_tests::{receipts_and_unread, wait_outside_history, with_unread_result};
-use crate::agent_tree::{TreeFeed, TreeFeedReads, TreeProjectorError};
-use crate::runtime::projection::{
+use crate::hosted::agent_tree::{TreeFeed, TreeFeedReads, TreeProjectorError};
+use crate::hosted::runtime::projection::{
     TreePass, TreePassOutcome, apply_running_root_feed, project_tree_as, running_pass_outcome,
 };
-use crate::runtime::test_kit::TestExtension;
-use crate::topology_runtime::ProductTopologyRuntime;
+use crate::hosted::runtime::test_kit::TestExtension;
+use crate::hosted::topology_runtime::ProductTopologyRuntime;
 use plakous::sessions::feed::{FeedFact, FeedRecord};
 use std::sync::Arc;
 
@@ -115,7 +115,11 @@ fn a_refused_read_leaves_the_receipt_and_the_next_pass_retires_it_once() {
         wait_outside_history(host, runtime);
         let call = receipt(runtime);
         let before = cursor_and_revision(host, runtime);
-        crate::error::read_faults::inject(crate::agent::TREE_FEED_READ_FAILED, None, 1);
+        crate::hosted::error::read_faults::inject(
+            crate::hosted::agent::TREE_FEED_READ_FAILED,
+            None,
+            1,
+        );
         let rows = host.role.config.topology_rows();
         let tree_id = runtime.read(|tree| tree.tree_id.clone()).unwrap();
         let refused = host

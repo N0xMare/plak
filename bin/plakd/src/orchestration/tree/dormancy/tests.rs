@@ -1,8 +1,8 @@
 use super::*;
-use crate::tree::test_support::*;
-use crate::tree::{AwaitAgents, WriterMode};
+use crate::orchestration::tree::test_support::*;
+use crate::orchestration::tree::{AwaitAgents, WriterMode};
 
-pub(in crate::tree) fn git_repo() -> tempfile::TempDir {
+pub(in crate::orchestration::tree) fn git_repo() -> tempfile::TempDir {
     let repo = tempdir().unwrap();
     for args in [
         vec!["init", "-q"],
@@ -185,8 +185,9 @@ fn removal_refusal_backoff_survives_resealing_and_internal_generation_bumps() {
         for (now, delay) in [(0, 30_000), (30_000, 60_000), (90_000, 120_000)] {
             tree.reclaim_dormant(u64::MAX, &BTreeMap::new()).unwrap();
             let mut seal = tree.take_effects().dormancy.pop().unwrap();
-            let result =
-                crate::tree::block_on_for_test(seal.run(tree.vcs(), &tree.launch_checkout));
+            let result = crate::orchestration::tree::block_on_for_test(
+                seal.run(tree.vcs(), &tree.launch_checkout),
+            );
             assert!(matches!(result, Ok(DormancyAnswer::Sealed(_))));
             tree.complete_dormancy_at(seal, result, now).unwrap();
             let removal = tree.take_effects().dormancy.pop().unwrap();
@@ -214,23 +215,29 @@ fn target_is_retained_after_post_seal_change_or_operational_seal_failure() {
     let mut seal = tree.take_effects().dormancy.pop().unwrap();
     seal.trim_target = true;
     let reference =
-        plakous_workspace::occupancy_vcs::candidate_ref(&seal.namespace, &seal.reference_id);
+        crate::workspace::occupancy_vcs::candidate_ref(&seal.namespace, &seal.reference_id);
     let lock = repo.path().join(".git").join(format!("{reference}.lock"));
     std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
     std::fs::write(&lock, "synthetic lock").unwrap();
-    assert!(crate::tree::block_on_for_test(seal.run(tree.vcs(), &tree.launch_checkout)).is_err());
+    assert!(
+        crate::orchestration::tree::block_on_for_test(seal.run(tree.vcs(), &tree.launch_checkout))
+            .is_err()
+    );
     assert!(seal.trim_outcome.is_none());
     assert!(path.join("target/cache").exists());
     std::fs::remove_file(lock).unwrap();
-    let result = crate::tree::block_on_for_test(seal.run(tree.vcs(), &tree.launch_checkout));
+    let result =
+        crate::orchestration::tree::block_on_for_test(seal.run(tree.vcs(), &tree.launch_checkout));
     tree.complete_dormancy_at(seal, result, 0).unwrap();
     let mut removal = tree.take_effects().dormancy.pop().unwrap();
     std::fs::write(path.join("WORK.txt"), "concurrent change").unwrap();
-    let error =
-        crate::tree::block_on_for_test(removal.run(tree.vcs(), &tree.launch_checkout)).unwrap_err();
+    let error = crate::orchestration::tree::block_on_for_test(
+        removal.run(tree.vcs(), &tree.launch_checkout),
+    )
+    .unwrap_err();
     assert_eq!(
         error.reclamation_refusal,
-        Some(plakous_workspace::occupancy_vcs::ReclamationRefusal::ChangedAfterSeal)
+        Some(crate::workspace::occupancy_vcs::ReclamationRefusal::ChangedAfterSeal)
     );
     assert!(removal.trim_outcome.is_none());
     assert!(path.join("target/cache").exists());
@@ -247,7 +254,9 @@ fn over_budget_retained_copy_trims_target_without_touching_the_refusal() {
     tree.reclaim_dormant(u64::MAX, &BTreeMap::from([(workspace.clone(), u64::MAX)]))
         .unwrap();
     let mut ticket = tree.take_effects().dormancy.pop().unwrap();
-    let answer = crate::tree::block_on_for_test(ticket.run(tree.vcs(), &tree.launch_checkout));
+    let answer = crate::orchestration::tree::block_on_for_test(
+        ticket.run(tree.vcs(), &tree.launch_checkout),
+    );
     assert!(answer.is_err());
     assert!(path.join(".env").exists());
     assert!(!path.join("target").exists());
@@ -275,13 +284,15 @@ fn dormant_reclaim_crash_cuts_seal_remove_and_rehydrate() {
         std::fs::write(path.join("AFTER.txt"), "late uncommitted\n").unwrap();
         tree.reclaim_dormant(u64::MAX, &BTreeMap::new()).unwrap();
         if cut > 0 {
-            let completed = crate::tree::block_on_for_test(tree.take_effects().run(tree.vcs()));
+            let completed =
+                crate::orchestration::tree::block_on_for_test(tree.take_effects().run(tree.vcs()));
             if cut > 1 {
                 tree.complete(completed);
             }
         }
         if cut > 2 {
-            let completed = crate::tree::block_on_for_test(tree.take_effects().run(tree.vcs()));
+            let completed =
+                crate::orchestration::tree::block_on_for_test(tree.take_effects().run(tree.vcs()));
             if cut > 3 {
                 tree.complete(completed);
             }
@@ -311,8 +322,9 @@ fn dormant_reclaim_crash_cuts_seal_remove_and_rehydrate() {
             .rehydrate_followup("root", &request, "followup")
             .unwrap();
         if cut == 5 {
-            let _unpublished =
-                crate::tree::block_on_for_test(reopened.take_effects().run(reopened.vcs()));
+            let _unpublished = crate::orchestration::tree::block_on_for_test(
+                reopened.take_effects().run(reopened.vcs()),
+            );
             reopened = ProductAgentTree::reopen(reopened.to_persisted());
             reopened
                 .reclaim_dormant(u64::MAX, &BTreeMap::new())
@@ -367,7 +379,8 @@ fn dormant_reclaim_retains_unknown_ignored_secret_and_staged_content() {
 fn dormant_reclaim_retains_changes_between_seal_and_delete() {
     let (_repo, mut tree, _child, path) = finished();
     tree.reclaim_dormant(u64::MAX, &BTreeMap::new()).unwrap();
-    let completed = crate::tree::block_on_for_test(tree.take_effects().run(tree.vcs()));
+    let completed =
+        crate::orchestration::tree::block_on_for_test(tree.take_effects().run(tree.vcs()));
     tree.complete(completed);
     std::fs::write(path.join("AFTER.txt"), "must retain\n").unwrap();
     assert_eq!(tree.settle_for_test().cleanup_failures.len(), 1);
@@ -400,7 +413,7 @@ fn projected_view_names_retired_and_reclaimed_and_revival_clears_reclaimed() {
         "{:?}",
         tree.fault_reason(&child)
     );
-    let row = crate::tree::view::project_tree_view(&tree)
+    let row = crate::orchestration::tree::view::project_tree_view(&tree)
         .nodes
         .into_iter()
         .find(|node| node.agent_id == child)
@@ -410,7 +423,7 @@ fn projected_view_names_retired_and_reclaimed_and_revival_clears_reclaimed() {
     assert_eq!(row.dormancy.followup_revives(), Some(true));
     let tickets = tree.prepare_child_retention(u64::MAX).unwrap();
     assert!(tickets.iter().any(|ticket| ticket.agent_id == child));
-    let row = crate::tree::view::project_tree_view(&tree)
+    let row = crate::orchestration::tree::view::project_tree_view(&tree)
         .nodes
         .into_iter()
         .find(|node| node.agent_id == child)
@@ -436,7 +449,7 @@ fn projected_view_names_retired_and_reclaimed_and_revival_clears_reclaimed() {
     };
     tree.rehydrate_followup("root", &request, "revive").unwrap();
     assert_eq!(tree.settle_for_test().cleanup_failures, Vec::new());
-    let row = crate::tree::view::project_tree_view(&tree)
+    let row = crate::orchestration::tree::view::project_tree_view(&tree)
         .nodes
         .into_iter()
         .find(|node| node.agent_id == child)
@@ -453,13 +466,16 @@ fn an_unanswered_presence_question_neither_removes_nor_remints_the_copy() {
     let (_repo, mut tree, _child, path) = finished();
     tree.reclaim_dormant(u64::MAX, &BTreeMap::new()).unwrap();
     let mut seal = tree.take_effects().dormancy.pop().unwrap();
-    let result = crate::tree::block_on_for_test(seal.run(tree.vcs(), &tree.launch_checkout));
+    let result =
+        crate::orchestration::tree::block_on_for_test(seal.run(tree.vcs(), &tree.launch_checkout));
     tree.complete_dormancy_at(seal, result, 0).unwrap();
     let mut removal = tree.take_effects().dormancy.pop().unwrap();
     let unreachable = FakeVcs::new();
     unreachable.refuse_workspace_questions();
-    let error = crate::tree::block_on_for_test(removal.run(&unreachable, &tree.launch_checkout))
-        .unwrap_err();
+    let error = crate::orchestration::tree::block_on_for_test(
+        removal.run(&unreachable, &tree.launch_checkout),
+    )
+    .unwrap_err();
     assert_eq!(error.kind, super::super::VcsErrorKind::MintUnavailable);
     assert!(path.exists(), "an unproven copy was removed");
     assert_eq!(
@@ -468,7 +484,7 @@ fn an_unanswered_presence_question_neither_removes_nor_remints_the_copy() {
             .iter()
             .map(|call| call.op)
             .collect::<Vec<_>>(),
-        [plakous_workspace::occupancy_vcs::fake::FakeOp::Exists]
+        [crate::workspace::occupancy_vcs::fake::FakeOp::Exists]
     );
 }
 
@@ -497,8 +513,10 @@ fn an_unanswered_presence_question_never_remints_a_reviving_copy() {
     let mut restore = tree.take_effects().dormancy.pop().unwrap();
     let unreachable = FakeVcs::new();
     unreachable.refuse_workspace_questions();
-    let error = crate::tree::block_on_for_test(restore.run(&unreachable, &tree.launch_checkout))
-        .unwrap_err();
+    let error = crate::orchestration::tree::block_on_for_test(
+        restore.run(&unreachable, &tree.launch_checkout),
+    )
+    .unwrap_err();
     assert_eq!(error.kind, super::super::VcsErrorKind::MintUnavailable);
     assert_eq!(
         unreachable
@@ -506,7 +524,7 @@ fn an_unanswered_presence_question_never_remints_a_reviving_copy() {
             .iter()
             .map(|call| call.op)
             .collect::<Vec<_>>(),
-        [plakous_workspace::occupancy_vcs::fake::FakeOp::Exists],
+        [crate::workspace::occupancy_vcs::fake::FakeOp::Exists],
         "nothing was minted after an unanswered presence question"
     );
     assert!(!path.exists());

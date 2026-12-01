@@ -3,13 +3,13 @@
 
 use std::collections::BTreeMap;
 
-use plakd_wire_types::console::Vertical;
-use plakd_wire_types::{AccountChoice, AccountChoiceRefusal};
-use plakous_host_protocol::wire::RequestRefusal;
-use plakous_hosted::runtime::{
+use crate::hosted::runtime::{
     AccountChoiceOutcome, Sender, SurfaceAccountChoice, SurfaceAccountEffect, SurfaceEffect,
     SurfaceFacts, SurfacePhase, SurfaceSession,
 };
+use plakd_wire_types::console::Vertical;
+use plakd_wire_types::{AccountChoice, AccountChoiceRefusal};
+use plakous_host_protocol::wire::RequestRefusal;
 
 use crate::account_choice::{self, FillMode};
 use crate::home::paths::PlakPaths;
@@ -49,7 +49,7 @@ pub(super) fn used_kinds<'a>(
 ) -> Vec<String> {
     let mut kinds = std::collections::BTreeSet::new();
     for account in root.into_iter().chain(cards) {
-        if let Ok(parsed) = account.parse::<plakous_hosted::account::AccountRef>() {
+        if let Ok(parsed) = account.parse::<crate::hosted::account::AccountRef>() {
             kinds.insert(parsed.vertical().as_str().to_owned());
         }
     }
@@ -196,7 +196,7 @@ fn keep_current_choices(
 pub(super) fn catalog_read(
     paths: PlakPaths,
     custody: crate::gateway::HostCustody,
-) -> plakous_hosted::runtime::AccountsRead {
+) -> crate::hosted::runtime::AccountsRead {
     Box::new(move || account_choice::ready_catalog(&paths, &custody))
 }
 
@@ -254,7 +254,7 @@ pub(super) fn choice_scope(
     let root = session
         .account
         .as_deref()
-        .and_then(|value| value.parse::<plakous_hosted::account::AccountRef>().ok())
+        .and_then(|value| value.parse::<crate::hosted::account::AccountRef>().ok())
         .is_some_and(|root| root.vertical().as_str() == kind);
     if root && facts.phase == SurfacePhase::Busy {
         return Err(AccountChoiceRefusal::RootBusy);
@@ -325,8 +325,8 @@ pub(super) fn choose_account(
     }
 }
 
-fn host_refusal(refusal: plakous_hosted::runtime::AccountChoiceRefusal) -> AccountChoiceRefusal {
-    use plakous_hosted::runtime::AccountChoiceRefusal as Host;
+fn host_refusal(refusal: crate::hosted::runtime::AccountChoiceRefusal) -> AccountChoiceRefusal {
+    use crate::hosted::runtime::AccountChoiceRefusal as Host;
     match refusal {
         Host::RootBusy => AccountChoiceRefusal::RootBusy,
         Host::NoFailedTurn => AccountChoiceRefusal::NoFailedTurn,
@@ -343,7 +343,7 @@ pub(super) fn alternatives_read(
     paths: PlakPaths,
     custody: crate::gateway::HostCustody,
     account: String,
-) -> plakous_hosted::runtime::AlternativesRead {
+) -> crate::hosted::runtime::AlternativesRead {
     Box::new(move || ready_alternatives(&paths, &custody, &account))
 }
 
@@ -353,7 +353,7 @@ fn ready_alternatives(
     custody: &crate::gateway::HostCustody,
     account: &str,
 ) -> Vec<String> {
-    let Ok(current) = account.parse::<plakous_hosted::account::AccountRef>() else {
+    let Ok(current) = account.parse::<crate::hosted::account::AccountRef>() else {
         return Vec::new();
     };
     account_choice::ready_catalog(paths, custody)
@@ -364,7 +364,7 @@ fn ready_alternatives(
                 && row.account != current.as_str()
                 && row
                     .account
-                    .parse::<plakous_hosted::account::AccountRef>()
+                    .parse::<crate::hosted::account::AccountRef>()
                     .is_ok_and(|other| other.vertical() == current.vertical())
         })
         .map(|row| row.account)

@@ -1,9 +1,9 @@
 //! The binding a new session is seeded with.
 
+use crate::hosted::error::{CliFailure, CliFailureKind, CliResult};
+use crate::hosted::sessions::TranscriptRow;
 use crate::product_config;
 use crate::store::sessions as product_sessions;
-use plakous_hosted::error::{CliFailure, CliFailureKind, CliResult};
-use plakous_hosted::sessions::TranscriptRow;
 
 /// Seeds a new session from the root template. A direct API account binds the
 /// composition `platform::api_composition` decides for its model, as
@@ -56,7 +56,7 @@ pub(crate) fn seed_new_session_binding_on(
     if let Some(provider) = record
         .account
         .as_deref()
-        .and_then(plakous_hosted::binding::PlatformProvider::for_account)
+        .and_then(crate::hosted::binding::PlatformProvider::for_account)
     {
         record.target_selection = product_config::ProductTargetSelection::Platform { provider };
         resolve_api_composition(record, provider)?;
@@ -79,13 +79,13 @@ pub(crate) fn seed_new_session_binding_on(
 /// model; an inadmissible selection is refused, never substituted.
 pub(crate) fn resolve_api_composition(
     record: &mut product_sessions::SessionRecord,
-    provider: plakous_hosted::binding::PlatformProvider,
+    provider: crate::hosted::binding::PlatformProvider,
 ) -> CliResult<()> {
     let Some(model) = record.model.as_deref() else {
         return Ok(());
     };
     record.composition =
-        plakous_hosted::platform::api_composition(provider, model, record.composition).map_err(
+        crate::hosted::platform::api_composition(provider, model, record.composition).map_err(
             |error| {
                 CliFailure::classified(
                     CliFailureKind::Usage,

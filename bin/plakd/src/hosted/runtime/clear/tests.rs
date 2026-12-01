@@ -1,18 +1,18 @@
 #![allow(clippy::unwrap_used, reason = "unit tests")]
-use crate::runtime::test_kit::BlockHere as _;
+use crate::hosted::runtime::test_kit::BlockHere as _;
 
-use crate::runtime::test_kit::TestExtension;
-type HostEvent = crate::surface_protocol::HostEvent<TestExtension>;
-type Sender = crate::runtime::Sender<TestExtension>;
+use crate::hosted::runtime::test_kit::TestExtension;
+type HostEvent = crate::hosted::surface_protocol::HostEvent<TestExtension>;
+type Sender = crate::hosted::runtime::Sender<TestExtension>;
 
 use super::*;
-use crate::runtime::*;
+use crate::hosted::runtime::*;
 
-use crate::agent::build_or_open_bound_session;
-use crate::interrupt::InterruptWatch;
-use crate::runtime::shell::*;
-use crate::runtime::test_support::*;
-use crate::sessions::{self, SessionRecord};
+use crate::hosted::agent::build_or_open_bound_session;
+use crate::hosted::interrupt::InterruptWatch;
+use crate::hosted::runtime::shell::*;
+use crate::hosted::runtime::test_support::*;
+use crate::hosted::sessions::{self, SessionRecord};
 use plakous::application::ApplicationExecutor;
 use plakous::sessions::SessionOperationId;
 use std::time::Instant;
@@ -20,14 +20,14 @@ use std::time::Instant;
 #[test]
 fn embedded_new_uses_the_reserved_home_profile_not_the_sources_saved_selection() {
     struct Capture(Arc<std::sync::Mutex<Vec<Option<sessions::RootProfile>>>>);
-    impl crate::agent::RosterSource for Capture {
+    impl crate::hosted::agent::RosterSource for Capture {
         fn roster(
             &self,
             _: &str,
             _: &str,
             _: Option<&str>,
             profile: Option<&sessions::RootProfile>,
-        ) -> CliResult<crate::orchestration::RosterInput> {
+        ) -> CliResult<crate::hosted::orchestration::RosterInput> {
             self.0.lock().unwrap().push(profile.cloned());
             Err(CliFailure::new(
                 "captured target profile before runtime creation",
@@ -42,11 +42,12 @@ fn embedded_new_uses_the_reserved_home_profile_not_the_sources_saved_selection()
     }
     let root = tempfile::tempdir().unwrap();
     let (mut config, _) = fresh_injected_attached_host(root.path());
-    let provider = crate::binding::PlatformProvider::Anthropic;
+    let provider = crate::hosted::binding::PlatformProvider::Anthropic;
     config.session.account = Some(provider.account().into());
     config.session.model = Some("claude-opus-5-5".into());
-    config.session.target_selection = crate::binding::TargetSelection::Platform { provider };
-    config.session.composition = crate::binding::CompositionSelection::Direct;
+    config.session.target_selection =
+        crate::hosted::binding::TargetSelection::Platform { provider };
+    config.session.composition = crate::hosted::binding::CompositionSelection::Direct;
     config.target = HostTargetAuthority::Platform {
         provider,
         subscriptions: NativeSubscriptions::new(
@@ -127,7 +128,7 @@ fn restored_frame_is_published_before_source_release_latency_boundary() {
     config
         .session
         .append_transcript(TranscriptRow::assistant("restored immediately"));
-    let (tx, rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (tx, rx) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(tx);
     let release_observed = std::cell::Cell::new(false);
 
@@ -177,7 +178,7 @@ fn clear_creation_join_rebuilds_the_fork_source_lineage() {
 fn clear_intent_projection(admit: bool, fork_source: bool) {
     let root = tempfile::tempdir().unwrap();
     let (mut config, _) = fresh_injected_attached_host(root.path());
-    let store = Arc::new(crate::session_store::MemoryStore::new());
+    let store = Arc::new(crate::hosted::session_store::MemoryStore::new());
     config.store = store.clone();
     let executor = ApplicationExecutor::new().unwrap();
     let create = SessionOperationId::new(&config.session.create_operation_id).unwrap();
@@ -201,7 +202,8 @@ fn clear_intent_projection(admit: bool, fork_source: bool) {
         .unwrap();
     config.store.save(&mut config.session).unwrap();
     if fork_source {
-        let (_actions, receiver) = crate::surface_protocol::user_action_channel::<TestExtension>();
+        let (_actions, receiver) =
+            crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
         let interrupt_state = RefCell::new(InterruptWatchState::default());
         let watch = InterruptWatch::new(&receiver, &interrupt_state);
         executor
@@ -210,7 +212,9 @@ fn clear_intent_projection(admit: bool, fork_source: bool) {
                 &mut config,
                 &mut opened,
                 &mut Vec::new(),
-                &Sender::over(crate::surface_protocol::host_event_channel::<TestExtension>().0),
+                &Sender::over(
+                    crate::hosted::surface_protocol::host_event_channel::<TestExtension>().0,
+                ),
                 None,
             ))
             .expect("the executor drives the call")
@@ -237,7 +241,9 @@ fn clear_intent_projection(admit: bool, fork_source: bool) {
                 &target_id,
                 &create_operation,
                 &mut Vec::new(),
-                &Sender::over(crate::surface_protocol::host_event_channel::<TestExtension>().0),
+                &Sender::over(
+                    crate::hosted::surface_protocol::host_event_channel::<TestExtension>().0,
+                ),
                 Instant::now(),
             ))
             .expect("the executor drives the call")

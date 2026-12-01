@@ -1,6 +1,6 @@
 //! The product's implementation of the tree's telemetry port.
 //!
-//! `plakous-recursive-subagents` reports node lifetimes and epoch installs as
+//! product orchestration reports node lifetimes and epoch installs as
 //! ids and a status; this is where those become the product's
 //! `ProductObservation` vocabulary and reach the telemetry store. The mapping
 //! is the only place the two vocabularies meet, and it drops anything that
@@ -8,11 +8,11 @@
 
 use std::sync::Arc;
 
-use crate::telemetry_sink::TelemetryWriter;
-use plakous_hosted::agent_tree::{NodeDetach, TopologyObserver};
-use plakous_hosted::product_observation::{
+use crate::hosted::agent_tree::{NodeDetach, TopologyObserver};
+use crate::hosted::product_observation::{
     BoundedText64, NodeDetachStatus, ProductObservation, session_id_from_text, wall_timestamp,
 };
+use crate::telemetry_sink::TelemetryWriter;
 
 /// Bridges the tree's observer port onto one runtime's telemetry writer.
 pub struct ProductTopologyObserver {
@@ -44,7 +44,7 @@ const fn detach_status(status: NodeDetach) -> NodeDetachStatus {
 }
 
 impl TopologyObserver for ProductTopologyObserver {
-    fn turn_usage(&self, terminal: plakous_hosted::agent_tree::ProjectedChildTurnUsage) {
+    fn turn_usage(&self, terminal: crate::hosted::agent_tree::ProjectedChildTurnUsage) {
         let Ok(at) = plakous::model::Timestamp::new(
             terminal.committed_at_ms / 1_000,
             u32::try_from(terminal.committed_at_ms % 1_000).unwrap_or(0) * 1_000_000,

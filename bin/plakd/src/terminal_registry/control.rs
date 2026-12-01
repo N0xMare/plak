@@ -33,7 +33,7 @@ impl TerminalRegistry {
         Ok(())
     }
     fn placement(&self, key: &TerminalKey) -> Result<Placement, TerminalError> {
-        use plakous_recursive_subagents::tree::TreeStore as _;
+        use crate::orchestration::tree::TreeStore as _;
         let mut store = self.store()?;
         let record = store
             .load(key.session.as_str())
@@ -50,7 +50,7 @@ impl TerminalRegistry {
             .load(&record.node.tree_id)
             .map_err(|_| TerminalError::Storage)?
             .ok_or(TerminalError::Lost)?;
-        let tree = plakous_recursive_subagents::tree::ProductAgentTree::reopen(persisted);
+        let tree = crate::orchestration::tree::ProductAgentTree::reopen(persisted);
         let node = tree
             .node(key.node.as_str())
             .map_err(|_| TerminalError::Lost)?;
@@ -116,7 +116,7 @@ impl TerminalRegistry {
                 .ok_or(TerminalError::Conflict)?
                 .into(),
         };
-        let digest = plakous_hosted::workspace_maintenance::digest_text(
+        let digest = crate::hosted::workspace_maintenance::digest_text(
             &serde_json::to_string(&operation).map_err(|_| TerminalError::Conflict)?,
         );
         if digest != pin.digest {
@@ -162,7 +162,7 @@ impl TerminalRegistry {
                 .to_owned(),
             dimensions,
         };
-        let digest = plakous_hosted::workspace_maintenance::digest_text(
+        let digest = crate::hosted::workspace_maintenance::digest_text(
             &serde_json::to_string(&operation).map_err(|_| TerminalError::Conflict)?,
         );
         let prior = self

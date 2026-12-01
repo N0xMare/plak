@@ -4,7 +4,7 @@ use super::{
     OperatorAnswer, OperatorNamespace, OperatorOperation, Path, PlakPaths, ReclamationAdmission,
     ReclamationFence, RunnerClient, TerminalRegistry, VcsError, id,
 };
-use plakous_hosted::workspace_reclamation::ReclamationFuture;
+use crate::hosted::workspace_reclamation::ReclamationFuture;
 
 fn unavailable() -> VcsError {
     VcsError::mint_unavailable("operator terminal workspace authority unavailable")

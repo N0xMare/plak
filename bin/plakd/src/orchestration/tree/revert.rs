@@ -4,7 +4,7 @@ use super::{
     AdoptCandidateRequest, AdoptLanding, AdoptOutcome, AdoptTicket, CandidateId, CandidateRecord,
     ProductAgentTree, TopologyError, TopologyErrorCode, WorkspaceRecord, WorkspaceStatus,
 };
-use plakous_workspace::occupancy_vcs::{RevertRange, is_jj_copy_root};
+use crate::workspace::occupancy_vcs::{RevertRange, is_jj_copy_root};
 
 #[derive(Clone, Debug)]
 pub(super) struct RevertPlan {

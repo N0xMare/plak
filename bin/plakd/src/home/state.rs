@@ -35,7 +35,7 @@ pub fn state_key() -> String {
         plakous::sessions::RUNTIME_STORE_SCHEMA_VERSION,
         plakous::sessions::RUNTIME_FORMAT_CUT,
         crate::store::GENERATION,
-        plakous_recursive_subagents_store::GENERATION,
+        crate::orchestration::store::GENERATION,
     )
 }
 

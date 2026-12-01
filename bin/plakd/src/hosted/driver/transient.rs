@@ -1,6 +1,6 @@
 //! Plan and gate a new continuation turn, never replay a failed request.
 
-use crate::agent_tree_protocol::AttemptId;
+use crate::hosted::agent_tree_protocol::AttemptId;
 use plakous::agent::{CommandId, TurnResult, TurnResultOutcome};
 use plakous::model::{
     CancellationToken, ModelErrorKind, ModelErrorPhase, ModelRetryability, ReachabilityProbe,
@@ -65,10 +65,10 @@ impl ResumePlan {
                 ),
             ),
             ResumeOwner::Child { agent, attempt } => (
-                crate::agent_tree::ProductAgentTree::transient_resume_command_id(
+                crate::hosted::agent_tree::ProductAgentTree::transient_resume_command_id(
                     agent, attempt, round,
                 ),
-                crate::child_prompts::TransientResume { failure }.render(),
+                crate::hosted::child_prompts::TransientResume { failure }.render(),
             ),
         };
         let command_id = CommandId::new(command);
@@ -109,8 +109,11 @@ pub(crate) async fn wait_gate<E: Future<Output = ()>, A: Future<Output = bool>>(
         ResumeGate::Network => (probe, Duration::from_secs(30)),
         ResumeGate::Delay(delay) => (None, delay),
     };
-    let ready =
-        crate::runtime::network_watch::NetworkWatch::shared().wait(probe, delay, cancellation);
+    let ready = crate::hosted::runtime::network_watch::NetworkWatch::shared().wait(
+        probe,
+        delay,
+        cancellation,
+    );
     tokio::pin!(ready);
     loop {
         let Some(edge) = edges() else {
@@ -171,8 +174,12 @@ fn classify(
         | ModelErrorKind::IncompleteResponse => {}
         ModelErrorKind::RateLimited
             if matches!(
-                crate::agent_tree::turn_outcome::classify_provider_refusal(kind, Some(retry), 0),
-                Some(crate::agent_tree::turn_outcome::TurnRefusal::Failure { .. })
+                crate::hosted::agent_tree::turn_outcome::classify_provider_refusal(
+                    kind,
+                    Some(retry),
+                    0
+                ),
+                Some(crate::hosted::agent_tree::turn_outcome::TurnRefusal::Failure { .. })
             ) => {}
         _ => return None,
     }

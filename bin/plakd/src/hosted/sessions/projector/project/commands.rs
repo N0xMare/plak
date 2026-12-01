@@ -3,8 +3,10 @@ use super::{
     OpenTurn, PauseCause, ROUND_PROSE_ORDINAL, ReadActor, ReadItem, ReadPart, RowKey,
     TranscriptRow, control_error_label, host_owns_subject, item_rows, session_wide, tool_row,
 };
-use crate::sessions::projector::LastRootTurn;
-use crate::sessions::projector::{RootContinuationCause, RootContinuationDecision, RootStopAnchor};
+use crate::hosted::sessions::projector::LastRootTurn;
+use crate::hosted::sessions::projector::{
+    RootContinuationCause, RootContinuationDecision, RootStopAnchor,
+};
 
 impl Applier<'_> {
     pub(super) fn command_rejected(
@@ -25,7 +27,7 @@ impl Applier<'_> {
                 NoticeScope::Queue,
                 format!(
                     "{}: {}",
-                    crate::runtime::PROMPT_NOT_ADMITTED,
+                    crate::hosted::runtime::PROMPT_NOT_ADMITTED,
                     error.replace('_', " ")
                 ),
             ));

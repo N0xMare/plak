@@ -2,7 +2,7 @@
 //!
 //! Every test here reads a product file back -- `product.sqlite3`,
 //! `runtime.sqlite3`, `config.toml` -- after driving the hosted host loop. The
-//! hosted crate's tests run on port doubles (`plakous_hosted::runtime::test_kit`);
+//! hosted crate's tests run on port doubles (`crate::hosted::runtime::test_kit`);
 //! these cannot, because what they pin *is* the composition: that the loop's
 //! writes reach the authorities Plak keeps, in the order it promises.
 //!
@@ -23,22 +23,22 @@ use plakous_offline_crash_harness::{
 };
 
 use crate::home::paths::PlakPaths;
-use plakous_hosted::runtime::{
+use crate::hosted::runtime::{
     COMPLETION_WINS_QUIT_PROMPT, HostBoundary, HostConfig, HostWorkflow, ReadyPathTiming,
     RuntimeRole, ScriptedRuntimeFactory, run_scripted_host, spawn_host_worker,
 };
-use plakous_hosted::sessions::TranscriptRow;
+use crate::hosted::sessions::TranscriptRow;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use plakous::application::ApplicationExecutor;
 
+use crate::hosted::agent::build_or_open_bound_session;
+use crate::hosted::binding::{CompositionSelection as ProductComposition, TargetSelection};
+use crate::hosted::runtime::{Sender, clear_session_rebuild};
 use crate::shell::settings::ProductSurface;
 use crate::store::sessions::{self, SessionRecord};
 use crate::surface_protocol;
 use plakous::sessions::SessionOperationId as HostSessionOperationId;
-use plakous_hosted::agent::build_or_open_bound_session;
-use plakous_hosted::binding::{CompositionSelection as ProductComposition, TargetSelection};
-use plakous_hosted::runtime::{Sender, clear_session_rebuild};
 use surface_protocol::{HostEvent, SurfaceIntent, UserAction};
 
 use crate::product_config::SessionPolicy;
@@ -80,14 +80,14 @@ pub(crate) fn product_injected_attached_host(
     session.account = Some("codex".into());
     session.model = Some("offline-loopback-v1".into());
     session.effort = Some("medium".into());
-    session.composition = plakous_hosted::binding::CompositionSelection::JsPtc;
+    session.composition = crate::hosted::binding::CompositionSelection::JsPtc;
     let config = HostConfig {
         surface: Some(Box::new(
             ProductSurface::new(paths.clone(), crate::gateway::HostCustody::Local)
                 .with_test_state_home(root.join("account-state")),
         )),
         auto_continue: true,
-        resume_after_loss: plakous_hosted::runtime::ResumeAfterLoss::Hold,
+        resume_after_loss: crate::hosted::runtime::ResumeAfterLoss::Hold,
         topology_admission: Some(crate::product_config::topology_admission_probe(&paths)),
         state_roots: crate::shell::host::product_state_roots(&paths),
         home: paths.session_home(),
@@ -97,7 +97,7 @@ pub(crate) fn product_injected_attached_host(
         topology_enabled: SessionPolicy::load(&paths).unwrap().topology_enabled,
         product_home: paths.home().to_path_buf(),
         session,
-        target: plakous_hosted::runtime::test_kit::registered_authority(NativeProvider::Codex),
+        target: crate::hosted::runtime::test_kit::registered_authority(NativeProvider::Codex),
         model_id: "offline-loopback-v1".into(),
         effort: Some(ReasoningEffort::Medium),
         effort_explicit: true,
@@ -161,7 +161,7 @@ fn product_overflow_attached_host(
         }
         .into(),
     );
-    config.target = plakous_hosted::runtime::test_kit::registered_authority(provider);
+    config.target = crate::hosted::runtime::test_kit::registered_authority(provider);
     config.compaction_enabled = true;
     config.runtime_factory = injection.clone();
     (config, injection, paths)
@@ -277,7 +277,7 @@ fn overflow_usage_and_codex_compact_records_capacity_recovery() {
     let captured = Arc::clone(&prepared);
     let observed_store = Arc::clone(&store);
     let observed_id = session_id.clone();
-    plakous_hosted::runtime::test_kit::scripted_mut(&mut config).observe =
+    crate::hosted::runtime::test_kit::scripted_mut(&mut config).observe =
         Arc::new(move |workflow, boundary| {
             if workflow == HostWorkflow::Compact && boundary == HostBoundary::Prepared {
                 *captured.lock().unwrap() = observed_store
@@ -740,7 +740,7 @@ fn refresh_readiness_republishes_both_projections_without_touching_credentials()
     let mut session = SessionRecord::new(dir.path().to_path_buf());
     sessions::save_session(&paths, &mut session).unwrap();
     let (tx, rx, join) =
-        crate::shell::host::spawn_shell_host(plakous_hosted::runtime::ShellHostConfig {
+        crate::shell::host::spawn_shell_host(crate::hosted::runtime::ShellHostConfig {
             surface: Some(ProductSurface::boxed(&paths, gateway.custody())),
             binding: crate::shell::binding_document::ProductRootBindingDocument::shared(&paths),
             subscriptions: crate::shell::host::open_product_subscriptions(),
@@ -831,7 +831,7 @@ fn clear_publishes_fresh_product_and_runtime_authority_before_dispatch() {
         .unwrap_or_else(|error| panic!("initial test session failed: {}", error.failure.message()));
     session.bind_plakous_locator(opened.locator()).unwrap();
     sessions::save_session(&paths, &mut session).unwrap();
-    let rebind_request = plakous_hosted::sessions::projector::WorkflowRequest {
+    let rebind_request = crate::hosted::sessions::projector::WorkflowRequest {
         operation_id: "plak:rebind:unadmitted-no-target".into(),
         source_locator: opened.locator(),
         kind: sessions::SessionWorkflowKind::Rebind(Box::new(sessions::RebindSelection {
@@ -847,12 +847,12 @@ fn clear_publishes_fresh_product_and_runtime_authority_before_dispatch() {
             selected_configuration: "selected".into(),
             effective_configuration: "effective".into(),
             account_binding: "account".into(),
-            own_tree: Some(plakous_hosted::sessions::RootProfile::default()),
+            own_tree: Some(crate::hosted::sessions::RootProfile::default()),
             account_choices: None,
         })),
     };
     let store = crate::store::session_records::SqliteSessionStore::new(paths.clone());
-    plakous_hosted::session_store::SessionRecordStore::submit_workflow_request(
+    crate::hosted::session_store::SessionRecordStore::submit_workflow_request(
         &store,
         &mut session,
         &rebind_request,
@@ -890,7 +890,7 @@ fn clear_publishes_fresh_product_and_runtime_authority_before_dispatch() {
             crate::gateway::HostCustody::Local,
         )),
         auto_continue: true,
-        resume_after_loss: plakous_hosted::runtime::ResumeAfterLoss::Hold,
+        resume_after_loss: crate::hosted::runtime::ResumeAfterLoss::Hold,
         topology_admission: None,
         state_roots,
         product_home: paths.home().to_path_buf(),
@@ -899,7 +899,7 @@ fn clear_publishes_fresh_product_and_runtime_authority_before_dispatch() {
             paths.clone(),
         )),
         session,
-        target: plakous_hosted::runtime::test_kit::registered_authority(NativeProvider::Codex),
+        target: crate::hosted::runtime::test_kit::registered_authority(NativeProvider::Codex),
         model_id: "offline-loopback-v1".into(),
         effort: Some(ReasoningEffort::Medium),
         effort_explicit: true,
@@ -949,7 +949,7 @@ fn clear_publishes_fresh_product_and_runtime_authority_before_dispatch() {
     assert_eq!(durable_target.plakous_locator, Some(opened.locator()));
     assert_eq!(
         durable_target.composition,
-        plakous_hosted::binding::CompositionSelection::FollowCatalog
+        crate::hosted::binding::CompositionSelection::FollowCatalog
     );
     let durable_source = sessions::load_session(&paths, &old_id).unwrap();
     assert!(durable_source.store_revision >= old_revision);

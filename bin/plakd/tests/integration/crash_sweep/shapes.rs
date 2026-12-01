@@ -3,7 +3,7 @@ use super::super::offline_support::{
 };
 use super::{invariants, summary};
 use plakd::store::session_records::SessionRecordStore as _;
-use plakous_recursive_subagents::protocol::CandidateId;
+use plakous_host_protocol::topology::CandidateId;
 use serde_json::{Value, json};
 pub(super) mod c1;
 pub(super) mod child;
@@ -918,8 +918,8 @@ fn assert_tree_refresh(fixture: &Fixture, outcome: &AgentOutcome, state: &summar
         .unwrap()["tree"]
         .as_str()
         .unwrap();
-    let plakous_recursive_subagents_store::TreeInspection::Tree(tree) =
-        plakous_recursive_subagents_store::SqliteTreeStore::inspect(
+    let plakd::test_hooks::contracts::orchestration::store::TreeInspection::Tree(tree) =
+        plakd::test_hooks::contracts::orchestration::store::SqliteTreeStore::inspect(
             &summary::paths(fixture).subagents_database(),
             id,
         )
@@ -956,8 +956,8 @@ fn assert_tree_revert(fixture: &Fixture, outcome: &AgentOutcome, state: &summary
         .unwrap()["tree"]
         .as_str()
         .unwrap();
-    let plakous_recursive_subagents_store::TreeInspection::Tree(tree) =
-        plakous_recursive_subagents_store::SqliteTreeStore::inspect(
+    let plakd::test_hooks::contracts::orchestration::store::TreeInspection::Tree(tree) =
+        plakd::test_hooks::contracts::orchestration::store::SqliteTreeStore::inspect(
             &summary::paths(fixture).subagents_database(),
             id,
         )
@@ -994,8 +994,8 @@ fn assert_tree_conflict_accept(
         .unwrap()["tree"]
         .as_str()
         .unwrap();
-    let plakous_recursive_subagents_store::TreeInspection::Tree(tree) =
-        plakous_recursive_subagents_store::SqliteTreeStore::inspect(
+    let plakd::test_hooks::contracts::orchestration::store::TreeInspection::Tree(tree) =
+        plakd::test_hooks::contracts::orchestration::store::SqliteTreeStore::inspect(
             &summary::paths(fixture).subagents_database(),
             id,
         )
@@ -1063,8 +1063,8 @@ fn assert_tree_conflict_resolver(
         .unwrap()["tree"]
         .as_str()
         .unwrap();
-    let plakous_recursive_subagents_store::TreeInspection::Tree(tree) =
-        plakous_recursive_subagents_store::SqliteTreeStore::inspect(
+    let plakd::test_hooks::contracts::orchestration::store::TreeInspection::Tree(tree) =
+        plakd::test_hooks::contracts::orchestration::store::SqliteTreeStore::inspect(
             &summary::paths(fixture).subagents_database(),
             id,
         )
@@ -1107,8 +1107,8 @@ fn assert_tree_child_submit_adopt(
         .unwrap()["tree"]
         .as_str()
         .unwrap();
-    let plakous_recursive_subagents_store::TreeInspection::Tree(tree) =
-        plakous_recursive_subagents_store::SqliteTreeStore::inspect(
+    let plakd::test_hooks::contracts::orchestration::store::TreeInspection::Tree(tree) =
+        plakd::test_hooks::contracts::orchestration::store::SqliteTreeStore::inspect(
             &summary::paths(fixture).subagents_database(),
             id,
         )

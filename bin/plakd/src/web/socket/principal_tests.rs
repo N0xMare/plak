@@ -1,11 +1,11 @@
 use super::*;
-use plakd_wire_types::console::{HostRequest, HostResponse, Page};
-use plakous_host_protocol::wire::{Answer, HostFrame, NEUTRAL_WIRE_VERSION, Outcome};
-use plakous_hosted::error::{CliFailure, CliResult};
-use plakous_hosted::host_service::wire::{
+use crate::hosted::error::{CliFailure, CliResult};
+use crate::hosted::host_service::wire::{
     HostPrincipal, HostReadLimits, HostReadTask, HostRequestContext, HostSessions, SessionHost,
     StoredSessionView,
 };
+use plakd_wire_types::console::{HostRequest, HostResponse, Page};
+use plakous_host_protocol::wire::{Answer, HostFrame, NEUTRAL_WIRE_VERSION, Outcome};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
 
@@ -156,14 +156,14 @@ impl HostSessions<PlakExtension> for FixtureSessions {
     fn open(
         &self,
         session: &str,
-    ) -> CliResult<plakous_hosted::host_service::wire::OpenedSession<PlakExtension>> {
+    ) -> CliResult<crate::hosted::host_service::wire::OpenedSession<PlakExtension>> {
         self.opens.fetch_add(1, Ordering::SeqCst);
         if session != "resident" {
             return Err(CliFailure::new("no session"));
         }
         let (actions, intents) = plakous_host_protocol::intent_channel();
         let (observations, events) = plakous_host_protocol::observation_channel();
-        let worker = plakous_hosted::runtime::HostWorkerHandle::spawn(move || {
+        let worker = crate::hosted::runtime::HostWorkerHandle::spawn(move || {
             let _observations = observations;
             while !intents.abandon_and_release_requested() {
                 if let Err(std::sync::mpsc::RecvTimeoutError::Disconnected) =
@@ -174,7 +174,7 @@ impl HostSessions<PlakExtension> for FixtureSessions {
             }
             Ok(())
         });
-        Ok(plakous_hosted::host_service::wire::OpenedSession {
+        Ok(crate::hosted::host_service::wire::OpenedSession {
             runner_pending: None,
             root: plakous_host_protocol::wire::NodeAddress {
                 tree_id: session.into(),
@@ -184,7 +184,7 @@ impl HostSessions<PlakExtension> for FixtureSessions {
             actions,
             events,
             worker,
-            attachments: plakous_hosted::host_service::AttachmentCount::default(),
+            attachments: crate::hosted::host_service::AttachmentCount::default(),
             roots: Box::new(|_| None),
         })
     }
@@ -193,9 +193,9 @@ impl HostSessions<PlakExtension> for FixtureSessions {
     }
     fn create(
         &self,
-        _: &plakous_hosted::host_service::wire::Creation<'_>,
+        _: &crate::hosted::host_service::wire::Creation<'_>,
     ) -> Result<
-        plakous_hosted::host_service::wire::Created,
+        crate::hosted::host_service::wire::Created,
         plakous_host_protocol::wire::RequestRefusal,
     > {
         self.opens.fetch_add(1, Ordering::SeqCst);

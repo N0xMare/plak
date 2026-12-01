@@ -8,7 +8,7 @@
 
 use plakous::agent::ReasoningEffort;
 
-use crate::binding::PlatformProvider;
+use crate::hosted::binding::PlatformProvider;
 
 use super::ApiToolMode;
 
@@ -166,9 +166,9 @@ impl PlatformModel {
         &self,
         provider: PlatformProvider,
         stored: &[u8],
-    ) -> crate::CliResult<u64> {
+    ) -> crate::hosted::CliResult<u64> {
         let changed = || {
-            crate::CliFailure::new(format!(
+            crate::hosted::CliFailure::new(format!(
                 "{} model `{}` changed since this session was created (its provider-published facts or this build's reviewed table moved); explicitly fork/rebind, or start a new session",
                 provider.account(),
                 self.model
@@ -295,7 +295,7 @@ impl std::fmt::Display for ApiAdmissionError {
     }
 }
 
-impl From<ApiAdmissionError> for crate::CliFailure {
+impl From<ApiAdmissionError> for crate::hosted::CliFailure {
     fn from(error: ApiAdmissionError) -> Self {
         use plakous_host_protocol::refusal::RefusalAdvice;
         let advice = match &error {

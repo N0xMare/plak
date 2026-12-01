@@ -3,7 +3,7 @@ use std::fs::File;
 use std::path::Path;
 
 use super::{DirectoryLiveness, hold_own_lock, lock_path};
-use crate::tree::{
+use crate::orchestration::tree::{
     CustodyError, CustodyHost, CustodyLiveness, HolderGone, HostInstance, MemoryTreeStore,
     TreeCustody as _,
 };

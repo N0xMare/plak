@@ -3,9 +3,9 @@
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
+use crate::hosted::error::CliFailure;
 use plakous::application::ApplicationExecutor;
 use plakous::sessions::BranchHold;
-use plakous_hosted::error::CliFailure;
 
 use super::LifecycleError;
 

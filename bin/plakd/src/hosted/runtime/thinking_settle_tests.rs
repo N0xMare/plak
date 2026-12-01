@@ -2,17 +2,17 @@
 //! a discarding replay drops only its own response, and every way a turn ends
 //! keeps what earlier responses showed.
 
-use crate::runtime::recover_tests::{script, scripted_host_with, turn_completed, wait_for};
-use crate::runtime::spawn_host_worker;
-use crate::runtime::test_kit::TestExtension;
-use crate::runtime::test_support::send_attached_action;
-use crate::sessions;
+use crate::hosted::runtime::recover_tests::{script, scripted_host_with, turn_completed, wait_for};
+use crate::hosted::runtime::spawn_host_worker;
+use crate::hosted::runtime::test_kit::TestExtension;
+use crate::hosted::runtime::test_support::send_attached_action;
+use crate::hosted::sessions;
 use plakous::sessions::feed::{FeedCursor, FeedPage, FeedPageRequest};
 use plakous_host_protocol::status::{CancelUnsettled, HostPhase, HostStatusDetail};
 use std::sync::Arc;
 
-type HostEvent = crate::surface_protocol::HostEvent<TestExtension>;
-type UserAction = crate::surface_protocol::UserAction<TestExtension>;
+type HostEvent = crate::hosted::surface_protocol::HostEvent<TestExtension>;
+type UserAction = crate::hosted::surface_protocol::UserAction<TestExtension>;
 
 /// The persisted thinking and tool rows, in transcript order.
 fn activity_rows(record: &sessions::SessionRecord) -> Vec<String> {
@@ -305,7 +305,7 @@ fn a_quit_after_an_interrupt_records_exactly_one_cancel_command() {
         "quit pauses only the live drain; an empty restored queue has no stored pause flag"
     );
     assert_eq!(
-        crate::runtime::turn_drive::quit_trace::steps(&session_id),
+        crate::hosted::runtime::turn_drive::quit_trace::steps(&session_id),
         [
             "root job stop started",
             "bounded",
@@ -345,9 +345,9 @@ fn a_quit_after_a_refused_interrupt_requests_the_cancel() {
     let store = Arc::clone(&config.store);
     let sessions = config.state_roots.runtime_sessions().unwrap();
     let executor = plakous::application::ApplicationExecutor::new().unwrap();
-    crate::runtime::turn_drive::quit_trace::refuse_next_cancel(
+    crate::hosted::runtime::turn_drive::quit_trace::refuse_next_cancel(
         &session_id,
-        crate::runtime::test_support::actual_ingress_backpressure(),
+        crate::hosted::runtime::test_support::actual_ingress_backpressure(),
     );
     let (actions, events, worker) = spawn_host_worker(config).unwrap();
     let mut seen = Vec::new();
@@ -368,7 +368,7 @@ fn a_quit_after_a_refused_interrupt_requests_the_cancel() {
     send_attached_action(&actions, UserAction::Quit);
     worker.join().unwrap().unwrap();
     assert_eq!(
-        &crate::runtime::turn_drive::quit_trace::steps(&session_id)[..2],
+        &crate::hosted::runtime::turn_drive::quit_trace::steps(&session_id)[..2],
         ["root job stop started", "requested"]
     );
     let record = store.load(&session_id).unwrap();
@@ -579,8 +579,10 @@ fn quit_grace_fixture(deaf: bool, quit: &QuitIntent, stuck_child: bool) {
 /// canonical projector replacing the live transcript after the turn.
 #[test]
 fn real_content_view_settles_thinking_before_tools_and_discards_terminal_length() {
-    use crate::runtime::test_support::{fresh_injected_attached_host, host_event_sink};
-    use crate::runtime::{HostRows, ToolSubjectStash, TreeSnapshotPush, TurnProjection, events};
+    use crate::hosted::runtime::test_support::{fresh_injected_attached_host, host_event_sink};
+    use crate::hosted::runtime::{
+        HostRows, ToolSubjectStash, TreeSnapshotPush, TurnProjection, events,
+    };
     use plakous::agent::AgentEventKind;
     use plakous::sessions::{
         AgentSessions, CreateSessionOutcome, CreateSessionRequest, SessionBackend,

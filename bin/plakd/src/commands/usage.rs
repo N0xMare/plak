@@ -6,9 +6,9 @@
 use plakous_host_protocol::views::presentation::UsageVertical;
 
 use super::application::AccountOps;
+use crate::hosted::error::CliResult;
+use crate::hosted::subscription_usage as product_usage;
 use crate::presentation::{CompatibilityState, CredentialState};
-use plakous_hosted::error::CliResult;
-use plakous_hosted::subscription_usage as product_usage;
 
 /// Collects the four Usage verticals for the CLI.
 ///
@@ -30,8 +30,8 @@ pub fn collect_usage_limits(
             .collect()
     };
     for vertical in roster {
-        let account: plakous_hosted::account::AccountRef = vertical.account().parse()?;
-        if account.vertical() == plakous_hosted::account::Vertical::OpenRouter {
+        let account: crate::hosted::account::AccountRef = vertical.account().parse()?;
+        if account.vertical() == crate::hosted::account::Vertical::OpenRouter {
             observations.push((vertical, backend.openrouter_key_usage(&account)?));
             continue;
         }
@@ -75,7 +75,7 @@ pub fn collect_usage_limits(
 
 /// The closed account-name spelling accepted by `plakd usage --account`.
 pub fn usage_vertical_for_account(account: &str) -> Option<UsageVertical> {
-    let account: plakous_hosted::account::AccountRef = account.parse().ok()?;
+    let account: crate::hosted::account::AccountRef = account.parse().ok()?;
     let label = account.vertical().capability().usage_label?;
     Some(UsageVertical::new(
         account.as_str(),
@@ -92,7 +92,7 @@ pub fn usage_vertical_for_account(account: &str) -> Option<UsageVertical> {
 /// `plakd login` (or another build) never refresh from Usage. SuperGrok's
 /// quarantine is reclaimable by its next refresh.
 fn can_refresh_usage(
-    provider: &plakous_hosted::account::AccountRef,
+    provider: &crate::hosted::account::AccountRef,
     status: crate::presentation::CliStatus,
 ) -> bool {
     status.compatibility == CompatibilityState::Current
@@ -101,7 +101,7 @@ fn can_refresh_usage(
             | CredentialState::RefreshRequired
             | CredentialState::Refreshing => true,
             CredentialState::Quarantined => {
-                provider.vertical() == plakous_hosted::account::Vertical::Grok
+                provider.vertical() == crate::hosted::account::Vertical::Grok
             }
             _ => false,
         }
@@ -131,13 +131,13 @@ pub(crate) fn usage_refresh_accounts(backend: &mut impl AccountOps) -> Vec<Strin
 /// credential is renewed by its claim holder.
 fn usage_needs_refresh(
     backend: &mut impl AccountOps,
-    provider: &plakous_hosted::account::AccountRef,
+    provider: &crate::hosted::account::AccountRef,
     credential: CredentialState,
 ) -> CliResult<bool> {
     match credential {
         CredentialState::RefreshRequired => Ok(true),
         CredentialState::Quarantined => {
-            Ok(provider.vertical() == plakous_hosted::account::Vertical::Grok)
+            Ok(provider.vertical() == crate::hosted::account::Vertical::Grok)
         }
         CredentialState::Ready => backend.access_token_expired(provider),
         _ => Ok(false),
@@ -150,11 +150,11 @@ fn usage_needs_refresh(
 /// a credential renewed meanwhile is only re-read.
 pub(crate) fn refresh_usage_credential(
     backend: &mut impl AccountOps,
-    provider: &plakous_hosted::account::AccountRef,
+    provider: &crate::hosted::account::AccountRef,
 ) -> CliResult<()> {
     let status = backend.offline_status(provider)?;
     if !can_refresh_usage(provider, status) {
-        return Err(plakous_hosted::error::CliFailure::new(
+        return Err(crate::hosted::error::CliFailure::new(
             "credential can no longer be refreshed from Usage; reopen Usage",
         ));
     }
@@ -163,7 +163,7 @@ pub(crate) fn refresh_usage_credential(
     }
     let (state, _) = backend.refresh_now(provider)?;
     if state != CredentialState::Ready {
-        return Err(plakous_hosted::error::CliFailure::new(
+        return Err(crate::hosted::error::CliFailure::new(
             "refresh did not produce a ready credential; reopen Usage for its remedy",
         ));
     }

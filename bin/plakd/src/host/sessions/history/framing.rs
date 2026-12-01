@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use crate::hosted::runtime::{RootHistoryCapture, RootTranscript};
 use plakd_wire_types::v13::{
     AnswerV13, Baseline, HostFrameV13, LiveRowLength, PAGE_TARGET_BYTES, PageItem, RetainedRevision,
 };
@@ -8,7 +9,6 @@ use plakous_host_protocol::views::transcript::{
     RowKey, TranscriptItem, TranscriptRow, TranscriptScope,
 };
 use plakous_host_protocol::wire::{AttachmentId, FramedTranscriptRow, MAX_LINE_BYTES, RequestId};
-use plakous_hosted::runtime::{RootHistoryCapture, RootTranscript};
 
 use crate::store::transcript_history::{HistoryError, body_mut};
 

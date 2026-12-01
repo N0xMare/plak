@@ -6,15 +6,15 @@
 //! inventing automatic continuation.
 
 use super::{CliFailure, CliResult, RootActor, SessionEvent, durable_tree_id, log_ev};
-use crate::runtime::root_loss::{
+use crate::hosted::runtime::root_loss::{
     RootInterruptWrite, handed_off_root_turn, loss_scan, record_root_handoff,
 };
 
 pub(crate) async fn record_tree_handoff(
-    runtime: &crate::topology_runtime::ProductTopologyRuntime,
+    runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
 ) -> Result<(), String> {
     // Order each interrupt after the acceptance of the turn it covers.
-    crate::agent::project_running_children(runtime).await?;
+    crate::hosted::agent::project_running_children(runtime).await?;
     runtime
         .mutate_then_emit(false, |tree| {
             tree.record_handoff().map_err(|error| error.message)
@@ -28,7 +28,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
         let mut failure = None;
         let rows = self.role.config.topology_rows();
         let tree_id = durable_tree_id(&rows, &self.role.config.session);
-        if let Some(runtime) = crate::topology_runtime::lookup(&tree_id)
+        if let Some(runtime) = crate::hosted::topology_runtime::lookup(&tree_id)
             && let Err(error) = record_tree_handoff(&runtime).await
         {
             self.log_unrecorded_handoff("tree", &error);
@@ -36,7 +36,9 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
         }
         // A quit that reached a running root turn: that turn is handed over.
         if self.role.handoff_root_due && self.role.config.session.store_revision != 0 {
-            crate::test_support_runner::cut(crate::test_support_runner::HostCut::BeforeRootHandoff);
+            crate::hosted::test_support_runner::cut(
+                crate::hosted::test_support_runner::HostCut::BeforeRootHandoff,
+            );
             if let Err(error) = self.record_root_handoff().await {
                 failure = failure.or(Some(error));
             }
@@ -86,12 +88,12 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
 /// A probe the host-level handoff tests read the stores through, at the
 /// point the handoff is recorded and before any lease is released.
 #[cfg(test)]
-pub(in crate::runtime) mod hooks {
+pub(in crate::hosted::runtime) mod hooks {
     type Hook = Box<dyn Fn() + Send>;
     static RECORDED: std::sync::Mutex<Option<Hook>> = std::sync::Mutex::new(None);
 
     /// Runs `hook` when the releasing host has recorded its handoff.
-    pub(in crate::runtime) fn after_record(hook: impl Fn() + Send + 'static) {
+    pub(in crate::hosted::runtime) fn after_record(hook: impl Fn() + Send + 'static) {
         *RECORDED
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(hook));

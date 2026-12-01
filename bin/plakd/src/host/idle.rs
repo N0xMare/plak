@@ -81,7 +81,7 @@ impl IdleGuard {
         now: Instant,
         blocked: bool,
         host: &std::sync::Arc<
-            plakous_hosted::host_service::wire::SessionHost<crate::surface_protocol::PlakExtension>,
+            crate::hosted::host_service::wire::SessionHost<crate::surface_protocol::PlakExtension>,
         >,
     ) -> bool {
         let fresh = self
@@ -132,7 +132,7 @@ mod tests {
         let sessions = super::super::socket::tests::NoSessions::with_durable(move || {
             read.load(Ordering::Acquire)
         });
-        let host = plakous_hosted::host_service::wire::SessionHost::new(sessions, "idle", 7);
+        let host = crate::hosted::host_service::wire::SessionHost::new(sessions, "idle", 7);
         let mut idle = IdleGuard::new(IdleExit::with_window(Duration::from_millis(1)));
         let start = Instant::now();
         for window in 0..5 {
@@ -160,7 +160,7 @@ mod tests {
                 .unwrap();
             blocked
         });
-        let host = plakous_hosted::host_service::wire::SessionHost::new(sessions, "idle", 7);
+        let host = crate::hosted::host_service::wire::SessionHost::new(sessions, "idle", 7);
         let mut idle = IdleGuard::new(IdleExit::with_window(Duration::from_millis(1)));
         let now = Instant::now();
         assert!(!idle.expired(now, false, &host).await);

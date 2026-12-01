@@ -1,11 +1,11 @@
 //! Compose cell rows and observed counts.
 
 use super::tools::observe_tool_activity;
-use crate::runtime::{ComposeProjection, Sender};
-use crate::session_log::redact_text_preview;
-use crate::sessions;
-use crate::sessions::SessionRecord;
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::runtime::{ComposeProjection, Sender};
+use crate::hosted::session_log::redact_text_preview;
+use crate::hosted::sessions;
+use crate::hosted::sessions::SessionRecord;
+use crate::hosted::surface_protocol::ContentEvent;
 use std::fmt::Write as _;
 
 impl ComposeProjection {
@@ -21,7 +21,7 @@ impl ComposeProjection {
     /// terminal only when the marker terminalised *and* every observed child is
     /// terminal; the `wait*` terminal that closes the last child re-terminalises
     /// it. Both halves are host-observed, never inferred from the program.
-    pub(in crate::runtime) fn row_state(&self) -> &str {
+    pub(in crate::hosted::runtime) fn row_state(&self) -> &str {
         match self.terminal_state.as_deref() {
             Some(state) if self.all_observed_children_terminal() => state,
             _ => "running",
@@ -33,7 +33,7 @@ impl ComposeProjection {
     ///
     /// The transcript vocabulary is `succeeded` / `failed`, not the row states
     /// [`ComposeProjection::row_state`] paints.
-    pub(in crate::runtime) fn settled_persisted_state(&self) -> Option<&'static str> {
+    pub(in crate::hosted::runtime) fn settled_persisted_state(&self) -> Option<&'static str> {
         match self.row_state() {
             "running" => None,
             "failed" => Some("failed"),
@@ -43,24 +43,24 @@ impl ComposeProjection {
 
     /// Host-observed only: every child call id seen at all has also been seen
     /// reaching a terminal state.
-    pub(in crate::runtime) fn all_observed_children_terminal(&self) -> bool {
+    pub(in crate::hosted::runtime) fn all_observed_children_terminal(&self) -> bool {
         self.observed_children
             .iter()
             .all(|child| self.terminal_children.contains_key(child))
     }
 
-    pub(in crate::runtime) fn child_count(&self) -> usize {
+    pub(in crate::hosted::runtime) fn child_count(&self) -> usize {
         self.observed_children.len()
     }
 
-    pub(in crate::runtime) fn failed_count(&self) -> usize {
+    pub(in crate::hosted::runtime) fn failed_count(&self) -> usize {
         self.terminal_children
             .values()
             .filter(|failed| **failed)
             .count()
     }
 
-    pub(in crate::runtime) fn terminal_count(&self) -> usize {
+    pub(in crate::hosted::runtime) fn terminal_count(&self) -> usize {
         self.terminal_children.len()
     }
 }
@@ -114,13 +114,13 @@ pub(crate) fn compose_counts_subject(count: usize, failed: usize, gap_observed: 
 /// Whether a row's subject is the host's own (web, image and MCP rows), so
 /// the runtime's generic subject must not replace it.
 pub(crate) fn host_owns_subject(canonical: &str, exposed: &str) -> bool {
-    crate::runtime::tools::is_web_or_mcp_row(canonical)
-        || crate::runtime::tools::is_web_or_mcp_row(exposed)
+    crate::hosted::runtime::tools::is_web_or_mcp_row(canonical)
+        || crate::hosted::runtime::tools::is_web_or_mcp_row(exposed)
 }
 
 pub(crate) fn projected_tool_subject(name: &str, arguments: Option<&str>) -> Option<String> {
     let arguments = serde_json::from_str(arguments?).ok()?;
-    crate::runtime::tools::tool_subject_from_args(name, &arguments)
+    crate::hosted::runtime::tools::tool_subject_from_args(name, &arguments)
         .map(|subject| sessions::bound_subject(&redact_text_preview(&subject)))
 }
 

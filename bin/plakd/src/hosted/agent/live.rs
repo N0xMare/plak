@@ -1,5 +1,5 @@
-//! The product's live child turn: `plakous-hosted`'s implementation of the tree's
-//! [`crate::topology_runtime::LiveChildHandle`].
+//! The product's live child turn: the hosted module's implementation of the tree's
+//! [`crate::hosted::topology_runtime::LiveChildHandle`].
 //!
 //! One attached child session and the turn it is running, owned by the
 //! child's actor. Everything the hub asks of a live child that touches the
@@ -13,9 +13,9 @@ use std::sync::Arc;
 use plakous::agent::{CommandId, TurnControl, TurnResultHandle};
 use plakous::model::TurnId;
 
-use crate::agent::AttachedCodingSession;
-use crate::node::NodeActor;
-use crate::topology_runtime::{LiveChildHandle, LiveRelease};
+use crate::hosted::agent::AttachedCodingSession;
+use crate::hosted::node::NodeActor;
+use crate::hosted::topology_runtime::{LiveChildHandle, LiveRelease};
 
 /// A follow-up or steer reached the child after the turn it targeted ended.
 pub(super) const TURN_ENDED: &str = "the child's turn ended before this mail reached it";
@@ -28,12 +28,12 @@ pub(super) const RESTART_REJECTED: &str = "child restart was rejected";
 pub(super) const RESTART_PLACEMENT_UNAVAILABLE: &str = "child restart placement is unavailable";
 
 type LiveTransition<'a> = (
-    tokio::sync::MutexGuard<'a, crate::topology_runtime::LiveChildTable>,
+    tokio::sync::MutexGuard<'a, crate::hosted::topology_runtime::LiveChildTable>,
     Option<tokio::sync::OwnedRwLockWriteGuard<()>>,
 );
 
 pub(super) async fn lock_for_transition<'a>(
-    live: &'a Arc<tokio::sync::Mutex<crate::topology_runtime::LiveChildTable>>,
+    live: &'a Arc<tokio::sync::Mutex<crate::hosted::topology_runtime::LiveChildTable>>,
     agent_id: &str,
     turn: TurnId,
 ) -> Result<LiveTransition<'a>, String> {
@@ -93,14 +93,14 @@ impl std::error::Error for ChildRestartError {}
 struct LiveTurn {
     turn_id: TurnId,
     control: TurnControl,
-    observation: Option<crate::runtime::child_projection::ChildTurnProjection>,
+    observation: Option<crate::hosted::runtime::child_projection::ChildTurnProjection>,
 }
 
 type FollowUpQueue = std::sync::Mutex<
     std::collections::VecDeque<(
         TurnControl,
         TurnResultHandle,
-        crate::runtime::child_projection::ChildTurnProjection,
+        crate::hosted::runtime::child_projection::ChildTurnProjection,
     )>,
 >;
 
@@ -146,18 +146,18 @@ enum ChildMessage {
         reply: tokio::sync::oneshot::Sender<Result<(), String>>,
     },
     Restart {
-        driver: crate::agent_tree_tools::TreeDriver,
+        driver: crate::hosted::agent_tree_tools::TreeDriver,
         command_id: CommandId,
         prompt: String,
         acknowledged: Acknowledged,
         reply: tokio::sync::oneshot::Sender<Result<TurnResultHandle, ChildRestartError>>,
     },
     Release {
-        driver: crate::agent_tree_tools::TreeDriver,
+        driver: crate::hosted::agent_tree_tools::TreeDriver,
         reply: tokio::sync::oneshot::Sender<LiveRelease>,
     },
     CancelAndRelease {
-        driver: crate::agent_tree_tools::TreeDriver,
+        driver: crate::hosted::agent_tree_tools::TreeDriver,
         dispatched: Option<tokio::sync::oneshot::Sender<()>>,
         reply: tokio::sync::oneshot::Sender<LiveRelease>,
     },
@@ -201,38 +201,38 @@ struct ChildMailbox {
     open: bool,
 }
 
-impl crate::node::Role<ChildMailbox> for ChildRole {
+impl crate::hosted::node::Role<ChildMailbox> for ChildRole {
     type Input = ChildMessage;
     type Output = ();
 
     async fn next(
         actor: &mut NodeActor<Self>,
         cx: &mut ChildMailbox,
-    ) -> crate::node::Next<ChildMessage, ()> {
+    ) -> crate::hosted::node::Next<ChildMessage, ()> {
         if !cx.open && actor.role.watch.is_none() {
-            return crate::node::Next::End(());
+            return crate::hosted::node::Next::End(());
         }
         let message = tokio::select! {
             biased;
             message = cx.inbox.recv(), if cx.open => message,
-            () = watched(&mut actor.role.watch) => return crate::node::Next::Again,
+            () = watched(&mut actor.role.watch) => return crate::hosted::node::Next::Again,
         };
         let Some(message) = message else {
             // Dropped without a release: the session goes with the handle.
             cx.open = false;
             drop(actor.take_session());
-            return crate::node::Next::Again;
+            return crate::hosted::node::Next::Again;
         };
-        crate::node::Next::Input(message)
+        crate::hosted::node::Next::Input(message)
     }
 
     async fn serve(
         actor: &mut NodeActor<Self>,
         _cx: &mut ChildMailbox,
         message: ChildMessage,
-    ) -> crate::node::Served<()> {
+    ) -> crate::hosted::node::Served<()> {
         Box::pin(actor.serve_message(message)).await;
-        crate::node::Served::Continue
+        crate::hosted::node::Served::Continue
     }
 }
 
@@ -314,7 +314,9 @@ impl NodeActor<ChildRole> {
                 };
                 let decided = async {
                     let Some(observation) = observation else {
-                        return Err(crate::runtime::child_projection::DECISION_UNKNOWN.to_owned());
+                        return Err(
+                            crate::hosted::runtime::child_projection::DECISION_UNKNOWN.to_owned()
+                        );
                     };
                     observation.decide(&control, &approval_id, choice).await
                 };
@@ -432,7 +434,8 @@ async fn follow_up(
                 error.to_string()
             }
         })?;
-    let mut submission = crate::runtime::child_projection::ChildAdmission::new(submission, &agent);
+    let mut submission =
+        crate::hosted::runtime::child_projection::ChildAdmission::new(submission, &agent);
     #[cfg(test)]
     super::park::hooks::after_follow_up_admission(&agent.id().to_string()).await;
     acknowledged.await;
@@ -457,7 +460,7 @@ async fn follow_up(
 async fn restart(
     attached: &AttachedCodingSession,
     shared: &ChildShared,
-    driver: &crate::agent_tree_tools::TreeDriver,
+    driver: &crate::hosted::agent_tree_tools::TreeDriver,
     command_id: CommandId,
     prompt: String,
     acknowledged: Acknowledged,
@@ -484,9 +487,10 @@ async fn restart(
         })
         .await
         .map_err(|error| error.to_string())?;
-    let mut submission = crate::runtime::child_projection::ChildAdmission::new(submission, agent);
+    let mut submission =
+        crate::hosted::runtime::child_projection::ChildAdmission::new(submission, agent);
     acknowledged.await;
-    if crate::agent::ledger::consumed_below_retention(
+    if crate::hosted::agent::ledger::consumed_below_retention(
         driver,
         &attached.sessions,
         attached.locator().session_id(),
@@ -536,7 +540,7 @@ async fn restart(
         turn.observation = Some(projection);
     } else if turn.turn_id != turn_id {
         turn.observation = Some(
-            crate::runtime::child_projection::ChildTurnProjection::recovered(
+            crate::hosted::runtime::child_projection::ChildTurnProjection::recovered(
                 Some(agent.clone()),
                 turn_id,
             ),
@@ -550,7 +554,7 @@ async fn restart(
 async fn release(
     attached: AttachedCodingSession,
     _delivery: tokio::sync::OwnedRwLockWriteGuard<()>,
-    driver: crate::agent_tree_tools::TreeDriver,
+    driver: crate::hosted::agent_tree_tools::TreeDriver,
 ) -> LiveRelease {
     let sessions = Arc::clone(&attached.sessions);
     match attached.release_opened_for_transfer().await {
@@ -573,10 +577,10 @@ async fn cancel_and_release(
     attached: AttachedCodingSession,
     control: TurnControl,
     _delivery: tokio::sync::OwnedRwLockWriteGuard<()>,
-    driver: crate::agent_tree_tools::TreeDriver,
+    driver: crate::hosted::agent_tree_tools::TreeDriver,
     dispatched: Option<tokio::sync::oneshot::Sender<()>>,
 ) -> LiveRelease {
-    let cancel = match crate::interrupt::settle_cancel(
+    let cancel = match crate::hosted::interrupt::settle_cancel(
         async {
             let cancellation = control.request_cancel().await;
             if let Some(dispatched) = dispatched {
@@ -590,8 +594,8 @@ async fn cancel_and_release(
     )
     .await
     {
-        crate::interrupt::CancelSettlement::Settled => None,
-        crate::interrupt::CancelSettlement::Unsettled(detail) => Some(detail.to_string()),
+        crate::hosted::interrupt::CancelSettlement::Settled => None,
+        crate::hosted::interrupt::CancelSettlement::Unsettled(detail) => Some(detail.to_string()),
     };
     let sessions = Arc::clone(&attached.sessions);
     match attached.release_opened_for_transfer().await {
@@ -629,12 +633,12 @@ impl ChildActorHandle {
     /// projection.
     #[must_use]
     pub fn new(
-        owners: &crate::TaskSet,
+        owners: &crate::hosted::TaskSet,
         attached: AttachedCodingSession,
         turn_id: TurnId,
         control: TurnControl,
     ) -> Self {
-        let observation = crate::runtime::child_projection::ChildTurnProjection::recovered(
+        let observation = crate::hosted::runtime::child_projection::ChildTurnProjection::recovered(
             attached.agent().cloned(),
             turn_id,
         );
@@ -642,18 +646,18 @@ impl ChildActorHandle {
     }
 
     pub(crate) fn admitted(
-        owners: &crate::TaskSet,
+        owners: &crate::hosted::TaskSet,
         attached: AttachedCodingSession,
         turn_id: TurnId,
         control: TurnControl,
-        observation: crate::runtime::child_projection::ChildTurnProjection,
+        observation: crate::hosted::runtime::child_projection::ChildTurnProjection,
     ) -> Self {
         Self::with_observation(owners, attached, turn_id, control, Some(observation))
     }
 
     /// A throwaway cancellation/release owner, without presentation.
     pub(crate) fn without_observation(
-        owners: &crate::TaskSet,
+        owners: &crate::hosted::TaskSet,
         attached: AttachedCodingSession,
         turn_id: TurnId,
         control: TurnControl,
@@ -662,11 +666,11 @@ impl ChildActorHandle {
     }
 
     fn with_observation(
-        owners: &crate::TaskSet,
+        owners: &crate::hosted::TaskSet,
         attached: AttachedCodingSession,
         turn_id: TurnId,
         control: TurnControl,
-        observation: Option<crate::runtime::child_projection::ChildTurnProjection>,
+        observation: Option<crate::hosted::runtime::child_projection::ChildTurnProjection>,
     ) -> Self {
         let shared = Arc::new(ChildShared {
             agent: attached.agent().cloned(),
@@ -684,7 +688,7 @@ impl ChildActorHandle {
         });
         let (mailbox, inbox) = tokio::sync::mpsc::unbounded_channel();
         let mut actor = NodeActor::new(
-            crate::node::RolePolicy::CHILD,
+            crate::hosted::node::RolePolicy::CHILD,
             attached,
             ChildRole {
                 shared: Arc::clone(&shared),
@@ -702,7 +706,7 @@ impl ChildActorHandle {
 
     /// What hands the actor the turn the hub occupies its slot with.
     #[must_use]
-    pub(in crate::agent) fn watcher(&self) -> ChildWatcher {
+    pub(in crate::hosted::agent) fn watcher(&self) -> ChildWatcher {
         ChildWatcher {
             mailbox: self.mailbox.clone(),
         }
@@ -772,7 +776,7 @@ impl ChildActorHandle {
 
     pub(super) async fn restart_with_ack(
         &mut self,
-        driver: &crate::agent_tree_tools::TreeDriver,
+        driver: &crate::hosted::agent_tree_tools::TreeDriver,
         command_id: CommandId,
         prompt: String,
         acknowledged: impl Future<Output = ()> + Send + 'static,
@@ -821,7 +825,7 @@ impl ChildActorHandle {
 
 /// Hands a live child's actor the turn its slot holds, once the hub has
 /// occupied the slot. Taken from the handle before the hub owns it.
-pub(in crate::agent) struct ChildWatcher {
+pub(in crate::hosted::agent) struct ChildWatcher {
     mailbox: tokio::sync::mpsc::UnboundedSender<ChildMessage>,
 }
 
@@ -829,11 +833,11 @@ impl ChildWatcher {
     /// The actor watches `result` and the turns after it for the attempt
     /// `registration` holds. Only an aborted actor refuses it, and the
     /// registration then leaves as it drops.
-    pub(in crate::agent) fn watch(
+    pub(in crate::hosted::agent) fn watch(
         self,
         registration: super::children::TurnWaiterRegistration,
-        live: Arc<tokio::sync::Mutex<crate::topology_runtime::LiveChildTable>>,
-        observer: Option<Arc<dyn crate::agent_tree::TopologyObserver>>,
+        live: Arc<tokio::sync::Mutex<crate::hosted::topology_runtime::LiveChildTable>>,
+        observer: Option<Arc<dyn crate::hosted::agent_tree::TopologyObserver>>,
         feed: Option<super::children::ChildFeedSource>,
         result: TurnResultHandle,
     ) {
@@ -843,13 +847,13 @@ impl ChildWatcher {
 
     /// The actor drives `watch` as its turn's watch.
     #[cfg(test)]
-    pub(in crate::agent) fn watch_with(self, watch: TurnWatch) {
+    pub(in crate::hosted::agent) fn watch_with(self, watch: TurnWatch) {
         let _ = self.mailbox.send(ChildMessage::Watch { watch });
     }
 }
 
 pub(super) fn release_observation(
-    driver: &crate::agent_tree_tools::TreeDriver,
+    driver: &crate::hosted::agent_tree_tools::TreeDriver,
     locator: plakous::sessions::SessionLocator,
 ) -> (u64, bool) {
     driver
@@ -865,7 +869,7 @@ pub(super) fn release_observation(
 }
 
 pub(super) fn live_feed_cursor(
-    driver: &crate::agent_tree_tools::TreeDriver,
+    driver: &crate::hosted::agent_tree_tools::TreeDriver,
     agent_id: &str,
 ) -> Result<u64, String> {
     driver
@@ -875,7 +879,7 @@ pub(super) fn live_feed_cursor(
                 .session_locator
                 .as_deref()
                 .and_then(|locator| locator.parse::<plakous::sessions::SessionLocator>().ok());
-            Ok::<_, crate::agent_tree::TopologyError>(locator.map_or(0, |locator| {
+            Ok::<_, crate::hosted::agent_tree::TopologyError>(locator.map_or(0, |locator| {
                 tree.feed_read_cursor(&locator.session_id().to_string())
             }))
         })
@@ -948,8 +952,11 @@ impl LiveChildHandle for ChildActorHandle {
     fn feed(
         &self,
         cursor: u64,
-    ) -> Pin<Box<dyn Future<Output = Result<Option<crate::agent_tree::TreeFeed>, String>> + Send>>
-    {
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<Option<crate::hosted::agent_tree::TreeFeed>, String>> + Send,
+        >,
+    > {
         let sessions = Arc::clone(&self.shared.sessions);
         let session = self.shared.locator.session_id();
         Box::pin(async move {
@@ -1014,7 +1021,7 @@ impl LiveChildHandle for ChildActorHandle {
 
     fn restart(
         &mut self,
-        driver: crate::agent_tree_tools::TreeDriver,
+        driver: crate::hosted::agent_tree_tools::TreeDriver,
         command_id: CommandId,
         prompt: String,
         delivery: Option<tokio::sync::OwnedRwLockWriteGuard<()>>,
@@ -1030,14 +1037,14 @@ impl LiveChildHandle for ChildActorHandle {
 
     fn release(
         self: Box<Self>,
-        driver: crate::agent_tree_tools::TreeDriver,
+        driver: crate::hosted::agent_tree_tools::TreeDriver,
     ) -> Pin<Box<dyn Future<Output = LiveRelease> + Send>> {
         (*self).release_with(|reply| ChildMessage::Release { driver, reply })
     }
 
     fn cancel_and_release(
         self: Box<Self>,
-        driver: crate::agent_tree_tools::TreeDriver,
+        driver: crate::hosted::agent_tree_tools::TreeDriver,
         dispatched: Option<tokio::sync::oneshot::Sender<()>>,
     ) -> Pin<Box<dyn Future<Output = LiveRelease> + Send>> {
         (*self).release_with(|reply| ChildMessage::CancelAndRelease {

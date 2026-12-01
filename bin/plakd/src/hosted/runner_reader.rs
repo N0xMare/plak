@@ -307,7 +307,7 @@ impl InstructionSourceReader for RunnerInstructionSourceReader {
 #[must_use]
 pub fn test_runner_extension() -> Arc<dyn RunnerExtension> {
     runner_extension(
-        plakous_recursive_subagents::remote_vcs::vcs_runner_extension(Arc::new(|_| true), None),
+        crate::orchestration::remote_vcs::vcs_runner_extension(Arc::new(|_| true), None),
         Arc::new(|_| true),
         None,
     )

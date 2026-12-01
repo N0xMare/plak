@@ -1,5 +1,5 @@
 use super::*;
-use crate::runtime::child_live::{covered_tool_calls, emit_retained_tools, follow_turn};
+use crate::hosted::runtime::child_live::{covered_tool_calls, emit_retained_tools, follow_turn};
 use plakous_host_protocol::views::presentation::{ActivityState, PresentationSnapshot};
 use plakous_host_protocol::views::transcript::{
     Lane, RowKey, TranscriptItem, TranscriptScope, TranscriptState,
@@ -40,7 +40,7 @@ fn fixture() -> (
             None,
             std::future::ready(Some(Source::Fixture(receiver))),
         )
-        .drive_in(&crate::TaskSet::new()),
+        .drive_in(&crate::hosted::TaskSet::new()),
     )
 }
 
@@ -50,7 +50,7 @@ fn baseline(state: &str) -> Vec<TranscriptItem> {
     })).unwrap()}]
 }
 
-fn apply(events: &crate::surface_protocol::HostEventReceiver, state: &mut TranscriptState) {
+fn apply(events: &crate::hosted::surface_protocol::HostEventReceiver, state: &mut TranscriptState) {
     for event in events.try_iter() {
         match event {
             HostEvent::PresentationSnapshot(snapshot) => state.replace(snapshot).unwrap(),
@@ -91,8 +91,8 @@ async fn interrupted_attach(result_during_history: bool) {
     let rows = baseline("interrupted");
     let expected_key = rows[0].key;
     let covered = covered_tool_calls(&rows);
-    let (wire, events) = crate::surface_protocol::host_event_channel();
-    let publisher: crate::runtime::Sender = crate::runtime::Sender::over(wire);
+    let (wire, events) = crate::hosted::surface_protocol::host_event_channel();
+    let publisher: crate::hosted::runtime::Sender = crate::hosted::runtime::Sender::over(wire);
     publisher.replace_transcript(PresentationSnapshot {
         scope: TranscriptScope::Agent("child".into()),
         items: rows,
@@ -129,8 +129,8 @@ async fn settled_history_covers_a_stale_retained_running_call_at_the_same_key() 
     let rows = baseline("succeeded");
     let key = rows[0].key;
     let covered = covered_tool_calls(&rows);
-    let (wire, events) = crate::surface_protocol::host_event_channel();
-    let publisher: crate::runtime::Sender = crate::runtime::Sender::over(wire);
+    let (wire, events) = crate::hosted::surface_protocol::host_event_channel();
+    let publisher: crate::hosted::runtime::Sender = crate::hosted::runtime::Sender::over(wire);
     publisher.replace_transcript(PresentationSnapshot {
         scope: TranscriptScope::Agent("child".into()),
         items: rows,
@@ -149,8 +149,8 @@ async fn lagged_face_reattaches_running_call_then_settles_the_same_row_id() {
     let (turn, source, owner) = fixture();
     tool(&source, &owner.observation, turn, "ToolStarted").await;
     let (snapshot, tail) = owner.observation.attach();
-    let (wire, events) = crate::surface_protocol::host_event_channel();
-    let publisher: crate::runtime::Sender = crate::runtime::Sender::over(wire);
+    let (wire, events) = crate::hosted::surface_protocol::host_event_channel();
+    let publisher: crate::hosted::runtime::Sender = crate::hosted::runtime::Sender::over(wire);
     publisher.replace_transcript(PresentationSnapshot {
         scope: TranscriptScope::Agent("child".into()),
         ..PresentationSnapshot::default()

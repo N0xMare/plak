@@ -12,13 +12,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use plakous::model::sha256_hex;
 use serde::{Deserialize, Serialize};
 
-use crate::cell_budget::CEILING_MAX_AGENTS_PER_CELL;
-use crate::protocol::{
+use crate::orchestration::cell_budget::CEILING_MAX_AGENTS_PER_CELL;
+use crate::orchestration::protocol::{
     DEFAULT_DIRECT_CHILDREN, DEFAULT_GRANT_DEPTH, DEFAULT_TREE_ATTEMPTS, DEFAULT_TREE_NODES,
     Delegation, MAX_DIRECT_CHILDREN, MAX_TREE_ATTEMPTS, MAX_TREE_DEPTH, MAX_TREE_NODES,
     TemplateName, Tier, WriterMode,
 };
-use crate::tree::text::{
+use crate::orchestration::tree::text::{
     PLAK_TEMPLATE_CARDS_HEADER, PLAK_TEMPLATE_CARDS_NONE, delegation_policy_sentence,
     template_card_tools,
 };
@@ -543,7 +543,7 @@ impl OrchestrationSnapshot {
             max_children: clamp_bound(bounds.max_children, MAX_DIRECT_CHILDREN as u8),
             max_nodes: clamp_bound(bounds.max_nodes, MAX_TREE_NODES as u8),
             max_attempts: bounds.max_attempts.clamp(1, MAX_TREE_ATTEMPTS as u16),
-            max_agents_per_cell: crate::cell_budget::clamp_max_agents_per_cell(
+            max_agents_per_cell: crate::orchestration::cell_budget::clamp_max_agents_per_cell(
                 bounds.max_agents_per_cell,
             ),
             require_review_evidence,

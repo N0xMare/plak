@@ -9,8 +9,8 @@ use plakous::model::LineId;
 use plakous::sessions::SessionLocator;
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 
-use crate::agent::{CodingSessionOpenFailure, ProductStateRoots};
-use crate::{CliFailure, CliResult};
+use crate::hosted::agent::{CodingSessionOpenFailure, ProductStateRoots};
+use crate::hosted::{CliFailure, CliResult};
 
 type Retry = Box<dyn FnOnce() + Send>;
 type Gates = BTreeMap<(u64, u64, LineId), Weak<Gate>>;
@@ -133,7 +133,7 @@ async fn wait_for_gate(gate: Arc<Gate>) -> Option<ReconciliationPermit> {
     let guard = if let Ok(guard) = gate.lock.clone().try_read_owned() {
         guard
     } else {
-        crate::test_support_runner::readoption_waiting();
+        crate::hosted::test_support_runner::readoption_waiting();
         tokio::time::timeout(Duration::from_secs(2), gate.lock.clone().read_owned())
             .await
             .ok()?

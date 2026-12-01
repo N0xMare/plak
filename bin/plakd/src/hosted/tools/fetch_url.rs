@@ -1,6 +1,6 @@
 use plakous::tools::{ToolPack, ToolRegistration};
 
-use crate::error::{CliFailure, CliResult};
+use crate::hosted::error::{CliFailure, CliResult};
 
 pub(super) fn registrations(
     limits: plakous::tools::web::FetchUrlLimits,

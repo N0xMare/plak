@@ -4,7 +4,7 @@ use super::{
     MessagePurpose, OperationRecord, ProductAgentTree, SendAgentMessageRequest, TopologyError,
     TopologyErrorCode, VcsError, VcsErrorKind, WorkspaceMode, bounded_text, canonical_json,
 };
-use plakous_workspace::occupancy_vcs::{
+use crate::workspace::occupancy_vcs::{
     ConflictPath, RefreshApplied, RefreshPlan, RefreshPreparation, RefreshRequest, VcsOps,
 };
 

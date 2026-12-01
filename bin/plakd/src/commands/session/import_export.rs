@@ -1,10 +1,10 @@
 //! Export and import a session.
 
 use super::lookup::load_export_product_session;
+use crate::hosted::error::{CliFailure, CliResult};
+use crate::hosted::runtime as product_host;
 use crate::product_config;
 use crate::store::sessions as product_sessions;
-use plakous_hosted::error::{CliFailure, CliResult};
-use plakous_hosted::runtime as product_host;
 use std::io;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -214,7 +214,7 @@ pub(super) fn import_prepared_with_fallback(
     keep_source_profile(&paths, &mut config, profile.as_ref(), &mut note);
     config.seed_history = Some(history);
     let line = seed_line(services, carry.is_some(), &source_id, &source_key);
-    if let (Some(carry), plakous_hosted::agent::SeededLine::Continue(source)) = (&carry, &line) {
+    if let (Some(carry), crate::hosted::agent::SeededLine::Continue(source)) = (&carry, &line) {
         write_ahead(&mut config, carry, *source)?;
     }
     config.seed_line = Some(line);
@@ -348,7 +348,7 @@ fn write_ahead(
     carry: &LineCarry,
     source: plakous::sessions::SessionLocator,
 ) -> CliResult<()> {
-    config.session.carry_intent = Some(plakous_hosted::sessions::CarryIntent {
+    config.session.carry_intent = Some(crate::hosted::sessions::CarryIntent {
         source,
         continues_line: true,
         cause: carry.cause.clone(),
@@ -368,7 +368,7 @@ fn seed_line(
     continues_line: bool,
     source_id: &str,
     source_key: &str,
-) -> plakous_hosted::agent::SeededLine {
+) -> crate::hosted::agent::SeededLine {
     let source = (continues_line && source_key == crate::home::state::state_key())
         .then(|| {
             services
@@ -380,8 +380,8 @@ fn seed_line(
         })
         .flatten();
     source.map_or_else(
-        || plakous_hosted::agent::SeededLine::Imported(format!("{source_key}/{source_id}")),
-        plakous_hosted::agent::SeededLine::Continue,
+        || crate::hosted::agent::SeededLine::Imported(format!("{source_key}/{source_id}")),
+        crate::hosted::agent::SeededLine::Continue,
     )
 }
 
@@ -399,7 +399,7 @@ fn keep_source_profile(
     match successor_profile(paths, profile) {
         Ok((selected, profile)) => {
             config.root_template = selected.root_template_fact();
-            config.session.root_profile = Some(plakous_hosted::sessions::RootProfile {
+            config.session.root_profile = Some(crate::hosted::sessions::RootProfile {
                 root_template: profile.root.clone(),
                 working_set: profile.working_set.clone(),
             });
@@ -493,7 +493,7 @@ fn import_host_config(
         "source binding could not be resolved ({}); using the configured root binding",
         plakous::model::SafeDiagnostic::new(source_error.message())
     );
-    fallback.record_notice(plakous_hosted::sessions::TranscriptRow::info(
+    fallback.record_notice(crate::hosted::sessions::TranscriptRow::info(
         product_sessions::NoticeScope::Session,
         &notice,
     ));

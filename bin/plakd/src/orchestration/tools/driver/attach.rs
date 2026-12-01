@@ -38,7 +38,7 @@ impl TreeDriver {
         };
         let completed = match published {
             Ok(()) => {
-                plakous_workspace::occupancy_vcs::stage::unstaged(
+                crate::workspace::occupancy_vcs::stage::unstaged(
                     "attach refresh and base pin, re-derived at the next attach",
                     attach.run(self.vcs.as_ref()),
                 )

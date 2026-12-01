@@ -28,9 +28,9 @@ use super::{
     child_session_runtime_binding, occupancy_session_fence, spawn_parent_tree_id,
 };
 
-use crate::agent_tree::TopologyError;
-use crate::agent_tree_protocol::{NodeStatus, TopologyErrorCode};
-use crate::agent_tree_tools::FollowupRecompile;
+use crate::hosted::agent_tree::TopologyError;
+use crate::hosted::agent_tree_protocol::{NodeStatus, TopologyErrorCode};
+use crate::hosted::agent_tree_tools::FollowupRecompile;
 
 const NOTICE: &str = "the follow-up recompiled provider configuration onto the current catalog at the quiescent checkpoint; this is not failover";
 
@@ -65,7 +65,7 @@ struct ChildFacts {
 }
 
 impl ProductMailDeliverer {
-    pub(in crate::agent) fn prepare_followup(
+    pub(in crate::hosted::agent) fn prepare_followup(
         &self,
         caller_id: String,
         agent_id: String,
@@ -105,7 +105,7 @@ impl ProductMailDeliverer {
         .await?;
         let bound = match sessions.created_request_output_bound(locator).await {
             Ok(bound) => bound,
-            Err(error) => match crate::driver::reopen::stale_head(&error) {
+            Err(error) => match crate::hosted::driver::reopen::stale_head(&error) {
                 Some(current) => {
                     locator = current;
                     sessions
@@ -200,7 +200,7 @@ impl ProductMailDeliverer {
         locator: SessionLocator,
         opening_durable_session: bool,
         bound: Option<OutputBoundDisposition>,
-    ) -> Result<SessionRuntimeBinding, crate::CliFailure> {
+    ) -> Result<SessionRuntimeBinding, crate::hosted::CliFailure> {
         let parent = if opening_durable_session {
             let sessions = self.parent.state_roots().child_runtime_sessions()?;
             let roots = self
@@ -290,7 +290,10 @@ impl ProductMailDeliverer {
     }
 }
 
-fn scoped_parent(parent: &SpawnParent, roots: crate::agent::ProductStateRoots) -> SpawnParent {
+fn scoped_parent(
+    parent: &SpawnParent,
+    roots: crate::hosted::agent::ProductStateRoots,
+) -> SpawnParent {
     let mut parent = parent.clone();
     match &mut parent {
         SpawnParent::Native(spec) => spec.state_roots = roots,
@@ -386,7 +389,7 @@ fn moved_locator(facts: &ChildFacts, locator: SessionLocator) -> Option<Followup
     })
 }
 
-fn binding_change_of(failure: &crate::CliFailure) -> Option<BindingChange> {
+fn binding_change_of(failure: &crate::hosted::CliFailure) -> Option<BindingChange> {
     let mut source = std::error::Error::source(failure);
     while let Some(error) = source {
         if let Some(sessions) = error.downcast_ref::<AgentSessionsError>() {
@@ -397,7 +400,7 @@ fn binding_change_of(failure: &crate::CliFailure) -> Option<BindingChange> {
     None
 }
 
-fn binding_failure(failure: &crate::CliFailure) -> TopologyError {
+fn binding_failure(failure: &crate::hosted::CliFailure) -> TopologyError {
     match binding_change_of(failure) {
         Some(change) => refused(change.to_string()),
         None => refused(failure.message()),

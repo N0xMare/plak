@@ -1,11 +1,12 @@
-use crate::agent_tree_protocol::{NodeStatus, SpawnAgentRequest};
-use crate::runtime::test_kit::BlockOn as _;
+use crate::hosted::agent_tree_protocol::{NodeStatus, SpawnAgentRequest};
+use crate::hosted::runtime::test_kit::BlockOn as _;
 
 #[test]
 fn a_failed_recovery_join_does_not_retrack_its_spent_handle() {
     let root = tempfile::tempdir().unwrap();
     let tree_id = uuid::Uuid::new_v4().to_string();
-    let runtime = crate::runtime::test_kit::install_idle_topology_hub(&tree_id, root.path());
+    let runtime =
+        crate::hosted::runtime::test_kit::install_idle_topology_hub(&tree_id, root.path());
     let executor = plakous::application::ApplicationExecutor::new().unwrap();
     executor
         .block_on(async {
@@ -22,7 +23,7 @@ fn a_failed_recovery_join_does_not_retrack_its_spent_handle() {
             super::mark_root_interrupted_for_run(&tree_id)
                 .await
                 .unwrap();
-            crate::topology_runtime::force_release(&tree_id).await;
+            crate::hosted::topology_runtime::force_release(&tree_id).await;
         })
         .unwrap();
 }
@@ -33,7 +34,8 @@ fn idle_stop_joins_child_recovery_before_acquiring_process_stop_leases() {
     use std::sync::atomic::{AtomicBool, Ordering};
     let root = tempfile::tempdir().unwrap();
     let tree_id = uuid::Uuid::new_v4().to_string();
-    let runtime = crate::runtime::test_kit::install_idle_topology_hub(&tree_id, root.path());
+    let runtime =
+        crate::hosted::runtime::test_kit::install_idle_topology_hub(&tree_id, root.path());
     let executor = plakous::application::ApplicationExecutor::new().unwrap();
     executor
         .block_on(async {
@@ -69,7 +71,8 @@ fn a_hung_recovery_does_not_prevent_working_children_from_being_stopped() {
     };
     let root = tempfile::tempdir().unwrap();
     let tree_id = uuid::Uuid::new_v4().to_string();
-    let runtime = crate::runtime::test_kit::install_idle_topology_hub(&tree_id, root.path());
+    let runtime =
+        crate::hosted::runtime::test_kit::install_idle_topology_hub(&tree_id, root.path());
     let executor = plakous::application::ApplicationExecutor::new().unwrap();
     executor
         .block_on(async {
@@ -120,7 +123,7 @@ fn a_hung_recovery_does_not_prevent_working_children_from_being_stopped() {
                 runtime
                     .read(|tree| tree.interrupt_cause_of(&child))
                     .unwrap(),
-                Some(crate::agent_tree::InterruptCause::Stopped)
+                Some(crate::hosted::agent_tree::InterruptCause::Stopped)
             );
             tokio::time::timeout(std::time::Duration::from_secs(1), async {
                 while !signalled.load(Ordering::SeqCst) {
@@ -135,7 +138,7 @@ fn a_hung_recovery_does_not_prevent_working_children_from_being_stopped() {
             );
             finish.notify_one();
             release.send(()).unwrap();
-            crate::topology_runtime::force_release(&tree_id).await;
+            crate::hosted::topology_runtime::force_release(&tree_id).await;
         })
         .unwrap();
 }
@@ -145,7 +148,7 @@ struct DelayedChild(
     std::sync::Arc<tokio::sync::Notify>,
     Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 );
-impl crate::topology_runtime::LiveChildHandle for DelayedChild {
+impl crate::hosted::topology_runtime::LiveChildHandle for DelayedChild {
     fn agent(&self) -> Option<plakous::agent::Agent> {
         None
     }
@@ -168,7 +171,7 @@ impl crate::topology_runtime::LiveChildHandle for DelayedChild {
     }
     fn restart(
         &mut self,
-        _: crate::agent_tree_tools::TreeDriver,
+        _: crate::hosted::agent_tree_tools::TreeDriver,
         _: plakous::agent::CommandId,
         _: String,
         _delivery: Option<tokio::sync::OwnedRwLockWriteGuard<()>>,
@@ -179,15 +182,17 @@ impl crate::topology_runtime::LiveChildHandle for DelayedChild {
     }
     fn release(
         self: Box<Self>,
-        driver: crate::agent_tree_tools::TreeDriver,
-    ) -> std::pin::Pin<Box<dyn Future<Output = crate::topology_runtime::LiveRelease> + Send>> {
+        driver: crate::hosted::agent_tree_tools::TreeDriver,
+    ) -> std::pin::Pin<Box<dyn Future<Output = crate::hosted::topology_runtime::LiveRelease> + Send>>
+    {
         self.cancel_and_release(driver, None)
     }
     fn cancel_and_release(
         self: Box<Self>,
-        _driver: crate::agent_tree_tools::TreeDriver,
+        _driver: crate::hosted::agent_tree_tools::TreeDriver,
         dispatched: Option<tokio::sync::oneshot::Sender<()>>,
-    ) -> std::pin::Pin<Box<dyn Future<Output = crate::topology_runtime::LiveRelease> + Send>> {
+    ) -> std::pin::Pin<Box<dyn Future<Output = crate::hosted::topology_runtime::LiveRelease> + Send>>
+    {
         if let Some(signalled) = &self.2 {
             signalled.store(true, std::sync::atomic::Ordering::SeqCst);
         }
@@ -197,7 +202,7 @@ impl crate::topology_runtime::LiveChildHandle for DelayedChild {
         Box::pin(async move {
             self.1.notified().await;
             self.0.store(true, std::sync::atomic::Ordering::SeqCst);
-            crate::topology_runtime::LiveRelease::default()
+            crate::hosted::topology_runtime::LiveRelease::default()
         })
     }
 }
@@ -206,7 +211,8 @@ impl crate::topology_runtime::LiveChildHandle for DelayedChild {
 fn root_interrupt_signals_children_and_shutdown_joins_their_release() {
     let root = tempfile::tempdir().unwrap();
     let tree_id = uuid::Uuid::new_v4().to_string();
-    let runtime = crate::runtime::test_kit::install_idle_topology_hub(&tree_id, root.path());
+    let runtime =
+        crate::hosted::runtime::test_kit::install_idle_topology_hub(&tree_id, root.path());
     let child = runtime
         .mutate_then_emit(false, |tree| {
             let id = tree
@@ -253,7 +259,7 @@ fn root_interrupt_signals_children_and_shutdown_joins_their_release() {
         .block_on(async {
             tokio::time::timeout(
                 std::time::Duration::from_secs(3),
-                crate::topology_runtime::force_release(&tree_id),
+                crate::hosted::topology_runtime::force_release(&tree_id),
             )
             .await
         })
@@ -271,7 +277,8 @@ fn root_interrupt_signals_children_and_shutdown_joins_their_release() {
 fn a_root_interrupt_stops_running_children() {
     let root = tempfile::tempdir().unwrap();
     let tree_id = uuid::Uuid::new_v4().to_string();
-    let runtime = crate::runtime::test_kit::install_idle_topology_hub(&tree_id, root.path());
+    let runtime =
+        crate::hosted::runtime::test_kit::install_idle_topology_hub(&tree_id, root.path());
     let executor = plakous::application::ApplicationExecutor::new().unwrap();
     assert_eq!(
         executor
@@ -310,41 +317,45 @@ fn a_root_interrupt_stops_running_children() {
     }
     plakous::application::ApplicationExecutor::new()
         .unwrap()
-        .block_on(crate::topology_runtime::force_release(&tree_id))
+        .block_on(crate::hosted::topology_runtime::force_release(&tree_id))
         .unwrap();
 }
 
 /// A tree store whose capacity the test switches.
 struct SwitchedCapacity {
-    inner: crate::agent_tree::MemoryTreeStore,
+    inner: crate::hosted::agent_tree::MemoryTreeStore,
     full: std::sync::atomic::AtomicBool,
 }
 
-impl crate::agent_tree::TreeStore for SwitchedCapacity {
-    fn exists(&self, id: &str) -> Result<bool, crate::agent_tree::TreeStoreError> {
+impl crate::hosted::agent_tree::TreeStore for SwitchedCapacity {
+    fn exists(&self, id: &str) -> Result<bool, crate::hosted::agent_tree::TreeStoreError> {
         self.inner.exists(id)
     }
-    fn ids(&self) -> Result<Vec<String>, crate::agent_tree::TreeStoreError> {
+    fn ids(&self) -> Result<Vec<String>, crate::hosted::agent_tree::TreeStoreError> {
         self.inner.ids()
     }
     fn load(
         &self,
         id: &str,
-    ) -> Result<Option<crate::agent_tree::PersistedTree>, crate::agent_tree::TreeStoreError> {
+    ) -> Result<
+        Option<crate::hosted::agent_tree::PersistedTree>,
+        crate::hosted::agent_tree::TreeStoreError,
+    > {
         self.inner.load(id)
     }
     fn save(
         &self,
-        tree: &crate::agent_tree::ProductAgentTree,
-        claim: &crate::agent_tree::CustodyClaim,
-    ) -> Result<crate::agent_tree::Revision, crate::agent_tree::TreeStoreError> {
+        tree: &crate::hosted::agent_tree::ProductAgentTree,
+        claim: &crate::hosted::agent_tree::CustodyClaim,
+    ) -> Result<crate::hosted::agent_tree::Revision, crate::hosted::agent_tree::TreeStoreError>
+    {
         if self.full.load(std::sync::atomic::Ordering::Acquire) {
-            return Err(crate::agent_tree::TreeStoreError::storage_full());
+            return Err(crate::hosted::agent_tree::TreeStoreError::storage_full());
         }
         self.inner.save(tree, claim)
     }
 
-    fn custody_port(&self) -> &dyn crate::agent_tree::TreeCustody {
+    fn custody_port(&self) -> &dyn crate::hosted::agent_tree::TreeCustody {
         self.inner.custody_port()
     }
 }
@@ -357,30 +368,34 @@ async fn a_root_publication_parks_on_a_full_tree_store_until_released_or_shut_do
     let root = tempfile::tempdir().unwrap();
     let tree_id = uuid::Uuid::new_v4().to_string();
     let store = std::sync::Arc::new(SwitchedCapacity {
-        inner: crate::agent_tree::MemoryTreeStore::new(),
+        inner: crate::hosted::agent_tree::MemoryTreeStore::new(),
         full: std::sync::atomic::AtomicBool::new(false),
     });
-    let runtime = crate::topology_runtime::insert_root_with(
+    let runtime = crate::hosted::topology_runtime::insert_root_with(
         tree_id.clone(),
-        crate::topology_runtime::test_support::bootstrap(&tree_id, root.path().to_path_buf()),
+        crate::hosted::topology_runtime::test_support::bootstrap(
+            &tree_id,
+            root.path().to_path_buf(),
+        ),
         store.clone(),
         None,
     )
     .await
     .unwrap();
-    let host = crate::agent_tree_tools::HostShutdown::new();
+    let host = crate::hosted::agent_tree_tools::HostShutdown::new();
     runtime.driver().bind_host_shutdown(host.clone());
-    let spawn = |runtime: std::sync::Arc<crate::topology_runtime::ProductTopologyRuntime>| {
-        tokio::spawn(async move {
-            runtime
-                .mutate_then_emit(false, |tree| {
-                    tree.spawn_agent("root", &SpawnAgentRequest::test_review(), None)
-                        .map(|_| ())
-                        .map_err(|error| error.message)
-                })
-                .await
-        })
-    };
+    let spawn =
+        |runtime: std::sync::Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>| {
+            tokio::spawn(async move {
+                runtime
+                    .mutate_then_emit(false, |tree| {
+                        tree.spawn_agent("root", &SpawnAgentRequest::test_review(), None)
+                            .map(|_| ())
+                            .map_err(|error| error.message)
+                    })
+                    .await
+            })
+        };
     store.full.store(true, Ordering::Release);
     let released = spawn(runtime.clone());
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
@@ -402,14 +417,14 @@ async fn a_root_publication_parks_on_a_full_tree_store_until_released_or_shut_do
         "the host's shutdown ends the park without publishing"
     );
     store.full.store(false, Ordering::Release);
-    crate::topology_runtime::force_release(&tree_id).await;
+    crate::hosted::topology_runtime::force_release(&tree_id).await;
 }
 /// A model rebind that stays on its tree keeps that tree's roster: the
 /// working set, every card and the bounds stay frozen, and only the root's
 /// account, model and effort move. Both the hub and the headless path.
 #[tokio::test]
 async fn a_model_rebind_epoch_keeps_the_trees_roster() {
-    use crate::agent_tree::{ProductAgentTree, TreeStore as _};
+    use crate::hosted::agent_tree::{ProductAgentTree, TreeStore as _};
     for attached in [false, true] {
         let root = tempfile::tempdir().unwrap();
         let tree_id = uuid::Uuid::new_v4().to_string();
@@ -419,13 +434,13 @@ async fn a_model_rebind_epoch_keeps_the_trees_roster() {
             "owner",
             root.path().to_path_buf(),
             "gpt-5.6-luna",
-            crate::agent_tree_protocol::WriterMode::SingleLease,
+            crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
         )
         .unwrap();
-        let rows = crate::runtime::test_kit::MemoryRows::new();
+        let rows = crate::hosted::runtime::test_kit::MemoryRows::new();
         let before = tree.current_epoch().clone();
         if attached {
-            crate::topology_runtime::insert_root(tree_id.clone(), tree, None)
+            crate::hosted::topology_runtime::insert_root(tree_id.clone(), tree, None)
                 .await
                 .unwrap();
         } else {
@@ -445,7 +460,7 @@ async fn a_model_rebind_epoch_keeps_the_trees_roster() {
         .unwrap();
 
         let after = if attached {
-            crate::topology_runtime::lookup(&tree_id)
+            crate::hosted::topology_runtime::lookup(&tree_id)
                 .unwrap()
                 .read(|tree| tree.current_epoch().clone())
                 .unwrap()
@@ -468,7 +483,7 @@ async fn a_model_rebind_epoch_keeps_the_trees_roster() {
         assert_eq!(after.roster, before.roster);
         assert_eq!(after.templates_digest, before.templates_digest);
         if attached {
-            crate::topology_runtime::force_release(&tree_id).await;
+            crate::hosted::topology_runtime::force_release(&tree_id).await;
         }
     }
 }
@@ -480,14 +495,14 @@ async fn a_model_rebind_epoch_keeps_the_trees_roster() {
 #[test]
 fn a_new_session_resolves_its_own_tree_and_a_staying_rebind_its_sources() {
     use super::durable_tree_id;
-    use crate::agent_tree::{ProductAgentTree, TreeStore as _};
-    use crate::agent_tree_protocol::WriterMode;
-    use crate::session_store::SessionRecordStore as _;
-    use crate::sessions::{
+    use crate::hosted::agent_tree::{ProductAgentTree, TreeStore as _};
+    use crate::hosted::agent_tree_protocol::WriterMode;
+    use crate::hosted::session_store::SessionRecordStore as _;
+    use crate::hosted::sessions::{
         SessionNode, SessionRecord, SessionWorkflowKind, projector::WorkflowRequest,
     };
     let root = tempfile::tempdir().unwrap();
-    let rows = crate::runtime::test_kit::MemoryRows::new();
+    let rows = crate::hosted::runtime::test_kit::MemoryRows::new();
     let mut source = SessionRecord::new(root.path().to_path_buf());
     source
         .bind_plakous_locator(

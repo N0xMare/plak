@@ -1,7 +1,7 @@
 //! Host pins survive loss without becoming shell recovery or line authority.
 
 use super::*;
-use plakous_hosted::host_service::AttachmentCount;
+use crate::hosted::host_service::AttachmentCount;
 mod admission;
 mod linked;
 mod loss;

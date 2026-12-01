@@ -106,16 +106,18 @@ impl ProductAgentTree {
 #[allow(clippy::unwrap_used, reason = "parent recovery admission fixtures")]
 mod tests {
     use super::*;
-    use crate::protocol::MessagePurpose;
-    use crate::tree::test_support::{fake_tree, mail, spawn_req};
+    use crate::orchestration::protocol::MessagePurpose;
+    use crate::orchestration::tree::test_support::{fake_tree, mail, spawn_req};
 
     #[test]
     fn only_a_settled_held_continuation_can_be_superseded_with_consent() {
         for blocker in ["none", "spent", "owner", "recovery", "pending"] {
             let (_directory, _vcs, mut tree) = fake_tree();
             if blocker == "spent" {
-                let mut binding =
-                    crate::epoch::RosterBinding::leaf("test-account", "selected-tuple");
+                let mut binding = crate::orchestration::epoch::RosterBinding::leaf(
+                    "test-account",
+                    "selected-tuple",
+                );
                 binding.max_turns = Some(1);
                 tree.pin_template("review", binding);
             }
@@ -126,7 +128,7 @@ mod tests {
                 .unwrap();
             tree.record_turn_failure(
                 &child.agent_id,
-                crate::tree::turn_outcome::FailedTurnDisposition::RecoveryRequired,
+                crate::orchestration::tree::turn_outcome::FailedTurnDisposition::RecoveryRequired,
                 "unknown outcome".into(),
             )
             .unwrap();
@@ -171,7 +173,7 @@ mod tests {
                 );
                 assert_eq!(
                     tree.attempts()[&child.attempt_id].status,
-                    crate::protocol::AttemptStatus::Cancelled
+                    crate::orchestration::protocol::AttemptStatus::Cancelled
                 );
             } else {
                 assert_eq!(
@@ -223,7 +225,7 @@ mod tests {
     fn a_grandchild_cannot_acknowledge_recovery_for_its_parent_despite_message_permission() {
         let (_directory, _vcs, mut tree) = fake_tree();
         tree.grants_mut_for_test("root").max_depth = 3;
-        crate::tree::test_support::pin(
+        crate::orchestration::tree::test_support::pin(
             &mut tree,
             "orchestrate",
             "test-account",
@@ -233,7 +235,7 @@ mod tests {
         let parent = tree
             .spawn_agent(
                 "root",
-                &crate::protocol::SpawnAgentRequest::test_orchestrate(),
+                &crate::orchestration::protocol::SpawnAgentRequest::test_orchestrate(),
                 None,
             )
             .unwrap();

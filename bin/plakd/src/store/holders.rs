@@ -9,9 +9,9 @@
 use std::io::Read as _;
 use std::sync::Arc;
 
+use crate::hosted::runtime::LeaseHolder;
 use plakous::sessions::SessionLocator;
 pub(crate) use plakous::sessions::holder::BranchHolder;
-use plakous_hosted::runtime::LeaseHolder;
 
 use crate::home::paths::PlakPaths;
 

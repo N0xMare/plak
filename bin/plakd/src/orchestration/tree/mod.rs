@@ -23,9 +23,9 @@ use plakous::model::{PortableToolSchemaV2, now_unix_millis};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::cell_budget::CellAgentBudget;
-use crate::epoch::{OrchestrationSnapshot, RosterBinding};
-use crate::protocol::{
+use crate::orchestration::cell_budget::CellAgentBudget;
+use crate::orchestration::epoch::{OrchestrationSnapshot, RosterBinding};
+use crate::orchestration::protocol::{
     AdoptCandidateRequest, AdoptOutcome, AttemptId, AttemptScopedRequest, AttemptStatus,
     CandidateId, DEFAULT_DIRECT_CHILDREN, DEFAULT_GRANT_DEPTH, DEFAULT_TREE_ATTEMPTS,
     DEFAULT_TREE_NODES, ListAgentsRequest, MAX_DESCRIPTION_PROMPT_SCHEMA_BYTES,
@@ -35,7 +35,7 @@ use crate::protocol::{
     Tier, TopologyErrorCode, TopologyGrant, WaitAgentRequest, WorkspaceIdRequest, WorkspaceMode,
     WorkspaceStatus, WriterMode,
 };
-use plakous_workspace::occupancy_vcs::{
+use crate::workspace::occupancy_vcs::{
     AdoptFailure, AdoptLanding, AdoptRequest, MintRequest, MintedCopy, SystemVcs, VcsError,
     VcsErrorKind, VcsOps, VcsSnapshot, digest_text,
 };
@@ -44,13 +44,13 @@ use text::errors::{
     topology_submit_request_invalid_message,
 };
 
-pub use crate::protocol::{TopologyError, TreeAdmissionState};
+pub use crate::orchestration::protocol::{TopologyError, TreeAdmissionState};
 
 const ID_PATTERN_MAX: usize = 64;
 
 /// The one place a VCS failure becomes a topology wire code. Every kind
 /// today lands on `mint_unavailable`, the code the tree has always reported
-/// for a VCS it could not drive; the kinds exist so `plakous-workspace` can
+/// for a VCS it could not drive; the kinds exist so the workspace module can
 /// say what happened without naming the wire. A free function rather than a
 /// `From` impl because both types are now foreign to this crate — which is
 /// the point: neither the workspace crate nor the protocol crate knows the
@@ -90,7 +90,7 @@ pub fn block_on_for_test<F: Future>(future: F) -> F::Output {
     }
     let waker = std::task::Waker::from(Arc::new(Unpark(std::thread::current())));
     let mut context = std::task::Context::from_waker(&waker);
-    let mut future = Box::pin(plakous_workspace::occupancy_vcs::stage::unstaged(
+    let mut future = Box::pin(crate::workspace::occupancy_vcs::stage::unstaged(
         "a synchronous test convenience",
         future,
     ));
@@ -453,7 +453,7 @@ pub struct AdoptTicket {
     resolver_paths: Vec<String>,
     revert: Option<revert::RevertPlan>,
     accept_conflicts: bool,
-    conflict_pin: Option<plakous_workspace::occupancy_vcs::ConflictPin>,
+    conflict_pin: Option<crate::workspace::occupancy_vcs::ConflictPin>,
     source: Option<CandidateRecord>,
     source_copy_agent: Option<String>,
     interrupted_adopt: bool,
@@ -659,7 +659,7 @@ pub struct Completed {
     hooks: Vec<(MintHook, Result<(), VcsError>)>,
     unmints: Vec<(UnmintTicket, Result<(), VcsError>)>,
     /// The stages the batch ran as on a runner, settled with its answers.
-    stages: Vec<Arc<plakous_workspace::occupancy_vcs::stage::VcsStage>>,
+    stages: Vec<Arc<crate::workspace::occupancy_vcs::stage::VcsStage>>,
 }
 
 /// What the workspace plan hands the spawn: the row it bound or minted.
@@ -941,6 +941,9 @@ mod tree_store;
 pub mod turn_outcome;
 pub mod view;
 
+/// The recording VCS double, for the topology crates' tests at the cut.
+#[cfg(any(test, feature = "test-support"))]
+pub use crate::workspace::occupancy_vcs::fake::{FakeCall, FakeOp, FakeVcs};
 pub use await_output::{
     AwaitAgents, AwaitJobRow, AwaitOmitted, AwaitOutput, AwaitRequest, WAIT_OUTPUT_BUDGET_BYTES,
 };
@@ -965,9 +968,6 @@ pub use loss_continuation::{LossContinuation, LossContinuationState};
 pub use loss_notice::{LossNoticeKey, LossNoticeSummary, split_loss_notice};
 pub use observer::{NodeDetach, TopologyObserver};
 pub use park::WaitingOn;
-/// The recording VCS double, for the topology crates' tests at the cut.
-#[cfg(any(test, feature = "test-support"))]
-pub use plakous_workspace::occupancy_vcs::fake::{FakeCall, FakeOp, FakeVcs};
 pub use projector::{
     BindConflict, ChildFinalizationDecision, ChildTerminal, FailureRead, IntentJoinRefusal,
     ProjectedChildTurnUsage, TerminalRead, TreeFeedReads, TreeProjection, TreeProjectorError,
@@ -985,7 +985,7 @@ mod base_pin_recovery_tests;
 #[allow(clippy::unwrap_used, reason = "unit tests")]
 mod test_support;
 #[cfg(any(test, feature = "test-support"))]
-pub use plakous_workspace::vcs_fixtures;
+pub(crate) use crate::workspace::vcs_fixtures;
 mod workspaces;
 
 impl ProductAgentTree {
@@ -1306,7 +1306,7 @@ fn next_child_id(
 }
 
 fn copy_id(tree_id: &str, agent_id: &str) -> String {
-    plakous_workspace::occupancy_vcs::copy_names(&digest_text(tree_id)[..8], agent_id).dir
+    crate::workspace::occupancy_vcs::copy_names(&digest_text(tree_id)[..8], agent_id).dir
 }
 
 /// The exact root dialect the portable V2 subset requires.

@@ -17,9 +17,9 @@ pub(crate) mod console;
 
 use serde::Deserialize;
 
+use crate::hosted::agent_tree_protocol::TemplateName;
 use crate::product_config::{AgentTemplate, ProductConfig, parse_template};
 use crate::surface_protocol::{ProfileRole, ProfileRow, ProfilesView};
-use plakous_hosted::agent_tree_protocol::TemplateName;
 
 pub(crate) struct BuiltinFile {
     pub(crate) role: &'static str,
@@ -205,7 +205,7 @@ pub(crate) struct SessionSelection {
 impl SessionSelection {
     /// The selection a frozen tree epoch records.
     pub(crate) fn from_snapshot(
-        snapshot: &plakous_hosted::orchestration::OrchestrationSnapshot,
+        snapshot: &crate::hosted::orchestration::OrchestrationSnapshot,
     ) -> Self {
         Self {
             root: snapshot.root_template.clone(),
@@ -226,7 +226,7 @@ pub(crate) fn session_selection(
 ) -> Option<SessionSelection> {
     let (_, observed) = crate::topology_product::inspect_session_tree(paths, record).ok()?;
     match observed {
-        plakous_recursive_subagents_store::TreeInspection::Tree(tree) => {
+        crate::orchestration::store::TreeInspection::Tree(tree) => {
             Some(SessionSelection::from_snapshot(tree.rows().current_epoch()))
         }
         _ => None,
@@ -257,7 +257,7 @@ pub(crate) fn selection_config(
     selected.root_composition = None;
     selected.root_agent.clone_from(&selection.root);
     selected.working_set =
-        plakous_hosted::agent_tree_protocol::WorkingSet::parse(selection.working_set.clone())?;
+        crate::hosted::agent_tree_protocol::WorkingSet::parse(selection.working_set.clone())?;
     selected.validate()?;
     Ok(selected)
 }
@@ -484,7 +484,7 @@ fn account_kinds<'a>(templates: impl Iterator<Item = &'a AgentTemplate>) -> Vec<
     for template in templates {
         if let Ok(account) = template
             .account
-            .parse::<plakous_hosted::account::AccountRef>()
+            .parse::<crate::hosted::account::AccountRef>()
             && !account.is_named()
         {
             kinds.insert(account.vertical().as_str().to_owned());

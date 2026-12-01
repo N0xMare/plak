@@ -19,13 +19,13 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::mpsc;
 
+use plakd::store::sessions::projector::RootInterruptCause;
 use plakd_wire_types::PlakExtension;
 use plakous_host_protocol::wire::{
     Answer, ClientFrame, Hello, HostFrame, NodeAddress, Op, Outcome, RequestId, SessionActivity,
     SessionEnvironment, SessionResidency, SessionRow, WIRE_VERSION, decode_line, encode_line,
 };
 use plakous_host_protocol::{Draft, SessionIntent};
-use plakous_hosted::sessions::projector::RootInterruptCause;
 use serde_json::json;
 
 use super::offline_support::TestChild as Child;
@@ -645,9 +645,9 @@ impl Client {
                 && observed == attachment
             {
                 if let plakous_host_protocol::SessionObservation::Row(
-                    plakous_hosted::sessions::TranscriptRow::Notice(notice),
+                    plakd::store::sessions::TranscriptRow::Notice(notice),
                 ) = &observation
-                    && notice.tone == plakous_hosted::sessions::NoticeTone::Error
+                    && notice.tone == plakd::store::sessions::NoticeTone::Error
                 {
                     refusal = Some(notice.text.clone());
                 }
@@ -1281,11 +1281,12 @@ fn spawning_script() -> serde_json::Value {
 
 /// The tree's stored custody holder's process id, when a record is held.
 fn custody_pid(fixture: &Fixture, tree: &str) -> Option<u32> {
-    use plakous_recursive_subagents::tree::TreeCustody as _;
+    use plakd::test_hooks::contracts::orchestration::tree::TreeCustody as _;
     let paths = plakd::home::paths::PlakPaths::explicit(fixture.home());
-    let store =
-        plakous_recursive_subagents_store::SqliteTreeStore::open(&paths.subagents_database())
-            .unwrap();
+    let store = plakd::test_hooks::contracts::orchestration::store::SqliteTreeStore::open(
+        &paths.subagents_database(),
+    )
+    .unwrap();
     store
         .custody(tree)
         .unwrap()
@@ -1326,7 +1327,9 @@ fn a_tree_in_custody_is_named_by_its_holder_until_the_holder_is_gone() {
     // This process takes the dormant tree's custody: a live holder elsewhere.
     let paths = plakd::home::paths::PlakPaths::explicit(fixture.home());
     let store = plakd::store::tree::open_tree_store(&paths).unwrap();
-    let hold = plakous_recursive_subagents::tree::acquire_custody(&store, &node.tree_id).unwrap();
+    let hold =
+        plakd::test_hooks::contracts::orchestration::tree::acquire_custody(&store, &node.tree_id)
+            .unwrap();
     let me = std::process::id();
     let row = wait_for_holder(&mut client, id, Some(me));
     assert_eq!(row.hosted_elsewhere.map(|held| held.pid), Some(me));
@@ -1337,7 +1340,7 @@ fn a_tree_in_custody_is_named_by_its_holder_until_the_holder_is_gone() {
         }) => assert_eq!(pid, me),
         other => panic!("not refused as held elsewhere: {other:?}"),
     }
-    plakous_recursive_subagents::tree::release_custody_hold(&store, hold).unwrap();
+    plakd::test_hooks::contracts::orchestration::tree::release_custody_hold(&store, hold).unwrap();
     assert_eq!(
         wait_for_holder(&mut client, id + 2, None).hosted_elsewhere,
         None
@@ -1622,7 +1625,7 @@ fn root_record(fixture: &Fixture, session: &str) -> (Vec<RootInterruptCause>, us
 
 fn accept_send_now_steer(client: &mut Client, fixture: &Fixture, session: &str, attachment: u64) {
     use plakd::store::session_records::SessionRecordStore as _;
-    use plakous_hosted::sessions::projector::{Delivery, SubmissionKind};
+    use plakd::store::sessions::projector::{Delivery, SubmissionKind};
     let store = plakd::store::session_records::SqliteSessionStore::new(
         plakd::home::paths::PlakPaths::explicit(fixture.home()),
     );

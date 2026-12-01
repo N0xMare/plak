@@ -2,16 +2,16 @@
 
 use super::*;
 
-struct DisabledTopology(Arc<dyn crate::agent::RosterSource>);
+struct DisabledTopology(Arc<dyn crate::hosted::agent::RosterSource>);
 
-impl crate::agent::RosterSource for DisabledTopology {
+impl crate::hosted::agent::RosterSource for DisabledTopology {
     fn roster(
         &self,
         account: &str,
         model: &str,
         effort: Option<&str>,
         profile: Option<&sessions::RootProfile>,
-    ) -> CliResult<crate::orchestration::RosterInput> {
+    ) -> CliResult<crate::hosted::orchestration::RosterInput> {
         self.0.roster(account, model, effort, profile)
     }
 
@@ -30,9 +30,9 @@ fn production_transition(materialized: bool, switch: bool) {
     let (mut config, mut parent) = api_topology_root_parent(
         root.path(),
         None,
-        crate::binding::PlatformProvider::OpenAi,
+        crate::hosted::binding::PlatformProvider::OpenAi,
         "gpt-5.6-luna",
-        crate::skills::SkillsSetting::default(),
+        crate::hosted::skills::SkillsSetting::default(),
         None,
     );
     config.topology_enabled = materialized;
@@ -46,7 +46,7 @@ fn production_transition(materialized: bool, switch: bool) {
         parent.state_roots = config.state_roots.clone();
     }
     let opened = executor
-        .block_on(crate::agent::build_api_root_coding_session(
+        .block_on(crate::hosted::agent::build_api_root_coding_session(
             parent,
             "production-virtual-root",
             None,
@@ -54,14 +54,15 @@ fn production_transition(materialized: bool, switch: bool) {
         .unwrap()
         .unwrap();
     let (mut config, mut opened) = bind_api_topology_root(config, opened);
-    let source_root = crate::host_service::wire::session_root(&config);
+    let source_root = crate::hosted::host_service::wire::session_root(&config);
     assert_tree_shape(&config, materialized);
     assert_recorded_root(&config);
-    let mut roster = crate::orchestration::RosterInput::unpinned("gpt-5.6-sol");
+    let mut roster = crate::hosted::orchestration::RosterInput::unpinned("gpt-5.6-sol");
     roster.root.account = "openai".to_owned();
     roster.root.effort = Some("medium".to_owned());
     let (events, _notes) = host_event_sink();
-    let (_actions, receiver) = crate::surface_protocol::user_action_channel::<TestExtension>();
+    let (_actions, receiver) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
     let state = RefCell::new(InterruptWatchState::default());
     executor
         .block_on(handle_rebind(
@@ -83,7 +84,7 @@ fn production_transition(materialized: bool, switch: bool) {
         .unwrap();
     if switch {
         assert_eq!(
-            crate::host_service::wire::session_root(&config),
+            crate::hosted::host_service::wire::session_root(&config),
             source_root,
             "a switched root must keep its recorded address"
         );
@@ -99,7 +100,7 @@ fn assert_tree_shape(config: &HostConfig<TestExtension>, materialized: bool) {
     let tree = &config.session.node.tree_id;
     assert_eq!(
         config.topology_rows().tree_exists(tree).unwrap()
-            || crate::topology_runtime::lookup(tree).is_some(),
+            || crate::hosted::topology_runtime::lookup(tree).is_some(),
         materialized
     );
 }
@@ -109,15 +110,18 @@ fn assert_recorded_root(config: &HostConfig<TestExtension>) {
         tree_id: config.session.node.tree_id.clone(),
         agent_id: config.session.node.agent_id.clone(),
     };
-    assert_eq!(crate::host_service::wire::session_root(config), expected);
     assert_eq!(
-        crate::host_service::wire::session_root_of(&config.state_roots, &config.session.id),
+        crate::hosted::host_service::wire::session_root(config),
+        expected
+    );
+    assert_eq!(
+        crate::hosted::host_service::wire::session_root_of(&config.state_roots, &config.session.id),
         Some(expected.clone())
     );
     let (actions, _intents) = plakous_host_protocol::intent_channel::<TestExtension>();
-    let service = crate::host_service::HostService::new(actions, expected.clone(), 32);
+    let service = crate::hosted::host_service::HostService::new(actions, expected.clone(), 32);
     service
-        .attach(&expected, crate::host_service::wire::Face::Local)
+        .attach(&expected, crate::hosted::host_service::wire::Face::Local)
         .unwrap();
 }
 

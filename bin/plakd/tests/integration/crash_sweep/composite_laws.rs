@@ -42,9 +42,11 @@ fn project(fixture: &Fixture, ids: &[String]) {
     for id in ids {
         let record = store.load(id).unwrap();
         let projected = executor
-            .block_on(plakous_hosted::runtime::project_session(
-                &sessions, &store, &record,
-            ))
+            .block_on(
+                plakd::test_hooks::contracts::hosted::runtime::project_session(
+                    &sessions, &store, &record,
+                ),
+            )
             .unwrap()
             .unwrap()
             .unwrap();
@@ -133,8 +135,8 @@ fn composite_manual_compaction_obeys_all_three_sqlite_laws() {
     assert_eq!(intents.workflow_requests.len(), 1);
     assert!(matches!(
         intents.workflow_requests[0].kind,
-        plakous_hosted::sessions::SessionWorkflowKind::Compact(
-            plakous_hosted::sessions::ProductCompactReason::Manual
+        plakd::store::sessions::SessionWorkflowKind::Compact(
+            plakd::store::sessions::ProductCompactReason::Manual
         )
     ));
     all_laws(&fixture, &[id], "manual compact", &script);
@@ -173,7 +175,7 @@ fn composite_discarded_compaction_obeys_all_three_sqlite_laws() {
     let store = SqliteSessionStore::new(summary::paths(&fixture));
     assert_eq!(
         store.load_intents(&id).unwrap().workflow_requests,
-        [] as [plakous_hosted::sessions::projector::WorkflowRequest; 0]
+        [] as [plakd::store::sessions::projector::WorkflowRequest; 0]
     );
     assert_eq!(store.load(&id).unwrap().compaction_count, 0);
     all_laws(&fixture, &[id], "discarded compact", &script);
@@ -203,7 +205,7 @@ fn composite_fork_and_clear_both_sides_obey_all_three_sqlite_laws() {
         .find(|request| {
             matches!(
                 request.kind,
-                plakous_hosted::sessions::SessionWorkflowKind::Fork
+                plakd::store::sessions::SessionWorkflowKind::Fork
             )
         })
         .unwrap()
@@ -226,7 +228,7 @@ fn composite_fork_and_clear_both_sides_obey_all_three_sqlite_laws() {
         .find(|request| {
             matches!(
                 request.kind,
-                plakous_hosted::sessions::SessionWorkflowKind::New
+                plakd::store::sessions::SessionWorkflowKind::New
             )
         })
         .unwrap()
@@ -321,7 +323,7 @@ fn exported_and_imported() -> (Fixture, Value, String, String) {
     let store = SqliteSessionStore::new(summary::paths(&fixture));
     assert_ne!(
         store.load_intents(&imported).unwrap().notices,
-        [] as [plakous_hosted::sessions::projector::OperatorNotice; 0]
+        [] as [plakd::store::sessions::projector::OperatorNotice; 0]
     );
     (fixture, script, source, imported)
 }
@@ -393,10 +395,10 @@ fn composite_source_deleted_import_obeys_all_three_sqlite_laws() {
 
 #[test]
 fn composite_rebind_both_sides_obey_all_three_sqlite_laws() {
-    use plakous::sessions::{RebindSessionOutcome, RebindSessionRequest, SessionOperationId};
-    use plakous_hosted::sessions::{
+    use plakd::store::sessions::{
         RebindSelection, SessionWorkflowKind, projector::WorkflowRequest,
     };
+    use plakous::sessions::{RebindSessionOutcome, RebindSessionRequest, SessionOperationId};
 
     let script = text_script();
     let fixture = Fixture::new(&script);
@@ -447,7 +449,7 @@ fn composite_rebind_both_sides_obey_all_three_sqlite_laws() {
             )
             .unwrap(),
             account_binding: serde_json::to_string(&binding.account_binding()).unwrap(),
-            own_tree: Some(plakous_hosted::sessions::RootProfile::default()),
+            own_tree: Some(plakd::store::sessions::RootProfile::default()),
             account_choices: None,
         })),
     };
@@ -586,8 +588,8 @@ fn post_release_timeout_is_benign_and_plain_open_preserves_all_three_sqlite_laws
 }
 
 fn publish_fork(fixture: &Fixture, source: &str) -> String {
+    use plakd::store::sessions::{SessionWorkflowKind, projector::WorkflowRequest};
     use plakous::sessions::{ForkSessionOutcome, ForkSessionRequest, SessionOperationId};
-    use plakous_hosted::sessions::{SessionWorkflowKind, projector::WorkflowRequest};
     let store = SqliteSessionStore::new(summary::paths(fixture));
     let mut record = store.load(source).unwrap();
     let request = WorkflowRequest {
@@ -632,12 +634,12 @@ fn composite_fork_of_fork_obeys_all_three_sqlite_laws() {
 }
 
 fn record_failed_scheduled_compaction(fixture: &Fixture, source: &str, script: &Value) {
+    use plakd::store::sessions::{
+        ProductCompactReason, SessionWorkflowKind, projector::WorkflowRequest,
+    };
     use plakous::sessions::{
         CompactReason, CompactSessionOutcome, CompactSessionRequest, OpenSessionOutcome,
         OpenSessionRequest, SessionOperationId,
-    };
-    use plakous_hosted::sessions::{
-        ProductCompactReason, SessionWorkflowKind, projector::WorkflowRequest,
     };
     let store = SqliteSessionStore::new(summary::paths(fixture));
     let mut record = store.load(source).unwrap();

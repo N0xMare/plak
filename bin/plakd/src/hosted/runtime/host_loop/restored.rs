@@ -6,7 +6,7 @@ use super::{
     CliFailure, CliResult, ContextQuery, HostStep, Instant, RootActor, TerminalPhase,
     emit_terminal_status, host_outcome_blocks_continuation, query_context,
 };
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::surface_protocol::ContentEvent;
 use plakous_host_protocol::status::{HostPhase, HostStatusDetail};
 
 impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
@@ -30,7 +30,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
             .ok_or_else(|| CliFailure::new("restored turn was already taken"))?;
         let context_projection = query_context(&self.opened, ContextQuery::Current)
             .await
-            .unwrap_or_else(|_| crate::context::ContextProjection::unavailable());
+            .unwrap_or_else(|_| crate::hosted::context::ContextProjection::unavailable());
         let enrolled_source_bytes = last_enrolled_source_bytes(&self.opened);
         self.project().await;
         let live_target = self.live_target();

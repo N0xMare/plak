@@ -1,6 +1,6 @@
 //! Fault policies share one complete session-record-store delegate.
-use crate::session_store::SessionRecordStore;
-use crate::sessions::{self, SessionRecord, TranscriptRow};
+use crate::hosted::session_store::SessionRecordStore;
+use crate::hosted::sessions::{self, SessionRecord, TranscriptRow};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -34,14 +34,14 @@ pub(crate) trait StoreFaults: Send + Sync {
     fn storage_unavailable(&self) -> bool {
         false
     }
-    fn storage_admission(&self) -> Option<crate::session_store::StorageAdmission> {
+    fn storage_admission(&self) -> Option<crate::hosted::session_store::StorageAdmission> {
         None
     }
 
     fn before(&self, call: StoreCall, session: Option<&SessionRecord>) -> Result<(), String>;
 
     /// A transient refusal for the calls whose port error carries one.
-    fn refusal(&self, _call: StoreCall) -> Option<crate::error::StoreRefusal> {
+    fn refusal(&self, _call: StoreCall) -> Option<crate::hosted::error::StoreRefusal> {
         None
     }
 
@@ -49,9 +49,9 @@ pub(crate) trait StoreFaults: Send + Sync {
         &self,
         call: StoreCall,
         session: Option<&SessionRecord>,
-    ) -> Result<(), crate::session_store::RecordStoreError> {
+    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
         if let Some(refusal) = self.refusal(call) {
-            return Err(crate::session_store::RecordStoreError::refused(
+            return Err(crate::hosted::session_store::RecordStoreError::refused(
                 refusal,
                 "injected store write refusal",
             ));
@@ -82,7 +82,7 @@ impl StoreFaults for RefuseAll {
 impl FaultStore<RefuseAll> {
     pub(crate) fn refusing(reason: impl Into<String>) -> Self {
         Self::new(
-            Arc::new(crate::session_store::MemoryStore::new()),
+            Arc::new(crate::hosted::session_store::MemoryStore::new()),
             RefuseAll(reason.into()),
         )
     }
@@ -102,14 +102,14 @@ impl<F: StoreFaults + 'static> SessionRecordStore for FaultStore<F> {
     fn storage_wait_cancelled(&self) -> bool {
         self.faults.storage_wait_cancelled() || self.inner.storage_wait_cancelled()
     }
-    fn recover_storage(&self) -> Result<(), crate::session_store::RecordStoreError> {
+    fn recover_storage(&self) -> Result<(), crate::hosted::session_store::RecordStoreError> {
         self.inner.recover_storage()
     }
     fn storage_unavailable(&self) -> bool {
         self.faults.storage_unavailable() || self.inner.storage_unavailable()
     }
 
-    fn storage_admission(&self) -> crate::session_store::StorageAdmission {
+    fn storage_admission(&self) -> crate::hosted::session_store::StorageAdmission {
         self.faults
             .storage_admission()
             .unwrap_or_else(|| self.inner.storage_admission())
@@ -133,7 +133,7 @@ impl<F: StoreFaults + 'static> SessionRecordStore for FaultStore<F> {
         id: &str,
         suppress_wake: bool,
         pause: Option<sessions::projector::HostPauseCause>,
-    ) -> Result<(), crate::session_store::RecordStoreError> {
+    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
         self.faults
             .before_write(StoreCall::WriteHostControls, None)?;
         self.inner.write_host_controls(id, suppress_wake, pause)
@@ -143,7 +143,7 @@ impl<F: StoreFaults + 'static> SessionRecordStore for FaultStore<F> {
         &self,
         id: &str,
         intent: sessions::projector::RootLossIntent,
-    ) -> Result<(), crate::session_store::RecordStoreError> {
+    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
         self.faults.before_write(StoreCall::WriteRootLoss, None)?;
         self.inner.write_root_loss(id, intent)
     }
@@ -158,7 +158,10 @@ impl<F: StoreFaults + 'static> SessionRecordStore for FaultStore<F> {
         self.inner.load_admission_archived(id)
     }
 
-    fn load_queue_head(&self, id: &str) -> Result<crate::session_store::SessionQueueHead, String> {
+    fn load_queue_head(
+        &self,
+        id: &str,
+    ) -> Result<crate::hosted::session_store::SessionQueueHead, String> {
         self.faults.before(StoreCall::LoadQueueHead, None)?;
         self.inner.load_queue_head(id)
     }
@@ -166,7 +169,7 @@ impl<F: StoreFaults + 'static> SessionRecordStore for FaultStore<F> {
     fn save(
         &self,
         session: &mut SessionRecord,
-    ) -> Result<(), crate::session_store::RecordStoreError> {
+    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
         self.faults.before_write(StoreCall::Save, Some(session))?;
         self.inner.save(session)
     }
@@ -175,7 +178,7 @@ impl<F: StoreFaults + 'static> SessionRecordStore for FaultStore<F> {
         &self,
         session: &mut SessionRecord,
         submission: &sessions::projector::Submission,
-    ) -> Result<(), crate::session_store::RecordStoreError> {
+    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
         self.faults
             .before_write(StoreCall::SaveSubmission, Some(session))?;
         self.inner.save_submission(session, submission)
@@ -186,7 +189,7 @@ impl<F: StoreFaults + 'static> SessionRecordStore for FaultStore<F> {
         session: &mut SessionRecord,
         command_id: &str,
         pause_cause: Option<sessions::projector::HostPauseCause>,
-    ) -> Result<(), crate::session_store::RecordStoreError> {
+    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
         self.faults
             .before_write(StoreCall::DiscardSubmission, Some(session))?;
         self.inner
@@ -197,7 +200,7 @@ impl<F: StoreFaults + 'static> SessionRecordStore for FaultStore<F> {
         &self,
         session: &mut SessionRecord,
         request: &sessions::projector::WorkflowRequest,
-    ) -> Result<(), crate::session_store::RecordStoreError> {
+    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
         self.faults
             .before_write(StoreCall::SubmitWorkflowRequest, Some(session))?;
         self.inner.submit_workflow_request(session, request)
@@ -207,7 +210,7 @@ impl<F: StoreFaults + 'static> SessionRecordStore for FaultStore<F> {
         &self,
         session: &mut SessionRecord,
         operation_id: &str,
-    ) -> Result<(), crate::session_store::RecordStoreError> {
+    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
         self.faults
             .before_write(StoreCall::DiscardUnadmittedWorkflow, Some(session))?;
         self.inner
@@ -217,7 +220,7 @@ impl<F: StoreFaults + 'static> SessionRecordStore for FaultStore<F> {
     fn withdraw_unadmitted_workflows(
         &self,
         session: &mut SessionRecord,
-    ) -> Result<Vec<TranscriptRow>, crate::session_store::RecordStoreError> {
+    ) -> Result<Vec<TranscriptRow>, crate::hosted::session_store::RecordStoreError> {
         self.faults
             .before_write(StoreCall::WithdrawUnadmittedWorkflows, Some(session))?;
         self.inner.withdraw_unadmitted_workflows(session)
@@ -249,7 +252,10 @@ impl<F: StoreFaults + 'static> SessionRecordStore for FaultStore<F> {
         self.inner.load_notice_ids(id)
     }
 
-    fn load_wake_controls(&self, id: &str) -> Result<crate::session_store::WakeControls, String> {
+    fn load_wake_controls(
+        &self,
+        id: &str,
+    ) -> Result<crate::hosted::session_store::WakeControls, String> {
         self.faults.before(StoreCall::LoadViews, None)?;
         self.faults.before(StoreCall::LoadIntents, None)?;
         self.inner.load_wake_controls(id)
@@ -299,7 +305,8 @@ impl<F: StoreFaults + 'static> SessionRecordStore for FaultStore<F> {
         id: &str,
         writes: &sessions::projector::ViewWrites,
         views: &sessions::projector::SessionViewState,
-    ) -> Result<sessions::projector::ProjectionCommit, crate::session_store::RecordStoreError> {
+    ) -> Result<sessions::projector::ProjectionCommit, crate::hosted::session_store::RecordStoreError>
+    {
         self.faults
             .before_write(StoreCall::CommitProjectionViews, None)?;
         self.inner.commit_projection_views(id, writes, views)
@@ -311,7 +318,7 @@ fn fault_store_delegates_cas_and_reads_without_swallowing_refusals() {
     use super::test_support::SaveFailure;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    let inner = Arc::new(crate::session_store::MemoryStore::new());
+    let inner = Arc::new(crate::hosted::session_store::MemoryStore::new());
     let store = FaultStore::new(
         inner.clone(),
         SaveFailure {

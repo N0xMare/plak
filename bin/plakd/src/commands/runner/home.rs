@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use plakous_hosted::error::{CliFailure, CliResult};
+use crate::hosted::error::{CliFailure, CliResult};
 
 use crate::home::paths::PlakPaths;
 

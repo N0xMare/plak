@@ -1,6 +1,6 @@
 use super::*;
+use crate::hosted::host_service::wire::Creation;
 use plakous_host_protocol::wire::RunnerLabel;
-use plakous_hosted::host_service::wire::Creation;
 
 const REQUEST: &str = "00000000-0000-4000-8000-000000000001";
 

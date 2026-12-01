@@ -1,7 +1,7 @@
 //! Principal-wide console budgets shared by every connection of a host.
 
 use super::reads::HostPrincipal;
-use crate::error::CliFailure;
+use crate::hosted::error::CliFailure;
 use plakous_host_protocol::wire::RequestRefusal;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};

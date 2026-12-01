@@ -1,5 +1,5 @@
 use super::{Arc, ProductStateRoots};
-use crate::platform::{ApiModelLists, ApiWindow, PlatformCredentials};
+use crate::hosted::platform::{ApiModelLists, ApiWindow, PlatformCredentials};
 
 #[derive(Clone)]
 pub(super) struct ApiState {

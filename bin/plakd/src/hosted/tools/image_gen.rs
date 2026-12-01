@@ -1,4 +1,4 @@
-use crate::{CliFailure, CliResult};
+use crate::hosted::{CliFailure, CliResult};
 use plakous::tools::{ToolPack as _, ToolRegistration};
 
 pub(super) fn registrations(

@@ -12,7 +12,7 @@
 //! waiting, is not started and gets no answer. A waiting read whose session
 //! is no longer attached is dropped without an answer. The surface asks again.
 
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::surface_protocol::ContentEvent;
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -26,8 +26,8 @@ use plakous_host_protocol::views::{
 };
 use tokio::sync::Semaphore;
 
-use crate::runtime::{Sender, TopologyRows};
-use crate::sessions::{SessionRecord, ToolItem};
+use crate::hosted::runtime::{Sender, TopologyRows};
+use crate::hosted::sessions::{SessionRecord, ToolItem};
 
 const NOT_IN_SESSION: &str = "this call is not part of the attached session";
 const NOT_IN_CHILD: &str = "this call is not in that agent's session history";
@@ -149,7 +149,7 @@ impl CallDetailRequest {
     /// start a task (the full queue answers `busy` here, on the caller).
     pub(crate) fn spawn<P: plakous_host_protocol::ProtocolExtension>(
         self,
-        tasks: &crate::TaskSet,
+        tasks: &crate::hosted::TaskSet,
         sessions: Option<Arc<AgentSessions>>,
         events: Sender<P>,
     ) {
@@ -162,7 +162,7 @@ impl CallDetailRequest {
     )]
     fn spawn_on<P: plakous_host_protocol::ProtocolExtension>(
         self,
-        tasks: &crate::TaskSet,
+        tasks: &crate::hosted::TaskSet,
         sessions: Option<Arc<AgentSessions>>,
         events: Sender<P>,
         gate: Arc<ReadGate>,
@@ -222,8 +222,8 @@ pub(crate) fn unavailable(
 }
 
 fn child_target(rows: &dyn TopologyRows, session: &SessionRecord, agent_id: &str) -> Target {
-    let tree_id = crate::runtime::durable_topology_tree_id(rows, session);
-    let Some(runtime) = crate::topology_runtime::lookup(&tree_id) else {
+    let tree_id = crate::hosted::runtime::durable_topology_tree_id(rows, session);
+    let Some(runtime) = crate::hosted::topology_runtime::lookup(&tree_id) else {
         return Target::Refused("no agent tree is attached to this session".to_owned());
     };
     runtime
@@ -236,7 +236,7 @@ fn child_target(rows: &dyn TopologyRows, session: &SessionRecord, agent_id: &str
 /// attached session (or a predecessor in its lineage), so it is never
 /// addressed by agent id.
 pub(crate) fn child_locator(
-    tree: &crate::agent_tree::ProductAgentTree,
+    tree: &crate::hosted::agent_tree::ProductAgentTree,
     agent_id: &str,
 ) -> Result<SessionLocator, String> {
     let node = tree

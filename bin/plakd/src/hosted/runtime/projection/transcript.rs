@@ -1,6 +1,6 @@
 //! One bounded, revisioned presentation publisher for root and agent scopes.
 
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::surface_protocol::ContentEvent;
 use std::collections::{BTreeMap, BTreeSet};
 
 use plakous::sessions::feed::FeedSeq;
@@ -11,12 +11,12 @@ use plakous_host_protocol::views::transcript::{
     Lane, RowKey, TranscriptItem, TranscriptPatch, TranscriptRow, TranscriptScope, TranscriptState,
 };
 
-use crate::runtime::{LiveRowReadError, LiveRowSlice};
-use crate::surface_protocol::{HostEvent, HostEventSender};
+use crate::hosted::runtime::{LiveRowReadError, LiveRowSlice};
+use crate::hosted::surface_protocol::{HostEvent, HostEventSender};
 
 mod live;
 mod repair;
-pub(in crate::runtime) use repair::provisional;
+pub(in crate::hosted::runtime) use repair::provisional;
 
 fn truncation_key(scope: &TranscriptScope) -> RowKey {
     match scope {
@@ -58,7 +58,7 @@ fn apply_bounded(state: &mut TranscriptState, patch: &mut TranscriptPatch) -> bo
 }
 
 #[derive(Default)]
-pub(in crate::runtime) struct Presentations {
+pub(in crate::hosted::runtime) struct Presentations {
     root_changes: Option<tokio::sync::watch::Sender<()>>,
     root_applied: Option<(String, FeedSeq)>,
     root_overrides: BTreeSet<RowKey>,
@@ -72,29 +72,31 @@ pub(in crate::runtime) struct Presentations {
     /// them in place, so a repair stays readable, and scrolls away with its
     /// history, until the face clears or retires the scope.
     repairs: BTreeMap<TranscriptScope, BTreeMap<&'static str, TranscriptItem>>,
-    pub(in crate::runtime) root_busy: bool,
-    pub(in crate::runtime) root_terminal_status: bool,
+    pub(in crate::hosted::runtime) root_busy: bool,
+    pub(in crate::hosted::runtime) root_terminal_status: bool,
 }
 
 impl Presentations {
-    pub(in crate::runtime) fn keyed_root() -> Self {
+    pub(in crate::hosted::runtime) fn keyed_root() -> Self {
         Self {
             root_changes: Some(tokio::sync::watch::channel(()).0),
             ..Self::default()
         }
     }
 
-    pub(in crate::runtime) const fn emits_keyed_root(&self) -> bool {
+    pub(in crate::hosted::runtime) const fn emits_keyed_root(&self) -> bool {
         self.root_changes.is_some()
     }
 
-    pub(in crate::runtime) fn root_changes(&self) -> Option<tokio::sync::watch::Receiver<()>> {
+    pub(in crate::hosted::runtime) fn root_changes(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<()>> {
         self.root_changes
             .as_ref()
             .map(tokio::sync::watch::Sender::subscribe)
     }
 
-    pub(in crate::runtime) fn mark_root_publication(
+    pub(in crate::hosted::runtime) fn mark_root_publication(
         &mut self,
         session: &str,
         applied: Option<FeedSeq>,
@@ -106,7 +108,7 @@ impl Presentations {
         }
     }
 
-    pub(in crate::runtime) fn capture_root(
+    pub(in crate::hosted::runtime) fn capture_root(
         &self,
         session: &str,
     ) -> Option<super::super::RootHistoryCapture> {
@@ -140,7 +142,11 @@ impl Presentations {
         })
     }
 
-    pub(in crate::runtime) fn advance_root_history(&mut self, session: &str, applied: FeedSeq) {
+    pub(in crate::hosted::runtime) fn advance_root_history(
+        &mut self,
+        session: &str,
+        applied: FeedSeq,
+    ) {
         if let Some((owner, current)) = &mut self.root_applied
             && owner == session
             && *current < applied
@@ -152,7 +158,7 @@ impl Presentations {
         }
     }
 
-    pub(in crate::runtime) fn root_row_slice(
+    pub(in crate::hosted::runtime) fn root_row_slice(
         &self,
         key: RowKey,
         offset: u64,
@@ -168,7 +174,7 @@ impl Presentations {
         repair::row_slice(body, offset)
     }
 
-    pub(in crate::runtime) fn replay_root<P: ProtocolExtension>(
+    pub(in crate::hosted::runtime) fn replay_root<P: ProtocolExtension>(
         &mut self,
         sink: &HostEventSender<P>,
     ) {
@@ -214,7 +220,7 @@ impl Presentations {
         }
     }
 
-    pub(in crate::runtime) fn snapshot<P: ProtocolExtension>(
+    pub(in crate::hosted::runtime) fn snapshot<P: ProtocolExtension>(
         &mut self,
         mut snapshot: PresentationSnapshot,
         sink: &HostEventSender<P>,
@@ -308,7 +314,7 @@ impl Presentations {
         sink.send(HostEvent::PresentationSnapshot(snapshot)).is_ok()
     }
 
-    pub(in crate::runtime) fn publish<P: ProtocolExtension>(
+    pub(in crate::hosted::runtime) fn publish<P: ProtocolExtension>(
         &mut self,
         mut snapshot: PresentationSnapshot,
         sink: &HostEventSender<P>,
@@ -369,7 +375,7 @@ impl Presentations {
         }
     }
 
-    pub(in crate::runtime) fn resync<P: ProtocolExtension>(
+    pub(in crate::hosted::runtime) fn resync<P: ProtocolExtension>(
         &mut self,
         scope: &TranscriptScope,
         sink: &HostEventSender<P>,
@@ -408,7 +414,7 @@ impl Presentations {
         sent
     }
 
-    pub(in crate::runtime) fn clear(&mut self) {
+    pub(in crate::hosted::runtime) fn clear(&mut self) {
         self.mark_root_publication("", None);
         self.pending_product_rows.clear();
         self.states.clear();
@@ -416,7 +422,7 @@ impl Presentations {
         self.repairs.clear();
     }
 
-    pub(in crate::runtime) fn close_agent(&mut self) {
+    pub(in crate::hosted::runtime) fn close_agent(&mut self) {
         self.states
             .retain(|scope, _| *scope == TranscriptScope::Root);
         self.live.retain(|scope, _| *scope == TranscriptScope::Root);
@@ -466,7 +472,7 @@ impl Presentations {
             TranscriptItem {
                 key,
                 row: TranscriptRow::error(
-                    crate::sessions::NoticeScope::Host,
+                    crate::hosted::sessions::NoticeScope::Host,
                     format!(
                         "invalid transcript presentation ({cause}); showing a repaired view, \
                          details in the host log"
@@ -491,7 +497,7 @@ impl Presentations {
         }
     }
 
-    pub(in crate::runtime) fn observe_product_row<P: ProtocolExtension>(
+    pub(in crate::hosted::runtime) fn observe_product_row<P: ProtocolExtension>(
         &mut self,
         id: &str,
         key: RowKey,
@@ -531,19 +537,19 @@ impl Presentations {
         }
         change.upserts.push(TranscriptItem {
             key,
-            row: crate::sessions::bound_row(row.clone()),
+            row: crate::hosted::sessions::bound_row(row.clone()),
         });
     }
 
-    pub(in crate::runtime) fn pending_product_row_ids(&self) -> Vec<String> {
+    pub(in crate::hosted::runtime) fn pending_product_row_ids(&self) -> Vec<String> {
         self.pending_product_rows.keys().cloned().collect()
     }
 
-    pub(in crate::runtime) fn forget_pending_product_row(&mut self, id: &str) {
+    pub(in crate::hosted::runtime) fn forget_pending_product_row(&mut self, id: &str) {
         self.pending_product_rows.remove(id);
     }
 
-    pub(in crate::runtime) fn align_pending_product_rows<'a>(
+    pub(in crate::hosted::runtime) fn align_pending_product_rows<'a>(
         &self,
         snapshot: &mut PresentationSnapshot,
         pending: impl Iterator<Item = (RowKey, &'a str)>,
@@ -566,7 +572,7 @@ impl Presentations {
         }
     }
 
-    pub(in crate::runtime) fn settle_pending_product_rows<P: ProtocolExtension>(
+    pub(in crate::hosted::runtime) fn settle_pending_product_rows<P: ProtocolExtension>(
         &mut self,
         rows: Vec<(String, RowKey)>,
         sink: &HostEventSender<P>,
@@ -589,7 +595,7 @@ impl Presentations {
         }
     }
 
-    pub(in crate::runtime) fn observe<P: ProtocolExtension, E: ProtocolExtension>(
+    pub(in crate::hosted::runtime) fn observe<P: ProtocolExtension, E: ProtocolExtension>(
         &mut self,
         scope: TranscriptScope,
         event: &HostEvent<E>,
@@ -762,7 +768,7 @@ impl Presentations {
         true
     }
 
-    pub(in crate::runtime) fn resync_gaps<P: ProtocolExtension>(
+    pub(in crate::hosted::runtime) fn resync_gaps<P: ProtocolExtension>(
         &mut self,
         sink: &HostEventSender<P>,
     ) {
@@ -778,7 +784,7 @@ impl Presentations {
     }
 }
 
-pub(in crate::runtime) fn live_row_len(item: &TranscriptItem) -> Option<u64> {
+pub(in crate::hosted::runtime) fn live_row_len(item: &TranscriptItem) -> Option<u64> {
     repair::live_body(item.key, &item.row).map(|body| body.len() as u64)
 }
 

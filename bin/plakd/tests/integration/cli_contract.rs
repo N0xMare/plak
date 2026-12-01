@@ -1721,7 +1721,6 @@ fn openai_api_account_without_a_key_fails_as_auth_and_names_the_fix() {
 
 #[test]
 fn named_api_import_does_not_use_the_gateways_default_key() {
-    use plakous_hosted::binding::{PlatformProvider, TargetSelection};
     use serde_json::{Value, json};
     use std::process::Stdio;
 
@@ -1746,7 +1745,7 @@ fn named_api_import_does_not_use_the_gateways_default_key() {
         "model": "gpt-6-luna",
         "effort": "low",
         "composition": "direct",
-        "target_selection": TargetSelection::Platform { provider: PlatformProvider::OpenAi }
+        "target_selection": { "platform": { "provider": "open_ai" } }
     });
     let path = home.join("export.json");
     std::fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
@@ -1939,13 +1938,14 @@ fn state_prune_requires_confirmation_lists_sizes_and_preserves_current_state() {
     assert!(!stderr(&listed).contains("legacy state"));
 }
 
+#[cfg(feature = "test-support")]
 #[test]
 fn state_partial_prune_reports_kept_counts_and_succeeds() {
     let dir = isolated_home_dir();
     let paths = plakd::home::paths::PlakPaths::explicit(dir.path().to_path_buf());
     let kept = paths.state_root().join("r1.e1.p1.t1");
     std::fs::create_dir_all(&kept).unwrap();
-    let repo = plakous_recursive_subagents::tree::vcs_fixtures::git_repo();
+    let repo = plakd::test_hooks::contracts::orchestration::tree::vcs_fixtures::git_repo();
     let db = rusqlite::Connection::open(kept.join("subagents.sqlite3")).unwrap();
     db.execute_batch("PRAGMA user_version=2; CREATE TABLE agent_trees(tree_id TEXT, launch_checkout TEXT); CREATE TABLE agent_workspaces(tree_id TEXT, path TEXT, mode TEXT); CREATE TABLE agent_candidates(tree_id TEXT, candidate_id TEXT, adopted_by TEXT);").unwrap();
     db.execute(

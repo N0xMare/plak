@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::TaskHandle;
+use crate::hosted::TaskHandle;
 use plakous::agent::{
     Agent, AgentEvent, AgentEventKind, AgentViewSnapshot, TurnViewState, ViewRequest,
 };
@@ -18,8 +18,8 @@ use super::child_projection::ChildObservation;
 #[cfg(test)]
 use super::events::progress::Progress;
 use super::{HostEvent, Sender, TurnProjection, UserAction};
-use crate::sessions::{NoticeScope, TranscriptRow};
-use crate::topology_runtime::ProductTopologyRuntime;
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
+use crate::hosted::topology_runtime::ProductTopologyRuntime;
 
 const MAX_CHILDREN: usize = 8;
 pub(super) const GAP: &str = "Live view starts here · earlier streaming output not shown";
@@ -101,7 +101,7 @@ pub(super) struct ChildObservers {
     gate: Arc<ViewGate>,
     reads: ReadPermit,
     /// The host's job registry, for an agent view's process subjects.
-    jobs: Option<Arc<crate::jobs::JobRegistry>>,
+    jobs: Option<Arc<crate::hosted::jobs::JobRegistry>>,
     published: BTreeMap<String, ChildProgress>,
     pub(super) progress_ready: Arc<tokio::sync::Notify>,
 }
@@ -111,7 +111,7 @@ fn running_children(runtime: &ProductTopologyRuntime) -> Option<Vec<ObservedChil
     Some(observed_children(&live))
 }
 
-fn observed_children(live: &crate::topology_runtime::LiveChildTable) -> Vec<ObservedChild> {
+fn observed_children(live: &crate::hosted::topology_runtime::LiveChildTable) -> Vec<ObservedChild> {
     live.keys()
         .filter_map(|id| {
             let child = live.get(id)?;
@@ -206,7 +206,7 @@ impl ChildObservers {
     }
 
     fn held_now(&self) -> Option<std::collections::BTreeSet<String>> {
-        let runtime = crate::topology_runtime::lookup(self.tree_id.as_deref()?)?;
+        let runtime = crate::hosted::topology_runtime::lookup(self.tree_id.as_deref()?)?;
         runtime.try_read(|tree| {
             tree.nodes()
                 .values()
@@ -292,7 +292,7 @@ impl ChildObservers {
     }
 
     /// The job registry an agent view reads process subjects against.
-    pub(super) fn set_jobs(&mut self, jobs: Arc<crate::jobs::JobRegistry>) {
+    pub(super) fn set_jobs(&mut self, jobs: Arc<crate::hosted::jobs::JobRegistry>) {
         self.jobs = Some(jobs);
     }
 
@@ -313,7 +313,7 @@ impl ChildObservers {
     /// no session store answer at once with a note and open nothing.
     pub(super) async fn open_agent_view<P: plakous_host_protocol::ProtocolExtension>(
         &mut self,
-        tasks: &crate::TaskSet,
+        tasks: &crate::hosted::TaskSet,
         runtime: &ProductTopologyRuntime,
         sessions: Option<Arc<AgentSessions>>,
         session_id: &str,
@@ -321,7 +321,7 @@ impl ChildObservers {
         events: &Sender<P>,
     ) {
         let locator = runtime
-            .read(|tree| crate::call_detail::child_locator(tree, agent_id))
+            .read(|tree| crate::hosted::call_detail::child_locator(tree, agent_id))
             .unwrap_or_else(|_| Err("the agent tree is unavailable".to_owned()));
         let (locator, sessions) = match (locator, sessions) {
             (Ok(locator), Some(sessions)) => (locator, sessions),
@@ -382,7 +382,7 @@ impl ChildObservers {
 
     fn start_agent_view<P: plakous_host_protocol::ProtocolExtension>(
         &mut self,
-        tasks: &crate::TaskSet,
+        tasks: &crate::hosted::TaskSet,
         task_tools: bool,
         session_id: &str,
         agent_id: &str,
@@ -428,7 +428,7 @@ impl ChildObservers {
 
     pub(super) async fn action<P: plakous_host_protocol::ProtocolExtension>(
         &mut self,
-        tasks: &crate::TaskSet,
+        tasks: &crate::hosted::TaskSet,
         runtime: &ProductTopologyRuntime,
         sessions: Option<Arc<AgentSessions>>,
         session_id: &str,
@@ -451,9 +451,12 @@ impl ChildObservers {
 /// A restored Grok output or kill call, or pi wait or stop call, reads as the
 /// await or the interrupt only on a node that was granted those slots and
 /// whose bound account and model compile a pack that claims them (the
-/// vocabulary [`crate::agent::vocabulary_for_presentation`] gives the
+/// vocabulary [`crate::hosted::agent::vocabulary_for_presentation`] gives the
 /// presentation). A leaf keeps the process-tool name.
-fn node_presents_task_tools(tree: &crate::agent_tree::ProductAgentTree, agent_id: &str) -> bool {
+fn node_presents_task_tools(
+    tree: &crate::hosted::agent_tree::ProductAgentTree,
+    agent_id: &str,
+) -> bool {
     let Ok(node) = tree.node(agent_id) else {
         return false;
     };
@@ -462,10 +465,10 @@ fn node_presents_task_tools(tree: &crate::agent_tree::ProductAgentTree, agent_id
     };
     let slots = grant.compiled_tool_names(node.parent_agent_id.is_none(), true);
     slots.contains(&"wait_agent")
-        && crate::agent::node_coding_presentation(&node.account, &node.tuple_id)
-            .map(crate::agent::vocabulary_for_presentation)
+        && crate::hosted::agent::node_coding_presentation(&node.account, &node.tuple_id)
+            .map(crate::hosted::agent::vocabulary_for_presentation)
             .is_some_and(|vocabulary| {
-                vocabulary != crate::agent_tree_tools::TopologyVocabulary::Plak
+                vocabulary != crate::hosted::agent_tree_tools::TopologyVocabulary::Plak
             })
 }
 
@@ -477,7 +480,7 @@ pub(super) fn send_agent_transcript<P: plakous_host_protocol::ProtocolExtension>
     let items = match rows {
         Ok(items) => items,
         Err(note) => vec![TranscriptItem {
-            key: crate::sessions::provisional_key(),
+            key: crate::hosted::sessions::provisional_key(),
             row: TranscriptRow::info(NoticeScope::Tree, note),
         }],
     };
@@ -493,7 +496,7 @@ struct ServeContext<P: plakous_host_protocol::ProtocolExtension> {
     agent_id: String,
     locator: SessionLocator,
     sessions: Arc<AgentSessions>,
-    jobs: Option<Arc<crate::jobs::JobRegistry>>,
+    jobs: Option<Arc<crate::hosted::jobs::JobRegistry>>,
     events: Sender<P>,
     gate: Arc<ViewGate>,
     generation: u64,
@@ -577,7 +580,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> ServeContext<P> {
                 Err(note) => {
                     let mut items = last_good.clone().unwrap_or_default();
                     items.push(TranscriptItem {
-                        key: crate::sessions::provisional_key(),
+                        key: crate::hosted::sessions::provisional_key(),
                         row: TranscriptRow::info(NoticeScope::Tree, note),
                     });
                     items
@@ -863,7 +866,7 @@ pub(super) fn transcript_ops(
             let parent_call_id = nested_parent
                 .clone()
                 .or_else(|| super::tree::continuation_parent_call_id(&name, lineage, projection));
-            let kind = crate::activity::tool_activity_kind(&name);
+            let kind = crate::hosted::activity::tool_activity_kind(&name);
             if kind == plakous_host_protocol::views::presentation::ActivityKind::Compose
                 && lineage.is_composition_marker()
                 && let Some(call_id) = call_id.as_deref()
@@ -981,12 +984,12 @@ pub(super) fn transcript_ops(
                 call_id: event.call_id().map(|id| id.to_string()),
                 parent_call_id,
                 cell_id: lineage.cell_id().map(str::to_owned),
-                kind: crate::activity::tool_activity_kind(&name),
+                kind: crate::hosted::activity::tool_activity_kind(&name),
                 name,
                 state,
                 subject,
                 detail: observation.as_ref().and_then(|value| {
-                    crate::activity::tool_detail_text(None, Some(value.preview()))
+                    crate::hosted::activity::tool_detail_text(None, Some(value.preview()))
                 }),
                 duration_ms: None,
                 started_at_ms: None,
@@ -1019,7 +1022,7 @@ pub(super) fn transcript_ops(
                 event.call_id().map(|id| id.as_uuid().to_string()),
                 identity.canonical_name().as_str().to_owned(),
                 prompt.as_ref().map(|prompt| {
-                    crate::session_log::redact_text_preview(prompt.description().as_str())
+                    crate::hosted::session_log::redact_text_preview(prompt.description().as_str())
                 }),
                 super::events::timestamp_ms(*expires_at),
             ));
@@ -1085,7 +1088,7 @@ pub(super) mod hooks {
     static BEFORE_ATTACH: Mutex<Option<HashMap<String, Hook>>> = Mutex::new(None);
     static BEFORE_FOLLOW: Mutex<Option<HashMap<String, Hook>>> = Mutex::new(None);
 
-    pub(in crate::runtime) fn set_before_follow(agent_id: &str, hook: Hook) {
+    pub(in crate::hosted::runtime) fn set_before_follow(agent_id: &str, hook: Hook) {
         BEFORE_FOLLOW
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1104,7 +1107,7 @@ pub(super) mod hooks {
         }
     }
 
-    pub(in crate::runtime) fn set_before_attach(agent_id: &str, hook: Hook) {
+    pub(in crate::hosted::runtime) fn set_before_attach(agent_id: &str, hook: Hook) {
         BEFORE_ATTACH
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

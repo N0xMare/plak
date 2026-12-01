@@ -5,7 +5,7 @@ use super::{
     ConfiguredLanguageModel, Construction, PlatformCredentials, PlatformModel, PlatformProvider,
     api_error, bundled_catalog, unix_now,
 };
-pub(in crate::platform) use plakous::anthropic::AnthropicApiModel as AdmittedModel;
+pub(in crate::hosted::platform) use plakous::anthropic::AnthropicApiModel as AdmittedModel;
 pub(super) use plakous::anthropic::AnthropicListedModel as ListedModel;
 
 /// Product-owned credentials for this compiled API route.
@@ -17,7 +17,7 @@ pub trait Credentials: Send + Sync + 'static {
     /// Refuses unavailable credentials or an account outside this route.
     fn anthropic(
         &self,
-        _account: &crate::account::AccountRef,
+        _account: &crate::hosted::account::AccountRef,
     ) -> CliResult<Arc<plakous::anthropic::AnthropicKeySource>>;
     /// Who holds this route's credentials; routes relay through a credential
     /// gateway under gateway custody. Local by default.
@@ -76,7 +76,7 @@ fn construct_now(
 
 /// The Anthropic catalog over one listing, classified by the provider
 /// crate's bundled table and family rules.
-pub(in crate::platform) fn catalog(
+pub(in crate::hosted::platform) fn catalog(
     listed: &[plakous::anthropic::AnthropicListedModel],
     source: ApiCatalogSource,
     now_unix_seconds: u64,
@@ -128,12 +128,12 @@ pub(super) fn rows_valid(models: &[ListedModel]) -> bool {
 
 pub(super) async fn listing(
     provider: PlatformProvider,
-    account: &crate::account::AccountRef,
+    account: &crate::hosted::account::AccountRef,
     credentials: &dyn PlatformCredentials,
     product_home: Option<&std::path::Path>,
     lists: ApiModelLists,
     now: u64,
-    observer: crate::exchange_observation::Observer,
+    observer: crate::hosted::exchange_observation::Observer,
 ) -> ApiModelCatalog {
     let source = match credentials.anthropic(account) {
         Ok(source) => source,

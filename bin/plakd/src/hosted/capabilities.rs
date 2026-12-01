@@ -5,7 +5,7 @@
 
 use plakous::subscriptions::NativeProvider;
 
-use crate::binding::{PlatformProvider, ResolvedProtocol};
+use crate::hosted::binding::{PlatformProvider, ResolvedProtocol};
 
 mod build;
 pub use build::{CapabilityKind, CapabilityUnavailable, PRODUCT_CAPABILITIES};
@@ -135,7 +135,7 @@ const fn same_id(left: &str, right: &str) -> bool {
 #[must_use]
 pub fn for_account(account: &str) -> Option<&'static RouteCapability> {
     account
-        .parse::<crate::account::AccountRef>()
+        .parse::<crate::hosted::account::AccountRef>()
         .ok()
         .map(|account| account.vertical().capability())
 }
@@ -262,7 +262,9 @@ impl std::error::Error for AccountAdmissionError {}
 /// # Errors
 /// Returns an unknown-account refusal for invalid syntax.
 pub fn require(account: &str) -> Result<(), AccountAdmissionError> {
-    account.parse::<crate::account::AccountRef>().map(|_| ())
+    account
+        .parse::<crate::hosted::account::AccountRef>()
+        .map(|_| ())
 }
 
 /// Check that a facade native identity has an entry in the hosted registry.

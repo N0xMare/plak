@@ -7,11 +7,11 @@ use std::collections::BTreeMap;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use crate::hosted::error::StoreRefusal;
+use crate::hosted::session_store::RecordStoreError;
+use crate::hosted::sessions::TranscriptRow;
+use crate::orchestration::store::admission::{AdmissionError, BUSY_TIMEOUT};
 use plakous::sessions::SessionLocator;
-use plakous_hosted::error::StoreRefusal;
-use plakous_hosted::session_store::RecordStoreError;
-use plakous_hosted::sessions::TranscriptRow;
-use plakous_recursive_subagents_store::admission::{AdmissionError, BUSY_TIMEOUT};
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, Transaction, params};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt as _;
@@ -156,7 +156,7 @@ impl From<ProductStoreOpenError> for String {
     }
 }
 
-impl From<ProductStoreOpenError> for plakous_hosted::error::CliFailure {
+impl From<ProductStoreOpenError> for crate::hosted::error::CliFailure {
     fn from(error: ProductStoreOpenError) -> Self {
         Self::new(error)
     }
@@ -461,7 +461,7 @@ impl ProductStore {
     pub fn commit_submission(
         &mut self,
         session: &mut SessionRecord,
-        submission: &plakous_hosted::sessions::projector::Submission,
+        submission: &crate::hosted::sessions::projector::Submission,
     ) -> Result<(), RecordStoreError> {
         self.commit_with_submission(session, Some(submission), None, None)
     }
@@ -470,7 +470,7 @@ impl ProductStore {
         &mut self,
         session: &mut SessionRecord,
         command_id: &str,
-        pause_cause: Option<plakous_hosted::sessions::projector::HostPauseCause>,
+        pause_cause: Option<crate::hosted::sessions::projector::HostPauseCause>,
     ) -> Result<(), RecordStoreError> {
         self.commit_with_submission(session, None, Some(command_id), pause_cause)
     }
@@ -478,9 +478,9 @@ impl ProductStore {
     fn commit_with_submission(
         &mut self,
         session: &mut SessionRecord,
-        submission: Option<&plakous_hosted::sessions::projector::Submission>,
+        submission: Option<&crate::hosted::sessions::projector::Submission>,
         discarded: Option<&str>,
-        pause_cause: Option<plakous_hosted::sessions::projector::HostPauseCause>,
+        pause_cause: Option<crate::hosted::sessions::projector::HostPauseCause>,
     ) -> Result<(), RecordStoreError> {
         #[cfg(test)]
         self.capacity_fault()?;
@@ -569,7 +569,7 @@ impl ProductStore {
     pub fn load_queue_head(
         &mut self,
         id: &str,
-    ) -> Result<plakous_hosted::session_store::SessionQueueHead, String> {
+    ) -> Result<crate::hosted::session_store::SessionQueueHead, String> {
         let transaction = self
             .connection
             .unchecked_transaction()
@@ -593,7 +593,7 @@ impl ProductStore {
         transaction
             .commit()
             .map_err(|_| "could not finish product store read".to_owned())?;
-        Ok(plakous_hosted::session_store::SessionQueueHead {
+        Ok(crate::hosted::session_store::SessionQueueHead {
             pending_queue,
             recorded_locator,
         })
@@ -627,13 +627,13 @@ impl ProductStore {
                     let node = decode_node(row, 0)?;
                     let source: Option<String> = row.get(2)?;
                     let operation: Option<String> = row.get(3)?;
-                    plakous_hosted::sessions::validate_product_lineage(
+                    crate::hosted::sessions::validate_product_lineage(
                         id,
                         source.as_deref(),
                         operation.as_deref(),
                     )
                     .map_err(|_| rusqlite::Error::InvalidQuery)?;
-                    Ok(plakous_hosted::sessions::inherited_tree_source(
+                    Ok(crate::hosted::sessions::inherited_tree_source(
                         id,
                         &node.tree_id,
                         source.as_deref(),
@@ -683,7 +683,7 @@ fn load_record(
     let (transcript, views, queue_commands) = views::transcript_of(connection, verified, id)?;
     session.transcript = transcript;
     let intents = views::intents_of(connection, verified, id)?;
-    let empty = plakous_hosted::sessions::projector::SessionViews::empty();
+    let empty = crate::hosted::sessions::projector::SessionViews::empty();
     let joined = views.as_ref().unwrap_or(&empty);
     session.child_wake_suppressed = joined.wake_suppressed(&intents);
     if joined.pause_cause(&intents).is_some() {
@@ -726,14 +726,14 @@ fn load_record_row(connection: &Connection, id: &str) -> Result<SessionRecord, S
                     target_selection: serde_json::from_str(&row.get::<_, String>(13)?).map_err(|_| rusqlite::Error::InvalidQuery)?,
                     source_product_session_id: row.get(9)?, source_workflow_operation_id: row.get(10)?,
                     plakous_locator: locator.map(|value| value.parse::<SessionLocator>().map_err(|_| rusqlite::Error::InvalidQuery)).transpose()?,
-                    frozen_tools: row.get::<_, Option<String>>(14)?.map(|value| plakous_hosted::frozen_tools::FrozenRootTools::decode(&value).map_err(|_| rusqlite::Error::InvalidQuery)).transpose()?,
+                    frozen_tools: row.get::<_, Option<String>>(14)?.map(|value| crate::hosted::frozen_tools::FrozenRootTools::decode(&value).map_err(|_| rusqlite::Error::InvalidQuery)).transpose()?,
                     transcript: sessions::ProductTranscript::default(), first_prompt: None, prompt_history: Vec::new(), pending_queue: Vec::new(), queue_commands: sessions::QueueCommands::default(), queue_projection_debt: false,
                     queue_drain_state: QueueDrainState::LiveAutoDrain,
                     root_turn_count: 0,
                     child_wake_suppressed: false,
                     tool_call_count: 0,
                     compaction_count: 0,
-                    carry_intent: row.get::<_, Option<String>>(15)?.map(|value| plakous_hosted::sessions::CarryIntent::decode(&value).map_err(|_| rusqlite::Error::InvalidQuery)).transpose()?,
+                    carry_intent: row.get::<_, Option<String>>(15)?.map(|value| crate::hosted::sessions::CarryIntent::decode(&value).map_err(|_| rusqlite::Error::InvalidQuery)).transpose()?,
                     node: decode_node(row, 16)?,
                     root_profile: decode_root_profile(row, 18)?,
                     runner: decode_runner_display(row, 19)?,
@@ -819,7 +819,7 @@ impl ProductStore {
         let mut dependents = Vec::new();
         for (other, source, operation, locator) in rows {
             let carried = operation.as_deref().is_some_and(|operation| {
-                operation.starts_with(plakous_hosted::sessions::CARRY_FORWARD_OPERATION_PREFIX)
+                operation.starts_with(crate::hosted::sessions::CARRY_FORWARD_OPERATION_PREFIX)
             });
             let continues = source.as_deref() == Some(id) && !carried;
             let shares_runtime = locator
@@ -976,7 +976,7 @@ impl ProductStore {
                         carry_intent: row
                             .get::<_, Option<String>>(17)?
                             .map(|value| {
-                                plakous_hosted::sessions::CarryIntent::decode(&value)
+                                crate::hosted::sessions::CarryIntent::decode(&value)
                                     .map_err(|_| rusqlite::Error::InvalidQuery)
                             })
                             .transpose()?,
@@ -1174,7 +1174,7 @@ fn update_session(
 fn encoded_root_profile(s: &SessionRecord) -> Result<Option<String>, String> {
     s.root_profile
         .as_ref()
-        .map(plakous_hosted::sessions::RootProfile::encode)
+        .map(crate::hosted::sessions::RootProfile::encode)
         .transpose()
 }
 
@@ -1190,7 +1190,7 @@ fn decode_account_choices(text: String) -> Result<BTreeMap<String, String>, rusq
 fn encoded_runner_display(s: &SessionRecord) -> Result<Option<String>, String> {
     s.runner
         .as_ref()
-        .map(plakous_hosted::sessions::RunnerDisplay::encode)
+        .map(crate::hosted::sessions::RunnerDisplay::encode)
         .transpose()
 }
 
@@ -1206,10 +1206,10 @@ fn decode_node(row: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<Sessio
 fn decode_root_profile(
     row: &rusqlite::Row<'_>,
     index: usize,
-) -> rusqlite::Result<Option<plakous_hosted::sessions::RootProfile>> {
+) -> rusqlite::Result<Option<crate::hosted::sessions::RootProfile>> {
     row.get::<_, Option<String>>(index)?
         .map(|value| {
-            plakous_hosted::sessions::RootProfile::decode(&value)
+            crate::hosted::sessions::RootProfile::decode(&value)
                 .map_err(|_| rusqlite::Error::InvalidQuery)
         })
         .transpose()
@@ -1218,10 +1218,10 @@ fn decode_root_profile(
 fn decode_runner_display(
     row: &rusqlite::Row<'_>,
     index: usize,
-) -> rusqlite::Result<Option<plakous_hosted::sessions::RunnerDisplay>> {
+) -> rusqlite::Result<Option<crate::hosted::sessions::RunnerDisplay>> {
     row.get::<_, Option<String>>(index)?
         .map(|value| {
-            plakous_hosted::sessions::RunnerDisplay::decode(&value)
+            crate::hosted::sessions::RunnerDisplay::decode(&value)
                 .map_err(|_| rusqlite::Error::InvalidQuery)
         })
         .transpose()
@@ -1231,7 +1231,7 @@ fn decode_runner_display(
 fn encoded_carry_intent(s: &SessionRecord) -> Result<Option<String>, String> {
     s.carry_intent
         .as_ref()
-        .map(plakous_hosted::sessions::CarryIntent::encode)
+        .map(crate::hosted::sessions::CarryIntent::encode)
         .transpose()
 }
 
@@ -1240,7 +1240,7 @@ fn encoded_carry_intent(s: &SessionRecord) -> Result<Option<String>, String> {
 fn encoded_frozen_tools(s: &SessionRecord) -> Result<Option<String>, String> {
     s.frozen_tools
         .as_ref()
-        .map(plakous_hosted::frozen_tools::FrozenRootTools::encode)
+        .map(crate::hosted::frozen_tools::FrozenRootTools::encode)
         .transpose()
 }
 
@@ -1594,12 +1594,12 @@ pub mod views;
 /// the truncation marker is only ever the store's own first row.
 #[cfg(test)]
 pub(crate) fn every_stored_row_type() -> Vec<TranscriptRow> {
+    use crate::hosted::sessions::NoticeScope;
     use plakous_host_protocol::views::presentation::ActivityKind;
     use plakous_host_protocol::views::transcript::{
         AgentMilestone, AutoContinue, MilestoneEvent, ProcessNotice, ProcessOutcome, RetryItem,
         ThinkingRow, ToolItem, WaitFacts,
     };
-    use plakous_hosted::sessions::NoticeScope;
     let milestone = |event| {
         TranscriptRow::Milestone(AgentMilestone {
             agent_id: "c39".into(),

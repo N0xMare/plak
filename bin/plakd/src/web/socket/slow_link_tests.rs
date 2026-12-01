@@ -14,7 +14,7 @@ async fn web_paced_pages_deliver_ping_before_replay_without_closing() {
     let mut connection = paced::connection(
         &context.host,
         &outbox,
-        plakous_hosted::host_service::wire::HostPrincipal::Web("fixture".into()),
+        crate::hosted::host_service::wire::HostPrincipal::Web("fixture".into()),
     );
     assert!(connection.frame(Ok(ATTACH.into())).unwrap());
     let (server, mut client) = pair().await;
@@ -102,7 +102,7 @@ fn archived_connection(served: &Served, outbox: &Outbox) -> Connection {
         .connect(
             outbox.clone(),
             Face::Remote,
-            plakous_hosted::host_service::wire::HostPrincipal::Web("fixture".into()),
+            crate::hosted::host_service::wire::HostPrincipal::Web("fixture".into()),
             || false,
         )
         .with_snapshot_output(move |attachment, snapshot| {
@@ -252,7 +252,7 @@ async fn slow_link_web_reads_ping_during_a_blocked_send_and_answers_before_the_n
         .connect(
             outbox.clone(),
             Face::Remote,
-            plakous_hosted::host_service::wire::HostPrincipal::Web("fixture".into()),
+            crate::hosted::host_service::wire::HostPrincipal::Web("fixture".into()),
             || false,
         )
         .buffered_output();

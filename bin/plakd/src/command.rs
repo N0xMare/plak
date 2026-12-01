@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use plakous::agent::ReasoningEffort;
 use plakous::subscriptions::{NativeLoginMode, NativeProvider};
 
+use crate::hosted::account::AccountRef;
 use crate::{CliFailureKind, product_config};
-use plakous_hosted::account::AccountRef;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct HostInstall {
@@ -406,7 +406,7 @@ pub(crate) enum Command {
         composition: Option<product_config::ProductCompositionSelection>,
         prompt: plakous_host_protocol::Draft,
         print_session_id: bool,
-        limits: plakous_hosted::runtime::RunBounds,
+        limits: crate::hosted::runtime::RunBounds,
         /// Repeatable `--account <kind>=<ref>` choices. The bare `--account` is `provider`.
         accounts: Vec<plakous_host_protocol::wire::AccountChoice>,
     },
@@ -418,19 +418,19 @@ pub(crate) enum Command {
         wire: product_config::ProductWireBinding,
         prompt: plakous_host_protocol::Draft,
         print_session_id: bool,
-        limits: plakous_hosted::runtime::RunBounds,
+        limits: crate::hosted::runtime::RunBounds,
         /// Repeatable `--account <kind>=<ref>` choices.
         accounts: Vec<plakous_host_protocol::wire::AccountChoice>,
     },
     RunPlatform {
         account: AccountRef,
-        provider: plakous_hosted::binding::PlatformProvider,
+        provider: crate::hosted::binding::PlatformProvider,
         model: String,
         effort: Option<ReasoningEffort>,
         composition: product_config::ProductCompositionSelection,
         prompt: plakous_host_protocol::Draft,
         print_session_id: bool,
-        limits: plakous_hosted::runtime::RunBounds,
+        limits: crate::hosted::runtime::RunBounds,
         /// Repeatable `--account <kind>=<ref>` choices.
         accounts: Vec<plakous_host_protocol::wire::AccountChoice>,
     },
@@ -438,13 +438,13 @@ pub(crate) enum Command {
         session_id: String,
         prompt: plakous_host_protocol::Draft,
         print_session_id: bool,
-        limits: plakous_hosted::runtime::RunBounds,
+        limits: crate::hosted::runtime::RunBounds,
     },
     Agent {
         account: Option<AccountRef>,
         session_id: Option<String>,
         provider: Option<NativeProvider>,
-        platform: Option<plakous_hosted::binding::PlatformProvider>,
+        platform: Option<crate::hosted::binding::PlatformProvider>,
         wire: Option<product_config::ProductWireBinding>,
         model: Option<String>,
         effort: Option<ReasoningEffort>,
@@ -489,10 +489,10 @@ pub(crate) enum RunEffort {
 }
 
 /// The effort words `--effort` accepts, spelled from the one shared ladder
-/// (`plakous_hosted::effort`) that templates and this flag both read. No surface
+/// (`crate::hosted::effort`) that templates and this flag both read. No surface
 /// carries its own list.
 pub(crate) fn run_effort_levels() -> String {
-    plakous_hosted::effort::levels_pipe_list()
+    crate::hosted::effort::levels_pipe_list()
 }
 
 /// The one `--effort` usage message, in the ladder's own words.
@@ -516,7 +516,7 @@ impl RunEffort {
     /// Named levels come from the shared ladder, so a level cannot exist in a
     /// template and be missing from `--effort`.
     pub(crate) fn parse(value: &str) -> Option<Self> {
-        match plakous_hosted::effort::parse(value)? {
+        match crate::hosted::effort::parse(value)? {
             "none" => Some(Self::None),
             "low" => Some(Self::Low),
             "medium" => Some(Self::Medium),

@@ -1,7 +1,7 @@
 //! A planned same-store handoff never authorizes a different frozen binding.
 
 use super::*;
-use crate::runtime::root_loss_open_tests::Lost;
+use crate::hosted::runtime::root_loss_open_tests::Lost;
 
 #[test]
 fn same_key_restart_with_changed_binding_neither_carries_nor_consumes_handoff() {

@@ -11,11 +11,11 @@ fn import_intents_survive_reopen_and_rebuild() {
 }
 
 fn assert_import_intents_rebuild() {
+    use crate::hosted::session_store::SessionRecordStore;
     use plakous::sessions::{
         AgentSessions, CreateSessionOutcome, CreateSessionRequest, OpenSessionOutcome,
         OpenSessionRequest, SessionBackend, SessionOperationId,
     };
-    use plakous_hosted::session_store::SessionRecordStore;
     use plakous_offline_crash_harness::protocol::CrashBoundary;
     use plakous_offline_crash_harness::{BoundaryController, text_runtime_binding};
     use std::sync::Arc;
@@ -75,7 +75,7 @@ fn assert_import_intents_rebuild() {
     );
     store.save(&mut record).unwrap();
     let projection = executor
-        .block_on(plakous_hosted::runtime::project_session(
+        .block_on(crate::hosted::runtime::project_session(
             &sessions, &store, &record,
         ))
         .unwrap()
@@ -100,7 +100,7 @@ fn assert_import_intents_rebuild() {
     };
     executor.block_on(session.release()).unwrap().unwrap();
     executor
-        .block_on(plakous_hosted::runtime::project_session(
+        .block_on(crate::hosted::runtime::project_session(
             &sessions, &store, &record,
         ))
         .unwrap()
@@ -119,16 +119,16 @@ fn assert_import_intents_rebuild() {
     assert_eq!(record.queue_drain_state, QueueDrainState::RestoredPaused);
     assert_eq!(
         intents.submissions,
-        [] as [plakous_hosted::sessions::projector::Submission; 0]
+        [] as [crate::hosted::sessions::projector::Submission; 0]
     );
     assert_eq!(
         intents.workflow_requests,
-        [] as [plakous_hosted::sessions::projector::WorkflowRequest; 0]
+        [] as [crate::hosted::sessions::projector::WorkflowRequest; 0]
     );
     database.delete_views(&record.id).unwrap();
     drop(database);
     executor
-        .block_on(plakous_hosted::runtime::project_session(
+        .block_on(crate::hosted::runtime::project_session(
             &sessions, &store, &record,
         ))
         .unwrap()

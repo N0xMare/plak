@@ -7,21 +7,21 @@ use std::{cell::RefCell, rc::Rc};
 static TAKEN: Mutex<Vec<(String, &'static str)>> = Mutex::new(Vec::new());
 
 tokio::task_local! {
-    pub(in crate::runtime) static PASSES: Rc<std::cell::Cell<usize>>;
-    pub(in crate::runtime) static WAITING_ENGINE: Rc<RefCell<WaitingEngine>>;
-    pub(in crate::runtime) static MAIL_REPLIES: Rc<std::cell::Cell<usize>>;
+    pub(in crate::hosted::runtime) static PASSES: Rc<std::cell::Cell<usize>>;
+    pub(in crate::hosted::runtime) static WAITING_ENGINE: Rc<RefCell<WaitingEngine>>;
+    pub(in crate::hosted::runtime) static MAIL_REPLIES: Rc<std::cell::Cell<usize>>;
 }
 
 /// Hold back engine observations once its real wait is running, so none of
 /// the tested wakes can ride on a runtime event or terminal result.
-pub(in crate::runtime) struct WaitingEngine {
+pub(in crate::hosted::runtime) struct WaitingEngine {
     isolate_next_wait: bool,
     cancel_pending: bool,
-    pub(in crate::runtime) control: Option<plakous::agent::TurnControl>,
+    pub(in crate::hosted::runtime) control: Option<plakous::agent::TurnControl>,
 }
 
 impl WaitingEngine {
-    pub(in crate::runtime) fn new(cancel_pending: bool) -> Self {
+    pub(in crate::hosted::runtime) fn new(cancel_pending: bool) -> Self {
         Self {
             isolate_next_wait: true,
             cancel_pending,
@@ -62,7 +62,7 @@ pub(super) fn took(text: &str, arm: &'static str) {
 }
 
 /// The wake that preceded the admission of `text`, if it was taken.
-pub(in crate::runtime) fn wake_before(text: &str) -> Option<&'static str> {
+pub(in crate::hosted::runtime) fn wake_before(text: &str) -> Option<&'static str> {
     TAKEN
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

@@ -47,7 +47,7 @@ async fn foreign_runner(workspace: &Path) -> (RunnerServices, RunnerClient) {
         },
         // Instruction discovery reads the workspace through the runner.
         RunnerOptions {
-            extension: Some(crate::runner_reader::test_runner_extension()),
+            extension: Some(crate::hosted::runner_reader::test_runner_extension()),
             ..RunnerOptions::default()
         },
     )
@@ -82,7 +82,7 @@ async fn first_request(
     workspace: &Path,
     runner_services: Option<RunnerServices>,
 ) -> serde_json::Value {
-    let extensions = crate::tools::ProductToolExtensions::default();
+    let extensions = crate::hosted::tools::ProductToolExtensions::default();
     let provider = PlatformProvider::OpenAi;
     let spec = ApiRuntimeSpec {
         runner_services,
@@ -98,9 +98,9 @@ async fn first_request(
         cwd: workspace,
         plan_state_authority: "runner-placement",
         opening_durable_session: false,
-        tool_fence: crate::agent::SessionToolFence::Full,
+        tool_fence: crate::hosted::agent::SessionToolFence::Full,
         scheduled_compaction: false,
-        max_model_rounds: crate::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
+        max_model_rounds: crate::hosted::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
         topology_extensions: &extensions,
         telemetry: None,
         spawned_child: false,

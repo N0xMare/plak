@@ -1,5 +1,5 @@
-use crate::tree::test_support::*;
-use crate::tree::*;
+use crate::orchestration::tree::test_support::*;
+use crate::orchestration::tree::*;
 use std::collections::BTreeSet;
 
 /// A root with one child whose turn was running when its host was lost (or,

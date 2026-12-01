@@ -71,7 +71,7 @@ fn nearest_profile_ties_keep_the_first_profile_list_row() {
         .position(|row| row.id == "b-tie")
         .unwrap_or_else(|| panic!("{list:#?}"));
     assert!(a < b);
-    let session = plakous_hosted::runtime::SurfaceSession {
+    let session = crate::hosted::runtime::SurfaceSession {
         runner: None,
         id: String::new(),
         account: Some("claude".into()),
@@ -105,7 +105,7 @@ fn nearest_profile_ties_keep_the_first_profile_list_row() {
 #[test]
 fn stale_composer_refresh_cannot_publish_profile_or_workspace() {
     let config = ProductConfig::default_product();
-    let session = plakous_hosted::runtime::SurfaceSession {
+    let session = crate::hosted::runtime::SurfaceSession {
         runner: None,
         id: String::new(),
         account: None,
@@ -167,7 +167,7 @@ fn composer_refresh_uses_the_launch_workspace() {
     ProductConfig::default_product().save(&paths).unwrap();
     let expected = crate::shell::workspace::read(&workspace);
     let (events, rx) = host_event_sink();
-    let session = plakous_hosted::runtime::SurfaceSession {
+    let session = crate::hosted::runtime::SurfaceSession {
         runner: None,
         id: String::new(),
         account: None,
@@ -216,7 +216,7 @@ fn session_identity_uses_frozen_cards_not_current_config() {
         root.model.clone(),
         root.effort.clone(),
     );
-    let mut session = plakous_hosted::runtime::SurfaceSession {
+    let mut session = crate::hosted::runtime::SurfaceSession {
         runner: None,
         id: String::new(),
         account: Some(root.account.clone()),
@@ -311,7 +311,7 @@ fn session_profile_keeps_config_order_and_sibling_references() {
     let config = ProductConfig::load(&paths).unwrap();
     let prepared = crate::profiles::prepare(&config, paths.home(), "nest").unwrap();
     let root = &prepared.root;
-    let session = plakous_hosted::runtime::SurfaceSession {
+    let session = crate::hosted::runtime::SurfaceSession {
         runner: None,
         id: String::new(),
         account: Some(root.account.clone()),
@@ -368,7 +368,7 @@ fn default_effort_identity_survives_none_and_explicit_default() {
         .unwrap()
         .effort = None;
     let root = prepared.config.root_template().unwrap();
-    let session = plakous_hosted::runtime::SurfaceSession {
+    let session = crate::hosted::runtime::SurfaceSession {
         runner: None,
         id: String::new(),
         account: Some(root.account.clone()),
@@ -391,7 +391,7 @@ fn default_effort_identity_survives_none_and_explicit_default() {
         session_profile(&prepared.config, dir.path(), &session).id,
         "claude-default"
     );
-    let explicit = plakous_hosted::runtime::SurfaceSession {
+    let explicit = crate::hosted::runtime::SurfaceSession {
         runner: None,
         id: String::new(),
         effort: Some("default".into()),
@@ -445,13 +445,13 @@ fn a_settings_notice_names_only_what_changed() {
         "settings saved · defaults (next launch)"
     );
 }
+use crate::hosted::runtime::{ShellHostConfig, note_idle_only};
+use crate::hosted::sessions::SessionRecord;
 use crate::surface_protocol::{AgentAcknowledgement, SurfaceIntent, UserAction};
-use plakous_hosted::runtime::{ShellHostConfig, note_idle_only};
-use plakous_hosted::sessions::SessionRecord;
 
 use crate::home::paths::PlakPaths;
+use crate::hosted::binding::CompositionSelection as ProductComposition;
 use crate::product_config::ProductConfig;
-use plakous_hosted::binding::CompositionSelection as ProductComposition;
 
 /// The event sink the hosted fixtures hand a settings save.
 fn host_event_sink() -> (
@@ -841,7 +841,7 @@ fn roster_shared_root_config() -> ProductConfig {
         },
     );
     config.root_agent = Some("qa".to_owned());
-    config.working_set = plakous_hosted::agent_tree_protocol::WorkingSet::parse(["qa"]).unwrap();
+    config.working_set = crate::hosted::agent_tree_protocol::WorkingSet::parse(["qa"]).unwrap();
     config
 }
 
@@ -1385,8 +1385,8 @@ fn an_unattached_empty_session_binds_the_profile_and_reattaches() {
 /// already loads; only a home without one gets the profile as its default.
 #[test]
 fn only_local_use_now_can_bootstrap_a_fresh_home_default() {
+    use crate::hosted::host_service::{HostService, wire::Face};
     use plakous_host_protocol::{SessionIntent, intent_channel};
-    use plakous_hosted::host_service::{HostService, wire::Face};
     for face in [Face::Local, Face::Remote] {
         let dir = tempfile::tempdir().unwrap();
         let paths = profile_paths(dir.path());
@@ -1457,11 +1457,11 @@ fn only_local_use_now_can_bootstrap_a_fresh_home_default() {
 
 #[test]
 fn moved_remote_requester_use_now_never_bootstraps_a_fresh_home_default() {
+    use crate::hosted::host_service::wire::{Face, WireSession};
     use plakous_host_protocol::wire::{ClientFrame, NodeAddress, Op, encode_line};
     use plakous_host_protocol::{
         SessionIntent, SessionObservation, intent_channel, observation_channel,
     };
-    use plakous_hosted::host_service::wire::{Face, WireSession};
 
     for same_tree in [false, true] {
         let dir = tempfile::tempdir().unwrap();
@@ -1680,7 +1680,7 @@ fn use_now_binds_an_openrouter_or_api_root_from_its_template() {
         "account = \"openai\"\nmodel = \"gpt-5.6-sol\"\neffort = \"low\"\n",
         "gpt-5.6-sol",
         ProductTargetSelection::Platform {
-            provider: plakous_hosted::binding::PlatformProvider::OpenAi,
+            provider: crate::hosted::binding::PlatformProvider::OpenAi,
         },
         Some("low"),
         // plakous-default follows the OpenAI API's enrolled CodeModeOnly row.
@@ -1787,7 +1787,7 @@ fn use_now_binds_an_openrouter_or_api_root_from_its_template() {
             Some("api-root"),
             "{account}"
         );
-        let bound = plakous_hosted::session_store::SessionRecordStore::load(&*store, &id).unwrap();
+        let bound = crate::hosted::session_store::SessionRecordStore::load(&*store, &id).unwrap();
         assert_eq!(bound.account.as_deref(), Some(account.as_str()));
         assert_eq!(bound.model.as_deref(), Some(model));
         assert_eq!(bound.target_selection, target, "{account}");
@@ -1950,7 +1950,7 @@ fn a_view_only_settings_save_leaves_the_root_template_alone() {
     let current = roster_shared_root_config();
     let mut requested = current.root_template().unwrap().clone();
     // The Settings tab paints the omitted file fields as their defaults.
-    requested.composition = Some(plakous_hosted::binding::CompositionSelection::FollowCatalog);
+    requested.composition = Some(crate::hosted::binding::CompositionSelection::FollowCatalog);
     assert!(
         !settings_save_changes_root_binding(&current, &requested),
         "a compaction-only save carries no identity change"
@@ -2001,7 +2001,7 @@ fn an_identity_settings_save_still_rewrites_the_root_template() {
 
 #[test]
 fn usage_watch_follows_the_open_tab_and_does_not_read() {
-    use plakous_hosted::runtime::{SurfaceFacts, SurfaceHandler, SurfacePhase, UsageReads};
+    use crate::hosted::runtime::{SurfaceFacts, SurfaceHandler, SurfacePhase, UsageReads};
     let (_root, paths) = PlakPaths::isolated_test_home();
     let handler = ProductSurface::new(paths, crate::gateway::HostCustody::Local);
     assert!(!handler.usage_watch_armed());
@@ -2034,7 +2034,7 @@ fn a_failed_config_loads_no_profile_templates_and_does_not_say_custom() {
         "root = \"worker\"\nworking_set = [\"reviewer\"]\n",
     )
     .unwrap();
-    let session = plakous_hosted::runtime::SurfaceSession {
+    let session = crate::hosted::runtime::SurfaceSession {
         runner: None,
         id: String::new(),
         account: Some("claude".into()),

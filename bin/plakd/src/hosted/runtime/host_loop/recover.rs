@@ -7,7 +7,7 @@
 //! crash matrix already covers, taken in place.
 use super::RootRecovery;
 
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::surface_protocol::ContentEvent;
 use plakous::agent::AbandonedTurnReport;
 use plakous::sessions::feed::FeedSeq;
 use plakous_host_protocol::status::{HostPhase, HostStatusDetail};
@@ -18,8 +18,8 @@ use super::{
     emit_unavailable_context, log_ev, native_compact_facet, query_context, queue_pause,
     report_context,
 };
-use crate::context::ContextDisposition;
-use crate::sessions::{NoticeScope, TranscriptRow};
+use crate::hosted::context::ContextDisposition;
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
 
 /// What the recovery was asked by.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -166,7 +166,9 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
     }
 
     async fn arm_recovered_loss(&mut self) {
-        use crate::runtime::root_loss::{loss_scan, lost_root_turn, record_root_owner_lost};
+        use crate::hosted::runtime::root_loss::{
+            loss_scan, lost_root_turn, record_root_owner_lost,
+        };
         let found = async {
             let store = self.role.config.store.as_ref();
             let session = &self.role.config.session;
@@ -243,7 +245,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
             SessionEvent::new("topology.children_recovery_requested")
                 .str("start", format!("{started:?}")),
         );
-        if started == crate::agent::TreeRecoveryStart::NoTree
+        if started == crate::hosted::agent::TreeRecoveryStart::NoTree
             && let Some(nothing) = nothing
         {
             let _ = self
@@ -342,7 +344,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
             .map_or(previous_cursor, |views| views.cursor);
         let locator = self.opened.locator();
         let terminal_published = report.is_none()
-            && crate::driver::reopen::terminal_published_between(
+            && crate::hosted::driver::reopen::terminal_published_between(
                 self.opened.sessions(),
                 locator,
                 previous_cursor,
@@ -410,7 +412,7 @@ pub(super) fn announce_unkeyed_abandonment<P: plakous_host_protocol::ProtocolExt
 }
 
 pub(super) fn log_abandoned_report<P: plakous_host_protocol::ProtocolExtension>(
-    log: Option<&crate::session_log::SessionLog>,
+    log: Option<&crate::hosted::session_log::SessionLog>,
     config: &super::HostConfig<P>,
     report: &AbandonedTurnReport,
 ) {

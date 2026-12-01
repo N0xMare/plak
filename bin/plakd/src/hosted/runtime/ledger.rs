@@ -11,8 +11,8 @@ pub(super) async fn project_duplicate(
     command_id: &str,
 ) -> Result<bool, LedgerError> {
     let views = tokio::time::timeout(
-        crate::runtime::host_loop::FINAL_PROJECTION_BOUND,
-        crate::runtime::projection::project_to_tail(sessions, store, product_id, locator),
+        crate::hosted::runtime::host_loop::FINAL_PROJECTION_BOUND,
+        crate::hosted::runtime::projection::project_to_tail(sessions, store, product_id, locator),
     )
     .await
     .map_err(|_| {
@@ -23,14 +23,14 @@ pub(super) async fn project_duplicate(
 }
 
 fn accepted_duplicate_consumed(
-    views: &crate::sessions::projector::SessionViews,
+    views: &crate::hosted::sessions::projector::SessionViews,
     command_id: &str,
 ) -> Result<bool, LedgerError> {
-    crate::driver::ledger::duplicate_consumed(
+    crate::hosted::driver::ledger::duplicate_consumed(
         if views.state.deliveries.contains_key(command_id) {
-            crate::driver::ledger::AcceptanceFact::Present
+            crate::hosted::driver::ledger::AcceptanceFact::Present
         } else {
-            crate::driver::ledger::AcceptanceFact::Absent
+            crate::hosted::driver::ledger::AcceptanceFact::Absent
         },
         views.state.retained_from.unwrap_or(0),
         "accepted duplicate has no acceptance fact in the unpruned feed",
@@ -42,16 +42,16 @@ use std::sync::Arc;
 use plakous::model::SessionId;
 use plakous::sessions::AgentSessions;
 
-use crate::agent_tree::{ProductAgentTree, TopologyError};
-use crate::agent_tree_protocol::TopologyErrorCode;
-use crate::driver::ledger::{
+use crate::hosted::agent_tree::{ProductAgentTree, TopologyError};
+use crate::hosted::agent_tree_protocol::TopologyErrorCode;
+use crate::hosted::driver::ledger::{
     BatchRule, CommandIntent, CommandKind, CommandLedger, LedgerError, LedgerFuture, LedgerStep,
     Prepared, Settlement,
 };
-use crate::runtime::{TopologyRows, TreeWriteError};
-use crate::session_store::SessionRecordStore;
-use crate::sessions::projector::{Submission, SubmissionKind};
-use crate::sessions::{QueueItem, ResultMailBatch, SessionRecord};
+use crate::hosted::runtime::{TopologyRows, TreeWriteError};
+use crate::hosted::session_store::SessionRecordStore;
+use crate::hosted::sessions::projector::{Submission, SubmissionKind};
+use crate::hosted::sessions::{QueueItem, ResultMailBatch, SessionRecord};
 
 /// Records the exact batch a root command carries as a tree intent keyed by
 /// its command id, before the product writes the submission (spec 03
@@ -70,11 +70,11 @@ async fn record_root_batch(
         batch.message_ids.clone(),
     );
     let record = move |tree: &mut ProductAgentTree| {
-        tree.record_command(crate::agent_tree::AgentCommand::intent(
+        tree.record_command(crate::hosted::agent_tree::AgentCommand::intent(
             command_id,
             recipient,
             None,
-            crate::agent_tree::AgentCommandKind::RootBatch,
+            crate::hosted::agent_tree::AgentCommandKind::RootBatch,
             command,
             message_ids,
         ))
@@ -100,7 +100,7 @@ async fn mutate_root_batch(
     batch: &ResultMailBatch,
     work: impl FnOnce(&mut ProductAgentTree) -> Result<(), TopologyError> + Send + 'static,
 ) -> Result<(), TreeWriteError> {
-    if let Some(runtime) = crate::topology_runtime::lookup(&batch.tree_id) {
+    if let Some(runtime) = crate::hosted::topology_runtime::lookup(&batch.tree_id) {
         return Ok(runtime.mutate_then_emit_typed(false, work).await?);
     }
     let mut tree = rows
@@ -294,10 +294,9 @@ impl RootLedger<'_> {
         }
         *self.session = candidate;
         // The command is recorded: a loss notice it carries is delivered.
-        if let Some(runtime) = crate::topology_runtime::lookup(&super::rebind::durable_tree_id(
-            self.rows,
-            self.session,
-        )) {
+        if let Some(runtime) = crate::hosted::topology_runtime::lookup(
+            &super::rebind::durable_tree_id(self.rows, self.session),
+        ) {
             runtime.driver().confirm_loss_notice(intent.base_text);
         }
         Ok(Prepared {

@@ -1,6 +1,6 @@
+use crate::hosted::product_observation::wall_timestamp;
 use plakous::agent::TelemetryContext;
 use plakous::model::{ModelError, ModelErrorKind, ModelHttpStatus, SafeDiagnostic, Timestamp};
-use plakous_hosted::product_observation::wall_timestamp;
 
 use super::{id_text, timestamp_ns};
 

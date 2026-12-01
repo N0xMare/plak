@@ -1,8 +1,8 @@
 //! Startup takes an idle parent's tree only for a recorded child handoff.
 
 use super::*;
-use plakous_recursive_subagents::tree::{ProductAgentTree, TreeStore as _};
-use plakous_recursive_subagents_store::SqliteTreeStore;
+use plakd::test_hooks::contracts::orchestration::store::SqliteTreeStore;
+use plakd::test_hooks::contracts::orchestration::tree::{ProductAgentTree, TreeStore as _};
 
 mod paired;
 

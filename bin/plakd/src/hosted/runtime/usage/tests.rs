@@ -1,18 +1,18 @@
 #![allow(clippy::unwrap_used, reason = "unit tests")]
 
-use crate::runtime::test_kit::TestExtension;
-type ContentEvent = crate::surface_protocol::ContentEvent<TestExtension>;
-type HostEvent = crate::surface_protocol::HostEvent<TestExtension>;
-type Sender = crate::runtime::Sender<TestExtension>;
-type UserAction = crate::surface_protocol::UserAction<TestExtension>;
-use crate::runtime::test_kit::ProbeIntent;
-use crate::runtime::test_kit::ProbeObservation;
+use crate::hosted::runtime::test_kit::TestExtension;
+type ContentEvent = crate::hosted::surface_protocol::ContentEvent<TestExtension>;
+type HostEvent = crate::hosted::surface_protocol::HostEvent<TestExtension>;
+type Sender = crate::hosted::runtime::Sender<TestExtension>;
+type UserAction = crate::hosted::surface_protocol::UserAction<TestExtension>;
+use crate::hosted::runtime::test_kit::ProbeIntent;
+use crate::hosted::runtime::test_kit::ProbeObservation;
 
 use super::*;
-use crate::runtime::*;
+use crate::hosted::runtime::*;
 
-use crate::runtime::test_support::*;
-use crate::sessions::SessionRecord;
+use crate::hosted::runtime::test_support::*;
+use crate::hosted::sessions::SessionRecord;
 
 struct NoCredentialReads;
 
@@ -72,7 +72,7 @@ fn default_ready_usage_fixture(root: &std::path::Path) -> (NativeSubscriptions, 
 }
 
 fn receive_usage(
-    events: &crate::surface_protocol::HostEventReceiver<TestExtension>,
+    events: &crate::hosted::surface_protocol::HostEventReceiver<TestExtension>,
 ) -> plakous_host_protocol::views::presentation::UsageLimitsView {
     loop {
         if let HostEvent::UsageLimits(view) = events.recv_timeout(Duration::from_secs(30)).unwrap()
@@ -100,7 +100,7 @@ fn named_shell_usage_never_reads_the_ready_default_store() {
     assert!(!format!("{:?}", view.verticals[0].state).contains("Busy"));
     assert!(
         !format!("{:?}", view.verticals[0].state)
-            .contains(crate::subscription_usage::USAGE_BUSY_REASON)
+            .contains(crate::hosted::subscription_usage::USAGE_BUSY_REASON)
     );
     drop(actions);
     worker.join().unwrap();
@@ -111,7 +111,7 @@ fn usage_refresh_follows_default_named_and_default_rebind_requests() {
     let root = tempfile::tempdir().unwrap();
     let (subscriptions, _lock) = default_ready_usage_fixture(root.path());
     let (config, _) = fresh_injected_attached_host(root.path());
-    let (wire, events) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (wire, events) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let refresh = SubscriptionUsageRefresh::new(
         &Sender::over(wire),
         config.state_roots.openrouter_credentials(),
@@ -126,8 +126,8 @@ fn usage_refresh_follows_default_named_and_default_rebind_requests() {
             .iter()
             .find(|row| row.vertical.account() == account)
             .unwrap();
-        let busy =
-            format!("{:?}", row.state).contains(crate::subscription_usage::USAGE_BUSY_REASON);
+        let busy = format!("{:?}", row.state)
+            .contains(crate::hosted::subscription_usage::USAGE_BUSY_REASON);
         assert_eq!(busy, account == "codex", "{account}: {row:?}");
         assert_eq!(view.verticals.len(), if account == "codex" { 4 } else { 1 });
     }
@@ -153,7 +153,7 @@ fn cached_usage_switches_accounts_without_serving_the_held_projection() {
         let held = HeldUsage::default();
         held.store(&ready_usage_for_account(previous));
         assert!(held.fresh().is_some());
-        let (wire, events) = crate::surface_protocol::host_event_channel::<TestExtension>();
+        let (wire, events) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
         let sender = Sender::over(wire);
         let (reads, observed) = std::sync::mpsc::sync_channel(1);
         let refresh = SubscriptionUsageRefresh::new_with_projector(&sender, move |(_, account)| {
@@ -198,7 +198,7 @@ fn stale_usage_and_retained_clocks_do_not_cross_account_switches() {
         let mut incoming = ready_usage_for_account(current);
         incoming.verticals[0].state =
             plakous_host_protocol::views::presentation::VerticalUsageState::Unavailable {
-                reason: crate::subscription_usage::USAGE_BUSY_REASON.to_owned(),
+                reason: crate::hosted::subscription_usage::USAGE_BUSY_REASON.to_owned(),
             };
         let started = Instant::now();
         let view = held.preserve_and_store(incoming);
@@ -232,7 +232,7 @@ fn named_usage_reads_its_own_busy_compatibility_lock() {
         .unwrap();
     named_lock.lock().unwrap();
     let (config, _) = fresh_injected_attached_host(root.path());
-    let (wire, events) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (wire, events) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let refresh = SubscriptionUsageRefresh::new(
         &Sender::over(wire),
         config.state_roots.openrouter_credentials(),
@@ -248,23 +248,24 @@ fn named_usage_reads_its_own_busy_compatibility_lock() {
             .find(|row| row.vertical.account() == account)
             .unwrap();
         assert_eq!(
-            format!("{:?}", row.state).contains(crate::subscription_usage::USAGE_BUSY_REASON),
+            format!("{:?}", row.state)
+                .contains(crate::hosted::subscription_usage::USAGE_BUSY_REASON),
             account == "codex/work",
             "{row:?}"
         );
     }
 }
 
-impl crate::openrouter::OpenRouterCredentials for NoCredentialReads {
-    fn preflight(&self, _: &crate::account::AccountRef) -> CliResult<()> {
+impl crate::hosted::openrouter::OpenRouterCredentials for NoCredentialReads {
+    fn preflight(&self, _: &crate::hosted::account::AccountRef) -> CliResult<()> {
         panic!("named native usage must not probe any gateway key")
     }
-    fn key_label(&self, _: &crate::account::AccountRef) -> CliResult<String> {
+    fn key_label(&self, _: &crate::hosted::account::AccountRef) -> CliResult<String> {
         panic!("named native usage must not inspect a gateway key")
     }
     fn source(
         &self,
-        _: &crate::account::AccountRef,
+        _: &crate::hosted::account::AccountRef,
     ) -> CliResult<Arc<plakous::openrouter::OpenRouterKeySource>> {
         panic!("named native usage must not construct a gateway credential source")
     }
@@ -323,7 +324,8 @@ fn projected_usage_log_carries_its_authoritative_turn_id() {
     let session_id = uuid::Uuid::new_v4().to_string();
     let turn_id = plakous::model::TurnId::try_from(uuid::Uuid::new_v4()).unwrap();
     let log = SessionLog::open(&home, &session_id).unwrap();
-    let (events, _receiver) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (events, _receiver) =
+        crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     emit_projected_turn_usage(
         &Sender::over(events),
         &session_id,
@@ -332,7 +334,7 @@ fn projected_usage_log_carries_its_authoritative_turn_id() {
         Some(&log),
         &SessionLedger::default(),
     );
-    let rows = crate::session_log::read_tail(&home, &session_id, 10).unwrap();
+    let rows = crate::hosted::session_log::read_tail(&home, &session_id, 10).unwrap();
     let row: serde_json::Value = serde_json::from_str(&rows[0]).unwrap();
     assert_eq!(row["kind"], "turn.usage");
     assert_eq!(row["turn_id"], turn_id.to_string());
@@ -448,7 +450,7 @@ fn the_terminal_usage_projection_carries_the_growth_facts() {
 fn live_occupancy_is_the_plakous_measure_advanced_through_the_turn() {
     let parts = plakous::model::ContextInputParts::measure_wire(br#"{"input":"x"}"#).unwrap();
     let projection = ContextProjection::test_fits(
-        crate::context::PreparedInputCount::UpperBound(900_000),
+        crate::hosted::context::PreparedInputCount::UpperBound(900_000),
         1_000_000,
         1_000_000,
         Some(parts),
@@ -492,7 +494,7 @@ fn live_occupancy_is_the_plakous_measure_advanced_through_the_turn() {
 fn live_occupancy_is_monotone_across_rounds_of_one_turn() {
     let parts = plakous::model::ContextInputParts::measure_wire(br#"{"input":"x"}"#).unwrap();
     let base = ContextProjection::test_fits(
-        crate::context::PreparedInputCount::UpperBound(900_000),
+        crate::hosted::context::PreparedInputCount::UpperBound(900_000),
         1_000_000,
         1_000_000,
         Some(parts),
@@ -532,7 +534,7 @@ fn live_occupancy_is_monotone_across_rounds_of_one_turn() {
 #[test]
 fn live_occupancy_never_anchors_a_bound() {
     let projection = ContextProjection::test_fits(
-        crate::context::PreparedInputCount::UpperBound(900_000),
+        crate::hosted::context::PreparedInputCount::UpperBound(900_000),
         1_000_000,
         1_000_000,
         None,
@@ -556,13 +558,13 @@ fn live_occupancy_never_anchors_a_bound() {
 #[test]
 fn two_live_usage_updates_refresh_context_before_turn_terminal() {
     let projection = ContextProjection::test_fits(
-        crate::context::PreparedInputCount::UpperBound(8_000),
+        crate::hosted::context::PreparedInputCount::UpperBound(8_000),
         100_000,
         100_000,
         None,
     );
     let session = SessionRecord::new(std::env::temp_dir());
-    let (sender, receiver) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (sender, receiver) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(sender);
     let mut views = Vec::new();
     for input_tokens in [15_000, 35_000] {
@@ -632,7 +634,7 @@ fn context_breakdown_keeps_envelope_unattributed_under_an_anchored_measure() {
         &["repo agents"],
     );
     let projection = ContextProjection::test_fits(
-        crate::context::PreparedInputCount::UpperBound(20_000),
+        crate::hosted::context::PreparedInputCount::UpperBound(20_000),
         200_000,
         200_000,
         Some(parts),
@@ -669,7 +671,7 @@ fn prepared_request_updates_context_parts_and_splits_tool_names() {
         plakous::model::ContextInputParts::measure_wire(br#"{"tools":[],"input":[]}"#).unwrap();
     let new = plakous::model::ContextInputParts::measure_wire(br#"{"tools":[{"name":"Bash"},{"name":"wait_agent"}],"input":[{"content":"a much newer request body"}]}"#).unwrap();
     let projection = ContextProjection::test_fits(
-        crate::context::PreparedInputCount::UpperBound(20_000),
+        crate::hosted::context::PreparedInputCount::UpperBound(20_000),
         200_000,
         200_000,
         Some(old),
@@ -714,13 +716,13 @@ fn an_idle_context_projection_names_the_last_prepared_tools() {
     let body = br#"{"tools":[{"type":"function","name":"code"}],"input":[]}"#;
     let parts = plakous::model::ContextInputParts::measure_wire(body).unwrap();
     let projection = ContextProjection::test_fits(
-        crate::context::PreparedInputCount::UpperBound(20_000),
+        crate::hosted::context::PreparedInputCount::UpperBound(20_000),
         200_000,
         200_000,
         Some(parts),
     );
     let session = SessionRecord::new(std::env::temp_dir());
-    let (sender, receiver) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (sender, receiver) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(sender);
     events.remember_request_tools(&["Bash".to_owned(), "wait_agent".to_owned()]);
     emit_context_projection(&events, &projection, session.context_counters(), 0);
@@ -770,7 +772,7 @@ fn tool_count_is_exact_and_only_tokens_are_estimated() {
     let body = br#"{"tools":[{"type":"function","name":"code"},{"type":"function","name":"wait_agent"}],"input":[]}"#;
     let parts = plakous::model::ContextInputParts::measure_wire(body).unwrap();
     let projection = ContextProjection::test_fits(
-        crate::context::PreparedInputCount::UpperBound(20_000),
+        crate::hosted::context::PreparedInputCount::UpperBound(20_000),
         200_000,
         200_000,
         Some(parts),
@@ -788,7 +790,7 @@ fn tool_count_is_exact_and_only_tokens_are_estimated() {
 #[test]
 fn grok_envelope_names_an_eighty_percent_compact_fence() {
     let projection = ContextProjection::test_fits(
-        crate::context::PreparedInputCount::UpperBound(223_000),
+        crate::hosted::context::PreparedInputCount::UpperBound(223_000),
         500_000,
         500_000,
         None,
@@ -812,7 +814,7 @@ fn display_percent_is_the_compact_gauge_and_not_the_bound() {
     let body = br#"{"model":"m","instructions":"x","tools":[],"input":[{"role":"user","content":[{"type":"input_text","text":"hi"}]}]}"#;
     let parts = plakous::model::ContextInputParts::measure_wire(body).unwrap();
     let projection = ContextProjection::test_fits(
-        crate::context::PreparedInputCount::UpperBound(20_000),
+        crate::hosted::context::PreparedInputCount::UpperBound(20_000),
         200_000,
         200_000,
         Some(parts),
@@ -853,7 +855,7 @@ fn attached_one_shot_usage_reports_context_without_subscription_refresh() {
 
 #[test]
 fn subscription_refresh_coalesces_bursts_into_one_in_flight_read() {
-    let (tx, rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (tx, rx) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(tx);
     let calls = Arc::new(AtomicUsize::new(0));
     let worker_calls = Arc::clone(&calls);
@@ -902,7 +904,7 @@ fn subscription_refresh_coalesces_bursts_into_one_in_flight_read() {
 
 #[test]
 fn explicit_post_credential_read_is_queued_behind_an_older_read() {
-    let (tx, _rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (tx, _rx) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(tx);
     let calls = Arc::new(AtomicUsize::new(0));
     let worker_calls = Arc::clone(&calls);
@@ -934,7 +936,7 @@ fn explicit_post_credential_read_is_queued_behind_an_older_read() {
 /// compatibility lock the read only try-locks.
 #[test]
 fn usage_reads_settle_only_after_the_running_and_queued_reads() {
-    let (tx, _rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (tx, _rx) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(tx);
     let (started_tx, started_rx) = std::sync::mpsc::sync_channel(2);
     let (release_tx, release_rx) = std::sync::mpsc::sync_channel(2);
@@ -965,7 +967,7 @@ fn usage_reads_settle_only_after_the_running_and_queued_reads() {
 
 #[test]
 fn idle_usage_serves_a_fresh_held_projection_without_another_read() {
-    let (tx, rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (tx, rx) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(tx);
     let calls = Arc::new(AtomicUsize::new(0));
     let worker_calls = Arc::clone(&calls);
@@ -975,13 +977,13 @@ fn idle_usage_serves_a_fresh_held_projection_without_another_read() {
         worker_calls.fetch_add(1, Ordering::AcqRel);
         (
             plakous_host_protocol::views::presentation::SubscriptionUsageView::Read,
-            Some(crate::subscription_usage::project_limits(
+            Some(crate::hosted::subscription_usage::project_limits(
                 [],
                 plakous_host_protocol::views::presentation::SessionLedgerView::default(),
             )),
         )
     });
-    let mut view = crate::subscription_usage::project_limits(
+    let mut view = crate::hosted::subscription_usage::project_limits(
         [],
         plakous_host_protocol::views::presentation::SessionLedgerView::default(),
     );
@@ -1033,7 +1035,7 @@ fn idle_usage_serves_a_fresh_held_projection_without_another_read() {
 
 #[test]
 fn idle_usage_reads_when_nothing_is_held() {
-    let (tx, rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (tx, rx) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(tx);
     let calls = Arc::new(AtomicUsize::new(0));
     let worker_calls = Arc::clone(&calls);
@@ -1047,7 +1049,7 @@ fn idle_usage_reads_when_nothing_is_held() {
         release_rx.recv().unwrap();
         (
             plakous_host_protocol::views::presentation::SubscriptionUsageView::Read,
-            Some(crate::subscription_usage::project_limits(
+            Some(crate::hosted::subscription_usage::project_limits(
                 [],
                 plakous_host_protocol::views::presentation::SessionLedgerView::default(),
             )),
@@ -1076,7 +1078,7 @@ fn idle_usage_reads_when_nothing_is_held() {
 #[test]
 fn a_rate_limited_claude_vertical_is_stored_as_the_last_ready_meters() {
     let held = HeldUsage::default();
-    let mut ready = crate::subscription_usage::project_limits(
+    let mut ready = crate::hosted::subscription_usage::project_limits(
         [],
         plakous_host_protocol::views::presentation::SessionLedgerView::default(),
     );
@@ -1091,13 +1093,13 @@ fn a_rate_limited_claude_vertical_is_stored_as_the_last_ready_meters() {
         .unwrap();
     held.inner.lock().unwrap().as_mut().unwrap().1 = observed;
 
-    let mut incoming = crate::subscription_usage::project_limits(
+    let mut incoming = crate::hosted::subscription_usage::project_limits(
         [],
         plakous_host_protocol::views::presentation::SessionLedgerView::default(),
     );
     incoming.verticals[2].state =
         plakous_host_protocol::views::presentation::VerticalUsageState::Unavailable {
-            reason: crate::subscription_usage::USAGE_RATE_LIMITED_REASON.to_owned(),
+            reason: crate::hosted::subscription_usage::USAGE_RATE_LIMITED_REASON.to_owned(),
         };
     let merged = held.preserve_and_store(incoming);
     assert_eq!(merged.verticals[2], ready.verticals[2]);
@@ -1107,7 +1109,7 @@ fn a_rate_limited_claude_vertical_is_stored_as_the_last_ready_meters() {
 
 #[test]
 fn a_held_busy_projection_starts_another_read() {
-    let (tx, rx) = crate::surface_protocol::host_event_channel();
+    let (tx, rx) = crate::hosted::surface_protocol::host_event_channel();
     let events = Sender::over(tx);
     let calls = Arc::new(AtomicUsize::new(0));
     let worker_calls = Arc::clone(&calls);
@@ -1124,14 +1126,14 @@ fn a_held_busy_projection_starts_another_read() {
             Some(plakous_host_protocol::views::presentation::UsageLimitsView::default()),
         )
     });
-    let mut view = crate::subscription_usage::project_limits(
+    let mut view = crate::hosted::subscription_usage::project_limits(
         [],
         plakous_host_protocol::views::presentation::SessionLedgerView::default(),
     );
     for vertical in &mut view.verticals {
         vertical.state =
             plakous_host_protocol::views::presentation::VerticalUsageState::Unavailable {
-                reason: crate::subscription_usage::USAGE_BUSY_REASON.to_owned(),
+                reason: crate::hosted::subscription_usage::USAGE_BUSY_REASON.to_owned(),
             };
     }
     held.store(&view);
@@ -1336,7 +1338,7 @@ fn one_native_provider_timeout_keeps_both_siblings_fresh() {
     );
     assert_native_percent(&view, 1, "46.4");
     assert_native_percent(&view, 2, "12.5");
-    let text = crate::subscription_usage::render_limits_text(&view);
+    let text = crate::hosted::subscription_usage::render_limits_text(&view);
     assert_eq!(text.matches(SUBSCRIPTION_USAGE_TIMEOUT_REASON).count(), 1);
     assert!(text.contains("SuperGrok") && text.contains("Claude"));
 }
@@ -1374,7 +1376,7 @@ fn one_native_provider_busy_then_ready_is_retried_without_losing_siblings() {
 
 #[test]
 fn concurrent_native_success_preserves_the_existing_usage_projection() {
-    use crate::subscription_usage::{
+    use crate::hosted::subscription_usage::{
         VerticalObservation, claude_vertical, codex_vertical, openrouter_vertical,
         supergrok_vertical,
     };
@@ -1390,7 +1392,7 @@ fn concurrent_native_success_preserves_the_existing_usage_projection() {
             std::future::ready(claude.clone()),
         ))
         .unwrap();
-    let expected = crate::subscription_usage::project_limits(
+    let expected = crate::hosted::subscription_usage::project_limits(
         [
             (codex_vertical(), VerticalObservation::Native(codex)),
             (supergrok_vertical(), VerticalObservation::Native(grok)),
@@ -1402,8 +1404,8 @@ fn concurrent_native_success_preserves_the_existing_usage_projection() {
     let view = native_usage_limits(refresh);
     assert_eq!(view, expected);
     assert_eq!(
-        crate::subscription_usage::render_limits_text(&view),
-        crate::subscription_usage::render_limits_text(&expected)
+        crate::hosted::subscription_usage::render_limits_text(&view),
+        crate::hosted::subscription_usage::render_limits_text(&expected)
     );
 }
 
@@ -1416,7 +1418,7 @@ fn dropping_the_usage_refresh_is_bounded_even_while_a_read_is_running() {
     let (entered, running) = channel();
     let (release, held) = channel();
     let (finished, settled) = channel();
-    let (tx, _rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (tx, _rx) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(tx);
     let refresh = SubscriptionUsageRefresh::new_with_projector(&events, move |_| {
         entered.send(()).unwrap();
@@ -1447,13 +1449,13 @@ fn dropping_the_usage_refresh_is_bounded_even_while_a_read_is_running() {
 #[test]
 fn round_boundary_estimate_advances_without_becoming_provider_usage() {
     let projection = ContextProjection::test_fits(
-        crate::context::PreparedInputCount::UpperBound(8_000),
+        crate::hosted::context::PreparedInputCount::UpperBound(8_000),
         100_000,
         100_000,
         None,
     );
     let session = SessionRecord::new(std::env::temp_dir());
-    let (sender, receiver) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (sender, receiver) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     emit_live_context_projection(
         &Sender::over(sender),
         &projection,
@@ -1479,13 +1481,13 @@ fn round_boundary_estimate_advances_without_becoming_provider_usage() {
 #[test]
 fn post_compact_growth_does_not_freeze_at_an_earlier_provider_reading() {
     let projection = ContextProjection::test_fits(
-        crate::context::PreparedInputCount::UpperBound(8_000),
+        crate::hosted::context::PreparedInputCount::UpperBound(8_000),
         100_000,
         100_000,
         None,
     );
     let session = SessionRecord::new(std::env::temp_dir());
-    let (sender, receiver) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (sender, receiver) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     emit_live_context_projection(
         &Sender::over(sender),
         &projection,
@@ -1610,7 +1612,7 @@ fn usage_watch_is_due_only_after_the_freshness_interval() {
     assert!(usage_watch_due(None, now));
     assert!(!usage_watch_due(Some(now), now));
     let started = now
-        .checked_sub(crate::subscription_usage::USAGE_PROJECTION_FRESHNESS)
+        .checked_sub(crate::hosted::subscription_usage::USAGE_PROJECTION_FRESHNESS)
         .unwrap();
     assert!(usage_watch_due(Some(started), now));
     let earlier = now.checked_sub(Duration::from_secs(59)).unwrap();
@@ -1619,7 +1621,7 @@ fn usage_watch_is_due_only_after_the_freshness_interval() {
 
 #[test]
 fn busy_watch_rereads_only_after_the_freshness_interval() {
-    let (tx, _rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (tx, _rx) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(tx);
     let calls = Arc::new(AtomicUsize::new(0));
     let worker_calls = Arc::clone(&calls);
@@ -1639,7 +1641,7 @@ fn busy_watch_rereads_only_after_the_freshness_interval() {
     refresh.poll_while_watched(None, None);
     thread::sleep(Duration::from_millis(30));
     assert_eq!(calls.load(Ordering::Acquire), 1);
-    refresh.backdate_last_request(crate::subscription_usage::USAGE_PROJECTION_FRESHNESS);
+    refresh.backdate_last_request(crate::hosted::subscription_usage::USAGE_PROJECTION_FRESHNESS);
     refresh.poll_while_watched(None, None);
     let deadline = Instant::now() + Duration::from_secs(2);
     while calls.load(Ordering::Acquire) < 2 && Instant::now() < deadline {
@@ -1653,7 +1655,7 @@ fn busy_watch_rereads_only_after_the_freshness_interval() {
 /// the figures already on screen stay up.
 #[test]
 fn busy_watch_does_not_announce_loading() {
-    let (tx, rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (tx, rx) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(tx);
     let refresh = SubscriptionUsageRefresh::new_with_projector(&events, |_| {
         (
@@ -1688,9 +1690,9 @@ fn busy_watch_does_not_announce_loading() {
 /// once. Replacing the gate with `if true` reads during the closed window.
 #[test]
 fn a_busy_turn_rereads_allowances_only_while_the_usage_tab_is_open() {
-    use crate::runtime::recover_tests::{scripted_host_with, wait_for};
-    use crate::runtime::test_support::send_attached_action;
-    use crate::runtime::{SurfaceEffect, SurfaceFacts, SurfaceHandler, spawn_host_worker};
+    use crate::hosted::runtime::recover_tests::{scripted_host_with, wait_for};
+    use crate::hosted::runtime::test_support::send_attached_action;
+    use crate::hosted::runtime::{SurfaceEffect, SurfaceFacts, SurfaceHandler, spawn_host_worker};
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
 
@@ -1840,7 +1842,7 @@ fn tool_detail_of(event: &HostEvent) -> Option<Vec<String>> {
 }
 
 fn push_until(
-    events: &crate::surface_protocol::HostEventReceiver<TestExtension>,
+    events: &crate::hosted::surface_protocol::HostEventReceiver<TestExtension>,
     seen: &mut Vec<HostEvent>,
     deadline: Instant,
     mut done: impl FnMut(&[HostEvent]) -> bool,
@@ -1895,7 +1897,7 @@ impl SurfaceHandler<TestExtension> for Arc<IdleToolFork> {
                 extra: None,
                 composition: None,
                 protocol: None,
-                roster: crate::orchestration::RosterInput::unpinned("offline-loopback-v2"),
+                roster: crate::hosted::orchestration::RosterInput::unpinned("offline-loopback-v2"),
                 switch: None,
                 account_choices: None,
                 finish: Box::new(move |result| {

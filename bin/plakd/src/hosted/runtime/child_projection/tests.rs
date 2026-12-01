@@ -1,5 +1,5 @@
 use super::*;
-use crate::runtime::child_live::tests::tool_lifecycle_event;
+use crate::hosted::runtime::child_live::tests::tool_lifecycle_event;
 use plakous::agent::{AgentEventKind, ToolCallerLineageView};
 use plakous::model::{ModelEvent, OutputLocation, TextDelta, Usage, UsageUpdate};
 use std::collections::HashSet;
@@ -11,19 +11,19 @@ struct ObservedChild(Arc<ChildObservation>);
 async fn placement_hold_attention_contention_reuses_only_placement_not_stale_login() {
     let root = tempfile::tempdir().unwrap();
     let id = format!("attention-cache-{}", uuid::Uuid::new_v4());
-    let tree = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+    let tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
         &id,
         "root",
         "owner",
         root.path().to_owned(),
         "tuple",
-        crate::agent_tree_protocol::WriterMode::SingleLease,
+        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
     )
     .unwrap();
-    crate::topology_runtime::insert_root(id.clone(), tree, None)
+    crate::hosted::topology_runtime::insert_root(id.clone(), tree, None)
         .await
         .unwrap();
-    let runtime = crate::topology_runtime::lookup(&id).unwrap();
+    let runtime = crate::hosted::topology_runtime::lookup(&id).unwrap();
     let turn = "00000000-0000-0000-0000-000000000001".parse().unwrap();
     let projection = ChildTurnProjection::recovered(None, turn);
     projection
@@ -70,10 +70,10 @@ async fn placement_hold_attention_contention_reuses_only_placement_not_stale_log
             })
             .unwrap();
     }
-    crate::topology_runtime::force_release(&id).await;
+    crate::hosted::topology_runtime::force_release(&id).await;
 }
 
-impl crate::topology_runtime::LiveChildHandle for ObservedChild {
+impl crate::hosted::topology_runtime::LiveChildHandle for ObservedChild {
     fn host_observation(&self) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
         Some(self.0.clone())
     }
@@ -98,7 +98,7 @@ impl crate::topology_runtime::LiveChildHandle for ObservedChild {
     }
     fn restart(
         &mut self,
-        _: crate::agent_tree_tools::TreeDriver,
+        _: crate::hosted::agent_tree_tools::TreeDriver,
         _: plakous::agent::CommandId,
         _: String,
         _: Option<tokio::sync::OwnedRwLockWriteGuard<()>>,
@@ -107,15 +107,17 @@ impl crate::topology_runtime::LiveChildHandle for ObservedChild {
     }
     fn release(
         self: Box<Self>,
-        _: crate::agent_tree_tools::TreeDriver,
-    ) -> std::pin::Pin<Box<dyn Future<Output = crate::topology_runtime::LiveRelease> + Send>> {
-        Box::pin(async { crate::topology_runtime::LiveRelease::default() })
+        _: crate::hosted::agent_tree_tools::TreeDriver,
+    ) -> std::pin::Pin<Box<dyn Future<Output = crate::hosted::topology_runtime::LiveRelease> + Send>>
+    {
+        Box::pin(async { crate::hosted::topology_runtime::LiveRelease::default() })
     }
     fn cancel_and_release(
         self: Box<Self>,
-        driver: crate::agent_tree_tools::TreeDriver,
+        driver: crate::hosted::agent_tree_tools::TreeDriver,
         dispatched: Option<tokio::sync::oneshot::Sender<()>>,
-    ) -> std::pin::Pin<Box<dyn Future<Output = crate::topology_runtime::LiveRelease> + Send>> {
+    ) -> std::pin::Pin<Box<dyn Future<Output = crate::hosted::topology_runtime::LiveRelease> + Send>>
+    {
         if let Some(dispatched) = dispatched {
             let _ = dispatched.send(());
         }
@@ -167,17 +169,18 @@ async fn credential_wait_labels_snapshot_without_rewriting_retained_updates() {
         None,
         std::future::ready(Some(Source::Fixture(receiver))),
     )
-    .drive_in(&crate::TaskSet::new());
+    .drive_in(&crate::hosted::TaskSet::new());
     let observation = &owner.observation;
     let directory = tempfile::tempdir().unwrap();
     let tree = uuid::Uuid::new_v4().to_string();
-    let runtime = crate::runtime::test_kit::install_idle_topology_hub(&tree, directory.path());
+    let runtime =
+        crate::hosted::runtime::test_kit::install_idle_topology_hub(&tree, directory.path());
     let child = runtime
         .mutate_then_emit(false, |tree| {
             Ok(tree
                 .spawn_agent(
                     "root",
-                    &crate::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                    &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
                     None,
                 )
                 .unwrap()
@@ -192,7 +195,7 @@ async fn credential_wait_labels_snapshot_without_rewriting_retained_updates() {
             .is_ok()
     );
     let (actions, _intents) = plakous_host_protocol::intent_channel();
-    let service = crate::host_service::HostService::<Core>::new(
+    let service = crate::hosted::host_service::HostService::<Core>::new(
         actions,
         plakous_host_protocol::wire::NodeAddress {
             tree_id: tree.clone(),
@@ -242,7 +245,7 @@ async fn credential_wait_labels_snapshot_without_rewriting_retained_updates() {
         let update = state.updates.back().unwrap();
         assert!(Arc::ptr_eq(&retained, &update.ops));
         assert!(
-            matches!(&update.ops[0], HostEvent::Row(crate::sessions::TranscriptRow::Notice(notice))
+            matches!(&update.ops[0], HostEvent::Row(crate::hosted::sessions::TranscriptRow::Notice(notice))
             if notice.text == "waiting for login")
         );
     }
@@ -256,7 +259,7 @@ async fn credential_wait_labels_snapshot_without_rewriting_retained_updates() {
     assert!(!observation.needs_operator());
     assert!(!service.kept_activity().awaiting_operator);
     assert!(!observation.snapshot().terminal);
-    crate::topology_runtime::force_release(&tree).await;
+    crate::hosted::topology_runtime::force_release(&tree).await;
 }
 
 #[tokio::test]
@@ -268,7 +271,7 @@ async fn a_late_in_flight_face_keeps_exact_counters_after_the_event_prefix_is_ev
         None,
         std::future::ready(Some(Source::Fixture(receiver))),
     )
-    .drive_in(&crate::TaskSet::new());
+    .drive_in(&crate::hosted::TaskSet::new());
     let observation = &owner.observation;
     let (_, mut stale) = observation.attach();
     publish(
@@ -378,7 +381,7 @@ async fn faces_do_not_keep_a_retired_child_projection_alive() {
         None,
         std::future::ready(Some(Source::Fixture(receiver))),
     )
-    .drive_in(&crate::TaskSet::new());
+    .drive_in(&crate::hosted::TaskSet::new());
     let observation = owner.observation.clone();
     let (_, mut tail) = observation.attach();
     drop(owner);
@@ -410,7 +413,7 @@ async fn late_attach_keeps_a_running_call_after_its_event_prefix_is_evicted() {
         None,
         std::future::ready(Some(Source::Fixture(receiver))),
     )
-    .drive_in(&crate::TaskSet::new());
+    .drive_in(&crate::hosted::TaskSet::new());
     let observation = &owner.observation;
     let started = tool_lifecycle_event(
         "read_file",
@@ -445,7 +448,7 @@ async fn late_attach_keeps_a_running_call_after_its_event_prefix_is_evicted() {
 
 #[tokio::test]
 async fn queued_follow_up_has_no_branch_sequence_gap_or_gap_qualified_rows() {
-    use crate::runtime::child_live::tests::fixture_with;
+    use crate::hosted::runtime::child_live::tests::fixture_with;
     use plakous_offline_crash_harness::gate::GateHandle;
     let first = GateHandle::new();
     let next = GateHandle::new();
@@ -471,7 +474,7 @@ async fn queued_follow_up_has_no_branch_sequence_gap_or_gap_qualified_rows() {
         .projection
         .take()
         .unwrap()
-        .drive_in(&crate::TaskSet::new());
+        .drive_in(&crate::hosted::TaskSet::new());
     first.release();
     next.entered().await;
     let mut expected_projection = TurnProjection::<Core>::default();
@@ -514,7 +517,7 @@ async fn queued_follow_up_has_no_branch_sequence_gap_or_gap_qualified_rows() {
 
 #[tokio::test]
 async fn structural_source_lag_reattaches_without_closing_the_observation() {
-    use crate::runtime::child_live::tests::fixture_with;
+    use crate::hosted::runtime::child_live::tests::fixture_with;
     use plakous_offline_crash_harness::gate::GateHandle;
     let gate = GateHandle::new();
     let next = GateHandle::new();
@@ -542,7 +545,7 @@ async fn structural_source_lag_reattaches_without_closing_the_observation() {
         Some(attached.agent().clone()),
         std::future::ready(Some(Source::Recovered(initial, None))),
     )
-    .drive_in(&crate::TaskSet::new());
+    .drive_in(&crate::hosted::TaskSet::new());
     // A successful reattach registers a fresh subscription after the backoff.
     observed(&owner.observation, |state| {
         state
@@ -596,7 +599,7 @@ async fn structural_source_lag_reattaches_without_closing_the_observation() {
 
 #[tokio::test]
 async fn recovered_terminal_turn_closes_without_waiting_for_another_event() {
-    use crate::runtime::child_live::tests::fixture_with;
+    use crate::hosted::runtime::child_live::tests::fixture_with;
     let (_root, _sessions, attached, turn, _live) = fixture_with(serde_json::json!([
         {"output":{"text":"prefix"}}, {"output":{"text":"done"}}
     ]))
@@ -604,7 +607,7 @@ async fn recovered_terminal_turn_closes_without_waiting_for_another_event() {
     let id = turn.id();
     turn.result().await.unwrap();
     let owner = ChildTurnProjection::recovered(Some(attached.agent().clone()), id)
-        .drive_in(&crate::TaskSet::new());
+        .drive_in(&crate::hosted::TaskSet::new());
     observed(&owner.observation, |state| state.closed).await;
     assert!(owner.observation.snapshot().terminal);
     attached.release().await.unwrap();
@@ -612,7 +615,7 @@ async fn recovered_terminal_turn_closes_without_waiting_for_another_event() {
 
 #[tokio::test]
 async fn a_reduced_commit_between_the_two_attaches_is_delivered_once_without_a_gap() {
-    use crate::runtime::child_live::{
+    use crate::hosted::runtime::child_live::{
         hooks,
         tests::{fixture_with, next_event, start_attach_probe},
     };
@@ -634,7 +637,7 @@ async fn a_reduced_commit_between_the_two_attaches_is_delivered_once_without_a_g
         None,
         std::future::ready(Some(Source::Fixture(receiver))),
     )
-    .drive_in(&crate::TaskSet::new());
+    .drive_in(&crate::hosted::TaskSet::new());
     publish(
         &sender,
         &owner.observation,
@@ -734,7 +737,7 @@ async fn explicit_droppable_loss_marks_one_gap_without_retiring_the_child() {
         None,
         std::future::ready(Some(Source::Fixture(receiver))),
     )
-    .drive_in(&crate::TaskSet::new());
+    .drive_in(&crate::hosted::TaskSet::new());
     sender.send(Received::Lost).await.unwrap();
     sender.send(Received::Lost).await.unwrap();
     publish(
@@ -756,8 +759,8 @@ async fn explicit_droppable_loss_marks_one_gap_without_retiring_the_child() {
         assert_eq!(
             state.updates.back().unwrap().ops.as_ref(),
             &[
-                HostEvent::Row(crate::sessions::TranscriptRow::info(
-                    crate::sessions::NoticeScope::Tree,
+                HostEvent::Row(crate::hosted::sessions::TranscriptRow::info(
+                    crate::hosted::sessions::NoticeScope::Tree,
                     super::super::child_live::GAP
                 )),
                 HostEvent::AssistantDelta("after loss".into()),
@@ -786,7 +789,7 @@ async fn explicit_droppable_loss_marks_one_gap_without_retiring_the_child() {
 
 #[tokio::test]
 async fn failed_admission_receiver_recovers_without_losing_the_admitted_result() {
-    use crate::runtime::child_live::tests::fixture_with;
+    use crate::hosted::runtime::child_live::tests::fixture_with;
     use plakous_offline_crash_harness::gate::GateHandle;
     let gate = GateHandle::new();
     let (_root, _sessions, attached, mut turn, _live) = fixture_with(serde_json::json!([
@@ -804,8 +807,8 @@ async fn failed_admission_receiver_recovers_without_losing_the_admitted_result()
     }
     // The original receiver was taken by the first owner; a second take must
     // now fail subscriber admission. Presentation still cannot reject the turn.
-    let fallback =
-        ChildTurnProjection::admitted(&mut turn, attached.agent()).drive_in(&crate::TaskSet::new());
+    let fallback = ChildTurnProjection::admitted(&mut turn, attached.agent())
+        .drive_in(&crate::hosted::TaskSet::new());
     assert!(!fallback.observation.snapshot().terminal);
     drop(held);
     gate.release();
@@ -831,7 +834,7 @@ async fn fixed_burst_face_lag_resyncs_once_and_follows_the_terminal() {
         None,
         std::future::ready(Some(Source::Fixture(receiver))),
     )
-    .drive_in(&crate::TaskSet::new());
+    .drive_in(&crate::hosted::TaskSet::new());
     let observation = owner.observation.clone();
     let (_, mut tail) = observation.attach();
     for _ in 0..8 {
@@ -1007,7 +1010,7 @@ async fn a_cancelled_drive_leaves_the_next_drive_to_close_the_read_model() {
 /// reduces after the drop comes behind one gap row.
 #[tokio::test]
 async fn a_cancelled_drive_leaves_the_next_drive_a_recovery_with_a_gap() {
-    use crate::runtime::child_live::tests::fixture_with;
+    use crate::hosted::runtime::child_live::tests::fixture_with;
     use plakous_offline_crash_harness::gate::GateHandle;
     let gate = GateHandle::new();
     let (_root, _sessions, attached, turn, _live) = fixture_with(serde_json::json!([

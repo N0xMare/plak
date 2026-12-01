@@ -57,7 +57,7 @@ async fn cross_runner_spawn_refuses_local_source_and_candidate_input_without_dia
     for parent in [None, Some("launch")] {
         let root = tempfile::tempdir().unwrap();
         let mut tree = bootstrap_tree("tree1", root.path());
-        tree.place_genesis_root(crate::tree::NodePlacement {
+        tree.place_genesis_root(crate::orchestration::tree::NodePlacement {
             runner_id: parent.map(str::to_owned),
             ..Default::default()
         })
@@ -276,7 +276,10 @@ async fn a_not_ready_account_is_refused_before_any_node_is_admitted() {
     assert_eq!(binder.binds.load(Ordering::SeqCst), 0);
     let tree = tree.lock().unwrap();
     assert!(tree.node("c1").is_err(), "no node was admitted");
-    assert_eq!(tree.state, crate::protocol::TreeAdmissionState::Live);
+    assert_eq!(
+        tree.state,
+        crate::orchestration::protocol::TreeAdmissionState::Live
+    );
 }
 
 /// Counts every binder entry. An off-menu spawn must not reach either.
@@ -329,7 +332,10 @@ impl ChildController for MenuProbeBinder {
 /// `review`.
 fn closure_only_nested(tree: &mut ProductAgentTree) {
     let name = |raw: &str| TemplateName::parse(raw).unwrap();
-    let mut nested = RosterBinding::leaf(crate::epoch::RosterInput::TEST_ACCOUNT, "selected-tuple");
+    let mut nested = RosterBinding::leaf(
+        crate::orchestration::epoch::RosterInput::TEST_ACCOUNT,
+        "selected-tuple",
+    );
     nested.template = "nested".into();
     let epoch = tree.current_epoch_mut_for_test();
     epoch.roster.insert(name("nested"), nested);
@@ -503,7 +509,7 @@ async fn binder_accepts_only_exact_previously_published_locator() {
                     &start.spawned.agent_id,
                     session,
                     &[],
-                    &crate::tree::TreeFeedReads::default(),
+                    &crate::orchestration::tree::TreeFeedReads::default(),
                 )
                 .unwrap();
                 self.driver.save(&mut tree).unwrap();
@@ -568,7 +574,7 @@ async fn unresolved_spawn_is_durable_unsealed_and_never_rebound_on_replay() {
     let binder = Arc::new(StubBinder {
         binds: AtomicUsize::new(0),
         result: Err(SpawnBindError::RecoveryRequired {
-            stage: crate::hub::ChildStartupStage::Starting,
+            stage: crate::orchestration::hub::ChildStartupStage::Starting,
             message: "acknowledgement delayed; owner retained".into(),
         }),
     });
@@ -639,7 +645,7 @@ async fn spawn_replay_restores_running_after_bound_recovery() {
             "c1",
             &rebuilt.tree_id.clone(),
             &[],
-            &crate::tree::TreeFeedReads::default(),
+            &crate::orchestration::tree::TreeFeedReads::default(),
         )
         .unwrap();
     assert_eq!(rebuilt.attempt("c1").unwrap(), &expected);
@@ -648,7 +654,7 @@ async fn spawn_replay_restores_running_after_bound_recovery() {
     rebuilt.fold_due("c1").unwrap();
     assert_eq!(
         rebuilt.attempt("c1").unwrap().status,
-        crate::protocol::AttemptStatus::RecoveryRequired
+        crate::orchestration::protocol::AttemptStatus::RecoveryRequired
     );
 }
 
@@ -736,7 +742,10 @@ async fn spawn_binder_refusal_fails_the_node_without_a_recovery_fence() {
         let child = tree.node("c1").unwrap();
         assert!(child.session_locator.is_none());
         assert_eq!(child.status, NodeStatus::Failed);
-        assert_eq!(tree.state, crate::protocol::TreeAdmissionState::Live);
+        assert_eq!(
+            tree.state,
+            crate::orchestration::protocol::TreeAdmissionState::Live
+        );
     }
     let loaded = reload(&store, "tree1");
     assert_eq!(loaded.node("c1").unwrap().status, NodeStatus::Failed);

@@ -76,7 +76,7 @@ impl TopologyTool {
             Err(mut error) => {
                 error.message = format!(
                     "{} Recovery was refused: {}",
-                    crate::tree::text::PARENT_RECOVERY_WARNING,
+                    crate::orchestration::tree::text::PARENT_RECOVERY_WARNING,
                     error.message
                 );
                 Self::topology_failure(&error).map(FollowupRecovery::Refused)
@@ -98,7 +98,7 @@ impl TopologyTool {
         })?;
         refusal["message"] = Value::String(format!(
             "{} Recovery settled before this followup was refused; a recovered lost turn remains interrupted/held. {}",
-            crate::tree::text::PARENT_RECOVERY_WARNING,
+            crate::orchestration::tree::text::PARENT_RECOVERY_WARNING,
             refusal["message"].as_str().unwrap_or_default(),
         ));
         ToolOutcome::failure_text(refusal.to_string())

@@ -1,4 +1,4 @@
-use crate::runtime::test_kit::BlockOn as _;
+use crate::hosted::runtime::test_kit::BlockOn as _;
 use std::sync::Arc;
 
 use super::ProductStateRoots;
@@ -36,8 +36,8 @@ fn local_stop_stays_pending_behind_the_live_reconciliation_barrier() {
 
 #[tokio::test]
 async fn unavailable_child_placement_keeps_stop_pending_without_falling_back() {
-    use crate::agent_tree::{InterruptCause, NodePlacement, ProductAgentTree};
-    use crate::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+    use crate::hosted::agent_tree::{InterruptCause, NodePlacement, ProductAgentTree};
+    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
     use plakous::runner::{ConfiguredRunner, RunnerRegistry, WorkspaceCatalog};
 
     let home = tempfile::tempdir().unwrap();
@@ -110,8 +110,8 @@ async fn unavailable_child_placement_keeps_stop_pending_without_falling_back() {
 
 #[tokio::test]
 async fn child_process_stop_collects_every_failure_instead_of_stopping_at_the_first() {
-    use crate::agent_tree::{InterruptCause, ProductAgentTree};
-    use crate::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+    use crate::hosted::agent_tree::{InterruptCause, ProductAgentTree};
+    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
     let home = tempfile::tempdir().unwrap();
     let mut roots = ProductStateRoots::with_doubles(home.path().into(), home.path().join("state"));
     roots.daemon_client = Some(bound_daemon(home.path()).await);
@@ -187,8 +187,8 @@ async fn bound_daemon(workspace: &std::path::Path) -> plakous::runner::RunnerCli
 
 #[tokio::test]
 async fn a_process_stop_skips_only_the_child_line_owned_by_recovery() {
-    use crate::agent_tree::{InterruptCause, ProductAgentTree};
-    use crate::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+    use crate::hosted::agent_tree::{InterruptCause, ProductAgentTree};
+    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
     let home = tempfile::tempdir().unwrap();
     let mut roots = ProductStateRoots::with_doubles(home.path().into(), home.path().join("state"));
     roots.daemon_client = Some(bound_daemon(home.path()).await);
@@ -215,7 +215,7 @@ async fn a_process_stop_skips_only_the_child_line_owned_by_recovery() {
         .unwrap();
     let published = roots.tree_store().unwrap().save_in_custody(&tree).unwrap();
     tree.acknowledge_revision(published);
-    let runtime = crate::topology_runtime::insert_root_with(
+    let runtime = crate::hosted::topology_runtime::insert_root_with(
         tree_id.clone(),
         tree,
         roots.tree_store().unwrap(),
@@ -253,7 +253,7 @@ async fn a_process_stop_skips_only_the_child_line_owned_by_recovery() {
         "{failure}"
     );
     release.send(()).unwrap();
-    crate::topology_runtime::force_release(&tree_id).await;
+    crate::hosted::topology_runtime::force_release(&tree_id).await;
     roots.daemon_client.as_ref().unwrap().disconnect();
 }
 
@@ -268,43 +268,47 @@ pub(crate) fn seed_runtime_sessions(
 
 #[derive(Default)]
 struct PausedTreeStore {
-    inner: crate::agent_tree::MemoryTreeStore,
+    inner: crate::hosted::agent_tree::MemoryTreeStore,
     full: std::sync::atomic::AtomicBool,
     waiting: std::sync::atomic::AtomicBool,
     recovered: std::sync::atomic::AtomicUsize,
 }
 
-impl crate::agent_tree::TreeStore for PausedTreeStore {
-    fn exists(&self, id: &str) -> Result<bool, crate::agent_tree::TreeStoreError> {
+impl crate::hosted::agent_tree::TreeStore for PausedTreeStore {
+    fn exists(&self, id: &str) -> Result<bool, crate::hosted::agent_tree::TreeStoreError> {
         self.inner.exists(id)
     }
-    fn ids(&self) -> Result<Vec<String>, crate::agent_tree::TreeStoreError> {
+    fn ids(&self) -> Result<Vec<String>, crate::hosted::agent_tree::TreeStoreError> {
         self.inner.ids()
     }
     fn load(
         &self,
         id: &str,
-    ) -> Result<Option<crate::agent_tree::PersistedTree>, crate::agent_tree::TreeStoreError> {
+    ) -> Result<
+        Option<crate::hosted::agent_tree::PersistedTree>,
+        crate::hosted::agent_tree::TreeStoreError,
+    > {
         self.inner.load(id)
     }
     fn save(
         &self,
-        tree: &crate::agent_tree::ProductAgentTree,
-        claim: &crate::agent_tree::CustodyClaim,
-    ) -> Result<crate::agent_tree::Revision, crate::agent_tree::TreeStoreError> {
+        tree: &crate::hosted::agent_tree::ProductAgentTree,
+        claim: &crate::hosted::agent_tree::CustodyClaim,
+    ) -> Result<crate::hosted::agent_tree::Revision, crate::hosted::agent_tree::TreeStoreError>
+    {
         if self.full.load(std::sync::atomic::Ordering::Acquire) {
             self.waiting
                 .store(true, std::sync::atomic::Ordering::Release);
-            return Err(crate::agent_tree::TreeStoreError::storage_full());
+            return Err(crate::hosted::agent_tree::TreeStoreError::storage_full());
         }
         self.inner.save(tree, claim)
     }
     fn storage_unavailable(&self) -> bool {
         self.waiting.load(std::sync::atomic::Ordering::Acquire)
     }
-    fn recover_storage(&self) -> Result<(), crate::agent_tree::TreeStoreError> {
+    fn recover_storage(&self) -> Result<(), crate::hosted::agent_tree::TreeStoreError> {
         if self.full.load(std::sync::atomic::Ordering::Acquire) {
-            return Err(crate::agent_tree::TreeStoreError::storage_full());
+            return Err(crate::hosted::agent_tree::TreeStoreError::storage_full());
         }
         self.recovered
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
@@ -313,14 +317,14 @@ impl crate::agent_tree::TreeStore for PausedTreeStore {
         Ok(())
     }
 
-    fn custody_port(&self) -> &dyn crate::agent_tree::TreeCustody {
+    fn custody_port(&self) -> &dyn crate::hosted::agent_tree::TreeCustody {
         self.inner.custody_port()
     }
 }
 
 #[tokio::test]
 async fn next_root_prompt_retries_the_paused_tree_store_without_an_incidental_tree_mutation() {
-    use crate::agent_tree::TreeStore as _;
+    use crate::hosted::agent_tree::TreeStore as _;
     use std::sync::atomic::Ordering;
     let home = tempfile::tempdir().unwrap();
     let roots =
@@ -344,14 +348,14 @@ async fn next_root_prompt_retries_the_paused_tree_store_without_an_incidental_tr
     else {
         panic!("created root")
     };
-    let tree = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test_with(
-        Arc::new(crate::occupancy_vcs::fake::FakeVcs::new()),
+    let tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test_with(
+        Arc::new(crate::hosted::occupancy_vcs::fake::FakeVcs::new()),
         "paused-tree",
         "root",
         "owner",
         home.path().to_path_buf(),
         "tuple",
-        crate::agent_tree_protocol::WriterMode::SingleLease,
+        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
     )
     .unwrap();
     store.full.store(true, Ordering::Release);
@@ -381,17 +385,17 @@ async fn next_root_prompt_retries_the_paused_tree_store_without_an_incidental_tr
 
 struct LowStorage;
 
-impl crate::runtime::fault_store::StoreFaults for LowStorage {
-    fn storage_admission(&self) -> Option<crate::session_store::StorageAdmission> {
-        Some(crate::session_store::StorageAdmission::Refused(
+impl crate::hosted::runtime::fault_store::StoreFaults for LowStorage {
+    fn storage_admission(&self) -> Option<crate::hosted::session_store::StorageAdmission> {
+        Some(crate::hosted::session_store::StorageAdmission::Refused(
             "product volume: 0 MiB free".into(),
         ))
     }
 
     fn before(
         &self,
-        _: crate::runtime::fault_store::StoreCall,
-        _: Option<&crate::sessions::SessionRecord>,
+        _: crate::hosted::runtime::fault_store::StoreCall,
+        _: Option<&crate::hosted::sessions::SessionRecord>,
     ) -> Result<(), String> {
         Err("capacity refusal must precede store access".into())
     }
@@ -399,23 +403,24 @@ impl crate::runtime::fault_store::StoreFaults for LowStorage {
 
 #[test]
 fn low_storage_refuses_spawn_before_template_or_store_access() {
-    let mut parent = crate::agent::tests::openrouter_test_parent();
-    parent.state_roots.session_records = Arc::new(crate::runtime::fault_store::FaultStore::new(
-        parent.state_roots.session_records(),
-        LowStorage,
-    ));
-    let binder = crate::agent::children::ProductChildSessionBinder {
-        parent: crate::agent::SpawnParent::Api(parent),
+    let mut parent = crate::hosted::agent::tests::openrouter_test_parent();
+    parent.state_roots.session_records =
+        Arc::new(crate::hosted::runtime::fault_store::FaultStore::new(
+            parent.state_roots.session_records(),
+            LowStorage,
+        ));
+    let binder = crate::hosted::agent::children::ProductChildSessionBinder {
+        parent: crate::hosted::agent::SpawnParent::Api(parent),
     };
     let refusal = binder
         .admit_spawn(
             "root",
-            &crate::agent_tree_protocol::SpawnAgentRequest::test_review(),
+            &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
         )
         .unwrap_err();
     assert_eq!(
         refusal.code,
-        crate::agent_tree_protocol::TopologyErrorCode::StorageLow
+        crate::hosted::agent_tree_protocol::TopologyErrorCode::StorageLow
     );
     assert!(refusal.message.contains("do not delete files or retry"));
     assert!(!refusal.message.contains("0 MiB"));
@@ -429,17 +434,17 @@ impl super::RosterSource for UnreadableRoster {
         _: &str,
         _: &str,
         _: Option<&str>,
-        _: Option<&crate::sessions::RootProfile>,
-    ) -> crate::CliResult<crate::orchestration::RosterInput> {
-        Err(crate::CliFailure::new("named config error"))
+        _: Option<&crate::hosted::sessions::RootProfile>,
+    ) -> crate::hosted::CliResult<crate::hosted::orchestration::RosterInput> {
+        Err(crate::hosted::CliFailure::new("named config error"))
     }
 
     fn account_name(&self, _: plakous::subscriptions::NativeProvider) -> &'static str {
         "codex"
     }
 
-    fn topology_admitted(&self) -> crate::CliResult<bool> {
-        Err(crate::CliFailure::new("named config error"))
+    fn topology_admitted(&self) -> crate::hosted::CliResult<bool> {
+        Err(crate::hosted::CliFailure::new("named config error"))
     }
 }
 
@@ -450,21 +455,21 @@ fn unreadable_roster_refuses_fresh_genesis_without_publishing_a_tree() {
         ProductStateRoots::with_doubles(home.path().to_path_buf(), home.path().join("state"));
     roots.roster_source = Arc::new(UnreadableRoster);
     let tree_id = uuid::Uuid::new_v4().to_string();
-    let parent = crate::agent::SpawnParent::Api(crate::agent::ApiTopologyParent {
+    let parent = crate::hosted::agent::SpawnParent::Api(crate::hosted::agent::ApiTopologyParent {
         root_profile: None,
         prompt_host_facts: plakous_host_protocol::PromptHostFacts::default(),
         created_output_bound: None,
         workspace_root: home.path().to_path_buf(),
         cwd: home.path().to_path_buf(),
         plan_state_authority: tree_id.clone(),
-        composition: crate::binding::CompositionSelection::Direct,
+        composition: crate::hosted::binding::CompositionSelection::Direct,
         topology_tree_id: None,
         topology_caller_id: None,
         state_roots: roots.clone(),
         model: "offline-model".into(),
         effort: None,
-        target: crate::binding::ApiTarget::OpenRouter {
-            wire: crate::binding::ResolvedProtocol::Chat,
+        target: crate::hosted::binding::ApiTarget::OpenRouter {
+            wire: crate::hosted::binding::ResolvedProtocol::Chat,
             account: "openrouter".parse().unwrap(),
         },
         scheduled_compaction: true,
@@ -472,13 +477,13 @@ fn unreadable_roster_refuses_fresh_genesis_without_publishing_a_tree() {
         topology_enabled: true,
         continue_after_loss: false,
         product_home: Some(home.path().to_path_buf()),
-        tool_selection: crate::tool_plan::NodeToolSelection::default(),
+        tool_selection: crate::hosted::tool_plan::NodeToolSelection::default(),
     });
     let mut attached = None;
-    let result = crate::agent::build::topology_extensions_if_enabled(
+    let result = crate::hosted::agent::build::topology_extensions_if_enabled(
         &parent,
         "offline-model",
-        crate::topology_runtime::TopologyHubAttach::AttachRoot,
+        crate::hosted::topology_runtime::TopologyHubAttach::AttachRoot,
         false,
         &mut attached,
     );
@@ -492,11 +497,12 @@ fn unreadable_roster_refuses_fresh_genesis_without_publishing_a_tree() {
 }
 
 fn stored_tree_facts(
-    store: &dyn crate::agent_tree::TreeStore,
+    store: &dyn crate::hosted::agent_tree::TreeStore,
     tree_id: &str,
-) -> (u64, u64, crate::agent_tree::TreeAdmissionState) {
+) -> (u64, u64, crate::hosted::agent_tree::TreeAdmissionState) {
     // The reopen law is deterministic, so equal facts mean equal stored rows.
-    let tree = crate::agent_tree::ProductAgentTree::reopen(store.load(tree_id).unwrap().unwrap());
+    let tree =
+        crate::hosted::agent_tree::ProductAgentTree::reopen(store.load(tree_id).unwrap().unwrap());
     (tree.revision, tree.host_generation, tree.state)
 }
 
@@ -511,27 +517,27 @@ fn inspecting_a_persisted_tree_compiles_its_tools_without_attaching_or_saving() 
     let tree_id = uuid::Uuid::new_v4().to_string();
     let store = roots.tree_store().unwrap();
     let _published = store
-        .save_in_custody(&crate::topology_runtime::test_support::bootstrap(
+        .save_in_custody(&crate::hosted::topology_runtime::test_support::bootstrap(
             &tree_id,
             home.path().to_path_buf(),
         ))
         .unwrap();
     let before = stored_tree_facts(store.as_ref(), &tree_id);
-    let parent = crate::agent::SpawnParent::Api(crate::agent::ApiTopologyParent {
+    let parent = crate::hosted::agent::SpawnParent::Api(crate::hosted::agent::ApiTopologyParent {
         root_profile: None,
         prompt_host_facts: plakous_host_protocol::PromptHostFacts::default(),
         created_output_bound: None,
         workspace_root: home.path().to_path_buf(),
         cwd: home.path().to_path_buf(),
         plan_state_authority: tree_id.clone(),
-        composition: crate::binding::CompositionSelection::Direct,
+        composition: crate::hosted::binding::CompositionSelection::Direct,
         topology_tree_id: None,
         topology_caller_id: None,
         state_roots: roots.clone(),
         model: "offline-model".into(),
         effort: None,
-        target: crate::binding::ApiTarget::OpenRouter {
-            wire: crate::binding::ResolvedProtocol::Chat,
+        target: crate::hosted::binding::ApiTarget::OpenRouter {
+            wire: crate::hosted::binding::ResolvedProtocol::Chat,
             account: "openrouter".parse().unwrap(),
         },
         scheduled_compaction: true,
@@ -539,14 +545,14 @@ fn inspecting_a_persisted_tree_compiles_its_tools_without_attaching_or_saving() 
         topology_enabled: true,
         continue_after_loss: false,
         product_home: Some(home.path().to_path_buf()),
-        tool_selection: crate::tool_plan::NodeToolSelection::default(),
+        tool_selection: crate::hosted::tool_plan::NodeToolSelection::default(),
     });
     for _ in 0..2 {
         let mut owner = None;
-        let extensions = crate::agent::build::topology_extensions_if_enabled(
+        let extensions = crate::hosted::agent::build::topology_extensions_if_enabled(
             &parent,
             "offline-model",
-            crate::topology_runtime::TopologyHubAttach::Inspect,
+            crate::hosted::topology_runtime::TopologyHubAttach::Inspect,
             true,
             &mut owner,
         )
@@ -554,21 +560,21 @@ fn inspecting_a_persisted_tree_compiles_its_tools_without_attaching_or_saving() 
         .unwrap();
         assert!(!extensions.is_empty(), "the tree's tools compile");
         assert_eq!(owner, None, "no root lease is claimed");
-        assert!(crate::topology_runtime::lookup(&tree_id).is_none());
+        assert!(crate::hosted::topology_runtime::lookup(&tree_id).is_none());
         assert_eq!(stored_tree_facts(store.as_ref(), &tree_id), before);
     }
     // A tree this process holds is copied too: the live runtime is neither
     // replaced nor moved.
-    let live = crate::runtime::test_kit::install_idle_topology_hub(&tree_id, home.path());
+    let live = crate::hosted::runtime::test_kit::install_idle_topology_hub(&tree_id, home.path());
     let live_facts = || {
         live.read(|tree| (tree.revision, tree.host_generation, tree.state))
             .unwrap()
     };
     let before = live_facts();
-    let extensions = crate::agent::build::topology_extensions_if_enabled(
+    let extensions = crate::hosted::agent::build::topology_extensions_if_enabled(
         &parent,
         "offline-model",
-        crate::topology_runtime::TopologyHubAttach::Inspect,
+        crate::hosted::topology_runtime::TopologyHubAttach::Inspect,
         true,
         &mut None,
     )
@@ -577,7 +583,7 @@ fn inspecting_a_persisted_tree_compiles_its_tools_without_attaching_or_saving() 
     assert!(!extensions.is_empty());
     assert_eq!(live_facts(), before);
     assert!(Arc::ptr_eq(
-        &crate::topology_runtime::lookup(&tree_id).unwrap(),
+        &crate::hosted::topology_runtime::lookup(&tree_id).unwrap(),
         &live
     ));
 }
@@ -647,7 +653,10 @@ fn the_tree_store_is_opened_once_and_shared() {
 #[tokio::test]
 async fn a_hub_hit_asks_the_roots_for_no_store() {
     let home = tempfile::tempdir().unwrap();
-    crate::topology_runtime::test_support::hub_hit_opens_no_store(home.path().to_path_buf()).await;
+    crate::hosted::topology_runtime::test_support::hub_hit_opens_no_store(
+        home.path().to_path_buf(),
+    )
+    .await;
 }
 
 /// The tree a root attaches runs its children's work in its own task set,
@@ -656,7 +665,7 @@ async fn a_hub_hit_asks_the_roots_for_no_store() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_root_attach_keeps_the_trees_tasks_apart_from_the_session() {
     let home = tempfile::tempdir().unwrap();
-    let session = crate::TaskSet::new();
+    let session = crate::hosted::TaskSet::new();
     let roots =
         ProductStateRoots::with_doubles(home.path().to_path_buf(), home.path().join("state"))
             .with_session_tasks(session.clone());
@@ -664,26 +673,26 @@ async fn a_root_attach_keeps_the_trees_tasks_apart_from_the_session() {
     let _published = roots
         .tree_store()
         .unwrap()
-        .save_in_custody(&crate::topology_runtime::test_support::bootstrap(
+        .save_in_custody(&crate::hosted::topology_runtime::test_support::bootstrap(
             &tree_id,
             home.path().to_path_buf(),
         ))
         .unwrap();
-    let parent = crate::agent::SpawnParent::Api(crate::agent::ApiTopologyParent {
+    let parent = crate::hosted::agent::SpawnParent::Api(crate::hosted::agent::ApiTopologyParent {
         root_profile: None,
         prompt_host_facts: plakous_host_protocol::PromptHostFacts::default(),
         created_output_bound: None,
         workspace_root: home.path().to_path_buf(),
         cwd: home.path().to_path_buf(),
         plan_state_authority: tree_id.clone(),
-        composition: crate::binding::CompositionSelection::Direct,
+        composition: crate::hosted::binding::CompositionSelection::Direct,
         topology_tree_id: None,
         topology_caller_id: None,
         state_roots: roots,
         model: "offline-model".into(),
         effort: None,
-        target: crate::binding::ApiTarget::OpenRouter {
-            wire: crate::binding::ResolvedProtocol::Chat,
+        target: crate::hosted::binding::ApiTarget::OpenRouter {
+            wire: crate::hosted::binding::ResolvedProtocol::Chat,
             account: "openrouter".parse().unwrap(),
         },
         scheduled_compaction: true,
@@ -691,20 +700,20 @@ async fn a_root_attach_keeps_the_trees_tasks_apart_from_the_session() {
         topology_enabled: true,
         continue_after_loss: false,
         product_home: Some(home.path().to_path_buf()),
-        tool_selection: crate::tool_plan::NodeToolSelection::default(),
+        tool_selection: crate::hosted::tool_plan::NodeToolSelection::default(),
     });
     let mut owner = None;
-    crate::agent::build::topology_extensions_if_enabled(
+    crate::hosted::agent::build::topology_extensions_if_enabled(
         &parent,
         "offline-model",
-        crate::topology_runtime::TopologyHubAttach::AttachRoot,
+        crate::hosted::topology_runtime::TopologyHubAttach::AttachRoot,
         true,
         &mut owner,
     )
     .await
     .unwrap();
     assert_eq!(owner.as_deref(), Some(tree_id.as_str()));
-    let tree = crate::topology_runtime::lookup(&tree_id).unwrap();
+    let tree = crate::hosted::topology_runtime::lookup(&tree_id).unwrap();
     let child = tree.driver().tasks().spawn(std::future::pending::<()>());
     assert_eq!(session.len(), 0, "the tree's work is not the session's");
 
@@ -715,7 +724,7 @@ async fn a_root_attach_keeps_the_trees_tasks_apart_from_the_session() {
         "the session's close leaves the tree's work"
     );
 
-    crate::topology_runtime::release_root_lease(&tree_id)
+    crate::hosted::topology_runtime::release_root_lease(&tree_id)
         .await
         .unwrap();
     let tree_tasks = tree.driver().tasks();

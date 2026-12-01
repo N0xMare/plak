@@ -1,10 +1,10 @@
 use super::{DispatchPhase, Disposition, IntentClass, take_next};
-use crate::interrupt::{InterruptWatch, InterruptWatchState};
-use crate::runtime::test_kit::TestExtension;
-use crate::surface_protocol::user_action_channel;
+use crate::hosted::interrupt::{InterruptWatch, InterruptWatchState};
+use crate::hosted::runtime::test_kit::TestExtension;
+use crate::hosted::surface_protocol::user_action_channel;
 use std::cell::RefCell;
 
-type UserAction = crate::surface_protocol::UserAction<TestExtension>;
+type UserAction = crate::hosted::surface_protocol::UserAction<TestExtension>;
 
 /// The test's own copy of the table. Exhaustive, so a new intent must be
 /// classified here too, and a reclassified one fails
@@ -102,7 +102,7 @@ fn every_intent() -> Vec<UserAction> {
         },
         UserAction::Quit,
         UserAction::StopSession {
-            ticket: crate::runtime::test_kit::stop_ticket(),
+            ticket: crate::hosted::runtime::test_kit::stop_ticket(),
         },
         UserAction::NewSession,
         UserAction::Compact,
@@ -156,7 +156,7 @@ fn every_intent() -> Vec<UserAction> {
             agent_id: None,
             session_id: id(),
         },
-        UserAction::Extension(crate::runtime::test_kit::ProbeIntent::InspectUsage),
+        UserAction::Extension(crate::hosted::runtime::test_kit::ProbeIntent::InspectUsage),
     ]
 }
 
@@ -278,7 +278,7 @@ fn a_stop_during_a_workflow_interrupts_it_and_stays_deferred() {
         .unwrap();
     sender
         .send(UserAction::StopSession {
-            ticket: crate::runtime::test_kit::stop_ticket(),
+            ticket: crate::hosted::runtime::test_kit::stop_ticket(),
         })
         .unwrap();
     assert!(watch.observe_now(), "the workflow is interrupted");
@@ -305,7 +305,7 @@ fn a_deferred_stop_blocks_preparation() {
     watch.begin();
     sender
         .send(UserAction::StopSession {
-            ticket: crate::runtime::test_kit::stop_ticket(),
+            ticket: crate::hosted::runtime::test_kit::stop_ticket(),
         })
         .unwrap();
     watch.defer_input();

@@ -6,8 +6,8 @@
 
 use super::{HostEvent, TurnProjection};
 #[cfg(test)]
-use crate::TaskHandle;
-use crate::node::Flow;
+use crate::hosted::TaskHandle;
+use crate::hosted::node::Flow;
 use plakous::agent::{
     Agent, AgentEvent, CommandAck, EventDelivery, EventSubscription, SubscriptionEnd, Turn,
     TurnControl, TurnEventError, TurnEvents, TurnResultHandle, TurnSubmission, TurnViewState,
@@ -159,7 +159,9 @@ async fn recover(agent: Option<&Agent>, turn: TurnId) -> Option<Source> {
                     decision: pending.decision().clone(),
                     tool_name: pending.identity().canonical_name().as_str().to_owned(),
                     prompt: pending.prompt().map(|prompt| {
-                        crate::session_log::redact_text_preview(prompt.description().as_str())
+                        crate::hosted::session_log::redact_text_preview(
+                            prompt.description().as_str(),
+                        )
                     }),
                     expires_at_ms: super::events::timestamp_ms(pending.expires_at()),
                 })
@@ -236,7 +238,7 @@ impl ChildTurnProjection {
     /// Runs this turn's drive on `tasks` with no result to take, as a test
     /// does whose turn no waiter drives.
     #[cfg(test)]
-    pub(crate) fn drive_in(mut self, tasks: &crate::TaskSet) -> Self {
+    pub(crate) fn drive_in(mut self, tasks: &crate::hosted::TaskSet) -> Self {
         let observation = Arc::clone(&self.observation);
         self.task = Some(tasks.spawn(async move {
             observation.drive(std::future::pending::<()>()).await;
@@ -263,7 +265,7 @@ enum ChildEvent {
     Closed,
 }
 
-impl crate::node::EventSource for ChildEvents {
+impl crate::hosted::node::EventSource for ChildEvents {
     type Event = ChildEvent;
 
     async fn recv(&mut self) -> ChildEvent {
@@ -301,13 +303,13 @@ struct ChildPort<T> {
 /// The drive's own wake: the result came and no event is ready.
 struct Drained;
 
-impl<T> crate::node::TurnPort for ChildPort<T> {
+impl<T> crate::hosted::node::TurnPort for ChildPort<T> {
     type Result = T;
     type Event = ChildEvent;
     type Wake = Drained;
 
-    fn pass(&mut self) -> impl Future<Output = crate::node::Pass> {
-        std::future::ready(crate::node::Pass::Wait)
+    fn pass(&mut self) -> impl Future<Output = crate::hosted::node::Pass> {
+        std::future::ready(crate::hosted::node::Pass::Wait)
     }
 
     fn awaits_result(&self) -> bool {
@@ -337,10 +339,10 @@ impl<T> crate::node::TurnPort for ChildPort<T> {
 
     fn on_wake(
         &mut self,
-        wake: crate::node::TurnWake<T, ChildEvent, Self::Wake>,
+        wake: crate::hosted::node::TurnWake<T, ChildEvent, Self::Wake>,
     ) -> impl Future<Output = Flow> {
         let flow = match wake {
-            crate::node::TurnWake::Result(result) => {
+            crate::hosted::node::TurnWake::Result(result) => {
                 self.result = Some(result);
                 if self.reduced {
                     Flow::Done
@@ -348,7 +350,7 @@ impl<T> crate::node::TurnPort for ChildPort<T> {
                     Flow::Continue
                 }
             }
-            crate::node::TurnWake::Event(event) => {
+            crate::hosted::node::TurnWake::Event(event) => {
                 if self.reduce(event) == Flow::Done {
                     // The read model closes with its reducer, as faces
                     // expect, whether or not the result came yet.
@@ -361,7 +363,8 @@ impl<T> crate::node::TurnPort for ChildPort<T> {
                     Flow::Continue
                 }
             }
-            crate::node::TurnWake::Urgent | crate::node::TurnWake::Ready(Drained) => Flow::Done,
+            crate::hosted::node::TurnWake::Urgent
+            | crate::hosted::node::TurnWake::Ready(Drained) => Flow::Done,
         };
         std::future::ready(flow)
     }
@@ -424,8 +427,8 @@ impl<T> ChildPort<T> {
             if self.gap {
                 ops.insert(
                     0,
-                    HostEvent::Row(crate::sessions::TranscriptRow::info(
-                        crate::sessions::NoticeScope::Tree,
+                    HostEvent::Row(crate::hosted::sessions::TranscriptRow::info(
+                        crate::hosted::sessions::NoticeScope::Tree,
                         super::child_live::GAP,
                     )),
                 );
@@ -551,7 +554,7 @@ pub(super) struct Snapshot {
 
 /// The only downcast of the hub's opaque host-owned observation capability.
 pub(crate) fn of(
-    child: &dyn crate::topology_runtime::LiveChildHandle,
+    child: &dyn crate::hosted::topology_runtime::LiveChildHandle,
 ) -> Option<Arc<ChildObservation>> {
     let observation: Arc<ChildObservation> = child.host_observation()?.downcast().ok()?;
     (observation.turn == child.turn_id()).then_some(observation)
@@ -559,13 +562,13 @@ pub(crate) fn of(
 
 pub(crate) fn tree_needs_operator(tree_id: &str) -> bool {
     struct Attention {
-        runtime: std::sync::Weak<crate::topology_runtime::ProductTopologyRuntime>,
+        runtime: std::sync::Weak<crate::hosted::topology_runtime::ProductTopologyRuntime>,
         value: bool,
         observations: Vec<std::sync::Weak<ChildObservation>>,
     }
     static LAST: std::sync::LazyLock<Mutex<std::collections::BTreeMap<String, Attention>>> =
         std::sync::LazyLock::new(Mutex::default);
-    let Some(runtime) = crate::topology_runtime::lookup(tree_id) else {
+    let Some(runtime) = crate::hosted::topology_runtime::lookup(tree_id) else {
         return false;
     };
     let placement_attention = runtime.try_read(|tree| {
@@ -573,10 +576,10 @@ pub(crate) fn tree_needs_operator(tree_id: &str) -> bool {
             node.agent_id != tree.root_agent_id
                 && matches!(
                     node.status,
-                    crate::agent_tree_protocol::NodeStatus::Running
-                        | crate::agent_tree_protocol::NodeStatus::Pending
-                        | crate::agent_tree_protocol::NodeStatus::Sealing
-                        | crate::agent_tree_protocol::NodeStatus::RecoveryRequired
+                    crate::hosted::agent_tree_protocol::NodeStatus::Running
+                        | crate::hosted::agent_tree_protocol::NodeStatus::Pending
+                        | crate::hosted::agent_tree_protocol::NodeStatus::Sealing
+                        | crate::hosted::agent_tree_protocol::NodeStatus::RecoveryRequired
                 )
                 && !tree.placement_ready(&node.agent_id)
         })
@@ -789,7 +792,7 @@ impl ChildObservation {
             agent,
             turn: self.turn,
         };
-        let mut drive = crate::node::TurnDrive {
+        let mut drive = crate::hosted::node::TurnDrive {
             port: ChildPort {
                 observed: Arc::clone(&self),
                 turn: self.turn,

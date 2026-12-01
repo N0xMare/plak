@@ -1,10 +1,10 @@
 use super::limits;
 use super::{HostRequestContext, ReadRefusal, accounts, unavailable, validation};
 use crate::home::paths::PlakPaths;
+use crate::hosted::host_service::wire::HostPrincipal;
 use plakd_wire_types::console::{
     HostRequest, HostResponse, ReadScope, UnavailableCode, UsageWindow, ValidationCode,
 };
-use plakous_hosted::host_service::wire::HostPrincipal;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::sync::Arc;

@@ -10,7 +10,7 @@ use super::super::super::offline_support::{
 use super::super::{invariants, summary, trace};
 use super::{FOLLOWUP, Lifecycle, Value};
 use plakd::store::session_records::SessionRecordStore as _;
-use plakous_hosted::sessions::projector::RootInterruptCause;
+use plakd::store::sessions::projector::RootInterruptCause;
 use serde_json::json;
 
 /// The handed-off turn's streamed prefix.

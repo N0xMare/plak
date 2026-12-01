@@ -2,7 +2,7 @@
 //! (spec 03 section 14.1). Process-local; nothing here is stored.
 
 use super::{ProductAgentTree, TreeDriver};
-use crate::tree::LossNoticeKey;
+use crate::orchestration::tree::LossNoticeKey;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Which children this process named to their parent, and the notices it

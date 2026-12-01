@@ -16,13 +16,13 @@ use plakous_offline_crash_harness::protocol::CrashBoundary;
 use plakous_offline_crash_harness::script::{SCRIPT_VERSION, ScriptPlan};
 use plakous_offline_crash_harness::{BoundaryController, scripted_runtime_binding_with_cursor};
 
-use crate::runtime::test_kit::BlockOn as _;
-use crate::runtime::test_kit::TestExtension;
-use crate::runtime::test_support::{fresh_injected_attached_host, send_attached_action};
-use crate::runtime::{ScriptedRuntimeFactory, spawn_host_worker};
+use crate::hosted::runtime::test_kit::BlockOn as _;
+use crate::hosted::runtime::test_kit::TestExtension;
+use crate::hosted::runtime::test_support::{fresh_injected_attached_host, send_attached_action};
+use crate::hosted::runtime::{ScriptedRuntimeFactory, spawn_host_worker};
 
-type HostEvent = crate::surface_protocol::HostEvent<TestExtension>;
-type UserAction = crate::surface_protocol::UserAction<TestExtension>;
+type HostEvent = crate::hosted::surface_protocol::HostEvent<TestExtension>;
+type UserAction = crate::hosted::surface_protocol::UserAction<TestExtension>;
 
 /// The first round's stream is accepted, streams two deltas, and then reports
 /// an outcome nobody can observe; every later round answers.
@@ -161,7 +161,7 @@ fn an_in_process_fence_is_abandoned_by_the_next_open_of_the_same_session() {
 fn scripted_host(
     root: &std::path::Path,
 ) -> (
-    crate::runtime::HostConfig<TestExtension>,
+    crate::hosted::runtime::HostConfig<TestExtension>,
     std::path::PathBuf,
 ) {
     scripted_host_with(root, fenced_then_answering())
@@ -171,7 +171,7 @@ pub(super) fn scripted_host_with(
     root: &std::path::Path,
     script: Arc<ScriptPlan>,
 ) -> (
-    crate::runtime::HostConfig<TestExtension>,
+    crate::hosted::runtime::HostConfig<TestExtension>,
     std::path::PathBuf,
 ) {
     let (mut config, _) = fresh_injected_attached_host(root);
@@ -212,7 +212,7 @@ fn scripted_host_retaining(
     root: &std::path::Path,
     script: Arc<ScriptPlan>,
     retain: bool,
-) -> crate::runtime::HostConfig<TestExtension> {
+) -> crate::hosted::runtime::HostConfig<TestExtension> {
     let (mut config, _) = fresh_injected_attached_host(root);
     let evidence = root.join("recover-evidence.jsonl");
     let controller =
@@ -254,7 +254,7 @@ fn scripted_host_retaining(
 }
 
 pub(super) fn wait_for(
-    events: &crate::surface_protocol::HostEventReceiver<TestExtension>,
+    events: &crate::hosted::surface_protocol::HostEventReceiver<TestExtension>,
     seen: &mut Vec<HostEvent>,
     what: &str,
     matches: impl Fn(&HostEvent) -> bool,
@@ -303,9 +303,13 @@ fn a_fence_recovers_in_place_at_once_and_the_next_prompt_runs() {
     wait_for(&events, &mut seen, "the eager recovery", |event| {
         matches!(event, HostEvent::Recovered { .. })
     });
-    let recovered =
-        crate::session_log::read_tail_for_kind(&home, &session, 8, Some("session.recovered"))
-            .unwrap();
+    let recovered = crate::hosted::session_log::read_tail_for_kind(
+        &home,
+        &session,
+        8,
+        Some("session.recovered"),
+    )
+    .unwrap();
     assert!(
         recovered.iter().any(|line| line.contains("eager")),
         "{recovered:?}"
@@ -364,7 +368,8 @@ fn a_fence_recovers_in_place_at_once_and_the_next_prompt_runs() {
         views.rows
     );
     let claims =
-        crate::session_log::read_tail_for_kind(&home, &session, 8, Some("turn.abandoned")).unwrap();
+        crate::hosted::session_log::read_tail_for_kind(&home, &session, 8, Some("turn.abandoned"))
+            .unwrap();
     assert_eq!(claims.len(), 1, "{claims:?}");
     assert!(claims[0].contains("model_request"), "{claims:?}");
 }
@@ -500,20 +505,20 @@ fn the_explicit_recover_control_recovers_once_and_then_has_nothing_to_do() {
 
 #[test]
 fn recovered_root_with_late_result_surfaces_attention_until_prompt() {
-    use crate::agent_tree_protocol::{SpawnAgentRequest, SubmitResultRequest, WriterMode};
-    use crate::host_service::{AttachmentCount, HostService, Outbound, wire::Face};
+    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, SubmitResultRequest, WriterMode};
+    use crate::hosted::host_service::{AttachmentCount, HostService, Outbound, wire::Face};
     use plakous_host_protocol::views::transcript::TranscriptRow;
 
     let dir = tempfile::tempdir().unwrap();
     let (mut config, evidence) = scripted_host(dir.path());
-    config.resume_after_loss = crate::runtime::ResumeAfterLoss::Continue;
+    config.resume_after_loss = crate::hosted::runtime::ResumeAfterLoss::Continue;
     let count = AttachmentCount::default();
-    config.idle_release = Some(crate::runtime::IdleRelease {
+    config.idle_release = Some(crate::hosted::runtime::IdleRelease {
         after: Duration::from_secs(300),
         attachments: count.clone(),
     });
-    let node = crate::host_service::wire::session_root(&config);
-    let mut tree = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+    let node = crate::hosted::host_service::wire::session_root(&config);
+    let mut tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
         &node.tree_id,
         "root",
         "owner",
@@ -523,7 +528,7 @@ fn recovered_root_with_late_result_surfaces_attention_until_prompt() {
     )
     .unwrap();
     tree.settle_for_test();
-    let runtime = crate::topology_runtime::insert_root(node.tree_id.clone(), tree, None)
+    let runtime = crate::hosted::topology_runtime::insert_root(node.tree_id.clone(), tree, None)
         .block()
         .unwrap();
     let (actions, events, worker) = spawn_host_worker(config).unwrap();
@@ -632,7 +637,7 @@ fn the_explicit_recover_control_reports_the_child_it_settled() {
     );
     // The child is stranded after the open, so only `/recover` can settle it.
     let tokio = tokio::runtime::Runtime::new().unwrap();
-    let fixture = crate::agent::RecoveryFixture::new(&tree_id);
+    let fixture = crate::hosted::agent::RecoveryFixture::new(&tree_id);
     let id = tokio.block_on(fixture.stuck_child());
     send_attached_action(&actions, UserAction::Recover);
     let expected = format!("plakd: recovered 1 child agent(s) ({id})");
@@ -644,7 +649,7 @@ fn the_explicit_recover_control_reports_the_child_it_settled() {
     );
     assert_eq!(
         fixture.status(&id),
-        crate::agent_tree_protocol::NodeStatus::Interrupted
+        crate::hosted::agent_tree_protocol::NodeStatus::Interrupted
     );
     assert_eq!(fixture.failure_kind(&id), None);
     send_attached_action(&actions, UserAction::Quit);
@@ -721,10 +726,10 @@ fn an_unadmitted_fork_is_withdrawn_at_open_and_the_source_answers() {
 
     let mut session = store.load(&id).unwrap();
     let source = session.plakous_locator.unwrap();
-    let request = crate::sessions::projector::WorkflowRequest {
+    let request = crate::hosted::sessions::projector::WorkflowRequest {
         operation_id: "plak:fork:stranded".into(),
         source_locator: source,
-        kind: crate::sessions::SessionWorkflowKind::Fork,
+        kind: crate::hosted::sessions::SessionWorkflowKind::Fork,
     };
     store
         .submit_workflow_request(&mut session, &request)
@@ -751,7 +756,7 @@ fn an_unadmitted_fork_is_withdrawn_at_open_and_the_source_answers() {
     let stored = store.load(&id).unwrap();
     assert_eq!(
         store.load_intents(&id).unwrap().workflow_requests,
-        [] as [crate::sessions::projector::WorkflowRequest; 0]
+        [] as [crate::hosted::sessions::projector::WorkflowRequest; 0]
     );
     assert_eq!(
         stored
@@ -777,9 +782,9 @@ fn an_unadmitted_fork_is_withdrawn_at_open_and_the_source_answers() {
 /// such an id that is not a fork genesis is left alone.
 #[test]
 fn a_withdrawn_fork_leaves_no_seeded_tree_or_custody_record() {
-    use crate::agent_tree::{NodeLineId, ProductAgentTree};
-    use crate::agent_tree_protocol::WriterMode;
-    use crate::runtime::TreeRows as _;
+    use crate::hosted::agent_tree::{NodeLineId, ProductAgentTree};
+    use crate::hosted::agent_tree_protocol::WriterMode;
+    use crate::hosted::runtime::TreeRows as _;
     let root = tempfile::tempdir().unwrap();
     let answers = || {
         script(&serde_json::json!([
@@ -800,10 +805,10 @@ fn a_withdrawn_fork_leaves_no_seeded_tree_or_custody_record() {
 
     let mut session = store.load(&id).unwrap();
     let source = session.plakous_locator.unwrap();
-    let request = |operation: &str| crate::sessions::projector::WorkflowRequest {
+    let request = |operation: &str| crate::hosted::sessions::projector::WorkflowRequest {
         operation_id: operation.into(),
         source_locator: source,
-        kind: crate::sessions::SessionWorkflowKind::Fork,
+        kind: crate::hosted::sessions::SessionWorkflowKind::Fork,
     };
     let (seeded, unwritten, foreign) = (
         request("plak:fork:seeded"),
@@ -815,7 +820,7 @@ fn a_withdrawn_fork_leaves_no_seeded_tree_or_custody_record() {
             .submit_workflow_request(&mut session, request)
             .unwrap();
     }
-    let rows = crate::runtime::HostRows::new(&state_roots, store.as_ref());
+    let rows = crate::hosted::runtime::HostRows::new(&state_roots, store.as_ref());
     let source_tree = ProductAgentTree::bootstrap_root_for_test(
         id.clone(),
         "root",
@@ -826,7 +831,7 @@ fn a_withdrawn_fork_leaves_no_seeded_tree_or_custody_record() {
     )
     .unwrap();
     let seeded_id = seeded.successor_product_id();
-    let mut genesis = crate::agent_tree::block_on_for_test(ProductAgentTree::fork_genesis(
+    let mut genesis = crate::hosted::agent_tree::block_on_for_test(ProductAgentTree::fork_genesis(
         &source_tree,
         &seeded_id,
         session.workspace_root.clone(),
@@ -839,7 +844,7 @@ fn a_withdrawn_fork_leaves_no_seeded_tree_or_custody_record() {
     let trees = state_roots.tree_store().unwrap();
     let unwritten_id = unwritten.successor_product_id();
     std::mem::forget(
-        crate::agent_tree::acquire_custody(trees.custody_port(), &unwritten_id).unwrap(),
+        crate::hosted::agent_tree::acquire_custody(trees.custody_port(), &unwritten_id).unwrap(),
     );
     // A tree under a withdrawn fork's id that is not a fork genesis.
     let foreign_id = foreign.successor_product_id();
@@ -874,7 +879,7 @@ fn a_withdrawn_fork_leaves_no_seeded_tree_or_custody_record() {
 
     assert_eq!(
         store.load_intents(&id).unwrap().workflow_requests,
-        [] as [crate::sessions::projector::WorkflowRequest; 0]
+        [] as [crate::hosted::sessions::projector::WorkflowRequest; 0]
     );
     assert!(
         rows.tree(&seeded_id).unwrap().is_none(),
@@ -897,9 +902,9 @@ fn a_withdrawn_fork_leaves_no_seeded_tree_or_custody_record() {
 /// opens on them.
 #[test]
 fn reopening_a_source_after_its_fork_published_keeps_the_forks_tree() {
-    use crate::agent_tree::ProductAgentTree;
-    use crate::agent_tree_protocol::WriterMode;
-    use crate::runtime::TreeRows as _;
+    use crate::hosted::agent_tree::ProductAgentTree;
+    use crate::hosted::agent_tree_protocol::WriterMode;
+    use crate::hosted::runtime::TreeRows as _;
     let root = tempfile::tempdir().unwrap();
     let answers = || {
         script(&serde_json::json!([
@@ -912,7 +917,7 @@ fn reopening_a_source_after_its_fork_published_keeps_the_forks_tree() {
     let store = Arc::clone(&config.store);
     let state_roots = config.state_roots.clone();
     let id = config.session.id.clone();
-    let rows = crate::runtime::HostRows::new(&state_roots, store.as_ref());
+    let rows = crate::hosted::runtime::HostRows::new(&state_roots, store.as_ref());
     let mut source_tree = ProductAgentTree::bootstrap_root_for_test(
         id.clone(),
         "root",
@@ -942,7 +947,10 @@ fn reopening_a_source_after_its_fork_published_keeps_the_forks_tree() {
     worker.join().unwrap().unwrap();
 
     let request = store.load_intents(&id).unwrap().workflow_requests[0].clone();
-    assert_eq!(request.kind, crate::sessions::SessionWorkflowKind::Fork);
+    assert_eq!(
+        request.kind,
+        crate::hosted::sessions::SessionWorkflowKind::Fork
+    );
     let fork_id = request.successor_product_id();
     store.load(&fork_id).expect("the fork published its record");
     let trees = state_roots.tree_store().unwrap();
@@ -1006,7 +1014,7 @@ pub(super) fn running_job_script() -> Arc<ScriptPlan> {
     )
 }
 
-fn keep_notices(record: &crate::sessions::SessionRecord) -> usize {
+fn keep_notices(record: &crate::hosted::sessions::SessionRecord) -> usize {
     record
         .transcript
         .rows()
@@ -1026,9 +1034,9 @@ fn escalated_quit_keeps_a_running_job_only_when_the_runtime_retains_it() {
     let root = tempfile::tempdir().unwrap();
     let config = scripted_host_retaining(root.path(), running_job_script(), true);
     let tree_id = super::topology_state::durable_tree_id(&config.topology_rows(), &config.session);
-    let topology = crate::topology_runtime::insert_root(
+    let topology = crate::hosted::topology_runtime::insert_root(
         tree_id.clone(),
-        crate::topology_runtime::test_support::bootstrap(&tree_id, config.cwd.clone()),
+        crate::hosted::topology_runtime::test_support::bootstrap(&tree_id, config.cwd.clone()),
         None,
     )
     .block()
@@ -1071,7 +1079,7 @@ fn escalated_quit_keeps_a_running_job_only_when_the_runtime_retains_it() {
             )
             .ok();
     }
-    crate::topology_runtime::force_release(&tree_id).block();
+    crate::hosted::topology_runtime::force_release(&tree_id).block();
 
     let idle = tempfile::tempdir().unwrap();
     let config = scripted_host_retaining(

@@ -1,18 +1,18 @@
 #![allow(clippy::unwrap_used, reason = "test assertions")]
-use crate::runtime::test_kit::BlockOn as _;
+use crate::hosted::runtime::test_kit::BlockOn as _;
 
 use super::*;
-use crate::agent_tree::{MailDurableState, ProductAgentTree};
-use crate::agent_tree_protocol::{SpawnAgentRequest, SubmitResultRequest, WriterMode};
-use crate::runtime::ledger::RootLedger;
-use crate::runtime::test_kit::MemoryRows;
-use crate::runtime::topology_state::TreeRows as _;
-use crate::session_store::{MemoryStore, SessionRecordStore as _};
-use crate::sessions::QueueItem;
+use crate::hosted::agent_tree::{MailDurableState, ProductAgentTree};
+use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, SubmitResultRequest, WriterMode};
+use crate::hosted::runtime::ledger::RootLedger;
+use crate::hosted::runtime::test_kit::MemoryRows;
+use crate::hosted::runtime::topology_state::TreeRows as _;
+use crate::hosted::session_store::{MemoryStore, SessionRecordStore as _};
+use crate::hosted::sessions::QueueItem;
 
 fn prepare(
     rows: &(dyn TopologyRows + Sync),
-    store: &dyn crate::session_store::SessionRecordStore,
+    store: &dyn crate::hosted::session_store::SessionRecordStore,
     session: &SessionRecord,
     item: &QueueItem,
     command: &str,
@@ -26,7 +26,7 @@ fn prepare(
         command,
         Some(batch),
         &format!("plak.queue.{}.{}", item.id, item.revision),
-        crate::driver::ledger::CommandKind::RootStart,
+        crate::hosted::driver::ledger::CommandKind::RootStart,
     )
     .block()
     .map_err(Into::into)
@@ -40,7 +40,7 @@ fn root_wake_prechange_bytes() {
     rows.records().save(&mut session).unwrap();
     let mut tree = completed_tree(&session);
     rows.save_tree(&mut tree).unwrap();
-    let mut item = QueueItem::new(crate::runtime::host_loop::wake::WAKE_PROMPT);
+    let mut item = QueueItem::new(crate::hosted::runtime::host_loop::wake::WAKE_PROMPT);
     item.id = "00000000-0000-4000-8000-000000000001".into();
     item.submitted_at_ms = 42;
     let (command, batch) = select(&rows, &session, &item.text, LossNotice::Always).unwrap();
@@ -110,9 +110,9 @@ fn root_batched_command_bytes() {
             batch,
             id,
             if wake {
-                crate::driver::ledger::CommandKind::HostWake
+                crate::hosted::driver::ledger::CommandKind::HostWake
             } else {
-                crate::driver::ledger::CommandKind::RootStart
+                crate::hosted::driver::ledger::CommandKind::RootStart
             },
         )
         .block()
@@ -147,8 +147,8 @@ fn root_batched_command_bytes() {
 
 #[test]
 fn root_send_now_command_bytes() {
-    use crate::driver::ledger::{BatchRule, CommandIntent, CommandKind, CommandLedger};
-    use crate::sessions::projector::{Submission, SubmissionKind};
+    use crate::hosted::driver::ledger::{BatchRule, CommandIntent, CommandKind, CommandLedger};
+    use crate::hosted::sessions::projector::{Submission, SubmissionKind};
     let dir = tempfile::tempdir().unwrap();
     let rows = MemoryRows::new();
     let mut session = SessionRecord::new(dir.path().to_owned());
@@ -214,7 +214,7 @@ fn root_ledger_prechange_bytes() {
         "continue",
         None,
         "plak:resume-transient:root:failed-turn",
-        crate::driver::ledger::CommandKind::Resume,
+        crate::hosted::driver::ledger::CommandKind::Resume,
     )
     .block()
     .unwrap();
@@ -232,8 +232,8 @@ fn root_ledger_prechange_bytes() {
 
 #[test]
 fn explicit_root_intents_match_pre_port_submission_fields() {
-    use crate::driver::ledger::{BatchRule, CommandIntent, CommandKind, CommandLedger};
-    use crate::sessions::projector::{Submission, SubmissionKind};
+    use crate::hosted::driver::ledger::{BatchRule, CommandIntent, CommandKind, CommandLedger};
+    use crate::hosted::sessions::projector::{Submission, SubmissionKind};
     for (id, kind, stored) in [
         (
             "plak.queue.00000000-0000-4000-8000-000000000001.1",
@@ -290,14 +290,14 @@ fn exact_wait_head_seed_refuses_a_head_move_after_history_load() {
     let locator: plakous::sessions::SessionLocator =
         "00000000-0000-4000-8000-000000000001/00000000-0000-4000-8000-000000000002/00000000-0000-4000-8000-000000000003"
             .parse().unwrap();
-    let mut feed = crate::agent_tree::TreeFeed {
+    let mut feed = crate::hosted::agent_tree::TreeFeed {
         session_id: locator.session_id().to_string(),
         retained_from: 1,
         below_retained: None,
         heads: Vec::new(),
         head_turns: std::collections::BTreeMap::default(),
         records: Vec::new(),
-        reads: crate::agent_tree::TreeFeedReads::default(),
+        reads: crate::hosted::agent_tree::TreeFeedReads::default(),
     };
     let header = serde_json::from_value(serde_json::json!({
         "session_id": locator.session_id(), "seq": 101,
@@ -363,20 +363,21 @@ async fn exact_wait_history_load_then_head_advance_refuses_the_old_seed() {
         panic!("created session required")
     };
     let locator = session.locator();
-    let initial = crate::agent::read_tree_feed(&sessions, locator.session_id(), 0)
+    let initial = crate::hosted::agent::read_tree_feed(&sessions, locator.session_id(), 0)
         .await
         .unwrap();
     let cursor = initial.records.last().unwrap().header().seq.get();
-    let evidence = crate::driver::reopen::wait_evidence(
+    let evidence = crate::hosted::driver::reopen::wait_evidence(
         &sessions,
         locator,
         vec![uuid::Uuid::from_u128(0xca11).to_string()],
     )
     .await
     .unwrap();
-    let mut unchanged = crate::agent::read_tree_feed(&sessions, locator.session_id(), cursor)
-        .await
-        .unwrap();
+    let mut unchanged =
+        crate::hosted::agent::read_tree_feed(&sessions, locator.session_id(), cursor)
+            .await
+            .unwrap();
     assert_eq!(
         unchanged.records,
         [] as [plakous::sessions::feed::FeedRecord; 0]
@@ -391,7 +392,7 @@ async fn exact_wait_history_load_then_head_advance_refuses_the_old_seed() {
         .await
         .unwrap();
     assert_ne!(session.locator(), locator);
-    let mut moved = crate::agent::read_tree_feed(&sessions, locator.session_id(), cursor)
+    let mut moved = crate::hosted::agent::read_tree_feed(&sessions, locator.session_id(), cursor)
         .await
         .unwrap();
     moved.reads.insert_waits(locator, evidence);
@@ -458,7 +459,7 @@ fn project_accepted_batch(tree: &mut ProductAgentTree, command: &str) {
         "root",
         session,
         &[record],
-        &crate::agent_tree::TreeFeedReads::default(),
+        &crate::hosted::agent_tree::TreeFeedReads::default(),
     )
     .unwrap();
 }
@@ -469,14 +470,14 @@ fn project_accepted_batch(tree: &mut ProductAgentTree, command: &str) {
 /// the wake's batch with its mail unread (spec 03 sections 8 and 14.3).
 #[tokio::test]
 async fn a_discarded_host_wake_withdraws_its_tree_batch_at_the_open_join() {
-    use crate::sessions::projector::ProductTreeJoin as _;
+    use crate::hosted::sessions::projector::ProductTreeJoin as _;
 
     let dir = tempfile::tempdir().unwrap();
     let rows = MemoryRows::new();
     let mut session = SessionRecord::new(dir.path().to_owned());
     rows.records().save(&mut session).unwrap();
     let tree = completed_tree(&session);
-    let runtime = crate::topology_runtime::insert_root(session.id.clone(), tree, None)
+    let runtime = crate::hosted::topology_runtime::insert_root(session.id.clone(), tree, None)
         .await
         .unwrap();
     let item = QueueItem::new("wake");
@@ -506,7 +507,7 @@ async fn a_discarded_host_wake_withdraws_its_tree_batch_at_the_open_join() {
     let submission = intents.submission(&command_id).unwrap();
     assert_eq!(
         submission.kind,
-        crate::sessions::projector::SubmissionKind::HostWake
+        crate::hosted::sessions::projector::SubmissionKind::HostWake
     );
     assert_eq!(submission.canonical_command, command);
     assert_eq!(submission.submitted_at_ms, item.submitted_at_ms);
@@ -535,7 +536,7 @@ async fn a_discarded_host_wake_withdraws_its_tree_batch_at_the_open_join() {
 
 #[tokio::test]
 async fn stored_only_root_batch_is_recorded_before_the_product_submission() {
-    use crate::sessions::projector::ProductTreeJoin as _;
+    use crate::hosted::sessions::projector::ProductTreeJoin as _;
 
     let dir = tempfile::tempdir().unwrap();
     let rows = MemoryRows::new();
@@ -599,7 +600,7 @@ async fn pending_submission_does_not_acknowledge_mail_without_a_feed_fact() {
     let rows = MemoryRows::new();
     let mut session = SessionRecord::new(dir.path().to_owned());
     let tree = completed_tree(&session);
-    let runtime = crate::topology_runtime::insert_root(session.id.clone(), tree, None)
+    let runtime = crate::hosted::topology_runtime::insert_root(session.id.clone(), tree, None)
         .await
         .unwrap();
     let item = QueueItem::new("continue");
@@ -617,7 +618,7 @@ async fn pending_submission_does_not_acknowledge_mail_without_a_feed_fact() {
             .unwrap(),
         MailDurableState::Accepted
     );
-    crate::topology_runtime::force_release(&session.id).await;
+    crate::hosted::topology_runtime::force_release(&session.id).await;
 }
 
 #[tokio::test]
@@ -626,7 +627,7 @@ async fn root_batch_is_acknowledged_only_by_the_feed_and_replayed_once() {
     let rows = MemoryRows::new();
     let mut session = SessionRecord::new(dir.path().to_owned());
     let tree = completed_tree(&session);
-    let runtime = crate::topology_runtime::insert_root(session.id.clone(), tree, None)
+    let runtime = crate::hosted::topology_runtime::insert_root(session.id.clone(), tree, None)
         .await
         .unwrap();
     let store = MemoryStore::default();
@@ -689,17 +690,17 @@ async fn root_batch_is_acknowledged_only_by_the_feed_and_replayed_once() {
         .await
         .unwrap();
     assert_eq!(runtime.read(|tree| tree.revision).unwrap(), revision);
-    crate::topology_runtime::force_release(&session.id).await;
+    crate::hosted::topology_runtime::force_release(&session.id).await;
 }
 
 #[tokio::test]
 async fn old_projected_batches_do_not_reacknowledge_pruned_mail() {
-    use crate::agent_tree_protocol::{MessagePurpose, SendAgentMessageRequest};
+    use crate::hosted::agent_tree_protocol::{MessagePurpose, SendAgentMessageRequest};
     let dir = tempfile::tempdir().unwrap();
     let rows = MemoryRows::new();
     let mut session = SessionRecord::new(dir.path().to_owned());
     let tree = completed_tree(&session);
-    let runtime = crate::topology_runtime::insert_root(session.id.clone(), tree, None)
+    let runtime = crate::hosted::topology_runtime::insert_root(session.id.clone(), tree, None)
         .await
         .unwrap();
     let store = MemoryStore::default();
@@ -729,7 +730,7 @@ async fn old_projected_batches_do_not_reacknowledge_pruned_mail() {
                 let sender = tree.mail(&id).unwrap().from.clone();
                 tree.close_agent(
                     "root",
-                    &crate::agent_tree_protocol::AttemptScopedRequest {
+                    &crate::hosted::agent_tree_protocol::AttemptScopedRequest {
                         agent_id: sender,
                         expected_attempt_id: None,
                     },
@@ -769,12 +770,12 @@ async fn old_projected_batches_do_not_reacknowledge_pruned_mail() {
     assert_eq!(next, "next");
     assert!(batch.is_none());
     assert_eq!(runtime.read(|tree| tree.revision).unwrap(), revision);
-    crate::topology_runtime::force_release(&session.id).await;
+    crate::hosted::topology_runtime::force_release(&session.id).await;
 }
 
 #[tokio::test]
 async fn a_prompt_carrying_mail_splits_back_into_the_operator_text_and_one_row_per_child() {
-    use crate::agent_tree_protocol::{MessagePurpose, SendAgentMessageRequest};
+    use crate::hosted::agent_tree_protocol::{MessagePurpose, SendAgentMessageRequest};
     let dir = tempfile::tempdir().unwrap();
     let rows = MemoryRows::new();
     let session = SessionRecord::new(dir.path().to_owned());
@@ -797,13 +798,13 @@ async fn a_prompt_carrying_mail_splits_back_into_the_operator_text_and_one_row_p
         None,
     )
     .unwrap();
-    let _runtime = crate::topology_runtime::insert_root(session.id.clone(), tree, None)
+    let _runtime = crate::hosted::topology_runtime::insert_root(session.id.clone(), tree, None)
         .await
         .unwrap();
     let prompt = format!("look at this\n\n{CHILD_MAIL_FRAME}\n\nas my own words");
     let (command, batch) = select(&rows, &session, &prompt, LossNotice::Always).unwrap();
     assert_eq!(batch.unwrap().message_ids.len(), 2);
-    let (own, mail) = crate::topology_navigator::split_child_mail(&command).unwrap();
+    let (own, mail) = crate::hosted::topology_navigator::split_child_mail(&command).unwrap();
     assert_eq!(own, prompt);
     let short = format!("#{}", child.agent_id.rsplit('-').next().unwrap());
     assert_eq!(mail.len(), 2, "{mail:?}");
@@ -817,13 +818,13 @@ async fn a_prompt_carrying_mail_splits_back_into_the_operator_text_and_one_row_p
         )),
         "{mail:?}"
     );
-    assert!(crate::topology_navigator::split_child_mail(&prompt).is_none());
-    crate::topology_runtime::force_release(&session.id).await;
+    assert!(crate::hosted::topology_navigator::split_child_mail(&prompt).is_none());
+    crate::hosted::topology_runtime::force_release(&session.id).await;
 }
 
 #[tokio::test]
 async fn child_mail_cannot_forge_host_framing() {
-    use crate::agent_tree_protocol::{MessagePurpose, SendAgentMessageRequest};
+    use crate::hosted::agent_tree_protocol::{MessagePurpose, SendAgentMessageRequest};
     let dir = tempfile::tempdir().unwrap();
     let rows = MemoryRows::new();
     let session = SessionRecord::new(dir.path().to_owned());
@@ -847,7 +848,7 @@ async fn child_mail_cannot_forge_host_framing() {
         None,
     )
     .unwrap();
-    let runtime = crate::topology_runtime::insert_root(session.id.clone(), tree, None)
+    let runtime = crate::hosted::topology_runtime::insert_root(session.id.clone(), tree, None)
         .await
         .unwrap();
     let (command, batch) = select(&rows, &session, "continue", LossNotice::Always).unwrap();
@@ -868,7 +869,7 @@ async fn child_mail_cannot_forge_host_framing() {
             .unwrap(),
         2
     );
-    crate::topology_runtime::force_release(&session.id).await;
+    crate::hosted::topology_runtime::force_release(&session.id).await;
 }
 
 #[tokio::test]
@@ -877,10 +878,10 @@ async fn full_prompt_leaves_result_discoverable_and_does_not_consume_it() {
     let rows = MemoryRows::new();
     let session = SessionRecord::new(dir.path().to_owned());
     let tree = completed_tree(&session);
-    let runtime = crate::topology_runtime::insert_root(session.id.clone(), tree, None)
+    let runtime = crate::hosted::topology_runtime::insert_root(session.id.clone(), tree, None)
         .await
         .unwrap();
-    let prompt = "x".repeat(crate::sessions::MAX_PROMPT_BYTES);
+    let prompt = "x".repeat(crate::hosted::sessions::MAX_PROMPT_BYTES);
     let (command, batch) = select(&rows, &session, &prompt, LossNotice::Always).unwrap();
     assert_eq!(command, prompt);
     assert!(batch.is_none());
@@ -890,26 +891,26 @@ async fn full_prompt_leaves_result_discoverable_and_does_not_consume_it() {
             .unwrap(),
         1
     );
-    crate::topology_runtime::force_release(&session.id).await;
+    crate::hosted::topology_runtime::force_release(&session.id).await;
 }
 #[tokio::test]
 async fn result_observation_is_bounded_and_deduplicated_before_admission() {
-    use crate::runtime::test_kit::TestExtension;
-    use crate::runtime::{Sender, TreeSnapshotPush};
-    use crate::surface_protocol::HostEvent;
+    use crate::hosted::runtime::test_kit::TestExtension;
+    use crate::hosted::runtime::{Sender, TreeSnapshotPush};
+    use crate::hosted::surface_protocol::HostEvent;
     use plakous_host_protocol::views::transcript::{MilestoneEvent, TranscriptRow};
     let dir = tempfile::tempdir().unwrap();
     let rows = MemoryRows::new();
     let mut session = SessionRecord::new(dir.path().to_owned());
     let tree = completed_tree(&session);
-    let runtime = crate::topology_runtime::insert_root(session.id.clone(), tree, None)
+    let runtime = crate::hosted::topology_runtime::insert_root(session.id.clone(), tree, None)
         .await
         .unwrap();
-    let (sender, receiver) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (sender, receiver) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(sender);
     let mut push = TreeSnapshotPush::default();
-    let home = crate::session_home::SessionHome::new(dir.path().join("sessions"));
-    crate::runtime::tree::emit_tree_snapshot_if_revision_advanced(
+    let home = crate::hosted::session_home::SessionHome::new(dir.path().join("sessions"));
+    crate::hosted::runtime::tree::emit_tree_snapshot_if_revision_advanced(
         &rows,
         rows.records(),
         &home,
@@ -936,7 +937,8 @@ async fn result_observation_is_bounded_and_deduplicated_before_admission() {
         restored.transcript.iter().collect::<Vec<_>>(),
         session.transcript.iter().collect::<Vec<_>>()
     );
-    let snapshot = crate::runtime::logging::project_keyed_snapshot(restored.transcript.items());
+    let snapshot =
+        crate::hosted::runtime::logging::project_keyed_snapshot(restored.transcript.items());
     let tools: Vec<_> = snapshot
         .items
         .iter()
@@ -957,15 +959,18 @@ async fn result_observation_is_bounded_and_deduplicated_before_admission() {
     };
     assert_eq!(&tools[0].subject, subject);
     assert_eq!(call_id.as_deref(), Some(tools[0].call_id.as_str()));
-    assert_eq!(&crate::activity::tool_activity_kind(&tools[0].name), kind);
+    assert_eq!(
+        &crate::hosted::activity::tool_activity_kind(&tools[0].name),
+        kind
+    );
     assert_eq!(&tools[0].name, name);
     assert_eq!(state, "done");
     assert_eq!(
         tools[0].activity_state(),
         plakous_host_protocol::views::presentation::ActivityState::Succeeded
     );
-    assert!(!crate::activity::is_topology_tool(name));
-    crate::runtime::tree::emit_tree_snapshot_if_revision_advanced(
+    assert!(!crate::hosted::activity::is_topology_tool(name));
+    crate::hosted::runtime::tree::emit_tree_snapshot_if_revision_advanced(
         &rows,
         rows.records(),
         &home,
@@ -986,14 +991,14 @@ async fn result_observation_is_bounded_and_deduplicated_before_admission() {
         session.tool_call_count, 0,
         "result notices are not model tool calls"
     );
-    crate::topology_runtime::force_release(&session.id).await;
+    crate::hosted::topology_runtime::force_release(&session.id).await;
 }
 
 #[tokio::test]
 async fn consumed_result_before_first_observation_still_publishes_once_after_finished() {
-    use crate::runtime::test_kit::TestExtension;
-    use crate::runtime::{Sender, TreeSnapshotPush};
-    use crate::surface_protocol::HostEvent;
+    use crate::hosted::runtime::test_kit::TestExtension;
+    use crate::hosted::runtime::{Sender, TreeSnapshotPush};
+    use crate::hosted::surface_protocol::HostEvent;
     use plakous_host_protocol::views::transcript::{MilestoneEvent, TranscriptRow};
 
     let dir = tempfile::tempdir().unwrap();
@@ -1003,15 +1008,15 @@ async fn consumed_result_before_first_observation_still_publishes_once_after_fin
     let result = tree.pending_result_mail("root").pop().unwrap();
     tree.acknowledge_mail(&result.message_id).unwrap();
     assert_eq!(tree.pending_result_mail("root"), []);
-    let _runtime = crate::topology_runtime::insert_root(session.id.clone(), tree, None)
+    let _runtime = crate::hosted::topology_runtime::insert_root(session.id.clone(), tree, None)
         .await
         .unwrap();
-    let (sender, receiver) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (sender, receiver) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(sender);
     let mut push = TreeSnapshotPush::default();
-    let home = crate::session_home::SessionHome::new(dir.path().join("sessions"));
+    let home = crate::hosted::session_home::SessionHome::new(dir.path().join("sessions"));
     for _ in 0..2 {
-        crate::runtime::tree::emit_tree_snapshot_if_revision_advanced(
+        crate::hosted::runtime::tree::emit_tree_snapshot_if_revision_advanced(
             &rows,
             rows.records(),
             &home,
@@ -1050,13 +1055,13 @@ async fn consumed_result_before_first_observation_still_publishes_once_after_fin
         rows.records().load(&session.id).unwrap().transcript,
         session.transcript
     );
-    crate::topology_runtime::force_release(&session.id).await;
+    crate::hosted::topology_runtime::force_release(&session.id).await;
 }
 #[tokio::test]
 async fn a_fresh_host_does_not_reannounce_a_recorded_consumed_result() {
-    use crate::runtime::test_kit::TestExtension;
-    use crate::runtime::{Sender, TreeSnapshotPush};
-    use crate::surface_protocol::HostEvent;
+    use crate::hosted::runtime::test_kit::TestExtension;
+    use crate::hosted::runtime::{Sender, TreeSnapshotPush};
+    use crate::hosted::surface_protocol::HostEvent;
 
     let dir = tempfile::tempdir().unwrap();
     let rows = MemoryRows::new();
@@ -1064,14 +1069,14 @@ async fn a_fresh_host_does_not_reannounce_a_recorded_consumed_result() {
     let mut tree = completed_tree(&session);
     let result = tree.pending_result_mail("root").pop().unwrap();
     tree.acknowledge_mail(&result.message_id).unwrap();
-    let _runtime = crate::topology_runtime::insert_root(session.id.clone(), tree, None)
+    let _runtime = crate::hosted::topology_runtime::insert_root(session.id.clone(), tree, None)
         .await
         .unwrap();
-    let (sender, receiver) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (sender, receiver) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(sender);
-    let home = crate::session_home::SessionHome::new(dir.path().join("sessions"));
+    let home = crate::hosted::session_home::SessionHome::new(dir.path().join("sessions"));
     let mut push = TreeSnapshotPush::default();
-    crate::runtime::tree::emit_tree_snapshot_if_revision_advanced(
+    crate::hosted::runtime::tree::emit_tree_snapshot_if_revision_advanced(
         &rows,
         rows.records(),
         &home,
@@ -1094,7 +1099,7 @@ async fn a_fresh_host_does_not_reannounce_a_recorded_consumed_result() {
     let mut restored = rows.records().load(&session.id).unwrap();
     let mut fresh_push = TreeSnapshotPush::default();
     for _ in 0..2 {
-        crate::runtime::tree::emit_tree_snapshot_if_revision_advanced(
+        crate::hosted::runtime::tree::emit_tree_snapshot_if_revision_advanced(
             &rows,
             rows.records(),
             &home,
@@ -1115,23 +1120,25 @@ async fn a_fresh_host_does_not_reannounce_a_recorded_consumed_result() {
         "a restored notice is not a new live result"
     );
     assert_eq!(restored.transcript, session.transcript);
-    crate::topology_runtime::force_release(&session.id).await;
+    crate::hosted::topology_runtime::force_release(&session.id).await;
 }
 
 #[test]
 fn one_shot_admits_one_explicit_prompt_with_result_context_through_real_runtime() {
     let dir = tempfile::tempdir().unwrap();
-    let (config, _) = crate::runtime::test_support::fresh_injected_attached_host(dir.path());
+    let (config, _) =
+        crate::hosted::runtime::test_support::fresh_injected_attached_host(dir.path());
     let tree = completed_tree(&config.session);
     let id = config.session.id.clone();
-    let runtime = crate::topology_runtime::insert_root(id.clone(), tree, None)
+    let runtime = crate::hosted::topology_runtime::insert_root(id.clone(), tree, None)
         .block()
         .unwrap();
     let store = config.store.clone();
-    let outcome = crate::runtime::OneShot::run(config, "continue".to_owned(), |_, _| {}).unwrap();
+    let outcome =
+        crate::hosted::runtime::OneShot::run(config, "continue".to_owned(), |_, _| {}).unwrap();
     assert!(matches!(
         outcome,
-        crate::runtime::OneShotOutcome::Completed { .. }
+        crate::hosted::runtime::OneShotOutcome::Completed { .. }
     ));
     let saved = store.load(&id).unwrap();
     assert_eq!(saved.root_turn_count, 1);
@@ -1143,7 +1150,7 @@ fn one_shot_admits_one_explicit_prompt_with_result_context_through_real_runtime(
             .state
             .deliveries
             .get(&intents.submissions[0].command_id),
-        Some(&crate::sessions::projector::Delivery::Accepted)
+        Some(&crate::hosted::sessions::projector::Delivery::Accepted)
     );
     assert!(
         runtime
@@ -1190,7 +1197,7 @@ async fn the_roots_next_command_names_a_child_a_lost_host_interrupted_once() {
     let rows = MemoryRows::new();
     let mut session = SessionRecord::new(dir.path().to_owned());
     let (tree, child) = held_child_tree(&session);
-    let _runtime = crate::topology_runtime::insert_root(session.id.clone(), tree, None)
+    let _runtime = crate::hosted::topology_runtime::insert_root(session.id.clone(), tree, None)
         .await
         .unwrap();
     rows.records().save(&mut session).unwrap();
@@ -1198,7 +1205,7 @@ async fn the_roots_next_command_names_a_child_a_lost_host_interrupted_once() {
     assert!(batch.is_none());
     assert_eq!(wake, "wake", "a wake with no mail takes no notice");
     // No room for it: the prompt goes alone, and nothing is marked.
-    let full = "x".repeat(crate::sessions::MAX_PROMPT_BYTES - 8);
+    let full = "x".repeat(crate::hosted::sessions::MAX_PROMPT_BYTES - 8);
     let (command, _) = select(&rows, &session, &full, LossNotice::Always).unwrap();
     assert_eq!(command, full, "a notice past the prompt bound is not taken");
     let notice = format!(
@@ -1225,7 +1232,7 @@ async fn the_roots_next_command_names_a_child_a_lost_host_interrupted_once() {
         &command,
         None,
         &format!("plak.queue.{}.{}", item.id, item.revision),
-        crate::driver::ledger::CommandKind::RootStart,
+        crate::hosted::driver::ledger::CommandKind::RootStart,
     )
     .await
     .unwrap();
@@ -1234,5 +1241,5 @@ async fn the_roots_next_command_names_a_child_a_lost_host_interrupted_once() {
         again, "after",
         "one notice per host generation once recorded"
     );
-    crate::topology_runtime::force_release(&session.id).await;
+    crate::hosted::topology_runtime::force_release(&session.id).await;
 }

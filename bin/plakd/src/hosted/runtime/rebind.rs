@@ -8,14 +8,14 @@ use plakous::sessions::{
 };
 use plakous::subscriptions::NativeProvider;
 
-use crate::agent::{
+use crate::hosted::agent::{
     AttachedCodingSession, ProductAgentSpec, coding_session_target_binding,
     selected_coding_provider_configuration_with_processing_tier,
 };
-use crate::binding::TargetSelection;
-use crate::interrupt::{InterruptWatch, watched};
-use crate::sessions::{self, SessionRecord};
-use crate::{CliFailure, CliResult};
+use crate::hosted::binding::TargetSelection;
+use crate::hosted::interrupt::{InterruptWatch, watched};
+use crate::hosted::sessions::{self, SessionRecord};
+use crate::hosted::{CliFailure, CliResult};
 
 use super::admission::{emit_queue_snapshot, emit_unavailable_context};
 use super::factory::{observe_boundary, test_rebind::registered_target};
@@ -32,7 +32,7 @@ use super::{
     HostConfig, HostLifecyclePhase, HostTargetAuthority, RebindBefore, RebindRoute,
     ResolvedRebindTarget, RuntimeRole, Sender, TopologyRows, TreeRows, topology_state,
 };
-use crate::sessions::{NoticeScope, TranscriptRow};
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
 
 mod complete;
 mod root;
@@ -124,9 +124,9 @@ pub(super) async fn native_rebind_runtime<P: plakous_host_protocol::ProtocolExte
     stderr_buf: &mut Vec<u8>,
 ) -> (CliResult<SessionRuntimeBinding>, Option<String>) {
     let attach = if own_tree {
-        crate::topology_runtime::TopologyHubAttach::AttachRoot
+        crate::hosted::topology_runtime::TopologyHubAttach::AttachRoot
     } else {
-        crate::topology_runtime::TopologyHubAttach::LookupOnly
+        crate::hosted::topology_runtime::TopologyHubAttach::LookupOnly
     };
     let spec = match route {
         RebindRoute::Native { spec, .. } => spec.as_deref(),
@@ -151,7 +151,7 @@ pub(super) async fn release_profile_build_lease<P: plakous_host_protocol::Protoc
     events: &Sender<P>,
     tree_id: &str,
 ) -> CliResult<()> {
-    let released = crate::topology_runtime::release_root_lease(tree_id).await;
+    let released = crate::hosted::topology_runtime::release_root_lease(tree_id).await;
     if let Err(error) = released {
         let _ = events.notice(TranscriptRow::error(
             NoticeScope::Settings,
@@ -168,7 +168,7 @@ pub(super) async fn resolve_rebind_target<P: plakous_host_protocol::ProtocolExte
     model: &str,
     effort: Option<&str>,
     plan_state_authority: &str,
-    composition: crate::binding::CompositionSelection,
+    composition: crate::hosted::binding::CompositionSelection,
     target_selection: &TargetSelection,
     topology_tree_id: &str,
 ) -> CliResult<ResolvedRebindTarget> {
@@ -250,7 +250,8 @@ pub(super) async fn resolve_rebind_target<P: plakous_host_protocol::ProtocolExte
         scheduled_compaction: config.compaction_enabled,
         max_model_rounds: config.max_model_rounds,
         topology_enabled,
-        continue_after_loss: config.resume_after_loss == crate::runtime::ResumeAfterLoss::Continue,
+        continue_after_loss: config.resume_after_loss
+            == crate::hosted::runtime::ResumeAfterLoss::Continue,
     };
     Ok(ResolvedRebindTarget {
         route: RebindRoute::Native {
@@ -271,7 +272,7 @@ async fn resolve_rebind_provider<P: plakous_host_protocol::ProtocolExtension>(
     account: &str,
     model: &str,
 ) -> CliResult<plakous::subscriptions::ResolvedProvider> {
-    let limits = crate::agent::product_subscription_request_limits()
+    let limits = crate::hosted::agent::product_subscription_request_limits()
         .map_err(|_| CliFailure::new("rebind subscription gate is invalid"))?;
     watched(
         watch,
@@ -288,7 +289,7 @@ async fn resolve_rebind_provider<P: plakous_host_protocol::ProtocolExtension>(
     .map_err(|error| match error.kind() {
         tier @ plakous::subscriptions::NativeSubscriptionError::ProcessingTierNotAdvertised(_) => {
             CliFailure::classified(
-                crate::error::CliFailureKind::Usage,
+                crate::hosted::error::CliFailureKind::Usage,
                 format!("cannot rebind model `{model}` on `{account}`: {tier}; run `plakd models {account}` to see offered tiers"),
             )
         }
@@ -317,21 +318,27 @@ fn frozen_tools_rebind_refusal<P: plakous_host_protocol::ProtocolExtension>(
         Err(error) => return Some(error.to_string()),
     };
     let route = match api_target {
-        Some(target) => Some(crate::tool_plan::ToolRoute::api(&target)),
-        None => oauth_provider_for_account(account).and_then(crate::tool_plan::ToolRoute::native),
+        Some(target) => Some(crate::hosted::tool_plan::ToolRoute::api(&target)),
+        None => oauth_provider_for_account(account)
+            .and_then(crate::hosted::tool_plan::ToolRoute::native),
     };
     let Some(route) = route else {
         return Some(format!(
             "this session keeps its tools across a model change, and {account} serves none of them; start a fresh conversation on that model"
         ));
     };
-    let options = match crate::frozen_tables::retrieval_options(&tools.tool_sections) {
+    let options = match crate::hosted::frozen_tables::retrieval_options(&tools.tool_sections) {
         Ok(options) => options,
         Err(error) => return Some(error),
     };
-    crate::tool_plan::bind_tool_plan(&tools.selection, route, account)
+    crate::hosted::tool_plan::bind_tool_plan(&tools.selection, route, account)
         .and_then(|_| {
-            crate::tool_plan::check_retrieval_options(&tools.selection, route, account, &options)
+            crate::hosted::tool_plan::check_retrieval_options(
+                &tools.selection,
+                route,
+                account,
+                &options,
+            )
         })
         .err()
         .map(|refusal| refusal.rebind_line())
@@ -373,7 +380,7 @@ pub(super) fn tree_epoch_blocks_rebind(rows: &dyn TopologyRows, session: &Sessio
 pub(super) fn tree_epoch_rebind_refusal(
     rows: &dyn TopologyRows,
     session: &SessionRecord,
-) -> Option<crate::agent_tree::EpochRebindRefusal> {
+) -> Option<crate::hosted::agent_tree::EpochRebindRefusal> {
     topology_state::epoch_rebind_refusal(rows, &durable_tree_id(rows, session))
 }
 
@@ -444,7 +451,7 @@ impl Rebound {
 /// Whether a profile's cards are the ones this session's tree already froze.
 fn profile_cards_active<P: plakous_host_protocol::ProtocolExtension>(
     config: &HostConfig<P>,
-    roster: &crate::orchestration::RosterInput,
+    roster: &crate::hosted::orchestration::RosterInput,
 ) -> CliResult<bool> {
     if !config.live_topology_enabled()? {
         // No spawn tool is compiled, so the cards cannot differ.
@@ -452,7 +459,7 @@ fn profile_cards_active<P: plakous_host_protocol::ProtocolExtension>(
     }
     let rows = config.topology_rows();
     let tree_id = durable_tree_id(&rows, &config.session);
-    let frozen = match crate::topology_runtime::lookup(&tree_id) {
+    let frozen = match crate::hosted::topology_runtime::lookup(&tree_id) {
         Some(runtime) => runtime
             .read(|tree| tree.current_epoch().templates_digest.clone())
             .ok(),
@@ -476,7 +483,7 @@ enum ProfileTarget {
 /// registry. `None` when it has no sealed checkpoint to inherit from: the
 /// rebind's or fork's own load of the source then refuses it.
 pub(super) async fn source_skills_on(opened: &AttachedCodingSession) -> CliResult<Option<bool>> {
-    let read = crate::skills::frozen_skills(opened.sessions(), opened.locator()).await;
+    let read = crate::hosted::skills::frozen_skills(opened.sessions(), opened.locator()).await;
     match read {
         Ok(frozen) => Ok(Some(frozen.on)),
         Err(error) if error.kind() == AgentSessionsErrorKind::NotFound => Ok(None),
@@ -491,7 +498,7 @@ struct ProfileTargetInput<'a> {
     account: &'a String,
     model: &'a str,
     effort_label: &'a Option<String>,
-    composition: crate::binding::CompositionSelection,
+    composition: crate::hosted::binding::CompositionSelection,
     target_selection: &'a TargetSelection,
     target_product_id: &'a String,
     operation: &'a String,
@@ -508,7 +515,7 @@ struct ProfileBranchInput<'a> {
     started: Instant,
     account: &'a str,
     model: &'a str,
-    composition: crate::binding::CompositionSelection,
+    composition: crate::hosted::binding::CompositionSelection,
     target_selection: TargetSelection,
     operation: &'a str,
     succession: Option<&'a Succession>,
@@ -541,13 +548,13 @@ fn profile_rebind_selection<P: plakous_host_protocol::ProtocolExtension>(
     model: &str,
     effort: Option<&str>,
     extra: Option<&str>,
-    composition: Option<crate::binding::CompositionSelection>,
-    protocol: Option<crate::binding::ProtocolSelection>,
+    composition: Option<crate::hosted::binding::CompositionSelection>,
+    protocol: Option<crate::hosted::binding::ProtocolSelection>,
 ) -> CliResult<(
     TargetSelection,
     bool,
     Option<String>,
-    crate::binding::CompositionSelection,
+    crate::hosted::binding::CompositionSelection,
 )> {
     let target_selection =
         profile_target_selection(account, extra, protocol).map_err(CliFailure::new)?;
@@ -559,11 +566,14 @@ fn profile_rebind_selection<P: plakous_host_protocol::ProtocolExtension>(
             &target_selection,
             model,
             effort,
-            composition.unwrap_or(crate::binding::CompositionSelection::FollowCatalog),
+            composition.unwrap_or(crate::hosted::binding::CompositionSelection::FollowCatalog),
         )
         .map_err(CliFailure::new)?
     } else {
-        let effort = if account.parse::<crate::account::AccountRef>()?.is_named() {
+        let effort = if account
+            .parse::<crate::hosted::account::AccountRef>()?
+            .is_named()
+        {
             effort.map(str::to_owned)
         } else {
             validate_rebind_effort(&config.ready_catalog.accounts, account, model, effort)?
@@ -582,7 +592,7 @@ async fn stage_rebind<P: plakous_host_protocol::ProtocolExtension>(
     mode: RebindMode<'_>,
     account: &str,
     model: &str,
-    composition: crate::binding::CompositionSelection,
+    composition: crate::hosted::binding::CompositionSelection,
 ) -> CliResult<(String, String, bool, String, Option<Succession>)> {
     let (profile, roster) = match mode {
         RebindMode::Fork(roster, _) => {
@@ -631,8 +641,8 @@ async fn stage_profile_fork<P: plakous_host_protocol::ProtocolExtension>(
     opened: &AttachedCodingSession,
     account: &str,
     model: &str,
-    composition: crate::binding::CompositionSelection,
-    roster: &crate::orchestration::RosterInput,
+    composition: crate::hosted::binding::CompositionSelection,
+    roster: &crate::hosted::orchestration::RosterInput,
 ) -> CliResult<(String, String, bool, String)> {
     let operation = format!("plak:rebind:{}", uuid::Uuid::new_v4());
     let target_product_id = sessions::projector::WorkflowRequest {
@@ -641,10 +651,10 @@ async fn stage_profile_fork<P: plakous_host_protocol::ProtocolExtension>(
         kind: sessions::SessionWorkflowKind::Fork,
     }
     .successor_product_id();
-    let own_tree = composition != crate::binding::CompositionSelection::PySdk
+    let own_tree = composition != crate::hosted::binding::CompositionSelection::PySdk
         && config.live_topology_enabled()?;
     if own_tree {
-        crate::agent::seed_genesis_tree(
+        crate::hosted::agent::seed_genesis_tree(
             &config.state_roots,
             &target_product_id,
             &config.session.workspace_root,
@@ -654,7 +664,7 @@ async fn stage_profile_fork<P: plakous_host_protocol::ProtocolExtension>(
         )
         .await?;
     }
-    let topology_tree_id = if composition == crate::binding::CompositionSelection::PySdk {
+    let topology_tree_id = if composition == crate::hosted::binding::CompositionSelection::PySdk {
         target_product_id.clone()
     } else {
         decided_topology_tree_id(config, own_tree, &target_product_id)
@@ -762,7 +772,7 @@ async fn attach_profile_branch<P: plakous_host_protocol::ProtocolExtension>(
     // The tree the branch compiles against: a profile fork's seeded tree, or
     // a py-sdk root's own id with none, frozen on the profile's roster;
     // otherwise, and always for a switch, the source's tree.
-    let own_tree = (own_tree || composition == crate::binding::CompositionSelection::PySdk)
+    let own_tree = (own_tree || composition == crate::hosted::binding::CompositionSelection::PySdk)
         && succession.is_none();
     let mut selection = rebind_selection(
         &target,
@@ -940,9 +950,9 @@ async fn prepare_profile_runtime<P: plakous_host_protocol::ProtocolExtension>(
         }
         ProfileTarget::Api(record) => {
             let attach = if own_tree {
-                crate::topology_runtime::TopologyHubAttach::AttachRoot
+                crate::hosted::topology_runtime::TopologyHubAttach::AttachRoot
             } else {
-                crate::topology_runtime::TopologyHubAttach::LookupOnly
+                crate::hosted::topology_runtime::TopologyHubAttach::LookupOnly
             };
             let mut tree = None;
             let runtime = watched(
@@ -991,7 +1001,7 @@ fn rebind_selection(
     account: &str,
     model: &str,
     effort_label: Option<&str>,
-    composition: crate::binding::CompositionSelection,
+    composition: crate::hosted::binding::CompositionSelection,
     target_selection: TargetSelection,
 ) -> CliResult<sessions::RebindSelection> {
     let provider = match &target.route {

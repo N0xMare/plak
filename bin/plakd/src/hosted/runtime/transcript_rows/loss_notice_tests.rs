@@ -4,10 +4,10 @@
 
 #![allow(clippy::unwrap_used, reason = "test assertions")]
 use super::{Derived, item_rows};
-use crate::agent_tree::ProductAgentTree;
-use crate::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
-use crate::sessions::projector::{ReadActor, ReadItem, ReadPart};
-use crate::sessions::{NoticeScope, TranscriptRow};
+use crate::hosted::agent_tree::ProductAgentTree;
+use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+use crate::hosted::sessions::projector::{ReadActor, ReadItem, ReadPart};
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
 
 /// The notice a root whose child a lost host interrupted gets, and the child.
 fn notice() -> (String, String) {
@@ -59,7 +59,7 @@ fn a_command_with_mail_and_a_loss_notice_reads_as_three_rows() {
     let (notice, child) = notice();
     let command = format!(
         "look at this\n\n{}\n\n<child_message message_id=\"m1\" from=\"c2\" purpose=\"result\">\ndone\n</child_message>{notice}",
-        crate::runtime::result_mail::CHILD_MAIL_FRAME
+        crate::hosted::runtime::result_mail::CHILD_MAIL_FRAME
     );
     assert_eq!(
         rows(&command),

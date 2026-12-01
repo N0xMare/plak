@@ -1,8 +1,8 @@
 //! Canonical row order and tool assembly shared by root and child views.
 
 use super::{tool_facts, tools};
-use crate::sessions::projector::{ReadActor, ReadItem, ReadPart};
-use crate::sessions::{NoticeScope, ThinkingRow, TranscriptRow};
+use crate::hosted::sessions::projector::{ReadActor, ReadItem, ReadPart};
+use crate::hosted::sessions::{NoticeScope, ThinkingRow, TranscriptRow};
 
 mod history;
 #[cfg(test)]
@@ -81,7 +81,7 @@ fn flush(
         return;
     }
     let value = std::mem::take(text);
-    if let Some(mail) = crate::topology_navigator::mail_row(&value) {
+    if let Some(mail) = crate::hosted::topology_navigator::mail_row(&value) {
         rows.push(CanonicalRow::Row(Box::new(TranscriptRow::info(
             NoticeScope::Tree,
             mail,
@@ -96,11 +96,11 @@ fn flush(
             // A command reads as the operator's text, then the child mail
             // its batch carried, then the loss notice the host appended:
             // neither is the operator's words.
-            let (value, loss) = match crate::agent_tree::split_loss_notice(&value) {
+            let (value, loss) = match crate::hosted::agent_tree::split_loss_notice(&value) {
                 Some((before, loss)) => (before.to_owned(), Some(loss)),
                 None => (value, None),
             };
-            let (own, mail) = crate::topology_navigator::split_child_mail(&value)
+            let (own, mail) = crate::hosted::topology_navigator::split_child_mail(&value)
                 .unwrap_or_else(|| (value, Vec::new()));
             if !own.trim().is_empty() {
                 rows.push(CanonicalRow::Row(Box::new(TranscriptRow::User {

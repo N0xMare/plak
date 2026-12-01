@@ -1,16 +1,18 @@
 #![allow(clippy::unwrap_used, reason = "offline reopen assertions")]
-use crate::runtime::test_kit::BlockOn as _;
+use crate::hosted::runtime::test_kit::BlockOn as _;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::*;
-use crate::runtime::fault_store::{FaultStore, StoreCall, StoreFaults};
-use crate::runtime::test_kit::scripted_mut;
+use crate::hosted::runtime::fault_store::{FaultStore, StoreCall, StoreFaults};
+use crate::hosted::runtime::test_kit::scripted_mut;
 use plakous::sessions::{OpenSessionOutcome, OpenSessionRequest, SessionOperationId};
 
-fn certified_config(root: &std::path::Path) -> HostConfig<crate::runtime::test_kit::TestExtension> {
-    let (mut config, _) = crate::runtime::test_support::fresh_injected_attached_host(root);
+fn certified_config(
+    root: &std::path::Path,
+) -> HostConfig<crate::hosted::runtime::test_kit::TestExtension> {
+    let (mut config, _) = crate::hosted::runtime::test_support::fresh_injected_attached_host(root);
     let workspace = config.cwd.clone();
     let evidence = root.join("certified-evidence.jsonl");
     let dispatched = plakous_offline_crash_harness::evidence::read_evidence(&evidence)
@@ -102,14 +104,16 @@ fn root_certified_owner() {
 
 #[test]
 fn root_startup_rejoins_certified_decision_once_and_settles_waits() {
-    use crate::agent_tree_protocol::{SendAgentMessageRequest, SpawnAgentRequest, WriterMode};
+    use crate::hosted::agent_tree_protocol::{
+        SendAgentMessageRequest, SpawnAgentRequest, WriterMode,
+    };
     use std::io::BufRead as _;
     use std::process::{Command, Stdio};
     let root = tempfile::tempdir().unwrap();
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "runtime::startup::reopen_tests::root_certified_owner",
+            "hosted::runtime::startup::reopen_tests::root_certified_owner",
             "--ignored",
             "--nocapture",
         ])
@@ -147,7 +151,7 @@ fn root_startup_rejoins_certified_decision_once_and_settles_waits() {
         .bind_plakous_locator(saved["locator"].as_str().unwrap().parse().unwrap())
         .unwrap();
     config.store.save(&mut config.session).unwrap();
-    let mut tree = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+    let mut tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
         &config.session.id,
         "root",
         "owner",
@@ -186,9 +190,10 @@ fn root_startup_rejoins_certified_decision_once_and_settles_waits() {
     )
     .unwrap();
     tree.acknowledge_mail(&mail.message_id).unwrap();
-    let runtime = crate::topology_runtime::insert_root(config.session.id.clone(), tree, None)
-        .block()
-        .unwrap();
+    let runtime =
+        crate::hosted::topology_runtime::insert_root(config.session.id.clone(), tree, None)
+            .block()
+            .unwrap();
     let executor = ApplicationExecutor::new().unwrap();
     executor.block_on(async {
         let mut opened = build_session_from_config(&mut config, &mut Vec::new()).await.unwrap();
@@ -214,10 +219,10 @@ fn root_startup_rejoins_certified_decision_once_and_settles_waits() {
         assert_eq!(result.turn_id(), turn.turn_id());
         assert!(matches!(result.outcome(), plakous::agent::TurnResultOutcome::Completed(_)), "{:?}", result.outcome());
         super::super::result_mail::settle_terminal_waits(&config.topology_rows(), &config.session, &opened,
-            crate::agent::TerminalExchange::of(&result)).await.unwrap();
+            crate::hosted::agent::TerminalExchange::of(&result)).await.unwrap();
         assert!(runtime.read(|tree| tree.retained_wait_receipts("root").is_empty()).unwrap());
         assert_eq!(runtime.read(|tree| tree.pending_mail("root").len()).unwrap(), 1);
-        let feed = crate::agent::read_tree_feed(opened.sessions(), opened.locator().session_id(), 0).await.unwrap();
+        let feed = crate::hosted::agent::read_tree_feed(opened.sessions(), opened.locator().session_id(), 0).await.unwrap();
         assert_eq!(feed.records.iter().flat_map(plakous::sessions::feed::FeedRecord::facts).filter(|fact| matches!(fact,
             plakous::sessions::feed::FeedFact::TurnTerminal { turn_id, .. } if *turn_id == turn.turn_id())).count(), 1);
         let locator = opened.release().await.unwrap();
@@ -225,7 +230,7 @@ fn root_startup_rejoins_certified_decision_once_and_settles_waits() {
         let again = build_session_from_config(&mut config, &mut Vec::new()).await.unwrap();
         assert!(!again.has_recovered_turn());
         again.release().await.unwrap();
-        crate::topology_runtime::force_release(&config.session.id).await;
+        crate::hosted::topology_runtime::force_release(&config.session.id).await;
     }).unwrap();
     let evidence = plakous_offline_crash_harness::evidence::read_evidence(
         root.path().join("certified-evidence.jsonl"),
@@ -277,7 +282,8 @@ fn root_stale_open_with_projection_debt_refuses_without_retry() {
 
 fn root_stale_race(races: usize, projection_failure: bool) {
     let root = tempfile::tempdir().unwrap();
-    let (mut config, _) = crate::runtime::test_support::fresh_injected_attached_host(root.path());
+    let (mut config, _) =
+        crate::hosted::runtime::test_support::fresh_injected_attached_host(root.path());
     let executor = ApplicationExecutor::new().unwrap();
     let opened = executor
         .block_on(build_session_from_config(&mut config, &mut Vec::new()))
@@ -342,14 +348,14 @@ fn root_stale_race(races: usize, projection_failure: bool) {
     if projection_failure {
         config.store = Arc::new(FaultStore::new(config.store.clone(), ProjectionFailure));
     }
-    crate::runtime::projection::probe::track(&config.session.id);
+    crate::hosted::runtime::projection::probe::track(&config.session.id);
     let result = executor
         .block_on(build_session_from_config(&mut config, &mut Vec::new()))
         .unwrap();
     let expected_opens = if projection_failure { 1 } else { 2 };
     assert_eq!(opens.load(Ordering::SeqCst), expected_opens);
     assert_eq!(
-        crate::runtime::projection::probe::take(&config.session.id).open(),
+        crate::hosted::runtime::projection::probe::take(&config.session.id).open(),
         expected_opens
     );
     if races == 1 && !projection_failure {

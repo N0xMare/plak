@@ -32,8 +32,8 @@ mod wake;
 
 pub(crate) use wake::wake;
 
+use crate::hosted::runtime::SharedSessionWorkers;
 use crate::terminal_registry as terminals;
-use plakous_hosted::runtime::SharedSessionWorkers;
 
 #[cfg(test)]
 mod scan_tests;
@@ -59,8 +59,8 @@ pub(crate) fn rehearse_stores(
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use plakous_hosted::error::{CliFailure, CliResult, ProcessOutcome};
-use plakous_hosted::host_service::wire::{SessionHost, SessionSlot};
+use crate::hosted::error::{CliFailure, CliResult, ProcessOutcome};
+use crate::hosted::host_service::wire::{SessionHost, SessionSlot};
 
 use crate::command::HostCommand;
 use crate::commands::runner::{environment, services as runner};
@@ -75,7 +75,7 @@ pub(crate) const HANDOFF_DEADLINE: Duration = Duration::from_secs(50);
 /// stop: the socket, the lock and the runtime.
 const STOP_MARGIN: Duration = Duration::from_secs(5);
 
-fn host_read_limits() -> plakous_hosted::host_service::wire::HostReadLimits {
+fn host_read_limits() -> crate::hosted::host_service::wire::HostReadLimits {
     console::admission_limits()
 }
 
@@ -132,7 +132,7 @@ pub(crate) fn abort_child_retirement(
     child: &str,
     stdout: &mut dyn std::io::Write,
 ) -> CliResult<()> {
-    use plakous_hosted::agent_tree::TreeStore as _;
+    use crate::hosted::agent_tree::TreeStore as _;
 
     if !paths.subagents_database().is_file() {
         return Err(CliFailure::new("no persisted agent tree store"));
@@ -539,7 +539,7 @@ fn announce_host(
     custody: &crate::gateway::HostCustody,
 ) {
     crate::shell::catalog_refresh::hook(paths.clone(), custody.clone(), None)(None);
-    let identity = plakous_recursive_subagents::tree::custody_host();
+    let identity = crate::orchestration::tree::custody_host();
     let gateway = custody.label();
     eprintln!(
         "plakd host: serving on {} (host {}, instance {}); gateway: {gateway}; tools get {}",

@@ -17,7 +17,9 @@ use plakous::sessions::feed::{
 use proptest::prelude::*;
 
 use super::*;
-use crate::sessions::{NoticeScope, ProductCompactReason, SessionWorkflowKind, TranscriptRow};
+use crate::hosted::sessions::{
+    NoticeScope, ProductCompactReason, SessionWorkflowKind, TranscriptRow,
+};
 
 #[cfg(test)]
 mod perf_commit;
@@ -1422,7 +1424,7 @@ fn a_bound_dropped_call_is_a_settled_tombstone_and_a_late_result_stays_above_the
     call.settled = false;
     views.state.calls = BTreeMap::from([(call_id.clone(), call.clone())]);
     views.rows.retain(|key, _| *key == call.key);
-    for ordinal in 0..crate::sessions::MAX_TRANSCRIPT_LINES {
+    for ordinal in 0..crate::hosted::sessions::MAX_TRANSCRIPT_LINES {
         views.rows.insert(
             RowKey::new(
                 call.key.anchor + 1,
@@ -1534,7 +1536,7 @@ fn recovered_call(undispatched: bool, truncated: bool) {
         )
         .unwrap()
         .views;
-        for ordinal in 0..crate::sessions::MAX_TRANSCRIPT_LINES {
+        for ordinal in 0..crate::hosted::sessions::MAX_TRANSCRIPT_LINES {
             running.rows.insert(
                 RowKey::new(feed.seq, Lane::Runtime, u32::try_from(ordinal).unwrap()),
                 TranscriptRow::assistant("retained output"),
@@ -1724,14 +1726,14 @@ fn recovery_required_can_announce_the_abandonment_at_its_terminal_key() {
     let key = unresolved
         .rows
         .iter()
-        .find(|(_, row)| row.text() == Some(crate::runtime::RECOVERY_PENDING_NOTE))
+        .find(|(_, row)| row.text() == Some(crate::hosted::runtime::RECOVERY_PENDING_NOTE))
         .map(|(key, _)| key)
         .unwrap();
     assert_eq!(
         recovered.views.rows.get(key),
         Some(&TranscriptRow::warning(
             NoticeScope::Recovery,
-            crate::runtime::events::abandoned_turn_operator_line(&report),
+            crate::hosted::runtime::events::abandoned_turn_operator_line(&report),
         ))
     );
     assert_eq!(recovered.views.rows.len(), unresolved.rows.len());
@@ -1882,19 +1884,19 @@ fn projected_compaction_refusal_and_recovery_notices_use_live_wording() {
     for (outcome, note) in [
         (
             FeedWorkflowOutcome::NoEligibleRange,
-            crate::runtime::COMPACT_NO_ELIGIBLE_RANGE_DETAIL,
+            crate::hosted::runtime::COMPACT_NO_ELIGIBLE_RANGE_DETAIL,
         ),
         (
             FeedWorkflowOutcome::Abandoned {
                 summary_unsent: true,
             },
-            crate::runtime::COMPACT_ABANDONED_UNSENT_NOTE,
+            crate::hosted::runtime::COMPACT_ABANDONED_UNSENT_NOTE,
         ),
         (
             FeedWorkflowOutcome::Abandoned {
                 summary_unsent: false,
             },
-            crate::runtime::COMPACT_ABANDONED_BILLED_NOTE,
+            crate::hosted::runtime::COMPACT_ABANDONED_BILLED_NOTE,
         ),
     ] {
         let mut feed = Feed::new();
@@ -1932,11 +1934,11 @@ fn projected_compaction_refusal_and_recovery_notices_use_live_wording() {
     }
     let (_, views) = single_turn(End::RecoveryRequired, false, false);
     assert!(rows(&views).iter().any(|row| matches!(row,
-        TranscriptRow::Notice(notice) if notice.text == crate::runtime::RECOVERY_PENDING_NOTE,
+        TranscriptRow::Notice(notice) if notice.text == crate::hosted::runtime::RECOVERY_PENDING_NOTE,
     )));
     let views = project_all(&feed_of(&[Step::Rejected])).views;
     assert!(rows(&views).iter().any(|row| matches!(row,
-        TranscriptRow::Notice(notice) if notice.text == format!("{}: storage pressure", crate::runtime::PROMPT_NOT_ADMITTED),
+        TranscriptRow::Notice(notice) if notice.text == format!("{}: storage pressure", crate::hosted::runtime::PROMPT_NOT_ADMITTED),
     )));
 }
 
@@ -2055,7 +2057,7 @@ fn notices_count_in_the_transcript_bound_alike_incrementally_and_rebuilt() {
     };
     let feed = feed_of(&vec![turn; 6]);
     assert!(feed.records.len() > 9);
-    let large = "n".repeat(crate::sessions::MAX_TRANSCRIPT_BYTES / 4 + 1);
+    let large = "n".repeat(crate::hosted::sessions::MAX_TRANSCRIPT_BYTES / 4 + 1);
     let notices: Vec<OperatorNotice> = (0..4_u64)
         .map(|index| OperatorNotice {
             notice_id: format!("n{index}"),
@@ -2099,7 +2101,7 @@ fn notices_count_in_the_transcript_bound_alike_incrementally_and_rebuilt() {
         .iter()
         .map(|(_, row)| plakous_host_protocol::views::presentation::row_bytes(row))
         .sum();
-    assert!(bytes <= crate::sessions::MAX_TRANSCRIPT_BYTES);
+    assert!(bytes <= crate::hosted::sessions::MAX_TRANSCRIPT_BYTES);
 }
 
 /// K4 open issue (b): a tool round streams its prose before its tools run,
@@ -2551,7 +2553,7 @@ fn retained_window_rows_cannot_precede_or_evict_the_seeded_canonical_tail() {
     let live = project_all(&feed).views;
     // Fill the normal transcript bound so misplaced retained rows cannot hide
     // behind a small fixture that never trims.
-    let history = (0..crate::sessions::MAX_TRANSCRIPT_LINES)
+    let history = (0..crate::hosted::sessions::MAX_TRANSCRIPT_LINES)
         .map(|n| text_item(ReadActor::User, &format!("canonical tail {n}")))
         .collect::<Vec<_>>();
     let seed = rebuild_behind_retention(
@@ -3178,7 +3180,7 @@ fn call_part(call: CallId, canonical: &str, subject: Option<&str>) -> ReadPart {
     }
 }
 
-fn only_tool(views: &SessionViews) -> &crate::sessions::ToolItem {
+fn only_tool(views: &SessionViews) -> &crate::hosted::sessions::ToolItem {
     let tools: Vec<_> = views
         .rows
         .values()
@@ -3245,11 +3247,15 @@ fn process_operations_match_live_final_and_snapshot_replay_without_subject_verbs
         let mut feed = Feed::new();
         let turn: TurnId = id(feed.fresh());
         let call: CallId = id(feed.fresh());
-        let mut live =
-            crate::runtime::projected_tool_row(&call.to_string(), name, name, Some(arguments));
+        let mut live = crate::hosted::runtime::projected_tool_row(
+            &call.to_string(),
+            name,
+            name,
+            Some(arguments),
+        );
         live.subject = Some(subject.to_owned());
         assert_eq!(live.operation(), expected, "live {name}: {arguments}");
-        crate::runtime::settle_tool_row(&mut live, true, "process output", None);
+        crate::hosted::runtime::settle_tool_row(&mut live, true, "process output", None);
         assert_eq!(live.operation(), expected, "completed live {name}");
 
         // Reconstruct from retained call/result facts, not the live subject
@@ -3304,7 +3310,7 @@ fn process_operations_match_live_final_and_snapshot_replay_without_subject_verbs
             "replayed {name}"
         );
         assert_eq!(stored, views.rows);
-        let restored: crate::sessions::ToolItem =
+        let restored: crate::hosted::sessions::ToolItem =
             serde_json::from_str(&serde_json::to_string(final_row).unwrap()).unwrap();
         assert_eq!(restored.operation(), expected, "persisted snapshot {name}");
     }
@@ -3434,13 +3440,13 @@ fn a_rejected_call_takes_its_subject_from_its_call_block() {
 /// rows keep live call identities: rows a document imports carry none.
 fn assert_restore_equals_rebuild(views: &SessionViews, intents: &ProductIntents) {
     for row in views.rows.values() {
-        assert_eq!(&crate::sessions::bound_row(row.clone()), row);
+        assert_eq!(&crate::hosted::sessions::bound_row(row.clone()), row);
     }
     let merged = views.transcript(intents);
-    let rebuilt = crate::sessions::ProductTranscript::from_lines(
+    let rebuilt = crate::hosted::sessions::ProductTranscript::from_lines(
         merged.iter().map(|(_, row)| row.clone()).collect(),
     );
-    let restored = crate::sessions::ProductTranscript::stored(merged);
+    let restored = crate::hosted::sessions::ProductTranscript::stored(merged);
     assert_eq!(restored.to_vec(), rebuilt.to_vec());
     for (row, call_id) in restored.rows() {
         if let Some(call_id) = call_id {
@@ -3503,14 +3509,14 @@ fn bounded_stored_rows_restore_as_rebuilt_and_product_rows_are_bounded() {
             ..Reads::default()
         },
     );
-    let imported = crate::sessions::ToolItem {
+    let imported = crate::hosted::sessions::ToolItem {
         wire_operation: None,
         detail: Some(format!("imported {secret}")),
         ..only_tool(&project_all(&feed).views).clone()
     };
     feed.intents.notices.push(OperatorNotice::imported(
         0,
-        TranscriptRow::Tool(crate::sessions::ToolItem {
+        TranscriptRow::Tool(crate::hosted::sessions::ToolItem {
             wire_operation: None,
             call_id: "imported-call".to_owned(),
             ..imported
@@ -3520,12 +3526,14 @@ fn bounded_stored_rows_restore_as_rebuilt_and_product_rows_are_bounded() {
     let tool = only_tool(&views);
     let detail = tool.detail.as_deref().unwrap();
     assert!(
-        !detail.contains(secret) && detail.len() <= crate::sessions::MAX_TOOL_ACTIVITY_DETAIL_BYTES,
+        !detail.contains(secret)
+            && detail.len() <= crate::hosted::sessions::MAX_TOOL_ACTIVITY_DETAIL_BYTES,
         "{detail:?}"
     );
     assert!(!tool.subject.as_deref().unwrap().contains(secret));
     assert_restore_equals_rebuild(&views, &feed.intents);
-    let restored = crate::sessions::ProductTranscript::stored(views.transcript(&feed.intents));
+    let restored =
+        crate::hosted::sessions::ProductTranscript::stored(views.transcript(&feed.intents));
     let imported = restored
         .iter()
         .filter_map(TranscriptRow::as_tool)
@@ -3542,7 +3550,7 @@ fn child_mail_riding_a_prompt_projects_as_rows_attributed_to_each_child() {
         branch_id: feed.branch,
         checkpoint_id: feed.head,
     };
-    let frame = crate::runtime::result_mail::CHILD_MAIL_FRAME;
+    let frame = crate::hosted::runtime::result_mail::CHILD_MAIL_FRAME;
     let command = format!(
         "fix the build\n\n{frame}\n\n<child_message message_id=\"m1\" from=\"tree-c7\" purpose=\"result\">\nall green\nmore\n</child_message>\n\n<child_message message_id=\"m2\" from=\"tree-c9\" purpose=\"question\">\nwhich &lt;branch&gt;?\n</child_message>"
     );
@@ -3576,7 +3584,7 @@ fn child_mail_riding_a_prompt_projects_as_rows_attributed_to_each_child() {
 #[test]
 fn multiline_delivered_mail_rebuild_equals_incremental_and_replay() {
     let mut feed = Feed::new();
-    let frame = crate::runtime::result_mail::CHILD_MAIL_FRAME;
+    let frame = crate::hosted::runtime::result_mail::CHILD_MAIL_FRAME;
     let command = format!(
         "review\n\n{frame}\n\n<child_message message_id=\"m1\" from=\"tree-c7\" purpose=\"finding\">\nfirst &lt;line&gt;\nsecond line\n</child_message>\n\n<child_message message_id=\"m2\" from=\"tree-c9\" purpose=\"question\">\nwhich branch?\nmore detail\n</child_message>"
     );

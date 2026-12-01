@@ -1,9 +1,9 @@
 use super::*;
+use crate::hosted::runtime::test_kit::{BlockHere as _, BlockOn as _};
 use crate::product_config::ProductConfig;
-use plakous_hosted::runtime::test_kit::{BlockHere as _, BlockOn as _};
 
-use plakous_hosted::topology_runtime::test_support::{bootstrap, unique_tree_id};
-use plakous_hosted::topology_runtime::{force_release, insert_root, insert_root_with};
+use crate::hosted::topology_runtime::test_support::{bootstrap, unique_tree_id};
+use crate::hosted::topology_runtime::{force_release, insert_root, insert_root_with};
 
 /// Every test here writes the global scope; project-scope apply is
 /// covered by the product-config save tests.
@@ -60,7 +60,7 @@ fn roster_config(_class: &str, template: &str, account: &str, model: &str) -> Pr
         },
     );
     config.working_set =
-        plakous_hosted::agent_tree_protocol::WorkingSet::parse([template]).expect("working set");
+        crate::hosted::agent_tree_protocol::WorkingSet::parse([template]).expect("working set");
     config
 }
 
@@ -70,8 +70,8 @@ fn roster_config(_class: &str, template: &str, account: &str, model: &str) -> Pr
 /// keeps the winner's rows.
 #[tokio::test]
 async fn headless_successor_epoch_and_a_live_hub_cannot_overwrite_each_other() {
-    use plakous_hosted::agent_tree_protocol::TopologyErrorCode;
-    use plakous_hosted::orchestration::OrchestrationSnapshot;
+    use crate::hosted::agent_tree_protocol::TopologyErrorCode;
+    use crate::hosted::orchestration::OrchestrationSnapshot;
     let (_tmp, paths) = crate::home::paths::PlakPaths::isolated_test_home();
     paths.ensure_layout().unwrap();
     let store = crate::store::tree::tree_store(&paths).unwrap();
@@ -88,7 +88,7 @@ async fn headless_successor_epoch_and_a_live_hub_cannot_overwrite_each_other() {
     // refused and the successor epoch stays.
     let tree_id = unique_tree_id();
     let runtime = attach(&tree_id);
-    plakous_hosted::runtime::install_successor_epoch_headless(
+    crate::hosted::runtime::install_successor_epoch_headless(
         &paths,
         OrchestrationSnapshot::unpinned("grok-4.6"),
         &tree_id,
@@ -160,7 +160,7 @@ fn durable_tree_id_walks_rebind_source_to_persisted_tree() {
     };
     let mut first_rebind = successor(&genesis, true);
     first_rebind.record_notice(crate::store::sessions::TranscriptRow::info(
-        plakous_hosted::sessions::NoticeScope::Session,
+        crate::hosted::sessions::NoticeScope::Session,
         "older history",
     ));
     product.commit(&mut first_rebind).unwrap();
@@ -192,7 +192,7 @@ fn read_only_tree_inspection_walks_rebind_lineage_and_keeps_child_rows() {
     let child = tree
         .spawn_agent(
             "root",
-            &plakous_hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+            &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
             None,
         )
         .unwrap();
@@ -227,7 +227,7 @@ fn read_only_tree_inspection_refuses_cyclic_lineage() {
     second.source_product_session_id = Some(first.id.clone());
     second.source_workflow_operation_id = Some("inspect:cycle:second".to_owned());
     // Both claim to stay on a tree that is not their own.
-    let shared = plakous_hosted::sessions::SessionNode::genesis("shared-tree");
+    let shared = crate::hosted::sessions::SessionNode::genesis("shared-tree");
     first.node = shared.clone();
     second.node = shared;
     product.commit(&mut first).unwrap();
@@ -260,7 +260,7 @@ async fn save_is_rejected_on_a_live_epoch_and_leaves_the_file_byte_identical() {
     let mut tree = bootstrap(&tree_id, paths.home().to_path_buf());
     tree.spawn_agent(
         "root",
-        &plakous_hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+        &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
         None,
     )
     .unwrap();
@@ -333,13 +333,13 @@ async fn a_terminal_tree_with_an_idle_root_applies_a_successor_epoch_at_once() {
         let tree = runtime.tree_handle_for_test().lock().unwrap();
         assert_eq!(
             tree.state,
-            plakous_hosted::agent_tree::TreeAdmissionState::Live
+            crate::hosted::agent_tree::TreeAdmissionState::Live
         );
         assert_ne!(tree.current_epoch().digest, before.digest);
         assert!(tree.current_epoch().digest_matches());
         let binding = tree
             .current_epoch()
-            .binding(&plakous_hosted::agent_tree_protocol::TemplateName::parse("scout").unwrap())
+            .binding(&crate::hosted::agent_tree_protocol::TemplateName::parse("scout").unwrap())
             .unwrap();
         assert_eq!(binding.template, "scout");
         assert_eq!(binding.account, "codex");
@@ -368,7 +368,7 @@ async fn a_failed_write_installs_no_epoch() {
     // An invalid roster never publishes and never installs an epoch.
     let mut invalid = ProductConfig::default_product();
     invalid.working_set =
-        plakous_hosted::agent_tree_protocol::WorkingSet::parse(["absent"]).expect("working set");
+        crate::hosted::agent_tree_protocol::WorkingSet::parse(["absent"]).expect("working set");
     assert!(matches!(
         apply_roster(&paths, Some(&bind(&tree_id, true)), &invalid).await,
         Err(RosterApplyError::BeforePublication(_))
@@ -398,7 +398,7 @@ async fn stop_all_then_apply_closes_descendants_then_applies_the_same_save() {
     let child = tree
         .spawn_agent(
             "root",
-            &plakous_hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+            &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
             None,
         )
         .unwrap();
@@ -421,9 +421,7 @@ async fn stop_all_then_apply_closes_descendants_then_applies_the_same_save() {
         assert!(tree.node(&child.agent_id).unwrap().status.is_terminal());
         assert_eq!(
             tree.current_epoch()
-                .binding(
-                    &plakous_hosted::agent_tree_protocol::TemplateName::parse("scout").unwrap()
-                )
+                .binding(&crate::hosted::agent_tree_protocol::TemplateName::parse("scout").unwrap())
                 .unwrap()
                 .template,
             "scout"
@@ -447,7 +445,7 @@ async fn stop_all_then_apply_on_a_reopened_tree_applies_and_later_saves_still_an
     let child = tree
         .spawn_agent(
             "root",
-            &plakous_hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+            &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
             None,
         )
         .unwrap();
@@ -477,14 +475,12 @@ async fn stop_all_then_apply_on_a_reopened_tree_applies_and_later_saves_still_an
         // roster.
         assert_eq!(
             tree.state,
-            plakous_hosted::agent_tree::TreeAdmissionState::Live
+            crate::hosted::agent_tree::TreeAdmissionState::Live
         );
         assert_eq!(tree.epoch_rebind_refusal_kind(), None);
         assert_eq!(
             tree.current_epoch()
-                .binding(
-                    &plakous_hosted::agent_tree_protocol::TemplateName::parse("scout").unwrap()
-                )
+                .binding(&crate::hosted::agent_tree_protocol::TemplateName::parse("scout").unwrap())
                 .unwrap()
                 .template,
             "scout"
@@ -504,7 +500,7 @@ async fn stop_all_then_apply_on_a_reopened_tree_applies_and_later_saves_still_an
             .lock()
             .unwrap()
             .current_epoch()
-            .binding(&plakous_hosted::agent_tree_protocol::TemplateName::parse("critic").unwrap())
+            .binding(&crate::hosted::agent_tree_protocol::TemplateName::parse("critic").unwrap())
             .unwrap()
             .template,
         "critic"
@@ -523,7 +519,7 @@ async fn a_partial_close_leaves_the_fence_up_and_the_save_rejected() {
     let mut tree = bootstrap(&tree_id, paths.home().to_path_buf());
     tree.spawn_agent(
         "root",
-        &plakous_hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+        &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
         None,
     )
     .unwrap();
@@ -573,7 +569,7 @@ fn a_headless_config_set_fences_every_persisted_tree() {
     let mut tree = bootstrap(&tree_id, paths.home().to_path_buf());
     tree.spawn_agent(
         "root",
-        &plakous_hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+        &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
         None,
     )
     .unwrap();
@@ -615,7 +611,7 @@ fn epoch_blocks_rebind_reads_store_when_hub_misses() {
     let spawned = tree
         .spawn_agent(
             "root",
-            &plakous_hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+            &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
             None,
         )
         .unwrap();
@@ -625,7 +621,7 @@ fn epoch_blocks_rebind_reads_store_when_hub_misses() {
     assert!(epoch_blocks_rebind(&paths, &tree_id));
     // Store load applies the reopen law; the live descendant still refuses.
     assert_eq!(
-        plakous_hosted::runtime::epoch_rebind_refusal(&paths, &tree_id),
+        crate::hosted::runtime::epoch_rebind_refusal(&paths, &tree_id),
         Some(EpochRebindRefusal::LiveDescendants)
     );
     let _ = spawned;
@@ -640,7 +636,7 @@ fn epoch_blocks_rebind_for_a_reopened_live_descendant() {
     assert!(tree.epoch_allows_rebind());
     tree.spawn_agent(
         "root",
-        &plakous_hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+        &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
         None,
     )
     .unwrap();
@@ -648,7 +644,7 @@ fn epoch_blocks_rebind_for_a_reopened_live_descendant() {
     crate::store::tree::save_tree(&paths, &mut tree).unwrap();
     assert!(epoch_blocks_rebind(&paths, &tree_id));
     assert_eq!(
-        plakous_hosted::runtime::epoch_rebind_refusal(&paths, &tree_id),
+        crate::hosted::runtime::epoch_rebind_refusal(&paths, &tree_id),
         Some(EpochRebindRefusal::LiveDescendants)
     );
 }

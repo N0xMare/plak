@@ -2,7 +2,7 @@ use super::*;
 use plakous::sessions::SessionBackend;
 
 tokio::task_local! {
-    pub(in crate::agent) static REOPEN_OPERATIONS: std::cell::RefCell<Vec<String>>;
+    pub(in crate::hosted::agent) static REOPEN_OPERATIONS: std::cell::RefCell<Vec<String>>;
 }
 
 pub(super) fn record_operation(operation: &SessionOperationId) {

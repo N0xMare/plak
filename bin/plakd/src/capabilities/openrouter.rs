@@ -1,7 +1,7 @@
 use super::{ProductCapability, RouteDoctor};
 
 pub(super) static OPENROUTER: ProductCapability = ProductCapability {
-    route: &plakous_hosted::capabilities::OPENROUTER,
+    route: &crate::hosted::capabilities::OPENROUTER,
     label: "OpenRouter",
     short_label: "OpenRouter",
     recommendation: None,

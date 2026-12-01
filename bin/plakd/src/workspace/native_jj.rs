@@ -569,8 +569,8 @@ pub(super) fn mint(
             git::PinMode::Replace,
         )?;
         child_handle.verify_head(repo.op_id(), true).await?;
-        crate::git_redirect_fence::install_jj(&dest, &base.id().hex())?;
-        crate::git_redirect_fence::install(&dest)?;
+        crate::workspace::git_redirect_fence::install_jj(&dest, &base.id().hex())?;
+        crate::workspace::git_redirect_fence::install(&dest)?;
         mutation.settle();
         Ok::<_, Error>(MintedCopy {
             path: dest.clone(),

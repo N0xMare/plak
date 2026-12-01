@@ -1,9 +1,9 @@
 use super::super::{OfflineFace, SELECTOR, hook_environment, selected};
 use crate::home::paths::PlakPaths;
+use crate::hosted::sessions::projector::{Submission, SubmissionKind};
+use crate::hosted::sessions::{QueueItem, SessionRecord};
 use crate::surface_protocol::{HostEvent, UserAction};
 use plakous_host_protocol::status::HostPhase;
-use plakous_hosted::sessions::projector::{Submission, SubmissionKind};
-use plakous_hosted::sessions::{QueueItem, SessionRecord};
 use std::path::Path;
 
 const COMMAND: &str = "face-fenced-root";
@@ -51,7 +51,7 @@ pub(super) fn seed(workspace: &Path, with_submission: bool) -> crate::CliResult<
         &paths,
         paths.home().join("fixture-state"),
         records,
-        &plakous_hosted::agent::ProcessJobs::default(),
+        &crate::hosted::agent::ProcessJobs::default(),
         &crate::gateway::HostCustody::Local,
     )?;
     let store = roots.session_records();
@@ -123,9 +123,9 @@ pub(super) fn seed(workspace: &Path, with_submission: bool) -> crate::CliResult<
 }
 
 fn settle(
-    config: plakous_hosted::runtime::HostConfig<crate::surface_protocol::PlakExtension>,
+    config: crate::hosted::runtime::HostConfig<crate::surface_protocol::PlakExtension>,
 ) -> crate::CliResult<()> {
-    let (actions, events, worker) = plakous_hosted::runtime::spawn_host_worker(config)?;
+    let (actions, events, worker) = crate::hosted::runtime::spawn_host_worker(config)?;
     let result = (|| {
         actions
             .send(UserAction::Prompt("seed terminal".into()))

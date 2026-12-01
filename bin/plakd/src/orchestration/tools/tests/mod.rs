@@ -1,11 +1,13 @@
 use super::*;
-use crate::cell_budget::{CEILING_MAX_AGENTS_PER_CELL, DEFAULT_MAX_AGENTS_PER_CELL};
-use crate::protocol::{
+use crate::orchestration::cell_budget::{CEILING_MAX_AGENTS_PER_CELL, DEFAULT_MAX_AGENTS_PER_CELL};
+use crate::orchestration::protocol::{
     CandidateId, MessagePriority, NodeStatus, SendAgentMessageRequest, SpawnAgentRequest,
     SpawnWorkspace, TOPOLOGY_PRESENTATION_ORDER, Tier, TopologyErrorCode, WorkspaceIdRequest,
     WorkspaceMode, WorkspaceStatus, WriterMode,
 };
-use crate::tree::{MailDisposition, MailDurableState, MemoryTreeStore, ProductAgentTree};
+use crate::orchestration::tree::{
+    MailDisposition, MailDurableState, MemoryTreeStore, ProductAgentTree,
+};
 use plakous::model::{PortableToolSchemaV2, ToolName, ToolResultPart};
 use plakous::tools::{ToolOutcomeKind, ToolRegistryBuilder, WorkspacePolicy};
 use std::path::Path;
@@ -45,12 +47,12 @@ pub(super) fn bootstrap_tree(tree_id: &str, root: &Path) -> ProductAgentTree {
         WriterMode::SingleLease,
     )
     .unwrap();
-    tree.pin_bind_hints_for_test(crate::epoch::BindHints::from_names(
+    tree.pin_bind_hints_for_test(crate::orchestration::epoch::BindHints::from_names(
         &[
             "codex",
             "grok",
             "openrouter",
-            crate::epoch::RosterInput::TEST_ACCOUNT,
+            crate::orchestration::epoch::RosterInput::TEST_ACCOUNT,
         ],
         &["openrouter"],
     ));
@@ -298,14 +300,14 @@ fn send_tool(driver: TreeDriver, deliverer: Option<Arc<dyn ChildController>>) ->
                         "branch_id": "00000000-0000-4000-8000-000000000002", "committed_at_ms": seq,
                         "change": {"created": {"genesis": "00000000-0000-4000-8000-000000000003", "revision": seq, "line": "00000000-0000-4000-8000-00000000c0de", "generation": 1}}
                     })).unwrap();
-                    tree.record_command(crate::tree::AgentCommand::intent(&command, &request.agent_id, None,
-                        crate::tree::AgentCommandKind::MailStart, request.body.clone(), vec![request.message_id.clone()]))?;
+                    tree.record_command(crate::orchestration::tree::AgentCommand::intent(&command, &request.agent_id, None,
+                        crate::orchestration::tree::AgentCommandKind::MailStart, request.body.clone(), vec![request.message_id.clone()]))?;
                     let record = FeedRecord::from_store(header, vec![FeedFact::CommandAccepted {
                         command_id: plakous::agent::CommandId::new(&command).unwrap(),
                         kind: plakous::sessions::feed::FeedCommandKind::Root { origin: plakous::model::TurnOrigin::UserPrompt },
                         turn_id: None, sequence: seq, operation_id: None,
                     }]);
-                    tree.project_feed(&request.agent_id, &session, &[record], &crate::tree::TreeFeedReads::default()).map_err(TopologyError::from)?;
+                    tree.project_feed(&request.agent_id, &session, &[record], &crate::orchestration::tree::TreeFeedReads::default()).map_err(TopologyError::from)?;
                     Ok::<_, TopologyError>(())
                 } }).await.map_err(|error| MailDeliveryFailure::RecoveryRequired(error.message.into()))?.0
                     .map_err(|error| MailDeliveryFailure::RecoveryRequired(error.message.into()))?;
@@ -421,7 +423,7 @@ struct RecordingObserver {
 }
 
 impl TopologyObserver for RecordingObserver {
-    fn turn_usage(&self, _terminal: crate::tree::ProjectedChildTurnUsage) {}
+    fn turn_usage(&self, _terminal: crate::orchestration::tree::ProjectedChildTurnUsage) {}
     fn node_spawned(
         &self,
         tree_id: &str,
@@ -844,10 +846,12 @@ impl ChildController for StubCanceller {
                 message: "child turn could not be cancelled".into(),
                 owner_failures: agent_ids
                     .iter()
-                    .map(|id| crate::hub::LiveRetirementFailure {
+                    .map(|id| crate::orchestration::hub::LiveRetirementFailure {
                         tree_id: "tree1".into(),
                         agent_id: id.clone(),
-                        expected_attempt_id: Some(crate::protocol::AttemptId::new(id, 1)),
+                        expected_attempt_id: Some(crate::orchestration::protocol::AttemptId::new(
+                            id, 1,
+                        )),
                         expected_turn_id: None,
                         message: "child turn could not be cancelled".into(),
                     })
@@ -1011,20 +1015,21 @@ async fn install_running_job(
 struct FailingStore;
 
 impl TreeStore for FailingStore {
-    fn exists(&self, _tree_id: &str) -> Result<bool, crate::tree::TreeStoreError> {
+    fn exists(&self, _tree_id: &str) -> Result<bool, crate::orchestration::tree::TreeStoreError> {
         Ok(false)
     }
 
-    fn ids(&self) -> Result<Vec<String>, crate::tree::TreeStoreError> {
+    fn ids(&self) -> Result<Vec<String>, crate::orchestration::tree::TreeStoreError> {
         Ok(Vec::new())
     }
 
     fn save(
         &self,
         _tree: &ProductAgentTree,
-        _claim: &crate::tree::CustodyClaim,
-    ) -> Result<crate::tree::Revision, crate::tree::TreeStoreError> {
-        Err(crate::tree::TreeStoreError::unavailable(
+        _claim: &crate::orchestration::tree::CustodyClaim,
+    ) -> Result<crate::orchestration::tree::Revision, crate::orchestration::tree::TreeStoreError>
+    {
+        Err(crate::orchestration::tree::TreeStoreError::unavailable(
             "the test store refuses every save",
         ))
     }
@@ -1032,11 +1037,14 @@ impl TreeStore for FailingStore {
     fn load(
         &self,
         _tree_id: &str,
-    ) -> Result<Option<crate::tree::PersistedTree>, crate::tree::TreeStoreError> {
+    ) -> Result<
+        Option<crate::orchestration::tree::PersistedTree>,
+        crate::orchestration::tree::TreeStoreError,
+    > {
         Ok(None)
     }
 
-    fn custody_port(&self) -> &dyn crate::tree::TreeCustody {
+    fn custody_port(&self) -> &dyn crate::orchestration::tree::TreeCustody {
         static CUSTODY: std::sync::LazyLock<MemoryTreeStore> =
             std::sync::LazyLock::new(MemoryTreeStore::new);
         &*CUSTODY

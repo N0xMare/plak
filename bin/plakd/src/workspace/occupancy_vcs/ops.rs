@@ -426,18 +426,18 @@ fn blocking<'a, T: Send + 'static>(
 // A Git-only build does not construct the owned path or backend selector.
 macro_rules! repository_blocking {
     ($path:expr, $detect:expr, $work:expr, $lost:expr $(,)?) => {{
-        #[cfg(feature = "jj-lib")]
+        #[cfg(feature = "jj")]
         {
             repository_blocking($path, $detect, $work, $lost)
         }
-        #[cfg(not(feature = "jj-lib"))]
+        #[cfg(not(feature = "jj"))]
         {
             blocking($work, $lost)
         }
     }};
 }
 
-#[cfg(feature = "jj-lib")]
+#[cfg(feature = "jj")]
 fn repository_blocking<'a, T: Send + 'static>(
     path: PathBuf,
     detect: fn(&Path) -> Result<SessionVcs, VcsError>,
@@ -463,7 +463,7 @@ fn repository_blocking<'a, T: Send + 'static>(
             Some(Err(answer)) => return answer,
             None => return lost(),
         };
-        match crate::native_jj::bridge::run_for(path, work).await {
+        match crate::workspace::native_jj::bridge::run_for(path, work).await {
             Ok(value) => value,
             Err(error) => match error.try_into_panic() {
                 Ok(panic) => std::panic::resume_unwind(panic),
@@ -637,7 +637,9 @@ impl SystemVcs {
         let refs = [(super::copy_base_ref(namespace, agent), Some(base))];
         match SessionVcs::of_copy(path)? {
             SessionVcs::Git => super::pins::update(path, namespace, &refs, false),
-            SessionVcs::Jj => crate::native_jj::pin_references(path, namespace, &refs, false),
+            SessionVcs::Jj => {
+                crate::workspace::native_jj::pin_references(path, namespace, &refs, false)
+            }
         }
     }
 
@@ -700,7 +702,7 @@ impl SystemVcs {
         sealed: &str,
     ) -> Result<bool, VcsError> {
         match detect_vcs(path)? {
-            SessionVcs::Jj => crate::native_jj::history_left_base(path, base, sealed),
+            SessionVcs::Jj => crate::workspace::native_jj::history_left_base(path, base, sealed),
             SessionVcs::Git => Ok(false),
         }
     }

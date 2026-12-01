@@ -1,5 +1,5 @@
 use super::*;
-use crate::remote_vcs::RemoteVcs;
+use crate::orchestration::remote_vcs::RemoteVcs;
 use plakous::tools::runner::{RunnerCall, RunnerCallFuture, RunnerLink};
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};

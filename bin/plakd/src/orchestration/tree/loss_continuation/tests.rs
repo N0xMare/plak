@@ -1,5 +1,5 @@
-use crate::tree::test_support::*;
-use crate::tree::*;
+use crate::orchestration::tree::test_support::*;
+use crate::orchestration::tree::*;
 use plakous_host_protocol::views::{InterruptCauseView, LossContinuationView};
 
 /// A child that ran one turn and parked between turns, then lost its host:

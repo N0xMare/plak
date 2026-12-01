@@ -5,10 +5,10 @@ use super::Services;
 use super::{
     NodeAddress, PlakExtension, ProductSessions, ProductStore, RequestRefusal, runner_views,
 };
+use crate::hosted::host_service::wire::StoredSessionView;
+use crate::hosted::runtime::SurfaceSession;
 use plakous_host_protocol::SessionObservation;
 use plakous_host_protocol::views::SessionInfoView;
-use plakous_hosted::host_service::wire::StoredSessionView;
-use plakous_hosted::runtime::SurfaceSession;
 
 impl ProductSessions {
     pub(super) fn read_stored(
@@ -61,7 +61,7 @@ impl ProductSessions {
             ..Default::default()
         };
         let snapshot =
-            presentation.then(|| plakous_hosted::runtime::session_restore_snapshot(&record));
+            presentation.then(|| crate::hosted::runtime::session_restore_snapshot(&record));
         let context = if record.runner.is_some() {
             paths.for_remote_workspace(&record.workspace_root)
         } else {
@@ -116,8 +116,8 @@ mod tests {
                 crate::store::sessions::SessionRecord::new(root.path().join("workspace"));
             record.archived = archived;
             record.title_override = Some("operator title".into());
-            record.record_notice(plakous_hosted::sessions::TranscriptRow::info(
-                plakous_hosted::sessions::NoticeScope::Session,
+            record.record_notice(crate::hosted::sessions::TranscriptRow::info(
+                crate::hosted::sessions::NoticeScope::Session,
                 "persisted fact",
             ));
             let mut store = ProductStore::open(&paths).unwrap();

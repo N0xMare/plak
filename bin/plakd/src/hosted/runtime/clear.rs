@@ -1,16 +1,16 @@
 //! `/new` rebuild, publication, and resume session switching.
 
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::surface_protocol::ContentEvent;
 use plakous_host_protocol::status::{HostPhase, HostStatusDetail};
 use std::time::Instant;
 
 use plakous::sessions::SessionOperationId;
 use plakous::subscriptions::ResolvedProvider;
 
-use crate::agent::{AttachedCodingSession, ProductAgentSpec};
-use crate::session_log::{SessionEvent, SessionLog};
-use crate::sessions::{self, SessionRecord};
-use crate::{CliFailure, CliResult};
+use crate::hosted::agent::{AttachedCodingSession, ProductAgentSpec};
+use crate::hosted::session_log::{SessionEvent, SessionLog};
+use crate::hosted::sessions::{self, SessionRecord};
+use crate::hosted::{CliFailure, CliResult};
 
 use super::admission::{emit_prompt_history, emit_queue_snapshot, emit_unavailable_context};
 use super::info::{emit_agent_plan_notes, send_binding, send_last_user_prompt_at};
@@ -21,7 +21,7 @@ use super::source_release::{Settlement, SourceRelease, release_source_attachment
 use super::startup::{clear_api_runtime_for_record, observe_phase, open_session_for_host};
 use super::usage::report_context;
 use super::{HostConfig, HostLifecyclePhase, HostTargetAuthority, RuntimeRole, Sender};
-use crate::sessions::{NoticeScope, TranscriptRow};
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
 
 /// New product session in the same workspace; rebuild agent for a clean slate.
 ///
@@ -256,7 +256,7 @@ pub(super) async fn production_build_clear_candidate<
     // Never place a cancellation timeout around durable create. The exact
     // operation is already persisted above, and this call must run through to
     // an authoritative outcome rather than being dropped across commit.
-    let runtime = crate::agent::coding_session_runtime_binding_attaching_root(
+    let runtime = crate::hosted::agent::coding_session_runtime_binding_attaching_root(
         ProductAgentSpec {
             root_profile: target_profile,
             account: config.session.account_ref()?,
@@ -281,7 +281,7 @@ pub(super) async fn production_build_clear_candidate<
             max_model_rounds: config.max_model_rounds,
             topology_enabled,
             continue_after_loss: config.resume_after_loss
-                == crate::runtime::ResumeAfterLoss::Continue,
+                == crate::hosted::runtime::ResumeAfterLoss::Continue,
         },
         stderr_buf,
     )
@@ -314,7 +314,7 @@ fn freeze_reserved_profile<P: plakous_host_protocol::ProtocolExtension>(
 }
 
 pub(super) async fn delete_unpublished_runtime(
-    state_roots: &crate::agent::ProductStateRoots,
+    state_roots: &crate::hosted::agent::ProductStateRoots,
     locator: plakous::sessions::SessionLocator,
 ) -> CliResult<()> {
     let sessions = state_roots.runtime_sessions()?;
@@ -407,7 +407,7 @@ async fn switch_onto_session<P: plakous_host_protocol::ProtocolExtension>(
     let next = load_settled_source(config, events, session_id, waited).await?;
     let probe = config.state_roots.workspace_probe();
     let probe = probe.as_ref();
-    let unavailable = crate::process_environment::probe_unavailable;
+    let unavailable = crate::hosted::process_environment::probe_unavailable;
     let requested = probe
         .canonicalize(&config.cwd)
         .map_err(unavailable)?

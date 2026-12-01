@@ -1,7 +1,9 @@
-use crate::protocol::{SpawnAgentRequest, SpawnWorkspace, Tier, WorkspaceMode, WriterMode};
-use crate::tree::test_support::*;
-use crate::tree::vcs_fixtures::*;
-use crate::tree::*;
+use crate::orchestration::protocol::{
+    SpawnAgentRequest, SpawnWorkspace, Tier, WorkspaceMode, WriterMode,
+};
+use crate::orchestration::tree::test_support::*;
+use crate::orchestration::tree::vcs_fixtures::*;
+use crate::orchestration::tree::*;
 
 #[test]
 fn a_reopen_keeps_a_spawned_child_running_without_rewriting_folded_statuses() {
@@ -587,7 +589,7 @@ fn fake_vcs_mints_and_unmints_without_a_repo() {
     assert_eq!(
         node.branch.as_deref(),
         Some(
-            plakous_workspace::occupancy_vcs::copy_names(
+            crate::workspace::occupancy_vcs::copy_names(
                 &digest_text(&tree.tree_id)[..8],
                 &child.agent_id
             )
@@ -952,7 +954,7 @@ fn mint_hook_receives_authoritative_copy_context_for_nested_spawns() {
         {
             assert_eq!(hook.env.get(name), Some(value), "{name}");
         }
-        plakous_workspace::occupancy_vcs::run_mint_hook(&hook.cwd, &hook.command, &hook.env)
+        crate::workspace::occupancy_vcs::run_mint_hook(&hook.cwd, &hook.command, &hook.env)
             .unwrap();
         assert_eq!(
             std::fs::read_to_string(hook.cwd.join("context.txt")).unwrap(),
@@ -994,7 +996,7 @@ fn mint_hook_runs_in_the_copy_and_failure_unmints() {
         hook.env.get("PLAK_TEST_MARK").map(String::as_str),
         Some("minted")
     );
-    plakous_workspace::occupancy_vcs::run_mint_hook(&hook.cwd, &hook.command, &hook.env).unwrap();
+    crate::workspace::occupancy_vcs::run_mint_hook(&hook.cwd, &hook.command, &hook.env).unwrap();
     assert_eq!(
         std::fs::read_to_string(child_path.join("MARK.txt")).unwrap(),
         "minted"
@@ -1007,7 +1009,7 @@ fn mint_hook_runs_in_the_copy_and_failure_unmints() {
     );
 
     // A failing hook: the copy is gone and the spawn is a typed failure.
-    let failing = plakous_workspace::occupancy_vcs::run_mint_hook(
+    let failing = crate::workspace::occupancy_vcs::run_mint_hook(
         &child_path,
         "echo no >&2; exit 3",
         &BTreeMap::new(),

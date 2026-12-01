@@ -1,12 +1,12 @@
 //! Ready-terminal precedence at a quit deadline, without a wall-clock measurement.
 
-use crate::runtime::recover_tests::{script, scripted_host_with, wait_for};
-use crate::runtime::spawn_host_worker;
-use crate::runtime::test_kit::TestExtension;
-use crate::runtime::test_support::send_attached_action;
+use crate::hosted::runtime::recover_tests::{script, scripted_host_with, wait_for};
+use crate::hosted::runtime::spawn_host_worker;
+use crate::hosted::runtime::test_kit::TestExtension;
+use crate::hosted::runtime::test_support::send_attached_action;
 
-type HostEvent = crate::surface_protocol::HostEvent<TestExtension>;
-type UserAction = crate::surface_protocol::UserAction<TestExtension>;
+type HostEvent = crate::hosted::surface_protocol::HostEvent<TestExtension>;
+type UserAction = crate::hosted::surface_protocol::UserAction<TestExtension>;
 
 #[test]
 fn quit_observes_a_ready_terminal_before_an_expired_join_deadline() {

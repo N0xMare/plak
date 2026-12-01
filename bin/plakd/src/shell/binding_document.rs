@@ -1,16 +1,16 @@
 //! Plak's root binding: the `[root]` template of `config.toml`.
 //!
-//! The product's answer to `plakous_hosted`'s `RootBindingDocument`. The
+//! The product's answer to `crate::hosted`'s `RootBindingDocument`. The
 //! detached shell host hands down the six identity rows an operator picked;
 //! everything here -- which template `[root] agent` names, minting `default`
 //! when it names none, the `[composition]` table, template files, the
 //! validate/write/fsync fence -- is product configuration and stays with it.
 
 use crate::home::paths::PlakPaths;
-use crate::product_config::{AgentTemplate, ConfigSaveError, ConfigWriteScope, ProductConfig};
-use plakous_hosted::runtime::{
+use crate::hosted::runtime::{
     RootBindingDocument, RootBindingDraft, RootBindingEdit, RootBindingSaveError,
 };
+use crate::product_config::{AgentTemplate, ConfigSaveError, ConfigWriteScope, ProductConfig};
 
 /// The root binding of one product home.
 pub struct ProductRootBindingDocument {
@@ -82,7 +82,7 @@ impl RootBindingEdit for OpenProductRootBinding {
         &self,
         account: Option<&str>,
         model: Option<&str>,
-    ) -> plakous_hosted::binding::CompositionSelection {
+    ) -> crate::hosted::binding::CompositionSelection {
         self.config.composition_for_tuple(account, model)
     }
 

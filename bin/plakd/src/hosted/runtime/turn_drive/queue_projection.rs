@@ -1,12 +1,12 @@
 //! Refresh queue authority without waiting for a busy turn to end.
 
 use super::{RootTurn, emit_queue_snapshot, sessions};
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::surface_protocol::ContentEvent;
 use plakous_host_protocol::status::{HostPhase, HostStatusDetail};
 
 pub(super) struct QueueRefresh {
     expected: sessions::QueueCommands,
-    pub(super) task: crate::TaskHandle<Result<sessions::QueueCommands, String>>,
+    pub(super) task: crate::hosted::TaskHandle<Result<sessions::QueueCommands, String>>,
 }
 
 impl<P: plakous_host_protocol::ProtocolExtension> RootTurn<'_, P> {
@@ -128,7 +128,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootTurn<'_, P> {
         super::super::logging::log_event(
             self.host.log,
             &self.host.session.id,
-            crate::session_log::SessionEvent::new("projector.deferred").str("error", &debt),
+            crate::hosted::session_log::SessionEvent::new("projector.deferred").str("error", &debt),
         );
         self.tree_debt_logged = Some(debt);
     }
@@ -144,7 +144,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootTurn<'_, P> {
         let checkpoint = self.host.job_agent.checkpoint_id();
         let tree_id =
             super::super::topology_state::durable_tree_id(self.host.rows, self.host.session);
-        let Some(runtime) = crate::topology_runtime::lookup(&tree_id) else {
+        let Some(runtime) = crate::hosted::topology_runtime::lookup(&tree_id) else {
             return;
         };
         let Ok(ids) = runtime.read(|tree| {

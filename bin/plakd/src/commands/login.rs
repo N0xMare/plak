@@ -2,15 +2,15 @@
 
 use super::application::AccountOps;
 use super::support::{profile_date, profile_inactive_failure, require_ready};
+use crate::hosted::error::{CliFailure, CliFailureKind, CliResult};
 use crate::oauth_ui as product_oauth_ui;
 use crate::presentation::{CompatibilityState, CredentialState};
 use plakous::subscriptions::NativeSubscriptions;
-use plakous_hosted::error::{CliFailure, CliFailureKind, CliResult};
 use std::io::{self, IsTerminal as _};
 
 pub fn ensure_compatibility(
     backend: &mut impl AccountOps,
-    provider: &plakous_hosted::account::AccountRef,
+    provider: &crate::hosted::account::AccountRef,
     stdin: &mut dyn io::BufRead,
     stderr: &mut dyn io::Write,
 ) -> CliResult<()> {
@@ -19,7 +19,7 @@ pub fn ensure_compatibility(
 
 pub(super) fn ensure_catalog_compatibility(
     backend: &mut impl AccountOps,
-    provider: &plakous_hosted::account::AccountRef,
+    provider: &crate::hosted::account::AccountRef,
     stdin: &mut dyn io::BufRead,
     stderr: &mut dyn io::Write,
 ) -> CliResult<()> {
@@ -35,7 +35,7 @@ pub(super) fn ensure_catalog_compatibility(
 
 fn accept_compatibility(
     backend: &mut impl AccountOps,
-    provider: &plakous_hosted::account::AccountRef,
+    provider: &crate::hosted::account::AccountRef,
 
     stdin: &mut dyn io::BufRead,
     stderr: &mut dyn io::Write,
@@ -46,7 +46,7 @@ fn accept_compatibility(
 
 fn accept_compatibility_status(
     backend: &mut impl AccountOps,
-    provider: &plakous_hosted::account::AccountRef,
+    provider: &crate::hosted::account::AccountRef,
 
     compatibility: CompatibilityState,
     stdin: &mut dyn io::BufRead,
@@ -83,7 +83,7 @@ fn accept_compatibility_status(
 /// whether stdin is a terminal that echoes the answer and its line break.
 fn read_exact_compatibility_response(
     backend: &impl AccountOps,
-    provider: &plakous_hosted::account::AccountRef,
+    provider: &crate::hosted::account::AccountRef,
 
     echoed: bool,
     stdin: &mut dyn io::BufRead,
@@ -198,15 +198,15 @@ pub(crate) fn read_remote_authorization_interactive(
 }
 
 pub fn print_compatibility_notice(
-    provider: &plakous_hosted::account::AccountRef,
+    provider: &crate::hosted::account::AccountRef,
     output: &mut dyn io::Write,
 ) -> CliResult<()> {
     let notice = NativeSubscriptions::notice(super::application::native_provider(provider)?)
         .map_err(|_| {
             let account = provider.vertical().as_str();
-            plakous_hosted::capabilities::CapabilityUnavailable {
+            crate::hosted::capabilities::CapabilityUnavailable {
                 id: account,
-                kind: plakous_hosted::capabilities::CapabilityKind::Route,
+                kind: crate::hosted::capabilities::CapabilityKind::Route,
                 feature: account,
             }
         })?;

@@ -192,7 +192,7 @@ pub(super) fn mint_git_worktree(request: &super::MintRequest<'_>) -> Result<Mint
         return Err(error);
     }
     drop(namespace_guard);
-    if let Err(error) = crate::git_redirect_fence::install(&dest) {
+    if let Err(error) = crate::workspace::git_redirect_fence::install(&dest) {
         unmint_git_dest(launch, &dest, dest_text.as_str(), cleanup_branch.as_str());
         return Err(mint_error(&format!(
             "git-redirect fence could not be installed: {error}"
@@ -206,5 +206,5 @@ pub(super) fn mint_git_worktree(request: &super::MintRequest<'_>) -> Result<Mint
 }
 
 pub(super) fn mint_jj_workspace(request: &super::MintRequest<'_>) -> Result<MintedCopy, VcsError> {
-    crate::native_jj::mint(request)
+    crate::workspace::native_jj::mint(request)
 }

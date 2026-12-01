@@ -1,16 +1,16 @@
 #![allow(clippy::unwrap_used, reason = "offline host assertions")]
-use crate::runtime::test_kit::BlockOn as _;
+use crate::hosted::runtime::test_kit::BlockOn as _;
 
 use super::*;
-use crate::agent_tree::{MailDurableState, ProductAgentTree};
-use crate::agent_tree_protocol::{
+use crate::hosted::agent_tree::{MailDurableState, ProductAgentTree};
+use crate::hosted::agent_tree_protocol::{
     MessagePurpose, SendAgentMessageRequest, SpawnAgentRequest, SubmitResultRequest, WriterMode,
 };
-use crate::runtime::test_kit::TestExtension;
-use crate::runtime::test_support::fresh_injected_attached_host;
-use crate::sessions::QueueDrainState;
-use crate::surface_protocol::HostEvent;
-use crate::surface_protocol::{HostEventReceiver, UserAction, UserActionSender};
+use crate::hosted::runtime::test_kit::TestExtension;
+use crate::hosted::runtime::test_support::fresh_injected_attached_host;
+use crate::hosted::sessions::QueueDrainState;
+use crate::hosted::surface_protocol::HostEvent;
+use crate::hosted::surface_protocol::{HostEventReceiver, UserAction, UserActionSender};
 use std::sync::Arc;
 
 mod starvation;
@@ -74,7 +74,7 @@ fn placement_hold_run_until_idle_retries_deferred_mail_without_interrupting_the_
         );
         assert!(matches!(
             state.result,
-            Some(Ok(crate::runtime::OneShotOutcome::Completed { .. }))
+            Some(Ok(crate::hosted::runtime::OneShotOutcome::Completed { .. }))
         ));
         assert_eq!(submissions(host).len(), 1);
     });
@@ -82,7 +82,7 @@ fn placement_hold_run_until_idle_retries_deferred_mail_without_interrupting_the_
 
 fn submissions<P: plakous_host_protocol::ProtocolExtension>(
     host: &RootActor<'_, P>,
-) -> Vec<crate::sessions::projector::Submission> {
+) -> Vec<crate::hosted::sessions::projector::Submission> {
     host.role
         .config
         .store
@@ -93,11 +93,11 @@ fn submissions<P: plakous_host_protocol::ProtocolExtension>(
 
 fn root_batch<P: plakous_host_protocol::ProtocolExtension>(
     host: &RootActor<'_, P>,
-    submission: &crate::sessions::projector::Submission,
-) -> Option<crate::agent_tree::AgentCommand> {
+    submission: &crate::hosted::sessions::projector::Submission,
+) -> Option<crate::hosted::agent_tree::AgentCommand> {
     let rows = host.role.config.topology_rows();
     let id = super::super::durable_tree_id(&rows, &host.role.config.session);
-    crate::topology_runtime::lookup(&id).and_then(|runtime| {
+    crate::hosted::topology_runtime::lookup(&id).and_then(|runtime| {
         runtime
             .read(|tree| tree.command(&submission.command_id).cloned())
             .unwrap()
@@ -106,7 +106,7 @@ fn root_batch<P: plakous_host_protocol::ProtocolExtension>(
 
 fn accepted<P: plakous_host_protocol::ProtocolExtension>(
     host: &RootActor<'_, P>,
-    submission: &crate::sessions::projector::Submission,
+    submission: &crate::hosted::sessions::projector::Submission,
 ) -> bool {
     host.role
         .config
@@ -117,18 +117,22 @@ fn accepted<P: plakous_host_protocol::ProtocolExtension>(
         .state
         .deliveries
         .get(&submission.command_id)
-        == Some(&crate::sessions::projector::Delivery::Accepted)
+        == Some(&crate::hosted::sessions::projector::Delivery::Accepted)
 }
 
 #[test]
 fn placement_hold_root_wake_preflight_is_deferred_without_suppression_or_submission() {
     let dir = tempfile::tempdir().unwrap();
     let (config, _) = fresh_injected_attached_host(dir.path());
-    let (_, actions) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (events, _) = crate::surface_protocol::host_event_channel::<TestExtension>();
-    let mut host =
-        RootActor::open_blocking(config, &actions, crate::runtime::Sender::over(events), None)
-            .unwrap();
+    let (_, actions) = crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (events, _) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
+    let mut host = RootActor::open_blocking(
+        config,
+        &actions,
+        crate::hosted::runtime::Sender::over(events),
+        None,
+    )
+    .unwrap();
     let roots = host.role.config.state_roots.clone();
     let registry = plakous::runner::RunnerRegistry::default();
     registry.configure(plakous::runner::ConfiguredRunner {
@@ -156,11 +160,15 @@ fn placement_hold_root_wake_preflight_is_deferred_without_suppression_or_submiss
 fn notices_only_wake_without_a_tree_carries_ids_not_notice_text() {
     let dir = tempfile::tempdir().unwrap();
     let (config, _) = fresh_injected_attached_host(dir.path());
-    let (_, actions) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (events, _) = crate::surface_protocol::host_event_channel::<TestExtension>();
-    let mut host =
-        RootActor::open_blocking(config, &actions, crate::runtime::Sender::over(events), None)
-            .unwrap();
+    let (_, actions) = crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (events, _) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
+    let mut host = RootActor::open_blocking(
+        config,
+        &actions,
+        crate::hosted::runtime::Sender::over(events),
+        None,
+    )
+    .unwrap();
     let job = plakous::tools::JobView {
         number: 3,
         status: plakous::tools::JobStatus::Exited(Some(0)),
@@ -181,7 +189,7 @@ fn notices_only_wake_without_a_tree_carries_ids_not_notice_text() {
     ));
     assert_eq!(
         submissions(&host),
-        [] as [crate::sessions::projector::Submission; 0]
+        [] as [crate::hosted::sessions::projector::Submission; 0]
     );
     host.role.config.auto_continue = true;
     host.role.config.session.child_wake_suppressed = true;
@@ -192,7 +200,7 @@ fn notices_only_wake_without_a_tree_carries_ids_not_notice_text() {
     ));
     assert_eq!(
         submissions(&host),
-        [] as [crate::sessions::projector::Submission; 0]
+        [] as [crate::hosted::sessions::projector::Submission; 0]
     );
     host.role.config.session.child_wake_suppressed = false;
     let mut second = job.clone();
@@ -282,10 +290,10 @@ fn stopped_wake_preflight_persists_operator_stop_not_capacity_failure() {
             .load_intents(&host.role.config.session.id)
             .unwrap();
         assert!(matches!(&intents.pause_causes.last().unwrap().value,
-            crate::sessions::projector::HostPauseCause::UnrecordedRefusal {reason} if reason == "preparation stopped; queue paused"));
+            crate::hosted::sessions::projector::HostPauseCause::UnrecordedRefusal {reason} if reason == "preparation stopped; queue paused"));
         assert!(!intents.pause_causes.iter().any(|cause| matches!(
             cause.value,
-            crate::sessions::projector::HostPauseCause::WakePreflightFailed { .. }
+            crate::hosted::sessions::projector::HostPauseCause::WakePreflightFailed { .. }
         )));
         assert_eq!(
             host.role.config.session.queue_drain_state,
@@ -303,11 +311,11 @@ fn stopped_wake_preflight_persists_operator_stop_not_capacity_failure() {
 fn completed_run(max_turns: u8) -> super::super::super::oneshot::OneShotState {
     super::super::super::oneshot::OneShotState {
         attempted: true,
-        result: Some(Ok(crate::runtime::OneShotOutcome::Completed {
+        result: Some(Ok(crate::hosted::runtime::OneShotOutcome::Completed {
             assistant: "first answer".into(),
         })),
         run: Some(super::super::super::oneshot::RunState {
-            bounds: crate::runtime::RunBounds {
+            bounds: crate::hosted::runtime::RunBounds {
                 max_turns,
                 leave_jobs_running: false,
                 deadline: None,
@@ -338,7 +346,7 @@ fn completed_final_run_is_not_bounded_and_drain_is_process_local() {
         ));
         assert!(matches!(
             state.result,
-            Some(Ok(crate::runtime::OneShotOutcome::Completed { .. }))
+            Some(Ok(crate::hosted::runtime::OneShotOutcome::Completed { .. }))
         ));
         assert_eq!(
             host.role.config.session.queue_drain_state,
@@ -374,7 +382,7 @@ fn run_continuation_ignores_auto_continue_and_admits_its_own_terminal() {
         ));
         assert!(matches!(
             state.result,
-            Some(Ok(crate::runtime::OneShotOutcome::Completed { .. }))
+            Some(Ok(crate::hosted::runtime::OneShotOutcome::Completed { .. }))
         ));
         assert_eq!(host.role.config.session.root_turn_count, 1);
         assert!(matches!(
@@ -387,7 +395,7 @@ fn run_continuation_ignores_auto_continue_and_admits_its_own_terminal() {
 
 #[test]
 fn run_wake_storage_full_exits_once_without_phantom_queue_items() {
-    use crate::runtime::fault_store::{FaultStore, StoreCall, StoreFaults};
+    use crate::hosted::runtime::fault_store::{FaultStore, StoreCall, StoreFaults};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     #[derive(Default)]
@@ -399,20 +407,20 @@ fn run_wake_storage_full_exits_once_without_phantom_queue_items() {
         fn before(
             &self,
             _: StoreCall,
-            _: Option<&crate::sessions::SessionRecord>,
+            _: Option<&crate::hosted::sessions::SessionRecord>,
         ) -> Result<(), String> {
             Ok(())
         }
         fn storage_unavailable(&self) -> bool {
             self.unavailable.load(Ordering::Acquire)
         }
-        fn refusal(&self, call: StoreCall) -> Option<crate::error::StoreRefusal> {
+        fn refusal(&self, call: StoreCall) -> Option<crate::hosted::error::StoreRefusal> {
             if call != StoreCall::SaveSubmission {
                 return None;
             }
             self.attempts.fetch_add(1, Ordering::Relaxed);
             self.unavailable.store(true, Ordering::Release);
-            Some(crate::error::StoreRefusal::StorageFull)
+            Some(crate::hosted::error::StoreRefusal::StorageFull)
         }
     }
 
@@ -453,7 +461,9 @@ fn run_wake_storage_full_exits_once_without_phantom_queue_items() {
                 .unwrap();
             assert!(matches!(
                 state.result,
-                Some(Ok(crate::runtime::OneShotOutcome::Interrupted { .. }))
+                Some(Ok(
+                    crate::hosted::runtime::OneShotOutcome::Interrupted { .. }
+                ))
             ));
             assert_eq!(store.faults.attempts.load(Ordering::Relaxed), 1);
             assert!(
@@ -466,7 +476,7 @@ fn run_wake_storage_full_exits_once_without_phantom_queue_items() {
             );
             assert_eq!(
                 runtime.read(|tree| tree.nodes()["c1"].status).unwrap(),
-                crate::agent_tree_protocol::NodeStatus::Interrupted
+                crate::hosted::agent_tree_protocol::NodeStatus::Interrupted
             );
             assert_eq!(host.role.config.session.pending_queue, queue);
             assert_eq!(
@@ -530,7 +540,7 @@ fn run_max_turns_stops_before_admitting_a_continuation() {
         ));
         assert!(matches!(
             state.result,
-            Some(Ok(crate::runtime::OneShotOutcome::Bounded { .. }))
+            Some(Ok(crate::hosted::runtime::OneShotOutcome::Bounded { .. }))
         ));
         assert_eq!(host.role.config.session.root_turn_count, 0);
         assert!(observed.try_iter().any(|event| matches!(event, HostEvent::Row(TranscriptRow::Notice(plakous_host_protocol::views::transcript::NoticeRow { text: note, .. })) if note == "plakd: run stopped at max-turns 1")));
@@ -587,7 +597,7 @@ fn run_waits_without_a_turn_and_timeout_interrupts_resumable_children() {
         assert!(
             runtime
                 .read(|tree| tree.nodes()["c1"].status
-                    == crate::agent_tree_protocol::NodeStatus::Interrupted)
+                    == crate::hosted::agent_tree_protocol::NodeStatus::Interrupted)
                 .unwrap()
         );
     });
@@ -605,7 +615,7 @@ fn run_sigint_while_waiting_keeps_the_last_answer_and_interrupts() {
         ));
         assert_eq!(
             state.result.unwrap().unwrap(),
-            crate::runtime::OneShotOutcome::Interrupted {
+            crate::hosted::runtime::OneShotOutcome::Interrupted {
                 assistant: "first answer".into()
             }
         );
@@ -625,8 +635,8 @@ fn run_bounds_and_interrupt_join_a_real_child_and_allow_reopen() {
             0,
             false,
             |config, _| {
-                let injection = crate::runtime::test_kit::scripted(config);
-                config.runtime_factory = Arc::new(crate::runtime::ScriptedRuntimeFactory {
+                let injection = crate::hosted::runtime::test_kit::scripted(config);
+                config.runtime_factory = Arc::new(crate::hosted::runtime::ScriptedRuntimeFactory {
                     runtime: injection.runtime.clone(),
                     rebind_target: injection.rebind_target.clone(),
                     observe: injection.observe.clone(),
@@ -658,7 +668,7 @@ fn run_bounds_and_interrupt_join_a_real_child_and_allow_reopen() {
                 let path = runtime
                     .read(|tree| tree.node(&child).unwrap().path.clone())
                     .unwrap();
-                let factory = crate::runtime::test_kit::scripted(&host.role.config)
+                let factory = crate::hosted::runtime::test_kit::scripted(&host.role.config)
                     .child_runtime
                     .as_ref()
                     .unwrap();
@@ -671,7 +681,7 @@ fn run_bounds_and_interrupt_join_a_real_child_and_allow_reopen() {
                 let binding = factory(
                     &child,
                     path.to_str().unwrap(),
-                    &crate::agent::ProductStateRoots::with_doubles(
+                    &crate::hosted::agent::ProductStateRoots::with_doubles(
                         path.clone(),
                         path.join("state"),
                     ),
@@ -715,7 +725,7 @@ fn run_bounds_and_interrupt_join_a_real_child_and_allow_reopen() {
                     })
                     .block()
                     .unwrap();
-                let attached = crate::agent::AttachedCodingSession::opened_for_host_tests(
+                let attached = crate::hosted::agent::AttachedCodingSession::opened_for_host_tests(
                     sessions.clone(),
                     session,
                 );
@@ -726,8 +736,8 @@ fn run_bounds_and_interrupt_join_a_real_child_and_allow_reopen() {
                             runtime
                                 .try_occupy_live(
                                     child.clone(),
-                                    Box::new(crate::agent::live::ChildActorHandle::new(
-                                        &crate::TaskSet::new(),
+                                    Box::new(crate::hosted::agent::live::ChildActorHandle::new(
+                                        &crate::hosted::TaskSet::new(),
                                         attached,
                                         turn_id,
                                         turn.control(),
@@ -776,7 +786,7 @@ fn run_bounds_and_interrupt_join_a_real_child_and_allow_reopen() {
                     .read(|tree| {
                         assert_eq!(
                             tree.node(&child).unwrap().status,
-                            crate::agent_tree_protocol::NodeStatus::Interrupted
+                            crate::hosted::agent_tree_protocol::NodeStatus::Interrupted
                         );
                         tree.node(&child).unwrap().session_locator.clone().unwrap()
                     })
@@ -830,7 +840,7 @@ pub(super) fn with_host(
     results: usize,
     test: impl FnOnce(
         &mut RootActor<'_, TestExtension>,
-        &Arc<crate::topology_runtime::ProductTopologyRuntime>,
+        &Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>,
         &UserActionSender<TestExtension>,
         &HostEventReceiver<TestExtension>,
     ),
@@ -843,7 +853,7 @@ fn with_fixture(
     overflow: bool,
     test: impl FnOnce(
         &mut RootActor<'_, TestExtension>,
-        &Arc<crate::topology_runtime::ProductTopologyRuntime>,
+        &Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>,
         &UserActionSender<TestExtension>,
         &HostEventReceiver<TestExtension>,
     ),
@@ -855,19 +865,19 @@ fn with_configured_fixture(
     results: usize,
     overflow: bool,
     configure: impl FnOnce(
-        &mut crate::runtime::HostConfig<TestExtension>,
-        &Arc<crate::topology_runtime::ProductTopologyRuntime>,
+        &mut crate::hosted::runtime::HostConfig<TestExtension>,
+        &Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>,
     ),
     test: impl FnOnce(
         &mut RootActor<'_, TestExtension>,
-        &Arc<crate::topology_runtime::ProductTopologyRuntime>,
+        &Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>,
         &UserActionSender<TestExtension>,
         &HostEventReceiver<TestExtension>,
     ),
 ) {
     let dir = tempfile::tempdir().unwrap();
     let (mut config, _) = if overflow {
-        crate::runtime::test_support::overflow_injected_attached_host(
+        crate::hosted::runtime::test_support::overflow_injected_attached_host(
             dir.path(),
             plakous::subscriptions::NativeProvider::Xai,
         )
@@ -899,16 +909,18 @@ fn with_configured_fixture(
         tree.record_turn_completed(&child.agent_id).unwrap();
     }
     tree.settle_for_test();
-    let runtime = crate::topology_runtime::insert_root(config.session.id.clone(), tree, None)
-        .block()
-        .unwrap();
+    let runtime =
+        crate::hosted::topology_runtime::insert_root(config.session.id.clone(), tree, None)
+            .block()
+            .unwrap();
     configure(&mut config, &runtime);
-    let (actions, receiver) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (events, observed) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (actions, receiver) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (events, observed) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut host = RootActor::open_blocking(
         config,
         &receiver,
-        crate::runtime::Sender::over(events),
+        crate::hosted::runtime::Sender::over(events),
         None,
     )
     .unwrap();
@@ -930,7 +942,7 @@ fn take_prompt(step: HostStep) -> (String, Option<SessionQueueItem>, bool) {
 }
 
 struct CutAfterWait {
-    runtime: Arc<crate::topology_runtime::ProductTopologyRuntime>,
+    runtime: Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>,
     database: std::path::PathBuf,
     armed: std::sync::atomic::AtomicBool,
 }
@@ -957,16 +969,16 @@ impl plakous::model::Clock for CutAfterWait {
 }
 
 fn configure_uncommitted_wait(
-    config: &mut crate::runtime::HostConfig<TestExtension>,
-    runtime: &Arc<crate::topology_runtime::ProductTopologyRuntime>,
+    config: &mut crate::hosted::runtime::HostConfig<TestExtension>,
+    runtime: &Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>,
 ) {
     use plakous_offline_crash_harness::{
         BoundaryController, scripted_topology_runtime_binding_with_clock,
     };
-    let mut tools = crate::agent_tree_tools::topology_tool_registrations_on(
+    let mut tools = crate::hosted::agent_tree_tools::topology_tool_registrations_on(
         runtime.driver().clone(),
         "root",
-        crate::agent_tree_tools::TopologyHostPorts::default(),
+        crate::hosted::agent_tree_tools::TopologyHostPorts::default(),
     )
     .unwrap();
     tools.retain(|tool| tool.name().as_str() == "wait_agent");
@@ -994,7 +1006,7 @@ fn configure_uncommitted_wait(
     });
     let workspace = config.cwd.clone();
     let cursor = Arc::new(std::sync::atomic::AtomicU64::new(0));
-    crate::runtime::test_kit::scripted_mut(config).runtime = Arc::new(move |_| {
+    crate::hosted::runtime::test_kit::scripted_mut(config).runtime = Arc::new(move |_| {
         scripted_topology_runtime_binding_with_clock(
             &workspace,
             controller.clone(),
@@ -1008,8 +1020,8 @@ fn configure_uncommitted_wait(
 }
 
 fn configure_fanout_wait(
-    config: &mut crate::runtime::HostConfig<TestExtension>,
-    runtime: &Arc<crate::topology_runtime::ProductTopologyRuntime>,
+    config: &mut crate::hosted::runtime::HostConfig<TestExtension>,
+    runtime: &Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>,
 ) {
     // A full fan-out (the direct child budget) of settled children whose
     // results are each a few hundred bytes.
@@ -1053,16 +1065,16 @@ fn configure_fanout_wait(
 }
 
 fn configure_wait(
-    config: &mut crate::runtime::HostConfig<TestExtension>,
-    runtime: &crate::topology_runtime::ProductTopologyRuntime,
+    config: &mut crate::hosted::runtime::HostConfig<TestExtension>,
+    runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
     agent_ids: &[String],
     timeout_ms: u64,
 ) {
     use plakous_offline_crash_harness::{BoundaryController, scripted_topology_runtime_binding};
-    let mut tools = crate::agent_tree_tools::topology_tool_registrations_on(
+    let mut tools = crate::hosted::agent_tree_tools::topology_tool_registrations_on(
         runtime.driver().clone(),
         "root",
-        crate::agent_tree_tools::TopologyHostPorts::default(),
+        crate::hosted::agent_tree_tools::TopologyHostPorts::default(),
     )
     .unwrap();
     tools.retain(|tool| tool.name().as_str() == "wait_agent");
@@ -1089,7 +1101,7 @@ fn configure_wait(
     .unwrap();
     let workspace = config.cwd.clone();
     let cursor = Arc::new(std::sync::atomic::AtomicU64::new(0));
-    crate::runtime::test_kit::scripted_mut(config).runtime = Arc::new(move |_| {
+    crate::hosted::runtime::test_kit::scripted_mut(config).runtime = Arc::new(move |_| {
         scripted_topology_runtime_binding(
             &workspace,
             controller.clone(),
@@ -1103,8 +1115,8 @@ fn configure_wait(
 
 #[test]
 fn a_root_waiting_on_a_child_has_no_periodic_passes_or_store_reads() {
-    use crate::runtime::fault_store::{FaultStore, StoreCall, StoreFaults};
-    use crate::runtime::turn_drive::wake_trace::PASSES;
+    use crate::hosted::runtime::fault_store::{FaultStore, StoreCall, StoreFaults};
+    use crate::hosted::runtime::turn_drive::wake_trace::PASSES;
     use std::cell::Cell;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1114,7 +1126,7 @@ fn a_root_waiting_on_a_child_has_no_periodic_passes_or_store_reads() {
         fn before(
             &self,
             call: StoreCall,
-            _: Option<&crate::sessions::SessionRecord>,
+            _: Option<&crate::hosted::sessions::SessionRecord>,
         ) -> Result<(), String> {
             if matches!(
                 call,
@@ -1335,7 +1347,7 @@ fn a_fanout_wait_keeps_its_wait_facts_live_and_restored() {
 
 fn assert_wait_is_unread(
     host: &RootActor<'_, TestExtension>,
-    runtime: &Arc<crate::topology_runtime::ProductTopologyRuntime>,
+    runtime: &Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>,
 ) {
     let report = host.opened.agent().unwrap().abandoned_turn().unwrap();
     assert_eq!(
@@ -1510,7 +1522,7 @@ fn a_loss_between_canonical_abandonment_and_tree_settlement_still_restores_mail(
             let before = runtime.read(Clone::clone).unwrap();
             assert_eq!(
                 before.pending_mail("root"),
-                [] as [plakous_recursive_subagents::tree::MailRecord; 0]
+                [] as [crate::orchestration::tree::MailRecord; 0]
             );
             assert_eq!(before.retained_wait_receipts("root").len(), 1);
             host.role
@@ -1632,7 +1644,7 @@ fn with_scripted_mail_fixture(
     script: serde_json::Value,
     test: impl FnOnce(
         &mut RootActor<'_, TestExtension>,
-        &Arc<crate::topology_runtime::ProductTopologyRuntime>,
+        &Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>,
         &UserActionSender<TestExtension>,
         &HostEventReceiver<TestExtension>,
     ),
@@ -1654,12 +1666,12 @@ fn with_scripted_mail_fixture(
             let workspace = config.cwd.clone();
             let cursor = Arc::new(std::sync::atomic::AtomicU64::new(1));
             let script = Arc::clone(&script);
-            config.runtime_factory = Arc::new(crate::runtime::ScriptedRuntimeFactory {
-                rebind_target: crate::runtime::test_kit::scripted(config)
+            config.runtime_factory = Arc::new(crate::hosted::runtime::ScriptedRuntimeFactory {
+                rebind_target: crate::hosted::runtime::test_kit::scripted(config)
                     .rebind_target
                     .clone(),
                 runtime: Arc::new(move |role| {
-                    if role == crate::runtime::RuntimeRole::Compact {
+                    if role == crate::hosted::runtime::RuntimeRole::Compact {
                         plakous_offline_crash_harness::scripted_compaction_runtime_binding(
                             &workspace,
                             controller.clone(),
@@ -1717,7 +1729,7 @@ fn notice_texts(observed: &HostEventReceiver<TestExtension>) -> Vec<String> {
 /// with it overflow the window, and the bare prompt's text.
 fn prompt_whose_mail_alone_overflows(
     host: &RootActor<'_, TestExtension>,
-    runtime: &Arc<crate::topology_runtime::ProductTopologyRuntime>,
+    runtime: &Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>,
 ) -> String {
     let child = runtime
         .mutate_then_emit(false, |tree| {
@@ -1761,7 +1773,9 @@ fn prompt_whose_mail_alone_overflows(
             .expect("the executor drives the call")
             .unwrap()
     };
-    let fits = |text: &str| project(text).disposition() == crate::context::ContextDisposition::Fits;
+    let fits = |text: &str| {
+        project(text).disposition() == crate::hosted::context::ContextDisposition::Fits
+    };
     // The longest bare prompt that fits.
     let (mut low, mut high) = (1usize, 40_000usize);
     assert!(fits("q") && !fits(&"q".repeat(high)));
@@ -2076,7 +2090,7 @@ fn a_withheld_wake_does_not_wake_again_on_its_returned_batch() {
                         row,
                         TranscriptRow::Notice(notice)
                             if notice.scope == NoticeScope::Tree
-                                && notice.tone == crate::sessions::NoticeTone::Warning
+                                && notice.tone == crate::hosted::sessions::NoticeTone::Warning
                                 && notice.text
                                     == super::super::pending::AUTO_CONTINUE_PAUSE_TEXT
                     )
@@ -2358,7 +2372,7 @@ fn accepted_wake_reopens_with_duplicate_instruction_and_acknowledges_once() {
             assert!(accepted(reopened, &submissions(reopened)[0]));
             assert_eq!(
                 reopened.role.config.session.pending_queue,
-                [] as [crate::sessions::queue::QueueItem; 0]
+                [] as [crate::hosted::sessions::queue::QueueItem; 0]
             );
             assert!(
                 runtime
@@ -2401,11 +2415,11 @@ fn prepared_wake_reopen_discards_the_delivery_and_user_prompt_carries_unread_mai
             );
             assert_eq!(
                 submissions(reopened),
-                [] as [crate::sessions::projector::Submission; 0]
+                [] as [crate::hosted::sessions::projector::Submission; 0]
             );
             assert_eq!(
                 reopened.role.config.session.pending_queue,
-                [] as [crate::sessions::queue::QueueItem; 0]
+                [] as [crate::hosted::sessions::queue::QueueItem; 0]
             );
             assert_eq!(
                 runtime
@@ -2458,11 +2472,11 @@ fn pre_admission_wake_failure_is_disposable_without_pausing_user_work() {
             .unwrap();
         assert_eq!(
             submissions(host),
-            [] as [crate::sessions::projector::Submission; 0]
+            [] as [crate::hosted::sessions::projector::Submission; 0]
         );
         assert_eq!(
             host.role.config.session.pending_queue,
-            [] as [crate::sessions::queue::QueueItem; 0]
+            [] as [crate::hosted::sessions::queue::QueueItem; 0]
         );
         assert!(!host.role.recovery.blocked());
         assert_eq!(
@@ -2509,9 +2523,9 @@ fn wake_store_failure_emits_error_and_stays_attached_even_when_suppression_save_
         host.block(async |host| host.child_wake_prompt(now).await)
             .unwrap();
         let store = host.role.config.store.clone();
-        host.role.config.store = Arc::new(crate::runtime::fault_store::FaultStore::refusing(
-            "injected store busy",
-        ));
+        host.role.config.store = Arc::new(
+            crate::hosted::runtime::fault_store::FaultStore::refusing("injected store busy"),
+        );
         assert!(matches!(
             host.block(async |host| host.child_wake_prompt(now + QUIET_WINDOW).await)
                 .unwrap(),
@@ -2520,14 +2534,14 @@ fn wake_store_failure_emits_error_and_stays_attached_even_when_suppression_save_
         assert!(host.role.config.session.child_wake_suppressed);
         assert_eq!(
             host.role.config.session.pending_queue,
-            [] as [crate::sessions::queue::QueueItem; 0]
+            [] as [crate::hosted::sessions::queue::QueueItem; 0]
         );
         assert_eq!(
             store
                 .load_intents(&host.role.config.session.id)
                 .unwrap()
                 .submissions,
-            [] as [crate::sessions::projector::Submission; 0]
+            [] as [crate::hosted::sessions::projector::Submission; 0]
         );
         assert_eq!(
             runtime
@@ -2575,7 +2589,7 @@ fn transient_wake_refusal_discards_queue_and_intent_without_consuming_mail() {
                 host.block(async |host| host.child_wake_prompt(now + QUIET_WINDOW).await)
                     .unwrap(),
             );
-            crate::runtime::turn_drive::stub_start_refusal(
+            crate::hosted::runtime::turn_drive::stub_start_refusal(
                 format!(
                     "plak:deliver:{}:{}",
                     submissions(host)[0].queue_item_id,
@@ -2593,7 +2607,7 @@ fn transient_wake_refusal_discards_queue_and_intent_without_consuming_mail() {
             );
             assert_eq!(
                 submissions(host),
-                [] as [crate::sessions::projector::Submission; 0]
+                [] as [crate::hosted::sessions::projector::Submission; 0]
             );
             assert!(host.role.config.session.child_wake_suppressed);
             assert!(!host.role.recovery.blocked());
@@ -2609,7 +2623,7 @@ fn transient_wake_refusal_discards_queue_and_intent_without_consuming_mail() {
                 .unwrap();
             assert_eq!(
                 saved.pending_queue,
-                [] as [crate::sessions::queue::QueueItem; 0]
+                [] as [crate::hosted::sessions::queue::QueueItem; 0]
             );
             assert_eq!(
                 host.role
@@ -2618,7 +2632,7 @@ fn transient_wake_refusal_discards_queue_and_intent_without_consuming_mail() {
                     .load_intents(&saved.id)
                     .unwrap()
                     .submissions,
-                [] as [crate::sessions::projector::Submission; 0]
+                [] as [crate::hosted::sessions::projector::Submission; 0]
             );
             assert_eq!(
                 runtime
@@ -2690,7 +2704,7 @@ fn with_wake_warnings(
     results: usize,
     test: impl FnOnce(
         &mut RootActor<'_, TestExtension>,
-        &Arc<crate::topology_runtime::ProductTopologyRuntime>,
+        &Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>,
         &HostEventReceiver<TestExtension>,
         &WakeWarnings,
     ),
@@ -2706,7 +2720,7 @@ fn with_wake_warnings(
 
 #[test]
 fn busy_context_meter_refresh_is_quiet_and_unavailable() {
-    use crate::error::{StoreRefusal, read_faults};
+    use crate::hosted::error::{StoreRefusal, read_faults};
     with_wake_warnings(1, |host, _, observed, warnings| {
         let _ = observed.try_iter().count();
         let _ = warnings.take();
@@ -2729,7 +2743,7 @@ fn busy_context_meter_refresh_is_quiet_and_unavailable() {
             .unwrap();
         assert_eq!(
             result.disposition(),
-            crate::context::ContextDisposition::Unavailable
+            crate::hosted::context::ContextDisposition::Unavailable
         );
         let events: Vec<_> = observed.try_iter().collect();
         assert!(
@@ -2755,7 +2769,7 @@ fn busy_context_meter_refresh_is_quiet_and_unavailable() {
 
 #[test]
 fn nontransient_context_meter_failure_keeps_a_stage_specific_error() {
-    use crate::error::read_faults;
+    use crate::hosted::error::read_faults;
     with_host(1, |host, _, _, _| {
         read_faults::inject(super::super::super::usage::CONTEXT_QUERY_FAILED, None, 1);
         let error = host
@@ -2776,14 +2790,18 @@ fn nontransient_context_meter_failure_keeps_a_stage_specific_error() {
 
 #[test]
 fn a_transient_tree_feed_refusal_retries_and_wakes_exactly_once() {
-    use crate::error::{StoreRefusal, read_faults};
+    use crate::hosted::error::{StoreRefusal, read_faults};
 
     for refusal in [StoreRefusal::Busy, StoreRefusal::Unavailable] {
         with_wake_warnings(1, |host, runtime, observed, warnings| {
             let now = Instant::now();
             host.block(async |host| host.child_wake_prompt(now).await)
                 .unwrap();
-            read_faults::inject(crate::agent::TREE_FEED_READ_FAILED, Some(refusal), 1);
+            read_faults::inject(
+                crate::hosted::agent::TREE_FEED_READ_FAILED,
+                Some(refusal),
+                1,
+            );
             let ready = now + QUIET_WINDOW;
             assert!(matches!(
                 host.block(async |host| host.child_wake_prompt(ready).await)
@@ -2845,23 +2863,23 @@ fn a_transient_tree_feed_refusal_retries_and_wakes_exactly_once() {
 #[test]
 fn low_storage_defers_child_wake_without_suppression_or_a_submission() {
     struct LowStorage;
-    impl crate::runtime::fault_store::StoreFaults for LowStorage {
-        fn storage_admission(&self) -> Option<crate::session_store::StorageAdmission> {
-            Some(crate::session_store::StorageAdmission::Refused(
+    impl crate::hosted::runtime::fault_store::StoreFaults for LowStorage {
+        fn storage_admission(&self) -> Option<crate::hosted::session_store::StorageAdmission> {
+            Some(crate::hosted::session_store::StorageAdmission::Refused(
                 "private volume".into(),
             ))
         }
         fn before(
             &self,
-            _: crate::runtime::fault_store::StoreCall,
-            _: Option<&crate::sessions::SessionRecord>,
+            _: crate::hosted::runtime::fault_store::StoreCall,
+            _: Option<&crate::hosted::sessions::SessionRecord>,
         ) -> Result<(), String> {
             Ok(())
         }
     }
     with_host(1, |host, runtime, _, observed| {
         let durable = host.role.config.store.clone();
-        host.role.config.store = Arc::new(crate::runtime::fault_store::FaultStore::new(
+        host.role.config.store = Arc::new(crate::hosted::runtime::fault_store::FaultStore::new(
             durable.clone(),
             LowStorage,
         ));
@@ -2874,7 +2892,7 @@ fn low_storage_defers_child_wake_without_suppression_or_a_submission() {
         assert!(!host.role.config.session.child_wake_suppressed);
         assert_eq!(
             submissions(host),
-            [] as [crate::sessions::projector::Submission; 0]
+            [] as [crate::hosted::sessions::projector::Submission; 0]
         );
         assert!(matches!(
             host.block(async |host| host.child_wake_prompt(now + QUIET_WINDOW).await)
@@ -2913,28 +2931,28 @@ fn low_storage_defers_child_wake_without_suppression_or_a_submission() {
 /// writer holds would.
 struct BusySubmissions(std::sync::atomic::AtomicUsize);
 
-impl crate::runtime::fault_store::StoreFaults for BusySubmissions {
+impl crate::hosted::runtime::fault_store::StoreFaults for BusySubmissions {
     fn before(
         &self,
-        _: crate::runtime::fault_store::StoreCall,
-        _: Option<&crate::sessions::SessionRecord>,
+        _: crate::hosted::runtime::fault_store::StoreCall,
+        _: Option<&crate::hosted::sessions::SessionRecord>,
     ) -> Result<(), String> {
         Ok(())
     }
 
     fn refusal(
         &self,
-        call: crate::runtime::fault_store::StoreCall,
-    ) -> Option<crate::error::StoreRefusal> {
+        call: crate::hosted::runtime::fault_store::StoreCall,
+    ) -> Option<crate::hosted::error::StoreRefusal> {
         use std::sync::atomic::Ordering;
-        let refused = call == crate::runtime::fault_store::StoreCall::SaveSubmission
+        let refused = call == crate::hosted::runtime::fault_store::StoreCall::SaveSubmission
             && self
                 .0
                 .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
                     left.checked_sub(1)
                 })
                 .is_ok();
-        refused.then_some(crate::error::StoreRefusal::Busy)
+        refused.then_some(crate::hosted::error::StoreRefusal::Busy)
     }
 }
 
@@ -2944,7 +2962,7 @@ fn a_busy_product_store_submission_retries_and_wakes_exactly_once() {
         let now = Instant::now();
         host.block(async |host| host.child_wake_prompt(now).await)
             .unwrap();
-        host.role.config.store = Arc::new(crate::runtime::fault_store::FaultStore::new(
+        host.role.config.store = Arc::new(crate::hosted::runtime::fault_store::FaultStore::new(
             host.role.config.store.clone(),
             BusySubmissions(std::sync::atomic::AtomicUsize::new(1)),
         ));
@@ -2961,7 +2979,7 @@ fn a_busy_product_store_submission_retries_and_wakes_exactly_once() {
         assert!(logged[0].contains("cause=\"busy\""), "{logged:?}");
         assert_eq!(
             submissions(host),
-            [] as [crate::sessions::projector::Submission; 0]
+            [] as [crate::hosted::sessions::projector::Submission; 0]
         );
         // The refused submission's batch is withdrawn with its mail unread.
         let (unresolved, unread) = runtime
@@ -3005,7 +3023,7 @@ fn a_busy_product_store_submission_retries_and_wakes_exactly_once() {
 
 #[test]
 fn spent_transient_retries_pause_with_a_rearm_that_later_wakes() {
-    use crate::error::{StoreRefusal, read_faults};
+    use crate::hosted::error::{StoreRefusal, read_faults};
 
     with_wake_warnings(1, |host, runtime, observed, warnings| {
         let now = Instant::now();
@@ -3056,7 +3074,7 @@ fn spent_transient_retries_pause_with_a_rearm_that_later_wakes() {
         assert!(!host.role.config.session.child_wake_suppressed);
         assert_eq!(
             submissions(host),
-            [] as [crate::sessions::projector::Submission; 0]
+            [] as [crate::hosted::sessions::projector::Submission; 0]
         );
 
         // The re-arm finds the store answering again and wakes once.
@@ -3077,13 +3095,13 @@ fn spent_transient_retries_pause_with_a_rearm_that_later_wakes() {
 
 #[test]
 fn a_permanent_read_refusal_still_pauses_until_the_next_prompt() {
-    use crate::error::read_faults;
+    use crate::hosted::error::read_faults;
 
     with_wake_warnings(1, |host, runtime, observed, warnings| {
         let now = Instant::now();
         host.block(async |host| host.child_wake_prompt(now).await)
             .unwrap();
-        read_faults::inject(crate::agent::TREE_FEED_READ_FAILED, None, 1);
+        read_faults::inject(crate::hosted::agent::TREE_FEED_READ_FAILED, None, 1);
         assert!(matches!(
             host.block(async |host| host.child_wake_prompt(now + QUIET_WINDOW).await)
                 .unwrap(),
@@ -3110,7 +3128,7 @@ fn a_permanent_read_refusal_still_pauses_until_the_next_prompt() {
         }
         assert_eq!(
             submissions(host),
-            [] as [crate::sessions::projector::Submission; 0]
+            [] as [crate::hosted::sessions::projector::Submission; 0]
         );
         assert_eq!(
             runtime
@@ -3137,12 +3155,12 @@ fn staggered_results_reset_the_quiet_window_and_coalesce() {
 fn runtime_shutdown_during_wake_compaction_parks_instead_of_deferring() {
     with_fixture(1, true, |host, _, _, observed| {
         let agent = host.opened.agent().unwrap().clone();
-        let injection = crate::runtime::test_kit::scripted_mut(&mut host.role.config);
+        let injection = crate::hosted::runtime::test_kit::scripted_mut(&mut host.role.config);
         let runtime = Arc::clone(&injection.runtime);
         let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let observed_stop = Arc::clone(&stopped);
         injection.runtime = Arc::new(move |role| {
-            if role == crate::runtime::RuntimeRole::Compact {
+            if role == crate::hosted::runtime::RuntimeRole::Compact {
                 // Stop after the pending-context read, before the compact
                 // endpoint is called: this is not a failed read.
                 // The factory runs on the host's executor: stop on another.
@@ -3175,7 +3193,7 @@ fn runtime_shutdown_during_wake_compaction_parks_instead_of_deferring() {
         assert!(host.role.child_wake.retry.is_none());
         assert_eq!(
             submissions(host),
-            [] as [crate::sessions::projector::Submission; 0]
+            [] as [crate::hosted::sessions::projector::Submission; 0]
         );
         let events: Vec<_> = observed.try_iter().collect();
         assert!(events.iter().any(|event| matches!(event,
@@ -3198,11 +3216,11 @@ fn wake_preflight_attempts_compaction_before_preparing_delivery() {
         ));
         assert_eq!(
             submissions(host),
-            [] as [crate::sessions::projector::Submission; 0]
+            [] as [crate::hosted::sessions::projector::Submission; 0]
         );
         assert_eq!(
             host.role.config.session.pending_queue,
-            [] as [crate::sessions::queue::QueueItem; 0]
+            [] as [crate::hosted::sessions::queue::QueueItem; 0]
         );
         assert!(host.role.config.session.child_wake_suppressed);
         assert!(
@@ -3279,15 +3297,17 @@ fn reopen_with_unread_result_admits_once_and_keeps_the_delivery_journal() {
     .unwrap();
     tree.record_turn_completed(&child.agent_id).unwrap();
     tree.settle_for_test();
-    let runtime = crate::topology_runtime::insert_root(config.session.id.clone(), tree, None)
-        .block()
-        .unwrap();
-    let (actions, receiver) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (events, observed) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let runtime =
+        crate::hosted::topology_runtime::insert_root(config.session.id.clone(), tree, None)
+            .block()
+            .unwrap();
+    let (actions, receiver) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (events, observed) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut host = RootActor::open_blocking(
         config,
         &receiver,
-        crate::runtime::Sender::over(events.clone()),
+        crate::hosted::runtime::Sender::over(events.clone()),
         None,
     )
     .unwrap();
@@ -3304,7 +3324,7 @@ fn reopen_with_unread_result_admits_once_and_keeps_the_delivery_journal() {
     ));
     assert_eq!(
         host.role.config.session.pending_queue,
-        [] as [crate::sessions::queue::QueueItem; 0]
+        [] as [crate::hosted::sessions::queue::QueueItem; 0]
     );
     assert_eq!(
         host.role.config.session.queue_drain_state,
@@ -3320,7 +3340,7 @@ fn reopen_with_unread_result_admits_once_and_keeps_the_delivery_journal() {
     let mut host = RootActor::open_blocking(
         config,
         &receiver,
-        crate::runtime::Sender::over(events.clone()),
+        crate::hosted::runtime::Sender::over(events.clone()),
         None,
     )
     .unwrap();
@@ -3348,7 +3368,7 @@ fn reopen_with_unread_result_admits_once_and_keeps_the_delivery_journal() {
     let mut host = RootActor::open_blocking(
         config,
         &receiver,
-        crate::runtime::Sender::over(events),
+        crate::hosted::runtime::Sender::over(events),
         None,
     )
     .unwrap();
@@ -3456,28 +3476,28 @@ fn finding_does_not_wake_but_question_does_and_resets_quiet_window() {
 #[test]
 fn a_noninteractive_face_never_reenables_wakes_from_home_configuration() {
     struct EnabledSurface;
-    impl crate::runtime::SurfaceHandler<TestExtension> for EnabledSurface {
+    impl crate::hosted::runtime::SurfaceHandler<TestExtension> for EnabledSurface {
         fn child_wake_enabled(&self) -> Option<bool> {
             Some(true)
         }
 
         fn dispatch(
             &self,
-            _: crate::runtime::test_kit::ProbeIntent,
-            _: crate::runtime::SurfaceFacts<'_>,
-            _: &crate::runtime::Sender<TestExtension>,
-        ) -> crate::runtime::SurfaceEffect {
-            crate::runtime::SurfaceEffect::default()
+            _: crate::hosted::runtime::test_kit::ProbeIntent,
+            _: crate::hosted::runtime::SurfaceFacts<'_>,
+            _: &crate::hosted::runtime::Sender<TestExtension>,
+        ) -> crate::hosted::runtime::SurfaceEffect {
+            crate::hosted::runtime::SurfaceEffect::default()
         }
 
         fn publish_template_readiness(
             &self,
             _: &[plakous_host_protocol::views::ProviderSection],
-            _: &crate::runtime::Sender<TestExtension>,
+            _: &crate::hosted::runtime::Sender<TestExtension>,
         ) {
         }
 
-        fn readiness_read(&self) -> crate::runtime::ReadinessRead {
+        fn readiness_read(&self) -> crate::hosted::runtime::ReadinessRead {
             Box::new(|| Ok((Vec::new(), Vec::new())))
         }
     }
@@ -3497,7 +3517,7 @@ fn a_noninteractive_face_never_reenables_wakes_from_home_configuration() {
         assert!(!host.role.config.auto_continue);
         assert_eq!(
             submissions(host),
-            [] as [crate::sessions::projector::Submission; 0]
+            [] as [crate::hosted::sessions::projector::Submission; 0]
         );
         host.role.config.interactive = true;
         host.block(async |host| host.child_wake_prompt(now).await)
@@ -3541,13 +3561,13 @@ fn disabled_interrupt_recovery_paused_queue_and_user_ingress_prevent_wake() {
         );
         host.block(async |host| host.run_prompt(text, item, echoed, None).await)
             .unwrap();
-        host.role.recovery = crate::runtime::host_loop::RootRecovery::Due;
+        host.role.recovery = crate::hosted::runtime::host_loop::RootRecovery::Due;
         assert!(matches!(
             host.block(async |host| host.child_wake_prompt(now).await)
                 .unwrap(),
             HostStep::Continue
         ));
-        host.role.recovery = crate::runtime::host_loop::RootRecovery::Clear;
+        host.role.recovery = crate::hosted::runtime::host_loop::RootRecovery::Clear;
         host.role.config.session.queue_drain_state = QueueDrainState::RestoredPaused;
         host.role
             .config
@@ -3587,7 +3607,7 @@ fn disabled_interrupt_recovery_paused_queue_and_user_ingress_prevent_wake() {
                 .last()
                 .unwrap()
                 .command_id
-                .starts_with(crate::driver::wake::WakeIdentity::ROOT_PREFIX)
+                .starts_with(crate::hosted::driver::wake::WakeIdentity::ROOT_PREFIX)
         );
         assert_eq!(
             root_batch(host, &submissions(host)[0])
@@ -3676,7 +3696,7 @@ impl WakeJobFixture {
 
     fn configure(
         self: &Arc<Self>,
-        config: &mut crate::runtime::HostConfig<TestExtension>,
+        config: &mut crate::hosted::runtime::HostConfig<TestExtension>,
         jobs_per_turn: &[usize],
     ) {
         use plakous::model::*;
@@ -3730,7 +3750,7 @@ impl WakeJobFixture {
         )
         .unwrap();
         let cursor = Arc::new(std::sync::atomic::AtomicU64::new(1));
-        crate::runtime::test_kit::scripted_mut(config).runtime = Arc::new(move |_| {
+        crate::hosted::runtime::test_kit::scripted_mut(config).runtime = Arc::new(move |_| {
             scripted_topology_runtime_binding(
                 &workspace,
                 controller.clone(),
@@ -3743,7 +3763,7 @@ impl WakeJobFixture {
     }
 }
 
-pub(super) fn post_child_result(runtime: &crate::topology_runtime::ProductTopologyRuntime) {
+pub(super) fn post_child_result(runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime) {
     runtime
         .mutate_then_emit(false, |tree| {
             let child = tree
@@ -4173,13 +4193,13 @@ fn run_user_prompt(
 
 #[test]
 fn a_held_root_parks_automatic_wake_until_a_new_prompt() {
-    use crate::sessions::projector::{
+    use crate::hosted::sessions::projector::{
         RootInterrupt, RootInterruptCause, RootLossIntent, RootStopAnchor,
     };
 
     with_host(0, |host, runtime, actions, _| {
         let config = &mut host.role.config;
-        config.resume_after_loss = crate::runtime::ResumeAfterLoss::Hold;
+        config.resume_after_loss = crate::hosted::runtime::ResumeAfterLoss::Hold;
         config.store.save(&mut config.session).unwrap();
         config
             .store

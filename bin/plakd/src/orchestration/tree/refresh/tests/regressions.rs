@@ -1,13 +1,14 @@
 use super::*;
-use crate::protocol::{WorkspaceIdRequest, WorkspaceStatus};
-use crate::tree::test_support::adopt_req;
+use crate::orchestration::protocol::{WorkspaceIdRequest, WorkspaceStatus};
+use crate::orchestration::tree::test_support::adopt_req;
 use std::collections::BTreeMap;
 
 fn applying(f: &mut Fixture) -> RefreshTicket {
     f.tree
         .prepare_followup_refresh("root", &f.request(None), "followup", false)
         .unwrap();
-    let answer = crate::tree::block_on_for_test(f.tree.take_effects().run(f.tree.vcs()));
+    let answer =
+        crate::orchestration::tree::block_on_for_test(f.tree.take_effects().run(f.tree.vcs()));
     assert_eq!(f.tree.complete(answer).cleanup_failures, Vec::new());
     f.tree.take_effects().refreshes.remove(0)
 }
@@ -133,7 +134,7 @@ fn fresh_refresh_preconditions_are_checked_before_any_copy_write() {
             ],
         );
         let content = std::fs::read(f.path.join("CHILD.txt")).unwrap();
-        let answer = crate::tree::block_on_for_test(ticket.run(f.tree.vcs()));
+        let answer = crate::orchestration::tree::block_on_for_test(ticket.run(f.tree.vcs()));
         f.tree.complete_refresh(ticket, answer).unwrap();
         assert!(!f.tree.refresh_pending(&f.workspace), "{changed}");
         assert!(!f.path.join("PARENT.txt").exists(), "{changed}");
@@ -242,7 +243,7 @@ fn applying_refresh_fences_retirement_even_with_a_removed_checkout_view() {
     f.tree.workspaces.get_mut(&f.workspace).unwrap().status = WorkspaceStatus::CleanRemoved;
     assert_eq!(
         f.tree.prepare_child_retention(u64::MAX).unwrap(),
-        Vec::<crate::tree::retention::RetirementTicket>::new()
+        Vec::<crate::orchestration::tree::retention::RetirementTicket>::new()
     );
     assert!(!f.tree.conversation_retired(&f.agent));
 }
@@ -254,7 +255,7 @@ fn prepared_refresh_refuses_a_moved_logical_base_before_publication() {
         .prepare_followup_refresh("root", &f.request(None), "followup", false)
         .unwrap();
     let ticket = f.tree.take_effects().refreshes.remove(0);
-    let answer = crate::tree::block_on_for_test(ticket.run(f.tree.vcs()));
+    let answer = crate::orchestration::tree::block_on_for_test(ticket.run(f.tree.vcs()));
     f.tree.workspaces.get_mut(&f.workspace).unwrap().base_commit = Some("moved-base".into());
     let error = f.tree.complete_refresh(ticket, answer).unwrap_err();
     assert_eq!(error.code, TopologyErrorCode::WorkspaceRecoveryRequired);
@@ -281,7 +282,7 @@ fn mailbox_capacity_including_the_start_line_is_checked_before_refresh() {
             let mut message = template.clone();
             message.message_id.clone_from(&id);
             message.to.clone_from(&f.agent);
-            message.durable = crate::tree::MailDurableState::Accepted;
+            message.durable = crate::orchestration::tree::MailDurableState::Accepted;
             message.body = if cause == "bytes" {
                 "x".repeat(
                     super::super::super::MAX_QUEUED_MAIL_BYTES - f.request(None).message.len(),

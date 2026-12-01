@@ -15,11 +15,11 @@ use super::{
     refuse_recovery_blocked_action, reject_draft, reject_stale_queue_action, remove_mutable,
     report_context, resume_session_switch, sessions, surface,
 };
-use crate::runtime::admission::{
+use crate::hosted::runtime::admission::{
     QueuePersistAction, report_queue_persist_failed as queue_persist_failed,
 };
-use crate::sessions::{NoticeScope, TranscriptRow};
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
+use crate::hosted::surface_protocol::ContentEvent;
 use plakous_host_protocol::status::{HostPhase, HostStatusDetail};
 
 const QUIET_IDLE_WINDOW: std::time::Duration = std::time::Duration::from_secs(1);
@@ -42,7 +42,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
     async fn recover_eagerly(&mut self) -> Result<HostStep, ()> {
         let state = std::rc::Rc::clone(&self.role.interrupt_state);
         let watch = InterruptWatch::deferring(self.role.actions, &state);
-        let recovered = crate::interrupt::watched(
+        let recovered = crate::hosted::interrupt::watched(
             watch,
             Box::pin(self.recover_session(RecoveryTrigger::Eager)),
         )
@@ -70,7 +70,8 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
     pub(super) async fn receive(
         &self,
         window: std::time::Duration,
-    ) -> Result<Option<crate::surface_protocol::UserActionDelivery<P>>, RecvTimeoutError> {
+    ) -> Result<Option<crate::hosted::surface_protocol::UserActionDelivery<P>>, RecvTimeoutError>
+    {
         let deadline = tokio::time::Instant::now() + window;
         let quiet = window > IDLE_OBSERVE_POLL_INTERVAL;
         let jobs = self
@@ -196,7 +197,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
     ) -> CliResult<HostStep> {
         // A quit the operator already sent is answered first; the next open
         // recovers the fenced turn.
-        if self.policy.recovery == crate::node::RecoveryPolicy::EagerInPlace
+        if self.policy.recovery == crate::hosted::node::RecoveryPolicy::EagerInPlace
             && self.role.recovery == RootRecovery::Due
             && !self.role.interrupt_state.borrow().has_deferred_quit()
             && !self.role.actions.abandon_and_release_requested()
@@ -204,7 +205,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
         {
             return Ok(HostStep::Quit);
         }
-        crate::call_detail::note_attached(&self.role.config.session.id);
+        crate::hosted::call_detail::note_attached(&self.role.config.session.id);
         self.role
             .last_tree_revision
             .child_live
@@ -252,7 +253,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
             {
                 self.role.last_tree_observed_at = Instant::now();
                 emit_tree_snapshot_if_revision_advanced(
-                    &crate::runtime::HostRows::new(
+                    &crate::hosted::runtime::HostRows::new(
                         &self.role.config.state_roots,
                         self.role.config.store.as_ref(),
                     ),
@@ -328,7 +329,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
             }
             let idle_read = received
                 .as_ref()
-                .is_ok_and(crate::intent_dispatch::is_idle_read);
+                .is_ok_and(crate::hosted::intent_dispatch::is_idle_read);
             let cancels_resume = received.is_ok() && !idle_read;
             let cancelled_resume = cancels_resume && self.role.pending_resume.is_some();
             if cancels_resume {
@@ -369,11 +370,11 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
                         );
                         return Ok(HostStep::Continue);
                     }
-                    let tree_id = crate::runtime::rebind::durable_tree_id(
+                    let tree_id = crate::hosted::runtime::rebind::durable_tree_id(
                         &self.role.config.topology_rows(),
                         &self.role.config.session,
                     );
-                    let children = match crate::topology_runtime::lookup(&tree_id) {
+                    let children = match crate::hosted::topology_runtime::lookup(&tree_id) {
                         Some(runtime) => {
                             !runtime.children_quiet().await
                                 || runtime
@@ -510,7 +511,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
                                 let capacity = self.role.config.store.storage_admission();
                                 let echo = !matches!(
                                     capacity,
-                                    crate::session_store::StorageAdmission::Refused(_)
+                                    crate::hosted::session_store::StorageAdmission::Refused(_)
                                 );
                                 self.role.pending_storage_admission = Some(capacity);
                                 self.role.echoed_prompt = echo.then(|| item.id.clone());
@@ -525,7 +526,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
                             Ok(false) => {
                                 if let Some(state) = one_shot.as_deref_mut() {
                                     state.result = Some(Err(CliFailure::classified(
-                                        crate::error::CliFailureKind::Usage,
+                                        crate::hosted::error::CliFailureKind::Usage,
                                         "prompt queue admission was refused",
                                     )));
                                 }
@@ -732,12 +733,16 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
                 }) => {
                     // The root's decisions exist only inside its admitted
                     // turn; idle, only a live child can hold one.
-                    let tree_id = crate::runtime::rebind::durable_tree_id(
+                    let tree_id = crate::hosted::runtime::rebind::durable_tree_id(
                         &self.role.config.topology_rows(),
                         &self.role.config.session,
                     );
-                    match crate::runtime::events::decide_on_child(&tree_id, &approval_id, choice)
-                        .await
+                    match crate::hosted::runtime::events::decide_on_child(
+                        &tree_id,
+                        &approval_id,
+                        choice,
+                    )
+                    .await
                     {
                         Some(Ok(())) if command_reply => {
                             let choice = match choice {
@@ -904,7 +909,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
                 }) => {
                     let sessions = self.role.config.state_roots.runtime_sessions().ok();
                     let events = self.role.events.clone();
-                    if let Some(request) = crate::call_detail::prepare(
+                    if let Some(request) = crate::hosted::call_detail::prepare(
                         &self.role.config.topology_rows(),
                         &self.role.config.session,
                         call_id.clone(),
@@ -1121,25 +1126,26 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
                                 model: fork.model.clone(),
                             }),
                         });
-                        let result = Box::pin(crate::runtime::rebind::handle_profile_rebind(
-                            InterruptWatch::new(self.role.actions, &self.role.interrupt_state),
-                            &mut self.role.config,
-                            &mut self.opened,
-                            &mut self.role.stderr_buf,
-                            &self.role.events,
-                            crate::runtime::rebind::ProfileRebind {
-                                account: &fork.account,
-                                model: &fork.model,
-                                effort: fork.effort.as_deref(),
-                                extra: fork.extra.as_deref(),
-                                composition: fork.composition,
-                                protocol: fork.protocol,
-                                roster: &fork.roster,
-                                switch: fork.switch.as_deref(),
-                                account_choices: fork.account_choices.as_ref(),
-                            },
-                        ))
-                        .await;
+                        let result =
+                            Box::pin(crate::hosted::runtime::rebind::handle_profile_rebind(
+                                InterruptWatch::new(self.role.actions, &self.role.interrupt_state),
+                                &mut self.role.config,
+                                &mut self.opened,
+                                &mut self.role.stderr_buf,
+                                &self.role.events,
+                                crate::hosted::runtime::rebind::ProfileRebind {
+                                    account: &fork.account,
+                                    model: &fork.model,
+                                    effort: fork.effort.as_deref(),
+                                    extra: fork.extra.as_deref(),
+                                    composition: fork.composition,
+                                    protocol: fork.protocol,
+                                    roster: &fork.roster,
+                                    switch: fork.switch.as_deref(),
+                                    account_choices: fork.account_choices.as_ref(),
+                                },
+                            ))
+                            .await;
                         let _ = self.role.events.send(ContentEvent::SetBusy(false));
                         let _ = self.role.events.send(ContentEvent::Status {
                             phase: HostPhase::Idle,
@@ -1230,7 +1236,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
                     agent_id,
                 }) => {
                     dispatch_invoke_tool(
-                        &crate::runtime::HostRows::new(
+                        &crate::hosted::runtime::HostRows::new(
                             &self.role.config.state_roots,
                             self.role.config.store.as_ref(),
                         ),
@@ -1263,7 +1269,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
                 // any pause/wake notice the automatic check may commit.
                 self.commit_product_row_intents();
                 #[cfg(test)]
-                crate::runtime::test_seams::after_idle_read(&self.role.config.session.id);
+                crate::hosted::runtime::test_seams::after_idle_read(&self.role.config.session.id);
                 InterruptWatch::deferring(self.role.actions, &self.role.interrupt_state).poll();
                 let preempted = self.role.interrupt_state.borrow().has_wake_preemptor();
                 if !preempted && let Some(step) = self.idle_automatic_prompt(false, true).await? {
@@ -1313,7 +1319,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
         &mut self,
         one_shot: bool,
         observed_tree: bool,
-        residency_seen: Option<crate::host_service::CountSeen>,
+        residency_seen: Option<crate::hosted::host_service::CountSeen>,
     ) -> CliResult<HostStep> {
         if let Some(step) = self.idle_automatic_prompt(one_shot, observed_tree).await? {
             self.role.idle_since = None;
@@ -1321,7 +1327,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
         }
         // The word read before the receive still fences this decision.
         #[cfg(test)]
-        crate::runtime::test_seams::before_idle_release(&self.role.config.session.id);
+        crate::hosted::runtime::test_seams::before_idle_release(&self.role.config.session.id);
         if !one_shot && self.idle_release_due(residency_seen).await {
             return Ok(self.release_idle());
         }

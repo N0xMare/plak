@@ -1,8 +1,8 @@
 use super::document::{CarryBinding, CarryDocument, CarrySource, ImportError, ProducerBuild};
+use crate::hosted::sessions::TranscriptRow;
 use crate::shell::services::Services;
 use crate::store::sessions::{ProductTranscript, QueueDrainState, QueueItem, SessionRecord};
 use plakous::sessions::PortableSessionHistory;
-use plakous_hosted::sessions::TranscriptRow;
 use std::path::Path;
 
 impl CarryDocument {
@@ -31,7 +31,7 @@ impl CarryDocument {
             .runner
             .as_ref()
             .filter(|runner| !runner.is_local())
-            .map(|runner| plakous_hosted::sessions::RunnerDisplay {
+            .map(|runner| crate::hosted::sessions::RunnerDisplay {
                 name: runner.name.clone(),
                 runner_id: runner.runner_id.clone(),
                 workspace_root: self.workspace_root.clone(),

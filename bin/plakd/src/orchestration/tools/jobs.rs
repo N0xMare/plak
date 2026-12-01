@@ -2,10 +2,10 @@
 
 use super::*;
 
-/// The job number of a process task id ([`crate::protocol::is_process_task_id`]);
+/// The job number of a process task id ([`crate::orchestration::protocol::is_process_task_id`]);
 /// `None` for an id that names an agent.
 pub(super) fn task_process_number(id: &str) -> Option<u64> {
-    crate::protocol::is_process_task_id(id)
+    crate::orchestration::protocol::is_process_task_id(id)
         .then(|| id.strip_prefix('p').unwrap_or(id).parse::<u64>().ok())
         .flatten()
 }
@@ -47,8 +47,8 @@ impl JobsWaitRequest {
     /// The await ceiling: 300000 ms when omitted, clamped to one hour.
     fn timeout(&self) -> u64 {
         self.timeout_ms
-            .unwrap_or(crate::protocol::DEFAULT_WAIT_TIMEOUT_MS)
-            .min(crate::protocol::MAX_WAIT_TIMEOUT_MS)
+            .unwrap_or(crate::orchestration::protocol::DEFAULT_WAIT_TIMEOUT_MS)
+            .min(crate::orchestration::protocol::MAX_WAIT_TIMEOUT_MS)
     }
 }
 

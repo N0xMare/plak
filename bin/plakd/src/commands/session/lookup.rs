@@ -1,7 +1,7 @@
 //! Exact and prefix session lookup.
 
+use crate::hosted::error::{CliFailure, CliFailureKind, CliResult};
 use crate::store::sessions as product_sessions;
-use plakous_hosted::error::{CliFailure, CliFailureKind, CliResult};
 use std::path::Path;
 
 #[derive(Clone, Copy, Eq, PartialEq)]

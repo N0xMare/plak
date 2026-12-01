@@ -1,7 +1,7 @@
 use super::*;
 use std::path::Path;
 
-use plakous_hosted::agent_tree::TreeAdmissionState;
+use crate::hosted::agent_tree::TreeAdmissionState;
 
 use tempfile::tempdir;
 
@@ -9,18 +9,18 @@ use tempfile::tempdir;
 /// `SpawnAgentRequest::test_review` resolves, under the product's roster.
 fn pin_review(tree: &mut ProductAgentTree, account: &str, tuple: &str, effort: Option<&str>) {
     tree.pin_bind_hints_for_test(crate::roster_input::product_bind_hints());
-    let mut binding = plakous_hosted::orchestration::RosterBinding::leaf(account, tuple);
+    let mut binding = crate::hosted::orchestration::RosterBinding::leaf(account, tuple);
     binding.effort = effort.map(str::to_owned);
-    binding.max_tier = plakous_hosted::agent_tree_protocol::Tier::ReadOnly;
+    binding.max_tier = crate::hosted::agent_tree_protocol::Tier::ReadOnly;
     tree.pin_template("review", binding);
 }
 
 #[test]
 fn pending_workspace_discard_survives_sqlite_reopen_without_removal_replay() {
-    use plakous_hosted::agent_tree_protocol::{
+    use crate::hosted::agent_tree_protocol::{
         NodeStatus, SpawnAgentRequest, Tier, WorkspaceIdRequest, WorkspaceStatus, WriterMode,
     };
-    use plakous_hosted::occupancy_vcs::fake::{FakeOp, FakeVcs};
+    use crate::hosted::occupancy_vcs::fake::{FakeOp, FakeVcs};
     let root = tempdir().unwrap();
     let database = root.path().join("pending-discard.sqlite3");
     let store = SqliteTreeStore::open(&database).unwrap();
@@ -74,7 +74,7 @@ fn pending_workspace_discard_survives_sqlite_reopen_without_removal_replay() {
     assert!(reopened.take_effects().is_empty());
     assert!(vcs.calls_of(FakeOp::Unmint).is_empty());
     // Only the original retained ticket can finish the removal.
-    tree.complete(plakous_recursive_subagents::tree::block_on_for_test(
+    tree.complete(crate::orchestration::tree::block_on_for_test(
         effects.run(vcs.as_ref()),
     ));
     tree.acknowledge_revision(store.save_in_custody(&tree).unwrap());
@@ -97,19 +97,18 @@ fn pending_workspace_discard_survives_sqlite_reopen_without_removal_replay() {
 
 #[test]
 fn keyed_spawn_identity_survives_sqlite_close_and_reopen() {
-    use plakous_hosted::agent_tree_protocol::{SpawnAgentRequest, TopologyErrorCode, WriterMode};
+    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, TopologyErrorCode, WriterMode};
     let root = tempdir().unwrap();
     let paths = PlakPaths::explicit(root.path().join("keyed"));
-    let mut tree =
-        plakous_recursive_subagents::tree::block_on_for_test(ProductAgentTree::bootstrap_root(
-            "identity-tree",
-            "root",
-            "owner",
-            root.path().to_path_buf(),
-            "selected-tuple",
-            WriterMode::SingleLease,
-        ))
-        .unwrap();
+    let mut tree = crate::orchestration::tree::block_on_for_test(ProductAgentTree::bootstrap_root(
+        "identity-tree",
+        "root",
+        "owner",
+        root.path().to_path_buf(),
+        "selected-tuple",
+        WriterMode::SingleLease,
+    ))
+    .unwrap();
     pin_review(&mut tree, "codex", "selected-tuple", None);
     let mut request = SpawnAgentRequest::test_review();
     request.request_key = Some("durable-key".into());
@@ -140,21 +139,20 @@ fn keyed_spawn_identity_survives_sqlite_close_and_reopen() {
 
 #[test]
 fn agent_tree_save_load_round_trips_and_reopens_live() {
-    use plakous_hosted::agent_tree::{ProductAgentTree, TreeAdmissionState};
-    use plakous_hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+    use crate::hosted::agent_tree::{ProductAgentTree, TreeAdmissionState};
+    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
 
     let root = tempdir().unwrap();
     let paths = PlakPaths::explicit(root.path().join("p"));
-    let mut tree =
-        plakous_recursive_subagents::tree::block_on_for_test(ProductAgentTree::bootstrap_root(
-            "tree1",
-            "root",
-            "owner",
-            root.path().to_path_buf(),
-            "selected-tuple",
-            WriterMode::SingleLease,
-        ))
-        .unwrap();
+    let mut tree = crate::orchestration::tree::block_on_for_test(ProductAgentTree::bootstrap_root(
+        "tree1",
+        "root",
+        "owner",
+        root.path().to_path_buf(),
+        "selected-tuple",
+        WriterMode::SingleLease,
+    ))
+    .unwrap();
     pin_review(&mut tree, "codex", "selected-tuple", None);
     let spawn_request = SpawnAgentRequest::test_review();
     let child = tree.spawn_agent("root", &spawn_request, None).unwrap();
@@ -193,21 +191,20 @@ fn agent_tree_save_load_round_trips_and_reopens_live() {
 /// a revision that moved, and is a no-op once the tree is gone.
 #[test]
 fn a_tree_deletes_under_its_inspected_revision_and_only_once() {
-    use plakous_hosted::agent_tree::{ProductAgentTree, TreeStoreErrorKind};
-    use plakous_hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+    use crate::hosted::agent_tree::{ProductAgentTree, TreeStoreErrorKind};
+    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
 
     let root = tempdir().unwrap();
     let paths = PlakPaths::explicit(root.path().join("p"));
-    let mut tree =
-        plakous_recursive_subagents::tree::block_on_for_test(ProductAgentTree::bootstrap_root(
-            "doomed",
-            "root",
-            "owner",
-            root.path().to_path_buf(),
-            "selected-tuple",
-            WriterMode::SingleLease,
-        ))
-        .unwrap();
+    let mut tree = crate::orchestration::tree::block_on_for_test(ProductAgentTree::bootstrap_root(
+        "doomed",
+        "root",
+        "owner",
+        root.path().to_path_buf(),
+        "selected-tuple",
+        WriterMode::SingleLease,
+    ))
+    .unwrap();
     pin_review(&mut tree, "codex", "selected-tuple", None);
     tree.spawn_agent("root", &SpawnAgentRequest::test_review(), None)
         .unwrap();
@@ -233,11 +230,11 @@ fn a_tree_deletes_under_its_inspected_revision_and_only_once() {
 /// ledger replayable across a reopen. Run over the in-memory store and
 /// the SQLite store alike.
 fn tree_store_conformance(store: &dyn TreeStore, root: &Path) {
-    use plakous_hosted::agent_tree::{ProductAgentTree, TreeStoreErrorKind};
-    use plakous_hosted::agent_tree_protocol::{
+    use crate::hosted::agent_tree::{ProductAgentTree, TreeStoreErrorKind};
+    use crate::hosted::agent_tree_protocol::{
         AttemptScopedRequest, NodeStatus, SpawnAgentRequest, SpawnWorkspace, Tier, WriterMode,
     };
-    use plakous_hosted::occupancy_vcs::fake::FakeVcs;
+    use crate::hosted::occupancy_vcs::fake::FakeVcs;
 
     let fingerprint = |tree: &ProductAgentTree| {
         format!(
@@ -438,7 +435,7 @@ fn tree_store_conformance(store: &dyn TreeStore, root: &Path) {
 
 #[test]
 fn memory_tree_store_conforms() {
-    use plakous_hosted::agent_tree::MemoryTreeStore;
+    use crate::hosted::agent_tree::MemoryTreeStore;
     let root = tempdir().unwrap();
     tree_store_conformance(&MemoryTreeStore::new(), root.path());
 }
@@ -457,23 +454,22 @@ fn sqlite_tree_store_conforms() {
 /// column set, a candidate, and the workspace base/candidate columns.
 #[test]
 fn agent_tree_attempt_and_candidate_rows_round_trip() {
-    use plakous_hosted::agent_tree::{BlockedReason, CandidateRecord, ProductAgentTree, UsageRow};
-    use plakous_hosted::agent_tree_protocol::{
+    use crate::hosted::agent_tree::{BlockedReason, CandidateRecord, ProductAgentTree, UsageRow};
+    use crate::hosted::agent_tree_protocol::{
         AttemptId, AttemptStatus, CandidateId, SpawnAgentRequest, Tier, WorkspaceStatus, WriterMode,
     };
 
     let root = tempdir().unwrap();
     let paths = PlakPaths::explicit(root.path().join("p"));
-    let mut tree =
-        plakous_recursive_subagents::tree::block_on_for_test(ProductAgentTree::bootstrap_root(
-            "tree-rows",
-            "root",
-            "owner",
-            root.path().to_path_buf(),
-            "selected-tuple",
-            WriterMode::SingleLease,
-        ))
-        .unwrap();
+    let mut tree = crate::orchestration::tree::block_on_for_test(ProductAgentTree::bootstrap_root(
+        "tree-rows",
+        "root",
+        "owner",
+        root.path().to_path_buf(),
+        "selected-tuple",
+        WriterMode::SingleLease,
+    ))
+    .unwrap();
     pin_review(&mut tree, "codex", "selected-tuple", None);
     let mut request = SpawnAgentRequest::test_review();
     request.request_key = Some("key-1".into());
@@ -500,7 +496,7 @@ fn agent_tree_attempt_and_candidate_rows_round_trip() {
     tree.insert_candidate_for_test(CandidateRecord {
         reverted_at: None,
         reverted_by: None,
-        kind: plakous_recursive_subagents::tree::CandidateKind::Work,
+        kind: crate::orchestration::tree::CandidateKind::Work,
         source_candidate_id: None,
         conflict_target: None,
         conflict_paths: Vec::new(),
@@ -554,9 +550,9 @@ fn agent_tree_attempt_and_candidate_rows_round_trip() {
 
 #[test]
 fn orchestration_snapshot_roundtrip_preserves_max_depth_and_digest() {
+    use crate::hosted::agent_tree::ProductAgentTree;
+    use crate::hosted::agent_tree_protocol::{MAX_TREE_DEPTH, WriterMode};
     use crate::product_config::ProductConfig;
-    use plakous_hosted::agent_tree::ProductAgentTree;
-    use plakous_hosted::agent_tree_protocol::{MAX_TREE_DEPTH, WriterMode};
 
     let root = tempdir().unwrap();
     let paths = PlakPaths::explicit(root.path().join("p"));
@@ -566,16 +562,15 @@ fn orchestration_snapshot_roundtrip_preserves_max_depth_and_digest() {
     assert_eq!(snapshot.max_depth, MAX_TREE_DEPTH);
     assert!(snapshot.digest_matches());
 
-    let mut tree =
-        plakous_recursive_subagents::tree::block_on_for_test(ProductAgentTree::bootstrap_root(
-            "tree-snap",
-            "root",
-            "owner",
-            root.path().to_path_buf(),
-            "grok-4.6",
-            WriterMode::SingleLease,
-        ))
-        .unwrap();
+    let mut tree = crate::orchestration::tree::block_on_for_test(ProductAgentTree::bootstrap_root(
+        "tree-snap",
+        "root",
+        "owner",
+        root.path().to_path_buf(),
+        "grok-4.6",
+        WriterMode::SingleLease,
+    ))
+    .unwrap();
     tree.install_snapshot(snapshot);
     save_tree(&paths, &mut tree).unwrap();
 
@@ -593,11 +588,11 @@ fn orchestration_snapshot_roundtrip_preserves_max_depth_and_digest() {
 /// digest.
 #[test]
 fn a_nested_spawn_roster_round_trips_at_current_tree_revision() {
+    use crate::hosted::agent_tree::ProductAgentTree;
+    use crate::hosted::agent_tree_protocol::{TemplateName, WorkingSet, WriterMode};
     use crate::product_config::{AgentTemplate, ProductConfig};
-    use plakous_hosted::agent_tree::ProductAgentTree;
-    use plakous_hosted::agent_tree_protocol::{TemplateName, WorkingSet, WriterMode};
 
-    assert_eq!(plakous_recursive_subagents_store::SCHEMA_VERSION, 13);
+    assert_eq!(crate::orchestration::store::SCHEMA_VERSION, 13);
     let name = |name: &str| TemplateName::parse(name).unwrap();
     let card = |spawns: Vec<TemplateName>| AgentTemplate {
         account: "codex".to_owned(),
@@ -620,16 +615,15 @@ fn a_nested_spawn_roster_round_trips_at_current_tree_revision() {
 
     let root = tempdir().unwrap();
     let paths = PlakPaths::explicit(root.path().join("p"));
-    let mut tree =
-        plakous_recursive_subagents::tree::block_on_for_test(ProductAgentTree::bootstrap_root(
-            "tree-nested",
-            "root",
-            "owner",
-            root.path().to_path_buf(),
-            "gpt-5.6-luna",
-            WriterMode::SingleLease,
-        ))
-        .unwrap();
+    let mut tree = crate::orchestration::tree::block_on_for_test(ProductAgentTree::bootstrap_root(
+        "tree-nested",
+        "root",
+        "owner",
+        root.path().to_path_buf(),
+        "gpt-5.6-luna",
+        WriterMode::SingleLease,
+    ))
+    .unwrap();
     tree.install_snapshot(snapshot.clone());
     save_tree(&paths, &mut tree).unwrap();
 
@@ -657,21 +651,20 @@ fn a_nested_spawn_roster_round_trips_at_current_tree_revision() {
 /// and the tree projector's cursors, exactly.
 #[test]
 fn command_intents_and_feed_cursors_round_trip_at_tree_schema_6() {
-    use plakous_hosted::agent_tree::{AgentCommand, AgentCommandKind, ProductAgentTree};
-    use plakous_hosted::agent_tree_protocol::WriterMode;
+    use crate::hosted::agent_tree::{AgentCommand, AgentCommandKind, ProductAgentTree};
+    use crate::hosted::agent_tree_protocol::WriterMode;
 
     let root = tempdir().unwrap();
     let paths = PlakPaths::explicit(root.path().join("p"));
-    let mut tree =
-        plakous_recursive_subagents::tree::block_on_for_test(ProductAgentTree::bootstrap_root(
-            "tree-commands",
-            "root",
-            "owner",
-            root.path().to_path_buf(),
-            "selected-tuple",
-            WriterMode::SingleLease,
-        ))
-        .unwrap();
+    let mut tree = crate::orchestration::tree::block_on_for_test(ProductAgentTree::bootstrap_root(
+        "tree-commands",
+        "root",
+        "owner",
+        root.path().to_path_buf(),
+        "selected-tuple",
+        WriterMode::SingleLease,
+    ))
+    .unwrap();
     for (id, kind) in [
         ("plak:wake:1", AgentCommandKind::RootBatch),
         ("user:2", AgentCommandKind::RootBatch),
@@ -703,22 +696,21 @@ fn command_intents_and_feed_cursors_round_trip_at_tree_schema_6() {
 
 #[test]
 fn agent_tree_account_and_effort_round_trip() {
-    use plakous_hosted::agent_tree::ProductAgentTree;
-    use plakous_hosted::agent_tree_protocol::SpawnAgentRequest;
-    use plakous_hosted::agent_tree_protocol::WriterMode;
+    use crate::hosted::agent_tree::ProductAgentTree;
+    use crate::hosted::agent_tree_protocol::SpawnAgentRequest;
+    use crate::hosted::agent_tree_protocol::WriterMode;
 
     let root = tempdir().unwrap();
     let paths = PlakPaths::explicit(root.path().join("p"));
-    let mut tree =
-        plakous_recursive_subagents::tree::block_on_for_test(ProductAgentTree::bootstrap_root(
-            "tree-bind",
-            "root",
-            "owner",
-            root.path().to_path_buf(),
-            "selected-tuple",
-            WriterMode::SingleLease,
-        ))
-        .unwrap();
+    let mut tree = crate::orchestration::tree::block_on_for_test(ProductAgentTree::bootstrap_root(
+        "tree-bind",
+        "root",
+        "owner",
+        root.path().to_path_buf(),
+        "selected-tuple",
+        WriterMode::SingleLease,
+    ))
+    .unwrap();
     tree.pin_bind_hints_for_test(crate::roster_input::product_bind_hints());
     tree.set_node_account_for_test("root", "codex");
     pin_review(&mut tree, "grok", "grok-4", Some("high"));
@@ -735,8 +727,8 @@ fn agent_tree_account_and_effort_round_trip() {
 
 #[test]
 fn agent_tree_duplicate_child_ids_across_trees_persist() {
-    use plakous_hosted::agent_tree::ProductAgentTree;
-    use plakous_hosted::agent_tree_protocol::{
+    use crate::hosted::agent_tree::ProductAgentTree;
+    use crate::hosted::agent_tree_protocol::{
         SendAgentMessageRequest, SpawnAgentRequest, WriterMode,
     };
 
@@ -744,7 +736,7 @@ fn agent_tree_duplicate_child_ids_across_trees_persist() {
     let paths = PlakPaths::explicit(root.path().join("p"));
     let spawn_request = SpawnAgentRequest::test_review();
     let mut grok_tree =
-        plakous_recursive_subagents::tree::block_on_for_test(ProductAgentTree::bootstrap_root(
+        crate::orchestration::tree::block_on_for_test(ProductAgentTree::bootstrap_root(
             "tree-grok",
             "root-grok",
             "owner",
@@ -758,7 +750,7 @@ fn agent_tree_duplicate_child_ids_across_trees_persist() {
         .spawn_agent("root-grok", &spawn_request, None)
         .unwrap();
     let mut claude_tree =
-        plakous_recursive_subagents::tree::block_on_for_test(ProductAgentTree::bootstrap_root(
+        crate::orchestration::tree::block_on_for_test(ProductAgentTree::bootstrap_root(
             "tree-claude",
             "root-claude",
             "owner",
@@ -821,10 +813,10 @@ fn agent_tree_duplicate_child_ids_across_trees_persist() {
 mod hub_reload {
     use std::sync::Arc;
 
-    use plakous_recursive_subagents::hub::test_support::unique_tree_id;
-    use plakous_recursive_subagents::hub::{force_release, insert_root_with, lookup};
-    use plakous_recursive_subagents::protocol::WriterMode;
-    use plakous_recursive_subagents::tree::ProductAgentTree;
+    use crate::orchestration::hub::test_support::unique_tree_id;
+    use crate::orchestration::hub::{force_release, insert_root_with, lookup};
+    use crate::orchestration::protocol::WriterMode;
+    use crate::orchestration::tree::ProductAgentTree;
 
     use super::super::{load_tree, save_tree};
     use crate::home::paths::PlakPaths;
@@ -863,7 +855,7 @@ mod hub_reload {
         )
         .await
         .unwrap();
-        let extensions = plakous_hosted::topology_extensions::topology_tool_extensions(
+        let extensions = crate::hosted::topology_extensions::topology_tool_extensions(
             Arc::clone(runtime.tree_handle_for_test()),
             tree_id.as_str(),
         )
@@ -900,13 +892,7 @@ fn a_home_without_a_readable_host_id_opens_no_tree_store() {
 fn a_process_that_took_custody_unbound_keeps_it() {
     let root = tempdir().unwrap();
     let paths = PlakPaths::explicit(root.path().join("home"));
-    assert_eq!(
-        plakous_recursive_subagents::tree::custody_host().host_id,
-        "local"
-    );
+    assert_eq!(crate::orchestration::tree::custody_host().host_id, "local");
     open_tree_store(&paths).unwrap();
-    assert_eq!(
-        plakous_recursive_subagents::tree::custody_host().host_id,
-        "local"
-    );
+    assert_eq!(crate::orchestration::tree::custody_host().host_id, "local");
 }

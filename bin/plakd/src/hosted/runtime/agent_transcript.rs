@@ -5,10 +5,10 @@
 //! live path calls.
 
 use super::transcript_rows::canonical_items as items_from_reads;
-use crate::sessions::projector::transcript_tail;
+use crate::hosted::sessions::projector::transcript_tail;
 #[cfg(test)]
-use crate::sessions::projector::{TranscriptPart, TranscriptRead};
-use crate::sessions::{TranscriptRow, bound_row};
+use crate::hosted::sessions::projector::{TranscriptPart, TranscriptRead};
+use crate::hosted::sessions::{TranscriptRow, bound_row};
 use plakous::sessions::{AgentSessions, SessionLocator, SessionTranscriptSource};
 use plakous_host_protocol::views::ProcessView;
 use plakous_host_protocol::views::presentation::{

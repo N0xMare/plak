@@ -7,8 +7,8 @@ use plakous_host_protocol::{
 };
 
 use super::Sender;
-use crate::host_service::wire::Face;
-use crate::host_service::{HostService, Outbound};
+use crate::hosted::host_service::wire::Face;
+use crate::hosted::host_service::{HostService, Outbound};
 
 type Observation = plakous_host_protocol::SessionObservation<Core>;
 
@@ -20,7 +20,7 @@ fn started(correlation: &str) -> ContentObservation<Core> {
 fn answers(correlation: &str) -> ContentObservation<Core> {
     ContentObservation::IntentStarted(Some(format!(
         "{}{correlation}",
-        crate::host_service::ANSWER
+        crate::hosted::host_service::ANSWER
     )))
 }
 

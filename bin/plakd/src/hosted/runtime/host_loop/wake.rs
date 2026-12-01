@@ -1,16 +1,16 @@
 //! Idle interactive continuation uses ordinary root admission and its journal.
 
 use super::{CliFailure, CliResult, HostStep, Instant, RootActor, SessionQueueItem};
-use crate::driver::wake::{WakeCoalescer, WakeDecision, WakeSources};
-use crate::sessions::{NoticeScope, TranscriptRow};
+use crate::hosted::driver::wake::{WakeCoalescer, WakeDecision, WakeSources};
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
 use plakous_host_protocol::status::{HostPhase, HostStatusDetail};
 use std::time::Duration;
 
 mod diagnostics;
 
 #[cfg(test)]
-pub(in crate::runtime) const QUIET_WINDOW: Duration =
-    crate::driver::wake::WakePolicy::Root.window();
+pub(in crate::hosted::runtime) const QUIET_WINDOW: Duration =
+    crate::hosted::driver::wake::WakePolicy::Root.window();
 /// Consecutive transient store refusals a wake retries on a doubling delay,
 /// starting at [`TRANSIENT_FIRST_DELAY`], before it reports itself paused.
 const TRANSIENT_RETRIES: u32 = 5;
@@ -18,11 +18,11 @@ const TRANSIENT_FIRST_DELAY: Duration = Duration::from_secs(1);
 /// A wake paused by transient refusals is retried at this interval, so the
 /// pause ends on its own once the store answers again.
 const TRANSIENT_REARM: Duration = Duration::from_secs(60);
-pub(in crate::runtime) const WAKE_PROMPT: &str = "Background processes finished or sub-agent results arrived while you were idle; continue the current task, or reply briefly if nothing remains.";
+pub(in crate::hosted::runtime) const WAKE_PROMPT: &str = "Background processes finished or sub-agent results arrived while you were idle; continue the current task, or reply briefly if nothing remains.";
 
 pub(super) fn log_operator_attention(
     session: &str,
-    attention: crate::runtime::operator_attention::SessionAttention,
+    attention: crate::hosted::runtime::operator_attention::SessionAttention,
 ) {
     tracing::warn!(
         target: "plak.attention",
@@ -42,7 +42,7 @@ pub(super) struct RootWake {
     pause_pending: Option<String>,
     retry: Option<TransientRetry>,
     diagnostics: diagnostics::Diagnostics,
-    pub(super) prepared_context: Option<crate::context::ContextProjection>,
+    pub(super) prepared_context: Option<crate::hosted::context::ContextProjection>,
 }
 
 /// A wake whose reads the session store refused transiently. It is neither
@@ -121,8 +121,8 @@ impl RootWake {
 }
 
 /// Whether child wakes are already suppressed in the session's intents.
-pub(in crate::runtime) fn wake_suppression_durable(
-    store: &dyn crate::session_store::SessionRecordStore,
+pub(in crate::hosted::runtime) fn wake_suppression_durable(
+    store: &dyn crate::hosted::session_store::SessionRecordStore,
     session_id: &str,
 ) -> bool {
     store
@@ -130,15 +130,15 @@ pub(in crate::runtime) fn wake_suppression_durable(
         .is_ok_and(|controls| controls.suppressed)
 }
 
-pub(in crate::runtime) fn is_wake_delivery(
-    session: &crate::sessions::SessionRecord,
+pub(in crate::hosted::runtime) fn is_wake_delivery(
+    session: &crate::hosted::sessions::SessionRecord,
     item: &SessionQueueItem,
 ) -> bool {
     session
         .queue_commands
         .pending_for(item)
         .is_some_and(|submission| {
-            submission.kind == crate::sessions::projector::SubmissionKind::HostWake
+            submission.kind == crate::hosted::sessions::projector::SubmissionKind::HostWake
         })
 }
 
@@ -170,10 +170,9 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
                 .save(&mut self.role.config.session)
                 .map_err(CliFailure::from)?;
         }
-        let pause =
-            reason.map(
-                |reason| crate::sessions::projector::HostPauseCause::WakePreflightFailed { reason },
-            );
+        let pause = reason.map(|reason| {
+            crate::hosted::sessions::projector::HostPauseCause::WakePreflightFailed { reason }
+        });
         self.role
             .config
             .store
@@ -194,7 +193,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
         let _ = self
             .role
             .events
-            .send(crate::surface_protocol::ContentEvent::Status {
+            .send(crate::hosted::surface_protocol::ContentEvent::Status {
                 phase: HostPhase::Idle,
                 queue_len: self.role.config.session.pending_queue.len(),
                 detail: Some(HostStatusDetail::PromptNotAdmittedQueuePaused),
@@ -226,7 +225,11 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
             .write_host_controls(
                 &self.role.config.session.id,
                 suppress_wakes,
-                Some(crate::sessions::projector::HostPauseCause::UnrecordedRefusal { reason }),
+                Some(
+                    crate::hosted::sessions::projector::HostPauseCause::UnrecordedRefusal {
+                        reason,
+                    },
+                ),
             )
             .map_err(CliFailure::from)?;
         self.role.pending_track.invalidate_root_controls();
@@ -267,7 +270,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
                 .role
                 .last_tree_revision
                 .tree_id()
-                .and_then(crate::topology_runtime::lookup)
+                .and_then(crate::hosted::topology_runtime::lookup)
                 .is_some();
             // The indicator can show mail from a stored tree, but only a
             // live tree can deliver it to a wake.
@@ -310,7 +313,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
     }
 
     #[cfg(test)]
-    pub(in crate::runtime) async fn child_wake_prompt(
+    pub(in crate::hosted::runtime) async fn child_wake_prompt(
         &mut self,
         now: Instant,
     ) -> CliResult<HostStep> {
@@ -446,12 +449,12 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
     /// A transient store refusal neither suppresses nor parks the wake: it is
     /// retried on a doubling delay, then every [`TRANSIENT_REARM`] once the
     /// retries are spent, which is when the pause is reported.
-    fn defer_child_wake(&mut self, refusal: crate::error::StoreRefusal, now: Instant) {
+    fn defer_child_wake(&mut self, refusal: crate::hosted::error::StoreRefusal, now: Instant) {
         let (failures, delay) = self
             .role
             .child_wake
             .defer(&self.role.config.session.id, now);
-        let storage_low = refusal == crate::error::StoreRefusal::LowSpace;
+        let storage_low = refusal == crate::hosted::error::StoreRefusal::LowSpace;
         let message = if storage_low {
             "sub-agent auto-continue waiting: product storage is below the admission floor"
         } else {
@@ -537,7 +540,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
         }
         // A result is not operator consent for a lost root. Check only when
         // a batch would be admitted; the idle fast path reads no loss history.
-        if crate::runtime::root_standing(self.role.config.store.as_ref(), &session.id)
+        if crate::hosted::runtime::root_standing(self.role.config.store.as_ref(), &session.id)
             .map_err(CliFailure::new)?
             .is_continuing()
         {
@@ -585,11 +588,11 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
         );
         if matches!(
             admission,
-            crate::session_store::StorageAdmission::Refused(_)
+            crate::hosted::session_store::StorageAdmission::Refused(_)
         ) {
             return Err(CliFailure::from(
-                crate::session_store::RecordStoreError::refused(
-                    crate::error::StoreRefusal::LowSpace,
+                crate::hosted::session_store::RecordStoreError::refused(
+                    crate::hosted::error::StoreRefusal::LowSpace,
                     "operator storage is below the admission floor",
                 ),
             ));
@@ -782,17 +785,19 @@ pub(super) enum WakeFit {
 /// Whether a child result wakes `config`'s root across one quiet window,
 /// with no new prompt. The actor is released afterwards.
 #[cfg(test)]
-pub(in crate::runtime) fn probe_child_wake(
-    config: super::super::HostConfig<crate::runtime::test_kit::TestExtension>,
+pub(in crate::hosted::runtime) fn probe_child_wake(
+    config: super::super::HostConfig<crate::hosted::runtime::test_kit::TestExtension>,
 ) -> bool {
-    let (_actions, receiver) =
-        crate::surface_protocol::user_action_channel::<crate::runtime::test_kit::TestExtension>();
-    let (events, _observed) =
-        crate::surface_protocol::host_event_channel::<crate::runtime::test_kit::TestExtension>();
+    let (_actions, receiver) = crate::hosted::surface_protocol::user_action_channel::<
+        crate::hosted::runtime::test_kit::TestExtension,
+    >();
+    let (events, _observed) = crate::hosted::surface_protocol::host_event_channel::<
+        crate::hosted::runtime::test_kit::TestExtension,
+    >();
     let mut host = RootActor::open_blocking(
         config,
         &receiver,
-        crate::runtime::Sender::over(events),
+        crate::hosted::runtime::Sender::over(events),
         None,
     )
     .expect("probe host");
@@ -816,7 +821,7 @@ mod tests;
 /// The unread result and question mail and the finished jobs a wake would
 /// carry.
 fn wake_ids(
-    runtime: Option<&crate::topology_runtime::ProductTopologyRuntime>,
+    runtime: Option<&crate::hosted::topology_runtime::ProductTopologyRuntime>,
     notices: &[plakous::tools::JobView],
 ) -> CliResult<Vec<String>> {
     let mails = if let Some(runtime) = runtime {
@@ -827,8 +832,8 @@ fn wake_ids(
                     .filter(|mail| {
                         matches!(
                             mail.purpose,
-                            crate::agent_tree_protocol::MessagePurpose::Result
-                                | crate::agent_tree_protocol::MessagePurpose::Question
+                            crate::hosted::agent_tree_protocol::MessagePurpose::Result
+                                | crate::hosted::agent_tree_protocol::MessagePurpose::Question
                         )
                     })
                     .map(|mail| mail.message_id.clone())

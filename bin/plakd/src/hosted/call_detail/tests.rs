@@ -3,10 +3,10 @@
 use super::{
     CallDetailRequest, CanonicalRead, NOT_IN_CHILD, NOT_IN_SESSION, Target, child_locator, resolve,
 };
-use crate::agent_tree::ProductAgentTree;
-use crate::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
-use crate::runtime::test_kit::{MemoryRows, TestExtension};
-use crate::sessions::{SessionRecord, ToolItem};
+use crate::hosted::agent_tree::ProductAgentTree;
+use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+use crate::hosted::runtime::test_kit::{MemoryRows, TestExtension};
+use crate::hosted::sessions::{SessionRecord, ToolItem};
 use plakous::sessions::{
     AgentSessions, CompactReason, CompactSessionOutcome, CompactSessionRequest,
     CreateSessionOutcome, CreateSessionRequest, SessionBackend, SessionHistoryPageOutcome,
@@ -28,7 +28,7 @@ fn activity(call_id: &str, state: &str) -> ToolItem {
         call_id: call_id.to_owned(),
         name: "exec_command".to_owned(),
         exposed_name: None,
-        kind: crate::activity::tool_activity_kind("exec_command"),
+        kind: crate::hosted::activity::tool_activity_kind("exec_command"),
         state: state.to_owned(),
         subject: Some("cargo test".to_owned()),
         detail: Some("test result: ok".to_owned()),
@@ -234,13 +234,13 @@ async fn a_spawned_read_posts_exactly_one_answer_naming_the_request() {
     let mut session = SessionRecord::new(PathBuf::from("/work"));
     session.transcript.upsert_tool(&activity(CALL, "done"));
     let session_id = session.id.clone();
-    let (sender, receiver) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (sender, receiver) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     // A private gate: `spawn` uses the process-wide one, which host-loop tests
     // also take when they note the attached session.
     attached(&session, CALL).spawn_on(
-        &crate::TaskSet::new(),
+        &crate::hosted::TaskSet::new(),
         None,
-        crate::runtime::Sender::over(sender),
+        crate::hosted::runtime::Sender::over(sender),
         super::ReadGate::new(),
     );
     let answer = tokio::task::spawn_blocking(move || {
@@ -250,7 +250,7 @@ async fn a_spawned_read_posts_exactly_one_answer_naming_the_request() {
     })
     .await
     .unwrap();
-    let Ok(crate::runtime::HostEvent::CallDetail(detail)) = answer.0 else {
+    let Ok(crate::hosted::runtime::HostEvent::CallDetail(detail)) = answer.0 else {
         panic!("one call detail observation");
     };
     assert_eq!(
@@ -372,9 +372,7 @@ async fn session_with_turns(
 
 async fn first_call_id(sessions: &AgentSessions, locator: SessionLocator) -> TestResult<String> {
     let SessionHistoryPageOutcome::Page { items, .. } = sessions
-        .history_page(crate::topology_navigator::initial_history_page_request(
-            locator,
-        ))
+        .history_page(crate::hosted::topology_navigator::initial_history_page_request(locator))
         .await?
     else {
         return Err("no history page".into());
@@ -429,7 +427,7 @@ async fn a_compacted_call_answers_from_its_row_and_a_childs_call_only_by_agent_i
     let (mut tree, child_agent) = tree(&tree_id, workspace);
     tree.bind_session_locator(&child_agent, child.locator().to_string())
         .unwrap();
-    crate::topology_runtime::insert_root(tree_id.clone(), tree, None)
+    crate::hosted::topology_runtime::insert_root(tree_id.clone(), tree, None)
         .await
         .unwrap();
     let mut session = SessionRecord::new(workspace.to_path_buf());
@@ -576,17 +574,17 @@ async fn one_in_flight_read_answers_once_and_the_wait_queue_caps_at_busy() {
     session.transcript.upsert_tool(&activity(CALL, "done"));
     let gate = super::ReadGate::new();
     let permit = gate.reads.try_acquire().expect("hold the loader");
-    let (sender, receiver) = crate::surface_protocol::host_event_channel::<TestExtension>();
-    let events = crate::runtime::Sender::over(sender);
+    let (sender, receiver) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
+    let events = crate::hosted::runtime::Sender::over(sender);
     attached(&session, CALL).spawn_on(
-        &crate::TaskSet::new(),
+        &crate::hosted::TaskSet::new(),
         None,
         events.clone(),
         Arc::clone(&gate),
     );
     // The same call is already in flight: no second answer.
     attached(&session, CALL).spawn_on(
-        &crate::TaskSet::new(),
+        &crate::hosted::TaskSet::new(),
         None,
         events.clone(),
         Arc::clone(&gate),
@@ -594,7 +592,7 @@ async fn one_in_flight_read_answers_once_and_the_wait_queue_caps_at_busy() {
     for index in 0..super::MAX_WAITING_READS {
         let call_id = format!("00000000-0000-4000-8000-{index:012x}");
         CallDetailRequest::resolve(&MemoryRows::new(), &session, call_id, None).spawn_on(
-            &crate::TaskSet::new(),
+            &crate::hosted::TaskSet::new(),
             None,
             events.clone(),
             Arc::clone(&gate),
@@ -605,12 +603,13 @@ async fn one_in_flight_read_answers_once_and_the_wait_queue_caps_at_busy() {
         super::MAX_WAITING_READS + 8
     );
     CallDetailRequest::resolve(&MemoryRows::new(), &session, overflow.clone(), None).spawn_on(
-        &crate::TaskSet::new(),
+        &crate::hosted::TaskSet::new(),
         None,
         events,
         Arc::clone(&gate),
     );
-    let crate::runtime::HostEvent::CallDetail(detail) = receiver.try_recv().expect("busy answer")
+    let crate::hosted::runtime::HostEvent::CallDetail(detail) =
+        receiver.try_recv().expect("busy answer")
     else {
         panic!("busy answer");
     };
@@ -630,11 +629,11 @@ async fn a_queued_read_is_dropped_when_its_session_is_no_longer_attached() {
     let gate = super::ReadGate::new();
     gate.note(&session.id);
     let permit = gate.reads.try_acquire().expect("hold the loader");
-    let (sender, receiver) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (sender, receiver) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     attached(&session, CALL).spawn_on(
-        &crate::TaskSet::new(),
+        &crate::hosted::TaskSet::new(),
         None,
-        crate::runtime::Sender::over(sender),
+        crate::hosted::runtime::Sender::over(sender),
         Arc::clone(&gate),
     );
     gate.note("other-session");

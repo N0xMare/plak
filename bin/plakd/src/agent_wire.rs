@@ -1,6 +1,6 @@
 //! `plakd agent --wire v2` (hidden): wire v2 on stdio (spec 02 §4.4) over
 //! the session this process opens, through its host service
-//! ([`plakous_hosted::host_service::HostService`]): one connection, one attachment at a time, on the
+//! ([`crate::hosted::host_service::HostService`]): one connection, one attachment at a time, on the
 //! session's root node or a child of its tree. Every observation reaches the attachment as the
 //! service routes it, with its class; a presentation snapshot goes as pages
 //! and image bytes as blobs.
@@ -9,14 +9,14 @@ use std::io::{Read, Write};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use plakous_host_protocol::SessionIntent;
-use plakous_host_protocol::wire::{HandshakeRefusal, LineReader};
-use plakous_hosted::error::{CliFailure, CliResult, ProcessOutcome};
-use plakous_hosted::host_service::wire::{
+use crate::hosted::error::{CliFailure, CliResult, ProcessOutcome};
+use crate::hosted::host_service::wire::{
     self, Face, Lines, WireConnection, handshake, refuse, session_root, session_root_of,
     session_welcome,
 };
-use plakous_hosted::runtime::{HostConfig, spawn_host_worker};
+use crate::hosted::runtime::{HostConfig, spawn_host_worker};
+use plakous_host_protocol::SessionIntent;
+use plakous_host_protocol::wire::{HandshakeRefusal, LineReader};
 
 use crate::surface_protocol::PlakExtension;
 

@@ -1,8 +1,8 @@
 //! Non-interactive waiting owns no turn; continuations use ordinary admission.
 
 use super::{CliFailure, CliResult, HostStep, InterruptWatch, RootActor};
-use crate::runtime::oneshot::{OneShotOutcome, OneShotState};
-use crate::sessions::{NoticeScope, TranscriptRow};
+use crate::hosted::runtime::oneshot::{OneShotOutcome, OneShotState};
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -30,7 +30,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
                 &self.role.config.topology_rows(),
                 &self.role.config.session,
             );
-            let runtime = crate::topology_runtime::lookup(&tree_id);
+            let runtime = crate::hosted::topology_runtime::lookup(&tree_id);
             let (waiting_rows, mail) = if let Some(runtime) = runtime {
                 runtime
                     .read(|tree| {
@@ -41,8 +41,8 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
                             .filter(|mail| {
                                 matches!(
                                     mail.purpose,
-                                    crate::agent_tree_protocol::MessagePurpose::Result
-                                        | crate::agent_tree_protocol::MessagePurpose::Question
+                                    crate::hosted::agent_tree_protocol::MessagePurpose::Result
+                                        | crate::hosted::agent_tree_protocol::MessagePurpose::Question
                                 )
                             })
                             .map(|mail| {
@@ -143,7 +143,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
                     failures.push(error);
                 }
                 let root = self.opened.agent().cloned();
-                let runtime = crate::topology_runtime::lookup(&tree_id);
+                let runtime = crate::hosted::topology_runtime::lookup(&tree_id);
                 // Transfer retirement closes child control ingress. Record
                 // quiescent terminals while their drivers still own authority;
                 // working children carry the evidence in cancellation commits.
@@ -181,17 +181,19 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
                     ));
                 }
                 if let Some(bound) = bound.filter(|_| !storage_unavailable) {
-                    if let Some(session_id) = crate::product_observation::session_id_from_text(
-                        &self.role.config.session.id,
-                    ) {
+                    if let Some(session_id) =
+                        crate::hosted::product_observation::session_id_from_text(
+                            &self.role.config.session.id,
+                        )
+                    {
                         self.role.config.state_roots.emit_product(
-                            crate::product_observation::ProductObservation::RunBoundExit {
-                                at: crate::product_observation::wall_timestamp(),
+                            crate::hosted::product_observation::ProductObservation::RunBoundExit {
+                                at: crate::hosted::product_observation::wall_timestamp(),
                                 session_id,
                                 bound: if timeout {
-                                    crate::product_observation::RunBound::Timeout
+                                    crate::hosted::product_observation::RunBound::Timeout
                                 } else {
-                                    crate::product_observation::RunBound::MaxTurns
+                                    crate::hosted::product_observation::RunBound::MaxTurns
                                 },
                             },
                         );
@@ -320,8 +322,8 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
                 let waiting = running
                     .iter()
                     .map(|job| {
-                        let command = crate::sessions::live_tool_subject(
-                            &crate::jobs::display::redacted_job_command(&job.command),
+                        let command = crate::hosted::sessions::live_tool_subject(
+                            &crate::hosted::jobs::display::redacted_job_command(&job.command),
                         );
                         format!("p{} ({command})", job.number)
                     })
@@ -344,7 +346,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
 
     fn pause_run_queue(&mut self) -> CliResult<()> {
         self.role.config.session.queue_drain_state =
-            crate::sessions::QueueDrainState::RestoredPaused;
+            crate::hosted::sessions::QueueDrainState::RestoredPaused;
         if self.role.storage_interrupted && self.role.config.store.storage_unavailable() {
             return Ok(());
         }
@@ -368,7 +370,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
 /// label. A live owner still fences work after its terminal projects idle.
 /// A parked child still runs: the host wakes it on its own work (spec
 /// 03 §5.2), so the run keeps waiting and names what the child waits on.
-fn waiting_children(tree: &crate::agent_tree::ProductAgentTree) -> Vec<(String, String)> {
+fn waiting_children(tree: &crate::hosted::agent_tree::ProductAgentTree) -> Vec<(String, String)> {
     let mut children = tree
         .nodes()
         .values()
@@ -473,12 +475,14 @@ mod tests {
     #[test]
     fn a_live_owner_keeps_the_run_waiting_after_the_turn_view_is_idle() {
         let root = tempfile::tempdir().unwrap();
-        let mut tree =
-            crate::topology_runtime::test_support::bootstrap("run-wait", root.path().to_owned());
+        let mut tree = crate::hosted::topology_runtime::test_support::bootstrap(
+            "run-wait",
+            root.path().to_owned(),
+        );
         let child = tree
             .spawn_agent(
                 "root",
-                &crate::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
                 None,
             )
             .unwrap()
@@ -495,9 +499,11 @@ mod tests {
     #[test]
     fn a_parked_child_is_still_running_and_named_on_the_waiting_line() {
         let root = tempfile::tempdir().unwrap();
-        let mut tree =
-            crate::topology_runtime::test_support::bootstrap("run-wait", root.path().to_owned());
-        let spawn = crate::agent_tree_protocol::SpawnAgentRequest::test_review();
+        let mut tree = crate::hosted::topology_runtime::test_support::bootstrap(
+            "run-wait",
+            root.path().to_owned(),
+        );
+        let spawn = crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review();
         let mut child = || {
             let id = tree.spawn_agent("root", &spawn, None).unwrap().agent_id;
             tree.bind_session_locator(&id, format!("locator-{id}"))

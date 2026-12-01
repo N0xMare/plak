@@ -1,21 +1,21 @@
 #![allow(clippy::unwrap_used, reason = "unit tests")]
-use crate::runtime::test_kit::BlockOn as _;
+use crate::hosted::runtime::test_kit::BlockOn as _;
 
-use crate::runtime::test_kit::TestExtension;
-type HostEvent = crate::surface_protocol::HostEvent<TestExtension>;
-type Sender = crate::runtime::Sender<TestExtension>;
-type UserAction = crate::surface_protocol::UserAction<TestExtension>;
+use crate::hosted::runtime::test_kit::TestExtension;
+type HostEvent = crate::hosted::surface_protocol::HostEvent<TestExtension>;
+type Sender = crate::hosted::runtime::Sender<TestExtension>;
+type UserAction = crate::hosted::surface_protocol::UserAction<TestExtension>;
 
 use super::*;
-use crate::runtime::*;
+use crate::hosted::runtime::*;
 
-use crate::binding::CompositionSelection as ProductComposition;
-use crate::binding::TargetSelection;
-use crate::interrupt::{InterruptWatch, InterruptWatchState};
-use crate::runtime::startup::api_runtime_for_record;
+use crate::hosted::binding::CompositionSelection as ProductComposition;
+use crate::hosted::binding::TargetSelection;
+use crate::hosted::interrupt::{InterruptWatch, InterruptWatchState};
+use crate::hosted::runtime::startup::api_runtime_for_record;
 mod frozen_compaction;
 mod frozen_successors;
-use crate::runtime::test_support::*;
+use crate::hosted::runtime::test_support::*;
 
 #[test]
 fn live_rebind_discard_removes_only_its_request_without_a_notice() {
@@ -137,7 +137,7 @@ fn a_recompiled_branch_names_a_skills_listing_it_re_read() {
 fn a_treeless_profile_is_not_already_active_when_topology_is_admitted() {
     let root = tempfile::tempdir().unwrap();
     let (config, _) = fresh_injected_attached_host(root.path());
-    let roster = crate::orchestration::RosterInput::unpinned(&config.model_id);
+    let roster = crate::hosted::orchestration::RosterInput::unpinned(&config.model_id);
     assert!(!profile_cards_active(&config, &roster).unwrap());
 }
 
@@ -146,7 +146,7 @@ fn unreadable_topology_refuses_even_an_injected_rebind_target() {
     let root = tempfile::tempdir().unwrap();
     let (mut config, _) = fresh_injected_attached_host(root.path());
     config.topology_admission = Some(Arc::new(|| Err(CliFailure::new("named config error"))));
-    let (_, actions) = crate::surface_protocol::user_action_channel::<TestExtension>();
+    let (_, actions) = crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
     let state = RefCell::new(InterruptWatchState::default());
     let result = ApplicationExecutor::new()
         .unwrap()
@@ -168,7 +168,7 @@ fn unreadable_topology_refuses_even_an_injected_rebind_target() {
             .is_some_and(|error| error.message() == "named config error")
     );
 }
-use crate::sessions::{self, QueueItem as SessionQueueItem, SessionRecord};
+use crate::hosted::sessions::{self, QueueItem as SessionQueueItem, SessionRecord};
 use plakous::agent::ReasoningEffort;
 use plakous::application::ApplicationExecutor;
 use std::cell::RefCell;
@@ -184,15 +184,15 @@ fn actual_api_topology_host(
 fn actual_api_topology_host_with(
     root: &std::path::Path,
     executor: &ApplicationExecutor,
-    frozen: Option<crate::frozen_tools::FrozenRootTools>,
+    frozen: Option<crate::hosted::frozen_tools::FrozenRootTools>,
 ) -> (HostConfig<TestExtension>, AttachedCodingSession) {
     api_topology_host_on(
         root,
         executor,
         frozen,
-        crate::binding::PlatformProvider::OpenAi,
+        crate::hosted::binding::PlatformProvider::OpenAi,
         "gpt-5.6-luna",
-        crate::skills::SkillsSetting::default(),
+        crate::hosted::skills::SkillsSetting::default(),
     )
 }
 
@@ -200,14 +200,14 @@ fn actual_api_topology_host_with(
 fn api_topology_host_on(
     root: &std::path::Path,
     executor: &ApplicationExecutor,
-    frozen: Option<crate::frozen_tools::FrozenRootTools>,
-    provider: crate::binding::PlatformProvider,
+    frozen: Option<crate::hosted::frozen_tools::FrozenRootTools>,
+    provider: crate::hosted::binding::PlatformProvider,
     model: &str,
-    skills: crate::skills::SkillsSetting,
+    skills: crate::hosted::skills::SkillsSetting,
 ) -> (HostConfig<TestExtension>, AttachedCodingSession) {
     let (config, parent) = api_topology_root_parent(root, frozen, provider, model, skills, None);
     let opened = executor
-        .block_on(crate::agent::build_api_root_coding_session(
+        .block_on(crate::hosted::agent::build_api_root_coding_session(
             parent,
             "offline-topology-root",
             None,
@@ -221,14 +221,14 @@ fn api_topology_host_on(
 /// when given.
 fn api_topology_root_parent(
     root: &std::path::Path,
-    frozen: Option<crate::frozen_tools::FrozenRootTools>,
-    provider: crate::binding::PlatformProvider,
+    frozen: Option<crate::hosted::frozen_tools::FrozenRootTools>,
+    provider: crate::hosted::binding::PlatformProvider,
     model: &str,
-    skills: crate::skills::SkillsSetting,
-    trees: Option<Arc<dyn crate::agent::TreeStoreFactory>>,
+    skills: crate::hosted::skills::SkillsSetting,
+    trees: Option<Arc<dyn crate::hosted::agent::TreeStoreFactory>>,
 ) -> (
     HostConfig<TestExtension>,
-    crate::agent::build::ApiTopologyParent,
+    crate::hosted::agent::build::ApiTopologyParent,
 ) {
     let (mut config, _) = fresh_injected_attached_host(root);
     config.session.frozen_tools = frozen;
@@ -252,7 +252,7 @@ fn api_topology_root_parent(
     config.session.target_selection = TargetSelection::Platform { provider };
     config.model_id = model.into();
     config.effort = Some(ReasoningEffort::Low);
-    let parent = crate::agent::api_topology_parent(
+    let parent = crate::hosted::agent::api_topology_parent(
         config.product_home.clone(),
         config.session.id.clone(),
         &config.session,
@@ -260,13 +260,13 @@ fn api_topology_root_parent(
         config.state_roots.clone(),
         config.model_id.clone(),
         config.effort,
-        crate::binding::ApiTarget::Platform {
+        crate::hosted::binding::ApiTarget::Platform {
             provider,
             account: (provider).account().parse().unwrap(),
         },
         info::plan_state_authority(&*config.store, &config.session).unwrap(),
         false,
-        crate::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
+        crate::hosted::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
         true,
     );
     let mut parent = parent;
@@ -291,9 +291,9 @@ const TREE_HOLDER_ENV: &str = "PLAK_TEST_TREE_CUSTODY_HOLDER";
 /// The tree store in a file, so that two processes reach one custody record.
 struct SqliteTrees(PathBuf);
 
-impl crate::agent::TreeStoreFactory for SqliteTrees {
-    fn open(&self) -> CliResult<Arc<dyn crate::agent_tree::TreeStore>> {
-        let store = plakous_recursive_subagents_store::SqliteTreeStore::open(&self.0)
+impl crate::hosted::agent::TreeStoreFactory for SqliteTrees {
+    fn open(&self) -> CliResult<Arc<dyn crate::hosted::agent_tree::TreeStore>> {
+        let store = crate::orchestration::store::SqliteTreeStore::open(&self.0)
             .map_err(|error| CliFailure::new(error.message()))?;
         Ok(Arc::new(store))
     }
@@ -312,9 +312,9 @@ fn a_second_process_attach_is_refused_with_exit_7_and_its_jsonl_code() {
     let (config, parent) = api_topology_root_parent(
         root.path(),
         None,
-        crate::binding::PlatformProvider::OpenAi,
+        crate::hosted::binding::PlatformProvider::OpenAi,
         "gpt-5.6-luna",
-        crate::skills::SkillsSetting::default(),
+        crate::hosted::skills::SkillsSetting::default(),
         Some(Arc::new(SqliteTrees(database.clone()))),
     );
     let tree_id = config.session.id.clone();
@@ -322,7 +322,7 @@ fn a_second_process_attach_is_refused_with_exit_7_and_its_jsonl_code() {
     let mut holder = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "runtime::rebind::tests::tree_custody_holder_process",
+            "hosted::runtime::rebind::tests::tree_custody_holder_process",
             "--nocapture",
             "--test-threads=1",
         ])
@@ -341,7 +341,7 @@ fn a_second_process_attach_is_refused_with_exit_7_and_its_jsonl_code() {
     }
 
     let failure = executor
-        .block_on(crate::agent::build_api_root_coding_session(
+        .block_on(crate::hosted::agent::build_api_root_coding_session(
             parent,
             "offline-topology-root",
             None,
@@ -367,10 +367,10 @@ fn a_second_process_attach_is_refused_with_exit_7_and_its_jsonl_code() {
         "{}",
         failure.message()
     );
-    assert!(crate::topology_runtime::lookup(&tree_id).is_none());
-    let store = plakous_recursive_subagents_store::SqliteTreeStore::open(&database).unwrap();
+    assert!(crate::hosted::topology_runtime::lookup(&tree_id).is_none());
+    let store = crate::orchestration::store::SqliteTreeStore::open(&database).unwrap();
     assert!(
-        !crate::agent_tree::TreeStore::exists(&store, &tree_id).unwrap(),
+        !crate::hosted::agent_tree::TreeStore::exists(&store, &tree_id).unwrap(),
         "nothing was written"
     );
 }
@@ -389,32 +389,31 @@ fn tree_custody_holder_process() {
         parts.next().unwrap(),
     );
     let store =
-        plakous_recursive_subagents_store::SqliteTreeStore::open(std::path::Path::new(path))
-            .unwrap();
-    let hold = crate::agent_tree::acquire_custody(&store, tree_id).unwrap();
+        crate::orchestration::store::SqliteTreeStore::open(std::path::Path::new(path)).unwrap();
+    let hold = crate::hosted::agent_tree::acquire_custody(&store, tree_id).unwrap();
     std::fs::write(ready, hold.claim().fence.to_string()).unwrap();
     thread::sleep(Duration::from_secs(120));
-    crate::agent_tree::release_custody_hold(&store, hold).unwrap();
+    crate::hosted::agent_tree::release_custody_hold(&store, hold).unwrap();
 }
 
-fn retained_api_parent(tree_id: &str) -> crate::agent::build::ApiTopologyParent {
-    let hub = crate::topology_runtime::lookup(tree_id).unwrap();
+fn retained_api_parent(tree_id: &str) -> crate::hosted::agent::build::ApiTopologyParent {
+    let hub = crate::hosted::topology_runtime::lookup(tree_id).unwrap();
     let retained = hub.rejoin_spec().unwrap();
     let parent = retained
-        .downcast_ref::<crate::agent::SpawnParent>()
+        .downcast_ref::<crate::hosted::agent::SpawnParent>()
         .unwrap();
     match parent {
-        crate::agent::SpawnParent::Api(parent) => parent.clone(),
-        crate::agent::SpawnParent::Native(_) => panic!("API tree retained a native parent"),
+        crate::hosted::agent::SpawnParent::Api(parent) => parent.clone(),
+        crate::hosted::agent::SpawnParent::Native(_) => panic!("API tree retained a native parent"),
     }
 }
 
 fn topology_tool_names(tree_id: &str) -> Vec<String> {
-    let parent = crate::agent::SpawnParent::Api(retained_api_parent(tree_id));
-    crate::agent::build::topology_extensions_if_enabled(
+    let parent = crate::hosted::agent::SpawnParent::Api(retained_api_parent(tree_id));
+    crate::hosted::agent::build::topology_extensions_if_enabled(
         &parent,
         "gpt-5.6-luna",
-        crate::topology_runtime::TopologyHubAttach::LookupOnly,
+        crate::hosted::topology_runtime::TopologyHubAttach::LookupOnly,
         true,
         &mut None,
     )
@@ -436,11 +435,12 @@ fn verifying_an_api_root_with_a_persisted_tree_writes_nothing() {
     let tree_id = config.session.id.clone();
     let locator = opened.locator();
     executor.block_on(opened.release()).unwrap().unwrap();
-    assert!(crate::topology_runtime::lookup(&tree_id).is_none());
+    assert!(crate::hosted::topology_runtime::lookup(&tree_id).is_none());
     let store = config.state_roots.tree_store().unwrap();
     let facts = || {
-        let tree =
-            crate::agent_tree::ProductAgentTree::reopen(store.load(&tree_id).unwrap().unwrap());
+        let tree = crate::hosted::agent_tree::ProductAgentTree::reopen(
+            store.load(&tree_id).unwrap().unwrap(),
+        );
         (tree.revision, tree.host_generation, tree.state)
     };
     let before = facts();
@@ -448,7 +448,7 @@ fn verifying_an_api_root_with_a_persisted_tree_writes_nothing() {
         verify_exact_reopen(config, locator).unwrap(),
         ReopenVerdict::Opens
     );
-    assert!(crate::topology_runtime::lookup(&tree_id).is_none());
+    assert!(crate::hosted::topology_runtime::lookup(&tree_id).is_none());
     assert_eq!(facts(), before);
 }
 
@@ -458,7 +458,7 @@ fn production_api_rebind_projects_complete_staging_lineage() {
     let executor = ApplicationExecutor::new().unwrap();
     let (mut config, mut opened) = actual_api_topology_host(root.path(), &executor);
     let source_id = config.session.id.clone();
-    let hub = crate::topology_runtime::lookup(&source_id).unwrap();
+    let hub = crate::hosted::topology_runtime::lookup(&source_id).unwrap();
     let operation = "plak:rebind:recover-topology";
     let mut target = SessionRecord::new(config.cwd.clone());
     target.id = sessions::projector::WorkflowRequest {
@@ -481,7 +481,7 @@ fn production_api_rebind_projects_complete_staging_lineage() {
             &config,
             &target,
             false,
-            crate::topology_runtime::TopologyHubAttach::LookupOnly,
+            crate::hosted::topology_runtime::TopologyHubAttach::LookupOnly,
             None,
             &mut None,
         ))
@@ -518,7 +518,8 @@ fn production_api_rebind_projects_complete_staging_lineage() {
         .unwrap();
 
     let (events, _rx) = host_event_sink();
-    let (_actions, receiver) = crate::surface_protocol::user_action_channel::<TestExtension>();
+    let (_actions, receiver) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
     let state = RefCell::new(InterruptWatchState::default());
     let source_locator = opened.locator();
     let target_id = target.id.clone();
@@ -571,10 +572,10 @@ fn production_api_rebind_projects_complete_staging_lineage() {
     );
     assert!(Arc::ptr_eq(
         &hub,
-        &crate::topology_runtime::lookup(&source_id).unwrap()
+        &crate::hosted::topology_runtime::lookup(&source_id).unwrap()
     ));
     executor.block_on(opened.release()).unwrap().unwrap();
-    assert!(crate::topology_runtime::lookup(&source_id).is_none());
+    assert!(crate::hosted::topology_runtime::lookup(&source_id).is_none());
 }
 
 #[test]
@@ -671,14 +672,15 @@ fn reopening_with_an_unadmitted_rebind_withdraws_once_without_branching() {
 /// nothing, an `AGENTS.md` written since is re-read and named.
 #[test]
 fn plain_fork_rereads_changed_agents_md_and_names_it() {
-    use crate::runtime::fork::handle_fork;
+    use crate::hosted::runtime::fork::handle_fork;
     let root = tempfile::tempdir().unwrap();
     let executor = ApplicationExecutor::new().unwrap();
     let (mut config, mut opened) = actual_api_topology_host(root.path(), &executor);
     let fork = |config: &mut HostConfig<TestExtension>, opened: &mut AttachedCodingSession| {
         let source_id = config.session.id.clone();
         let (events, notes_rx) = host_event_sink();
-        let (_actions, receiver) = crate::surface_protocol::user_action_channel::<TestExtension>();
+        let (_actions, receiver) =
+            crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
         let state = RefCell::new(InterruptWatchState::default());
         executor
             .block_on(handle_fork(
@@ -737,7 +739,7 @@ fn plain_fork_rereads_changed_agents_md_and_names_it() {
 /// bytes and naming its source node, line and branch, and the source's tree
 /// is left as it was (spec 03 §1.2).
 fn assert_fork_has_a_tree_of_its_own(config: &HostConfig<TestExtension>, source_id: &str) {
-    use crate::agent_tree::ForkedFrom;
+    use crate::hosted::agent_tree::ForkedFrom;
     let fork = config.store.load(&config.session.id).unwrap();
     let source = config.store.load(source_id).unwrap();
     assert_eq!(fork.node, sessions::SessionNode::genesis(&fork.id));
@@ -747,10 +749,11 @@ fn assert_fork_has_a_tree_of_its_own(config: &HostConfig<TestExtension>, source_
     let source_tree_id = durable_tree_id(&rows, &source);
     assert_eq!(source_tree_id, source.node.tree_id);
     let store = config.state_roots.tree_store().unwrap();
-    let source_tree =
-        crate::agent_tree::ProductAgentTree::reopen(store.load(&source_tree_id).unwrap().unwrap());
+    let source_tree = crate::hosted::agent_tree::ProductAgentTree::reopen(
+        store.load(&source_tree_id).unwrap().unwrap(),
+    );
     let fork_tree =
-        crate::agent_tree::ProductAgentTree::reopen(store.load(&fork.id).unwrap().unwrap());
+        crate::hosted::agent_tree::ProductAgentTree::reopen(store.load(&fork.id).unwrap().unwrap());
     assert_eq!(fork_tree.root_agent_id, fork.id);
     assert_eq!(fork_tree.nodes().len(), 1);
     assert!(fork_tree.candidates().is_empty());
@@ -783,7 +786,7 @@ fn assert_fork_has_a_tree_of_its_own(config: &HostConfig<TestExtension>, source_
 /// since is left alone.
 #[test]
 fn a_fork_seed_is_discarded_only_at_its_own_revision() {
-    use crate::runtime::fork::{discard_seeded_tree, seed_fork_tree};
+    use crate::hosted::runtime::fork::{discard_seeded_tree, seed_fork_tree};
     let root = tempfile::tempdir().unwrap();
     let executor = ApplicationExecutor::new().unwrap();
     let (config, mut opened) = actual_api_topology_host(root.path(), &executor);
@@ -814,16 +817,16 @@ fn a_fork_seed_is_discarded_only_at_its_own_revision() {
 /// exact reopen keeps the listing the session was compiled with.
 #[test]
 fn a_fork_rereads_skills_and_an_exact_reopen_keeps_the_frozen_listing() {
-    use crate::runtime::fork::handle_fork;
+    use crate::hosted::runtime::fork::handle_fork;
     let root = tempfile::tempdir().unwrap();
     let executor = ApplicationExecutor::new().unwrap();
     let (mut config, mut opened) = api_topology_host_on(
         root.path(),
         &executor,
         None,
-        crate::binding::PlatformProvider::OpenAi,
+        crate::hosted::binding::PlatformProvider::OpenAi,
         "gpt-5.6-luna",
-        crate::skills::SkillsSetting::new(true, None),
+        crate::hosted::skills::SkillsSetting::new(true, None),
     );
     let skill = config
         .session
@@ -848,7 +851,8 @@ fn a_fork_rereads_skills_and_an_exact_reopen_keeps_the_frozen_listing() {
     assert_eq!(listing(&opened), None, "no skill existed at construction");
 
     let (events, notes_rx) = host_event_sink();
-    let (_actions, receiver) = crate::surface_protocol::user_action_channel::<TestExtension>();
+    let (_actions, receiver) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
     let state = RefCell::new(InterruptWatchState::default());
     executor
         .block_on(handle_fork(
@@ -904,16 +908,16 @@ fn claude_api_host(
         root,
         executor,
         None,
-        crate::binding::PlatformProvider::Anthropic,
+        crate::hosted::binding::PlatformProvider::Anthropic,
         "claude-sonnet-5",
-        crate::skills::SkillsSetting::new(skills_enabled, None),
+        crate::hosted::skills::SkillsSetting::new(skills_enabled, None),
     )
 }
 
 fn froze_skill_tool(executor: &ApplicationExecutor, config: &HostConfig<TestExtension>) -> bool {
     let sessions = config.state_roots.runtime_sessions().unwrap();
     executor
-        .block_on(crate::skills::frozen_skills(
+        .block_on(crate::hosted::skills::frozen_skills(
             &sessions,
             config.session.plakous_locator.unwrap(),
         ))
@@ -930,7 +934,8 @@ fn rebind_to(
     model: &str,
 ) -> CliResult<Rebound> {
     let (events, _notes) = host_event_sink();
-    let (_actions, receiver) = crate::surface_protocol::user_action_channel::<TestExtension>();
+    let (_actions, receiver) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
     let state = RefCell::new(InterruptWatchState::default());
     executor
         .block_on(handle_rebind(
@@ -945,7 +950,7 @@ fn rebind_to(
             None,
             Some(ProductComposition::Direct),
             None,
-            &crate::orchestration::RosterInput::unpinned(model),
+            &crate::hosted::orchestration::RosterInput::unpinned(model),
             None,
         ))
         .expect("the executor drives the call")
@@ -955,7 +960,7 @@ fn set_skills(config: &mut HostConfig<TestExtension>, enabled: bool) {
     config.state_roots = config
         .state_roots
         .clone()
-        .with_skills(crate::skills::SkillsSetting::new(enabled, None));
+        .with_skills(crate::hosted::skills::SkillsSetting::new(enabled, None));
 }
 
 fn reopen_exactly(
@@ -979,7 +984,8 @@ fn fork_now(
     opened: &mut AttachedCodingSession,
 ) -> CliResult<()> {
     let (events, _notes) = host_event_sink();
-    let (_actions, receiver) = crate::surface_protocol::user_action_channel::<TestExtension>();
+    let (_actions, receiver) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
     let state = RefCell::new(InterruptWatchState::default());
     executor
         .block_on(fork::handle_fork(
@@ -1023,22 +1029,22 @@ fn an_empty_claude_catalog_freezes_the_fresh_or_predecessor_skill_menu() {
         let (config, mut parent) = api_topology_root_parent(
             root.path(),
             None,
-            crate::binding::PlatformProvider::Anthropic,
+            crate::hosted::binding::PlatformProvider::Anthropic,
             "claude-sonnet-5",
-            crate::skills::SkillsSetting::new(true, None),
+            crate::hosted::skills::SkillsSetting::new(true, None),
             None,
         );
         if predecessor_menu {
             // The old policy presented Skill from the on bit alone.
             parent
                 .state_roots
-                .set_frozen_skills(Some(crate::skills::FrozenSkills {
+                .set_frozen_skills(Some(crate::hosted::skills::FrozenSkills {
                     on: true,
                     listing: None,
                 }));
         }
         let opened = executor
-            .block_on(crate::agent::build_api_root_coding_session(
+            .block_on(crate::hosted::agent::build_api_root_coding_session(
                 parent,
                 "empty-skills-menu",
                 None,
@@ -1098,9 +1104,9 @@ fn an_openai_session_with_skills_rebinds_onto_claude() {
         root.path(),
         &executor,
         None,
-        crate::binding::PlatformProvider::OpenAi,
+        crate::hosted::binding::PlatformProvider::OpenAi,
         "gpt-5.6-luna",
-        crate::skills::SkillsSetting::new(true, None),
+        crate::hosted::skills::SkillsSetting::new(true, None),
     );
     assert!(froze_skill_tool(&executor, &config));
     let rebound = rebind_to(
@@ -1154,10 +1160,13 @@ fn a_claude_model_switch_on_a_session_made_without_skills_never_gains_skill() {
 fn a_fork_after_skills_were_toggled_keeps_the_sources_skills() {
     for (provider, model) in [
         (
-            crate::binding::PlatformProvider::Anthropic,
+            crate::hosted::binding::PlatformProvider::Anthropic,
             "claude-sonnet-5",
         ),
-        (crate::binding::PlatformProvider::OpenAi, "gpt-5.6-luna"),
+        (
+            crate::hosted::binding::PlatformProvider::OpenAi,
+            "gpt-5.6-luna",
+        ),
     ] {
         for created_with_skills in [false, true] {
             let root = tempfile::tempdir().unwrap();
@@ -1168,7 +1177,7 @@ fn a_fork_after_skills_were_toggled_keeps_the_sources_skills() {
                 None,
                 provider,
                 model,
-                crate::skills::SkillsSetting::new(created_with_skills, None),
+                crate::hosted::skills::SkillsSetting::new(created_with_skills, None),
             );
             let case = format!("{model} created_with_skills={created_with_skills}");
             assert_eq!(
@@ -1216,7 +1225,9 @@ fn a_fork_after_skills_were_toggled_keeps_the_sources_skills() {
     }
 }
 
-fn row_texts(receiver: &crate::surface_protocol::HostEventReceiver<TestExtension>) -> Vec<String> {
+fn row_texts(
+    receiver: &crate::hosted::surface_protocol::HostEventReceiver<TestExtension>,
+) -> Vec<String> {
     receiver
         .try_iter()
         .filter_map(|event| match event {
@@ -1456,14 +1467,15 @@ fn refused_fork_does_not_strand_the_session() {
 /// `/fork` recompiles the session's own tree and still lands.
 #[test]
 fn plain_fork_after_subagents_were_turned_off_lands() {
-    use crate::runtime::fork::handle_fork;
+    use crate::hosted::runtime::fork::handle_fork;
     let root = tempfile::tempdir().unwrap();
     let executor = ApplicationExecutor::new().unwrap();
     let (mut config, mut opened) = actual_api_topology_host(root.path(), &executor);
     config.topology_enabled = false;
     let source_id = config.session.id.clone();
     let (events, _notes) = host_event_sink();
-    let (_actions, receiver) = crate::surface_protocol::user_action_channel::<TestExtension>();
+    let (_actions, receiver) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
     let state = RefCell::new(InterruptWatchState::default());
     let forked = executor
         .block_on(handle_fork(
@@ -1499,7 +1511,8 @@ fn fork_now_onto_an_api_root_branches_onto_its_own_tree() {
     )
     .unwrap();
     let (events, notes_rx) = host_event_sink();
-    let (_actions, receiver) = crate::surface_protocol::user_action_channel::<TestExtension>();
+    let (_actions, receiver) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
     let state = RefCell::new(InterruptWatchState::default());
     let rebound = executor
         .block_on(handle_rebind(
@@ -1516,7 +1529,7 @@ fn fork_now_onto_an_api_root_branches_onto_its_own_tree() {
             // test does not install.
             Some(ProductComposition::Direct),
             None,
-            &crate::orchestration::RosterInput::unpinned("gpt-5.6-sol"),
+            &crate::hosted::orchestration::RosterInput::unpinned("gpt-5.6-sol"),
             None,
         ))
         .expect("the executor drives the call")
@@ -1526,7 +1539,8 @@ fn fork_now_onto_an_api_root_branches_onto_its_own_tree() {
     assert_ne!(target_id, source_id);
     // The switch took its own tree for the root, so it ran the
     // custody-attach scan.
-    let hub = crate::topology_runtime::lookup(&target_id).expect("the switch took its tree");
+    let hub =
+        crate::hosted::topology_runtime::lookup(&target_id).expect("the switch took its tree");
     assert!(!hub.finish_attach_scan(), "the switch finished the scan");
     assert_eq!(
         config.session.source_product_session_id.as_deref(),
@@ -1535,7 +1549,7 @@ fn fork_now_onto_an_api_root_branches_onto_its_own_tree() {
     assert_eq!(
         config.session.target_selection,
         TargetSelection::Platform {
-            provider: crate::binding::PlatformProvider::OpenAi
+            provider: crate::hosted::binding::PlatformProvider::OpenAi
         }
     );
     assert_eq!(config.session.model.as_deref(), Some("gpt-5.6-sol"));
@@ -1557,7 +1571,7 @@ fn fork_now_onto_an_api_root_branches_onto_its_own_tree() {
     assert_eq!(
         stored.root_profile,
         Some(sessions::RootProfile::from_roster(
-            &crate::orchestration::RosterInput::unpinned("gpt-5.6-sol")
+            &crate::hosted::orchestration::RosterInput::unpinned("gpt-5.6-sol")
         ))
     );
     assert_eq!(stored.runner, None);
@@ -1577,7 +1591,7 @@ fn fork_now_onto_an_api_root_branches_onto_its_own_tree() {
         "{notes:?}"
     );
     executor.block_on(opened.release()).unwrap().unwrap();
-    assert!(crate::topology_runtime::lookup(&target_id).is_none());
+    assert!(crate::hosted::topology_runtime::lookup(&target_id).is_none());
 }
 
 /// The root's tools belong to the session: a rebind onto another model
@@ -1594,11 +1608,11 @@ fn a_rebind_keeps_the_sessions_frozen_mcp_tools_without_listing_again() {
     let root = tempfile::tempdir().unwrap();
     let executor = ApplicationExecutor::new().unwrap();
     let list_log = root.path().join("mcp-lists.log");
-    let template = crate::binding::RootTemplateFact {
+    let template = crate::hosted::binding::RootTemplateFact {
         name: "lead".to_owned(),
         account: "openai".to_owned(),
         model: "gpt-5.6-luna".to_owned(),
-        tools: crate::tool_plan::TemplateToolSelection::parse(["mcp:fake"]).unwrap(),
+        tools: crate::hosted::tool_plan::TemplateToolSelection::parse(["mcp:fake"]).unwrap(),
         tool_sections: std::collections::BTreeMap::from([(
             "mcp_servers.fake".to_owned(),
             format!(
@@ -1610,7 +1624,7 @@ fn a_rebind_keeps_the_sessions_frozen_mcp_tools_without_listing_again() {
             ),
         )]),
     };
-    let unlisted = crate::frozen_tools::FrozenRootTools::at_creation(
+    let unlisted = crate::hosted::frozen_tools::FrozenRootTools::at_creation(
         Some(template),
         Some("openai"),
         Some("gpt-5.6-luna"),
@@ -1618,14 +1632,17 @@ fn a_rebind_keeps_the_sessions_frozen_mcp_tools_without_listing_again() {
     let tools = unlisted.selection();
     let workspace = root.path().join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
-    let records = crate::mcp_binding::bind_mcp_tools(
+    let records = crate::hosted::mcp_binding::bind_mcp_tools(
         &tools.selection,
         &tools.tool_sections,
         &workspace,
-        crate::agent::ProductStateRoots::with_doubles(root.path().join("h"), root.path().join("s"))
-            .named_secrets(),
+        crate::hosted::agent::ProductStateRoots::with_doubles(
+            root.path().join("h"),
+            root.path().join("s"),
+        )
+        .named_secrets(),
         None,
-        crate::mcp_binding::McpNodeServices::default(),
+        crate::hosted::mcp_binding::McpNodeServices::default(),
     )
     .unwrap()
     .placed_records();
@@ -1635,7 +1652,8 @@ fn a_rebind_keeps_the_sessions_frozen_mcp_tools_without_listing_again() {
     assert_eq!(std::fs::read_to_string(&list_log).unwrap(), "list\n");
 
     let (events, _notes) = host_event_sink();
-    let (_actions, receiver) = crate::surface_protocol::user_action_channel::<TestExtension>();
+    let (_actions, receiver) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
     let state = RefCell::new(InterruptWatchState::default());
     let rebound = executor
         .block_on(handle_rebind(
@@ -1650,7 +1668,7 @@ fn a_rebind_keeps_the_sessions_frozen_mcp_tools_without_listing_again() {
             None,
             Some(ProductComposition::Direct),
             None,
-            &crate::orchestration::RosterInput::unpinned("gpt-5.6-sol"),
+            &crate::hosted::orchestration::RosterInput::unpinned("gpt-5.6-sol"),
             None,
         ))
         .expect("the executor drives the call")
@@ -1659,11 +1677,11 @@ fn a_rebind_keeps_the_sessions_frozen_mcp_tools_without_listing_again() {
     let successor = config.store.load(&config.session.id).unwrap();
     assert_eq!(successor.model.as_deref(), Some("gpt-5.6-sol"));
     assert_eq!(successor.frozen_tools.as_ref(), Some(&frozen));
-    let registrations = crate::agent::injected_root_tool_registrations(
+    let registrations = crate::hosted::agent::injected_root_tool_registrations(
         &frozen,
         &successor,
         &config.state_roots,
-        crate::mcp_binding::McpBinding::Lease,
+        crate::hosted::mcp_binding::McpBinding::Lease,
     )
     .unwrap();
     assert!(
@@ -1687,12 +1705,12 @@ fn a_rebind_keeps_the_sessions_frozen_mcp_tools_without_listing_again() {
 fn a_rebind_to_a_route_without_a_frozen_tool_refuses_up_front() {
     let root = tempfile::tempdir().unwrap();
     let mut config = code_mode_source_with_a_prefix(root.path());
-    config.session.frozen_tools = Some(crate::frozen_tools::FrozenRootTools::new(Some(
-        crate::binding::RootTemplateFact {
+    config.session.frozen_tools = Some(crate::hosted::frozen_tools::FrozenRootTools::new(Some(
+        crate::hosted::binding::RootTemplateFact {
             name: "lead".to_owned(),
             account: "claude".to_owned(),
             model: "m".to_owned(),
-            tools: crate::tool_plan::TemplateToolSelection::parse(["web_fetch"]).unwrap(),
+            tools: crate::hosted::tool_plan::TemplateToolSelection::parse(["web_fetch"]).unwrap(),
             tool_sections: std::collections::BTreeMap::new(),
         },
     )));
@@ -1702,7 +1720,8 @@ fn a_rebind_to_a_route_without_a_frozen_tool_refuses_up_front() {
         .bind_plakous_locator(opened.locator())
         .unwrap();
     let (events, _rx) = host_event_sink();
-    let (_actions, receiver) = crate::surface_protocol::user_action_channel::<TestExtension>();
+    let (_actions, receiver) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
     let state = RefCell::new(InterruptWatchState::default());
     let error = ApplicationExecutor::new()
         .unwrap()
@@ -1716,9 +1735,9 @@ fn a_rebind_to_a_route_without_a_frozen_tool_refuses_up_front() {
             "offline-loopback-v2",
             Some("medium"),
             None,
-            Some(crate::binding::CompositionSelection::Direct),
+            Some(crate::hosted::binding::CompositionSelection::Direct),
             None,
-            &crate::orchestration::RosterInput::unpinned("offline-loopback-v2"),
+            &crate::hosted::orchestration::RosterInput::unpinned("offline-loopback-v2"),
             None,
         ))
         .expect("the executor drives the call")
@@ -1761,7 +1780,7 @@ fn production_api_open_failures_do_not_steal_or_leak_root_leases() {
         let executor = ApplicationExecutor::new().unwrap();
         let (config, opened) = actual_api_topology_host(root.path(), &executor);
         let tree_id = config.session.id.clone();
-        let hub = crate::topology_runtime::lookup(&tree_id).unwrap();
+        let hub = crate::hosted::topology_runtime::lookup(&tree_id).unwrap();
         let mut parent = retained_api_parent(&tree_id);
         match failure {
             "occupancy" => {
@@ -1772,7 +1791,7 @@ fn production_api_open_failures_do_not_steal_or_leak_root_leases() {
             "runtime-db" => {
                 let product = root.path().join("bad-runtime");
                 std::fs::create_dir_all(product.join("runtime.sqlite3")).unwrap();
-                parent.state_roots = crate::agent::ProductStateRoots::with_doubles(
+                parent.state_roots = crate::hosted::agent::ProductStateRoots::with_doubles(
                     product,
                     root.path().join("bad-state"),
                 )
@@ -1782,7 +1801,7 @@ fn production_api_open_failures_do_not_steal_or_leak_root_leases() {
             _ => parent.model = "gpt-5.6-sol".into(),
         }
         let result = executor
-            .block_on(crate::agent::open_api_root_coding_session(
+            .block_on(crate::hosted::agent::open_api_root_coding_session(
                 parent,
                 opened.locator(),
                 None,
@@ -1790,13 +1809,16 @@ fn production_api_open_failures_do_not_steal_or_leak_root_leases() {
             .unwrap();
         assert!(result.is_err(), "{failure}");
         assert!(
-            Arc::ptr_eq(&hub, &crate::topology_runtime::lookup(&tree_id).unwrap()),
+            Arc::ptr_eq(
+                &hub,
+                &crate::hosted::topology_runtime::lookup(&tree_id).unwrap()
+            ),
             "{failure} stole the source lease"
         );
         assert_eq!(retained_api_parent(&tree_id).model, "gpt-5.6-luna");
         executor.block_on(opened.release()).unwrap().unwrap();
         assert!(
-            crate::topology_runtime::lookup(&tree_id).is_none(),
+            crate::hosted::topology_runtime::lookup(&tree_id).is_none(),
             "{failure} leaked an acquired lease"
         );
     }
@@ -1808,12 +1830,12 @@ fn production_api_detached_source_restoration_retires_previous_root_lease() {
     let executor = ApplicationExecutor::new().unwrap();
     let (config, mut opened) = actual_api_topology_host(root.path(), &executor);
     let tree_id = config.session.id.clone();
-    let hub = crate::topology_runtime::lookup(&tree_id).unwrap();
+    let hub = crate::hosted::topology_runtime::lookup(&tree_id).unwrap();
     let names = topology_tool_names(&tree_id);
     let locator = executor.block_on(opened.detach()).unwrap().unwrap();
     assert!(Arc::ptr_eq(
         &hub,
-        &crate::topology_runtime::lookup(&tree_id).unwrap()
+        &crate::hosted::topology_runtime::lookup(&tree_id).unwrap()
     ));
     executor
         .block_on(restore_detached_source(
@@ -1826,13 +1848,13 @@ fn production_api_detached_source_restoration_retires_previous_root_lease() {
         .unwrap();
     assert!(Arc::ptr_eq(
         &hub,
-        &crate::topology_runtime::lookup(&tree_id).unwrap()
+        &crate::hosted::topology_runtime::lookup(&tree_id).unwrap()
     ));
     assert_eq!(topology_tool_names(&tree_id), names);
     assert!(opened.agent().is_some());
     executor.block_on(opened.release()).unwrap().unwrap();
     assert!(
-        crate::topology_runtime::lookup(&tree_id).is_none(),
+        crate::hosted::topology_runtime::lookup(&tree_id).is_none(),
         "detached prior owner leaked a root lease"
     );
 }
@@ -1851,7 +1873,7 @@ fn a_lookup_only_successor_attach_keeps_the_hub_across_the_predecessors_release(
     let executor = ApplicationExecutor::new().unwrap();
     let (config, opened) = actual_api_topology_host(root.path(), &executor);
     let tree_id = config.session.id.clone();
-    let hub = crate::topology_runtime::lookup(&tree_id).unwrap();
+    let hub = crate::hosted::topology_runtime::lookup(&tree_id).unwrap();
     let mut target = config.session.clone();
     target.model = Some("gpt-5.6-sol".into());
     let mut attached = None;
@@ -1860,7 +1882,7 @@ fn a_lookup_only_successor_attach_keeps_the_hub_across_the_predecessors_release(
             &config,
             &target,
             false,
-            crate::topology_runtime::TopologyHubAttach::LookupOnly,
+            crate::hosted::topology_runtime::TopologyHubAttach::LookupOnly,
             Some(&tree_id),
             &mut attached,
         ))
@@ -1873,11 +1895,11 @@ fn a_lookup_only_successor_attach_keeps_the_hub_across_the_predecessors_release(
         .unwrap()
         .unwrap();
 
-    let survived = crate::topology_runtime::lookup(&tree_id)
+    let survived = crate::hosted::topology_runtime::lookup(&tree_id)
         .is_some_and(|runtime| Arc::ptr_eq(&runtime, &hub));
     drop(successor);
     executor
-        .block_on(crate::topology_runtime::force_release(&tree_id))
+        .block_on(crate::hosted::topology_runtime::force_release(&tree_id))
         .unwrap();
     assert!(
         survived,
@@ -1941,7 +1963,7 @@ fn rebind_boundary_requires_empty_queue_and_no_unresolved_work() {
 
 #[test]
 fn rebind_boundary_uses_submission_facts_without_delivery_receipts() {
-    use crate::sessions::projector::{
+    use crate::hosted::sessions::projector::{
         Delivery, ProductIntents, SessionViews, Submission, SubmissionKind,
     };
 
@@ -2045,9 +2067,10 @@ fn handle_rebind_fails_closed_when_tree_epoch_has_live_descendants() {
         .bind_plakous_locator(opened.locator())
         .unwrap();
 
-    let (tx, _rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (tx, _rx) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(tx);
-    let (_actions_tx, actions_rx) = crate::surface_protocol::user_action_channel::<TestExtension>();
+    let (_actions_tx, actions_rx) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
     let interrupt_state = RefCell::new(InterruptWatchState::default());
     let watch = InterruptWatch::new(&actions_rx, &interrupt_state);
     let error = ApplicationExecutor::new()
@@ -2064,14 +2087,14 @@ fn handle_rebind_fails_closed_when_tree_epoch_has_live_descendants() {
             None,
             None,
             None,
-            &crate::orchestration::RosterInput::unpinned("offline-loopback-v2"),
+            &crate::hosted::orchestration::RosterInput::unpinned("offline-loopback-v2"),
             None,
         ))
         .expect("the executor drives the call")
         .unwrap_err();
     assert_eq!(
         error.message(),
-        crate::agent_tree::ProductAgentTree::TREE_EPOCH_REBIND_LIVE_DESCENDANTS
+        crate::hosted::agent_tree::ProductAgentTree::TREE_EPOCH_REBIND_LIVE_DESCENDANTS
     );
     assert!(no_unsettled_rebind_requests(&config));
 }
@@ -2081,7 +2104,7 @@ fn handle_rebind_fails_closed_when_tree_epoch_has_live_descendants() {
 /// written.
 #[test]
 fn handle_fork_refuses_while_the_source_tree_has_live_descendants() {
-    use crate::runtime::fork::handle_fork;
+    use crate::hosted::runtime::fork::handle_fork;
     let root = tempfile::tempdir().unwrap();
     let (mut config, _) = fresh_injected_attached_host(root.path());
     install_live_descendant_on_hub(
@@ -2093,9 +2116,10 @@ fn handle_fork_refuses_while_the_source_tree_has_live_descendants() {
         .session
         .bind_plakous_locator(opened.locator())
         .unwrap();
-    let (tx, _rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (tx, _rx) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(tx);
-    let (_actions_tx, actions_rx) = crate::surface_protocol::user_action_channel::<TestExtension>();
+    let (_actions_tx, actions_rx) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
     let interrupt_state = RefCell::new(InterruptWatchState::default());
     let error = ApplicationExecutor::new()
         .unwrap()
@@ -2145,7 +2169,8 @@ fn a_code_mode_prefix_is_admitted_for_a_direct_target() {
         .unwrap();
 
     let (events, rx) = host_event_sink();
-    let (_actions_tx, actions_rx) = crate::surface_protocol::user_action_channel::<TestExtension>();
+    let (_actions_tx, actions_rx) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
     let interrupt_state = RefCell::new(InterruptWatchState::default());
     let watch = InterruptWatch::new(&actions_rx, &interrupt_state);
     let result = ApplicationExecutor::new()
@@ -2160,9 +2185,9 @@ fn a_code_mode_prefix_is_admitted_for_a_direct_target() {
             "offline-loopback-v2",
             Some("medium"),
             None,
-            Some(crate::binding::CompositionSelection::Direct),
+            Some(crate::hosted::binding::CompositionSelection::Direct),
             None,
-            &crate::orchestration::RosterInput::unpinned("offline-loopback-v2"),
+            &crate::hosted::orchestration::RosterInput::unpinned("offline-loopback-v2"),
             None,
         ))
         .expect("the executor drives the call");
@@ -2224,7 +2249,8 @@ fn interrupt_refuses_rebind_before_any_branch_is_created() {
     let source = opened.locator();
     config.session.bind_plakous_locator(source).unwrap();
     let (events, _rx) = host_event_sink();
-    let (actions_tx, actions_rx) = crate::surface_protocol::user_action_channel::<TestExtension>();
+    let (actions_tx, actions_rx) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
     actions_tx.send(UserAction::Interrupt).unwrap();
     let interrupt_state = RefCell::new(InterruptWatchState::default());
     let watch = InterruptWatch::new(&actions_rx, &interrupt_state);
@@ -2243,7 +2269,7 @@ fn interrupt_refuses_rebind_before_any_branch_is_created() {
             None,
             None,
             None,
-            &crate::orchestration::RosterInput::unpinned("offline-loopback-v2"),
+            &crate::hosted::orchestration::RosterInput::unpinned("offline-loopback-v2"),
             None,
         ))
         .expect("the executor drives the call")
@@ -2276,9 +2302,10 @@ fn handle_rebind_fails_closed_when_tree_epoch_blocks_rebind() {
         .bind_plakous_locator(opened.locator())
         .unwrap();
 
-    let (tx, _rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (tx, _rx) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(tx);
-    let (_actions_tx, actions_rx) = crate::surface_protocol::user_action_channel::<TestExtension>();
+    let (_actions_tx, actions_rx) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
     let interrupt_state = RefCell::new(InterruptWatchState::default());
     let watch = InterruptWatch::new(&actions_rx, &interrupt_state);
     let error = ApplicationExecutor::new()
@@ -2295,14 +2322,14 @@ fn handle_rebind_fails_closed_when_tree_epoch_blocks_rebind() {
             None,
             None,
             None,
-            &crate::orchestration::RosterInput::unpinned("offline-loopback-v2"),
+            &crate::hosted::orchestration::RosterInput::unpinned("offline-loopback-v2"),
             None,
         ))
         .expect("the executor drives the call")
         .unwrap_err();
     assert_eq!(
         error.message(),
-        crate::agent_tree::ProductAgentTree::TREE_EPOCH_REBIND_LIVE_DESCENDANTS
+        crate::hosted::agent_tree::ProductAgentTree::TREE_EPOCH_REBIND_LIVE_DESCENDANTS
     );
     assert!(no_unsettled_rebind_requests(&config));
 }

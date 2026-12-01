@@ -1,20 +1,22 @@
 //! What a compact pass shows: its activity row, notes, views and meter.
 
-use crate::agent::AttachedCodingSession;
-use crate::runtime::events::publish_compact_activity;
-use crate::runtime::logging::log_ev;
-use crate::runtime::usage::{emit_context_projection, last_enrolled_source_bytes, query_context};
-use crate::runtime::{
+use crate::hosted::agent::AttachedCodingSession;
+use crate::hosted::runtime::events::publish_compact_activity;
+use crate::hosted::runtime::logging::log_ev;
+use crate::hosted::runtime::usage::{
+    emit_context_projection, last_enrolled_source_bytes, query_context,
+};
+use crate::hosted::runtime::{
     COMPACT_COMMITTED_DETAIL, COMPACT_COMMITTED_STILL_OVERFLOWS_DETAIL,
     COMPACT_PROVIDER_QUIET_NOTE, CONTEXT_CAPACITY_COMPACTABLE_GUIDANCE,
     CONTEXT_CAPACITY_NATIVE_COMPACT_GUIDANCE, CONTEXT_CAPACITY_PROTECTED_GUIDANCE,
     CONTEXT_CAPACITY_SEGMENT_LIMIT_GUIDANCE, CONTEXT_CAPACITY_UNVERIFIED_GUIDANCE, HostConfig,
     Sender,
 };
-use crate::session_log::{SessionEvent, SessionLog};
-use crate::sessions;
-use crate::sessions::TranscriptRow;
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::session_log::{SessionEvent, SessionLog};
+use crate::hosted::sessions;
+use crate::hosted::sessions::TranscriptRow;
+use crate::hosted::surface_protocol::ContentEvent;
 use plakous::sessions::ContextQuery;
 use plakous_host_protocol::status::HostPhase;
 
@@ -27,7 +29,7 @@ use plakous_host_protocol::status::HostPhase;
 /// row has zero height unless the host says it is working, so busy is set
 /// with the label and cleared on every exit arm — including the refusals
 /// `handle_compact` returns.
-pub(in crate::runtime) fn observe_compact<P: plakous_host_protocol::ProtocolExtension>(
+pub(in crate::hosted::runtime) fn observe_compact<P: plakous_host_protocol::ProtocolExtension>(
     events: &Sender<P>,
     queue_len: usize,
     running: bool,
@@ -190,7 +192,7 @@ pub(super) async fn emit_compact_meter<P: plakous_host_protocol::ProtocolExtensi
 
 /// `segment_limit`: the attached head holds at least the segment count at
 /// which Plakous refuses the next round (chapter 01 §10.3).
-pub(in crate::runtime) const fn context_capacity_recovery_guidance(
+pub(in crate::hosted::runtime) const fn context_capacity_recovery_guidance(
     recovery: plakous_host_protocol::ContextCapacityRecovery,
     exact_source: bool,
     native_compact_facet: bool,
@@ -215,7 +217,7 @@ pub(in crate::runtime) const fn context_capacity_recovery_guidance(
     }
 }
 
-pub(in crate::runtime) const fn context_capacity_recovery_remedy(
+pub(in crate::hosted::runtime) const fn context_capacity_recovery_remedy(
     recovery: plakous_host_protocol::ContextCapacityRecovery,
     exact_source: bool,
     native: bool,

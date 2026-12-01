@@ -15,7 +15,7 @@ use super::{
 pub(super) struct StoredAttachment<P: ProtocolExtension> {
     session: String,
     refusal: RequestRefusal,
-    service: crate::host_service::HostService<P>,
+    service: crate::hosted::host_service::HostService<P>,
     actions: plakous_host_protocol::IntentSender<P>,
     mailbox: plakous_host_protocol::IntentReceiver<P>,
     page: Option<Box<dyn super::PreparedViewport>>,
@@ -26,14 +26,14 @@ impl<P: ProtocolExtension> StoredAttachment<P> {
     pub(super) fn new(
         mut view: StoredSessionView<P>,
         refusal: RequestRefusal,
-        failure: Option<&crate::error::CliFailure>,
+        failure: Option<&crate::hosted::error::CliFailure>,
         page: Option<Box<dyn super::PreparedViewport>>,
     ) -> Self {
         if let Some(failure) = failure.filter(|_| !view.archived) {
             view.mark_unavailable(failure);
         }
         let (actions, mailbox) = plakous_host_protocol::intent_channel();
-        let service = crate::host_service::HostService::new(
+        let service = crate::hosted::host_service::HostService::new(
             actions.clone(),
             view.root,
             super::super::ATTACHMENT_CAPACITY,
@@ -63,7 +63,7 @@ impl<P: ProtocolExtension> StoredAttachment<P> {
 }
 
 impl<P: ProtocolExtension> StoredSessionView<P> {
-    fn mark_unavailable(&mut self, failure: &crate::error::CliFailure) {
+    fn mark_unavailable(&mut self, failure: &crate::hosted::error::CliFailure) {
         let mut status = failure.host_failure();
         status.diagnostic = format!(
             "Saved history only; session unavailable: {}. This attachment is read-only; \
@@ -75,13 +75,13 @@ impl<P: ProtocolExtension> StoredSessionView<P> {
             if let SessionObservation::PresentationSnapshot(snapshot) = observation {
                 // Display-only: never write a failed attachment into saved history.
                 snapshot.items.push(TranscriptItem {
-                    key: crate::sessions::provisional_key(),
+                    key: crate::hosted::sessions::provisional_key(),
                     row: TranscriptRow::warning(NoticeScope::Session, status.diagnostic.as_str())
                         .with_optional_remedy(status.remedy.as_ref()),
                 });
-                snapshot.items = crate::runtime::logging::project_keyed_snapshot(std::mem::take(
-                    &mut snapshot.items,
-                ))
+                snapshot.items = crate::hosted::runtime::logging::project_keyed_snapshot(
+                    std::mem::take(&mut snapshot.items),
+                )
                 .items;
             }
         }

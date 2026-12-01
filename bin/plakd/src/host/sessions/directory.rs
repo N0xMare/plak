@@ -4,13 +4,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
+use crate::hosted::error::{CliFailure, CliResult};
+use crate::hosted::runtime::{ResumeAfterLoss, SurfaceSession};
+use crate::orchestration::store::{SqliteTreeStore, TreeDirectoryProbe, TreeInspection};
 use plakous_host_protocol::{
     views::ProfileDifference,
     wire::{LiveWork, NodeAddress, RunnerStatus, SessionResidency, SessionRow},
 };
-use plakous_hosted::error::{CliFailure, CliResult};
-use plakous_hosted::runtime::{ResumeAfterLoss, SurfaceSession};
-use plakous_recursive_subagents_store::{SqliteTreeStore, TreeDirectoryProbe, TreeInspection};
 use tokio::sync::watch;
 
 use crate::home::paths::PlakPaths;

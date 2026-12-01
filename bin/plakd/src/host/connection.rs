@@ -5,10 +5,10 @@ use std::io::{self, Write};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
+use crate::hosted::error::{CliFailure, CliResult};
+use crate::hosted::host_service::wire::HostConnection;
 use plakous_host_protocol::views::presentation::PresentationSnapshot;
 use plakous_host_protocol::wire::AttachmentId;
-use plakous_hosted::error::{CliFailure, CliResult};
-use plakous_hosted::host_service::wire::HostConnection;
 use tokio::sync::Notify;
 
 use super::send::{MAX_PENDING_BYTES, Progress};
@@ -503,7 +503,7 @@ impl Write for Outbox {
             return Err(io::Error::other("incomplete wire frame"));
         }
         if line.starts_with(br#"{"frame":"attachment_status","#) || independent_reply(line) {
-            plakous_hosted::host_service::wire::test_timing::writer("enqueue", line);
+            crate::hosted::host_service::wire::test_timing::writer("enqueue", line);
             self.control(Some(line.to_vec()))?;
         } else {
             let mut queue = self.lock();
@@ -579,9 +579,9 @@ mod tests {
 
     #[test]
     fn explicit_attachment_status_uses_only_bounded_control_output() {
+        use crate::hosted::host_service::wire::WireConnection;
         use plakd_wire_types::v13::{Answer, AnswerV13, HostFrameV13, Outcome};
         use plakous_host_protocol::{intent_channel, wire::NodeAddress};
-        use plakous_hosted::host_service::wire::WireConnection;
 
         let outbox = Outbox::default();
         let (actions, _intents) = intent_channel();

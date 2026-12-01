@@ -2,10 +2,10 @@
 
 use std::collections::BTreeMap;
 
+use crate::hosted::error::{CliFailure, CliResult};
 use plakous::model::LineId;
 use plakous::runner::RunnerClient;
 use plakous::sessions::AgentSessions;
-use plakous_hosted::error::{CliFailure, CliResult};
 
 use crate::shell::services::Services;
 
@@ -421,7 +421,7 @@ async fn stop_only_followup(
     let sessions = roots.runtime_sessions()?;
     let mut remaining = Vec::new();
     for &line in pending {
-        let Some(_permit) = plakous_hosted::runner_adoption::try_lease_only(&roots, line)? else {
+        let Some(_permit) = crate::hosted::runner_adoption::try_lease_only(&roots, line)? else {
             remaining.push(line);
             continue;
         };
@@ -462,7 +462,7 @@ async fn stop_current_head(
 ) -> CliResult<()> {
     let stops = recorded_stops(services.paths()?, sessions).await?;
     if let Some(intent) = stops.get(&head.line()) {
-        plakous_hosted::runner_adoption::finish_recorded_stop_held(client, head, intent)
+        crate::hosted::runner_adoption::finish_recorded_stop_held(client, head, intent)
             .await
             .map_err(CliFailure::new)?;
     }
@@ -612,7 +612,7 @@ async fn reconcile_remote(
         .map_err(|error| unavailable(ProbePhase::ReconcileStore, &error))?;
     registry.progress(id, ProbePhase::ReconcileJobs);
     let (readopted, failures) =
-        plakous_hosted::runner_adoption::readopt_lines(client, &roots, "plak:host:readopt")
+        crate::hosted::runner_adoption::readopt_lines(client, &roots, "plak:host:readopt")
             .await
             .map_err(|error| unavailable(ProbePhase::ReconcileJobs, &error))?;
     if let Some(failure) = failures.iter().find(|failure| !failure.held_elsewhere) {
@@ -734,7 +734,7 @@ async fn finish_stops(
     services: &Services,
     client: &RunnerClient,
     sessions: &AgentSessions,
-    readopted: &[plakous_hosted::runner_adoption::Readopted],
+    readopted: &[crate::hosted::runner_adoption::Readopted],
 ) -> CliResult<Vec<LineId>> {
     let stops = recorded_stops(services.paths()?, sessions).await?;
     let held = client.lines().await.map_err(|error| {
@@ -756,7 +756,7 @@ async fn finish_stops(
                 pending.push(line);
                 continue;
             }
-            plakous_hosted::runner_adoption::finish_recorded_stop(
+            crate::hosted::runner_adoption::finish_recorded_stop(
                 client,
                 &services.state_roots()?,
                 line,

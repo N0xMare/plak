@@ -12,8 +12,8 @@ use super::super::super::offline_support::{
 };
 use super::super::{invariants, summary, trace};
 use super::{FOLLOWUP, Lifecycle, Value};
-use plakous_recursive_subagents::protocol::NodeStatus;
-use plakous_recursive_subagents::tree::PersistedTree;
+use plakd::test_hooks::contracts::orchestration::tree::PersistedTree;
+use plakous_host_protocol::topology::NodeStatus;
 use serde_json::json;
 
 const PARKED: &str = "crash-sweep-lineage-parked";
@@ -178,11 +178,13 @@ fn session(fixture: &Fixture) -> String {
 }
 
 fn tree(fixture: &Fixture, session: &str) -> Option<PersistedTree> {
-    match plakous_recursive_subagents_store::SqliteTreeStore::inspect(
+    match plakd::test_hooks::contracts::orchestration::store::SqliteTreeStore::inspect(
         &summary::paths(fixture).subagents_database(),
         session,
     ) {
-        Ok(plakous_recursive_subagents_store::TreeInspection::Tree(tree)) => Some(*tree),
+        Ok(plakd::test_hooks::contracts::orchestration::store::TreeInspection::Tree(tree)) => {
+            Some(*tree)
+        }
         _ => None,
     }
 }

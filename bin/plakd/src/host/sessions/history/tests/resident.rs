@@ -1,17 +1,17 @@
 use super::*;
+use crate::hosted::runtime::{Sender, test_kit};
 use crate::surface_protocol::{ContentEvent, PlakExtension};
 use plakous_host_protocol::{observation_channel, views::PresentationSnapshot};
-use plakous_hosted::runtime::{Sender, test_kit};
 
 #[test]
 fn draft_attach_replays_exactly_and_pages_after_restart_or_prune() {
     use crate::host::protocol_13::{
         finish_first_page, finish_replay, prepare_first_page, prepare_replay, status,
     };
+    use crate::hosted::host_service::wire::WireConnection;
     use plakd_wire_types::v13::AttachTranscript;
     use plakous_host_protocol::intent_channel;
     use plakous_host_protocol::wire::NodeAddress;
-    use plakous_hosted::host_service::wire::WireConnection;
 
     let fixture = Fixture::new();
     let (channel, observations) = observation_channel::<PlakExtension>();
@@ -152,10 +152,10 @@ fn first_page_and_replay_admit_during_an_unbroken_keyed_run() {
     use crate::host::protocol_13::{
         finish_first_page, finish_replay, prepare_first_page, prepare_replay, read_live_row,
     };
+    use crate::hosted::host_service::wire::WireConnection;
     use plakd_wire_types::v13::OpV13;
     use plakous_host_protocol::views::transcript::TranscriptStreamDelta;
     use plakous_host_protocol::{SessionObservation, intent_channel, wire::NodeAddress};
-    use plakous_hosted::host_service::wire::WireConnection;
 
     let fixture = Fixture::new();
     let (events, observations) = observation_channel::<PlakExtension>();

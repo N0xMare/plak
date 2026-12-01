@@ -23,7 +23,7 @@ pub(super) fn close() {
             let _ = std::thread::Builder::new()
                 .name("plak-stop-mcp".into())
                 .spawn(move || {
-                    let _ = sender.send(plakous_hosted::mcp_binding::shutdown_mcp_pool(grace));
+                    let _ = sender.send(crate::hosted::mcp_binding::shutdown_mcp_pool(grace));
                 });
             if !matches!(receiver.recv_timeout(grace), Ok(true)) {
                 tracing::warn!(target: "plak.host", "host_mcp_close_incomplete");

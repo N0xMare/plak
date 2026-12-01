@@ -12,7 +12,7 @@ impl ChildController for RecoveryCounter {
     fn recover_followup(
         &self,
         _: String,
-        _: crate::protocol::AttemptId,
+        _: crate::orchestration::protocol::AttemptId,
     ) -> Pin<Box<dyn Future<Output = Result<(), TopologyError>> + Send + '_>> {
         self.0.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { Ok(()) })

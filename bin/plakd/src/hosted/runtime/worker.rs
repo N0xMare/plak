@@ -1,6 +1,6 @@
 //! Host-owned quit disposition, available before bounded release finishes.
 
-use crate::{CliFailure, CliResult};
+use crate::hosted::{CliFailure, CliResult};
 use std::future::Future;
 use std::sync::{
     Arc, Mutex, PoisonError,

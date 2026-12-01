@@ -186,10 +186,10 @@ fn closing_after_the_root_terminal(
         }
     }
     let (terminal_ready, terminal) = mpsc::channel();
-    plakous_hosted::runtime::test_kit::scripted_mut(config).observe =
+    crate::hosted::runtime::test_kit::scripted_mut(config).observe =
         std::sync::Arc::new(move |workflow, boundary| {
-            if workflow == plakous_hosted::runtime::HostWorkflow::RootDelivery
-                && boundary == plakous_hosted::runtime::HostBoundary::TerminalReady
+            if workflow == crate::hosted::runtime::HostWorkflow::RootDelivery
+                && boundary == crate::hosted::runtime::HostBoundary::TerminalReady
             {
                 let _ = terminal_ready.send(());
             }
@@ -222,7 +222,7 @@ fn a_teardown_failure_after_the_stream_started_still_writes_the_terminal_record(
     let executor = plakous::application::ApplicationExecutor::new().unwrap();
     let _hub = executor
         .block_on(
-            plakous_hosted::runtime::test_kit::install_failing_child_shutdown(
+            crate::hosted::runtime::test_kit::install_failing_child_shutdown(
                 &id,
                 &config.session.workspace_root,
             ),
@@ -263,7 +263,7 @@ fn a_hung_teardown_reports_the_shutdown_bound_and_still_writes_the_terminal_reco
     let executor = plakous::application::ApplicationExecutor::new().unwrap();
     let _hub = executor
         .block_on(
-            plakous_hosted::runtime::test_kit::install_hanging_child_shutdown(
+            crate::hosted::runtime::test_kit::install_hanging_child_shutdown(
                 &id,
                 &config.session.workspace_root,
             ),
@@ -480,7 +480,7 @@ fn assert_terminated_exactly_once(stdout: &[u8]) -> Vec<serde_json::Value> {
 #[test]
 fn worker_join_uses_the_supplied_deadline() {
     let (release, held) = mpsc::channel();
-    let worker = plakous_hosted::runtime::HostWorkerHandle::spawn(move || {
+    let worker = crate::hosted::runtime::HostWorkerHandle::spawn(move || {
         held.recv().unwrap();
         Ok(())
     });
@@ -491,7 +491,7 @@ fn worker_join_uses_the_supplied_deadline() {
 
 #[test]
 fn handshake_failure_still_joins_and_preserves_release_failure() {
-    use plakous_hosted::runtime::{HostBoundary, HostWorkflow};
+    use crate::hosted::runtime::{HostBoundary, HostWorkflow};
 
     struct FailedWriter;
     impl Write for FailedWriter {
@@ -510,7 +510,7 @@ fn handshake_failure_still_joins_and_preserves_release_failure() {
     let store = config.store.clone();
     let id = config.session.id.clone();
     let (prepared, root_delivery) = mpsc::channel();
-    plakous_hosted::runtime::test_kit::scripted_mut(&mut config).observe =
+    crate::hosted::runtime::test_kit::scripted_mut(&mut config).observe =
         std::sync::Arc::new(move |workflow, boundary| {
             if (workflow, boundary) == (HostWorkflow::RootDelivery, HostBoundary::Prepared) {
                 prepared.send(()).unwrap();
@@ -519,7 +519,7 @@ fn handshake_failure_still_joins_and_preserves_release_failure() {
     let executor = plakous::application::ApplicationExecutor::new().unwrap();
     let _hub = executor
         .block_on(
-            plakous_hosted::runtime::test_kit::install_failing_child_shutdown(
+            crate::hosted::runtime::test_kit::install_failing_child_shutdown(
                 &id,
                 &config.session.workspace_root,
             ),
@@ -569,7 +569,7 @@ fn input_failure_still_joins_and_writes_bye() {
     let executor = plakous::application::ApplicationExecutor::new().unwrap();
     let _hub = executor
         .block_on(
-            plakous_hosted::runtime::test_kit::install_failing_child_shutdown(
+            crate::hosted::runtime::test_kit::install_failing_child_shutdown(
                 &config.session.id,
                 &config.session.workspace_root,
             ),
@@ -630,9 +630,9 @@ fn admitted_output_failure_joins_and_publishes_parent_locator() {
     let (entered, at_terminal) = mpsc::channel();
     let (release, held) = mpsc::channel();
     let held = std::sync::Mutex::new(held);
-    plakous_hosted::runtime::test_kit::scripted_mut(&mut config).observe =
+    crate::hosted::runtime::test_kit::scripted_mut(&mut config).observe =
         std::sync::Arc::new(move |_, boundary| {
-            if boundary == plakous_hosted::runtime::HostBoundary::TerminalReady {
+            if boundary == crate::hosted::runtime::HostBoundary::TerminalReady {
                 entered.send(()).unwrap();
                 held.lock().unwrap().recv().unwrap();
             }
@@ -769,7 +769,7 @@ fn jsonl_returns_child_shutdown_failure_after_publishing_parent_locator() {
     let executor = plakous::application::ApplicationExecutor::new().unwrap();
     let _hub = executor
         .block_on(
-            plakous_hosted::runtime::test_kit::install_failing_child_shutdown(
+            crate::hosted::runtime::test_kit::install_failing_child_shutdown(
                 &id,
                 &config.session.workspace_root,
             ),
@@ -830,7 +830,7 @@ fn actual_jsonl_idle_invocation_keeps_its_command_id() {
     );
     let mut config = fixture.host_config();
     config.topology_enabled = true;
-    let _hub = plakous_hosted::runtime::test_kit::install_idle_topology_hub(
+    let _hub = crate::hosted::runtime::test_kit::install_idle_topology_hub(
         &config.session.id,
         &config.session.workspace_root,
     );
@@ -1483,7 +1483,7 @@ fn actual_jsonl_refusal_pauses_followup_until_resume_queue() {
     let record = store.load(&session).unwrap();
     assert_eq!(
         record.queue_drain_state,
-        plakous_hosted::sessions::QueueDrainState::RestoredPaused
+        crate::hosted::sessions::QueueDrainState::RestoredPaused
     );
     assert_eq!(record.pending_queue.len(), 1);
     let dispatches = plakous_offline_crash_harness::evidence::read_evidence(&evidence)
@@ -1526,10 +1526,10 @@ fn a_refused_command_is_its_own_error_record() {
         agent_id: "t1".into(),
     };
     let service =
-        plakous_hosted::host_service::HostService::for_faces(actions.clone(), root.clone(), 16);
+        crate::hosted::host_service::HostService::for_faces(actions.clone(), root.clone(), 16);
     let (face, _events) = service.attach_face(actions, events);
     let remote = service
-        .attach(&root, plakous_hosted::host_service::wire::Face::Remote)
+        .attach(&root, crate::hosted::host_service::wire::Face::Remote)
         .unwrap();
     service
         .intent(

@@ -231,7 +231,7 @@ pub(super) fn execute_usage(
     services: &Services,
     backend: &mut impl AccountOps,
     stdout: &mut dyn io::Write,
-    account: Option<plakous_hosted::account::AccountRef>,
+    account: Option<crate::hosted::account::AccountRef>,
     session_id: Option<String>,
 ) -> CliResult<ProcessOutcome> {
     if let Some(session_id) = session_id {
@@ -257,7 +257,7 @@ pub(super) fn execute_usage(
     }
     let selected = match account
         .as_ref()
-        .map(plakous_hosted::account::AccountRef::as_str)
+        .map(crate::hosted::account::AccountRef::as_str)
     {
         None => None,
         Some(account) => match usage_vertical_for_account(account) {

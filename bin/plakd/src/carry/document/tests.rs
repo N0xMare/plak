@@ -82,7 +82,7 @@ fn every_remedy_round_trips_and_an_unknown_remedy_is_refused() {
     document.transcript = crate::notice_text::tests::all_remedies()
         .into_iter()
         .map(|remedy| {
-            TranscriptRow::info(plakous_hosted::sessions::NoticeScope::Host, "neutral facts")
+            TranscriptRow::info(crate::hosted::sessions::NoticeScope::Host, "neutral facts")
                 .with_remedy(remedy)
         })
         .collect();
@@ -502,7 +502,7 @@ fn rows_sharing_a_call_id_survive_a_document_round_trip() {
     // A carried session's imported result, then its own tree's first result
     // under the same call id: rows are identified by position, not call id.
     let result = |subject: &str| {
-        TranscriptRow::Tool(plakous_hosted::sessions::ToolItem {
+        TranscriptRow::Tool(crate::hosted::sessions::ToolItem {
             wire_operation: None,
             call_id: "child-result:m1".into(),
             name: "child_result".into(),

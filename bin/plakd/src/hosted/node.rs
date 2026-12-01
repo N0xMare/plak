@@ -45,17 +45,17 @@ impl RolePolicy {
 pub(crate) struct NodeActor<R> {
     pub(crate) policy: RolePolicy,
     /// The line head's attachment.
-    pub(crate) opened: crate::agent::AttachedCodingSession,
+    pub(crate) opened: crate::hosted::agent::AttachedCodingSession,
     pub(crate) quit_started_at: Option<Instant>,
     pub(crate) quit_abandoned_turn: bool,
-    pub(crate) quit_job_stops: Option<crate::TaskHandle<Result<(), String>>>,
+    pub(crate) quit_job_stops: Option<crate::hosted::TaskHandle<Result<(), String>>>,
     pub(crate) role: R,
 }
 
 impl<R> NodeActor<R> {
     pub(crate) const fn new(
         policy: RolePolicy,
-        opened: crate::agent::AttachedCodingSession,
+        opened: crate::hosted::agent::AttachedCodingSession,
         role: R,
     ) -> Self {
         Self {

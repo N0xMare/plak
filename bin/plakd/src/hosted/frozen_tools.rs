@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 use plakous::mcp::McpToolRecord;
 use serde::{Deserialize, Serialize};
 
-use crate::binding::RootTemplateFact;
-use crate::tool_plan::{NodeToolSelection, TemplateToolSelection};
+use crate::hosted::binding::RootTemplateFact;
+use crate::hosted::tool_plan::{NodeToolSelection, TemplateToolSelection};
 
 /// The `[root] agent` template as configured when the session was created on
 /// its tuple, and the MCP tools its selection reached then. A session created

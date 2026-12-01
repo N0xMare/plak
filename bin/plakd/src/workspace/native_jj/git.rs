@@ -18,7 +18,7 @@ pub(super) fn backend(store: &Store) -> Result<&GitBackend> {
 }
 
 pub(super) fn validate_policy(layout: &GitLayout) -> Result<()> {
-    if !crate::occupancy_vcs::native_git_objects_are_local() {
+    if !crate::workspace::occupancy_vcs::native_git_objects_are_local() {
         return Err("Git object or ref redirection is unsupported by native JJ".into());
     }
     for path in [

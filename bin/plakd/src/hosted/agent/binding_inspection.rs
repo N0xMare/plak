@@ -1,8 +1,8 @@
 //! Offline release binding checks without runtime or external-service authority.
 
-use crate::agent::build::coding_tool_registry_for_plan;
-use crate::binding::CompositionSelection;
-use crate::{CliFailure, CliResult};
+use crate::hosted::agent::build::coding_tool_registry_for_plan;
+use crate::hosted::binding::CompositionSelection;
+use crate::hosted::{CliFailure, CliResult};
 use plakous::agent::BindingChange;
 use plakous::model::{ReasoningEffortDisposition, SelectedProviderConfiguration, ToolName};
 use plakous::sessions::FrozenSessionPresentation;
@@ -86,7 +86,7 @@ fn check_binding(
         stored_plan_identity(frozen)?,
         composition,
         composition == CompositionSelection::NativePtc,
-        &crate::tools::ProductToolExtensions::empty(),
+        &crate::hosted::tools::ProductToolExtensions::empty(),
     )?;
     if let Some(change) = check_executors(frozen, &registry, report_external)? {
         return Ok(Some(change));
@@ -225,7 +225,7 @@ fn stored_plan_identity(frozen: &FrozenSessionPresentation) -> CliResult<PlanSta
 }
 
 fn extension_identity(name: &ToolName, id: &ToolExecutorId) -> Option<ToolExecutorBindingIdentity> {
-    let topology = crate::agent_tree_tools::topology_executor_identity(name.as_str())
+    let topology = crate::hosted::agent_tree_tools::topology_executor_identity(name.as_str())
         .ok()
         .flatten();
     if let Some((current, identity)) = topology
@@ -233,10 +233,10 @@ fn extension_identity(name: &ToolName, id: &ToolExecutorId) -> Option<ToolExecut
     {
         return Some(identity);
     }
-    if name.as_str() == crate::skills::SKILL_TOOL_NAME
+    if name.as_str() == crate::hosted::skills::SKILL_TOOL_NAME
         && id.as_str() == "plak.skills.skill.executor.v1"
     {
-        return crate::skills::skill_executor_identity().ok();
+        return crate::hosted::skills::skill_executor_identity().ok();
     }
     None
 }

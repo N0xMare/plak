@@ -5,8 +5,8 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::session_home::SessionHome;
-use crate::sessions::canonical_product_session_id;
+use crate::hosted::session_home::SessionHome;
+use crate::hosted::sessions::canonical_product_session_id;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 

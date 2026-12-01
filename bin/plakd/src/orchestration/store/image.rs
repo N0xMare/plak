@@ -8,15 +8,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use plakous_recursive_subagents::epoch::OrchestrationSnapshot;
-use plakous_recursive_subagents::protocol::{AttemptId, CandidateId, TopologyGrant};
-use plakous_recursive_subagents::tree::{
+use crate::orchestration::epoch::OrchestrationSnapshot;
+use crate::orchestration::protocol::{AttemptId, CandidateId, TopologyGrant};
+use crate::orchestration::tree::{
     AgentCommand, AttemptRecord, CandidateRecord, CustodyClaim, MailRecord, NodeRecord,
     OperationRecord, ProductAgentTree, RetiredChild, TreeStoreError, WorkspaceRecord,
 };
 use rusqlite::Transaction;
 
-use crate::rows::{Row, delete_row, write_row};
+use crate::orchestration::store::rows::{Row, delete_row, write_row};
 
 /// One persisted tree's maps at this revision and grant.
 pub(crate) struct TreeImage {

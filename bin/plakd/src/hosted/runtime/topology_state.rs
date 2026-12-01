@@ -11,10 +11,10 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use crate::agent_tree::ProductAgentTree;
-use crate::orchestration::OrchestrationSnapshot;
-use crate::sessions::SessionRecord;
-use crate::topology_runtime::lookup;
+use crate::hosted::agent_tree::ProductAgentTree;
+use crate::hosted::orchestration::OrchestrationSnapshot;
+use crate::hosted::sessions::SessionRecord;
+use crate::hosted::topology_runtime::lookup;
 
 /// The durable rows behind the questions in this module.
 ///
@@ -59,9 +59,9 @@ pub trait TreeRows {
 pub enum TreeWriteError {
     /// Another live host process holds the tree's custody; nothing was
     /// written.
-    HostedElsewhere(Box<crate::agent_tree::TreeHostedElsewhere>),
+    HostedElsewhere(Box<crate::hosted::agent_tree::TreeHostedElsewhere>),
     /// Any other refusal, under its topology classification.
-    Refused(crate::agent_tree::TopologyError),
+    Refused(crate::hosted::agent_tree::TopologyError),
 }
 
 impl TreeWriteError {
@@ -83,10 +83,10 @@ impl std::fmt::Display for TreeWriteError {
 
 impl std::error::Error for TreeWriteError {}
 
-impl From<crate::agent_tree::TreeStoreError> for TreeWriteError {
-    fn from(error: crate::agent_tree::TreeStoreError) -> Self {
+impl From<crate::hosted::agent_tree::TreeStoreError> for TreeWriteError {
+    fn from(error: crate::hosted::agent_tree::TreeStoreError) -> Self {
         match error.kind {
-            crate::agent_tree::TreeStoreErrorKind::HostedElsewhere(refusal) => {
+            crate::hosted::agent_tree::TreeStoreErrorKind::HostedElsewhere(refusal) => {
                 Self::HostedElsewhere(refusal)
             }
             _ => Self::Refused(error.into()),
@@ -94,30 +94,30 @@ impl From<crate::agent_tree::TreeStoreError> for TreeWriteError {
     }
 }
 
-impl From<crate::agent_tree::TopologyError> for TreeWriteError {
-    fn from(error: crate::agent_tree::TopologyError) -> Self {
+impl From<crate::hosted::agent_tree::TopologyError> for TreeWriteError {
+    fn from(error: crate::hosted::agent_tree::TopologyError) -> Self {
         Self::Refused(error)
     }
 }
 
 /// A topology tool reads the custody refusal as the recovery-required
 /// refusal the store conversion has always given it.
-impl From<TreeWriteError> for crate::agent_tree::TopologyError {
+impl From<TreeWriteError> for crate::hosted::agent_tree::TopologyError {
     fn from(error: TreeWriteError) -> Self {
         match error {
             TreeWriteError::HostedElsewhere(refusal) => {
-                crate::agent_tree::TreeStoreError::hosted_elsewhere(*refusal).into()
+                crate::hosted::agent_tree::TreeStoreError::hosted_elsewhere(*refusal).into()
             }
             TreeWriteError::Refused(error) => error,
         }
     }
 }
 
-impl From<TreeWriteError> for crate::error::ReadFailure {
+impl From<TreeWriteError> for crate::hosted::error::ReadFailure {
     fn from(error: TreeWriteError) -> Self {
         match error {
             TreeWriteError::HostedElsewhere(refusal) => Self::refused(
-                crate::error::StoreRefusal::HostedElsewhere,
+                crate::hosted::error::StoreRefusal::HostedElsewhere,
                 refusal.to_string(),
             ),
             TreeWriteError::Refused(error) => error.message.into(),
@@ -185,7 +185,7 @@ pub(super) fn resolve_tree_id(rows: &dyn TopologyRows, session: &SessionRecord) 
 pub fn epoch_rebind_refusal(
     rows: &dyn TreeRows,
     tree_id: &str,
-) -> Option<crate::agent_tree::EpochRebindRefusal> {
+) -> Option<crate::hosted::agent_tree::EpochRebindRefusal> {
     if let Some(runtime) = lookup(tree_id) {
         return runtime
             .read(ProductAgentTree::epoch_rebind_refusal_kind)
@@ -195,7 +195,7 @@ pub fn epoch_rebind_refusal(
     match rows.tree(tree_id) {
         Ok(Some(tree)) => tree.epoch_rebind_refusal_kind(),
         Ok(None) => None,
-        Err(_) => Some(crate::agent_tree::EpochRebindRefusal::LiveDescendants),
+        Err(_) => Some(crate::hosted::agent_tree::EpochRebindRefusal::LiveDescendants),
     }
 }
 
@@ -242,8 +242,8 @@ async fn interrupt_root(tree_id: &str, stop: ChildStop) -> Result<usize, String>
         None
     };
     let cause = match stop {
-        ChildStop::Cascade => crate::agent_tree::InterruptCause::Cascade,
-        ChildStop::Signal | ChildStop::Join => crate::agent_tree::InterruptCause::Stopped,
+        ChildStop::Cascade => crate::hosted::agent_tree::InterruptCause::Cascade,
+        ChildStop::Signal | ChildStop::Join => crate::hosted::agent_tree::InterruptCause::Stopped,
     };
     let mut interrupted = runtime
         .mutate_then_emit(false, move |tree| {
@@ -271,10 +271,10 @@ async fn interrupt_root(tree_id: &str, stop: ChildStop) -> Result<usize, String>
 }
 
 async fn join_stop_recoveries(
-    runtime: &crate::topology_runtime::ProductTopologyRuntime,
+    runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
 ) -> Result<(), String> {
-    let deadline =
-        tokio::time::Instant::now() + crate::topology_runtime::HOST_SHUTDOWN_RELEASE_TIMEOUT;
+    let deadline = tokio::time::Instant::now()
+        + crate::hosted::topology_runtime::HOST_SHUTDOWN_RELEASE_TIMEOUT;
     loop {
         let mut tasks = VecDeque::from(runtime.take_recoveries());
         if tasks.is_empty() {
@@ -299,7 +299,7 @@ async fn join_stop_recoveries(
 }
 
 async fn cancel_interrupted_children(
-    runtime: &crate::topology_runtime::ProductTopologyRuntime,
+    runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
     interrupted: &[String],
     exiting: bool,
     #[cfg_attr(
@@ -316,7 +316,7 @@ async fn cancel_interrupted_children(
     }
     if exiting {
         #[cfg(test)]
-        if crate::runtime::test_seams::retirement_timeout_forced(tree_id) {
+        if crate::hosted::runtime::test_seams::retirement_timeout_forced(tree_id) {
             tracing::error!(
                 target: "plak.topology",
                 "child retirement exceeded the run-exit bound after the stop was recorded"
@@ -324,7 +324,7 @@ async fn cancel_interrupted_children(
             return Ok(());
         }
         let retired = tokio::time::timeout(
-            crate::topology_runtime::HOST_SHUTDOWN_RELEASE_TIMEOUT,
+            crate::hosted::topology_runtime::HOST_SHUTDOWN_RELEASE_TIMEOUT,
             async {
                 let join = runtime.begin_cancel_live_many(interrupted).await;
                 let report = join.await;
@@ -379,7 +379,7 @@ pub async fn install_successor_epoch(
     rows: &dyn TreeRows,
     snapshot: OrchestrationSnapshot,
     tree_id: &str,
-    emit: &dyn Fn(crate::product_observation::ProductObservation),
+    emit: &dyn Fn(crate::hosted::product_observation::ProductObservation),
 ) -> Result<(), String> {
     if let Some(runtime) = lookup(tree_id) {
         runtime
@@ -402,7 +402,7 @@ pub async fn install_root_bind_epoch(
     account: &str,
     tuple_id: &str,
     effort: Option<&str>,
-    emit: &dyn Fn(crate::product_observation::ProductObservation),
+    emit: &dyn Fn(crate::hosted::product_observation::ProductObservation),
 ) -> Result<(), String> {
     let (account, tuple_id, effort) = (
         account.to_owned(),
@@ -661,7 +661,7 @@ pub fn install_successor_epoch_headless(
     rows: &dyn TreeRows,
     snapshot: OrchestrationSnapshot,
     tree_id: &str,
-    emit: &dyn Fn(crate::product_observation::ProductObservation),
+    emit: &dyn Fn(crate::hosted::product_observation::ProductObservation),
 ) -> Result<(), String> {
     let Some(tree) = rows.tree(tree_id)? else {
         return Ok(());
@@ -674,19 +674,19 @@ fn install_on_loaded(
     mut tree: ProductAgentTree,
     successor: impl FnOnce(&ProductAgentTree) -> OrchestrationSnapshot,
     tree_id: &str,
-    emit: &dyn Fn(crate::product_observation::ProductObservation),
+    emit: &dyn Fn(crate::hosted::product_observation::ProductObservation),
 ) -> Result<(), String> {
     let snapshot = successor(&tree);
     tree.begin_successor_epoch(snapshot)
         .map_err(|error| error.message)?;
     rows.save_tree(&mut tree).map_err(|error| error.message())?;
     if let (Some(session_id), Some(tree_id_text)) = (
-        crate::product_observation::session_id_from_text(tree_id),
-        crate::product_observation::BoundedText64::new(tree_id),
+        crate::hosted::product_observation::session_id_from_text(tree_id),
+        crate::hosted::product_observation::BoundedText64::new(tree_id),
     ) {
         emit(
-            crate::product_observation::ProductObservation::TreeEpochAdvanced {
-                at: crate::product_observation::wall_timestamp(),
+            crate::hosted::product_observation::ProductObservation::TreeEpochAdvanced {
+                at: crate::hosted::product_observation::wall_timestamp(),
                 session_id,
                 tree_id: tree_id_text,
             },
@@ -698,8 +698,8 @@ fn install_on_loaded(
 /// The hosted session's rows: the tree store the product supplied to the state
 /// roots, and the session-record port on its `HostConfig`.
 pub struct HostRows<'a> {
-    roots: &'a crate::agent::ProductStateRoots,
-    records: &'a dyn crate::session_store::SessionRecordStore,
+    roots: &'a crate::hosted::agent::ProductStateRoots,
+    records: &'a dyn crate::hosted::session_store::SessionRecordStore,
 }
 
 impl<'a> HostRows<'a> {
@@ -707,13 +707,13 @@ impl<'a> HostRows<'a> {
     /// performs no reads and does not acquire custody of either store.
     #[must_use]
     pub const fn new(
-        roots: &'a crate::agent::ProductStateRoots,
-        records: &'a dyn crate::session_store::SessionRecordStore,
+        roots: &'a crate::hosted::agent::ProductStateRoots,
+        records: &'a dyn crate::hosted::session_store::SessionRecordStore,
     ) -> Self {
         Self { roots, records }
     }
 
-    fn trees(&self) -> Result<Arc<dyn crate::agent_tree::TreeStore>, String> {
+    fn trees(&self) -> Result<Arc<dyn crate::hosted::agent_tree::TreeStore>, String> {
         self.roots
             .tree_store()
             .map_err(|failure| failure.message().to_owned())
@@ -737,8 +737,8 @@ impl TreeRows for HostRows<'_> {
 
     fn save_tree(&self, tree: &mut ProductAgentTree) -> Result<(), TreeWriteError> {
         let store = self.trees().map_err(|message| {
-            crate::agent_tree::TopologyError::new(
-                crate::agent_tree_protocol::TopologyErrorCode::OperationRecoveryRequired,
+            crate::hosted::agent_tree::TopologyError::new(
+                crate::hosted::agent_tree_protocol::TopologyErrorCode::OperationRecoveryRequired,
                 message,
             )
         })?;

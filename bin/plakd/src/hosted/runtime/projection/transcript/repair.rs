@@ -9,7 +9,7 @@ use plakous_host_protocol::views::presentation::{
 use plakous_host_protocol::views::transcript::{Lane, RowKey, TranscriptItem, TranscriptRow};
 use plakous_host_protocol::wire::{MAX_LINE_BYTES, MAX_SNAPSHOT_ROW_BYTES};
 
-use crate::runtime::{LiveRowReadError, LiveRowSlice};
+use crate::hosted::runtime::{LiveRowReadError, LiveRowSlice};
 
 // JSON can spend six bytes per body byte. Keep the encoded row within one
 // snapshot row (MAX_SNAPSHOT_ROW_BYTES) so a baseline never cuts it; that is
@@ -29,7 +29,7 @@ pub(super) fn live_body(key: RowKey, row: &TranscriptRow) -> Option<&str> {
     }
 }
 
-pub(in crate::runtime) const fn provisional(key: RowKey) -> bool {
+pub(in crate::hosted::runtime) const fn provisional(key: RowKey) -> bool {
     key.anchor >= 1_u64 << 63 && matches!(key.lane, Lane::Product)
 }
 
@@ -51,7 +51,7 @@ pub(super) fn snapshot(snapshot: PresentationSnapshot) -> PresentationSnapshot {
     let mut rows: BTreeMap<_, _> = snapshot
         .items
         .into_iter()
-        .map(|item| (item.key, crate::sessions::bound_row(item.row)))
+        .map(|item| (item.key, crate::hosted::sessions::bound_row(item.row)))
         .collect();
     let mut bytes = rows
         .values()

@@ -6,7 +6,7 @@ use std::io::Write as _;
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 
-use plakous_hosted::workspace_maintenance as maintenance;
+use crate::hosted::workspace_maintenance as maintenance;
 use serde::{Deserialize, Serialize};
 
 use super::paths::PlakPaths;
@@ -474,7 +474,7 @@ fn tree_artifacts(database: &rusqlite::Connection) -> Result<Vec<(String, Artifa
     let version = database
         .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
         .map_err(|error| error.to_string())?;
-    if !(1..=plakous_recursive_subagents_store::SCHEMA_VERSION).contains(&version) {
+    if !(1..=crate::orchestration::store::SCHEMA_VERSION).contains(&version) {
         return Err(format!("unsupported tree schema {version}"));
     }
     let mut statement = database
@@ -793,12 +793,10 @@ pub(super) fn inventory(
 /// session delete can retry this write, and maintenance never selects the
 /// inventory while its current session still exists.
 pub(crate) fn remember_deleted_tree(paths: &PlakPaths, tree_id: &str) -> Result<(), String> {
-    let observed = plakous_recursive_subagents_store::SqliteTreeStore::inspect(
-        &paths.subagents_database(),
-        tree_id,
-    )
-    .map_err(|error| error.message().to_owned())?;
-    let plakous_recursive_subagents_store::TreeInspection::Tree(tree) = observed else {
+    let observed =
+        crate::orchestration::store::SqliteTreeStore::inspect(&paths.subagents_database(), tree_id)
+            .map_err(|error| error.message().to_owned())?;
+    let crate::orchestration::store::TreeInspection::Tree(tree) = observed else {
         return Ok(());
     };
     let rows = tree.rows();

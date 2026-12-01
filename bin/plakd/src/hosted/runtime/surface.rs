@@ -4,8 +4,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use super::Sender;
-use crate::binding::RootTemplateFact;
-use crate::sessions::{NoticeScope, TranscriptRow};
+use crate::hosted::binding::RootTemplateFact;
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
 use plakous_host_protocol::views::{ProviderDef, ProviderSection};
 use plakous_host_protocol::{Core, ProtocolExtension};
 
@@ -25,9 +25,9 @@ impl<P: ProtocolExtension> Sender<P> {
             .and_then(|started| started.0.as_deref())
             .is_some_and(|origin| {
                 origin
-                    .strip_prefix(crate::host_service::ANSWER)
+                    .strip_prefix(crate::hosted::host_service::ANSWER)
                     .unwrap_or(origin)
-                    .starts_with(crate::host_service::LOCAL_ATTACHMENT)
+                    .starts_with(crate::hosted::host_service::LOCAL_ATTACHMENT)
             })
     }
 }
@@ -162,7 +162,7 @@ pub type AlternativesRead = Box<dyn FnOnce() -> Vec<String> + Send>;
 /// Frozen session facts for product-owned identity and workspace presentation.
 pub struct SurfaceSession {
     /// Saved execution placement; absence denotes the host-local runner.
-    pub runner: Option<crate::sessions::RunnerDisplay>,
+    pub runner: Option<crate::hosted::sessions::RunnerDisplay>,
     /// The product session this host serves.
     pub id: String,
     /// Exact root account.
@@ -176,7 +176,7 @@ pub struct SurfaceSession {
     /// Launch workspace, not the process's mutable working directory.
     pub workspace: std::path::PathBuf,
     /// This session's frozen tree epoch, when it has one.
-    pub roster: Option<crate::orchestration::OrchestrationSnapshot>,
+    pub roster: Option<crate::hosted::orchestration::OrchestrationSnapshot>,
     /// The root template recorded for a session without a materialized tree.
     pub root_template: Option<String>,
     /// Whether a sub-agent of this session's attached tree is running or
@@ -204,11 +204,11 @@ pub struct SurfaceMcp {
 }
 
 impl SurfaceMcp {
-    fn of(session: &crate::sessions::SessionRecord) -> Self {
+    fn of(session: &crate::hosted::sessions::SessionRecord) -> Self {
         let Some(selection) = session
             .frozen_tools
             .as_ref()
-            .map(crate::frozen_tools::FrozenRootTools::selection)
+            .map(crate::hosted::frozen_tools::FrozenRootTools::selection)
         else {
             return Self::default();
         };
@@ -257,12 +257,14 @@ impl SurfaceMcp {
 }
 
 pub(super) fn session_facts(
-    session: &crate::sessions::SessionRecord,
+    session: &crate::hosted::sessions::SessionRecord,
     rows: Option<&dyn super::topology_state::TopologyRows>,
     with_tools: bool,
 ) -> SurfaceSession {
     let tree_id = rows.map(|rows| super::topology_state::durable_tree_id(rows, session));
-    let hub = tree_id.as_deref().and_then(crate::topology_runtime::lookup);
+    let hub = tree_id
+        .as_deref()
+        .and_then(crate::hosted::topology_runtime::lookup);
     let roster = match (&hub, rows, &tree_id) {
         (Some(runtime), _, _) => runtime.read(|tree| tree.current_epoch().clone()).ok(),
         (None, Some(rows), Some(tree_id)) => rows
@@ -277,7 +279,7 @@ pub(super) fn session_facts(
             .read(|tree| {
                 tree.nodes().values().any(|node| {
                     node.parent_agent_id.is_some()
-                        && node.status == crate::agent_tree_protocol::NodeStatus::Running
+                        && node.status == crate::hosted::agent_tree_protocol::NodeStatus::Running
                 })
             })
             .unwrap_or(false)
@@ -345,12 +347,12 @@ pub struct SurfaceProfileFork {
     /// Exact named provider tier, if the profile's root selects one.
     pub extra: Option<String>,
     /// The root template's composition, when it names one.
-    pub composition: Option<crate::binding::CompositionSelection>,
+    pub composition: Option<crate::hosted::binding::CompositionSelection>,
     /// The root template's `OpenRouter` wire, when it names one. Only an
     /// `openrouter` root may carry one.
-    pub protocol: Option<crate::binding::ProtocolSelection>,
+    pub protocol: Option<crate::hosted::binding::ProtocolSelection>,
     /// The profile's working set, frozen as the new session's tree epoch.
-    pub roster: crate::orchestration::RosterInput,
+    pub roster: crate::hosted::orchestration::RosterInput,
     /// `Some(profile name)` continues the root node on its own line as that
     /// profile (Switch now) instead of forking a new session.
     pub switch: Option<String>,
@@ -563,7 +565,7 @@ pub(super) fn alternatives_read<P: ProtocolExtension>(
 pub(super) async fn ready_alternatives(read: Option<AlternativesRead>) -> Vec<String> {
     match read {
         Some(read) => {
-            crate::off_loop::await_read("plak-account-alternatives", read, Vec::new).await
+            crate::hosted::off_loop::await_read("plak-account-alternatives", read, Vec::new).await
         }
         None => Vec::new(),
     }
@@ -579,7 +581,7 @@ pub(super) fn accounts_read<P: ProtocolExtension>(
     surface.and_then(|handler| handler.accounts_read(intent, facts))
 }
 
-type AccountDelivery<P> = crate::surface_protocol::UserActionDelivery<P>;
+type AccountDelivery<P> = crate::hosted::surface_protocol::UserActionDelivery<P>;
 type AccountDispatch<P, E> = (Result<AccountDelivery<P>, E>, Option<AccountReadiness>);
 
 struct PendingAccountRead<P: ProtocolExtension> {

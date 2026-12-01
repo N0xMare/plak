@@ -1,7 +1,7 @@
 //! The canonical attach cursor separates unavailable prefixes from live appends.
 
 use super::*;
-use crate::runtime::child_projection::Tail;
+use crate::hosted::runtime::child_projection::Tail;
 use plakous_offline_crash_harness::gate::GateHandle;
 
 async fn reduced_delta(tail: &mut Tail, expected: &str) -> u64 {
@@ -83,11 +83,11 @@ async fn coverage_starts_at_the_history_cursor_and_retires_at_terminal() {
             })
         }),
     );
-    let (wire, received) = crate::surface_protocol::host_event_channel();
+    let (wire, received) = crate::hosted::surface_protocol::host_event_channel();
     let sender: Sender = Sender::over(wire);
     let mut observers = ChildObservers::default();
     observers.start_agent_view(
-        &crate::TaskSet::new(),
+        &crate::hosted::TaskSet::new(),
         false,
         "s1",
         "coverage",

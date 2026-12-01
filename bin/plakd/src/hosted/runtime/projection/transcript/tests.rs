@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, reason = "unit tests")]
 
 use super::*;
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::surface_protocol::ContentEvent;
 use plakous_host_protocol::limits::OBSERVATION_QUEUE_CAPACITY;
 use plakous_host_protocol::views::transcript::{Lane, NoticeScope, RowKey, TranscriptRow};
 use plakous_host_protocol::{Core, observation_channel};
@@ -25,7 +25,7 @@ fn snapshot(scope: TranscriptScope, rows: &[(u64, &str)]) -> PresentationSnapsho
 #[test]
 fn explicit_replacement_installs_a_keyed_baseline() {
     let (sink, receiver) = observation_channel::<Core>();
-    let sender = crate::runtime::Sender::over(sink);
+    let sender = crate::hosted::runtime::Sender::over(sink);
     assert!(receiver.try_recv().is_err());
     assert!(sender.replace_transcript(snapshot(TranscriptScope::Root, &[(1, "row")])));
     let HostEvent::PresentationSnapshot(baseline) = receiver.try_recv().unwrap() else {
@@ -37,7 +37,7 @@ fn explicit_replacement_installs_a_keyed_baseline() {
 #[test]
 fn root_waiting_to_running_publishes_the_transition_exactly_once() {
     let (sink, receiver) = observation_channel::<Core>();
-    let sender = crate::runtime::Sender::over(sink);
+    let sender = crate::hosted::runtime::Sender::over(sink);
     sender.replace_transcript(snapshot(TranscriptScope::Root, &[]));
     receiver.try_iter().for_each(drop);
     let line = |state: &str| ContentEvent::ToolLine {
@@ -107,7 +107,7 @@ fn streaming_cost_is_constant_in_history_rows_and_does_not_copy_accumulated_text
     ] {
         for count in [0, 2_000, 8_000] {
             let (sink, receiver) = observation_channel::<Core>();
-            let sender = crate::runtime::Sender::over(sink);
+            let sender = crate::hosted::runtime::Sender::over(sink);
             let mut initial = snapshot(scope.clone(), &[]);
             initial.items = (1..=count)
                 .map(|anchor| TranscriptItem {
@@ -495,7 +495,7 @@ fn busy_resync_preserves_running_tool_and_reasoning_identity() {
         let mut publisher = Presentations::default();
         publisher.snapshot(snapshot(scope.clone(), &[]), &sink);
         let _ = receiver.try_recv().unwrap();
-        let tool = HostEvent::<Core>::Row(TranscriptRow::Tool(crate::sessions::ToolItem {
+        let tool = HostEvent::<Core>::Row(TranscriptRow::Tool(crate::hosted::sessions::ToolItem {
             wire_operation: None,
             call_id: "call".into(),
             name: "read_file".into(),
@@ -667,7 +667,7 @@ fn kept_answer_survives_scheduled_compaction() {
         &sink,
     ));
     assert!(publisher.observe(scope.clone(), &HostEvent::<Core>::AssistantDone, &sink));
-    let compact = HostEvent::<Core>::Row(TranscriptRow::Tool(crate::sessions::ToolItem {
+    let compact = HostEvent::<Core>::Row(TranscriptRow::Tool(crate::hosted::sessions::ToolItem {
         wire_operation: None,
         call_id: "compact-1".into(),
         name: "compact".into(),
@@ -715,7 +715,7 @@ fn e2probe_retry_keeps_text_of_an_earlier_model_call_in_the_turn() {
         &HostEvent::<Core>::AssistantDelta("round one".into()),
         &sink,
     ));
-    let tool = HostEvent::<Core>::Row(TranscriptRow::Tool(crate::sessions::ToolItem {
+    let tool = HostEvent::<Core>::Row(TranscriptRow::Tool(crate::hosted::sessions::ToolItem {
         wire_operation: None,
         call_id: "call".into(),
         name: "read_file".into(),
@@ -797,7 +797,7 @@ fn retry_and_refusal_drop_assistant_text_that_preceded_the_tool() {
             },
             &sink,
         ));
-        let tool = HostEvent::<Core>::Row(TranscriptRow::Tool(crate::sessions::ToolItem {
+        let tool = HostEvent::<Core>::Row(TranscriptRow::Tool(crate::hosted::sessions::ToolItem {
             wire_operation: None,
             call_id: "call".into(),
             name: "read_file".into(),

@@ -36,6 +36,6 @@ pub(crate) fn native_fixture_spec(
         topology_enabled: true,
         continue_after_loss: false,
         product_home: Some(workspace.join("fixture-product")),
-        tool_selection: crate::tool_plan::NodeToolSelection::default(),
+        tool_selection: crate::hosted::tool_plan::NodeToolSelection::default(),
     })
 }

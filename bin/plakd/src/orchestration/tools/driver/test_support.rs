@@ -49,7 +49,7 @@ impl TreeDriver {
     /// # Errors
     ///
     /// The take was refused.
-    pub fn retake_custody_for_test(&self) -> Result<(), crate::tree::CustodyError> {
+    pub fn retake_custody_for_test(&self) -> Result<(), crate::orchestration::tree::CustodyError> {
         let Ok(slot) = &self.custody.hold else {
             return Ok(());
         };
@@ -62,7 +62,7 @@ impl TreeDriver {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if slot.is_none() {
-            *slot = Some(crate::tree::acquire_custody(
+            *slot = Some(crate::orchestration::tree::acquire_custody(
                 self.custody.store.custody_port(),
                 &tree_id,
             )?);

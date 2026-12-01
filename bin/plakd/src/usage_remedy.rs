@@ -16,9 +16,9 @@ pub(crate) fn unavailable_reason(
         ),
         UsageRepair::Credential(UsageCredentialState::Quarantined)
             if account
-                .parse::<plakous_hosted::account::AccountRef>()
+                .parse::<crate::hosted::account::AccountRef>()
                 .is_ok_and(|account| {
-                    account.vertical() == plakous_hosted::account::Vertical::Grok
+                    account.vertical() == crate::hosted::account::Vertical::Grok
                 }) =>
         {
             format!(
@@ -46,8 +46,8 @@ pub(crate) fn unavailable_reason(
 
 pub(crate) fn not_connected(account: &str) -> String {
     let command = if account
-        .parse::<plakous_hosted::account::AccountRef>()
-        .is_ok_and(|account| account.vertical() == plakous_hosted::account::Vertical::OpenRouter)
+        .parse::<crate::hosted::account::AccountRef>()
+        .is_ok_and(|account| account.vertical() == crate::hosted::account::Vertical::OpenRouter)
     {
         "plakd key set openrouter".to_owned()
     } else {

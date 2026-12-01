@@ -268,7 +268,7 @@ impl AdoptTicket {
                 .source
                 .as_ref()
                 .filter(|_| self.revert.is_none())
-                .map(|source| plakous_workspace::occupancy_vcs::ResolvedSource {
+                .map(|source| crate::workspace::occupancy_vcs::ResolvedSource {
                     candidate_id: source.candidate_id.as_str(),
                     agent_id: self.source_copy_agent.as_deref(),
                     commit: &source.commit,
@@ -418,7 +418,7 @@ impl Effects {
         plan: super::stages::EffectStages,
     ) -> Completed {
         use super::stages::EffectStages;
-        use plakous_workspace::occupancy_vcs::stage;
+        use crate::workspace::occupancy_vcs::stage;
         let Self {
             refreshes,
             base_pins,

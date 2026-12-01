@@ -1,7 +1,7 @@
 //! Harness profiles and instruction enrollment.
 
-use crate::binding::CompositionSelection;
-use crate::{CliFailure, CliResult};
+use crate::hosted::binding::CompositionSelection;
+use crate::hosted::{CliFailure, CliResult};
 use plakous::agent::{
     ContextSourceCatalog, ContextSourceResolver, ContextSourceSelector, HarnessProfileId,
     HarnessProfileSpec, HarnessProfileSpecBuilder, InstructionCompositionStrategy, ReasoningEffort,
@@ -101,7 +101,7 @@ pub(crate) fn subagent_catalog_profile_id(
     HarnessProfileId::new(id).map_err(|_| CliFailure::new("subagent catalog profile id is invalid"))
 }
 
-pub(in crate::agent) fn product_identity_profile(
+pub(in crate::hosted::agent) fn product_identity_profile(
     profile: &HarnessProfileSpec,
     provider: NativeProvider,
     selected_model: &ModelId,
@@ -155,7 +155,7 @@ pub(crate) fn product_target_identity_profile(
         .map(plakous::prompts::identity::product_effort_label);
     let base_instructions = plakous::prompts::plan::target_instructions(
         profile.base_instructions(),
-        crate::prompt_inputs::prompt_composition(composition),
+        crate::hosted::prompt_inputs::prompt_composition(composition),
         surface,
         workspace,
         selected_model,
@@ -192,7 +192,7 @@ pub(crate) fn enroll_product_instructions(
     skills_listing: Option<&RegisteredContextSource>,
     runner: Option<&plakous::runner::RunnerServices>,
 ) -> CliResult<(HarnessProfileSpec, Vec<ResolvedContextSourceFact>)> {
-    let reader = crate::runner_reader::instruction_reader(runner);
+    let reader = crate::hosted::runner_reader::instruction_reader(runner);
     let discovery = plakous::prompts::instructions::discover_instruction_sources_on(
         reader.as_ref(),
         &plakous::prompts::instructions::LocalInstructionSourceReader,

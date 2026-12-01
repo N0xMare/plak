@@ -38,8 +38,8 @@ use std::fmt;
 use std::future::Future;
 use std::time::Duration;
 
-use crate::intent_dispatch::{DispatchPhase, Disposition, IntentClass};
-use crate::surface_protocol::{UserAction, UserActionDelivery, UserActionReceiver};
+use crate::hosted::intent_dispatch::{DispatchPhase, Disposition, IntentClass};
+use crate::hosted::surface_protocol::{UserAction, UserActionDelivery, UserActionReceiver};
 use plakous::agent::{ControlError, ControlErrorKind};
 
 /// Mailbox observations owned by the host loop for the life of one attach.
@@ -101,7 +101,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> InterruptWatchState<P> {
 
     /// Work that must be dispatched before admitting a background wake.
     pub(crate) fn has_wake_preemptor(&self) -> bool {
-        self.has_deferred_matching(|action| !crate::intent_dispatch::is_idle_read(action))
+        self.has_deferred_matching(|action| !crate::hosted::intent_dispatch::is_idle_read(action))
     }
 
     pub(crate) fn has_deferred_matching(

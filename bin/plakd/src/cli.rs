@@ -16,7 +16,7 @@ use plakous::subscriptions::NativeLoginMode;
 use plakous::subscriptions::NativeProvider;
 
 use crate::command::{BindingScope, Command, NATIVE_RUN_MAX_PROMPT_BYTES, RunEffort};
-use plakous_hosted::account::{AccountRef, Vertical};
+use crate::hosted::account::{AccountRef, Vertical};
 
 /// Parse argv tokens (without binary name) into a product [`Command`].
 pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> crate::CliResult<Command> {
@@ -664,7 +664,7 @@ impl KeyAction {
                 }
                 Ok(Command::KeySet {
                     account: account.parse().map_err(
-                        |error: plakous_hosted::capabilities::AccountAdmissionError| {
+                        |error: crate::hosted::capabilities::AccountAdmissionError| {
                             error.to_string()
                         },
                     )?,
@@ -678,7 +678,7 @@ impl KeyAction {
                 }
                 Ok(Command::KeyClear {
                     account: account.parse().map_err(
-                        |error: plakous_hosted::capabilities::AccountAdmissionError| {
+                        |error: crate::hosted::capabilities::AccountAdmissionError| {
                             error.to_string()
                         },
                     )?,
@@ -697,7 +697,7 @@ impl KeyAction {
                     account: account
                         .map(|value| {
                             value.parse().map_err(
-                                |error: plakous_hosted::capabilities::AccountAdmissionError| {
+                                |error: crate::hosted::capabilities::AccountAdmissionError| {
                                     error.to_string()
                                 },
                             )
@@ -1290,7 +1290,7 @@ struct RunPrompt {
 fn parse_oauth_account(value: &str) -> Result<AccountRef, String> {
     let account: AccountRef = value
         .parse()
-        .map_err(|error: plakous_hosted::capabilities::AccountAdmissionError| error.to_string())?;
+        .map_err(|error: crate::hosted::capabilities::AccountAdmissionError| error.to_string())?;
     if account.vertical().is_api() {
         return Err(format!(
             "account `{value}` is not an OAuth account; use plakd key set for API keys"

@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use plakous_hosted::session_store::StorageAdmission;
+use crate::hosted::session_store::StorageAdmission;
 
 const MIB: u64 = 1024 * 1024;
 const WARN_BELOW: u64 = 5 * 1024 * MIB;

@@ -1,7 +1,7 @@
 use super::*;
+use crate::hosted::runtime::{HostBoundary, HostWorkflow, ScriptedRuntimeFactory};
+use crate::hosted::sessions::TranscriptRow;
 use crate::observation_parity_tests::{Fixture, Script};
-use plakous_hosted::runtime::{HostBoundary, HostWorkflow, ScriptedRuntimeFactory};
-use plakous_hosted::sessions::TranscriptRow;
 use plakous_offline_crash_harness::protocol::CrashBoundary;
 use plakous_offline_crash_harness::{BoundaryController, text_runtime_binding};
 
@@ -205,7 +205,7 @@ fn production_one_shot_stdout_uses_terminal_text_once_and_retains_exact_transcri
             TerminalMode::Piped,
             &mut stdout,
             &mut stderr,
-            plakous_hosted::runtime::RunBounds::default(),
+            crate::hosted::runtime::RunBounds::default(),
         );
         assert_eq!(
             String::from_utf8(stdout).unwrap(),
@@ -315,7 +315,7 @@ fn a_tool_bearing_one_shot_turn_reaches_its_answer_through_the_real_face() {
             TerminalMode::Piped,
             &mut stdout,
             &mut stderr,
-            plakous_hosted::runtime::RunBounds::default(),
+            crate::hosted::runtime::RunBounds::default(),
         );
         let _ = sender.send((
             result.map(|outcome| outcome == ProcessOutcome::Success),
@@ -377,7 +377,7 @@ fn a_run_always_says_which_composition_it_used() {
         TerminalMode::Piped,
         &mut stdout,
         &mut stderr,
-        plakous_hosted::runtime::RunBounds::default(),
+        crate::hosted::runtime::RunBounds::default(),
     )
     .unwrap();
     let face = String::from_utf8(stderr).unwrap();
@@ -406,7 +406,7 @@ fn failed_terminal_publication_never_reports_success_and_reopen_publishes_it() {
         } else {
             fixture.host_config()
         };
-        let injection = plakous_hosted::runtime::test_kit::take_scripted(&mut config);
+        let injection = crate::hosted::runtime::test_kit::take_scripted(&mut config);
         let paths = crate::home::paths::PlakPaths::explicit(config.product_home.clone());
         let database = paths.product_database();
         let failing_database = database.clone();
@@ -437,7 +437,7 @@ fn failed_terminal_publication_never_reports_success_and_reopen_publishes_it() {
             TerminalMode::Piped,
             &mut stdout,
             &mut stderr,
-            plakous_hosted::runtime::RunBounds::default(),
+            crate::hosted::runtime::RunBounds::default(),
         );
         let error = result.unwrap_err();
         assert!(
@@ -461,7 +461,7 @@ fn failed_terminal_publication_never_reports_success_and_reopen_publishes_it() {
             };
             config.session = store.load(&id).unwrap();
             let (actions, _events, worker) =
-                plakous_hosted::runtime::spawn_host_worker(config).unwrap();
+                crate::hosted::runtime::spawn_host_worker(config).unwrap();
             actions
                 .send(crate::surface_protocol::UserAction::Quit)
                 .unwrap();
@@ -489,9 +489,9 @@ fn failed_interactive_publication_recovers_in_place_on_the_next_prompt() {
 
     let fixture = Fixture::new(Script::Effect);
     let mut config = fixture.host_config();
-    let retained = plakous_hosted::sessions::QueueItem::new("retained queued prompt");
+    let retained = crate::hosted::sessions::QueueItem::new("retained queued prompt");
     config.session.pending_queue.push(retained.clone());
-    let injection = plakous_hosted::runtime::test_kit::take_scripted(&mut config);
+    let injection = crate::hosted::runtime::test_kit::take_scripted(&mut config);
     let database =
         crate::home::paths::PlakPaths::explicit(config.product_home.clone()).product_database();
     let failing_database = database.clone();
@@ -516,7 +516,7 @@ fn failed_interactive_publication_recovers_in_place_on_the_next_prompt() {
     });
     let store = config.store.clone();
     let id = config.session.id.clone();
-    let (actions, events, worker) = plakous_hosted::runtime::spawn_host_worker(config).unwrap();
+    let (actions, events, worker) = crate::hosted::runtime::spawn_host_worker(config).unwrap();
     actions
         .send(UserAction::Prompt("first turn".into()))
         .unwrap();
@@ -584,7 +584,7 @@ fn refusal_one_shot_cli_keeps_stdout_exact_and_returns_nonzero_after_publication
             TerminalMode::Piped,
             &mut stdout,
             &mut stderr,
-            plakous_hosted::runtime::RunBounds::default(),
+            crate::hosted::runtime::RunBounds::default(),
         )
         .unwrap_err();
         assert_eq!(failure.exit_code(), 5);
@@ -634,7 +634,7 @@ fn refusal_pauses_queued_work_until_explicit_resume() {
         crate::observation_parity_tests::refusal_config_with_controller(&fixture, "", controller);
     let store = config.store.clone();
     let id = config.session.id.clone();
-    let (actions, events, worker) = plakous_hosted::runtime::spawn_host_worker(config).unwrap();
+    let (actions, events, worker) = crate::hosted::runtime::spawn_host_worker(config).unwrap();
     let until = |predicate: &dyn Fn(&HostEvent) -> bool| {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         loop {
@@ -667,7 +667,7 @@ fn refusal_pauses_queued_work_until_explicit_resume() {
     let record = store.load(&id).unwrap();
     assert_eq!(
         record.queue_drain_state,
-        plakous_hosted::sessions::QueueDrainState::RestoredPaused
+        crate::hosted::sessions::QueueDrainState::RestoredPaused
     );
     assert_eq!(record.pending_queue.len(), 1);
     let dispatches = || {
@@ -688,7 +688,7 @@ fn refusal_pauses_queued_work_until_explicit_resume() {
     assert_eq!(dispatches(), 2);
     assert_eq!(
         store.load(&id).unwrap().pending_queue,
-        [] as [plakous_hosted::sessions::QueueItem; 0]
+        [] as [crate::hosted::sessions::QueueItem; 0]
     );
 }
 
@@ -696,7 +696,7 @@ fn refusal_pauses_queued_work_until_explicit_resume() {
 fn refusal_one_shot_release_failure_keeps_stdout_empty_and_reports_release() {
     let fixture = Fixture::new(Script::Effect);
     let mut config = crate::observation_parity_tests::refusal_config(&fixture, "refusal text");
-    let injection = plakous_hosted::runtime::test_kit::take_scripted(&mut config);
+    let injection = crate::hosted::runtime::test_kit::take_scripted(&mut config);
     let database =
         crate::home::paths::PlakPaths::explicit(config.product_home.clone()).runtime_database();
     config.runtime_factory = Arc::new(ScriptedRuntimeFactory {
@@ -723,7 +723,7 @@ fn refusal_one_shot_release_failure_keeps_stdout_empty_and_reports_release() {
         TerminalMode::Piped,
         &mut stdout,
         &mut stderr,
-        plakous_hosted::runtime::RunBounds::default(),
+        crate::hosted::runtime::RunBounds::default(),
     )
     .unwrap_err();
     assert_eq!(error.exit_code(), 5);
@@ -745,7 +745,7 @@ fn one_shot_capacity_admission_failure_is_returned_without_duplicate_note() {
         TerminalMode::Piped,
         &mut stdout,
         &mut stderr,
-        plakous_hosted::runtime::RunBounds::default(),
+        crate::hosted::runtime::RunBounds::default(),
     )
     .unwrap_err();
     assert_eq!(failure.exit_code(), 5);
@@ -799,7 +799,7 @@ fn one_shot_terminal_error_is_returned_once_and_keeps_failure_guidance() {
         TerminalMode::Piped,
         &mut stdout,
         &mut stderr,
-        plakous_hosted::runtime::RunBounds::default(),
+        crate::hosted::runtime::RunBounds::default(),
     )
     .unwrap_err();
     assert_eq!(failure.exit_code(), 5);
@@ -868,7 +868,7 @@ fn one_shot_length_outputs_text_or_retries_empty_then_exits_five() {
             TerminalMode::Piped,
             &mut stdout,
             &mut stderr,
-            plakous_hosted::runtime::RunBounds::default(),
+            crate::hosted::runtime::RunBounds::default(),
         )
         .unwrap_err();
         assert_eq!(failure.exit_code(), 5);
@@ -946,7 +946,7 @@ fn run_refuses_an_invalid_config_before_any_account_or_session_work() {
     let services = crate::shell::services::Services::for_home(paths.clone());
     let commands = [
         crate::command::Command::Run {
-            limits: plakous_hosted::runtime::RunBounds::default(),
+            limits: crate::hosted::runtime::RunBounds::default(),
             provider: "codex".parse().unwrap(),
             model: "gpt-5.6-sol".into(),
             effort: None,
@@ -957,7 +957,7 @@ fn run_refuses_an_invalid_config_before_any_account_or_session_work() {
             accounts: Vec::new(),
         },
         crate::command::Command::ContinueSession {
-            limits: plakous_hosted::runtime::RunBounds::default(),
+            limits: crate::hosted::runtime::RunBounds::default(),
             session_id: "00000000-0000-0000-0000-000000000000".into(),
             prompt: "must not dispatch".into(),
             print_session_id: false,
@@ -1007,7 +1007,7 @@ fn run_with_a_signed_out_subscription_exits_3_naming_plak_login() {
     let mut app = PlakousApplication::for_test_accounts(home.path().join("state")).unwrap();
     let failure = crate::execute_application_command(
         crate::command::Command::Run {
-            limits: plakous_hosted::runtime::RunBounds::default(),
+            limits: crate::hosted::runtime::RunBounds::default(),
             provider: "codex".parse().unwrap(),
             model: "gpt-5.6-sol".into(),
             effort: None,
@@ -1123,7 +1123,7 @@ fn assistant_stdout_is_sanitized_on_a_terminal_and_exact_on_a_pipe() {
             mode,
             &mut stdout,
             &mut stderr,
-            plakous_hosted::runtime::RunBounds::default(),
+            crate::hosted::runtime::RunBounds::default(),
         );
         let stderr = String::from_utf8(stderr).unwrap();
         assert_eq!(result.unwrap(), ProcessOutcome::Success, "{stderr}");
@@ -1138,9 +1138,9 @@ fn failed_terminal_then_successful_quit_handoff_replays_exactly_once() {
 
     let fixture = Fixture::new(Script::Effect);
     let mut config = fixture.host_config();
-    let retained = plakous_hosted::sessions::QueueItem::new("retained queued prompt");
+    let retained = crate::hosted::sessions::QueueItem::new("retained queued prompt");
     config.session.pending_queue.push(retained.clone());
-    let injection = plakous_hosted::runtime::test_kit::take_scripted(&mut config);
+    let injection = crate::hosted::runtime::test_kit::take_scripted(&mut config);
     let database =
         crate::home::paths::PlakPaths::explicit(config.product_home.clone()).product_database();
     let failing_database = database.clone();
@@ -1165,7 +1165,7 @@ fn failed_terminal_then_successful_quit_handoff_replays_exactly_once() {
     });
     let store = config.store.clone();
     let id = config.session.id.clone();
-    let (actions, events, worker) = plakous_hosted::runtime::spawn_host_worker(config).unwrap();
+    let (actions, events, worker) = crate::hosted::runtime::spawn_host_worker(config).unwrap();
     actions
         .send(UserAction::Prompt("first turn".into()))
         .unwrap();
@@ -1190,7 +1190,7 @@ fn failed_terminal_then_successful_quit_handoff_replays_exactly_once() {
     for _ in 0..2 {
         let mut config = fixture.host_config();
         config.session = store.load(&id).unwrap();
-        let (actions, _, worker) = plakous_hosted::runtime::spawn_host_worker(config).unwrap();
+        let (actions, _, worker) = crate::hosted::runtime::spawn_host_worker(config).unwrap();
         actions.send(UserAction::Quit).unwrap();
         worker.join().unwrap().unwrap();
         let record = store.load(&id).unwrap();
@@ -1214,7 +1214,7 @@ fn inprocess_finalization_recovery(explicit: bool) {
 
     let fixture = Fixture::new(Script::Effect);
     let mut config = fixture.host_config();
-    let injection = plakous_hosted::runtime::test_kit::take_scripted(&mut config);
+    let injection = crate::hosted::runtime::test_kit::take_scripted(&mut config);
     let paths = crate::home::paths::PlakPaths::explicit(config.product_home.clone());
     let runtime_db = paths.runtime_database();
     let trigger_db = runtime_db.clone();
@@ -1238,7 +1238,7 @@ fn inprocess_finalization_recovery(explicit: bool) {
     });
     let store = config.store.clone();
     let id = config.session.id.clone();
-    let (actions, events, worker) = plakous_hosted::runtime::spawn_host_worker(config).unwrap();
+    let (actions, events, worker) = crate::hosted::runtime::spawn_host_worker(config).unwrap();
     let read_until = |predicate: fn(&HostEvent) -> bool| {
         let mut notes = Vec::new();
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
@@ -1331,7 +1331,7 @@ fn inprocess_finalization_recovery(explicit: bool) {
     // A second host observes the published binding, never a second copy.
     let mut config = fixture.host_config();
     config.session = record;
-    let (actions, _, worker) = plakous_hosted::runtime::spawn_host_worker(config).unwrap();
+    let (actions, _, worker) = crate::hosted::runtime::spawn_host_worker(config).unwrap();
     actions.send(UserAction::Quit).unwrap();
     worker.join().unwrap().unwrap();
     let record = store.load(&id).unwrap();
@@ -1369,7 +1369,7 @@ fn recorded_terminal_uncertain_siblings_reopen_without_notice_or_second_terminal
     let id = config.session.id.clone();
     let paths = crate::home::paths::PlakPaths::explicit(config.product_home.clone());
     let failing_database = paths.product_database();
-    let injection = plakous_hosted::runtime::test_kit::take_scripted(&mut config);
+    let injection = crate::hosted::runtime::test_kit::take_scripted(&mut config);
     config.runtime_factory = Arc::new(ScriptedRuntimeFactory {
         runtime: injection.runtime.clone(),
         rebind_target: injection.rebind_target.clone(),
@@ -1395,7 +1395,7 @@ fn recorded_terminal_uncertain_siblings_reopen_without_notice_or_second_terminal
         TerminalMode::Piped,
         &mut stdout,
         &mut stderr,
-        plakous_hosted::runtime::RunBounds::default(),
+        crate::hosted::runtime::RunBounds::default(),
     )
     .unwrap_err();
     rusqlite::Connection::open(paths.product_database())
@@ -1448,7 +1448,7 @@ fn recorded_terminal_uncertain_siblings_reopen_without_notice_or_second_terminal
     for _ in 0..2 {
         let mut config = fixture.host_config();
         config.session = store.load(&id).unwrap();
-        let (actions, events, worker) = plakous_hosted::runtime::spawn_host_worker(config).unwrap();
+        let (actions, events, worker) = crate::hosted::runtime::spawn_host_worker(config).unwrap();
         actions.send(UserAction::Quit).unwrap();
         worker.join().unwrap().unwrap();
         let seen = events.try_iter().collect::<Vec<_>>();

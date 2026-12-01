@@ -1,15 +1,15 @@
 #![allow(clippy::unwrap_used, reason = "unit tests")]
 
-use crate::runtime::test_kit::TestExtension;
-type HostEvent = crate::surface_protocol::HostEvent<TestExtension>;
-type Sender = crate::runtime::Sender<TestExtension>;
+use crate::hosted::runtime::test_kit::TestExtension;
+type HostEvent = crate::hosted::surface_protocol::HostEvent<TestExtension>;
+type Sender = crate::hosted::runtime::Sender<TestExtension>;
 
 use super::*;
-use crate::runtime::*;
+use crate::hosted::runtime::*;
 
-use crate::runtime::test_kit::MemoryRows;
-use crate::runtime::test_support::*;
-use crate::sessions::SessionRecord;
+use crate::hosted::runtime::test_kit::MemoryRows;
+use crate::hosted::runtime::test_support::*;
+use crate::hosted::sessions::SessionRecord;
 
 #[tokio::test]
 async fn retirement_notice_overflow_drains_retained_notices_in_the_same_observation() {
@@ -25,7 +25,7 @@ async fn retirement_notice_overflow_drains_retained_notices_in_the_same_observat
             .send(("c1".to_owned(), format!("retirement-notice-{index}")))
             .unwrap();
     }
-    let (wire, received) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (wire, received) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(wire);
     emit_tree_snapshot_if_revision_advanced(
         &paths,
@@ -37,7 +37,7 @@ async fn retirement_notice_overflow_drains_retained_notices_in_the_same_observat
         false,
     );
     assert_eq!(received.try_iter().filter(|event| matches!(event, HostEvent::Row(TranscriptRow::Notice(row)) if row.text.starts_with("retirement-notice-"))).count(), 64);
-    crate::topology_runtime::force_release(&session.id).await;
+    crate::hosted::topology_runtime::force_release(&session.id).await;
 }
 
 #[tokio::test]
@@ -57,7 +57,8 @@ async fn navigator_retirement_failures_reach_the_transcript_once_from_the_owner(
                     .clone()
             })
             .unwrap();
-        let (wire, received) = crate::surface_protocol::host_event_channel::<TestExtension>();
+        let (wire, received) =
+            crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
         let events = Sender::over(wire);
         let home = SessionHome::new(root.path().join("sessions"));
         let mut push = TreeSnapshotPush::registered(&paths, &session);
@@ -76,11 +77,11 @@ async fn navigator_retirement_failures_reach_the_transcript_once_from_the_owner(
                 .await
                 .unwrap();
         } else {
-            crate::topology_navigator::dispatch_topology_navigator_action(
+            crate::hosted::topology_navigator::dispatch_topology_navigator_action(
                 &paths,
                 &session,
                 &events,
-                &crate::jobs::JobRegistry::default(),
+                &crate::hosted::jobs::JobRegistry::default(),
                 &intent,
             )
             .await;
@@ -99,18 +100,18 @@ async fn navigator_retirement_failures_reach_the_transcript_once_from_the_owner(
         }
         let notices = received.try_iter().filter(|event| matches!(event, HostEvent::Row(TranscriptRow::Notice(row)) if row.text.contains("; recovery required"))).count();
         assert_eq!(notices, 1, "{action}");
-        crate::topology_runtime::force_release(&session.id).await;
+        crate::hosted::topology_runtime::force_release(&session.id).await;
     }
 }
 
 #[tokio::test]
 async fn a_child_finished_before_the_first_observation_keeps_its_notices_once() {
-    use crate::agent_tree::{FakeVcs, ProductAgentTree};
-    use crate::agent_tree_protocol::{
+    use crate::hosted::agent_tree::{FakeVcs, ProductAgentTree};
+    use crate::hosted::agent_tree_protocol::{
         AdoptCandidateRequest, SpawnAgentRequest, SpawnWorkspace, SubmitResultRequest, Tier,
         WriterMode,
     };
-    use crate::session_store::SessionRecordStore;
+    use crate::hosted::session_store::SessionRecordStore;
     let root = tempfile::tempdir().unwrap();
     let paths = MemoryRows::new();
     let mut session = SessionRecord::new(root.path().to_path_buf());
@@ -158,10 +159,10 @@ async fn a_child_finished_before_the_first_observation_keeps_its_notices_once() 
         Some("adopt-operation-1"),
     )
     .unwrap();
-    crate::topology_runtime::insert_root(tree_id.clone(), tree, None)
+    crate::hosted::topology_runtime::insert_root(tree_id.clone(), tree, None)
         .await
         .unwrap();
-    let (sender, received) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (sender, received) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(sender);
     let home = SessionHome::new(root.path().join("sessions"));
     let mut push = TreeSnapshotPush::default();
@@ -243,7 +244,7 @@ async fn a_child_finished_before_the_first_observation_keeps_its_notices_once() 
             .try_iter()
             .any(|event| matches!(event, HostEvent::Row(TranscriptRow::Milestone(_))))
     );
-    crate::topology_runtime::force_release(&tree_id).await;
+    crate::hosted::topology_runtime::force_release(&tree_id).await;
 }
 
 #[test]
@@ -265,7 +266,7 @@ fn a_pending_named_notice_in_an_unsaved_session_is_not_published_twice() {
     session
         .transcript
         .record_named_notice("pending-start".into(), row.clone());
-    let (sender, received) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (sender, received) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(sender);
     assert!(events.send(ContentEvent::Row(row)));
     let home = SessionHome::new(root.path().join("sessions"));
@@ -296,15 +297,15 @@ fn a_pending_named_notice_in_an_unsaved_session_is_not_published_twice() {
 
 #[tokio::test]
 async fn a_question_before_the_first_tree_observation_is_announced_once() {
-    use crate::agent_tree_protocol::{
+    use crate::hosted::agent_tree_protocol::{
         MessagePurpose, SendAgentMessageRequest, SpawnAgentRequest, WriterMode,
     };
-    use crate::session_store::SessionRecordStore;
+    use crate::hosted::session_store::SessionRecordStore;
     let root = tempfile::tempdir().unwrap();
     let paths = MemoryRows::new();
     let mut session = SessionRecord::new(root.path().to_owned());
     let tree_id = durable_tree_id(&paths, &session);
-    let mut tree = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+    let mut tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
         &tree_id,
         "root",
         "owner",
@@ -332,10 +333,10 @@ async fn a_question_before_the_first_tree_observation_is_announced_once() {
             None,
         )
         .unwrap();
-    crate::topology_runtime::insert_root(tree_id.clone(), tree, None)
+    crate::hosted::topology_runtime::insert_root(tree_id.clone(), tree, None)
         .await
         .unwrap();
-    let (sender, received) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (sender, received) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(sender);
     let home = SessionHome::new(root.path().join("sessions"));
     for _ in 0..2 {
@@ -371,17 +372,17 @@ async fn a_question_before_the_first_tree_observation_is_announced_once() {
             .count(),
         1
     );
-    crate::topology_runtime::force_release(&tree_id).await;
+    crate::hosted::topology_runtime::force_release(&tree_id).await;
 }
 
 #[tokio::test]
 async fn adoption_notices_use_merge_operations_not_reused_or_absent_call_ids() {
-    use crate::agent_tree::{FakeVcs, ProductAgentTree};
-    use crate::agent_tree_protocol::{
+    use crate::hosted::agent_tree::{FakeVcs, ProductAgentTree};
+    use crate::hosted::agent_tree_protocol::{
         AdoptCandidateRequest, SpawnAgentRequest, SpawnWorkspace, SubmitResultRequest, Tier,
         WriterMode,
     };
-    use crate::session_store::SessionRecordStore;
+    use crate::hosted::session_store::SessionRecordStore;
     let root = tempfile::tempdir().unwrap();
     let paths = MemoryRows::new();
     let mut session = SessionRecord::new(root.path().to_owned());
@@ -396,7 +397,7 @@ async fn adoption_notices_use_merge_operations_not_reused_or_absent_call_ids() {
         WriterMode::SingleLease,
     )
     .unwrap();
-    let (sender, received) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (sender, received) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(sender);
     for (index, call) in [Some("reused-call"), Some("reused-call"), None]
         .into_iter()
@@ -450,7 +451,7 @@ async fn adoption_notices_use_merge_operations_not_reused_or_absent_call_ids() {
             wait: None,
         }));
     }
-    crate::topology_runtime::insert_root(tree_id.clone(), tree, None)
+    crate::hosted::topology_runtime::insert_root(tree_id.clone(), tree, None)
         .await
         .unwrap();
     let home = SessionHome::new(root.path().join("sessions"));
@@ -488,7 +489,7 @@ async fn adoption_notices_use_merge_operations_not_reused_or_absent_call_ids() {
             .count(),
         3
     );
-    crate::topology_runtime::force_release(&tree_id).await;
+    crate::hosted::topology_runtime::force_release(&tree_id).await;
 }
 
 #[test]
@@ -496,13 +497,13 @@ fn closing_an_agent_without_a_hub_retires_its_cached_notice_scope() {
     use plakous_host_protocol::views::transcript::TranscriptScope;
     let directory = tempfile::tempdir().unwrap();
     let rows = MemoryRows::new();
-    let roots = crate::agent::ProductStateRoots::with_doubles(
+    let roots = crate::hosted::agent::ProductStateRoots::with_doubles(
         directory.path().join("home"),
         directory.path().join("state"),
     );
     let executor = plakous::application::ApplicationExecutor::new().unwrap();
     let session = SessionRecord::new(directory.path().to_path_buf());
-    let (wire, receiver) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (wire, receiver) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(wire);
     assert!(events.replace_transcript(logging::project_session_snapshot(&session)));
     child_live::send_agent_transcript(&events, "c1", Err("no agent tree".into()));
@@ -523,8 +524,8 @@ fn closing_an_agent_without_a_hub_retires_its_cached_notice_scope() {
 
 #[tokio::test]
 async fn reverting_announces_one_adoption_and_one_existing_tree_notice() {
-    use crate::agent_tree_protocol::AdoptCandidateRequest;
-    use crate::session_store::SessionRecordStore;
+    use crate::hosted::agent_tree_protocol::AdoptCandidateRequest;
+    use crate::hosted::session_store::SessionRecordStore;
     let root = tempfile::tempdir().unwrap();
     let rows = MemoryRows::new();
     let mut session = SessionRecord::new(root.path().to_owned());
@@ -542,10 +543,10 @@ async fn reverting_announces_one_adoption_and_one_existing_tree_notice() {
     request.revert = true;
     tree.adopt_candidate("root", &request, Some("op-revert"))
         .unwrap();
-    crate::topology_runtime::insert_root(tree_id.clone(), tree, None)
+    crate::hosted::topology_runtime::insert_root(tree_id.clone(), tree, None)
         .await
         .unwrap();
-    let (sender, received) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (sender, received) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(sender);
     let home = SessionHome::new(root.path().join("sessions"));
     for _ in 0..2 {
@@ -592,7 +593,7 @@ async fn reverting_announces_one_adoption_and_one_existing_tree_notice() {
             .count(),
         1
     );
-    crate::topology_runtime::force_release(&tree_id).await;
+    crate::hosted::topology_runtime::force_release(&tree_id).await;
 }
 
 /// A finished child's result keeps 16 KiB and a cut says so and from how
@@ -687,8 +688,8 @@ fn tool_line_parent_call_id_projects_event_caller_lineage() {
 
 #[tokio::test]
 async fn tree_snapshot_pushes_on_any_node_revision_and_drops_non_advancing() {
-    use crate::agent_tree::ProductAgentTree;
-    use crate::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+    use crate::hosted::agent_tree::ProductAgentTree;
+    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
 
     let root = tempfile::tempdir().unwrap();
     let paths = MemoryRows::new();
@@ -703,10 +704,10 @@ async fn tree_snapshot_pushes_on_any_node_revision_and_drops_non_advancing() {
         WriterMode::SingleLease,
     )
     .unwrap();
-    crate::topology_runtime::insert_root(tree_id.clone(), tree, None)
+    crate::hosted::topology_runtime::insert_root(tree_id.clone(), tree, None)
         .await
         .unwrap();
-    let (sender, received) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (sender, received) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(sender);
     let mut last_revision = TreeSnapshotPush::default();
     let home = SessionHome::new(std::env::temp_dir().join("plak-tree-test-sessions"));
@@ -725,7 +726,7 @@ async fn tree_snapshot_pushes_on_any_node_revision_and_drops_non_advancing() {
 
     // A child spawn is a node revision with no root tool receipt behind it.
     {
-        let runtime = crate::topology_runtime::lookup(&tree_id).unwrap();
+        let runtime = crate::hosted::topology_runtime::lookup(&tree_id).unwrap();
         let mut tree = runtime.tree_handle_for_test().lock().unwrap();
         tree.spawn_agent("root", &SpawnAgentRequest::test_review(), Some("op-spawn"))
             .unwrap();
@@ -772,7 +773,7 @@ async fn tree_snapshot_pushes_on_any_node_revision_and_drops_non_advancing() {
     // A status transition on the child is another revision, and it pushes.
     let child = snapshot.nodes[1].agent_id.clone();
     {
-        let runtime = crate::topology_runtime::lookup(&tree_id).unwrap();
+        let runtime = crate::hosted::topology_runtime::lookup(&tree_id).unwrap();
         let mut tree = runtime.tree_handle_for_test().lock().unwrap();
         tree.set_active_turn(&child, true).unwrap();
     }
@@ -793,16 +794,16 @@ async fn tree_snapshot_pushes_on_any_node_revision_and_drops_non_advancing() {
     // A question the child addresses to the root is an `asks` milestone,
     // persisted like the others and said once.
     {
-        let runtime = crate::topology_runtime::lookup(&tree_id).unwrap();
+        let runtime = crate::hosted::topology_runtime::lookup(&tree_id).unwrap();
         let mut tree = runtime.tree_handle_for_test().lock().unwrap();
         tree.send_agent_message(
             &child,
-            &crate::agent_tree_protocol::SendAgentMessageRequest {
+            &crate::hosted::agent_tree_protocol::SendAgentMessageRequest {
                 acknowledge_recovery: None,
                 refresh: None,
                 agent_id: "root".into(),
                 message: "which branch?\nmain or a2".into(),
-                purpose: Some(crate::agent_tree_protocol::MessagePurpose::Question),
+                purpose: Some(crate::hosted::agent_tree_protocol::MessagePurpose::Question),
                 priority: None,
                 in_reply_to: None,
                 output_schema_json: None,
@@ -844,11 +845,11 @@ async fn tree_snapshot_pushes_on_any_node_revision_and_drops_non_advancing() {
     // A finished child carries its submitted result, a failed one its
     // failure message, live and persisted alike.
     let failing = {
-        let runtime = crate::topology_runtime::lookup(&tree_id).unwrap();
+        let runtime = crate::hosted::topology_runtime::lookup(&tree_id).unwrap();
         let mut tree = runtime.tree_handle_for_test().lock().unwrap();
         tree.submit_result(
             &child,
-            &crate::agent_tree_protocol::SubmitResultRequest {
+            &crate::hosted::agent_tree_protocol::SubmitResultRequest {
                 turn_token: 1,
                 output_json: r#"{"ok":true}"#.into(),
             },
@@ -874,11 +875,11 @@ async fn tree_snapshot_pushes_on_any_node_revision_and_drops_non_advancing() {
         false,
     );
     {
-        let runtime = crate::topology_runtime::lookup(&tree_id).unwrap();
+        let runtime = crate::hosted::topology_runtime::lookup(&tree_id).unwrap();
         let mut tree = runtime.tree_handle_for_test().lock().unwrap();
         tree.record_turn_failure(
             &failing,
-            crate::agent_tree::turn_outcome::FailedTurnDisposition::Failed {
+            crate::hosted::agent_tree::turn_outcome::FailedTurnDisposition::Failed {
                 kind: "provider_error",
             },
             "the provider refused the request\nretry later".into(),
@@ -925,7 +926,7 @@ async fn tree_snapshot_pushes_on_any_node_revision_and_drops_non_advancing() {
                 .contains(&TranscriptRow::Milestone(row.clone()))
         );
     }
-    crate::topology_runtime::force_release(&tree_id).await;
+    crate::hosted::topology_runtime::force_release(&tree_id).await;
 }
 
 /// The durable tree id is resolved once per bound session, never per event.
@@ -939,15 +940,15 @@ async fn the_tree_push_resolves_its_tree_id_once_per_bound_session() {
     let paths = MemoryRows::new();
     let mut session = SessionRecord::new(root.path().to_path_buf());
     let tree_id = durable_tree_id(&paths, &session);
-    crate::topology_runtime::insert_root(
+    crate::hosted::topology_runtime::insert_root(
         tree_id.clone(),
-        crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+        crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
             &tree_id,
             "root",
             "owner",
             root.path().to_path_buf(),
             "selected-tuple",
-            crate::agent_tree_protocol::WriterMode::SingleLease,
+            crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
         )
         .unwrap(),
         None,
@@ -967,7 +968,7 @@ async fn the_tree_push_resolves_its_tree_id_once_per_bound_session() {
     // Once the tree leaves the hub the emitter
     // still answers from two hub-map probes and never re-walks the lineage,
     // so a streamed event costs no store open.
-    crate::topology_runtime::force_release(&tree_id).await;
+    crate::hosted::topology_runtime::force_release(&tree_id).await;
     assert!(push.runtime(&paths, &session).is_none());
     assert_eq!(push.tree_id.as_deref(), Some(tree_id.as_str()));
 }
@@ -983,8 +984,8 @@ async fn the_tree_push_resolves_its_tree_id_once_per_bound_session() {
 /// one-off read as a standing condition, so it is said once.
 #[tokio::test]
 async fn a_childs_abandoned_turn_reaches_the_callers_face_once() {
-    use crate::agent_tree::ProductAgentTree;
-    use crate::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+    use crate::hosted::agent_tree::ProductAgentTree;
+    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
 
     let root = tempfile::tempdir().unwrap();
     let paths = MemoryRows::new();
@@ -999,22 +1000,22 @@ async fn a_childs_abandoned_turn_reaches_the_callers_face_once() {
         WriterMode::SingleLease,
     )
     .unwrap();
-    crate::topology_runtime::insert_root(tree_id.clone(), tree, None)
+    crate::hosted::topology_runtime::insert_root(tree_id.clone(), tree, None)
         .await
         .unwrap();
-    let (sender, received) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (sender, received) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(sender);
     let mut push = TreeSnapshotPush::default();
     let home = SessionHome::new(root.path().join("sessions"));
     {
-        let runtime = crate::topology_runtime::lookup(&tree_id).unwrap();
+        let runtime = crate::hosted::topology_runtime::lookup(&tree_id).unwrap();
         let mut tree = runtime.tree_handle_for_test().lock().unwrap();
         let spawned = tree
             .spawn_agent("root", &SpawnAgentRequest::test_review(), Some("op-spawn"))
             .unwrap();
         tree.record_abandoned_turn(
             &spawned.agent_id,
-            crate::agent_tree::AbandonedChildTurn {
+            crate::hosted::agent_tree::AbandonedChildTurn {
                 operations: vec![7],
                 claim: plakous::agent::AbandonedTurnClaim::ModelRequest,
             },
@@ -1054,7 +1055,7 @@ async fn a_childs_abandoned_turn_reaches_the_callers_face_once() {
 
     // A later snapshot of the same tree does not say it again.
     {
-        let runtime = crate::topology_runtime::lookup(&tree_id).unwrap();
+        let runtime = crate::hosted::topology_runtime::lookup(&tree_id).unwrap();
         let mut tree = runtime.tree_handle_for_test().lock().unwrap();
         tree.spawn_agent(
             "root",
@@ -1078,7 +1079,7 @@ async fn a_childs_abandoned_turn_reaches_the_callers_face_once() {
             "a one-off must not repeat"
         );
     }
-    crate::topology_runtime::force_release(&tree_id).await;
+    crate::hosted::topology_runtime::force_release(&tree_id).await;
 }
 
 /// `/new`, `/resume`, fork and rebind all replace `config.session`
@@ -1091,15 +1092,15 @@ async fn a_session_switch_re_resolves_the_tree_and_pushes_keep_arriving() {
     let paths = MemoryRows::new();
     let mut first = SessionRecord::new(root.path().to_path_buf());
     let first_tree = durable_tree_id(&paths, &first);
-    crate::topology_runtime::insert_root(
+    crate::hosted::topology_runtime::insert_root(
         first_tree.clone(),
-        crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+        crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
             &first_tree,
             "root",
             "owner",
             root.path().to_path_buf(),
             "selected-tuple",
-            crate::agent_tree_protocol::WriterMode::SingleLease,
+            crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
         )
         .unwrap(),
         None,
@@ -1127,22 +1128,22 @@ async fn a_session_switch_re_resolves_the_tree_and_pushes_keep_arriving() {
     let mut second = SessionRecord::new(root.path().to_path_buf());
     let second_tree = durable_tree_id(&paths, &second);
     assert_ne!(first_tree, second_tree);
-    let mut tree = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+    let mut tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
         &second_tree,
         "root",
         "owner",
         root.path().to_path_buf(),
         "selected-tuple",
-        crate::agent_tree_protocol::WriterMode::SingleLease,
+        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
     )
     .unwrap();
     tree.spawn_agent(
         "root",
-        &crate::agent_tree_protocol::SpawnAgentRequest::test_review(),
+        &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
         None,
     )
     .unwrap();
-    crate::topology_runtime::insert_root(second_tree.clone(), tree, None)
+    crate::hosted::topology_runtime::insert_root(second_tree.clone(), tree, None)
         .await
         .unwrap();
 
@@ -1167,8 +1168,8 @@ async fn a_session_switch_re_resolves_the_tree_and_pushes_keep_arriving() {
     assert_eq!(spawned.agent_id, "c1");
     assert_eq!(snapshot.tree_id, second_tree);
     assert_eq!(snapshot.nodes.len(), 2);
-    crate::topology_runtime::force_release(&first_tree).await;
-    crate::topology_runtime::force_release(&second_tree).await;
+    crate::hosted::topology_runtime::force_release(&first_tree).await;
+    crate::hosted::topology_runtime::force_release(&second_tree).await;
 }
 
 /// An explicit recovery with nothing pending answers before it returns, not
@@ -1180,7 +1181,7 @@ async fn an_explicit_recovery_with_nothing_pending_answers_before_it_returns() {
     let root = tempfile::tempdir().unwrap();
     let session = SessionRecord::new(root.path().to_path_buf());
     let _runtime = test_kit::install_idle_topology_hub(&session.id, root.path());
-    let (wire, received) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (wire, received) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(wire);
     let answers = |events: &[HostEvent]| {
         events
@@ -1203,7 +1204,7 @@ async fn an_explicit_recovery_with_nothing_pending_answers_before_it_returns() {
 
     assert_eq!(
         started,
-        crate::agent::TreeRecoveryStart::Started { pending: 0 }
+        crate::hosted::agent::TreeRecoveryStart::Started { pending: 0 }
     );
     let mut seen: Vec<HostEvent> = received.try_iter().collect();
     assert_eq!(answers(&seen), 1, "answered before the run ran: {seen:#?}");
@@ -1223,10 +1224,10 @@ async fn the_held_after_loss_notice_is_live_and_never_stored() {
     let session = SessionRecord::new(root.path().to_path_buf());
     let (tree, _child) =
         host_loop::loss_policy_tests::held_child_tree(&session.id, root.path().to_path_buf());
-    let _runtime = crate::topology_runtime::insert_root(session.id.clone(), tree, None)
+    let _runtime = crate::hosted::topology_runtime::insert_root(session.id.clone(), tree, None)
         .await
         .unwrap();
-    let (wire, received) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (wire, received) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(wire);
     let held = |event: &HostEvent| {
         matches!(event, HostEvent::Row(TranscriptRow::Notice(row))
@@ -1255,5 +1256,5 @@ async fn the_held_after_loss_notice_is_live_and_never_stored() {
             TranscriptRow::Notice(row) if row.remedy == Some(plakous_host_protocol::notice_remedy::NoticeRemedy::ResumeAfterLoss {}))),
         "the held notice is never a notice intent"
     );
-    crate::topology_runtime::force_release(&session.id).await;
+    crate::hosted::topology_runtime::force_release(&session.id).await;
 }

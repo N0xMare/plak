@@ -1,10 +1,10 @@
 use super::*;
-use crate::host_service::HostService;
-use crate::runtime::recover_tests::{script, scripted_host_with};
-use crate::runtime::test_kit::TestExtension;
-use crate::runtime::test_support::fresh_injected_attached_host;
-use crate::session_log;
-use crate::surface_protocol::{ContentEvent, HostEvent, UserActionSender};
+use crate::hosted::host_service::HostService;
+use crate::hosted::runtime::recover_tests::{script, scripted_host_with};
+use crate::hosted::runtime::test_kit::TestExtension;
+use crate::hosted::runtime::test_support::fresh_injected_attached_host;
+use crate::hosted::session_log;
+use crate::hosted::surface_protocol::{ContentEvent, HostEvent, UserActionSender};
 use plakous_host_protocol::ContextCapacityRecovery;
 use std::sync::Arc;
 
@@ -40,13 +40,15 @@ fn prior_terminal_refresh_does_not_clear_a_queued_turns_capacity_recovery() {
         steps.push(json!({"fault": {"at": "pre_stream", "kind": "context_overflow"}}));
         let (mut config, _) = scripted_host_with(root.path(), script(&json!(steps)));
         config.compaction_enabled = false;
-        let (actions, action_rx) = crate::surface_protocol::user_action_channel::<TestExtension>();
-        let (event_tx, events) = crate::surface_protocol::host_event_channel::<TestExtension>();
+        let (actions, action_rx) =
+            crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+        let (event_tx, events) =
+            crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
         let service = activity_service(&actions);
         let mut host = RootActor::open_blocking(
             config,
             &action_rx,
-            crate::runtime::Sender::over(event_tx),
+            crate::hosted::runtime::Sender::over(event_tx),
             None,
         )
         .unwrap();
@@ -147,13 +149,14 @@ fn pending_send_skips_context_refresh_but_idle_read_traffic_does_not_starve_it()
 fn terminal_context_refresh_converges(with_traffic: bool) {
     let root = tempfile::tempdir().unwrap();
     let (config, _) = fresh_injected_attached_host(root.path());
-    let (actions, action_rx) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (event_tx, events) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (actions, action_rx) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (event_tx, events) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let service = activity_service(&actions);
     let mut host = RootActor::open_blocking(
         config,
         &action_rx,
-        crate::runtime::Sender::over(event_tx),
+        crate::hosted::runtime::Sender::over(event_tx),
         None,
     )
     .unwrap();
@@ -284,12 +287,14 @@ fn queue_save_failure_logs_safe_classification_and_preserves_queue_and_draft() {
     config.session.enqueue_live("private older prompt").unwrap();
     config.store.save(&mut config.session).unwrap();
     let durable_store = Arc::clone(&config.store);
-    let (actions, action_rx) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (event_tx, event_rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (actions, action_rx) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (event_tx, event_rx) =
+        crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut host = RootActor::open_blocking(
         config,
         &action_rx,
-        crate::runtime::Sender::over(event_tx),
+        crate::hosted::runtime::Sender::over(event_tx),
         None,
     )
     .unwrap();
@@ -304,8 +309,9 @@ fn queue_save_failure_logs_safe_classification_and_preserves_queue_and_draft() {
             "store_failure",
         ),
     ] {
-        host.role.config.store =
-            Arc::new(crate::runtime::fault_store::FaultStore::refusing(reason));
+        host.role.config.store = Arc::new(
+            crate::hosted::runtime::fault_store::FaultStore::refusing(reason),
+        );
         let draft = "private unsaved draft";
         actions.send(UserAction::Prompt(draft.into())).unwrap();
         assert!(matches!(
@@ -396,12 +402,14 @@ fn queue_save_failure_logs_safe_classification_and_preserves_queue_and_draft() {
 fn the_idle_wait_wakes_on_an_intent_and_not_before() {
     let root = tempfile::tempdir().unwrap();
     let (config, _) = fresh_injected_attached_host(root.path());
-    let (actions, action_rx) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (event_tx, _event_rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (actions, action_rx) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (event_tx, _event_rx) =
+        crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut host = RootActor::open_blocking(
         config,
         &action_rx,
-        crate::runtime::Sender::over(event_tx),
+        crate::hosted::runtime::Sender::over(event_tx),
         None,
     )
     .unwrap();

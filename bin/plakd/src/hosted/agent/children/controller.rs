@@ -6,20 +6,20 @@ use super::{ProductChildSessionBinder, ProductLiveCanceller, ProductMailDelivere
 
 /// The product's child controller: each child service's hosted
 /// implementation behind the one port the tree's tools hold.
-pub(in crate::agent) struct ProductChildController {
-    pub(in crate::agent) binder: ProductChildSessionBinder,
-    pub(in crate::agent) deliverer: ProductMailDeliverer,
-    pub(in crate::agent) canceller: ProductLiveCanceller,
+pub(in crate::hosted::agent) struct ProductChildController {
+    pub(in crate::hosted::agent) binder: ProductChildSessionBinder,
+    pub(in crate::hosted::agent) deliverer: ProductMailDeliverer,
+    pub(in crate::hosted::agent) canceller: ProductLiveCanceller,
     /// A root runtime built against the hub without a session attachment
     /// keeps the tree resident while its tools live.
-    pub(in crate::agent) _residency: Option<crate::topology_runtime::HubResidency>,
+    pub(in crate::hosted::agent) _residency: Option<crate::hosted::topology_runtime::HubResidency>,
 }
 
 type Boxed<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-impl crate::agent_tree_tools::ChildController for ProductChildController {
-    fn services(&self) -> crate::agent_tree_tools::ChildServices {
-        crate::agent_tree_tools::ChildServices::ALL
+impl crate::hosted::agent_tree_tools::ChildController for ProductChildController {
+    fn services(&self) -> crate::hosted::agent_tree_tools::ChildServices {
+        crate::hosted::agent_tree_tools::ChildServices::ALL
     }
 
     fn paired_runner_names(&self) -> Vec<String> {
@@ -54,14 +54,17 @@ impl crate::agent_tree_tools::ChildController for ProductChildController {
             .unwrap_or_else(|| id.to_owned())
     }
 
-    fn resolve_runner(&self, name: &str) -> Result<String, crate::agent_tree::TopologyError> {
+    fn resolve_runner(
+        &self,
+        name: &str,
+    ) -> Result<String, crate::hosted::agent_tree::TopologyError> {
         self.binder.parent.state_roots().resolve_spawn_runner(name)
     }
 
     fn require_runner_ready<'a>(
         &'a self,
         id: &'a str,
-    ) -> Boxed<'a, Result<(), crate::agent_tree::TopologyError>> {
+    ) -> Boxed<'a, Result<(), crate::hosted::agent_tree::TopologyError>> {
         Box::pin(
             self.binder
                 .parent
@@ -73,8 +76,8 @@ impl crate::agent_tree_tools::ChildController for ProductChildController {
     fn admit_spawn(
         &self,
         caller_id: &str,
-        request: &crate::agent_tree_protocol::SpawnAgentRequest,
-    ) -> Result<(), crate::agent_tree::TopologyError> {
+        request: &crate::hosted::agent_tree_protocol::SpawnAgentRequest,
+    ) -> Result<(), crate::hosted::agent_tree::TopologyError> {
         self.binder.admit_spawn(caller_id, request)
     }
 
@@ -89,23 +92,23 @@ impl crate::agent_tree_tools::ChildController for ProductChildController {
 
     fn admit_binding<'a>(
         &'a self,
-        template: &'a crate::agent_tree_protocol::TemplateName,
-        binding: &'a crate::orchestration::RosterBinding,
-    ) -> Boxed<'a, Result<(), crate::agent_tree::TopologyError>> {
+        template: &'a crate::hosted::agent_tree_protocol::TemplateName,
+        binding: &'a crate::hosted::orchestration::RosterBinding,
+    ) -> Boxed<'a, Result<(), crate::hosted::agent_tree::TopologyError>> {
         self.binder.admit_binding(template, binding)
     }
 
     fn resolve_account<'a>(
         &'a self,
         card_account: &'a str,
-    ) -> Boxed<'a, Result<Option<String>, crate::agent_tree::TopologyError>> {
+    ) -> Boxed<'a, Result<Option<String>, crate::hosted::agent_tree::TopologyError>> {
         Box::pin(async move {
             super::bind::spawn_account(&self.binder.parent, card_account)
                 .await
                 .map(|account| (account != card_account).then_some(account))
                 .map_err(|message| {
-                    crate::agent_tree::TopologyError::new(
-                        crate::agent_tree_protocol::TopologyErrorCode::ModelNotAdmitted,
+                    crate::hosted::agent_tree::TopologyError::new(
+                        crate::hosted::agent_tree_protocol::TopologyErrorCode::ModelNotAdmitted,
                         format!("{message}; no agent was spawned"),
                     )
                 })
@@ -114,22 +117,25 @@ impl crate::agent_tree_tools::ChildController for ProductChildController {
 
     fn bind(
         &self,
-        start: crate::agent_tree_tools::SpawnStart,
+        start: crate::hosted::agent_tree_tools::SpawnStart,
     ) -> Boxed<
         '_,
-        Result<crate::agent_tree_tools::SpawnBound, crate::agent_tree_tools::SpawnBindError>,
+        Result<
+            crate::hosted::agent_tree_tools::SpawnBound,
+            crate::hosted::agent_tree_tools::SpawnBindError,
+        >,
     > {
         self.binder.bind(start)
     }
 
     fn deliver(
         &self,
-        request: crate::agent_tree_tools::MailDeliveryRequest,
+        request: crate::hosted::agent_tree_tools::MailDeliveryRequest,
     ) -> Boxed<
         '_,
         Result<
-            crate::agent_tree_tools::MailDeliveryAck,
-            crate::agent_tree_tools::MailDeliveryFailure,
+            crate::hosted::agent_tree_tools::MailDeliveryAck,
+            crate::hosted::agent_tree_tools::MailDeliveryFailure,
         >,
     > {
         self.deliverer.deliver(request)
@@ -137,11 +143,14 @@ impl crate::agent_tree_tools::ChildController for ProductChildController {
 
     fn withdraw_followup(
         &self,
-        driver: crate::agent_tree_tools::TreeDriver,
+        driver: crate::hosted::agent_tree_tools::TreeDriver,
         agent_id: String,
         message_id: String,
-        receipt: Option<(String, crate::agent_tree_protocol::TopologyErrorCode)>,
-    ) -> Boxed<'_, Result<(), crate::agent_tree::TopologyError>> {
+        receipt: Option<(
+            String,
+            crate::hosted::agent_tree_protocol::TopologyErrorCode,
+        )>,
+    ) -> Boxed<'_, Result<(), crate::hosted::agent_tree::TopologyError>> {
         self.deliverer
             .withdraw_followup(driver, agent_id, message_id, receipt)
     }
@@ -153,8 +162,8 @@ impl crate::agent_tree_tools::ChildController for ProductChildController {
     ) -> Boxed<
         '_,
         Result<
-            crate::agent_tree_tools::LiveCancelOutcome,
-            crate::agent_tree_tools::LiveCancelFailure,
+            crate::hosted::agent_tree_tools::LiveCancelOutcome,
+            crate::hosted::agent_tree_tools::LiveCancelFailure,
         >,
     > {
         self.canceller.cancel_agents(agent_ids, signalled)
@@ -168,8 +177,8 @@ impl crate::agent_tree_tools::ChildController for ProductChildController {
     ) -> Boxed<
         '_,
         Result<
-            Option<crate::agent_tree_tools::FollowupRecompile>,
-            crate::agent_tree::TopologyError,
+            Option<crate::hosted::agent_tree_tools::FollowupRecompile>,
+            crate::hosted::agent_tree::TopologyError,
         >,
     > {
         self.deliverer
@@ -179,13 +188,13 @@ impl crate::agent_tree_tools::ChildController for ProductChildController {
     fn recover_followup(
         &self,
         agent_id: String,
-        expected_attempt_id: crate::agent_tree_protocol::AttemptId,
-    ) -> Boxed<'_, Result<(), crate::agent_tree::TopologyError>> {
+        expected_attempt_id: crate::hosted::agent_tree_protocol::AttemptId,
+    ) -> Boxed<'_, Result<(), crate::hosted::agent_tree::TopologyError>> {
         Box::pin(async move {
-            let port = crate::agent::recovery::ParentSessionPort {
+            let port = crate::hosted::agent::recovery::ParentSessionPort {
                 parent: self.binder.parent.clone(),
             };
-            crate::agent::recovery::recover_child(
+            crate::hosted::agent::recovery::recover_child(
                 &self.deliverer.runtime,
                 &port,
                 &agent_id,
@@ -197,8 +206,8 @@ impl crate::agent_tree_tools::ChildController for ProductChildController {
                 .runtime
                 .read(|tree| tree.recovery_need(&agent_id))??
             {
-                crate::agent_tree::RecoveryNeed::Workspace { code, reason } => {
-                    Err(crate::agent_tree::TopologyError::new(code, reason))
+                crate::hosted::agent_tree::RecoveryNeed::Workspace { code, reason } => {
+                    Err(crate::hosted::agent_tree::TopologyError::new(code, reason))
                 }
                 _ => Ok(()),
             }

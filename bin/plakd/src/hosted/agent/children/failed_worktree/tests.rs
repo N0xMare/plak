@@ -1,8 +1,8 @@
 use super::*;
-use crate::agent_tree_protocol::{SpawnAgentRequest, Tier};
-use crate::occupancy_vcs::fake::{FakeOp, FakeVcs};
-use crate::runtime::test_kit::BlockOn as _;
-use crate::topology_runtime::ProductTopologyRuntime;
+use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, Tier};
+use crate::hosted::occupancy_vcs::fake::{FakeOp, FakeVcs};
+use crate::hosted::runtime::test_kit::BlockOn as _;
+use crate::hosted::topology_runtime::ProductTopologyRuntime;
 use plakous::model::TurnId;
 use std::{str::FromStr, sync::Arc};
 
@@ -20,8 +20,8 @@ fn setup(
 ) {
     let vcs = Arc::new(FakeVcs::new());
     let runtime = ProductTopologyRuntime::new(
-        crate::topology_runtime::test_support::bootstrap("failed-pins", path.to_path_buf()),
-        crate::topology_runtime::test_support::memory_store(),
+        crate::hosted::topology_runtime::test_support::bootstrap("failed-pins", path.to_path_buf()),
+        crate::hosted::topology_runtime::test_support::memory_store(),
         vcs.clone(),
         None,
     );
@@ -95,9 +95,9 @@ async fn failed_worktree_pins_each_turn_of_the_same_attempt_separately() {
 async fn failed_worktree_seal_refusal_reports_the_rescue_ref() {
     let root = tempfile::tempdir().unwrap();
     let (runtime, vcs, child, identity) = setup(root.path());
-    vcs.seal_next_with(Err(
-        plakous_workspace::occupancy_vcs::VcsError::seal_failed("pin refused"),
-    ));
+    vcs.seal_next_with(Err(crate::workspace::occupancy_vcs::VcsError::seal_failed(
+        "pin refused",
+    )));
     let message = snapshot_failure(runtime.driver(), &identity, &child)
         .await
         .unwrap();
@@ -143,7 +143,7 @@ async fn failed_worktree_does_not_seal_a_stale_turn_or_attempt() {
             .is_none()
     );
     identity.turn = turn(1);
-    identity.attempt = crate::agent_tree_protocol::AttemptId::new("foreign-attempt", 1);
+    identity.attempt = crate::hosted::agent_tree_protocol::AttemptId::new("foreign-attempt", 1);
     assert!(
         snapshot_failure(runtime.driver(), &identity, &child)
             .await

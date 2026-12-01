@@ -15,13 +15,13 @@ fn run_zero_timeout_stops_with_a_bound_not_a_successful_turn() {
     .unwrap();
     assert!(matches!(outcome, OneShotOutcome::Bounded { .. }));
 }
-use crate::runtime::test_kit::TestExtension;
-type HostEvent = crate::surface_protocol::HostEvent<TestExtension>;
-type UserAction = crate::surface_protocol::UserAction<TestExtension>;
+use crate::hosted::runtime::test_kit::TestExtension;
+type HostEvent = crate::hosted::surface_protocol::HostEvent<TestExtension>;
+type UserAction = crate::hosted::surface_protocol::UserAction<TestExtension>;
 
 use super::*;
-use crate::runtime::test_support::fresh_injected_attached_host;
-use crate::sessions::{QueueDrainState, QueueItem};
+use crate::hosted::runtime::test_support::fresh_injected_attached_host;
+use crate::hosted::sessions::{QueueDrainState, QueueItem};
 use std::sync::Arc;
 
 fn text_turn(
@@ -30,7 +30,7 @@ fn text_turn(
 ) -> (
     CliResult<OneShotOutcome>,
     Vec<HostEvent>,
-    Vec<crate::sessions::TranscriptRow>,
+    Vec<crate::hosted::sessions::TranscriptRow>,
 ) {
     drive_text_turn(prefix, canonical, false)
 }
@@ -42,7 +42,7 @@ fn drive_text_turn(
 ) -> (
     CliResult<OneShotOutcome>,
     Vec<HostEvent>,
-    Vec<crate::sessions::TranscriptRow>,
+    Vec<crate::hosted::sessions::TranscriptRow>,
 ) {
     let root = tempfile::tempdir().unwrap();
     let (mut config, _) = fresh_injected_attached_host(root.path());
@@ -297,9 +297,9 @@ fn one_shot_waits_past_the_interactive_bound_for_its_final_projection() {
     let root = tempfile::tempdir().unwrap();
     let (mut config, _) = fresh_injected_attached_host(root.path());
     let store = config.store.clone();
-    config.store = Arc::new(crate::runtime::fault_store::FaultStore::new(
+    config.store = Arc::new(crate::hosted::runtime::fault_store::FaultStore::new(
         store.clone(),
-        crate::runtime::test_support::SlowProjection {
+        crate::hosted::runtime::test_support::SlowProjection {
             delay: Duration::from_millis(600),
             refuse: false,
         },
@@ -327,7 +327,7 @@ fn one_shot_waits_past_the_interactive_bound_for_its_final_projection() {
 fn one_shot_fails_when_its_projector_task_stops() {
     let root = tempfile::tempdir().unwrap();
     let (config, _) = fresh_injected_attached_host(root.path());
-    crate::runtime::projection::live::arm_stops(&config.session.id, usize::MAX);
+    crate::hosted::runtime::projection::live::arm_stops(&config.session.id, usize::MAX);
     let error = OneShot::run(config, "one root turn".into(), |_, _| {}).unwrap_err();
     assert!(
         error.to_string().contains("the projector task stopped"),
@@ -339,9 +339,9 @@ fn one_shot_fails_when_its_projector_task_stops() {
 fn one_shot_fails_when_its_final_projection_is_refused() {
     let root = tempfile::tempdir().unwrap();
     let (mut config, _) = fresh_injected_attached_host(root.path());
-    config.store = Arc::new(crate::runtime::fault_store::FaultStore::new(
+    config.store = Arc::new(crate::hosted::runtime::fault_store::FaultStore::new(
         config.store.clone(),
-        crate::runtime::test_support::SlowProjection {
+        crate::hosted::runtime::test_support::SlowProjection {
             delay: Duration::ZERO,
             refuse: true,
         },
@@ -483,7 +483,7 @@ fn child_shutdown_failure_is_fatal_after_parent_release_and_locator_publication(
     hub.read(|tree| {
         assert_eq!(
             tree.node("c1").unwrap().status,
-            crate::agent_tree_protocol::NodeStatus::RecoveryRequired
+            crate::hosted::agent_tree_protocol::NodeStatus::RecoveryRequired
         );
         assert_eq!(
             tree.fault_reason("c1"),
@@ -504,8 +504,8 @@ fn process_exit_quit_reports_a_stuck_child_release_and_still_publishes_the_paren
 }
 
 fn stuck_child_quit_fixture(process_exit: bool) {
-    use crate::runtime::startup::spawn_host_worker;
-    use crate::runtime::test_support::send_attached_action;
+    use crate::hosted::runtime::startup::spawn_host_worker;
+    use crate::hosted::runtime::test_support::send_attached_action;
     use std::time::Instant;
 
     let root = tempfile::tempdir().unwrap();

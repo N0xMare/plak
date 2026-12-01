@@ -4,8 +4,8 @@
 
 use super::*;
 use plakd::store::session_records::{SessionRecordStore, SqliteSessionStore};
-use plakous_hosted::sessions::projector::{SessionViews, WorkflowRequest};
-use plakous_hosted::sessions::{ProductCompactReason, SessionWorkflowKind};
+use plakd::store::sessions::projector::{SessionViews, WorkflowRequest};
+use plakd::store::sessions::{ProductCompactReason, SessionWorkflowKind};
 use std::time::Duration;
 
 fn views(fixture: &Fixture, session: &str) -> SessionViews {
@@ -176,7 +176,7 @@ fn a_workflow_request_without_a_fact_holds_gc_and_export() {
     assert_eq!(notices.len(), 1);
     assert_eq!(
         store.withdraw_unadmitted_workflows(&mut record).unwrap(),
-        [] as [plakous_hosted::sessions::TranscriptRow; 0]
+        [] as [plakd::store::sessions::TranscriptRow; 0]
     );
     let out = gc_all(&fixture, &session);
     assert!(!out.contains(&format!("skipped {session}")), "{out}");

@@ -1,5 +1,5 @@
 use super::*;
-use crate::surface_protocol::UserAction;
+use crate::hosted::surface_protocol::UserAction;
 use plakous_host_protocol::status::HostPhase;
 use plakous_offline_crash_harness::evidence::{EvidenceKind, read_evidence};
 use plakous_offline_crash_harness::script::{SCRIPT_VERSION, ScriptPlan};
@@ -8,7 +8,7 @@ use std::time::Duration;
 fn compacting_config(
     root: &std::path::Path,
 ) -> (
-    crate::runtime::HostConfig<TestExtension>,
+    crate::hosted::runtime::HostConfig<TestExtension>,
     std::path::PathBuf,
 ) {
     let script: Arc<ScriptPlan> = Arc::new(
@@ -22,7 +22,7 @@ fn compacting_config(
         .unwrap(),
     );
     let (mut config, evidence) =
-        crate::runtime::recover_tests::scripted_host_with(root, script.clone());
+        crate::hosted::runtime::recover_tests::scripted_host_with(root, script.clone());
     let controller = plakous_offline_crash_harness::BoundaryController::quiet_from_evidence_path(
         plakous_offline_crash_harness::protocol::CrashBoundary::None,
         evidence.clone(),
@@ -30,12 +30,12 @@ fn compacting_config(
     .unwrap();
     let workspace = config.cwd.clone();
     let cursor = Arc::new(std::sync::atomic::AtomicU64::new(1));
-    config.runtime_factory = Arc::new(crate::runtime::ScriptedRuntimeFactory {
-        rebind_target: crate::runtime::test_kit::scripted(&config)
+    config.runtime_factory = Arc::new(crate::hosted::runtime::ScriptedRuntimeFactory {
+        rebind_target: crate::hosted::runtime::test_kit::scripted(&config)
             .rebind_target
             .clone(),
         runtime: Arc::new(move |role| {
-            if role == crate::runtime::RuntimeRole::Compact {
+            if role == crate::hosted::runtime::RuntimeRole::Compact {
                 plakous_offline_crash_harness::scripted_compaction_runtime_binding(
                     &workspace,
                     controller.clone(),
@@ -67,11 +67,16 @@ fn compacting_config(
 fn stop_during_paid_scheduled_compaction_finishes_its_receipt_without_a_root_dispatch() {
     let root = tempfile::tempdir().unwrap();
     let (config, evidence) = compacting_config(root.path());
-    let (actions, receiver) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (wire, events) = crate::surface_protocol::host_event_channel::<TestExtension>();
-    let mut host =
-        RootActor::open_blocking(config, &receiver, crate::runtime::Sender::over(wire), None)
-            .unwrap();
+    let (actions, receiver) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (wire, events) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
+    let mut host = RootActor::open_blocking(
+        config,
+        &receiver,
+        crate::hosted::runtime::Sender::over(wire),
+        None,
+    )
+    .unwrap();
     seed_compactable_history(&host);
     let source = host.opened.locator();
     let item = host
@@ -173,11 +178,16 @@ fn seed_compactable_history(host: &RootActor<'_, TestExtension>) {
 fn context_stop_skips_a_due_paid_compaction_and_preserves_the_locator() {
     let root = tempfile::tempdir().unwrap();
     let (config, evidence) = compacting_config(root.path());
-    let (actions, receiver) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (wire, _events) = crate::surface_protocol::host_event_channel::<TestExtension>();
-    let mut host =
-        RootActor::open_blocking(config, &receiver, crate::runtime::Sender::over(wire), None)
-            .unwrap();
+    let (actions, receiver) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (wire, _events) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
+    let mut host = RootActor::open_blocking(
+        config,
+        &receiver,
+        crate::hosted::runtime::Sender::over(wire),
+        None,
+    )
+    .unwrap();
     seed_compactable_history(&host);
     let source = host.opened.locator();
     let item = host
@@ -233,13 +243,14 @@ fn compaction_error_wins_over_a_deferred_quit_and_keeps_its_pause_cause() {
     let root = tempfile::tempdir().unwrap();
     let (mut config, _) = compacting_config(root.path());
     config.attached_one_shot = true;
-    let (actions, receiver) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let previous = crate::runtime::test_kit::scripted(&config);
+    let (actions, receiver) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let previous = crate::hosted::runtime::test_kit::scripted(&config);
     let runtime = previous.runtime.clone();
-    config.runtime_factory = Arc::new(crate::runtime::ScriptedRuntimeFactory {
+    config.runtime_factory = Arc::new(crate::hosted::runtime::ScriptedRuntimeFactory {
         rebind_target: previous.rebind_target.clone(),
         runtime: Arc::new(move |role| {
-            if role == crate::runtime::RuntimeRole::Compact {
+            if role == crate::hosted::runtime::RuntimeRole::Compact {
                 actions.send(UserAction::Quit).unwrap();
                 Err("injected compaction failure with pending quit".into())
             } else {
@@ -251,10 +262,14 @@ fn compaction_error_wins_over_a_deferred_quit_and_keeps_its_pause_cause() {
         profile_route: None,
         rebind_builds: Mutex::new(Vec::new()),
     });
-    let (wire, _events) = crate::surface_protocol::host_event_channel::<TestExtension>();
-    let mut host =
-        RootActor::open_blocking(config, &receiver, crate::runtime::Sender::over(wire), None)
-            .unwrap();
+    let (wire, _events) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
+    let mut host = RootActor::open_blocking(
+        config,
+        &receiver,
+        crate::hosted::runtime::Sender::over(wire),
+        None,
+    )
+    .unwrap();
     seed_compactable_history(&host);
     let item = host
         .role
@@ -267,7 +282,7 @@ fn compaction_error_wins_over_a_deferred_quit_and_keeps_its_pause_cause() {
         .store
         .save(&mut host.role.config.session)
         .unwrap();
-    let mut invocation = crate::runtime::oneshot::OneShotState {
+    let mut invocation = crate::hosted::runtime::oneshot::OneShotState {
         attempted: true,
         result: None,
         run: None,

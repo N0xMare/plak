@@ -1,8 +1,8 @@
 //! Queue identity through a refused terminal projection and in-place recovery.
 
 use super::*;
-use crate::runtime::fault_store::{StoreCall, StoreFaults};
-use crate::surface_protocol::UserAction;
+use crate::hosted::runtime::fault_store::{StoreCall, StoreFaults};
+use crate::hosted::surface_protocol::UserAction;
 use plakous_offline_crash_harness::gate::GateHandle;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -14,7 +14,7 @@ struct TerminalCapacityFault {
 }
 
 impl StoreFaults for TerminalCapacityFault {
-    fn refusal(&self, call: StoreCall) -> Option<crate::error::StoreRefusal> {
+    fn refusal(&self, call: StoreCall) -> Option<crate::hosted::error::StoreRefusal> {
         let refusal = self.write.refusal(call);
         if refusal.is_some() {
             self.refused.fetch_add(1, Ordering::SeqCst);
@@ -60,18 +60,19 @@ fn assert_terminal_storage_full_recovers_without_merging(unknown: bool) {
     } else {
         "protocol"
     };
-    let plan = crate::runtime::recover_tests::script(&serde_json::json!([
+    let plan = crate::hosted::runtime::recover_tests::script(&serde_json::json!([
         {"gate": gate.script(), "fault": {"at": "in_band", "kind": kind, "retryability": "Permanent"}},
         {"output": {"text": "next response"}},
         {"output": {"text": "queued response"}}
     ]));
-    let (mut config, _) = crate::runtime::recover_tests::scripted_host_with(root.path(), plan);
+    let (mut config, _) =
+        crate::hosted::runtime::recover_tests::scripted_host_with(root.path(), plan);
     let durable = config.store.clone();
     let id = config.session.id.clone();
     let full = Arc::new(AtomicBool::new(false));
     let refused = Arc::new(AtomicUsize::new(0));
     let captured = Arc::new(Mutex::new(None));
-    config.store = Arc::new(crate::runtime::fault_store::FaultStore::new(
+    config.store = Arc::new(crate::hosted::runtime::fault_store::FaultStore::new(
         durable.clone(),
         TerminalCapacityFault {
             write: CapacityWriteFault(full.clone()),
@@ -82,7 +83,7 @@ fn assert_terminal_storage_full_recovers_without_merging(unknown: bool) {
     ));
     let arm = full.clone();
     let once = AtomicBool::new(true);
-    crate::runtime::test_kit::scripted_mut(&mut config).observe =
+    crate::hosted::runtime::test_kit::scripted_mut(&mut config).observe =
         Arc::new(move |workflow, boundary| {
             if workflow == HostWorkflow::RootDelivery
                 && boundary == HostBoundary::TerminalReady
@@ -91,12 +92,13 @@ fn assert_terminal_storage_full_recovers_without_merging(unknown: bool) {
                 arm.store(true, Ordering::SeqCst);
             }
         });
-    let (actions, receiver) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (sender, events) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (actions, receiver) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (sender, events) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let mut host = RootActor::open_blocking(
         config,
         &receiver,
-        crate::runtime::Sender::over(sender),
+        crate::hosted::runtime::Sender::over(sender),
         None,
     )
     .unwrap();

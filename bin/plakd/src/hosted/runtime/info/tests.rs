@@ -2,14 +2,14 @@
 
 use super::*;
 
-use crate::sessions::SessionRecord;
+use crate::hosted::sessions::SessionRecord;
 use plakous::subscriptions::NativeProvider;
 
 /// Spec 02 §5.5: the Session sub-tab states the bound route's kernel, the
 /// resolved tool policy and the admitted options for every vertical.
 #[test]
 fn session_info_facts_cover_every_vertical() {
-    use crate::binding::{
+    use crate::hosted::binding::{
         OpenRouterRoutingSelection, ProtocolSelection, TargetSelection, WireBinding,
     };
 
@@ -163,10 +163,10 @@ fn session_context_facts_state_window_admitted_input_and_evidence() {
 /// operator's first prompt truncated to 48 chars and only looks like a name.
 #[tokio::test]
 async fn the_session_root_template_is_a_template_name_never_the_session_title() {
-    use crate::agent_tree_protocol::WriterMode;
+    use crate::hosted::agent_tree_protocol::WriterMode;
 
     let root = tempfile::tempdir().unwrap();
-    let paths = crate::runtime::test_kit::MemoryRows::new();
+    let paths = crate::hosted::runtime::test_kit::MemoryRows::new();
     let mut session = SessionRecord::new(root.path().to_path_buf());
     session.title = Some("add a regression test for the compose row".to_owned());
 
@@ -177,7 +177,7 @@ async fn the_session_root_template_is_a_template_name_never_the_session_title() 
         name: "scout".to_owned(),
         account: "codex".to_owned(),
         model: "gpt-5.6-luna".to_owned(),
-        tools: crate::tool_plan::TemplateToolSelection::default(),
+        tools: crate::hosted::tool_plan::TemplateToolSelection::default(),
         tool_sections: std::collections::BTreeMap::new(),
     });
 
@@ -197,7 +197,7 @@ async fn the_session_root_template_is_a_template_name_never_the_session_title() 
 
     // A running epoch is authority over the file for what is bound now.
     let tree_id = durable_tree_id(&paths, &session);
-    let mut tree = crate::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+    let mut tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
         &tree_id,
         "root",
         "owner",
@@ -209,12 +209,12 @@ async fn the_session_root_template_is_a_template_name_never_the_session_title() 
     let mut snapshot = tree.current_epoch().clone();
     snapshot.root_template = Some("frozen-root".to_owned());
     tree.install_snapshot(snapshot);
-    crate::topology_runtime::insert_root(tree_id.clone(), tree, None)
+    crate::hosted::topology_runtime::insert_root(tree_id.clone(), tree, None)
         .await
         .unwrap();
     assert_eq!(
         session_root_template(&paths, &session, fact.as_ref()).as_deref(),
         Some("frozen-root")
     );
-    crate::topology_runtime::force_release(&tree_id).await;
+    crate::hosted::topology_runtime::force_release(&tree_id).await;
 }

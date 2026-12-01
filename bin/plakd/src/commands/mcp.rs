@@ -6,16 +6,16 @@
 
 use std::io;
 
+use crate::hosted::error::{CliFailure, CliResult, ProcessOutcome};
 use plakous::mcp::McpOAuthStatus;
-use plakous_hosted::error::{CliFailure, CliResult, ProcessOutcome};
 
 use crate::commands::mcp_text::shown;
 use crate::home::paths::{PlakPaths, SecretShelf};
 use crate::home::secrets;
+use crate::hosted::frozen_tools::McpPlacement;
 use crate::product_config::mcp_edit::{self, TemplateMcpEdit, TemplateReach};
 use crate::product_config::{ConfigWriteScope, McpServerConfig, McpTransport, ProductConfig};
 use crate::surface_protocol::mcp_lines::set_command;
-use plakous_hosted::frozen_tools::McpPlacement;
 
 /// One parsed `plakd mcp` invocation.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -298,7 +298,7 @@ fn server_configuration(
 fn login_line(paths: &PlakPaths, config: &ProductConfig, id: &str) -> Option<String> {
     let rendered = config.tool_sections.render_server(id)?;
     let secrets = secrets::ProductNamedSecrets::shared(paths);
-    let status = plakous_hosted::mcp_binding::mcp_login_status(id, &rendered, secrets.as_ref());
+    let status = crate::hosted::mcp_binding::mcp_login_status(id, &rendered, secrets.as_ref());
     let login = format!("run `plakd mcp login {id}`");
     let text = match status {
         Ok(None) => return None,
@@ -406,7 +406,7 @@ fn show(paths: &PlakPaths, id: &str) -> CliResult<String> {
 
 fn test(paths: &PlakPaths, id: &str) -> CliResult<String> {
     let (rendered, workspace) = probe_inputs(paths, id)?;
-    let probe = plakous_hosted::mcp_binding::probe_mcp_server(
+    let probe = crate::hosted::mcp_binding::probe_mcp_server(
         id,
         &rendered,
         &workspace,
@@ -462,7 +462,7 @@ fn test(paths: &PlakPaths, id: &str) -> CliResult<String> {
 /// `plakd mcp prompts <id>`: the server's prompts and their arguments.
 fn prompts(paths: &PlakPaths, id: &str) -> CliResult<String> {
     let (rendered, workspace) = probe_inputs(paths, id)?;
-    let prompts = plakous_hosted::mcp_binding::list_mcp_prompts(
+    let prompts = crate::hosted::mcp_binding::list_mcp_prompts(
         id,
         &rendered,
         &workspace,
@@ -517,7 +517,7 @@ fn expand_prompt(
     arguments: &std::collections::BTreeMap<String, String>,
 ) -> CliResult<String> {
     let (rendered, workspace) = probe_inputs(paths, id)?;
-    let expansion = plakous_hosted::mcp_binding::get_mcp_prompt(
+    let expansion = crate::hosted::mcp_binding::get_mcp_prompt(
         id,
         &rendered,
         &workspace,
@@ -566,11 +566,11 @@ fn probe_inputs(paths: &PlakPaths, id: &str) -> CliResult<(String, std::path::Pa
 /// out, and the CLI commands that change any of it.
 pub(crate) fn session_overview(
     paths: &PlakPaths,
-    session: Option<&plakous_hosted::runtime::SurfaceSession>,
+    session: Option<&crate::hosted::runtime::SurfaceSession>,
 ) -> crate::surface_protocol::McpOverview {
     use crate::surface_protocol::McpOverview;
     use plakd_wire_types::{McpServerView, McpSessionBinding};
-    let empty = plakous_hosted::runtime::SurfaceMcp::default();
+    let empty = crate::hosted::runtime::SurfaceMcp::default();
     let mcp = session
         .and_then(|session| session.mcp.as_ref())
         .unwrap_or(&empty);

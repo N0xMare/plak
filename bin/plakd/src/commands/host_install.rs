@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 #[cfg(not(target_os = "macos"))]
 use std::time::{Duration, Instant};
 
-use plakous_hosted::error::{CliFailure, CliResult, ProcessOutcome};
+use crate::hosted::error::{CliFailure, CliResult, ProcessOutcome};
 
 use crate::command::HostInstall;
 use crate::gateway::{GatewayAddress, GatewayUnit, SYSTEMD_UNIT, ServerConfig, default_socket};

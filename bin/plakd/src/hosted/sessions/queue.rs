@@ -206,7 +206,7 @@ pub(crate) enum Refusal {
     TooManyImages,
     ImageTooLarge,
     NotAnImage,
-    MessageTooLarge(crate::attachments::MessageBudgetExceeded),
+    MessageTooLarge(crate::hosted::attachments::MessageBudgetExceeded),
     ImagesFull,
 }
 
@@ -227,7 +227,8 @@ pub(crate) fn enqueue(
         return Err(Refusal::Full);
     }
     validate_images(&draft.images)?;
-    crate::attachments::check_message_budget(t, &draft.images).map_err(Refusal::MessageTooLarge)?;
+    crate::hosted::attachments::check_message_budget(t, &draft.images)
+        .map_err(Refusal::MessageTooLarge)?;
     let queued: usize = pending.iter().map(|item| image_bytes(&item.images)).sum();
     if queued.saturating_add(image_bytes(&draft.images)) > MAX_PENDING_QUEUE_IMAGE_BYTES {
         return Err(Refusal::ImagesFull);

@@ -540,7 +540,7 @@ fn own_branch(copy: &Path) -> String {
     let Some(id) = copy.file_name().and_then(|name| name.to_str()) else {
         return String::new();
     };
-    let Some(minted) = crate::occupancy_vcs::branch_of_copy_dir(id) else {
+    let Some(minted) = crate::workspace::occupancy_vcs::branch_of_copy_dir(id) else {
         return String::new();
     };
     if branch_ref_exists(copy, &minted) {

@@ -1,8 +1,8 @@
 //! Host handle consumption and retry after a definite persistence refusal.
 
 use super::*;
-use crate::runtime::test_kit::TestExtension;
-use crate::surface_protocol::HostEvent;
+use crate::hosted::runtime::test_kit::TestExtension;
+use crate::hosted::surface_protocol::HostEvent;
 use plakous::sessions::{
     AgentSessions, CreateSessionOutcome, CreateSessionRequest, SessionBackend, SessionOperationId,
 };
@@ -71,7 +71,7 @@ async fn approval_flow(choice: ApprovalChoice, refuse_once: bool) {
     projection
         .approvals
         .insert(handle.into(), PendingApproval { decision });
-    let (sent, received) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (sent, received) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let sent = Sender::over(sent);
 
     if refuse_once {
@@ -90,7 +90,7 @@ async fn approval_flow(choice: ApprovalChoice, refuse_once: bool) {
                 [i64::MAX / 4],
             )
             .unwrap();
-        let before = crate::agent::read_tree_feed(&sessions, session_id, 0)
+        let before = crate::hosted::agent::read_tree_feed(&sessions, session_id, 0)
             .await
             .unwrap()
             .records
@@ -108,7 +108,7 @@ async fn approval_flow(choice: ApprovalChoice, refuse_once: bool) {
             "definite refusal stranded its offered handle: {refusals:?}"
         );
         assert_eq!(
-            crate::agent::read_tree_feed(&sessions, session_id, 0)
+            crate::hosted::agent::read_tree_feed(&sessions, session_id, 0)
                 .await
                 .unwrap()
                 .records
@@ -146,7 +146,7 @@ async fn approval_flow(choice: ApprovalChoice, refuse_once: bool) {
     })
     .await
     .unwrap();
-    let before = crate::agent::read_tree_feed(&sessions, session_id, 0)
+    let before = crate::hosted::agent::read_tree_feed(&sessions, session_id, 0)
         .await
         .unwrap()
         .records
@@ -158,7 +158,7 @@ async fn approval_flow(choice: ApprovalChoice, refuse_once: bool) {
         HostEvent::Row(TranscriptRow::Notice(notice)) if notice.text == APPROVAL_REFUSED_NOTE
     )));
     assert_eq!(
-        crate::agent::read_tree_feed(&sessions, session_id, 0)
+        crate::hosted::agent::read_tree_feed(&sessions, session_id, 0)
             .await
             .unwrap()
             .records

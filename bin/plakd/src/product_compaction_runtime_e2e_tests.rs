@@ -313,7 +313,7 @@ fn verify_compacted_tail(
         })
         .ok_or("scheduled compaction missing")?;
     let views = store.load_views(id)?.ok_or("compaction views missing")?;
-    let Some(plakous_hosted::sessions::projector::WorkflowSettlement::Compacted { .. }) =
+    let Some(crate::hosted::sessions::projector::WorkflowSettlement::Compacted { .. }) =
         views.state.workflows[&request.operation_id].settled
     else {
         panic!("scheduled compaction did not settle");
@@ -354,7 +354,7 @@ fn verify_compacted_tail(
     );
     assert_eq!(
         final_record.pending_queue,
-        [] as [plakous_hosted::sessions::QueueItem; 0]
+        [] as [crate::hosted::sessions::QueueItem; 0]
     );
     assert_eq!(
         read_evidence(evidence)?

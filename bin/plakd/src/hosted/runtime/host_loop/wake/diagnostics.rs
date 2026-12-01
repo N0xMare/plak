@@ -29,7 +29,7 @@ impl Diagnostics {
         if self.session != session {
             *self = Self {
                 session: session.to_owned(),
-                resync_start: crate::host_service::wake_stats::snapshot(),
+                resync_start: crate::hosted::host_service::wake_stats::snapshot(),
                 ..Self::default()
             };
         }
@@ -40,7 +40,7 @@ impl Diagnostics {
         self.checked = Some(now);
         self.warned = false;
         self.actions.clear();
-        self.resync_start = crate::host_service::wake_stats::snapshot();
+        self.resync_start = crate::hosted::host_service::wake_stats::snapshot();
     }
 
     fn admitted(&mut self, session: &str) {
@@ -68,7 +68,7 @@ impl Diagnostics {
 }
 
 impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
-    pub(in crate::runtime::host_loop) fn wake_automatic_precedence(&mut self) {
+    pub(in crate::hosted::runtime::host_loop) fn wake_automatic_precedence(&mut self) {
         let now = Instant::now();
         self.role
             .child_wake
@@ -82,18 +82,18 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
         self.wake_decision("deferred", reason, now);
     }
 
-    pub(in crate::runtime::host_loop) fn wake_turn_admitted(&mut self) {
+    pub(in crate::hosted::runtime::host_loop) fn wake_turn_admitted(&mut self) {
         self.role
             .child_wake
             .diagnostics
             .admitted(&self.role.config.session.id);
     }
 
-    pub(in crate::runtime::host_loop) fn wake_received(
+    pub(in crate::hosted::runtime::host_loop) fn wake_received(
         &mut self,
-        action: &crate::surface_protocol::UserAction<P>,
+        action: &crate::hosted::surface_protocol::UserAction<P>,
     ) {
-        use crate::{intent_dispatch::IntentClass, surface_protocol::UserAction};
+        use crate::hosted::{intent_dispatch::IntentClass, surface_protocol::UserAction};
         let name = match action {
             UserAction::ResyncTranscript {
                 scope: plakous_host_protocol::views::transcript::TranscriptScope::Root,
@@ -113,7 +113,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
         *count = count.saturating_add(1);
     }
 
-    pub(in crate::runtime::host_loop) fn wake_watchdog(&mut self, now: Instant) {
+    pub(in crate::hosted::runtime::host_loop) fn wake_watchdog(&mut self, now: Instant) {
         let mail = self.role.pending_track.unread_count();
         let exits = self.opened.agent().map_or(0, |agent| {
             agent
@@ -128,14 +128,14 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
         track.mail = mail;
         track.exits = exits;
         if track.starved(now, enabled) {
-            let resync = crate::host_service::wake_stats::snapshot();
+            let resync = crate::hosted::host_service::wake_stats::snapshot();
             tracing::warn!(target: "plak.wake", session = %track.session, unread = mail, exits,
                 actions = ?track.actions, host_resync_root = resync[0].saturating_sub(track.resync_start[0]),
                 host_resync_agent = resync[1].saturating_sub(track.resync_start[1]), "idle wake starved");
         }
     }
 
-    pub(in crate::runtime::host_loop) fn wake_decision(
+    pub(in crate::hosted::runtime::host_loop) fn wake_decision(
         &mut self,
         decision: &'static str,
         reason: &'static str,
@@ -167,7 +167,7 @@ mod tests {
             let now = Instant::now();
             host.block(async |host| host.child_wake_prompt(now).await)
                 .unwrap();
-            let crate::runtime::host_loop::HostStep::Prompt {
+            let crate::hosted::runtime::host_loop::HostStep::Prompt {
                 text,
                 queued_delivery,
                 user_echoed,
@@ -233,14 +233,16 @@ mod tests {
                     now.checked_sub(Duration::from_secs(5));
                 host.role.last_tree_observed_at = now.checked_sub(Duration::from_secs(1)).unwrap();
                 actions
-                    .send(crate::surface_protocol::UserAction::ResyncTranscript {
-                        scope: plakous_host_protocol::views::transcript::TranscriptScope::Root,
-                    })
+                    .send(
+                        crate::hosted::surface_protocol::UserAction::ResyncTranscript {
+                            scope: plakous_host_protocol::views::transcript::TranscriptScope::Root,
+                        },
+                    )
                     .unwrap();
                 assert!(matches!(
                     host.block(async |host| host.next_prompt(None).await)
                         .unwrap(),
-                    crate::runtime::host_loop::HostStep::Continue
+                    crate::hosted::runtime::host_loop::HostStep::Continue
                 ));
                 assert_eq!(
                     host.role.child_wake.diagnostics.last,

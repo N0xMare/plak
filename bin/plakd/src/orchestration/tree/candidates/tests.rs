@@ -1,8 +1,8 @@
 use super::SEAL_OUTCOME_KIND;
 use super::merge_conflict_message;
-use crate::tree::test_support::*;
-use crate::tree::vcs_fixtures::*;
-use plakous_workspace::occupancy_vcs::ConflictPath;
+use crate::orchestration::tree::test_support::*;
+use crate::orchestration::tree::vcs_fixtures::*;
+use crate::workspace::occupancy_vcs::ConflictPath;
 
 /// A long conflict list stops on a whole entry and names how many remain.
 #[test]
@@ -117,7 +117,7 @@ fn jj_off_base_followup_seals_and_replays_the_whole_tree_notice() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(plakous_workspace::git_redirect_fence::install_for_copy(&path, Some(&base)).is_ok());
+    assert!(crate::workspace::git_redirect_fence::install_for_copy(&path, Some(&base)).is_ok());
     std::fs::write(path.join("off-base.txt"), "whole tree").unwrap();
     tree.submit_result(
         &child.agent_id,
@@ -195,7 +195,7 @@ fn jj_off_base_followup_seals_and_replays_the_whole_tree_notice() {
         NodeStatus::Running
     );
     tree.settle_for_test();
-    assert!(plakous_workspace::git_redirect_fence::install_for_copy(&path, Some(&base)).is_ok());
+    assert!(crate::workspace::git_redirect_fence::install_for_copy(&path, Some(&base)).is_ok());
     assert_eq!(
         std::fs::read_to_string(path.join("off-base.txt")).unwrap(),
         "whole tree"
@@ -432,7 +432,7 @@ fn fake_vcs_adopt_failures_map_onto_wire_codes() {
             .is_ok()
     );
 }
-use crate::tree::*;
+use crate::orchestration::tree::*;
 
 #[test]
 fn candidate_cleanup_cannot_unpin_another_trees_adoptable_work() {
@@ -480,7 +480,7 @@ fn candidate_cleanup_cannot_unpin_another_trees_adoptable_work() {
         listed.agents[0]["merged_at"],
         adopted.target_after.split(':').next().unwrap()
     );
-    let reference = plakous_workspace::occupancy_vcs::candidate_ref(
+    let reference = crate::workspace::occupancy_vcs::candidate_ref(
         &digest_text(&second.tree_id),
         second_candidate.as_str(),
     );
@@ -1334,7 +1334,7 @@ fn adopt_accepts_a_current_expected_target() {
     tree.record_turn_completed(&child.agent_id).unwrap();
     tree.settle_for_test();
     let candidate_id = candidate_of(&tree, &child.agent_id);
-    let current = plakous_workspace::occupancy_vcs::snapshot(repo.path(), "probe").unwrap();
+    let current = crate::workspace::occupancy_vcs::snapshot(repo.path(), "probe").unwrap();
     let mut request = adopt_req(&candidate_id);
     // The tree id is the durable content identity; the commit wrapping it
     // also carries the snapshot's label, so quote the content.
@@ -1477,7 +1477,7 @@ fn candidate_ref_survives_removal_of_its_copy() {
     let commit = tree.candidates().get(&candidate_id).unwrap().commit.clone();
     tree.adopt_candidate("root", &adopt_req(&candidate_id), None)
         .unwrap();
-    let reference = plakous_workspace::occupancy_vcs::candidate_ref(
+    let reference = crate::workspace::occupancy_vcs::candidate_ref(
         &digest_text(&tree.tree_id),
         candidate_id.as_str(),
     );
@@ -2941,7 +2941,7 @@ fn a_seal_with_no_divergence_leaves_no_candidate_ref() {
     tree.record_turn_completed(&child.agent_id).unwrap();
     tree.settle_for_test();
     assert!(tree.candidates().is_empty());
-    let expected_ref = plakous_workspace::occupancy_vcs::candidate_ref(
+    let expected_ref = crate::workspace::occupancy_vcs::candidate_ref(
         &digest_text(&tree.tree_id),
         &format!("cand-{}", child.attempt_id),
     );
@@ -2966,7 +2966,7 @@ fn a_seal_with_no_divergence_leaves_no_candidate_ref() {
         .output()
         .unwrap();
     assert!(String::from_utf8_lossy(&refs.stdout).contains(
-        &plakous_workspace::occupancy_vcs::candidate_ref(
+        &crate::workspace::occupancy_vcs::candidate_ref(
             &digest_text(&tree.tree_id),
             candidate_id.as_str()
         )

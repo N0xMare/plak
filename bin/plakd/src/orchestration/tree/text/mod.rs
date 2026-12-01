@@ -12,7 +12,7 @@ pub mod errors;
 #[cfg(any(test, feature = "test-support"))]
 use plakous::tools::PromptPin;
 
-use crate::protocol::Delegation;
+use crate::orchestration::protocol::Delegation;
 
 /// Every model-visible string this module owns.
 #[cfg(any(test, feature = "test-support"))]
@@ -201,7 +201,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::{
+    use crate::orchestration::protocol::{
         DEFAULT_WAIT_TIMEOUT_MS, MAX_MESSAGE_BYTES, MAX_OUTPUT_JSON_BYTES, MAX_TREE_DEPTH,
         MAX_WAIT_TIMEOUT_MS,
     };

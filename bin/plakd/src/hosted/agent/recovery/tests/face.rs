@@ -12,10 +12,10 @@ use plakous_host_protocol::{
 };
 
 use super::Fixture;
-use crate::agent_tree::InterruptCause;
-use crate::agent_tree_protocol::{AttemptScopedRequest, AttemptStatus, NodeStatus};
-use crate::host_service::wire::Face;
-use crate::host_service::{HostService, TreeNodes};
+use crate::hosted::agent_tree::InterruptCause;
+use crate::hosted::agent_tree_protocol::{AttemptScopedRequest, AttemptStatus, NodeStatus};
+use crate::hosted::host_service::wire::Face;
+use crate::hosted::host_service::{HostService, TreeNodes};
 
 /// A child whose bound turn the lost owner left: owed its `recover_node`.
 async fn owed_child(name: &str) -> (Fixture, String) {
@@ -24,13 +24,13 @@ async fn owed_child(name: &str) -> (Fixture, String) {
     fixture
         .runtime
         .mutate_then_emit(false, |tree| {
-            tree.pin_bind_hints_for_test(crate::orchestration::BindHints::from_names(
+            tree.pin_bind_hints_for_test(crate::hosted::orchestration::BindHints::from_names(
                 &["claude"],
                 &[],
             ));
             tree.pin_template(
                 "review",
-                crate::orchestration::RosterBinding::leaf("claude", "test-model"),
+                crate::hosted::orchestration::RosterBinding::leaf("claude", "test-model"),
             );
             Ok(())
         })
@@ -122,8 +122,8 @@ async fn a_face_steer_to_an_owed_child_stays_durable_until_recover_node() {
         panic!("a child's steer is operator mail to it: {steer:?}");
     };
     let (channel, received) = observation_channel::<Core>();
-    let events = crate::runtime::Sender::over(channel);
-    crate::topology_navigator::spawn_operator_mail(
+    let events = crate::hosted::runtime::Sender::over(channel);
+    crate::hosted::topology_navigator::spawn_operator_mail(
         &fixture.runtime,
         &fixture.tree_id,
         &events,
@@ -159,7 +159,7 @@ async fn a_face_steer_to_an_owed_child_stays_durable_until_recover_node() {
         "its delivery waits on the child"
     );
 
-    crate::agent::recover_owed_children(&fixture.parent, &fixture.runtime).await;
+    crate::hosted::agent::recover_owed_children(&fixture.parent, &fixture.runtime).await;
     assert!(!owed(&fixture, &id));
     assert_eq!(
         answer(&received).await,
@@ -171,7 +171,7 @@ async fn a_face_steer_to_an_owed_child_stays_durable_until_recover_node() {
     );
     assert!(service.attached(child), "the face stays on the node");
 
-    crate::topology_runtime::force_release(&fixture.tree_id).await;
+    crate::hosted::topology_runtime::force_release(&fixture.tree_id).await;
 }
 
 /// The face's interrupt of an owed child takes effect at once, on the tree
@@ -208,7 +208,9 @@ async fn a_face_interrupt_of_an_owed_child_takes_effect() {
             let causes: Vec<_> = tree
                 .operations()
                 .values()
-                .filter_map(|operation| crate::agent_tree::interrupt_cause(operation).unwrap())
+                .filter_map(|operation| {
+                    crate::hosted::agent_tree::interrupt_cause(operation).unwrap()
+                })
                 .collect();
             assert!(
                 causes.contains(&Some(InterruptCause::Operator)),
@@ -245,5 +247,5 @@ async fn a_face_interrupt_of_an_owed_child_takes_effect() {
         service.intent(child, SessionIntent::Interrupt),
         Err(RequestRefusal::NodeClosed)
     );
-    crate::topology_runtime::force_release(&fixture.tree_id).await;
+    crate::hosted::topology_runtime::force_release(&fixture.tree_id).await;
 }

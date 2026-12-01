@@ -20,7 +20,7 @@ pub(crate) fn runner_serving(
     let admits: Arc<dyn Fn(&Path) -> bool + Send + Sync> =
         Arc::new(move |path: &Path| path.is_absolute() && path.starts_with(&admitted));
     let extension = super::runner_extension(
-        plakous_recursive_subagents::remote_vcs::vcs_runner_extension(admits.clone(), None),
+        crate::orchestration::remote_vcs::vcs_runner_extension(admits.clone(), None),
         admits,
         login_home.map(Path::to_path_buf),
     );

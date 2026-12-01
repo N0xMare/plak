@@ -1,9 +1,9 @@
-use crate::account::{AccountRef, Vertical};
-use crate::agent_tree_protocol::Tier;
-use crate::binding::CompositionSelection;
-use crate::tool_plan::{NodeToolSelection, ToolRoute};
-use crate::tools::{ProductToolExtensions, product_surface_with_fence};
-use crate::{CliFailure, CliResult};
+use crate::hosted::account::{AccountRef, Vertical};
+use crate::hosted::agent_tree_protocol::Tier;
+use crate::hosted::binding::CompositionSelection;
+use crate::hosted::tool_plan::{NodeToolSelection, ToolRoute};
+use crate::hosted::tools::{ProductToolExtensions, product_surface_with_fence};
+use crate::hosted::{CliFailure, CliResult};
 use plakous::model::{
     Digest, DigestDomain, EffectiveProviderConfigurationId, IntegrationClass, ModelId,
 };

@@ -5,8 +5,8 @@
 
 use std::collections::BTreeSet;
 
-use plakous_hosted::agent::RosterSource as _;
-use plakous_hosted::runtime::{
+use crate::hosted::agent::RosterSource as _;
+use crate::hosted::runtime::{
     SurfaceAccountChoice, SurfaceFacts, SurfaceHandler as _, SurfacePhase, SurfaceSession,
     UsageReads,
 };
@@ -65,7 +65,7 @@ fn choose_openai(
         .expect("ChooseAccount reads readiness");
     let readiness = read();
     facts.accounts = Some(&readiness);
-    let effect = surface.dispatch(intent, facts, &plakous_hosted::runtime::Sender::over(tx));
+    let effect = surface.dispatch(intent, facts, &crate::hosted::runtime::Sender::over(tx));
     let choice = effect.account.map(|effect| effect.choice);
     if choice.is_none() {
         eprintln!("refused: {:?}", refusals.try_iter().collect::<Vec<_>>());

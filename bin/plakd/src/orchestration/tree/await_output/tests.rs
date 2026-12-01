@@ -1,5 +1,5 @@
 use super::*;
-use crate::protocol::{AttemptStatus, MessagePriority, NodeStatus};
+use crate::orchestration::protocol::{AttemptStatus, MessagePriority, NodeStatus};
 
 fn row(agent_id: &str, output: Option<usize>) -> WaitAgentRow {
     WaitAgentRow {

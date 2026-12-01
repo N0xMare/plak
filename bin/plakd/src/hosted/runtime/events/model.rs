@@ -8,15 +8,15 @@ use super::reasoning::{
     discard_response_reasoning, discard_uncommitted_response, reasoning_location_key,
     seal_reasoning_block, settle_live_thinking, settle_model_response,
 };
-use crate::runtime::Sender;
-use crate::runtime::admission::commit_session_update;
-use crate::runtime::logging::log_event;
-use crate::runtime::tools::{harvest_assistant_text, stash_tool_subjects_from_response};
-use crate::runtime::turn::{flush_assistant_delta, send_assistant_delta};
-use crate::runtime::usage::record_operation_prepared_input;
-use crate::session_log::{SessionEvent, SessionLog};
-use crate::sessions::{NoticeScope, TranscriptRow};
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::runtime::Sender;
+use crate::hosted::runtime::admission::commit_session_update;
+use crate::hosted::runtime::logging::log_event;
+use crate::hosted::runtime::tools::{harvest_assistant_text, stash_tool_subjects_from_response};
+use crate::hosted::runtime::turn::{flush_assistant_delta, send_assistant_delta};
+use crate::hosted::runtime::usage::record_operation_prepared_input;
+use crate::hosted::session_log::{SessionEvent, SessionLog};
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
+use crate::hosted::surface_protocol::ContentEvent;
 use plakous::agent::AgentEventKind;
 use plakous::model::ModelEvent;
 
@@ -266,7 +266,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> EventApplier<'_, P> {
         if !self.events.send(ContentEvent::CredentialWait { account }) {
             // The face never sees a credential wait the mailbox refused; the
             // gate's build names it.
-            crate::test_diagnostics::credential_wait_refused(waiting);
+            crate::hosted::test_diagnostics::credential_wait_refused(waiting);
         }
     }
 

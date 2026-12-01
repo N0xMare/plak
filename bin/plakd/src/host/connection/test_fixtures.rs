@@ -1,12 +1,12 @@
 //! A deterministic paced baseline shared by the transport tests.
 
 use super::{Connection, Outbox, PresentationSnapshot};
+use crate::hosted::host_service::wire::{Face, HostPrincipal, SessionHost};
 use crate::surface_protocol::PlakExtension;
 use plakous_host_protocol::SessionObservation;
 use plakous_host_protocol::views::transcript::{
     Lane, RowKey, TranscriptItem, TranscriptPatch, TranscriptRow, TranscriptScope,
 };
-use plakous_hosted::host_service::wire::{Face, HostPrincipal, SessionHost};
 
 pub(crate) fn history() -> Vec<SessionObservation<PlakExtension>> {
     let row = |key, bytes| TranscriptItem {

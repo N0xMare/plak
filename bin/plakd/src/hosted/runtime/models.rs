@@ -3,7 +3,7 @@
 use plakous::agent::ReasoningEffort;
 use plakous::subscriptions::NativeProvider;
 
-use crate::{CliFailure, CliResult};
+use crate::hosted::{CliFailure, CliResult};
 
 #[must_use]
 pub(super) const fn native_compact_facet(provider: NativeProvider) -> bool {
@@ -11,14 +11,14 @@ pub(super) const fn native_compact_facet(provider: NativeProvider) -> bool {
 }
 
 // The account -> OAuth provider decision lives with the rest of the binding
-// vocabulary (`crate::binding`), next to `TargetSelection::route`. It is
+// vocabulary (`crate::hosted::binding`), next to `TargetSelection::route`. It is
 // re-exported here so every existing `runtime::oauth_provider_for_account`
 // reader keeps its spelling.
-pub use crate::binding::oauth_provider_for_account;
+pub use crate::hosted::binding::oauth_provider_for_account;
 
 /// Parse an effort string from product config or a persisted session record.
 ///
-/// The spellings are the shared ladder (`crate::effort`), including explicit
+/// The spellings are the shared ladder (`crate::hosted::effort`), including explicit
 /// `none`. Returns `(effort, explicit)`. When unset or unknown, effort is
 /// Medium for wire fallback only — callers must treat `explicit == false` as
 /// “operator has not chosen”. Unknown text is not `none`.
@@ -27,7 +27,7 @@ pub fn effort_from_config(value: Option<&str>) -> (ReasoningEffort, bool) {
     let Some(value) = value else {
         return (ReasoningEffort::Medium, false);
     };
-    match crate::effort::parse(value) {
+    match crate::hosted::effort::parse(value) {
         Some("none") => (ReasoningEffort::None, true),
         Some("low") => (ReasoningEffort::Low, true),
         Some("medium") => (ReasoningEffort::Medium, true),
@@ -116,7 +116,7 @@ mod tests {
             effort_from_config(Some("  high ")),
             (ReasoningEffort::High, true)
         );
-        for level in crate::effort::LEVELS {
+        for level in crate::hosted::effort::LEVELS {
             let (effort, explicit) = effort_from_config(Some(level));
             assert!(explicit, "{level}");
             assert_eq!(super::super::effort_label(effort), level);

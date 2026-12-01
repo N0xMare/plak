@@ -85,7 +85,7 @@ impl OfflineSelection {
                 state_roots,
                 &self.evidence,
                 product_config::SessionPolicy::load(paths)?.resume_after_loss
-                    == plakous_hosted::runtime::ResumeAfterLoss::Continue,
+                    == crate::hosted::runtime::ResumeAfterLoss::Continue,
             )?;
             Some(prepared)
         } else {
@@ -134,7 +134,7 @@ impl OfflineSelection {
         let request_slots = session
             .account
             .as_deref()
-            .map(plakous_hosted::request_slots::for_account);
+            .map(crate::hosted::request_slots::for_account);
         let runtime_controller = controller;
         let runtime_tree = prepared;
         let frozen = match (runtime_tree.is_some(), session.plakous_locator) {
@@ -145,7 +145,7 @@ impl OfflineSelection {
         };
         let telemetry = state_roots.telemetry_emitter();
         let transport_roots = state_roots.clone();
-        let runtime: Arc<plakous_hosted::runtime::test_kit::ScriptedProfileRuntime> = Arc::new(
+        let runtime: Arc<crate::hosted::runtime::test_kit::ScriptedProfileRuntime> = Arc::new(
             move |role: product_host::RuntimeRole, profile_effort| {
                 let mut profile_plan = (*plan).clone();
                 profile_plan.profile_effort = profile_effort;
@@ -250,13 +250,11 @@ impl OfflineSelection {
                         runtime,
                     )
                 }),
-            profile_route: Some(
-                plakous_hosted::runtime::test_kit::ScriptedProfileRoute::new(
-                    "codex".to_owned(),
-                    SELECTOR.to_owned(),
-                    runtime,
-                ),
-            ),
+            profile_route: Some(crate::hosted::runtime::test_kit::ScriptedProfileRoute::new(
+                "codex".to_owned(),
+                SELECTOR.to_owned(),
+                runtime,
+            )),
             rebind_builds: std::sync::Mutex::new(Vec::new()),
         });
         let policy = product_config::SessionPolicy::load(paths)?;
@@ -267,7 +265,7 @@ impl OfflineSelection {
             store: state_roots.session_records(),
             state_roots: state_roots.clone(),
             session,
-            target: plakous_hosted::runtime::test_kit::registered_authority(NativeProvider::Codex),
+            target: crate::hosted::runtime::test_kit::registered_authority(NativeProvider::Codex),
             model_id: SELECTOR.to_owned(),
             effort: Some(effort),
             effort_explicit,

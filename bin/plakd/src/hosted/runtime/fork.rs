@@ -1,12 +1,12 @@
 //! `/fork` workflow.
 
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::surface_protocol::ContentEvent;
 use plakous::sessions::{AgentSessionsErrorKind, ForkSessionOutcome, SessionOperationId};
 
-use crate::agent::AttachedCodingSession;
-use crate::interrupt::{InterruptWatch, watched};
-use crate::sessions::{self};
-use crate::{CliFailure, CliResult};
+use crate::hosted::agent::AttachedCodingSession;
+use crate::hosted::interrupt::{InterruptWatch, watched};
+use crate::hosted::sessions::{self};
+use crate::hosted::{CliFailure, CliResult};
 
 use super::TreeRows as _;
 use super::admission::emit_queue_snapshot;
@@ -19,7 +19,7 @@ use super::rebind::{
 use super::startup::{api_parent_from_config, open_session_for_host};
 use super::{HostBoundary, HostWorkflow};
 use super::{HostConfig, RuntimeRole, Sender};
-use crate::sessions::{NoticeScope, TranscriptRow};
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
 
 pub(super) async fn handle_fork<P: plakous_host_protocol::ProtocolExtension>(
     watch: InterruptWatch<'_, P>,
@@ -180,9 +180,12 @@ pub(super) async fn handle_fork<P: plakous_host_protocol::ProtocolExtension>(
             }
             let raw = format!("canonical fork failed: {error}");
             return Err(CliFailure::new(
-                crate::storage_pressure::sessions_storage_pressure(&error, &raw).unwrap_or(raw),
+                crate::hosted::storage_pressure::sessions_storage_pressure(&error, &raw)
+                    .unwrap_or(raw),
             )
-            .with_optional_remedy(crate::storage_pressure::sessions_remedy(&error).as_ref()));
+            .with_optional_remedy(
+                crate::hosted::storage_pressure::sessions_remedy(&error).as_ref(),
+            ));
         }
         // Possibly dispatched: the workflow stays unresolved for exact
         // reconciliation and is never replayed.
@@ -343,8 +346,8 @@ fn refuse_live_tree<P: plakous_host_protocol::ProtocolExtension>(
         &durable_tree_id(&rows, &config.session),
     ) {
         Some(
-            crate::agent_tree::EpochRebindRefusal::LiveDescendants
-            | crate::agent_tree::EpochRebindRefusal::PendingSpawns,
+            crate::hosted::agent_tree::EpochRebindRefusal::LiveDescendants
+            | crate::hosted::agent_tree::EpochRebindRefusal::PendingSpawns,
         ) => Err(CliFailure::new(
             "cannot fork while this session's sub-agents run: the fork opens a tree of its own and they stay here; wait for them or stop them first",
         )),
@@ -363,13 +366,13 @@ pub(super) async fn seed_fork_tree<P: plakous_host_protocol::ProtocolExtension>(
     target_id: &str,
     source_locator: plakous::sessions::SessionLocator,
 ) -> CliResult<Option<u64>> {
-    use crate::agent_tree::{NodeLineId, ProductAgentTree, TopologyError};
-    if config.session.composition == crate::binding::CompositionSelection::PySdk {
+    use crate::hosted::agent_tree::{NodeLineId, ProductAgentTree, TopologyError};
+    if config.session.composition == crate::hosted::binding::CompositionSelection::PySdk {
         return Ok(None);
     }
     let rows = config.topology_rows();
     let source_tree = durable_tree_id(&rows, &config.session);
-    let attached = crate::topology_runtime::lookup(&source_tree);
+    let attached = crate::hosted::topology_runtime::lookup(&source_tree);
     let stored = match &attached {
         Some(_) => None,
         None => match rows.tree(&source_tree).map_err(CliFailure::new)? {
@@ -434,7 +437,7 @@ pub(super) fn discard_seeded_tree<P: plakous_host_protocol::ProtocolExtension>(
 ///
 /// The views or intents could not be read.
 pub(super) fn withdrawable_fork_targets(
-    store: &dyn crate::session_store::SessionRecordStore,
+    store: &dyn crate::hosted::session_store::SessionRecordStore,
     session_id: &str,
 ) -> Result<Vec<String>, String> {
     let Some(views) = store.load_views(session_id)? else {
@@ -461,7 +464,7 @@ pub(super) fn withdrawable_fork_targets(
 /// [`discard_seeded_tree`].
 pub(super) fn discard_withdrawn_fork_tree(
     rows: &dyn super::TreeRows,
-    store: &dyn crate::session_store::SessionRecordStore,
+    store: &dyn crate::hosted::session_store::SessionRecordStore,
     target_id: &str,
 ) {
     if !matches!(store.load(target_id), Err(error) if error == "session not found") {
@@ -489,7 +492,7 @@ pub(super) async fn production_fork_runtime<P: plakous_host_protocol::ProtocolEx
     if !config.session.target_selection.is_api() {
         let mut spec = super::startup::native_spec(config)?;
         spec.topology_tree_id = Some(tree_id.to_owned());
-        return crate::agent::coding_fork_runtime_binding(spec, stderr_buf).await;
+        return crate::hosted::agent::coding_fork_runtime_binding(spec, stderr_buf).await;
     }
     let mut parent = api_parent_from_config(config, &config.session)?;
     parent.topology_tree_id = Some(tree_id.to_owned());
@@ -497,11 +500,11 @@ pub(super) async fn production_fork_runtime<P: plakous_host_protocol::ProtocolEx
         parent.created_output_bound =
             Some(frozen.configuration().effective().behavior().output_bound);
     }
-    crate::agent::build::api_session_runtime_binding_with_owner(
+    crate::hosted::agent::build::api_session_runtime_binding_with_owner(
         &parent,
         false,
-        crate::agent::SessionToolFence::Full,
-        crate::topology_runtime::TopologyHubAttach::Inspect,
+        crate::hosted::agent::SessionToolFence::Full,
+        crate::hosted::topology_runtime::TopologyHubAttach::Inspect,
         None,
         &mut None,
     )

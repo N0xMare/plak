@@ -14,10 +14,10 @@ use std::time::{Duration, Instant};
 use plakous::sessions::{AgentSessions, SessionLocator};
 use tokio::sync::{Notify, oneshot, watch};
 
-use crate::agent::ProductStateRoots;
-use crate::session_store::SessionRecordStore;
-use crate::sessions::projector::{RowKey, SessionViews};
-use crate::sessions::{ToolItem, TranscriptRow};
+use crate::hosted::agent::ProductStateRoots;
+use crate::hosted::session_store::SessionRecordStore;
+use crate::hosted::sessions::projector::{RowKey, SessionViews};
+use crate::hosted::sessions::{ToolItem, TranscriptRow};
 
 use super::super::topology_state::HostRows;
 
@@ -47,7 +47,7 @@ impl LiveTarget {
         self.views(None).await.map(|_| ())
     }
 
-    pub(in crate::runtime) async fn views(
+    pub(in crate::hosted::runtime) async fn views(
         &self,
         cached: Option<SessionViews>,
     ) -> Result<super::ProjectedViews, String> {
@@ -82,7 +82,7 @@ impl LiveTarget {
     /// not a pass over the root's feed. Between turns it runs on tree changes
     /// and the housekeeping clock, not on every idle observation.
     pub(crate) async fn tree_housekeeping(&self) -> Result<(), String> {
-        if let Some(runtime) = crate::topology_runtime::lookup(&self.tree_id) {
+        if let Some(runtime) = crate::hosted::topology_runtime::lookup(&self.tree_id) {
             runtime
                 .driver()
                 .reclaim_dormant_checkouts()
@@ -107,21 +107,21 @@ impl LiveTarget {
 const IDLE_TREE_HOUSEKEEPING_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
-pub(in crate::runtime) struct IdleTreeHousekeeping(Option<HousekeepingObservation>);
+pub(in crate::hosted::runtime) struct IdleTreeHousekeeping(Option<HousekeepingObservation>);
 
 struct HousekeepingObservation {
-    runtime: Weak<crate::topology_runtime::ProductTopologyRuntime>,
+    runtime: Weak<crate::hosted::topology_runtime::ProductTopologyRuntime>,
     changes: watch::Receiver<()>,
     next_check: Instant,
 }
 
 impl IdleTreeHousekeeping {
-    pub(in crate::runtime) fn observe_changes(&self) -> Option<watch::Receiver<()>> {
+    pub(in crate::hosted::runtime) fn observe_changes(&self) -> Option<watch::Receiver<()>> {
         self.0.as_ref().map(|observed| observed.changes.clone())
     }
 
-    pub(in crate::runtime) fn due(&mut self, tree_id: &str, now: Instant) -> bool {
-        let Some(runtime) = crate::topology_runtime::lookup(tree_id) else {
+    pub(in crate::hosted::runtime) fn due(&mut self, tree_id: &str, now: Instant) -> bool {
+        let Some(runtime) = crate::hosted::topology_runtime::lookup(tree_id) else {
             self.0 = None;
             return false;
         };
@@ -144,7 +144,7 @@ impl IdleTreeHousekeeping {
         true
     }
 
-    pub(in crate::runtime) fn retry(&mut self) {
+    pub(in crate::hosted::runtime) fn retry(&mut self) {
         self.0 = None;
     }
 }
@@ -152,14 +152,14 @@ impl IdleTreeHousekeeping {
 /// A pass the task finished: the request generation it covered and its
 /// refusal, if any.
 #[derive(Clone, Default)]
-pub(in crate::runtime) struct Applied {
+pub(in crate::hosted::runtime) struct Applied {
     generation: u64,
     error: Option<String>,
     subscription_lost: bool,
 }
 
 impl Applied {
-    pub(in crate::runtime) fn failed(&self) -> bool {
+    pub(in crate::hosted::runtime) fn failed(&self) -> bool {
         self.error.is_some() || self.subscription_lost
     }
 }
@@ -211,18 +211,18 @@ pub(crate) struct LiveProjector {
     applied: watch::Receiver<Applied>,
     generation: u64,
     reported: u64,
-    tasks: crate::TaskSet,
-    task: crate::TaskHandle<Option<SessionViews>>,
+    tasks: crate::hosted::TaskSet,
+    task: crate::hosted::TaskHandle<Option<SessionViews>>,
 }
 
 impl LiveProjector {
-    pub(in crate::runtime) fn observe_applied(&self) -> watch::Receiver<Applied> {
+    pub(in crate::hosted::runtime) fn observe_applied(&self) -> watch::Receiver<Applied> {
         self.applied.clone()
     }
 
     /// Spawns the task as one of the session's `tasks`. Call it inside the
     /// host's executor.
-    pub(crate) fn spawn(tasks: &crate::TaskSet) -> Self {
+    pub(crate) fn spawn(tasks: &crate::hosted::TaskSet) -> Self {
         let (requests, receiver) = watch::channel(None);
         let (report, applied) = watch::channel(Applied::default());
         let wake = Arc::new(Notify::new());
@@ -249,7 +249,7 @@ impl LiveProjector {
         }
     }
 
-    pub(in crate::runtime) fn retry_needed(&self) -> bool {
+    pub(in crate::hosted::runtime) fn retry_needed(&self) -> bool {
         let applied = self.applied.borrow();
         applied.generation == self.generation && applied.failed()
     }
@@ -281,7 +281,7 @@ impl LiveProjector {
     }
 
     #[cfg(test)]
-    pub(in crate::runtime) async fn drain_ticks(&mut self) {
+    pub(in crate::hosted::runtime) async fn drain_ticks(&mut self) {
         while self.applied.borrow_and_update().generation < self.generation {
             self.applied.changed().await.unwrap();
         }
@@ -290,7 +290,7 @@ impl LiveProjector {
     /// Replaces a stopped task with a fresh one, which loads the views
     /// again and reconciles every retained settled row once. Call it inside
     /// the host's executor.
-    pub(in crate::runtime) fn restart(&mut self) {
+    pub(in crate::hosted::runtime) fn restart(&mut self) {
         let generation = self.generation;
         *self = Self::spawn(&self.tasks);
         self.generation = generation;
@@ -426,7 +426,7 @@ impl Drop for LiveProjector {
 }
 
 struct FeedForwarder {
-    task: crate::TaskHandle<()>,
+    task: crate::hosted::TaskHandle<()>,
     lost: Arc<AtomicBool>,
 }
 
@@ -610,7 +610,7 @@ fn armed_stops() -> &'static std::sync::Mutex<std::collections::BTreeMap<String,
 }
 
 #[cfg(test)]
-pub(in crate::runtime) fn arm_stops(product_id: &str, count: usize) {
+pub(in crate::hosted::runtime) fn arm_stops(product_id: &str, count: usize) {
     armed_stops()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

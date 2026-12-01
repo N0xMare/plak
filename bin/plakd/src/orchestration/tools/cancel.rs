@@ -12,7 +12,7 @@ pub struct LiveCancelFailure {
     /// Bounded joiner refusals; these never authorize another persisted fault.
     pub joiner_expired_ids: Vec<String>,
     /// Owner failures with the attempt identity captured before cancellation.
-    pub owner_failures: Vec<crate::hub::LiveRetirementFailure>,
+    pub owner_failures: Vec<crate::orchestration::hub::LiveRetirementFailure>,
     /// Agents whose live turn was cancelled before the failure. Their work
     /// stopped; nothing about them needs recovery.
     pub cancelled_ids: Vec<String>,
@@ -198,7 +198,7 @@ impl TopologyTool {
                         ids.iter()
                             .filter(|id| {
                                 tree.node(id).is_ok_and(|node| {
-                                    node.status == crate::protocol::NodeStatus::RecoveryRequired
+                                    node.status == crate::orchestration::protocol::NodeStatus::RecoveryRequired
                                 })
                             })
                             .cloned()

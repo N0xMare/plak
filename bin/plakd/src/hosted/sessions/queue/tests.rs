@@ -1,5 +1,5 @@
 use super::*;
-use crate::sessions::projector::{
+use crate::hosted::sessions::projector::{
     Delivery, ProductIntents, SessionViews, Submission, SubmissionKind,
 };
 

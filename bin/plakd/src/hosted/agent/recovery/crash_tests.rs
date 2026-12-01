@@ -4,7 +4,7 @@
     clippy::expect_used,
     reason = "process crash fixture"
 )]
-use crate::runtime::test_kit::BlockOn as _;
+use crate::hosted::runtime::test_kit::BlockOn as _;
 
 use std::io::{BufRead, Read, Write};
 use std::os::unix::process::ExitStatusExt as _;
@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use crate::orchestration::store::SqliteTreeStore;
 use plakous::agent::CommandId;
 use plakous::sessions::{CreateSessionOutcome, CreateSessionRequest};
 use plakous_offline_crash_harness::gate::GateHandle;
@@ -21,20 +22,19 @@ use plakous_offline_crash_harness::script::ScriptPlan;
 use plakous_offline_crash_harness::{
     BoundaryController, scripted_artifact_runtime_binding, scripted_pi_runtime_binding,
 };
-use plakous_recursive_subagents_store::SqliteTreeStore;
 use serde_json::json;
 
-use crate::agent::children::{ChildTurnIdentity, spawn_child_operation_id};
-use crate::agent::{
+use crate::hosted::agent::children::{ChildTurnIdentity, spawn_child_operation_id};
+use crate::hosted::agent::{
     ApiTopologyParent, AttachedCodingSession, NATIVE_RUN_MAX_MODEL_ROUNDS, ProductStateRoots,
     SpawnParent,
 };
-use crate::agent_tree::{ProductAgentTree, TreeStore as _};
-use crate::agent_tree_protocol::{
+use crate::hosted::agent_tree::{ProductAgentTree, TreeStore as _};
+use crate::hosted::agent_tree_protocol::{
     NodeStatus, SendAgentMessageRequest, SpawnAgentRequest, TopologyErrorCode, WriterMode,
 };
-use crate::binding::{CompositionSelection, ResolvedProtocol};
-use crate::driver::ledger::{BatchRule, CommandIntent, CommandKind, CommandLedger};
+use crate::hosted::binding::{CompositionSelection, ResolvedProtocol};
+use crate::hosted::driver::ledger::{BatchRule, CommandIntent, CommandKind, CommandLedger};
 
 const ROOT_ENV: &str = "PLAK_CHILD_REOPEN_FIXTURE_ROOT";
 const MODE_ENV: &str = "PLAK_CHILD_REOPEN_FIXTURE_MODE";
@@ -44,11 +44,11 @@ mod collection;
 
 type LiveFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-struct CancelOnly(crate::agent::children::ProductLiveCanceller);
+struct CancelOnly(crate::hosted::agent::children::ProductLiveCanceller);
 
-impl crate::agent_tree_tools::ChildController for CancelOnly {
-    fn services(&self) -> crate::agent_tree_tools::ChildServices {
-        crate::agent_tree_tools::ChildServices::CANCEL
+impl crate::hosted::agent_tree_tools::ChildController for CancelOnly {
+    fn services(&self) -> crate::hosted::agent_tree_tools::ChildServices {
+        crate::hosted::agent_tree_tools::ChildServices::CANCEL
     }
     fn cancel_agents(
         &self,
@@ -57,8 +57,8 @@ impl crate::agent_tree_tools::ChildController for CancelOnly {
     ) -> LiveFuture<
         '_,
         Result<
-            crate::agent_tree_tools::LiveCancelOutcome,
-            crate::agent_tree_tools::LiveCancelFailure,
+            crate::hosted::agent_tree_tools::LiveCancelOutcome,
+            crate::hosted::agent_tree_tools::LiveCancelFailure,
         >,
     > {
         self.0.cancel_agents(ids, signalled)
@@ -67,11 +67,11 @@ impl crate::agent_tree_tools::ChildController for CancelOnly {
 
 /// Holds a real runtime's release result before the hub can publish its feed.
 struct UnpublishedRelease {
-    inner: Box<dyn crate::topology_runtime::LiveChildHandle>,
+    inner: Box<dyn crate::hosted::topology_runtime::LiveChildHandle>,
     released: Arc<tokio::sync::Notify>,
 }
 
-impl crate::topology_runtime::LiveChildHandle for UnpublishedRelease {
+impl crate::hosted::topology_runtime::LiveChildHandle for UnpublishedRelease {
     fn agent(&self) -> Option<plakous::agent::Agent> {
         self.inner.agent()
     }
@@ -93,7 +93,7 @@ impl crate::topology_runtime::LiveChildHandle for UnpublishedRelease {
     }
     fn restart(
         &mut self,
-        driver: crate::agent_tree_tools::TreeDriver,
+        driver: crate::hosted::agent_tree_tools::TreeDriver,
         command: CommandId,
         prompt: String,
         delivery: Option<tokio::sync::OwnedRwLockWriteGuard<()>>,
@@ -102,15 +102,15 @@ impl crate::topology_runtime::LiveChildHandle for UnpublishedRelease {
     }
     fn release(
         self: Box<Self>,
-        driver: crate::agent_tree_tools::TreeDriver,
-    ) -> LiveFuture<'static, crate::topology_runtime::LiveRelease> {
+        driver: crate::hosted::agent_tree_tools::TreeDriver,
+    ) -> LiveFuture<'static, crate::hosted::topology_runtime::LiveRelease> {
         self.inner.release(driver)
     }
     fn cancel_and_release(
         self: Box<Self>,
-        driver: crate::agent_tree_tools::TreeDriver,
+        driver: crate::hosted::agent_tree_tools::TreeDriver,
         dispatched: Option<tokio::sync::oneshot::Sender<()>>,
-    ) -> LiveFuture<'static, crate::topology_runtime::LiveRelease> {
+    ) -> LiveFuture<'static, crate::hosted::topology_runtime::LiveRelease> {
         Box::pin(async move {
             let release = self.inner.cancel_and_release(driver, dispatched).await;
             assert!(release.failure.is_none());
@@ -151,7 +151,7 @@ fn child_binding(
 }
 
 struct Fixture {
-    runtime: Arc<crate::topology_runtime::ProductTopologyRuntime>,
+    runtime: Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>,
     parent: SpawnParent,
     root: PathBuf,
     tree_id: String,
@@ -209,7 +209,7 @@ impl Fixture {
         let roots = ProductStateRoots::with_doubles(root.join("plak"), root.join("state"));
         let reopen_attempts = Arc::new(AtomicUsize::new(0));
         let retry_started = Arc::new(tokio::sync::Notify::new());
-        let binding = crate::runtime::test_kit::SwitchableChildRuntime::new({
+        let binding = crate::hosted::runtime::test_kit::SwitchableChildRuntime::new({
             let root = root.to_owned();
             let plan = plan.clone();
             let reopen_attempts = reopen_attempts.clone();
@@ -236,15 +236,16 @@ impl Fixture {
             )
             .unwrap()
         };
-        let runtime = crate::topology_runtime::insert_root_with(&tree_id, tree, store, None)
-            .block()
-            .unwrap();
+        let runtime =
+            crate::hosted::topology_runtime::insert_root_with(&tree_id, tree, store, None)
+                .block()
+                .unwrap();
         let parent = SpawnParent::Api(ApiTopologyParent {
             root_profile: None,
             created_output_bound: None,
             prompt_host_facts: plakous_host_protocol::PromptHostFacts::default(),
             product_home: None,
-            tool_selection: crate::tool_plan::NodeToolSelection::default(),
+            tool_selection: crate::hosted::tool_plan::NodeToolSelection::default(),
             workspace_root: root.to_owned(),
             cwd: root.to_owned(),
             plan_state_authority: tree_id.clone(),
@@ -254,7 +255,7 @@ impl Fixture {
             state_roots: roots,
             model: "vendor/parent".into(),
             effort: None,
-            target: crate::binding::ApiTarget::OpenRouter {
+            target: crate::hosted::binding::ApiTarget::OpenRouter {
                 wire: ResolvedProtocol::Chat,
                 account: "openrouter".parse().unwrap(),
             },
@@ -286,7 +287,8 @@ impl Fixture {
             .mutate_then_emit(false, {
                 let mode = mode.to_owned();
                 move |tree| {
-                    let name = crate::agent_tree_protocol::TemplateName::parse("review").unwrap();
+                    let name =
+                        crate::hosted::agent_tree_protocol::TemplateName::parse("review").unwrap();
                     let mut binding = tree.current_epoch().binding(&name).unwrap().clone();
                     binding.max_turns = Some(if mode == "wake-decision" {
                         3
@@ -325,11 +327,11 @@ impl Fixture {
                 move |tree| {
                     tree.record_child_session(&id, &locator)
                         .map_err(|error| error.message)?;
-                    tree.record_command(crate::agent_tree::AgentCommand::intent(
+                    tree.record_command(crate::hosted::agent_tree::AgentCommand::intent(
                         "child-crash:start",
                         &id,
                         tree.attempt(&id).map(|attempt| attempt.attempt_id.clone()),
-                        crate::agent_tree::AgentCommandKind::Start,
+                        crate::hosted::agent_tree::AgentCommandKind::Start,
                         "assignment",
                         Vec::new(),
                     ))
@@ -370,7 +372,7 @@ impl Fixture {
                     tree.record_child_finalization(
                         &id,
                         &turn.to_string(),
-                        crate::agent_tree::ChildFinalizationDecision::Park,
+                        crate::hosted::agent_tree::ChildFinalizationDecision::Park,
                         true,
                         None,
                     )
@@ -414,9 +416,10 @@ impl Fixture {
         } else {
             gate.entered().await;
         }
-        let feed = crate::agent::read_tree_feed(&sessions, session.locator().session_id(), 0)
-            .await
-            .unwrap();
+        let feed =
+            crate::hosted::agent::read_tree_feed(&sessions, session.locator().session_id(), 0)
+                .await
+                .unwrap();
         self.runtime
             .mutate_then_emit_borrowed_for_test(false, |tree| {
                 feed.apply(tree, &id)
@@ -429,13 +432,13 @@ impl Fixture {
             if mode == "wake-prepared" {
                 let command = self
                     .runtime
-                    .read(|tree| crate::agent::park::wake_command(tree, &id).unwrap())
+                    .read(|tree| crate::hosted::agent::park::wake_command(tree, &id).unwrap())
                     .unwrap();
-                crate::agent::ledger::ChildLedger::new(self.runtime.driver(), &id)
+                crate::hosted::agent::ledger::ChildLedger::new(self.runtime.driver(), &id)
                     .prepare(CommandIntent {
                         command_id: &command,
                         kind: CommandKind::Wake,
-                        base_text: crate::child_prompts::PLAK_CHILD_WAKE_PROMPT,
+                        base_text: crate::hosted::child_prompts::PLAK_CHILD_WAKE_PROMPT,
                         batch: BatchRule::WakeAll,
                     })
                     .await
@@ -460,9 +463,9 @@ impl Fixture {
             topology_owner: None,
         };
         let released = Arc::new(tokio::sync::Notify::new());
-        let live: Box<dyn crate::topology_runtime::LiveChildHandle> =
-            Box::new(crate::agent::live::ChildActorHandle::new(
-                &crate::TaskSet::new(),
+        let live: Box<dyn crate::hosted::topology_runtime::LiveChildHandle> =
+            Box::new(crate::hosted::agent::live::ChildActorHandle::new(
+                &crate::hosted::TaskSet::new(),
                 attached,
                 turn,
                 control,
@@ -471,7 +474,7 @@ impl Fixture {
             Box::new(UnpublishedRelease {
                 inner: live,
                 released: released.clone(),
-            }) as Box<dyn crate::topology_runtime::LiveChildHandle>
+            }) as Box<dyn crate::hosted::topology_runtime::LiveChildHandle>
         } else {
             live
         };
@@ -482,15 +485,15 @@ impl Fixture {
             .unwrap();
         if mode.starts_with("retire-") {
             if mode == "retire-tool" {
-                let outcome = crate::agent_tree_tools::invoke_granted_topology_tool_on(
+                let outcome = crate::hosted::agent_tree_tools::invoke_granted_topology_tool_on(
                     self.runtime.driver().clone(),
                     "root".into(),
                     "close_agent",
                     &json!({"agent_id": id}),
                     "retirement-cut".into(),
-                    crate::agent_tree_tools::TopologyHostPorts {
+                    crate::hosted::agent_tree_tools::TopologyHostPorts {
                         controller: Some(Arc::new(CancelOnly(
-                            crate::agent::children::ProductLiveCanceller {
+                            crate::hosted::agent::children::ProductLiveCanceller {
                                 runtime: self.runtime.clone(),
                             },
                         ))),
@@ -510,7 +513,7 @@ impl Fixture {
                     .unwrap();
                 cut_ready(&id).await;
             }
-            let request = crate::agent_tree_protocol::AttemptScopedRequest {
+            let request = crate::hosted::agent_tree_protocol::AttemptScopedRequest {
                 agent_id: id.clone(),
                 expected_attempt_id: Some(identity.attempt.clone()),
             };
@@ -570,26 +573,26 @@ impl Fixture {
                 std::fs::write(self.root.join("child-id"), &id).unwrap();
             }
             assert!(matches!(
-                crate::agent::park::turn_end(
+                crate::hosted::agent::park::turn_end(
                     self.runtime.driver(),
                     &self.runtime.live,
                     &id,
                     &identity,
-                    &crate::agent::park::Arrivals::new()
+                    &crate::hosted::agent::park::Arrivals::new()
                 )
                 .await,
-                crate::agent::park::TurnEnd::Park
+                crate::hosted::agent::park::TurnEnd::Park
             ));
             assert!(matches!(
-                crate::agent::park::park_until_wake(
+                crate::hosted::agent::park::park_until_wake(
                     self.runtime.driver(),
                     &self.runtime.live,
                     &id,
                     &identity,
-                    &crate::agent::park::Arrivals::new()
+                    &crate::hosted::agent::park::Arrivals::new()
                 )
                 .await,
-                crate::agent::park::ParkEnd::Woken(..)
+                crate::hosted::agent::park::ParkEnd::Woken(..)
             ));
             if mode == "wake-decision" {
                 // The woken turn waits at its write's effect decision.
@@ -601,7 +604,7 @@ impl Fixture {
                             .lock()
                             .await
                             .get(&id)
-                            .and_then(crate::topology_runtime::LiveChildHandle::agent);
+                            .and_then(crate::hosted::topology_runtime::LiveChildHandle::agent);
                         if let Some(agent) = agent
                             && !agent
                                 .attach(plakous::agent::ViewRequest::metadata())
@@ -651,12 +654,12 @@ impl Fixture {
                         assert_eq!(tree.node(id).unwrap().status, NodeStatus::Interrupted);
                         assert_eq!(
                             attempt.status,
-                            crate::agent_tree_protocol::AttemptStatus::Running
+                            crate::hosted::agent_tree_protocol::AttemptStatus::Running
                         );
                         assert_eq!(attempt.failure, None);
                         // The mark precedes the fold of a turn the open
                         // abandoned, so the interrupt keeps its cause.
-                        let view = crate::agent_tree::view::project_tree_view(tree);
+                        let view = crate::hosted::agent_tree::view::project_tree_view(tree);
                         assert_eq!(
                             view.nodes
                                 .iter()
@@ -667,7 +670,7 @@ impl Fixture {
                         );
                         assert_eq!(
                             tree.pending_mail("root"),
-                            [] as [plakous_recursive_subagents::tree::MailRecord; 0]
+                            [] as [crate::orchestration::tree::MailRecord; 0]
                         );
                     }
                 }
@@ -703,10 +706,10 @@ impl Fixture {
                 assert_eq!(tree.attempts().len(), attempts);
             })
             .unwrap();
-        crate::topology_runtime::force_release(&self.tree_id).await;
+        crate::hosted::topology_runtime::force_release(&self.tree_id).await;
     }
 
-    fn commands(&self) -> Vec<crate::agent_tree::AgentCommand> {
+    fn commands(&self) -> Vec<crate::hosted::agent_tree::AgentCommand> {
         self.runtime
             .read(|tree| tree.commands().values().cloned().collect())
             .unwrap()
@@ -799,7 +802,7 @@ fn spawn_owner(root: &Path, mode: &str) -> std::process::Child {
     command
         .args([
             "--exact",
-            "agent::recovery::crash_tests::child_process",
+            "hosted::agent::recovery::crash_tests::child_process",
             "--ignored",
             "--nocapture",
         ])
@@ -885,7 +888,7 @@ fn child_wake_admitted_before_dispatch_is_abandoned_without_duplicate_admission(
             })
             .unwrap();
         let sessions = fixture.parent.state_roots().runtime_sessions().unwrap();
-        let feed = crate::agent::read_tree_feed(&sessions, locator.session_id(), 0)
+        let feed = crate::hosted::agent::read_tree_feed(&sessions, locator.session_id(), 0)
             .await
             .unwrap();
         assert_eq!(
@@ -978,7 +981,7 @@ fn an_owed_child_at_a_decision_barrier_is_closed_as_abandoned_and_marked_owner_l
                 assert!(!tree.recovery_owed(&id));
                 assert_eq!(tree.node(&id).unwrap().status, NodeStatus::Interrupted);
                 assert_eq!(tree.attempt(&id).unwrap().turn_id, None);
-                let view = crate::agent_tree::view::project_tree_view(tree);
+                let view = crate::hosted::agent_tree::view::project_tree_view(tree);
                 assert_eq!(
                     view.nodes
                         .iter()
@@ -998,7 +1001,7 @@ fn an_owed_child_at_a_decision_barrier_is_closed_as_abandoned_and_marked_owner_l
             })
             .unwrap();
         let sessions = fixture.parent.state_roots().runtime_sessions().unwrap();
-        let feed = crate::agent::read_tree_feed(&sessions, locator.session_id(), 0)
+        let feed = crate::hosted::agent::read_tree_feed(&sessions, locator.session_id(), 0)
             .await
             .unwrap();
         let outcomes = feed
@@ -1023,7 +1026,7 @@ fn an_owed_child_at_a_decision_barrier_is_closed_as_abandoned_and_marked_owner_l
             ),
             "the barrier's turn ends abandoned, never as a requested cancel: {outcomes:?}"
         );
-        crate::topology_runtime::force_release(&fixture.tree_id).await;
+        crate::hosted::topology_runtime::force_release(&fixture.tree_id).await;
     });
     assert_eq!(
         dispatched(),
@@ -1042,7 +1045,7 @@ async fn terminal_causes(
     session: plakous::model::SessionId,
 ) -> Vec<plakous::sessions::feed::FeedTurnOutcome> {
     let sessions = fixture.parent.state_roots().runtime_sessions().unwrap();
-    crate::agent::read_tree_feed(&sessions, session, 0)
+    crate::hosted::agent::read_tree_feed(&sessions, session, 0)
         .await
         .unwrap()
         .records
@@ -1104,7 +1107,7 @@ async fn open_batch_cut(
         opened => opened,
     };
     let Ok(OpenSessionOutcome::RestoredWorking { session, turn, .. }) = opened else {
-        crate::topology_runtime::force_release(&fixture.tree_id).await;
+        crate::hosted::topology_runtime::force_release(&fixture.tree_id).await;
         return None;
     };
     let attached = AttachedCodingSession {
@@ -1143,7 +1146,9 @@ fn an_owed_childs_restored_tool_batch_is_abandoned_with_its_owners_cause() {
     for candidate in (1..=last).rev() {
         let root = tempfile::tempdir().unwrap();
         if let Some((fixture, ..)) = executor.block_on(open_batch_cut(root.path(), candidate)) {
-            executor.block_on(crate::topology_runtime::force_release(&fixture.tree_id));
+            executor.block_on(crate::hosted::topology_runtime::force_release(
+                &fixture.tree_id,
+            ));
             cut = Some(candidate);
             break;
         }
@@ -1197,7 +1202,7 @@ fn an_owed_childs_restored_tool_batch_is_abandoned_with_its_owners_cause() {
                 ),
                 "the restored batch ends abandoned as {expected:?}, never as a requested cancel: {outcomes:?}"
             );
-            crate::topology_runtime::force_release(&fixture.tree_id).await;
+            crate::hosted::topology_runtime::force_release(&fixture.tree_id).await;
         });
     }
 }
@@ -1246,7 +1251,8 @@ fn a_lost_wake_at_a_decision_has_its_mail_acted_on_exactly_once() {
                     .filter(|command| {
                         command.recipient == id
                             && !command.message_ids.is_empty()
-                            && command.fact == Some(crate::agent_tree::CommandFact::Accepted)
+                            && command.fact
+                                == Some(crate::hosted::agent_tree::CommandFact::Accepted)
                     })
                     .count();
                 assert_eq!(carriers, 1, "the mail is carried by the wake alone");
@@ -1260,7 +1266,7 @@ fn a_lost_wake_at_a_decision_has_its_mail_acted_on_exactly_once() {
             })
             .unwrap();
         let sessions = fixture.parent.state_roots().runtime_sessions().unwrap();
-        let feed = crate::agent::read_tree_feed(&sessions, locator.session_id(), 0)
+        let feed = crate::hosted::agent::read_tree_feed(&sessions, locator.session_id(), 0)
             .await
             .unwrap();
         let outcomes = feed
@@ -1293,7 +1299,7 @@ fn a_lost_wake_at_a_decision_has_its_mail_acted_on_exactly_once() {
             )),
             "no turn of the child was closed as a requested cancel: {outcomes:?}"
         );
-        crate::topology_runtime::force_release(&fixture.tree_id).await;
+        crate::hosted::topology_runtime::force_release(&fixture.tree_id).await;
     });
     assert_eq!(dispatched(), before + 1, "one continuation, and no replay");
     assert!(
@@ -1320,8 +1326,8 @@ fn child_retirement_sigkill_cuts_recover_closed_once_without_redispatch() {
             recoverer.recover(id.clone(), None).await.unwrap();
             let before = fixture.runtime.read(|tree| {
                 assert_eq!(tree.node(&id).unwrap().status, NodeStatus::Closed);
-                assert_eq!(tree.attempt(&id).unwrap().status, crate::agent_tree_protocol::AttemptStatus::Closed);
-                assert_eq!(tree.pending_mail("root"), [] as [crate::agent_tree::MailRecord; 0]);
+                assert_eq!(tree.attempt(&id).unwrap().status, crate::hosted::agent_tree_protocol::AttemptStatus::Closed);
+                assert_eq!(tree.pending_mail("root"), [] as [crate::hosted::agent_tree::MailRecord; 0]);
                 let receipt = &tree.operations()["retirement-cut"];
                 assert_eq!(receipt.terminal_response.is_some(), mode == "retire-returned");
                 (tree.attempts().clone(), tree.messages().clone())
@@ -1330,7 +1336,7 @@ fn child_retirement_sigkill_cuts_recover_closed_once_without_redispatch() {
             assert_eq!(fixture.runtime.read(|tree| (tree.attempts().clone(), tree.messages().clone())).unwrap(), before);
             let evidence = plakous_offline_crash_harness::evidence::read_evidence(root.path().join("dispatch.jsonl")).unwrap();
             assert_eq!(evidence.iter().filter(|row| row.kind == plakous_offline_crash_harness::evidence::EvidenceKind::ProviderDispatched).count(), 1);
-            crate::topology_runtime::force_release(&fixture.tree_id).await;
+            crate::hosted::topology_runtime::force_release(&fixture.tree_id).await;
         });
     }
 }
@@ -1345,7 +1351,7 @@ fn operator_recover_waits_for_a_still_held_child_lease() {
     // operator's break-glass does: the owner keeps the child session's
     // lease, which is what recovery here must wait on, and any tree write it
     // still offered would be refused.
-    let broken = crate::agent_tree::TreeCustody::break_custody(
+    let broken = crate::hosted::agent_tree::TreeCustody::break_custody(
         &SqliteTreeStore::open(&root.path().join("tree.sqlite3")).unwrap(),
         "child-sigkill-mid",
     )
@@ -1404,19 +1410,19 @@ fn operator_recover_waits_for_a_still_held_child_lease() {
                 // and nothing is reported to the parent.
                 assert_eq!(
                     tree.pending_mail("root"),
-                    [] as [crate::agent_tree::MailRecord; 0]
+                    [] as [crate::hosted::agent_tree::MailRecord; 0]
                 );
                 assert_eq!(tree.node(&id).unwrap().status, NodeStatus::Interrupted);
                 let attempt = tree.attempt(&id).unwrap();
                 assert_eq!(
                     attempt.status,
-                    crate::agent_tree_protocol::AttemptStatus::Running
+                    crate::hosted::agent_tree_protocol::AttemptStatus::Running
                 );
                 assert_eq!(attempt.failure, None);
                 assert_eq!(tree.attempts().len(), attempts);
             })
             .unwrap();
-        crate::topology_runtime::force_release(&fixture.tree_id).await;
+        crate::hosted::topology_runtime::force_release(&fixture.tree_id).await;
     });
 }
 
@@ -1439,7 +1445,7 @@ fn child_sigkill_wake_and_mid_turn_recover_once_without_redispatch() {
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "agent::recovery::crash_tests::child_process",
+                "hosted::agent::recovery::crash_tests::child_process",
                 "--ignored",
                 "--nocapture",
             ])

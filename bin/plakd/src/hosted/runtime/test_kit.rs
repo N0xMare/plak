@@ -14,9 +14,9 @@ use std::sync::{Arc, Mutex};
 
 use plakous_host_protocol::views::ProviderSection;
 
-use crate::agent_tree::TreeStore as _;
-use crate::binding::CompositionSelection;
-use crate::session_store::SessionRecordStore as _;
+use crate::hosted::agent_tree::TreeStore as _;
+use crate::hosted::binding::CompositionSelection;
+use crate::hosted::session_store::SessionRecordStore as _;
 mod tree_runner;
 pub use tree_runner::scripted_tree_runner_port;
 
@@ -311,8 +311,8 @@ impl RootBindingDocument for Arc<UnreadableBindingDocument> {
 /// records a topology question reads, with no product home behind them.
 #[derive(Default)]
 pub struct MemoryRows {
-    trees: crate::agent_tree::MemoryTreeStore,
-    records: crate::session_store::MemoryStore,
+    trees: crate::hosted::agent_tree::MemoryTreeStore,
+    records: crate::hosted::session_store::MemoryStore,
 }
 
 impl MemoryRows {
@@ -324,24 +324,27 @@ impl MemoryRows {
 
     /// The session records behind these rows, for a test that seeds one.
     #[must_use]
-    pub const fn records(&self) -> &crate::session_store::MemoryStore {
+    pub const fn records(&self) -> &crate::hosted::session_store::MemoryStore {
         &self.records
     }
 
     /// The trees behind these rows, for a test that seeds one.
     #[must_use]
-    pub const fn trees(&self) -> &crate::agent_tree::MemoryTreeStore {
+    pub const fn trees(&self) -> &crate::hosted::agent_tree::MemoryTreeStore {
         &self.trees
     }
 }
 
 impl super::TreeRows for MemoryRows {
-    fn tree(&self, tree_id: &str) -> Result<Option<crate::agent_tree::ProductAgentTree>, String> {
+    fn tree(
+        &self,
+        tree_id: &str,
+    ) -> Result<Option<crate::hosted::agent_tree::ProductAgentTree>, String> {
         Ok(self
             .trees
             .load(tree_id)
             .map_err(|error| error.detail.clone())?
-            .map(crate::agent_tree::ProductAgentTree::reopen))
+            .map(crate::hosted::agent_tree::ProductAgentTree::reopen))
     }
 
     fn tree_exists(&self, tree_id: &str) -> Result<bool, String> {
@@ -352,7 +355,7 @@ impl super::TreeRows for MemoryRows {
 
     fn save_tree(
         &self,
-        tree: &mut crate::agent_tree::ProductAgentTree,
+        tree: &mut crate::hosted::agent_tree::ProductAgentTree,
     ) -> Result<(), super::TreeWriteError> {
         let acknowledged = self.trees.save_in_custody(tree)?;
         tree.acknowledge_revision(acknowledged);
@@ -388,8 +391,8 @@ pub fn seed_reopened_tree_with_live_descendant(
     tree_id: &str,
     workspace: &std::path::Path,
 ) -> Result<(), String> {
-    use crate::agent_tree::ProductAgentTree;
-    use crate::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+    use crate::hosted::agent_tree::ProductAgentTree;
+    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
 
     let mut tree = ProductAgentTree::bootstrap_root_for_test(
         tree_id,
@@ -415,7 +418,7 @@ pub struct ShellHostFixture<
     /// The root binding the handlers edit.
     pub binding: Arc<MemoryBindingDocument>,
     /// The session records the handlers commit through.
-    pub store: Arc<crate::session_store::MemoryStore>,
+    pub store: Arc<crate::hosted::session_store::MemoryStore>,
 }
 
 /// Build a detached shell host on doubles: a recording surface, a memory
@@ -429,17 +432,19 @@ pub fn shell_host_on_doubles<P: plakous_host_protocol::ProtocolExtension>(
 ) -> ShellHostFixture<P> {
     let document =
         binding.map_or_else(MemoryBindingDocument::empty, MemoryBindingDocument::holding);
-    let store = Arc::new(crate::session_store::MemoryStore::new());
+    let store = Arc::new(crate::hosted::session_store::MemoryStore::new());
     let mut session = session;
     let _ = store.save(&mut session);
     let config = ShellHostConfig {
         surface: recording_surface(),
         binding: Arc::new(Arc::clone(&document)) as Arc<dyn RootBindingDocument>,
         subscriptions: None,
-        openrouter_credentials: Arc::new(crate::agent::roots::doubles::NoOpenRouterCredential),
+        openrouter_credentials: Arc::new(
+            crate::hosted::agent::roots::doubles::NoOpenRouterCredential,
+        ),
         product_home: root.join("home"),
         home: SessionHome::new(root.join("home/sessions")),
-        store: Arc::clone(&store) as Arc<dyn crate::session_store::SessionRecordStore>,
+        store: Arc::clone(&store) as Arc<dyn crate::hosted::session_store::SessionRecordStore>,
         session,
         cwd: root.join("workspace"),
         reason: "test".into(),
@@ -462,12 +467,12 @@ pub fn shell_host_on_doubles<P: plakous_host_protocol::ProtocolExtension>(
 pub fn spawn_shell_host_on_doubles<P: plakous_host_protocol::ProtocolExtension>(
     config: ShellHostConfig<P>,
 ) -> (
-    crate::surface_protocol::UserActionSender<P>,
-    crate::surface_protocol::HostEventReceiver<P>,
+    crate::hosted::surface_protocol::UserActionSender<P>,
+    crate::hosted::surface_protocol::HostEventReceiver<P>,
     thread::JoinHandle<()>,
 ) {
-    let (action_tx, action_rx) = crate::surface_protocol::user_action_channel();
-    let (event_tx, event_rx) = crate::surface_protocol::host_event_channel();
+    let (action_tx, action_rx) = crate::hosted::surface_protocol::user_action_channel();
+    let (event_tx, event_rx) = crate::hosted::surface_protocol::host_event_channel();
     let events = Sender::over(event_tx);
     let handle = thread::spawn(move || {
         super::shell::run_shell_host_loop(config, action_rx, events, None);
@@ -484,18 +489,25 @@ impl<P: plakous_host_protocol::ProtocolExtension> ShellHostRunner<P> for Doubles
             surface: recording_surface(),
             binding: Arc::new(MemoryBindingDocument::empty()),
             subscriptions: None,
-            openrouter_credentials: Arc::new(crate::agent::roots::doubles::NoOpenRouterCredential),
+            openrouter_credentials: Arc::new(
+                crate::hosted::agent::roots::doubles::NoOpenRouterCredential,
+            ),
         }
     }
 
     fn run(
         self: Box<Self>,
         config: ShellHostConfig<P>,
-        actions: crate::surface_protocol::UserActionReceiver<P>,
+        actions: crate::hosted::surface_protocol::UserActionReceiver<P>,
         events: Sender<P>,
         clear_publication: Option<Arc<Mutex<Option<String>>>>,
     ) -> CliResult<()> {
-        crate::runtime::shell::run_shell_host_loop(config, actions, events, clear_publication);
+        crate::hosted::runtime::shell::run_shell_host_loop(
+            config,
+            actions,
+            events,
+            clear_publication,
+        );
         Ok(())
     }
 }
@@ -517,18 +529,20 @@ pub fn doubles_shell_host<P: plakous_host_protocol::ProtocolExtension>()
 pub fn install_idle_topology_hub(
     tree_id: &str,
     workspace: &std::path::Path,
-) -> Arc<crate::topology_runtime::ProductTopologyRuntime> {
-    crate::topology_runtime::resolve_topology_runtime(
+) -> Arc<crate::hosted::topology_runtime::ProductTopologyRuntime> {
+    crate::hosted::topology_runtime::resolve_topology_runtime(
         tree_id,
         true,
-        crate::topology_runtime::TopologyHubAttach::AttachRoot,
-        || Ok(crate::topology_runtime::test_support::memory_store()),
+        crate::hosted::topology_runtime::TopologyHubAttach::AttachRoot,
+        || Ok(crate::hosted::topology_runtime::test_support::memory_store()),
         None,
         |_| {
-            std::future::ready(Ok(crate::topology_runtime::test_support::bootstrap(
-                tree_id,
-                workspace.to_path_buf(),
-            )))
+            std::future::ready(Ok(
+                crate::hosted::topology_runtime::test_support::bootstrap(
+                    tree_id,
+                    workspace.to_path_buf(),
+                ),
+            ))
         },
     )
     .block()
@@ -548,14 +562,14 @@ pub fn install_idle_topology_hub(
 pub async fn install_failing_child_shutdown(
     tree_id: &str,
     workspace: &std::path::Path,
-) -> Arc<crate::topology_runtime::ProductTopologyRuntime> {
+) -> Arc<crate::hosted::topology_runtime::ProductTopologyRuntime> {
     let runtime = install_idle_topology_hub(tree_id, workspace);
     let child = runtime
         .mutate_then_emit(false, |tree| {
             Ok(tree
                 .spawn_agent(
                     "root",
-                    &crate::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                    &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
                     None,
                 )
                 .unwrap()
@@ -574,7 +588,7 @@ pub async fn install_failing_child_shutdown(
 
 struct FailedShutdownChild;
 #[allow(clippy::unwrap_used, reason = "literal fixture turn identity")]
-impl crate::topology_runtime::LiveChildHandle for FailedShutdownChild {
+impl crate::hosted::topology_runtime::LiveChildHandle for FailedShutdownChild {
     fn agent(&self) -> Option<plakous::agent::Agent> {
         None
     }
@@ -597,7 +611,7 @@ impl crate::topology_runtime::LiveChildHandle for FailedShutdownChild {
     }
     fn restart(
         &mut self,
-        _: crate::agent_tree_tools::TreeDriver,
+        _: crate::hosted::agent_tree_tools::TreeDriver,
         _: plakous::agent::CommandId,
         _: String,
         _delivery: Option<tokio::sync::OwnedRwLockWriteGuard<()>>,
@@ -608,10 +622,11 @@ impl crate::topology_runtime::LiveChildHandle for FailedShutdownChild {
     }
     fn release(
         self: Box<Self>,
-        _driver: crate::agent_tree_tools::TreeDriver,
-    ) -> std::pin::Pin<Box<dyn Future<Output = crate::topology_runtime::LiveRelease> + Send>> {
+        _driver: crate::hosted::agent_tree_tools::TreeDriver,
+    ) -> std::pin::Pin<Box<dyn Future<Output = crate::hosted::topology_runtime::LiveRelease> + Send>>
+    {
         Box::pin(async {
-            crate::topology_runtime::LiveRelease {
+            crate::hosted::topology_runtime::LiveRelease {
                 feed: None,
                 locator: None,
                 failure: Some("injected child release refusal".into()),
@@ -620,9 +635,10 @@ impl crate::topology_runtime::LiveChildHandle for FailedShutdownChild {
     }
     fn cancel_and_release(
         self: Box<Self>,
-        driver: crate::agent_tree_tools::TreeDriver,
+        driver: crate::hosted::agent_tree_tools::TreeDriver,
         dispatched: Option<tokio::sync::oneshot::Sender<()>>,
-    ) -> std::pin::Pin<Box<dyn Future<Output = crate::topology_runtime::LiveRelease> + Send>> {
+    ) -> std::pin::Pin<Box<dyn Future<Output = crate::hosted::topology_runtime::LiveRelease> + Send>>
+    {
         if let Some(dispatched) = dispatched {
             let _ = dispatched.send(());
         }
@@ -643,14 +659,14 @@ impl crate::topology_runtime::LiveChildHandle for FailedShutdownChild {
 pub async fn install_hanging_child_shutdown(
     tree_id: &str,
     workspace: &std::path::Path,
-) -> Arc<crate::topology_runtime::ProductTopologyRuntime> {
+) -> Arc<crate::hosted::topology_runtime::ProductTopologyRuntime> {
     let runtime = install_idle_topology_hub(tree_id, workspace);
     let child = runtime
         .mutate_then_emit(false, |tree| {
             Ok(tree
                 .spawn_agent(
                     "root",
-                    &crate::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                    &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
                     None,
                 )
                 .unwrap()
@@ -669,7 +685,7 @@ pub async fn install_hanging_child_shutdown(
 
 struct HangingShutdownChild;
 #[allow(clippy::unwrap_used, reason = "literal fixture turn identity")]
-impl crate::topology_runtime::LiveChildHandle for HangingShutdownChild {
+impl crate::hosted::topology_runtime::LiveChildHandle for HangingShutdownChild {
     fn agent(&self) -> Option<plakous::agent::Agent> {
         None
     }
@@ -692,7 +708,7 @@ impl crate::topology_runtime::LiveChildHandle for HangingShutdownChild {
     }
     fn restart(
         &mut self,
-        _: crate::agent_tree_tools::TreeDriver,
+        _: crate::hosted::agent_tree_tools::TreeDriver,
         _: plakous::agent::CommandId,
         _: String,
         _delivery: Option<tokio::sync::OwnedRwLockWriteGuard<()>>,
@@ -703,8 +719,9 @@ impl crate::topology_runtime::LiveChildHandle for HangingShutdownChild {
     }
     fn release(
         self: Box<Self>,
-        _driver: crate::agent_tree_tools::TreeDriver,
-    ) -> std::pin::Pin<Box<dyn Future<Output = crate::topology_runtime::LiveRelease> + Send>> {
+        _driver: crate::hosted::agent_tree_tools::TreeDriver,
+    ) -> std::pin::Pin<Box<dyn Future<Output = crate::hosted::topology_runtime::LiveRelease> + Send>>
+    {
         Box::pin(async {
             std::future::pending::<()>().await;
             unreachable!()
@@ -712,9 +729,10 @@ impl crate::topology_runtime::LiveChildHandle for HangingShutdownChild {
     }
     fn cancel_and_release(
         self: Box<Self>,
-        driver: crate::agent_tree_tools::TreeDriver,
+        driver: crate::hosted::agent_tree_tools::TreeDriver,
         dispatched: Option<tokio::sync::oneshot::Sender<()>>,
-    ) -> std::pin::Pin<Box<dyn Future<Output = crate::topology_runtime::LiveRelease> + Send>> {
+    ) -> std::pin::Pin<Box<dyn Future<Output = crate::hosted::topology_runtime::LiveRelease> + Send>>
+    {
         if let Some(dispatched) = dispatched {
             let _ = dispatched.send(());
         }
@@ -727,8 +745,8 @@ pub async fn child_release_with_feed(
     sessions: &plakous::sessions::AgentSessions,
     locator: SessionLocator,
     failure: Option<String>,
-) -> crate::topology_runtime::LiveRelease {
-    crate::agent::live::released_with_feed(sessions, locator, failure, 0, false).await
+) -> crate::hosted::topology_runtime::LiveRelease {
+    crate::hosted::agent::live::released_with_feed(sessions, locator, failure, 0, false).await
 }
 
 /// Loads a fixture child's live feed through the production tree reader.
@@ -739,8 +757,8 @@ pub async fn child_release_with_feed(
 pub async fn child_feed(
     sessions: &plakous::sessions::AgentSessions,
     session_id: plakous::model::SessionId,
-) -> Result<crate::agent_tree::TreeFeed, String> {
-    crate::agent::read_tree_feed(sessions, session_id, 0)
+) -> Result<crate::hosted::agent_tree::TreeFeed, String> {
+    crate::hosted::agent::read_tree_feed(sessions, session_id, 0)
         .await
         .map_err(String::from)
 }
@@ -761,7 +779,7 @@ pub struct ScriptedRuntimeFactory {
     /// scripted registration.
     pub child_runtime: Option<Arc<ScriptedChildBinding>>,
     /// Topology attachment choices observed by scripted rebind builds.
-    pub rebind_builds: Mutex<Vec<crate::topology_runtime::TopologyHubAttach>>,
+    pub rebind_builds: Mutex<Vec<crate::hosted::topology_runtime::TopologyHubAttach>>,
 }
 
 /// One exact scripted profile route and its effort-aware transport builder.
@@ -826,8 +844,8 @@ pub fn run_scripted_host<P: plakous_host_protocol::ProtocolExtension>(
     actions: Vec<UserAction<P>>,
 ) -> CliResult<Vec<HostEvent<P>>> {
     config.runtime_factory = injection;
-    let (action_tx, action_rx) = crate::surface_protocol::user_action_channel();
-    let (event_tx, event_rx) = crate::surface_protocol::host_event_channel();
+    let (action_tx, action_rx) = crate::hosted::surface_protocol::user_action_channel();
+    let (event_tx, event_rx) = crate::hosted::surface_protocol::host_event_channel();
     for action in actions {
         action_tx
             .send(action)
@@ -865,7 +883,7 @@ use super::{
     HostBoundary, HostConfig, HostEvent, HostWorkflow, RuntimeFactory, RuntimeFuture, RuntimeRole,
     ScriptedChildBinding, UserAction,
 };
-use crate::{
+use crate::hosted::{
     CliFailure, CliResult,
     agent::{AttachedCodingSession, CodingSessionOpenFailure, ProductAgentSpec, SeededHistory},
     sessions::SessionRecord,
@@ -928,7 +946,7 @@ impl ScriptedRuntimeFactory {
         &self,
         account: &str,
         model: &str,
-        selection: &crate::binding::TargetSelection,
+        selection: &crate::hosted::binding::TargetSelection,
         effort: Option<plakous::agent::ReasoningEffort>,
     ) -> CliResult<Option<(plakous::subscriptions::NativeProvider, SessionTargetBinding)>> {
         if !self.accepts_profile_route(account, model) {
@@ -956,7 +974,7 @@ impl ScriptedRuntimeFactory {
     fn accepts_profile_route(&self, account: &str, model: &str) -> bool {
         self.profile_route.as_ref().is_none_or(|route| {
             let of_kind = account
-                .parse::<crate::account::AccountRef>()
+                .parse::<crate::hosted::account::AccountRef>()
                 .is_ok_and(|parsed| parsed.vertical().as_str() == route.account);
             (account == route.account || of_kind) && model == route.model
         })
@@ -1019,7 +1037,7 @@ impl ScriptedRuntimeFactory {
     ) -> Result<AttachedCodingSession, CodingSessionOpenFailure> {
         let operation = SessionOperationId::new(format!("plak:test-open:{}", uuid::Uuid::new_v4()))
             .map_err(|_| CliFailure::new("injected open operation identity is invalid"))?;
-        crate::agent::build_or_open_bound_session(
+        crate::hosted::agent::build_or_open_bound_session(
             config.state_roots.runtime_sessions()?,
             Some(head),
             None,
@@ -1073,7 +1091,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RuntimeFactory<P> for Scripted
         config: &'a HostConfig<P>,
         record: &'a SessionRecord,
         opening_durable_session: bool,
-        topology_attach: crate::topology_runtime::TopologyHubAttach,
+        topology_attach: crate::hosted::topology_runtime::TopologyHubAttach,
         tree_id: Option<&'a str>,
         attached_tree: &'a mut Option<String>,
     ) -> RuntimeFuture<'a, CliResult<SessionRuntimeBinding>> {
@@ -1109,7 +1127,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RuntimeFactory<P> for Scripted
         _: &'a mut Vec<u8>,
     ) -> RuntimeFuture<'a, Result<(), CodingSessionOpenFailure>> {
         Box::pin(async move {
-            crate::agent::verify_bound_session(
+            crate::hosted::agent::verify_bound_session(
                 config.state_roots.verification_sessions()?,
                 head,
                 self.binding(config, Self::role(config))?,
@@ -1130,7 +1148,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RuntimeFactory<P> for Scripted
             if let Some(seed) = seed.as_mut() {
                 seed.inspect(&runtime)?;
             }
-            crate::agent::build::create_seeded_bound_session(
+            crate::hosted::agent::build::create_seeded_bound_session(
                 config.state_roots.runtime_sessions()?,
                 seed,
                 operation,
@@ -1189,7 +1207,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RuntimeFactory<P> for Scripted
         &'a self,
         config: &'a HostConfig<P>,
         spec: Option<&'a ProductAgentSpec>,
-        attach: crate::topology_runtime::TopologyHubAttach,
+        attach: crate::hosted::topology_runtime::TopologyHubAttach,
         native_target: bool,
         stderr: &'a mut Vec<u8>,
     ) -> RuntimeFuture<'a, (CliResult<SessionRuntimeBinding>, Option<String>)> {
@@ -1240,12 +1258,12 @@ impl<P: plakous_host_protocol::ProtocolExtension> RuntimeFactory<P> for Scripted
         })
     }
     fn configure(&self, config: &mut HostConfig<P>) {
-        let factory: Arc<dyn crate::agent::children::runtime_factory::ChildRuntimeFactory> =
+        let factory: Arc<dyn crate::hosted::agent::children::runtime_factory::ChildRuntimeFactory> =
             match &self.child_runtime {
                 Some(binding) => Arc::new(ScriptedChildRuntimeFactory(binding.clone())),
-                None => {
-                    Arc::new(crate::agent::children::runtime_factory::ProductionChildRuntimeFactory)
-                }
+                None => Arc::new(
+                    crate::hosted::agent::children::runtime_factory::ProductionChildRuntimeFactory,
+                ),
             };
         config.state_roots = config
             .state_roots
@@ -1265,21 +1283,21 @@ impl<P: plakous_host_protocol::ProtocolExtension> RuntimeFactory<P> for Scripted
 /// # Errors
 /// The hub's tree is unreadable or the topology tools do not compile.
 pub async fn scripted_root_topology(
-    runtime: Arc<crate::topology_runtime::ProductTopologyRuntime>,
+    runtime: Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>,
     tree_id: &str,
     workspace: &std::path::Path,
-    state_roots: crate::agent::ProductStateRoots,
+    state_roots: crate::hosted::agent::ProductStateRoots,
     child: Arc<ScriptedChildBinding>,
     continue_after_loss: bool,
 ) -> CliResult<Vec<plakous::tools::ToolRegistration>> {
     // An `OpenRouter` hub root: its tools use that pack's spelling, and a
     // child bound to `openrouter` reads no native login.
-    let parent = crate::agent::SpawnParent::Api(crate::agent::ApiTopologyParent {
+    let parent = crate::hosted::agent::SpawnParent::Api(crate::hosted::agent::ApiTopologyParent {
         root_profile: None,
         prompt_host_facts: plakous_host_protocol::PromptHostFacts::default(),
         created_output_bound: None,
         product_home: None,
-        tool_selection: crate::tool_plan::NodeToolSelection::default(),
+        tool_selection: crate::hosted::tool_plan::NodeToolSelection::default(),
         workspace_root: workspace.to_path_buf(),
         cwd: workspace.to_path_buf(),
         plan_state_authority: tree_id.to_owned(),
@@ -1290,21 +1308,23 @@ pub async fn scripted_root_topology(
             .with_child_runtime_factory(Arc::new(ScriptedChildRuntimeFactory(child))),
         model: "offline/parent".to_owned(),
         effort: None,
-        target: crate::binding::ApiTarget::OpenRouter {
-            wire: crate::binding::ResolvedProtocol::Chat,
-            account: crate::account::AccountRef::default_for(crate::account::Vertical::OpenRouter),
+        target: crate::hosted::binding::ApiTarget::OpenRouter {
+            wire: crate::hosted::binding::ResolvedProtocol::Chat,
+            account: crate::hosted::account::AccountRef::default_for(
+                crate::hosted::account::Vertical::OpenRouter,
+            ),
         },
         scheduled_compaction: false,
-        max_model_rounds: crate::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
+        max_model_rounds: crate::hosted::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
         topology_enabled: true,
         continue_after_loss,
     });
-    crate::agent::build::topology::park_rejoin_parent(&runtime, tree_id, &parent).await;
+    crate::hosted::agent::build::topology::park_rejoin_parent(&runtime, tree_id, &parent).await;
     let caller = runtime
         .read(|tree| tree.root_agent_id.clone())
         .map_err(|error| CliFailure::new(error.message))?;
     Ok(
-        crate::agent::build::topology::topology_extensions_from_runtime(
+        crate::hosted::agent::build::topology::topology_extensions_from_runtime(
             runtime, &parent, &caller, None,
         )?
         .registrations()
@@ -1321,20 +1341,20 @@ pub async fn scripted_root_topology(
 /// # Errors
 /// The hub's tree is unreadable or the topology tools do not compile.
 pub fn scripted_caller_topology_tools(
-    runtime: Arc<crate::topology_runtime::ProductTopologyRuntime>,
+    runtime: Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>,
     caller_id: &str,
     workspace: &std::path::Path,
-    state_roots: crate::agent::ProductStateRoots,
+    state_roots: crate::hosted::agent::ProductStateRoots,
 ) -> CliResult<Vec<plakous::tools::ToolRegistration>> {
     let tree_id = runtime
         .read(|tree| tree.tree_id.clone())
         .map_err(|error| CliFailure::new(error.message))?;
-    let parent = crate::agent::SpawnParent::Api(crate::agent::ApiTopologyParent {
+    let parent = crate::hosted::agent::SpawnParent::Api(crate::hosted::agent::ApiTopologyParent {
         root_profile: None,
         prompt_host_facts: plakous_host_protocol::PromptHostFacts::default(),
         created_output_bound: None,
         product_home: None,
-        tool_selection: crate::tool_plan::NodeToolSelection::default(),
+        tool_selection: crate::hosted::tool_plan::NodeToolSelection::default(),
         workspace_root: workspace.to_path_buf(),
         cwd: workspace.to_path_buf(),
         plan_state_authority: tree_id.clone(),
@@ -1344,17 +1364,19 @@ pub fn scripted_caller_topology_tools(
         state_roots,
         model: "offline/parent".to_owned(),
         effort: None,
-        target: crate::binding::ApiTarget::OpenRouter {
-            wire: crate::binding::ResolvedProtocol::Chat,
-            account: crate::account::AccountRef::default_for(crate::account::Vertical::OpenRouter),
+        target: crate::hosted::binding::ApiTarget::OpenRouter {
+            wire: crate::hosted::binding::ResolvedProtocol::Chat,
+            account: crate::hosted::account::AccountRef::default_for(
+                crate::hosted::account::Vertical::OpenRouter,
+            ),
         },
         scheduled_compaction: false,
-        max_model_rounds: crate::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
+        max_model_rounds: crate::hosted::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
         topology_enabled: true,
         continue_after_loss: false,
     });
     Ok(
-        crate::agent::build::topology::topology_extensions_from_runtime(
+        crate::hosted::agent::build::topology::topology_extensions_from_runtime(
             runtime, &parent, caller_id, None,
         )?
         .registrations()
@@ -1363,11 +1385,13 @@ pub fn scripted_caller_topology_tools(
 }
 
 struct ScriptedChildRuntimeFactory(Arc<ScriptedChildBinding>);
-impl crate::agent::children::runtime_factory::ChildRuntimeFactory for ScriptedChildRuntimeFactory {
+impl crate::hosted::agent::children::runtime_factory::ChildRuntimeFactory
+    for ScriptedChildRuntimeFactory
+{
     fn bind<'a>(
         &'a self,
-        request: crate::agent::children::runtime_factory::ChildRuntimeRequest<'a>,
-    ) -> crate::agent::children::runtime_factory::ChildRuntimeFuture<'a> {
+        request: crate::hosted::agent::children::runtime_factory::ChildRuntimeRequest<'a>,
+    ) -> crate::hosted::agent::children::runtime_factory::ChildRuntimeFuture<'a> {
         Box::pin(async move {
             (self.0)(request.agent_id, request.path, request.parent.state_roots())
                 .map_err(CliFailure::from)
@@ -1420,8 +1444,8 @@ impl SwitchableChildRuntime {
     #[must_use]
     pub fn with_roots(
         &self,
-        roots: crate::agent::ProductStateRoots,
-    ) -> crate::agent::ProductStateRoots {
+        roots: crate::hosted::agent::ProductStateRoots,
+    ) -> crate::hosted::agent::ProductStateRoots {
         roots.with_child_runtime_factory(Arc::new(self.clone()))
     }
     /// Override the base until the guard drops. Nested guards remove only their
@@ -1441,11 +1465,13 @@ impl SwitchableChildRuntime {
         }
     }
 }
-impl crate::agent::children::runtime_factory::ChildRuntimeFactory for SwitchableChildRuntime {
+impl crate::hosted::agent::children::runtime_factory::ChildRuntimeFactory
+    for SwitchableChildRuntime
+{
     fn bind<'a>(
         &'a self,
-        request: crate::agent::children::runtime_factory::ChildRuntimeRequest<'a>,
-    ) -> crate::agent::children::runtime_factory::ChildRuntimeFuture<'a> {
+        request: crate::hosted::agent::children::runtime_factory::ChildRuntimeRequest<'a>,
+    ) -> crate::hosted::agent::children::runtime_factory::ChildRuntimeFuture<'a> {
         let binding = {
             let state = self
                 .state
@@ -1564,7 +1590,7 @@ mod factory_boundary_tests {
             Arc::new(move |role, _| runtime(role)),
         ));
         let factory = &*scoped;
-        let standard = crate::binding::TargetSelection::Native;
+        let standard = crate::hosted::binding::TargetSelection::Native;
         assert!(
             factory
                 .target_binding_for("codex", "offline-loopback-v1", &standard, None)
@@ -1588,7 +1614,7 @@ mod factory_boundary_tests {
                 .target_binding_for(
                     "codex",
                     "offline-loopback-v1",
-                    &crate::binding::TargetSelection::NativePriority,
+                    &crate::hosted::binding::TargetSelection::NativePriority,
                     None,
                 )
                 .is_err()
@@ -1634,10 +1660,10 @@ mod factory_boundary_tests {
     }
     #[test]
     fn scripted_profile_api_builds_do_not_replace_the_real_binder_or_record_native_builds() {
-        use crate::binding::{
+        use crate::hosted::binding::{
             OpenRouterRoutingSelection, ProtocolSelection, TargetSelection, WireBinding,
         };
-        use crate::topology_runtime::TopologyHubAttach;
+        use crate::hosted::topology_runtime::TopologyHubAttach;
         let home = tempfile::tempdir().unwrap();
         let (config, scripted) =
             super::super::test_support::fresh_injected_attached_host(home.path());

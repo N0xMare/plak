@@ -15,18 +15,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use plakous_recursive_subagents::epoch::OrchestrationSnapshot;
-use plakous_recursive_subagents::protocol::{
-    AttemptId, AttemptStatus, CandidateId, MessagePriority, MessagePurpose, NodeStatus,
-    SpawnAgentRequest, SpawnWorkspace, Tier, TopologyGrant, TreeAdmissionState, WriterMode,
-};
-use plakous_recursive_subagents::tree::{
+use plakd::test_hooks::contracts::orchestration::epoch::OrchestrationSnapshot;
+use plakd::test_hooks::contracts::orchestration::store::{SqliteTreeStore, rows};
+use plakd::test_hooks::contracts::orchestration::tree::{
     AgentCommand, AgentCommandKind, AttemptRecord, CandidateRecord, CommandFact, FakeVcs,
     FoldAnchor, ForkedFrom, MailDisposition, MailDurableState, MailRecord, NodeLineId,
     NodePlacement, NodeRecord, NodeWorkspace, OperationRecord, PersistedTree, ProductAgentTree,
     TreeEpochs, TreeStore, TreeStoreError, TreeStoreErrorKind, WorkspaceRecord, fence_revision,
 };
-use plakous_recursive_subagents_store::{SqliteTreeStore, rows};
+use plakous_host_protocol::topology::{
+    AttemptId, AttemptStatus, CandidateId, MessagePriority, MessagePurpose, NodeStatus,
+    SpawnAgentRequest, SpawnWorkspace, Tier, TopologyGrant, TreeAdmissionState, WriterMode,
+};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngSeed};
 use rusqlite::types::Value;
@@ -335,7 +335,8 @@ impl Model {
                     CandidateRecord {
                         reverted_at: None,
                         reverted_by: None,
-                        kind: plakous_recursive_subagents::tree::CandidateKind::Work,
+                        kind:
+                            plakd::test_hooks::contracts::orchestration::tree::CandidateKind::Work,
                         source_candidate_id: None,
                         conflict_target: None,
                         conflict_paths: Vec::new(),

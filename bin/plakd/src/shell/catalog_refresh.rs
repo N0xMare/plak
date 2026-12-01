@@ -8,14 +8,14 @@ use std::thread;
 use std::time::Instant;
 
 use crate::home::paths::PlakPaths;
+use crate::hosted::runtime::HostLaunchMode;
+use crate::hosted::runtime::{Sender, oauth_provider_for_account};
+use crate::hosted::session_log::{SessionEvent, SessionLog};
 use crate::surface_protocol::{ContentEvent, PlakExtension};
 use plakous::application::ApplicationExecutor;
 use plakous::subscriptions::{
     CompatibilityStatus, NativeAuthStatus, NativeProvider, NativeSubscriptions, SubscriptionPaths,
 };
-use plakous_hosted::runtime::HostLaunchMode;
-use plakous_hosted::runtime::{Sender, oauth_provider_for_account};
-use plakous_hosted::session_log::{SessionEvent, SessionLog};
 
 /// The refresh hook for one prepared host mode: only an attached mode
 /// excludes its selected provider. Logs under the record only once published.
@@ -41,7 +41,7 @@ fn refresh_providers(attached_account: Option<&str>) -> impl Iterator<Item = Nat
     let attached_provider = attached_account.and_then(oauth_provider_for_account);
     // Only an attached host already resolved its catalog. A selected account
     // in a fallback shell may be precisely the provider whose catalog is cold.
-    plakous_hosted::capabilities::native_providers()
+    crate::hosted::capabilities::native_providers()
         .filter(move |provider| Some(*provider) != attached_provider)
 }
 
@@ -111,7 +111,7 @@ mod tests {
 
     use super::*;
     use crate::composition_tests::product_injected_attached_host;
-    use plakous_hosted::runtime::ShellHostConfig;
+    use crate::hosted::runtime::ShellHostConfig;
 
     #[test]
     fn cold_shell_refreshes_selected_provider_while_attached_host_excludes_it() {

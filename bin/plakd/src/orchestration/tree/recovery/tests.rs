@@ -1,11 +1,11 @@
 use super::RECOVERY_ABANDONED;
-use crate::protocol::{
+use crate::orchestration::protocol::{
     AttemptScopedRequest, AttemptStatus, MessagePurpose, NodeStatus, SendAgentMessageRequest, Tier,
     TopologyErrorCode, WorkspaceStatus,
 };
-use crate::tree::test_support::*;
-use crate::tree::turn_outcome::FailedTurnDisposition;
-use crate::tree::*;
+use crate::orchestration::tree::test_support::*;
+use crate::orchestration::tree::turn_outcome::FailedTurnDisposition;
+use crate::orchestration::tree::*;
 
 #[test]
 fn recycled_submission_requires_exact_bound_fence_and_submitted_state() {

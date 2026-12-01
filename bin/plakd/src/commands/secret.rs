@@ -9,8 +9,8 @@ use std::io;
 
 use crate::home::paths::{PlakPaths, SecretShelf};
 use crate::home::secrets;
+use crate::hosted::error::{CliFailure, CliResult, ProcessOutcome};
 use crate::terminal_application::read_terminal_secret_line;
-use plakous_hosted::error::{CliFailure, CliResult, ProcessOutcome};
 
 /// `plakd [runner] secret set <name>`: hidden read, then a 0600 file.
 pub fn secret_set(

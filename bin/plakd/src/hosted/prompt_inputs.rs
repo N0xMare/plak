@@ -7,7 +7,7 @@
 
 use plakous_host_protocol::topology::Tier;
 
-use crate::binding::CompositionSelection as ProductCompositionSelection;
+use crate::hosted::binding::CompositionSelection as ProductCompositionSelection;
 use plakous::prompts::vocabulary::{AgentTier, Composition};
 
 /// How a configured composition reaches its tools.

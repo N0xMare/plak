@@ -259,7 +259,7 @@ impl ProductAgentTree {
             WorkspacePlan::Inherit(bound) if carry.is_some() => {
                 drop(bound);
                 self.release_spawn_slot(caller_id);
-                return Err(crate::tree::cross_runner::copy_unavailable(
+                return Err(crate::orchestration::tree::cross_runner::copy_unavailable(
                     "a read-only child shares its parent's checkout, so it runs on its parent's runner",
                 ));
             }
@@ -484,7 +484,10 @@ impl ProductAgentTree {
         error
     }
 
-    pub(in crate::tree) fn holds_direct_child_slot(&self, node: &NodeRecord) -> bool {
+    pub(in crate::orchestration::tree) fn holds_direct_child_slot(
+        &self,
+        node: &NodeRecord,
+    ) -> bool {
         if matches!(
             node.status,
             NodeStatus::Closed | NodeStatus::RecoveryRequired
@@ -569,7 +572,7 @@ impl ProductAgentTree {
     }
 
     /// Counts a reservation `caller_id` takes until its commit or abort.
-    pub(in crate::tree) fn take_spawn_slot(&mut self, caller_id: &str) {
+    pub(in crate::orchestration::tree) fn take_spawn_slot(&mut self, caller_id: &str) {
         self.pending_spawns = self.pending_spawns.saturating_add(1);
         if caller_id == self.root_agent_id {
             self.root_pending_spawns = self.root_pending_spawns.saturating_add(1);
@@ -577,7 +580,7 @@ impl ProductAgentTree {
     }
 
     /// Gives back the slot [`Self::take_spawn_slot`] counted.
-    pub(in crate::tree) fn release_spawn_slot(&mut self, caller_id: &str) {
+    pub(in crate::orchestration::tree) fn release_spawn_slot(&mut self, caller_id: &str) {
         self.pending_spawns = self.pending_spawns.saturating_sub(1);
         if caller_id == self.root_agent_id {
             self.root_pending_spawns = self.root_pending_spawns.saturating_sub(1);

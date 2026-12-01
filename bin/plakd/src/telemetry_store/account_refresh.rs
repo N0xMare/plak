@@ -7,7 +7,7 @@ impl TelemetryStore {
     /// older rows never become evidence for a default or named account.
     pub(crate) fn latest_account_refresh_outcome(
         paths: &PlakPaths,
-        account: &plakous_hosted::account::AccountRef,
+        account: &crate::hosted::account::AccountRef,
     ) -> Result<Option<CredentialRefreshRow>, TelemetryStoreOpenError> {
         let Some(provider) = account.vertical().capability().native_provider() else {
             return Ok(None);

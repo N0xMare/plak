@@ -1,6 +1,6 @@
 //! Model-visible topology error messages returned in tool failure JSON.
 
-use crate::protocol::{
+use crate::orchestration::protocol::{
     MAX_MESSAGE_BYTES, MAX_OUTPUT_JSON_BYTES, MAX_WAIT_TARGETS, MessagePurpose,
     SendAgentMessageRequest, SubmitResultRequest, TopologyErrorCode, WaitAgentRequest,
 };

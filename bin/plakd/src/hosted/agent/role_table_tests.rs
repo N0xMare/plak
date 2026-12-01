@@ -1,5 +1,5 @@
 //! The child column of the intent x role table, for the cells that need a
-//! live child turn or the tree's grants. See `crate::role_table`.
+//! live child turn or the tree's grants. See `crate::hosted::role_table`.
 
 #![allow(clippy::unwrap_used, reason = "role table tests")]
 
@@ -11,13 +11,13 @@ use super::park::tests::{
     Fixture, fixture, fixture_decided_late, fixture_deciding, held, leaf, parked, settled,
     start_job, turns,
 };
-use crate::agent_tree::{MailDisposition, NodeDetach, ProductAgentTree, TopologyObserver};
-use crate::agent_tree_protocol::{
+use crate::hosted::agent_tree::{MailDisposition, NodeDetach, ProductAgentTree, TopologyObserver};
+use crate::hosted::agent_tree_protocol::{
     AttemptScopedRequest, AttemptStatus, MessagePriority, MessagePurpose, NodeStatus,
     SendAgentMessageRequest, SpawnAgentRequest, TopologyErrorCode, WriterMode,
 };
-use crate::agent_tree_tools::{MailDeliveryAck, MailDeliveryFailure, MailDeliveryRequest};
-use crate::role_table::{Cell, Class, Column, Covered, Row, UserAction, assert_today};
+use crate::hosted::agent_tree_tools::{MailDeliveryAck, MailDeliveryFailure, MailDeliveryRequest};
+use crate::hosted::role_table::{Cell, Class, Column, Covered, Row, UserAction, assert_today};
 
 pub(crate) const COVERED: &[Covered] = &[
     Covered {
@@ -98,7 +98,7 @@ async fn deliver(
         })
         .unwrap();
     let deliverer = super::children::ProductMailDeliverer {
-        parent: crate::agent::SpawnParent::Api(super::tests::openrouter_test_parent()),
+        parent: crate::hosted::agent::SpawnParent::Api(super::tests::openrouter_test_parent()),
         runtime: Arc::clone(&fixture.runtime),
     };
     deliverer
@@ -222,13 +222,16 @@ async fn child_interrupt_ends_the_turn_and_keeps_the_attempt() {
 #[tokio::test]
 async fn child_processes_are_reached_by_node_address() {
     assert_today(Row::Processes, Column::Child, Cell::Classes(&[Class::B]));
-    for action in crate::role_table::intents_of(Row::Processes) {
+    for action in crate::hosted::role_table::intents_of(Row::Processes) {
         match action {
             UserAction::BackgroundTopologyNode { .. }
             | UserAction::StopTopologyNodeProcesses { .. } => {
-                assert_eq!(crate::role_table::child_address(&action), Some("c1"));
+                assert_eq!(
+                    crate::hosted::role_table::child_address(&action),
+                    Some("c1")
+                );
             }
-            _ => assert_eq!(crate::role_table::child_address(&action), None),
+            _ => assert_eq!(crate::hosted::role_table::child_address(&action), None),
         }
     }
     let fixture = fixture(
@@ -247,7 +250,7 @@ async fn child_processes_are_reached_by_node_address() {
         "another node's stop does not reach the job"
     );
     assert!(
-        crate::topology_navigator::background_node(&fixture.runtime, &fixture.child)
+        crate::hosted::topology_navigator::background_node(&fixture.runtime, &fixture.child)
             .await
             .is_err(),
         "a parked child has no active turn to background"
@@ -257,7 +260,7 @@ async fn child_processes_are_reached_by_node_address() {
         .stop_node("park-wake", &fixture.child, Some(&rows[0].id))
         .unwrap();
     fixture.until("the wake turn", turns(2)).await;
-    crate::topology_navigator::background_node(&fixture.runtime, &fixture.child)
+    crate::hosted::topology_navigator::background_node(&fixture.runtime, &fixture.child)
         .await
         .expect("the running turn takes its background");
     finish(&fixture).await;
@@ -288,7 +291,7 @@ async fn decided_once(fixture: &Fixture) {
             let pending = {
                 let live = fixture.runtime.live.lock().await;
                 live.get(&fixture.child)
-                    .and_then(crate::runtime::child_projection::of)
+                    .and_then(crate::hosted::runtime::child_projection::of)
                     .map_or_default(|observation| observation.pending_decisions())
             };
             if let Some(approval_id) = pending.into_iter().next() {
@@ -301,7 +304,7 @@ async fn decided_once(fixture: &Fixture) {
     .expect("the child's turn waits on its decision");
     let decide = |approval_id: String, allow: bool| {
         let live = Arc::clone(&fixture.runtime.live);
-        async move { crate::topology_runtime::decide_live(&live, &approval_id, allow).await }
+        async move { crate::hosted::topology_runtime::decide_live(&live, &approval_id, allow).await }
     };
     assert_eq!(decide(approval_id.clone(), true).await, Some(Ok(())));
     // The loser's handle is consumed, so it reads like one never offered
@@ -313,7 +316,7 @@ async fn decided_once(fixture: &Fixture) {
     // The policy that pends is the fixture's; the product's stays
     // allow-registered, so product children never wait on a decision.
     assert_eq!(
-        crate::agent::session_tool_policy(crate::agent::SessionToolFence::Full)
+        crate::hosted::agent::session_tool_policy(crate::hosted::agent::SessionToolFence::Full)
             .revision()
             .policy_id(),
         "plakous.allow-registered"
@@ -325,7 +328,7 @@ async fn decided_once(fixture: &Fixture) {
 struct Detaches(Mutex<Vec<(String, NodeDetach)>>);
 
 impl TopologyObserver for Detaches {
-    fn turn_usage(&self, _terminal: crate::agent_tree::ProjectedChildTurnUsage) {}
+    fn turn_usage(&self, _terminal: crate::hosted::agent_tree::ProjectedChildTurnUsage) {}
     fn node_spawned(&self, _: &str, _: &str, _: Option<&str>, _: &str) {}
     fn node_detached(&self, _: &str, node_id: &str, _: Option<&str>, status: NodeDetach) {
         self.0.lock().unwrap().push((node_id.to_owned(), status));
@@ -421,10 +424,10 @@ async fn child_invoke_tool_runs_as_the_named_child() {
         .spawn_agent("root", &SpawnAgentRequest::test_review(), None)
         .unwrap()
         .agent_id;
-    crate::topology_runtime::insert_root(tree_id.clone(), tree, None)
+    crate::hosted::topology_runtime::insert_root(tree_id.clone(), tree, None)
         .await
         .unwrap();
-    let receipt = crate::agent::invoke_topology_tool_on_hub(
+    let receipt = crate::hosted::agent::invoke_topology_tool_on_hub(
         &tree_id,
         Some(&child),
         "list_agents",
@@ -432,7 +435,7 @@ async fn child_invoke_tool_runs_as_the_named_child() {
         &uuid::Uuid::new_v4().to_string(),
     )
     .await;
-    crate::topology_runtime::force_release(&tree_id).await;
+    crate::hosted::topology_runtime::force_release(&tree_id).await;
     let receipt = receipt.unwrap();
     assert!(receipt.succeeded, "{}", receipt.detail);
 }
@@ -444,7 +447,7 @@ async fn child_invoke_tool_runs_as_the_named_child() {
 async fn child_only_events_start_submit_and_report_the_result() {
     assert_today(Row::ChildOnly, Column::Child, Cell::ChildPolicy);
     assert_eq!(
-        crate::role_table::intents_of(Row::ChildOnly),
+        crate::hosted::role_table::intents_of(Row::ChildOnly),
         [] as [UserAction; 0]
     );
     let fixture = fixture(json!([held("working")]), leaf).await;
@@ -455,7 +458,7 @@ async fn child_only_events_start_submit_and_report_the_result() {
                 .values()
                 .filter(|command| {
                     command.recipient == fixture.child
-                        && command.kind == crate::agent_tree::AgentCommandKind::Start
+                        && command.kind == crate::hosted::agent_tree::AgentCommandKind::Start
                 })
                 .count()
         })
@@ -514,10 +517,10 @@ async fn a_childs_usage_view_carries_its_own_ledger() {
         .get(&fixture.child)
         .unwrap()
         .turn_id();
-    let observer = crate::node_usage::LedgerObserver(None);
+    let observer = crate::hosted::node_usage::LedgerObserver(None);
     let usage = plakous::agent::TurnUsage::new(plakous::model::Usage::new(10, 4, 1, 2, 0), 2, 2, 0)
         .unwrap();
-    observer.turn_usage(crate::agent_tree::ProjectedChildTurnUsage {
+    observer.turn_usage(crate::hosted::agent_tree::ProjectedChildTurnUsage {
         account: None,
         session_id: locator.session_id(),
         branch_id: locator.branch_id(),
@@ -525,9 +528,10 @@ async fn a_childs_usage_view_carries_its_own_ledger() {
         committed_at_ms: 0,
         usage,
     });
-    let (channel, _received) =
-        crate::surface_protocol::host_event_channel::<crate::runtime::test_kit::TestExtension>();
-    let events = crate::runtime::Sender::over(channel);
+    let (channel, _received) = crate::hosted::surface_protocol::host_event_channel::<
+        crate::hosted::runtime::test_kit::TestExtension,
+    >();
+    let events = crate::hosted::runtime::Sender::over(channel);
     let root_view = UsageLimitsView {
         verticals: Vec::new(),
         session: SessionLedgerView {
@@ -536,11 +540,12 @@ async fn a_childs_usage_view_carries_its_own_ledger() {
         },
         stale_age_seconds: None,
     };
-    let _ = events.send(crate::surface_protocol::ContentEvent::UsageLimits(
+    let _ = events.send(crate::hosted::surface_protocol::ContentEvent::UsageLimits(
         root_view.clone(),
     ));
     let view =
-        crate::topology_navigator::node_usage(&fixture.runtime, &events, &fixture.child).unwrap();
+        crate::hosted::topology_navigator::node_usage(&fixture.runtime, &events, &fixture.child)
+            .unwrap();
     assert_eq!(view.verticals, root_view.verticals);
     assert_eq!(
         (

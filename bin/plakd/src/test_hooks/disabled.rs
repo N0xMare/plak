@@ -46,8 +46,8 @@ pub(crate) mod soak_stamp {
 }
 
 pub(crate) const fn product_store_schema(
-    base: plakous_recursive_subagents_store::admission::Schema,
-) -> plakous_recursive_subagents_store::admission::Schema {
+    base: crate::orchestration::store::admission::Schema,
+) -> crate::orchestration::store::admission::Schema {
     base
 }
 
@@ -142,7 +142,7 @@ pub(crate) fn runner_ready_result(
 ) {
 }
 pub(crate) const fn notice_trace_label(
-    _row: &plakous_hosted::sessions::TranscriptRow,
+    _row: &crate::hosted::sessions::TranscriptRow,
 ) -> Option<&'static str> {
     None
 }

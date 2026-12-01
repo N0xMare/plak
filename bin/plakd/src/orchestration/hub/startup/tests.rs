@@ -1,13 +1,13 @@
 use super::*;
-use crate::hub::{LiveCancelOutcome, shutdown_runtime, test_support};
-use crate::protocol::{AttemptScopedRequest, NodeStatus, SpawnAgentRequest};
+use crate::orchestration::hub::{LiveCancelOutcome, shutdown_runtime, test_support};
+use crate::orchestration::protocol::{AttemptScopedRequest, NodeStatus, SpawnAgentRequest};
 use std::path::Path;
 
 async fn fixture(root: &Path) -> (Arc<ProductTopologyRuntime>, String) {
     let runtime = Arc::new(ProductTopologyRuntime::new(
         test_support::bootstrap("startup-test", root.to_path_buf()),
         test_support::memory_store(),
-        Arc::new(plakous_workspace::occupancy_vcs::fake::FakeVcs::new()),
+        Arc::new(crate::workspace::occupancy_vcs::fake::FakeVcs::new()),
         None,
     ));
     let id = runtime
@@ -59,7 +59,7 @@ async fn clean_startup_release_triggers_recovery_only_for_unresolved_nodes() {
 
 #[tokio::test]
 async fn startup_publication_failure_clears_reservation_but_keeps_fault() {
-    use crate::tree::{
+    use crate::orchestration::tree::{
         CustodyClaim, PersistedTree, ProductAgentTree, Revision, TreeCustody, TreeStore,
         TreeStoreError,
     };
@@ -103,7 +103,7 @@ async fn startup_publication_failure_clears_reservation_but_keeps_fault() {
     let runtime = Arc::new(ProductTopologyRuntime::new(
         test_support::bootstrap("startup-publish-test", root.path().to_path_buf()),
         store.clone(),
-        Arc::new(plakous_workspace::occupancy_vcs::fake::FakeVcs::new()),
+        Arc::new(crate::workspace::occupancy_vcs::fake::FakeVcs::new()),
         None,
     ));
     let id = runtime
@@ -331,7 +331,7 @@ async fn slow_startup_release_within_the_retire_deadline_is_not_fenced() {
     }
     tokio::time::advance(
         plakous_host_protocol::limits::HOST_CANCEL_SETTLE_TIMEOUT
-            + crate::hub::HOST_SHUTDOWN_RELEASE_TIMEOUT
+            + crate::orchestration::hub::HOST_SHUTDOWN_RELEASE_TIMEOUT
             + std::time::Duration::from_secs(13),
     )
     .await;

@@ -18,11 +18,11 @@ use plakous::subscriptions::{
 };
 
 use crate::home::paths as product_paths;
+use crate::hosted::agent as product_agent;
+use crate::hosted::error::{CliFailure, CliFailureKind, CliResult};
+use crate::hosted::subscription_usage as product_usage;
 use crate::presentation::{CompatibilityState, CredentialState};
 use crate::product_config;
-use plakous_hosted::agent as product_agent;
-use plakous_hosted::error::{CliFailure, CliFailureKind, CliResult};
-use plakous_hosted::subscription_usage as product_usage;
 
 // Must exceed the runtime's bounded model cleanup before the product reports
 // shutdown as overdue. An overdue worker is still joined: detaching it would
@@ -43,7 +43,7 @@ pub(crate) fn product_state_roots_from(
     context: &product_paths::PlakPaths,
     state_home: PathBuf,
     session_records: Arc<dyn crate::store::session_records::SessionRecordStore>,
-    jobs: &plakous_hosted::agent::ProcessJobs,
+    jobs: &crate::hosted::agent::ProcessJobs,
     custody: &crate::gateway::HostCustody,
 ) -> CliResult<product_agent::ProductStateRoots> {
     // One canonical product home for both: `ProductStateRoots` canonicalises
@@ -93,8 +93,8 @@ pub(crate) fn product_state_roots_from(
         .with_process_jobs(jobs)
         .with_job_output_root(job_outputs)
         .with_api_models(
-            plakous_hosted::platform::ApiModelLists::Live,
-            plakous_hosted::platform::ApiWindow::Working,
+            crate::hosted::platform::ApiModelLists::Live,
+            crate::hosted::platform::ApiWindow::Working,
         );
     // A configured gateway holds the logins; the roots never open the store.
     Ok(custody.roots(roots))
@@ -131,7 +131,7 @@ pub(crate) fn admit_account_model(account: &str, model: &str) -> Result<(), Stri
     if model == crate::test_hooks::SELECTOR && crate::test_hooks::selected().is_some() {
         return Ok(());
     }
-    plakous_hosted::binding::admit_account_model(account, model).map_err(|failure| {
+    crate::hosted::binding::admit_account_model(account, model).map_err(|failure| {
         crate::refusal_text::failure_text(
             &failure,
             crate::notice_text::RemedyContext {
@@ -143,7 +143,7 @@ pub(crate) fn admit_account_model(account: &str, model: &str) -> Result<(), Stri
 }
 
 pub const fn cli_provider_name(provider: NativeProvider) -> &'static str {
-    match plakous_hosted::capabilities::for_native(provider) {
+    match crate::hosted::capabilities::for_native(provider) {
         Some(route) => route.account,
         None => provider.as_str(),
     }
@@ -152,7 +152,7 @@ pub const fn cli_provider_name(provider: NativeProvider) -> &'static str {
 pub fn run_composition(
     explicit: Option<product_config::ProductCompositionSelection>,
     configured: &product_config::DefaultBinding,
-    account: &plakous_hosted::account::AccountRef,
+    account: &crate::hosted::account::AccountRef,
     model: &str,
 ) -> product_config::ProductCompositionSelection {
     match explicit {
@@ -188,8 +188,8 @@ pub(crate) fn gateway_catalog_remedy(account: &str) -> String {
 
 pub fn persist_miss_native_tool_mode(account: &str) -> Result<Option<NativeToolMode>, String> {
     if account
-        .parse::<plakous_hosted::account::AccountRef>()
-        .is_ok_and(|account| account.vertical() == plakous_hosted::account::Vertical::Codex)
+        .parse::<crate::hosted::account::AccountRef>()
+        .is_ok_and(|account| account.vertical() == crate::hosted::account::Vertical::Codex)
     {
         Err(CODEX_CATALOG_SNAPSHOT_MISSING.to_owned())
     } else {
@@ -604,9 +604,9 @@ fn subscription_storage_detail(state_home: &Path, account: Option<NativeProvider
 
 fn unavailable_native_route(provider: NativeProvider) -> CliFailure {
     let account = cli_provider_name(provider);
-    plakous_hosted::capabilities::CapabilityUnavailable {
+    crate::hosted::capabilities::CapabilityUnavailable {
         id: account,
-        kind: plakous_hosted::capabilities::CapabilityKind::Route,
+        kind: crate::hosted::capabilities::CapabilityKind::Route,
         feature: account,
     }
     .into()
@@ -695,7 +695,7 @@ pub(crate) fn warn_catalog_snapshot(
 }
 
 pub fn require_ready(
-    account: &plakous_hosted::account::AccountRef,
+    account: &crate::hosted::account::AccountRef,
     status: CredentialState,
 ) -> CliResult<()> {
     if status == CredentialState::Ready {
@@ -711,9 +711,9 @@ pub fn require_ready(
     }
 }
 
-pub(crate) fn account_unavailable(account: &plakous_hosted::account::AccountRef) -> CliFailure {
+pub(crate) fn account_unavailable(account: &crate::hosted::account::AccountRef) -> CliFailure {
     CliFailure::from(
-        plakous_hosted::capabilities::AccountAdmissionError::AccountUnavailable {
+        crate::hosted::capabilities::AccountAdmissionError::AccountUnavailable {
             account: account.to_string(),
         },
     )
@@ -744,7 +744,7 @@ pub fn require_locally_retired(status: CredentialState, failure: &'static str) -
 }
 
 pub fn join_host_worker_bounded(
-    worker: plakous_hosted::runtime::HostWorkerHandle,
+    worker: crate::hosted::runtime::HostWorkerHandle,
     timeout: Duration,
     label: &str,
 ) -> CliResult<()> {
@@ -757,7 +757,7 @@ pub const QUIT_NOTICE_DELAY: Duration = Duration::from_millis(200);
 pub const QUIT_NOTICE: &str = "quitting… releasing the session";
 
 pub fn join_host_worker_bounded_with_notice(
-    worker: plakous_hosted::runtime::HostWorkerHandle,
+    worker: crate::hosted::runtime::HostWorkerHandle,
     timeout: Duration,
     label: &str,
     mut notice: Option<&mut dyn io::Write>,

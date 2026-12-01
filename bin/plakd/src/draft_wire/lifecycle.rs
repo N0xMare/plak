@@ -9,7 +9,7 @@ use super::write_frame;
 pub fn write_lifecycle(
     out: &mut dyn std::io::Write,
     notice: legacy::HostLifecycle,
-) -> plakous_hosted::CliResult<()> {
+) -> crate::hosted::CliResult<()> {
     use v13::{HostLifecyclePhase as Phase, HostLifecycleReason as Reason};
     let phase = match notice.phase {
         legacy::HostLifecyclePhase::Starting => Phase::Starting,

@@ -2,26 +2,33 @@ use super::test_support;
 use super::test_support::{bootstrap, memory_store, unique_tree_id};
 use super::*;
 
-use crate::tree::ProductAgentTree;
+use crate::orchestration::tree::ProductAgentTree;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[derive(Default)]
-struct UsageObserver(Mutex<Vec<crate::tree::ProjectedChildTurnUsage>>);
+struct UsageObserver(Mutex<Vec<crate::orchestration::tree::ProjectedChildTurnUsage>>);
 
 impl TopologyObserver for UsageObserver {
-    fn turn_usage(&self, terminal: crate::tree::ProjectedChildTurnUsage) {
+    fn turn_usage(&self, terminal: crate::orchestration::tree::ProjectedChildTurnUsage) {
         self.0.lock().unwrap().push(terminal);
     }
     fn node_spawned(&self, _: &str, _: &str, _: Option<&str>, _: &str) {}
-    fn node_detached(&self, _: &str, _: &str, _: Option<&str>, _: crate::tree::NodeDetach) {}
+    fn node_detached(
+        &self,
+        _: &str,
+        _: &str,
+        _: Option<&str>,
+        _: crate::orchestration::tree::NodeDetach,
+    ) {
+    }
     fn epoch_advanced(&self, _: &str) {}
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn release_locator_is_derived_from_its_feed_not_its_returned_locator() {
-    use crate::protocol::SpawnAgentRequest;
-    use crate::tree::{TreeFeed, TreeFeedReads};
+    use crate::orchestration::protocol::SpawnAgentRequest;
+    use crate::orchestration::tree::{TreeFeed, TreeFeedReads};
     use plakous::sessions::feed::{FeedFact, FeedHeader, FeedRecord, FeedTurnOutcome};
 
     let root = tempfile::tempdir().unwrap();
@@ -29,7 +36,7 @@ async fn release_locator_is_derived_from_its_feed_not_its_returned_locator() {
     let runtime = ProductTopologyRuntime::new(
         bootstrap("release-feed", root.path().to_path_buf()),
         memory_store(),
-        Arc::new(plakous_workspace::occupancy_vcs::fake::FakeVcs::new()),
+        Arc::new(crate::workspace::occupancy_vcs::fake::FakeVcs::new()),
         Some(observer.clone()),
     );
     let session = "00000000-0000-4000-8000-0000000000c1";
@@ -284,7 +291,7 @@ async fn missing_hub_child_does_not_clobber_durable_tree() {
     let mut tree = bootstrap(&tree_id, root.path().to_path_buf());
     tree.spawn_agent(
         "root",
-        &crate::protocol::SpawnAgentRequest::test_review(),
+        &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
         None,
     )
     .unwrap();
@@ -685,28 +692,32 @@ fn the_closed_flag_is_read_under_the_lock_the_insert_takes() {
 struct RefusingStore;
 struct AttachProbeStore {
     hub: std::sync::Weak<TopologyHub>,
-    inner: crate::tree::MemoryTreeStore,
+    inner: crate::orchestration::tree::MemoryTreeStore,
     saves: AtomicUsize,
 }
 
 impl TreeStore for AttachProbeStore {
-    fn exists(&self, id: &str) -> Result<bool, crate::tree::TreeStoreError> {
+    fn exists(&self, id: &str) -> Result<bool, crate::orchestration::tree::TreeStoreError> {
         self.inner.exists(id)
     }
-    fn ids(&self) -> Result<Vec<String>, crate::tree::TreeStoreError> {
+    fn ids(&self) -> Result<Vec<String>, crate::orchestration::tree::TreeStoreError> {
         self.inner.ids()
     }
     fn load(
         &self,
         id: &str,
-    ) -> Result<Option<crate::tree::PersistedTree>, crate::tree::TreeStoreError> {
+    ) -> Result<
+        Option<crate::orchestration::tree::PersistedTree>,
+        crate::orchestration::tree::TreeStoreError,
+    > {
         self.inner.load(id)
     }
     fn save(
         &self,
         tree: &ProductAgentTree,
-        claim: &crate::tree::CustodyClaim,
-    ) -> Result<crate::tree::Revision, crate::tree::TreeStoreError> {
+        claim: &crate::orchestration::tree::CustodyClaim,
+    ) -> Result<crate::orchestration::tree::Revision, crate::orchestration::tree::TreeStoreError>
+    {
         assert!(
             self.hub.upgrade().unwrap().entries.try_lock().is_ok(),
             "attach saved under the hub entries lock"
@@ -715,7 +726,7 @@ impl TreeStore for AttachProbeStore {
         self.inner.save(tree, claim)
     }
 
-    fn custody_port(&self) -> &dyn crate::tree::TreeCustody {
+    fn custody_port(&self) -> &dyn crate::orchestration::tree::TreeCustody {
         self.inner.custody_port()
     }
 }
@@ -726,10 +737,10 @@ async fn attach_startup_is_unlocked_and_skips_an_empty_consequence() {
     let hub = Arc::new(TopologyHub::new());
     let store = Arc::new(AttachProbeStore {
         hub: Arc::downgrade(&hub),
-        inner: crate::tree::MemoryTreeStore::new(),
+        inner: crate::orchestration::tree::MemoryTreeStore::new(),
         saves: AtomicUsize::new(0),
     });
-    let vcs = Arc::new(plakous_workspace::occupancy_vcs::fake::FakeVcs::new());
+    let vcs = Arc::new(crate::workspace::occupancy_vcs::fake::FakeVcs::new());
     let tree = bootstrap("attach-probe", root.path().to_path_buf());
     let runtime = hub
         .insert_root(
@@ -751,39 +762,45 @@ async fn attach_startup_is_unlocked_and_skips_an_empty_consequence() {
 }
 
 impl TreeStore for RefusingStore {
-    fn exists(&self, _: &str) -> Result<bool, crate::tree::TreeStoreError> {
+    fn exists(&self, _: &str) -> Result<bool, crate::orchestration::tree::TreeStoreError> {
         Ok(false)
     }
-    fn ids(&self) -> Result<Vec<String>, crate::tree::TreeStoreError> {
+    fn ids(&self) -> Result<Vec<String>, crate::orchestration::tree::TreeStoreError> {
         Ok(vec![])
     }
     fn save(
         &self,
         _: &ProductAgentTree,
-        _claim: &crate::tree::CustodyClaim,
-    ) -> Result<crate::tree::Revision, crate::tree::TreeStoreError> {
-        Err(crate::tree::TreeStoreError::unavailable(
+        _claim: &crate::orchestration::tree::CustodyClaim,
+    ) -> Result<crate::orchestration::tree::Revision, crate::orchestration::tree::TreeStoreError>
+    {
+        Err(crate::orchestration::tree::TreeStoreError::unavailable(
             "initial publish refused",
         ))
     }
     fn load(
         &self,
         _: &str,
-    ) -> Result<Option<crate::tree::PersistedTree>, crate::tree::TreeStoreError> {
+    ) -> Result<
+        Option<crate::orchestration::tree::PersistedTree>,
+        crate::orchestration::tree::TreeStoreError,
+    > {
         Ok(None)
     }
 
-    fn custody_port(&self) -> &dyn crate::tree::TreeCustody {
-        static CUSTODY: std::sync::LazyLock<crate::tree::MemoryTreeStore> =
-            std::sync::LazyLock::new(crate::tree::MemoryTreeStore::new);
+    fn custody_port(&self) -> &dyn crate::orchestration::tree::TreeCustody {
+        static CUSTODY: std::sync::LazyLock<crate::orchestration::tree::MemoryTreeStore> =
+            std::sync::LazyLock::new(crate::orchestration::tree::MemoryTreeStore::new);
         &*CUSTODY
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn initial_publish_refusal_does_not_mutate_or_dispatch_queued_seal() {
-    use crate::protocol::{AttemptScopedRequest, NodeStatus, SpawnAgentRequest, Tier, WriterMode};
-    use plakous_workspace::occupancy_vcs::fake::FakeVcs;
+    use crate::orchestration::protocol::{
+        AttemptScopedRequest, NodeStatus, SpawnAgentRequest, Tier, WriterMode,
+    };
+    use crate::workspace::occupancy_vcs::fake::FakeVcs;
     let root = tempfile::tempdir().unwrap();
     let vcs = Arc::new(FakeVcs::new());
     let mut tree = ProductAgentTree::bootstrap_root_for_test_with(
@@ -796,7 +813,8 @@ async fn initial_publish_refusal_does_not_mutate_or_dispatch_queued_seal() {
         WriterMode::SingleLease,
     )
     .unwrap();
-    let mut binding = crate::epoch::RosterBinding::leaf("test-account", "selected-tuple");
+    let mut binding =
+        crate::orchestration::epoch::RosterBinding::leaf("test-account", "selected-tuple");
     binding.max_tier = Tier::Mutate;
     tree.pin_template("implement", binding);
     let child = tree
@@ -830,7 +848,7 @@ async fn initial_publish_refusal_does_not_mutate_or_dispatch_queued_seal() {
         assert_eq!(tree.node(&child).unwrap().status, NodeStatus::Running);
         assert!(tree.attempt(&child).unwrap().candidate_id.is_none());
         assert!(
-            vcs.calls_of(plakous_workspace::occupancy_vcs::fake::FakeOp::Seal)
+            vcs.calls_of(crate::workspace::occupancy_vcs::fake::FakeOp::Seal)
                 .is_empty()
         );
         assert!(
@@ -842,8 +860,8 @@ async fn initial_publish_refusal_does_not_mutate_or_dispatch_queued_seal() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn initial_publish_refusal_dispatches_no_hook_or_removal() {
-    use crate::protocol::{NodeStatus, SpawnAgentRequest, Tier, WriterMode};
-    use plakous_workspace::occupancy_vcs::{
+    use crate::orchestration::protocol::{NodeStatus, SpawnAgentRequest, Tier, WriterMode};
+    use crate::workspace::occupancy_vcs::{
         VcsError,
         fake::{FakeOp, FakeVcs},
     };
@@ -859,7 +877,8 @@ async fn initial_publish_refusal_dispatches_no_hook_or_removal() {
         WriterMode::SingleLease,
     )
     .unwrap();
-    let mut binding = crate::epoch::RosterBinding::leaf("test-account", "selected-tuple");
+    let mut binding =
+        crate::orchestration::epoch::RosterBinding::leaf("test-account", "selected-tuple");
     binding.max_tier = Tier::Mutate;
     binding.on_mint = Some("fixture-hook".into());
     tree.pin_template("implement", binding);
@@ -900,7 +919,7 @@ async fn effect_free_mutation_publishes_acknowledged_revision() {
     let runtime = ProductTopologyRuntime::new(
         bootstrap("effect-free", root.path().to_path_buf()),
         store.clone(),
-        Arc::new(plakous_workspace::occupancy_vcs::fake::FakeVcs::new()),
+        Arc::new(crate::workspace::occupancy_vcs::fake::FakeVcs::new()),
         None,
     );
     runtime
@@ -928,12 +947,18 @@ struct BarrierChild {
 }
 
 #[derive(Default)]
-struct DetachObserver(Mutex<Vec<crate::tree::NodeDetach>>);
+struct DetachObserver(Mutex<Vec<crate::orchestration::tree::NodeDetach>>);
 
 impl TopologyObserver for DetachObserver {
-    fn turn_usage(&self, _: crate::tree::ProjectedChildTurnUsage) {}
+    fn turn_usage(&self, _: crate::orchestration::tree::ProjectedChildTurnUsage) {}
     fn node_spawned(&self, _: &str, _: &str, _: Option<&str>, _: &str) {}
-    fn node_detached(&self, _: &str, _: &str, _: Option<&str>, status: crate::tree::NodeDetach) {
+    fn node_detached(
+        &self,
+        _: &str,
+        _: &str,
+        _: Option<&str>,
+        status: crate::orchestration::tree::NodeDetach,
+    ) {
         self.0.lock().unwrap().push(status);
     }
     fn epoch_advanced(&self, _: &str) {}
@@ -946,7 +971,7 @@ async fn retirement_owner_emits_one_recovery_detach_and_notice_despite_late_fail
     let runtime = ProductTopologyRuntime::new(
         bootstrap("retirement-observer", root.path().to_path_buf()),
         memory_store(),
-        Arc::new(plakous_workspace::occupancy_vcs::fake::FakeVcs::new()),
+        Arc::new(crate::workspace::occupancy_vcs::fake::FakeVcs::new()),
         Some(observer.clone()),
     );
     let id = runtime
@@ -954,7 +979,7 @@ async fn retirement_owner_emits_one_recovery_detach_and_notice_despite_late_fail
             Ok(tree
                 .spawn_agent(
                     "root",
-                    &crate::protocol::SpawnAgentRequest::test_review(),
+                    &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
                     None,
                 )
                 .unwrap()
@@ -1005,7 +1030,7 @@ async fn retirement_owner_emits_one_recovery_detach_and_notice_despite_late_fail
     assert!(faults.try_recv().is_err());
     assert_eq!(
         *observer.0.lock().unwrap(),
-        [crate::tree::NodeDetach::RecoveryRequired]
+        [crate::orchestration::tree::NodeDetach::RecoveryRequired]
     );
 }
 impl LiveChildHandle for BarrierChild {
@@ -1067,15 +1092,15 @@ impl LiveChildHandle for BarrierChild {
 
 #[tokio::test(start_paused = true)]
 async fn joiner_deadline_does_not_refault_a_settled_release() {
-    use crate::protocol::{AttemptStatus, SpawnAgentRequest};
-    use crate::tree::RecoveryResolution;
+    use crate::orchestration::protocol::{AttemptStatus, SpawnAgentRequest};
+    use crate::orchestration::tree::RecoveryResolution;
     use std::task::{Context, Poll};
 
     let root = tempfile::tempdir().unwrap();
     let runtime = Arc::new(ProductTopologyRuntime::new(
         bootstrap("joiner-race", root.path().to_path_buf()),
         memory_store(),
-        Arc::new(plakous_workspace::occupancy_vcs::fake::FakeVcs::new()),
+        Arc::new(crate::workspace::occupancy_vcs::fake::FakeVcs::new()),
         None,
     ));
     let id = runtime
@@ -1181,7 +1206,7 @@ async fn joiner_deadline_does_not_refault_a_settled_release() {
             assert_eq!(tree.attempt(&id).unwrap().status, AttemptStatus::Failed);
             assert_eq!(
                 tree.node(&id).unwrap().status,
-                crate::protocol::NodeStatus::Failed
+                crate::orchestration::protocol::NodeStatus::Failed
             );
         })
         .unwrap();
@@ -1193,7 +1218,9 @@ async fn joiner_deadline_does_not_refault_a_settled_release() {
 /// failure: close waits for it, records no fault and keeps the terminal.
 #[tokio::test(start_paused = true)]
 async fn slow_store_bounded_release_completes_close_without_a_fault() {
-    use crate::protocol::{AttemptStatus, NodeStatus, SpawnAgentRequest, SubmitResultRequest};
+    use crate::orchestration::protocol::{
+        AttemptStatus, NodeStatus, SpawnAgentRequest, SubmitResultRequest,
+    };
     let root = tempfile::tempdir().unwrap();
     let mut tree = bootstrap("slow-release", root.path().to_path_buf());
     let id = tree
@@ -1214,7 +1241,7 @@ async fn slow_store_bounded_release_completes_close_without_a_fault() {
     let runtime = Arc::new(ProductTopologyRuntime::new(
         tree,
         memory_store(),
-        Arc::new(plakous_workspace::occupancy_vcs::fake::FakeVcs::new()),
+        Arc::new(crate::workspace::occupancy_vcs::fake::FakeVcs::new()),
         None,
     ));
     let recoveries = Arc::new(AtomicUsize::new(0));
@@ -1287,7 +1314,7 @@ async fn fast_clean_retirement_does_not_trigger_recovery() {
     let runtime = Arc::new(ProductTopologyRuntime::new(
         bootstrap("clean-retirement", root.path().to_path_buf()),
         memory_store(),
-        Arc::new(plakous_workspace::occupancy_vcs::fake::FakeVcs::new()),
+        Arc::new(crate::workspace::occupancy_vcs::fake::FakeVcs::new()),
         None,
     ));
     let calls = Arc::new(AtomicUsize::new(0));
@@ -1326,7 +1353,7 @@ async fn late_retirement_clears_slot_and_publishes_locator() {
 
 #[tokio::test]
 async fn completed_terminal_does_not_hide_its_owners_release_failure() {
-    use crate::protocol::{NodeStatus, SpawnAgentRequest, SubmitResultRequest};
+    use crate::orchestration::protocol::{NodeStatus, SpawnAgentRequest, SubmitResultRequest};
     let root = tempfile::tempdir().unwrap();
     let mut tree = bootstrap("completed-release-failure", root.path().to_path_buf());
     let id = tree
@@ -1348,7 +1375,7 @@ async fn completed_terminal_does_not_hide_its_owners_release_failure() {
     let runtime = Arc::new(ProductTopologyRuntime::new(
         tree,
         memory_store(),
-        Arc::new(plakous_workspace::occupancy_vcs::fake::FakeVcs::new()),
+        Arc::new(crate::workspace::occupancy_vcs::fake::FakeVcs::new()),
         None,
     ));
     let entered = Arc::new(tokio::sync::Notify::new());
@@ -1378,7 +1405,7 @@ async fn completed_terminal_does_not_hide_its_owners_release_failure() {
             assert_eq!(tree.node(&id).unwrap().status, NodeStatus::RecoveryRequired);
             assert!(matches!(
                 tree.recovery_need(&id).unwrap(),
-                crate::tree::RecoveryNeed::Session { .. }
+                crate::orchestration::tree::RecoveryNeed::Session { .. }
             ));
         })
         .unwrap();
@@ -1386,12 +1413,12 @@ async fn completed_terminal_does_not_hide_its_owners_release_failure() {
 
 #[tokio::test(start_paused = true)]
 async fn startup_join_deadline_records_its_stage() {
-    use crate::protocol::SpawnAgentRequest;
+    use crate::orchestration::protocol::SpawnAgentRequest;
     let root = tempfile::tempdir().unwrap();
     let runtime = ProductTopologyRuntime::new(
         bootstrap("startup-deadline-stage", root.path().to_path_buf()),
         memory_store(),
-        Arc::new(plakous_workspace::occupancy_vcs::fake::FakeVcs::new()),
+        Arc::new(crate::workspace::occupancy_vcs::fake::FakeVcs::new()),
         None,
     );
     let id = runtime
@@ -1430,7 +1457,7 @@ async fn startup_join_deadline_records_its_stage() {
 
 #[tokio::test(start_paused = true)]
 async fn owner_release_failure_fences_unstarted_followup() {
-    use crate::protocol::{
+    use crate::orchestration::protocol::{
         AttemptStatus, MessagePurpose, NodeStatus, SendAgentMessageRequest, SpawnAgentRequest,
         SubmitResultRequest,
     };
@@ -1439,7 +1466,7 @@ async fn owner_release_failure_fences_unstarted_followup() {
     let runtime = Arc::new(ProductTopologyRuntime::new(
         bootstrap("followup-release-failure", root.path().to_path_buf()),
         memory_store(),
-        Arc::new(plakous_workspace::occupancy_vcs::fake::FakeVcs::new()),
+        Arc::new(crate::workspace::occupancy_vcs::fake::FakeVcs::new()),
         None,
     ));
     let id = runtime
@@ -1554,7 +1581,7 @@ async fn owner_release_failure_fences_unstarted_followup() {
                 );
                 assert!(matches!(
                     tree.recovery_need(&id).unwrap(),
-                    crate::tree::RecoveryNeed::Session { .. }
+                    crate::orchestration::tree::RecoveryNeed::Session { .. }
                 ));
                 tree.record_host_materialization(&id)
                     .and_then(|value| tree.fold_due(&id).map(|_| value))
@@ -1586,7 +1613,7 @@ async fn late_retirement(failure: Option<String>) {
     let runtime = Arc::new(ProductTopologyRuntime::new(
         bootstrap("late-retirement", root.path().to_path_buf()),
         memory_store(),
-        Arc::new(plakous_workspace::occupancy_vcs::fake::FakeVcs::new()),
+        Arc::new(crate::workspace::occupancy_vcs::fake::FakeVcs::new()),
         None,
     ));
     let entered = Arc::new(tokio::sync::Notify::new());
@@ -1669,7 +1696,7 @@ async fn cancel_reservation_excludes_reoccupation_until_locator_publication() {
     let runtime = Arc::new(ProductTopologyRuntime::new(
         bootstrap("retiring", root.path().to_path_buf()),
         memory_store(),
-        Arc::new(plakous_workspace::occupancy_vcs::fake::FakeVcs::new()),
+        Arc::new(crate::workspace::occupancy_vcs::fake::FakeVcs::new()),
         None,
     ));
     let entered = Arc::new(tokio::sync::Notify::new());
@@ -1747,14 +1774,14 @@ async fn abandoned_caller_still_records_panicking_release_fault() {
     let runtime = Arc::new(ProductTopologyRuntime::new(
         bootstrap("panicking-retirement", root.path().to_path_buf()),
         store.clone(),
-        Arc::new(plakous_workspace::occupancy_vcs::fake::FakeVcs::new()),
+        Arc::new(crate::workspace::occupancy_vcs::fake::FakeVcs::new()),
         None,
     ));
     runtime
         .mutate_then_emit(false, |tree| {
             tree.spawn_agent(
                 "root",
-                &crate::protocol::SpawnAgentRequest::test_review(),
+                &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
                 None,
             )
             .unwrap();
@@ -1801,7 +1828,7 @@ async fn abandoned_caller_still_records_panicking_release_fault() {
         .read(|tree| {
             assert_eq!(
                 tree.node("c1").unwrap().status,
-                crate::protocol::NodeStatus::RecoveryRequired
+                crate::orchestration::protocol::NodeStatus::RecoveryRequired
             );
             assert_eq!(tree.fault_reason("c1"), Some(failure.as_str()));
         })
@@ -1809,7 +1836,7 @@ async fn abandoned_caller_still_records_panicking_release_fault() {
     let persisted = store.load("panicking-retirement").unwrap().unwrap();
     assert_eq!(
         persisted.rows().node("c1").unwrap().status,
-        crate::protocol::NodeStatus::RecoveryRequired
+        crate::orchestration::protocol::NodeStatus::RecoveryRequired
     );
     assert_eq!(
         persisted
@@ -1835,7 +1862,7 @@ async fn shutdown_joins_existing_retirement_and_concurrent_active_release() {
     let runtime = Arc::new(ProductTopologyRuntime::new(
         bootstrap("shutdown-retiring", root.path().to_path_buf()),
         memory_store(),
-        Arc::new(plakous_workspace::occupancy_vcs::fake::FakeVcs::new()),
+        Arc::new(crate::workspace::occupancy_vcs::fake::FakeVcs::new()),
         None,
     ));
     let child_id = runtime
@@ -1843,7 +1870,7 @@ async fn shutdown_joins_existing_retirement_and_concurrent_active_release() {
             Ok(tree
                 .spawn_agent(
                     "root",
-                    &crate::protocol::SpawnAgentRequest::test_review(),
+                    &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
                     None,
                 )
                 .unwrap()
@@ -1916,7 +1943,7 @@ async fn shutdown_deadline_bounds_joiners_but_keeps_release_owner() {
     let runtime = Arc::new(ProductTopologyRuntime::new(
         bootstrap("shutdown-stuck", root.path().to_path_buf()),
         memory_store(),
-        Arc::new(plakous_workspace::occupancy_vcs::fake::FakeVcs::new()),
+        Arc::new(crate::workspace::occupancy_vcs::fake::FakeVcs::new()),
         None,
     ));
     let entered = Arc::new(tokio::sync::Notify::new());
@@ -1967,11 +1994,11 @@ async fn line_of_descent(
     directory: &Path,
     levels: u8,
 ) -> (Arc<ProductTopologyRuntime>, Vec<String>) {
-    use crate::protocol::SpawnAgentRequest;
+    use crate::orchestration::protocol::SpawnAgentRequest;
     let runtime = Arc::new(ProductTopologyRuntime::new(
         bootstrap(label, directory.to_path_buf()),
         memory_store(),
-        Arc::new(plakous_workspace::occupancy_vcs::fake::FakeVcs::new()),
+        Arc::new(crate::workspace::occupancy_vcs::fake::FakeVcs::new()),
         None,
     ));
     let line = runtime
@@ -2179,7 +2206,7 @@ async fn an_opening_child_past_the_spent_bound_keeps_the_detach_allowance() {
         .mutate_then_emit(false, |tree| {
             tree.spawn_agent(
                 "root",
-                &crate::protocol::SpawnAgentRequest::test_review(),
+                &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
                 None,
             )
             .map(|child| child.agent_id)
@@ -2284,7 +2311,7 @@ async fn last_lease_shutdown_joins_tree_work_but_keeps_a_stuck_release_owner() {
     let runtime = Arc::new(ProductTopologyRuntime::new(
         bootstrap("shutdown-retained", root.path().to_path_buf()),
         memory_store(),
-        Arc::new(plakous_workspace::occupancy_vcs::fake::FakeVcs::new()),
+        Arc::new(crate::workspace::occupancy_vcs::fake::FakeVcs::new()),
         None,
     ));
     let entered = Arc::new(tokio::sync::Notify::new());
@@ -2378,12 +2405,12 @@ async fn process_exit_abandonment_aborts_a_stuck_release_owner() {
 /// with no fault that would end it as recovery-required.
 #[tokio::test(start_paused = true)]
 async fn a_shutdown_bound_records_a_finished_release_error_but_not_a_cut_short_release() {
-    use crate::protocol::{NodeStatus, SpawnAgentRequest};
+    use crate::orchestration::protocol::{NodeStatus, SpawnAgentRequest};
     let root = tempfile::tempdir().unwrap();
     let runtime = Arc::new(ProductTopologyRuntime::new(
         bootstrap("mixed-shutdown", root.path().to_path_buf()),
         memory_store(),
-        Arc::new(plakous_workspace::occupancy_vcs::fake::FakeVcs::new()),
+        Arc::new(crate::workspace::occupancy_vcs::fake::FakeVcs::new()),
         None,
     ));
     let spawn = || async {
@@ -2463,8 +2490,8 @@ fn barrier_child(
 
 #[tokio::test]
 async fn binding_and_releasing_a_sibling_preserves_the_ready_seal() {
-    use crate::protocol::{SpawnAgentRequest, Tier, WriterMode};
-    use plakous_workspace::occupancy_vcs::fake::{FakeOp, FakeVcs};
+    use crate::orchestration::protocol::{SpawnAgentRequest, Tier, WriterMode};
+    use crate::workspace::occupancy_vcs::fake::{FakeOp, FakeVcs};
 
     let root = tempfile::tempdir().unwrap();
     let vcs = Arc::new(FakeVcs::new());
@@ -2478,7 +2505,8 @@ async fn binding_and_releasing_a_sibling_preserves_the_ready_seal() {
         WriterMode::SingleLease,
     )
     .unwrap();
-    let mut binding = crate::epoch::RosterBinding::leaf("test-account", "selected-tuple");
+    let mut binding =
+        crate::orchestration::epoch::RosterBinding::leaf("test-account", "selected-tuple");
     binding.max_tier = Tier::Mutate;
     tree.pin_template("implement", binding);
     let child = tree
@@ -2533,7 +2561,7 @@ async fn refused_retirement_publication_clears_the_slot_but_keeps_fault() {
     let runtime = Arc::new(ProductTopologyRuntime::new(
         bootstrap("retirement-publish-refused", root.path().to_path_buf()),
         Arc::new(RefusingStore),
-        Arc::new(plakous_workspace::occupancy_vcs::fake::FakeVcs::new()),
+        Arc::new(crate::workspace::occupancy_vcs::fake::FakeVcs::new()),
         None,
     ));
     let entered = Arc::new(tokio::sync::Notify::new());
@@ -2571,7 +2599,7 @@ async fn refused_retirement_publication_clears_the_slot_but_keeps_fault() {
             );
             assert_eq!(
                 tree.node("root").unwrap().status,
-                crate::protocol::NodeStatus::Running
+                crate::orchestration::protocol::NodeStatus::Running
             );
             assert_ne!(tree.revision, tree.stored_revision);
         })
@@ -2584,7 +2612,7 @@ async fn batch_cancel_starts_all_releases_before_waiting_and_joins_overlap() {
     let runtime = Arc::new(ProductTopologyRuntime::new(
         bootstrap("batch-cancel", root.path().to_path_buf()),
         memory_store(),
-        Arc::new(plakous_workspace::occupancy_vcs::fake::FakeVcs::new()),
+        Arc::new(crate::workspace::occupancy_vcs::fake::FakeVcs::new()),
         None,
     ));
     let child = runtime
@@ -2592,7 +2620,7 @@ async fn batch_cancel_starts_all_releases_before_waiting_and_joins_overlap() {
             Ok(tree
                 .spawn_agent(
                     "root",
-                    &crate::protocol::SpawnAgentRequest::test_review(),
+                    &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
                     None,
                 )
                 .unwrap()
@@ -2655,7 +2683,7 @@ fn recovery_runtime(name: &str, root: &Path) -> Arc<ProductTopologyRuntime> {
     Arc::new(ProductTopologyRuntime::new(
         bootstrap(name, root.to_path_buf()),
         memory_store(),
-        Arc::new(plakous_workspace::occupancy_vcs::fake::FakeVcs::new()),
+        Arc::new(crate::workspace::occupancy_vcs::fake::FakeVcs::new()),
         None,
     ))
 }
@@ -2667,10 +2695,12 @@ async fn a_recovery_tracked_after_close_is_aborted() {
     runtime.close_for_shutdown();
     let (dropped_tx, dropped_rx) = tokio::sync::oneshot::channel::<()>();
     assert!(
-        !runtime.track_recovery(crate::task_set::TaskSet::new().spawn(async move {
-            let _dropped = dropped_tx;
-            std::future::pending::<()>().await;
-        }))
+        !runtime.track_recovery(
+            crate::orchestration::task_set::TaskSet::new().spawn(async move {
+                let _dropped = dropped_tx;
+                std::future::pending::<()>().await;
+            })
+        )
     );
     assert!(
         tokio::time::timeout(Duration::from_secs(30), dropped_rx)
@@ -2690,10 +2720,12 @@ async fn shutdown_aborts_a_recovery_that_overruns() {
     let runtime = recovery_runtime("recovery-shutdown", root.path());
     let (dropped_tx, dropped_rx) = tokio::sync::oneshot::channel::<()>();
     assert!(
-        runtime.track_recovery(crate::task_set::TaskSet::new().spawn(async move {
-            let _dropped = dropped_tx;
-            std::future::pending::<()>().await;
-        }))
+        runtime.track_recovery(
+            crate::orchestration::task_set::TaskSet::new().spawn(async move {
+                let _dropped = dropped_tx;
+                std::future::pending::<()>().await;
+            })
+        )
     );
     assert!(runtime.recovery_running());
     let begun = std::time::Instant::now();
@@ -2727,10 +2759,12 @@ async fn abandon_live_agents_aborts_a_recovery() {
     .unwrap();
     let (dropped_tx, dropped_rx) = tokio::sync::oneshot::channel::<()>();
     assert!(
-        runtime.track_recovery(crate::task_set::TaskSet::new().spawn(async move {
-            let _dropped = dropped_tx;
-            std::future::pending::<()>().await;
-        }))
+        runtime.track_recovery(
+            crate::orchestration::task_set::TaskSet::new().spawn(async move {
+                let _dropped = dropped_tx;
+                std::future::pending::<()>().await;
+            })
+        )
     );
     let _agents = abandon_live_agents(&tree_id).await;
     // A liveness bound only: generous, so load never trips it.
@@ -2769,7 +2803,7 @@ async fn a_lookup_only_successor_keeps_the_hub_and_children_across_the_predecess
             Ok(tree
                 .spawn_agent(
                     "root",
-                    &crate::protocol::SpawnAgentRequest::test_review(),
+                    &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
                     None,
                 )
                 .unwrap()
@@ -2830,7 +2864,7 @@ async fn a_lookup_only_successor_keeps_the_hub_and_children_across_the_predecess
 /// is refused with the typed refusal and nothing it offered is published.
 #[tokio::test]
 async fn a_superseded_hub_writer_publishes_nothing() {
-    use crate::tree::{CustodyClaim, CustodyHost, HostInstance};
+    use crate::orchestration::tree::{CustodyClaim, CustodyHost, HostInstance};
     let tree_id = unique_tree_id();
     let root = tempfile::tempdir().unwrap();
     let store = memory_store();
@@ -2839,13 +2873,16 @@ async fn a_superseded_hub_writer_publishes_nothing() {
             &tree_id,
             bootstrap(&tree_id, root.path().to_path_buf()),
             store.clone(),
-            Arc::new(plakous_workspace::occupancy_vcs::fake::FakeVcs::new()),
+            Arc::new(crate::workspace::occupancy_vcs::fake::FakeVcs::new()),
             None,
         )
         .await
         .unwrap();
     let held = store.custody_port().custody(&tree_id).unwrap().unwrap();
-    assert_eq!(&held.holding.host, crate::tree::custody_host());
+    assert_eq!(
+        &held.holding.host,
+        crate::orchestration::tree::custody_host()
+    );
     let claim = CustodyClaim {
         tree_id: tree_id.clone(),
         host: held.holding.host.clone(),
@@ -2872,7 +2909,7 @@ async fn a_superseded_hub_writer_publishes_nothing() {
         .mutate_then_emit(false, |tree| {
             tree.spawn_agent(
                 "root",
-                &crate::protocol::SpawnAgentRequest::test_review(),
+                &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
                 None,
             )
             .map(|spawned| spawned.agent_id)
@@ -2914,7 +2951,7 @@ async fn a_detached_tree_ends_and_releases_custody_once_it_goes_dormant() {
             Ok(tree
                 .spawn_agent(
                     "root",
-                    &crate::protocol::SpawnAgentRequest::test_review(),
+                    &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
                     None,
                 )
                 .unwrap()
@@ -2972,7 +3009,7 @@ async fn a_detached_tree_ends_and_releases_custody_once_it_goes_dormant() {
 /// with the typed refusal, brings no hub up and writes nothing.
 #[tokio::test]
 async fn an_attach_while_another_host_holds_the_tree_is_refused_typed() {
-    use crate::tree::{CustodyHost, HostInstance};
+    use crate::orchestration::tree::{CustodyHost, HostInstance};
     let tree_id = unique_tree_id();
     let root = tempfile::tempdir().unwrap();
     let store = memory_store();
@@ -3022,7 +3059,7 @@ async fn an_attach_while_another_host_holds_the_tree_is_refused_typed() {
 /// is written.
 #[tokio::test]
 async fn an_insert_whose_driver_take_is_refused_attaches_nothing() {
-    use crate::tree::{CustodyHost, HostInstance};
+    use crate::orchestration::tree::{CustodyHost, HostInstance};
     let tree_id = unique_tree_id();
     let root = tempfile::tempdir().unwrap();
     let store = memory_store();
@@ -3042,7 +3079,7 @@ async fn an_insert_whose_driver_take_is_refused_attaches_nothing() {
             &tree_id,
             bootstrap(&tree_id, root.path().to_path_buf()),
             Arc::clone(&store),
-            Arc::new(plakous_workspace::occupancy_vcs::fake::FakeVcs::new()),
+            Arc::new(crate::workspace::occupancy_vcs::fake::FakeVcs::new()),
             None,
         )
         .await
@@ -3086,7 +3123,10 @@ async fn an_attach_that_fails_after_its_take_releases_custody() {
     assert!(lookup(&tree_id).is_none());
     let record = store.custody_port().custody(&tree_id).unwrap().unwrap();
     assert!(record.released, "the failed attach released its custody");
-    assert_eq!(&record.holding.host, crate::tree::custody_host());
+    assert_eq!(
+        &record.holding.host,
+        crate::orchestration::tree::custody_host()
+    );
 
     // A child bring-up of a tree that is not durable fails the same way.
     let error = resolve_topology_runtime(
@@ -3135,7 +3175,7 @@ async fn tree_with_a_live_child(
             Ok(tree
                 .spawn_agent(
                     "root",
-                    &crate::protocol::SpawnAgentRequest::test_review(),
+                    &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
                     None,
                 )
                 .unwrap()
@@ -3253,7 +3293,7 @@ async fn the_hosts_quit_ends_the_trees_a_hand_off_left_in_custody() {
             &unattached_id,
             bootstrap(&unattached_id, root.path().to_path_buf()),
             memory_store(),
-            Arc::new(plakous_workspace::occupancy_vcs::fake::FakeVcs::new()),
+            Arc::new(crate::workspace::occupancy_vcs::fake::FakeVcs::new()),
             None,
         )
         .await
@@ -3320,7 +3360,7 @@ async fn an_abandoned_startup_slot_keeps_a_detached_tree_until_the_hosts_quit() 
         .mutate_then_emit(false, |tree| {
             tree.spawn_agent(
                 "root",
-                &crate::protocol::SpawnAgentRequest::test_review(),
+                &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
                 None,
             )
             .map(|spawned| spawned.agent_id)
@@ -3358,7 +3398,7 @@ fn the_custody_attach_scan_runs_once_per_custody_take() {
         ProductTopologyRuntime::new(
             bootstrap(name, root.path().to_path_buf()),
             memory_store(),
-            Arc::new(plakous_workspace::occupancy_vcs::fake::FakeVcs::new()),
+            Arc::new(crate::workspace::occupancy_vcs::fake::FakeVcs::new()),
             None,
         )
     };
@@ -3387,7 +3427,7 @@ async fn a_turn_waiter_joins_the_release_already_under_way_and_starts_none() {
     let runtime = ProductTopologyRuntime::new(
         bootstrap("join-release", root.path().to_path_buf()),
         memory_store(),
-        Arc::new(plakous_workspace::occupancy_vcs::fake::FakeVcs::new()),
+        Arc::new(crate::workspace::occupancy_vcs::fake::FakeVcs::new()),
         None,
     );
     let id = runtime
@@ -3395,7 +3435,7 @@ async fn a_turn_waiter_joins_the_release_already_under_way_and_starts_none() {
             Ok(tree
                 .spawn_agent(
                     "root",
-                    &crate::protocol::SpawnAgentRequest::test_review(),
+                    &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
                     None,
                 )
                 .unwrap()

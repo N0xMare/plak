@@ -231,7 +231,7 @@ pub struct CandidateRecord {
     /// Only this node may land the conflict or a resolver derived from it.
     pub conflict_target: Option<String>,
     /// Exact paths and kinds observed when the conflict was pinned.
-    pub conflict_paths: Vec<plakous_workspace::occupancy_vcs::ConflictPath>,
+    pub conflict_paths: Vec<crate::workspace::occupancy_vcs::ConflictPath>,
     /// Original work which this resolver's candidate accepts.
     pub resolves: Option<CandidateId>,
     /// Candidate which accepted this work or superseded this resolution.
@@ -289,7 +289,7 @@ pub struct WorkspaceRecord {
     /// Original adopter whose checkout may accept the resolution.
     pub conflict_target: Option<String>,
     /// Immutable marker-inspection paths captured at mint.
-    pub conflict_paths: Vec<plakous_workspace::occupancy_vcs::ConflictPath>,
+    pub conflict_paths: Vec<crate::workspace::occupancy_vcs::ConflictPath>,
     /// Candidate this copy was minted over, absent for a live-state fork.
     pub input_candidate_id: Option<CandidateId>,
     /// Durable id; `ws-<agent>` for a minted copy.
@@ -577,7 +577,7 @@ pub struct DiscardWorkspaceOutput {
 
 /// The template's `on_mint` hook for one freshly minted copy.
 /// Carries no tree reference: the command runs with the tree mutex released,
-/// through [`plakous_workspace::occupancy_vcs::VcsOps::run_mint_hook`].
+/// through [`crate::workspace::occupancy_vcs::VcsOps::run_mint_hook`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MintHook {
     /// The node whose copy was minted.

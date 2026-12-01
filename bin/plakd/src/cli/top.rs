@@ -70,7 +70,7 @@ impl TopCommand {
                 super::AccountAction::List => Ok(Command::AccountsList),
                 super::AccountAction::Rm { account, confirmed } => Ok(Command::AccountsRemove {
                     account: account.parse().map_err(
-                        |error: plakous_hosted::capabilities::AccountAdmissionError| {
+                        |error: crate::hosted::capabilities::AccountAdmissionError| {
                             error.to_string()
                         },
                     )?,
@@ -116,7 +116,7 @@ impl TopCommand {
                 if crate::product_secrets::is_api_key_account(&account) {
                     Ok(Command::KeyStatus {
                         account: Some(account.parse().map_err(
-                            |error: plakous_hosted::capabilities::AccountAdmissionError| {
+                            |error: crate::hosted::capabilities::AccountAdmissionError| {
                                 error.to_string()
                             },
                         )?),
@@ -176,7 +176,7 @@ impl TopCommand {
                 provider: Some(value),
             } => {
                 let account: super::AccountRef = value.parse().map_err(
-                    |error: plakous_hosted::capabilities::AccountAdmissionError| error.to_string(),
+                    |error: crate::hosted::capabilities::AccountAdmissionError| error.to_string(),
                 )?;
                 if account.vertical() == super::Vertical::OpenRouter {
                     Ok(Command::ModelsOpenRouter(account))
@@ -201,7 +201,7 @@ impl TopCommand {
                 image,
                 prompt,
             } => {
-                let limits = plakous_hosted::runtime::RunBounds {
+                let limits = crate::hosted::runtime::RunBounds {
                     max_turns,
                     leave_jobs_running,
                     deadline: timeout
@@ -395,7 +395,7 @@ impl TopCommand {
                 account: account
                     .map(|value| {
                         value.parse().map_err(
-                            |error: plakous_hosted::capabilities::AccountAdmissionError| {
+                            |error: crate::hosted::capabilities::AccountAdmissionError| {
                                 error.to_string()
                             },
                         )

@@ -218,10 +218,10 @@ impl HostCustody {
     /// Diagnose a missing key before provider construction. The route still
     /// checks the account and generation at each dispatch.
     pub(crate) async fn require_api_key(&self, account: &str) -> crate::CliResult<()> {
+        use crate::hosted::error::{CliFailure, CliFailureKind};
         use plakous::gateway::custody::{
             CredentialCustodian as _, CustodyError, CustodySlot, KeySource,
         };
-        use plakous_hosted::error::{CliFailure, CliFailureKind};
 
         let Self::Gateway(link) = self else {
             return Ok(());
@@ -295,8 +295,8 @@ impl HostCustody {
     /// `roots` whose sessions' logins the gateway holds, or unchanged.
     pub(crate) fn roots(
         &self,
-        roots: plakous_hosted::agent::ProductStateRoots,
-    ) -> plakous_hosted::agent::ProductStateRoots {
+        roots: crate::hosted::agent::ProductStateRoots,
+    ) -> crate::hosted::agent::ProductStateRoots {
         match self.gateway() {
             Some(gateway) => super::subscription_custody::roots_under(roots, gateway),
             None => roots,

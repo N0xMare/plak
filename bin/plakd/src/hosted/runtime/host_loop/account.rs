@@ -3,10 +3,10 @@
 //! workflow; a continue then submits one ordinary root-start on the line head.
 
 use super::{CliFailure, InterruptWatch, RootActor, commit_session_update, surface};
-use crate::runtime::rebind::{Rebound, handle_account_rebind};
-use crate::sessions::projector::{LastRootOutcome, LastRootTurn};
-use crate::sessions::{NoticeScope, SessionRecord, TranscriptRow};
-use crate::surface_protocol::ContentEvent;
+use crate::hosted::runtime::rebind::{Rebound, handle_account_rebind};
+use crate::hosted::sessions::projector::{LastRootOutcome, LastRootTurn};
+use crate::hosted::sessions::{NoticeScope, SessionRecord, TranscriptRow};
+use crate::hosted::surface_protocol::ContentEvent;
 use plakous_host_protocol::status::{HostPhase, HostStatusDetail};
 use surface::{AccountChoiceOutcome, AccountChoiceRefusal, SurfaceAccountChoice};
 
@@ -30,8 +30,12 @@ pub(crate) struct ContinueIds {
 
 impl ContinueIds {
     pub(crate) fn of(line_head: &str, turn_id: &str, account: &str) -> Self {
-        let digest =
-            crate::sessions::digest_parts(&["plak:account-continue", line_head, turn_id, account]);
+        let digest = crate::hosted::sessions::digest_parts(&[
+            "plak:account-continue",
+            line_head,
+            turn_id,
+            account,
+        ]);
         let mut bytes = [0_u8; 16];
         for (index, byte) in bytes.iter_mut().enumerate() {
             *byte = u8::from_str_radix(&digest[index * 2..index * 2 + 2], 16).unwrap_or(0);
@@ -65,7 +69,7 @@ fn continue_text(turn: &LastRootTurn) -> String {
 /// or delivery carries the derived command. Reopen never resubmits it.
 pub(crate) fn unsent_continue_notice(
     session: &SessionRecord,
-    views: &crate::sessions::projector::SessionViews,
+    views: &crate::hosted::sessions::projector::SessionViews,
 ) -> Option<TranscriptRow> {
     let operation = session.source_workflow_operation_id.as_deref()?;
     let account = session.account.as_deref()?;
@@ -110,7 +114,11 @@ fn unsent_notice(account: &str, command_id: String) -> TranscriptRow {
     )
 }
 
-type Selected = (String, Option<crate::sessions::queue::QueueItem>, bool);
+type Selected = (
+    String,
+    Option<crate::hosted::sessions::queue::QueueItem>,
+    bool,
+);
 
 impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
     /// Applies a validated account choice on the idle root. A continue's
@@ -174,7 +182,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
     /// The failed root turn a continue resubmits, read from the line head's
     /// projected lifecycle facts.
     async fn failed_root_turn(&self) -> Result<LastRootTurn, AccountChoiceRefusal> {
-        let views = crate::runtime::projection::project_to_tail(
+        let views = crate::hosted::runtime::projection::project_to_tail(
             self.opened.sessions(),
             &self.role.config.store,
             &self.role.config.session.id,
@@ -342,7 +350,10 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
             }
         };
         let capacity = self.role.config.store.storage_admission();
-        let echo = !matches!(capacity, crate::session_store::StorageAdmission::Refused(_));
+        let echo = !matches!(
+            capacity,
+            crate::hosted::session_store::StorageAdmission::Refused(_)
+        );
         self.role.pending_storage_admission = Some(capacity);
         self.role.echoed_prompt = echo.then(|| item.id.clone());
         let identity = item.protocol(false);

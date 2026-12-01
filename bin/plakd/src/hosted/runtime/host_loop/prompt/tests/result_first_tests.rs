@@ -1,9 +1,9 @@
 //! A turn whose result is ready before its drive observes any event.
 
 use super::*;
-use crate::runtime::{HostBoundary, HostWorkflow};
-use crate::sessions::NoticeScope;
-use crate::surface_protocol::UserAction;
+use crate::hosted::runtime::{HostBoundary, HostWorkflow};
+use crate::hosted::sessions::NoticeScope;
+use crate::hosted::surface_protocol::UserAction;
 
 /// Holds the root's delivery after its acknowledgement until the turn's
 /// terminal is durable in the feed. The runtime installs the result right
@@ -53,21 +53,28 @@ fn a_result_ready_before_the_drive_still_commits_the_retry_notice() {
         }))
         .unwrap(),
     );
-    let (mut config, _) = crate::runtime::recover_tests::scripted_host_with(root.path(), plan);
+    let (mut config, _) =
+        crate::hosted::runtime::recover_tests::scripted_host_with(root.path(), plan);
     let database = config.state_roots.runtime_database().to_path_buf();
     let session = Arc::new(std::sync::OnceLock::new());
     let held = Arc::clone(&session);
-    crate::runtime::test_kit::scripted_mut(&mut config).observe =
+    crate::hosted::runtime::test_kit::scripted_mut(&mut config).observe =
         Arc::new(move |workflow, boundary| {
             if workflow == HostWorkflow::RootDelivery && boundary == HostBoundary::ProductCommitted
             {
                 hold_until_terminal(&database, *held.get().unwrap());
             }
         });
-    let (action_tx, actions) = crate::surface_protocol::user_action_channel::<TestExtension>();
-    let (tx, events) = crate::surface_protocol::host_event_channel::<TestExtension>();
-    let mut host =
-        RootActor::open_blocking(config, &actions, crate::runtime::Sender::over(tx), None).unwrap();
+    let (action_tx, actions) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (tx, events) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
+    let mut host = RootActor::open_blocking(
+        config,
+        &actions,
+        crate::hosted::runtime::Sender::over(tx),
+        None,
+    )
+    .unwrap();
     let locator = host.role.config.session.plakous_locator.unwrap();
     session.set(locator.session_id()).unwrap();
     action_tx

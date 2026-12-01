@@ -1,9 +1,9 @@
 //! Read-only qualification of the frozen bindings reachable from a tree.
 
 use crate::home::paths::PlakPaths;
+use crate::orchestration::store::SqliteTreeStore;
 use plakous::agent::BindingChange;
 use plakous::sessions::{SessionLocator, rehearsal};
-use plakous_recursive_subagents_store::SqliteTreeStore;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -215,7 +215,7 @@ pub(crate) fn inspect(paths: &PlakPaths, tree_id: &str) -> Result<ChildReopenIns
         &locators,
         |head, child| {
             let fault = match child {
-                Ok(frozen) => match plakous_hosted::agent::check_frozen_child_binding(&frozen) {
+                Ok(frozen) => match crate::hosted::agent::check_frozen_child_binding(&frozen) {
                     Ok(None) if unreadable => Some(Fault::Unreadable {
                         detail: "child binding is unreadable in this image".into(),
                     }),

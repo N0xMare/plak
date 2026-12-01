@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use plakous_hosted::sessions::projector::{Submission, SubmissionKind};
+use crate::hosted::sessions::projector::{Submission, SubmissionKind};
 use rusqlite::{Connection, Params, TransactionState};
 
 use super::{from_i64, invalid, unavailable};

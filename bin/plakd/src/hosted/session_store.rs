@@ -1,7 +1,7 @@
 //! The port a hosted session persists its record through.
 //!
-//! The runtime owns the [`crate::sessions::SessionRecord`] as data and never
-//! opens a database: it asks a [`SessionRecordStore`](crate::session_store::SessionRecordStore) to load, save, prepare
+//! The runtime owns the [`crate::hosted::sessions::SessionRecord`] as data and never
+//! opens a database: it asks a [`SessionRecordStore`](crate::hosted::session_store::SessionRecordStore) to load, save, prepare
 //! and publish. The product implements the port over its SQLite file; tests run
 //! the same contract over an in-memory one.
 //!
@@ -11,8 +11,8 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use crate::sessions::SessionRecord;
-use crate::sessions::projector::{
+use crate::hosted::sessions::SessionRecord;
+use crate::hosted::sessions::projector::{
     ProductIntents, ProjectionCommit, RowKey, SessionViews, Submission, ViewWrites,
 };
 
@@ -35,13 +35,10 @@ impl WakeControls {
         Self {
             suppressed: views.wake_suppressed(intents),
             paused: views.pause_cause(intents).is_some()
-                || (views
-                    .state
-                    .last_root_turn
-                    .as_ref()
-                    .is_some_and(|turn| crate::runtime::is_root_loss_command(&turn.command_id))
-                    && crate::runtime::root_standing_from_intents(intents, views)
-                        == crate::runtime::RootStanding::ContinuationNeedsResume),
+                || (views.state.last_root_turn.as_ref().is_some_and(|turn| {
+                    crate::hosted::runtime::is_root_loss_command(&turn.command_id)
+                }) && crate::hosted::runtime::root_standing_from_intents(intents, views)
+                    == crate::hosted::runtime::RootStanding::ContinuationNeedsResume),
         }
     }
 }
@@ -50,7 +47,7 @@ impl WakeControls {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionQueueHead {
     /// Stored queue intents, before consumed submissions are filtered out.
-    pub pending_queue: Vec<crate::sessions::QueueItem>,
+    pub pending_queue: Vec<crate::hosted::sessions::QueueItem>,
     /// Recorded binding, before applying the projector's branch-head guard.
     pub recorded_locator: Option<plakous::sessions::SessionLocator>,
 }
@@ -155,7 +152,7 @@ pub trait SessionRecordStore: Send + Sync {
         &self,
         id: &str,
         suppress_wake: bool,
-        pause: Option<crate::sessions::projector::HostPauseCause>,
+        pause: Option<crate::hosted::sessions::projector::HostPauseCause>,
     ) -> Result<(), RecordStoreError>;
 
     /// Writes a root loss intent (the root's owner-lost interrupt or its
@@ -168,7 +165,7 @@ pub trait SessionRecordStore: Send + Sync {
     fn write_root_loss(
         &self,
         id: &str,
-        intent: crate::sessions::projector::RootLossIntent,
+        intent: crate::hosted::sessions::projector::RootLossIntent,
     ) -> Result<(), RecordStoreError>;
 
     /// Commits an immutable command submission and its queue item together,
@@ -176,7 +173,7 @@ pub trait SessionRecordStore: Send + Sync {
     ///
     /// # Errors
     /// A concurrent commit, an identity conflict, or a store failure; a store
-    /// that another writer holds refuses with [`crate::error::StoreRefusal::Busy`].
+    /// that another writer holds refuses with [`crate::hosted::error::StoreRefusal::Busy`].
     fn save_submission(
         &self,
         session: &mut SessionRecord,
@@ -193,7 +190,7 @@ pub trait SessionRecordStore: Send + Sync {
         &self,
         session: &mut SessionRecord,
         command_id: &str,
-        pause_cause: Option<crate::sessions::projector::HostPauseCause>,
+        pause_cause: Option<crate::hosted::sessions::projector::HostPauseCause>,
     ) -> Result<(), RecordStoreError>;
 
     /// Writes an immutable workflow request before its runtime submission,
@@ -204,7 +201,7 @@ pub trait SessionRecordStore: Send + Sync {
     fn submit_workflow_request(
         &self,
         session: &mut SessionRecord,
-        request: &crate::sessions::projector::WorkflowRequest,
+        request: &crate::hosted::sessions::projector::WorkflowRequest,
     ) -> Result<(), RecordStoreError>;
 
     /// Removes only this request after a definite synchronous answer without
@@ -232,7 +229,7 @@ pub trait SessionRecordStore: Send + Sync {
     fn withdraw_unadmitted_workflows(
         &self,
         session: &mut SessionRecord,
-    ) -> Result<Vec<crate::sessions::TranscriptRow>, RecordStoreError>;
+    ) -> Result<Vec<crate::hosted::sessions::TranscriptRow>, RecordStoreError>;
 
     /// Records rooted at `workspace`, newest first, as listing projections.
     /// Includes archived records for lineage and dependency authority; faces
@@ -295,11 +292,11 @@ pub trait SessionRecordStore: Send + Sync {
     fn load_attention_reason(
         &self,
         id: &str,
-        policy: crate::runtime::ResumeAfterLoss,
-    ) -> Result<Option<crate::runtime::operator_attention::AttentionReason>, String> {
+        policy: crate::hosted::runtime::ResumeAfterLoss,
+    ) -> Result<Option<crate::hosted::runtime::operator_attention::AttentionReason>, String> {
         let intents = self.load_intents_without_notices(id)?;
         let views = self.load_views(id)?.unwrap_or_else(SessionViews::empty);
-        Ok(crate::runtime::operator_attention::root_reason(
+        Ok(crate::hosted::runtime::operator_attention::root_reason(
             &views, &intents, policy,
         ))
     }
@@ -347,7 +344,10 @@ pub trait SessionRecordStore: Send + Sync {
     ///
     /// # Errors
     /// A store refusal or invalid submission/delivery state.
-    fn load_queue_commands(&self, id: &str) -> Result<crate::sessions::QueueCommands, String>;
+    fn load_queue_commands(
+        &self,
+        id: &str,
+    ) -> Result<crate::hosted::sessions::QueueCommands, String>;
 
     /// Commits one projector run under the cursor CAS: when the stored cursor
     /// is still `writes.expected_cursor`, writes `writes` and the supplied state
@@ -359,7 +359,7 @@ pub trait SessionRecordStore: Send + Sync {
         &self,
         id: &str,
         writes: &ViewWrites,
-        views: &crate::sessions::projector::SessionViewState,
+        views: &crate::hosted::sessions::projector::SessionViewState,
     ) -> Result<ProjectionCommit, RecordStoreError>;
 
     /// Emits one batch of disposable usage observations after the winning commit.
@@ -367,14 +367,14 @@ pub trait SessionRecordStore: Send + Sync {
     fn emit_projected_turn_usages(
         &self,
         id: &str,
-        usages: &[crate::sessions::projector::ProjectedTurnUsage],
+        usages: &[crate::hosted::sessions::projector::ProjectedTurnUsage],
     );
 
     /// Fenced-turn abandonments of a winning projector commit, for the
     /// attached host to report. A store with no host emits nothing.
     fn emit_projected_abandonments(
         &self,
-        _abandonments: &[crate::sessions::projector::ProjectedAbandonment],
+        _abandonments: &[crate::hosted::sessions::projector::ProjectedAbandonment],
     ) {
     }
 }
@@ -389,10 +389,12 @@ mod memory {
     use std::sync::Mutex;
 
     use super::{RecordStoreError, SessionRecordStore, StorageAdmission};
-    use crate::sessions::projector::{
+    use crate::hosted::sessions::projector::{
         ProductIntents, ProjectionCommit, SessionViews, Submission, ViewWrites,
     };
-    use crate::sessions::{SessionRecord, SessionWorkflowKind, digest_parts, workspace_identity};
+    use crate::hosted::sessions::{
+        SessionRecord, SessionWorkflowKind, digest_parts, workspace_identity,
+    };
 
     /// One stable product identity the store has bound: who owns it, the
     /// digest of the exact request it names, and its terminal disposition once
@@ -411,7 +413,7 @@ mod memory {
         bindings: BTreeMap<String, Binding>,
         intents: HashMap<String, ProductIntents>,
         views: HashMap<String, SessionViews>,
-        usage_emissions: Vec<crate::sessions::projector::ProjectedTurnUsage>,
+        usage_emissions: Vec<crate::hosted::sessions::projector::ProjectedTurnUsage>,
     }
 
     /// An in-memory [`SessionRecordStore`] with the SQLite store's contract:
@@ -452,7 +454,7 @@ mod memory {
         /// Terminal observations emitted by winning projector transactions.
         pub fn projected_usage_emissions(
             &self,
-        ) -> Vec<crate::sessions::projector::ProjectedTurnUsage> {
+        ) -> Vec<crate::hosted::sessions::projector::ProjectedTurnUsage> {
             self.state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -630,12 +632,12 @@ mod memory {
             // The marker of a truncated document is imported too, as the
             // SQLite store imports it.
             for (ordinal, row) in session.transcript.imported_rows().into_iter().enumerate() {
-                intents
-                    .notices
-                    .push(crate::sessions::projector::OperatorNotice::imported(
+                intents.notices.push(
+                    crate::hosted::sessions::projector::OperatorNotice::imported(
                         u32::try_from(ordinal).unwrap_or(u32::MAX),
                         row.clone(),
-                    ));
+                    ),
+                );
             }
         }
         let mut ordinal = intents
@@ -656,7 +658,7 @@ mod memory {
             }
             intents
                 .notices
-                .push(crate::sessions::projector::OperatorNotice {
+                .push(crate::hosted::sessions::projector::OperatorNotice {
                     notice_id: id.map_or_else(
                         || format!("memory-notice-{}", intents.notices.len()),
                         str::to_owned,
@@ -712,22 +714,23 @@ mod memory {
     /// the views (spec 02 §2.6).
     fn loaded(state: &State, mut record: SessionRecord) -> SessionRecord {
         record.queue_projection_debt = false;
-        record.queue_drain_state = crate::sessions::QueueDrainState::LiveAutoDrain;
+        record.queue_drain_state = crate::hosted::sessions::QueueDrainState::LiveAutoDrain;
         let intents = state.intents.get(&record.id).cloned().unwrap_or_default();
         let views = state.views.get(&record.id);
         if let Some(views) = views {
             record.plakous_locator = views.projected_locator(record.plakous_locator);
         }
-        record.queue_commands = crate::sessions::queue::QueueCommands::from_join(&intents, views);
+        record.queue_commands =
+            crate::hosted::sessions::queue::QueueCommands::from_join(&intents, views);
         record
             .pending_queue
             .retain(|item| !record.queue_commands.is_consumed(item));
         let empty = SessionViews::empty();
         let joined = views.unwrap_or(&empty);
-        record.transcript = crate::sessions::ProductTranscript::projected(joined, &intents);
+        record.transcript = crate::hosted::sessions::ProductTranscript::projected(joined, &intents);
         record.child_wake_suppressed = joined.wake_suppressed(&intents);
         if joined.pause_cause(&intents).is_some() {
-            record.queue_drain_state = crate::sessions::QueueDrainState::RestoredPaused;
+            record.queue_drain_state = crate::hosted::sessions::QueueDrainState::RestoredPaused;
         }
         // Spec 02 §2.6: the persisted counters are the views' only.
         let counters = views.map_or_default(|views| views.state.counters);
@@ -786,12 +789,12 @@ mod memory {
         session.transcript.mark_committed();
         let mut stored = session.clone();
         stored.store_revision = next;
-        stored.queue_drain_state = crate::sessions::QueueDrainState::LiveAutoDrain;
+        stored.queue_drain_state = crate::hosted::sessions::QueueDrainState::LiveAutoDrain;
         stored.child_wake_suppressed = false;
         state.bindings = bindings;
         session.store_revision = next;
         state.records.insert(session.id.clone(), stored);
-        session.queue_commands = crate::sessions::queue::QueueCommands::from_join(
+        session.queue_commands = crate::hosted::sessions::queue::QueueCommands::from_join(
             state
                 .intents
                 .get(&session.id)
@@ -858,7 +861,7 @@ mod memory {
         fn emit_projected_turn_usages(
             &self,
             _id: &str,
-            usages: &[crate::sessions::projector::ProjectedTurnUsage],
+            usages: &[crate::hosted::sessions::projector::ProjectedTurnUsage],
         ) {
             self.state
                 .lock()
@@ -870,7 +873,7 @@ mod memory {
             &self,
             id: &str,
             suppress_wake: bool,
-            pause: Option<crate::sessions::projector::HostPauseCause>,
+            pause: Option<crate::hosted::sessions::projector::HostPauseCause>,
         ) -> Result<(), RecordStoreError> {
             let mut state = self
                 .state
@@ -897,18 +900,18 @@ mod memory {
                 .map_or(Some(0), |ordinal| ordinal.checked_add(1))
                 .ok_or_else(|| "host intent ordinal is exhausted".to_owned())?;
             if suppress_wake {
-                intents
-                    .wake_suppressions
-                    .push(crate::sessions::projector::AnchoredIntent {
+                intents.wake_suppressions.push(
+                    crate::hosted::sessions::projector::AnchoredIntent {
                         anchor,
                         ordinal,
                         value: (),
-                    });
+                    },
+                );
             }
             if let Some(value) = pause {
                 intents
                     .pause_causes
-                    .push(crate::sessions::projector::AnchoredIntent {
+                    .push(crate::hosted::sessions::projector::AnchoredIntent {
                         anchor,
                         ordinal,
                         value,
@@ -920,7 +923,7 @@ mod memory {
         fn write_root_loss(
             &self,
             id: &str,
-            intent: crate::sessions::projector::RootLossIntent,
+            intent: crate::hosted::sessions::projector::RootLossIntent,
         ) -> Result<(), RecordStoreError> {
             let mut state = self
                 .state
@@ -940,16 +943,16 @@ mod memory {
                 .map_or(Some(0), |ordinal| ordinal.checked_add(1))
                 .ok_or_else(|| "host intent ordinal is exhausted".to_owned())?;
             match intent {
-                crate::sessions::projector::RootLossIntent::Interrupt(value) => intents
+                crate::hosted::sessions::projector::RootLossIntent::Interrupt(value) => intents
                     .root_interrupts
-                    .push(crate::sessions::projector::AnchoredIntent {
+                    .push(crate::hosted::sessions::projector::AnchoredIntent {
                         anchor,
                         ordinal,
                         value,
                     }),
-                crate::sessions::projector::RootLossIntent::Continuation(value) => intents
+                crate::hosted::sessions::projector::RootLossIntent::Continuation(value) => intents
                     .root_continuations
-                    .push(crate::sessions::projector::AnchoredIntent {
+                    .push(crate::hosted::sessions::projector::AnchoredIntent {
                         anchor,
                         ordinal,
                         value,
@@ -1067,7 +1070,7 @@ mod memory {
             insert_submission(&mut next, &session.id, submission)?;
             commit_locked(&mut next, &mut candidate)?;
             *state = next;
-            candidate.queue_commands = crate::sessions::queue::QueueCommands::from_join(
+            candidate.queue_commands = crate::hosted::sessions::queue::QueueCommands::from_join(
                 state
                     .intents
                     .get(&session.id)
@@ -1082,7 +1085,7 @@ mod memory {
             &self,
             session: &mut SessionRecord,
             command_id: &str,
-            pause_cause: Option<crate::sessions::projector::HostPauseCause>,
+            pause_cause: Option<crate::hosted::sessions::projector::HostPauseCause>,
         ) -> Result<(), RecordStoreError> {
             let mut state = self
                 .state
@@ -1113,14 +1116,14 @@ mod memory {
                     .ok_or_else(|| "pause cause ordinal is exhausted".to_owned())?;
                 intents
                     .pause_causes
-                    .push(crate::sessions::projector::AnchoredIntent {
+                    .push(crate::hosted::sessions::projector::AnchoredIntent {
                         anchor,
                         ordinal,
                         value: cause,
                     });
             }
             *state = next;
-            candidate.queue_commands = crate::sessions::queue::QueueCommands::from_join(
+            candidate.queue_commands = crate::hosted::sessions::queue::QueueCommands::from_join(
                 state
                     .intents
                     .get(&session.id)
@@ -1134,7 +1137,7 @@ mod memory {
         fn submit_workflow_request(
             &self,
             session: &mut SessionRecord,
-            request: &crate::sessions::projector::WorkflowRequest,
+            request: &crate::hosted::sessions::projector::WorkflowRequest,
         ) -> Result<(), RecordStoreError> {
             plakous::sessions::SessionOperationId::new(&request.operation_id)
                 .map_err(|_| "workflow operation identity is invalid".to_owned())?;
@@ -1230,7 +1233,7 @@ mod memory {
             let Some(request) = intents.workflow_request(operation_id) else {
                 return Ok(());
             };
-            if !crate::sessions::projector::pending_workflow_operation_ids(views, &intents)
+            if !crate::hosted::sessions::projector::pending_workflow_operation_ids(views, &intents)
                 .iter()
                 .any(|id| id == operation_id)
             {
@@ -1270,7 +1273,7 @@ mod memory {
         fn withdraw_unadmitted_workflows(
             &self,
             session: &mut SessionRecord,
-        ) -> Result<Vec<crate::sessions::TranscriptRow>, RecordStoreError> {
+        ) -> Result<Vec<crate::hosted::sessions::TranscriptRow>, RecordStoreError> {
             let mut state = self
                 .state
                 .lock()
@@ -1280,7 +1283,8 @@ mod memory {
                 .get(&session.id)
                 .ok_or_else(|| "workflow withdrawal requires projected views".to_owned())?;
             let intents = state.intents.get(&session.id).cloned().unwrap_or_default();
-            let withdrawals = crate::sessions::projector::workflow_withdrawals(views, &intents);
+            let withdrawals =
+                crate::hosted::sessions::projector::workflow_withdrawals(views, &intents);
             if withdrawals.is_empty() {
                 return Ok(Vec::new());
             }
@@ -1339,7 +1343,7 @@ mod memory {
                 .map(|mut record| {
                     record.store_revision = 0;
                     record.first_prompt = record.prompt_history.first().cloned();
-                    record.transcript = crate::sessions::ProductTranscript::default();
+                    record.transcript = crate::hosted::sessions::ProductTranscript::default();
                     record.prompt_history.clear();
                     record.pending_queue.clear();
                     record
@@ -1425,13 +1429,14 @@ mod memory {
         fn load_attention_reason(
             &self,
             id: &str,
-            policy: crate::runtime::ResumeAfterLoss,
-        ) -> Result<Option<crate::runtime::operator_attention::AttentionReason>, String> {
+            policy: crate::hosted::runtime::ResumeAfterLoss,
+        ) -> Result<Option<crate::hosted::runtime::operator_attention::AttentionReason>, String>
+        {
             let state = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            Ok(crate::runtime::operator_attention::root_reason(
+            Ok(crate::hosted::runtime::operator_attention::root_reason(
                 state.views.get(id).unwrap_or(&SessionViews::empty()),
                 state.intents.get(id).unwrap_or(&ProductIntents::default()),
                 policy,
@@ -1461,13 +1466,16 @@ mod memory {
                 .map(|views| views.state.counters.root_turns))
         }
 
-        fn load_queue_commands(&self, id: &str) -> Result<crate::sessions::QueueCommands, String> {
+        fn load_queue_commands(
+            &self,
+            id: &str,
+        ) -> Result<crate::hosted::sessions::QueueCommands, String> {
             let state = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let empty = ProductIntents::default();
-            Ok(crate::sessions::QueueCommands::from_join(
+            Ok(crate::hosted::sessions::QueueCommands::from_join(
                 state.intents.get(id).unwrap_or(&empty),
                 state.views.get(id),
             ))
@@ -1490,10 +1498,10 @@ mod memory {
             &self,
             id: &str,
             writes: &ViewWrites,
-            views: &crate::sessions::projector::SessionViewState,
+            views: &crate::hosted::sessions::projector::SessionViewState,
         ) -> Result<ProjectionCommit, RecordStoreError> {
             #[cfg(test)]
-            crate::runtime::observe_projector_view_write(id);
+            crate::hosted::runtime::observe_projector_view_write(id);
             let mut state = self
                 .state
                 .lock()
@@ -1536,11 +1544,12 @@ mod memory {
                 let target_id = request.successor_product_id();
                 if let (Some(target), Some(target_views)) =
                     (next.records.get(&target_id), next.views.get(&target_id))
-                    && let Some(completion) = crate::sessions::projector::new_session_completion(
-                        &request,
-                        target,
-                        &target_views.state,
-                    )
+                    && let Some(completion) =
+                        crate::hosted::sessions::projector::new_session_completion(
+                            &request,
+                            target,
+                            &target_views.state,
+                        )
                 {
                     joined
                         .state
@@ -1561,7 +1570,7 @@ mod memory {
             ) {
                 let intents = next.intents.get(source_id).cloned().unwrap_or_default();
                 if let Some(completion) = intents.workflow_request(operation).and_then(|request| {
-                    crate::sessions::projector::new_session_completion(
+                    crate::hosted::sessions::projector::new_session_completion(
                         request,
                         &source,
                         &views.state,

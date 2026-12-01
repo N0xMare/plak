@@ -1,9 +1,9 @@
 //! Product wording and exit classes for authenticated host refusals.
 
+use crate::hosted::error::{CliFailure, CliFailureKind};
 use plakous_host_protocol::wire::{
     BindingRefusalKind, ConsoleCapability, LifecycleReason, PlacementReason, RequestRefusal,
 };
-use plakous_hosted::error::{CliFailure, CliFailureKind};
 
 pub(crate) fn refusal(reason: RequestRefusal) -> CliFailure {
     let kind = match &reason {

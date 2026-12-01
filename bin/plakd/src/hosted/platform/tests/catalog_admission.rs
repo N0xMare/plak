@@ -1,10 +1,10 @@
 //! API catalog admission end to end: exact reopen from stored evidence, the
 //! cache file contract and the failed-listing interval.
 use super::*;
-use crate::platform::listing::{
+use crate::hosted::platform::listing::{
     api_model_catalog_observed, cache_path, cached_for_test, read_cache, write_cache,
 };
-use crate::platform::{ApiCatalogSource, ApiModelLists, ApiWindow, PlatformAdmission};
+use crate::hosted::platform::{ApiCatalogSource, ApiModelLists, ApiWindow, PlatformAdmission};
 use plakous::agent::ReasoningEffort;
 use plakous::sessions::{
     AgentSessions, CreateSessionOutcome, CreateSessionRequest, OpenSessionOutcome,
@@ -14,7 +14,7 @@ use plakous::sessions::{
 fn spec<'a>(
     directory: &'a std::path::Path,
     workers: &'a FixtureWorkers,
-    extensions: &'a crate::tools::ProductToolExtensions,
+    extensions: &'a crate::hosted::tools::ProductToolExtensions,
     opening: bool,
 ) -> ApiRuntimeSpec<'a> {
     ApiRuntimeSpec {
@@ -31,9 +31,9 @@ fn spec<'a>(
         cwd: directory,
         plan_state_authority: "fixture-session",
         opening_durable_session: opening,
-        tool_fence: crate::agent::SessionToolFence::Full,
+        tool_fence: crate::hosted::agent::SessionToolFence::Full,
         scheduled_compaction: false,
-        max_model_rounds: crate::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
+        max_model_rounds: crate::hosted::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
         topology_extensions: extensions,
         telemetry: None,
         spawned_child: false,
@@ -42,7 +42,7 @@ fn spec<'a>(
 
 mod listing_cache {
     use super::*;
-    use crate::platform::listing::CachedRows;
+    use crate::hosted::platform::listing::CachedRows;
     use plakous::api_key::{
         ApiKey, ApiKeyError, ApiKeyGenerationGrant, ApiKeyRequest, ApiKeySource,
     };
@@ -137,7 +137,7 @@ mod listing_cache {
     impl AnthropicCredentials for ListingCredentials {
         fn anthropic(
             &self,
-            _account: &crate::account::AccountRef,
+            _account: &crate::hosted::account::AccountRef,
         ) -> CliResult<Arc<plakous::anthropic::AnthropicKeySource>> {
             Ok(self.wrap(
                 PlatformProvider::Anthropic,
@@ -149,7 +149,7 @@ mod listing_cache {
     impl OpenAiCredentials for ListingCredentials {
         fn openai(
             &self,
-            _account: &crate::account::AccountRef,
+            _account: &crate::hosted::account::AccountRef,
         ) -> CliResult<Arc<plakous::openai::OpenAiKeySource>> {
             Ok(self.wrap(
                 PlatformProvider::OpenAi,
@@ -161,7 +161,7 @@ mod listing_cache {
     impl XaiCredentials for ListingCredentials {
         fn xai(
             &self,
-            _account: &crate::account::AccountRef,
+            _account: &crate::hosted::account::AccountRef,
         ) -> CliResult<Arc<plakous::xai::XaiPlatformKeySource>> {
             Ok(self.wrap(
                 PlatformProvider::Xai,
@@ -398,7 +398,7 @@ async fn exact_reopen_from_stored_evidence_keeps_window_and_refuses_moved_facts(
     let worker = directory.path().join("uninvoked-worker");
     std::fs::write(&worker, b"offline artifact identity fixture").unwrap();
     let workers = FixtureWorkers(worker);
-    let extensions = crate::tools::ProductToolExtensions::default();
+    let extensions = crate::hosted::tools::ProductToolExtensions::default();
     let sessions = AgentSessions::new(
         SessionBackend::sqlite(directory.path().join("sessions.sqlite3")).unwrap(),
     )
@@ -617,7 +617,7 @@ impl PlatformCredentials for CountingCredentials {}
 impl OpenAiCredentials for CountingCredentials {
     fn openai(
         &self,
-        _account: &crate::account::AccountRef,
+        _account: &crate::hosted::account::AccountRef,
     ) -> CliResult<Arc<plakous::openai::OpenAiKeySource>> {
         Credentials("fixture-key-one").openai(&"openai".parse().unwrap())
     }
@@ -625,7 +625,7 @@ impl OpenAiCredentials for CountingCredentials {
 impl AnthropicCredentials for CountingCredentials {
     fn anthropic(
         &self,
-        _account: &crate::account::AccountRef,
+        _account: &crate::hosted::account::AccountRef,
     ) -> CliResult<Arc<plakous::anthropic::AnthropicKeySource>> {
         Ok(Arc::new(CountingCredentials(Arc::clone(&self.0))))
     }
@@ -633,7 +633,7 @@ impl AnthropicCredentials for CountingCredentials {
 impl XaiCredentials for CountingCredentials {
     fn xai(
         &self,
-        _account: &crate::account::AccountRef,
+        _account: &crate::hosted::account::AccountRef,
     ) -> CliResult<Arc<plakous::xai::XaiPlatformKeySource>> {
         Credentials("fixture-key-one").xai(&"xai-api".parse().unwrap())
     }
@@ -695,7 +695,7 @@ async fn every_admitted_model_effort_constructs_on_its_route() {
     let worker = directory.path().join("uninvoked-worker");
     std::fs::write(&worker, b"offline artifact identity fixture").unwrap();
     let workers = FixtureWorkers(worker);
-    let extensions = crate::tools::ProductToolExtensions::default();
+    let extensions = crate::hosted::tools::ProductToolExtensions::default();
     let credentials = Credentials("fixture-key-one");
     let mut constructed = Vec::new();
     let mut failures = Vec::new();

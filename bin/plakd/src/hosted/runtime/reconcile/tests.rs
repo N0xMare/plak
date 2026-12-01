@@ -1,14 +1,14 @@
-use crate::runtime::test_kit::TestExtension;
+use crate::hosted::runtime::test_kit::TestExtension;
 use plakous_host_protocol::status::{HostPhase, HostStatusDetail};
-type HostEvent = crate::surface_protocol::HostEvent<TestExtension>;
-type Sender = crate::runtime::Sender<TestExtension>;
+type HostEvent = crate::hosted::surface_protocol::HostEvent<TestExtension>;
+type Sender = crate::hosted::runtime::Sender<TestExtension>;
 
 use super::*;
-use crate::runtime::*;
+use crate::hosted::runtime::*;
 
-use crate::runtime::info::*;
+use crate::hosted::runtime::info::*;
 
-use crate::sessions::{QueueDrainState as SessionQueueDrainState, SessionRecord};
+use crate::hosted::sessions::{QueueDrainState as SessionQueueDrainState, SessionRecord};
 
 #[test]
 fn definite_failure_projection_publishes_only_after_durable_save() {
@@ -81,7 +81,7 @@ fn exceptional_terminal_projections_publish_candidate_first() {
 /// could read it; an interrupted turn leaves `interrupted` as its rest.
 #[test]
 fn an_interrupted_terminal_phase_publishes_no_status() {
-    let (tx, rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (tx, rx) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(tx);
 
     emit_terminal_status(&events, TerminalPhase::Interrupted, 0);
@@ -95,7 +95,7 @@ fn an_interrupted_terminal_phase_publishes_no_status() {
 
 #[test]
 fn failed_exceptional_terminal_publication_never_emits_success_idle() {
-    let (tx, rx) = crate::surface_protocol::host_event_channel::<TestExtension>();
+    let (tx, rx) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
     let events = Sender::over(tx);
 
     emit_terminal_status(&events, TerminalPhase::RecoveryPending, 3);

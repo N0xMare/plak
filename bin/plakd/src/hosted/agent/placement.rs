@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
 use super::children::ChildTurnIdentity;
-use crate::agent_tree_tools::TreeDriver;
-use crate::topology_runtime::LiveChildTable;
+use crate::hosted::agent_tree_tools::TreeDriver;
+use crate::hosted::topology_runtime::LiveChildTable;
 
-pub(crate) fn watch_debt(owner: &Arc<crate::topology_runtime::ProductTopologyRuntime>) {
+pub(crate) fn watch_debt(owner: &Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>) {
     let weak = Arc::downgrade(owner);
     owner.driver().tasks().spawn(async move {
         let mut previous = std::collections::BTreeSet::new();
@@ -20,12 +20,12 @@ pub(crate) fn watch_debt(owner: &Arc<crate::topology_runtime::ProductTopologyRun
                     tree.loss_continuations()
                         .into_iter()
                         .filter(|(_, continuation)| {
-                            use crate::agent_tree::LossContinuationState;
+                            use crate::hosted::agent_tree::LossContinuationState;
                             continuation.state == LossContinuationState::Pending
                                 || (continuation.state == LossContinuationState::Held
                                     && (runtime.continues_after_loss()
                                         || continuation.cause
-                                            == crate::agent_tree::ContinuationCause::Handoff))
+                                            == crate::hosted::agent_tree::ContinuationCause::Handoff))
                         })
                         .map(|(id, _)| id),
                 );
@@ -74,7 +74,7 @@ pub(super) async fn wait_ready(
     identity: &ChildTurnIdentity,
 ) -> Admission {
     loop {
-        let Ok(notify) = driver.read(crate::agent_tree::ProductAgentTree::waiters) else {
+        let Ok(notify) = driver.read(crate::hosted::agent_tree::ProductAgentTree::waiters) else {
             return Admission::Failed;
         };
         let mut notified = Box::pin(notify.notified_owned());
@@ -83,7 +83,7 @@ pub(super) async fn wait_ready(
             .read(|tree| {
                 identity.still_owns(tree, agent)
                     && tree.node(agent).is_ok_and(|node| {
-                        node.status == crate::agent_tree_protocol::NodeStatus::Interrupted
+                        node.status == crate::hosted::agent_tree_protocol::NodeStatus::Interrupted
                     })
             })
             .unwrap_or(false)
@@ -98,7 +98,7 @@ pub(super) async fn wait_ready(
             || driver
                 .read(|tree| tree.tree_id.clone())
                 .ok()
-                .and_then(|id| crate::topology_runtime::lookup(&id))
+                .and_then(|id| crate::hosted::topology_runtime::lookup(&id))
                 .is_some_and(|runtime| runtime.is_closed())
         {
             return Admission::Drained;
@@ -133,7 +133,7 @@ mod tests {
         }
         fn replay_create<'a>(
             &'a self,
-            _: &'a crate::topology_runtime::ProductTopologyRuntime,
+            _: &'a crate::hosted::topology_runtime::ProductTopologyRuntime,
             _: &'a str,
         ) -> UncalledFuture<'a, recovery::ReplayedCreate> {
             Box::pin(async { panic!("unavailable recovery replayed create") })
@@ -143,14 +143,14 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn placement_hold_recovery_watch_isolates_ready_debt_and_rechecks_release_once() {
         let root = tempfile::tempdir().unwrap();
-        let vcs = Arc::new(crate::occupancy_vcs::fake::FakeVcs::new());
-        let mut tree = crate::topology_runtime::test_support::bootstrap(
+        let vcs = Arc::new(crate::hosted::occupancy_vcs::fake::FakeVcs::new());
+        let mut tree = crate::hosted::topology_runtime::test_support::bootstrap(
             "placement-recovery",
             root.path().to_owned(),
         );
         tree.set_vcs(vcs.clone());
-        let mut request = crate::agent_tree_protocol::SpawnAgentRequest::test_review();
-        request.workspace = crate::agent_tree_protocol::SpawnWorkspace::Fork;
+        let mut request = crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review();
+        request.workspace = crate::hosted::agent_tree_protocol::SpawnWorkspace::Fork;
         let held = tree.spawn_agent("root", &request, None).unwrap().agent_id;
         let ready = tree.spawn_agent("root", &request, None).unwrap().agent_id;
         let held_path = tree.node(&held).unwrap().path.clone();
@@ -160,12 +160,14 @@ mod tests {
                 .unwrap();
             tree.fold_due(id).unwrap();
         }
-        let runtime = Arc::new(crate::topology_runtime::ProductTopologyRuntime::new(
-            tree,
-            crate::topology_runtime::test_support::memory_store(),
-            vcs.clone(),
-            None,
-        ));
+        let runtime = Arc::new(
+            crate::hosted::topology_runtime::ProductTopologyRuntime::new(
+                tree,
+                crate::hosted::topology_runtime::test_support::memory_store(),
+                vcs.clone(),
+                None,
+            ),
+        );
         assert!(
             recovery::recover_child(&runtime, &Uncalled, &held, None)
                 .await
