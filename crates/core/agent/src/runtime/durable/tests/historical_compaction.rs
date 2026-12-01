@@ -131,7 +131,12 @@ async fn historical_paid_compaction_case(native: bool, effort: ReasoningEffort) 
     let mut historical = decoded.request;
     historical.target_affinity_entropy = [7; 32];
     assert_eq!(historical.version, if native { 3 } else { 2 });
-    if !native {
+    if native {
+        assert_eq!(
+            historical.request.limits().max_output_tokens(),
+            Some(turn_bound)
+        );
+    } else {
         // Write the historical policy independently of the reader's clamp
         // and recency choice. Both are exact parts of the recorded request.
         let projection = canonical.projection();
@@ -171,11 +176,6 @@ async fn historical_paid_compaction_case(native: bool, effort: ReasoningEffort) 
             historical.request.metadata(),
         )?;
         historical.cut = cut.identity();
-    } else {
-        assert_eq!(
-            historical.request.limits().max_output_tokens(),
-            Some(turn_bound)
-        );
     }
     let prepared_model = RecoveryCompactionModel::new(
         descriptor.clone(),
