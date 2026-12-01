@@ -2123,8 +2123,9 @@ A minted copy whose `.jj/repo` is a directory rather than a workspace pointer
 is a standalone repository; snapshot, seal, and adopt refuse it.
 
 Native dirty and divergence probes do not snapshot or write repository,
-working-copy or Git index state. They answer from a positively verified
-resolved checkout and immutable trees. The probe uses recorded file metadata
+working-copy or Git index state. They read the tree-state record without
+initializing it or probing executable-bit support. They answer from a positively
+verified resolved checkout and immutable trees. The probe uses recorded file metadata
 for unambiguous unchanged files and compares bytes when metadata is ambiguous.
 A verified file or directory stamp is reusable only outside the filesystem's
 timestamp race window. The one-second stamp margin assumes a local disk using

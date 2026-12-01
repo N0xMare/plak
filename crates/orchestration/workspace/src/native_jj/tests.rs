@@ -923,6 +923,20 @@ fn jj_dirty_refuses_to_use_one_parent_of_a_merge() {
 }
 
 #[test]
+fn jj_status_never_initializes_missing_tree_state() {
+    let root = native_repo();
+    let base = snapshot(root.path()).unwrap();
+    let state = root.path().join(".jj/working_copy/tree_state");
+    std::fs::remove_file(&state).unwrap();
+    let before = repository_stamps(root.path());
+
+    assert!(super::dirty(root.path()));
+    assert!(super::diverged(root.path(), &base.commit).is_err());
+    assert!(!state.exists());
+    assert_eq!(repository_stamps(root.path()), before);
+}
+
+#[test]
 fn jj_status_never_recreates_a_missing_workspace_index() {
     let root = native_repo();
     let copy = mint(root.path(), "missing-index", root.path(), None).unwrap();

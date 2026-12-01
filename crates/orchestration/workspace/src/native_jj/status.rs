@@ -10,12 +10,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use futures::{AsyncReadExt as _, StreamExt as _};
 use jj_lib::backend::{CommitId, TreeId, TreeValue};
-use jj_lib::local_working_copy::{FileState, FileStates, FileType, LocalWorkingCopy};
 use jj_lib::merged_tree::MergedTree;
+use jj_lib::object_id::ObjectId as _;
+use jj_lib::protos::local_working_copy::{FileState, FileStateEntry, FileType, TreeState};
 use jj_lib::repo_path::{RepoPath, RepoPathBuf};
+use prost::Message as _;
 use rayon::prelude::*;
 
-use super::handles::{JjWorkspaceHandle, Stamp};
+use super::handles::{JjWorkspaceHandle, Stamp, read_small};
 use super::{Result, git, phase, protected, recovery, verify_git_head};
 
 const MAX_ENTRIES: usize = 100_000;
@@ -115,20 +117,31 @@ async fn observe_at(path: &Path, base: Option<&str>, started: u128) -> Result<bo
     let handle = workspace.open(true)?;
     let root = handle.root();
     let state = root.join(".jj/working_copy");
-    let mut stamps = Vec::new();
+    let checkout = state.join("checkout");
+    let checkout_metadata = checkout.symlink_metadata()?;
+    if !checkout_metadata.is_file() || checkout_metadata.len() > 64 * 1024 * 1024 {
+        return Err(unproven());
+    }
     let tree_state = state.join("tree_state");
     let tree_metadata = tree_state.symlink_metadata()?;
-    for (file, metadata) in [
-        (
-            state.join("checkout"),
-            state.join("checkout").symlink_metadata()?,
-        ),
-        (tree_state, tree_metadata.clone()),
-    ] {
-        if !metadata.is_file() || metadata.len() > 64 * 1024 * 1024 {
-            return Err(unproven());
-        }
-        stamps.push((file, Stamp::of(&metadata)));
+    let (tree_stamp, bytes) = read_small(&tree_state, 64 * 1024 * 1024)?;
+    if tree_stamp != Stamp::of(&tree_metadata) {
+        return Err(unproven());
+    }
+    let mut stamps = vec![
+        (checkout, Stamp::of(&checkout_metadata)),
+        (tree_state, tree_stamp),
+    ];
+    // JJ's normal tree-state loader probes executable-bit support by creating
+    // a temporary file, and initializes a missing tree-state file. Decode
+    // the pinned library's records instead so observation is read only.
+    let state = TreeState::decode(bytes.as_slice())?;
+    if state
+        .sparse_patterns
+        .as_ref()
+        .is_some_and(|patterns| patterns.prefixes != [""])
+    {
+        return Err(unproven());
     }
     // No head lock (a lockfile would itself be a real write), no index open
     // (the default index store can rebuild), and no GitBackend::read_commit.
@@ -136,10 +149,6 @@ async fn observe_at(path: &Path, base: Option<&str>, started: u128) -> Result<bo
     let view = handle.operation(&op).await?.view().await?;
     let ws = handle.workspace()?;
     let wc = ws.working_copy();
-    let local = wc.downcast_ref::<LocalWorkingCopy>().ok_or_else(unproven)?;
-    if wc.sparse_patterns()? != [RepoPath::root().to_owned()] {
-        return Err(unproven());
-    }
     let id = view
         .get_wc_commit_id(ws.workspace_name())
         .ok_or_else(unproven)?;
@@ -153,7 +162,13 @@ async fn observe_at(path: &Path, base: Option<&str>, started: u128) -> Result<bo
     }
     let store = handle.loader().store();
     let commit = git::plain_commit(store, id)?;
-    if wc.tree()?.tree_ids().as_resolved() != Some(&commit.tree) {
+    #[expect(deprecated, reason = "JJ also reads legacy resolved tree states")]
+    let recorded_tree = match state.tree_ids.as_slice() {
+        [] => &state.legacy_tree_id,
+        [only] => only,
+        _ => return Err(unproven()),
+    };
+    if !state.conflict_labels.is_empty() || recorded_tree != commit.tree.as_bytes() {
         return Err(unproven());
     }
     let git_head = git::head(handle.backend()?, root)?;
@@ -184,7 +199,7 @@ async fn observe_at(path: &Path, base: Option<&str>, started: u128) -> Result<bo
     let verified = verify_disk(
         &listing,
         &tree,
-        local.file_states()?,
+        &state.file_states,
         &tree_metadata,
         prior.as_deref(),
         started,
@@ -226,18 +241,25 @@ fn stat_pool() -> Result<&'static rayon::ThreadPool> {
 async fn verify_disk(
     listing: &TreeListing,
     tree: &MergedTree,
-    states: FileStates<'_>,
+    entries: &[FileStateEntry],
     tree_metadata: &fs::Metadata,
     prior: Option<&DiskProof>,
     started: u128,
     stamps: &mut Vec<(PathBuf, Stamp)>,
 ) -> Result<DiskProof> {
-    if states.paths().len() > MAX_ENTRIES {
+    if entries.len() > MAX_ENTRIES {
         return Err(unproven());
     }
-    // JJ's binary search compares component-wise repository paths. Decode
-    // each state once for this walk instead of repeating that search per file.
-    let states: HashMap<_, _> = states.iter().collect();
+    let mut states = HashMap::with_capacity(entries.len());
+    for entry in entries {
+        let path = RepoPath::from_internal_string(&entry.path)?;
+        if states
+            .insert(path, entry.state.as_ref().ok_or_else(unproven)?)
+            .is_some()
+        {
+            return Err(unproven());
+        }
+    }
     let mut verified = HashMap::new();
     let recorded_mtime = mtime(tree_metadata);
     let blobs = git::LocalBlobs::open(tree.store())?;
@@ -289,7 +311,7 @@ async fn verify_disk(
             {
                 let stat_clean = states
                     .get(path.as_ref())
-                    .is_some_and(|state| unchanged(state, &metadata, recorded_mtime));
+                    .is_some_and(|state| unchanged(state, &metadata, recorded_mtime, *executable));
                 let reusable = stamp.predates_probe(started);
                 if stat_clean
                     || (reusable
@@ -416,13 +438,23 @@ fn mtime(metadata: &fs::Metadata) -> Option<i64> {
 // A ctime newer than mtime makes the observation ambiguous, even if another
 // snapshot has since saved the same mtime for this entry. The second stat
 // compares ctime and inode to catch changes during this observation.
-fn unchanged(state: &FileState, disk: &fs::Metadata, recorded_mtime: Option<i64>) -> bool {
+fn unchanged(
+    state: &FileState,
+    disk: &fs::Metadata,
+    recorded_mtime: Option<i64>,
+    executable: bool,
+) -> bool {
+    let expected = if executable {
+        FileType::Executable
+    } else {
+        FileType::Normal
+    };
     state.materialized_conflict_data.is_none()
         && state.size == disk.len()
-        && matches!(state.file_type, FileType::Normal { .. })
-        && mtime(disk) == Some(state.mtime.0)
+        && state.file_type == i32::from(expected)
+        && mtime(disk) == Some(state.mtime_millis_since_epoch)
         && (disk.ctime(), disk.ctime_nsec()) <= (disk.mtime(), disk.mtime_nsec())
-        && snapshot_covers_mtime(state.mtime.0, recorded_mtime)
+        && snapshot_covers_mtime(state.mtime_millis_since_epoch, recorded_mtime)
 }
 
 fn snapshot_covers_mtime(file_mtime: i64, recorded_mtime: Option<i64>) -> bool {

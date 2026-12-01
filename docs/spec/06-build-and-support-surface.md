@@ -368,7 +368,9 @@ with defaults disabled supplies local object and exact private ref access withou
 exposing Git types on the workspace port. The JJ feature uses its existing
 Rayon dependency directly (MIT or Apache-2.0, upstream MSRV 1.80) for a
 bounded read-only stat pool that joins inside the calling job. It adds no
-dependency to the Git-only release closure. Each native request runs as one
+dependency to the Git-only release closure. It also uses JJ's existing Prost
+codec directly (Apache-2.0, upstream MSRV 1.85) to read pinned tree-state
+records without initializing them. Each native request runs as one
 bounded blocking job; a started mutation finishes even if the caller drops
 its future. Plak does not depend directly on `pollster`. Support the library
 minor and two preceding CLI minors; on a bump update pins/guide and test
