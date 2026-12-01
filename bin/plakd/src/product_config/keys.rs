@@ -440,11 +440,20 @@ impl ConfigKey {
         }
     }
 
-    /// The literal the schema default renders, or `(unset)` for an
-    /// optional key. Derived, so a changed default cannot leave a stale
-    /// comment behind in the reference file or the spec.
+    /// The key's effective default, or `(unset)` where omission does not
+    /// select a value. Derived from the configuration defaults.
     #[must_use]
     pub fn default_value(&self) -> String {
+        match self.field {
+            ConfigField::OpenAiCompatMaxOutputTokens => {
+                return crate::openai_compat_product::DEFAULT_OUTPUT_TOKENS.to_string();
+            }
+            ConfigField::OpenAiCompatReasoningField
+            | ConfigField::OpenAiCompatStrictToolSchemas => {
+                return false.to_string();
+            }
+            _ => {}
+        }
         ProductConfig::default_product()
             .field_value(self.field)
             .map_or_else(|| "(unset)".to_owned(), |value| value.to_string())

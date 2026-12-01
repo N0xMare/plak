@@ -1399,6 +1399,10 @@ struct Delta {
     #[serde(default)]
     tool_calls: ToolCalls,
     #[serde(flatten)]
+    #[allow(
+        clippy::zero_sized_map_values,
+        reason = "Serde flatten requires a map for unknown fields"
+    )]
     extra: BTreeMap<String, serde::de::IgnoredAny>,
 }
 

@@ -392,8 +392,8 @@ fn compatible_length_finish_keeps_final_text_and_usage() {
             .iter()
             .any(|event| matches!(event, ModelEvent::Usage(_)))
     );
-    compatible.push(b"data: [DONE]\n\n").unwrap();
-    let terminal = compatible.finish().unwrap();
+    compatible.push(b"data: [DONE]\n\n").expect("done");
+    let terminal = compatible.finish().expect("terminal");
     assert_eq!(terminal.finish().canonical(), FinishReason::Length);
     assert_eq!(
         terminal.response().usage(),
@@ -425,8 +425,8 @@ fn compatible_tool_finish_assembles_final_arguments_without_usage() {
             Some("tool_calls"),
         ),
     );
-    projector.push(b"data: [DONE]\n\n").unwrap();
-    let terminal = projector.finish().unwrap();
+    projector.push(b"data: [DONE]\n\n").expect("done");
+    let terminal = projector.finish().expect("terminal");
     assert_eq!(terminal.finish().canonical(), FinishReason::ToolCalls);
     assert_eq!(terminal.response().usage(), None);
     assert!(matches!(terminal.response().output()[0].blocks(),
@@ -438,7 +438,7 @@ fn compatible_ignores_empty_deltas_repeated_roles_and_disabled_reasoning() {
     let mut projector = compatible_projector(false);
     push_json(&mut projector, choice(json!({}), None));
     push_json(&mut projector, role());
-    assert!(
+    assert_eq!(
         push_json(
             &mut projector,
             choice(
@@ -449,15 +449,15 @@ fn compatible_ignores_empty_deltas_repeated_roles_and_disabled_reasoning() {
                 }),
                 None
             )
-        )
-        .is_empty()
+        ),
+        [] as [ModelEvent; 0],
     );
     push_json(
         &mut projector,
         choice(json!({"content":"answer"}), Some("stop")),
     );
-    projector.push(b"data: [DONE]\n\n").unwrap();
-    let terminal = projector.finish().unwrap();
+    projector.push(b"data: [DONE]\n\n").expect("done");
+    let terminal = projector.finish().expect("terminal");
     assert!(matches!(terminal.response().output()[0].blocks(),
         [ContentBlock::Text(block)] if block.text() == "answer"));
 }
@@ -477,8 +477,8 @@ fn only_compatible_ignores_null_tool_calls_and_unknown_delta_fields() {
         let mut compatible = compatible_projector(true);
         push_json(&mut compatible, choice(delta, None));
         push_json(&mut compatible, finish("stop"));
-        compatible.push(b"data: [DONE]\n\n").unwrap();
-        let terminal = compatible.finish().unwrap();
+        compatible.push(b"data: [DONE]\n\n").expect("done");
+        let terminal = compatible.finish().expect("terminal");
         assert!(matches!(terminal.response().output()[0].blocks(),
             [ContentBlock::Text(block)] if block.text() == "answer"));
     }

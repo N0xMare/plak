@@ -126,15 +126,15 @@ enabled = true
 # context_window = 32768
 
 # Reserve and request at most this many completion tokens.
-# type: integer · default: (unset) · 1..=4294967295; home-scoped
+# type: integer · default: 4096 · 1..=4294967295; home-scoped
 # max_output_tokens = 4096
 
 # Read visible reasoning fields without requesting a reasoning effort.
-# type: bool · default: (unset) · true or false; home-scoped
+# type: bool · default: false · true or false; home-scoped
 # reasoning_field = false
 
 # Emit the optional strict field for tool functions.
-# type: bool · default: (unset) · true or false; home-scoped
+# type: bool · default: false · true or false; home-scoped
 # strict_tool_schemas = false
 
 # Home-wide runtime retention bounds; read at host startup.

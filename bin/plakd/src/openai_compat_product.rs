@@ -11,6 +11,8 @@ use plakous::openai_compat::{ChatClient, ChatProfile, Endpoint};
 use crate::home::paths::PlakPaths;
 use crate::{CliFailure, CliFailureKind, CliResult, product_config::ProductConfig};
 
+pub(crate) const DEFAULT_OUTPUT_TOKENS: u32 = 4096;
+
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Settings {
     pub(crate) base_url: Option<String>,
@@ -24,7 +26,7 @@ pub(crate) struct Settings {
 impl Settings {
     fn output_bound(&self) -> NonZeroU32 {
         self.max_output_tokens
-            .unwrap_or(NonZeroU32::new(4096).unwrap_or(NonZeroU32::MIN))
+            .unwrap_or(NonZeroU32::new(DEFAULT_OUTPUT_TOKENS).unwrap_or(NonZeroU32::MIN))
     }
 
     pub(crate) fn validate(&self) -> Result<(), String> {
@@ -32,10 +34,9 @@ impl Settings {
             .context_window
             .is_some_and(|window| window <= i64::from(self.output_bound().get()))
         {
-            return Err(
-                "openai_compat.context_window must exceed max_output_tokens (default 4096)"
-                    .to_owned(),
-            );
+            return Err(format!(
+                "openai_compat.context_window must exceed max_output_tokens (default {DEFAULT_OUTPUT_TOKENS})"
+            ));
         }
         Ok(())
     }
