@@ -318,7 +318,7 @@ Resolve a generated conflict by taking either generated side, merging
 its inputs and running `just regenerate <part>`. Review and commit the
 result, never hand-merge digests. Regeneration does not approve prompt
 or binding changes. Do not regenerate the predecessor SQLite seed to
-resolve a merge; use its [fixture instructions](../../bin/plakd/tests/hosted/fixtures/current-bindings/README.md)
+resolve a merge; use its [fixture instructions](../../crates/hosting/plakd-core/tests/hosted/fixtures/current-bindings/README.md)
 only for format/presentation changes. Historical witnesses are not
 regenerations of current behavior.
 

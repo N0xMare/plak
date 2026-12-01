@@ -1,5 +1,8 @@
 # Orchestration
 
+`plakd-core` owns the agent tree, workspace operations and the tree store;
+`plakd` supplies product policy and composes their ports.
+
 Plak composes many single-agent Plakous runtimes into one durable tree. This
 section is the normative behavior of that tree: what a node is, what it may
 touch, the ten tools it calls, how work is sealed and adopted, and what

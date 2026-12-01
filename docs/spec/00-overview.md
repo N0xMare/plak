@@ -25,8 +25,8 @@ Plakous agents and compose them, but each agent stays an isolated single-agent
 runtime, and multi-agent composition does not enter L0 without a change to this
 chapter.
 
-Except for the product-owned `plakd-wire-types`, every other `crates/**`
-package is a Plakous library in one of two positions.
+Except for the product-owned `plakd-core` and `plakd-wire-types`, every
+other `crates/**` package is a Plakous library in one of two positions.
 **Below the facade** — `plakous-providers`, the store, the engines,
 and the harness packs and prompts — composed behind the facade. Direct package
 nameability does not confer a support promise. **Above the facade**,
@@ -37,10 +37,11 @@ by the facade. The facade is the only L0 complete-workflow surface.
 `plakous-host-protocol` for serialized product extension vocabulary. It owns
 no product handlers, configuration, persistence or runtime authority.
 
-The product is one binary package, `bin/plakd`. It owns product policy and
-execution, including the hosted session, workspaces, the agent tree, and its
-store. It consumes the facade and the wire packages, with the recorded image
-normalization exception (chapter 06 §3).
+The `plakd` binary package owns product policy and composition. Its
+published-internal `plakd-core` dependency owns hosted execution, workspaces,
+the agent tree and its store. The core consumes the facade and host protocol,
+with the image normalization exception (chapter 06 §3), and never depends on
+the binary package. Neither product library supplies a supported Rust API.
 
 Product catalog construction and attachment eligibility are host services,
 independent of client presentation. CLI inspection and hosted session options
@@ -65,7 +66,7 @@ Publication and Rust nameability confer accessibility, not support. A published
 package carries no direct-use compatibility, qualification, or support promise
 unless it is in the supported class.
 
-The workspace contains 24 packages: five supported, 16 published internal
+The workspace contains 25 packages: five supported, 17 published internal
 (the vendored `plakous-codex-code-mode-protocol` among them), and three
 repository-only. The supported and published-internal packages are publishable
 to crates.io as one exact cohort; the repository-only packages set
@@ -126,6 +127,7 @@ classes and directory policy.
 | `plakous` | `crates/plakous` | `facade` | Public facade: curated re-exports, session workflows, feature closures. The only dependency a complete-workflow embedder needs, and the only L0 complete-workflow surface |
 | `plakous-host-protocol` | `crates/hosting/host-protocol` | `host` | Provider-neutral host wire types shared by the hosted session and the product: session intents and observations, their bounded channels, the typed views, the topology wire vocabulary, the presentation limits, and the JSONL projection |
 | `plakd-wire-types` | `crates/hosting/plakd-wire-types` | `host` | Serialized product DTOs and extension classification over the host protocol; no settings, store, probe or mailbox authority |
+| `plakd-core` | `crates/hosting/plakd-core` | `host` | Internal hosted coordinator, workspace operations, agent tree and its persistence |
 | `plakd` | `bin/plakd` | `bin` | The product: CLI grammar and the `plakd` binary, the JSONL stdio transport, the plakd home, product configuration, the product and telemetry stores, and the composition root |
 
 `plakous-js-host` is not a package:

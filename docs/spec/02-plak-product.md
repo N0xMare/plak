@@ -6,7 +6,7 @@ clients consume its wire protocol. This chapter is the
 normative behavior of that product — what it stores, what it accepts on the
 command line, what a model sees, what the interface does, and what it refuses.
 
-The interactive and detached session loops live in the hosted module. plakd
+The interactive and detached session loops live in `plakd-core`. plakd
 supplies configuration, credentials, session-record persistence, shell binding
 policy, and presentation through the hosted module's ports.
 

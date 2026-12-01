@@ -14218,7 +14218,7 @@ Plakous is not:
   carries are observation read models, not a presentation layer;
 - a multi-agent supervisor, topology, role system, or work scheduler **in L0**:
   the core has no notion of a subagent, roster, tier, or tree; orchestration is
-  private to plakd, above the facade, and never enters L0;
+  in the product's internal `plakd-core`, above the facade, and never enters L0;
 - a lowest-common-denominator provider abstraction;
 - a public framework of engine, coordinator, or provider-plugin traits;
 - a replay log of wire chunks, UI events, or timing;

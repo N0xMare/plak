@@ -74,7 +74,7 @@ Re-copy the same ranges from the new revision, recompute both digest columns
 with `sha256sum`, update the table above, re-pin
 `bases::codex_vendor::CODEX_VENDOR_PROMPT_PINS`, and regenerate the rendered
 prompt goldens with
-`PLAK_UPDATE_GOLDENS=1 cargo test -p plakd --lib hosted::agent::rendered_`. Any
+`PLAK_UPDATE_GOLDENS=1 cargo test -p plakd-core --lib hosted::agent::rendered_`. Any
 movement in those pins is a change to model-visible wording and needs its own
 review.
 
