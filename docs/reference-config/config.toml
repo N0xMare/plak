@@ -110,6 +110,10 @@ full_window = false
 # type: bool · default: true
 enabled = true
 
+# Lower the scheduled compaction trigger as a percent of the context window, within safe input bounds. A template override wins; existing sessions read the setting at their next fence.
+# type: integer · default: (unset) · 1..=100; unset uses the route default
+# trigger_percent = 85
+
 # Home route for openai-compat templates and sessions.
 # [openai_compat]
 

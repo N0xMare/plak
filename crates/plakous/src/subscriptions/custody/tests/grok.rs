@@ -18,6 +18,7 @@ use crate::subscriptions::{NativeProvider, NativeSubscriptionError, Subscription
 
 const SUPERGROK: &str = "https://cli-chat-proxy.grok.com";
 
+#[cfg(feature = "store")]
 #[tokio::test]
 async fn turn_scoped_grok_47_context_status_uses_the_native_compaction_trigger() -> TestResult {
     use crate::sessions::{
@@ -26,7 +27,10 @@ async fn turn_scoped_grok_47_context_status_uses_the_native_compaction_trigger()
         SessionRuntimeBinding,
     };
     use plakous_agent::{AgentBuilder, AgentRequestPolicy};
-    use plakous_model::{CapacityRule, FixedClock, GenerationLimits, ReasoningPolicy};
+    use plakous_model::{
+        CapabilityRequirement, CapacityRule, ConfiguredLanguageModel, FixedClock, GenerationLimits,
+        ReasoningEffort, ReasoningPolicy, StandardIntegrationAuthority,
+    };
     use plakous_tools::{ToolRegistryBuilder, WorkspacePolicy};
 
     let root = tempfile::tempdir()?;
@@ -38,26 +42,49 @@ async fn turn_scoped_grok_47_context_status_uses_the_native_compaction_trigger()
     let provider = subscriptions
         .resolve_turn_scoped_provider_for_attach(grok_selection("grok-4.7")?, limits()?)
         .await?;
+    // Production attaches this wrapper to Codex. Layer it over the real
+    // turn-scoped Grok executable here to test that both adapters forward
+    // the same non-default route fact to the driver.
+    let guided =
+        crate::subscriptions::guidance::with_content_filter_guidance(provider.model(), None);
+    let configured = ConfiguredLanguageModel::new(
+        &StandardIntegrationAuthority::release_owned(),
+        guided,
+        provider.configuration().clone(),
+        provider.initial_authority().clone(),
+    )?;
     let builder = AgentBuilder::new(
-        provider.configured_model(),
+        configured,
         ToolRegistryBuilder::default().freeze(),
         Arc::new(WorkspacePolicy::host(root.path(), ".")?),
     )
     .clock(Arc::new(FixedClock::new(
         provider.initial_authority().observed_at(),
     )))
-    .request_policy(AgentRequestPolicy::new(
-        GenerationLimits::new(
+    .request_policy(
+        AgentRequestPolicy::new(
+            GenerationLimits::new(
+                provider
+                    .configuration()
+                    .effective()
+                    .behavior()
+                    .output_bound
+                    .bound(),
+                Vec::new(),
+            )?,
+            ReasoningPolicy::Enabled {
+                effort: Some(ReasoningEffort::Low),
+                requirement: CapabilityRequirement::Required,
+            },
+        )
+        .with_context_admission_requirement(
             provider
                 .configuration()
                 .effective()
                 .behavior()
-                .output_bound
-                .bound(),
-            Vec::new(),
-        )?,
-        ReasoningPolicy::Disabled,
-    ));
+                .context_evidence_requirement,
+        ),
+    );
     let sessions = AgentSessions::new(SessionBackend::memory()?)?;
     let CreateSessionOutcome::Created { session, .. } = sessions
         .create(CreateSessionRequest::new(

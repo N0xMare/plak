@@ -119,17 +119,25 @@ fn compaction_policy_reparses_only_when_an_input_stamp_changes() {
     assert_eq!(cache.read(&paths, None, load).unwrap(), Some(80));
     assert_eq!(loads.get(), 2);
 
+    std::fs::write(
+        &agent,
+        "account = \"claude\"\nmodel = \"claude-sonnet-5\"\n[compaction]\ntrigger_percent = 5\n",
+    )
+    .unwrap();
+    assert_eq!(cache.read(&paths, Some("worker"), load).unwrap(), Some(5));
+    assert_eq!(loads.get(), 3);
+
     let replacement = config.with_extension("new");
-    std::fs::write(&replacement, "[compaction]\ntrigger_percent = 00\n").unwrap();
+    std::fs::write(&replacement, "[compaction]\ntrigger_percent = -1\n").unwrap();
     std::fs::rename(&replacement, &config).unwrap();
     assert!(cache.read(&paths, None, load).is_err());
     assert!(cache.read(&paths, None, load).is_err());
-    assert_eq!(loads.get(), 3);
+    assert_eq!(loads.get(), 4);
 
     std::fs::write(&config, "[compaction]\ntrigger_percent = 75\n").unwrap();
     std::fs::remove_file(&agent).unwrap();
     assert_eq!(cache.read(&paths, Some("worker"), load).unwrap(), Some(75));
-    assert_eq!(loads.get(), 4);
+    assert_eq!(loads.get(), 5);
 }
 
 #[test]
