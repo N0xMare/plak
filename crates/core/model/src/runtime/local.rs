@@ -1,6 +1,7 @@
 //! Scoped host runtime for shared code whose futures must remain Send.
 
-use std::future::Future;
+use std::cell::RefCell;
+use std::future::{Future, poll_fn};
 use std::ops::{Add, Sub};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -12,9 +13,22 @@ use tokio::sync::oneshot;
 use super::Runtime;
 use crate::{Clock, Timestamp};
 
-tokio::task_local! {
-    static CURRENT: Arc<dyn Runtime + Send + Sync>;
-    static UTC: Arc<dyn Clock>;
+#[derive(Clone)]
+struct Binding {
+    runtime: Arc<dyn Runtime + Send + Sync>,
+    clock: Arc<dyn Clock>,
+}
+
+thread_local! {
+    static CURRENT: RefCell<Option<Binding>> = const { RefCell::new(None) };
+}
+
+struct Restore(Option<Binding>);
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        CURRENT.replace(self.0.take());
+    }
 }
 
 /// Binds the runtime each time the returned future is polled.
@@ -23,7 +37,13 @@ pub async fn scope<F: Future>(
     clock: Arc<dyn Clock>,
     future: F,
 ) -> F::Output {
-    CURRENT.scope(runtime, UTC.scope(clock, future)).await
+    let binding = Binding { runtime, clock };
+    let mut future = std::pin::pin!(future);
+    poll_fn(|cx| {
+        let _restore = Restore(CURRENT.replace(Some(binding.clone())));
+        future.as_mut().poll(cx)
+    })
+    .await
 }
 
 /// The runtime of the current agent.
@@ -31,19 +51,25 @@ pub async fn scope<F: Future>(
 /// # Panics
 /// Outside an agent runtime scope.
 pub fn current() -> Arc<dyn Runtime + Send + Sync> {
-    CURRENT.with(Arc::clone)
+    CURRENT.with_borrow(|binding| {
+        binding
+            .as_ref()
+            .expect("outside an agent runtime scope")
+            .runtime
+            .clone()
+    })
 }
 
 /// The independent UTC clock in the current host scope.
 #[must_use]
 pub fn clock() -> Option<Arc<dyn Clock>> {
-    UTC.try_with(Arc::clone).ok()
+    CURRENT.with_borrow(|binding| binding.as_ref().map(|binding| binding.clock.clone()))
 }
 
 /// Reads UTC in the current host scope, if one exists.
 #[must_use]
 pub fn wall_now() -> Option<Timestamp> {
-    UTC.try_with(|clock| clock.now()).ok()
+    clock().map(|clock| clock.now())
 }
 
 /// Aborts an owned local task on drop.
