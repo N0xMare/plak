@@ -32,9 +32,6 @@ class MacSensitiveTests(unittest.TestCase):
             write("rename:from.rs", '#[cfg(target_vendor = "apple")]\n')
             write("only-unix.rs", "#[cfg(unix)]\n")
             write("untouched.rs", '#[cfg(target_os = "macos")]\n')
-            old_hooks = "bin/plakd/src/test_hooks.rs"
-            image_lookup = "fn image() { let _ = std::env::current_exe(); }\n"
-            write(old_hooks, image_lookup)
             base = snapshot()
             write("old.rs", "// cfg removed\n")
             (repo / "rename:from.rs").rename(repo / "rename:to.rs")
@@ -86,10 +83,10 @@ class MacSensitiveTests(unittest.TestCase):
                 "bin/plakd/src/gateway/tests.rs",
                 "bin/plakd/src/terminal_registry.rs",
                 "bin/plakd/src/terminal_registry/control.rs",
+                "bin/plakd/src/test_hooks.rs",
                 "crates/runtimes/runner/src/operator_console.rs",
             ]:
                 write(path, "#[cfg(unix)]\n")
-            write(old_hooks, image_lookup + "fn store_fixture() {}\n")
             rev = snapshot()
             result = subprocess.check_output(
                 [sys.executable, str(CLASSIFIER), base, rev], cwd=repo, text=True
@@ -120,11 +117,6 @@ class MacSensitiveTests(unittest.TestCase):
                     + supervision
                 ),
             )
-            write(old_hooks, "fn running_image() {}\nfn store_fixture() {}\n")
-            image_change = subprocess.check_output(
-                [sys.executable, str(CLASSIFIER), rev, snapshot()], cwd=repo, text=True
-            )
-            self.assertEqual(json.loads(image_change), [old_hooks])
 
     def test_check_rejects_an_untracked_explicit_entry(self):
         with tempfile.TemporaryDirectory() as directory:

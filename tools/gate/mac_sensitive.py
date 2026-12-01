@@ -49,8 +49,6 @@ MAC_SOURCE = (
 )
 LAUNCHD_PATH = re.compile(r"(^|[/_.-])launchd(?=$|[/_.-])")
 SOURCE_PATHS = ("*.rs", "*.toml", "*.sh", "*.py")
-LEGACY_IMAGE_HOOK = "bin/plakd/src/test_hooks.rs"
-IMAGE_HOOK_CHANGE = r"^fn running_image\(|std::env::current_exe\("
 
 
 def git(*args, statuses=(0,)):
@@ -95,20 +93,6 @@ def sensitive_paths(base, rev):
         return []
     # Scan both snapshots so removing the last platform condition still counts.
     platform = platform_paths(base) | platform_paths(rev)
-    # Before image selection had its own file, match edits to the lookup
-    # rather than every edit to the shared test-hook module.
-    if LEGACY_IMAGE_HOOK in changed and git(
-        "diff",
-        "--no-ext-diff",
-        "--name-only",
-        "-G",
-        IMAGE_HOOK_CHANGE,
-        base,
-        rev,
-        "--",
-        LEGACY_IMAGE_HOOK,
-    ):
-        platform.add(LEGACY_IMAGE_HOOK)
     return sorted(
         path for path in changed if path in platform or explicit(path) or LAUNCHD_PATH.search(path)
     )
