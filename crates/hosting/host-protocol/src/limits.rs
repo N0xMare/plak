@@ -11,7 +11,7 @@ pub const HOST_CANCEL_SETTLE_TIMEOUT: Duration = Duration::from_secs(5);
 /// runtime's shutdown joins any store call already in flight (such as idle
 /// history retention after the last turn) and then commits its shutdown
 /// receipt, each bounded by the agent's `DEFAULT_STORE_OPERATION_TIMEOUT`
-/// (30 s). This crate stays free of the runtime, so `plakous-hosted` asserts at
+/// (30 s). This crate stays free of the runtime, so plakd asserts at
 /// compile time that this value covers two such deadlines.
 pub const HOST_SESSION_RELEASE_TIMEOUT: Duration = Duration::from_secs(60);
 

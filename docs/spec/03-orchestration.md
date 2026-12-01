@@ -3634,7 +3634,7 @@ Product state lives in `product.sqlite3` at generation **39**, revision **41**: 
 feed-derived views (chapter 02 §2.6), including `sessions.account_choices` for non-root kinds, a rebind request's optional filled choices, and the `last_root_turn` view a continue reads (chapter 02 §4.4.1). Its `submissions` bind queued commands to
 their exact bytes; the result-mail batch a root command carries is a tree
 intent. The tree lives separately in `subagents.sqlite3` at generation **11**,
-revision **13**, owned by `plakous-recursive-subagents-store`. The additive
+revision **13**, owned by plakd’s tree store. The additive
 revisions create `agent_retired_children` and `agent_child_archive_receipts`
 without backfill. The bounded summary and immutable local attestations
 survive runtime deletion and are deleted with their tree. They are not
@@ -3911,7 +3911,7 @@ Ordinary tree-store open validates version, exact shape and DDL
 fingerprint, without scanning page integrity or foreign keys. `plakd doctor` owns
 the read-only integrity and foreign-key diagnostics (chapter 02 §7.3); writes
 still enforce foreign keys. The tree and product stores run the same writer
-configuration and admission steps from `plakous-recursive-subagents-store`'s
+configuration and admission steps from the tree store’s
 `admission` module, each over its own descriptors (noun, file stem, archive
 hint, generation, frozen base and revision steps); the refusal templates are shared. The product store
 already depends on that crate.
@@ -5943,7 +5943,7 @@ That release deadline (for the owner's evidence and the joiner's answer alike)
 is the cancel settle plus `HOST_SESSION_RELEASE_TIMEOUT` (60 s): a released
 runtime's shutdown joins any store call already in flight, such as idle history
 retention after the child's last turn, then commits its shutdown receipt, each
-under the runtime's `DEFAULT_STORE_OPERATION_TIMEOUT` (30 s); `plakous-hosted`
+under the runtime's `DEFAULT_STORE_OPERATION_TIMEOUT` (30 s); the hosted module
 asserts at compile time that the release timeout covers both. A slow but healthy release
 is therefore waited for, not fenced, and close of a completed child keeps its
 terminal.

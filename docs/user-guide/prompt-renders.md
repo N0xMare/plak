@@ -5,7 +5,7 @@ harness costume, identity, enrolled `AGENTS.md`, every tool name and
 description, and the first-turn HTTP request body.
 
 They are **local review artifacts**, not committed goldens and not runtime
-inputs. Correctness lives in code: `crates/hosting/hosted/tests/common/rendered_prompts.rs`
+inputs. Correctness lives in code: `bin/plakd/tests/hosted/common/rendered_prompts.rs`
 and `rendered_lifecycle.rs` pin a sha256 per route/surface, and the tests
 assert the render's structure in memory without reading generated render
 artifacts; instruction enrollment reads a temporary workspace fixture. A fresh
@@ -17,7 +17,7 @@ clone passes with no artifacts present.
 just prompts render
 ```
 
-Equivalent: `PLAK_UPDATE_GOLDENS=1 cargo test -p plakous-hosted --lib rendered_`.
+Equivalent: `PLAK_UPDATE_GOLDENS=1 cargo test -p plakd --lib hosted::agent::rendered_`.
 
 Output goes to `target/prompt-renders/` (git-ignored). Override the root with
 `PLAK_PROMPT_ARTIFACT_DIR=/some/dir`.
@@ -85,8 +85,8 @@ Never edit a rendered artifact — `just prompts render` overwrites it from Rust
 | Pi base (OpenRouter Direct) | `crates/harness/prompts/src/bases/pi.rs` |
 | JS/Python PTC harness | `crates/harness/prompts/src/ptc.rs` |
 | Workspace / `You are {model}` / VCS / working agreements | `crates/harness/prompts/src/identity.rs` |
-| Spawn, mail, wait, submit, merge, discard | `crates/orchestration/recursive-subagents/src/tree/text/mod.rs`, with the argument descriptions in `crates/orchestration/recursive-subagents/src/tools/registrations.rs` |
-| Child Start / reminder / force | `crates/hosting/hosted/src/child_prompts.rs` |
+| Spawn, mail, wait, submit, merge, discard | `bin/plakd/src/orchestration/tree/text/mod.rs`, with the argument descriptions in `bin/plakd/src/orchestration/tools/registrations.rs` |
+| Child Start / reminder / force | `bin/plakd/src/hosted/child_prompts.rs` |
 | Coding tool descriptions | each pack's `crates/harness/tool-{files,search,process,plan}/src/text.rs` and `crates/harness/compose/src/text.rs`; Claude Bash in `crates/harness/tool-process/src/projection.rs`; pi `read`/`edit`/`write` in `crates/harness/tool-files/src/lib.rs` and pi `bash`/`wait`/`stop` in `crates/harness/tool-process/src/text.rs` (schemas in `pi.rs`) |
 
 ## What the tests assert without files

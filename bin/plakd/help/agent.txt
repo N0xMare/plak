@@ -6,7 +6,7 @@ USAGE:
   plakd agent --session <uuid>
 
 DESCRIPTION:
-  Attaches the plakous-hosted loop and speaks newline-delimited
+  Attaches the hosted session loop and speaks newline-delimited
   JSON (v=1) on stdin/stdout. Stdio is the default pipe; there is no
   `plakd agent stdio` subcommand.
   During turns, models still call topology tools in the catalog; JSONL

@@ -1,4 +1,4 @@
-//! The typed tree view: what `plakous-recursive-subagents` projects.
+//! The typed tree view: what the product projects.
 //!
 //! Every field that names a lifecycle is the protocol's own enum, not a label.
 //! This is the only tree row the protocol has: the v1 JSONL `tree` frame is

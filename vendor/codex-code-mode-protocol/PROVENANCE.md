@@ -53,6 +53,6 @@ vendored. `tool_name.rs` replaces the former repository-only shim at
 Re-copy the same ranges from the new revision, recompute both digest columns
 with `sha256sum`, update the table above, and
 re-run the Code Mode description goldens in `crates/runtimes/code-mode` and the
-rendered-prompt pins in `crates/hosting/hosted/tests/common/rendered_prompts.rs`.
+rendered-prompt pins in `bin/plakd/tests/hosted/common/rendered_prompts.rs`.
 Any movement in those pins is a change to model-visible wording and needs its
 own review.

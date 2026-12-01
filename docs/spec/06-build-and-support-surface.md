@@ -49,8 +49,9 @@ Cargo metadata owns layout, layers, classes and edges; directory placement
 grants no dependency permission. The checker refuses unreviewed changes and
 nested exclusions; `.plak` is excluded. The vendor crate keeps upstream
 metadata/lints and depends on no workspace crate. Composition may use packs;
-prompts depend on neither packs nor composition. Host consumes facade/host
-only except reviewed edges; the facade re-exports no host authority.
+prompts depend on neither packs nor composition. The host-layer packages carry wire contracts only; the facade re-exports no
+host authority. Hosted execution, workspaces and orchestration are private to
+plakd. The tree store keeps its own file and schema.
 
 `plakd-wire-types` owns product DTOs over neutral host protocol without
 runtime, store or configuration dependencies. DTO placement alone does
@@ -63,7 +64,8 @@ Tools' wire fixtures may use the runner protocol through a dev-only edge
 without defaults or features. The native engine consumes Tools, not the reverse.
 
 The image leaf owns inspection and limits; only normalization links a
-decoder. L0's edge remains featureless; hosted bounds match L0. Provider
+decoder. plakd selects normalization directly; L0's edge remains featureless.
+Hosted bounds match L0. Provider
 catalogs, protocols, shared exchange, transport and auth stay below the facade
 in `plakous-providers`, which depends only on the model among workspace
 libraries. Network packs share transport and auth; transport and gateway
@@ -108,7 +110,7 @@ or interpreter; sidecars retain evaluator engines. The neutral named-state
 JSON carrier is always on. MCP is independent except under full; its auth
 implementation is not a public auth feature. JWT supports only the
 explicit provider selections. Manifest edges own the remaining closure
-inventory, including default-web and JJ forwarding.
+inventory, including default-web and optional native JJ.
 
 Provider selectors enable only their wire families; native auth is a separate
 selection. The facade's `openai-compat` capability is off by default and has a
@@ -119,8 +121,7 @@ and is included in `full`. Without that native feature, `plakous-runner`
 has empty defaults and exposes only the portable `protocol` module.
 
 No-JJ product handles colocated repos as Git with diagnostics; JJ-only
-refuses. Backends are explicit and independently selectable without
-defaults. Source builds without web reject the web host capability.
+refuses. Git support is always present in the product; native JJ is optional. Source builds without web reject the web host capability.
 No product terminal UI, clipboard, or application client ships.
 Each package declares its own features, including UUID uses in tests;
 workspace unification does not prove standalone builds.
@@ -139,7 +140,7 @@ raised without review. Use 2n+3 closure witnesses (none, single,
 all-minus-single, default, full/public union), not a cross-product.
 Repository-only seam features are excluded. Verify named transitive
 exclusions and actual standalone compile profiles, including minimal
-composition and both hosted feature extremes; a Cargo graph is not a
+composition and both product feature extremes; a Cargo graph is not a
 compile result. Cache hits still validate checkout-specific inputs;
 without a Git inventory bypass the cache. Build/no-cache selections
 query Cargo directly.

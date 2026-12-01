@@ -2276,7 +2276,7 @@ and integrity authority.
 Each session-store call the durable runtime makes is bounded by
 `DEFAULT_STORE_OPERATION_TIMEOUT` (30 s), exported at the agent's supported root
 and in the facade's `agent` module. Hosts size release timeouts from it:
-`plakous-hosted` asserts at compile time that `HOST_SESSION_RELEASE_TIMEOUT`
+The hosted module asserts at compile time that `HOST_SESSION_RELEASE_TIMEOUT`
 covers two such deadlines (chapter 03).
 
 ### 5.3 Write-ahead intent and effect recovery
@@ -7634,7 +7634,7 @@ The at-most-once law across restarts:
   a session's line only by opening that session, whose first runner request
   transfers the line to the session's newer owner, so its exit never stops a
   line it did not open. `plakd host` runs
-  `plakous_hosted::runner_adoption::readopt_lines` before recovering its
+  `plakd::hosted::runner_adoption::readopt_lines` before recovering its
   home-local runner journal or serving clients. The host binds every control and
   optional web endpoint before starting daemon probes, so an endpoint refusal
   cannot spawn a detached daemon. It never stops a pre-existing daemon on a
@@ -7646,7 +7646,7 @@ The at-most-once law across restarts:
   terminals of the line's ended jobs into the head's line terminal table
   under that fence, and releasing the lease; the head's next full open folds
   them in and transfers the line again under its own fence
-  (`plakous_hosted::runner_adoption`).
+  (`plakd::hosted::runner_adoption`).
 - **Jobs across a runner restart.** The jobs and sessions the old instance
   held are gone from the new one. The host's handle on the line keeps the
   jobs it saw per instance and reports each job an earlier instance held that
@@ -7813,7 +7813,7 @@ The environment verifies its live backend identity and routes the canonical
 workspace through that same frozen node placement. A disconnected remote
 backend fails as remote I/O; it never falls back to an equal local pathname.
 The official Changes entry point takes the workspace package's Git
-capability explicitly from `plakous_hosted::occupancy_vcs::git_cli_enabled()`.
+capability explicitly from the workspace module.
 Git is always enabled in the product. Paired startup passes that build
 constant as `RunnerOptions::changes_git_enabled` (closed by default);
 dispatch checks the runner's gate too. Neither an environment variable nor a
@@ -7984,7 +7984,7 @@ the Codex or SuperGrok images request gets the same single claimed refresh and
 one more request as a retrieval side request, except the Codex wrapped-503
 overload (§7.2), which is retried as that 503 and never refreshes. A 401 head
 made no image.
-`plakous-hosted` binds `image_gen` only where the route's release-owned row is
+The hosted module binds `image_gen` only where the route's release-owned row is
 `Supported` and the route has a port, on a deferred port the executor connects
 once. The Codex, OpenAI API, xAI API and SuperGrok rows are `Supported` on
 live receipts (generate, save, and read back as image input on a vision
@@ -9660,7 +9660,7 @@ requires thinking. A `RetrievalRequest::WebSearch` carries the call's
 `max_uses`; `WebToolPack::with_options` fixes a node's frozen
 `[tools.web_search]` and `[tools.x_search]` tables (`RetrievalOptions`) on
 every call: a set domain or handle list replaces the one the model passed,
-and the search count is always the table's. `plakous-hosted` refuses at bind
+and the search count is always the table's. The hosted module refuses at bind
 an option the route's provider has no parameter for (chapter 07 §3.4). A
 template binds a wrapper only where its route's release-owned
 table row is `Supported` and the route has a port serving it; elsewhere
@@ -12938,7 +12938,7 @@ a terminal or subscription opinion. Plak owns the Ctrl-C adapter, bounded
 terminal secret input and browser launching. `sessions::isolated_tool_scheduler`
 gives one agent its own scheduler when one process runs concurrent sessions;
 it contains no child or topology policy. Child assignment prompts and their
-byte-pinned renderers belong to `plakous-hosted::child_prompts`, not the L0 facade.
+byte-pinned renderers belong to the product’s child prompt module, not the L0 facade.
 
 Default features are empty, and the embedder-safe workflow surface — agent,
 sessions, model, tools, profiles, `VERSION` — is always on. `openai`, `xai`,

@@ -177,7 +177,7 @@ mod tests {
     }
 
     /// The renderer approximates tokens as bytes / 4; this is the instruction
-    /// cost the budget test in `plakous-hosted` spends on vendored text.
+    /// cost the budget test in plakd spends on vendored text.
     #[test]
     fn the_vendored_base_stays_within_its_share_of_the_budget() {
         assert_eq!(CODEX_VENDOR_BASE.len(), 6664);

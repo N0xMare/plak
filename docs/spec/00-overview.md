@@ -28,23 +28,19 @@ chapter.
 Except for the product-owned `plakd-wire-types`, every other `crates/**`
 package is a Plakous library in one of two positions.
 **Below the facade** — `plakous-providers`, the store, the engines,
-the harness packs and prompts -- composed behind the facade. plakd and the
-host-layer libraries reach these through the facade, apart from the one
-recorded exception below; direct package nameability
-does not confer a support promise. **Above the facade** — `plakous-host-protocol`,
-`plakous-workspace`, `plakous-recursive-subagents`,
-`plakous-recursive-subagents-store`, and `plakous-hosted` — which consume only
-`plakous` and each other, except for `plakous-hosted`'s recorded edge to the
-common `plakous-image` (chapter 06 §3), and are never re-exported by it. The facade is the only
-L0 complete-workflow surface.
+and the harness packs and prompts — composed behind the facade. Direct package
+nameability does not confer a support promise. **Above the facade**,
+`plakous-host-protocol` owns the neutral wire protocol and is never re-exported
+by the facade. The facade is the only L0 complete-workflow surface.
 
 `plakd-wire-types` occupies the existing `host` layer and depends on
 `plakous-host-protocol` for serialized product extension vocabulary. It owns
 no product handlers, configuration, persistence or runtime authority.
 
-The product is one binary crate, `bin/plakd`. It composes the crates above the
-facade and owns product policy and execution; its serialized extension
-vocabulary is shared through `plakd-wire-types`.
+The product is one binary package, `bin/plakd`. It owns product policy and
+execution, including the hosted session, workspaces, the agent tree, and its
+store. It consumes the facade and the wire packages, with the recorded image
+normalization exception (chapter 06 §3).
 
 Product catalog construction and attachment eligibility are host services,
 independent of client presentation. CLI inspection and hosted session options
@@ -53,8 +49,8 @@ consume the same product-owned catalog facts.
 | Position | Owns | Does not own |
 | --- | --- | --- |
 | Plakous L0 (`plakous-model`, `plakous-tools`, `plakous-agent`, `plakous`) | the loop, canonical history, checkpoints, tools and effects, profiles and resolved plans, providers and dialects, credentials, admission, revalidation, durable store and its change feed, recovery | UI, product configuration and defaults, queues, workflow, live-test procedure, topology |
-| Plakous above the facade (`plakous-host-protocol`, `plakous-workspace`, `plakous-recursive-subagents`, `plakous-recursive-subagents-store`, `plakous-hosted`) | the neutral host wire vocabulary and its typed views, agent workspaces over `git`/`jj`, the durable agent tree and its store, and one hosted session -- build, open, resume, the host loop, the queue and the session intents, the one change-feed projector and its views, children, catalog, and binding | product configuration, the CLI grammar, application clients, the homes, and the product and telemetry stores |
-| plakd (`bin/plakd`) | operator CLI, host and JSONL transport, product configuration and defaults, the plakd home, the product and telemetry stores, agent templates and the roster, account admission for children, the tree's presentation and its store location, live-test procedure | the agent loop, canonical history, provider dispatch, credentials, checkpoint authority, the hosted session loop |
+| Plakous above the facade (`plakous-host-protocol`) | neutral host wire vocabulary, typed views and JSONL projection | runtime, stores, product configuration and defaults |
+| plakd (`bin/plakd`) | operator CLI and host transports, hosted session and its feed-derived projector, workspaces, agent tree and tree store, product configuration and defaults, home, product and telemetry stores | agent loop, canonical history, provider dispatch, credentials and checkpoint authority |
 
 plakd resolves its defaults, makes them visible, and passes a **complete**
 configuration into the facade. Product defaults are never resume or
@@ -130,10 +126,6 @@ classes and directory policy.
 | `plakous` | `crates/plakous` | `facade` | Public facade: curated re-exports, session workflows, feature closures. The only dependency a complete-workflow embedder needs, and the only L0 complete-workflow surface |
 | `plakous-host-protocol` | `crates/hosting/host-protocol` | `host` | Provider-neutral host wire types shared by the hosted session and the product: session intents and observations, their bounded channels, the typed views, the topology wire vocabulary, the presentation limits, and the JSONL projection |
 | `plakd-wire-types` | `crates/hosting/plakd-wire-types` | `host` | Serialized product DTOs and extension classification over the host protocol; no settings, store, probe or mailbox authority |
-| `plakous-workspace` | `crates/orchestration/workspace` | `host` | Agent workspaces over `git`/`jj`: detect, mint, seal, adopt, unmint, and the git-redirect fence |
-| `plakous-recursive-subagents` | `crates/orchestration/recursive-subagents` | `host` | One durable agent tree per root session, its epoch, its tools and their model-visible text, and its hub |
-| `plakous-recursive-subagents-store` | `crates/orchestration/recursive-subagents-store` | `host` | That tree's durable store, over its own `subagents.sqlite3` |
-| `plakous-hosted` | `crates/hosting/hosted` | `host` | One hosted session: build, open and resume, the host loop and the detached shell loop, the one-shot drive, the queue and session intents, the change-feed projector, child binding, the ready catalog, and the session record and its ports |
 | `plakd` | `bin/plakd` | `bin` | The product: CLI grammar and the `plakd` binary, the JSONL stdio transport, the plakd home, product configuration, the product and telemetry stores, and the composition root |
 
 `plakous-js-host` is not a package:
@@ -195,7 +187,7 @@ offline using export and import (chapter 02 §2.5.1).
 | Runtime session store (`runtime.sqlite3`), including the change feed | Plakous | SQLite schema **28**, additive admission revision |
 | Runtime checkpoint graph and feed records (inside `runtime.sqlite3`) | Plakous | format epoch **39**, context codec **4** |
 | Product store (`product.sqlite3`): intents and feed-derived views | plakd | generation **39**, revision **41** |
-| Agent tree store (`subagents.sqlite3`): intents, feed-derived views and external-effect records | `plakous-recursive-subagents-store` (schema), plakd (location) | generation **11**, revision **13** |
+| Agent tree store (`subagents.sqlite3`): intents, feed-derived views and external-effect records | plakd | generation **11**, revision **13** |
 | Telemetry store (`telemetry/telemetry-v<schema>.sqlite3`) | plakd | schema **22**, disposable, never recovery authority |
 | Session export document | plakd | writes **14**, imports **14** and **13**, refuses **12** and older |
 

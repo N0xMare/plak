@@ -6,7 +6,7 @@ clients consume its wire protocol. This chapter is the
 normative behavior of that product — what it stores, what it accepts on the
 command line, what a model sees, what the interface does, and what it refuses.
 
-The interactive and detached session loops live in `plakous-hosted`. plakd
+The interactive and detached session loops live in the hosted module. plakd
 supplies configuration, credentials, session-record persistence, shell binding
 policy, and presentation through hosted ports. Product persistence remains in
 `bin/plakd`.
@@ -39,7 +39,7 @@ binary exposes operator and machine interfaces over one runtime:
 | CLI | `plakd <command>` | not required | human text, tables, or JSON |
 | JSONL host | `plakd agent` | not required | machine-only newline-delimited JSON |
 
-All session interfaces drive the same `plakous-hosted` runtime and product
+All session interfaces drive the same hosted runtime and product
 store. Machine transports are dispatched before standard-stream locks. Bare
 `plakd` prints global help and exits 0 without home or runtime setup.
 `resume`, `--resume`, placement-only launch, `--host-resume`, `--import-resume`
@@ -103,16 +103,15 @@ running sessions. The package version in telemetry and host protocols is unchang
 
 ### 1.1 The crate-set rule, from the product side
 
-plakd consumes `plakous` and the Plakous crates above it -- `plakous-hosted`,
-`plakous-recursive-subagents`, `plakous-recursive-subagents-store`, and
-`plakous-host-protocol` — and nothing below the facade; those crates themselves
-consume `plakous` and other host-layer crates. plakd never calls a provider directly, never keeps a
+plakd consumes `plakous`, `plakous-host-protocol`, and `plakd-wire-types`,
+with the recorded image normalization exception (chapter 06 §3).
+plakd never calls a provider directly, never keeps a
 second inference loop, and never reconstructs canonical history from displayed
 text. Plakous owns the agent loop, canonical history, checkpoints, provider
 resolution and admission, context capacity, compaction, cache affinity,
 effects, rebind, and the one terminal `TurnResult`.
 
-What plakd owns is everything those crates deliberately have no opinion about:
+plakd owns the hosted session, workspace lifecycle and agent tree, as well as
 CLI and host wire behavior, product configuration and its defaults, the plakd home,
 workspace and session presentation, prompt history, the durable prompt queue,
 the roster and the agent templates, account admission for
@@ -254,7 +253,7 @@ unchanged. Busy raw-config opening remains
 an idle-only refusal, while settings policy stays in the binary.
 
 **The session loop is hosted, attached or not.** A session that no interface is
-attached to keeps running its own loop in `plakous-hosted`, exactly as an
+attached to keeps running its own loop in the hosted module, exactly as an
 attached one does; there is no second, product-side loop for the detached case.
 What is product is the configuration document that loop edits — the root binding
 the operator picked, the settings policy, and the catalog refresh it schedules —
@@ -519,7 +518,7 @@ compression, not classification by prose or a change to recovery authority.
 | --- | --- | --- |
 | `runtime.sqlite3` | Plakous | checkpoints, canonical history and the change feed (chapter 01 §5.11) — the only recovery authority, and the source every view below is derived from |
 | `product.sqlite3` | plakd | product intents (sessions, queue and submissions, prompt history, workflow requests, operator notices) and the views the projector derives from the feed (section 2.6); never recovery authority |
-| `subagents.sqlite3` | `plakous-recursive-subagents-store` (schema), plakd (location) | the agent tree: intents keyed to runtime command and call ids, views derived from the tree's sessions' feeds, and external-effect records (seals, adoptions, copies), reopened under the reopen law (chapter 03 section 14) |
+| `subagents.sqlite3` | plakd | the agent tree: intents keyed to runtime command and call ids, views derived from the tree's sessions' feeds, and external-effect records (seals, adoptions, copies), reopened under the reopen law (chapter 03 section 14) |
 | `telemetry/telemetry-v<schema>.sqlite3` | plakd | analytics and bounded failure diagnostics (section 7.1), disposable, never recovery authority |
 
 `runtime.sqlite3`, `product.sqlite3`, and `subagents.sqlite3` are a
@@ -849,7 +848,7 @@ provider resolution, credential and model admission, including gateway status
 reads. Those checks do not populate or refresh the host's snapshot.
 
 **API model catalogs.** The direct API routes share one catalog seam
-(`plakous_hosted::platform`). A route's catalog is the provider's own live
+(`plakd::hosted::platform`). A route's catalog is the provider's own live
 model list, fetched with the same API key from the exact origin (Anthropic
 `GET /v1/models`, paginated; OpenAI `GET /v1/models`, ids only; xAI
 `GET /v1/models`), cached for six
@@ -4907,7 +4906,7 @@ settings, usage, profiles, MCP and verdict views remain host-owned metadata.
   refused attach can leave it resident and running a continuation it owed. A
   connection that serves one session (`plakd agent --wire v2`, the embedded
   single-session host's) refuses every directory request `unsupported`. A host of many
-  sessions is `plakous_hosted::host_service::wire::SessionHost` over its
+  sessions is `plakd::hosted::host_service::wire::SessionHost` over its
   product's stores (`HostSessions`: the rows, the newest session of a
   tree, an open, an open's refusal and a create), and each of its
   connections a `HostConnection`. The node an attach names finds its
@@ -5338,13 +5337,13 @@ settings, usage, profiles, MCP and verdict views remain host-owned metadata.
   before the frame that names them; the next request or event drops any
   it does not name. A snapshot takes at most 64 pages and twice the
   presentation byte bound.
-- **Host service.** `plakous_hosted::host_service::HostService` is one
+- **Host service.** `plakd::hosted::host_service::HostService` is one
   session's side of the wire, the only consumer of its observations and the
   only sender of its attachments' intents; `plakd agent --wire v2` speaks
   through it, and JSONL v1 is one of its faces (below). One wire
   connection's side (the handshake, its one attachment, the answers to a
   child's mail, the frames it writes) is
-  `plakous_hosted::host_service::wire::WireConnection`, which carries
+  `plakd::hosted::host_service::wire::WireConnection`, which carries
   lines over any transport; `plakd agent --wire v2` drives it on stdio. An attachment
   targets the session's root or a child of its tree (node attach, below);
   any other node is `unknown_node`.
@@ -5497,7 +5496,7 @@ settings, usage, profiles, MCP and verdict views remain host-owned metadata.
   while the root runs a turn and waits while it runs a workflow.
 - **Faces.** `plakd agent` JSONL v1 and an attached session command are
   in-process attachments of their session's service
-  (`plakous_hosted::host_service::face`, `HostService::attach_face`). The
+  (`plakd::hosted::host_service::face`, `HostService::attach_face`). The
   faces' service (`HostService::for_faces`) holds the session's mailbox
   without being one of its senders, so
   the session still ends when its last face sender and attachment are
@@ -5863,7 +5862,7 @@ does not inherit another connection's pending answers.
   30-minute total batch deadline even if bytes trickle through. Progress
   within a large WebSocket frame renews the idle deadline; the whole frame
   or attach baseline need not finish within 10 s. Each connection is a
-  `plakous_hosted::host_service::wire::HostConnection` of the host; a
+  `plakd::hosted::host_service::wire::HostConnection` of the host; a
   connection that leaves, by `bye`, close, or any of the above, detaches,
   and its sessions run on for the next connection. A `quit` intent on a
   root attachment detaches it as well (§4.4, quit and stop). A login holds
@@ -7006,7 +7005,7 @@ A first turn is built in one fixed order, and each layer has one owner:
 4. **The working-agreements paragraph**, owned by `plakous-prompts`, plus the
    topology, completion-channel or assignment paragraph when the node's compiled
    tools and host facts earn one. These contributions are owned by
-   `plakous-prompts`; the tools are owned by `plakous-recursive-subagents`.
+   `plakous-prompts`; the tools are owned by product orchestration.
 5. **Enrolled `AGENTS.md`**, identified separately as a context source.
 6. **The skills listing**, one context source (`plak.skills.v1`) after the
    `AGENTS.md` files, only when skills were found (§6.1.1).
@@ -7682,7 +7681,7 @@ as on every route.
 **Optional tools at bind.** A node's template may select optional tools
 (chapter 07: hosted retrieval `web_search`, `web_fetch`, `x_search`; plakd-run
 `fetch_url`, `image_gen`; MCP `mcp:<id>` and `mcp:<id>/<tool>`).
-`plakous-hosted` resolves the selection when it binds the node's session, on
+The hosted module resolves the selection when it binds the node's session, on
 the native and the API path alike, before any topology attach or surface
 compile: a tool the route cannot serve fails the session's creation, or the
 spawn of that template, with one line naming the tool, the route and a remedy.

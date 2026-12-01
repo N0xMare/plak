@@ -9,7 +9,7 @@ accepting the current profile with `plakd models codex`:
 
 ```sh
 PLAK_CAPTURE_STATE_HOME="$HOME/.local/state" \
-PLAK_CAPTURE_OUTPUT="$PWD/crates/hosting/hosted/src/agent/fixtures/codex-authenticated-catalog.json" \
+PLAK_CAPTURE_OUTPUT="$PWD/bin/plakd/src/hosted/agent/fixtures/codex-authenticated-catalog.json" \
 cargo test --locked -p plakous --features codex,grok,claude capture_codex_authenticated_catalog -- --ignored
 ```
 
