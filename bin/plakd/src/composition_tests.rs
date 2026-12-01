@@ -5,9 +5,6 @@
 //! hosted unit tests run on port doubles (`crate::hosted::runtime::test_kit`);
 //! these cannot, because what they pin *is* the composition: that the loop's
 //! writes reach the authorities Plak keeps, in the order it promises.
-//!
-//! They lived in the hosted crate's unit tests until the product half moved
-//! here. Names are unchanged.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "unit tests")]
 
