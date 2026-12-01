@@ -103,14 +103,6 @@ RESPONSIBILITY_RULES: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         ),
     ),
     (
-        "session/facade",
-        (
-            ("plakous-agent", "src/facade_support.rs"),
-            ("plakous-agent", "src/session.rs"),
-            ("plakous", "src/"),
-        ),
-    ),
-    (
         "family kernels",
         (
             ("plakous-providers", "src/anthropic/"),
@@ -142,6 +134,14 @@ RESPONSIBILITY_RULES: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ("plakous-tool-files", "src/"),
             ("plakous-tool-process", "src/"),
             ("plakous", "src/packs/web/"),
+        ),
+    ),
+    (
+        "session/facade",
+        (
+            ("plakous-agent", "src/facade_support.rs"),
+            ("plakous-agent", "src/session.rs"),
+            ("plakous", "src/"),
         ),
     ),
     (
