@@ -93,6 +93,46 @@ fn live_compaction_policy_uses_template_over_home_and_excludes_it_from_template_
 }
 
 #[test]
+fn compaction_policy_reparses_only_when_an_input_stamp_changes() {
+    let (_home, paths) = PlakPaths::isolated_test_home();
+    let loads = std::cell::Cell::new(0);
+    let load = |paths: &PlakPaths| {
+        loads.set(loads.get() + 1);
+        ProductConfig::load_with_cacheability(paths)
+    };
+    let mut cache = CompactionPolicyCache::default();
+    let config = paths.config_file();
+    std::fs::write(&config, "[compaction]\ntrigger_percent = 80\n").unwrap();
+    assert_eq!(cache.read(&paths, None, load).unwrap(), Some(80));
+    assert_eq!(cache.read(&paths, Some("worker"), load).unwrap(), Some(80));
+    assert_eq!(loads.get(), 1);
+
+    let agents = paths.user_agents_dir();
+    std::fs::create_dir_all(&agents).unwrap();
+    let agent = agents.join("worker.toml");
+    std::fs::write(
+        &agent,
+        "account = \"claude\"\nmodel = \"claude-sonnet-5\"\n[compaction]\ntrigger_percent = 60\n",
+    )
+    .unwrap();
+    assert_eq!(cache.read(&paths, Some("worker"), load).unwrap(), Some(60));
+    assert_eq!(cache.read(&paths, None, load).unwrap(), Some(80));
+    assert_eq!(loads.get(), 2);
+
+    let replacement = config.with_extension("new");
+    std::fs::write(&replacement, "[compaction]\ntrigger_percent = 00\n").unwrap();
+    std::fs::rename(&replacement, &config).unwrap();
+    assert!(cache.read(&paths, None, load).is_err());
+    assert!(cache.read(&paths, None, load).is_err());
+    assert_eq!(loads.get(), 3);
+
+    std::fs::write(&config, "[compaction]\ntrigger_percent = 75\n").unwrap();
+    std::fs::remove_file(&agent).unwrap();
+    assert_eq!(cache.read(&paths, Some("worker"), load).unwrap(), Some(75));
+    assert_eq!(loads.get(), 4);
+}
+
+#[test]
 fn one_shared_source_resolves_each_saved_profile_without_selector_leakage() {
     use plakous_hosted::agent::RosterSource as _;
     use plakous_hosted::sessions::RootProfile;

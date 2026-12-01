@@ -931,7 +931,6 @@ async fn turn_with_repeated_fences(
     ))
 }
 
-/// Every paid compaction the store recorded, by operation id.
 fn retain_latest_fold(latest: &mut Option<StoredCheckpoint>, checkpoint: &StoredCheckpoint) {
     let revision =
         |stored: &StoredCheckpoint| stored.checkpoint().manifest().topology().branch_revision;
@@ -943,6 +942,7 @@ fn retain_latest_fold(latest: &mut Option<StoredCheckpoint>, checkpoint: &Stored
     }
 }
 
+/// Every paid compaction the store recorded, by operation id.
 fn recorded_compactions(store: &TestCreateStore) -> BTreeMap<String, DurableSessionAddress> {
     let state = lock_mutex(&store.state);
     state

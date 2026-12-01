@@ -213,7 +213,8 @@ pub struct AgentBuilder {
     retain_jobs_for_test: bool,
 }
 
-/// A live host override read at each compaction fence; `None` uses the route default.
+/// A live host override read on the blocking executor at each compaction fence.
+/// Returning `None` uses the route default.
 pub type CompactionTriggerPolicy = Arc<dyn Fn() -> Option<u8> + Send + Sync>;
 
 /// Derives a note to append after a committed compaction from its source and

@@ -1,9 +1,7 @@
-use std::io;
-use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::product_config::ProductConfig;
-use crate::product_config::metadata::{FileStamp, file_stamp};
+use crate::product_config::metadata::{ConfigSources, FileStamp, config_sources};
 
 use super::{
     Listener, PlakPaths, ReloadRequest, fs, listener_path, private_directory, read_announcement,
@@ -65,13 +63,11 @@ impl HostedListener {
     }
 }
 
-type Sources = Vec<(PathBuf, Option<FileStamp>)>;
-
 const FULL_RELOAD_INTERVAL: Duration = Duration::from_mins(3);
 
 #[derive(Default)]
 pub(crate) struct ReloadPolicy {
-    checked: Option<(Sources, bool)>,
+    checked: Option<(ConfigSources, bool)>,
     next_full_load: Option<Instant>,
 }
 
@@ -79,7 +75,7 @@ impl ReloadPolicy {
     pub(crate) fn refresh_if_due(&mut self, paths: &PlakPaths) {
         let now = Instant::now();
         if self.next_full_load.is_some_and(|at| now >= at) {
-            self.refresh(paths, now, sources(paths).ok());
+            self.refresh(paths, now, config_sources(paths).ok());
         }
     }
 
@@ -88,7 +84,7 @@ impl ReloadPolicy {
     }
 
     fn enabled_at(&mut self, paths: &PlakPaths, now: Instant) -> bool {
-        let stamps = sources(paths).ok();
+        let stamps = config_sources(paths).ok();
         if let Some((prior, allow)) = &self.checked
             && self.next_full_load.is_some_and(|at| now < at)
             && stamps.as_ref() == Some(prior)
@@ -98,52 +94,12 @@ impl ReloadPolicy {
         self.refresh(paths, now, stamps)
     }
 
-    fn refresh(&mut self, paths: &PlakPaths, now: Instant, stamps: Option<Sources>) -> bool {
+    fn refresh(&mut self, paths: &PlakPaths, now: Instant, stamps: Option<ConfigSources>) -> bool {
         let (allow, cacheable) = ProductConfig::reload_policy(paths);
         self.checked = stamps.filter(|_| cacheable).map(|stamps| (stamps, allow));
         self.next_full_load = Some(now + FULL_RELOAD_INTERVAL);
         allow
     }
-}
-
-/// Watch all of the loader's inputs, not just the opt-in key: an invalid
-/// template or a newly trusted overlay can change whether the load succeeds.
-fn sources(paths: &PlakPaths) -> io::Result<Sources> {
-    let mut files = Vec::new();
-    stamp(&mut files, paths.config_file())?;
-    stamp_templates(&mut files, &paths.user_agents_dir())?;
-    if let Some(project) = paths.project_home() {
-        stamp(&mut files, paths.trusted_projects_file())?;
-        stamp(&mut files, project.join("config.toml"))?;
-        stamp_templates(&mut files, &project.join("agents"))?;
-    }
-    files.sort_unstable_by(|left, right| left.0.cmp(&right.0));
-    Ok(files)
-}
-
-fn stamp(files: &mut Sources, path: PathBuf) -> io::Result<()> {
-    let version = file_stamp(&path)?;
-    files.push((path, version));
-    Ok(())
-}
-
-fn stamp_templates(files: &mut Sources, dir: &Path) -> io::Result<()> {
-    stamp(files, dir.to_owned())?;
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    for entry in entries {
-        let path = entry?.path();
-        if path
-            .extension()
-            .is_some_and(|extension| extension == "toml")
-        {
-            stamp(files, path)?;
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -187,7 +143,10 @@ mod tests {
         fs::create_dir_all(&config).unwrap();
         let now = Instant::now();
         let mut policy = ReloadPolicy::default();
-        assert!(sources(&paths).is_ok(), "metadata lookup did not fail");
+        assert!(
+            config_sources(&paths).is_ok(),
+            "metadata lookup did not fail"
+        );
         assert!(
             !policy.enabled_at(&paths, now),
             "a directory cannot be read as configuration"
@@ -199,7 +158,7 @@ mod tests {
 
         fs::remove_dir(&config).unwrap();
         fs::write(&config, "[host]\nreload_requests = true\n").unwrap();
-        let stamps = sources(&paths).unwrap();
+        let stamps = config_sources(&paths).unwrap();
         let expires = now + FULL_RELOAD_INTERVAL;
         // Simulate a change invisible to the metadata stamp.
         policy.checked = Some((stamps, false));

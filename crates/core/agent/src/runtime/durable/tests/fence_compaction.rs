@@ -1638,10 +1638,12 @@ async fn run_million_token_fence(override_percent: Option<u8>) -> TestResult {
     )?;
     let live_percent = Arc::new(std::sync::atomic::AtomicU8::new(0));
     let read_percent = live_percent.clone();
+    let runtime_thread = std::thread::current().id();
     let agent = sessions
         .create(
             "create:live-compaction-policy",
             fixture()?.compaction_trigger_percent(Some(Arc::new(move || {
+                assert_ne!(std::thread::current().id(), runtime_thread);
                 match read_percent.load(Ordering::Acquire) {
                     0 => None,
                     percent => Some(percent),

@@ -39,10 +39,15 @@ impl ProductConfig {
         Self::load_effective(paths, &mut true).map_err(String::from)
     }
 
-    pub(crate) fn reload_policy(paths: &PlakPaths) -> (bool, bool) {
+    pub(crate) fn load_with_cacheability(paths: &PlakPaths) -> (Result<Self, String>, bool) {
         let mut cacheable = true;
         let config = Self::load_effective(paths, &mut cacheable);
         cacheable &= !matches!(config, Err(ConfigLoadError::Io(_)));
+        (config.map_err(String::from), cacheable)
+    }
+
+    pub(crate) fn reload_policy(paths: &PlakPaths) -> (bool, bool) {
+        let (config, cacheable) = Self::load_with_cacheability(paths);
         (config.is_ok_and(|config| config.reload_requests), cacheable)
     }
 

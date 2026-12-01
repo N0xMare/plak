@@ -170,6 +170,9 @@ fn grok_catalog_body() -> Vec<u8> {
     serde_json::to_vec(&serde_json::json!({"object": "list", "data": [{
         "id": GROK_MODEL, "object": "model", "created": 1, "owned_by": "xai",
         "contextWindow": 256_000
+    }, {
+        "id": "grok-4.7", "object": "model", "created": 1, "owned_by": "xai",
+        "contextWindow": 256_000
     }]}))
     .unwrap_or_default()
 }

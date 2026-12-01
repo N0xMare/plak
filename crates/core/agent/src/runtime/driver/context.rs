@@ -12,13 +12,21 @@ use plakous_model::{
 };
 use std::sync::Arc;
 impl Driver {
-    pub(super) fn with_compaction_schedule(&self, status: ContextStatus) -> ContextStatus {
-        status.with_compaction_schedule(
-            self.model.reference_compaction_trigger(),
-            self.compaction_trigger_percent
-                .as_ref()
-                .and_then(|policy| policy()),
-        )
+    pub(super) async fn with_compaction_schedule(
+        &mut self,
+        status: ContextStatus,
+    ) -> ContextStatus {
+        let trigger_percent = match &self.compaction_trigger_percent {
+            Some(policy) => crate::executor::spawn_blocking({
+                let policy = Arc::clone(policy);
+                move || policy()
+            })
+            .await
+            .ok()
+            .flatten(),
+            None => None,
+        };
+        status.with_compaction_schedule(self.model.reference_compaction_trigger(), trigger_percent)
     }
 
     pub(super) async fn inspect_context_status(
@@ -107,15 +115,13 @@ impl Driver {
         {
             Ok(prepared) => prepared,
             Err(error) => {
-                return error
+                let status = error
                     .context_status()
                     .cloned()
-                    .map(|status| {
-                        self.with_compaction_schedule(
-                            status.with_context_anchor(self.context_anchor),
-                        )
-                    })
-                    .ok_or(AgentSessionEndpointError::Unavailable);
+                    .ok_or(AgentSessionEndpointError::Unavailable)?;
+                return Ok(self
+                    .with_compaction_schedule(status.with_context_anchor(self.context_anchor))
+                    .await);
             }
         };
         let record = prepared.record();
@@ -128,11 +134,13 @@ impl Driver {
         // The byte split of the body the measurement counted and the anchor
         // occupancy is measured from ride along for presentation; both are
         // outside the identity just checked.
-        Ok(self.with_compaction_schedule(
-            status
-                .with_input_parts(record.projection().token_projection().input_parts())
-                .with_context_anchor(self.context_anchor),
-        ))
+        Ok(self
+            .with_compaction_schedule(
+                status
+                    .with_input_parts(record.projection().token_projection().input_parts())
+                    .with_context_anchor(self.context_anchor),
+            )
+            .await)
     }
 
     pub(super) async fn measure_live_context_status(
@@ -192,11 +200,11 @@ impl Driver {
         {
             Ok(prepared) => prepared,
             Err(error) => {
-                return error
+                let status = error
                     .context_status()
                     .cloned()
-                    .map(|status| self.with_compaction_schedule(status))
-                    .ok_or(AgentSessionEndpointError::Unavailable);
+                    .ok_or(AgentSessionEndpointError::Unavailable)?;
+                return Ok(self.with_compaction_schedule(status).await);
             }
         };
         let record = prepared.record();
@@ -208,10 +216,12 @@ impl Driver {
         }
         // The byte split of the body the measurement counted rides along for
         // presentation; it is outside the identity just checked.
-        Ok(self.with_compaction_schedule(
-            status
-                .with_input_parts(record.projection().token_projection().input_parts())
-                .with_context_anchor(self.context_anchor),
-        ))
+        Ok(self
+            .with_compaction_schedule(
+                status
+                    .with_input_parts(record.projection().token_projection().input_parts())
+                    .with_context_anchor(self.context_anchor),
+            )
+            .await)
     }
 }

@@ -19,6 +19,83 @@ use crate::subscriptions::{NativeProvider, NativeSubscriptionError, Subscription
 const SUPERGROK: &str = "https://cli-chat-proxy.grok.com";
 
 #[tokio::test]
+async fn turn_scoped_grok_47_context_status_uses_the_native_compaction_trigger() -> TestResult {
+    use crate::sessions::{
+        AgentSessions, ContextQuery, ContextStatusRequest, CreateSessionOutcome,
+        CreateSessionRequest, SessionBackend, SessionContextStatusKind, SessionOperationId,
+        SessionRuntimeBinding,
+    };
+    use plakous_agent::{AgentBuilder, AgentRequestPolicy};
+    use plakous_model::{CapacityRule, FixedClock, GenerationLimits, ReasoningPolicy};
+    use plakous_tools::{ToolRegistryBuilder, WorkspacePolicy};
+
+    let root = tempfile::tempdir()?;
+    let paths = SubscriptionPaths::from_xdg_state_home(root.path())?;
+    seed_grok(&paths, "fixture-grok-subject")?;
+    let upstream = upstream().await?;
+    let subscriptions =
+        at_review(&paths, NativeProvider::Xai)?.with_custody(&gateway_custody(&paths, &upstream)?);
+    let provider = subscriptions
+        .resolve_turn_scoped_provider_for_attach(grok_selection("grok-4.7")?, limits()?)
+        .await?;
+    let builder = AgentBuilder::new(
+        provider.configured_model(),
+        ToolRegistryBuilder::default().freeze(),
+        Arc::new(WorkspacePolicy::host(root.path(), ".")?),
+    )
+    .clock(Arc::new(FixedClock::new(
+        provider.initial_authority().observed_at(),
+    )))
+    .request_policy(AgentRequestPolicy::new(
+        GenerationLimits::new(
+            provider
+                .configuration()
+                .effective()
+                .behavior()
+                .output_bound
+                .bound(),
+            Vec::new(),
+        )?,
+        ReasoningPolicy::Disabled,
+    ));
+    let sessions = AgentSessions::new(SessionBackend::memory()?)?;
+    let CreateSessionOutcome::Created { session, .. } = sessions
+        .create(CreateSessionRequest::new(
+            SessionOperationId::new("create:grok-trigger")?,
+            SessionRuntimeBinding::new(builder),
+        ))
+        .await?;
+    let status = sessions
+        .context_status(ContextStatusRequest::new(
+            SessionOperationId::new("status:grok-trigger")?,
+            session.locator(),
+            ContextQuery::WithPendingUserInput("fixture input".to_owned().into()),
+        ))
+        .await?;
+    let SessionContextStatusKind::Available(status) = status.kind() else {
+        return Err("turn-scoped Grok context status unavailable".into());
+    };
+    let CapacityRule::ProviderReservedInput {
+        reported_context_window: Some(window),
+        ..
+    } = status.capacity().ok_or("missing Grok capacity")?.rule()
+    else {
+        return Err("missing authenticated Grok window".into());
+    };
+    assert_eq!(window, 256_000);
+    assert_eq!(status.compaction_trigger_tokens(), Some(window * 85 / 100));
+    session.release().await?;
+    let requests = upstream.take();
+    assert!(!requests.is_empty());
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.starts_with(b"GET /v1/models "))
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_path_bound_supergrok_binding_revalidates_through_gateway_v1() -> TestResult {
     use plakous_auth::custody::gateway::GatewayCustodian;
     use plakous_http::relay::RelayClient;

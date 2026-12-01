@@ -8,10 +8,12 @@
 //! the product's job and lives here.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
 
 use plakous::model::sha256_hex;
 
 use crate::home::paths::PlakPaths;
+use crate::product_config::metadata::{ConfigSources, config_sources};
 use crate::product_config::{
     AgentTemplate, ProductConfig, no_native_protocol_accounts, template_accounts,
 };
@@ -349,9 +351,58 @@ pub fn genesis_orchestration_config(paths: Option<&PlakPaths>) -> CliResult<Prod
 /// nothing configured, and the topology gate is closed.
 pub(crate) struct ProductRosterSource {
     paths: Option<PlakPaths>,
+    compaction: Mutex<CompactionPolicyCache>,
     /// The process's latched credential custody, for the spawn fill's
     /// readiness read.
     custody: crate::gateway::HostCustody,
+}
+
+#[derive(Default)]
+struct CompactionPolicyCache {
+    checked: Option<(ConfigSources, Result<CompactionTriggers, String>)>,
+}
+
+struct CompactionTriggers {
+    home: Option<u8>,
+    templates: BTreeMap<String, u8>,
+}
+
+impl CompactionPolicyCache {
+    fn read(
+        &mut self,
+        paths: &PlakPaths,
+        template: Option<&str>,
+        load: impl FnOnce(&PlakPaths) -> (Result<ProductConfig, String>, bool),
+    ) -> Result<Option<u8>, String> {
+        let select = |parsed: &Result<CompactionTriggers, String>| {
+            parsed
+                .as_ref()
+                .map(|triggers| {
+                    template
+                        .and_then(|name| triggers.templates.get(name).copied())
+                        .or(triggers.home)
+                })
+                .map_err(Clone::clone)
+        };
+        let stamps = config_sources(paths).ok();
+        if let Some((prior, parsed)) = &self.checked
+            && stamps.as_ref() == Some(prior)
+        {
+            return select(parsed);
+        }
+        let (config, cacheable) = load(paths);
+        let parsed = config.map(|config| CompactionTriggers {
+            home: config.compaction_trigger_percent,
+            templates: config
+                .templates
+                .into_iter()
+                .filter_map(|(name, template)| Some((name, template.compaction_trigger_percent?)))
+                .collect(),
+        });
+        let result = select(&parsed);
+        self.checked = stamps.filter(|_| cacheable).map(|stamps| (stamps, parsed));
+        result
+    }
 }
 
 impl ProductRosterSource {
@@ -359,7 +410,11 @@ impl ProductRosterSource {
         paths: Option<PlakPaths>,
         custody: crate::gateway::HostCustody,
     ) -> Self {
-        Self { paths, custody }
+        Self {
+            paths,
+            compaction: Mutex::new(CompactionPolicyCache { checked: None }),
+            custody,
+        }
     }
 }
 
@@ -407,13 +462,10 @@ impl plakous_hosted::agent::RosterSource for ProductRosterSource {
 
     fn compaction_trigger_percent(&self, template: Option<&str>) -> CliResult<Option<u8>> {
         self.paths.as_ref().map_or(Ok(None), |paths| {
-            ProductConfig::load(paths)
-                .map(|config| {
-                    template
-                        .and_then(|name| config.templates.get(name))
-                        .and_then(|template| template.compaction_trigger_percent)
-                        .or(config.compaction_trigger_percent)
-                })
+            self.compaction
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .read(paths, template, ProductConfig::load_with_cacheability)
                 .map_err(CliFailure::new)
         })
     }

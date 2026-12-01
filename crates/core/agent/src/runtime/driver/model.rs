@@ -436,11 +436,12 @@ impl Driver {
             .projection()
             .output_limit()
             .map(plakous_model::PreparedOutputLimit::tokens);
-        let sent_status = prepared
+        let sent_status = match prepared
             .record()
             .context_status(&descriptor, &plan, prepared_at)
-            .map(|status| {
-                self.with_compaction_schedule(
+        {
+            Ok(status) => Ok(self
+                .with_compaction_schedule(
                     status.with_input_parts(
                         prepared
                             .record()
@@ -449,7 +450,9 @@ impl Driver {
                             .input_parts(),
                     ),
                 )
-            });
+                .await),
+            Err(error) => Err(error),
+        };
         self.request_anchor = prepared
             .record()
             .projection()

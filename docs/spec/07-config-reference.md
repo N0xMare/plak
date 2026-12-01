@@ -266,8 +266,9 @@ not exact reopen; `next_attach` does not change a running turn.
 | `host.resume_after_loss` | `next_attach` | Root attach/open and host start scan. |
 
 The file setting `compaction.trigger_percent` is read at the next compaction
-fence, including on existing sessions. An invalid live edit retains the last
-valid read until the file is corrected.
+fence, including on existing sessions. The host checks for file changes and
+refreshes its parsed policy off the async executor. An invalid live edit
+retains the last valid read until the file is corrected.
 
 ### 3.2 A turn has no wall clock
 
