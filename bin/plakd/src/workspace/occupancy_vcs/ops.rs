@@ -612,14 +612,14 @@ impl OwnedAdopt {
     reason = "method form keeps the port's names for the in-crate repository tests"
 )]
 impl SystemVcs {
-    pub(crate) fn prepare_refresh(
+    pub(in crate::workspace) fn prepare_refresh(
         self,
         request: &super::RefreshRequest,
     ) -> Result<super::RefreshPreparation, VcsError> {
         super::refresh::prepare(request)
     }
 
-    pub(crate) fn apply_refresh(
+    pub(in crate::workspace) fn apply_refresh(
         self,
         plan: &super::RefreshPlan,
         recover: bool,
@@ -627,7 +627,7 @@ impl SystemVcs {
         super::refresh::apply(plan, recover)
     }
 
-    pub(crate) fn restore_copy_base(
+    pub(in crate::workspace) fn restore_copy_base(
         self,
         path: &Path,
         namespace: &str,
@@ -643,11 +643,14 @@ impl SystemVcs {
         }
     }
 
-    pub(crate) fn trim_disposable_target(self, path: &Path) -> Result<bool, VcsError> {
+    pub(in crate::workspace) fn trim_disposable_target(
+        self,
+        path: &Path,
+    ) -> Result<bool, VcsError> {
         maintenance::trim_disposable_target(path)
     }
 
-    pub(crate) fn check_reclaimable(
+    pub(in crate::workspace) fn check_reclaimable(
         self,
         path: &Path,
         sealed: Option<&VcsSnapshot>,
@@ -657,7 +660,7 @@ impl SystemVcs {
 
     /// Whether `path` exists. A path that cannot be inspected (permission,
     /// I/O) is an error, never "absent".
-    pub(crate) fn path_exists(self, path: &Path) -> Result<bool, VcsError> {
+    pub(in crate::workspace) fn path_exists(self, path: &Path) -> Result<bool, VcsError> {
         path.try_exists()
             .map_err(|error| presence_unknown(path, &error))
     }
@@ -665,7 +668,10 @@ impl SystemVcs {
     /// The directory names under the JJ copy root. A root that does not exist
     /// lists nothing; one that cannot be read, or an entry that cannot be
     /// inspected, is an error rather than an empty or shorter listing.
-    pub(crate) fn jj_copy_dirs(self, launch: &Path) -> Result<BTreeSet<String>, VcsError> {
+    pub(in crate::workspace) fn jj_copy_dirs(
+        self,
+        launch: &Path,
+    ) -> Result<BTreeSet<String>, VcsError> {
         let root = launch.join(".plak/workspaces");
         let entries = match std::fs::read_dir(&root) {
             Ok(entries) => entries,
@@ -691,11 +697,14 @@ impl SystemVcs {
         Ok(dirs)
     }
 
-    pub(crate) fn mint_from(self, request: &MintRequest<'_>) -> Result<MintedCopy, VcsError> {
+    pub(in crate::workspace) fn mint_from(
+        self,
+        request: &MintRequest<'_>,
+    ) -> Result<MintedCopy, VcsError> {
         mint_worktree_from(request)
     }
 
-    pub(crate) fn history_left_base(
+    pub(in crate::workspace) fn history_left_base(
         self,
         path: &Path,
         base: &str,
@@ -707,7 +716,7 @@ impl SystemVcs {
         }
     }
 
-    pub(crate) fn seal(
+    pub(in crate::workspace) fn seal(
         self,
         child_path: &Path,
         namespace: &str,
@@ -717,7 +726,7 @@ impl SystemVcs {
         seal_candidate(child_path, namespace, candidate_id, base_commit)
     }
 
-    pub(crate) fn unpin(
+    pub(in crate::workspace) fn unpin(
         self,
         child_path: &Path,
         namespace: &str,
@@ -726,11 +735,14 @@ impl SystemVcs {
         unpin_candidate(child_path, namespace, candidate_id)
     }
 
-    pub(crate) fn adopt(self, request: &AdoptRequest<'_>) -> Result<AdoptLanding, AdoptFailure> {
+    pub(in crate::workspace) fn adopt(
+        self,
+        request: &AdoptRequest<'_>,
+    ) -> Result<AdoptLanding, AdoptFailure> {
         adopt_candidate(request)
     }
 
-    pub(crate) fn run_mint_hook(
+    pub(in crate::workspace) fn run_mint_hook(
         self,
         cwd: &Path,
         command: &str,
@@ -739,7 +751,7 @@ impl SystemVcs {
         run_mint_hook(cwd, command, env).map_err(VcsError::hook_failed)
     }
 
-    pub(crate) fn unmint(
+    pub(in crate::workspace) fn unmint(
         self,
         launch: &Path,
         path: &Path,
@@ -748,11 +760,11 @@ impl SystemVcs {
         unmint_copy(launch, path, namespace)
     }
 
-    pub(crate) fn dirty(self, path: &Path) -> bool {
+    pub(in crate::workspace) fn dirty(self, path: &Path) -> bool {
         copy_is_dirty(path)
     }
 
-    pub(crate) fn ahead_behind(
+    pub(in crate::workspace) fn ahead_behind(
         self,
         child: &Path,
         parent: &Path,
@@ -761,7 +773,7 @@ impl SystemVcs {
         ahead_behind(child, parent, base)
     }
 
-    pub(crate) fn ahead_behind_cached(
+    pub(in crate::workspace) fn ahead_behind_cached(
         self,
         child: &Path,
         parent: &Path,
@@ -771,11 +783,11 @@ impl SystemVcs {
         super::ahead_behind_cached(child, parent, base, cache)
     }
 
-    pub(crate) fn label(self, path: &Path) -> Option<String> {
+    pub(in crate::workspace) fn label(self, path: &Path) -> Option<String> {
         workspace_label(path)
     }
 
-    pub(crate) fn diverged_from_base(
+    pub(in crate::workspace) fn diverged_from_base(
         self,
         path: &Path,
         base_change_id: Option<&str>,
@@ -784,7 +796,7 @@ impl SystemVcs {
         jj_diverged_from_base(path, base_change_id, base_commit)
     }
 
-    pub(crate) fn copy_is_over_candidate(
+    pub(in crate::workspace) fn copy_is_over_candidate(
         self,
         launch: &Path,
         copy_id: &str,
