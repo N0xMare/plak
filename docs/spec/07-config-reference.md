@@ -253,7 +253,6 @@ not exact reopen; `next_attach` does not change a running turn.
 | `jobs.max_runtime_hours` | `new_session` | Stored construction/rebind budgets. |
 | `api.full_window` | `new_session` | Stored construction/rebind window. |
 | `compaction.enabled` | `next_attach` | Attachment's captured HostConfig. |
-| `compaction.trigger_percent` | `immediate` | Read at the next compaction fence, including on existing sessions; invalid live edits retain the last valid read. |
 | `runtime_store.max_sessions` | `host_restart` | Hard session count cap, without a reserve; CLI applies it on its next invocation. |
 | `runtime_store.max_checkpoints` | `host_restart` | Aggregate cap; CLI applies it on its next invocation. |
 | `runtime_store.max_objects` | `host_restart` | Aggregate cap; CLI applies it on its next invocation. |
@@ -265,6 +264,10 @@ not exact reopen; `next_attach` does not change a running turn.
 | `telemetry.max_bytes` | `host_restart` | Per-home writer start; CLI per command. |
 | `telemetry.max_age_days` | `host_restart` | Per-home writer start; CLI per command. |
 | `host.resume_after_loss` | `next_attach` | Root attach/open and host start scan. |
+
+The file setting `compaction.trigger_percent` is read at the next compaction
+fence, including on existing sessions. An invalid live edit retains the last
+valid read until the file is corrected.
 
 ### 3.2 A turn has no wall clock
 
