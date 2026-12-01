@@ -715,6 +715,7 @@ impl ChatStreamProjector {
         ) {
             delta.reasoning = None;
             delta.reasoning_content = None;
+            delta.reasoning_details = None;
         } else if matches!(
             self.binding.extensions,
             ChatStreamExtensions::Compatible { .. }
