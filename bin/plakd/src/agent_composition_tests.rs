@@ -260,7 +260,7 @@ async fn retiring_a_live_child_advances_its_session_locator() {
     live.lock().await.insert_for_test(
         "c1".to_owned(),
         Box::new(live::ChildActorHandle::new(
-            &crate::orchestration::task_set::TaskSet::default(),
+            &crate::orchestration::TaskSet::default(),
             created,
             turn_id,
             control,

@@ -2901,7 +2901,6 @@ dependencies = [
  "getrandom 0.4.3",
  "gix",
  "image",
- "jiff",
  "jj-lib",
  "nix",
  "plakous",

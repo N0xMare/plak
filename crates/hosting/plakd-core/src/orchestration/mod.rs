@@ -82,7 +82,10 @@ pub mod hub;
 pub mod remote_vcs;
 pub(crate) mod routed_vcs;
 pub mod store;
-pub mod task_set;
+pub(crate) mod task_set;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub use task_set::TaskSet;
 pub mod tools;
 pub mod tree;
 

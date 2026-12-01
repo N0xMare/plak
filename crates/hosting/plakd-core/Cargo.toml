@@ -40,7 +40,6 @@ getrandom.workspace = true
 zeroize.workspace = true
 tempfile = { workspace = true }
 time = { version = "0.3", features = ["formatting", "local-offset", "parsing"] }
-jiff = { version = "0.2.35", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = { workspace = true, features = ["rt"] }
 futures-util = { workspace = true, features = ["std"] }
