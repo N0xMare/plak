@@ -1339,7 +1339,7 @@ def _provider_module(parts: tuple[str, ...]) -> str:
     return "::".join(parts[:2] if parts and parts[0] == "families" else parts[:1])
 
 
-def _provider_rooted_paths(
+def _rooted_paths(
     tokens: list[RustToken],
 ) -> Iterable[tuple[int, list[str]]]:
     roots = {"crate", "self", "super"}
@@ -1367,7 +1367,7 @@ def _provider_rooted_paths(
         index += 1
 
 
-def _resolve_provider_path(module: tuple[str, ...], parts: list[str]) -> tuple[str, ...]:
+def _resolve_rooted_path(module: tuple[str, ...], parts: list[str]) -> tuple[str, ...]:
     if parts[0] == "crate":
         return tuple(parts[1:])
     if parts[0] == "self":
@@ -1391,14 +1391,14 @@ def validate_provider_foundation_imports(sources: dict[str, str]) -> list[str]:
             file_module = file_module[:-1]
         tokens = rust_tokens(source)
         inline = _inline_modules(tokens)
-        paths = list(_provider_rooted_paths(tokens))
+        paths = list(_rooted_paths(tokens))
         for module in sorted(inventory.get(path, {file_module})):
             owner = _provider_module(module)
             if owner not in PROVIDER_MODULE_EDGES:
                 continue
             allowed = {owner, *PROVIDER_MODULE_EDGES[owner]}
             reached = {
-                _provider_module(_resolve_provider_path((*module, *inline[index]), parts))
+                _provider_module(_resolve_rooted_path((*module, *inline[index]), parts))
                 or "<crate root>"
                 for index, parts in paths
             }
@@ -1483,6 +1483,38 @@ def validate_product_update_hook_sources(
         errors.append(
             f"plakd: only the tree and product store openers may install the trace, found {trace_hooks!r}"
         )
+    return errors
+
+
+PRODUCT_MODULE_EDGES = {
+    "workspace": {"workspace"},
+    "orchestration": {"workspace", "orchestration"},
+    "hosted": {"workspace", "orchestration", "hosted"},
+}
+
+
+def validate_product_module_imports(sources: dict[str, str]) -> list[str]:
+    """Keep workspace, orchestration and hosted independent of their callers."""
+    errors: list[str] = []
+    inventory, _ = _rust_module_inventory(sources, {"src/lib.rs"})
+    for path, source in sorted(sources.items()):
+        file_module = tuple(Path(path.removeprefix("src/")).with_suffix("").parts)
+        if file_module[-1] == "mod":
+            file_module = file_module[:-1]
+        if not file_module or file_module[0] not in PRODUCT_MODULE_EDGES:
+            continue
+        tokens = rust_tokens(source)
+        inline = _inline_modules(tokens)
+        for module in sorted(inventory.get(path, {file_module})):
+            owner = file_module[0]
+            reached = {
+                next(iter(_resolve_rooted_path((*module, *inline[index]), parts)), "<crate root>")
+                for index, parts in _rooted_paths(tokens)
+            }
+            if forbidden := reached - PRODUCT_MODULE_EDGES[owner]:
+                errors.append(
+                    f"plakd:{path}: {owner} has forbidden module imports {sorted(forbidden)!r}"
+                )
     return errors
 
 
@@ -2465,6 +2497,7 @@ def _check_workspace(root: Path = ROOT) -> int:
                 validate_product_session_authority_sources(name, prod_files, tokens_by_file)
             )
             if name == "plakd":
+                errors.extend(validate_product_module_imports(prod_files))
                 errors.extend(validate_product_update_hook_sources(prod_files, tokens_by_file))
             errors.extend(validate_product_home_discovery(name, prod_files))
             errors.extend(validate_cli_security_sources(name, prod_files, tokens_by_file))

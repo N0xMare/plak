@@ -213,6 +213,32 @@ class CheckWorkspacePolicyTests(unittest.TestCase):
         unknown_ex = checker.validate_workspace_excludes({"exclude": [".plak", "crates/secret"]})
         self.assertTrue(any("crates/secret" in e for e in unknown_ex))
 
+    def test_product_modules_cannot_reach_their_callers(self) -> None:
+        for path, source, forbidden in (
+            ("src/workspace/ops.rs", "use crate::{hosted, workspace::snapshot};", "hosted"),
+            ("src/workspace/ops.rs", "fn f() { super::super::home::resolve(); }", "home"),
+            ("src/workspace/ops.rs", "use crate::orchestration::tree;", "orchestration"),
+            ("src/orchestration/tree.rs", "use crate::hosted::agent;", "hosted"),
+            ("src/orchestration/tree.rs", "use crate::store::sessions;", "store"),
+            ("src/hosted/platform.rs", "use crate::{workspace, product_config};", "product_config"),
+        ):
+            with self.subTest(path=path, source=source):
+                errors = checker.validate_product_module_imports({path: source})
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(forbidden, errors[0])
+
+    def test_product_modules_can_reach_dependencies_and_siblings(self) -> None:
+        self.assertEqual(
+            checker.validate_product_module_imports(
+                {
+                    "src/workspace/ops.rs": "use super::snapshot;",
+                    "src/orchestration/tree.rs": "use crate::workspace::occupancy_vcs;",
+                    "src/hosted/platform.rs": "use crate::{orchestration::epoch, hosted::agent};",
+                }
+            ),
+            [],
+        )
+
     def test_product_session_authority_and_home_discovery_guards(self) -> None:
         bad_auth = checker.validate_product_session_authority_sources(
             "plakd", {"src/x.rs": "fn maybe_compact_session() {}"}
