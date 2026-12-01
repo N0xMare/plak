@@ -235,7 +235,7 @@ fn lock_is_exclusive_across_processes() -> Result<(), Box<dyn std::error::Error>
     let mut child = Command::new(executable)
         .args([
             "--exact",
-            "private_store::tests::cross_process_lock_helper",
+            "auth::private_store::tests::cross_process_lock_helper",
             "--nocapture",
         ])
         .env(LOCK_HELPER_PATH, &fixture.path)
@@ -279,7 +279,7 @@ fn shared_lease_is_cross_process_and_blocks_exclusive_logout()
     let mut child = Command::new(std::env::current_exe()?)
         .args([
             "--exact",
-            "private_store::tests::cross_process_lock_helper",
+            "auth::private_store::tests::cross_process_lock_helper",
             "--nocapture",
         ])
         .env(LOCK_HELPER_PATH, &fixture.path)

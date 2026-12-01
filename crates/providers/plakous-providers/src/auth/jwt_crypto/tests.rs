@@ -119,7 +119,7 @@ fn first_decode_in_a_fresh_process_installs_without_crate_backends() -> TestResu
         let status = std::process::Command::new(std::env::current_exe()?)
             .args([
                 "--exact",
-                &format!("jwt_crypto::tests::{test}"),
+                &format!("auth::jwt_crypto::tests::{test}"),
                 "--ignored",
             ])
             .status()?;
