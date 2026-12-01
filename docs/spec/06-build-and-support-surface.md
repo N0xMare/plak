@@ -67,6 +67,9 @@ support or musl evidence.
 
 Tools' wire fixtures may use the runner protocol through a dev-only edge
 without defaults or features. The native engine consumes Tools, not the reverse.
+Agent fixtures may use harness tool implementations through a dev-only facade
+edge without defaults or features; the normal dependency still points from the
+facade to the agent.
 
 The image leaf owns inspection and limits; only normalization links a
 decoder. `plakd-core` selects normalization directly; L0's edge remains
