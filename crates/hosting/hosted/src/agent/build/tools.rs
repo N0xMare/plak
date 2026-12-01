@@ -171,8 +171,7 @@ pub(super) fn fork_projection(
             .entries()
             .iter()
             .filter(|entry| !skill(entry.exposed_name()))
-            .map(|entry| entry.identity())
-            .eq(recorded.entries().iter().map(|entry| entry.identity()));
+            .eq(recorded.entries());
     Ok(Some(if adds_skill {
         current.clone()
     } else {
