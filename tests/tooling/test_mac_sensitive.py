@@ -75,6 +75,7 @@ class MacSensitiveTests(unittest.TestCase):
                 "crates/core/tools/src/environment/backend/process/cleanup/reaper.rs",
                 "crates/harness/tool-process/src/session.rs",
                 "crates/runtimes/runner/src/operator/pty/tests.rs",
+                "crates/runtimes/runner/src/protocol/mod.rs",
                 "crates/runtimes/runner/tests/operator_terminal.rs",
             ]
             for path in supervision:
