@@ -267,7 +267,7 @@ pub use surface::{
     SurfaceEffect, SurfaceFacts, SurfaceHandler, SurfaceMcp, SurfacePhase, SurfaceProfileFork,
     SurfaceSaved, SurfaceSession, UsageRead, UsageReads,
 };
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 pub use topology_state::epoch_rebind_refusal;
 pub use topology_state::{HostRows, TopologyRows, TreeRows, TreeWriteError};
 pub use topology_state::{durable_tree_id as durable_topology_tree_id, install_successor_epoch};
