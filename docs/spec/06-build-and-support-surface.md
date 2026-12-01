@@ -59,6 +59,9 @@ nameability, not support. Executable probes stay in the product. Runner
 implementation lives behind the doc-hidden facade; Harbor is not product
 support or musl evidence.
 
+Tools' wire fixtures may use the runner protocol through a dev-only edge
+without defaults or features. The native engine consumes Tools, not the reverse.
+
 The image leaf owns inspection and limits; only normalization links a
 decoder. L0's edge remains featureless; hosted bounds match L0. Provider
 catalogs, protocols, shared exchange, transport and auth stay below the facade

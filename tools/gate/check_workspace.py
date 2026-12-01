@@ -61,6 +61,7 @@ EXPECTED_FACADE_FEATURES = frozenset(
         "openai",
         "openai-compat",
         "openrouter",
+        "runner",
         "sessions-sqlite",
         "store",
         "test-support",
@@ -2490,8 +2491,23 @@ def _check_workspace(root: Path = ROOT) -> int:
     linkage_errors, linkage_note = artifact_linkage_errors(root)
     errors.extend(linkage_errors)
 
-    # Acyclicity across workspace packages, including dev and build edges.
-    adjacency = {name: pkg.dependency_names() & set(packages) for name, pkg in packages.items()}
+    # The featureless Tools wire-fixture edge cannot build the native runner,
+    # which is the only direction that depends on Tools.
+    adjacency = {
+        name: {
+            dep["name"]
+            for dep in pkg.metadata.get("dependencies", [])
+            if dep["name"] in packages
+            and not (
+                name == "plakous-tools"
+                and dep["name"] == "plakous-runner"
+                and dep.get("kind") == "dev"
+                and not dep["uses_default_features"]
+                and not dep["features"]
+            )
+        }
+        for name, pkg in packages.items()
+    }
     complete: set[str] = set()
 
     def visit(node: str, active: set[str]) -> None:
