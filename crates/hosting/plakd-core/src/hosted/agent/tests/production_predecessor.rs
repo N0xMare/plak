@@ -51,7 +51,7 @@ pub(crate) async fn production_predecessor_runtime(
         "owner",
         workspace.clone(),
         model,
-        crate::orchestration::protocol::WriterMode::SingleLease,
+        plakous_host_protocol::topology::WriterMode::SingleLease,
     )
     .unwrap();
     let store = Arc::new(MemoryTreeStore::new());

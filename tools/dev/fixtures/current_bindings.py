@@ -27,6 +27,7 @@ def main() -> None:
             (root / 'tools/dev/fixtures/previous_release.rs')
             .read_text()
             .replace('crate::', 'crate::hosted::')
+            .replace('crate::hosted::agent_tree_protocol', 'plakous_host_protocol::topology')
         )
         tests.write_bytes(
             original + b'\n#[cfg(target_os = "linux")]\nmod current_binding_generator;\n'
@@ -40,7 +41,7 @@ def main() -> None:
                     'run',
                     '--locked',
                     '-p',
-                    'plakd',
+                    'plakd-core',
                     '--all-features',
                     '--profile',
                     'offline',
