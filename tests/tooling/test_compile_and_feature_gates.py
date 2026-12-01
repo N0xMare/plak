@@ -478,7 +478,7 @@ class PublicCompileGateTests(unittest.TestCase):
         self,
     ) -> None:
         for binary, code, line in (
-            ("hosted_runtime_factory", "E0277", 12),
+            ("hosted_runtime_factory", "E0277", 16),
             ("hosted_registered_authority", "E0423", 4),
             ("tree_custody_liveness", "E0277", 4),
         ):

@@ -1049,7 +1049,6 @@ dependencies = [
  "plakous",
  "plakous-host-protocol",
  "plakous-image",
- "plakous-store",
  "rusqlite",
  "rustix",
  "serde",

@@ -413,11 +413,15 @@ use plakd_core::hosted::agent::{
     AttachedCodingSession, CodingSessionOpenFailure, ProductAgentSpec, SeededHistory,
 };
 use plakd_core::hosted::error::CliResult;
-use plakd_core::hosted::runtime::{HostConfig, RuntimeFactory, RuntimeFuture, RuntimeRole, Sender};
+use plakd_core::hosted::runtime::{HostConfig, RuntimeFactory, RuntimeRole, Sender};
 use plakd_core::hosted::sessions::SessionRecord;
 use plakd_core::orchestration::hub::TopologyHubAttach;
 use plakous::sessions::{SessionInputWindow, SessionLocator, SessionRuntimeBinding};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
+type RuntimeFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+
 struct ExternalFactory;
 impl RuntimeFactory<plakous_host_protocol::Core> for ExternalFactory {
     fn runtime<'a>(
@@ -566,7 +570,7 @@ AUTHORITY_NEGATIVE_ERROR_MESSAGES = {
         "the trait bound `ExternalFactory: plakd_core::hosted::runtime::factory::sealed::Sealed` is not satisfied"
     ),
     "tree_custody_liveness": (
-        "the trait bound `FabricatedLiveness: agent_tree::custody::sealed::Sealed` is not satisfied"
+        "the trait bound `FabricatedLiveness: tree::custody::sealed::Sealed` is not satisfied"
     ),
     "hosted_registered_authority": "cannot initialize a tuple struct which contains private fields",
     "issued_invocation": (
@@ -577,7 +581,7 @@ AUTHORITY_NEGATIVE_ERROR_MESSAGES = {
     ),
 }
 AUTHORITY_NEGATIVE_ERROR_LINES = {binary: 1 for binary in AUTHORITY_NEGATIVE_BINS}
-AUTHORITY_NEGATIVE_ERROR_LINES["hosted_runtime_factory"] = 12
+AUTHORITY_NEGATIVE_ERROR_LINES["hosted_runtime_factory"] = 16
 AUTHORITY_NEGATIVE_ERROR_LINES["tree_custody_liveness"] = 4
 AUTHORITY_NEGATIVE_ERROR_LINES["hosted_registered_authority"] = 4
 AUTHORITY_NEGATIVE_ERROR_LINES["issued_invocation"] = 4

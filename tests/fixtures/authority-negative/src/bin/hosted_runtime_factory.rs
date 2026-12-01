@@ -3,11 +3,15 @@ use plakd_core::hosted::agent::{
     AttachedCodingSession, CodingSessionOpenFailure, ProductAgentSpec, SeededHistory,
 };
 use plakd_core::hosted::error::CliResult;
-use plakd_core::hosted::runtime::{HostConfig, RuntimeFactory, RuntimeFuture, RuntimeRole, Sender};
+use plakd_core::hosted::runtime::{HostConfig, RuntimeFactory, RuntimeRole, Sender};
 use plakd_core::hosted::sessions::SessionRecord;
 use plakd_core::orchestration::hub::TopologyHubAttach;
 use plakous::sessions::{SessionInputWindow, SessionLocator, SessionRuntimeBinding};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
+type RuntimeFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+
 struct ExternalFactory;
 impl RuntimeFactory<plakous_host_protocol::Core> for ExternalFactory {
     fn runtime<'a>(
