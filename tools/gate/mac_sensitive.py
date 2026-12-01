@@ -31,14 +31,12 @@ EXPLICIT = {
     "bin/plakd/src/signals/": "terminating signal fixtures",
     "bin/plakd/src/terminal_application.rs": "TTY mode and browser launch",
     "bin/plakd/src/terminal_application/": "TTY mode fixtures",
-    "bin/plakd/src/terminal_registry.rs": "host operator terminal authority",
-    "bin/plakd/src/terminal_registry/": "operator terminal lifecycle and recovery",
+    "bin/plakd/src/terminal_registry/tests/": "operator terminal crash and PTY timing fixtures",
     "bin/plakd/src/host/child_shutdown.rs": "host-owned child shutdown",
     "bin/plakd/src/commands/runner/local.rs": "home-local runner startup coordination",
     "bin/plakd/src/commands/runner/local/": "detached runner launch and signal inheritance",
-    "bin/plakd/src/test_hooks.rs": "spawned image selection for lifecycle fixtures",
+    "bin/plakd/src/test_hooks/image.rs": "spawned image selection for lifecycle fixtures",
     "bin/plakd/src/gateway/continuity_tests.rs": "gateway Unix socket readiness fixtures",
-    "bin/plakd/src/gateway/tests.rs": "gateway Unix socket readiness fixtures",
     "bin/plakd/tests/integration/gateway_admin.rs": "gateway child and socket readiness fixtures",
     "bin/plakd/tests/integration/support/": "shared host and runner test fixtures",
     "bin/plakd/tests/integration/crash_sweep/": "durability crash harness and shapes",
@@ -51,6 +49,8 @@ MAC_SOURCE = (
 )
 LAUNCHD_PATH = re.compile(r"(^|[/_.-])launchd(?=$|[/_.-])")
 SOURCE_PATHS = ("*.rs", "*.toml", "*.sh", "*.py")
+LEGACY_IMAGE_HOOK = "bin/plakd/src/test_hooks.rs"
+IMAGE_HOOK_CHANGE = r"^fn running_image\(|std::env::current_exe\("
 
 
 def git(*args, statuses=(0,)):
@@ -95,6 +95,20 @@ def sensitive_paths(base, rev):
         return []
     # Scan both snapshots so removing the last platform condition still counts.
     platform = platform_paths(base) | platform_paths(rev)
+    # Before image selection had its own file, match edits to the lookup
+    # rather than every edit to the shared test-hook module.
+    if LEGACY_IMAGE_HOOK in changed and git(
+        "diff",
+        "--no-ext-diff",
+        "--name-only",
+        "-G",
+        IMAGE_HOOK_CHANGE,
+        base,
+        rev,
+        "--",
+        LEGACY_IMAGE_HOOK,
+    ):
+        platform.add(LEGACY_IMAGE_HOOK)
     return sorted(
         path for path in changed if path in platform or explicit(path) or LAUNCHD_PATH.search(path)
     )

@@ -40,6 +40,9 @@ use plakous_recursive_subagents_store::admission::{Revision, Schema};
 use crate::store::sessions as product_sessions;
 use crate::{product_agent, product_config, product_host, product_paths};
 
+mod image;
+use image::running_image;
+
 /// The exact model id this hook answers to.
 pub(crate) const SELECTOR: &str = "offline-loopback-v1";
 
@@ -117,16 +120,6 @@ pub(crate) fn child_binding_cut() -> bool {
 pub(crate) fn child_binding_unreadable() -> bool {
     hook_environment("PLAK_TEST_CHILD_BINDING_UNREADABLE_IMAGE")
         .is_some_and(|image| running_image(&image))
-}
-
-/// Whether `image` names this executable. Both sides are canonical: a
-/// symlinked build directory must not hide the match.
-fn running_image(image: &std::ffi::OsStr) -> bool {
-    let canonical = |path: &Path| std::fs::canonicalize(path).ok();
-    std::env::current_exe()
-        .ok()
-        .and_then(|current| canonical(&current))
-        .is_some_and(|current| canonical(Path::new(image)).is_some_and(|image| image == current))
 }
 
 pub(crate) fn gate_upgrade_reopen(id: &str) -> Result<(), String> {
