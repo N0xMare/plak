@@ -440,7 +440,8 @@ class ReleaseClosureTests(unittest.TestCase):
                     {(package["name"], package["version"]) for package in unified},
                 )
                 members = set(metadata["workspace_members"])
-                vendor = pathlib.Path(metadata["workspace_root"]) / "vendor"
+                workspace = pathlib.Path(metadata["workspace_root"])
+                vendor_roots = (workspace / "vendor", workspace / "crates/plakous/vendor")
                 by_key = {
                     (package["name"], package["version"]): package
                     for package in metadata["packages"]
@@ -449,12 +450,13 @@ class ReleaseClosureTests(unittest.TestCase):
                 for key in linked:
                     package = by_key[key]
                     directory = pathlib.Path(package["manifest_path"]).parent
-                    ours = package["id"] in members and vendor not in directory.parents
-                    if not ours:
+                    vendored = any(root in directory.parents for root in vendor_roots)
+                    if package["id"] not in members or vendored:
                         expected.add(key)
                 self.assertEqual(
                     {(package["name"], package["version"]) for package in listed}, expected
                 )
+                self.assertIn("plakous-codex-code-mode-protocol", names)
                 self.assertIn("micro-monty", names)
                 worker = next(package for package in listed if package["name"] == "micro-monty")
                 self.assertEqual(worker["license"], "MIT AND PSF-2.0 AND Unicode-3.0")
