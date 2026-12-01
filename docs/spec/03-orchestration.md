@@ -2126,7 +2126,8 @@ Native dirty and divergence probes do not snapshot or write repository,
 working-copy or Git index state. They answer from a positively verified
 resolved checkout and immutable trees. The probe uses recorded file metadata
 for unambiguous unchanged files and compares bytes when metadata is ambiguous.
-Dirty compares to the parent, and
+A verified file or directory stamp is reusable only outside the filesystem's
+timestamp race window. Dirty compares to the parent, and
 divergence compares to the exact recorded base. Unexplained files, stale
 state, sparse or conflicted trees, and a parent merge the probe cannot prove
 are not reported as clean or equal. This does not enable JJ copy reclamation.

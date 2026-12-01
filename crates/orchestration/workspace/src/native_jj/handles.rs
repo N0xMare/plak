@@ -42,8 +42,15 @@ impl Identity {
 pub(super) struct Stamp(Identity, u64, i64, i64, i64, i64, u32);
 
 impl Stamp {
-    pub(super) fn ctime_millis(&self) -> i128 {
-        i128::from(self.4) * 1000 + i128::from(self.5) / 1_000_000
+    pub(super) fn predates_probe(&self, started: u128) -> bool {
+        let nanos = |sec, subsec| i128::from(sec) * 1_000_000_000 + i128::from(subsec);
+        let latest = nanos(self.2, self.3).max(nanos(self.4, self.5));
+        // A same-tick edit can preserve every field, including ctime.
+        u128::try_from(latest).is_ok_and(|latest| {
+            started
+                .checked_sub(latest)
+                .is_some_and(|age| age >= 1_000_000_000)
+        })
     }
 
     pub(super) fn of(metadata: &Metadata) -> Self {
@@ -333,14 +340,21 @@ impl CheckedTreeState {
     }
 }
 
+const WARM_WORKSPACES: usize = 8;
+
+#[derive(Default)]
+struct WorkspaceProofs {
+    tree_state: Option<CheckedTreeState>,
+    disk: Option<Arc<DiskProof>>,
+    listing: Option<Arc<TreeListing>>,
+}
+
 struct Cached {
     layout: RepoLayout,
     loader: RepoLoader,
     view: Mutex<Option<Arc<ReadonlyRepo>>>,
     safe_tree: Mutex<Option<MergedTree>>,
-    safe_tree_state: Mutex<Option<CheckedTreeState>>,
-    disk_proof: Mutex<Option<Arc<DiskProof>>>,
-    tree_listing: Mutex<Option<Arc<TreeListing>>>,
+    workspaces: Mutex<VecDeque<(PathBuf, WorkspaceProofs)>>,
 }
 
 #[derive(Default)]
@@ -492,9 +506,7 @@ impl JjWorkspaceHandle {
                 loader,
                 view: Mutex::default(),
                 safe_tree: Mutex::default(),
-                safe_tree_state: Mutex::default(),
-                disk_proof: Mutex::default(),
-                tree_listing: Mutex::default(),
+                workspaces: Mutex::default(),
             }))
         })();
         match result {
@@ -579,7 +591,7 @@ impl JjRepoHandle<'_> {
 
     pub(super) fn validate_locked_workspace(&self, name: &WorkspaceName) -> Result<()> {
         let proof = CheckedTreeState::read(self.root(), name)?;
-        if lock(&self.cached.safe_tree_state).as_ref() == Some(&proof) {
+        if self.with_proofs(|previous| previous.tree_state.as_ref() == Some(&proof)) {
             return Ok(());
         }
         // jj-lib does not expose file states from LockedLocalWorkingCopy.
@@ -602,7 +614,7 @@ impl JjRepoHandle<'_> {
         if CheckedTreeState::read(self.root(), name)? != proof {
             return Err(recovery("JJ tree state changed during validation"));
         }
-        *lock(&self.cached.safe_tree_state) = Some(proof);
+        self.with_proofs(|previous| previous.tree_state = Some(proof));
         Ok(())
     }
 
@@ -618,26 +630,48 @@ impl JjRepoHandle<'_> {
         Ok(())
     }
 
-    pub(super) fn tree_listing(&self, tree: &TreeId) -> Option<Arc<TreeListing>> {
-        lock(&self.cached.tree_listing)
-            .as_ref()
-            .filter(|prior| prior.matches(self.root(), tree))
-            .cloned()
+    fn with_proofs<T>(&self, visit: impl FnOnce(&mut WorkspaceProofs) -> T) -> T {
+        let mut workspaces = lock(&self.cached.workspaces);
+        let (root, mut proofs) = workspaces
+            .iter()
+            .position(|(root, _)| root == self.root())
+            .and_then(|index| workspaces.remove(index))
+            .unwrap_or_else(|| (self.root().to_owned(), WorkspaceProofs::default()));
+        let answer = visit(&mut proofs);
+        workspaces.push_front((root, proofs));
+        workspaces.truncate(WARM_WORKSPACES);
+        answer
     }
 
-    pub(super) fn remember_listing(&self, listing: Arc<TreeListing>) {
-        *lock(&self.cached.tree_listing) = Some(listing);
+    pub(super) fn tree_listing(&self, tree: &TreeId) -> Option<Arc<TreeListing>> {
+        self.with_proofs(|proofs| {
+            proofs
+                .listing
+                .as_ref()
+                .filter(|prior| prior.matches(self.root(), tree))
+                .cloned()
+        })
     }
 
     pub(super) fn disk_proof(&self, tree: &TreeId) -> Option<Arc<DiskProof>> {
-        lock(&self.cached.disk_proof)
-            .as_ref()
-            .filter(|prior| prior.matches(self.root(), tree))
-            .cloned()
+        self.with_proofs(|proofs| {
+            proofs
+                .disk
+                .as_ref()
+                .filter(|prior| prior.matches(self.root(), tree))
+                .cloned()
+        })
     }
 
-    pub(super) fn remember_disk(&self, files: Arc<DiskProof>) {
-        *lock(&self.cached.disk_proof) = Some(files);
+    pub(super) fn remember_observation(
+        &self,
+        listing: Option<Arc<TreeListing>>,
+        disk: Arc<DiskProof>,
+    ) {
+        self.with_proofs(|proofs| {
+            proofs.listing = listing;
+            proofs.disk = Some(disk);
+        });
     }
 
     pub(super) fn backend(&self) -> Result<&GitBackend> {

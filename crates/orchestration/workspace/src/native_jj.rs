@@ -475,8 +475,9 @@ pub(super) fn mint(
         let mutation = parent_workspace.mutation().await;
         let handle = parent_workspace.open(false)?;
         let mut parent = handle.workspace()?;
-        let _namespace_guard = super::occupancy_vcs::reserve_copy_namespace(handle.git_common(), namespace)
-            .map_err(|error| error.detail)?;
+        let _namespace_guard =
+            super::occupancy_vcs::reserve_copy_namespace(handle.git_common(), namespace)
+                .map_err(|error| error.detail)?;
         let (repo, head, _) = snapshot_workspace(&handle, &mut parent).await?;
         launch_workspace.verify_workspace()?;
         install_excludes(&handle)?;
@@ -500,8 +501,9 @@ pub(super) fn mint(
         for directory in [plak, workspaces] {
             match std::fs::create_dir(directory) {
                 Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists
-                    && directory.symlink_metadata()?.is_dir() => {}
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::AlreadyExists
+                        && directory.symlink_metadata()?.is_dir() => {}
                 Err(error) => return Err(error.into()),
             }
         }
@@ -509,7 +511,6 @@ pub(super) fn mint(
         created.set(true);
         let name = names.jj_workspace;
         handle.verify_head(repo.op_id(), true).await?;
-        let expected_init_parent = repo.op_id().clone();
         let (mut ws, repo) = Workspace::init_workspace_with_existing_repo(
             &dest,
             parent.repo_path(),
@@ -519,9 +520,8 @@ pub(super) fn mint(
             Some(parent.workspace_name()),
         )
         .await?;
-        if repo.operation().parent_ids() != [expected_init_parent] {
-            return Err(recovery("workspace registration raced another repository operation; retained workspace needs recovery"));
-        }
+        // JJ initializes from the supplied repo; the live head, not that
+        // operation's parent field, witnesses any competing publication.
         handle.verify_head(repo.op_id(), true).await?;
         let child_workspace = JjWorkspaceHandle::admit(&dest)?;
         if !parent_workspace.same_repo(&child_workspace) {
@@ -538,9 +538,11 @@ pub(super) fn mint(
         let base = if supplied_base {
             base
         } else {
-            tx.repo_mut().new_commit(base.parent_ids().to_vec(), base.tree())
+            tx.repo_mut()
+                .new_commit(base.parent_ids().to_vec(), base.tree())
                 .set_description(format!("plak base {id}"))
-                .write().await?
+                .write()
+                .await?
         };
         let child = tx
             .repo_mut()
@@ -553,11 +555,19 @@ pub(super) fn mint(
         let repo = publish_checked(tx, "plak mint workspace", || child_handle.verify()).await?;
         child_handle.verify_head(repo.op_id(), true).await?;
         let checkout = locked.locked_wc().check_out(&child).await?;
-        if checkout.skipped_files != 0 { return Err(recovery("workspace checkout skipped files; retained workspace needs recovery")); }
+        if checkout.skipped_files != 0 {
+            return Err(recovery(
+                "workspace checkout skipped files; retained workspace needs recovery",
+            ));
+        }
         locked.finish(repo.op_id().clone()).await?;
         child_handle.acknowledge(&repo).await?;
         let base_ref = super::occupancy_vcs::copy_base_ref(namespace, agent_id);
-        git::update_pins(child_handle.backend()?, &[(base_ref, Some(base.id().hex().as_str()))], git::PinMode::Replace)?;
+        git::update_pins(
+            child_handle.backend()?,
+            &[(base_ref, Some(base.id().hex().as_str()))],
+            git::PinMode::Replace,
+        )?;
         child_handle.verify_head(repo.op_id(), true).await?;
         crate::git_redirect_fence::install_jj(&dest, &base.id().hex())?;
         crate::git_redirect_fence::install(&dest)?;
@@ -841,7 +851,7 @@ pub(super) fn forget(
         if !launch_ws.same_repo(&copy) {
             return Err(recovery("copy no longer belongs to the launch repository"));
         }
-        let _mutation = launch_ws.mutation().await;
+        let mutation = launch_ws.mutation().await;
         let handle = launch_ws.open(false)?;
         let child = copy.open(false)?;
         let mut child_ws = child.workspace()?;
@@ -904,6 +914,7 @@ pub(super) fn forget(
         std::fs::remove_dir_all(child.root())
             .map_err(|error| uncertain("remove forgotten workspace directory", error.into()))?;
         copy.invalidate();
+        mutation.settle();
         Ok::<_, Error>(())
     })
     .map_err(|error| failure(&error))

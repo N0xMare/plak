@@ -1,4 +1,4 @@
-fn mint(
+pub(super) fn mint(
     launch: &std::path::Path,
     id: &str,
     parent_cwd: &std::path::Path,
@@ -306,7 +306,7 @@ fn parent_rewrite_refuses_recovery_and_preserves_dirty_and_untracked_files() {
         Ok(saved) => assert_eq!(snapshot(&child.path).unwrap().content, saved.content),
     }
 }
-fn native_repo() -> tempfile::TempDir {
+pub(super) fn native_repo() -> tempfile::TempDir {
     let repo = tempfile::tempdir().unwrap();
     super::drive(jj_lib::workspace::Workspace::init_internal_git(
         &super::settings().unwrap(),
@@ -524,6 +524,7 @@ fn jj_repository_queue_does_not_consume_other_repositories_workers() {
     let first = native_repo();
     let second = native_repo();
     let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
         .build()
         .unwrap();
     rt.block_on(async {
@@ -557,7 +558,11 @@ fn jj_repository_queue_does_not_consume_other_repositories_workers() {
         .unwrap();
         release.send(()).unwrap();
         job.await.unwrap().unwrap();
-        other.await.unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(5), other)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
         assert_eq!(result.unwrap(), 42);
     });
 }
@@ -770,6 +775,154 @@ fn jj_status_rechecks_a_cached_symlink_after_replacement() {
 }
 
 #[test]
+fn jj_status_refuses_an_external_soft_reset_with_unchanged_files() {
+    if !jj_available() {
+        return;
+    }
+    let root = jj_repo();
+    snapshot(root.path()).unwrap();
+    // Make a different Git HEAD with the very same tree and no working-file
+    // or index change, then import it through the normal JJ path.
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(root.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let original = git(&["rev-parse", "HEAD"]);
+    git(&[
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@local",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "same tree",
+    ]);
+    snapshot(root.path()).unwrap();
+    assert!(!super::dirty(root.path()));
+    git(&["reset", "--soft", &original]);
+    let before = repository_stamps(root.path());
+    assert!(super::dirty(root.path()));
+    assert_eq!(repository_stamps(root.path()), before);
+}
+
+#[test]
+fn jj_status_refuses_an_executable_bit_change_without_writing() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = native_repo();
+    assert!(!super::diverged(root.path(), &snapshot(root.path()).unwrap().commit).unwrap());
+    let path = root.path().join("SEED.txt");
+    let base = snapshot(root.path()).unwrap();
+    let mut permissions = path.metadata().unwrap().permissions();
+    permissions.set_mode(permissions.mode() | 0o100);
+    std::fs::set_permissions(path, permissions).unwrap();
+    let before = repository_stamps(root.path());
+    assert!(super::diverged(root.path(), &base.commit).is_err());
+    assert_eq!(repository_stamps(root.path()), before);
+}
+
+#[test]
+fn jj_status_distinguishes_rewritten_working_copy_with_same_tree() {
+    let root = native_repo();
+    let base = snapshot(root.path()).unwrap();
+    super::drive(async {
+        let ws = super::load(root.path()).unwrap();
+        let repo = ws.load_at_head().await.unwrap();
+        let old = super::current(&repo, &ws).await.unwrap();
+        let mut tx = repo.start_transaction();
+        let rewritten = tx
+            .repo_mut()
+            .rewrite_commit(&old)
+            .set_description("same tree, rewritten commit")
+            .write()
+            .await
+            .unwrap();
+        tx.repo_mut()
+            .set_wc_commit(ws.workspace_name().to_owned(), rewritten.id().clone())
+            .unwrap();
+        tx.repo_mut().rebase_descendants().await.unwrap();
+        tx.commit("rewrite without changing the checkout")
+            .await
+            .unwrap();
+    });
+    let before = repository_stamps(root.path());
+    assert!(super::diverged(root.path(), &base.commit).is_err());
+    assert_eq!(repository_stamps(root.path()), before);
+}
+
+#[test]
+fn jj_status_refuses_sparse_even_when_the_tree_is_empty() {
+    let root = native_repo();
+    std::fs::remove_file(root.path().join("SEED.txt")).unwrap();
+    let base = snapshot(root.path()).unwrap();
+    assert!(!super::diverged(root.path(), &base.commit).unwrap());
+    super::drive(async {
+        let mut ws = super::load(root.path()).unwrap();
+        let repo = ws.load_at_head().await.unwrap();
+        let mut locked = ws.start_working_copy_mutation().await.unwrap();
+        locked
+            .locked_wc()
+            .set_sparse_patterns(vec![])
+            .await
+            .unwrap();
+        locked.finish(repo.op_id().clone()).await.unwrap();
+    });
+    let before = repository_stamps(root.path());
+    assert!(super::diverged(root.path(), &base.commit).is_err());
+    assert_eq!(repository_stamps(root.path()), before);
+}
+
+#[test]
+fn jj_dirty_refuses_to_use_one_parent_of_a_merge() {
+    let root = native_repo();
+    let base = snapshot(root.path()).unwrap();
+    super::drive(async {
+        let mut ws = super::load(root.path()).unwrap();
+        let repo = ws.load_at_head().await.unwrap();
+        let first = super::current(&repo, &ws).await.unwrap();
+        let name = ws.workspace_name().to_owned();
+        let locked = ws.start_working_copy_mutation().await.unwrap();
+        let mut tx = repo.start_transaction();
+        let second = tx
+            .repo_mut()
+            .new_commit(first.parent_ids().to_vec(), first.tree())
+            .set_description("other merge parent")
+            .write()
+            .await
+            .unwrap();
+        let merge = tx
+            .repo_mut()
+            .new_commit(vec![first.id().clone(), second.id().clone()], first.tree())
+            .write()
+            .await
+            .unwrap();
+        tx.repo_mut()
+            .set_wc_commit(name, merge.id().clone())
+            .unwrap();
+        let repo = tx.commit("same-tree merge checkout").await.unwrap();
+        locked.finish(repo.op_id().clone()).await.unwrap();
+    });
+    let before = repository_stamps(root.path());
+    assert!(
+        !super::diverged(root.path(), &base.commit).unwrap(),
+        "the checkout itself is provable"
+    );
+    assert!(super::dirty(root.path()));
+    assert_eq!(repository_stamps(root.path()), before);
+}
+
+#[test]
 fn jj_status_never_recreates_a_missing_workspace_index() {
     let root = native_repo();
     let copy = mint(root.path(), "missing-index", root.path(), None).unwrap();
@@ -927,7 +1080,35 @@ fn jj_ancestry_requires_both_exact_objects_in_the_live_operation() {
             .block_on(vcs.copy_is_over_candidate(root.path(), id, &copy.base))
             .unwrap()
     );
+    let unindexed = super::drive(async {
+        let ws = super::load(root.path()).unwrap();
+        let repo = ws.load_at_head().await.unwrap();
+        let head = super::current(&repo, &ws).await.unwrap();
+        let mut tx = repo.start_transaction();
+        let commit = tx
+            .repo_mut()
+            .new_commit(vec![head.id().clone()], head.tree())
+            .set_description("unpublished fixture")
+            .write()
+            .await
+            .unwrap();
+        assert!(!repo.index().has_id(commit.id()).await.unwrap());
+        for (ancestor, child) in [(commit.id(), head.id()), (head.id(), commit.id())] {
+            let error = super::is_ancestor(&repo, ancestor, child)
+                .await
+                .unwrap_err();
+            assert!(super::is_recovery(&error));
+            assert!(error.to_string().contains("missing from operation index"));
+        }
+        commit.id().hex()
+    });
     let mut unknown = copy.base;
+    unknown.commit = unindexed;
+    assert!(
+        runtime
+            .block_on(vcs.copy_is_over_candidate(root.path(), id, &unknown))
+            .is_err()
+    );
     unknown.commit = "a".repeat(40);
     assert!(
         runtime

@@ -106,7 +106,11 @@ fn unproven() -> super::Error {
 }
 
 pub(super) async fn observe(path: &Path, base: Option<&str>) -> Result<bool> {
-    let started = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
+    let started = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    observe_at(path, base, started).await
+}
+
+async fn observe_at(path: &Path, base: Option<&str>, started: u128) -> Result<bool> {
     let workspace = JjWorkspaceHandle::admit(path)?;
     let handle = workspace.open(true)?;
     let root = handle.root();
@@ -200,10 +204,10 @@ pub(super) async fn observe(path: &Path, base: Option<&str>) -> Result<bool> {
     handle.verify_name(&ws)?;
     verify_git_head(&handle, root, git_head.as_ref())?;
     handle.check_head(&op, false).await?;
-    if listing.is_cacheable() {
-        handle.remember_listing(listing);
-    }
-    handle.remember_disk(Arc::new(verified));
+    handle.remember_observation(
+        listing.is_cacheable().then_some(listing),
+        Arc::new(verified),
+    );
     // Only plain, unlabelled trees are admitted; otherwise divergence and its
     // full labelled identity are unknown rather than equal.
     Ok(commit.tree != baseline)
@@ -242,8 +246,10 @@ async fn verify_disk(
             if prior.directories.len() == listing.dirs.len() + 1
                 && stat_pool()?.install(|| {
                     prior.directories.par_iter().all(|(path, stamp)| {
-                        path.symlink_metadata()
-                            .is_ok_and(|meta| Stamp::of(&meta) == *stamp)
+                        stamp.predates_probe(started)
+                            && path
+                                .symlink_metadata()
+                                .is_ok_and(|meta| Stamp::of(&meta) == *stamp)
                     })
                 }) =>
         {
@@ -260,12 +266,10 @@ async fn verify_disk(
         _ => enumerate(listing)?,
     };
     stamps.extend(directories.iter().cloned());
-    // Don't reuse a listing observed in the same timestamp tick as a directory
-    // change. Large listings still receive a full proof, but aren't retained.
     if !listing.is_cacheable()
-        || directories.iter().any(|(_, stamp)| {
-            u128::try_from(stamp.ctime_millis()).map_or(true, |time| time >= started)
-        })
+        || directories
+            .iter()
+            .any(|(_, stamp)| !stamp.predates_probe(started))
     {
         directories.clear();
     }
@@ -285,7 +289,11 @@ async fn verify_disk(
                 let stat_clean = states
                     .get(path.as_ref())
                     .is_some_and(|state| unchanged(state, &metadata, recorded_mtime));
-                if stat_clean || prior.is_some_and(|prior| prior.stamps.get(path) == Some(&stamp)) {
+                let reusable = stamp.predates_probe(started);
+                if stat_clean
+                    || (reusable
+                        && prior.is_some_and(|prior| prior.stamps.get(path) == Some(&stamp)))
+                {
                     blobs.require_presence(id)?;
                     if !stat_clean && verified.len() < MAX_FALLBACK_STAMPS {
                         verified.insert(path.clone(), stamp.clone());
@@ -314,12 +322,13 @@ async fn verify_disk(
                 if actual != recorded || actual.len() as u64 != size {
                     return Err(unproven());
                 }
-                if verified.len() < MAX_FALLBACK_STAMPS {
+                if reusable && verified.len() < MAX_FALLBACK_STAMPS {
                     verified.insert(path.clone(), stamp.clone());
                 }
             }
             TreeValue::Symlink(id) if metadata.is_symlink() => {
-                if prior.is_some_and(|prior| prior.stamps.get(path) == Some(&stamp)) {
+                let reusable = stamp.predates_probe(started);
+                if reusable && prior.is_some_and(|prior| prior.stamps.get(path) == Some(&stamp)) {
                     blobs.require_presence(id)?;
                 } else {
                     git::bound_blob(tree.store(), id, 4096)?;
@@ -329,7 +338,7 @@ async fn verify_disk(
                         return Err(unproven());
                     }
                 }
-                if verified.len() < MAX_FALLBACK_STAMPS {
+                if reusable && verified.len() < MAX_FALLBACK_STAMPS {
                     verified.insert(path.clone(), stamp.clone());
                 }
             }
@@ -412,5 +421,95 @@ fn unchanged(state: &FileState, disk: &fs::Metadata, recorded_mtime: Option<i64>
         && matches!(state.file_type, FileType::Normal { .. })
         && mtime(disk) == Some(state.mtime.0)
         && (disk.ctime(), disk.ctime_nsec()) <= (disk.mtime(), disk.mtime_nsec())
-        && recorded_mtime.is_some_and(|time| state.mtime.0 < time)
+        && snapshot_covers_mtime(state.mtime.0, recorded_mtime)
+}
+
+fn snapshot_covers_mtime(file_mtime: i64, recorded_mtime: Option<i64>) -> bool {
+    recorded_mtime.is_some_and(|time| file_mtime < time)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jj_stat_shortcut_excludes_the_tree_state_timestamp_tick() {
+        assert!(snapshot_covers_mtime(10, Some(11)));
+        assert!(!snapshot_covers_mtime(10, Some(10)));
+        assert!(!snapshot_covers_mtime(10, Some(9)));
+        assert!(!snapshot_covers_mtime(10, None));
+    }
+
+    #[test]
+    fn jj_probing_a_sibling_preserves_a_warm_workspace_listing() {
+        let root = super::super::tests::native_repo();
+        let first =
+            super::super::tests::mint(root.path(), "first-probe", root.path(), None).unwrap();
+        let second =
+            super::super::tests::mint(root.path(), "second-probe", root.path(), None).unwrap();
+        let workspace = JjWorkspaceHandle::admit(&first.path).unwrap();
+        let handle = workspace.open(true).unwrap();
+        let tree = git::plain_commit(
+            handle.loader().store(),
+            &CommitId::try_from_hex(&first.base.commit).unwrap(),
+        )
+        .unwrap()
+        .tree;
+        assert!(!super::super::dirty(&first.path));
+        let listing = handle.tree_listing(&tree).unwrap();
+        let proof = handle.disk_proof(&tree).unwrap();
+        assert!(!super::super::dirty(&second.path));
+        assert!(Arc::ptr_eq(&listing, &handle.tree_listing(&tree).unwrap()));
+        assert!(Arc::ptr_eq(&proof, &handle.disk_proof(&tree).unwrap()));
+    }
+
+    #[test]
+    fn jj_probe_retains_only_old_file_symlink_and_directory_witnesses() {
+        let root = super::super::tests::native_repo();
+        let file = root.path().join("SEED.txt");
+        let link = root.path().join("link");
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1_000_000))
+            .unwrap();
+        std::os::unix::fs::symlink("SEED.txt", &link).unwrap();
+        let commit = super::super::snapshot(root.path()).unwrap().commit;
+        let touched_at = |path: &Path| {
+            let m = path.symlink_metadata().unwrap();
+            let (sec, ns) = (m.mtime(), m.mtime_nsec()).max((m.ctime(), m.ctime_nsec()));
+            u128::try_from(sec).unwrap() * 1_000_000_000 + u128::try_from(ns).unwrap()
+        };
+        let workspace = JjWorkspaceHandle::admit(root.path()).unwrap();
+        let handle = workspace.open(true).unwrap();
+        let tree = git::plain_commit(
+            handle.loader().store(),
+            &CommitId::try_from_hex(&commit).unwrap(),
+        )
+        .unwrap()
+        .tree;
+        let inspect = |started: u128| {
+            assert!(!super::super::drive(observe_at(root.path(), Some(&commit), started)).unwrap());
+            handle.disk_proof(&tree).unwrap()
+        };
+        let newest = [file.as_path(), link.as_path(), root.path()]
+            .into_iter()
+            .map(touched_at)
+            .max()
+            .unwrap();
+        let old = inspect(newest + 1_000_000_000);
+        assert_eq!(old.stamps.len(), 2);
+        assert_eq!(old.directories.len(), 1);
+        for (path, name) in [(&file, "SEED.txt"), (&link, "link")] {
+            let just_short = inspect(touched_at(path) + 999_999_999);
+            assert!(
+                !just_short
+                    .stamps
+                    .contains_key(RepoPath::from_internal_string(name).unwrap())
+            );
+        }
+        let just_short = inspect(touched_at(root.path()) + 999_999_999);
+        assert_eq!(just_short.directories, []);
+    }
 }

@@ -584,7 +584,7 @@ pub(crate) fn adopt_candidate(request: &AdoptRequest<'_>) -> Result<AdoptLanding
         child_path,
         ..
     } = *request;
-    match detect_vcs(target_path).or_else(|_| detect_parent_vcs(target_path)) {
+    match detect_target_vcs(target_path) {
         Ok(SessionVcs::Git) => git_adopt(request),
         Ok(SessionVcs::Jj) if request.resolution_refusal.is_some() => Err(
             AdoptFailure::NotApplicable(request.resolution_refusal.unwrap_or_default().to_owned()),
@@ -777,6 +777,10 @@ pub(crate) fn ahead_behind_cached(
     } else {
         ahead_behind(child, parent, base)
     }
+}
+
+fn detect_target_vcs(path: &Path) -> Result<SessionVcs, VcsError> {
+    detect_vcs(path).or_else(|_| detect_parent_vcs(path))
 }
 
 fn detect_parent_vcs(path: &Path) -> Result<SessionVcs, VcsError> {
