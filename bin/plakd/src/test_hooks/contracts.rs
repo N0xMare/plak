@@ -51,10 +51,10 @@ pub mod orchestration {
     pub mod tree {
         pub use crate::orchestration::tree::{
             AbandonedChildTurn, AgentCommand, AgentCommandKind, AttemptFailure, AttemptRecord,
-            CandidateKind, CandidateRecord, ChildFinalizationDecision, CommandFact,
+            AwaitAgents, CandidateKind, CandidateRecord, ChildFinalizationDecision, CommandFact,
             ContinuationAnchor, ContinuationCause, ContinuationDecision, ContinuationIntent,
-            CustodyClaim, CustodyError, CustodyHost, EpochPending, FailureRead, FakeOp, FakeVcs,
-            FoldAnchor, ForkedFrom, HostInstance, LossContinuationState, MailDisposition,
+            CustodyClaim, CustodyError, CustodyHost, Effects, EpochPending, FailureRead, FakeOp,
+            FakeVcs, FoldAnchor, ForkedFrom, HostInstance, LossContinuationState, MailDisposition,
             MailDurableState, MailRecord, MemoryTreeStore, NodeLineId, NodePlacement, NodeRecord,
             NodeWorkspace, OperationRecord, PersistedTree, ProductAgentTree, RecoveryResolution,
             Revision, SpawnAgentOutput, TerminalRead, TerminalRefusalIntent, TreeAdmissionState,
@@ -88,6 +88,6 @@ pub mod workspace {
         }
     }
     pub mod vcs_fixtures {
-        pub use crate::workspace::vcs_fixtures::git_repo;
+        pub use crate::workspace::vcs_fixtures::{git_repo, jj_available, jj_repo};
     }
 }
