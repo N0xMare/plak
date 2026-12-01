@@ -671,10 +671,11 @@ run_group() {
         echo "== clippy: $package alone =="
         targets=(--lib --bins)
         standalone_features=()
-        case " ${supported_packages[*]} " in
-          *" $package "*|*" plakd-core "*) targets=(--all-targets) ;;
-          *) if [[ "$package" == plakous-py-worker ]]; then targets=(--bins); fi ;;
-        esac
+        if [[ "$package" == plakd-core || " ${supported_packages[*]} " == *" $package "* ]]; then
+          targets=(--all-targets)
+        elif [[ "$package" == plakous-py-worker ]]; then
+          targets=(--bins)
+        fi
         if [[ "$package" == plakous-runner ]]; then standalone_features=(--features native); fi
         nice -n 5 cargo clippy --locked -p "$package" "${targets[@]}" ${standalone_features[@]+"${standalone_features[@]}"} ${target_args[@]+"${target_args[@]}"} -- -D warnings \
           || standalone_failed=1
