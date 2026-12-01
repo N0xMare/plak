@@ -414,6 +414,7 @@ pub enum ImageDetail {
 }
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[allow(clippy::enum_variant_names, reason = "preserve the upstream wire tags")]
 pub enum ContentItem {
     InputText {
         text: String,
