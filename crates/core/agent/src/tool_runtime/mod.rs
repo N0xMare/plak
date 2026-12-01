@@ -867,7 +867,7 @@ impl ToolRuntime {
                     .into_portable(),
             );
         }
-        self.dispatch_authorized(authorized, control, ToolAttemptState::Authorized, None)
+        Box::pin(self.dispatch_authorized(authorized, control, ToolAttemptState::Authorized, None))
             .await
             .result
             .map_err(DispatchFailure::into_portable)
