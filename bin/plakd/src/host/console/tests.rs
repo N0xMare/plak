@@ -59,6 +59,52 @@ fn status(account_id: Option<&str>, limit: Option<u64>) -> HostRequest {
     }
 }
 
+#[tokio::test]
+async fn web_account_status_reports_overdue_review_at_its_observation_time()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (root, paths) = PlakPaths::isolated_test_home();
+    let state = root.path().join("state");
+    let gateway = crate::gateway::test_service::GatewayFixture::start(&paths, &state);
+    let after = plakous::model::Timestamp::new(1_802_563_200, 0)?;
+    let console = Console::with_clock(
+        paths,
+        state,
+        gateway.custody(),
+        Some(tokio::runtime::Handle::current()),
+        ConfiguredSwitches {
+            web_accounts_read: true,
+            ..DISABLED_SWITCHES
+        },
+        Arc::new(plakous::model::FixedClock::new(after)),
+    );
+    let response = console
+        .request(
+            context(HostPrincipal::Web("operator".into())),
+            status(Some("codex"), None),
+        )
+        .await
+        .map_err(|_| "fixture request refused")?;
+    let HostResponse::AccountsStatus { rows, as_of, .. } = response else {
+        return Err("expected account status".into());
+    };
+    assert_eq!(as_of, "2027-02-14T00:00:00Z");
+    let [row] = rows.as_slice() else {
+        return Err("expected one account".into());
+    };
+    assert_eq!(row.observed_at, as_of);
+    assert!(row.diagnostics.iter().any(|diagnostic| {
+        diagnostic.code == "provider_review_due"
+            && diagnostic.subject.as_deref() == Some("codex")
+            && diagnostic
+                .detail
+                .contains("Codex OAuth compatibility review was due")
+            && diagnostic
+                .detail
+                .contains("this date does not disable the route")
+    }));
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn welcome_and_dispatch_share_independent_startup_switches_without_session_admission()
 -> Result<(), Box<dyn std::error::Error>> {

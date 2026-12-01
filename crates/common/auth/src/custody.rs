@@ -396,7 +396,7 @@ pub struct ProfileFacts {
     pub contract_revision: String,
     /// The acceptance state.
     pub consent: Consent,
-    /// The exclusive review expiry in Unix milliseconds, for a windowed profile.
+    /// Historical review expiry in Unix milliseconds. Current profiles leave it unset.
     pub review_expires_at_unix_ms: Option<u64>,
 }
 

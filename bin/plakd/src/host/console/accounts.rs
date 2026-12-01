@@ -177,18 +177,6 @@ pub(super) async fn status(
         diagnostics: Vec::new(),
         custody: custody(&application.custody),
     };
-    if let Some(notice) = crate::provider_review::notices(
-        u64::try_from(super::clock::now_ms()).unwrap_or(0) / 1_000,
-        Some(vertical.as_str()),
-    )
-    .next()
-    {
-        row.diagnostics.push(diagnostic(
-            "provider_review_due",
-            Some(account.as_str()),
-            &notice.to_string(),
-        ));
-    }
     if vertical.is_api() {
         match key_status(application, account).await {
             Ok(key) => {
@@ -289,6 +277,7 @@ async fn status_rows(
     application: &Reader,
     accounts: Vec<AccountRef>,
     as_of: &str,
+    now: u64,
     deadline: Instant,
     cancelled: &AtomicBool,
 ) -> Result<Vec<AccountStatus>, ReadRefusal> {
@@ -297,6 +286,15 @@ async fn status_rows(
     for account in accounts {
         check(deadline, cancelled)?;
         let mut row = status(application, &console.paths, &account, as_of).await;
+        if let Some(notice) =
+            crate::provider_review::notices(now, Some(account.vertical().as_str())).next()
+        {
+            row.diagnostics.push(diagnostic(
+                "provider_review_due",
+                Some(account.as_str()),
+                &notice.to_string(),
+            ));
+        }
         if let Some(native) = &mut row.native
             && native.credential == Credential::Ready
             && native.compatibility == Compatibility::Current
@@ -424,6 +422,7 @@ impl super::Console {
         &self,
         selected: Option<String>,
         at: String,
+        now: u64,
         deadline: Instant,
         cancelled: &AtomicBool,
     ) -> Result<plakd_wire_types::console::HostResponse, ReadRefusal> {
@@ -434,7 +433,16 @@ impl super::Console {
             return Err(validation("account_id", ValidationCode::UnknownAccount));
         }
         let roster = roster(&reader, &self.paths, selected.as_deref()).await?;
-        let rows = status_rows(self, &reader, roster.accounts, &at, deadline, cancelled).await?;
+        let rows = status_rows(
+            self,
+            &reader,
+            roster.accounts,
+            &at,
+            now,
+            deadline,
+            cancelled,
+        )
+        .await?;
         Ok(plakd_wire_types::console::HostResponse::AccountsStatus {
             as_of: at,
             rows,

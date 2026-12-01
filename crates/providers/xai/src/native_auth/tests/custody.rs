@@ -47,13 +47,18 @@ mod conformance {
         let _serial = AUTH_TEST_GATE.lock().await;
         let temp = tempdir()?;
         let peer = mock_peer().await?;
-        let manager = manager(&temp, &peer)?;
+        let mut manager = manager(&temp, &peer)?;
         seed(&manager, "conformance-refusal")?;
         let slot = CustodySlot::new("grok")?;
         let store = manager.core.store()?;
         suite::moving_snapshots_are_busy(&manager, &slot, store).await?;
         suite::rejection_names_current_selection(&manager, &slot).await?;
         suite::rejection_waits_for_peer_refresh(&manager, &slot, store).await?;
+        Arc::get_mut(&mut manager.core)
+            .ok_or("shared manager core")?
+            .acceptance
+            .accepted_at = u64::MAX;
+        suite::inactive_profile_refuses_fields(&manager, &slot).await?;
         peer.shutdown().await
     }
 

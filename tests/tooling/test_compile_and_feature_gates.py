@@ -812,7 +812,6 @@ class FeatureGateTests(unittest.TestCase):
                 "plakous-anthropic",
                 "plakous-openai",
                 "plakous-openrouter",
-                "plakous-xai",
             }
             if dependency in {"plakous", "plakous-openai"}:
                 return {"test-support"}
@@ -825,8 +824,7 @@ class FeatureGateTests(unittest.TestCase):
             self.assertTrue(any(f"{name}/{seam}" in error for error in errors))
         self.assertTrue(any("plakd [maintainer]" in error for error in errors))
         self.assertTrue(any("plakous [full]" in error for error in errors))
-        for name in ("plakous-anthropic", "plakous-xai"):
-            self.assertIn(f"{name} [default]: test-clock is test-only", errors)
+        self.assertIn("plakous-anthropic [default]: test-clock is test-only", errors)
         self.assertNotIn(
             "test-clock",
             feature_gate.optional_features({"features": {"test-clock": [], "auth": []}}),
@@ -856,9 +854,13 @@ class FeatureGateTests(unittest.TestCase):
             ),
         )
 
-    def test_no_plak_build_resolves_the_anchored_provider_clocks(self) -> None:
+    def test_no_plak_build_resolves_the_binding_fixture_clock(self) -> None:
         def features(package, profile, dependency):
-            if package == "plakd" and profile == ("test-support",) and dependency == "plakous-xai":
+            if (
+                package == "plakd"
+                and profile == ("test-support",)
+                and dependency == "plakous-anthropic"
+            ):
                 return {"native-auth", "test-clock"}
             return {"test-clock"} if (package, profile, dependency) in pinned else set()
 
@@ -871,12 +873,11 @@ class FeatureGateTests(unittest.TestCase):
         with mock.patch.object(feature_gate, "resolved_dependency_features", side_effect=features):
             errors = feature_gate.validate_test_only_dependency_features()
         self.assertIn(
-            "plakd [test-support]: enables plakous-xai/test-clock, which only offline test builds may enable",
+            "plakd [test-support]: enables plakous-anthropic/test-clock, which only offline test builds may enable",
             errors,
         )
-        self.assertFalse(any("plakous-anthropic/test-clock" in error for error in errors))
         self.assertEqual(
-            feature_gate.PLAK_PROFILES_WITHOUT_ANCHORED_CLOCKS,
+            feature_gate.PLAK_PROFILES_WITHOUT_BINDING_FIXTURE_CLOCK,
             ((), ("maintainer",), ("test-support",), ("test-support", "maintainer")),
         )
 

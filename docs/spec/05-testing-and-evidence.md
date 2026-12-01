@@ -228,8 +228,7 @@ owns its child/group, has finite waits/sleeps (never above 600 seconds),
 and joins on failure as well as success. Shared tests never depend on an
 operator's config. Representative refusal covers exact account names,
 no alias/slot inheritance and visible typed diagnostics, not guesses
-from provider text. Use fixed clock fixtures for review/expiry; do not
-extend the production window to pass tests.
+from provider text. Use fixed clocks for review advisories and expiry tests.
 
 ### 2.1 Placement
 

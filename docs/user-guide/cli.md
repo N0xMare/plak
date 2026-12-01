@@ -211,10 +211,10 @@ unknown refresh outcome still requires credential recovery rather than replay.
 
 ### `plakd status [account]`
 
-Local credential readiness, with no provider request and no secrets. Bare
-status warns within 14 days of a compiled provider review due date or when
-it is overdue, even for routes without configured accounts. The date does
-not disable the route. Bare `plakd status` groups every account:
+Local credential readiness, with no provider request and no secrets. After the
+credential gateway answers, bare status warns within 14 days of a compiled provider review
+due date or when it is overdue, even for routes without configured accounts.
+The date does not disable the route. Bare `plakd status` groups every account:
 
 ```
 $ plakd status

@@ -1363,7 +1363,7 @@ fn haiku_4_5_is_not_enrolled() {
     )
     .expect("route");
     assert!(
-        oauth_resolved_target(route, "claude-haiku-4-5", test_context_authority(), now,).is_err()
+        oauth_resolved_target(route, "claude-haiku-4-5", test_context_authority(), now).is_err()
     );
 }
 

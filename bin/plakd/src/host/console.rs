@@ -46,6 +46,7 @@ pub(super) struct Console {
     pages: Mutex<pages::Pages>,
     provider: tokio::sync::Semaphore,
     definition_nonce: [u8; 16],
+    clock: Arc<dyn plakous::model::Clock>,
     switches: ConfiguredSwitches,
     operator: Mutex<operator::State>,
     logins: Mutex<account_writes::Logins>,
@@ -67,6 +68,7 @@ pub(super) fn is_write(request: &HostRequest) -> bool {
 }
 
 impl Console {
+    #[cfg(test)]
     pub fn new(
         paths: PlakPaths,
         state: std::path::PathBuf,
@@ -74,7 +76,26 @@ impl Console {
         runtime: Option<tokio::runtime::Handle>,
         switches: ConfiguredSwitches,
     ) -> Arc<Self> {
+        Self::with_clock(
+            paths,
+            state,
+            custody,
+            runtime,
+            switches,
+            Arc::new(plakous::model::SystemClock),
+        )
+    }
+
+    pub(super) fn with_clock(
+        paths: PlakPaths,
+        state: std::path::PathBuf,
+        custody: crate::gateway::HostCustody,
+        runtime: Option<tokio::runtime::Handle>,
+        switches: ConfiguredSwitches,
+        clock: Arc<dyn plakous::model::Clock>,
+    ) -> Arc<Self> {
         Arc::new(Self {
+            clock,
             paths,
             state,
             custody,
@@ -334,7 +355,8 @@ impl Console {
                 .resume(cursor, &context, &selection, &revision, limit)
                 .unwrap_or_else(refused));
         }
-        let Some(as_of) = clock::utc(clock::now_ms()) else {
+        let now = self.clock.now();
+        let Some(as_of) = clock::timestamp_utc(now) else {
             return Ok(refused(unavailable(
                 ReadScope::Accounts,
                 UnavailableCode::Storage,
@@ -342,7 +364,8 @@ impl Console {
         };
         let response = match request {
             HostRequest::AccountsStatus { account_id, .. } => {
-                self.status(account_id, as_of, deadline, &cancelled).await
+                self.status(account_id, as_of, now.seconds(), deadline, &cancelled)
+                    .await
             }
             HostRequest::AccountsUsage {
                 account_id, window, ..

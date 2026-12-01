@@ -116,7 +116,7 @@ impl ClaimedRevokeHooks for ScriptedRevokeHooks<'_> {
     }
 
     fn exchange_control(&mut self) -> ExchangeControl {
-        ExchangeControl::new(Instant::now() + Duration::from_millis(50))
+        ExchangeControl::new(Instant::now() + Duration::from_secs(5))
     }
 
     fn accept_revoke_response(

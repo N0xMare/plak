@@ -93,12 +93,13 @@ impl ProductSessions {
             crate::store::tree::open_tree_store(services.paths()?).map_err(CliFailure::new)?,
         );
         Ok(Self {
-            console: super::console::Console::new(
+            console: super::console::Console::with_clock(
                 services.paths()?.clone(),
                 services.home().state()?.to_path_buf(),
                 services.custody()?,
                 runtime.clone(),
                 switches,
+                services.clock(),
             ),
             runtime: runtime.clone(),
             placement: Box::new(placement::RegistryPlacement {

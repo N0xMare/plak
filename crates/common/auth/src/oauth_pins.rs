@@ -9,8 +9,7 @@
 /// Seconds in one UTC day.
 pub const DAY_SECONDS: u64 = 86_400;
 
-/// Hard window of every subscription compatibility profile: a profile
-/// is due for re-review this long after its review.
+/// Advisory re-review interval for subscription compatibility profiles.
 pub const SUBSCRIPTION_REVIEW_WINDOW_SECONDS: u64 = 90 * DAY_SECONDS;
 
 /// Pure OAuth client, endpoint, and loopback pins for a subscription dialect.

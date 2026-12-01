@@ -28,6 +28,53 @@ fn home() -> (tempfile::TempDir, PlakPaths) {
     (dir, paths)
 }
 
+#[test]
+fn overdue_status_advisory_waits_for_a_gateway_reply() -> Result<(), Box<dyn std::error::Error>> {
+    let (root, paths) = home();
+    let state = root.path().join("state");
+    let after = plakous::model::Timestamp::new(1_802_563_200, 0)?;
+    let services =
+        crate::shell::services::Services::for_home_with_state(paths.clone(), state.clone())
+            .with_test_clock(Arc::new(plakous::model::FixedClock::new(after)));
+    for available in [false, true] {
+        let gateway = available.then(|| super::test_service::GatewayFixture::start(&paths, &state));
+        if let Some(gateway) = &gateway {
+            std::fs::write(
+                paths.config_file(),
+                format!("[gateway]\naddress = {:?}\n", gateway.address().label()),
+            )?;
+        }
+        for args in [&["status"][..], &["status", "codex"][..]] {
+            let command = crate::cli::parse(args.iter().map(std::ffi::OsString::from))?;
+            let mut stdout = Vec::new();
+            let outcome = super::try_remote_account(
+                &services,
+                &command,
+                &mut std::io::empty(),
+                &mut stdout,
+                &mut Vec::new(),
+            );
+            if available {
+                assert!(outcome?.is_some());
+                let stdout = String::from_utf8(stdout)?;
+                assert!(stdout.starts_with("via gateway "), "{stdout}");
+                assert!(
+                    stdout.contains("Codex OAuth compatibility review was due"),
+                    "{stdout}"
+                );
+                assert!(
+                    stdout.contains("this date does not disable the route"),
+                    "{stdout}"
+                );
+            } else {
+                assert!(outcome.is_err());
+                assert!(stdout.is_empty(), "{args:?} must refuse without stdout");
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn state_for(paths: &PlakPaths) -> Arc<GatewayState> {
     let socket = paths.home().join("gateway.sock");
     let state_root = paths.home().join("state");

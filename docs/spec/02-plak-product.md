@@ -8900,9 +8900,12 @@ implying the grant is gone.
 Human-readable status and doctor warn when a compiled provider review is near
 or past its due date, naming the route and the UTC date. Doctor counts them
 as warnings, not failures, and its JSON report returns typed provider review
-notices. A warning does not require an account, credential or provider request.
-Neither API nor OAuth routes refuse on the calendar review date; credentials
-and authenticated runtime evidence retain their independent validity checks.
+notices. Status prints review advisories after a successful gateway read. No
+configured account, credential or provider request is needed for the advisory.
+Console account status reports advisories as diagnostics and leaves the legacy
+profile expiry field null. Neither API nor OAuth routes refuse on the review
+date; credentials and authenticated runtime evidence retain their independent
+validity checks.
 
 `plakd status` first prints any sessions needing
 operator attention for durably visible pending mail or wakes, by id, with the

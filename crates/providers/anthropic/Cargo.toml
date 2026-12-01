@@ -18,8 +18,7 @@ class = "published-internal"
 
 [features]
 default = []
-# Repository-only: anchors the subscription clock at the compiled review for
-# offline tests (spec 05 sec. 2). Never enabled by a supported build.
+# Repository-only: exposes a clock seam for binding fixtures.
 test-clock = []
 native-auth = [
     "dep:thiserror",

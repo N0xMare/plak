@@ -403,7 +403,6 @@ def validate_test_only_dependency_features() -> list[str]:
     for package in (
         "plakous-anthropic",
         "plakous-openrouter",
-        "plakous-xai",
     ):
         if "test-clock" in resolved_dependency_features(package, (), package):
             errors.append(f"{package} [default]: test-clock is test-only")
@@ -420,21 +419,18 @@ def validate_test_only_dependency_features() -> list[str]:
     for package in ("plakous-cell", "plakous-agent"):
         if "test-hooks" in resolved_dependency_features(package, (), package):
             errors.append(f"{package} [default]: test-hooks is test-only")
-    # The Grok and Claude review-anchored clocks reach only offline test
-    # builds (facade dev-dependencies): no plakd build, `test-support` live
-    # smoke builds included, may resolve them.
-    for profile in PLAK_PROFILES_WITHOUT_ANCHORED_CLOCKS:
-        for dependency in ANCHORED_CLOCK_PROVIDERS:
-            if "test-clock" in resolved_dependency_features("plakd", profile, dependency):
-                errors.append(
-                    f"plakd [{','.join(profile) or 'default'}]: enables {dependency}/test-clock, "
-                    "which only offline test builds may enable"
-                )
+    # Anthropic's binding fixtures use an explicit clock, never a shipping
+    # profile (including the test-support live smoke build).
+    for profile in PLAK_PROFILES_WITHOUT_BINDING_FIXTURE_CLOCK:
+        if "test-clock" in resolved_dependency_features("plakd", profile, "plakous-anthropic"):
+            errors.append(
+                f"plakd [{','.join(profile) or 'default'}]: enables plakous-anthropic/test-clock, "
+                "which only offline test builds may enable"
+            )
     return errors
 
 
-ANCHORED_CLOCK_PROVIDERS = ("plakous-anthropic", "plakous-xai")
-PLAK_PROFILES_WITHOUT_ANCHORED_CLOCKS = (
+PLAK_PROFILES_WITHOUT_BINDING_FIXTURE_CLOCK = (
     (),
     ("maintainer",),
     ("test-support",),

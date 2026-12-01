@@ -322,6 +322,10 @@ impl Services {
             .as_ref()
             .map(|(_, client)| client.clone())
     }
+    pub(crate) fn clock(&self) -> Arc<dyn plakous::model::Clock> {
+        Arc::clone(&self.clock)
+    }
+
     pub(crate) fn now_unix_seconds(&self) -> u64 {
         self.clock.now().seconds()
     }

@@ -56,6 +56,13 @@ pub(crate) fn try_remote_account(
         } => Some(Some(account.vertical().as_str())),
         _ => None,
     };
+    let link = AdminLink::for_cli(services.paths()?).map_err(CliFailure::new)?;
+    let address = &link.address;
+    let key = link.key();
+    client::versions(address, key)?;
+    writeln!(stdout, "via gateway {}", address.label())
+        .map_err(|_| CliFailure::new("stdout failed"))?;
+    let outcome = dispatch(address, key, command, stdin, stdout, stderr)?;
     if let Some(route) = review_scope {
         crate::provider_review::write_warnings(
             stdout,
@@ -63,13 +70,7 @@ pub(crate) fn try_remote_account(
         )
         .map_err(|_| CliFailure::new("stdout failed"))?;
     }
-    let link = AdminLink::for_cli(services.paths()?).map_err(CliFailure::new)?;
-    let address = &link.address;
-    let key = link.key();
-    client::versions(address, key)?;
-    writeln!(stdout, "via gateway {}", address.label())
-        .map_err(|_| CliFailure::new("stdout failed"))?;
-    dispatch(address, key, command, stdin, stdout, stderr).map(Some)
+    Ok(Some(outcome))
 }
 
 pub(crate) fn is_account_command(command: &Command) -> bool {

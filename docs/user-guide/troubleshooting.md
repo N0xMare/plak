@@ -650,7 +650,8 @@ you to accept it again; a changed OAuth contract needs a new login.
 A review-due warning is different: it does not disable any OAuth or documented
 API route. `plakd doctor` and unfiltered `plakd status` report the route and UTC
 date starting 14 days before review is due, including routes without configured
-accounts. The account-specific status reports the selected route.
+accounts. Status prints the warning after the gateway answers; account-specific
+status reports the selected route.
 `plakd doctor --json` reports these as `provider_reviews`, with the route, due
 timestamp in Unix seconds, and state (`due_soon` or `overdue`). Check for a
 newly reviewed build; logging in again does not change the review date.
