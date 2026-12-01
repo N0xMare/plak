@@ -113,7 +113,9 @@ async fn turn_scoped_grok_47_context_status_uses_the_native_compaction_trigger()
     assert_eq!(status.compaction_trigger_tokens(), Some(window * 85 / 100));
     session.release().await?;
     let requests = upstream.take();
-    assert!(!requests.is_empty());
+    if requests.is_empty() {
+        return Err("fixture received no Grok catalog request".into());
+    }
     assert!(
         requests
             .iter()
