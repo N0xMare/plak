@@ -748,7 +748,8 @@ run_group() {
       mv "$group_spool/predecessor.build" "$group_spool/predecessor.path" ;;
     contracts)
       echo "== positive/negative public compile contracts =="
-      nice -n 5 python3 tools/gate/check_public_compile.py ;;
+      nice -n 5 python3 tools/gate/check_public_compile.py
+      nice -n 5 cargo test --locked --offline --doc -p plakd --features test-support ;;
     tooling)
       echo "== structure: checker tests and real-host reference client =="
       PLAK_TOOLING_BINARY="$plak_host" PLAK_PY_HOST="$py_host" PLAK_JS_HOST="$js_host" \

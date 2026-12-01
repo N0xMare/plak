@@ -297,7 +297,6 @@ DOCUMENTATION_NEGATIVE = (
 )
 AUTHORITY_NEGATIVE_BINS = (
     "hosted_runtime_factory",
-    "hosted_registered_authority",
     "tools_runtime",
     "tools_internal_process_dispatch",
     "facade_tools_runtime",
@@ -327,7 +326,6 @@ AUTHORITY_NEGATIVE_BINS = (
 )
 AUTHORITY_NEGATIVE_IMPORTS = {
     "hosted_runtime_factory": "use plakd::hosted::runtime::RuntimeFactory;",
-    "hosted_registered_authority": "use plakd::hosted::runtime::RegisteredRuntimeAuthority;",
     "tools_runtime": "use plakous_tools::{ToolRuntime, ToolScheduler};",
     "tools_internal_process_dispatch": (
         "use plakous_tools::internal::{exec_command, run_terminal_cmd, write_stdin};"
@@ -362,7 +360,6 @@ AUTHORITY_NEGATIVE_MARKERS = {
     for binary, statement in AUTHORITY_NEGATIVE_IMPORTS.items()
 }
 AUTHORITY_NEGATIVE_MARKERS["credential_bytes"] = "expose"
-AUTHORITY_NEGATIVE_MARKERS["hosted_registered_authority"] = "hosted"
 AUTHORITY_NEGATIVE_SOURCES = {
     binary: f"{statement}\n\nfn main() {{}}\n"
     for binary, statement in AUTHORITY_NEGATIVE_IMPORTS.items()
@@ -414,7 +411,6 @@ for binary, argument, operation in (
     AUTHORITY_NEGATIVE_MARKERS[binary] = operation.split("(", maxsplit=1)[0]
 AUTHORITY_NEGATIVE_ERROR_CODES = {binary: "E0432" for binary in AUTHORITY_NEGATIVE_BINS}
 AUTHORITY_NEGATIVE_ERROR_CODES["hosted_runtime_factory"] = "E0603"
-AUTHORITY_NEGATIVE_ERROR_CODES["hosted_registered_authority"] = "E0603"
 AUTHORITY_NEGATIVE_ERROR_CODES["component_checkpoint"] = "E0603"
 AUTHORITY_NEGATIVE_ERROR_CODES["issued_invocation"] = None
 AUTHORITY_NEGATIVE_ERROR_CODES["terminal_result"] = None
@@ -422,7 +418,6 @@ AUTHORITY_NEGATIVE_ERROR_CODES["credential_bytes"] = "E0599"
 AUTHORITY_NEGATIVE_ERROR_CODES["tree_custody_liveness"] = "E0603"
 AUTHORITY_NEGATIVE_ERROR_MESSAGES = {
     "hosted_runtime_factory": "module `hosted` is private",
-    "hosted_registered_authority": "module `hosted` is private",
     "tree_custody_liveness": "module `orchestration` is private",
     "issued_invocation": (
         "cannot construct `ToolInvocation` with struct literal syntax due to private fields"

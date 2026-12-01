@@ -91,6 +91,17 @@
 //! }
 //! ```
 
+//!
+//! A caller cannot supply its own proof that a custody holder is gone.
+//!
+//! ```compile_fail,E0277
+//! use plakd::test_hooks::contracts::hosted_examples::{CustodyHost, CustodyLiveness};
+//! struct FabricatedLiveness;
+//! impl CustodyLiveness for FabricatedLiveness {
+//!     fn holder_gone(&self, _: &CustodyHost) -> bool { true }
+//! }
+//! ```
+
 pub use crate::hosted::agent::{
     AttachedCodingSession, CodingSessionOpenFailure, ProductAgentSpec, SeededHistory,
 };
@@ -102,3 +113,4 @@ pub use crate::hosted::runtime::{
 };
 pub use crate::hosted::sessions::SessionRecord;
 pub use crate::orchestration::hub::TopologyHubAttach;
+pub use crate::orchestration::tree::{CustodyHost, CustodyLiveness};

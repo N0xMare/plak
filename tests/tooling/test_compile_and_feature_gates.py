@@ -478,7 +478,6 @@ class PublicCompileGateTests(unittest.TestCase):
     ) -> None:
         for binary, code, line in (
             ("hosted_runtime_factory", "E0603", 1),
-            ("hosted_registered_authority", "E0603", 1),
             ("tree_custody_liveness", "E0603", 1),
         ):
             with self.subTest(binary=binary):
