@@ -84,6 +84,8 @@ class ResponsibilityReportTests(unittest.TestCase):
                 ("plakd", "src/product_crash_tests/protocol.rs"),
                 ("plakd", "src/test_support.rs"),
                 ("plakous", "src/test_model.rs"),
+                ("plakous-providers", "src/native_auth_fixture.rs"),
+                ("plakous-providers", "src/native_auth_fixture/custody.rs"),
             },
         )
         facade = self.package("plakous")
@@ -93,6 +95,11 @@ class ResponsibilityReportTests(unittest.TestCase):
         plakd = (ROOT / self.package("plakd").relative("src/lib.rs")).read_text(encoding="utf-8")
         self.assertRegex(plakd, r"#\[cfg\(test\)\]\s*mod product_crash_tests;")
         self.assertRegex(plakd, r"#\[cfg\(test\)\]\s*mod test_support;")
+        providers = self.package("plakous-providers")
+        provider_root = (ROOT / providers.relative("src/lib.rs")).read_text(encoding="utf-8")
+        self.assertRegex(
+            provider_root, r"(?s)#\[cfg\(all\(\s*test,.*?\)\)\]\s*mod native_auth_fixture;"
+        )
         for name, relative in LOC.TEST_ONLY_EXTERNAL_SOURCES:
             self.assertTrue((ROOT / self.package(name).relative(relative)).is_file(), relative)
 
