@@ -1002,25 +1002,26 @@ pub(super) fn mutate_workspace_sync(
             .map_err(|error| error.at_workspace_path(item.path()))?;
         let disposition =
             mutation_disposition(item.expected(), item.replacement(), observed.is_some())?;
-        let created_parents = if disposition == WorkspaceMutationDisposition::Created {
-            Some(create_missing_parents(workspace, item.path())?)
-        } else {
-            None
-        };
-        let temporary = match (disposition, item.replacement()) {
-            (
-                WorkspaceMutationDisposition::Created | WorkspaceMutationDisposition::Updated,
-                WorkspaceReplacement::Content(bytes),
-            ) => Some(write_temporary_file(
-                workspace,
-                item.path(),
-                bytes,
-                metadata.as_ref().map(fs::Metadata::permissions).as_ref(),
-            )?),
+        let (temporary, created_parents) = match (disposition, item.replacement()) {
+            (WorkspaceMutationDisposition::Created, WorkspaceReplacement::Content(bytes)) => {
+                let (temporary, parents) = stage_created_file(workspace, item.path(), || {
+                    write_temporary_file(workspace, item.path(), bytes, None)
+                })?;
+                (Some(temporary), Some(parents))
+            }
+            (WorkspaceMutationDisposition::Updated, WorkspaceReplacement::Content(bytes)) => (
+                Some(write_temporary_file(
+                    workspace,
+                    item.path(),
+                    bytes,
+                    metadata.as_ref().map(fs::Metadata::permissions).as_ref(),
+                )?),
+                None,
+            ),
             (WorkspaceMutationDisposition::Created | WorkspaceMutationDisposition::Updated, _) => {
                 return Err(io_error("workspace mutation preparation was inconsistent"));
             }
-            _ => None,
+            _ => (None, None),
         };
         preflight.push(PreflightMutation {
             relative: item.path.clone(),
@@ -1339,6 +1340,23 @@ fn create_missing_parents(
     Ok(created)
 }
 
+fn stage_created_file(
+    workspace: &ExecutionWorkspace,
+    target: &Path,
+    mut write: impl FnMut() -> Result<MutationTemporaryFile, ExecutionBackendError>,
+) -> Result<(MutationTemporaryFile, CreatedParents), ExecutionBackendError> {
+    let mut stage = || {
+        let parents = create_missing_parents(workspace, target)?;
+        Ok::<_, ExecutionBackendError>((write()?, parents))
+    };
+    // Another create can roll back its empty directory before we have placed
+    // a temporary file there. Re-resolve once, before any publication.
+    match stage() {
+        Err(error) if error.kind() == ExecutionBackendErrorKind::NotFound => stage(),
+        result => result,
+    }
+}
+
 static NEXT_MUTATION_TEMP: AtomicU64 = AtomicU64::new(1);
 
 struct MutationTemporaryFile {
@@ -1354,6 +1372,14 @@ impl MutationTemporaryFile {
         target: &Path,
     ) -> Result<(Self, fs::File), ExecutionBackendError> {
         let (parent, target_name) = open_workspace_parent(workspace, target)?;
+        Self::create_in(parent, target_name, target)
+    }
+
+    fn create_in(
+        parent: fs::File,
+        target_name: PathBuf,
+        target: &Path,
+    ) -> Result<(Self, fs::File), ExecutionBackendError> {
         for _ in 0..32 {
             let sequence = NEXT_MUTATION_TEMP.fetch_add(1, Ordering::Relaxed);
             let name = PathBuf::from(format!(".plak-mutation-{}-{sequence}", std::process::id()));
@@ -1375,6 +1401,7 @@ impl MutationTemporaryFile {
                     ));
                 }
                 Err(Errno::EXIST) => {}
+                Err(Errno::NOENT) => return Err(workspace_path_not_found(target)),
                 Err(_) => return Err(io_error("workspace mutation temporary file create failed")),
             }
         }

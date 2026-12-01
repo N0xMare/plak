@@ -35,6 +35,39 @@ fn parent_creation_rollback_leaves_the_directory_won_by_another_writer() -> Test
     Ok(())
 }
 
+#[test]
+fn create_recovers_when_a_sibling_rolls_back_the_shared_parent() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let environment = ExecutionEnvironment::host(
+        ExecutionEnvironmentScope::Run("00000000-0000-0000-0000-000000000999".parse()?),
+        root.path(),
+        ".",
+        ExecutionEnvironmentConfig::default(),
+    )?;
+    let workspace = ExecutionWorkspace::from_environment(&environment);
+    let mut winner = Some(create_missing_parents(
+        &workspace,
+        Path::new("shared/winner"),
+    )?);
+    let target = Path::new("shared/sibling");
+    let (temporary, mut parents) = super::stage_created_file(&workspace, target, || {
+        if winner.is_some() {
+            let (parent, name) = super::open_workspace_parent(&workspace, target)?;
+            drop(winner.take());
+            let result = super::MutationTemporaryFile::create_in(parent, name, target);
+            assert!(
+                matches!(&result, Err(error) if error.kind() == ExecutionBackendErrorKind::NotFound)
+            );
+            return result.map(|(temporary, _)| temporary);
+        }
+        super::write_temporary_file(&workspace, target, b"sibling", None)
+    })?;
+    super::publish_created_file(temporary)?;
+    parents.keep();
+    assert_eq!(fs::read(root.path().join(target))?, b"sibling");
+    Ok(())
+}
+
 /// Both kernels answer a no-follow directory open of any link with ENOTDIR;
 /// the component open reports every link as a loop and leaves the rest alone.
 #[test]

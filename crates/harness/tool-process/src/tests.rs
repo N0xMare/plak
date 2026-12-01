@@ -2077,25 +2077,51 @@ fn prepare_process_session_tool(
     ))?)
 }
 
-#[test]
-fn process_poll_permits_share_explicit_sessions_but_exclude_wake() -> Result<(), Box<dyn Error>> {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn process_poll_permits_share_explicit_sessions_but_exclude_wake()
+-> Result<(), Box<dyn Error>> {
+    use plakous_tools::internal::runner::{
+        RunnerBackend, RunnerCall, RunnerCallFuture, RunnerFailure, RunnerLink, RunnerVerb,
+        ServeFailure, runner_descriptor, runner_environment, serve_probe,
+    };
+
+    struct ProbeLink;
+    impl RunnerLink for ProbeLink {
+        fn call(&self, call: RunnerCall) -> RunnerCallFuture {
+            let served = (call.verb() == RunnerVerb::ProbeWorkspace)
+                .then(|| serve_probe(call.payload().clone(), &|_| true));
+            Box::pin(async move {
+                served
+                    .ok_or(RunnerFailure::Unsupported)?
+                    .await
+                    .map_err(|failure| match failure {
+                        ServeFailure::Unsupported => RunnerFailure::Unsupported,
+                        ServeFailure::Backend { error, .. } => RunnerFailure::Backend(error),
+                    })
+            })
+        }
+    }
+
     let directory = tempfile::tempdir()?;
     let run = "00000000-0000-0000-0000-000000000580".parse::<RunId>()?;
-    let environment = ExecutionEnvironment::host(
-        plakous_tools::ExecutionEnvironmentScope::Run(run),
-        directory.path(),
-        ".",
-        plakous_tools::ExecutionEnvironmentConfig::default(),
-    )?;
+    let scope = plakous_tools::ExecutionEnvironmentScope::Run(run);
+    let config = plakous_tools::ExecutionEnvironmentConfig::default();
+    let environment = ExecutionEnvironment::host(scope, directory.path(), ".", config.clone())?;
+    let descriptor = runner_descriptor(&environment, plakous_tools::RunnerId::new("paired")?)?;
+    let backend = Arc::new(RunnerBackend::new(descriptor, Arc::new(ProbeLink))?);
+    let remote = runner_environment(scope, directory.path(), ".", config, backend)?;
     let registry = process_session_registry()?;
-    let poll = |mut args: Value| -> Result<_, Box<dyn Error>> {
+    let poll_at = |environment: &ExecutionEnvironment,
+                   mut args: Value|
+     -> Result<_, Box<dyn Error>> {
         args["yield_time_ms"] = 100.into();
         args["max_output_bytes"] = 100.into();
         args["max_output_records"] = 4.into();
         let invocation =
             prepare_process_session_tool(&registry, PROCESS_SESSION_POLL_NAME, &args.to_string())?;
-        Ok(executor(&registry, &invocation)?.dispatch_concurrency(&invocation, &environment))
+        Ok(executor(&registry, &invocation)?.dispatch_concurrency(&invocation, environment))
     };
+    let poll = |args| poll_at(&environment, args);
     let single = poll(json!({"session_id": 3}))?;
     let second = poll(json!({"session_id": 4}))?;
     assert_ne!(single, second);
@@ -2112,6 +2138,7 @@ fn process_poll_permits_share_explicit_sessions_but_exclude_wake() -> Result<(),
         Some(ToolConcurrency::ResourceExclusive(vec![keys[1].clone()]))
     );
     assert_eq!(poll(json!({"session_ids":[3,4], "wake":"any"}))?, None);
+    assert_eq!(poll_at(&remote, json!({"session_ids":[3,4]}))?, None);
     Ok(())
 }
 
