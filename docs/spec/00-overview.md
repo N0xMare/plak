@@ -40,7 +40,7 @@ no product handlers, configuration, persistence or runtime authority.
 The `plakd` binary package owns product policy and composition. Its
 published-internal `plakd-core` dependency owns hosted execution, workspaces,
 the agent tree and its store. The core consumes the facade and host protocol,
-with the image normalization exception (chapter 06 §3), and never depends on
+selects image normalization directly (chapter 06 §3), and never depends on
 the binary package. Neither product library supplies a supported Rust API.
 
 Product catalog construction and attachment eligibility are host services,

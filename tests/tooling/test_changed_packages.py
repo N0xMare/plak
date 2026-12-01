@@ -219,7 +219,7 @@ class TouchedPackagesTests(unittest.TestCase):
             ("plakd", crash_harness),
             (
                 "plakous-mcp-fake-server",
-                f"package(=plakd) | package(=plakous-mcp) | {crash_harness}",
+                f"package(=plakd) | package(=plakd-core) | package(=plakous-mcp) | {crash_harness}",
             ),
         ):
             with self.subTest(producer=producer):

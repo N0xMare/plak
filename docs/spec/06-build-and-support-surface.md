@@ -49,8 +49,9 @@ Cargo metadata owns layout, layers, classes and edges; directory placement
 grants no dependency permission. The checker refuses unreviewed changes and
 nested exclusions; `.plak` is excluded. The vendor crate keeps upstream
 metadata/lints and depends on no workspace crate. Composition may use packs;
-prompts depend on neither packs nor composition. The facade re-exports no host authority. The host layer includes protocol
-contracts and the published-internal `plakd-core`, which owns hosted
+prompts depend on neither packs nor composition. The facade re-exports no host
+authority. The host layer includes protocol contracts and the published-internal
+`plakd-core`, which owns hosted
 execution, workspaces, orchestration and the tree store. The tree store
 keeps its own file and schema. The cohort publishes the core before `plakd`;
 the core has no supported Rust API or dependency on the binary package.
@@ -66,8 +67,8 @@ Tools' wire fixtures may use the runner protocol through a dev-only edge
 without defaults or features. The native engine consumes Tools, not the reverse.
 
 The image leaf owns inspection and limits; only normalization links a
-decoder. plakd selects normalization directly; L0's edge remains featureless.
-Hosted bounds match L0. Provider
+decoder. `plakd-core` selects normalization directly; L0's edge remains
+featureless. Hosted bounds match L0. Provider
 catalogs, protocols, shared exchange, transport and auth stay below the facade
 in `plakous-providers`, which depends only on the model among workspace
 libraries. Network packs share transport and auth; transport and gateway
