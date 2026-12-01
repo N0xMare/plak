@@ -466,6 +466,276 @@ mod tests {
     use super::*;
 
     #[test]
+    fn jj_probe_rejects_a_different_tree_at_the_current_operation() {
+        let root = super::super::tests::native_repo();
+        let base = super::super::snapshot(root.path()).unwrap();
+        let workspace = JjWorkspaceHandle::admit(root.path()).unwrap();
+        let handle = workspace.open(true).unwrap();
+        super::super::drive(async {
+            let wc = handle.workspace().unwrap();
+            assert_eq!(
+                wc.working_copy().operation_id(),
+                &handle.sole_head(false).await.unwrap()
+            );
+        });
+        let dir = root.path().join(".jj/working_copy");
+        let checkout = fs::read(dir.join("checkout")).unwrap();
+        let path = dir.join("tree_state");
+        let mut state = TreeState::decode(fs::read(&path).unwrap().as_slice()).unwrap();
+        let wrong = handle.loader().store().empty_tree_id().as_bytes();
+        assert_ne!(state.tree_ids, [wrong]);
+        assert_eq!(wrong.len(), 20);
+        state.tree_ids = vec![wrong.to_vec()];
+        let bytes = state.encode_to_vec();
+        fs::write(&path, &bytes).unwrap();
+
+        assert!(super::super::diverged(root.path(), &base.commit).is_err());
+        assert_eq!(fs::read(dir.join("checkout")).unwrap(), checkout);
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn jj_probe_rejects_ambiguous_tree_state_records() {
+        let root = super::super::tests::native_repo();
+        let base = super::super::snapshot(root.path()).unwrap();
+        let path = root.path().join(".jj/working_copy/tree_state");
+        let mut valid = TreeState::decode(fs::read(&path).unwrap().as_slice()).unwrap();
+        // The older resolved encoding and absent sparse setting still mean
+        // the same single tree and full checkout.
+        #[expect(deprecated, reason = "exercise the legacy resolved representation")]
+        {
+            valid.legacy_tree_id = valid.tree_ids.pop().unwrap();
+        }
+        valid.sparse_patterns = None;
+        fs::write(&path, valid.encode_to_vec()).unwrap();
+        assert!(!super::super::diverged(root.path(), &base.commit).unwrap());
+
+        for corrupt in [
+            |state: &mut TreeState| state.conflict_labels.push("unexpected label".to_owned()),
+            |state: &mut TreeState| {
+                #[expect(deprecated, reason = "reuse a valid ID in an ambiguous tree")]
+                {
+                    state.tree_ids = vec![state.legacy_tree_id.clone(); 3];
+                }
+            },
+            |state: &mut TreeState| state.file_states.push(state.file_states[0].clone()),
+            |state: &mut TreeState| state.file_states[0].state = None,
+        ] {
+            let mut state = valid.clone();
+            corrupt(&mut state);
+            let bytes = state.encode_to_vec();
+            fs::write(&path, &bytes).unwrap();
+            assert!(super::super::diverged(root.path(), &base.commit).is_err());
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn jj_stat_shortcut_requires_a_matching_plain_file_state() {
+        use jj_lib::protos::local_working_copy::MaterializedConflictData;
+
+        use std::io::Write as _;
+
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(b"seed").unwrap();
+        file.set_modified(SystemTime::now() + std::time::Duration::from_secs(30))
+            .unwrap();
+        let disk = file.metadata().unwrap();
+        let modified = mtime(&disk).unwrap();
+        let recorded = Some(modified + 1);
+        let state = FileState {
+            size: disk.len(),
+            mtime_millis_since_epoch: modified,
+            file_type: i32::from(FileType::Normal),
+            materialized_conflict_data: None,
+        };
+        assert!(unchanged(&state, &disk, recorded, false));
+        assert!(!unchanged(&state, &disk, recorded, true));
+        for invalid in [
+            FileState {
+                size: state.size + 1,
+                ..state
+            },
+            FileState {
+                mtime_millis_since_epoch: modified - 1,
+                ..state
+            },
+            FileState {
+                file_type: i32::from(FileType::Symlink),
+                ..state
+            },
+            FileState {
+                materialized_conflict_data: Some(MaterializedConflictData {
+                    conflict_marker_len: 7,
+                }),
+                ..state
+            },
+        ] {
+            assert!(!unchanged(&invalid, &disk, recorded, false), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn jj_cli_tree_state_decodes_like_the_library() {
+        use std::collections::BTreeMap;
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::process::Command;
+
+        use jj_lib::local_working_copy::{FileType as LoadedFileType, LocalWorkingCopy};
+
+        for writer in ["PLAK_TEST_JJ", "PLAK_TEST_JJ_WRITER"]
+            .into_iter()
+            .filter_map(std::env::var_os)
+        {
+            let root = tempfile::tempdir().unwrap();
+            let jj = |args: &[&str]| {
+                let output = Command::new(&writer)
+                    .args([
+                        "--no-pager",
+                        "--config",
+                        "user.name=plak",
+                        "--config",
+                        "user.email=plak@local",
+                    ])
+                    .args(args)
+                    .env("JJ_CONFIG", "/dev/null")
+                    .current_dir(root.path())
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "{writer:?} {args:?}: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            };
+            let compare = || {
+                let path = root.path().join(".jj/working_copy/tree_state");
+                let raw = TreeState::decode(fs::read(path).unwrap().as_slice()).unwrap();
+                let workspace = JjWorkspaceHandle::admit(root.path()).unwrap();
+                // A CLI writer may use the previous format. Use the ordinary
+                // loader only as an oracle on this disposable checkout.
+                let handle = workspace.open(false).unwrap();
+                let ws = handle.workspace().unwrap();
+                let wc = ws
+                    .working_copy()
+                    .downcast_ref::<LocalWorkingCopy>()
+                    .unwrap();
+                let loaded = wc.file_states().unwrap();
+                let tree = ws.working_copy().tree().unwrap();
+                #[expect(deprecated, reason = "compare the legacy resolved ID too")]
+                let raw_trees = if raw.tree_ids.is_empty() {
+                    vec![raw.legacy_tree_id.as_slice()]
+                } else {
+                    raw.tree_ids.iter().map(Vec::as_slice).collect()
+                };
+                assert_eq!(
+                    raw_trees,
+                    tree.tree_ids()
+                        .iter()
+                        .map(jj_lib::object_id::ObjectId::as_bytes)
+                        .collect::<Vec<_>>()
+                );
+                assert_eq!(raw.conflict_labels, tree.labels().as_slice());
+                let prefixes = raw.sparse_patterns.as_ref().map_or_else(
+                    || vec![""],
+                    |patterns| patterns.prefixes.iter().map(String::as_str).collect(),
+                );
+                assert_eq!(
+                    prefixes,
+                    ws.working_copy()
+                        .sparse_patterns()
+                        .unwrap()
+                        .iter()
+                        .map(|path| path.as_internal_file_string())
+                        .collect::<Vec<_>>()
+                );
+                let native: BTreeMap<_, _> = loaded.iter().collect();
+                assert_eq!(raw.file_states.len(), native.len());
+                let seed = RepoPath::from_internal_string("SEED.txt").unwrap();
+                let normal = loaded.get_exec_bit(seed).unwrap();
+                for entry in &raw.file_states {
+                    let path = RepoPath::from_internal_string(&entry.path).unwrap();
+                    let actual = &native[path];
+                    let expected = entry.state.as_ref().unwrap();
+                    let actual_type = match actual.file_type {
+                        LoadedFileType::Normal { exec_bit } if exec_bit == normal => {
+                            FileType::Normal
+                        }
+                        LoadedFileType::Normal { .. } => FileType::Executable,
+                        LoadedFileType::Symlink => FileType::Symlink,
+                        LoadedFileType::GitSubmodule => FileType::GitSubmodule,
+                    };
+                    assert_eq!(expected.file_type, i32::from(actual_type), "{path:?}");
+                    assert_eq!(expected.size, actual.size, "{path:?}");
+                    assert_eq!(
+                        expected.mtime_millis_since_epoch, actual.mtime.0,
+                        "{path:?}"
+                    );
+                    assert_eq!(
+                        expected
+                            .materialized_conflict_data
+                            .as_ref()
+                            .map(|data| data.conflict_marker_len),
+                        actual
+                            .materialized_conflict_data
+                            .map(|data| data.conflict_marker_len),
+                        "{path:?}"
+                    );
+                }
+                raw
+            };
+
+            jj(&["git", "init"]);
+            fs::write(root.path().join("SEED.txt"), "seed\n").unwrap();
+            let script = root.path().join("script");
+            fs::write(&script, "#!/bin/sh\n").unwrap();
+            fs::set_permissions(script, fs::Permissions::from_mode(0o755)).unwrap();
+            std::os::unix::fs::symlink("SEED.txt", root.path().join("link")).unwrap();
+            jj(&["commit", "-m", "base"]);
+            let plain = compare();
+            assert_eq!(plain.file_states.len(), 3);
+            for (path, kind) in [
+                ("SEED.txt", FileType::Normal),
+                ("script", FileType::Executable),
+                ("link", FileType::Symlink),
+            ] {
+                let entry = plain
+                    .file_states
+                    .iter()
+                    .find(|entry| entry.path == path)
+                    .unwrap();
+                assert_eq!(entry.state.as_ref().unwrap().file_type, i32::from(kind));
+            }
+
+            jj(&["sparse", "set", "--clear", "--add", "SEED.txt"]);
+            let sparse = compare();
+            assert_eq!(sparse.sparse_patterns.unwrap().prefixes, ["SEED.txt"]);
+            assert_eq!(sparse.file_states.len(), 1);
+            jj(&["sparse", "reset"]);
+
+            jj(&["bookmark", "create", "base", "-r", "@-"]);
+            fs::write(root.path().join("SEED.txt"), "left\n").unwrap();
+            jj(&["commit", "-m", "left"]);
+            jj(&["bookmark", "create", "left", "-r", "@-"]);
+            jj(&["new", "base"]);
+            fs::write(root.path().join("SEED.txt"), "right\n").unwrap();
+            jj(&["commit", "-m", "right"]);
+            jj(&["new", "left", "@-"]);
+            let conflicted = compare();
+            assert!(conflicted.tree_ids.len() > 1);
+            assert!(conflicted.file_states.iter().any(|entry| {
+                entry.path == "SEED.txt"
+                    && entry
+                        .state
+                        .as_ref()
+                        .unwrap()
+                        .materialized_conflict_data
+                        .is_some()
+            }));
+        }
+    }
+
+    #[test]
     fn jj_stat_shortcut_excludes_the_tree_state_timestamp_tick() {
         assert!(snapshot_covers_mtime(10, Some(11)));
         assert!(!snapshot_covers_mtime(10, Some(10)));
