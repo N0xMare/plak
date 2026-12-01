@@ -2,8 +2,8 @@ use std::net::TcpListener;
 use std::time::{Duration, Instant};
 
 use plakd_wire_types::console::{
-    AccountStatus, Credential, HostRequest, HostResponse, KeySource, LoginPhase, OperatorAction,
-    SecretInput, UsageWindow,
+    AccountStatus, Credential, HostRequest, HostResponse, KeySource, LoginMethod, LoginPhase,
+    OperatorAction, ReadRefusal, SecretInput, UsageWindow, ValidationCode,
 };
 use plakous::subscriptions::{NativeProvider, NativeSubscriptions};
 
@@ -11,6 +11,7 @@ use super::*;
 use crate::gateway_admin::{loopback_listener, oauth_reply, oauth_request};
 
 const CLAUDE: &str = "claude/second";
+const CLAUDE_OTHER: &str = "claude/third";
 const ROUTER: &str = "openrouter/second";
 
 struct ConsoleWire {
@@ -20,6 +21,12 @@ struct ConsoleWire {
 
 impl ConsoleWire {
     fn request(&mut self, request: HostRequest) -> HostResponse {
+        let outcome = self.outcome(request);
+        serde_json::from_value(outcome["ok"]["response"].clone())
+            .unwrap_or_else(|_| panic!("console refused the request: {outcome}"))
+    }
+
+    fn outcome(&mut self, request: HostRequest) -> Value {
         self.id += 1;
         let frame = ClientFrame::<plakd_wire_types::PlakExtension>::Request {
             id: self.id,
@@ -28,9 +35,7 @@ impl ConsoleWire {
         self.socket
             .send(Message::text(encode_line(&frame).unwrap()))
             .unwrap();
-        let outcome = response(&mut self.socket, self.id);
-        serde_json::from_value(outcome["ok"]["response"].clone())
-            .unwrap_or_else(|_| panic!("console refused the request: {outcome}"))
+        response(&mut self.socket, self.id)
     }
 
     fn confirmation(&mut self, action: OperatorAction) -> String {
@@ -87,24 +92,40 @@ fn input(value: String) -> SecretInput {
     SecretInput::new(zeroize::Zeroizing::new(value)).unwrap()
 }
 
-fn complete_claude_login(console: &mut ConsoleWire, oauth: &TcpListener) {
-    let notice = NativeSubscriptions::notice(NativeProvider::Claude).unwrap();
-    let notice_revision = notice.notice_revision().to_owned();
-    let confirmation = console.confirmation(OperatorAction::AccountLoginStart {
-        account_id: CLAUDE.to_owned(),
-        notice_revision: notice_revision.clone(),
+fn claude_login_action(account: &str, notice_revision: &str) -> OperatorAction {
+    OperatorAction::AccountLoginStart {
+        account_id: account.to_owned(),
+        notice_revision: notice_revision.to_owned(),
         replace_newer: false,
-    });
+    }
+}
+
+fn claude_login_request(
+    console: &mut ConsoleWire,
+    account: &str,
+    notice_revision: &str,
+) -> HostRequest {
+    let confirmation = console.confirmation(claude_login_action(account, notice_revision));
+    HostRequest::AccountLoginStart {
+        account_id: account.to_owned(),
+        notice_revision: notice_revision.to_owned(),
+        replace_newer: false,
+        confirmation,
+    }
+}
+
+fn complete_claude_login(
+    console: &mut ConsoleWire,
+    oauth: &TcpListener,
+    challenge: HostResponse,
+    upstream: &str,
+) {
     let HostResponse::LoginChallenge {
         attempt,
         authorize_url,
+        method: LoginMethod::Paste,
         ..
-    } = console.request(HostRequest::AccountLoginStart {
-        account_id: CLAUDE.to_owned(),
-        notice_revision,
-        replace_newer: false,
-        confirmation,
-    })
+    } = challenge
     else {
         panic!("expected a named Claude paste challenge");
     };
@@ -126,7 +147,14 @@ fn complete_claude_login(console: &mut ConsoleWire, oauth: &TcpListener) {
     oauth_reply(
         oauth_request(oauth, "/v1/oauth/token"),
         "200 OK",
-        r#"{"access_token":"fixture-access","refresh_token":"fixture-refresh","expires_in":3600,"scope":"user:inference","account":{"uuid":"22345678-1234-4234-8234-123456789abc"}}"#,
+        &json!({
+            "access_token": "fixture-access",
+            "refresh_token": "fixture-refresh",
+            "expires_in": 3600,
+            "scope": "user:inference",
+            "account": {"uuid": upstream}
+        })
+        .to_string(),
     );
     console.wait_for_login(&attempt);
 }
@@ -165,9 +193,34 @@ fn confirmed_named_account_writes_appear_in_both_web_console_rosters() {
         console
             .status()
             .iter()
-            .all(|row| !matches!(row.account_id.as_str(), CLAUDE | ROUTER))
+            .all(|row| !matches!(row.account_id.as_str(), CLAUDE | CLAUDE_OTHER | ROUTER))
     );
-    complete_claude_login(&mut console, &oauth);
+    let notice = NativeSubscriptions::notice(NativeProvider::Claude).unwrap();
+    let revision = notice.notice_revision();
+    assert!(matches!(
+        console.request(HostRequest::OperatorPrepare {
+            action: claude_login_action("claude/default", revision),
+        }),
+        HostResponse::Refused { reason: ReadRefusal::ValidationFailed { issues } }
+            if issues.len() == 1
+                && issues[0].field == "account_id"
+                && issues[0].code == ValidationCode::InvalidAccount
+    ));
+    let first = claude_login_request(&mut console, CLAUDE, revision);
+    let first = console.request(first);
+    let duplicate = claude_login_request(&mut console, CLAUDE, revision);
+    assert_eq!(
+        console.outcome(duplicate)["refused"]["refusal"],
+        "rate_limited"
+    );
+    let second = claude_login_request(&mut console, CLAUDE_OTHER, revision);
+    let second = console.request(second);
+    for (challenge, upstream) in [
+        (first, "22345678-1234-4234-8234-123456789abc"),
+        (second, "32345678-1234-4234-8234-123456789abc"),
+    ] {
+        complete_claude_login(&mut console, &oauth, challenge, upstream);
+    }
     let confirmation = console.confirmation(OperatorAction::AccountKeySet {
         account_id: ROUTER.to_owned(),
     });
@@ -180,11 +233,19 @@ fn confirmed_named_account_writes_appear_in_both_web_console_rosters() {
         HostResponse::AccountChanged { account_id, .. } if account_id == ROUTER
     ));
     let rows = console.status();
-    let claude = rows.iter().find(|row| row.account_id == CLAUDE).unwrap();
-    assert_eq!(
-        claude.native.as_ref().unwrap().credential,
-        Credential::Ready
-    );
+    for (account, credential) in [
+        (CLAUDE, Credential::Ready),
+        (CLAUDE_OTHER, Credential::Ready),
+        ("claude", Credential::SignedOut),
+    ] {
+        let row = rows.iter().find(|row| row.account_id == account).unwrap();
+        assert_eq!(
+            row.native.as_ref().unwrap().credential,
+            credential,
+            "{account}"
+        );
+        assert!(row.same_upstream_as.is_none());
+    }
     let router = rows.iter().find(|row| row.account_id == ROUTER).unwrap();
     assert_eq!(router.key.as_ref().unwrap().source, KeySource::File);
     let HostResponse::AccountsUsage { rows, .. } = console.request(HostRequest::AccountsUsage {
@@ -195,7 +256,7 @@ fn confirmed_named_account_writes_appear_in_both_web_console_rosters() {
     }) else {
         panic!("expected accounts usage");
     };
-    for account in [CLAUDE, ROUTER] {
+    for account in [CLAUDE, CLAUDE_OTHER, ROUTER] {
         assert!(
             rows.iter().any(|row| row.account_id == account),
             "{account}"
