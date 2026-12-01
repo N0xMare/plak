@@ -16,7 +16,7 @@ use jj_lib::ref_name::{WorkspaceName, WorkspaceNameBuf};
 use jj_lib::repo::{ReadonlyRepo, RepoLoader};
 use jj_lib::workspace::Workspace;
 
-use super::status::{TreeListing, VerifiedFiles};
+use super::status::{DiskProof, TreeListing};
 use super::{Result, phase, recovery, settings};
 
 const WARM_REPOSITORIES: usize = 32;
@@ -42,6 +42,10 @@ impl Identity {
 pub(super) struct Stamp(Identity, u64, i64, i64, i64, i64, u32);
 
 impl Stamp {
+    pub(super) fn ctime_millis(&self) -> i128 {
+        i128::from(self.4) * 1000 + i128::from(self.5) / 1_000_000
+    }
+
     pub(super) fn of(metadata: &Metadata) -> Self {
         Self(
             Identity::of(metadata),
@@ -335,7 +339,7 @@ struct Cached {
     view: Mutex<Option<Arc<ReadonlyRepo>>>,
     safe_tree: Mutex<Option<MergedTree>>,
     safe_tree_state: Mutex<Option<CheckedTreeState>>,
-    verified_files: Mutex<Option<Arc<VerifiedFiles>>>,
+    disk_proof: Mutex<Option<Arc<DiskProof>>>,
     tree_listing: Mutex<Option<Arc<TreeListing>>>,
 }
 
@@ -489,7 +493,7 @@ impl JjWorkspaceHandle {
                 view: Mutex::default(),
                 safe_tree: Mutex::default(),
                 safe_tree_state: Mutex::default(),
-                verified_files: Mutex::default(),
+                disk_proof: Mutex::default(),
                 tree_listing: Mutex::default(),
             }))
         })();
@@ -625,15 +629,15 @@ impl JjRepoHandle<'_> {
         *lock(&self.cached.tree_listing) = Some(listing);
     }
 
-    pub(super) fn verified_files(&self, tree: &TreeId) -> Option<Arc<VerifiedFiles>> {
-        lock(&self.cached.verified_files)
+    pub(super) fn disk_proof(&self, tree: &TreeId) -> Option<Arc<DiskProof>> {
+        lock(&self.cached.disk_proof)
             .as_ref()
             .filter(|prior| prior.matches(self.root(), tree))
             .cloned()
     }
 
-    pub(super) fn remember_files(&self, files: Arc<VerifiedFiles>) {
-        *lock(&self.cached.verified_files) = Some(files);
+    pub(super) fn remember_disk(&self, files: Arc<DiskProof>) {
+        *lock(&self.cached.disk_proof) = Some(files);
     }
 
     pub(super) fn backend(&self) -> Result<&GitBackend> {

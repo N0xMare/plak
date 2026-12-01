@@ -365,7 +365,10 @@ not signing. An alternate provider must be installed before first use;
 AWS-LC and RSA crates are excluded. Native JJ uses Git without Watchman
 and hides repo/async machinery behind its port. A matching `gix` dependency
 with defaults disabled supplies local object and exact private ref access without
-exposing Git types on the workspace port. Each native request runs as one
+exposing Git types on the workspace port. The JJ feature uses its existing
+Rayon dependency directly (MIT or Apache-2.0, upstream MSRV 1.80) for a
+bounded read-only stat pool that joins inside the calling job. It adds no
+dependency to the Git-only release closure. Each native request runs as one
 bounded blocking job; a started mutation finishes even if the caller drops
 its future. Plak does not depend directly on `pollster`. Support the library
 minor and two preceding CLI minors; on a bump update pins/guide and test

@@ -723,7 +723,6 @@ fn jj_status_proves_a_clean_copy_and_never_snapshots_unknown_bytes() {
     assert_eq!(repository_bytes(root.path()), before);
     assert_eq!(repository_stamps(root.path()), stamps);
 
-    std::fs::write(copy.path.join("SEED.txt"), "seed?\n").unwrap();
     std::fs::write(copy.path.join("untracked"), "not a JJ object").unwrap();
     let before = repository_bytes(root.path());
     let stamps = repository_stamps(root.path());
@@ -747,6 +746,23 @@ fn jj_status_does_not_trust_restored_mtime_on_changed_bytes() {
     assert!(!super::dirty(&copy.path));
     std::fs::write(copy.path.join("SEED.txt"), "evil\n").unwrap();
     file.set_modified(mtime).unwrap();
+    let before = repository_stamps(root.path());
+    assert!(super::dirty(&copy.path));
+    assert!(super::diverged(&copy.path, &copy.base.commit).is_err());
+    assert_eq!(repository_stamps(root.path()), before);
+}
+
+#[test]
+fn jj_status_rechecks_a_cached_symlink_after_replacement() {
+    let root = native_repo();
+    std::os::unix::fs::symlink("SEED.txt", root.path().join("link")).unwrap();
+    let copy = mint(root.path(), "symlink-status", root.path(), None).unwrap();
+    assert!(!super::dirty(&copy.path));
+    assert!(!super::diverged(&copy.path, &copy.base.commit).unwrap());
+
+    let link = copy.path.join("link");
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink("new.txt!", &link).unwrap();
     let before = repository_stamps(root.path());
     assert!(super::dirty(&copy.path));
     assert!(super::diverged(&copy.path, &copy.base.commit).is_err());

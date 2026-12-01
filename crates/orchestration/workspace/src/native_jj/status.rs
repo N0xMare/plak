@@ -5,17 +5,18 @@ use std::fs;
 use std::io::Read as _;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::UNIX_EPOCH;
+use std::sync::{Arc, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use futures::{AsyncReadExt as _, StreamExt as _};
 use jj_lib::backend::{CommitId, TreeId, TreeValue};
-use jj_lib::local_working_copy::{FileStates, FileType, LocalWorkingCopy};
+use jj_lib::local_working_copy::{FileState, FileStates, FileType, LocalWorkingCopy};
 use jj_lib::merged_tree::MergedTree;
 use jj_lib::repo_path::{RepoPath, RepoPathBuf};
+use rayon::prelude::*;
 
 use super::handles::{JjWorkspaceHandle, Stamp};
-use super::{Result, git, protected, recovery, verify_git_head};
+use super::{Result, git, phase, protected, recovery, verify_git_head};
 
 const MAX_ENTRIES: usize = 100_000;
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
@@ -78,18 +79,23 @@ impl TreeListing {
         self.root == root && self.tree == *tree
     }
 
+    fn is_cacheable(&self) -> bool {
+        self.len() <= MAX_CACHED_ENTRIES && self.path_bytes <= MAX_CACHED_PATH_BYTES
+    }
+
     fn len(&self) -> usize {
         self.files.len() + self.dirs.len()
     }
 }
 
-pub(super) struct VerifiedFiles {
+pub(super) struct DiskProof {
     root: PathBuf,
     tree: TreeId,
     stamps: HashMap<RepoPathBuf, Stamp>,
+    directories: Vec<(PathBuf, Stamp)>,
 }
 
-impl VerifiedFiles {
+impl DiskProof {
     pub(super) fn matches(&self, root: &Path, tree: &TreeId) -> bool {
         self.root == root && self.tree == *tree
     }
@@ -100,6 +106,7 @@ fn unproven() -> super::Error {
 }
 
 pub(super) async fn observe(path: &Path, base: Option<&str>) -> Result<bool> {
+    let started = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
     let workspace = JjWorkspaceHandle::admit(path)?;
     let handle = workspace.open(true)?;
     let root = handle.root();
@@ -165,7 +172,7 @@ pub(super) async fn observe(path: &Path, base: Option<&str>) -> Result<bool> {
         }
     };
     let tree = MergedTree::resolved(store.clone(), commit.tree.clone());
-    let prior = handle.verified_files(&commit.tree);
+    let prior = handle.disk_proof(&commit.tree);
     let listing = match handle.tree_listing(&commit.tree) {
         Some(listing) => listing,
         None => Arc::new(TreeListing::read(root, &commit.tree, &tree).await?),
@@ -176,30 +183,40 @@ pub(super) async fn observe(path: &Path, base: Option<&str>) -> Result<bool> {
         local.file_states()?,
         &tree_metadata,
         prior.as_deref(),
+        started,
         &mut stamps,
     )
     .await?;
-    for (path, stamp) in stamps {
-        if Stamp::of(&path.symlink_metadata()?) != stamp {
-            return Err(recovery("JJ status inputs changed during observation"));
-        }
-    }
+    stat_pool()?.install(|| {
+        stamps.par_chunks(64).try_for_each(|chunk| {
+            for (path, stamp) in chunk {
+                if Stamp::of(&path.symlink_metadata()?) != *stamp {
+                    return Err(recovery("JJ status inputs changed during observation"));
+                }
+            }
+            Ok(())
+        })
+    })?;
     handle.verify_name(&ws)?;
     verify_git_head(&handle, root, git_head.as_ref())?;
     handle.check_head(&op, false).await?;
-    if listing.len() <= MAX_CACHED_ENTRIES && listing.path_bytes <= MAX_CACHED_PATH_BYTES {
+    if listing.is_cacheable() {
         handle.remember_listing(listing);
     }
-    if !verified.is_empty() {
-        handle.remember_files(Arc::new(VerifiedFiles {
-            root: root.to_owned(),
-            tree: commit.tree.clone(),
-            stamps: verified,
-        }));
-    }
+    handle.remember_disk(Arc::new(verified));
     // Only plain, unlabelled trees are admitted; otherwise divergence and its
     // full labelled identity are unknown rather than equal.
     Ok(commit.tree != baseline)
+}
+
+// Share a small stat pool rather than multiply the thread count by the
+// number of repository jobs. The initiating blocking job joins every scan.
+fn stat_pool() -> Result<&'static rayon::ThreadPool> {
+    static POOL: OnceLock<std::result::Result<rayon::ThreadPool, rayon::ThreadPoolBuildError>> =
+        OnceLock::new();
+    POOL.get_or_init(|| rayon::ThreadPoolBuilder::new().num_threads(4).build())
+        .as_ref()
+        .map_err(|error| phase("initialize read-only stat pool", Box::new(error)))
 }
 
 async fn verify_disk(
@@ -207,22 +224,141 @@ async fn verify_disk(
     tree: &MergedTree,
     states: FileStates<'_>,
     tree_metadata: &fs::Metadata,
-    prior: Option<&VerifiedFiles>,
+    prior: Option<&DiskProof>,
+    started: u128,
     stamps: &mut Vec<(PathBuf, Stamp)>,
-) -> Result<HashMap<RepoPathBuf, Stamp>> {
+) -> Result<DiskProof> {
+    if states.paths().len() > MAX_ENTRIES {
+        return Err(unproven());
+    }
+    // JJ's binary search compares component-wise repository paths. Decode
+    // each state once for this walk instead of repeating that search per file.
+    let states: HashMap<_, _> = states.iter().collect();
     let mut verified = HashMap::new();
     let recorded_mtime = mtime(tree_metadata);
     let blobs = git::LocalBlobs::open(tree.store())?;
+    let (files, mut directories) = match prior {
+        Some(prior)
+            if prior.directories.len() == listing.dirs.len() + 1
+                && stat_pool()?.install(|| {
+                    prior.directories.par_iter().all(|(path, stamp)| {
+                        path.symlink_metadata()
+                            .is_ok_and(|meta| Stamp::of(&meta) == *stamp)
+                    })
+                }) =>
+        {
+            // This exact set of directory entries was already checked. Stat
+            // every tracked file again; its directory cannot witness a write
+            // to an existing file.
+            let files = listing
+                .files
+                .iter()
+                .map(|(disk, (_, path, value))| (disk.clone(), path, value))
+                .collect();
+            (files, prior.directories.clone())
+        }
+        _ => enumerate(listing)?,
+    };
+    stamps.extend(directories.iter().cloned());
+    // Don't reuse a listing observed in the same timestamp tick as a directory
+    // change. Large listings still receive a full proof, but aren't retained.
+    if !listing.is_cacheable()
+        || directories.iter().any(|(_, stamp)| {
+            u128::try_from(stamp.ctime_millis()).map_or(true, |time| time >= started)
+        })
+    {
+        directories.clear();
+    }
+    let metadata = stat_pool()?.install(|| {
+        files
+            .par_iter()
+            .map(|(path, _, _)| path.symlink_metadata())
+            .collect::<std::io::Result<Vec<_>>>()
+    })?;
+    let mut remaining_bytes = MAX_BYTES;
+    for ((disk, path, value), metadata) in files.into_iter().zip(metadata) {
+        let stamp = Stamp::of(&metadata);
+        match value {
+            TreeValue::File { id, executable, .. }
+                if metadata.is_file() && (metadata.mode() & 0o111 != 0) == *executable =>
+            {
+                let stat_clean = states
+                    .get(path.as_ref())
+                    .is_some_and(|state| unchanged(state, &metadata, recorded_mtime));
+                if stat_clean || prior.is_some_and(|prior| prior.stamps.get(path) == Some(&stamp)) {
+                    blobs.require_presence(id)?;
+                    if !stat_clean && verified.len() < MAX_FALLBACK_STAMPS {
+                        verified.insert(path.clone(), stamp.clone());
+                    }
+                    stamps.push((disk, stamp));
+                    continue;
+                }
+                let size = git::bound_blob(tree.store(), id, remaining_bytes.min(MAX_BLOB))?;
+                if metadata.len() != size {
+                    return Err(unproven());
+                }
+                remaining_bytes -= size;
+                let mut actual = Vec::new();
+                let file = fs::File::open(&disk)?;
+                if Stamp::of(&file.metadata()?) != stamp {
+                    return Err(unproven());
+                }
+                file.take(size + 1).read_to_end(&mut actual)?;
+                let mut recorded = Vec::new();
+                tree.store()
+                    .read_file(path, id)
+                    .await?
+                    .take(size + 1)
+                    .read_to_end(&mut recorded)
+                    .await?;
+                if actual != recorded || actual.len() as u64 != size {
+                    return Err(unproven());
+                }
+                if verified.len() < MAX_FALLBACK_STAMPS {
+                    verified.insert(path.clone(), stamp.clone());
+                }
+            }
+            TreeValue::Symlink(id) if metadata.is_symlink() => {
+                if prior.is_some_and(|prior| prior.stamps.get(path) == Some(&stamp)) {
+                    blobs.require_presence(id)?;
+                } else {
+                    git::bound_blob(tree.store(), id, 4096)?;
+                    if fs::read_link(&disk)?
+                        != Path::new(&tree.store().read_symlink(path, id).await?)
+                    {
+                        return Err(unproven());
+                    }
+                }
+                if verified.len() < MAX_FALLBACK_STAMPS {
+                    verified.insert(path.clone(), stamp.clone());
+                }
+            }
+            _ => return Err(unproven()),
+        }
+        stamps.push((disk, stamp));
+    }
+    Ok(DiskProof {
+        root: listing.root.clone(),
+        tree: listing.tree.clone(),
+        stamps: verified,
+        directories,
+    })
+}
+
+type ListedFiles<'a> = Vec<(PathBuf, &'a RepoPathBuf, &'a TreeValue)>;
+
+fn enumerate(listing: &TreeListing) -> Result<(ListedFiles<'_>, Vec<(PathBuf, Stamp)>)> {
     let root = listing.root.as_path();
+    let mut directories = Vec::new();
     let mut seen = vec![false; listing.len()];
     let mut pending = vec![root.to_owned()];
-    let mut remaining_bytes = MAX_BYTES;
+    let mut files = Vec::with_capacity(listing.files.len());
     while let Some(dir) = pending.pop() {
         let metadata = dir.symlink_metadata()?;
         if !metadata.is_dir() {
             return Err(unproven());
         }
-        stamps.push((dir.clone(), Stamp::of(&metadata)));
+        directories.push((dir.clone(), Stamp::of(&metadata)));
         for entry in fs::read_dir(&dir)? {
             let entry = entry?;
             if dir == root
@@ -245,65 +381,13 @@ async fn verify_disk(
             if std::mem::replace(&mut seen[*index], true) {
                 return Err(unproven());
             }
-            let metadata = disk.symlink_metadata()?;
-            let stamp = Stamp::of(&metadata);
-            match value {
-                TreeValue::File { id, executable, .. }
-                    if metadata.is_file() && (metadata.mode() & 0o111 != 0) == *executable =>
-                {
-                    let stat_clean = unchanged(states, path, &metadata, recorded_mtime);
-                    if stat_clean
-                        || prior.is_some_and(|prior| prior.stamps.get(path) == Some(&stamp))
-                    {
-                        blobs.require_presence(id)?;
-                        if !stat_clean && verified.len() < MAX_FALLBACK_STAMPS {
-                            verified.insert(path.clone(), stamp.clone());
-                        }
-                        stamps.push((disk, stamp));
-                        continue;
-                    }
-                    let size = git::bound_blob(tree.store(), id, remaining_bytes.min(MAX_BLOB))?;
-                    if metadata.len() != size {
-                        return Err(unproven());
-                    }
-                    remaining_bytes -= size;
-                    let mut actual = Vec::new();
-                    let file = fs::File::open(&disk)?;
-                    if Stamp::of(&file.metadata()?) != stamp {
-                        return Err(unproven());
-                    }
-                    file.take(size + 1).read_to_end(&mut actual)?;
-                    let mut recorded = Vec::new();
-                    tree.store()
-                        .read_file(path, id)
-                        .await?
-                        .take(size + 1)
-                        .read_to_end(&mut recorded)
-                        .await?;
-                    if actual != recorded || actual.len() as u64 != size {
-                        return Err(unproven());
-                    }
-                    if verified.len() < MAX_FALLBACK_STAMPS {
-                        verified.insert(path.clone(), stamp.clone());
-                    }
-                }
-                TreeValue::Symlink(id) if metadata.is_symlink() => {
-                    git::bound_blob(tree.store(), id, 4096)?;
-                    if fs::read_link(&disk)?
-                        != Path::new(&tree.store().read_symlink(path, id).await?)
-                    {
-                        return Err(unproven());
-                    }
-                }
-                _ => return Err(unproven()),
-            }
-            stamps.push((disk, stamp));
+            files.push((disk, path, value));
         }
     }
     if seen.contains(&false) {
         return Err(unproven());
     }
-    Ok(verified)
+    Ok((files, directories))
 }
 
 fn mtime(metadata: &fs::Metadata) -> Option<i64> {
@@ -322,15 +406,7 @@ fn mtime(metadata: &fs::Metadata) -> Option<i64> {
 // A ctime newer than mtime makes the observation ambiguous, even if another
 // snapshot has since saved the same mtime for this entry. The second stat
 // compares ctime and inode to catch changes during this observation.
-fn unchanged(
-    states: FileStates<'_>,
-    path: &RepoPath,
-    disk: &fs::Metadata,
-    recorded_mtime: Option<i64>,
-) -> bool {
-    let Some(state) = states.get(path) else {
-        return false;
-    };
+fn unchanged(state: &FileState, disk: &fs::Metadata, recorded_mtime: Option<i64>) -> bool {
     state.materialized_conflict_data.is_none()
         && state.size == disk.len()
         && matches!(state.file_type, FileType::Normal { .. })
