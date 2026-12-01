@@ -48,6 +48,131 @@ fn endpoint_validation_uses_literal_loopback_and_preserves_the_base_path() -> Te
     Ok(())
 }
 
+#[tokio::test]
+async fn compatible_exact_reopen_refuses_changed_endpoint_profile_window_or_key() -> TestResult {
+    use crate::sessions::{
+        AgentSessions, CreateSessionOutcome, CreateSessionRequest, OpenSessionOutcome,
+        OpenSessionRequest, SessionBackend, SessionOperationId, SessionRuntimeBinding,
+    };
+
+    let root = tempfile::tempdir()?;
+    let workspace = Arc::new(WorkspacePolicy::host(root.path(), ".")?);
+    let baseline_url = "http://127.0.0.1:8080/v1";
+    let baseline_profile = ChatProfile::default();
+    let configure = |url: &str, window, profile, key| -> TestResult<_> {
+        Ok(
+            ChatClient::connect(Endpoint::parse(url)?, Some(ApiKey::new(key)?))?.configure(
+                MODEL,
+                window,
+                OUTPUT,
+                profile,
+                Vec::new(),
+                LocalDurabilityDisposition::Ephemeral,
+            )?,
+        )
+    };
+    let runtime = |configured| {
+        SessionRuntimeBinding::new(AgentBuilder::new(
+            configured,
+            ToolRegistryBuilder::default().freeze(),
+            Arc::clone(&workspace),
+        ))
+    };
+    let original = || configure(baseline_url, 16_384, baseline_profile, "fixture-one");
+    let configured = original()?;
+    let effective = configured.configuration().effective();
+    let identity = effective.identity();
+    let account = effective.authority().account_binding();
+    let credential = effective.authority().credential_authority_binding();
+    let sessions = AgentSessions::new(SessionBackend::memory()?)?;
+    let CreateSessionOutcome::Created { session, .. } = sessions
+        .create(CreateSessionRequest::new(
+            SessionOperationId::new("create:compatible")?,
+            runtime(configured),
+        ))
+        .await?;
+    let locator = session.release().await?;
+
+    let reasoning = ChatProfile {
+        reasoning_field: true,
+        ..baseline_profile
+    };
+    let strict = ChatProfile {
+        strict_tool_schemas: true,
+        ..baseline_profile
+    };
+    for (axis, url, window, profile, key) in [
+        (
+            "host",
+            "http://[::1]:8080/v1",
+            16_384,
+            baseline_profile,
+            "fixture-one",
+        ),
+        (
+            "port",
+            "http://127.0.0.1:8081/v1",
+            16_384,
+            baseline_profile,
+            "fixture-one",
+        ),
+        (
+            "path",
+            "http://127.0.0.1:8080/other",
+            16_384,
+            baseline_profile,
+            "fixture-one",
+        ),
+        (
+            "window",
+            baseline_url,
+            32_768,
+            baseline_profile,
+            "fixture-one",
+        ),
+        ("reasoning", baseline_url, 16_384, reasoning, "fixture-one"),
+        ("strict", baseline_url, 16_384, strict, "fixture-one"),
+        ("key", baseline_url, 16_384, baseline_profile, "fixture-two"),
+    ] {
+        let changed = configure(url, window, profile, key)?;
+        let effective = changed.configuration().effective();
+        assert_ne!(effective.identity(), identity, "{axis}");
+        if matches!(axis, "host" | "port" | "path") {
+            assert_ne!(effective.authority().account_binding(), account, "{axis}");
+        }
+        if matches!(axis, "host" | "port" | "path" | "key") {
+            assert_ne!(
+                effective.authority().credential_authority_binding(),
+                credential,
+                "{axis}"
+            );
+        }
+        let Err(error) = sessions
+            .open(OpenSessionRequest::new(
+                SessionOperationId::new(format!("open:{axis}"))?,
+                locator,
+                runtime(changed),
+            ))
+            .await
+        else {
+            panic!("exact open accepted a changed {axis}");
+        };
+        assert!(error.binding_change().is_some(), "{axis}: {error}");
+    }
+    let OpenSessionOutcome::Opened { session, .. } = sessions
+        .open(OpenSessionRequest::new(
+            SessionOperationId::new("open:unchanged")?,
+            locator,
+            runtime(original()?),
+        ))
+        .await?
+    else {
+        return Err("unchanged exact binding did not reopen".into());
+    };
+    session.release().await?;
+    Ok(())
+}
+
 struct Lookup;
 
 impl ToolExecutor for Lookup {

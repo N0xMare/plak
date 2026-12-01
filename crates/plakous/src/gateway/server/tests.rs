@@ -109,6 +109,52 @@ fn envelope(
 }
 
 #[tokio::test]
+async fn configured_post_pin_refuses_every_out_of_scope_envelope() {
+    const ACCOUNT: &str = "openai-compat";
+    const URL: &str = "http://127.0.0.1:8080/v1/chat/completions";
+    let custodian = Arc::new(LocalKeyCustodian::new(
+        Arc::new(Keys(Mutex::new("synthetic-key-one"))),
+        |kind| {
+            (kind == ACCOUNT).then_some(KeyInjection {
+                provider: CredentialProviderTag::OpenAiCompat,
+                header: "authorization",
+                form: KeyHeaderForm::Bearer,
+            })
+        },
+    ));
+    let expected = fence(&custodian, &CustodySlot::new(ACCOUNT).unwrap()).await;
+    let custody = LocalCustody::new(new_instance().unwrap()).with_exact_post(
+        ACCOUNT,
+        custodian,
+        URL.to_owned(),
+        "operator-binding".to_owned(),
+        &["authorization"],
+    );
+    let version = plakous_gateway_protocol::PROTOCOL_VERSION;
+    let request = || envelope(ACCOUNT, URL, expected.clone(), &["authorization"]);
+    assert!(custody.inject(version, &request()).await.is_ok());
+    let mut wrong_url = request();
+    wrong_url.url = format!("{URL}?other=1");
+    let mut wrong_method = request();
+    wrong_method.method = "GET".to_owned();
+    let mut named_account = request();
+    named_account.account = GatewayAccount::new("openai-compat/x").unwrap();
+    let mut wrong_headers = request();
+    wrong_headers.headers.truncate(1);
+    for (request, refusal) in [
+        (wrong_url, GatewayRefusal::UpstreamNotPinned {}),
+        (wrong_method, GatewayRefusal::UpstreamNotPinned {}),
+        (named_account, GatewayRefusal::AccountUnknown {}),
+        (wrong_headers, GatewayRefusal::CustodiedHeadersMismatch {}),
+    ] {
+        assert_eq!(
+            custody.inject(version, &request).await.unwrap_err(),
+            refusal
+        );
+    }
+}
+
+#[tokio::test]
 async fn injection_checks_the_pin_row_names_and_fence_before_lowering_the_key() {
     let keys = Arc::new(Keys(Mutex::new("synthetic-key-one")));
     let (custodian, custody) = custody(&keys);

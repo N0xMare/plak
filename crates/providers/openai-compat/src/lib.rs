@@ -172,7 +172,12 @@ pub struct ChatClient {
     client: Client,
     authorization: Option<HeaderValue>,
     generation: u64,
-    custody_binding: Option<String>,
+    credential_binding: Option<CredentialBinding>,
+}
+
+enum CredentialBinding {
+    Local(String),
+    Gateway(String),
 }
 
 impl ChatClient {
@@ -181,7 +186,7 @@ impl ChatClient {
     /// # Errors
     /// Returns an error for an invalid bearer header or HTTP client configuration.
     pub fn connect(endpoint: Endpoint, key: Option<ApiKey>) -> Result<Self, BuildError> {
-        let (authorization, generation) = key
+        let (authorization, generation, credential_binding) = key
             .map(|key| {
                 let exact = key.generation_grant(CredentialProviderTag::OpenAiCompat, ());
                 let bytes = exact.fingerprint();
@@ -190,17 +195,23 @@ impl ChatClient {
                         .max(1);
                 let field = CredentialField::bearer(key.expose_secret().as_bytes());
                 sensitive_header_value(field.into_header_bytes())
-                    .map(|header| (Some(header), generation))
+                    .map(|header| {
+                        (
+                            Some(header),
+                            generation,
+                            Some(CredentialBinding::Local(bytes.to_hex())),
+                        )
+                    })
                     .map_err(|_| BuildError::Credential)
             })
             .transpose()?
-            .unwrap_or((None, 1));
+            .unwrap_or((None, 1, None));
         Self::connect_with(
             endpoint,
             &plakous_http::RouteTransport::direct(),
             authorization,
             generation,
-            None,
+            credential_binding,
         )
     }
 
@@ -225,7 +236,7 @@ impl ChatClient {
             transport,
             Some(authorization),
             generation,
-            Some(custody_binding),
+            Some(CredentialBinding::Gateway(custody_binding)),
         )
     }
 
@@ -234,7 +245,7 @@ impl ChatClient {
         transport: &plakous_http::RouteTransport,
         authorization: Option<HeaderValue>,
         generation: u64,
-        custody_binding: Option<String>,
+        credential_binding: Option<CredentialBinding>,
     ) -> Result<Self, BuildError> {
         let client = Client::new_http1(Limits::for_streaming_inference())
             .map_err(|_| BuildError::Transport)?;
@@ -243,7 +254,7 @@ impl ChatClient {
             client: transport.client(client),
             authorization,
             generation,
-            custody_binding,
+            credential_binding,
         })
     }
 
@@ -266,16 +277,14 @@ impl ChatClient {
             .filter(|value| *value > 0)
             .ok_or(BuildError::ContextWindow)?;
         let route_identity = self.endpoint.identity()?;
-        let auth = if self.custody_binding.is_some() {
-            "gateway-bearer"
-        } else if self.authorization.is_some() {
-            "local-bearer"
-        } else {
-            "unauthenticated"
+        let (auth, credential_binding) = match &self.credential_binding {
+            Some(CredentialBinding::Gateway(binding)) => ("gateway-bearer", Some(binding)),
+            Some(CredentialBinding::Local(binding)) => ("local-bearer", Some(binding)),
+            None => ("unauthenticated", None),
         };
         let route_bytes = route_identity.identity_bytes();
         let mut parts: Vec<&[u8]> = vec![&route_bytes, auth.as_bytes()];
-        if let Some(binding) = &self.custody_binding {
+        if let Some(binding) = credential_binding {
             parts.push(binding.as_bytes());
         }
         let credential_authority = Digest::sha256(DigestDomain::ModelBinding, 1, &parts)?;
