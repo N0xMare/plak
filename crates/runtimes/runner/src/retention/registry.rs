@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use plakous_runner_protocol::retention::{Bind, Line, Origin, Owner};
+use crate::protocol::retention::{Bind, Line, Origin, Owner};
 use serde::{Deserialize, Serialize};
 
 mod discovery;
@@ -25,9 +25,9 @@ pub(crate) struct Delegation {
     previous: Vec<Owner>,
     pub(crate) inventory: Line,
     pub(crate) confirmed: bool,
-    pub(crate) allocations: BTreeSet<plakous_runner_protocol::retention::Id>,
-    consumed: BTreeSet<plakous_runner_protocol::retention::Id>,
-    pub(crate) controls: BTreeSet<plakous_runner_protocol::retention::Id>,
+    pub(crate) allocations: BTreeSet<crate::protocol::retention::Id>,
+    consumed: BTreeSet<crate::protocol::retention::Id>,
+    pub(crate) controls: BTreeSet<crate::protocol::retention::Id>,
     socket: Option<super::loss::SocketIdentity>,
 }
 
@@ -36,7 +36,7 @@ impl Delegation {
         owner == &self.proven || owner == &self.to || self.previous.contains(owner)
     }
 
-    pub(crate) fn permits_native_from(&self, owner: &plakous_runner_protocol::LineOwner) -> bool {
+    pub(crate) fn permits_native_from(&self, owner: &crate::protocol::LineOwner) -> bool {
         [&self.source, &self.from, &self.to]
             .into_iter()
             .chain(&self.previous)
@@ -94,8 +94,8 @@ impl Registry {
         &self,
         scope: &Bind,
         origin: &Origin,
-        call: &plakous_runner_protocol::retention::Call,
-    ) -> io::Result<plakous_runner_protocol::retention::Answer> {
+        call: &crate::protocol::retention::Call,
+    ) -> io::Result<crate::protocol::retention::Answer> {
         // Registry-owned, request-scoped clients do not occupy an original's
         // bounded connection slots while idle. This is not a native bind and
         // never resends a possibly dispatched control after I/O loss.
@@ -119,7 +119,7 @@ impl Registry {
     }
 
     pub(crate) async fn discover(&self, scope: &Bind, own: &Origin) -> io::Result<Vec<Line>> {
-        self.discover_current(scope, own, plakous_runner_protocol::retention::VERSION)
+        self.discover_current(scope, own, crate::protocol::retention::VERSION)
             .await
     }
 
@@ -176,7 +176,7 @@ impl Registry {
                     return Err(super::invalid("original worker has been lost"));
                 }
                 fresh.push(current.clone());
-                if fresh.len() > plakous_runner_protocol::OWNER_FLOOR_QUERY_LIMIT {
+                if fresh.len() > crate::protocol::OWNER_FLOOR_QUERY_LIMIT {
                     return Err(super::invalid("too many retained owner witnesses"));
                 }
             }
@@ -409,7 +409,7 @@ impl Registry {
         scope: &Bind,
         origin: &Origin,
         owner: &Owner,
-        jobs: Vec<plakous_runner_protocol::retention::Job>,
+        jobs: Vec<crate::protocol::retention::Job>,
         next_number: u32,
     ) -> io::Result<()> {
         let mut entries = lock(&self.entries);
@@ -435,9 +435,12 @@ impl Registry {
                 .map(|old| {
                     jobs.iter()
                         .find(|new| {
-                            new.session == old.session && new.terminal
-                    && old.status == (plakous_runner_protocol::retention::Status::OutcomeUnknown {})
-                    && new.status != (plakous_runner_protocol::retention::Status::OutcomeUnknown {})
+                            new.session == old.session
+                                && new.terminal
+                                && old.status
+                                    == (crate::protocol::retention::Status::OutcomeUnknown {})
+                                && new.status
+                                    != (crate::protocol::retention::Status::OutcomeUnknown {})
                         })
                         .unwrap_or(old)
                         .clone()
@@ -513,7 +516,7 @@ impl Registry {
         entry.inventory.lost = true;
         for job in &mut entry.inventory.jobs {
             if !job.terminal {
-                job.status = plakous_runner_protocol::retention::Status::OutcomeUnknown {};
+                job.status = crate::protocol::retention::Status::OutcomeUnknown {};
                 job.terminal = true;
             }
         }
@@ -569,7 +572,7 @@ impl Registry {
         scope: &Bind,
         origin: &Origin,
         owner: &Owner,
-        sessions: &[plakous_runner_protocol::retention::Id],
+        sessions: &[crate::protocol::retention::Id],
     ) -> io::Result<()> {
         let mut entries = lock(&self.entries);
         let mut next = entries.clone();
@@ -600,7 +603,7 @@ impl Registry {
         scope: &Bind,
         origin: &Origin,
         owner: &Owner,
-        id: &plakous_runner_protocol::retention::Id,
+        id: &crate::protocol::retention::Id,
         state: ControlReceipt,
     ) -> io::Result<()> {
         let mut entries = lock(&self.entries);
@@ -718,9 +721,9 @@ fn original_key(host: &str, origin: &Origin) -> String {
 
 type Originals = BTreeMap<
     (
-        plakous_runner_protocol::retention::Id,
-        plakous_runner_protocol::retention::Id,
-        plakous_runner_protocol::retention::Id,
+        crate::protocol::retention::Id,
+        crate::protocol::retention::Id,
+        crate::protocol::retention::Id,
     ),
     (Line, bool),
 >;
@@ -755,9 +758,8 @@ fn append(originals: &mut Originals, line: Line, direct: bool) {
             .iter_mut()
             .find(|existing| existing.session == job.session)
         {
-            if job.status != (plakous_runner_protocol::retention::Status::OutcomeUnknown {})
-                || existing.status
-                    == (plakous_runner_protocol::retention::Status::OutcomeUnknown {})
+            if job.status != (crate::protocol::retention::Status::OutcomeUnknown {})
+                || existing.status == (crate::protocol::retention::Status::OutcomeUnknown {})
                 || !existing.terminal
             {
                 *existing = job;
@@ -769,7 +771,7 @@ fn append(originals: &mut Originals, line: Line, direct: bool) {
 }
 
 async fn inspect_lines(client: &mut super::Client) -> io::Result<Vec<Line>> {
-    use plakous_runner_protocol::retention::{Answer, Call, Id, Request};
+    use crate::protocol::retention::{Answer, Call, Id, Request};
     let mut inventory = Vec::new();
     let mut after = 0;
     loop {

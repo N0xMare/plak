@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Instant;
 
-use plakous_runner_protocol::{LineOwner, RunnerFrame, StoppedForeground, TransferOwner};
+use crate::protocol::{LineOwner, RunnerFrame, StoppedForeground, TransferOwner};
 use plakous_tools::OperationContext;
 use plakous_tools::internal::runner::{RunnerVerb, ServeFuture, lost_process_owner};
 use serde_json::Value;
@@ -58,7 +58,7 @@ impl Authority {
         lock(&self.reports).retain(|(report_host, line), reports| {
             if report_host == host && reports.delivered.contains(instance) {
                 reports.stopped.retain(|report| {
-                    plakous_runner_protocol::foreground_report_id(line, report) != receipt
+                    crate::protocol::foreground_report_id(line, report) != receipt
                 });
             }
             !reports.stopped.is_empty()
@@ -302,12 +302,7 @@ impl RunnerService {
             {
                 *unpromoted = plakous_tools::internal::live_foreground(sessions)
                     .into_iter()
-                    .map(
-                        |(call_key, pid)| plakous_runner_protocol::UnpromotedProcess {
-                            call_key,
-                            pid,
-                        },
-                    )
+                    .map(|(call_key, pid)| crate::protocol::UnpromotedProcess { call_key, pid })
                     .collect();
                 unpromoted.sort_by(|left, right| {
                     (&left.call_key, left.pid).cmp(&(&right.call_key, right.pid))

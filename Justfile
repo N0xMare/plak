@@ -16,7 +16,7 @@ mod harbor 'eval/harbor.just'
 fast *PACKAGES:
     tools/gate/dev-check.sh --fast {{PACKAGES}}
 
-[doc("integration batch: static, standalone, contracts, tooling and scoped tests")]
+[doc("integration batch: static, standalone (including portable runner protocol), contracts, tooling and scoped tests")]
 batch:
     tools/gate/dev-check.sh --batch
 

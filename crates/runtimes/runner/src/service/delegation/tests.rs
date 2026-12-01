@@ -1,11 +1,11 @@
 #![allow(clippy::unwrap_used, reason = "isolated retained-job workers")]
 
 use super::*;
+use crate::protocol::{Bind, VersionTriple};
 use crate::{
     ClientWindows, FileOwnerFloors, Loopback, RunnerIdentity, RunnerLimits, RunnerOptions,
 };
 use plakous_model::CancellationToken;
-use plakous_runner_protocol::{Bind, VersionTriple};
 use plakous_tools::internal::runner::{RunnerSessions, runner_environment};
 use plakous_tools::{
     ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope, JobStatus,

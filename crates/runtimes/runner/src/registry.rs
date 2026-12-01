@@ -70,9 +70,9 @@ pub enum PlacementFailure {
     /// Exact remote protocol/revision/flavor mismatch.
     RunnerVersionMismatch {
         /// Required triple.
-        expected: plakous_runner_protocol::VersionTriple,
+        expected: crate::protocol::VersionTriple,
         /// Endpoint triple.
-        actual: plakous_runner_protocol::VersionTriple,
+        actual: crate::protocol::VersionTriple,
     },
     /// Same-machine execution authorities overlap.
     RunnerRootsOverlap {

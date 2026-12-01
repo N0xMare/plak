@@ -235,7 +235,7 @@ class TestProcessGuardTests(unittest.TestCase):
         protocol = int(
             re.search(
                 r'PROTOCOL_VERSION: u32 = (\d+)',
-                (ROOT / 'crates/common/runner-protocol/src/lib.rs').read_text(),
+                (ROOT / 'crates/runtimes/runner/src/protocol/mod.rs').read_text(),
             )[1]
         )
         daemon = (ROOT / 'crates/runtimes/runner/src/daemon.rs').read_text()

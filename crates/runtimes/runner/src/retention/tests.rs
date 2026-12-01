@@ -1,6 +1,6 @@
 use super::*;
+use crate::protocol::LineOwner;
 use crate::{FileOwnerFloors, Floor, OwnerFloors, RunnerIdentity, RunnerOptions};
-use plakous_runner_protocol::LineOwner;
 use plakous_tools::{
     ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope, RunnerId,
 };
@@ -16,7 +16,7 @@ fn fixture() -> (
     Arc<FileOwnerFloors>,
 ) {
     let root = tempfile::tempdir().unwrap();
-    let version = plakous_runner_protocol::VersionTriple::current("retention-fixture", "test");
+    let version = crate::protocol::VersionTriple::current("retention-fixture", "test");
     let directory = root
         .path()
         .join("r/b")

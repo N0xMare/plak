@@ -5,7 +5,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use plakous_runner_protocol::{Bind, Hello};
+use crate::protocol::{Bind, Hello};
 use plakous_tools::ExecutionEnvironmentError;
 use plakous_tools::internal::runner::RunnerBackend;
 use tokio::task::AbortHandle;

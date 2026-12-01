@@ -2,10 +2,8 @@
 
 use super::{RunnerService, answer_frame, context, refused};
 use crate::connection::FrameStream;
+use crate::protocol::{HostFrame, Refusal, Request, RequestClass, RunnerFrame, VersionTriple};
 use plakous_model::CancellationToken;
-use plakous_runner_protocol::{
-    HostFrame, Refusal, Request, RequestClass, RunnerFrame, VersionTriple,
-};
 use plakous_tools::ToolPreempt;
 use plakous_tools::internal::runner::{
     RunnerVerb, ServeFailure, environment_failure, requested_workspace, serve, serve_probe,

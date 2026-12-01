@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use plakous_model::{AttemptId, BranchId, CallId, CancellationToken, LineId, RunId};
+use plakous_runner::protocol::{Bind, Refusal, VersionTriple};
 use plakous_runner::{ClientWindows, ConnectError, RunnerClient, RunnerIdentity, RunnerService};
-use plakous_runner_protocol::{Bind, Refusal, VersionTriple};
 use plakous_tools::internal::runner::{
     RunnerCall, RunnerCallFuture, RunnerFailure, RunnerLink, RunnerOpenFuture, RunnerVerb,
     local_daemon_environment,

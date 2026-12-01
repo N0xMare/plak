@@ -143,7 +143,7 @@ pub enum RequestClass {
     /// Operator terminal control, independent of agent line authority.
     OperatorControl {
         /// Principal-private namespace; Bind supplies host id and generation.
-        namespace: crate::operator::OperatorNamespace,
+        namespace: crate::protocol::operator::OperatorNamespace,
     },
     /// One model tool call: effect verbs are keyed by the owner's line, the
     /// call and its attempt, and run at most once per key. Read verbs keep
@@ -546,8 +546,8 @@ pub enum RunnerFrame {
         request_id: String,
         /// The unchanged accepted witness.
         owner: LineOwner,
-        /// At most [`crate::retention::PAGE_SIZE`] terminal rows.
-        jobs: Vec<crate::retention::Job>,
+        /// At most [`crate::protocol::retention::PAGE_SIZE`] terminal rows.
+        jobs: Vec<crate::protocol::retention::Job>,
         /// Last returned job number when more rows remain.
         next: Option<u32>,
     },

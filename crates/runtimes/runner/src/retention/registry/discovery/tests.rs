@@ -1,5 +1,5 @@
 use super::*;
-use plakous_runner_protocol::retention::{Answer, Hello, Reply};
+use crate::protocol::retention::{Answer, Hello, Reply};
 use std::fs::{DirBuilder, File, OpenOptions, Permissions};
 use std::io::Write as _;
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};

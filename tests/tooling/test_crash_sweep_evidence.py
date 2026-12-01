@@ -28,7 +28,7 @@ FORMAT_FILES = (
     "crates/providers/plakous-providers/src/auth/api_key.rs",
     "crates/providers/plakous-providers/src/auth/private_store.rs",
     "crates/providers/plakous-providers/src/gateway/protocol/mod.rs",
-    "crates/common/runner-protocol/src/retention.rs",
+    "crates/runtimes/runner/src/protocol/retention.rs",
     "crates/core/agent/src/checkpoint_bundle.rs",
     "crates/core/agent/src/manifest.rs",
     "crates/core/model/src/history.rs",
@@ -225,7 +225,7 @@ class EvidenceTests(GitFixture):
 
     def test_format_change(self):
         self.write()
-        path = self.root / "crates/common/runner-protocol/src/retention.rs"
+        path = self.root / "crates/runtimes/runner/src/protocol/retention.rs"
         old = EVIDENCE.formats(self.root, self.base)["runner_retention_version"]
         path.write_text(
             path.read_text().replace(

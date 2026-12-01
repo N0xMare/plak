@@ -1,7 +1,7 @@
 //! Normal-host proof reads neither transfer native ownership nor consume a job.
 use super::{RunnerFrame, RunnerService, lock, refused};
-use plakous_runner_protocol::retention::{Job, PAGE_SIZE, Status};
-use plakous_runner_protocol::{LineOwner, Refusal};
+use crate::protocol::retention::{Job, PAGE_SIZE, Status};
+use crate::protocol::{LineOwner, Refusal};
 
 const TAIL_BYTES: usize = 4096;
 

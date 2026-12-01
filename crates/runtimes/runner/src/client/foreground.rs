@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
+use crate::protocol::{HostFrame, RequestClass, StoppedForeground, UnpromotedProcess};
 use plakous_model::{AttemptId, CallId};
-use plakous_runner_protocol::{HostFrame, RequestClass, StoppedForeground, UnpromotedProcess};
 use plakous_tools::LineOwner;
 use plakous_tools::internal::runner::{RunnerCall, RunnerClass, RunnerFailure, RunnerVerb};
 
@@ -145,7 +145,7 @@ impl RunnerClient {
 impl Inner {
     pub(super) async fn unpromoted(
         &self,
-        owner: &plakous_runner_protocol::LineOwner,
+        owner: &crate::protocol::LineOwner,
     ) -> Result<Vec<UnpromotedProcess>, RunnerFailure> {
         let line = lock(&self.transferred).lines.get(&owner.line).cloned();
         if let Some(line) = line {
@@ -240,7 +240,7 @@ impl Inner {
 
     pub(super) fn acknowledge_foreground(&self, line: &str, report: &StoppedForeground) {
         self.send(HostFrame::Ack {
-            request_id: plakous_runner_protocol::foreground_report_id(line, report),
+            request_id: crate::protocol::foreground_report_id(line, report),
         });
     }
 

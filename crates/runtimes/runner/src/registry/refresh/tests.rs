@@ -367,11 +367,11 @@ async fn queue_time_does_not_consume_budget_and_reconcile_outlives_the_picker() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn aliases_and_concurrent_picker_refreshes_keep_the_original_same_instance_bind() {
+    use crate::protocol::{Bind, VersionTriple};
     use crate::{
         ClientWindows, RunnerClient, RunnerIdentity, RunnerOptions, RunnerService, RunnerServices,
         WorkspaceCatalog,
     };
-    use plakous_runner_protocol::{Bind, VersionTriple};
     use plakous_tools::internal::runner::RunnerBackend;
     use plakous_tools::{
         ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope, RunnerId,
@@ -488,8 +488,8 @@ async fn assert_catalog_repair(registry: &RunnerRegistry, client: &crate::Runner
 
 mod hold {
     use super::*;
+    use crate::protocol::{Bind, Hello, VersionTriple};
     use crate::{ClientWindows, RunnerClient, RunnerIdentity, RunnerService, RunnerServices};
-    use plakous_runner_protocol::{Bind, Hello, VersionTriple};
     use plakous_tools::internal::runner::{RunnerBackend, RunnerLink, RunnerSessions};
     use plakous_tools::{
         ExecutionBackendError, ExecutionBackendErrorKind, ExecutionEnvironment,

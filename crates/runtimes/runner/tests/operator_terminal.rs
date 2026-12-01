@@ -6,12 +6,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use plakous_runner::{ClientWindows, RunnerClient, RunnerIdentity, RunnerOptions, RunnerService};
-use plakous_runner_protocol::operator::{
+use plakous_runner::protocol::operator::{
     OperatorAnswer, OperatorId, OperatorNamespace, OperatorOperation, TerminalDimensions,
     TerminalEvent, TerminalKey, TerminalStatus,
 };
-use plakous_runner_protocol::{Bind, VersionTriple};
+use plakous_runner::protocol::{Bind, VersionTriple};
+use plakous_runner::{ClientWindows, RunnerClient, RunnerIdentity, RunnerOptions, RunnerService};
 use plakous_tools::{
     ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope, RunnerId,
 };

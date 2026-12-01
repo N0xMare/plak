@@ -32,6 +32,7 @@ tokio-util = { workspace = true, features = ["rt"] }
 tracing.workspace = true
 
 [dev-dependencies]
+plakous = { workspace = true, features = ["runner"] }
 plakous-host-protocol = { workspace = true, features = ["test-support"] }
 plakous-offline-crash-harness = { path = "../../../tests/harnesses/offline-crash" }
 plakous-workspace = { workspace = true, features = ["test-support"] }

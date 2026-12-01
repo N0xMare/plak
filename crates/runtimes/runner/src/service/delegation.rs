@@ -1,8 +1,8 @@
 //! Native authority remains local; retained job handles stay with their exact
 //! original worker. Every remote CAS follows a synced, build-local intent.
 
-use plakous_runner_protocol::retention::{self as wire, Answer};
-use plakous_runner_protocol::{LineOwner, RunnerFrame, TransferOwner};
+use crate::protocol::retention::{self as wire, Answer};
+use crate::protocol::{LineOwner, RunnerFrame, TransferOwner};
 
 use super::{RunnerService, lock, retention};
 

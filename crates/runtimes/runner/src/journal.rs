@@ -6,7 +6,7 @@
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
-use plakous_runner_protocol::Request;
+use crate::protocol::Request;
 use serde::{Deserialize, Serialize};
 
 /// One keyed call the host sent or was about to send.

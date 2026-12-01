@@ -165,7 +165,7 @@ def formats(root, commit):
             "crates/core/tools/src/policy.rs", "EFFECT_AUTHORIZATION_BINDING_VERSION"
         ),
         "runner_retention_version": constant(
-            "crates/common/runner-protocol/src/retention.rs", "VERSION"
+            "crates/runtimes/runner/src/protocol/retention.rs", "VERSION"
         ),
         "gateway_version": constant(
             "crates/providers/plakous-providers/src/gateway/protocol/mod.rs", "PROTOCOL_VERSION"

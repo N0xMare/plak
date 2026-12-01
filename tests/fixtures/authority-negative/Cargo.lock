@@ -1052,7 +1052,6 @@ dependencies = [
  "plakous-prompts",
  "plakous-providers",
  "plakous-runner",
- "plakous-runner-protocol",
  "plakous-store",
  "plakous-tool-files",
  "plakous-tool-process",
@@ -1276,7 +1275,6 @@ dependencies = [
  "filedescriptor",
  "nix",
  "plakous-model",
- "plakous-runner-protocol",
  "plakous-tools",
  "portable-pty",
  "rustix",
@@ -1286,14 +1284,6 @@ dependencies = [
  "sha2",
  "tokio",
  "uuid",
-]
-
-[[package]]
-name = "plakous-runner-protocol"
-version = "0.0.4"
-dependencies = [
- "serde",
- "serde_json",
 ]
 
 [[package]]

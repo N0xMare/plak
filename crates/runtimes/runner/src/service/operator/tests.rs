@@ -1,6 +1,6 @@
 use super::super::*;
 use crate::operator::tests::{congested_link_fixture, held_cleanup_fixture};
-use plakous_runner_protocol::operator::{OperatorAnswer, OperatorOperation};
+use crate::protocol::operator::{OperatorAnswer, OperatorOperation};
 use plakous_tools::{ExecutionEnvironmentConfig, ExecutionEnvironmentScope, RunnerId};
 use tokio::io::AsyncWriteExt as _;
 
@@ -55,10 +55,10 @@ async fn operator_stream_full_bulk_channel_gates_input_and_preserves_ack_sequenc
     let payload = serde_json::json!({"terminal_event":"data","offset":0,"bytes_b64":"YQ=="});
     client
         .write_all(
-            &plakous_runner_protocol::frame::encode(&HostFrame::Stream(StreamFrame {
+            &crate::protocol::frame::encode(&HostFrame::Stream(StreamFrame {
                 stream,
                 seq: 1,
-                event: plakous_runner_protocol::StreamEvent::Data { payload },
+                event: crate::protocol::StreamEvent::Data { payload },
             }))
             .unwrap(),
         )
@@ -72,7 +72,7 @@ async fn operator_stream_full_bulk_channel_gates_input_and_preserves_ack_sequenc
         assert_eq!(frame.seq, seq);
     }
     tokio::time::sleep(Duration::from_millis(20)).await;
-    let namespace = plakous_runner_protocol::operator::OperatorNamespace {
+    let namespace = crate::protocol::operator::OperatorNamespace {
         state_key: "state".to_owned().try_into().unwrap(),
         principal: "operator".to_owned().try_into().unwrap(),
     };
@@ -102,7 +102,7 @@ async fn operator_stream_full_bulk_channel_gates_input_and_preserves_ack_sequenc
         assert_eq!(frame.seq, seq);
         if seq == 4 {
             assert!(
-                matches!(frame.event, plakous_runner_protocol::StreamEvent::Data { payload }
+                matches!(frame.event, crate::protocol::StreamEvent::Data { payload }
                 if payload["terminal_event"] == "input_accepted" && payload["next"] == 1)
             );
         }

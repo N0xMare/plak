@@ -5,13 +5,13 @@
 use std::str::FromStr;
 use std::sync::Arc;
 
+use plakous::runner::protocol::{Bind, VersionTriple};
+use plakous::runner::{ClientWindows, Loopback, RunnerIdentity, RunnerService};
 use plakous_agent::internal::{EffectAuthorization, ToolExecutionControl, ToolRuntime};
 use plakous_model::{
     AttemptId, BranchId, CallId, CancellationToken, Clock, Digest, DigestDomain, LineId, RunId,
     SystemClock, ToolCorrelation, ToolName, ToolResultPart, TurnId,
 };
-use plakous_runner::{ClientWindows, Loopback, RunnerIdentity, RunnerService};
-use plakous_runner_protocol::{Bind, VersionTriple};
 use plakous_tools::internal::runner::runner_environment;
 use plakous_tools::{
     ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope, ImageNormalizer,

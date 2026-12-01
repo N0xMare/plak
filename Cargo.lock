@@ -2918,7 +2918,6 @@ dependencies = [
  "plakous-prompts",
  "plakous-providers",
  "plakous-runner",
- "plakous-runner-protocol",
  "plakous-store",
  "plakous-test-support",
  "plakous-tool-files",
@@ -3140,7 +3139,6 @@ dependencies = [
  "plakous-model",
  "plakous-providers",
  "plakous-runner",
- "plakous-runner-protocol",
  "plakous-store",
  "rusqlite",
  "serde",
@@ -3269,7 +3267,6 @@ dependencies = [
  "filedescriptor",
  "nix",
  "plakous-model",
- "plakous-runner-protocol",
  "plakous-tools",
  "portable-pty",
  "rustix",
@@ -3280,14 +3277,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "uuid",
-]
-
-[[package]]
-name = "plakous-runner-protocol"
-version = "0.0.4"
-dependencies = [
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -3388,7 +3377,7 @@ dependencies = [
  "nix",
  "plakous-image",
  "plakous-model",
- "plakous-runner-protocol",
+ "plakous-runner",
  "portable-pty",
  "proptest",
  "regex",

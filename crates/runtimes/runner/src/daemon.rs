@@ -12,7 +12,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use plakous_runner_protocol::VersionTriple;
+use crate::protocol::VersionTriple;
 use sha2::{Digest as _, Sha256};
 use tokio::net::{UnixListener, UnixStream};
 
@@ -85,8 +85,8 @@ pub fn triple_key(version: &VersionTriple) -> String {
 #[allow(clippy::unwrap_used, reason = "isolated daemon-state fixtures")]
 mod triple_tests {
     use super::*;
+    use crate::protocol::LineOwner;
     use crate::{FileOwnerFloors, Floor, OwnerFloors};
-    use plakous_runner_protocol::LineOwner;
 
     #[test]
     fn each_triple_component_isolates_floors_socket_lock_and_log() {

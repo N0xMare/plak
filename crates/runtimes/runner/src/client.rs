@@ -8,12 +8,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use plakous_model::CancellationToken;
-use plakous_runner_protocol::frame::FrameError;
-use plakous_runner_protocol::{
+use crate::protocol::frame::FrameError;
+use crate::protocol::{
     Bind, Hello, HostFrame, LineOwner, LineStatus, Operation, Refusal, Request, RequestClass,
     RunnerFrame, StreamEvent, StreamFrame, TransferOwner, VersionTriple,
 };
+use plakous_model::CancellationToken;
 use plakous_tools::ToolPreempt;
 use plakous_tools::internal::runner::{
     RunnerCall, RunnerCallFuture, RunnerClass, RunnerFailure, RunnerLink, RunnerOpenFuture,
@@ -35,8 +35,7 @@ mod wire;
 pub(crate) use wire::digest;
 use wire::wire_owner;
 
-type ForegroundReporter =
-    Arc<dyn Fn(&str, &plakous_runner_protocol::StoppedForeground) + Send + Sync>;
+type ForegroundReporter = Arc<dyn Fn(&str, &crate::protocol::StoppedForeground) + Send + Sync>;
 
 mod foreground;
 mod job_terminals;
@@ -176,7 +175,7 @@ enum InspectionAnswer {
     Lines(Vec<LineStatus>),
     JobTerminals {
         owner: LineOwner,
-        jobs: Vec<plakous_runner_protocol::retention::Job>,
+        jobs: Vec<crate::protocol::retention::Job>,
         next: Option<u32>,
     },
 }
@@ -239,7 +238,7 @@ struct LineTransfer {
     owner: Option<LineOwner>,
     connection: u64,
     reported: HashSet<String>,
-    unpromoted: Vec<plakous_runner_protocol::UnpromotedProcess>,
+    unpromoted: Vec<crate::protocol::UnpromotedProcess>,
 }
 
 impl RunnerClient {
@@ -477,7 +476,7 @@ impl RunnerClient {
     /// including implicit transfers before calls. Reports are never retained here.
     pub fn report_foreground_with(
         &self,
-        report: impl Fn(&str, &plakous_runner_protocol::StoppedForeground) + Send + Sync + 'static,
+        report: impl Fn(&str, &crate::protocol::StoppedForeground) + Send + Sync + 'static,
     ) {
         *lock(&self.inner.foreground_reporter) = Some(Arc::new(report));
     }
@@ -617,7 +616,7 @@ impl RunnerClient {
     pub async fn transfer_owner(
         &self,
         owner: &plakous_tools::LineOwner,
-    ) -> Result<Vec<plakous_runner_protocol::StoppedForeground>, RunnerFailure> {
+    ) -> Result<Vec<crate::protocol::StoppedForeground>, RunnerFailure> {
         self.inner.transfer(&wire_owner(owner)).await
     }
 
@@ -630,7 +629,7 @@ impl RunnerClient {
     pub async fn unpromoted(
         &self,
         owner: &plakous_tools::LineOwner,
-    ) -> Result<Vec<plakous_runner_protocol::UnpromotedProcess>, RunnerFailure> {
+    ) -> Result<Vec<crate::protocol::UnpromotedProcess>, RunnerFailure> {
         let owner = wire_owner(owner);
         self.inner.unpromoted(&owner).await
     }
@@ -678,9 +677,10 @@ impl RunnerClient {
             state.instance.clone_from(&hello.instance);
             state.carry_lines = !self.inner.bind.inspect
                 && hello.version == self.inner.bind.version
-                && hello.capabilities.iter().any(|capability| {
-                    capability == plakous_runner_protocol::capabilities::CARRY_LINES
-                });
+                && hello
+                    .capabilities
+                    .iter()
+                    .any(|capability| capability == crate::protocol::capabilities::CARRY_LINES);
             state.connection += 1;
             state.closer = closer.clone();
             state.last_heard = Instant::now();

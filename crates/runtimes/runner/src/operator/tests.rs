@@ -1,6 +1,6 @@
 use super::*;
+use crate::protocol::{StreamEvent, StreamFrame};
 use base64::Engine as _;
-use plakous_runner_protocol::{StreamEvent, StreamFrame};
 
 #[derive(Default)]
 struct Fake {
@@ -832,7 +832,7 @@ fn operator_collected_namespaces_fence_129_superseded_generations() {
 
 #[test]
 fn operator_output_capacity_never_consumes_unsent_gap_data_or_sequence() {
-    use plakous_runner_protocol::{StreamEvent, StreamFrame};
+    use crate::protocol::{StreamEvent, StreamFrame};
     let fixture = Fixture::new();
     fixture.open(0);
     let stream = fixture.attach(0, 1);

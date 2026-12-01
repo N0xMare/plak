@@ -1,10 +1,10 @@
 //! Operator runner calls never enter the effect journal or replay keyboard input.
 
-use base64::{Engine as _, engine::general_purpose::STANDARD};
-use plakous_runner_protocol::StreamEvent;
-use plakous_runner_protocol::operator::{
+use crate::protocol::StreamEvent;
+use crate::protocol::operator::{
     OperatorAnswer, OperatorNamespace, OperatorOperation, TerminalEvent,
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},

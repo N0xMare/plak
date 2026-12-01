@@ -562,7 +562,7 @@ run_wasm_portability_checks() {
     # Override the process target for this command only, including the rustflags
     # the warning-denial helper selects for that triple.
     CARGO_BUILD_TARGET="$triple" run_build_denying_warnings \
-      nice -n 5 cargo check --locked -p "$crate" --lib --target "$triple" "${feature_args[@]}"
+      nice -n 5 cargo check --locked -p "$crate" --lib --target "$triple" "${feature_args[@]}" || return 1
   done <<<"$crates"
   echo "== wasm: plakous-wasm-worker (${triple}) =="
   CARGO_BUILD_TARGET="$triple" run_build_denying_warnings \
@@ -664,19 +664,22 @@ run_group() {
     standalone)
       export CARGO_TARGET_DIR="$target_dir/standalone"
       local packages package targets standalone_failed=0
+      local -a standalone_features
       packages="$(python3 tools/gate/check_workspace.py --standalone-packages)"
       [[ -n "$packages" ]] || { echo 'standalone: empty package list' >&2; return 1; }
       while IFS= read -r package; do
         echo "== clippy: $package alone =="
         targets=(--lib --bins)
+        standalone_features=()
         case " ${supported_packages[*]} " in
           *" $package "*) targets=(--all-targets) ;;
           *) if [[ "$package" == plakous-py-worker ]]; then targets=(--bins); fi ;;
         esac
-        nice -n 5 cargo clippy --locked -p "$package" "${targets[@]}" ${target_args[@]+"${target_args[@]}"} -- -D warnings \
+        if [[ "$package" == plakous-runner ]]; then standalone_features=(--features native); fi
+        nice -n 5 cargo clippy --locked -p "$package" "${targets[@]}" ${standalone_features[@]+"${standalone_features[@]}"} ${target_args[@]+"${target_args[@]}"} -- -D warnings \
           || standalone_failed=1
       done <<<"$packages"
-      run_wasm_portability_checks
+      run_wasm_portability_checks || standalone_failed=1
       return "$standalone_failed" ;;
     builds)
       echo "== release resolution (default plakd features) =="

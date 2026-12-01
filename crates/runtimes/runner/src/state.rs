@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use plakous_runner_protocol::{LineOwner, Refusal, Request, RequestClass, RunnerFrame};
+use crate::protocol::{LineOwner, Refusal, Request, RequestClass, RunnerFrame};
 use plakous_tools::internal::runner::RunnerVerb;
 
 use crate::floors::{Floor, OwnerFloors};
@@ -119,7 +119,7 @@ impl Tables {
         &self,
         host: &str,
         lines: &[String],
-    ) -> std::io::Result<Vec<plakous_runner_protocol::OwnerFloor>> {
+    ) -> std::io::Result<Vec<crate::protocol::OwnerFloor>> {
         let durable = self
             .floors
             .as_ref()
@@ -139,7 +139,7 @@ impl Tables {
             .transpose()?;
         Ok(lines
             .iter()
-            .map(|line| plakous_runner_protocol::OwnerFloor {
+            .map(|line| crate::protocol::OwnerFloor {
                 line: line.clone(),
                 retained: Vec::new(),
                 owner: durable.as_ref().map_or_else(

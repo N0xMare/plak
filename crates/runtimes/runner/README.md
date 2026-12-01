@@ -1,7 +1,9 @@
 # plakous-runner
 
-The host and runner ends of the Plakous runner protocol over a Plakous
-execution environment, and the in-process loopback that joins them. This
+The portable `protocol` module defines the Plakous runner wire format.
+The optional `native` feature adds the host and runner ends of that protocol
+over a Plakous execution environment and the in-process loopback that joins
+them. This
 crate is part of [Plak](https://github.com/N0xMare/plak), an embeddable
 single-agent multi-provider harness library (Plakous) and the command-line and
 terminal product built on it. It is a published-internal package: it releases

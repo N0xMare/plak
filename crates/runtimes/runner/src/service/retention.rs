@@ -5,8 +5,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use plakous_runner_protocol::retention::{self as wire, Answer, Refusal};
-use plakous_runner_protocol::{LineOwner, Operation, Request, RequestClass, RunnerFrame};
+use crate::protocol::retention::{self as wire, Answer, Refusal};
+use crate::protocol::{LineOwner, Operation, Request, RequestClass, RunnerFrame};
 use plakous_tools::internal::process_session_changes;
 use plakous_tools::internal::runner::{RunnerVerb, hex, serve_sessions, unhex};
 use plakous_tools::{

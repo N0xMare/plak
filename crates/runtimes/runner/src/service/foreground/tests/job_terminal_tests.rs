@@ -1,5 +1,5 @@
 use super::*;
-use plakous_runner_protocol::retention::{Job, PAGE_SIZE};
+use crate::protocol::retention::{Job, PAGE_SIZE};
 use plakous_tools::{JobStatus, JoinedProcessOutputCursor};
 
 async fn populate(sessions: &RunnerSessions, count: u32) -> plakous_tools::JoinedProcessSessionId {

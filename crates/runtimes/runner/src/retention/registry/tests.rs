@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, reason = "private durable receipt fixtures")]
 use super::*;
-use plakous_runner_protocol::retention::{Id, Job, Status};
+use crate::protocol::retention::{Id, Job, Status};
 use std::os::unix::fs::DirBuilderExt as _;
 
 mod observations;

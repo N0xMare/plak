@@ -1,4 +1,4 @@
-use plakous_runner_protocol::{StreamEvent, StreamFrame};
+use crate::protocol::{StreamEvent, StreamFrame};
 
 use super::{
     CHUNK_BYTES, Controller, Duration, HashMap, Instant, OperatorId, OperatorRefusal,

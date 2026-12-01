@@ -10,7 +10,7 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
-use plakous_runner_protocol::LineOwner;
+use crate::protocol::LineOwner;
 use serde::{Deserialize, Serialize};
 
 /// One line's floor: the newest owner accepted for it and the host instance

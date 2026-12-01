@@ -419,10 +419,9 @@ pub mod construction;
 /// Unsupported runner ends for official hosting (spec 01 §8.4): the runner
 /// service and its daemon, the host's link, and the wire protocol.
 #[doc(hidden)]
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "runner"))]
 pub mod runner {
     pub use plakous_runner::*;
-    pub use plakous_runner_protocol as protocol;
 }
 
 /// Who holds route credentials: local custody or a credential gateway

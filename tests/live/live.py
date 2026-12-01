@@ -51,8 +51,8 @@ def socket_layout() -> tuple[str, int, int]:
         version("bin/plakd/src/store/mod.rs", "GENERATION"),
         version("crates/orchestration/recursive-subagents-store/src/database.rs", "GENERATION"),
     )
-    protocol = version("crates/common/runner-protocol/src/lib.rs", "PROTOCOL_VERSION")
-    retention = version("crates/common/runner-protocol/src/retention.rs", "VERSION")
+    protocol = version("crates/runtimes/runner/src/protocol/mod.rs", "PROTOCOL_VERSION")
+    retention = version("crates/runtimes/runner/src/protocol/retention.rs", "VERSION")
     return state, protocol, retention
 
 

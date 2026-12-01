@@ -207,6 +207,7 @@ REQUIRED_DEPENDENCY_FEATURE_EDGES = {
     ("plakous", "xai", "plakous-providers/xai"),
     ("plakous", "openrouter", "plakous-providers/openrouter"),
     ("plakous", "openai-compat", "plakous-providers/openai-compat"),
+    ("plakous", "runner", "plakous-runner/native"),
     # Local fetch is independent of provider-hosted tools and composition.
     ("plakous", "web-fetch", "plakous-tool-web/fetch"),
     ("plakous", "anthropic", "plakous-tool-web/image-gen"),
@@ -280,6 +281,7 @@ REPOSITORY_ONLY_PACKAGES = (
 )
 MCP_SERVER_FIXTURE_DEPS = ("rmcp", "sse-stream")
 EXCLUDED_CLOSURE_PACKAGES = {
+    ("plakous", ()): ("plakous-runner",),
     ("plakd", ("default",)): (
         "micro-monty",
         "plakous-js-runtime",

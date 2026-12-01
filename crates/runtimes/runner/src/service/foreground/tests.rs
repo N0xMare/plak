@@ -3,8 +3,8 @@
 #![allow(clippy::unwrap_used, reason = "isolated authority fixture")]
 
 use super::*;
+use crate::protocol::{Bind, VersionTriple};
 use crate::{ClientWindows, Loopback, RunnerIdentity};
-use plakous_runner_protocol::{Bind, VersionTriple};
 use plakous_tools::internal::runner::{RunnerSessions, runner_environment};
 use plakous_tools::{
     ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope,
@@ -132,7 +132,7 @@ async fn reports_survive_a_new_owner_until_the_consumers_receipt_is_acknowledged
             delivered: HashSet::new(),
         },
     );
-    let receipt = plakous_runner_protocol::foreground_report_id("line", &report);
+    let receipt = crate::protocol::foreground_report_id("line", &report);
     service
         .inner
         .foreground
@@ -161,7 +161,7 @@ async fn reports_survive_a_new_owner_until_the_consumers_receipt_is_acknowledged
     service.inner.foreground.acknowledge(
         "home",
         "second",
-        &plakous_runner_protocol::foreground_report_id("line", &wrong_pid),
+        &crate::protocol::foreground_report_id("line", &wrong_pid),
     );
     assert!(service.inner.foreground.pending());
     service

@@ -1,5 +1,5 @@
 use super::*;
-use plakous_runner_protocol::retention as wire;
+use crate::protocol::retention as wire;
 
 async fn retained() -> (
     tempfile::TempDir,

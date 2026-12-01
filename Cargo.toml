@@ -13,7 +13,6 @@ members = [
     "crates/plakous",
     "crates/core/agent",
     "crates/providers/plakous-providers",
-    "crates/common/runner-protocol",
     "crates/common/image",
     "crates/runtimes/cell",
     "crates/runtimes/js-runtime",
@@ -124,7 +123,6 @@ plakous-prompts = { version = "0.0.4", path = "crates/harness/prompts", default-
 plakous-recursive-subagents = { version = "0.0.4", path = "crates/orchestration/recursive-subagents", default-features = false }
 plakous-recursive-subagents-store = { version = "0.0.4", path = "crates/orchestration/recursive-subagents-store", default-features = false }
 plakous-runner = { version = "0.0.4", path = "crates/runtimes/runner", default-features = false }
-plakous-runner-protocol = { version = "0.0.4", path = "crates/common/runner-protocol", default-features = false }
 plakous-store = { version = "0.0.4", path = "crates/store", default-features = false }
 plakous-tool-files = { version = "0.0.4", path = "crates/harness/tool-files", default-features = false }
 plakous-tool-process = { version = "0.0.4", path = "crates/harness/tool-process", default-features = false }

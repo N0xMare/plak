@@ -6992,12 +6992,12 @@ no-ops. Consumption occurs only after the host commits its terminal observation,
 never merely because it read a snapshot. The existing `OperatorControl` and
 paired read-only qualification (`Qualify`) remain independent of that control.
 Retention endpoint v1 is separately versioned, not a native compatibility path.
-`plakous-runner-protocol` defines what a host and a
-runner say to each other over one byte stream, and `plakous-runner` implements
-both ends over an `ExecutionEnvironment` and joins them in process as a
-loopback (both published internal, chapter 06 §3, and reached from the facade
-only through its hidden `plakous::runner` module). It also holds the runner
-daemon, which serves one runner on a private socket, and the stdio bridge a
+`plakous-runner::protocol` defines what a host and a runner say to each other
+over one byte stream. The published-internal runner package (chapter 06 §3)
+implements both ends over an `ExecutionEnvironment` under its `native` feature
+and joins them in process as a loopback. Official hosting reaches them through
+the facade's hidden `plakous::runner` module. The native feature also includes
+the daemon, which serves one runner on a private socket, and the stdio bridge a
 host reaches it through (`plakd runner`, chapter 02 §3.1). An unavailable remote
 root-identity probe refuses a new effect as proven-no-effect I/O unavailability,
 not identity drift, and never inspects the host filesystem. Runner authority is

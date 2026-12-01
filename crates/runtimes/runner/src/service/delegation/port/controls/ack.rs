@@ -1,4 +1,4 @@
-use plakous_runner_protocol::RunnerFrame;
+use crate::protocol::RunnerFrame;
 use plakous_tools::JobStatus;
 
 use super::{RunnerService, refused, unknown};
@@ -9,7 +9,7 @@ impl RunnerService {
         &self,
         host: &str,
         instance: &str,
-        request: &plakous_runner_protocol::Request,
+        request: &crate::protocol::Request,
         verb: plakous_tools::internal::runner::RunnerVerb,
     ) -> Result<(Vec<u32>, Vec<u32>), Box<RunnerFrame>> {
         if verb != plakous_tools::internal::runner::RunnerVerb::JobsAck {
@@ -43,7 +43,7 @@ impl RunnerService {
         let invalid = || {
             Box::new(refused(
                 Some(id.into()),
-                plakous_runner_protocol::Refusal::Malformed {
+                crate::protocol::Refusal::Malformed {
                     detail: "job acknowledgement needs distinct terminal numbers, at most 128"
                         .into(),
                 },

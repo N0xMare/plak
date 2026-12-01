@@ -1,5 +1,5 @@
 use super::*;
-use plakous_runner_protocol::retention::{Id, Job, PAGE_SIZE, Status};
+use crate::protocol::retention::{Id, Job, PAGE_SIZE, Status};
 
 fn owner() -> LineOwner {
     LineOwner {

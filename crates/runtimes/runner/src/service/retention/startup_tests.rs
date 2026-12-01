@@ -28,7 +28,7 @@ async fn retention_startup_home_local_reloads_late_owner_floors_before_serving()
 fn replacement(
     root: &Path,
     path: &Path,
-    version: plakous_runner_protocol::VersionTriple,
+    version: crate::protocol::VersionTriple,
     home_local: bool,
 ) -> (RunnerService, Arc<FileOwnerFloors>) {
     let floors = Arc::new(FileOwnerFloors::open(path).unwrap());
@@ -61,7 +61,7 @@ fn replacement(
 
 async fn late_floor(home_local: bool) {
     let root = private_root();
-    let version = plakous_runner_protocol::VersionTriple::current("test", "debug");
+    let version = crate::protocol::VersionTriple::current("test", "debug");
     let build = root
         .path()
         .join("builds")
@@ -210,7 +210,7 @@ async fn retention_startup_unreadable_late_floors_refuse_both_endpoints() {
         let (service, floors) = replacement(
             root.path(),
             &path,
-            plakous_runner_protocol::VersionTriple::current("test", "debug"),
+            crate::protocol::VersionTriple::current("test", "debug"),
             false,
         );
         if missing {

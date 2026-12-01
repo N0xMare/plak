@@ -17,7 +17,7 @@ fn roundtrip<T: DeserializeOwned + Serialize>(value: &Value) -> T {
 #[test]
 fn operator_payloads_are_pinned_to_the_exact_runner_protocol() {
     assert_eq!(
-        crate::PROTOCOL_VERSION,
+        crate::protocol::PROTOCOL_VERSION,
         9,
         "pin operator payloads for the new runner protocol"
     );

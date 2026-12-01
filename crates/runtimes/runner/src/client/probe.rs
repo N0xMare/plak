@@ -37,8 +37,8 @@ impl Drop for PendingProbe<'_> {
 )]
 mod tests {
     use super::*;
+    use crate::protocol::{Bind, RunnerFrame, VersionTriple, frame};
     use crate::{ClientWindows, RunnerClient, RunnerIdentity, RunnerService};
-    use plakous_runner_protocol::{Bind, RunnerFrame, VersionTriple, frame};
     use plakous_tools::internal::runner::RunnerLink as _;
     use plakous_tools::{
         ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope, RunnerId,

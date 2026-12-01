@@ -94,14 +94,14 @@ impl Observations {
             .iter()
             .filter(|((held, peer, _), _)| held == host && peer == instance)
             .collect::<Vec<_>>();
-        if own.len() > plakous_runner_protocol::OWNER_FLOOR_QUERY_LIMIT {
+        if own.len() > crate::protocol::OWNER_FLOOR_QUERY_LIMIT {
             return Err(super::super::invalid(
                 "host-instance read-witness line capacity exceeded (256); dispose observed groups before retrying",
             ));
         }
         if own
             .iter()
-            .any(|(_, rows)| rows.len() > plakous_runner_protocol::OWNER_FLOOR_QUERY_LIMIT)
+            .any(|(_, rows)| rows.len() > crate::protocol::OWNER_FLOOR_QUERY_LIMIT)
         {
             return Err(super::super::invalid(
                 "line read-witness origin capacity exceeded (256); finish or consume jobs before retrying",
@@ -114,7 +114,7 @@ impl Observations {
         if serde_json::to_vec(&rows)
             .map_err(super::super::invalid)?
             .len()
-            > 16 * plakous_runner_protocol::retention::MAX_FRAME_BYTES
+            > 16 * crate::protocol::retention::MAX_FRAME_BYTES
         {
             return Err(super::super::invalid(
                 "host-instance read-witness byte capacity exceeded (16 MiB); dispose observed groups before retrying",

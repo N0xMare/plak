@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use plakous_runner::protocol::{Bind, VersionTriple};
 use plakous_runner::{ClientWindows, RunnerClient, RunnerIdentity, RunnerLimits, RunnerService};
-use plakous_runner_protocol::{Bind, VersionTriple};
 use plakous_tools::internal::runner::{RunnerBackend, RunnerSessions, runner_environment};
 use plakous_tools::{
     ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope,

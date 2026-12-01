@@ -1,6 +1,6 @@
 //! Owner encoding and canonical operation digests shared by both runner call paths.
 
-use plakous_runner_protocol::{LineOwner, Operation};
+use crate::protocol::{LineOwner, Operation};
 use sha2::{Digest as _, Sha256};
 
 pub(super) fn wire_owner(owner: &plakous_tools::LineOwner) -> LineOwner {

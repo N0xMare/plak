@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use plakous_model::Timestamp;
-use plakous_runner_protocol::PROTOCOL_VERSION;
+use plakous_runner::protocol::PROTOCOL_VERSION;
 use serde_json::Value;
 
 use super::super::super::{

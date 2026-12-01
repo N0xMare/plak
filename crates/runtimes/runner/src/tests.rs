@@ -1,8 +1,6 @@
 use std::time::{Duration, Instant};
 
-use plakous_runner_protocol::{
-    LineOwner, Operation, Refusal, Request, RequestClass, RunnerFrame, verbs,
-};
+use crate::protocol::{LineOwner, Operation, Refusal, Request, RequestClass, RunnerFrame, verbs};
 use serde_json::json;
 
 use crate::state::{Admission, CLOCK_MARGIN, RETENTION, Tables};

@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use plakous_runner_protocol::retention as wire;
-use plakous_runner_protocol::{Request, RequestClass, RunnerFrame};
+use crate::protocol::retention as wire;
+use crate::protocol::{Request, RequestClass, RunnerFrame};
 use plakous_tools::OperationContext;
 use plakous_tools::internal::runner::{RunnerVerb, operation_outcome_unknown};
 use serde_json::{Value, json};
@@ -87,7 +87,7 @@ impl RunnerService {
             if !service.delegated_owner(&host, &instance, owner) {
                 let _ = sender.send(RunnerFrame::Refused {
                     request_id: Some(request.request_id),
-                    refusal: plakous_runner_protocol::Refusal::OwnerNotTransferred,
+                    refusal: crate::protocol::Refusal::OwnerNotTransferred,
                 });
                 return;
             }
@@ -191,7 +191,7 @@ impl RunnerService {
         host: &str,
         instance: &str,
         connection: u64,
-        owner: plakous_runner_protocol::LineOwner,
+        owner: crate::protocol::LineOwner,
     ) -> Value {
         use std::sync::atomic::Ordering;
         let (reader, writer) = tokio::io::duplex(64 * 1024);
@@ -218,7 +218,7 @@ impl RunnerService {
         &self,
         host: &str,
         instance: &str,
-        owner: &plakous_runner_protocol::LineOwner,
+        owner: &crate::protocol::LineOwner,
         mut writer: tokio::io::DuplexStream,
     ) {
         let mut last = Vec::new();

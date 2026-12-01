@@ -1,5 +1,5 @@
-use plakous_runner_protocol::retention::{self as wire, Job, Owner};
-use plakous_runner_protocol::{Request, RunnerFrame};
+use crate::protocol::retention::{self as wire, Job, Owner};
+use crate::protocol::{Request, RunnerFrame};
 use plakous_tools::internal::runner::RunnerVerb;
 use serde_json::Value;
 

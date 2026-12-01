@@ -8,8 +8,8 @@ use std::str::FromStr;
 use std::time::{Duration, Instant};
 
 use plakous_model::{AttemptId, BranchId, CallId, CancellationToken, LineId, RunId};
+use plakous_runner::protocol::{Bind, VersionTriple};
 use plakous_runner::{ClientWindows, Loopback, RunnerIdentity, RunnerLimits, RunnerService};
-use plakous_runner_protocol::{Bind, VersionTriple};
 use plakous_tools::internal::runner::{RunnerSessions, runner_environment};
 use plakous_tools::{
     ExecutionBackendErrorKind, ExecutionEnvironment, ExecutionEnvironmentConfig,

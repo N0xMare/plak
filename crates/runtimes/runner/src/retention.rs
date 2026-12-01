@@ -6,7 +6,7 @@ use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use plakous_runner_protocol::retention::{self as wire, Answer, Bind, Call, Hello, Origin, Reply};
+use crate::protocol::retention::{self as wire, Answer, Bind, Call, Hello, Origin, Reply};
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::{UnixListener, UnixStream};
@@ -22,8 +22,8 @@ use codec::Codec;
 pub(crate) use loss::confirmed as confirmed_loss;
 pub(crate) use loss::link_native_lock;
 
-pub(crate) fn native_owner(owner: &wire::Owner) -> plakous_runner_protocol::LineOwner {
-    plakous_runner_protocol::LineOwner {
+pub(crate) fn native_owner(owner: &wire::Owner) -> crate::protocol::LineOwner {
+    crate::protocol::LineOwner {
         line: owner.line.as_str().into(),
         generation: owner.generation,
         branch: owner.branch.as_str().into(),

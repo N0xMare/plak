@@ -34,7 +34,7 @@ plakous-offline-crash-harness = { path = "../../tests/harnesses/offline-crash", 
 tracing-subscriber.workspace = true
 plakous = { workspace = true, features = [
     "anthropic", "claude", "codex", "composition", "composition-python",
-    "gateway", "grok", "mcp", "openai", "openai-compat", "openrouter", "sessions-sqlite",
+    "gateway", "grok", "mcp", "openai", "openai-compat", "openrouter", "runner", "sessions-sqlite",
     "web-fetch", "xai",
 ] }
 nix = { workspace = true, features = ["signal"] }

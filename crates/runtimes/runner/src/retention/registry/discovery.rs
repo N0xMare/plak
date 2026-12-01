@@ -3,7 +3,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use plakous_runner_protocol::retention::{Bind, Id, Line, Origin};
+use crate::protocol::retention::{Bind, Id, Line, Origin};
 
 use super::super::{self as retention, Client, Codec, loss};
 use super::{Registry, append, inspect_lines};

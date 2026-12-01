@@ -1,5 +1,5 @@
-use plakous_runner_protocol::retention::{self as wire, Answer};
-use plakous_runner_protocol::{Request, RunnerFrame};
+use crate::protocol::retention::{self as wire, Answer};
+use crate::protocol::{Request, RunnerFrame};
 use plakous_tools::internal::runner::RunnerVerb;
 use serde_json::{Value, json};
 
@@ -311,7 +311,7 @@ fn native_answer(request: &Request, answer: Answer) -> Result<Value, Box<RunnerF
             reason: wire::Refusal::StaleOwner,
         } => Err(Box::new(RunnerFrame::Refused {
             request_id: Some(id),
-            refusal: plakous_runner_protocol::Refusal::OwnerNotTransferred,
+            refusal: crate::protocol::Refusal::OwnerNotTransferred,
         })),
         other => Err(unknown(
             id,

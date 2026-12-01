@@ -6,7 +6,7 @@
 
 use serde_json::{Value, json};
 
-use crate::{
+use crate::protocol::{
     Bind, Hello, HostFrame, LineOwner, LineStatus, Operation, PROTOCOL_VERSION, Refusal, Request,
     RequestClass, RunnerFrame, StreamEvent, StreamFrame, TransferOwner, VersionTriple, WireError,
     capabilities, verbs,
@@ -19,7 +19,7 @@ const PINNED: &str = include_str!("pinned/v9.jsonl");
 fn obsolete_runner_frames_still_decode_for_inspection() {
     let mut frames = include_str!("pinned/obsolete-inspection.jsonl").lines();
     let RunnerFrame::Hello(hello) =
-        crate::frame::decode(frames.next().unwrap().as_bytes()).unwrap()
+        crate::protocol::frame::decode(frames.next().unwrap().as_bytes()).unwrap()
     else {
         panic!("expected obsolete Hello");
     };
@@ -32,7 +32,7 @@ fn obsolete_runner_frames_still_decode_for_inspection() {
     for frame in frames {
         let pinned: Value = serde_json::from_str(frame).unwrap();
         let RunnerFrame::Lines { request_id, lines } =
-            crate::frame::decode(frame.as_bytes()).unwrap()
+            crate::protocol::frame::decode(frame.as_bytes()).unwrap()
         else {
             panic!("expected obsolete Lines answer");
         };
@@ -160,9 +160,11 @@ fn stream(event: StreamEvent) -> StreamFrame {
 fn classes() -> Vec<RequestClass> {
     vec![
         RequestClass::OperatorControl {
-            namespace: crate::operator::OperatorNamespace {
-                state_key: crate::operator::OperatorId::try_from("state".to_owned()).unwrap(),
-                principal: crate::operator::OperatorId::try_from("principal".to_owned()).unwrap(),
+            namespace: crate::protocol::operator::OperatorNamespace {
+                state_key: crate::protocol::operator::OperatorId::try_from("state".to_owned())
+                    .unwrap(),
+                principal: crate::protocol::operator::OperatorId::try_from("principal".to_owned())
+                    .unwrap(),
             },
         },
         RequestClass::EffectCall {
@@ -310,11 +312,11 @@ fn runner_frames() -> Vec<RunnerFrame> {
         },
         RunnerFrame::TransferAccepted {
             control_id: "control".into(),
-            unpromoted: vec![crate::UnpromotedProcess {
+            unpromoted: vec![crate::protocol::UnpromotedProcess {
                 call_key: "live:attempt".into(),
                 pid: 43,
             }],
-            stopped: vec![crate::StoppedForeground {
+            stopped: vec![crate::protocol::StoppedForeground {
                 call_key: "call:attempt".into(),
                 pid: 42,
                 ended: "Terminated".into(),
@@ -341,12 +343,12 @@ fn runner_frames() -> Vec<RunnerFrame> {
         RunnerFrame::OwnerFloors {
             request_id: "request".into(),
             floors: vec![
-                crate::OwnerFloor {
+                crate::protocol::OwnerFloor {
                     line: "line".into(),
                     retained: vec![owner()],
                     owner: Some(owner()),
                 },
-                crate::OwnerFloor {
+                crate::protocol::OwnerFloor {
                     line: "unknown".into(),
                     retained: Vec::new(),
                     owner: None,
@@ -408,7 +410,7 @@ fn encoded() -> String {
         verbs::SERVICE_SPAWN, verbs::SERVICE_TERMINATE,
     ]}));
     lines.push(json!({"capabilities": [capabilities::WORKSPACE_VERBS, capabilities::STREAMS, capabilities::OPERATOR_PTY]}));
-    lines.push(json!({"operator_verbs": crate::operator::VERBS}));
+    lines.push(json!({"operator_verbs": crate::protocol::operator::VERBS}));
     let mut text = String::new();
     for line in lines {
         text.push_str(&line.to_string());

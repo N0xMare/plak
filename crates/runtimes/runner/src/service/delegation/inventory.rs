@@ -1,4 +1,4 @@
-use plakous_runner_protocol::{Bind, LineStatus, Refusal, RunnerFrame};
+use crate::protocol::{Bind, LineStatus, Refusal, RunnerFrame};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 

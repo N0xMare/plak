@@ -11,10 +11,10 @@ use std::process::Stdio;
 use std::sync::Arc;
 
 use plakous_model::{AttemptId, BranchId, CallId, CancellationToken, LineId, RunId};
+use plakous_runner::protocol::{Bind, VersionTriple};
 use plakous_runner::{
     ClientWindows, ConfiguredRunner, RunnerClient, RunnerRegistry, RunnerServices,
 };
-use plakous_runner_protocol::{Bind, VersionTriple};
 use plakous_tools::internal::runner::{
     RunnerBackend, RunnerCall, RunnerLink as _, RunnerSessions, RunnerVerb, runner_environment,
 };

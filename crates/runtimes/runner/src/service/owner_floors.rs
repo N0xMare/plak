@@ -101,7 +101,7 @@ impl RunnerService {
 
 fn valid_floor_query(lines: &[String]) -> bool {
     !lines.is_empty()
-        && lines.len() <= plakous_runner_protocol::OWNER_FLOOR_QUERY_LIMIT
+        && lines.len() <= crate::protocol::OWNER_FLOOR_QUERY_LIMIT
         && lines.iter().all(|line| {
             !line.is_empty()
                 && line.len() <= 128

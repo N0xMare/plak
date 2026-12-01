@@ -16,23 +16,38 @@ exclude.workspace = true
 layer = "engine"
 class = "published-internal"
 
+[features]
+default = []
+native = [
+    "dep:base64",
+    "dep:filedescriptor",
+    "dep:nix",
+    "dep:plakous-model",
+    "dep:plakous-tools",
+    "dep:portable-pty",
+    "dep:rustix",
+    "dep:serde_json_canonicalizer",
+    "dep:sha2",
+    "dep:tokio",
+    "dep:uuid",
+]
+
 [dependencies]
-base64.workspace = true
-plakous-model.workspace = true
-plakous-runner-protocol.workspace = true
-plakous-tools.workspace = true
+base64 = { workspace = true, optional = true }
+plakous-model = { workspace = true, optional = true }
+plakous-tools = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-serde_json_canonicalizer.workspace = true
-sha2.workspace = true
-tokio = { workspace = true, features = ["io-std", "io-util", "macros", "net", "rt", "sync", "time"] }
-uuid = { workspace = true, features = ["v4"] }
+serde_json_canonicalizer = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["io-std", "io-util", "macros", "net", "rt", "sync", "time"], optional = true }
+uuid = { workspace = true, features = ["v4"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
-portable-pty.workspace = true
-filedescriptor.workspace = true
-nix = { workspace = true, features = ["user"] }
-rustix = { workspace = true, features = ["event", "fs", "process", "termios"] }
+portable-pty = { workspace = true, optional = true }
+filedescriptor = { workspace = true, optional = true }
+nix = { workspace = true, features = ["user"], optional = true }
+rustix = { workspace = true, features = ["event", "fs", "process", "termios"], optional = true }
 
 [dev-dependencies]
 plakous-tools = { workspace = true, features = ["test-support"] }
@@ -41,3 +56,31 @@ tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", 
 
 [lints]
 workspace = true
+
+[[test]]
+name = "conformance"
+required-features = ["native"]
+
+[[test]]
+name = "foreground_authority"
+required-features = ["native"]
+
+[[test]]
+name = "home_local"
+required-features = ["native"]
+
+[[test]]
+name = "link_faults"
+required-features = ["native"]
+
+[[test]]
+name = "operator_terminal"
+required-features = ["native"]
+
+[[test]]
+name = "sessions"
+required-features = ["native"]
+
+[[test]]
+name = "ssh_smoke"
+required-features = ["native"]

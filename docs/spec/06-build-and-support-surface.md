@@ -111,6 +111,11 @@ Provider selectors enable only their wire families; native auth is a separate
 selection. The facade's `openai-compat` capability is off by default and has a
 standalone compile witness. The host binds it only when locally configured.
 
+The facade's optional `runner` integration selects `plakous-runner/native`
+and is included in `full`. Without that native feature, `plakous-runner`
+has empty defaults and exposes only the portable `protocol` module, which
+the standalone group checks on wasm32.
+
 No-JJ product handles colocated repos as Git with diagnostics; JJ-only
 refuses. Backends are explicit and independently selectable without
 defaults. Source builds without web reject the web host capability.

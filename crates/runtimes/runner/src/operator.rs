@@ -5,12 +5,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use base64::engine::general_purpose::STANDARD;
-use plakous_runner_protocol::operator::{
+use crate::protocol::operator::{
     OperatorAnswer, OperatorId, OperatorNamespace, OperatorOperation, OperatorRefusal,
     TerminalCursor, TerminalDimensions, TerminalEvent, TerminalKey, TerminalPin,
     TerminalProcessIdentity, TerminalRow, TerminalStatus,
 };
+use base64::engine::general_purpose::STANDARD;
 
 #[cfg(unix)]
 mod pty;

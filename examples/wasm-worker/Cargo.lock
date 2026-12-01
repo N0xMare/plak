@@ -707,8 +707,6 @@ dependencies = [
  "plakous-model",
  "plakous-prompts",
  "plakous-providers",
- "plakous-runner",
- "plakous-runner-protocol",
  "plakous-store",
  "plakous-tool-files",
  "plakous-tool-process",
@@ -832,34 +830,6 @@ dependencies = [
  "uuid",
  "webpki-roots",
  "zeroize",
-]
-
-[[package]]
-name = "plakous-runner"
-version = "0.0.4"
-dependencies = [
- "base64",
- "filedescriptor",
- "nix",
- "plakous-model",
- "plakous-runner-protocol",
- "plakous-tools",
- "portable-pty",
- "rustix",
- "serde",
- "serde_json",
- "serde_json_canonicalizer",
- "sha2",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "plakous-runner-protocol"
-version = "0.0.4"
-dependencies = [
- "serde",
- "serde_json",
 ]
 
 [[package]]

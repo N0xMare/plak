@@ -9,12 +9,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use plakous_model::{AttemptId, BranchId, CallId, CancellationToken, LineId, Timestamp};
-use plakous_runner_protocol::frame::FrameError;
-use plakous_runner_protocol::{
+use crate::protocol::frame::FrameError;
+use crate::protocol::{
     Bind, Hello, HostFrame, LineOwner, LineStatus, Refusal, Request, RequestClass, RunnerFrame,
     StreamFrame, VersionTriple, WireError, capabilities,
 };
+use plakous_model::{AttemptId, BranchId, CallId, CancellationToken, LineId, Timestamp};
 use plakous_tools::internal::runner::{
     RunnerExtension, RunnerSecretResolver, RunnerVerb, RunnerVerbFamily, ServeFailure, ServeFuture,
     decode_preempt, environment_failure, job_capacity, line_sessions, requested_workspace,

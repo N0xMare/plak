@@ -2,15 +2,11 @@
 use super::{
     HashMap, Inner, LineOwner, LineTransfer, RunnerFailure, RunnerFrame, Transferred, lock,
 };
-use plakous_runner_protocol::{StoppedForeground, UnpromotedProcess};
+use crate::protocol::{StoppedForeground, UnpromotedProcess};
 use std::sync::Arc;
 
 impl Inner {
-    pub(super) fn refuse_inspection(
-        &self,
-        id: &str,
-        refusal: &plakous_runner_protocol::Refusal,
-    ) -> bool {
+    pub(super) fn refuse_inspection(&self, id: &str, refusal: &crate::protocol::Refusal) -> bool {
         if let Some(waiter) = lock(&self.state).questions.remove(id) {
             let _ = waiter.send(Err(RunnerFailure::Unavailable(format!(
                 "the runner refused the inspection: {refusal:?}"

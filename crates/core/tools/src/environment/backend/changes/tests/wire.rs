@@ -41,7 +41,7 @@ fn sample_status() -> ChangesStatus {
 
 #[test]
 fn protocol_nine_changes_payloads_are_pinned() {
-    assert_eq!(plakous_runner_protocol::PROTOCOL_VERSION, 9);
+    assert_eq!(plakous_runner::protocol::PROTOCOL_VERSION, 9);
     let status = sample_status();
     let mut samples = vec![
         serde_json::to_value(ChangesRequest::status()).unwrap(),

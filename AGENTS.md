@@ -29,6 +29,9 @@ just regenerate PART       # rebuild the affected derived pins or fixtures
 just --list                # other recipes
 ```
 
+Runner wire types live in `plakous-runner::protocol`; the `standalone` group
+checks that they build on wasm32 without the native engine.
+
 Production install requires exact-tree batch and install evidence and
 [qualifying strict sweep evidence](docs/spec/06-build-and-support-surface.md#8-repository-settings).
 

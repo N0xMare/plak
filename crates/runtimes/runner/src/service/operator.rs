@@ -1,4 +1,4 @@
-use plakous_runner_protocol::operator::{OperatorAnswer, OperatorOperation, OperatorRefusal};
+use crate::protocol::operator::{OperatorAnswer, OperatorOperation, OperatorRefusal};
 
 use crate::operator::CleanupOutcome;
 

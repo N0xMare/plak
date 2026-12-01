@@ -1,7 +1,7 @@
 use super::*;
+use crate::protocol::{Bind, LineOwner, Operation, StreamFrame, TransferOwner, frame};
 use crate::service::lock;
 use crate::{FileOwnerFloors, OwnerFloors, RunnerIdentity, RunnerOptions, WorkspaceCatalog};
-use plakous_runner_protocol::{Bind, LineOwner, Operation, StreamFrame, TransferOwner, frame};
 use plakous_tools::{
     ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope, RunnerId,
 };
@@ -269,7 +269,7 @@ async fn qualification_refuses_every_non_build_request_class_without_recording_i
     let fixture = Fixture::new();
     for class in [
         RequestClass::OperatorControl {
-            namespace: plakous_runner_protocol::operator::OperatorNamespace {
+            namespace: crate::protocol::operator::OperatorNamespace {
                 state_key: "state".to_owned().try_into().unwrap(),
                 principal: "principal".to_owned().try_into().unwrap(),
             },
@@ -403,7 +403,7 @@ async fn qualification_refuses_transfer_and_all_non_read_frames_and_leaves_unpai
         HostFrame::Stream(StreamFrame {
             stream: 1,
             seq: 0,
-            event: plakous_runner_protocol::StreamEvent::Credit { bytes: 1024 },
+            event: crate::protocol::StreamEvent::Credit { bytes: 1024 },
         }),
     ] {
         let mut peer = Peer::connect(&fixture, fixture.first("paired")).await;

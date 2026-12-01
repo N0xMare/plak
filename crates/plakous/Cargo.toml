@@ -46,6 +46,7 @@ composition = [
     "dep:sha2",
 ]
 composition-python = ["composition"]
+runner = ["dep:plakous-runner", "plakous-runner/native"]
 full = [
     "anthropic",
     "auth",
@@ -59,6 +60,7 @@ full = [
     "openai",
     "openai-compat",
     "openrouter",
+    "runner",
     "sessions-sqlite",
     "store",
     "xai",
@@ -103,8 +105,7 @@ plakous-tool-files.workspace = true
 plakous-tool-process.workspace = true
 plakous-tool-web.workspace = true
 plakous-prompts.workspace = true
-plakous-runner.workspace = true
-plakous-runner-protocol.workspace = true
+plakous-runner = { workspace = true, optional = true }
 rustix = { workspace = true, features = ["fs", "process"], optional = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
@@ -153,6 +154,10 @@ required-features = ["openrouter"]
 [[example]]
 name = "worker_js_sidecar"
 required-features = ["composition", "sessions-sqlite"]
+
+[[test]]
+name = "runner_reads"
+required-features = ["runner"]
 
 [[bench]]
 name = "perf_core"

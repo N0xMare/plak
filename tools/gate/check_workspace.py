@@ -189,12 +189,11 @@ SUPPORTED_COMPILE_FIXTURE_PATHS = frozenset(
 
 PORTABLE_CRATES = (
     "plakous-model",
-    "plakous-runner-protocol",
     "plakous-image",
     "plakous-tools",
     "plakous-agent",
 )
-PORTABLE_DEFAULT_LIBRARIES = ("plakous-store",)
+PORTABLE_DEFAULT_LIBRARIES = ("plakous-runner", "plakous-store")
 PORTABLE_FEATURE_LIBRARIES = {"plakous-providers": "gateway-protocol"}
 BANNED_TOKIO_FEATURES = frozenset({"fs", "net", "process", "rt-multi-thread", "signal"})
 BANNED_NATIVE_CRATES = frozenset(
@@ -209,7 +208,6 @@ BANNED_NATIVE_CRATES = frozenset(
         "nix",
         "notify",
         "plakous-prompts",
-        "plakous-runner",
         "plakous-tool-files",
         "plakous-tool-process",
         "portable-pty",
@@ -1731,6 +1729,8 @@ def parse_feature_tree(output: str) -> tuple[list[_TreeNode], list[str]]:
 def native_offense(node: _TreeNode) -> str | None:
     if node.name in BANNED_NATIVE_CRATES:
         return f"{node.name} v{node.version}"
+    if node.name == "plakous-runner" and "native" in node.features:
+        return f"{node.name} v{node.version} feature native"
     if node.name == "tokio":
         banned = sorted(set(node.features) & BANNED_TOKIO_FEATURES)
         if banned:
@@ -1796,11 +1796,13 @@ def portable_closure_errors(workspace: Workspace) -> list[str]:
     """Fail when a portable crate's normal closure pulls in native-only deps for wasm32."""
     errors = worker_lockfile_errors(workspace.root)
     jobs: list[tuple[str, str, list[str]]] = []
-    for package in PORTABLE_CRATES:
+    for package in (*PORTABLE_CRATES, *PORTABLE_DEFAULT_LIBRARIES):
         if package not in workspace.packages:
             errors.append(f"{package}: portable crate is not a workspace member")
             continue
         for resolution, all_features in (("default", False), ("all-features", True)):
+            if all_features and package in PORTABLE_DEFAULT_LIBRARIES:
+                continue
             jobs.append(
                 (package, resolution, portable_tree_args(package, all_features=all_features))
             )

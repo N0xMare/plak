@@ -10,13 +10,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use plakous_model::{AttemptId, BranchId, CallId, CancellationToken, LineId, RunId};
-use plakous_runner::{
-    ClientWindows, ConnectError, Loopback, RunnerIdentity, RunnerLimits, RunnerService,
-};
-use plakous_runner_protocol::frame::{FrameReader, MAX_FRAME_BYTES, decode, encode};
-use plakous_runner_protocol::{
+use plakous_runner::protocol::frame::{FrameReader, MAX_FRAME_BYTES, decode, encode};
+use plakous_runner::protocol::{
     Bind, Hello, HostFrame, Operation, Refusal, Request, RequestClass, RunnerFrame, StreamEvent,
     StreamFrame, TransferOwner, VersionTriple,
+};
+use plakous_runner::{
+    ClientWindows, ConnectError, Loopback, RunnerIdentity, RunnerLimits, RunnerService,
 };
 use plakous_tools::internal::runner::{
     RunnerBackend, RunnerCall, RunnerCallFuture, RunnerFailure, RunnerLink, RunnerOpenFuture,
@@ -1510,8 +1510,8 @@ impl Raw {
     }
 }
 
-fn wire_owner() -> plakous_runner_protocol::LineOwner {
-    plakous_runner_protocol::LineOwner {
+fn wire_owner() -> plakous_runner::protocol::LineOwner {
+    plakous_runner::protocol::LineOwner {
         line: LINE.into(),
         generation: 1,
         branch: BRANCH.into(),
@@ -1628,7 +1628,7 @@ async fn observations_need_an_owner_and_stray_stream_frames_change_nothing() {
             .hello()
             .capabilities
             .iter()
-            .any(|capability| capability == plakous_runner_protocol::capabilities::STREAMS)
+            .any(|capability| capability == plakous_runner::protocol::capabilities::STREAMS)
     );
     assert_eq!(service.hello().job_bound, 128);
     let read = operation(&service, root.path(), shell("true")).await;
@@ -2116,8 +2116,8 @@ async fn a_runner_stream_gap_aborts_the_stream_on_the_host() {
 
 const OTHER_LINE: &str = "00000000-0000-0000-0000-0000000000a2";
 
-fn wire_owner_of(line: &str, fence: u64) -> plakous_runner_protocol::LineOwner {
-    plakous_runner_protocol::LineOwner {
+fn wire_owner_of(line: &str, fence: u64) -> plakous_runner::protocol::LineOwner {
+    plakous_runner::protocol::LineOwner {
         line: line.into(),
         fence,
         ..wire_owner()
@@ -2126,8 +2126,8 @@ fn wire_owner_of(line: &str, fence: u64) -> plakous_runner_protocol::LineOwner {
 
 fn transfer(
     control: &str,
-    from: Option<plakous_runner_protocol::LineOwner>,
-    to: plakous_runner_protocol::LineOwner,
+    from: Option<plakous_runner::protocol::LineOwner>,
+    to: plakous_runner::protocol::LineOwner,
 ) -> HostFrame {
     HostFrame::TransferOwner(TransferOwner {
         control_id: control.into(),
@@ -2147,7 +2147,7 @@ fn accepted(control: &str, _instance: &str) -> RunnerFrame {
 fn keyed_for(
     request_id: &str,
     call: &str,
-    owner: plakous_runner_protocol::LineOwner,
+    owner: plakous_runner::protocol::LineOwner,
     operation: &Operation,
 ) -> HostFrame {
     let HostFrame::Request(mut request) = keyed(request_id, call, operation, false) else {
@@ -2249,7 +2249,7 @@ async fn conformance_owned_requests_from_a_non_holder_are_not_transferred() {
         replay: false,
         age_ms: None,
         operation: Operation {
-            verb: plakous_runner_protocol::verbs::JOBS_STOP.into(),
+            verb: plakous_runner::protocol::verbs::JOBS_STOP.into(),
             payload: json!({ "grace_ms": 0 }),
         },
     });
@@ -2509,7 +2509,7 @@ impl Raw {
     async fn fail(&mut self, request: &Request) {
         self.answer(&RunnerFrame::Error {
             request_id: request.request_id.clone(),
-            error: plakous_runner_protocol::WireError {
+            error: plakous_runner::protocol::WireError {
                 error: json!({
                     "kind": "io",
                     "message": "answered",

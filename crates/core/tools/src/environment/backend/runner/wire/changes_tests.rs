@@ -1,6 +1,6 @@
 use super::{decode_changes_answer, encode_changes_answer};
 use crate::environment::backend::changes::*;
-use plakous_runner_protocol::frame;
+use plakous_runner::protocol::frame;
 
 fn maximum_status() -> ChangesStatus {
     let root = format!("/{}end", "segment/".repeat(511));

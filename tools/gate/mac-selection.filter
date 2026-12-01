@@ -2,7 +2,7 @@
 package(=plakous-tools)
 package(=plakous-tool-process)
 package(=plakous-tool-files)
-# Includes the daemon's socket path limit test.
+# Includes the daemon's socket path limit test and portable protocol fixtures.
 package(=plakous-runner)
 package(=plakous-host-protocol)
 (package(=plakous-providers) & kind(lib) & test(/^transport::/))

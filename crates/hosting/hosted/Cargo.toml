@@ -20,7 +20,7 @@ class = "published-internal"
 plakous-host-protocol.workspace = true
 plakous = { workspace = true, features = [
     "anthropic", "auth", "claude", "codex", "composition", "composition-python",
-    "grok", "mcp", "openai", "openrouter", "sessions-sqlite", "web-fetch", "xai",
+    "grok", "mcp", "openai", "openrouter", "runner", "sessions-sqlite", "web-fetch", "xai",
 ] }
 plakous-recursive-subagents = { workspace = true, features = ["git-cli"] }
 plakous-workspace = { workspace = true, features = ["git-cli"] }

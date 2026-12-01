@@ -1,6 +1,6 @@
 //! Original-worker proofs, never an observation interpreted as consumption.
 use super::{InspectionAnswer, LineOwner, RunnerClient, RunnerFailure, lock};
-use plakous_runner_protocol::retention::{Job, PAGE_SIZE, Status};
+use crate::protocol::retention::{Job, PAGE_SIZE, Status};
 
 const MAX_ROWS: usize = 4096;
 
@@ -42,14 +42,11 @@ impl RunnerClient {
             client: self,
             id: &id,
         };
-        if !self
-            .inner
-            .send(plakous_runner_protocol::HostFrame::JobTerminals {
-                request_id: id.clone(),
-                owner: expected.clone(),
-                after,
-            })
-        {
+        if !self.inner.send(crate::protocol::HostFrame::JobTerminals {
+            request_id: id.clone(),
+            owner: expected.clone(),
+            after,
+        }) {
             return Err(incomplete());
         }
         match tokio::time::timeout(self.inner.windows.read, answer).await {

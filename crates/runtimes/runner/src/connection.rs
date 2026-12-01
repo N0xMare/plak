@@ -1,8 +1,8 @@
 //! Frames over a byte stream: one task writes queued frames, the other end of
 //! the connection reads them one at a time.
 
+use crate::protocol::frame::{FrameError, FrameReader, decode, encode};
 use plakous_model::CancellationToken;
-use plakous_runner_protocol::frame::{FrameError, FrameReader, decode, encode};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
