@@ -317,7 +317,8 @@ class LiveOracleTests(unittest.TestCase):
 
     def test_capture_root_rejects_public_or_symlinked_authority_directory(self):
         root = self.capture_workspace / "tests/provider-authority"
-        root.mkdir(mode=0o755)
+        root.mkdir()
+        root.chmod(0o755)
         env = live.Env(Path("plakd"), self.home(self.capture_workspace), self.capture_workspace)
         with self.assertRaises(live.ScenarioFailure):
             env.environ(source={})
