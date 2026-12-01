@@ -73,12 +73,12 @@ mod suite {
         SubmitResultRequest, TopologyErrorCode, WaitAgentRequest, WriterMode,
     };
 
-    /// `crates/harness/tool-process/src/text.rs` `PLAKOUS_TOOL_OUTPUT_OMITTED`, rendered for 1234 bytes.
+    /// `crates/plakous/src/packs/process/text.rs` `PLAKOUS_TOOL_OUTPUT_OMITTED`, rendered for 1234 bytes.
     const PLAKOUS_TOOL_OUTPUT_OMITTED: &str = "\n[... 1234 bytes of output omitted ...]\n";
-    /// `crates/harness/tool-files/src/text.rs` `PLAKOUS_TOOL_PATCH_HUNK_CONFLICT`.
+    /// `crates/plakous/src/packs/files/text.rs` `PLAKOUS_TOOL_PATCH_HUNK_CONFLICT`.
     const PLAKOUS_TOOL_PATCH_HUNK_CONFLICT: &str =
         "patch conflict: hunk context did not match; re-read the file and retry with current text";
-    /// `crates/harness/tool-files/src/text.rs` `PLAKOUS_TOOL_SEARCH_REPLACE_NOT_FOUND`.
+    /// `crates/plakous/src/packs/files/text.rs` `PLAKOUS_TOOL_SEARCH_REPLACE_NOT_FOUND`.
     const PLAKOUS_TOOL_SEARCH_REPLACE_NOT_FOUND: &str =
         "old_string was not found in the file; re-read it and copy the exact text";
     /// `crates/core/agent/src/runtime/prompts.rs` `PLAKOUS_RUNTIME_OBSERVATION_EXHAUSTED`.
@@ -413,7 +413,7 @@ mod suite {
         md.push_str("| what | Exact model-visible tool result text after `ToolProjectionMap::raise` then `ToolOutcome::to_model_result` |\n");
         md.push_str("| why | First-turn goldens show schemas; this file shows what comes back |\n");
         md.push_str("| production fns | `plakous_tools::exposure::ToolProjectionMap::raise`, `plakous_tools::outcome::ToolOutcome::to_model_result`, `coding.rs` result shapes, `prepare_in_environment` for absolute `workdir` |\n");
-        md.push_str("| faithful vs synthetic | Raised envelopes are faithful. Canonical `ToolOutcome` bodies are synthetic copies of file/process/search executor formats (paged read metadata, process JSON, search hit list, file change counts and named paths). Error bodies cite `crates/harness/tool-files/src/text.rs` and `crates/harness/tool-process/src/text.rs`. Observation-budget *runtime* replacement texts cite `crates/core/agent/src/runtime/prompts.rs` (private `clip_tool_result` is not called). |\n\n");
+        md.push_str("| faithful vs synthetic | Raised envelopes are faithful. Canonical `ToolOutcome` bodies are synthetic copies of file/process/search executor formats (paged read metadata, process JSON, search hit list, file change counts and named paths). Error bodies cite `crates/plakous/src/packs/files/text.rs` and `crates/plakous/src/packs/process/text.rs`. Observation-budget *runtime* replacement texts cite `crates/core/agent/src/runtime/prompts.rs` (private `clip_tool_result` is not called). |\n\n");
 
         md.push_str("Known/deferred: Code Mode `exec` bytes are upstream-pinned; nested `inspect_image` in PTC cells.\n\n");
 
@@ -612,7 +612,7 @@ mod suite {
         let promoted = canonical_process("hello\nfull output: /state/jobs/s/b-p3.log");
         md.push_str("## Promotion result names `full output:`\n\n");
         md.push_str(
-            "A promoted command's canonical `output` ends with the `full output:` line (`push_output_file` in `crates/harness/tool-process/src/lib.rs`). Process raising keeps that line inside `output`.\n\n",
+            "A promoted command's canonical `output` ends with the `full output:` line (`push_output_file` in `crates/plakous/src/packs/process/output.rs`). Process raising keeps that line inside `output`.\n\n",
         );
         md.push_str(&surface(
             "Codex Direct `exec_command` promotion",
@@ -998,7 +998,7 @@ mod suite {
         ));
 
         md.push_str("## Argument-validation failure (absolute `workdir`)\n\n");
-        md.push_str("Driven through `ToolProjectionMap::prepare_in_environment`. The prepare error is **not** from `crates/harness/tool-files/src/text.rs`; it is `projection_workdir_error` in `exposure.rs`. The runtime then prefixes it via private `normalized_tool_failure` (`tool invocation failed: …`). Grok `run_terminal_command`, Claude `Bash` and pi `bash` do not accept `workdir` (hardcoded `.`).\n\n");
+        md.push_str("Driven through `ToolProjectionMap::prepare_in_environment`. The prepare error is **not** from `crates/plakous/src/packs/files/text.rs`; it is `projection_workdir_error` in `exposure.rs`. The runtime then prefixes it via private `normalized_tool_failure` (`tool invocation failed: …`). Grok `run_terminal_command`, Claude `Bash` and pi `bash` do not accept `workdir` (hardcoded `.`).\n\n");
         md.push_str(&surface(
             "Codex Direct `exec_command` absolute workdir",
             "Faithful prepare failure.",
@@ -1958,7 +1958,7 @@ mod suite {
     const LIFECYCLE_RENDER_PINS: &[(&str, &str)] = &[
         (
             "tool-results",
-            "677dd30850d29730e5c9ddef8826dbc5d0136bad50d00353ca510cdecc2aa61f",
+            "ec5bd845b07f9c6f8dbe94078ea996e5786f803342568a3146bfcc5500f5545b",
         ),
         (
             "compaction",
