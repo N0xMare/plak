@@ -780,11 +780,11 @@ async fn silent_stdio_discovery_falls_back_within_startup_and_ignores_late_repli
         let discover: Value = serde_json::from_str(&lines.next_line().await?.ok_or("discover")?)?;
         assert_eq!(discover["method"], "server/discover");
         assert_eq!(discover["id"], 0);
-        tokio::time::advance(Duration::from_secs(5)).await;
+        tokio::time::advance(Duration::from_secs(4)).await;
 
         let initialize: Value =
             serde_json::from_str(&lines.next_line().await?.ok_or("initialize")?)?;
-        assert_eq!(Instant::now() - started, Duration::from_secs(5));
+        assert_eq!(Instant::now() - started, Duration::from_secs(4));
         assert_eq!(initialize["method"], "initialize");
         assert_eq!(initialize["id"], 1);
         // This late discovery result would fail initialization if it could
@@ -808,6 +808,48 @@ async fn silent_stdio_discovery_falls_back_within_startup_and_ignores_late_repli
     served?;
     let _lease = lease?;
     assert_eq!(harness.backend.status().active_services(), 1);
+    pool.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn stdio_discovery_waits_for_a_slow_modern_peer() -> TestResult {
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
+    let (step, peer) = DeterministicServiceStep::duplex(Vec::new());
+    let (harness, _) = harness_of(vec![(step, Arc::default())])?;
+    let pool = McpPool::new();
+    let (read, mut write) = tokio::io::split(peer);
+    let mut lines = BufReader::new(read).lines();
+    let startup = pool.lease(
+        spec()?.with_startup_timeout(Duration::from_secs(20)),
+        Arc::clone(&harness.environment),
+    );
+    let respond = async {
+        let discover: Value = serde_json::from_str(&lines.next_line().await?.ok_or("discover")?)?;
+        assert_eq!(discover["method"], "server/discover");
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        write
+            .write_all(
+                concat!(
+                    "{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"resultType\":\"complete\",",
+                    "\"supportedVersions\":[\"2026-07-28\"],\"capabilities\":{},",
+                    "\"ttlMs\":0,\"cacheScope\":\"private\"}}\n",
+                )
+                .as_bytes(),
+            )
+            .await?;
+        let listing: Value = serde_json::from_str(&lines.next_line().await?.ok_or("listing")?)?;
+        assert_eq!(listing["method"], "tools/list");
+        assert_eq!(listing["id"], 1);
+        write
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[]}}\n")
+            .await?;
+        TestResult::Ok(())
+    };
+    let (lease, served) = tokio::join!(startup, respond);
+    served?;
+    let _lease = lease?;
     pool.shutdown().await;
     Ok(())
 }

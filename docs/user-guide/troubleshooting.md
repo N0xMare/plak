@@ -607,6 +607,14 @@ is an agent failure (exit 5 in `plakd run`) with that same newer-build remedy.
 Discovery never follows redirects: a well-known metadata URL that redirects
 counts as absent, and any other redirect fails the login.
 
+## An MCP stdio server falls back to legacy initialization or fails to start
+
+Stdio discovery waits for half the remaining startup time, up to 15 seconds.
+If a fully written discovery probe gets no reply in that window, the client
+tries legacy `initialize` without extending the startup deadline. If a stdout
+line is discarded for exceeding the size or wire budget while the probe is
+in flight, startup fails rather than falling back. Send server logs to stderr.
+
 ## MCP Metadata Issuer Mismatch
 
 `authorization server metadata found … but its issuer … differs from expected

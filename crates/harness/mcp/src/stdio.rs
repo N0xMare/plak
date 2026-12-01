@@ -15,7 +15,7 @@ use super::protocol::{Error, Id, InvalidRequestId, MalformedLine, Message};
 use super::wire_budget::{Budget, Frame};
 
 const MAX_LINE: usize = 16 * 1024 * 1024;
-const DISCOVERY_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_DISCOVERY_PROBE_WINDOW: Duration = Duration::from_secs(15);
 const QUEUED: u8 = 0;
 const WRITING: u8 = 1;
 const WRITTEN: u8 = 2;
@@ -171,7 +171,10 @@ impl Stdio {
         deadline: Instant,
         cancel: &CancellationToken,
     ) -> Result<Frame, Error> {
-        let probe_deadline = Instant::now() + DISCOVERY_PROBE_TIMEOUT;
+        let now = Instant::now();
+        // Leave half the remaining startup budget for initialize and listing.
+        let window = (deadline.saturating_duration_since(now) / 2).min(MAX_DISCOVERY_PROBE_WINDOW);
+        let probe_deadline = now + window;
         let mode = RequestMode::Discovery {
             allow_silent_fallback: probe_deadline < deadline,
         };
