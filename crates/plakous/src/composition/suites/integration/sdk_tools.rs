@@ -45,8 +45,13 @@ fn global_ignore_configuration_cannot_change_repository_listing() -> TestResult 
         &config,
         format!("[core]\nexcludesFile = {}\n", excludes.display()),
     )?;
+    let (_, module) = module_path!()
+        .split_once("::")
+        .ok_or("missing test module")?;
+    let child =
+        format!("{module}::repository_listing_honors_workspace_ignores_depth_glob_and_symlinks");
     let output = std::process::Command::new(std::env::current_exe()?)
-        .args(["--exact", "coding_tools::sdk_tools::repository_listing_honors_workspace_ignores_depth_glob_and_symlinks", "--nocapture"])
+        .args(["--exact", &child, "--nocapture"])
         .env("HOME", home.path())
         .env("XDG_CONFIG_HOME", home.path())
         .env("GIT_CONFIG_GLOBAL", config)
