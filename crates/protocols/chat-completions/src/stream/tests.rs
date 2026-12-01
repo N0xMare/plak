@@ -360,6 +360,130 @@ fn complete(projector: &mut ChatStreamProjector, reason: &str) -> Vec<ModelEvent
     events
 }
 
+fn compatible_projector(reasoning_field: bool) -> ChatStreamProjector {
+    projector_with_binding(
+        binding(ChatStreamLimits::default())
+            .with_extensions(ChatStreamExtensions::Compatible { reasoning_field }),
+    )
+}
+
+fn choice(delta: Value, finish: Option<&str>) -> Value {
+    chunk(json!([{"index": 0, "delta": delta, "finish_reason": finish}]))
+}
+
+#[test]
+fn compatible_length_finish_keeps_final_text_and_usage() {
+    let mut compatible = compatible_projector(false);
+    let final_text = choice(json!({"content": "last text"}), Some("length"));
+    let mut plain = projector();
+    push_json(&mut plain, role());
+    assert!(push_chunk(&mut plain, final_text.clone()).is_err());
+
+    let mut final_chunk = final_text;
+    final_chunk["usage"] = usage()["usage"].clone();
+    let events = push_json(&mut compatible, final_chunk);
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, ModelEvent::TextDelta(_)))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, ModelEvent::Usage(_)))
+    );
+    compatible.push(b"data: [DONE]\n\n").unwrap();
+    let terminal = compatible.finish().unwrap();
+    assert_eq!(terminal.finish().canonical(), FinishReason::Length);
+    assert_eq!(
+        terminal.response().usage(),
+        Some(Usage::new(11, 7, 4, 3, 0))
+    );
+    assert!(matches!(terminal.response().output()[0].blocks(),
+        [ContentBlock::Text(block)] if block.text() == "last text"));
+}
+
+#[test]
+fn compatible_tool_finish_assembles_final_arguments_without_usage() {
+    let mut projector = compatible_projector(false);
+    push_json(
+        &mut projector,
+        choice(
+            json!({"tool_calls": [{
+                "index": 0, "id": "a", "type": "function",
+                "function": {"name": "lookup", "arguments": "{"}
+            }]}),
+            None,
+        ),
+    );
+    push_json(
+        &mut projector,
+        choice(
+            json!({"tool_calls": [{
+                "index": 0, "function": {"arguments": "}"}
+            }]}),
+            Some("tool_calls"),
+        ),
+    );
+    projector.push(b"data: [DONE]\n\n").unwrap();
+    let terminal = projector.finish().unwrap();
+    assert_eq!(terminal.finish().canonical(), FinishReason::ToolCalls);
+    assert_eq!(terminal.response().usage(), None);
+    assert!(matches!(terminal.response().output()[0].blocks(),
+        [ContentBlock::ToolCall(call)] if call.raw_arguments() == "{}" && call.arguments().is_some()));
+}
+
+#[test]
+fn compatible_ignores_empty_deltas_repeated_roles_and_disabled_reasoning() {
+    let mut projector = compatible_projector(false);
+    push_json(&mut projector, choice(json!({}), None));
+    push_json(&mut projector, role());
+    assert!(
+        push_json(
+            &mut projector,
+            choice(
+                json!({
+                    "role": "assistant", "content": "",
+                    "reasoning": "hidden", "reasoning_content": "also hidden",
+                    "reasoning_details": [{"opaque": true}]
+                }),
+                None
+            )
+        )
+        .is_empty()
+    );
+    push_json(
+        &mut projector,
+        choice(json!({"content":"answer"}), Some("stop")),
+    );
+    projector.push(b"data: [DONE]\n\n").unwrap();
+    let terminal = projector.finish().unwrap();
+    assert!(matches!(terminal.response().output()[0].blocks(),
+        [ContentBlock::Text(block)] if block.text() == "answer"));
+}
+
+#[test]
+fn only_compatible_ignores_null_tool_calls_and_unknown_delta_fields() {
+    for delta in [
+        json!({"content": "answer", "tool_calls": null}),
+        json!({"content": "answer", "extra": {"ignored": [1]}}),
+    ] {
+        assert_eq!(
+            push_chunk(&mut projector(), choice(delta.clone(), None))
+                .expect_err("plain Chat must reject the extension")
+                .kind(),
+            ChatStreamErrorKind::InvalidResponse,
+        );
+        let mut compatible = compatible_projector(true);
+        push_json(&mut compatible, choice(delta, None));
+        push_json(&mut compatible, finish("stop"));
+        compatible.push(b"data: [DONE]\n\n").unwrap();
+        let terminal = compatible.finish().unwrap();
+        assert!(matches!(terminal.response().output()[0].blocks(),
+            [ContentBlock::Text(block)] if block.text() == "answer"));
+    }
+}
+
 fn detail_chunk(details: &str) -> Vec<u8> {
     format!(
         "data: {{\"id\":\"response-1\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"model-literal\",\"choices\":[{{\"index\":0,\"delta\":{{\"reasoning_details\":[{details}]}},\"finish_reason\":null}}]}}\n\n"

@@ -518,6 +518,22 @@ impl ChatStreamProjector {
                 format!("Chat data is not exact JSON: {error}"),
             )
         })?;
+        let compatible = matches!(
+            self.binding.extensions,
+            ChatStreamExtensions::Compatible { .. }
+        );
+        if !compatible
+            && chunk
+                .choices
+                .iter()
+                .filter_map(|choice| choice.delta.as_ref())
+                .any(|delta| !delta.extra.is_empty() || delta.tool_calls.0.is_none())
+        {
+            return self.fail(
+                ChatStreamErrorKind::InvalidResponse,
+                "Chat delta has unknown fields or null tool calls",
+            );
+        }
         if let Some(error) = chunk.error.as_ref() {
             let status = in_band_error_status(error);
             let usage_limit = plakous_exchange::attempt::value_reports_usage_limit(error);
@@ -613,10 +629,6 @@ impl ChatStreamProjector {
                     .with_metadata(ModelResponseMetadata::new(Some(model), Some(request_id))),
             ));
         }
-        let compatible = matches!(
-            self.binding.extensions,
-            ChatStreamExtensions::Compatible { .. }
-        );
         let mut usage = chunk.usage;
         let usage_on_finish = compatible
             && self.finish.is_none()
@@ -748,12 +760,12 @@ impl ChatStreamProjector {
                 );
             }
         }
-        for part in &delta.tool_calls {
+        for part in delta.tool_calls.0.as_deref().unwrap_or_default() {
             self.tool_delta(part)?;
         }
         self.check_output_bound()?;
         if let Some(reason) = &choice.finish_reason {
-            if delta.semantic() {
+            if !compatible && delta.semantic() {
                 return self.fail(
                     ChatStreamErrorKind::InvalidResponse,
                     "finish reason shared a semantic delta",
@@ -1377,7 +1389,6 @@ struct Choice {
     _out_of_delta_content: (),
 }
 #[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Delta {
     role: Option<String>,
     content: Option<String>,
@@ -1385,7 +1396,19 @@ struct Delta {
     reasoning_content: Option<String>,
     reasoning_details: Option<Vec<Box<RawValue>>>,
     #[serde(default)]
-    tool_calls: Vec<ToolDelta>,
+    tool_calls: ToolCalls,
+    #[serde(flatten)]
+    extra: BTreeMap<String, serde::de::IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+#[serde(transparent)]
+struct ToolCalls(Option<Vec<ToolDelta>>);
+
+impl Default for ToolCalls {
+    fn default() -> Self {
+        Self(Some(Vec::new()))
+    }
 }
 
 #[derive(Deserialize)]

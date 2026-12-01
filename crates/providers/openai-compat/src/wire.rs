@@ -206,7 +206,7 @@ impl LanguageModel for ChatModel {
                     Hooks(Arc::clone(&self)),
                     Arc::new(SystemClock),
                     Arc::new(SystemIdGenerator),
-                    Duration::from_secs(120),
+                    Duration::from_secs(300),
                     8192,
                     false,
                 );

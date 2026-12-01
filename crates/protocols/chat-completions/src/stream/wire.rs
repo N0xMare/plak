@@ -23,7 +23,11 @@ impl Delta {
                 .reasoning_details
                 .as_ref()
                 .is_some_and(|details| !details.is_empty())
-            || !self.tool_calls.is_empty()
+            || self
+                .tool_calls
+                .0
+                .as_ref()
+                .is_some_and(|calls| !calls.is_empty())
     }
 }
 
