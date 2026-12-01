@@ -160,7 +160,9 @@ class FeatureClosureCacheTests(unittest.TestCase):
                     feature_gate, "validate_test_only_dependency_features", return_value=[]
                 ),
                 mock.patch.object(feature_gate, "check_facade_profiles", return_value=[]) as facade,
-                mock.patch.object(feature_gate, "check_product_profiles", return_value=[]) as hosted,
+                mock.patch.object(
+                    feature_gate, "check_product_profiles", return_value=[]
+                ) as hosted,
                 mock.patch.object(feature_gate.sys, "stdout", new_callable=io.StringIO) as output,
             ):
                 self.assertEqual(feature_gate.main(), 0)

@@ -37,7 +37,7 @@ EXPLICIT = {
     "bin/plakd/src/terminal_application/": "TTY mode fixtures",
     "bin/plakd/src/terminal_registry/tests/": "operator terminal crash and PTY timing fixtures",
     "bin/plakd/src/hosted/process_environment.rs": "hosted operator process launch",
-    "bin/plakd/src/hosted/runtime/resources/": "hosted platform resource probes",
+    "bin/plakd/src/hosted/runtime/resources.rs": "hosted platform resource probes",
     "bin/plakd/src/workspace/": "native workspace and process handling",
     "bin/plakd/src/host/child_shutdown.rs": "host-owned child shutdown",
     "bin/plakd/src/commands/runner/local.rs": "home-local runner startup coordination",

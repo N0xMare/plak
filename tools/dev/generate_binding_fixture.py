@@ -49,7 +49,8 @@ def main():
             candidate_tests = root / "bin/plakd/src/hosted"
             (test_root / "tests/production_predecessor.rs").write_text(
                 (candidate_tests / "agent/tests/production_predecessor.rs")
-                .read_text().replace("crate::hosted::", "crate::")
+                .read_text()
+                .replace("crate::hosted::", "crate::")
             )
             subscriptions = checkout / "crates/plakous/src/subscriptions"
             shutil.copyfile(
@@ -65,7 +66,8 @@ def main():
             platform_tests = checkout / "crates/hosting/hosted/src/platform"
             (platform_tests / "tests/previous_fixture.rs").write_text(
                 (candidate_tests / "platform/tests/previous_fixture.rs")
-                .read_text().replace("crate::hosted::", "crate::")
+                .read_text()
+                .replace("crate::hosted::", "crate::")
             )
             with (platform_tests / "tests.rs").open("a") as output:
                 output.write(

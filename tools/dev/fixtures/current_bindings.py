@@ -24,7 +24,8 @@ def main() -> None:
     pin = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
     try:
         module.write_text(
-            (root / 'tools/dev/fixtures/previous_release.rs').read_text()
+            (root / 'tools/dev/fixtures/previous_release.rs')
+            .read_text()
             .replace('crate::', 'crate::hosted::')
         )
         tests.write_bytes(

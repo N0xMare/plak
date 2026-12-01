@@ -2109,7 +2109,9 @@ def validate_commit_trace_edge(manifests: dict[str, dict[str, Any]]) -> list[str
         dep.get("optional") is not True
         or dep.get("features", []) != []
         or not edges <= set(features.get("test-support", []))
-        or any(edges & set(values) for feature, values in features.items() if feature != "test-support")
+        or any(
+            edges & set(values) for feature, values in features.items() if feature != "test-support"
+        )
     ):
         return ["tree store's plakous-store edge must be optional and test-support-only"]
     return []

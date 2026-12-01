@@ -208,9 +208,7 @@ class TouchedPackagesTests(unittest.TestCase):
             ),
         ]
         crash_harness = "package(=plakous-offline-crash-harness)"
-        cell_consumers = (
-            f"package(=plakd) | package(=plakous) | {crash_harness}"
-        )
+        cell_consumers = f"package(=plakd) | package(=plakous) | {crash_harness}"
         for producer, consumers in (
             ("dependency", cell_consumers),
             ("plakous-js-runtime", cell_consumers),
