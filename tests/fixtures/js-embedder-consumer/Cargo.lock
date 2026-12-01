@@ -446,6 +446,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 name = "plakous"
 version = "0.0.4"
 dependencies = [
+ "getrandom",
  "plakous-agent",
  "plakous-cell",
  "plakous-compose",
@@ -552,6 +553,7 @@ dependencies = [
  "serde_json_canonicalizer",
  "sha2",
  "thiserror 2.0.21",
+ "tokio",
  "uuid",
 ]
 

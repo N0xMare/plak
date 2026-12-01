@@ -1043,6 +1043,7 @@ name = "plakous"
 version = "0.0.4"
 dependencies = [
  "futures-util",
+ "getrandom 0.4.3",
  "plakous-agent",
  "plakous-anthropic",
  "plakous-auth",
@@ -1324,6 +1325,7 @@ dependencies = [
  "serde_json_canonicalizer",
  "sha2",
  "thiserror 2.0.21",
+ "tokio",
  "uuid",
 ]
 
