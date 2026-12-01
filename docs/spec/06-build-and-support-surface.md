@@ -49,9 +49,10 @@ Cargo metadata owns layout, layers, classes and edges; directory placement
 grants no dependency permission. The checker refuses unreviewed changes and
 nested exclusions; `.plak` is excluded. The vendor crate keeps upstream
 metadata/lints and depends on no workspace crate. Composition may use packs;
-prompts depend on neither packs nor composition. The host-layer packages carry wire contracts only; the facade re-exports no
-host authority. Hosted execution, workspaces and orchestration are private to
-plakd. The tree store keeps its own file and schema.
+prompts depend on neither packs nor composition. The host-layer packages carry
+wire contracts only; the facade re-exports no host authority. Hosted execution,
+workspaces and orchestration are private to plakd. The tree store keeps its own
+file and schema.
 
 `plakd-wire-types` owns product DTOs over neutral host protocol without
 runtime, store or configuration dependencies. DTO placement alone does
@@ -121,7 +122,8 @@ and is included in `full`. Without that native feature, `plakous-runner`
 has empty defaults and exposes only the portable `protocol` module.
 
 No-JJ product handles colocated repos as Git with diagnostics; JJ-only
-refuses. Git support is always present in the product; native JJ is optional. Source builds without web reject the web host capability.
+refuses. Git support is always present in the product; native JJ is optional.
+Source builds without web reject the web host capability.
 No product terminal UI, clipboard, or application client ships.
 Each package declares its own features, including UUID uses in tests;
 workspace unification does not prove standalone builds.

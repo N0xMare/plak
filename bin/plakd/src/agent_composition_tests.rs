@@ -4,8 +4,7 @@
 //! agent: the roster file a genesis freezes, the telemetry log an unavailable
 //! sink writes, the tree store a child's seal survives in, the session facade's
 //! durable round trip. The rest of the agent suite runs on the port doubles and
-//! stayed in the hosted crate; these pin the composition, so they live with the
-//! crate that composes it.
+//! live with the hosted implementation; these pin its product wiring.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "unit tests")]
 use crate::hosted::runtime::test_kit::BlockOn as _;

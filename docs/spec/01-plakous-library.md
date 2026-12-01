@@ -7812,10 +7812,8 @@ identities behind opaque client tokens rather than exposing free diff inputs.
 The environment verifies its live backend identity and routes the canonical
 workspace through that same frozen node placement. A disconnected remote
 backend fails as remote I/O; it never falls back to an equal local pathname.
-The official Changes entry point takes the workspace package's Git
-capability explicitly from the workspace module.
-Git is always enabled in the product. Paired startup passes that build
-constant as `RunnerOptions::changes_git_enabled` (closed by default);
+Git is always enabled in the product. Paired startup grants that capability
+explicitly as `RunnerOptions::changes_git_enabled` (closed by default);
 dispatch checks the runner's gate too. Neither an environment variable nor a
 client field can grant that capability.
 
@@ -14220,7 +14218,7 @@ Plakous is not:
   carries are observation read models, not a presentation layer;
 - a multi-agent supervisor, topology, role system, or work scheduler **in L0**:
   the core has no notion of a subagent, roster, tier, or tree; orchestration is
-  the `crates/orchestration/` crates, above the facade, and never enters L0;
+  private to plakd, above the facade, and never enters L0;
 - a lowest-common-denominator provider abstraction;
 - a public framework of engine, coordinator, or provider-plugin traits;
 - a replay log of wire chunks, UI events, or timing;

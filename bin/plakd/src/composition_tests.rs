@@ -2,7 +2,7 @@
 //!
 //! Every test here reads a product file back -- `product.sqlite3`,
 //! `runtime.sqlite3`, `config.toml` -- after driving the hosted host loop. The
-//! hosted crate's tests run on port doubles (`crate::hosted::runtime::test_kit`);
+//! hosted unit tests run on port doubles (`crate::hosted::runtime::test_kit`);
 //! these cannot, because what they pin *is* the composition: that the loop's
 //! writes reach the authorities Plak keeps, in the order it promises.
 //!

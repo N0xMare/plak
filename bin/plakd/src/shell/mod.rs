@@ -17,7 +17,7 @@ pub(crate) mod workspace;
 mod tests {
     //! The product half of the detached shell host's `/new`.
     //!
-    //! The hosted crate owns `commit_detached_clear` and its refusal path; what
+    //! The hosted module owns `commit_detached_clear` and its refusal path; what
     //! is product — and so what is pinned here — is that the shell host running
     //! over Plak's own SQLite store publishes the new product session durably
     //! before anything observes it.

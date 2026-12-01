@@ -8,8 +8,7 @@ command line, what a model sees, what the interface does, and what it refuses.
 
 The interactive and detached session loops live in the hosted module. plakd
 supplies configuration, credentials, session-record persistence, shell binding
-policy, and presentation through hosted ports. Product persistence remains in
-`bin/plakd`.
+policy, and presentation through the hosted module's ports.
 
 Chapter 00 gives the crate-set rule, the crate map, and the persisted schema
 versions. Chapter 01 is the library beneath this one. Chapter 03 is the agent
