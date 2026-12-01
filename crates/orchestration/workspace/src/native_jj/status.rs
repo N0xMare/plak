@@ -1,6 +1,6 @@
 //! A positive no-write proof, not an emulation of the JJ snapshot scanner.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::io::Read as _;
 use std::os::unix::fs::MetadataExt as _;
@@ -21,6 +21,67 @@ const MAX_ENTRIES: usize = 100_000;
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_BLOB: u64 = 8 * 1024 * 1024;
 const MAX_FALLBACK_STAMPS: usize = 128;
+const MAX_CACHED_ENTRIES: usize = 10_000;
+const MAX_CACHED_PATH_BYTES: usize = 2 * 1024 * 1024;
+
+pub(super) struct TreeListing {
+    root: PathBuf,
+    tree: TreeId,
+    files: HashMap<PathBuf, (usize, RepoPathBuf, TreeValue)>,
+    dirs: HashMap<PathBuf, usize>,
+    path_bytes: usize,
+}
+
+impl TreeListing {
+    async fn read(root: &Path, id: &TreeId, tree: &MergedTree) -> Result<Self> {
+        let mut files = HashMap::new();
+        let mut dirs = HashMap::new();
+        let mut path_bytes = 0;
+        let mut entries = tree.entries();
+        while let Some((path, value)) = entries.next().await {
+            let name_len = path.as_internal_file_string().len();
+            if protected(&path) || name_len > 4096 {
+                return Err(unproven());
+            }
+            let disk = path.to_fs_path(root)?;
+            let value = value?.into_resolved().ok().flatten().ok_or_else(unproven)?;
+            for dir in disk.ancestors().skip(1).take_while(|dir| *dir != root) {
+                if dirs.contains_key(dir) {
+                    break;
+                }
+                let index = files.len() + dirs.len();
+                if index == MAX_ENTRIES {
+                    return Err(unproven());
+                }
+                dirs.insert(dir.to_owned(), index);
+                path_bytes += dir.as_os_str().len();
+            }
+            let index = files.len() + dirs.len();
+            if index == MAX_ENTRIES {
+                return Err(unproven());
+            }
+            path_bytes += disk.as_os_str().len() + name_len;
+            if files.insert(disk, (index, path, value)).is_some() {
+                return Err(unproven());
+            }
+        }
+        Ok(Self {
+            root: root.to_owned(),
+            tree: id.clone(),
+            files,
+            dirs,
+            path_bytes,
+        })
+    }
+
+    pub(super) fn matches(&self, root: &Path, tree: &TreeId) -> bool {
+        self.root == root && self.tree == *tree
+    }
+
+    fn len(&self) -> usize {
+        self.files.len() + self.dirs.len()
+    }
+}
 
 pub(super) struct VerifiedFiles {
     root: PathBuf,
@@ -105,8 +166,12 @@ pub(super) async fn observe(path: &Path, base: Option<&str>) -> Result<bool> {
     };
     let tree = MergedTree::resolved(store.clone(), commit.tree.clone());
     let prior = handle.verified_files(&commit.tree);
+    let listing = match handle.tree_listing(&commit.tree) {
+        Some(listing) => listing,
+        None => Arc::new(TreeListing::read(root, &commit.tree, &tree).await?),
+    };
     let verified = verify_disk(
-        root,
+        &listing,
         &tree,
         local.file_states()?,
         &tree_metadata,
@@ -122,6 +187,9 @@ pub(super) async fn observe(path: &Path, base: Option<&str>) -> Result<bool> {
     handle.verify_name(&ws)?;
     verify_git_head(&handle, root, git_head.as_ref())?;
     handle.check_head(&op, false).await?;
+    if listing.len() <= MAX_CACHED_ENTRIES && listing.path_bytes <= MAX_CACHED_PATH_BYTES {
+        handle.remember_listing(listing);
+    }
     if !verified.is_empty() {
         handle.remember_files(Arc::new(VerifiedFiles {
             root: root.to_owned(),
@@ -135,7 +203,7 @@ pub(super) async fn observe(path: &Path, base: Option<&str>) -> Result<bool> {
 }
 
 async fn verify_disk(
-    root: &Path,
+    listing: &TreeListing,
     tree: &MergedTree,
     states: FileStates<'_>,
     tree_metadata: &fs::Metadata,
@@ -145,29 +213,8 @@ async fn verify_disk(
     let mut verified = HashMap::new();
     let recorded_mtime = mtime(tree_metadata);
     let blobs = git::LocalBlobs::open(tree.store())?;
-    let mut expected = HashMap::new();
-    let mut dirs = HashSet::new();
-    let mut entries = tree.entries();
-    while let Some((path, value)) = entries.next().await {
-        if protected(&path) || path.as_internal_file_string().len() > 4096 {
-            return Err(unproven());
-        }
-        let disk = path.to_fs_path(root)?;
-        let value = value?.into_resolved().ok().flatten().ok_or_else(unproven)?;
-        for dir in disk.ancestors().skip(1).take_while(|dir| *dir != root) {
-            if dirs.contains(dir) {
-                break;
-            }
-            dirs.insert(dir.to_owned());
-            if expected.len() + dirs.len() > MAX_ENTRIES {
-                return Err(unproven());
-            }
-        }
-        expected.insert(disk, (path, value));
-        if expected.len() + dirs.len() > MAX_ENTRIES {
-            return Err(unproven());
-        }
-    }
+    let root = listing.root.as_path();
+    let mut seen = vec![false; listing.len()];
     let mut pending = vec![root.to_owned()];
     let mut remaining_bytes = MAX_BYTES;
     while let Some(dir) = pending.pop() {
@@ -186,30 +233,36 @@ async fn verify_disk(
                 continue;
             }
             let disk = entry.path();
-            if dirs.remove(&disk) {
+            if let Some(index) = listing.dirs.get(&disk) {
+                if std::mem::replace(&mut seen[*index], true) {
+                    return Err(unproven());
+                }
                 pending.push(disk);
                 continue;
             }
             // Never try to emulate ignore rules or interpret nested repos.
-            let (path, value) = expected.remove(&disk).ok_or_else(unproven)?;
+            let (index, path, value) = listing.files.get(&disk).ok_or_else(unproven)?;
+            if std::mem::replace(&mut seen[*index], true) {
+                return Err(unproven());
+            }
             let metadata = disk.symlink_metadata()?;
             let stamp = Stamp::of(&metadata);
             match value {
                 TreeValue::File { id, executable, .. }
-                    if metadata.is_file() && (metadata.mode() & 0o111 != 0) == executable =>
+                    if metadata.is_file() && (metadata.mode() & 0o111 != 0) == *executable =>
                 {
-                    let stat_clean = unchanged(states, &path, &metadata, recorded_mtime);
+                    let stat_clean = unchanged(states, path, &metadata, recorded_mtime);
                     if stat_clean
-                        || prior.is_some_and(|prior| prior.stamps.get(&path) == Some(&stamp))
+                        || prior.is_some_and(|prior| prior.stamps.get(path) == Some(&stamp))
                     {
-                        blobs.require_presence(&id)?;
+                        blobs.require_presence(id)?;
                         if !stat_clean && verified.len() < MAX_FALLBACK_STAMPS {
-                            verified.insert(path, stamp.clone());
+                            verified.insert(path.clone(), stamp.clone());
                         }
                         stamps.push((disk, stamp));
                         continue;
                     }
-                    let size = git::bound_blob(tree.store(), &id, remaining_bytes.min(MAX_BLOB))?;
+                    let size = git::bound_blob(tree.store(), id, remaining_bytes.min(MAX_BLOB))?;
                     if metadata.len() != size {
                         return Err(unproven());
                     }
@@ -222,7 +275,7 @@ async fn verify_disk(
                     file.take(size + 1).read_to_end(&mut actual)?;
                     let mut recorded = Vec::new();
                     tree.store()
-                        .read_file(&path, &id)
+                        .read_file(path, id)
                         .await?
                         .take(size + 1)
                         .read_to_end(&mut recorded)
@@ -231,13 +284,13 @@ async fn verify_disk(
                         return Err(unproven());
                     }
                     if verified.len() < MAX_FALLBACK_STAMPS {
-                        verified.insert(path, stamp.clone());
+                        verified.insert(path.clone(), stamp.clone());
                     }
                 }
                 TreeValue::Symlink(id) if metadata.is_symlink() => {
-                    git::bound_blob(tree.store(), &id, 4096)?;
+                    git::bound_blob(tree.store(), id, 4096)?;
                     if fs::read_link(&disk)?
-                        != Path::new(&tree.store().read_symlink(&path, &id).await?)
+                        != Path::new(&tree.store().read_symlink(path, id).await?)
                     {
                         return Err(unproven());
                     }
@@ -247,7 +300,7 @@ async fn verify_disk(
             stamps.push((disk, stamp));
         }
     }
-    if !expected.is_empty() || !dirs.is_empty() {
+    if seen.contains(&false) {
         return Err(unproven());
     }
     Ok(verified)

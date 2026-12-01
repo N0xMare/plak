@@ -16,7 +16,7 @@ use jj_lib::ref_name::{WorkspaceName, WorkspaceNameBuf};
 use jj_lib::repo::{ReadonlyRepo, RepoLoader};
 use jj_lib::workspace::Workspace;
 
-use super::status::VerifiedFiles;
+use super::status::{TreeListing, VerifiedFiles};
 use super::{Result, phase, recovery, settings};
 
 const WARM_REPOSITORIES: usize = 32;
@@ -336,6 +336,7 @@ struct Cached {
     safe_tree: Mutex<Option<MergedTree>>,
     safe_tree_state: Mutex<Option<CheckedTreeState>>,
     verified_files: Mutex<Option<Arc<VerifiedFiles>>>,
+    tree_listing: Mutex<Option<Arc<TreeListing>>>,
 }
 
 #[derive(Default)]
@@ -489,6 +490,7 @@ impl JjWorkspaceHandle {
                 safe_tree: Mutex::default(),
                 safe_tree_state: Mutex::default(),
                 verified_files: Mutex::default(),
+                tree_listing: Mutex::default(),
             }))
         })();
         match result {
@@ -610,6 +612,17 @@ impl JjRepoHandle<'_> {
         super::reject_protected_tree(tree).await?;
         *lock(&self.cached.safe_tree) = Some(tree.clone());
         Ok(())
+    }
+
+    pub(super) fn tree_listing(&self, tree: &TreeId) -> Option<Arc<TreeListing>> {
+        lock(&self.cached.tree_listing)
+            .as_ref()
+            .filter(|prior| prior.matches(self.root(), tree))
+            .cloned()
+    }
+
+    pub(super) fn remember_listing(&self, listing: Arc<TreeListing>) {
+        *lock(&self.cached.tree_listing) = Some(listing);
     }
 
     pub(super) fn verified_files(&self, tree: &TreeId) -> Option<Arc<VerifiedFiles>> {
