@@ -9,7 +9,6 @@ members = [
     "bin/plakd",
     "crates/hosting/host-protocol",
     "crates/hosting/plakd-wire-types",
-    "crates/hosting/hosted",
     "crates/plakous",
     "crates/core/agent",
     "crates/providers/plakous-providers",
@@ -21,8 +20,6 @@ members = [
     "crates/harness/compose",
     "crates/core/model",
     "crates/harness/prompts",
-    "crates/orchestration/recursive-subagents",
-    "crates/orchestration/recursive-subagents-store",
     "crates/store",
     "crates/harness/tool-files",
     "crates/harness/tool-process",
@@ -30,7 +27,6 @@ members = [
     "crates/harness/tool-web",
     "tests/support/plakous-test-support",
     "crates/core/tools",
-    "crates/orchestration/workspace",
     "tests/harnesses/offline-crash",
     "tests/fixtures/mcp-fake-server",
     "vendor/codex-code-mode-protocol",
@@ -114,21 +110,17 @@ plakous-cell = { version = "0.0.4", path = "crates/runtimes/cell", default-featu
 plakous-compose = { version = "0.0.4", path = "crates/harness/compose", default-features = false }
 plakous-host-protocol = { version = "0.0.4", path = "crates/hosting/host-protocol", default-features = false }
 plakd-wire-types = { version = "0.0.4", path = "crates/hosting/plakd-wire-types", default-features = false }
-plakous-hosted = { version = "0.0.4", path = "crates/hosting/hosted", default-features = false }
 plakous-image = { version = "0.0.4", path = "crates/common/image", default-features = false }
 plakous-mcp = { version = "0.0.4", path = "crates/harness/mcp", default-features = false }
 plakous-model = { version = "0.0.4", path = "crates/core/model", default-features = false }
 plakous-providers = { version = "0.0.4", path = "crates/providers/plakous-providers", default-features = false }
 plakous-prompts = { version = "0.0.4", path = "crates/harness/prompts", default-features = false }
-plakous-recursive-subagents = { version = "0.0.4", path = "crates/orchestration/recursive-subagents", default-features = false }
-plakous-recursive-subagents-store = { version = "0.0.4", path = "crates/orchestration/recursive-subagents-store", default-features = false }
 plakous-runner = { version = "0.0.4", path = "crates/runtimes/runner", default-features = false }
 plakous-store = { version = "0.0.4", path = "crates/store", default-features = false }
 plakous-tool-files = { version = "0.0.4", path = "crates/harness/tool-files", default-features = false }
 plakous-tool-process = { version = "0.0.4", path = "crates/harness/tool-process", default-features = false }
 plakous-tool-web = { version = "0.0.4", path = "crates/harness/tool-web", default-features = false }
 plakous-tools = { version = "0.0.4", path = "crates/core/tools", default-features = false }
-plakous-workspace = { version = "0.0.4", path = "crates/orchestration/workspace", default-features = false }
 plakous-codex-code-mode-protocol = { version = "=0.153.3", path = "vendor/codex-code-mode-protocol" }
 
 # Dependency boundaries enforced by the workspace checker (Spec 06).
@@ -174,20 +166,13 @@ plakous-tools = ["plakous-image"]
 plakd = [
     "plakd-wire-types",
     "plakous-host-protocol",
-    "plakous-hosted",
-    # The `test-hooks` edge only; see the production-dependencies note above.
+    # The attachment normalizer is shared with clients that do not link the facade.
+    "plakous-image",
+    # Repository test-support edges only.
     "plakous-offline-crash-harness",
-    "plakous-recursive-subagents",
-    "plakous-recursive-subagents-store",
+    "plakous-store",
 ]
-plakous-workspace = ["plakous-host-protocol"]
 plakd-wire-types = ["plakous-host-protocol"]
-plakous-recursive-subagents = ["plakous-host-protocol", "plakous-workspace"]
-# `plakous-image` is the one attachment normalizer, shared with clients that
-# do not link the facade.
-plakous-hosted = ["plakous-host-protocol", "plakous-image", "plakous-recursive-subagents", "plakous-workspace"]
-# The optional store edge is for repository test support.
-plakous-recursive-subagents-store = ["plakous-recursive-subagents", "plakous-store"]
 
 [workspace.metadata.plakous.layout]
 core = ["crates/core/{short}"]
@@ -197,7 +182,7 @@ provider = ["crates/providers/{name}"]
 store = ["crates/store"]
 harness = ["crates/harness/{short}"]
 facade = ["crates/plakous"]
-host = ["crates/hosting/{short}", "crates/orchestration/{short}"]
+host = ["crates/hosting/{short}"]
 bin = ["bin/{name}"]
 test = ["tests/**"]
 vendor = ["vendor/{short}"]

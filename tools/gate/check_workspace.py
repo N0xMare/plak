@@ -278,7 +278,7 @@ COMPILE_TIME_ENVIRONMENT_SITES: set[SourceKey] = {
 WORKING_DIRECTORY_SITES: set[SourceKey] = {
     ("plakd", "src/build_identity.rs"),
     ("plakd", "src/shell/home.rs"),
-    ("plakous-workspace", "src/git_redirect_fence.rs"),
+    ("plakd", "src/workspace/git_redirect_fence.rs"),
 }
 ENVIRONMENT_READER_SITES: set[SourceKey] = {
     ("plakd", "src/build_identity/interactive.rs"),
@@ -296,12 +296,12 @@ ENVIRONMENT_READER_SITES: set[SourceKey] = {
     ("plakd", "src/sidecars/python_bundle.rs"),
     ("plakd", "src/test_hooks.rs"),
     ("plakd", "src/test_support.rs"),
-    ("plakous-hosted", "src/runtime/oneshot/test_support_run_deadline.rs"),
-    ("plakous-hosted", "src/test_support_runner.rs"),
-    ("plakous-workspace", "src/git_redirect_fence.rs"),
-    ("plakous-workspace", "src/occupancy_vcs/git.rs"),
-    ("plakous-workspace", "src/occupancy_vcs/mint.rs"),
-    ("plakous-workspace", "src/vcs_fixtures.rs"),
+    ("plakd", "src/hosted/runtime/oneshot/test_support_run_deadline.rs"),
+    ("plakd", "src/hosted/test_support_runner.rs"),
+    ("plakd", "src/workspace/git_redirect_fence.rs"),
+    ("plakd", "src/workspace/occupancy_vcs/git.rs"),
+    ("plakd", "src/workspace/occupancy_vcs/mint.rs"),
+    ("plakd", "src/workspace/vcs_fixtures.rs"),
 }
 LAUNCH_DIRECTORY_SITES: dict[str, SourceKey] = {
     "launch_directory": ("plakd", "src/lib.rs"),
@@ -324,9 +324,9 @@ PROCESS_SITES: set[SourceKey] = {
     ("plakd", "src/product_doctor/jj_cli.rs"),
     ("plakd", "src/product_doctor/runner_ssh.rs"),
     ("plakd", "src/terminal_application.rs"),
-    ("plakous-workspace", "src/occupancy_vcs/git.rs"),
-    ("plakous-workspace", "src/occupancy_vcs/mint.rs"),
-    ("plakous-workspace", "src/vcs_fixtures.rs"),
+    ("plakd", "src/workspace/occupancy_vcs/git.rs"),
+    ("plakd", "src/workspace/occupancy_vcs/mint.rs"),
+    ("plakd", "src/workspace/vcs_fixtures.rs"),
 }
 NON_LAUNCH_PROCESS_SITES: set[SourceKey] = {
     ("plakd", "src/lib.rs"),
@@ -380,8 +380,7 @@ PRODUCT_ACCOUNT_NAME_EXEMPTIONS: dict[tuple[str, str], set[str]] = {
 
 COMMIT_TRACE_SOURCE_PREFIXES = {
     "plakous-store": "src/",
-    "plakd": "src/store/",
-    "plakous-recursive-subagents-store": "src/",
+    "plakd": ("src/store/", "src/orchestration/store/"),
 }
 
 HYGIENE_HOME_PATH = re.compile(rb"(?<![\w$}.~/-])/(?:Users|home)/([A-Za-z0-9._-]+)")
@@ -1480,9 +1479,9 @@ def validate_product_update_hook_sources(
         errors.append(
             f"plakd: one update hook belongs to the submission index, found {update_hooks!r}"
         )
-    if trace_hooks != ["src/store/mod.rs"]:
+    if trace_hooks != ["src/orchestration/store/database.rs", "src/store/mod.rs"]:
         errors.append(
-            f"plakd: only the product store opener may install the trace, found {trace_hooks!r}"
+            f"plakd: only the tree and product store openers may install the trace, found {trace_hooks!r}"
         )
     return errors
 
@@ -2100,17 +2099,15 @@ def artifact_linkage_errors(root: Path = ROOT) -> tuple[list[str], str]:
 
 
 def validate_commit_trace_edge(manifests: dict[str, dict[str, Any]]) -> list[str]:
-    tree = manifests.get("plakous-recursive-subagents-store", {})
-    dep = tree.get("dependencies", {}).get("plakous-store", {})
+    product = manifests.get("plakd", {})
+    dep = product.get("dependencies", {}).get("plakous-store", {})
+    features = product.get("features", {})
+    edges = {"dep:plakous-store", "plakous-store/test-support"}
     if (
         dep.get("optional") is not True
         or dep.get("features", []) != []
-        or sorted(tree.get("features", {}).get("test-support", []))
-        != [
-            "dep:plakous-store",
-            "plakous-recursive-subagents/test-support",
-            "plakous-store/test-support",
-        ]
+        or not edges <= set(features.get("test-support", []))
+        or any(edges & set(values) for feature, values in features.items() if feature != "test-support")
     ):
         return ["tree store's plakous-store edge must be optional and test-support-only"]
     return []
@@ -2420,15 +2417,6 @@ def _check_workspace(root: Path = ROOT) -> int:
         for dependency in FORBIDDEN_PLAKD_TERMINAL_DEPS:
             if dependency in app.manifest.get("dependencies", {}):
                 errors.append(f"plakd: public terminal dependency {dependency} is not allowed")
-
-    host = packages.get("plakous-hosted")
-    if host is not None:
-        targets = host.metadata.get("targets", [])
-        if [target for target in targets if "bin" in target["kind"]]:
-            errors.append("plakous-hosted must not expose binary targets")
-        libraries = [target for target in targets if "lib" in target["kind"]]
-        if len(libraries) != 1 or libraries[0]["name"] != "plakous_hosted":
-            errors.append("plakous-hosted must expose exactly one library named plakous_hosted")
 
     facade = packages.get("plakous")
     if facade is not None:

@@ -46,9 +46,10 @@ def main():
             with (test_root / "tests.rs").open("a") as output:
                 output.write("\nmod previous_release_generator;\n")
                 output.write("\nmod production_predecessor;\n")
-            shutil.copyfile(
-                root / "crates/hosting/hosted/src/agent/tests/production_predecessor.rs",
-                test_root / "tests/production_predecessor.rs",
+            candidate_tests = root / "bin/plakd/src/hosted"
+            (test_root / "tests/production_predecessor.rs").write_text(
+                (candidate_tests / "agent/tests/production_predecessor.rs")
+                .read_text().replace("crate::hosted::", "crate::")
             )
             subscriptions = checkout / "crates/plakous/src/subscriptions"
             shutil.copyfile(
@@ -62,9 +63,9 @@ def main():
                     '\n#[cfg(feature = "test-clock")]\n#[doc(hidden)]\npub mod test_support;\n'
                 )
             platform_tests = checkout / "crates/hosting/hosted/src/platform"
-            shutil.copyfile(
-                root / "crates/hosting/hosted/src/platform/tests/previous_fixture.rs",
-                platform_tests / "tests/previous_fixture.rs",
+            (platform_tests / "tests/previous_fixture.rs").write_text(
+                (candidate_tests / "platform/tests/previous_fixture.rs")
+                .read_text().replace("crate::hosted::", "crate::")
             )
             with (platform_tests / "tests.rs").open("a") as output:
                 output.write(
@@ -110,9 +111,9 @@ def main():
                 path: hashlib.sha256((root / path).read_bytes()).hexdigest()
                 for path in (
                     "tools/dev/fixtures/previous_release.rs",
-                    "crates/hosting/hosted/src/agent/tests/production_predecessor.rs",
+                    "bin/plakd/src/hosted/agent/tests/production_predecessor.rs",
                     "crates/plakous/src/subscriptions/test_support.rs",
-                    "crates/hosting/hosted/src/platform/tests/previous_fixture.rs",
+                    "bin/plakd/src/hosted/platform/tests/previous_fixture.rs",
                 )
             }
             (destination / "manifest.json").write_text(

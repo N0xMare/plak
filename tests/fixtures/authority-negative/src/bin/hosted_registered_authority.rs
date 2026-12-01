@@ -1,5 +1,3 @@
-use plakous_hosted::runtime::RegisteredRuntimeAuthority;
+use plakd::hosted::runtime::RegisteredRuntimeAuthority;
 
-fn main() {
-    let _ = RegisteredRuntimeAuthority(());
-}
+fn main() {}

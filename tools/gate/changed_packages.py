@@ -62,13 +62,13 @@ PACKAGE_INPUTS = {
 # These binaries and protocols can affect tests without a Cargo dependency
 # edge. Keep the consumer list aligned with the fixture env injection in
 # dev-check.sh (PLAK_PY_HOST, PLAK_JS_HOST, PLAK_MCP_SERVER, PLAK_TEST_BINARY).
-CELL_WORKER_CONSUMERS = ("plakd", "plakous", "plakous-hosted")
+CELL_WORKER_CONSUMERS = ("plakd", "plakous")
 RUNTIME_EDGES = {
     "plakous-py-worker": CELL_WORKER_CONSUMERS,
     "plakous-js-runtime": CELL_WORKER_CONSUMERS,
     "plakous-cell": CELL_WORKER_CONSUMERS,
     "plakd": ("plakous-offline-crash-harness",),
-    "plakous-mcp-fake-server": ("plakous-mcp", "plakous-hosted", "plakd"),
+    "plakous-mcp-fake-server": ("plakous-mcp", "plakd"),
 }
 
 

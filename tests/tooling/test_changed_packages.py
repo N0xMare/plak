@@ -209,7 +209,7 @@ class TouchedPackagesTests(unittest.TestCase):
         ]
         crash_harness = "package(=plakous-offline-crash-harness)"
         cell_consumers = (
-            f"package(=plakd) | package(=plakous) | package(=plakous-hosted) | {crash_harness}"
+            f"package(=plakd) | package(=plakous) | {crash_harness}"
         )
         for producer, consumers in (
             ("dependency", cell_consumers),
@@ -219,7 +219,7 @@ class TouchedPackagesTests(unittest.TestCase):
             ("plakd", crash_harness),
             (
                 "plakous-mcp-fake-server",
-                f"package(=plakd) | package(=plakous-hosted) | package(=plakous-mcp) | {crash_harness}",
+                f"package(=plakd) | package(=plakous-mcp) | {crash_harness}",
             ),
         ):
             with self.subTest(producer=producer):

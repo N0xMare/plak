@@ -217,60 +217,11 @@ REQUIRED_DEPENDENCY_FEATURE_EDGES = {
     ("plakous", "openai", "plakous-tool-web/image-gen"),
     ("plakous", "openrouter", "plakous-tool-web/image-gen"),
     ("plakous", "xai", "plakous-tool-web/image-gen"),
-    # `FakeVcs` and the real-repository fixtures the tree's tests drive live in
-    # `plakous-workspace`; `plakous-hosted`'s own test-support turns them on.
-    # `MemoryStore` is the hosted session-record double `plakous-hosted`'s own
-    # tests drive; it lives with the port it implements.
-    ("plakous-hosted", "test-support", "plakous-recursive-subagents/test-support"),
-    # `plakd`'s repository-gate offline model registers a scripted RuntimeFactory
-    # through this edge; the production construction port is always available,
-    # but the scripted factory belongs to the hosted test kit.
-    ("plakd", "test-support", "plakous-hosted/test-support"),
-    ("plakd", "test-support", "plakous-recursive-subagents-store/test-support"),
+    ("plakd", "test-support", "plakous-host-protocol/test-support"),
+    ("plakd", "test-support", "plakous-store/test-support"),
     # Content-free checkpoint classes are a repository-only tracing seam.
     ("plakous-store", "test-support", "plakous-agent/test-hooks"),
-    (
-        "plakous-recursive-subagents-store",
-        "test-support",
-        "plakous-store/test-support",
-    ),
-    # The repository harness's extra enrolled Code Mode target. Forwarded
-    # unchanged through the facade; each hop is pinned so the enrolment cannot
-    # arrive by accident.
-    ("plakous-hosted", "test-support", "plakous-workspace/test-support"),
-    # The tree's tests mint real copies through `FakeVcs`, and the store's
-    # conformance suite runs over the tree's own `MemoryTreeStore`.
-    ("plakous-recursive-subagents", "test-support", "plakous-host-protocol/test-support"),
-    ("plakous-recursive-subagents", "test-support", "plakous-workspace/test-support"),
-    (
-        "plakous-recursive-subagents-store",
-        "test-support",
-        "plakous-recursive-subagents/test-support",
-    ),
 }
-# JJ is optional in the host and product; Git is an unconditional dependency
-# feature there and remains selectable in the workspace and tree crates.
-REQUIRED_DEPENDENCY_FEATURE_EDGES.update(
-    (
-        package,
-        "jj" if package == "plakd" and feature == "jj-lib" else feature,
-        f"{dependency}/{feature}",
-    )
-    for package, dependencies in {
-        "plakd": [
-            "plakous-hosted",
-            "plakous-recursive-subagents",
-            "plakous-recursive-subagents-store",
-        ],
-        "plakous-hosted": ["plakous-workspace", "plakous-recursive-subagents"],
-        "plakous-recursive-subagents": ["plakous-workspace"],
-        "plakous-recursive-subagents-store": ["plakous-recursive-subagents"],
-    }.items()
-    for dependency in dependencies
-    for feature in (
-        ("jj-lib",) if package in {"plakd", "plakous-hosted"} else ("git-cli", "jj-lib")
-    )
-)
 # Named feature profiles and the packages their complete closure must exclude.
 # `composition` is the cell client on its own: no credential, HTTP,
 # subscription or interpreter machinery for either source language.
@@ -363,10 +314,8 @@ TEST_ONLY_DEPENDENCY_FEATURES = {
         ("plakous-providers", "openai-test-support"),
         ("plakous-providers", "openrouter-test-clock"),
         ("plakous-store", "test-support"),
-        ("plakous-recursive-subagents-store", "test-support"),
-        ("plakous-hosted", "test-support"),
+        ("plakous-host-protocol", "test-support"),
     ),
-    ("plakous-recursive-subagents-store", "test-support"): (("plakous-store", "test-support"),),
 }
 
 
@@ -681,7 +630,7 @@ def validate_feature_contracts(
             # The sole repository-only host -> store exception shares the
             # process tracer; the manifest gate is pinned by check_workspace.
             if (package, feature, edge) == (
-                "plakous-recursive-subagents-store",
+                "plakd",
                 "test-support",
                 "plakous-store/test-support",
             ):
@@ -951,7 +900,7 @@ def library_compile_commands(package: str) -> list[tuple[str, list[str]]]:
                 ("web-fetch", ("web-fetch",)),
             )
         ]
-    if package == "plakous-hosted":
+    if package == "plakd":
         return [
             ("no-optional-features", cargo_command("check", (), False, package) + lib),
             (
@@ -976,9 +925,9 @@ def check_facade_profiles(manifests: dict[str, dict[str, object]], root: Path = 
     return check_library_profiles(manifests, FACADE, root)
 
 
-def check_hosted_profiles(manifests: dict[str, dict[str, object]], root: Path = ROOT) -> list[str]:
-    """Compile hosted without optional features and with all features."""
-    return check_library_profiles(manifests, "plakous-hosted", root)
+def check_product_profiles(manifests: dict[str, dict[str, object]], root: Path = ROOT) -> list[str]:
+    """Compile the product without optional features and with all features."""
+    return check_library_profiles(manifests, "plakd", root)
 
 
 def check_library_profiles(
@@ -1122,8 +1071,8 @@ def main() -> int:
     if not args.build:
         if args.library_packages is None or FACADE in args.library_packages:
             errors.extend(check_facade_profiles(manifests))
-        if args.library_packages is None or "plakous-hosted" in args.library_packages:
-            errors.extend(check_hosted_profiles(manifests))
+        if args.library_packages is None or "plakd" in args.library_packages:
+            errors.extend(check_product_profiles(manifests))
     if errors:
         for error in errors:
             print(f"error: {error}", file=sys.stderr)

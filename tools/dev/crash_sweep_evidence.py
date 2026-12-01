@@ -136,7 +136,13 @@ def formats(root, commit):
     runtime = constant("crates/store/src/sqlite.rs", "SQLITE_SCHEMA_VERSION")
     epoch = constant("crates/core/agent/src/checkpoint_bundle.rs", "RUNTIME_FORMAT_EPOCH")
     product = constant("bin/plakd/src/store/mod.rs", "GENERATION")
-    tree_store = "crates/orchestration/recursive-subagents-store/src/database.rs"
+    state_source = source("bin/plakd/src/home/state.rs")
+    old_tree_path = "plakous_recursive_subagents_store::GENERATION" in state_source
+    tree_store = (
+        "crates/orchestration/recursive-subagents-store/src/database.rs"
+        if old_tree_path
+        else "bin/plakd/src/orchestration/store/database.rs"
+    )
     tree = constant(tree_store, "GENERATION")
     product_revision, product_ddl = sqlite_identity("bin/plakd/src/store/schema.rs", product)
     tree_revision, tree_ddl = sqlite_identity(tree_store, tree)
@@ -146,12 +152,12 @@ def formats(root, commit):
         "runtime schema",
     )
     state_format = one(
-        source("bin/plakd/src/home/state.rs"),
+        state_source,
         r'(?m)^        "([^"\n]+)",\n'
         r"        plakous::sessions::RUNTIME_STORE_SCHEMA_VERSION,\n"
         r"        plakous::sessions::RUNTIME_FORMAT_(?:CUT|EPOCH),\n"
         r"        crate::store::GENERATION,\n"
-        r"        plakous_recursive_subagents_store::GENERATION,",
+        r"        (?:plakous_recursive_subagents_store|crate::orchestration::store)::GENERATION,",
         "state key format",
     )
     cut = (

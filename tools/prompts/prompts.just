@@ -9,7 +9,7 @@ set working-directory := '../..'
 # excludes enrolled AGENTS.md, the skills listing and the scenario user/assignment message).
 [doc("render prompt, wire and lifecycle artifacts into target/prompt-renders")]
 render:
-    PLAK_UPDATE_GOLDENS=1 cargo test -p plakous-hosted --lib rendered_
+    PLAK_UPDATE_GOLDENS=1 cargo test -p plakd --lib hosted::agent::rendered_
 
 # Diff a fresh render against the previous one (target/prompt-renders.prev).
 diff:
@@ -17,7 +17,7 @@ diff:
 
 # Print the in-code prompt/lifecycle sha256 pin tables for re-pinning.
 pins:
-    PLAK_PRINT_PROMPT_PINS=1 cargo test -p plakous-hosted --lib rendered_ -- --nocapture
+    PLAK_PRINT_PROMPT_PINS=1 cargo test -p plakd --lib hosted::agent::rendered_ -- --nocapture
 
 # Capture native request shapes into target/prompt-captures/native/.
 # Local mock responses; not live provider qualification.

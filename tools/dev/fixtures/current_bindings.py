@@ -16,14 +16,17 @@ def main() -> None:
     if sys.platform != 'linux':
         raise SystemExit('generate this Linux fixture on a Linux build checkout')
     root = Path(__file__).resolve().parents[3]
-    tests = root / 'crates/hosting/hosted/src/agent/tests.rs'
+    tests = root / 'bin/plakd/src/hosted/agent/tests.rs'
     module = tests.with_suffix('') / 'current_binding_generator.rs'
     if module.exists():
         raise SystemExit('temporary generator module already exists; finish its owner first')
     original = tests.read_bytes()
     pin = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
     try:
-        module.write_bytes((root / 'tools/dev/fixtures/previous_release.rs').read_bytes())
+        module.write_text(
+            (root / 'tools/dev/fixtures/previous_release.rs').read_text()
+            .replace('crate::', 'crate::hosted::')
+        )
         tests.write_bytes(
             original + b'\n#[cfg(target_os = "linux")]\nmod current_binding_generator;\n'
         )
@@ -36,7 +39,7 @@ def main() -> None:
                     'run',
                     '--locked',
                     '-p',
-                    'plakous-hosted',
+                    'plakd',
                     '--all-features',
                     '--profile',
                     'offline',
@@ -71,7 +74,7 @@ def main() -> None:
             (target / 'manifest.json').write_text(
                 json.dumps(manifest, indent=2, sort_keys=True) + '\n'
             )
-            fixture = root / 'crates/hosting/hosted/tests/fixtures/current-bindings'
+            fixture = root / 'bin/plakd/tests/hosted/fixtures/current-bindings'
             for name in ['runtime.sqlite3', 'manifest.json']:
                 shutil.copyfile(target / name, fixture / name)
             print(f"source_commit={pin} sha256={manifest['sha256']}", flush=True)

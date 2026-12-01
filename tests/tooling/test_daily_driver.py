@@ -26,15 +26,15 @@ class DailyDriverTests(unittest.TestCase):
             ),
             line(
                 2,
-                'session_runtime_binding{provider="grok" model="grok-4.7" session_id="root"}: plakous_hosted::agent::build: ready',
+                'session_runtime_binding{provider="grok" model="grok-4.7" session_id="root"}: plakd::hosted::agent::build: ready',
             ),
             line(
                 2,
-                'session_runtime_binding{provider="grok" model="grok-4.7" session_id="root"}: plakous_hosted::agent::build: ready',
+                'session_runtime_binding{provider="grok" model="grok-4.7" session_id="root"}: plakd::hosted::agent::build: ready',
             ),
             line(
                 3,
-                'session_runtime_binding{provider="grok" model="grok-4.7" session_id="root.c1"}: plakous_hosted::agent::build: ready',
+                'session_runtime_binding{provider="grok" model="grok-4.7" session_id="root.c1"}: plakd::hosted::agent::build: ready',
             ),
             line(3, 'plak.retry: retrying cause="http_status" detail="PRIVATE PROMPT"', "WARN"),
             line(3, 'plak.capture: PRIVATE PROMPT /private/token', "ERROR"),

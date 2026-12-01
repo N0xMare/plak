@@ -160,7 +160,7 @@ class FeatureClosureCacheTests(unittest.TestCase):
                     feature_gate, "validate_test_only_dependency_features", return_value=[]
                 ),
                 mock.patch.object(feature_gate, "check_facade_profiles", return_value=[]) as facade,
-                mock.patch.object(feature_gate, "check_hosted_profiles", return_value=[]) as hosted,
+                mock.patch.object(feature_gate, "check_product_profiles", return_value=[]) as hosted,
                 mock.patch.object(feature_gate.sys, "stdout", new_callable=io.StringIO) as output,
             ):
                 self.assertEqual(feature_gate.main(), 0)
@@ -311,18 +311,18 @@ class FacadeProfileTests(unittest.TestCase):
             ["plakous: package missing from workspace metadata"],
         )
 
-    def test_hosted_profiles_are_none_and_all_features(self):
+    def test_product_profiles_are_none_and_all_features(self):
         clean = subprocess.CompletedProcess([], 0, "", "")
-        manifests = {"plakous-hosted": self.MANIFESTS["plakous"]}
+        manifests = {"plakd": self.MANIFESTS["plakous"]}
         with mock.patch.object(feature_gate.subprocess, "run", return_value=clean) as run:
-            self.assertEqual(feature_gate.check_hosted_profiles(manifests, ROOT), [])
+            self.assertEqual(feature_gate.check_product_profiles(manifests, ROOT), [])
         commands = [call.args[0] for call in run.call_args_list]
         self.assertEqual(len(commands), 2)
-        self.assertEqual(commands[0][commands[0].index("-p") + 1], "plakous-hosted")
+        self.assertEqual(commands[0][commands[0].index("-p") + 1], "plakd")
         self.assertIn("--no-default-features", commands[0])
         self.assertNotIn("--features", commands[0])
         self.assertNotIn("--all-features", commands[0])
-        self.assertEqual(commands[1][commands[1].index("-p") + 1], "plakous-hosted")
+        self.assertEqual(commands[1][commands[1].index("-p") + 1], "plakd")
         self.assertIn("--all-features", commands[1])
         self.assertNotIn("--no-default-features", commands[1])
 
@@ -471,12 +471,13 @@ class PublicCompileGateTests(unittest.TestCase):
         self.assertEqual(compile_gate.AUTHORITY_NEGATIVE_ERROR_CODES[binary], "E0599")
         self.assertTrue(compile_gate.has_authority_diagnostic(self.diagnostic(binary), binary))
 
-    def test_hosted_construction_pins_require_the_exact_seal_or_private_constructor_error(
+    def test_product_authority_pins_require_the_exact_private_module_error(
         self,
     ) -> None:
         for binary, code, line in (
-            ("hosted_runtime_factory", "E0277", 11),
-            ("hosted_registered_authority", "E0423", 4),
+            ("hosted_runtime_factory", "E0603", 1),
+            ("hosted_registered_authority", "E0603", 1),
+            ("tree_custody_liveness", "E0603", 1),
         ):
             with self.subTest(binary=binary):
                 self.assertEqual(compile_gate.AUTHORITY_NEGATIVE_ERROR_CODES[binary], code)
@@ -504,18 +505,6 @@ class PublicCompileGateTests(unittest.TestCase):
                         binary,
                     )
                 )
-        shortened = json.loads(self.diagnostic("hosted_runtime_factory"))
-        short_msg, exact_child = compile_gate.AUTHORITY_NEGATIVE_SHORT_MESSAGES[
-            "hosted_runtime_factory"
-        ]
-        shortened["message"]["message"] = short_msg
-        self.assertFalse(
-            compile_gate.has_authority_diagnostic(json.dumps(shortened), "hosted_runtime_factory")
-        )
-        shortened["message"]["children"] = [{"level": "help", "message": exact_child}]
-        self.assertTrue(
-            compile_gate.has_authority_diagnostic(json.dumps(shortened), "hosted_runtime_factory")
-        )
 
     def test_xai_public_credentials_cannot_invoke_private_execution_methods(self) -> None:
         for binary in ("xai_platform_authority",):
@@ -914,25 +903,16 @@ class FeatureGateTests(unittest.TestCase):
     def test_commit_trace_inventory_is_test_only(self) -> None:
         pins = feature_gate.TEST_ONLY_DEPENDENCY_FEATURES
         self.assertIn(("plakous-store", "test-support"), pins[("plakd", "test-support")])
-        self.assertIn(("plakous-hosted", "test-support"), pins[("plakd", "test-support")])
-        self.assertIn(
-            ("plakous-recursive-subagents-store", "test-support"),
-            pins[("plakd", "test-support")],
-        )
-        self.assertEqual(
-            pins[("plakous-recursive-subagents-store", "test-support")],
-            (("plakous-store", "test-support"),),
-        )
+        self.assertIn(("plakous-host-protocol", "test-support"), pins[("plakd", "test-support")])
 
     def test_commit_trace_is_absent_from_default_and_release_feature_closures(self) -> None:
         for profile in ((), ("maintainer",)):
-            for dependency in ("plakous-store", "plakous-recursive-subagents-store"):
-                with self.subTest(profile=profile, dependency=dependency):
-                    self.assertNotIn(
-                        "test-support",
-                        feature_gate.resolved_dependency_features("plakd", profile, dependency),
-                    )
-        command = feature_gate.cargo_command("tree", (), True, "plakous-recursive-subagents-store")
+            with self.subTest(profile=profile):
+                self.assertNotIn(
+                    "test-support",
+                    feature_gate.resolved_dependency_features("plakd", profile, "plakous-store"),
+                )
+        command = feature_gate.cargo_command("tree", (), True, "plakd")
         command.extend(["-e", "normal,build", "--depth", "1", "--prefix", "none"])
         output = subprocess.check_output(command, cwd=ROOT, text=True)
         self.assertNotIn("plakous-store ", output)
@@ -987,7 +967,6 @@ class FeatureGateTests(unittest.TestCase):
     def test_maintainer_feature_enables_opt_in_jj(self) -> None:
         manifests = feature_gate.load_workspace_manifests()
         self.assertNotIn("maintainer", manifests["plakous"]["features"])
-        self.assertNotIn("maintainer", manifests["plakous-hosted"]["features"])
         self.assertEqual(manifests["plakd"]["features"]["maintainer"], ["jj", "web"])
         self.assertIn("maintainer", feature_gate.optional_features(manifests["plakd"]))
 

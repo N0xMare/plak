@@ -14,8 +14,8 @@ from pathlib import Path
 import nextest_layout
 
 ROOT = Path(__file__).resolve().parents[2]
-HOSTED = ROOT / "crates/hosting/hosted"
-HOSTED_TEST = ["cargo", "test", "--locked", "--offline", "-p", "plakous-hosted", "--lib"]
+HOSTED = ROOT / "bin/plakd/tests/hosted"
+HOSTED_TEST = ["cargo", "test", "--locked", "--offline", "-p", "plakd", "--lib"]
 PROMPT_TABLES = {
     "PROMPT_RENDER_PINS": "rendered_prompts.rs",
     "LIFECYCLE_RENDER_PINS": "rendered_lifecycle.rs",
@@ -129,7 +129,7 @@ def prompt_pin_rows(previous: str, rows: list[tuple[str, str]]) -> str:
 
 def prompts() -> None:
     output = subprocess.check_output(
-        [*HOSTED_TEST, "rendered_", "--", "--nocapture", "--test-threads=1"],
+        [*HOSTED_TEST, "hosted::agent::rendered_", "--", "--nocapture", "--test-threads=1"],
         cwd=ROOT,
         env=dict(os.environ, PLAK_PRINT_PROMPT_PINS="1"),
         text=True,
@@ -137,7 +137,7 @@ def prompts() -> None:
     updates = {}
     for table, filename in PROMPT_TABLES.items():
         rows = read_prompt_rows(output, table)
-        path = HOSTED / "tests/common" / filename
+        path = HOSTED / "common" / filename
         updates[path] = replace_block(
             path.read_text(),
             f"    const {table}: &[(&str, &str)] = &[",

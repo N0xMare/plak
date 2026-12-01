@@ -341,7 +341,7 @@ if sys.argv[1].endswith('check_workspace.py') and '--wasm-libraries' in sys.argv
 if sys.argv[1].endswith('nextest_layout.py'):
     print(max(1, min(16, int(os.environ.get('GATE_AVAILABLE_PARALLELISM', '16')))))
 if sys.argv[1].endswith('check_workspace.py') and '--standalone-packages' in sys.argv:
-    print('plakous-model\nplakous-hosted')
+    print('plakous-model\nplakd')
 ''',
         )
         self.executable(
@@ -797,7 +797,7 @@ os.execv(real, [real, *sys.argv[1:]])
                     'clippy',
                     '--locked',
                     '-p',
-                    'plakous-hosted',
+                    'plakd',
                     '--lib',
                     '--bins',
                     '--target',
@@ -1353,8 +1353,8 @@ os.execv(real, [real, *sys.argv[1:]])
                 self.assertEqual(calls, [])
 
     def test_worker_scope_lints_reverse_dependencies_and_keeps_global_checkers(self):
-        self.env['GATE_DEPENDENTS'] = 'plakd\nplakous-hosted\n'
-        result, calls, scripts = self.run_gate('--fast', 'plakous-hosted')
+        self.env['GATE_DEPENDENTS'] = 'plakd\nplakous\n'
+        result, calls, scripts = self.run_gate('--fast', 'plakous')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         lint = [call['args'] for call in calls if call['args'][0] == 'clippy']
         self.assertEqual(len(lint), 1)
@@ -1363,7 +1363,7 @@ os.execv(real, [real, *sys.argv[1:]])
         self.assertNotIn('--workspace', lint[0])
         self.assertEqual(
             [lint[0][i + 1] for i, arg in enumerate(lint[0]) if arg == '-p'],
-            ['plakd', 'plakous-hosted'],
+            ['plakd', 'plakous'],
         )
         self.assertIn(['tools/gate/check_workspace.py'], scripts)
         self.assertFalse(any(s[0].endswith('check_features.py') for s in scripts))

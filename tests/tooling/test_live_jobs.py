@@ -754,7 +754,7 @@ class JobEvidenceTests(unittest.TestCase):
             self.assertFalse(jobs.notice_on_steer([segment], "p1"))
 
     def test_wake_prompt_is_the_products(self):
-        source = (ROOT / "crates/hosting/hosted/src/runtime/host_loop/wake.rs").read_text()
+        source = (ROOT / "bin/plakd/src/hosted/runtime/host_loop/wake.rs").read_text()
         self.assertIn(f'const WAKE_PROMPT: &str = "{jobs.WAKE_PROMPT}";', source)
 
     def test_notice_passes_at_the_steer_or_at_a_notice_yield_of_the_same_turn(self):

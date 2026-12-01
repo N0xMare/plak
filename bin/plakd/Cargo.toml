@@ -24,16 +24,16 @@ doc = false
 [dependencies]
 plakd-wire-types.workspace = true
 clap = { workspace = true, features = ["derive", "env"] }
-plakous-hosted = { workspace = true, default-features = false }
-plakous-recursive-subagents = { workspace = true, features = ["git-cli"] }
-plakous-recursive-subagents-store = { workspace = true, features = ["git-cli"] }
 plakous-host-protocol.workspace = true
+plakous-image = { workspace = true, features = ["normalize"] }
+# Repository-only tree commit tracing, not a runtime store dependency.
+plakous-store = { workspace = true, optional = true }
 # `test-support` only. The optional edge is what keeps the deterministic offline
 # model out of every build that does not explicitly ask for it.
 plakous-offline-crash-harness = { path = "../../tests/harnesses/offline-crash", optional = true }
 tracing-subscriber.workspace = true
 plakous = { workspace = true, features = [
-    "anthropic", "claude", "codex", "composition", "composition-python",
+    "anthropic", "auth", "claude", "codex", "composition", "composition-python",
     "gateway", "grok", "mcp", "openai", "openai-compat", "openrouter", "runner", "sessions-sqlite",
     "web-fetch", "xai",
 ] }
@@ -51,10 +51,17 @@ subtle.workspace = true
 getrandom.workspace = true
 zeroize.workspace = true
 tempfile = { workspace = true }
-time = { version = "0.3", features = ["formatting", "parsing"] }
+time = { version = "0.3", features = ["formatting", "local-offset", "parsing"] }
 # Usage and credential refresh times resolve each stamp in the process zone.
 jiff = { version = "0.2.35", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
-tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-util = { workspace = true, features = ["rt"] }
+futures-util = { workspace = true, features = ["std"] }
+futures = { workspace = true, optional = true }
+gix = { version = "=0.90.0", default-features = false, optional = true }
+jj-lib = { version = "=0.47.1", default-features = false, features = ["git"], optional = true }
+prost = { version = "=0.14.4", default-features = false, features = ["std"], optional = true }
+rayon = { version = "=1.12.0", optional = true }
 # Configuration is real TOML: `toml` loads the typed schema with spans for
 # diagnostics, `toml_edit` makes a single-key save keep the file's comments.
 toml.workspace = true
@@ -66,7 +73,6 @@ schemars.workspace = true
 # `web` only. Serve terminates TLS, so no TLS stack: the WebSocket protocol
 # alone, over hyper's upgraded HTTP/1.1 connection.
 bytes = { workspace = true, optional = true }
-futures-util = { workspace = true, features = ["sink", "std"], optional = true }
 http-body-util = { workspace = true, optional = true }
 hyper = { workspace = true, features = ["http1", "server"], optional = true }
 hyper-util = { workspace = true, features = ["tokio"], optional = true }
@@ -77,14 +83,26 @@ tokio-tungstenite = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["test-util"] }
 plakous = { workspace = true, features = ["test-support"] }
 rustix = { workspace = true, features = ["pty", "termios", "net"] }
-plakous-hosted = { workspace = true, default-features = false, features = ["test-support"] }
 plakous-offline-crash-harness = { path = "../../tests/harnesses/offline-crash" }
-plakous-recursive-subagents = { workspace = true, features = ["test-support"] }
+plakous-host-protocol = { workspace = true, features = ["test-support"] }
+plakous-providers = { workspace = true, features = ["anthropic", "anthropic-test-clock", "chat-completions", "messages", "openai", "openrouter", "openrouter-test-clock", "responses", "transport"] }
+plakous-compose.workspace = true
+plakous-model.workspace = true
+plakous-tools.workspace = true
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
+rustls = { workspace = true, features = ["ring", "std", "tls12"] }
+tokio-rustls = { workspace = true, features = ["ring", "tls12"] }
 portable-pty.workspace = true
 proptest = { workspace = true, features = ["std"] }
 rusqlite.workspace = true
 tempfile = { workspace = true }
 tungstenite.workspace = true
+
+[[test]]
+name = "topology_resources"
+path = "tests/hosted/topology_resources.rs"
+required-features = ["test-support"]
 
 # No benchmark harness dependency in the workspace: the bench is a plain
 # `main` over `std::time::Instant` (named benchmark).
@@ -95,13 +113,13 @@ required-features = ["test-support"]
 
 [features]
 default = ["web"]
-jj = ["plakous-hosted/jj-lib", "plakous-recursive-subagents/jj-lib", "plakous-recursive-subagents-store/jj-lib"]
+jj = ["dep:jj-lib", "dep:futures", "dep:gix", "dep:prost", "dep:rayon"]
 maintainer = ["jj", "web"]
 # The supported web endpoint (`plakd host --web`): HTTP/1.1 and WebSocket on a
 # private listener, the web UI's static files.
 web = [
     "dep:bytes",
-    "dep:futures-util",
+    "futures-util/sink",
     "dep:http-body-util",
     "dep:hyper",
     "dep:hyper-util",
@@ -113,8 +131,9 @@ web = [
 test-support = [
     "plakous/test-support",
     "dep:plakous-offline-crash-harness",
-    "plakous-hosted/test-support",
-    "plakous-recursive-subagents-store/test-support",
+    "plakous-host-protocol/test-support",
+    "dep:plakous-store",
+    "plakous-store/test-support",
 ]
 
 [lints]

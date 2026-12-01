@@ -176,15 +176,15 @@ class CheckWorkspacePolicyTests(unittest.TestCase):
         self.assertEqual(
             checker.validate_facade_only_sources(
                 "plakd",
-                {"src/a.rs": "use plakous::model::Turn; use plakous_hosted::Host;"},
-                permitted=("plakous-hosted",),
+                {"src/a.rs": "use plakous::model::Turn; use plakous_host_protocol::Core;"},
+                permitted=("plakous-host-protocol",),
             ),
             [],
         )
         bad = checker.validate_facade_only_sources(
             "plakd",
             {"src/a.rs": "use plakous_model::Turn;"},
-            permitted=("plakous-hosted",),
+            permitted=("plakous-host-protocol",),
         )
         self.assertEqual(len(bad), 1)
         self.assertIn("plakous-model", bad[0])
@@ -223,7 +223,7 @@ class CheckWorkspacePolicyTests(unittest.TestCase):
             [],
         )
         bad_home = checker.validate_product_home_discovery(
-            "plakous-hosted", {"src/x.rs": "PlakPaths::from_env()"}
+            "plakous-host-protocol", {"src/x.rs": "PlakPaths::from_env()"}
         )
         self.assertEqual(len(bad_home), 1)
 

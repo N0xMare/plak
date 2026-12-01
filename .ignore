@@ -1,3 +1,3 @@
-/crates/hosting/hosted/tests/fixtures/binding-contracts.json
-/crates/hosting/hosted/tests/fixtures/current-bindings/
-/crates/hosting/hosted/tests/fixtures/previous-release/
+/bin/plakd/tests/hosted/fixtures/binding-contracts.json
+/bin/plakd/tests/hosted/fixtures/current-bindings/
+/bin/plakd/tests/hosted/fixtures/previous-release/

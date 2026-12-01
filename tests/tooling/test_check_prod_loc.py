@@ -120,7 +120,7 @@ class ResponsibilityReportTests(unittest.TestCase):
             ("plakous-providers", "src/anthropic/native_auth/manager.rs"): "auth",
             ("plakous-providers", "src/xai/native_auth/manager.rs"): "auth",
             ("plakd", "src/lib.rs"): "product",
-            ("plakous-hosted", "src/runtime.rs"): "product",
+            ("plakd", "src/hosted/runtime.rs"): "product",
             ("plakous-js-runtime", "src/bin/plakous-js-host.rs"): "runtime",
             ("plakous-host-protocol", "src/lib.rs"): "product",
         }
