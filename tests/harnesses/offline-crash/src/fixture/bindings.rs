@@ -513,6 +513,28 @@ pub fn scripted_topology_runtime_binding(
     )
 }
 
+/// Compiles the scripted root against a prior build's frozen tool definitions.
+/// # Errors
+/// Returns fixture or executable-binding errors.
+pub fn scripted_topology_runtime_binding_for_presentation(
+    workspace: &Path,
+    controller: BoundaryController,
+    script: &Arc<ScriptPlan>,
+    cursor: Arc<AtomicU64>,
+    tree_tools: Vec<ToolRegistration>,
+    frozen: &plakous::sessions::FrozenSessionPresentation,
+) -> HarnessResult<SessionRuntimeBinding> {
+    scripted_topology_runtime_binding_inner(
+        workspace,
+        controller,
+        script,
+        ScriptedOperation::Turn(cursor),
+        tree_tools,
+        Arc::new(FixedClock::new(fixture_time()?)),
+        Some(frozen),
+    )
+}
+
 /// Builds a scripted topology binding with an injectable observation clock.
 ///
 /// # Errors
@@ -532,6 +554,7 @@ pub fn scripted_topology_runtime_binding_with_clock(
         ScriptedOperation::Turn(cursor),
         tree_tools,
         clock,
+        None,
     )
 }
 
@@ -542,6 +565,7 @@ pub(super) fn scripted_topology_runtime_binding_inner(
     operation: ScriptedOperation,
     tree_tools: Vec<ToolRegistration>,
     clock: Arc<dyn plakous::model::Clock>,
+    frozen: Option<&plakous::sessions::FrozenSessionPresentation>,
 ) -> HarnessResult<SessionRuntimeBinding> {
     let account = b"offline-loopback-topology-account";
     let descriptor = script_descriptor(account, script)?;
@@ -562,6 +586,10 @@ pub(super) fn scripted_topology_runtime_binding_inner(
         )?;
     }
     let registry = registry.freeze();
+    let registry = match frozen {
+        Some(frozen) => frozen.restore_registry(&registry)?,
+        None => registry,
+    };
     let exposures = registry
         .definitions()
         .iter()

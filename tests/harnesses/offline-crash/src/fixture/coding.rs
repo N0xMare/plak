@@ -367,6 +367,7 @@ pub fn scripted_compaction_runtime_binding_with_finish(
             ScriptedOperation::Compact(finish),
             tree_tools,
             Arc::new(FixedClock::new(fixture_time()?)),
+            None,
         )?
     } else if script.code_mode {
         scripted_code_mode_runtime_binding_inner(
@@ -625,7 +626,7 @@ pub fn projected_terminal_failure_runtime_binding(
         account,
         plakous::tools::CodingPresentation::Codex,
         Vec::new(),
-        None,
+        (None, None),
     )?;
     Ok(SessionRuntimeBinding::new(builder))
 }
@@ -679,7 +680,7 @@ pub fn projected_scripted_runtime_binding_with(
         account,
         plakous::tools::CodingPresentation::Codex,
         Vec::new(),
-        effort,
+        (effort, None),
     )?;
     Ok(SessionRuntimeBinding::new(builder))
 }
@@ -725,7 +726,7 @@ pub fn projected_scripted_runtime_binding_named(
         account,
         plakous::tools::CodingPresentation::Codex,
         Vec::new(),
-        None,
+        (None, None),
     )?;
     Ok(SessionRuntimeBinding::new(builder))
 }
@@ -762,6 +763,19 @@ pub fn scripted_pi_runtime_binding_with_extensions(
     script: &Arc<ScriptPlan>,
     extensions: Vec<ToolRegistration>,
 ) -> HarnessResult<SessionRuntimeBinding> {
+    scripted_pi_runtime_binding_for_presentation(workspace, controller, script, extensions, None)
+}
+
+/// Compiles a scripted child against its recorded Direct tool presentation.
+/// # Errors
+/// Returns an invalid fixture or executable-binding error.
+pub fn scripted_pi_runtime_binding_for_presentation(
+    workspace: &Path,
+    controller: BoundaryController,
+    script: &Arc<ScriptPlan>,
+    extensions: Vec<ToolRegistration>,
+    frozen: Option<&plakous::sessions::FrozenSessionPresentation>,
+) -> HarnessResult<SessionRuntimeBinding> {
     let account = b"offline-loopback-account";
     let descriptor = script_descriptor(account, script)?;
     let model = ScriptedOperation::Turn(Arc::new(AtomicU64::new(1))).model(
@@ -777,7 +791,7 @@ pub fn scripted_pi_runtime_binding_with_extensions(
         account,
         plakous::tools::CodingPresentation::Pi,
         extensions,
-        None,
+        (None, frozen),
     )?
     .config(scripted_agent_config(script))
     .tool_policy(scripted_tool_policy(script));
@@ -794,7 +808,10 @@ fn projected_coding_builder(
     account: &[u8],
     presentation: plakous::tools::CodingPresentation,
     extensions: Vec<ToolRegistration>,
-    effort: Option<plakous::model::ReasoningEffort>,
+    (effort, frozen): (
+        Option<plakous::model::ReasoningEffort>,
+        Option<&plakous::sessions::FrozenSessionPresentation>,
+    ),
 ) -> HarnessResult<AgentBuilder> {
     use plakous::tools::CodingPresentationExt as _;
     // A fixed plan-state identity, so a reopen's fresh binding names the same
@@ -819,6 +836,10 @@ fn projected_coding_builder(
         registry.register(extension)?;
     }
     let registry = registry.freeze();
+    let registry = match frozen {
+        Some(frozen) => frozen.restore_registry(&registry)?,
+        None => registry,
+    };
     // The agent's default exposure lists the registry in canonical-name
     // order, and the configured tools must match it exactly.
     let mut definitions = registry.definitions().to_vec();
@@ -848,12 +869,17 @@ fn projected_coding_builder(
         configured.configuration().effective_identity(),
         plakous::tools::PROCESS_TOOL_PROJECTION_REVISION,
     )?;
-    let projection = presentation.projection_map_with_extensions(
-        plakous::tools::JobConfig::default(),
-        registry.clone(),
-        target,
-        &extra_names,
-    )?;
+    let projection = match frozen {
+        Some(frozen) => frozen
+            .restore_projection(registry.clone())?
+            .ok_or("scripted Direct child has no recorded projection")?,
+        None => presentation.projection_map_with_extensions(
+            plakous::tools::JobConfig::default(),
+            registry.clone(),
+            target,
+            &extra_names,
+        )?,
+    };
     Ok(AgentBuilder::new(
         configured,
         registry,

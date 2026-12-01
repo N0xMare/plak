@@ -14,6 +14,7 @@ use plakous_tools::{FrozenToolRegistry, FrozenToolRegistryDescriptor, ToolExecut
 pub struct FrozenSessionPresentation {
     configuration: CompiledProviderConfiguration,
     registry: FrozenToolRegistryDescriptor,
+    projection: Option<plakous_tools::FrozenToolProjectionDescriptorV2>,
 }
 
 impl FrozenSessionPresentation {
@@ -108,17 +109,17 @@ impl FrozenSessionPresentation {
             );
         }
         let exposure = tools.exposure();
-        match exposure.codec_revision() {
+        let projection = match exposure.codec_revision() {
             plakous_tools::TOOL_EXPOSURE_DESCRIPTOR_CODEC_REVISION => {
                 plakous_tools::FrozenToolExposureDescriptor::decode_v1(exposure.bytes(), &registry)
-                    .map(|_| ())
+                    .map(|_| None)
             }
             plakous_tools::TOOL_EXPOSURE_DESCRIPTOR_V2_CODEC_REVISION => {
                 plakous_tools::FrozenToolProjectionDescriptorV2::decode_v2(
                     exposure.bytes(),
                     &registry,
                 )
-                .map(|_| ())
+                .map(Some)
             }
             _ => return Err(invalid("stored tool presentation codec is unsupported")),
         }
@@ -126,6 +127,7 @@ impl FrozenSessionPresentation {
         Ok(Self {
             configuration,
             registry,
+            projection,
         })
     }
 
@@ -139,6 +141,20 @@ impl FrozenSessionPresentation {
         live: &FrozenToolRegistry,
     ) -> Result<FrozenToolRegistry, plakous_tools::ToolBindingError> {
         self.registry.resolve(&ToolExecutorBindings::capture(live))
+    }
+
+    /// Reconstructs the V2 presentation over the already restored registry.
+    /// A V1 exposure has no V2 projection to restore.
+    /// # Errors
+    /// Returns an error if the registry does not match the recorded projection.
+    pub fn restore_projection(
+        &self,
+        registry: FrozenToolRegistry,
+    ) -> Result<Option<plakous_tools::ToolProjectionMap>, plakous_tools::ToolDescriptorError> {
+        self.projection
+            .as_ref()
+            .map(|projection| projection.resolve(registry))
+            .transpose()
     }
 
     /// Whether this construction registered the named capability.

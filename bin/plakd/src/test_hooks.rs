@@ -719,23 +719,28 @@ fn product_child_binding(
         let plan = Arc::new(plan);
         // The product reopens a child only over a coding projection; the
         // pi pack is the one an `OpenRouter` parent's child compiles.
-        let mut binding = if roots.runner_services().is_some()
+        let tools = if roots.runner_services().is_some()
             || !nested && script.with_file_name("grandchild-script.json").is_file()
         {
-            let tools = plakous_hosted::runtime::test_kit::scripted_caller_topology_tools(
+            plakous_hosted::runtime::test_kit::scripted_caller_topology_tools(
                 Arc::clone(&runtime),
                 agent_id,
                 workspace,
                 roots.clone(),
             )
-            .map_err(|error| error.message().to_owned())?;
-            plakous_offline_crash_harness::scripted_pi_runtime_binding_with_extensions(
-                workspace, controller, &plan, tools,
-            )
+            .map_err(|error| error.message().to_owned())?
         } else {
-            plakous_offline_crash_harness::scripted_pi_runtime_binding(workspace, controller, &plan)
-        }
-        .map_err(|error| error.to_string())?;
+            Vec::new()
+        };
+        let mut binding =
+            plakous_offline_crash_harness::scripted_pi_runtime_binding_for_presentation(
+                workspace,
+                controller,
+                &plan,
+                tools,
+                roots.test_frozen_presentation(),
+            )
+            .map_err(|error| error.to_string())?;
         binding = binding.with_job_host(roots.test_job_host(agent_id.to_owned()));
         Ok(roots.bind_process_transport(binding))
     })

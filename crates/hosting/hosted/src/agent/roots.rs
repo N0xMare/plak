@@ -1148,6 +1148,29 @@ impl ProductStateRoots {
     }
 
     pub(super) async fn for_exact_reopen(
+        self,
+        sessions: &AgentSessions,
+        locator: plakous::sessions::SessionLocator,
+    ) -> Result<Self, plakous::sessions::AgentSessionsError> {
+        self.with_recorded_binding(sessions, locator)
+            .await?
+            .with_frozen_skills(sessions, locator)
+            .await
+    }
+
+    pub(crate) async fn for_recompiling_fork(
+        self,
+        sessions: &AgentSessions,
+        locator: plakous::sessions::SessionLocator,
+        skills_on: Option<bool>,
+    ) -> Result<Self, plakous::sessions::AgentSessionsError> {
+        let mut roots = self.with_recorded_binding(sessions, locator).await?;
+        roots.set_frozen_skills(None);
+        roots.set_inherited_skills(skills_on);
+        Ok(roots)
+    }
+
+    async fn with_recorded_binding(
         mut self,
         sessions: &AgentSessions,
         locator: plakous::sessions::SessionLocator,
@@ -1162,13 +1185,47 @@ impl ProductStateRoots {
                 .into(),
         );
         self.reopen_sidecars = recorded_sidecar::recorded_sidecars(sessions, locator).await?;
-        self.with_frozen_skills(sessions, locator).await
+        Ok(self)
     }
 
     pub(crate) fn frozen_presentation(
         &self,
     ) -> Option<Arc<plakous::sessions::FrozenSessionPresentation>> {
         self.frozen_presentation.clone()
+    }
+
+    /// The recorded construction data a scripted child must honor as well.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn test_frozen_presentation(
+        &self,
+    ) -> Option<&plakous::sessions::FrozenSessionPresentation> {
+        self.frozen_presentation.as_deref()
+    }
+
+    /// Reads presentation data for a scripted root from its exact branch.
+    /// # Errors
+    /// Returns store or descriptor refusals.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub async fn test_read_presentation(
+        &self,
+        locator: plakous::sessions::SessionLocator,
+        verify_only: bool,
+    ) -> CliResult<plakous::sessions::FrozenSessionPresentation> {
+        let sessions = if verify_only {
+            self.verification_sessions()?
+        } else {
+            self.runtime_sessions()?
+        };
+        match sessions.created_tool_presentation(locator).await {
+            Ok(presentation) => Ok(presentation),
+            Err(error) => match crate::driver::reopen::stale_head(&error) {
+                Some(current) => Ok(sessions.created_tool_presentation(current).await?),
+                None => Err(error.into()),
+            },
+        }
     }
 
     /// Replaces the roster a genesis built from these roots freezes. A carry

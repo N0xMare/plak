@@ -141,6 +141,45 @@ pub(crate) fn projection_target(
     .map_err(|_| CliFailure::new(format!("{subject} identity is invalid")))
 }
 
+pub(super) fn fork_projection(
+    extensions: &ProductToolExtensions,
+    registry: &FrozenToolRegistry,
+    current: &ToolProjectionMap,
+) -> CliResult<Option<ToolProjectionMap>> {
+    let Some(frozen) = extensions.frozen_presentation() else {
+        return Ok(None);
+    };
+    let Some(recorded) = frozen
+        .restore_projection(registry.clone())
+        .map_err(|error| CliFailure::new(format!("frozen tool projection refused: {error}")))?
+    else {
+        return Ok(None);
+    };
+    // Fresh Claude roots can omit Skill without changing their canonical
+    // authority. If a fork finds its first skill, enroll that already
+    // configured tool so the new listing can actually call it.
+    let skill = |name: &plakous::model::ToolName| name.as_str() == crate::skills::SKILL_TOOL_NAME;
+    let adds_skill = !recorded
+        .entries()
+        .iter()
+        .any(|entry| skill(entry.exposed_name()))
+        && current
+            .entries()
+            .iter()
+            .any(|entry| skill(entry.exposed_name()))
+        && current
+            .entries()
+            .iter()
+            .filter(|entry| !skill(entry.exposed_name()))
+            .map(|entry| entry.identity())
+            .eq(recorded.entries().iter().map(|entry| entry.identity()));
+    Ok(Some(if adds_skill {
+        current.clone()
+    } else {
+        recorded
+    }))
+}
+
 /// The model and provider configuration a node's session is constructed with,
 /// and its callable surface compiled for exactly that configuration.
 pub(in crate::agent) struct NodeSession {

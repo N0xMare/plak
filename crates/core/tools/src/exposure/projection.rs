@@ -27,6 +27,22 @@ use crate::{
 
 const PROJECTION_MAP_DIGEST_VERSION: u32 = 4;
 
+fn normalize_exec_command(schema: &PortableToolSchemaV2, raw: &str) -> Option<String> {
+    const IGNORED: [&str; 3] = ["sandbox_permissions", "justification", "prefix_rule"];
+    let properties = schema.document().value().get("properties")?;
+    let parsed = SemanticJsonV1::parse(raw).ok()?;
+    let mut arguments = parsed.value().as_object()?.clone();
+    // The removed fields cannot affect execution. Frozen schemas that
+    // advertise these fields still validate them under their own contract.
+    let mut removed = false;
+    for name in IGNORED {
+        if properties.get(name).is_none() {
+            removed |= arguments.remove(name).is_some();
+        }
+    }
+    removed.then(|| Value::Object(arguments).to_string())
+}
+
 /// Names only absent top-level keys from the already bounded, model-visible
 /// schema. Values from the rejected call are never copied into the error.
 pub(super) fn missing_required_fields(schema: &PortableToolSchemaV2, raw: &str) -> Option<String> {
@@ -966,17 +982,21 @@ impl ToolProjectionMap {
                 // here; the agent driver applies the same normalisation with the
                 // running cell in hand before it builds the request, and this
                 // call is idempotent over that.
-                let raw = entry
-                    .canonical_operations()
-                    .values()
-                    .all(crate::composition_markers::is_cell_wait_marker)
-                    .then(|| {
-                        crate::composition_markers::normalized_wait_arguments(
-                            request.raw_arguments(),
-                            None,
-                        )
-                    })
-                    .flatten();
+                let raw = if entry.lowering() == ToolProjectionLoweringV2::CodexExecCommand {
+                    normalize_exec_command(input_schema, request.raw_arguments())
+                } else {
+                    entry
+                        .canonical_operations()
+                        .values()
+                        .all(crate::composition_markers::is_cell_wait_marker)
+                        .then(|| {
+                            crate::composition_markers::normalized_wait_arguments(
+                                request.raw_arguments(),
+                                None,
+                            )
+                        })
+                        .flatten()
+                };
                 input_schema
                     .parse_instance(raw.as_deref().unwrap_or_else(|| request.raw_arguments()))
                     .map_err(|error| {

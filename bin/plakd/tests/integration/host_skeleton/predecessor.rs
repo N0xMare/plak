@@ -173,12 +173,56 @@ fn production_predecessor_restart_upgrade_preserves_live_work() {
         successor_pid,
         original_job,
     );
+    verify_predecessor_fork(&fixture, &mut client, &root);
     let imported = import(&fixture, &candidate, &workspace, &document);
     assert_ne!(imported, root.id);
     assert_imported_history(&fixture, &imported);
     drop(web);
     stop(&mut host);
     assert_child_continued_once(&fixture, &root.node);
+}
+
+fn verify_predecessor_fork(fixture: &Fixture, client: &mut Client, root: &Root) {
+    let db = PlakPaths::explicit(fixture.home()).runtime_database();
+    let attachment = client.attach(101, &root.node);
+    let known = client.rows(102);
+    let source = inspect_branch_checkpoint(&db, root.locator).unwrap();
+    assert_eq!(
+        client.request(
+            103,
+            Op::Intent {
+                client_id: None,
+                attachment,
+                intent: SessionIntent::ForkSession {
+                    account: None,
+                    compact: false,
+                },
+                blobs: Vec::new(),
+            },
+        ),
+        Outcome::Ok(Answer::Accepted { duplicate: false })
+    );
+    let new = |row: &SessionRow| !known.iter().any(|known| known.session == row.session);
+    let rows = client.rows_until(104, |rows| rows.iter().any(new));
+    let fork = rows.iter().find(|row| new(row)).unwrap();
+    client.attach(105, &fork.node);
+    let fork_locator = locator(fixture, &fork.session);
+    assert_ne!(fork_locator.branch_id(), root.locator.branch_id());
+    let fork = inspect_branch_checkpoint(&db, fork_locator).unwrap();
+    let source = source.manifest();
+    let fork = fork.manifest();
+    assert_eq!(
+        source.provider_configuration(),
+        fork.provider_configuration()
+    );
+    assert_eq!(
+        source.tools().registry().bytes(),
+        fork.tools().registry().bytes()
+    );
+    assert_eq!(
+        source.tools().exposure().bytes(),
+        fork.tools().exposure().bytes()
+    );
 }
 
 fn assert_private_backup(directory: &Path) {

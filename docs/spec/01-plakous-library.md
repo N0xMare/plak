@@ -2378,8 +2378,10 @@ the ordinary strict exact-open checks.
 Manual/host compaction reconstructs that same frozen presentation before building
 its compact runtime, on native and API routes and for root and child sessions.
 Only its admitted compaction output limit differs; the one-dispatch paid-work
-rule is unchanged. A fresh fork, Switch or rebind clears only presentation
-reopen data, preserving inherited skills and the pending orchestration epoch.
+rule is unchanged. A recompiling fork keeps its source's frozen tool
+presentation while re-reading instruction sources. An explicit Switch or
+rebind compiles the target's current presentation, preserving inherited
+skills and the pending orchestration epoch.
 
 The process-session executable contract is its executor id and semantic binding
 revision. The shell's canonical path, device and inode are observed runtime

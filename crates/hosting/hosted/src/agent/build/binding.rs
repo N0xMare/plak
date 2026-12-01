@@ -333,12 +333,8 @@ pub(crate) async fn api_session_runtime_binding_for(
     topology_attach: crate::topology_runtime::TopologyHubAttach,
     acquired_owner: &mut Option<String>,
 ) -> CliResult<PreparedApiRuntime> {
-    let mut parent = parent.clone();
-    if !opening_durable_session {
-        parent.state_roots = parent.state_roots.without_frozen_presentation();
-    }
     api_session_runtime_binding_with_owner(
-        &parent,
+        parent,
         opening_durable_session,
         SessionToolFence::Full,
         topology_attach,
@@ -524,12 +520,11 @@ pub async fn coding_session_runtime_binding_attaching_root(
 /// Builds a native runtime with the caller's attach choice and reports the
 /// tree id when that build took an `AttachRoot` lease.
 pub(crate) async fn coding_session_runtime_binding_with_attach(
-    mut spec: ProductAgentSpec,
+    spec: ProductAgentSpec,
     stderr: &mut (dyn Write + Send),
     attach: crate::topology_runtime::TopologyHubAttach,
     attached_tree: &mut Option<String>,
 ) -> CliResult<SessionRuntimeBinding> {
-    spec.state_roots = spec.state_roots.without_frozen_presentation();
     Box::pin(coding_session_runtime_binding_for(
         spec,
         stderr,
@@ -993,23 +988,23 @@ pub(in crate::agent) async fn coding_session_runtime_binding_for(
             ))
         })?;
     } else if !opening_durable_session {
-        let projection = exact_process_presentation_candidate(
-            state_roots.job_config(),
-            provider,
-            resolved.as_ref(),
-            &session_configuration,
-            frozen_tools.clone(),
-            if direct {
-                extra_nested.as_slice()
-            } else {
-                &[]
-            },
-        )?;
-        builder = builder.tool_projection(if fence == SessionToolFence::Full {
-            projection
+        let projection = if let Some(frozen) =
+            super::tools::fork_projection(&product_extensions, &frozen_tools, surface.projection())?
+        {
+            frozen
+        } else if fence == SessionToolFence::Full {
+            exact_process_presentation_candidate(
+                state_roots.job_config(),
+                provider,
+                resolved.as_ref(),
+                &session_configuration,
+                frozen_tools.clone(),
+                if direct { &extra_nested } else { &[] },
+            )?
         } else {
             surface.projection().clone()
-        });
+        };
+        builder = builder.tool_projection(projection);
     }
 
     // The prompt names this backend's OS and the explicit plan binds it.

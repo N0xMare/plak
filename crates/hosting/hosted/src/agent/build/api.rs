@@ -135,41 +135,49 @@ pub(crate) fn runtime_binding(
     match spec.composition {
         CompositionSelection::Direct | CompositionSelection::FollowCatalog => {
             if !spec.opening_durable_session {
-                let extra: Vec<_> = spec.topology_extensions.names().cloned().collect();
-                let full = presentation
-                    .projection_map_with_extensions(
-                        spec.job_config,
-                        registry.clone(),
-                        target.clone(),
-                        &extra,
-                    )
-                    .map_err(|error| {
-                        CliFailure::new(format!("structured tools are invalid: {error}"))
-                    })?;
-                let mut omitted = full
-                    .entries()
-                    .iter()
-                    .filter(|entry| !surface.exposed_names().contains(entry.exposed_name()))
-                    .map(|entry| entry.exposed_name().as_str())
-                    .collect::<Vec<_>>();
-                if spec.wire == ResolvedProtocol::Chat {
-                    omitted.push("inspect_image");
-                }
-                let projection = if omitted.is_empty() {
-                    Ok(full.clone())
+                if let Some(projection) = super::tools::fork_projection(
+                    spec.topology_extensions,
+                    &registry,
+                    surface.projection(),
+                )? {
+                    builder = builder.tool_projection(projection);
                 } else {
-                    presentation.projection_map_with_extensions_omitting(
-                        spec.job_config,
-                        registry.clone(),
-                        target,
-                        &extra,
-                        &omitted,
-                    )
+                    let extra: Vec<_> = spec.topology_extensions.names().cloned().collect();
+                    let full = presentation
+                        .projection_map_with_extensions(
+                            spec.job_config,
+                            registry.clone(),
+                            target.clone(),
+                            &extra,
+                        )
+                        .map_err(|error| {
+                            CliFailure::new(format!("structured tools are invalid: {error}"))
+                        })?;
+                    let mut omitted = full
+                        .entries()
+                        .iter()
+                        .filter(|entry| !surface.exposed_names().contains(entry.exposed_name()))
+                        .map(|entry| entry.exposed_name().as_str())
+                        .collect::<Vec<_>>();
+                    if spec.wire == ResolvedProtocol::Chat {
+                        omitted.push("inspect_image");
+                    }
+                    let projection = if omitted.is_empty() {
+                        Ok(full.clone())
+                    } else {
+                        presentation.projection_map_with_extensions_omitting(
+                            spec.job_config,
+                            registry.clone(),
+                            target,
+                            &extra,
+                            &omitted,
+                        )
+                    }
+                    .map_err(|error| {
+                        CliFailure::new(format!("structured Chat tools are invalid: {error}"))
+                    })?;
+                    builder = builder.tool_projection(projection);
                 }
-                .map_err(|error| {
-                    CliFailure::new(format!("structured Chat tools are invalid: {error}"))
-                })?;
-                builder = builder.tool_projection(projection);
             }
         }
         CompositionSelection::JsPtc => {

@@ -135,9 +135,16 @@ pub(super) async fn handle_fork<P: plakous_host_protocol::ProtocolExtension>(
         }
     };
     stderr_buf.clear();
-    config.state_roots.set_inherited_skills(inherited_skills);
-    let built = fork_runtime_binding(config, &target_id, stderr_buf).await;
-    config.state_roots.set_inherited_skills(None);
+    let prior_roots = config.state_roots.clone();
+    let built = async {
+        config.state_roots = prior_roots
+            .clone()
+            .for_recompiling_fork(opened.sessions(), source_locator, inherited_skills)
+            .await?;
+        fork_runtime_binding(config, &target_id, stderr_buf).await
+    }
+    .await;
+    config.state_roots = prior_roots;
     let runtime = match built {
         Ok(runtime) => runtime,
         Err(error) => {

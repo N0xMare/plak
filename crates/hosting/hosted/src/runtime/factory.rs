@@ -329,8 +329,10 @@ impl<P: plakous_host_protocol::ProtocolExtension> RuntimeFactory<P> for Producti
         Box::pin(async move {
             if let Some(spec) = spec {
                 let mut attached = None;
+                let mut spec = spec.clone();
+                spec.state_roots = spec.state_roots.without_frozen_presentation();
                 let binding = crate::agent::coding_session_runtime_binding_with_attach(
-                    spec.clone(),
+                    spec,
                     stderr,
                     attach,
                     &mut attached,

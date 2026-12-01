@@ -371,6 +371,7 @@ fn projected_lowering_matches_portable_canonical_dispatch_and_raising() -> Resul
     for arguments in [
         r#"{"cmd":"find . -maxdepth 2 -type f"}"#,
         r#"{"cmd":"find . -maxdepth 2 -type f","max_output_tokens":10000}"#,
+        r#"{"cmd":"find . -maxdepth 2 -type f","sandbox_permissions":"require_escalated","justification":"unused","prefix_rule":["find"]}"#,
     ] {
         let bounded = codex.prepare(request("exec_command", arguments)?)?;
         assert_eq!(

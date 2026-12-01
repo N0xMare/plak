@@ -137,10 +137,16 @@ impl OfflineSelection {
             .map(plakous_hosted::request_slots::for_account);
         let runtime_controller = controller;
         let runtime_tree = prepared;
+        let frozen = match (runtime_tree.is_some(), session.plakous_locator) {
+            (true, Some(locator)) => Some(super::run_to_end(
+                state_roots.test_read_presentation(locator, face == OfflineFace::Verify),
+            )??),
+            _ => None,
+        };
         let telemetry = state_roots.telemetry_emitter();
         let transport_roots = state_roots.clone();
-        let runtime: Arc<plakous_hosted::runtime::test_kit::ScriptedProfileRuntime> =
-            Arc::new(move |role: product_host::RuntimeRole, profile_effort| {
+        let runtime: Arc<plakous_hosted::runtime::test_kit::ScriptedProfileRuntime> = Arc::new(
+            move |role: product_host::RuntimeRole, profile_effort| {
                 let mut profile_plan = (*plan).clone();
                 profile_plan.profile_effort = profile_effort;
                 let plan = Arc::new(profile_plan);
@@ -168,13 +174,24 @@ impl OfflineSelection {
                 } else if let Some(prepared) = runtime_tree.as_ref() {
                     // The same driver every time, so a child spawned on one runtime
                     // is still on the tree the next one compiles against.
-                    scripted_topology_runtime_binding(
-                        &workspace,
-                        runtime_controller.clone(),
-                        Arc::clone(&plan),
-                        Arc::clone(&cursor),
-                        tree_registrations(prepared)?,
-                    )
+                    let tools = tree_registrations(prepared)?;
+                    match frozen.as_ref().filter(|_| role != product_host::RuntimeRole::Rebind) {
+                        Some(frozen) => plakous_offline_crash_harness::scripted_topology_runtime_binding_for_presentation(
+                            &workspace,
+                            runtime_controller.clone(),
+                            &plan,
+                            Arc::clone(&cursor),
+                            tools,
+                            frozen,
+                        ),
+                        None => scripted_topology_runtime_binding(
+                            &workspace,
+                            runtime_controller.clone(),
+                            Arc::clone(&plan),
+                            Arc::clone(&cursor),
+                            tools,
+                        ),
+                    }
                 } else if plan.code_mode {
                     // The product's own sidecar discovery, so the test binds what
                     // the product would bind rather than a path of its own.
@@ -214,7 +231,8 @@ impl OfflineSelection {
                     }
                 })
                 .map_err(|error| error.to_string())
-            });
+            },
+        );
         let primary = Arc::clone(&runtime);
         let injection = Arc::new(product_host::ScriptedRuntimeFactory {
             runtime: Arc::new(move |role| primary(role, Some(effort))),
