@@ -17,7 +17,10 @@ async fn recompiling_fork_keeps_v1_alias_and_description_with_a_new_plan() -> Te
     let registry = one_tool_registry()?;
     let alias = "old_probe";
     let description = "The old probe description.";
-    let identity = registry.identity(&ToolName::new("probe")?).unwrap().clone();
+    let identity = registry
+        .identity(&ToolName::new("probe")?)
+        .ok_or("fixture probe must be registered")?
+        .clone();
     let exposure = ToolExposureMap::new(
         registry.clone(),
         [ToolExposure::new(identity, alias.to_owned())?
@@ -47,7 +50,7 @@ async fn recompiling_fork_keeps_v1_alias_and_description_with_a_new_plan() -> Te
         authority,
         exposure.definitions().iter().cloned(),
         LocalDurabilityDisposition::Ephemeral,
-        OutputBoundDisposition::Enforced(NonZeroU32::new(128).unwrap()),
+        OutputBoundDisposition::Enforced(NonZeroU32::new(128).ok_or("nonzero output bound")?),
     )?;
     let profile = |instructions: &'static str| {
         HarnessProfileSpecBuilder::new()
@@ -94,10 +97,7 @@ async fn recompiling_fork_keeps_v1_alias_and_description_with_a_new_plan() -> Te
             SessionOperationId::new("create:legacy-fork")?,
             binding(registry.clone(), source_profile)?,
         ))
-        .await?
-    else {
-        panic!("V1 source must create");
-    };
+        .await?;
     let source = session.release().await?;
     let saved = sessions.created_tool_presentation(source).await?;
     let legacy = saved.legacy_tool_plan().expect("V1 exposure");
