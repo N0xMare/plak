@@ -235,13 +235,14 @@ async fn publish_checked(
 /// Import an externally moved Git HEAD without resetting the Git index or
 /// checking out files. The actual working files are snapshotted by the caller.
 async fn validated_snapshot(
+    handle: &JjRepoHandle<'_>,
     locked: &mut dyn jj_lib::working_copy::LockedWorkingCopy,
 ) -> Result<MergedTree> {
     let previous = locked.old_tree().clone();
     // The stock scanner bypasses its start-tracking matcher for existing
     // entries. Refuse protected tracked paths before it can write any blob.
     // Tree state can lag reset() within this lock, so also validate afterward.
-    reject_protected_tree(&previous).await?;
+    handle.validate_tree(&previous).await?;
     let options = snapshot_options()?;
     let (tree, stats) = locked
         .snapshot(&options)
@@ -292,26 +293,6 @@ async fn check_fresh(
     Ok(())
 }
 
-fn validate_locked_workspace(
-    handle: &JjRepoHandle<'_>,
-    name: &jj_lib::ref_name::WorkspaceName,
-) -> Result<()> {
-    let fresh = handle.workspace()?;
-    if fresh.workspace_name() != name {
-        return Err(recovery(
-            "JJ working-copy identity changed before the locked snapshot",
-        ));
-    }
-    let local = fresh
-        .working_copy()
-        .downcast_ref::<jj_lib::local_working_copy::LocalWorkingCopy>()
-        .ok_or("only the local JJ working-copy backend is supported")?;
-    if local.file_states()?.paths().any(protected) {
-        return Err("snapshot refused a protected tracked path; working files preserved".into());
-    }
-    Ok(())
-}
-
 async fn stage_snapshot(
     handle: &JjRepoHandle<'_>,
     locked: &mut dyn jj_lib::working_copy::LockedWorkingCopy,
@@ -343,7 +324,7 @@ async fn stage_snapshot(
         locked.reset(&head).await?;
     }
     handle.verify()?;
-    let tree = validated_snapshot(locked).await?;
+    let tree = validated_snapshot(handle, locked).await?;
     if tree.tree_ids_and_labels() != head.tree().tree_ids_and_labels() {
         head = tx
             .repo_mut()
@@ -398,7 +379,7 @@ async fn snapshot_workspace(
     let name = ws.workspace_name().to_owned();
     let root = ws.workspace_root().to_owned();
     let mut locked = ws.start_working_copy_mutation().await?;
-    validate_locked_workspace(handle, &name)?;
+    handle.validate_locked_workspace(&name)?;
     check_fresh(locked.locked_wc(), &commit, &repo).await?;
     let git_head = git::head(handle.backend()?, &root)?;
     let mut tx = repo.start_transaction();
@@ -414,17 +395,16 @@ async fn snapshot_workspace(
         git_head.as_ref(),
     )
     .await?;
-    verify_git_head(handle, &root, git_head.as_ref())?;
     let changed = tx.repo().has_changes();
     let repo = if changed {
         tx.repo_mut().rebase_descendants().await?;
-        verify_git_head(handle, &root, git_head.as_ref())?;
         publish_checked(tx, "plak snapshot", || {
             verify_git_head(handle, &root, git_head.as_ref())
         })
         .await?
     } else {
-        handle.verify_head(repo.op_id(), true).await?;
+        verify_git_head(handle, &root, git_head.as_ref())?;
+        handle.check_head(repo.op_id(), true).await?;
         repo
     };
     locked
@@ -434,15 +414,16 @@ async fn snapshot_workspace(
     verify_git_head(handle, &root, git_head.as_ref())
         .map_err(|source| uncertain("verify saved snapshot", source))?;
     handle
-        .acknowledge(&repo)
+        .check_head(repo.op_id(), true)
         .await
         .map_err(|source| uncertain("acknowledge saved snapshot", source))?;
+    handle.remember(&repo);
     Ok((repo, commit, changed))
 }
 
 pub(super) fn snapshot(path: &Path) -> std::result::Result<VcsSnapshot, VcsError> {
     let path = path.to_owned();
-    bridge::run_sync(move || {
+    bridge::run_sync(path.clone(), move || {
         drive(async {
             let ws = JjWorkspaceHandle::admit(&path)?;
             let mutation = ws.mutation().await;
@@ -510,7 +491,7 @@ pub(super) fn mint(
             }
             None => head,
         };
-        reject_protected_tree(&base.tree()).await?;
+        handle.validate_tree(&base.tree()).await?;
         if dest.try_exists()? {
             return Err("workspace destination already exists".into());
         }
@@ -639,7 +620,7 @@ pub(super) fn adopt_with_pins(
             let name = ws.workspace_name().to_owned();
             let root = ws.workspace_root().to_owned();
             let mut locked = ws.start_working_copy_mutation().await?;
-            validate_locked_workspace(&handle, &name)?;
+            handle.validate_locked_workspace(&name)?;
             check_fresh(locked.locked_wc(), &old, &repo).await?;
             if locked.locked_wc().sparse_patterns()? != [RepoPath::root().to_owned()] {
                 return Err("native JJ adoption does not cover sparse targets".into());
@@ -650,7 +631,7 @@ pub(super) fn adopt_with_pins(
             let head = stage_snapshot(&handle, locked.locked_wc(), &mut tx, &name, &root, old, git_head.as_ref()).await?;
             let before = description(&head);
             if expected.is_some_and(|e| !before.matches_expectation(e)) {
-                if validated_snapshot(locked.locked_wc()).await?.tree_ids_and_labels() != head.tree().tree_ids_and_labels() {
+                if validated_snapshot(&handle, locked.locked_wc()).await?.tree_ids_and_labels() != head.tree().tree_ids_and_labels() {
                     return Err(recovery("target changed while proving its current snapshot"));
                 }
                 verify_git_head(&handle, &root, git_head.as_ref())?;
@@ -690,7 +671,7 @@ pub(super) fn adopt_with_pins(
                 return Ok(Err(AdoptFailure::Conflict { paths, candidate: None }));
             }
             let receipt = landing::plan(&root, &head.tree(), &merged).await?;
-            let checked_tree = validated_snapshot(locked.locked_wc()).await?;
+            let checked_tree = validated_snapshot(&handle, locked.locked_wc()).await?;
             if checked_tree.tree_ids_and_labels() != head.tree().tree_ids_and_labels() {
                 return Err(recovery("working files changed after target snapshot; files preserved; recovery required"));
             }

@@ -2069,7 +2069,9 @@ working copy returns `workspace_recovery_required` **before checkout**. Dirty
 tracked and untracked files remain available for inspection; the host does not
 run `workspace update-stale`, restore an operation, or silently commit a
 recovery interpretation. Benign operation advancement with an identical tree
-is allowed. Snapshot publication or state-save uncertainty also requires
+is allowed. Requests for the same physical repository queue before taking a
+shared native execution permit, so a backlog for one repository cannot occupy
+all permits. Snapshot publication or state-save uncertainty also requires
 explicit recovery, because an error does not prove no mutation happened.
 
 `commit` is the immutable native commit ID; `change_id` is presentation and
@@ -2122,7 +2124,9 @@ is a standalone repository; snapshot, seal, and adopt refuse it.
 
 Native dirty and divergence probes do not snapshot or write repository,
 working-copy or Git index state. They answer from a positively verified
-resolved checkout and immutable trees. Dirty compares to the parent, and
+resolved checkout and immutable trees. The probe uses recorded file metadata
+for unambiguous unchanged files and compares bytes when metadata is ambiguous.
+Dirty compares to the parent, and
 divergence compares to the exact recorded base. Unexplained files, stale
 state, sparse or conflicted trees, and a parent merge the probe cannot prove
 are not reported as clean or equal. This does not enable JJ copy reclamation.

@@ -1,27 +1,40 @@
 use std::cell::Cell;
 use std::future::Future;
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
-use tokio::runtime::{Builder, Handle, Runtime};
+use tokio::runtime::{Builder, Handle};
+
+use super::handles::JjWorkspaceHandle;
 
 const WORKERS: usize = 8;
 static ADMISSION: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(WORKERS);
+static IDENTITY_READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
 thread_local! {
     static VCS_WORKER: Cell<bool> = const { Cell::new(false) };
 }
 
-fn sync_runtime() -> &'static Runtime {
-    static RUNTIME: OnceLock<Runtime> = OnceLock::new();
-    // The bridge futures use local blocking IO and wakers, not Tokio IO/timers.
+fn sync_runtime() -> &'static Handle {
+    static RUNTIME: OnceLock<Handle> = OnceLock::new();
     RUNTIME.get_or_init(|| {
-        Builder::new_current_thread()
-            .max_blocking_threads(WORKERS)
-            .thread_name("plak-jj-sync")
-            .build()
-            .unwrap_or_else(|error| {
-                panic!("cannot create the shared synchronous JJ bridge: {error}")
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("plak-jj-dispatch".to_owned())
+            .spawn(move || {
+                let runtime = Builder::new_current_thread()
+                    .max_blocking_threads(WORKERS + 4)
+                    .thread_name("plak-jj-sync")
+                    .build()
+                    .unwrap_or_else(|error| panic!("create synchronous JJ bridge: {error}"));
+                if send.send(runtime.handle().clone()).is_ok() {
+                    runtime.block_on(std::future::pending::<()>());
+                }
             })
+            .unwrap_or_else(|error| panic!("spawn synchronous JJ dispatcher: {error}"));
+        receive
+            .recv()
+            .unwrap_or_else(|_| panic!("synchronous JJ dispatcher stopped"))
     })
 }
 
@@ -36,14 +49,49 @@ pub(crate) fn on_worker<T>(work: impl FnOnce() -> T) -> T {
     work()
 }
 
-pub(crate) async fn run<T: Send + 'static>(
+pub(crate) async fn run_for<T: Send + 'static>(
+    path: PathBuf,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, tokio::task::JoinError> {
+    let runtime = Handle::try_current().unwrap_or_else(|_| sync_runtime().clone());
+    let permit = IDENTITY_READS
+        .acquire()
+        .await
+        .unwrap_or_else(|_| panic!("JJ identity queue closed"));
+    let identity = runtime
+        .spawn_blocking(move || {
+            let _permit = permit;
+            JjWorkspaceHandle::admit(&path).ok()
+        })
+        .await?;
+    run_admitted(identity, work).await
+}
+
+pub(super) async fn run_admitted<T: Send + 'static>(
+    identity: Option<JjWorkspaceHandle>,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, tokio::task::JoinError> {
+    // Queue before a global execution slot is held. The operation still
+    // re-admits its paths and takes the mutation lock before touching state.
+    let queued = match identity {
+        Some(handle) => Some(handle.queue().await),
+        None => None,
+    };
+    run(move || {
+        let _queued = queued;
+        work()
+    })
+    .await
+}
+
+pub(super) async fn run<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, tokio::task::JoinError> {
     let permit = ADMISSION
         .acquire()
         .await
         .unwrap_or_else(|_| panic!("private JJ admission closed"));
-    let runtime = Handle::try_current().unwrap_or_else(|_| sync_runtime().handle().clone());
+    let runtime = Handle::try_current().unwrap_or_else(|_| sync_runtime().clone());
     runtime
         .spawn_blocking(move || {
             let _permit = permit;
@@ -58,27 +106,26 @@ pub(super) fn drive<F: Future>(future: F) -> F::Output {
     } else {
         // Direct synchronous internal helpers are exercised by repository unit
         // tests. Public synchronous entry points instead join run_sync().
-        sync_runtime().handle().block_on(future)
+        sync_runtime().block_on(future)
     }
 }
 
-pub(super) fn run_sync<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+pub(super) fn run_sync<T: Send + 'static>(
+    path: PathBuf,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> T {
     if VCS_WORKER.get() {
         return work();
     }
     let (send, receive) = std::sync::mpsc::sync_channel(1);
-    sync_runtime().spawn_blocking(move || {
-        let _permit = Handle::current()
-            .block_on(ADMISSION.acquire())
-            .unwrap_or_else(|_| panic!("private JJ admission closed"));
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| on_worker(work)));
-        let _ = send.send(result);
+    sync_runtime().spawn(async move {
+        let _ = send.send(run_for(path, work).await);
     });
     match receive
         .recv()
         .unwrap_or_else(|_| panic!("synchronous JJ bridge stopped"))
     {
         Ok(value) => value,
-        Err(panic) => std::panic::resume_unwind(panic),
+        Err(error) => std::panic::resume_unwind(error.into_panic()),
     }
 }

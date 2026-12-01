@@ -331,6 +331,22 @@ pub(super) fn plain_commit(store: &Store, id: &CommitId) -> Result<PlainCommit> 
     })
 }
 
+pub(super) struct LocalBlobs(gix::Repository);
+
+impl LocalBlobs {
+    pub(super) fn open(store: &Store) -> Result<Self> {
+        Ok(Self(backend(store)?.git_repo()))
+    }
+
+    pub(super) fn require_presence(&self, id: &impl jj_lib::object_id::ObjectId) -> Result<()> {
+        let oid = gix::ObjectId::try_from(id.as_bytes())?;
+        if oid.is_empty_tree() || !self.0.has_object(oid) {
+            return Err("JJ tree blob is missing".into());
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn bound_blob(
     store: &Store,
     id: &impl jj_lib::object_id::ObjectId,

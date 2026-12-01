@@ -517,6 +517,52 @@ fn jj_admitted_blocking_work_outlives_the_reply_and_runtime_drives_no_io() {
     result.try_recv().unwrap();
 }
 #[test]
+fn jj_repository_queue_does_not_consume_other_repositories_workers() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let first = native_repo();
+    let second = native_repo();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let (release, wait) = mpsc::channel();
+        let (entered, started) = tokio::sync::oneshot::channel();
+        let job = tokio::spawn(super::bridge::run_for(first.path().to_owned(), move || {
+            entered.send(()).unwrap();
+            let _ = wait.recv();
+        }));
+        started.await.unwrap();
+        let mut queued: Vec<_> = (0..16)
+            .map(|_| {
+                let handle = super::JjWorkspaceHandle::admit(first.path()).unwrap();
+                Box::pin(super::bridge::run_admitted(Some(handle), || ()))
+            })
+            .collect();
+        for contender in &mut queued {
+            assert!(futures::poll!(contender.as_mut()).is_pending());
+        }
+        let (answer, result) = mpsc::channel();
+        let other = tokio::spawn(super::bridge::run_for(
+            second.path().to_owned(),
+            move || {
+                answer.send(42).unwrap();
+            },
+        ));
+        let (result, release) = tokio::task::spawn_blocking(move || {
+            (result.recv_timeout(Duration::from_secs(5)), release)
+        })
+        .await
+        .unwrap();
+        release.send(()).unwrap();
+        job.await.unwrap().unwrap();
+        other.await.unwrap().unwrap();
+        assert_eq!(result.unwrap(), 42);
+    });
+}
+
+#[test]
 fn secret_policy_allows_example_and_excludes_new_credentials() {
     let repo = native_repo();
     let before = snapshot(repo.path()).unwrap();
@@ -685,6 +731,26 @@ fn jj_status_proves_a_clean_copy_and_never_snapshots_unknown_bytes() {
     assert!(super::diverged(&copy.path, &copy.base.commit).is_err());
     assert_eq!(repository_bytes(root.path()), before);
     assert_eq!(repository_stamps(root.path()), stamps);
+}
+
+#[test]
+fn jj_status_does_not_trust_restored_mtime_on_changed_bytes() {
+    let root = native_repo();
+    let copy = mint(root.path(), "restored-mtime", root.path(), None).unwrap();
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(copy.path.join("SEED.txt"))
+        .unwrap();
+    let mtime = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+    file.set_modified(mtime).unwrap();
+    snapshot(&copy.path).unwrap();
+    assert!(!super::dirty(&copy.path));
+    std::fs::write(copy.path.join("SEED.txt"), "evil\n").unwrap();
+    file.set_modified(mtime).unwrap();
+    let before = repository_stamps(root.path());
+    assert!(super::dirty(&copy.path));
+    assert!(super::diverged(&copy.path, &copy.base.commit).is_err());
+    assert_eq!(repository_stamps(root.path()), before);
 }
 
 #[test]

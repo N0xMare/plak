@@ -5,14 +5,18 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
+use jj_lib::backend::TreeId;
 use jj_lib::default_backend_factories::default_backend_factories;
 use jj_lib::git_backend::GitBackend;
 use jj_lib::local_working_copy::LocalWorkingCopy;
+use jj_lib::merged_tree::MergedTree;
 use jj_lib::op_store::OperationId;
 use jj_lib::operation::Operation;
+use jj_lib::ref_name::{WorkspaceName, WorkspaceNameBuf};
 use jj_lib::repo::{ReadonlyRepo, RepoLoader};
 use jj_lib::workspace::Workspace;
 
+use super::status::VerifiedFiles;
 use super::{Result, phase, recovery, settings};
 
 const WARM_REPOSITORIES: usize = 32;
@@ -35,7 +39,7 @@ impl Identity {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct Stamp(Identity, u64, i64, i64, i64, i64);
+pub(super) struct Stamp(Identity, u64, i64, i64, i64, i64, u32);
 
 impl Stamp {
     pub(super) fn of(metadata: &Metadata) -> Self {
@@ -46,6 +50,7 @@ impl Stamp {
             metadata.mtime_nsec(),
             metadata.ctime(),
             metadata.ctime_nsec(),
+            metadata.mode(),
         )
     }
 }
@@ -297,15 +302,46 @@ impl RepoLayout {
     }
 }
 
+#[derive(PartialEq, Eq)]
+struct CheckedTreeState {
+    root: PathBuf,
+    name: WorkspaceNameBuf,
+    checkout: Stamp,
+    tree: Stamp,
+}
+
+impl CheckedTreeState {
+    fn read(root: &Path, name: &WorkspaceName) -> Result<Self> {
+        let state = root.join(".jj/working_copy");
+        let stamp = |file| {
+            let metadata = state.join(file).symlink_metadata()?;
+            if !metadata.is_file() {
+                return Err(recovery("JJ working-copy state is not a regular file"));
+            }
+            Ok(Stamp::of(&metadata))
+        };
+        Ok(Self {
+            root: root.to_owned(),
+            name: name.to_owned(),
+            checkout: stamp("checkout")?,
+            tree: stamp("tree_state")?,
+        })
+    }
+}
+
 struct Cached {
     layout: RepoLayout,
     loader: RepoLoader,
     view: Mutex<Option<Arc<ReadonlyRepo>>>,
+    safe_tree: Mutex<Option<MergedTree>>,
+    safe_tree_state: Mutex<Option<CheckedTreeState>>,
+    verified_files: Mutex<Option<Arc<VerifiedFiles>>>,
 }
 
 #[derive(Default)]
 struct RepoSlot {
     gate: Arc<tokio::sync::Mutex<()>>,
+    queue: Arc<tokio::sync::Mutex<()>>,
     cached: Mutex<Option<Arc<Cached>>>,
 }
 
@@ -382,6 +418,11 @@ impl JjWorkspaceHandle {
             && self.layout.repo_path == other.layout.repo_path
     }
 
+    pub(super) async fn queue(self) -> (Self, tokio::sync::OwnedMutexGuard<()>) {
+        let guard = self.slot.queue.clone().lock_owned().await;
+        (self, guard)
+    }
+
     pub(super) async fn mutation(&self) -> Mutation {
         Mutation {
             slot: self.slot.clone(),
@@ -445,6 +486,9 @@ impl JjWorkspaceHandle {
                 layout,
                 loader,
                 view: Mutex::default(),
+                safe_tree: Mutex::default(),
+                safe_tree_state: Mutex::default(),
+                verified_files: Mutex::default(),
             }))
         })();
         match result {
@@ -527,6 +571,58 @@ impl JjRepoHandle<'_> {
         Ok(())
     }
 
+    pub(super) fn validate_locked_workspace(&self, name: &WorkspaceName) -> Result<()> {
+        let proof = CheckedTreeState::read(self.root(), name)?;
+        if lock(&self.cached.safe_tree_state).as_ref() == Some(&proof) {
+            return Ok(());
+        }
+        // jj-lib does not expose file states from LockedLocalWorkingCopy.
+        // Decode a second copy only when the locked files have changed.
+        let fresh = self.workspace()?;
+        if fresh.workspace_name() != name {
+            return Err(recovery(
+                "JJ working-copy identity changed before the locked snapshot",
+            ));
+        }
+        let copy = fresh
+            .working_copy()
+            .downcast_ref::<LocalWorkingCopy>()
+            .ok_or("only the local JJ working-copy backend is supported")?;
+        if copy.file_states()?.paths().any(super::protected) {
+            return Err(
+                "snapshot refused a protected tracked path; working files preserved".into(),
+            );
+        }
+        if CheckedTreeState::read(self.root(), name)? != proof {
+            return Err(recovery("JJ tree state changed during validation"));
+        }
+        *lock(&self.cached.safe_tree_state) = Some(proof);
+        Ok(())
+    }
+
+    pub(super) async fn validate_tree(&self, tree: &MergedTree) -> Result<()> {
+        if lock(&self.cached.safe_tree)
+            .as_ref()
+            .is_some_and(|prior| prior.tree_ids_and_labels() == tree.tree_ids_and_labels())
+        {
+            return Ok(());
+        }
+        super::reject_protected_tree(tree).await?;
+        *lock(&self.cached.safe_tree) = Some(tree.clone());
+        Ok(())
+    }
+
+    pub(super) fn verified_files(&self, tree: &TreeId) -> Option<Arc<VerifiedFiles>> {
+        lock(&self.cached.verified_files)
+            .as_ref()
+            .filter(|prior| prior.matches(self.root(), tree))
+            .cloned()
+    }
+
+    pub(super) fn remember_files(&self, files: Arc<VerifiedFiles>) {
+        *lock(&self.cached.verified_files) = Some(files);
+    }
+
     pub(super) fn backend(&self) -> Result<&GitBackend> {
         super::git::backend(self.loader().store())
     }
@@ -604,6 +700,10 @@ impl JjRepoHandle<'_> {
 
     pub(super) async fn verify_head(&self, expected: &OperationId, locking: bool) -> Result<()> {
         self.verify()?;
+        self.check_head(expected, locking).await
+    }
+
+    pub(super) async fn check_head(&self, expected: &OperationId, locking: bool) -> Result<()> {
         if self.sole_head(locking).await? != *expected {
             self.workspace.invalidate();
             return Err(recovery("JJ operation head changed before acknowledgement"));
@@ -613,7 +713,11 @@ impl JjRepoHandle<'_> {
 
     pub(super) async fn acknowledge(&self, repo: &Arc<ReadonlyRepo>) -> Result<()> {
         self.verify_head(repo.op_id(), true).await?;
-        *lock(&self.cached.view) = Some(Arc::clone(repo));
+        self.remember(repo);
         Ok(())
+    }
+
+    pub(super) fn remember(&self, repo: &Arc<ReadonlyRepo>) {
+        *lock(&self.cached.view) = Some(Arc::clone(repo));
     }
 }
