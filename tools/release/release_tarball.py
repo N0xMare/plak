@@ -150,7 +150,8 @@ def release_closure(triple: str) -> set[tuple[str, str]]:
 def _outside_repository(package: dict, members: set[str], vendor: Path) -> bool:
     """True for registry crates and for vendored workspace members."""
     directory = Path(package["manifest_path"]).parent
-    return not (package["id"] in members and vendor not in directory.parents)
+    layer = package.get("metadata", {}).get("plakous", {}).get("layer")
+    return package["id"] not in members or vendor in directory.parents or layer == "vendor"
 
 
 def third_party(metadata: dict, linked: set[tuple[str, str]] | None = None) -> list[dict]:

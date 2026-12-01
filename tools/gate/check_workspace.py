@@ -208,7 +208,6 @@ BANNED_NATIVE_CRATES = frozenset(
         "mio",
         "nix",
         "notify",
-        "plakous-prompts",
         "plakous-tool-files",
         "plakous-tool-process",
         "portable-pty",
@@ -1499,6 +1498,30 @@ PRODUCT_MODULE_EDGES = {
 }
 
 
+def validate_facade_prompt_imports(sources: dict[str, str]) -> list[str]:
+    """Instruction assembly must not depend on a compiler or tool pack."""
+    errors = []
+    for path, source in sorted(sources.items()):
+        if not path.startswith("src/prompt_impl/"):
+            continue
+        tokens = rust_tokens(source)
+        imports = {
+            t.value for t in tokens if t.kind == "identifier" and t.value.startswith("plakous_")
+        }
+        imports |= {
+            parts[1] for _, parts in _rooted_paths(tokens) if parts[0] == "crate" and len(parts) > 1
+        }
+        forbidden = sorted(
+            name
+            for name in imports
+            if name.startswith("plakous_tool_")
+            or name in {"composition", "local_composition", "packs", "mcp", "plakous_mcp"}
+        )
+        if forbidden:
+            errors.append(f"plakous:{path}: prompt code depends on {forbidden!r}")
+    return errors
+
+
 def validate_product_module_imports(sources: dict[str, str]) -> list[str]:
     """Keep workspace, orchestration and hosted independent of their callers."""
     errors: list[str] = []
@@ -2492,6 +2515,8 @@ def _check_workspace(root: Path = ROOT) -> int:
             errors.extend(
                 validate_claude_oauth_state_comparison(rust_files.get("src/anthropic/oauth.rs", ""))
             )
+        if name == "plakous":
+            errors.extend(validate_facade_prompt_imports(_production_src_files(rust_files)))
         if pkg.neutral:
             errors.extend(validate_neutral_sources(name, _production_src_files(rust_files)))
         if pkg.layer in ABOVE_FACADE_LAYERS:
@@ -2523,16 +2548,16 @@ def _check_workspace(root: Path = ROOT) -> int:
     linkage_errors, linkage_note = artifact_linkage_errors(root)
     errors.extend(linkage_errors)
 
-    # The declared Tools wire-fixture dev edge requests no features or defaults.
-    # The normal-edge fence still enforces runner -> Tools, never the reverse.
+    # These exact dev edges compile existing fixtures against the actual
+    # implementation. They are never part of a normal dependency closure.
+    fixture_backedges = {("plakous-tools", "plakous-runner"), ("plakous-agent", "plakous")}
     adjacency = {
         name: {
             dep["name"]
             for dep in pkg.metadata.get("dependencies", [])
             if dep["name"] in packages
             and not (
-                name == "plakous-tools"
-                and dep["name"] == "plakous-runner"
+                (name, dep["name"]) in fixture_backedges
                 and dep.get("kind") == "dev"
                 and not dep["uses_default_features"]
                 and not dep["features"]

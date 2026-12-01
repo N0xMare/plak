@@ -130,9 +130,9 @@ RESPONSIBILITY_RULES: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     ),
     # The harness layer: model-visible instruction text and its assembler.
     # Not "runtime" -- nothing here dispatches; it is the text a turn carries.
-    ("prompts", (("plakous-prompts", "src/"),)),
+    ("prompts", (("plakous", "src/prompt_impl/"),)),
     # Composition presentations: the outer cell tools and their nested catalogs.
-    ("compose", (("plakous-compose", "src/"),)),
+    ("compose", (("plakous", "src/composition/"),)),
     # The coding packs, the MCP client pack and the hosted-retrieval wrappers:
     # executors, menus, and their own model-visible text.
     (

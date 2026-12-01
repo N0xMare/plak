@@ -239,6 +239,17 @@ class CheckWorkspacePolicyTests(unittest.TestCase):
             [],
         )
 
+    def test_facade_prompt_code_cannot_reach_composition_or_packs(self) -> None:
+        errors = checker.validate_facade_prompt_imports(
+            {
+                "src/prompt_impl/plan.rs": "use crate::{composition, packs}; use plakous_tool_files::PlanState;",
+                "src/prompt_impl/profiles.rs": "use plakous_tools::ToolPack;",
+                "src/local_composition/mod.rs": "use crate::composition;",
+            }
+        )
+        self.assertEqual(len(errors), 1)
+        self.assertIn("['composition', 'packs', 'plakous_tool_files']", errors[0])
+
     def test_product_session_authority_and_home_discovery_guards(self) -> None:
         bad_auth = checker.validate_product_session_authority_sources(
             "plakd", {"src/x.rs": "fn maybe_compact_session() {}"}

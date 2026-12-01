@@ -48,7 +48,7 @@ WORKSPACE_INPUTS = {
     "tools/gate/test-tmpdir.sh",
     "tools/gate/dev-tools.pins",
 }
-WORKSPACE_PREFIXES = (".cargo/", "vendor/")
+WORKSPACE_PREFIXES = (".cargo/", "vendor/", "crates/plakous/vendor/codex-code-mode-protocol/")
 # A fixture crate is a normal package input; loose shared fixtures are not.
 SHARED_TEST_PREFIX = "tests/fixtures/"
 # Files and directories outside every package that the named package's tests

@@ -45,5 +45,5 @@ unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 # No git sources: the pinned Codex 0.153.3 Code Mode grammar is the reviewed
-# vendor snapshot at `vendor/codex-code-mode-protocol`.
+# vendor snapshot at `crates/plakous/vendor/codex-code-mode-protocol`.
 allow-git = []
