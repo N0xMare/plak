@@ -238,13 +238,20 @@ pub(crate) async fn construct_platform_runtime_with(
         PlatformProvider::OpenAi => openai::construct(input, Arc::clone(&clock)).await?,
         PlatformProvider::Anthropic => anthropic::construct(input).await?,
         PlatformProvider::Xai => xai::construct(input, Arc::clone(&clock)).await?,
-        PlatformProvider::OpenAiCompat => unreachable!(),
+        PlatformProvider::OpenAiCompat => return Err(configured_chat_requires_binding()),
     };
     crate::agent::build::api::runtime_binding(spec, configured, registry, clock)
 }
 
 fn api_error(error: impl std::fmt::Display) -> CliFailure {
     CliFailure::new(format!("API model construction failed: {error}"))
+}
+
+fn configured_chat_requires_binding() -> CliFailure {
+    CliFailure::classified(
+        crate::error::CliFailureKind::Usage,
+        "configured Chat requires an exact account binding",
+    )
 }
 
 fn platform_behavior(
@@ -380,7 +387,7 @@ pub(crate) fn carry_input_window<P: plakous_host_protocol::ProtocolExtension>(
     let window = row.window(admission.window);
     let (total_window, admitted_input) = match provider {
         PlatformProvider::Anthropic => (None, window),
-        PlatformProvider::OpenAiCompat => unreachable!(),
+        PlatformProvider::OpenAiCompat => return Err(configured_chat_requires_binding()),
         PlatformProvider::OpenAi | PlatformProvider::Xai => (
             Some(window),
             window.saturating_sub(u64::from(row.output_bound())),
@@ -394,18 +401,15 @@ pub(crate) fn carry_input_window<P: plakous_host_protocol::ProtocolExtension>(
 }
 
 pub(super) fn bundled(provider: PlatformProvider, source: ApiCatalogSource) -> ApiModelCatalog {
-    if provider.is_configured_chat() {
-        return ApiModelCatalog {
-            provider,
-            source,
-            models: Vec::new(),
-        };
-    }
     let mut catalog = match provider {
         PlatformProvider::Anthropic => anthropic::bundled(source),
         PlatformProvider::OpenAi => openai::bundled(source),
         PlatformProvider::Xai => xai::bundled(source),
-        PlatformProvider::OpenAiCompat => unreachable!(),
+        PlatformProvider::OpenAiCompat => ApiModelCatalog {
+            provider,
+            source,
+            models: Vec::new(),
+        },
     };
     catalog.provider = provider;
     catalog

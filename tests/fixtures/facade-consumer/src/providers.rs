@@ -21,6 +21,10 @@ pub fn surface_is_nameable() {
     name::<OpenAiLanguageModel>();
     name::<OpenRouterChatClient>();
     let _ = OpenRouterChatClient::list_models;
+    let _ = plakous::openai_compat::Endpoint::parse;
+    let _ = plakous::openai_compat::ChatClient::connect;
+    let _ = plakous::openai_compat::ChatClient::configure;
+    name::<plakous::openai_compat::ChatProfile>();
     name::<OpenRouterRetentionPolicy>();
     name::<XaiGrokSubscriptionRoute>();
     name::<XaiLanguageModel>();

@@ -200,9 +200,10 @@ read `reasoning_content` or `reasoning` in the stream. Enable
 local tool input validation runs either way.
 
 The base URL is the server's API prefix, not the full `/chat/completions`
-resource. Use HTTP only with `127.0.0.1` or `[::1]`. Use HTTPS with a trusted
-certificate for a LAN endpoint. Plakd still needs its normal gateway service,
-even when this particular route sends no bearer. Do not put credentials in the URL. If the
+resource. Use HTTP only with `127.0.0.1` or `[::1]`. For a LAN endpoint, use
+HTTPS with a publicly trusted certificate; custom CAs are not supported.
+Plakd still needs its normal gateway service even when this route sends no
+bearer. Do not put credentials in the URL. If the
 server needs a bearer key, store it with `plakd secret set local-inference`,
 uncomment the secret name in the example and restart the gateway so it loads the
 exact endpoint pin. The gateway must be able to reach the server; for a
@@ -215,7 +216,8 @@ approval rules. Use it in another template and add it to `[roster] working_set`
 to offer it as a child. Omit `effort`: the route only accepts direct tools and
 does not request a reasoning level. The server must support Chat SSE and
 indexed function calls for tool use. If it omits terminal usage, usage is
-unknown. Embedders enable the opt-in `plakous/openai-compat` feature and can
+unknown. The route does not retry HTTP 429 or 503 in v1. Embedders enable the
+opt-in `plakous/openai-compat` feature and can
 supply their own local tool policy.
 
 ## Agent Skills

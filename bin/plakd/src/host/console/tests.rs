@@ -32,13 +32,17 @@ async fn account_status_refresh_history_is_exact_settled_and_content_free()
         ("codex/work", "quarantined", "1970-01-01T00:00:01Z"),
         ("codex/other", "restored", "1970-01-01T00:00:04Z"),
     ] {
-        let row = accounts::status(&reader, &paths, &id.parse()?, "fixture").await;
+        let row = accounts::status(&reader, &paths, &id.parse()?, "fixture")
+            .await
+            .map_err(|_| "account status")?;
         let json = serde_json::to_value(row)?;
         assert_eq!(json["last_refresh"]["outcome"], outcome);
         assert_eq!(json["last_refresh"]["observed_at"], at);
         assert!(!json.to_string().contains("withheld-provider-body"));
     }
-    let row = accounts::status(&reader, &paths, &"codex/missing".parse()?, "fixture").await;
+    let row = accounts::status(&reader, &paths, &"codex/missing".parse()?, "fixture")
+        .await
+        .map_err(|_| "account status")?;
     assert!(row.last_refresh.is_none());
     Ok(())
 }

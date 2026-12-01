@@ -32,7 +32,10 @@ impl Settings {
             .context_window
             .is_some_and(|window| window <= i64::from(self.output_bound().get()))
         {
-            return Err("openai_compat.context_window must exceed max_output_tokens".to_owned());
+            return Err(
+                "openai_compat.context_window must exceed max_output_tokens (default 4096)"
+                    .to_owned(),
+            );
         }
         Ok(())
     }

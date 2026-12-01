@@ -3067,13 +3067,6 @@ single-agent reasoning contract; an explicit bind refusal remains a backstop.
 `responses`, `messages`, is accepted **only** with `--account openrouter`, and
 resolves once at parse time, with `auto` landing on `chat`.
 
-The `run --account openai-compat` selector is a standalone text turn, not a
-managed account or resumable session binding. It binds the exact model literal
-and the home-scoped Chat route (chapter 07 §3) without catalog discovery or
-credential gateway fallback. It uses the Pi presentation under the read-only
-tool policy, and does not accept a protocol, composition, reasoning effort, or
-session-output override.
-
 There is no `plakd auth`, no `plakd config path`, no `plakd telemetry views`, and
 no `plakd update`. `auth` is not a hidden alias: it parses as an unknown
 command. `config show` prints `config_path=` as its first line, and

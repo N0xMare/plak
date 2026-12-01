@@ -71,8 +71,9 @@ pub(crate) fn ready_catalog_at(
         scope
             .spawn(|| {
                 let mut rows = readiness::ready_accounts(custody)?;
-                let config = ProductConfig::load_home_file(paths)?;
-                if config.openai_compat.base_url.is_some() {
+                if let Ok(config) = ProductConfig::load_home_file(paths)
+                    && config.openai_compat.base_url.is_some()
+                {
                     rows.push(ReadyAccount {
                         account: crate::openai_compat_product::ACCOUNT.to_owned(),
                         ready: crate::openai_compat_product::ready(&config, custody),

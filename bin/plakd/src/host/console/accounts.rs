@@ -160,11 +160,11 @@ pub(super) async fn status(
     paths: &PlakPaths,
     account: &AccountRef,
     as_of: &str,
-) -> AccountStatus {
+) -> Result<AccountStatus, ReadRefusal> {
     let vertical = account.vertical();
     let mut row = AccountStatus {
         account_id: account.to_string(),
-        vertical: wire_vertical(vertical),
+        vertical: wire_vertical(vertical)?,
         name: account.name().map(|name| name.as_str().to_owned()),
         label: account.to_string(),
         compiled: true,
@@ -235,7 +235,7 @@ pub(super) async fn status(
             )),
         }
     }
-    row
+    Ok(row)
 }
 
 fn refresh_observation(
@@ -285,7 +285,7 @@ async fn status_rows(
     let mut fingerprints = Vec::new();
     for account in accounts {
         check(deadline, cancelled)?;
-        let mut row = status(application, &console.paths, &account, as_of).await;
+        let mut row = status(application, &console.paths, &account, as_of).await?;
         if let Some(notice) =
             crate::provider_review::notices(now, Some(account.vertical().as_str())).next()
         {
@@ -397,8 +397,8 @@ pub(super) async fn exists(
     }
 }
 
-fn wire_vertical(vertical: AccountVertical) -> Vertical {
-    match vertical {
+fn wire_vertical(vertical: AccountVertical) -> Result<Vertical, ReadRefusal> {
+    Ok(match vertical {
         AccountVertical::Claude => Vertical::Claude,
         AccountVertical::Codex => Vertical::Codex,
         AccountVertical::Grok => Vertical::Grok,
@@ -407,9 +407,9 @@ fn wire_vertical(vertical: AccountVertical) -> Vertical {
         AccountVertical::XaiApi => Vertical::XaiApi,
         AccountVertical::OpenRouter => Vertical::Openrouter,
         AccountVertical::OpenAiCompat => {
-            unreachable!("configured accounts are not gateway console accounts")
+            return Err(validation("account_id", ValidationCode::InvalidAccount));
         }
-    }
+    })
 }
 
 pub(super) fn check(deadline: Instant, cancelled: &AtomicBool) -> Result<(), ReadRefusal> {

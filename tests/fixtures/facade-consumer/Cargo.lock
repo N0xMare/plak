@@ -902,6 +902,7 @@ dependencies = [
  "plakous-mcp",
  "plakous-model",
  "plakous-openai",
+ "plakous-openai-compat",
  "plakous-openrouter",
  "plakous-prompts",
  "plakous-responses",
@@ -1142,6 +1143,20 @@ dependencies = [
  "tokio",
  "url",
  "zeroize",
+]
+
+[[package]]
+name = "plakous-openai-compat"
+version = "0.0.4"
+dependencies = [
+ "futures-util",
+ "plakous-auth",
+ "plakous-chat-completions",
+ "plakous-exchange",
+ "plakous-http",
+ "plakous-model",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

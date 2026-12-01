@@ -194,9 +194,6 @@ pub(crate) fn platform_route_presentation(
     provider: PlatformProvider,
     requested_model: &str,
 ) -> CliResult<CodingPresentation> {
-    if provider.is_configured_chat() {
-        return Ok(CodingPresentation::Pi);
-    }
     let (protocol, route, profile) = match provider {
         PlatformProvider::OpenAi => (
             OPENAI_PLATFORM.0,
@@ -206,7 +203,7 @@ pub(crate) fn platform_route_presentation(
         ),
         PlatformProvider::Anthropic => ANTHROPIC_PLATFORM,
         PlatformProvider::Xai => XAI_PLATFORM,
-        PlatformProvider::OpenAiCompat => unreachable!(),
+        PlatformProvider::OpenAiCompat => return Ok(CodingPresentation::Pi),
     };
     product_presentation_routes()?
         .admit(&PresentationRouteTuple::selected(

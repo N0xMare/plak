@@ -128,6 +128,7 @@ SUPPORTED_COMPILE_FIXTURES: dict[str, dict[str, Any]] = {
             "grok",
             "claude",
             "openai",
+            "openai-compat",
             "openrouter",
             "sessions-sqlite",
             "web-fetch",
