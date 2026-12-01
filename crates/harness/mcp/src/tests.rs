@@ -763,6 +763,92 @@ async fn cancelling_a_queued_frame_is_unsent_and_a_partial_write_retires_the_pip
     Ok(())
 }
 
+#[tokio::test(start_paused = true)]
+async fn silent_stdio_discovery_falls_back_within_startup_and_ignores_late_replies() -> TestResult {
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+    use tokio::time::Instant;
+
+    let (step, peer) = DeterministicServiceStep::duplex(Vec::new());
+    let (harness, _) = harness_of(vec![(step, Arc::default())])?;
+    let pool = McpPool::new();
+    let (read, mut write) = tokio::io::split(peer);
+    let mut lines = BufReader::new(read).lines();
+    let spec = spec()?.with_startup_timeout(Duration::from_secs(8));
+    let started = Instant::now();
+    let startup = pool.lease(spec, Arc::clone(&harness.environment));
+    let respond = async {
+        let discover: Value = serde_json::from_str(&lines.next_line().await?.ok_or("discover")?)?;
+        assert_eq!(discover["method"], "server/discover");
+        assert_eq!(discover["id"], 0);
+        tokio::time::advance(Duration::from_secs(5)).await;
+
+        let initialize: Value =
+            serde_json::from_str(&lines.next_line().await?.ok_or("initialize")?)?;
+        assert_eq!(Instant::now() - started, Duration::from_secs(5));
+        assert_eq!(initialize["method"], "initialize");
+        assert_eq!(initialize["id"], 1);
+        // This late discovery result would fail initialization if it could
+        // settle the new request.
+        write.write_all(concat!(
+            "{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"resultType\":\"complete\",\"supportedVersions\":[\"2026-07-28\"]}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"serverInfo\":{\"name\":\"fake\",\"version\":\"1\"}}}\n",
+        ).as_bytes()).await?;
+        let initialized: Value =
+            serde_json::from_str(&lines.next_line().await?.ok_or("initialized")?)?;
+        assert_eq!(initialized["method"], "notifications/initialized");
+        let listing: Value = serde_json::from_str(&lines.next_line().await?.ok_or("listing")?)?;
+        assert_eq!(listing["method"], "tools/list");
+        assert_eq!(listing["id"], 2);
+        write
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[]}}\n")
+            .await?;
+        TestResult::Ok(())
+    };
+    let (lease, served) = tokio::join!(startup, respond);
+    served?;
+    let _lease = lease?;
+    assert_eq!(harness.backend.status().active_services(), 1);
+    pool.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn stdio_discovery_does_not_downgrade_on_malformed_or_modern_replies() -> TestResult {
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+    use tokio::time::Instant;
+
+    for response in [
+        "{\"jsonrpc\":\"1.0\",\"id\":0,\"error\":{\"code\":-32601,\"message\":\"not found\"}}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{}}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":0,\"error\":{\"code\":-32020,\"message\":\"refused\"}}\n",
+    ] {
+        let (step, peer) = DeterministicServiceStep::duplex(Vec::new());
+        let (harness, _) = harness_of(vec![(step, Arc::default())])?;
+        let pool = McpPool::new();
+        let (read, mut write) = tokio::io::split(peer);
+        let mut lines = BufReader::new(read).lines();
+        let started = Instant::now();
+        let startup = pool.lease(
+            spec()?.with_startup_timeout(Duration::from_secs(8)),
+            Arc::clone(&harness.environment),
+        );
+        let respond = async {
+            let discover: Value =
+                serde_json::from_str(&lines.next_line().await?.ok_or("discover")?)?;
+            assert_eq!(discover["method"], "server/discover");
+            write.write_all(response.as_bytes()).await?;
+            assert!(lines.next_line().await?.is_none(), "unexpected fallback");
+            TestResult::Ok(())
+        };
+        let (lease, served) = tokio::join!(startup, respond);
+        served?;
+        assert!(matches!(lease, Err(error) if error.kind() == McpErrorKind::Startup));
+        assert!(Instant::now() - started < Duration::from_secs(5));
+        pool.shutdown().await;
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn stdio_discards_an_overflow_line_and_correlates_sixteen_out_of_order_terminals()
 -> TestResult {

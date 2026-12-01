@@ -81,7 +81,8 @@ impl Peer {
                 }
                 Ok(discovered.capabilities)
             }
-            // A complete rejection naming only legacy candidates can lead to
+            Err(Error::StdioProbeSilent) => self.initialize(deadline, &cancel).await,
+            // A complete rejection consistent with a legacy peer can lead to
             // initialize, but never to a discovery probe with legacy metadata.
             Err(error) if error.permits_initialize() => self.initialize(deadline, &cancel).await,
             Err(error) => Err(error),
@@ -206,7 +207,11 @@ impl Peer {
         ))?;
         let reply = match &self.transport {
             Transport::Stdio(stdio) => {
-                let bytes = stdio.request(id, bytes, deadline, cancel, progress).await?;
+                let bytes = if method == "server/discover" {
+                    stdio.discover(id, bytes, deadline, cancel).await?
+                } else {
+                    stdio.request(id, bytes, deadline, cancel, progress).await?
+                };
                 Reply {
                     bytes,
                     session: None,

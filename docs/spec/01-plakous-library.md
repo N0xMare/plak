@@ -9159,7 +9159,11 @@ records the exit as a crash, and the next lease starts it again once the link
 is back (a lease while it is down fails at once, with nothing started). An entry starts at
 its first lease. Stdio starts through `spawn_service`. The client tries
 modern discovery, and falls back to a pinned legacy `initialize` revision
-only after a complete discovery rejection consistent with a legacy peer.
+after a complete discovery rejection consistent with a legacy peer. On stdio
+only, a fully written probe that receives no reply within its shorter deadline
+also permits legacy initialization, within the original startup deadline.
+The probe expires before initialize is sent; a late reply cannot settle it.
+Malformed replies identifiable as answers to the probe do not permit fallback.
 A complete, bounded HTTP client-error rejection of a sessionless discovery
 probe may be legacy even without a correlated JSON-RPC error. Authorization
 refusals and modern discovery results do not qualify. A correlated modern

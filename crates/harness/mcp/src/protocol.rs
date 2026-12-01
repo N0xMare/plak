@@ -223,9 +223,14 @@ pub(super) fn has_discovery_shape(bytes: &[u8]) -> bool {
     }
 }
 
-/// JSON-RPC Invalid Request is a response to a request, not to a malformed
-/// response. Echo an admissible ID only if we could actually identify it.
-pub(super) fn invalid_request_id(bytes: &[u8]) -> Option<InvalidRequestId> {
+pub(super) enum MalformedLine {
+    Request(InvalidRequestId),
+    Response(i64),
+}
+
+/// Classify broken envelopes without using them as replies. Only requests
+/// get Invalid Request; a response ID can only veto a discovery downgrade.
+pub(super) fn malformed_line(bytes: &[u8]) -> Option<MalformedLine> {
     #[derive(Deserialize)]
     struct Candidate<'a> {
         #[serde(default, borrow, deserialize_with = "present")]
@@ -237,17 +242,16 @@ pub(super) fn invalid_request_id(bytes: &[u8]) -> Option<InvalidRequestId> {
         #[serde(default, borrow, deserialize_with = "present")]
         error: Option<&'a RawValue>,
     }
-
     if !bounded_json(bytes) {
         return None;
     }
     let raw: &RawValue = serde_json::from_slice(bytes).ok()?;
     if !raw.get().starts_with('{') {
-        return Some(InvalidRequestId::Null);
+        return Some(MalformedLine::Request(InvalidRequestId::Null));
     }
     let candidate: Candidate<'_> = decode(raw).ok()?;
     if candidate.result.is_some() || candidate.error.is_some() {
-        return None;
+        return decode(candidate.id?).ok().map(MalformedLine::Response);
     }
     if candidate.id.is_none()
         && candidate
@@ -261,7 +265,9 @@ pub(super) fn invalid_request_id(bytes: &[u8]) -> Option<InvalidRequestId> {
         .id
         .and_then(|id| decode::<Id>(id).ok())
         .filter(|id| !matches!(id, Id::Text(text) if text.len() > 4096));
-    Some(id.map_or(InvalidRequestId::Null, InvalidRequestId::Known))
+    Some(MalformedLine::Request(
+        id.map_or(InvalidRequestId::Null, InvalidRequestId::Known),
+    ))
 }
 
 #[derive(Serialize)]
@@ -286,6 +292,7 @@ pub(super) enum Error {
     Http(super::http::McpHttpError),
     Peer(RpcError),
     LegacyProbe,
+    StdioProbeSilent,
     InputRequired,
     Task,
 }
@@ -318,6 +325,7 @@ impl fmt::Display for Error {
             Self::Cancelled { .. } => f.write_str("mcp request cancelled"),
             Self::Timeout { .. } => f.write_str("mcp request timed out"),
             Self::LegacyProbe => f.write_str("mcp discovery rejected"),
+            Self::StdioProbeSilent => f.write_str("mcp stdio discovery received no response"),
             Self::InputRequired => f.write_str("elicitation is not supported"),
             Self::Task => f.write_str("mcp background tasks are not supported"),
         }

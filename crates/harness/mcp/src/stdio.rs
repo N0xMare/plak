@@ -11,13 +11,15 @@ use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
-use super::protocol::{Error, Id, Message};
+use super::protocol::{Error, Id, InvalidRequestId, MalformedLine, Message};
 use super::wire_budget::{Budget, Frame};
 
 const MAX_LINE: usize = 16 * 1024 * 1024;
+const DISCOVERY_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const QUEUED: u8 = 0;
 const WRITING: u8 = 1;
-const WITHDRAWN: u8 = 2;
+const WRITTEN: u8 = 2;
+const WITHDRAWN: u8 = 3;
 
 pub(super) struct Stdio {
     state: Arc<State>,
@@ -37,9 +39,16 @@ struct State {
 }
 
 struct Pending {
-    terminal: oneshot::Sender<Frame>,
+    terminal: oneshot::Sender<Result<Frame, Error>>,
     progress: Option<ProgressSink>,
     dispatch: Arc<AtomicU8>,
+    discovery: bool,
+}
+
+#[derive(Clone, Copy)]
+enum RequestMode {
+    Normal,
+    Discovery { allow_silent_fallback: bool },
 }
 
 struct Outbound {
@@ -151,6 +160,34 @@ impl Stdio {
         cancel: &CancellationToken,
         progress: Option<ProgressSink>,
     ) -> Result<Frame, Error> {
+        self.send_request(id, bytes, deadline, cancel, progress, RequestMode::Normal)
+            .await
+    }
+
+    pub(super) async fn discover(
+        &self,
+        id: i64,
+        bytes: Frame,
+        deadline: Instant,
+        cancel: &CancellationToken,
+    ) -> Result<Frame, Error> {
+        let probe_deadline = Instant::now() + DISCOVERY_PROBE_TIMEOUT;
+        let mode = RequestMode::Discovery {
+            allow_silent_fallback: probe_deadline < deadline,
+        };
+        self.send_request(id, bytes, deadline.min(probe_deadline), cancel, None, mode)
+            .await
+    }
+
+    async fn send_request(
+        &self,
+        id: i64,
+        bytes: Frame,
+        deadline: Instant,
+        cancel: &CancellationToken,
+        progress: Option<ProgressSink>,
+        mode: RequestMode,
+    ) -> Result<Frame, Error> {
         let (terminal, response) = oneshot::channel();
         let dispatch = Arc::new(AtomicU8::new(QUEUED));
         lock(&self.state.pending).insert(
@@ -159,6 +196,7 @@ impl Stdio {
                 terminal,
                 progress,
                 dispatch: Arc::clone(&dispatch),
+                discovery: matches!(mode, RequestMode::Discovery { .. }),
             },
         );
         let mut guard = PendingGuard {
@@ -179,16 +217,25 @@ impl Stdio {
             biased;
             result = response => {
                 match result {
-                    Ok(frame) => {
+                    Ok(result) => {
                         guard.done = true;
-                        Ok(frame)
+                        result
                     }
                     Err(_) if guard.withdraw() => Err(Error::NotSent),
                     Err(_) => Err(Error::Closed),
                 }
             }
             () = cancel.cancelled() => Err(Error::Cancelled { sent: !guard.withdraw() }),
-            () = tokio::time::sleep_until(deadline) => Err(Error::Timeout { sent: !guard.withdraw() }),
+            () = tokio::time::sleep_until(deadline) => {
+                if matches!(mode, RequestMode::Discovery { allow_silent_fallback: true })
+                    && guard.dispatch.load(Ordering::Acquire) == WRITTEN
+                {
+                    guard.done = true;
+                    Err(Error::StdioProbeSilent)
+                } else {
+                    Err(Error::Timeout { sent: !guard.withdraw() })
+                }
+            }
         }
     }
 }
@@ -208,10 +255,12 @@ struct PendingGuard<'a> {
 
 impl PendingGuard<'_> {
     fn withdraw(&self) -> bool {
-        self.dispatch
-            .compare_exchange(QUEUED, WITHDRAWN, Ordering::AcqRel, Ordering::Acquire)
-            .unwrap_or_else(|state| state)
-            != WRITING
+        !matches!(
+            self.dispatch
+                .compare_exchange(QUEUED, WITHDRAWN, Ordering::AcqRel, Ordering::Acquire)
+                .unwrap_or_else(|state| state),
+            WRITING | WRITTEN
+        )
     }
 }
 
@@ -276,7 +325,7 @@ async fn writer(
             pipe.flush().await
         };
         match tokio::time::timeout_at(deadline, write).await {
-            Ok(Ok(())) => {}
+            Ok(Ok(())) => dispatch.store(WRITTEN, Ordering::Release),
             Err(_) if best_effort && !started => {
                 if !reported_stall {
                     tracing::warn!("mcp stdio dropped a best-effort reply blocked on stdin");
@@ -315,6 +364,7 @@ async fn reader(
                 tracing::warn!("mcp stdio discarded a stdout line beyond its wire budget");
                 reported_limit = true;
             }
+            reject_discovery(state, None, Error::Limit);
             line = state.budget.frame();
             discard = true;
         }
@@ -336,19 +386,25 @@ async fn reader(
                 tracing::warn!("mcp stdio discarded a malformed stdout line");
                 reported_malformed = true;
             }
-            if let Some(id) = super::protocol::invalid_request_id(&line) {
-                let uncorrelated = matches!(id, super::protocol::InvalidRequestId::Null);
-                // JSON logs can look like invalid requests. Do not let a
-                // stream of null-ID replies fill the peer's stdin.
-                if !uncorrelated || !sent_uncorrelated_refusal {
-                    let queued = try_reply(control, &mut reported_reply_drop, || {
-                        state.control_budget.encode(&serde_json::json!({
-                            "jsonrpc": "2.0", "id": id,
-                            "error": {"code": -32600, "message": "Invalid Request"}
-                        }))
-                    });
-                    sent_uncorrelated_refusal |= uncorrelated && queued;
+            match super::protocol::malformed_line(&line) {
+                Some(MalformedLine::Response(id)) => {
+                    reject_discovery(state, Some(id), Error::Protocol);
                 }
+                Some(MalformedLine::Request(id)) => {
+                    let uncorrelated = matches!(id, InvalidRequestId::Null);
+                    // JSON logs can look like invalid requests. Do not let a
+                    // stream of null-ID replies fill the peer's stdin.
+                    if !uncorrelated || !sent_uncorrelated_refusal {
+                        let queued = try_reply(control, &mut reported_reply_drop, || {
+                            state.control_budget.encode(&serde_json::json!({
+                                "jsonrpc": "2.0", "id": id,
+                                "error": {"code": -32600, "message": "Invalid Request"}
+                            }))
+                        });
+                        sent_uncorrelated_refusal |= uncorrelated && queued;
+                    }
+                }
+                None => {}
             }
             line = state.budget.frame();
             continue;
@@ -364,7 +420,7 @@ async fn reader(
                     }
                 };
                 if let Some(pending) = terminal {
-                    let _ = pending.terminal.send(line);
+                    let _ = pending.terminal.send(Ok(line));
                     line = state.budget.frame();
                     continue;
                 }
@@ -434,7 +490,20 @@ fn reply(bytes: Frame, best_effort: bool) -> Outbound {
 
 impl Pending {
     fn possibly_sent(&self) -> bool {
-        self.dispatch.load(Ordering::Acquire) == WRITING
+        matches!(self.dispatch.load(Ordering::Acquire), WRITING | WRITTEN)
+    }
+}
+
+fn reject_discovery(state: &State, id: Option<i64>, error: Error) {
+    let mut pending = lock(&state.pending);
+    let probe = pending.iter().find_map(|(&key, request)| {
+        (request.discovery && request.possibly_sent() && id.is_none_or(|id| id == key))
+            .then_some(key)
+    });
+    if let Some(probe) = probe
+        && let Some(request) = pending.remove(&probe)
+    {
+        let _ = request.terminal.send(Err(error));
     }
 }
 
