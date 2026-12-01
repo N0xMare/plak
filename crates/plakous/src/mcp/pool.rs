@@ -36,7 +36,7 @@ pub const CRASH_WINDOW: Duration = Duration::from_secs(60);
 ///
 /// Entries are keyed by server id, definition digest and workspace root, start
 /// at their first lease, are shared by every lease of the same key, and stop
-/// [`IDLE_STOP`] after their last lease drops.
+/// `IDLE_STOP` after their last lease drops.
 #[derive(Clone, Default)]
 pub struct McpPool {
     inner: Arc<PoolInner>,
@@ -217,7 +217,7 @@ pub enum McpServerState {
     Running,
     /// The server is not running; the next call starts it.
     Stopped,
-    /// The server crashed twice within [`CRASH_WINDOW`]; calls fail fast for
+    /// The server crashed twice within `CRASH_WINDOW`; calls fail fast for
     /// this much longer.
     Failed {
         /// Time left in the fail-fast window.
