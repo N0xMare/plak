@@ -210,11 +210,23 @@ fn confirmed_named_account_writes_appear_in_both_web_console_rosters() {
     let first = console.request(first);
     let duplicate = claude_login_request(&mut console, CLAUDE, revision);
     assert_eq!(
-        console.outcome(duplicate)["refused"]["refusal"],
-        "rate_limited"
+        console.outcome(duplicate)["refused"],
+        json!({"refusal": "rate_limited", "retry_after_ms": 1000})
     );
     let second = claude_login_request(&mut console, CLAUDE_OTHER, revision);
     let second = console.request(second);
+    let pending = console.status();
+    for account in [CLAUDE, CLAUDE_OTHER] {
+        let row = pending
+            .iter()
+            .find(|row| row.account_id == account)
+            .unwrap();
+        assert_eq!(
+            row.native.as_ref().unwrap().credential,
+            Credential::SignedOut,
+            "{account} must appear before the credential exchange"
+        );
+    }
     for (challenge, upstream) in [
         (first, "22345678-1234-4234-8234-123456789abc"),
         (second, "32345678-1234-4234-8234-123456789abc"),
