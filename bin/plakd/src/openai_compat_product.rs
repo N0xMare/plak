@@ -12,6 +12,10 @@ use crate::home::paths::PlakPaths;
 use crate::{CliFailure, CliFailureKind, CliResult, product_config::ProductConfig};
 
 pub(crate) const DEFAULT_OUTPUT_TOKENS: u32 = 4096;
+pub(crate) const DEFAULT_PROFILE: ChatProfile = ChatProfile {
+    reasoning_field: false,
+    strict_tool_schemas: false,
+};
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Settings {
@@ -154,8 +158,12 @@ pub(crate) async fn configure(
             window,
             settings.output_bound(),
             ChatProfile {
-                reasoning_field: settings.reasoning_field.unwrap_or(false),
-                strict_tool_schemas: settings.strict_tool_schemas.unwrap_or(false),
+                reasoning_field: settings
+                    .reasoning_field
+                    .unwrap_or(DEFAULT_PROFILE.reasoning_field),
+                strict_tool_schemas: settings
+                    .strict_tool_schemas
+                    .unwrap_or(DEFAULT_PROFILE.strict_tool_schemas),
             },
             tools,
             LocalDurabilityDisposition::DurableRequired,

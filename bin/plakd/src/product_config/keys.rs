@@ -444,13 +444,17 @@ impl ConfigKey {
     /// select a value. Derived from the configuration defaults.
     #[must_use]
     pub fn default_value(&self) -> String {
+        use crate::openai_compat_product::{DEFAULT_OUTPUT_TOKENS, DEFAULT_PROFILE};
+
         match self.field {
             ConfigField::OpenAiCompatMaxOutputTokens => {
-                return crate::openai_compat_product::DEFAULT_OUTPUT_TOKENS.to_string();
+                return DEFAULT_OUTPUT_TOKENS.to_string();
             }
-            ConfigField::OpenAiCompatReasoningField
-            | ConfigField::OpenAiCompatStrictToolSchemas => {
-                return false.to_string();
+            ConfigField::OpenAiCompatReasoningField => {
+                return DEFAULT_PROFILE.reasoning_field.to_string();
+            }
+            ConfigField::OpenAiCompatStrictToolSchemas => {
+                return DEFAULT_PROFILE.strict_tool_schemas.to_string();
             }
             _ => {}
         }
