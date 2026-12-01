@@ -253,6 +253,7 @@ pub trait AccountOps {
     fn accounts(&mut self) -> CliResult<Vec<AccountRef>> {
         plakous_hosted::capabilities::ROUTES
             .iter()
+            .filter(|route| route.account != crate::openai_compat_product::ACCOUNT)
             .map(|route| route.account.parse().map_err(CliFailure::from))
             .collect()
     }
@@ -694,6 +695,9 @@ impl AccountOps for PlakousApplication {
     fn accounts(&mut self) -> CliResult<Vec<AccountRef>> {
         let mut accounts = Vec::new();
         for route in plakous_hosted::capabilities::ROUTES {
+            if route.account == crate::openai_compat_product::ACCOUNT {
+                continue;
+            }
             let vertical = route.account.parse::<AccountRef>()?.vertical();
             accounts.push(AccountRef::default_for(vertical));
             let names = if let Some(provider) = vertical.capability().native_provider() {
