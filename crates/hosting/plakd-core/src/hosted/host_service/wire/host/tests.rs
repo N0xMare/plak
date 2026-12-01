@@ -944,8 +944,8 @@ fn assert_lease_available(
 #[test]
 fn directory_rows_count_live_and_held_children_without_counting_the_root() {
     use crate::hosted::agent_tree::{AgentCommand, AgentCommandKind};
-    use crate::hosted::agent_tree_protocol::SpawnAgentRequest;
     use crate::hosted::runtime::test_kit::BlockOn as _;
+    use crate::orchestration::protocol::SpawnAgentRequest;
     let dir = tempfile::tempdir().unwrap();
     let id = uuid::Uuid::new_v4().to_string();
     let runtime = crate::hosted::runtime::test_kit::install_idle_topology_hub(&id, dir.path());

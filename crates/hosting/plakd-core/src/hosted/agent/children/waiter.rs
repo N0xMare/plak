@@ -33,7 +33,7 @@ pub(super) use resume::wait_transient_gate;
 
 fn warn_recovery_required(
     agent_id: &str,
-    attempt: &crate::hosted::agent_tree_protocol::AttemptId,
+    attempt: &crate::orchestration::protocol::AttemptId,
     turn_id: TurnId,
     error_kind: plakous::agent::AgentErrorKind,
 ) {
@@ -54,7 +54,7 @@ fn warn_recovery_required(
 pub(in crate::hosted::agent) struct TurnWaiterRegistration {
     pub(super) driver: TreeDriver,
     pub(super) agent_id: String,
-    pub(super) attempt: crate::hosted::agent_tree_protocol::AttemptId,
+    pub(super) attempt: crate::orchestration::protocol::AttemptId,
     entered: bool,
 }
 
@@ -224,7 +224,7 @@ pub(in crate::hosted::agent) fn turn_watch(
 struct ChildTurns {
     driver: TreeDriver,
     agent_id: String,
-    attempt: crate::hosted::agent_tree_protocol::AttemptId,
+    attempt: crate::orchestration::protocol::AttemptId,
     live: Arc<tokio::sync::Mutex<crate::hosted::topology_runtime::LiveChildTable>>,
     observer: Option<Arc<dyn crate::hosted::agent_tree::TopologyObserver>>,
     feed: Option<ChildFeedSource>,
@@ -665,8 +665,7 @@ impl crate::hosted::node::TurnRole<()> for ChildTurns {
                 if driver
                     .read(|tree| {
                         tree.node(&agent_id).is_ok_and(|node| {
-                            node.status
-                                == crate::hosted::agent_tree_protocol::NodeStatus::Interrupted
+                            node.status == crate::orchestration::protocol::NodeStatus::Interrupted
                         })
                     })
                     .unwrap_or(false)
@@ -679,7 +678,7 @@ impl crate::hosted::node::TurnRole<()> for ChildTurns {
                     .read(|tree| {
                         tree.attempt(&agent_id).is_some_and(|attempt| {
                             attempt.status
-                                == crate::hosted::agent_tree_protocol::AttemptStatus::RecoveryRequired
+                                == crate::orchestration::protocol::AttemptStatus::RecoveryRequired
                         })
                     })
                     .unwrap_or(false);
@@ -811,8 +810,7 @@ async fn end_failed_wake(
     let reconciliation_required = driver
         .read(|tree| {
             tree.attempt(agent_id).is_some_and(|attempt| {
-                attempt.status
-                    == crate::hosted::agent_tree_protocol::AttemptStatus::RecoveryRequired
+                attempt.status == crate::orchestration::protocol::AttemptStatus::RecoveryRequired
             })
         })
         .unwrap_or(false);
@@ -835,7 +833,7 @@ async fn end_failed_wake(
             .read(|tree| {
                 identity.still_owns(tree, agent_id)
                     && tree.node(agent_id).is_ok_and(|node| {
-                        node.status == crate::hosted::agent_tree_protocol::NodeStatus::Interrupted
+                        node.status == crate::orchestration::protocol::NodeStatus::Interrupted
                     })
             })
             .unwrap_or(false);
@@ -1526,7 +1524,7 @@ pub(super) async fn finalize_child_turn(
                 }
                 if cancelled
                     && tree.node(agent_id).is_ok_and(|node| {
-                        node.status != crate::hosted::agent_tree_protocol::NodeStatus::Closed
+                        node.status != crate::orchestration::protocol::NodeStatus::Closed
                     })
                 {
                     tree.release_turn_owner(agent_id);
@@ -1591,7 +1589,7 @@ pub(super) async fn finalize_child_turn(
                     }
                     if cancelled
                         && tree.node(agent_id).is_ok_and(|node| {
-                            node.status == crate::hosted::agent_tree_protocol::NodeStatus::Closed
+                            node.status == crate::orchestration::protocol::NodeStatus::Closed
                         })
                     {
                         tree.begin_seal(agent_id);

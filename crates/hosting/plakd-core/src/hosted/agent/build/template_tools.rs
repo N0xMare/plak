@@ -1,9 +1,9 @@
 use crate::hosted::account::{AccountRef, Vertical};
-use crate::hosted::agent_tree_protocol::Tier;
 use crate::hosted::binding::CompositionSelection;
 use crate::hosted::tool_plan::{NodeToolSelection, ToolRoute};
 use crate::hosted::tools::{ProductToolExtensions, product_surface_with_fence};
 use crate::hosted::{CliFailure, CliResult};
+use crate::orchestration::protocol::Tier;
 use plakous::model::{
     Digest, DigestDomain, EffectiveProviderConfigurationId, IntegrationClass, ModelId,
 };

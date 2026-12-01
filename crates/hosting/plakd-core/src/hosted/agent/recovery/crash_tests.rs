@@ -30,11 +30,11 @@ use crate::hosted::agent::{
     SpawnParent,
 };
 use crate::hosted::agent_tree::{ProductAgentTree, TreeStore as _};
-use crate::hosted::agent_tree_protocol::{
-    NodeStatus, SendAgentMessageRequest, SpawnAgentRequest, TopologyErrorCode, WriterMode,
-};
 use crate::hosted::binding::{CompositionSelection, ResolvedProtocol};
 use crate::hosted::driver::ledger::{BatchRule, CommandIntent, CommandKind, CommandLedger};
+use crate::orchestration::protocol::{
+    NodeStatus, SendAgentMessageRequest, SpawnAgentRequest, TopologyErrorCode, WriterMode,
+};
 
 const ROOT_ENV: &str = "PLAK_CHILD_REOPEN_FIXTURE_ROOT";
 const MODE_ENV: &str = "PLAK_CHILD_REOPEN_FIXTURE_MODE";
@@ -288,7 +288,7 @@ impl Fixture {
                 let mode = mode.to_owned();
                 move |tree| {
                     let name =
-                        crate::hosted::agent_tree_protocol::TemplateName::parse("review").unwrap();
+                        crate::orchestration::protocol::TemplateName::parse("review").unwrap();
                     let mut binding = tree.current_epoch().binding(&name).unwrap().clone();
                     binding.max_turns = Some(if mode == "wake-decision" {
                         3
@@ -513,7 +513,7 @@ impl Fixture {
                     .unwrap();
                 cut_ready(&id).await;
             }
-            let request = crate::hosted::agent_tree_protocol::AttemptScopedRequest {
+            let request = crate::orchestration::protocol::AttemptScopedRequest {
                 agent_id: id.clone(),
                 expected_attempt_id: Some(identity.attempt.clone()),
             };
@@ -654,7 +654,7 @@ impl Fixture {
                         assert_eq!(tree.node(id).unwrap().status, NodeStatus::Interrupted);
                         assert_eq!(
                             attempt.status,
-                            crate::hosted::agent_tree_protocol::AttemptStatus::Running
+                            crate::orchestration::protocol::AttemptStatus::Running
                         );
                         assert_eq!(attempt.failure, None);
                         // The mark precedes the fold of a turn the open
@@ -1326,7 +1326,7 @@ fn child_retirement_sigkill_cuts_recover_closed_once_without_redispatch() {
             recoverer.recover(id.clone(), None).await.unwrap();
             let before = fixture.runtime.read(|tree| {
                 assert_eq!(tree.node(&id).unwrap().status, NodeStatus::Closed);
-                assert_eq!(tree.attempt(&id).unwrap().status, crate::hosted::agent_tree_protocol::AttemptStatus::Closed);
+                assert_eq!(tree.attempt(&id).unwrap().status, crate::orchestration::protocol::AttemptStatus::Closed);
                 assert_eq!(tree.pending_mail("root"), [] as [crate::hosted::agent_tree::MailRecord; 0]);
                 let receipt = &tree.operations()["retirement-cut"];
                 assert_eq!(receipt.terminal_response.is_some(), mode == "retire-returned");
@@ -1416,7 +1416,7 @@ fn operator_recover_waits_for_a_still_held_child_lease() {
                 let attempt = tree.attempt(&id).unwrap();
                 assert_eq!(
                     attempt.status,
-                    crate::hosted::agent_tree_protocol::AttemptStatus::Running
+                    crate::orchestration::protocol::AttemptStatus::Running
                 );
                 assert_eq!(attempt.failure, None);
                 assert_eq!(tree.attempts().len(), attempts);

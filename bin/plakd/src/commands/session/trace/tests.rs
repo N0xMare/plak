@@ -1,6 +1,5 @@
 use super::*;
-use crate::hosted::agent_tree::{AgentCommand, AgentCommandKind, TreeStore as _};
-use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, SubmitResultRequest};
+use crate::orchestration::tree::{AgentCommand, AgentCommandKind, TreeStore as _};
 use plakous::model::{
     Actor, CallId, ContentBlock, ConversationItem, DataClassification, EntryId, HistorySegment,
     HistorySegmentKind, ImageBlock, MediaSource, ModelId, ProtocolId, Provenance, ReasoningBlock,
@@ -12,6 +11,7 @@ use plakous::sessions::{
     CreateSessionOutcome, CreateSessionRequest, PortableSessionHistory, SessionBackend,
     SessionOperationId,
 };
+use plakous_host_protocol::topology::{SpawnAgentRequest, SubmitResultRequest};
 use plakous_offline_crash_harness::{
     BoundaryController, protocol::CrashBoundary, text_runtime_binding,
 };
@@ -154,10 +154,8 @@ fn captures_one_settled_child_while_root_and_sibling_are_busy() {
     let paths = paths.for_workspace(paths.home());
     paths.ensure_layout().unwrap();
     let mut record = SessionRecord::new(repo.path().to_owned());
-    let mut tree = crate::hosted::topology_runtime::test_support::bootstrap(
-        &record.id,
-        repo.path().to_owned(),
-    );
+    let mut tree =
+        crate::orchestration::hub::test_support::bootstrap(&record.id, repo.path().to_owned());
     let mut request = SpawnAgentRequest::test_review();
     request.output_schema_json = serde_json::json!({
         "type": "object",
@@ -274,8 +272,7 @@ fn tree_fixture(paths: &PlakPaths, workspace: &std::path::Path) -> (String, Prod
         .unwrap()
         .commit(&mut record)
         .unwrap();
-    let tree =
-        crate::hosted::topology_runtime::test_support::bootstrap(&record.id, workspace.to_owned());
+    let tree = crate::orchestration::hub::test_support::bootstrap(&record.id, workspace.to_owned());
     (record.id, tree)
 }
 

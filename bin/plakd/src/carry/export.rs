@@ -330,8 +330,10 @@ fn tree_reference_facts(
                     || (matches!(
                         workspace.status,
                         WorkspaceStatus::Active | WorkspaceStatus::Adopted
-                    ) && crate::hosted::workspace_maintenance::dirty(&workspace.path)
-                        .unwrap_or(true))
+                    ) && plakd_core::workspace::occupancy_vcs::maintenance::dirty(
+                        &workspace.path,
+                    )
+                    .unwrap_or(true))
             })
             .map(|workspace| PendingWorkEntry {
                 operation: workspace.workspace_id.clone(),

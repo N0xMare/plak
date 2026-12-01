@@ -1,5 +1,5 @@
-use crate::hosted::agent_tree_protocol::{NodeStatus, SpawnAgentRequest};
 use crate::hosted::runtime::test_kit::BlockOn as _;
+use crate::orchestration::protocol::{NodeStatus, SpawnAgentRequest};
 
 #[test]
 fn a_failed_recovery_join_does_not_retrack_its_spent_handle() {
@@ -434,7 +434,7 @@ async fn a_model_rebind_epoch_keeps_the_trees_roster() {
             "owner",
             root.path().to_path_buf(),
             "gpt-5.6-luna",
-            crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
+            crate::orchestration::protocol::WriterMode::SingleLease,
         )
         .unwrap();
         let rows = crate::hosted::runtime::test_kit::MemoryRows::new();
@@ -496,11 +496,11 @@ async fn a_model_rebind_epoch_keeps_the_trees_roster() {
 fn a_new_session_resolves_its_own_tree_and_a_staying_rebind_its_sources() {
     use super::durable_tree_id;
     use crate::hosted::agent_tree::{ProductAgentTree, TreeStore as _};
-    use crate::hosted::agent_tree_protocol::WriterMode;
     use crate::hosted::session_store::SessionRecordStore as _;
     use crate::hosted::sessions::{
         SessionNode, SessionRecord, SessionWorkflowKind, projector::WorkflowRequest,
     };
+    use crate::orchestration::protocol::WriterMode;
     let root = tempfile::tempdir().unwrap();
     let rows = crate::hosted::runtime::test_kit::MemoryRows::new();
     let mut source = SessionRecord::new(root.path().to_path_buf());

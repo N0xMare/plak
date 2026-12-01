@@ -72,7 +72,7 @@ pub(crate) enum Settlement {
 #[derive(Debug)]
 pub(crate) enum LedgerError {
     Store(RecordStoreError),
-    TreeStorageFull(crate::hosted::agent_tree_protocol::TopologyError),
+    TreeStorageFull(crate::orchestration::protocol::TopologyError),
     /// Another live host process holds the tree; the refusal's text.
     TreeHostedElsewhere(String),
     Integrity(String),
@@ -109,10 +109,10 @@ impl From<RecordStoreError> for LedgerError {
     }
 }
 
-impl From<crate::hosted::agent_tree_protocol::TopologyError> for LedgerError {
-    fn from(error: crate::hosted::agent_tree_protocol::TopologyError) -> Self {
+impl From<crate::orchestration::protocol::TopologyError> for LedgerError {
+    fn from(error: crate::orchestration::protocol::TopologyError) -> Self {
         if error.code
-            == crate::hosted::agent_tree_protocol::TopologyErrorCode::RecoveryStorageUnavailable
+            == crate::orchestration::protocol::TopologyErrorCode::RecoveryStorageUnavailable
         {
             Self::TreeStorageFull(error)
         } else {

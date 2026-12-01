@@ -17,9 +17,9 @@ pub(crate) mod console;
 
 use serde::Deserialize;
 
-use crate::hosted::agent_tree_protocol::TemplateName;
 use crate::product_config::{AgentTemplate, ProductConfig, parse_template};
 use crate::surface_protocol::{ProfileRole, ProfileRow, ProfilesView};
+use plakous_host_protocol::topology::TemplateName;
 
 pub(crate) struct BuiltinFile {
     pub(crate) role: &'static str,
@@ -205,7 +205,7 @@ pub(crate) struct SessionSelection {
 impl SessionSelection {
     /// The selection a frozen tree epoch records.
     pub(crate) fn from_snapshot(
-        snapshot: &crate::hosted::orchestration::OrchestrationSnapshot,
+        snapshot: &crate::orchestration::epoch::OrchestrationSnapshot,
     ) -> Self {
         Self {
             root: snapshot.root_template.clone(),
@@ -257,7 +257,7 @@ pub(crate) fn selection_config(
     selected.root_composition = None;
     selected.root_agent.clone_from(&selection.root);
     selected.working_set =
-        crate::hosted::agent_tree_protocol::WorkingSet::parse(selection.working_set.clone())?;
+        plakous_host_protocol::topology::WorkingSet::parse(selection.working_set.clone())?;
     selected.validate()?;
     Ok(selected)
 }

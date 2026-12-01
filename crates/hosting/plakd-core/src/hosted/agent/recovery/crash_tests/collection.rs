@@ -37,7 +37,7 @@ async fn seed(root: &Path) -> (String, SessionLocator, SessionLocator) {
             let turn_token = tree.attempt(&child).unwrap().turn_token;
             tree.submit_result(
                 &child,
-                &crate::hosted::agent_tree_protocol::SubmitResultRequest {
+                &crate::orchestration::protocol::SubmitResultRequest {
                     turn_token,
                     output_json: r#"{"ok":true}"#.to_owned(),
                 },

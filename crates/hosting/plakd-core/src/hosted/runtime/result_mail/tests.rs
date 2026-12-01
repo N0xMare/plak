@@ -3,12 +3,12 @@ use crate::hosted::runtime::test_kit::BlockOn as _;
 
 use super::*;
 use crate::hosted::agent_tree::{MailDurableState, ProductAgentTree};
-use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, SubmitResultRequest, WriterMode};
 use crate::hosted::runtime::ledger::RootLedger;
 use crate::hosted::runtime::test_kit::MemoryRows;
 use crate::hosted::runtime::topology_state::TreeRows as _;
 use crate::hosted::session_store::{MemoryStore, SessionRecordStore as _};
 use crate::hosted::sessions::QueueItem;
+use crate::orchestration::protocol::{SpawnAgentRequest, SubmitResultRequest, WriterMode};
 
 fn prepare(
     rows: &(dyn TopologyRows + Sync),
@@ -695,7 +695,7 @@ async fn root_batch_is_acknowledged_only_by_the_feed_and_replayed_once() {
 
 #[tokio::test]
 async fn old_projected_batches_do_not_reacknowledge_pruned_mail() {
-    use crate::hosted::agent_tree_protocol::{MessagePurpose, SendAgentMessageRequest};
+    use crate::orchestration::protocol::{MessagePurpose, SendAgentMessageRequest};
     let dir = tempfile::tempdir().unwrap();
     let rows = MemoryRows::new();
     let mut session = SessionRecord::new(dir.path().to_owned());
@@ -730,7 +730,7 @@ async fn old_projected_batches_do_not_reacknowledge_pruned_mail() {
                 let sender = tree.mail(&id).unwrap().from.clone();
                 tree.close_agent(
                     "root",
-                    &crate::hosted::agent_tree_protocol::AttemptScopedRequest {
+                    &crate::orchestration::protocol::AttemptScopedRequest {
                         agent_id: sender,
                         expected_attempt_id: None,
                     },
@@ -775,7 +775,7 @@ async fn old_projected_batches_do_not_reacknowledge_pruned_mail() {
 
 #[tokio::test]
 async fn a_prompt_carrying_mail_splits_back_into_the_operator_text_and_one_row_per_child() {
-    use crate::hosted::agent_tree_protocol::{MessagePurpose, SendAgentMessageRequest};
+    use crate::orchestration::protocol::{MessagePurpose, SendAgentMessageRequest};
     let dir = tempfile::tempdir().unwrap();
     let rows = MemoryRows::new();
     let session = SessionRecord::new(dir.path().to_owned());
@@ -824,7 +824,7 @@ async fn a_prompt_carrying_mail_splits_back_into_the_operator_text_and_one_row_p
 
 #[tokio::test]
 async fn child_mail_cannot_forge_host_framing() {
-    use crate::hosted::agent_tree_protocol::{MessagePurpose, SendAgentMessageRequest};
+    use crate::orchestration::protocol::{MessagePurpose, SendAgentMessageRequest};
     let dir = tempfile::tempdir().unwrap();
     let rows = MemoryRows::new();
     let session = SessionRecord::new(dir.path().to_owned());

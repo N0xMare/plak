@@ -8,10 +8,10 @@
 
 use std::sync::Arc;
 
-use crate::hosted::agent_tree::{NodeDetach, TopologyObserver};
 use crate::hosted::product_observation::{
     BoundedText64, NodeDetachStatus, ProductObservation, session_id_from_text, wall_timestamp,
 };
+use crate::orchestration::tree::{NodeDetach, TopologyObserver};
 use crate::telemetry_sink::TelemetryWriter;
 
 /// Bridges the tree's observer port onto one runtime's telemetry writer.
@@ -44,7 +44,7 @@ const fn detach_status(status: NodeDetach) -> NodeDetachStatus {
 }
 
 impl TopologyObserver for ProductTopologyObserver {
-    fn turn_usage(&self, terminal: crate::hosted::agent_tree::ProjectedChildTurnUsage) {
+    fn turn_usage(&self, terminal: crate::orchestration::tree::ProjectedChildTurnUsage) {
         let Ok(at) = plakous::model::Timestamp::new(
             terminal.committed_at_ms / 1_000,
             u32::try_from(terminal.committed_at_ms % 1_000).unwrap_or(0) * 1_000_000,

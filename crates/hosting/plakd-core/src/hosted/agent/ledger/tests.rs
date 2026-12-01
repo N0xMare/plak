@@ -7,9 +7,9 @@ use super::{
 };
 use crate::hosted::agent::ledger::ChildLedger;
 use crate::hosted::agent_tree::{MailDurableState, ProductAgentTree, TreeStore as _};
-use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, SubmitResultRequest, WriterMode};
 use crate::hosted::driver::ledger::Settlement;
 use crate::hosted::driver::ledger::{BatchRule, CommandIntent, CommandKind, CommandLedger};
+use crate::orchestration::protocol::{SpawnAgentRequest, SubmitResultRequest, WriterMode};
 
 #[test]
 fn explicit_child_intents_match_pre_port_rows_and_prompts() {
@@ -85,9 +85,9 @@ fn explicit_child_intents_match_pre_port_rows_and_prompts() {
             kind,
             CommandKind::Wake | CommandKind::Resume | CommandKind::Corrective
         ) {
-            Some(
-                crate::hosted::agent_tree_protocol::AttemptId::from_persisted("attempt".to_owned()),
-            )
+            Some(crate::orchestration::protocol::AttemptId::from_persisted(
+                "attempt".to_owned(),
+            ))
         } else {
             tree.attempt(&child)
                 .map(|attempt| attempt.attempt_id.clone())
@@ -358,7 +358,7 @@ fn interrupted_tree_capacity_refusal_keeps_exact_child_intents_retryable() {
     };
     assert!(
         matches!(prepare(&mut ledger), Err(LedgerError::TreeStorageFull(error))
-        if error.code == crate::hosted::agent_tree_protocol::TopologyErrorCode::RecoveryStorageUnavailable)
+        if error.code == crate::orchestration::protocol::TopologyErrorCode::RecoveryStorageUnavailable)
     );
     driver
         .read(|tree| {
@@ -735,8 +735,8 @@ async fn prepared_child_context_is_exact_with_new_mail_and_requires_ack_before_n
 fn parent_mail(
     agent_id: &str,
     message: &str,
-) -> crate::hosted::agent_tree_protocol::SendAgentMessageRequest {
-    crate::hosted::agent_tree_protocol::SendAgentMessageRequest {
+) -> crate::orchestration::protocol::SendAgentMessageRequest {
+    crate::orchestration::protocol::SendAgentMessageRequest {
         acknowledge_recovery: None,
         refresh: None,
         agent_id: agent_id.to_owned(),

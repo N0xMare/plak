@@ -17,10 +17,10 @@ use plakous_host_protocol::views::{PresentationSnapshot, TreeView};
 use std::fmt::Write as _;
 
 use crate::hosted::agent_tree::ProductAgentTree;
-use crate::hosted::agent_tree_protocol::AttemptScopedRequest;
 use crate::hosted::sessions::SessionRecord;
 use crate::hosted::sessions::{NoticeScope, TranscriptRow};
 use crate::hosted::topology_runtime::ProductTopologyRuntime;
+use crate::orchestration::protocol::AttemptScopedRequest;
 
 #[cfg(test)]
 const HISTORY_PAGE_MAX_ITEMS: u32 = 32;
@@ -233,16 +233,16 @@ pub(crate) fn spawn_operator_mail<P: plakous_host_protocol::ProtocolExtension>(
         )));
         return;
     }
-    let request = crate::hosted::agent_tree_protocol::SendAgentMessageRequest {
+    let request = crate::orchestration::protocol::SendAgentMessageRequest {
         acknowledge_recovery: None,
         refresh: None,
         agent_id: agent_id.to_owned(),
         message: message.to_owned(),
         purpose: None,
         priority: Some(if urgent {
-            crate::hosted::agent_tree_protocol::MessagePriority::Urgent
+            crate::orchestration::protocol::MessagePriority::Urgent
         } else {
-            crate::hosted::agent_tree_protocol::MessagePriority::Deferred
+            crate::orchestration::protocol::MessagePriority::Deferred
         }),
         in_reply_to: None,
         output_schema_json: None,
@@ -700,7 +700,7 @@ pub(crate) fn operator_interrupt(
     tree: &mut ProductAgentTree,
     agent_id: &str,
     operation_id: &str,
-) -> Result<crate::hosted::agent_tree_protocol::NodeStatus, String> {
+) -> Result<crate::orchestration::protocol::NodeStatus, String> {
     let root = tree.root_agent_id.clone();
     tree.interrupt_agent_for(
         &root,

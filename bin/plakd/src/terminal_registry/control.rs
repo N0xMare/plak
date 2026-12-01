@@ -116,7 +116,7 @@ impl TerminalRegistry {
                 .ok_or(TerminalError::Conflict)?
                 .into(),
         };
-        let digest = crate::hosted::workspace_maintenance::digest_text(
+        let digest = plakd_core::workspace::occupancy_vcs::maintenance::digest_text(
             &serde_json::to_string(&operation).map_err(|_| TerminalError::Conflict)?,
         );
         if digest != pin.digest {
@@ -162,7 +162,7 @@ impl TerminalRegistry {
                 .to_owned(),
             dimensions,
         };
-        let digest = crate::hosted::workspace_maintenance::digest_text(
+        let digest = plakd_core::workspace::occupancy_vcs::maintenance::digest_text(
             &serde_json::to_string(&operation).map_err(|_| TerminalError::Conflict)?,
         );
         let prior = self

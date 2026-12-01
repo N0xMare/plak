@@ -150,7 +150,7 @@ impl TerminalRegistry {
             HostPrincipal::Web(login) => {
                 format!(
                     "web:{}",
-                    crate::hosted::workspace_maintenance::digest_text(login)
+                    plakd_core::workspace::occupancy_vcs::maintenance::digest_text(login)
                 )
             }
         };

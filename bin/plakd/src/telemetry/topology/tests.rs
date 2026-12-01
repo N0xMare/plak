@@ -1,4 +1,4 @@
-use crate::orchestration::protocol::{
+use plakous_host_protocol::topology::{
     AttemptScopedRequest, NodeStatus, SpawnAgentRequest, WriterMode,
 };
 

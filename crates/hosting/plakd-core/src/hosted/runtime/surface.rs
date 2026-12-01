@@ -279,7 +279,7 @@ pub(super) fn session_facts(
             .read(|tree| {
                 tree.nodes().values().any(|node| {
                     node.parent_agent_id.is_some()
-                        && node.status == crate::hosted::agent_tree_protocol::NodeStatus::Running
+                        && node.status == crate::orchestration::protocol::NodeStatus::Running
                 })
             })
             .unwrap_or(false)

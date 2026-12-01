@@ -83,14 +83,14 @@ async fn fixture_projects_root_and_children_without_writes_or_content()
     record.plakous_locator = Some(session.locator());
 
     crate::store::sessions::save_session(&paths, &mut record)?;
-    let mut tree = crate::hosted::topology_runtime::test_support::bootstrap(
+    let mut tree = crate::orchestration::hub::test_support::bootstrap(
         &record.id,
         record.workspace_root.clone(),
     );
     let child = tree
         .spawn_agent(
             "root",
-            &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+            &plakous_host_protocol::topology::SpawnAgentRequest::test_review(),
             None,
         )
         .map_err(|error| error.message)?;
@@ -120,23 +120,23 @@ async fn fixture_projects_root_and_children_without_writes_or_content()
         .map_err(|error| error.message)?;
     tree.set_node_status_for_test(
         &child.agent_id,
-        crate::hosted::agent_tree_protocol::NodeStatus::RecoveryRequired,
+        plakous_host_protocol::topology::NodeStatus::RecoveryRequired,
     );
     let pending = tree
         .spawn_agent(
             "root",
-            &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+            &plakous_host_protocol::topology::SpawnAgentRequest::test_review(),
             None,
         )
         .map_err(|error| error.message)?;
     tree.set_node_status_for_test(
         &pending.agent_id,
-        crate::hosted::agent_tree_protocol::NodeStatus::Pending,
+        plakous_host_protocol::topology::NodeStatus::Pending,
     );
     let closed = tree
         .spawn_agent(
             "root",
-            &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+            &plakous_host_protocol::topology::SpawnAgentRequest::test_review(),
             None,
         )
         .map_err(|error| error.message)?;
@@ -147,7 +147,7 @@ async fn fixture_projects_root_and_children_without_writes_or_content()
     .map_err(|error| error.message)?;
     tree.close_agent(
         "root",
-        &crate::hosted::agent_tree_protocol::AttemptScopedRequest {
+        &plakous_host_protocol::topology::AttemptScopedRequest {
             agent_id: closed.agent_id.clone(),
             expected_attempt_id: None,
         },
@@ -170,7 +170,7 @@ async fn fixture_projects_root_and_children_without_writes_or_content()
     database.execute(
         "UPDATE agent_nodes SET active_turn=1,status=?1 WHERE agent_id=?2",
         rusqlite::params![
-            crate::hosted::agent_tree_protocol::NodeStatus::Running.as_str(),
+            plakous_host_protocol::topology::NodeStatus::Running.as_str(),
             child.agent_id
         ],
     )?;
@@ -185,7 +185,7 @@ async fn fixture_projects_root_and_children_without_writes_or_content()
     database.execute(
         "UPDATE agent_nodes SET status=?1 WHERE agent_id=?2",
         rusqlite::params![
-            crate::hosted::agent_tree_protocol::NodeStatus::RecoveryRequired.as_str(),
+            plakous_host_protocol::topology::NodeStatus::RecoveryRequired.as_str(),
             child.agent_id
         ],
     )?;

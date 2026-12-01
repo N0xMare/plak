@@ -5,9 +5,9 @@
 #![allow(clippy::unwrap_used, reason = "test assertions")]
 use super::{Derived, item_rows};
 use crate::hosted::agent_tree::ProductAgentTree;
-use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
 use crate::hosted::sessions::projector::{ReadActor, ReadItem, ReadPart};
 use crate::hosted::sessions::{NoticeScope, TranscriptRow};
+use crate::orchestration::protocol::{SpawnAgentRequest, WriterMode};
 
 /// The notice a root whose child a lost host interrupted gets, and the child.
 fn notice() -> (String, String) {

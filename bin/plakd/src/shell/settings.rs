@@ -178,7 +178,7 @@ fn session_profile_row(
     session: &crate::hosted::runtime::SurfaceSession,
     id: String,
     differences: Vec<crate::surface_protocol::ProfileDifference>,
-    matched_order: Option<&[crate::hosted::agent_tree_protocol::TemplateName]>,
+    matched_order: Option<&[plakous_host_protocol::topology::TemplateName]>,
 ) -> crate::surface_protocol::ProfileRow {
     use crate::surface_protocol::{ProfileRole, ProfileRow};
     let effort = session.effort.as_deref().unwrap_or("default");
@@ -252,10 +252,10 @@ fn session_profile_row(
 /// already shows.
 fn ordered_working_set(
     config: &ProductConfig,
-    snapshot: &crate::hosted::orchestration::OrchestrationSnapshot,
-    matched_order: Option<&[crate::hosted::agent_tree_protocol::TemplateName]>,
-) -> Vec<crate::hosted::agent_tree_protocol::TemplateName> {
-    let same_members = |order: &[crate::hosted::agent_tree_protocol::TemplateName]| {
+    snapshot: &crate::orchestration::epoch::OrchestrationSnapshot,
+    matched_order: Option<&[plakous_host_protocol::topology::TemplateName]>,
+) -> Vec<plakous_host_protocol::topology::TemplateName> {
+    let same_members = |order: &[plakous_host_protocol::topology::TemplateName]| {
         order
             .iter()
             .cloned()

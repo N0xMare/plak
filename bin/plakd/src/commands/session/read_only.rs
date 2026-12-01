@@ -1,9 +1,9 @@
 //! Product child addresses and read-only child inspection.
 
 use crate::home::paths::PlakPaths;
-use crate::hosted::agent_tree::NodeRecord;
 use crate::hosted::error::{CliFailure, CliResult};
 use crate::orchestration::store::TreeInspection;
+use crate::orchestration::tree::NodeRecord;
 use crate::store::sessions::SessionRecord;
 use plakous::sessions::{
     AgentSessions, SESSION_HISTORY_VISIBILITY_REVISION, SessionHistoryDirection,

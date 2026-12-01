@@ -29,8 +29,8 @@ use super::{
 };
 
 use crate::hosted::agent_tree::TopologyError;
-use crate::hosted::agent_tree_protocol::{NodeStatus, TopologyErrorCode};
 use crate::hosted::agent_tree_tools::FollowupRecompile;
+use crate::orchestration::protocol::{NodeStatus, TopologyErrorCode};
 
 const NOTICE: &str = "the follow-up recompiled provider configuration onto the current catalog at the quiescent checkpoint; this is not failover";
 

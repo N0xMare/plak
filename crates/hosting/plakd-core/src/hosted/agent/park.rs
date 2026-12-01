@@ -130,7 +130,7 @@ fn interrupted(driver: &TreeDriver, agent_id: &str, identity: &ChildTurnIdentity
         .read(|tree| {
             identity.still_owns(tree, agent_id)
                 && tree.node(agent_id).is_ok_and(|node| {
-                    node.status == crate::hosted::agent_tree_protocol::NodeStatus::Interrupted
+                    node.status == crate::orchestration::protocol::NodeStatus::Interrupted
                 })
         })
         .unwrap_or(false)
@@ -347,7 +347,7 @@ async fn still_parked(
                 identity.still_owns(tree, agent_id)
                     && tree.is_parked(agent_id)
                     && tree.node(agent_id).is_ok_and(|node| {
-                        node.status == crate::hosted::agent_tree_protocol::NodeStatus::Running
+                        node.status == crate::orchestration::protocol::NodeStatus::Running
                     })
             })
             .unwrap_or(false)
@@ -378,7 +378,7 @@ async fn end_park(
     let finished = driver
         .read(|tree| {
             tree.node(agent_id).is_ok_and(|node| {
-                node.status != crate::hosted::agent_tree_protocol::NodeStatus::Running
+                node.status != crate::orchestration::protocol::NodeStatus::Running
             }) || tree
                 .attempt(agent_id)
                 .is_none_or(|attempt| attempt.status.is_stopped())

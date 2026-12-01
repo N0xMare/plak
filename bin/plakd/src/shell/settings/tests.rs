@@ -841,7 +841,7 @@ fn roster_shared_root_config() -> ProductConfig {
         },
     );
     config.root_agent = Some("qa".to_owned());
-    config.working_set = crate::hosted::agent_tree_protocol::WorkingSet::parse(["qa"]).unwrap();
+    config.working_set = plakous_host_protocol::topology::WorkingSet::parse(["qa"]).unwrap();
     config
 }
 

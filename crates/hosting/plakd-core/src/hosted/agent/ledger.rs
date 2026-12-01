@@ -10,8 +10,8 @@
 mod tests;
 
 use crate::hosted::agent_tree::{AgentCommand, AgentCommandKind, MailDurableState};
-use crate::hosted::agent_tree_protocol::AttemptId;
 use crate::hosted::agent_tree_tools::TreeDriver;
+use crate::orchestration::protocol::AttemptId;
 
 use crate::hosted::driver::ledger::{
     BatchRule, CommandIntent, CommandKind, CommandLedger, LedgerError, LedgerFuture, LedgerStep,
@@ -103,8 +103,8 @@ async fn persist_context<T: Send + 'static>(
             let result = writer.fold_and_commit(tree, |tree| {
                 work(tree).map_err(|message| {
                     integrity = Some(message.clone());
-                    crate::hosted::agent_tree_protocol::TopologyError::new(
-                        crate::hosted::agent_tree_protocol::TopologyErrorCode::OperationRecoveryRequired,
+                    crate::orchestration::protocol::TopologyError::new(
+                        crate::orchestration::protocol::TopologyErrorCode::OperationRecoveryRequired,
                         message,
                     )
                 })
@@ -360,7 +360,7 @@ fn gather_batch(
         if let OwnedBatch::MailStart(started) = batch {
             mail_batch(tree, recipient, prepared, |mail| {
                 &mail.message_id != started
-                    && mail.purpose != crate::hosted::agent_tree_protocol::MessagePurpose::Result
+                    && mail.purpose != crate::orchestration::protocol::MessagePurpose::Result
             });
         }
         for mail in tree.pending_result_mail(recipient) {
@@ -709,7 +709,7 @@ pub(crate) async fn project_running_children(
                 .values()
                 .filter(|node| {
                     node.parent_agent_id.is_some()
-                        && node.status == crate::hosted::agent_tree_protocol::NodeStatus::Running
+                        && node.status == crate::orchestration::protocol::NodeStatus::Running
                 })
                 .filter_map(|node| Some((node.agent_id.clone(), node.session_locator.clone()?)))
                 .collect::<Vec<_>>()

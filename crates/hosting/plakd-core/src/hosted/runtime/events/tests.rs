@@ -378,8 +378,8 @@ fn completed_adopt_event(operation: uuid::Uuid) -> AgentEvent {
 
 #[tokio::test]
 async fn conflict_notices_use_operation_ids_with_reused_absent_and_empty_display_ids() {
-    use crate::hosted::agent_tree_protocol::{AdoptCandidateRequest, TopologyErrorCode};
     use crate::hosted::occupancy_vcs::{AdoptFailure, ConflictPath};
+    use crate::orchestration::protocol::{AdoptCandidateRequest, TopologyErrorCode};
     let dir = tempfile::tempdir().unwrap();
     let roots = crate::hosted::agent::ProductStateRoots::with_doubles(
         dir.path().to_owned(),

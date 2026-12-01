@@ -23,7 +23,7 @@ fn refuse_past_children_mark(
         return Ok(());
     }
     Err(crate::hosted::agent_tree::TopologyError::new(
-        crate::hosted::agent_tree_protocol::TopologyErrorCode::StorageLow,
+        crate::orchestration::protocol::TopologyErrorCode::StorageLow,
         format!(
             "spawning is unavailable: {}; finish this work without new agents and tell the operator the session store needs reclaiming; do not delete files or retry",
             fill.children_refusal()
@@ -39,7 +39,7 @@ impl ProductChildSessionBinder {
     pub(in crate::hosted::agent) fn admit_spawn(
         &self,
         caller_id: &str,
-        request: &crate::hosted::agent_tree_protocol::SpawnAgentRequest,
+        request: &crate::orchestration::protocol::SpawnAgentRequest,
     ) -> Result<(), crate::hosted::agent_tree::TopologyError> {
         if let crate::hosted::session_store::StorageAdmission::Refused(_) = self
             .parent
@@ -48,7 +48,7 @@ impl ProductChildSessionBinder {
             .storage_admission()
         {
             return Err(crate::hosted::agent_tree::TopologyError::new(
-                crate::hosted::agent_tree_protocol::TopologyErrorCode::StorageLow,
+                crate::orchestration::protocol::TopologyErrorCode::StorageLow,
                 "spawning is unavailable: the operator's storage is below the admission floor; do not delete files or retry",
             ));
         }
@@ -65,7 +65,7 @@ impl ProductChildSessionBinder {
             // Spawn authority is the caller's epoch.
             let Some(binding) = tree.caller_epoch(caller_id)?.binding(&request.template) else {
                 return Err(crate::hosted::agent_tree::TopologyError::new(
-                    crate::hosted::agent_tree_protocol::TopologyErrorCode::TemplateUnknown,
+                    crate::orchestration::protocol::TopologyErrorCode::TemplateUnknown,
                     "template is not in this tree epoch's roster",
                 ));
             };
@@ -80,7 +80,7 @@ impl ProductChildSessionBinder {
                 && crate::hosted::binding::PlatformProvider::for_account(&binding.account).is_none()
             {
                 return Err(crate::hosted::agent_tree::TopologyError::new(
-                    crate::hosted::agent_tree_protocol::TopologyErrorCode::SchemaMismatch,
+                    crate::orchestration::protocol::TopologyErrorCode::SchemaMismatch,
                     "template account is not a supported tree account",
                 ));
             }
@@ -90,7 +90,7 @@ impl ProductChildSessionBinder {
 
     pub(in crate::hosted::agent) fn admit_binding<'a>(
         &'a self,
-        template: &'a crate::hosted::agent_tree_protocol::TemplateName,
+        template: &'a crate::orchestration::protocol::TemplateName,
         binding: &'a crate::hosted::orchestration::RosterBinding,
     ) -> Pin<
         Box<dyn Future<Output = Result<(), crate::hosted::agent_tree::TopologyError>> + Send + 'a>,
@@ -115,7 +115,7 @@ impl ProductChildSessionBinder {
                     }
                 };
                 crate::hosted::agent_tree::TopologyError::new(
-                    crate::hosted::agent_tree_protocol::TopologyErrorCode::ModelNotAdmitted,
+                    crate::orchestration::protocol::TopologyErrorCode::ModelNotAdmitted,
                     format!(
                         "template {template} binds account {}, which {detail}; no agent was spawned; choose another template or restore usable credentials",
                         binding.account
@@ -615,7 +615,7 @@ async fn start_spawned_child(
                     let workspace_path = tree
                         .workspace(&node.workspace_id)
                         .filter(|row| {
-                            row.mode != crate::hosted::agent_tree_protocol::WorkspaceMode::Inherit
+                            row.mode != crate::orchestration::protocol::WorkspaceMode::Inherit
                         })
                         .map(|_| node.path.display().to_string());
                     Some((template, workspace_path))
@@ -1294,7 +1294,7 @@ pub(in crate::hosted::agent) fn child_session_workspace_root(
 pub(crate) fn assignment_start_prompt(
     start_kind: ChildAssignmentStartKind,
     template: &str,
-    tier: crate::hosted::agent_tree_protocol::Tier,
+    tier: crate::orchestration::protocol::Tier,
     description: &str,
     prompt: &str,
     schema: &str,

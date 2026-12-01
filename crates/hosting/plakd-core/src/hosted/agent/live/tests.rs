@@ -109,7 +109,7 @@ async fn restart_control_fixture(below_retention: bool, reclaimed: bool) {
         "owner",
         root.path().to_owned(),
         "selected",
-        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
+        crate::orchestration::protocol::WriterMode::SingleLease,
     )
     .unwrap();
     let runtime = crate::hosted::topology_runtime::insert_root_with(

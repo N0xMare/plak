@@ -37,8 +37,8 @@ use plakous::sessions::{
 use crate::hosted::agent_tree::{
     RecoverAgentOutput, RecoveryNeed, RecoveryResolution, TopologyError,
 };
-use crate::hosted::agent_tree_protocol::{AttemptId, AttemptStatus, NodeStatus, TopologyErrorCode};
 use crate::hosted::topology_runtime::ProductTopologyRuntime;
+use crate::orchestration::protocol::{AttemptId, AttemptStatus, NodeStatus, TopologyErrorCode};
 
 use super::children::{
     CHILD_LEASE_POLL, CHILD_LEASE_WAIT, ChildBoundBind, ChildReopen, ChildReopenError,
@@ -1285,13 +1285,13 @@ impl ProductChildRecoverer {
 pub(crate) fn refuse_operator_child_recover(
     revision: u64,
     expected_revision: u64,
-    state: crate::hosted::agent_tree_protocol::TreeAdmissionState,
+    state: crate::orchestration::protocol::TreeAdmissionState,
     is_root: bool,
     status: NodeStatus,
     attempt_id: Option<&str>,
     expected_attempt_id: &str,
 ) -> Option<&'static str> {
-    use crate::hosted::agent_tree_protocol::TreeAdmissionState;
+    use crate::orchestration::protocol::TreeAdmissionState;
     if revision != expected_revision {
         return Some("stale tree revision");
     }
@@ -1364,7 +1364,7 @@ pub(crate) async fn operator_recover_tool(
     runtime: &Arc<ProductTopologyRuntime>,
     arguments: &serde_json::Value,
 ) -> Result<RecoverAgentOutput, TopologyError> {
-    let request: crate::hosted::agent_tree_protocol::AttemptScopedRequest =
+    let request: crate::orchestration::protocol::AttemptScopedRequest =
         serde_json::from_value(arguments.clone()).map_err(|error| {
             TopologyError::new(TopologyErrorCode::SchemaMismatch, error.to_string())
         })?;
@@ -1507,7 +1507,7 @@ mod operator_recover_tests {
 
     #[test]
     fn operator_recover_refuses_a_stale_revision_a_mismatch_and_a_paused_tree() {
-        use crate::hosted::agent_tree_protocol::{NodeStatus, TreeAdmissionState};
+        use crate::orchestration::protocol::{NodeStatus, TreeAdmissionState};
         let live = TreeAdmissionState::Live;
         let recover = NodeStatus::RecoveryRequired;
         assert_eq!(

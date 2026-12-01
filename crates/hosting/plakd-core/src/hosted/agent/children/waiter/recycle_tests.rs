@@ -51,7 +51,7 @@ pub(super) fn released<T>(driver: &TreeDriver, observed: Result<T, String>) -> R
 fn a_fence_terminal_for_a_different_turn_cannot_complete_the_submission() {
     let waited = "00000000-0000-4000-8000-000000000001".parse().unwrap();
     let terminal = crate::hosted::agent_tree::ChildTerminal {
-        attempt_id: crate::hosted::agent_tree_protocol::AttemptId::new("child", 1),
+        attempt_id: crate::orchestration::protocol::AttemptId::new("child", 1),
         turn_id: "00000000-0000-4000-8000-000000000002".into(),
         committed_at_ms: 1,
         outcome: plakous::sessions::feed::FeedTurnOutcome::RecoveryRequired,

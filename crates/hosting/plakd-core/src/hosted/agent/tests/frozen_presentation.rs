@@ -278,7 +278,7 @@ pub(crate) fn frozen_native_fixture_runtime(
 #[tokio::test]
 async fn frozen_direct_presentations_reopen_roots_and_leaves_without_digest_changes()
 -> Result<(), Box<dyn std::error::Error>> {
-    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, Tier, WriterMode};
+    use crate::orchestration::protocol::{SpawnAgentRequest, Tier, WriterMode};
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(stamped_workspace_policy(
         &std::fs::canonicalize(directory.path())?,

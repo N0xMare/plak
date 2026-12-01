@@ -1214,8 +1214,8 @@ fn coding_selection_rejects_models_without_an_exact_process_presentation_candida
 #[test]
 fn child_frozen_registry_compiles_submit_without_spawn() {
     use crate::hosted::agent_tree::ProductAgentTree;
-    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
     use crate::hosted::topology_extensions::topology_tool_extensions;
+    use crate::orchestration::protocol::{SpawnAgentRequest, WriterMode};
 
     let root = tempfile::tempdir().expect("workspace");
     let mut tree = ProductAgentTree::bootstrap_root_for_test(
@@ -1258,8 +1258,8 @@ fn child_frozen_registry_compiles_submit_without_spawn() {
 #[test]
 fn root_topology_extensions_do_not_enter_code_mode_until_explicitly_compiled() {
     use crate::hosted::agent_tree::ProductAgentTree;
-    use crate::hosted::agent_tree_protocol::WriterMode;
     use crate::hosted::topology_extensions::topology_tool_extensions;
+    use crate::orchestration::protocol::WriterMode;
 
     let root = tempfile::tempdir().expect("workspace");
     let tree = ProductAgentTree::bootstrap_root_for_test(
@@ -1352,8 +1352,8 @@ fn root_topology_extensions_do_not_enter_code_mode_until_explicitly_compiled() {
 #[test]
 fn direct_oauth_projection_exposes_explicit_topology_extensions() {
     use crate::hosted::agent_tree::ProductAgentTree;
-    use crate::hosted::agent_tree_protocol::WriterMode;
     use crate::hosted::topology_extensions::topology_tool_extensions;
+    use crate::orchestration::protocol::WriterMode;
 
     let root = tempfile::tempdir().expect("workspace");
     let tree = ProductAgentTree::bootstrap_root_for_test(
@@ -1446,8 +1446,8 @@ fn direct_oauth_projection_exposes_explicit_topology_extensions() {
 #[test]
 fn child_direct_oauth_projection_omits_spawn() {
     use crate::hosted::agent_tree::ProductAgentTree;
-    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
     use crate::hosted::topology_extensions::topology_tool_extensions;
+    use crate::orchestration::protocol::{SpawnAgentRequest, WriterMode};
 
     let root = tempfile::tempdir().expect("workspace");
     let mut tree = ProductAgentTree::bootstrap_root_for_test(
@@ -1653,8 +1653,8 @@ fn standard_claude_model(
 async fn fenced_direct_child_session_admits_its_projection_at_construction()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::hosted::agent_tree::ProductAgentTree;
-    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, Tier, WriterMode};
     use crate::hosted::topology_extensions::topology_tool_extensions;
+    use crate::orchestration::protocol::{SpawnAgentRequest, Tier, WriterMode};
 
     let (_workspace_dir, workspace_root, _) = fixture_workspace();
     let workspace = Arc::new(
@@ -1866,7 +1866,7 @@ async fn fenced_direct_child_session_admits_its_projection_at_construction()
 /// distinct so an `execute` session does not look like a `read_only` policy.
 #[test]
 fn child_session_fence_follows_the_tier() {
-    use crate::hosted::agent_tree_protocol::Tier;
+    use crate::orchestration::protocol::Tier;
     assert_eq!(
         occupancy_session_fence(Tier::ReadOnly),
         SessionToolFence::OccupancyReadOnly
@@ -2037,7 +2037,7 @@ fn stamp_root_account_accepts_openrouter_literal() {
         "root",
         PathBuf::from("/tmp/openrouter-root"),
         "vendor/model",
-        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
+        crate::orchestration::protocol::WriterMode::SingleLease,
     )
     .expect("bootstrap");
     let root_id = tree.root_agent_id.clone();
@@ -2051,7 +2051,7 @@ fn stamp_root_account_accepts_openrouter_literal() {
 /// name the caller's own account and model.
 #[tokio::test]
 async fn child_processing_tier_is_its_own_cards() {
-    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, Tier, WriterMode};
+    use crate::orchestration::protocol::{SpawnAgentRequest, Tier, WriterMode};
     let root = tempfile::tempdir().expect("tempdir");
     let tree_id = format!("tier-{}", uuid::Uuid::new_v4().simple());
     let mut tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
@@ -2219,7 +2219,7 @@ fn child_plan_state_authority_is_deterministic_and_bounded() {
     let prompt = assignment_start_prompt(
         ChildAssignmentStartKind::Direct,
         "review",
-        crate::hosted::agent_tree_protocol::Tier::Mutate,
+        crate::orchestration::protocol::Tier::Mutate,
         "",
         "review the diff",
         r#"{"type":"object"}"#,
@@ -2230,7 +2230,7 @@ fn child_plan_state_authority_is_deterministic_and_bounded() {
     let brief = assignment_start_prompt(
         ChildAssignmentStartKind::Direct,
         "review",
-        crate::hosted::agent_tree_protocol::Tier::ReadOnly,
+        crate::orchestration::protocol::Tier::ReadOnly,
         "",
         "review the diff",
         "{}",
@@ -3548,8 +3548,8 @@ fn rate_limits_block_only_when_non_retryable_or_long() {
 #[test]
 fn finalize_of_an_interrupted_turn_seals_nothing() {
     use crate::hosted::agent_tree::ProductAgentTree;
-    use crate::hosted::agent_tree_protocol::{AttemptScopedRequest, AttemptStatus, NodeStatus};
-    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, Tier, WriterMode};
+    use crate::orchestration::protocol::{AttemptScopedRequest, AttemptStatus, NodeStatus};
+    use crate::orchestration::protocol::{SpawnAgentRequest, Tier, WriterMode};
     use std::process::Command;
 
     let repo = tempfile::tempdir().expect("tempdir");
@@ -3639,7 +3639,7 @@ fn missing_child_terminal_authority_is_not_classified_as_joined_cancellation() {
 /// server and must end the attempt instead of leaving it `running`.
 #[test]
 fn a_cancel_on_a_running_node_is_not_read_as_an_interrupt() {
-    use crate::hosted::agent_tree_protocol::NodeStatus;
+    use crate::orchestration::protocol::NodeStatus;
     assert_eq!(
         TurnOutcome::classify(Some(NodeStatus::Running), true),
         TurnOutcome::CancelledOutside
@@ -3747,12 +3747,12 @@ fn a_tool_name_clash_fails_construction_naming_both_providers() {
 #[tokio::test]
 async fn api_child_pin_follows_the_api_table_for_its_node_model() {
     use crate::hosted::agent_tree::ProductAgentTree;
-    use crate::hosted::agent_tree_protocol::{
-        Delegation, MAX_DIRECT_CHILDREN, MAX_TREE_ATTEMPTS, MAX_TREE_DEPTH, MAX_TREE_NODES,
-        SpawnAgentRequest, TemplateName, Tier, WriterMode,
-    };
     use crate::hosted::orchestration::{
         BindHints, EpochBounds, OrchestrationSnapshot, RootBind, RosterBinding, RosterInput,
+    };
+    use crate::orchestration::protocol::{
+        Delegation, MAX_DIRECT_CHILDREN, MAX_TREE_ATTEMPTS, MAX_TREE_DEPTH, MAX_TREE_NODES,
+        SpawnAgentRequest, TemplateName, Tier, WriterMode,
     };
     use plakous_host_protocol::selection::CompositionSelection as CardComposition;
 
@@ -3802,7 +3802,7 @@ async fn api_child_pin_follows_the_api_table_for_its_node_model() {
             max_children: u16::try_from(MAX_DIRECT_CHILDREN).unwrap(),
             max_nodes: u16::try_from(MAX_TREE_NODES).unwrap(),
             max_attempts: u16::try_from(MAX_TREE_ATTEMPTS).unwrap(),
-            max_agents_per_cell: crate::hosted::cell_budget::DEFAULT_MAX_AGENTS_PER_CELL,
+            max_agents_per_cell: crate::orchestration::cell_budget::DEFAULT_MAX_AGENTS_PER_CELL,
         },
         require_review_evidence: false,
         transient_resumes: 1,
@@ -3868,10 +3868,10 @@ async fn api_child_pin_follows_the_api_table_for_its_node_model() {
 #[tokio::test]
 async fn a_child_binds_its_own_frozen_card_tools() {
     use crate::hosted::agent_tree::ProductAgentTree;
-    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, TemplateName, Tier, WriterMode};
     use crate::hosted::orchestration::{
         BindHints, OrchestrationSnapshot, RosterBinding, RosterInput,
     };
+    use crate::orchestration::protocol::{SpawnAgentRequest, TemplateName, Tier, WriterMode};
 
     let workspace = tempfile::tempdir().expect("workspace");
     let mut input = RosterInput::unpinned("gpt-5.6-sol");
@@ -4018,9 +4018,9 @@ fn session_surfaces_rename_nothing_under_any_runtime() {
 #[test]
 fn grok_hub_surface_presents_the_tree_await_under_grok_names_once() {
     use crate::hosted::agent_tree::ProductAgentTree;
-    use crate::hosted::agent_tree_protocol::WriterMode;
     use crate::hosted::agent_tree_tools::TopologyVocabulary;
     use crate::hosted::topology_extensions::topology_tool_extensions_in;
+    use crate::orchestration::protocol::WriterMode;
 
     let root = tempfile::tempdir().expect("workspace");
     let tree = ProductAgentTree::bootstrap_root_for_test(
@@ -4092,9 +4092,9 @@ fn grok_hub_surface_presents_the_tree_await_under_grok_names_once() {
 #[test]
 fn grok_hub_claimed_process_tools_state_the_bound_job_lifetime() {
     use crate::hosted::agent_tree::ProductAgentTree;
-    use crate::hosted::agent_tree_protocol::WriterMode;
     use crate::hosted::agent_tree_tools::TopologyVocabulary;
     use crate::hosted::topology_extensions::topology_tool_extensions_in;
+    use crate::orchestration::protocol::WriterMode;
 
     let root = tempfile::tempdir().expect("workspace");
     let tree = ProductAgentTree::bootstrap_root_for_test(
@@ -4162,9 +4162,9 @@ fn grok_hub_claimed_process_tools_state_the_bound_job_lifetime() {
 #[test]
 fn xai_api_hub_surface_presents_task_tools_for_direct_and_js_ptc() {
     use crate::hosted::agent_tree::ProductAgentTree;
-    use crate::hosted::agent_tree_protocol::WriterMode;
     use crate::hosted::binding::PlatformProvider;
     use crate::hosted::topology_extensions::topology_tool_extensions_in;
+    use crate::orchestration::protocol::WriterMode;
 
     let presentation = crate::hosted::coding_routes::platform_route_presentation(
         PlatformProvider::Xai,
@@ -4367,7 +4367,7 @@ fn standard_model(
 async fn supergrok_hub_creates_and_reopens_on_every_fence() -> Result<(), Box<dyn std::error::Error>>
 {
     use crate::hosted::agent_tree::ProductAgentTree;
-    use crate::hosted::agent_tree_protocol::WriterMode;
+    use crate::orchestration::protocol::WriterMode;
 
     let mut failures = Vec::new();
     for model_name in ["grok-4.5", "grok-4.6"] {
@@ -4728,7 +4728,7 @@ fn child_spawn_parent_inputs_are_profile_independent_apart_from_composition() {
 /// runs another composition on a successor epoch that pins another one.
 #[tokio::test]
 async fn a_childs_spawn_composition_survives_its_parents_switch() {
-    use crate::hosted::agent_tree_protocol::TemplateName;
+    use crate::orchestration::protocol::TemplateName;
     use plakous_host_protocol::selection::CompositionSelection as Frozen;
     let review = TemplateName::parse("review").unwrap();
     let tree_id = crate::hosted::topology_runtime::test_support::unique_tree_id();
@@ -4739,7 +4739,7 @@ async fn a_childs_spawn_composition_survives_its_parents_switch() {
         "owner",
         root.path().to_path_buf(),
         "selected-tuple",
-        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
+        crate::orchestration::protocol::WriterMode::SingleLease,
     )
     .unwrap();
     let mut genesis = tree.current_epoch().clone();
@@ -4751,7 +4751,7 @@ async fn a_childs_spawn_composition_survives_its_parents_switch() {
     let crate::hosted::agent_tree::SpawnAdmission::Reserved(mut reservation, None) = tree
         .spawn_reserve(
             "root",
-            &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+            &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
             None,
             &Ok(std::collections::BTreeSet::new()),
         )
@@ -4789,7 +4789,7 @@ async fn a_childs_spawn_composition_survives_its_parents_switch() {
 /// `orchestrate` are gone from the current epoch, the frozen tool tables and
 /// the transient-resume bound differ. Returns the child's id.
 async fn hub_tree_with_a_child_on_an_older_epoch(tree_id: &str, root: &Path) -> String {
-    use crate::hosted::agent_tree_protocol::TemplateName;
+    use crate::orchestration::protocol::TemplateName;
     let name = |raw: &str| TemplateName::parse(raw).unwrap();
     let mut tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
         tree_id,
@@ -4797,7 +4797,7 @@ async fn hub_tree_with_a_child_on_an_older_epoch(tree_id: &str, root: &Path) -> 
         "owner",
         root.to_path_buf(),
         "selected-tuple",
-        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
+        crate::orchestration::protocol::WriterMode::SingleLease,
     )
     .unwrap();
     let mut genesis = tree.current_epoch().clone();
@@ -4817,7 +4817,7 @@ async fn hub_tree_with_a_child_on_an_older_epoch(tree_id: &str, root: &Path) -> 
     let child = tree
         .spawn_agent(
             "root",
-            &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_orchestrate(),
+            &crate::orchestration::protocol::SpawnAgentRequest::test_orchestrate(),
             None,
         )
         .unwrap()
@@ -4852,7 +4852,7 @@ async fn a_child_on_an_older_epoch_binds_from_its_own_epoch() {
     let binder = ProductChildSessionBinder {
         parent: SpawnParent::Api(parent),
     };
-    let review = crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review();
+    let review = crate::orchestration::protocol::SpawnAgentRequest::test_review();
     let admitted = binder.admit_spawn(&child, &review);
     let refused_for_root = binder.admit_spawn("root", &review);
 
@@ -4868,7 +4868,7 @@ async fn a_child_on_an_older_epoch_binds_from_its_own_epoch() {
     admitted.unwrap();
     assert_eq!(
         refused_for_root.unwrap_err().code,
-        crate::hosted::agent_tree_protocol::TopologyErrorCode::TemplateUnknown
+        crate::orchestration::protocol::TopologyErrorCode::TemplateUnknown
     );
     assert_eq!(
         selection.unwrap().tool_sections,

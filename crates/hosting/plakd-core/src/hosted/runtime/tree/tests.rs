@@ -107,11 +107,11 @@ async fn navigator_retirement_failures_reach_the_transcript_once_from_the_owner(
 #[tokio::test]
 async fn a_child_finished_before_the_first_observation_keeps_its_notices_once() {
     use crate::hosted::agent_tree::{FakeVcs, ProductAgentTree};
-    use crate::hosted::agent_tree_protocol::{
+    use crate::hosted::session_store::SessionRecordStore;
+    use crate::orchestration::protocol::{
         AdoptCandidateRequest, SpawnAgentRequest, SpawnWorkspace, SubmitResultRequest, Tier,
         WriterMode,
     };
-    use crate::hosted::session_store::SessionRecordStore;
     let root = tempfile::tempdir().unwrap();
     let paths = MemoryRows::new();
     let mut session = SessionRecord::new(root.path().to_path_buf());
@@ -297,10 +297,10 @@ fn a_pending_named_notice_in_an_unsaved_session_is_not_published_twice() {
 
 #[tokio::test]
 async fn a_question_before_the_first_tree_observation_is_announced_once() {
-    use crate::hosted::agent_tree_protocol::{
+    use crate::hosted::session_store::SessionRecordStore;
+    use crate::orchestration::protocol::{
         MessagePurpose, SendAgentMessageRequest, SpawnAgentRequest, WriterMode,
     };
-    use crate::hosted::session_store::SessionRecordStore;
     let root = tempfile::tempdir().unwrap();
     let paths = MemoryRows::new();
     let mut session = SessionRecord::new(root.path().to_owned());
@@ -378,11 +378,11 @@ async fn a_question_before_the_first_tree_observation_is_announced_once() {
 #[tokio::test]
 async fn adoption_notices_use_merge_operations_not_reused_or_absent_call_ids() {
     use crate::hosted::agent_tree::{FakeVcs, ProductAgentTree};
-    use crate::hosted::agent_tree_protocol::{
+    use crate::hosted::session_store::SessionRecordStore;
+    use crate::orchestration::protocol::{
         AdoptCandidateRequest, SpawnAgentRequest, SpawnWorkspace, SubmitResultRequest, Tier,
         WriterMode,
     };
-    use crate::hosted::session_store::SessionRecordStore;
     let root = tempfile::tempdir().unwrap();
     let paths = MemoryRows::new();
     let mut session = SessionRecord::new(root.path().to_owned());
@@ -524,8 +524,8 @@ fn closing_an_agent_without_a_hub_retires_its_cached_notice_scope() {
 
 #[tokio::test]
 async fn reverting_announces_one_adoption_and_one_existing_tree_notice() {
-    use crate::hosted::agent_tree_protocol::AdoptCandidateRequest;
     use crate::hosted::session_store::SessionRecordStore;
+    use crate::orchestration::protocol::AdoptCandidateRequest;
     let root = tempfile::tempdir().unwrap();
     let rows = MemoryRows::new();
     let mut session = SessionRecord::new(root.path().to_owned());
@@ -689,7 +689,7 @@ fn tool_line_parent_call_id_projects_event_caller_lineage() {
 #[tokio::test]
 async fn tree_snapshot_pushes_on_any_node_revision_and_drops_non_advancing() {
     use crate::hosted::agent_tree::ProductAgentTree;
-    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+    use crate::orchestration::protocol::{SpawnAgentRequest, WriterMode};
 
     let root = tempfile::tempdir().unwrap();
     let paths = MemoryRows::new();
@@ -798,12 +798,12 @@ async fn tree_snapshot_pushes_on_any_node_revision_and_drops_non_advancing() {
         let mut tree = runtime.tree_handle_for_test().lock().unwrap();
         tree.send_agent_message(
             &child,
-            &crate::hosted::agent_tree_protocol::SendAgentMessageRequest {
+            &crate::orchestration::protocol::SendAgentMessageRequest {
                 acknowledge_recovery: None,
                 refresh: None,
                 agent_id: "root".into(),
                 message: "which branch?\nmain or a2".into(),
-                purpose: Some(crate::hosted::agent_tree_protocol::MessagePurpose::Question),
+                purpose: Some(crate::orchestration::protocol::MessagePurpose::Question),
                 priority: None,
                 in_reply_to: None,
                 output_schema_json: None,
@@ -849,7 +849,7 @@ async fn tree_snapshot_pushes_on_any_node_revision_and_drops_non_advancing() {
         let mut tree = runtime.tree_handle_for_test().lock().unwrap();
         tree.submit_result(
             &child,
-            &crate::hosted::agent_tree_protocol::SubmitResultRequest {
+            &crate::orchestration::protocol::SubmitResultRequest {
                 turn_token: 1,
                 output_json: r#"{"ok":true}"#.into(),
             },
@@ -948,7 +948,7 @@ async fn the_tree_push_resolves_its_tree_id_once_per_bound_session() {
             "owner",
             root.path().to_path_buf(),
             "selected-tuple",
-            crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
+            crate::orchestration::protocol::WriterMode::SingleLease,
         )
         .unwrap(),
         None,
@@ -985,7 +985,7 @@ async fn the_tree_push_resolves_its_tree_id_once_per_bound_session() {
 #[tokio::test]
 async fn a_childs_abandoned_turn_reaches_the_callers_face_once() {
     use crate::hosted::agent_tree::ProductAgentTree;
-    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+    use crate::orchestration::protocol::{SpawnAgentRequest, WriterMode};
 
     let root = tempfile::tempdir().unwrap();
     let paths = MemoryRows::new();
@@ -1100,7 +1100,7 @@ async fn a_session_switch_re_resolves_the_tree_and_pushes_keep_arriving() {
             "owner",
             root.path().to_path_buf(),
             "selected-tuple",
-            crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
+            crate::orchestration::protocol::WriterMode::SingleLease,
         )
         .unwrap(),
         None,
@@ -1134,12 +1134,12 @@ async fn a_session_switch_re_resolves_the_tree_and_pushes_keep_arriving() {
         "owner",
         root.path().to_path_buf(),
         "selected-tuple",
-        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
+        crate::orchestration::protocol::WriterMode::SingleLease,
     )
     .unwrap();
     tree.spawn_agent(
         "root",
-        &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+        &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
         None,
     )
     .unwrap();

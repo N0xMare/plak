@@ -139,7 +139,7 @@ async fn setup(layout: &Layout, path: &str) -> TestResult {
         config.bind_root_tuple("codex", "offline-loopback-v1", Some("medium"));
         config.max_children = 2;
         config.save(&workspace_paths)?;
-        let mut tree = crate::hosted::topology_runtime::test_support::bootstrap(
+        let mut tree = crate::orchestration::hub::test_support::bootstrap(
             journal.product_session_id(),
             layout.workspace.clone(),
         );

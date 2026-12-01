@@ -4,9 +4,9 @@ use super::{
     CallDetailRequest, CanonicalRead, NOT_IN_CHILD, NOT_IN_SESSION, Target, child_locator, resolve,
 };
 use crate::hosted::agent_tree::ProductAgentTree;
-use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
 use crate::hosted::runtime::test_kit::{MemoryRows, TestExtension};
 use crate::hosted::sessions::{SessionRecord, ToolItem};
+use crate::orchestration::protocol::{SpawnAgentRequest, WriterMode};
 use plakous::sessions::{
     AgentSessions, CompactReason, CompactSessionOutcome, CompactSessionRequest,
     CreateSessionOutcome, CreateSessionRequest, SessionBackend, SessionHistoryPageOutcome,

@@ -552,7 +552,7 @@ impl ProductStateRoots {
         name: &str,
     ) -> Result<String, crate::hosted::agent_tree::TopologyError> {
         use crate::hosted::agent_tree::TopologyError;
-        use crate::hosted::agent_tree_protocol::TopologyErrorCode;
+        use crate::orchestration::protocol::TopologyErrorCode;
 
         let unknown = || {
             TopologyError::new(
@@ -577,7 +577,7 @@ impl ProductStateRoots {
         id: &str,
     ) -> Result<(), crate::hosted::agent_tree::TopologyError> {
         use crate::hosted::agent_tree::TopologyError;
-        use crate::hosted::agent_tree_protocol::TopologyErrorCode;
+        use crate::orchestration::protocol::TopologyErrorCode;
 
         let unready = || {
             TopologyError::new(

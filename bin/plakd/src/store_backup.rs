@@ -726,7 +726,7 @@ mod tests {
         record.bind_plakous_locator(locator).unwrap();
         crate::store::sessions::save_session(&paths, &mut record).unwrap();
         drop(sessions);
-        let mut tree = crate::hosted::topology_runtime::test_support::bootstrap(
+        let mut tree = crate::orchestration::hub::test_support::bootstrap(
             &record.id,
             root.path().to_path_buf(),
         );

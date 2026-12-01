@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[tokio::test]
 async fn housekeeping_applies_the_home_retention_age_to_a_reopened_tree() {
     use crate::hosted::agent_tree::{MemoryTreeStore, ProductAgentTree, TreeStore as _};
-    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+    use crate::orchestration::protocol::{SpawnAgentRequest, WriterMode};
     use plakous::sessions::{CreateSessionOutcome, CreateSessionRequest, SessionOperationId};
     use plakous_offline_crash_harness::{
         BoundaryController, protocol::CrashBoundary, text_runtime_binding,

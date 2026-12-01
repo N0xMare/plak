@@ -303,7 +303,7 @@ pub(in crate::hosted::agent) async fn start_child_turn_as(
 pub(super) async fn record_start_failure(
     runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
     agent_id: &str,
-    expected: Option<&crate::hosted::agent_tree_protocol::AttemptId>,
+    expected: Option<&crate::orchestration::protocol::AttemptId>,
     error: &str,
 ) -> Result<(), String> {
     let (id, expected, error) = (agent_id.to_owned(), expected.cloned(), error.to_owned());
@@ -806,9 +806,7 @@ pub fn persist_or_fault(
     let Err(error) = driver.for_agent(agent_id).save(tree) else {
         return true;
     };
-    if error.code
-        == crate::hosted::agent_tree_protocol::TopologyErrorCode::RecoveryStorageUnavailable
-    {
+    if error.code == crate::orchestration::protocol::TopologyErrorCode::RecoveryStorageUnavailable {
         return false;
     }
     tracing::error!(
@@ -843,9 +841,7 @@ pub async fn settle_or_fault(
     let Err(error) = driver.for_agent(agent_id).settle(effects).await else {
         return;
     };
-    if error.code
-        == crate::hosted::agent_tree_protocol::TopologyErrorCode::RecoveryStorageUnavailable
-    {
+    if error.code == crate::orchestration::protocol::TopologyErrorCode::RecoveryStorageUnavailable {
         return;
     }
     tracing::error!(
@@ -867,7 +863,7 @@ pub async fn settle_or_fault(
 
 #[derive(Clone)]
 pub(in crate::hosted::agent) struct ChildTurnIdentity {
-    pub(in crate::hosted::agent) attempt: crate::hosted::agent_tree_protocol::AttemptId,
+    pub(in crate::hosted::agent) attempt: crate::orchestration::protocol::AttemptId,
     pub(in crate::hosted::agent) turn: TurnId,
 }
 
@@ -908,10 +904,10 @@ pub(in crate::hosted::agent) async fn end_attempt_work(
                     if !owner.still_owns(tree, agent_id)
                         || tree.node(agent_id).is_ok_and(|node| {
                             matches!(
-                            node.status,
-                            crate::hosted::agent_tree_protocol::NodeStatus::Interrupted
-                                | crate::hosted::agent_tree_protocol::NodeStatus::RecoveryRequired
-                        )
+                                node.status,
+                                crate::orchestration::protocol::NodeStatus::Interrupted
+                                    | crate::orchestration::protocol::NodeStatus::RecoveryRequired
+                            )
                         })
                     {
                         return Ok((Vec::new(), None, false));
@@ -921,7 +917,7 @@ pub(in crate::hosted::agent) async fn end_attempt_work(
                     for child in tree.live_child_ids(agent_id) {
                         match tree.close_agent(
                             agent_id,
-                            &crate::hosted::agent_tree_protocol::AttemptScopedRequest {
+                            &crate::orchestration::protocol::AttemptScopedRequest {
                                 agent_id: child,
                                 expected_attempt_id: None,
                             },

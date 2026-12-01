@@ -127,9 +127,9 @@ fn root_composition_cross_field_rules_apply_on_load_and_save() {
     }
 }
 use crate::home::paths::PlakPaths;
-use crate::hosted::agent_tree_protocol::{Delegation, TemplateName, Tier, WorkingSet, WriterMode};
 use crate::hosted::tool_plan::TemplateToolSelection;
 use plakous::model::ProcessingTierDisposition;
+use plakous_host_protocol::topology::{Delegation, TemplateName, Tier, WorkingSet, WriterMode};
 use proptest::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -1838,7 +1838,7 @@ fn removed_bare_config_set_aliases_name_dotted_keys() {
 /// clipped where the budget is published.
 #[test]
 fn max_agents_per_cell_is_internal_and_still_bounded() {
-    use crate::hosted::cell_budget::DEFAULT_MAX_AGENTS_PER_CELL;
+    use crate::orchestration::cell_budget::DEFAULT_MAX_AGENTS_PER_CELL;
     assert_eq!(
         ProductConfig::default_product().max_agents_per_cell,
         DEFAULT_MAX_AGENTS_PER_CELL
@@ -1848,7 +1848,7 @@ fn max_agents_per_cell_is_internal_and_still_bounded() {
     let snapshot = crate::roster_input::snapshot_from_config(&raised, "codex", "gpt", None);
     assert_eq!(
         usize::from(snapshot.max_agents_per_cell),
-        usize::from(crate::hosted::cell_budget::CEILING_MAX_AGENTS_PER_CELL)
+        usize::from(crate::orchestration::cell_budget::CEILING_MAX_AGENTS_PER_CELL)
     );
 }
 

@@ -909,13 +909,11 @@ impl<P: plakous_host_protocol::ProtocolExtension> EventApplier<'_, P> {
                 if operation.caller_agent_id != tree.root_agent_id
                     || operation.tool_name != "adopt_candidate"
                     || operation.terminal_code
-                        != Some(
-                            crate::hosted::agent_tree_protocol::TopologyErrorCode::MergeConflict,
-                        )
+                        != Some(crate::orchestration::protocol::TopologyErrorCode::MergeConflict)
                 {
                     return None;
                 }
-                let request: crate::hosted::agent_tree_protocol::AdoptCandidateRequest =
+                let request: crate::orchestration::protocol::AdoptCandidateRequest =
                     serde_json::from_str(&operation.canonical_request).ok()?;
                 let candidate = request.candidate_id;
                 let milestone = crate::hosted::runtime::tool_facts::adopt_milestone(

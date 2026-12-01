@@ -36,7 +36,7 @@ fn insert_tree(
         "owner",
         config.cwd.clone(),
         "selected-tuple",
-        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
+        crate::orchestration::protocol::WriterMode::SingleLease,
     )
     .unwrap();
     crate::hosted::topology_runtime::insert_root(id, tree, None)
@@ -62,7 +62,7 @@ fn idle_housekeeping_waits_for_tree_change_or_expiry() {
         .mutate_then_emit_typed(false, |tree| {
             tree.spawn_agent(
                 "root",
-                &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
                 None,
             )
         })

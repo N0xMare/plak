@@ -374,10 +374,10 @@ fn missing_home_stays_missing_and_config_is_the_exact_home_allowlist() -> TestRe
 
 #[test]
 fn definition_tool_menu_uses_the_composition_and_access_fence() -> TestResult {
-    use crate::hosted::agent_tree_protocol::Tier;
     use crate::hosted::binding::CompositionSelection;
     use crate::hosted::tool_plan::TemplateToolSelection;
     use plakd_wire_types::v13::ToolOrigin;
+    use plakous_host_protocol::topology::Tier;
 
     let config = ProductConfig::default_product();
     let mut template = AgentTemplate {

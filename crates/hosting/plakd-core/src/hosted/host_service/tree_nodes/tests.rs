@@ -5,7 +5,7 @@ use super::{Answer, ChildCounts, count_children};
 #[test]
 fn directory_counts_exclude_root_and_separate_parked_held_and_running_children() {
     use crate::hosted::agent_tree::{AgentCommand, AgentCommandKind, ProductAgentTree};
-    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, SubmitResultRequest, WriterMode};
+    use crate::orchestration::protocol::{SpawnAgentRequest, SubmitResultRequest, WriterMode};
     let dir = tempfile::tempdir().unwrap();
     let mut tree = ProductAgentTree::bootstrap_root_for_test(
         "tree",
@@ -76,7 +76,7 @@ fn directory_counts_exclude_root_and_separate_parked_held_and_running_children()
 #[test]
 fn directory_counts_keep_a_seal_live_until_it_settles() {
     use crate::hosted::agent_tree::ProductAgentTree;
-    use crate::hosted::agent_tree_protocol::{NodeStatus, SpawnAgentRequest, Tier, WriterMode};
+    use crate::orchestration::protocol::{NodeStatus, SpawnAgentRequest, Tier, WriterMode};
     use crate::workspace::occupancy_vcs::fake::FakeVcs;
 
     let dir = tempfile::tempdir().unwrap();

@@ -8,7 +8,7 @@
 /// Every topology prompt pin table, in module order.
 #[cfg(test)]
 pub(crate) fn topology_prompt_pins() -> Vec<&'static [plakous::tools::PromptPin]> {
-    vec![crate::hosted::agent_tree::text::TOPOLOGY_PROMPT_PINS]
+    vec![crate::orchestration::tree::text::TOPOLOGY_PROMPT_PINS]
 }
 
 #[cfg(test)]

@@ -505,8 +505,8 @@ fn the_explicit_recover_control_recovers_once_and_then_has_nothing_to_do() {
 
 #[test]
 fn recovered_root_with_late_result_surfaces_attention_until_prompt() {
-    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, SubmitResultRequest, WriterMode};
     use crate::hosted::host_service::{AttachmentCount, HostService, Outbound, wire::Face};
+    use crate::orchestration::protocol::{SpawnAgentRequest, SubmitResultRequest, WriterMode};
     use plakous_host_protocol::views::transcript::TranscriptRow;
 
     let dir = tempfile::tempdir().unwrap();
@@ -649,7 +649,7 @@ fn the_explicit_recover_control_reports_the_child_it_settled() {
     );
     assert_eq!(
         fixture.status(&id),
-        crate::hosted::agent_tree_protocol::NodeStatus::Interrupted
+        crate::orchestration::protocol::NodeStatus::Interrupted
     );
     assert_eq!(fixture.failure_kind(&id), None);
     send_attached_action(&actions, UserAction::Quit);
@@ -783,8 +783,8 @@ fn an_unadmitted_fork_is_withdrawn_at_open_and_the_source_answers() {
 #[test]
 fn a_withdrawn_fork_leaves_no_seeded_tree_or_custody_record() {
     use crate::hosted::agent_tree::{NodeLineId, ProductAgentTree};
-    use crate::hosted::agent_tree_protocol::WriterMode;
     use crate::hosted::runtime::TreeRows as _;
+    use crate::orchestration::protocol::WriterMode;
     let root = tempfile::tempdir().unwrap();
     let answers = || {
         script(&serde_json::json!([
@@ -903,8 +903,8 @@ fn a_withdrawn_fork_leaves_no_seeded_tree_or_custody_record() {
 #[test]
 fn reopening_a_source_after_its_fork_published_keeps_the_forks_tree() {
     use crate::hosted::agent_tree::ProductAgentTree;
-    use crate::hosted::agent_tree_protocol::WriterMode;
     use crate::hosted::runtime::TreeRows as _;
+    use crate::orchestration::protocol::WriterMode;
     let root = tempfile::tempdir().unwrap();
     let answers = || {
         script(&serde_json::json!([

@@ -41,8 +41,8 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
                             .filter(|mail| {
                                 matches!(
                                     mail.purpose,
-                                    crate::hosted::agent_tree_protocol::MessagePurpose::Result
-                                        | crate::hosted::agent_tree_protocol::MessagePurpose::Question
+                                    crate::orchestration::protocol::MessagePurpose::Result
+                                        | crate::orchestration::protocol::MessagePurpose::Question
                                 )
                             })
                             .map(|mail| {
@@ -482,7 +482,7 @@ mod tests {
         let child = tree
             .spawn_agent(
                 "root",
-                &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
                 None,
             )
             .unwrap()
@@ -503,7 +503,7 @@ mod tests {
             "run-wait",
             root.path().to_owned(),
         );
-        let spawn = crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review();
+        let spawn = crate::orchestration::protocol::SpawnAgentRequest::test_review();
         let mut child = || {
             let id = tree.spawn_agent("root", &spawn, None).unwrap().agent_id;
             tree.bind_session_locator(&id, format!("locator-{id}"))

@@ -1,4 +1,4 @@
-use crate::hosted::agent_tree::{ChildArchiveReceipt, TreeStoreError};
+use crate::orchestration::tree::{ChildArchiveReceipt, TreeStoreError};
 
 use super::{
     AgentSessions, CliFailure, CliResult, PlakPaths, SessionLocator, SqliteTreeStore,

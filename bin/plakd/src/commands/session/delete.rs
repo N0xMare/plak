@@ -364,7 +364,7 @@ fn publish_abandoned_children(
     paths: &crate::home::paths::PlakPaths,
     plan: &mut DeletionPlan,
 ) -> CliResult<()> {
-    use crate::hosted::agent_tree::TreeStore as _;
+    use crate::orchestration::tree::TreeStore as _;
     if plan.abandon.is_empty() {
         return Ok(());
     }

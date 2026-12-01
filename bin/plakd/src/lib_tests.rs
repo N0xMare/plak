@@ -1090,18 +1090,18 @@ fn child_wake_config_set_is_immediate_even_with_a_non_quiescent_tree() {
     let home = tempfile::tempdir().unwrap();
     let paths = product_paths::PlakPaths::explicit(home.path().join("product"));
     paths.ensure_layout().unwrap();
-    let mut tree = hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+    let mut tree = orchestration::tree::ProductAgentTree::bootstrap_root_for_test(
         "wake-config-tree",
         "root",
         "owner",
         home.path().to_owned(),
         "selected",
-        hosted::agent_tree_protocol::WriterMode::SingleLease,
+        plakous_host_protocol::topology::WriterMode::SingleLease,
     )
     .unwrap();
     tree.spawn_agent(
         "root",
-        &hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+        &plakous_host_protocol::topology::SpawnAgentRequest::test_review(),
         None,
     )
     .unwrap();

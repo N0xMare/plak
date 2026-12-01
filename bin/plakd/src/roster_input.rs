@@ -13,15 +13,15 @@ use std::sync::Mutex;
 use plakous::model::sha256_hex;
 
 use crate::home::paths::PlakPaths;
-use crate::hosted::agent_tree_protocol::{Delegation, TemplateName};
-use crate::hosted::orchestration::{
+use crate::hosted::{CliFailure, CliResult};
+use crate::orchestration::epoch::{
     BindHints, EpochBounds, OrchestrationSnapshot, RootBind, RosterBinding, RosterInput,
 };
-use crate::hosted::{CliFailure, CliResult};
 use crate::product_config::metadata::{ConfigSources, config_sources};
 use crate::product_config::{
     AgentTemplate, ProductConfig, no_native_protocol_accounts, template_accounts,
 };
+use plakous_host_protocol::topology::{Delegation, TemplateName};
 
 /// Freezes one template file's contents into the epoch's card.
 #[must_use]

@@ -11,10 +11,10 @@ use crate::hosted::agent_tree::{
     AgentCommandKind, CustodyClaim, MemoryTreeStore, PersistedTree, ProductAgentTree, Revision,
     TreeCustody, TreeStore, TreeStoreError,
 };
-use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, SubmitResultRequest, WriterMode};
 use crate::hosted::runtime::test_support::{fresh_injected_attached_host, send_attached_action};
 use crate::hosted::session_store::{MemoryStore, SessionRecordStore as _};
 use crate::hosted::surface_protocol::{HostEvent, UserAction};
+use crate::orchestration::protocol::{SpawnAgentRequest, SubmitResultRequest, WriterMode};
 
 #[derive(Default)]
 struct FullRootBatches {

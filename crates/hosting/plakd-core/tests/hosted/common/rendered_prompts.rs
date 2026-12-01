@@ -32,16 +32,10 @@ pub(crate) mod suite {
         selected_harness_profile,
     };
     use crate::hosted::agent_tree::ProductAgentTree;
-    use crate::hosted::agent_tree_protocol::{
-        Delegation, MAX_DIRECT_CHILDREN, MAX_TREE_ATTEMPTS, MAX_TREE_DEPTH, MAX_TREE_NODES,
-        TemplateName,
-    };
-    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
     use crate::hosted::binding::{
         CompositionSelection as ProductCompositionSelection, PlatformProvider,
         ResolvedProtocol as ProductResolvedProtocol,
     };
-    use crate::hosted::cell_budget::DEFAULT_MAX_AGENTS_PER_CELL;
     use crate::hosted::child_prompts::ChildAssignmentStartKind;
     use crate::hosted::orchestration::{
         BindHints, EpochBounds, OrchestrationSnapshot, RootBind, RosterBinding, RosterInput,
@@ -50,6 +44,12 @@ pub(crate) mod suite {
     use crate::hosted::topology_extensions::{
         topology_tool_extensions, topology_tool_extensions_in,
     };
+    use crate::orchestration::cell_budget::DEFAULT_MAX_AGENTS_PER_CELL;
+    use plakous_host_protocol::topology::{
+        Delegation, MAX_DIRECT_CHILDREN, MAX_TREE_ATTEMPTS, MAX_TREE_DEPTH, MAX_TREE_NODES,
+        TemplateName,
+    };
+    use plakous_host_protocol::topology::{SpawnAgentRequest, WriterMode};
 
     pub(crate) const SYNTHETIC_ROOT: &str = "/work/repo";
     pub(crate) const SYNTHETIC_CWD: &str = "/work/repo/src";
@@ -172,7 +172,7 @@ pub(crate) mod suite {
             )
             .expect("child composition has a result channel"),
             "reviewer",
-            crate::hosted::agent_tree_protocol::Tier::ReadOnly,
+            plakous_host_protocol::topology::Tier::ReadOnly,
             "reviewer",
             CHILD_TASK,
             CHILD_SCHEMA,
@@ -191,7 +191,7 @@ pub(crate) mod suite {
             )
             .expect("child composition has a result channel"),
             "supervisor",
-            crate::hosted::agent_tree_protocol::Tier::ReadOnly,
+            plakous_host_protocol::topology::Tier::ReadOnly,
             "supervisor",
             NESTED_PARENT_TASK,
             CHILD_SCHEMA,
@@ -817,7 +817,7 @@ pub(crate) mod suite {
 
     fn implement_review_cards() -> Vec<RosterBinding> {
         let mut reviewer = golden_card("reviewer", "gpt-5.6-sol", false);
-        reviewer.max_tier = crate::hosted::agent_tree_protocol::Tier::ReadOnly;
+        reviewer.max_tier = plakous_host_protocol::topology::Tier::ReadOnly;
         vec![golden_card("implementer", "gpt-5.6-sol", false), reviewer]
     }
 
@@ -849,7 +849,7 @@ pub(crate) mod suite {
                 "root",
                 &SpawnAgentRequest::test_named(
                     "reviewer",
-                    crate::hosted::agent_tree_protocol::Tier::ReadOnly,
+                    plakous_host_protocol::topology::Tier::ReadOnly,
                     "reviewer",
                     "review the diff",
                 ),
@@ -880,7 +880,7 @@ pub(crate) mod suite {
                 "root",
                 &SpawnAgentRequest::test_named(
                     "supervisor",
-                    crate::hosted::agent_tree_protocol::Tier::ReadOnly,
+                    plakous_host_protocol::topology::Tier::ReadOnly,
                     "supervisor",
                     "Coordinate implementer and reviewer children for src/parser.rs and return a summary.",
                 ),

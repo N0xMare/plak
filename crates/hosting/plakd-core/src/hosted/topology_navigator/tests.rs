@@ -6,7 +6,7 @@ type HostEvent = crate::hosted::surface_protocol::HostEvent<TestExtension>;
 type UserAction = crate::hosted::surface_protocol::UserAction<TestExtension>;
 
 use super::*;
-use crate::hosted::agent_tree_protocol::{
+use crate::orchestration::protocol::{
     AttemptStatus, CandidateId, NodeStatus, SpawnAgentRequest, Tier, WorkspaceMode,
     WorkspaceStatus, WriterMode,
 };
@@ -615,7 +615,7 @@ fn the_canvas_root_bind_follows_the_attached_session() {
             child_retention_days: 7,
             child_retention_count: 128,
             root: crate::hosted::orchestration::RootBind {
-                delegation: crate::hosted::agent_tree_protocol::Delegation::default(),
+                delegation: crate::orchestration::protocol::Delegation::default(),
                 template: None,
                 account: "claude".to_owned(),
                 tuple_id: "claude-opus-5".to_owned(),

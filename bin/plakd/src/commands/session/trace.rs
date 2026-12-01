@@ -1,10 +1,10 @@
 use crate::carry::{TraceHistory, redact_payload};
 use crate::home::paths::PlakPaths;
-use crate::hosted::agent_tree::{
-    AttemptRecord, MailDisposition, MailDurableState, MailRecord, NodeRecord, ProductAgentTree,
-};
 use crate::hosted::error::{CliFailure, CliResult};
 use crate::orchestration::store::{SqliteTreeStore, TreeInspection};
+use crate::orchestration::tree::{
+    AttemptRecord, MailDisposition, MailDurableState, MailRecord, NodeRecord, ProductAgentTree,
+};
 use crate::store::ProductStore;
 use crate::store::directory::TraceRoot;
 use crate::store::sessions::SessionRecord;

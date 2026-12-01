@@ -1741,15 +1741,13 @@ fn prunable_missing_worktrees_release_registration_and_branch() {
 
 #[test]
 fn changed_tree_inventory_can_retry_a_partial_delete() {
-    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, Tier};
+    use plakous_host_protocol::topology::{SpawnAgentRequest, Tier};
     let (_home, paths) = PlakPaths::isolated_test_home();
     let repo = git_repo();
     paths.ensure_layout().unwrap();
     let record = crate::store::sessions::SessionRecord::new(repo.path().to_path_buf());
-    let mut tree = crate::hosted::topology_runtime::test_support::bootstrap(
-        &record.id,
-        repo.path().to_path_buf(),
-    );
+    let mut tree =
+        crate::orchestration::hub::test_support::bootstrap(&record.id, repo.path().to_path_buf());
     let request =
         SpawnAgentRequest::test_named("implement", Tier::Mutate, "editor", "edit").with_fork();
     tree.spawn_agent("root", &request, None).unwrap();
@@ -1791,15 +1789,13 @@ fn changed_tree_inventory_can_retry_a_partial_delete() {
 
 #[test]
 fn deleted_tree_has_no_live_resolver_input_protection() {
-    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, Tier};
+    use plakous_host_protocol::topology::{SpawnAgentRequest, Tier};
     let (_home, paths) = PlakPaths::isolated_test_home();
     let repo = git_repo();
     paths.ensure_layout().unwrap();
     let record = crate::store::sessions::SessionRecord::new(repo.path().to_path_buf());
-    let mut tree = crate::hosted::topology_runtime::test_support::bootstrap(
-        &record.id,
-        repo.path().to_path_buf(),
-    );
+    let mut tree =
+        crate::orchestration::hub::test_support::bootstrap(&record.id, repo.path().to_path_buf());
     let request =
         SpawnAgentRequest::test_named("implement", Tier::Mutate, "editor", "edit").with_fork();
     let child = tree.spawn_agent("root", &request, None).unwrap();

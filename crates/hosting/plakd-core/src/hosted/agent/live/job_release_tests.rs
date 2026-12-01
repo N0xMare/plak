@@ -30,7 +30,7 @@ async fn slow_follow_up_allows_list_steer_and_close_without_losing_or_duplicatin
             "owner",
             root.path().to_owned(),
             "selected",
-            crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
+            crate::orchestration::protocol::WriterMode::SingleLease,
         )
         .unwrap();
         let runtime = crate::hosted::topology_runtime::insert_root_with(
@@ -167,7 +167,7 @@ async fn terminal_release_fixture(child: bool) {
         "owner",
         root.path().to_owned(),
         "selected",
-        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
+        crate::orchestration::protocol::WriterMode::SingleLease,
     )
     .unwrap();
     let runtime = crate::hosted::topology_runtime::insert_root_with(

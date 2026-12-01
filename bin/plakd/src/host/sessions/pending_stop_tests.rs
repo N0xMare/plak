@@ -6,7 +6,7 @@ mod scan_timing;
 
 #[test]
 fn child_handoff_selects_only_the_current_unarchived_head_without_root_intents() {
-    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+    use plakous_host_protocol::topology::{SpawnAgentRequest, WriterMode};
     let (temporary, paths) = crate::home::paths::PlakPaths::isolated_test_home();
     let services = Services::for_home(paths.clone());
     let mut product = ProductStore::open(&paths).unwrap();
@@ -23,8 +23,8 @@ fn child_handoff_selects_only_the_current_unarchived_head_without_root_intents()
     )
     .unwrap();
     tree.pin_bind_hints_for_test(crate::roster_input::product_bind_hints());
-    let mut binding = crate::hosted::orchestration::RosterBinding::leaf("codex", "selected-tuple");
-    binding.max_tier = crate::hosted::agent_tree_protocol::Tier::ReadOnly;
+    let mut binding = crate::orchestration::epoch::RosterBinding::leaf("codex", "selected-tuple");
+    binding.max_tier = plakous_host_protocol::topology::Tier::ReadOnly;
     tree.pin_template("review", binding);
     let child = tree
         .spawn_agent("root", &SpawnAgentRequest::test_review(), None)

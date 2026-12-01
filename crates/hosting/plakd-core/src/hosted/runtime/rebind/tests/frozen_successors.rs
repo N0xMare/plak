@@ -13,7 +13,7 @@ fn production_successor_factory_preserves_skills_and_pending_epoch_for_native_an
         roster.root.effort = Some("low".into());
         roster.transient_resumes = 2;
         roster.bounds.max_children = 1;
-        let review = crate::hosted::agent_tree_protocol::TemplateName::parse("review").unwrap();
+        let review = crate::orchestration::protocol::TemplateName::parse("review").unwrap();
         roster.working_set.insert(review.clone());
         roster.templates.insert(
             review,

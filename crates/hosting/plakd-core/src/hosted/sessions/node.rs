@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::hosted::agent_tree_protocol::TemplateName;
+use crate::orchestration::protocol::TemplateName;
 
 /// The agent node a session is: its tree and its agent in that tree. Written
 /// once, when the record is created, and never rewritten.

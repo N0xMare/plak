@@ -89,12 +89,5 @@ pub use task_set::TaskSet;
 pub mod tools;
 pub mod tree;
 
-/// The wire vocabulary the tree speaks: request shapes, node and attempt
-/// statuses, tiers, workspace modes, the caps, and every topology error code.
-///
-/// Re-exported rather than re-declared so an external `plak agent` client can
-/// depend on `plakous-host-protocol` alone and still name everything a tool
-/// call carries.
-pub mod protocol {
-    pub use plakous_host_protocol::topology::*;
-}
+// The tree implements the canonical host-protocol vocabulary.
+pub(crate) use plakous_host_protocol::topology as protocol;

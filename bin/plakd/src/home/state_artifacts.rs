@@ -6,7 +6,7 @@ use std::io::Write as _;
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 
-use crate::hosted::workspace_maintenance as maintenance;
+use plakd_core::workspace::occupancy_vcs::maintenance;
 use serde::{Deserialize, Serialize};
 
 use super::paths::PlakPaths;

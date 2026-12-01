@@ -1,15 +1,15 @@
 use super::super::RootActor;
 use super::{AUTO_CONTINUE_PAUSE_TEXT, PendingContinuation};
 use crate::hosted::agent_tree::ProductAgentTree;
-use crate::hosted::agent_tree_protocol::{
-    MessagePurpose, SendAgentMessageRequest, SpawnAgentRequest, SubmitResultRequest, WriterMode,
-};
 use crate::hosted::runtime::test_kit::BlockOn as _;
 use crate::hosted::runtime::test_kit::TestExtension;
 use crate::hosted::runtime::test_support::fresh_injected_attached_host;
 use crate::hosted::sessions::{NoticeScope, NoticeTone, TranscriptRow};
 use crate::hosted::surface_protocol::ContentEvent;
 use crate::hosted::surface_protocol::{HostEventReceiver, UserAction, UserActionSender};
+use crate::orchestration::protocol::{
+    MessagePurpose, SendAgentMessageRequest, SpawnAgentRequest, SubmitResultRequest, WriterMode,
+};
 type HostEvent = crate::hosted::surface_protocol::HostEvent<TestExtension>;
 use std::sync::Arc;
 use std::time::{Duration, Instant};

@@ -43,7 +43,6 @@ use plakous::model::SessionId;
 use plakous::sessions::AgentSessions;
 
 use crate::hosted::agent_tree::{ProductAgentTree, TopologyError};
-use crate::hosted::agent_tree_protocol::TopologyErrorCode;
 use crate::hosted::driver::ledger::{
     BatchRule, CommandIntent, CommandKind, CommandLedger, LedgerError, LedgerFuture, LedgerStep,
     Prepared, Settlement,
@@ -52,6 +51,7 @@ use crate::hosted::runtime::{TopologyRows, TreeWriteError};
 use crate::hosted::session_store::SessionRecordStore;
 use crate::hosted::sessions::projector::{Submission, SubmissionKind};
 use crate::hosted::sessions::{QueueItem, ResultMailBatch, SessionRecord};
+use crate::orchestration::protocol::TopologyErrorCode;
 
 /// Records the exact batch a root command carries as a tree intent keyed by
 /// its command id, before the product writes the submission (spec 03

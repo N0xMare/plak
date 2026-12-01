@@ -777,13 +777,13 @@ fn busy_send_now_recovers_after_ack_projection_debt_without_waiting_for_idle() {
         "owner",
         config.cwd.clone(),
         "selected-tuple",
-        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
+        crate::orchestration::protocol::WriterMode::SingleLease,
     )
     .unwrap();
     let child = tree
         .spawn_agent(
             "root",
-            &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+            &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
             None,
         )
         .unwrap();

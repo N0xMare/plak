@@ -1,6 +1,6 @@
 //! Plan and gate a new continuation turn, never replay a failed request.
 
-use crate::hosted::agent_tree_protocol::AttemptId;
+use crate::orchestration::protocol::AttemptId;
 use plakous::agent::{CommandId, TurnResult, TurnResultOutcome};
 use plakous::model::{
     CancellationToken, ModelErrorKind, ModelErrorPhase, ModelRetryability, ReachabilityProbe,

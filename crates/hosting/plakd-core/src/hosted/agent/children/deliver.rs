@@ -98,20 +98,17 @@ impl ProductMailDeliverer {
         driver: TreeDriver,
         agent_id: String,
         message_id: String,
-        receipt: Option<(
-            String,
-            crate::hosted::agent_tree_protocol::TopologyErrorCode,
-        )>,
+        receipt: Option<(String, crate::orchestration::protocol::TopologyErrorCode)>,
     ) -> Pin<
         Box<
-            dyn Future<Output = Result<(), crate::hosted::agent_tree_protocol::TopologyError>>
+            dyn Future<Output = Result<(), crate::orchestration::protocol::TopologyError>>
                 + Send
                 + '_,
         >,
     > {
         Box::pin(async move {
-            use crate::hosted::agent_tree_protocol::{TopologyError, TopologyErrorCode};
             use crate::hosted::topology_runtime::LiveChildHandle as _;
+            use crate::orchestration::protocol::{TopologyError, TopologyErrorCode};
             let refused =
                 |message| TopologyError::new(TopologyErrorCode::OperationRecoveryRequired, message);
             let (path, locator) = driver.read(|tree| {
@@ -306,7 +303,7 @@ impl ProductMailDeliverer {
                 let workspace_path = tree
                     .workspace(&node.workspace_id)
                     .filter(|row| {
-                        row.mode != crate::hosted::agent_tree_protocol::WorkspaceMode::Inherit
+                        row.mode != crate::orchestration::protocol::WorkspaceMode::Inherit
                     })
                     .map(|_| node.path.display().to_string());
                 Ok::<_, String>((
@@ -570,7 +567,7 @@ impl ProductMailDeliverer {
             .runtime
             .read(|tree| {
                 let interrupted = tree.node(&request.agent_id).is_ok_and(|node| {
-                    node.status == crate::hosted::agent_tree_protocol::NodeStatus::Interrupted
+                    node.status == crate::orchestration::protocol::NodeStatus::Interrupted
                 });
                 let still_bound = tree
                     .attempt(&request.agent_id)
@@ -595,7 +592,7 @@ impl ProductMailDeliverer {
                 tree.node(agent_id)
                     .ok()
                     .filter(|node| {
-                        node.status == crate::hosted::agent_tree_protocol::NodeStatus::Interrupted
+                        node.status == crate::orchestration::protocol::NodeStatus::Interrupted
                     })
                     .and_then(|node| node.attempt_id.clone())
             })

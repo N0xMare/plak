@@ -8,13 +8,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::super::{HostStep, RootActor, RootLoop, RootPrompt, RootRecovery, RootRole, Sender};
-use crate::hosted::agent_tree_protocol::SpawnAgentRequest;
 use crate::hosted::host_service::AttachmentCount;
 use crate::hosted::node::{Next, Role as _};
 use crate::hosted::runtime::recover_tests::{script, scripted_host_with};
 use crate::hosted::runtime::test_kit::{BlockOn as _, TestExtension, install_idle_topology_hub};
 use crate::hosted::runtime::{HostConfig, IdleRelease};
 use crate::hosted::session_store::{MemoryStore, SessionRecordStore as _};
+use crate::orchestration::protocol::SpawnAgentRequest;
 
 /// Opens a scripted session whose host releases it the moment nothing
 /// keeps it resident, after `prepare`, and hands its actor to `check`.
@@ -658,7 +658,7 @@ fn a_stop_interrupts_a_running_child_and_a_held_child() {
     use crate::hosted::agent_tree::{
         AgentCommand, AgentCommandKind, InterruptCause, interrupt_cause,
     };
-    use crate::hosted::agent_tree_protocol::{NodeStatus, SpawnAgentRequest};
+    use crate::orchestration::protocol::{NodeStatus, SpawnAgentRequest};
     with_actor(
         |_| {},
         |host, _| {

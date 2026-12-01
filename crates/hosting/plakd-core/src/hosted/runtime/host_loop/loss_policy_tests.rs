@@ -99,13 +99,13 @@ pub(in crate::hosted::runtime) fn held_child_tree(
         "owner",
         cwd,
         "selected-tuple",
-        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
+        crate::orchestration::protocol::WriterMode::SingleLease,
     )
     .unwrap();
     let child = tree
         .spawn_agent(
             "root",
-            &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+            &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
             None,
         )
         .unwrap()
@@ -138,13 +138,13 @@ fn handed_off_child_tree(
         "owner",
         cwd,
         "selected-tuple",
-        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
+        crate::orchestration::protocol::WriterMode::SingleLease,
     )
     .unwrap();
     let child = tree
         .spawn_agent(
             "root",
-            &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+            &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
             None,
         )
         .unwrap()

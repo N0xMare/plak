@@ -6,11 +6,11 @@ use crate::hosted::agent::children::{
     ProductChildController, ProductChildSessionBinder, ProductLiveCanceller, ProductMailDeliverer,
 };
 use crate::hosted::agent_tree::TopologyError;
-use crate::hosted::agent_tree_protocol::TemplateName;
 use crate::hosted::agent_tree_tools::{
     ChildController, ChildServices, SpawnBindError, SpawnBound, SpawnStart,
 };
 use crate::hosted::orchestration::RosterBinding;
+use crate::orchestration::protocol::TemplateName;
 use crate::orchestration::store::SqliteTreeStore;
 use plakous::gateway::custody::{
     AccountFacts, CredentialCustodian, CredentialFields, CustodyError, CustodyFuture, CustodySlot,

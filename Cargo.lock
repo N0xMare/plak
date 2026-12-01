@@ -2879,7 +2879,6 @@ dependencies = [
  "time",
  "tokio",
  "tokio-tungstenite",
- "tokio-util",
  "toml",
  "toml_edit",
  "tracing",

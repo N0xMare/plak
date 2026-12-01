@@ -965,7 +965,7 @@ async fn pre_w3_b_grok_session_reopen_fails_closed() {
         "owner",
         directory.path().to_path_buf(),
         "selected-tuple",
-        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
+        crate::orchestration::protocol::WriterMode::SingleLease,
     )
     .unwrap();
     let extensions = crate::hosted::topology_extensions::topology_tool_extensions_in(
@@ -1247,7 +1247,7 @@ async fn pre_w3_b_grok_session_reopen_fails_closed() {
         "owner",
         directory.path().to_path_buf(),
         "selected-tuple",
-        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
+        crate::orchestration::protocol::WriterMode::SingleLease,
     )
     .unwrap();
     let live_extensions = crate::hosted::topology_extensions::topology_tool_extensions_in(
@@ -1308,7 +1308,7 @@ async fn grok_api_hub_creates_and_reopens(
         "owner",
         directory.path().to_path_buf(),
         "selected-tuple",
-        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
+        crate::orchestration::protocol::WriterMode::SingleLease,
     )
     .unwrap();
     let current_extensions = crate::hosted::topology_extensions::topology_tool_extensions_in(
@@ -1417,7 +1417,7 @@ async fn grok_api_hub_with_claimed_slots_creates_and_reopens_on_every_compositio
         "owner",
         directory.path().to_path_buf(),
         "selected-tuple",
-        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
+        crate::orchestration::protocol::WriterMode::SingleLease,
     )
     .unwrap();
     let extensions = crate::hosted::topology_extensions::topology_tool_extensions_in(
@@ -1511,7 +1511,7 @@ async fn pre_w3_b_grok_ptc_session_reopen_fails_closed() {
                 "owner",
                 directory.path().to_path_buf(),
                 "selected-tuple",
-                crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
+                crate::orchestration::protocol::WriterMode::SingleLease,
             )
             .unwrap();
             crate::hosted::topology_extensions::topology_tool_extensions_in(

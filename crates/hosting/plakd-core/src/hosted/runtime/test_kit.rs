@@ -405,7 +405,7 @@ pub fn seed_reopened_tree_with_live_descendant(
     workspace: &std::path::Path,
 ) -> Result<(), String> {
     use crate::hosted::agent_tree::ProductAgentTree;
-    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+    use crate::orchestration::protocol::{SpawnAgentRequest, WriterMode};
 
     let mut tree = ProductAgentTree::bootstrap_root_for_test(
         tree_id,
@@ -582,7 +582,7 @@ pub async fn install_failing_child_shutdown(
             Ok(tree
                 .spawn_agent(
                     "root",
-                    &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                    &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
                     None,
                 )
                 .unwrap()
@@ -682,7 +682,7 @@ pub async fn install_hanging_child_shutdown(
             Ok(tree
                 .spawn_agent(
                     "root",
-                    &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                    &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
                     None,
                 )
                 .unwrap()

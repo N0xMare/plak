@@ -76,7 +76,7 @@ impl crate::hosted::agent_tree_tools::ChildController for ProductChildController
     fn admit_spawn(
         &self,
         caller_id: &str,
-        request: &crate::hosted::agent_tree_protocol::SpawnAgentRequest,
+        request: &crate::orchestration::protocol::SpawnAgentRequest,
     ) -> Result<(), crate::hosted::agent_tree::TopologyError> {
         self.binder.admit_spawn(caller_id, request)
     }
@@ -92,7 +92,7 @@ impl crate::hosted::agent_tree_tools::ChildController for ProductChildController
 
     fn admit_binding<'a>(
         &'a self,
-        template: &'a crate::hosted::agent_tree_protocol::TemplateName,
+        template: &'a crate::orchestration::protocol::TemplateName,
         binding: &'a crate::hosted::orchestration::RosterBinding,
     ) -> Boxed<'a, Result<(), crate::hosted::agent_tree::TopologyError>> {
         self.binder.admit_binding(template, binding)
@@ -108,7 +108,7 @@ impl crate::hosted::agent_tree_tools::ChildController for ProductChildController
                 .map(|account| (account != card_account).then_some(account))
                 .map_err(|message| {
                     crate::hosted::agent_tree::TopologyError::new(
-                        crate::hosted::agent_tree_protocol::TopologyErrorCode::ModelNotAdmitted,
+                        crate::orchestration::protocol::TopologyErrorCode::ModelNotAdmitted,
                         format!("{message}; no agent was spawned"),
                     )
                 })
@@ -146,10 +146,7 @@ impl crate::hosted::agent_tree_tools::ChildController for ProductChildController
         driver: crate::hosted::agent_tree_tools::TreeDriver,
         agent_id: String,
         message_id: String,
-        receipt: Option<(
-            String,
-            crate::hosted::agent_tree_protocol::TopologyErrorCode,
-        )>,
+        receipt: Option<(String, crate::orchestration::protocol::TopologyErrorCode)>,
     ) -> Boxed<'_, Result<(), crate::hosted::agent_tree::TopologyError>> {
         self.deliverer
             .withdraw_followup(driver, agent_id, message_id, receipt)
@@ -188,7 +185,7 @@ impl crate::hosted::agent_tree_tools::ChildController for ProductChildController
     fn recover_followup(
         &self,
         agent_id: String,
-        expected_attempt_id: crate::hosted::agent_tree_protocol::AttemptId,
+        expected_attempt_id: crate::orchestration::protocol::AttemptId,
     ) -> Boxed<'_, Result<(), crate::hosted::agent_tree::TopologyError>> {
         Box::pin(async move {
             let port = crate::hosted::agent::recovery::ParentSessionPort {

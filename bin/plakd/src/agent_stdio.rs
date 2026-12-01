@@ -14,7 +14,7 @@ use crate::agent_jsonl::{
 };
 use crate::hosted::error::{CliFailure, CliResult, ProcessOutcome};
 use crate::hosted::runtime::{HostConfig, effort_label, spawn_host_worker};
-use crate::hosted::topology_runtime;
+use crate::orchestration::hub as topology_runtime;
 use crate::topology_product::durable_topology_tree_id;
 
 const JOIN_TIMEOUT: Duration = Duration::from_secs(30);

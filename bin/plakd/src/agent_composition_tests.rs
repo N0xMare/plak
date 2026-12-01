@@ -20,9 +20,9 @@ use plakous::subscriptions::NativeProvider;
 use plakous_offline_crash_harness::{BoundaryController, runtime_binding};
 
 use crate::hosted::agent::*;
-use crate::hosted::agent_tree::MemoryTreeStore;
-use crate::hosted::agent_tree_tools::TreeDriver;
 use crate::hosted::child_prompts::ChildAssignmentStartKind;
+use crate::orchestration::tools::TreeDriver;
+use crate::orchestration::tree::MemoryTreeStore;
 use plakous::sessions::ForkSessionOutcome;
 
 use crate::home::paths::PlakPaths;
@@ -36,7 +36,7 @@ use crate::telemetry_sink::TelemetryWriter;
 
 /// A driver over an in-memory store for the turn-finalisation tests that
 /// hold the bare tree `Arc`.
-fn driver_over(tree: &Arc<Mutex<crate::hosted::agent_tree::ProductAgentTree>>) -> TreeDriver {
+fn driver_over(tree: &Arc<Mutex<crate::orchestration::tree::ProductAgentTree>>) -> TreeDriver {
     let vcs = tree.lock().expect("lock").vcs_port();
     TreeDriver::new(
         Arc::clone(tree),
@@ -124,9 +124,9 @@ fn genesis_refuses_an_unreadable_config_and_defaults_only_when_absent() {
 /// binder would.
 #[tokio::test]
 async fn invoke_tool_spawn_on_the_hub_refuses_openrouter_native_ptc_without_a_binder() {
-    use crate::hosted::agent_tree::ProductAgentTree;
-    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
-    use crate::hosted::orchestration::RosterBinding;
+    use crate::orchestration::epoch::RosterBinding;
+    use crate::orchestration::tree::ProductAgentTree;
+    use plakous_host_protocol::topology::{SpawnAgentRequest, WriterMode};
 
     let root = tempfile::tempdir().expect("tempdir");
     let tree_id = format!("hub-{}", uuid::Uuid::new_v4().simple());
@@ -143,7 +143,7 @@ async fn invoke_tool_spawn_on_the_hub_refuses_openrouter_native_ptc_without_a_bi
     let mut router = RosterBinding::leaf("openrouter", "vendor/model");
     router.composition = Some(CompositionSelection::NativePtc.into());
     tree.pin_template("review", router);
-    let runtime = crate::hosted::topology_runtime::insert_root(tree_id.clone(), tree, None)
+    let runtime = crate::orchestration::hub::insert_root(tree_id.clone(), tree, None)
         .await
         .expect("hub");
     assert!(runtime.rejoin_spec().is_none(), "no binder on this hub");
@@ -165,7 +165,7 @@ async fn invoke_tool_spawn_on_the_hub_refuses_openrouter_native_ptc_without_a_bi
         "{}",
         receipt.detail
     );
-    crate::hosted::topology_runtime::force_release(&tree_id).await;
+    crate::orchestration::hub::force_release(&tree_id).await;
 }
 
 #[test]
@@ -201,8 +201,8 @@ fn telemetry_unavailable_is_logged_once_per_process() {
 /// branch head instead of the spawn-time locator (`StaleLocator`).
 #[tokio::test]
 async fn retiring_a_live_child_advances_its_session_locator() {
-    use crate::hosted::agent_tree::ProductAgentTree;
-    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+    use crate::orchestration::tree::ProductAgentTree;
+    use plakous_host_protocol::topology::{SpawnAgentRequest, WriterMode};
 
     let temporary = PlakPaths::isolated_tempdir();
     let workspace = temporary.path().join("workspace");
@@ -255,7 +255,7 @@ async fn retiring_a_live_child_advances_its_session_locator() {
     let control = turn.control();
     turn.result().await.expect("terminal turn result");
     let live = Arc::new(tokio::sync::Mutex::new(
-        crate::hosted::topology_runtime::LiveChildTable::default(),
+        crate::orchestration::hub::LiveChildTable::default(),
     ));
     live.lock().await.insert_for_test(
         "c1".to_owned(),
@@ -264,7 +264,7 @@ async fn retiring_a_live_child_advances_its_session_locator() {
             created,
             turn_id,
             control,
-        )) as Box<dyn crate::hosted::topology_runtime::LiveChildHandle>,
+        )) as Box<dyn crate::orchestration::hub::LiveChildHandle>,
     );
     retire_live_child(&driver_over(&tree), &live, "c1", turn_id).await;
     assert!(live.lock().await.is_empty());
@@ -403,8 +403,7 @@ fn native_ptc_root_spawns_a_claude_working_set_review_child() {
         },
     );
     cfg.root_agent = Some("luna".to_owned());
-    cfg.working_set =
-        crate::hosted::agent_tree_protocol::WorkingSet::parse(["claude"]).expect("set");
+    cfg.working_set = plakous_host_protocol::topology::WorkingSet::parse(["claude"]).expect("set");
     cfg.validate().expect("the seeded shape validates");
     let root = cfg.root_template().expect("[root] agent = luna");
     assert_eq!(
@@ -433,11 +432,11 @@ fn native_ptc_root_spawns_a_claude_working_set_review_child() {
 
 #[test]
 fn cancelled_running_child_skips_detach_from_finalize() {
-    use crate::hosted::agent_tree::ProductAgentTree;
-    use crate::hosted::agent_tree_protocol::SpawnAgentRequest;
-    use crate::hosted::agent_tree_protocol::WriterMode;
     use crate::hosted::product_observation::ProductObservation;
+    use crate::orchestration::tree::ProductAgentTree;
     use crate::telemetry_store::TelemetryItem;
+    use plakous_host_protocol::topology::SpawnAgentRequest;
+    use plakous_host_protocol::topology::WriterMode;
     use std::sync::mpsc::TryRecvError;
 
     let root = tempfile::tempdir().expect("tempdir");
@@ -485,13 +484,13 @@ fn cancelled_running_child_skips_detach_from_finalize() {
 /// still reach the store.
 #[tokio::test]
 async fn child_seal_persists_after_the_root_released_the_hub() {
-    use crate::hosted::agent_tree::ProductAgentTree;
-    use crate::hosted::agent_tree_protocol::{
+    use crate::orchestration::epoch::RosterBinding;
+    use crate::orchestration::tree::ProductAgentTree;
+    use plakd_core::workspace::occupancy_vcs::VcsOps;
+    use plakd_core::workspace::occupancy_vcs::fake::FakeVcs;
+    use plakous_host_protocol::topology::{
         AttemptStatus, NodeStatus, SpawnAgentRequest, Tier, WriterMode,
     };
-    use crate::hosted::occupancy_vcs::VcsOps;
-    use crate::hosted::occupancy_vcs::fake::FakeVcs;
-    use crate::hosted::orchestration::RosterBinding;
 
     let (_home, paths) = PlakPaths::isolated_test_home();
     paths.ensure_layout().expect("layout");
@@ -513,7 +512,7 @@ async fn child_seal_persists_after_the_root_released_the_hub() {
     tree.pin_template("implement", binding);
     let store = crate::store::tree::tree_store(&paths).expect("store");
     tree.acknowledge_revision(store.save_in_custody(&tree).expect("genesis"));
-    let runtime = crate::hosted::topology_runtime::insert_root_with(
+    let runtime = crate::orchestration::hub::insert_root_with(
         tree_id.clone(),
         tree,
         Arc::clone(&store),
@@ -541,8 +540,8 @@ async fn child_seal_persists_after_the_root_released_the_hub() {
     };
     drop(runtime);
     // The root quits: the hub entry is gone while the child turn unwinds.
-    crate::hosted::topology_runtime::force_release(&tree_id).await;
-    assert!(crate::hosted::topology_runtime::lookup(&tree_id).is_none());
+    crate::orchestration::hub::force_release(&tree_id).await;
+    assert!(crate::orchestration::hub::lookup(&tree_id).is_none());
     // The waiter's `CancelledOutside` arm, on the driver it captured.
     let pending = {
         let mut tree = driver.tree_handle_for_test().lock().expect("lock");
@@ -567,7 +566,7 @@ async fn child_seal_persists_after_the_root_released_the_hub() {
     let attempt = rows.attempt(&child).expect("attempt");
     assert_eq!(attempt.status, AttemptStatus::Failed);
     assert!(attempt.candidate_id.is_some(), "the seal reached the store");
-    assert!(crate::hosted::topology_runtime::lookup(&tree_id).is_none());
+    assert!(crate::orchestration::hub::lookup(&tree_id).is_none());
 }
 
 /// The mail-delivered assignment Start reads the composition off the node's
@@ -576,9 +575,9 @@ async fn child_seal_persists_after_the_root_released_the_hub() {
 /// child account is not a supported native OAuth account".
 #[tokio::test]
 async fn mail_start_composition_of_an_openrouter_child_never_takes_the_oauth_spec() {
-    use crate::hosted::agent_tree::ProductAgentTree;
-    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
-    use crate::hosted::orchestration::RosterBinding;
+    use crate::orchestration::epoch::RosterBinding;
+    use crate::orchestration::tree::ProductAgentTree;
+    use plakous_host_protocol::topology::{SpawnAgentRequest, WriterMode};
 
     let root = tempfile::tempdir().expect("tempdir");
     let tree_id = format!("hub-{}", uuid::Uuid::new_v4().simple());
@@ -604,7 +603,7 @@ async fn mail_start_composition_of_an_openrouter_child_never_takes_the_oauth_spe
         assert_eq!(node.account, "openrouter");
         ChildBoundBind::of(node)
     };
-    crate::hosted::topology_runtime::insert_root(tree_id.clone(), tree, None)
+    crate::orchestration::hub::insert_root(tree_id.clone(), tree, None)
         .await
         .expect("hub");
 
@@ -663,5 +662,5 @@ async fn mail_start_composition_of_an_openrouter_child_never_takes_the_oauth_spe
         ),
         Ok(ChildAssignmentStartKind::Direct)
     );
-    crate::hosted::topology_runtime::force_release(&tree_id).await;
+    crate::orchestration::hub::force_release(&tree_id).await;
 }

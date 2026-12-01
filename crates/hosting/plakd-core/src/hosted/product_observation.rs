@@ -6,7 +6,7 @@ use plakous::model::{
     BranchId, DriverInstanceId, ModelRetryCause, ModelRetryLoss, SessionId, Timestamp, TurnId,
 };
 
-use crate::hosted::agent_tree_protocol::NodeStatus;
+use crate::orchestration::protocol::NodeStatus;
 
 /// Fixed-capacity UTF-8 text for `Copy` product observations.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

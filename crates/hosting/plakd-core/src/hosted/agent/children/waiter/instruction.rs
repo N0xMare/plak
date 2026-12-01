@@ -85,7 +85,7 @@ pub(in crate::hosted::agent) async fn start_instruction_turn(
                 .read(|tree| {
                     identity.still_owns(tree, agent_id)
                         && tree.node(agent_id).is_ok_and(|node| {
-                            node.status == crate::hosted::agent_tree_protocol::NodeStatus::Running
+                            node.status == crate::orchestration::protocol::NodeStatus::Running
                         })
                         && tree.attempt(agent_id).is_some_and(|attempt| {
                             !attempt.status.is_stopped() && attempt.output_json.is_none()
@@ -105,8 +105,7 @@ pub(in crate::hosted::agent) async fn start_instruction_turn(
                 if driver
                     .read(|tree| {
                         tree.node(agent_id).is_ok_and(|node| {
-                            node.status
-                                == crate::hosted::agent_tree_protocol::NodeStatus::Interrupted
+                            node.status == crate::orchestration::protocol::NodeStatus::Interrupted
                         })
                     })
                     .unwrap_or(false)

@@ -541,7 +541,7 @@ impl crate::hosted::agent::ProductTelemetry for OpenedProductTelemetry {
         }
     }
 
-    fn topology_observer(&self) -> Option<Arc<dyn crate::hosted::agent_tree::TopologyObserver>> {
+    fn topology_observer(&self) -> Option<Arc<dyn crate::orchestration::tree::TopologyObserver>> {
         crate::telemetry::topology::ProductTopologyObserver::port(self.writer().map(Arc::clone))
     }
 

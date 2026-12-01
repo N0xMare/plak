@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 documentation = "https://docs.rs/plakd-core"
 readme = "README.md"
+keywords = ["agent", "orchestration", "workspace", "sessions"]
+categories = ["development-tools"]
 exclude.workspace = true
 
 [package.metadata.plakous]

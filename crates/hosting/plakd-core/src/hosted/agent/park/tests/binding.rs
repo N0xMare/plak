@@ -101,7 +101,7 @@ async fn placement_hold_cut_prepared_wake_binding_withdraws_unread_batch_on_rele
                 .mutate(|tree| {
                     tree.interrupt_agent(
                         "root",
-                        &crate::hosted::agent_tree_protocol::AttemptScopedRequest {
+                        &crate::orchestration::protocol::AttemptScopedRequest {
                             agent_id: fixture.child.clone(),
                             expected_attempt_id: None,
                         },

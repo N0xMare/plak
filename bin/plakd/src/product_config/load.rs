@@ -18,10 +18,10 @@ use super::{
     project_trust, toml_file,
 };
 use crate::home::paths::PlakPaths;
-use crate::hosted::agent_tree_protocol::{
+use crate::hosted::tool_plan::SelectedTool;
+use plakous_host_protocol::topology::{
     DEFAULT_DIRECT_CHILDREN, DEFAULT_TREE_ATTEMPTS, DEFAULT_TREE_NODES, WorkingSet, WriterMode,
 };
-use crate::hosted::tool_plan::SelectedTool;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -566,7 +566,7 @@ impl ProductConfig {
             child_retention_days: 7,
             child_retention_count: 128,
             max_nodes: DEFAULT_TREE_NODES as u16,
-            max_agents_per_cell: crate::hosted::cell_budget::DEFAULT_MAX_AGENTS_PER_CELL,
+            max_agents_per_cell: crate::orchestration::cell_budget::DEFAULT_MAX_AGENTS_PER_CELL,
             max_attempts: DEFAULT_TREE_ATTEMPTS as u16,
             transient_resumes: 1,
             requests_per_account: 8,

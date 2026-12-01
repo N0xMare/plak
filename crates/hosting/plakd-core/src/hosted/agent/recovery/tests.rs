@@ -34,11 +34,11 @@ use crate::hosted::agent_tree::{
     CustodyClaim, MemoryTreeStore, PersistedTree, ProductAgentTree, Revision, TURN_ABANDONED,
     TreeCustody, TreeStore, TreeStoreError,
 };
-use crate::hosted::agent_tree_protocol::{
+use crate::hosted::binding::{CompositionSelection, ResolvedProtocol};
+use crate::orchestration::protocol::{
     AdoptCandidateRequest, AttemptStatus, MessagePurpose, NodeStatus, SendAgentMessageRequest,
     SpawnAgentRequest, Tier, WriterMode,
 };
-use crate::hosted::binding::{CompositionSelection, ResolvedProtocol};
 
 /// A tree store whose publishes can be refused on demand.
 #[derive(Default)]
@@ -196,7 +196,7 @@ async fn a_closed_runtime_refuses_recovery_ownership() {
 #[tokio::test]
 async fn sql_deleted_cascade_views_rebuild_through_real_reopen_in_postorder() {
     use crate::hosted::agent_tree::{AgentCommand, AgentCommandKind};
-    use crate::hosted::agent_tree_protocol::AttemptScopedRequest;
+    use crate::orchestration::protocol::AttemptScopedRequest;
     use crate::orchestration::store::SqliteTreeStore;
 
     async fn terminal(fixture: &Fixture, id: &str) -> TreeFeed {
@@ -1058,7 +1058,7 @@ async fn late_release_recovery(submitted: bool, installed: bool) {
                     let token = tree.attempt(&id).unwrap().turn_token;
                     tree.submit_result(
                         &id,
-                        &crate::hosted::agent_tree_protocol::SubmitResultRequest {
+                        &crate::orchestration::protocol::SubmitResultRequest {
                             turn_token: token,
                             output_json: r#"{"ok":true}"#.into(),
                         },
@@ -1742,7 +1742,7 @@ async fn quiescent_failed_child_terminal_before_tree_publication_delivers_withhe
             move |tree| {
                 tree.submit_result(
                     &id,
-                    &crate::hosted::agent_tree_protocol::SubmitResultRequest {
+                    &crate::orchestration::protocol::SubmitResultRequest {
                         turn_token: 1,
                         output_json: r#"{"ok":true}"#.into(),
                     },
@@ -3458,7 +3458,7 @@ async fn submitted_fence_waiter(
                 let turn_token = tree.attempt(&child).unwrap().turn_token;
                 tree.submit_result(
                     &child,
-                    &crate::hosted::agent_tree_protocol::SubmitResultRequest {
+                    &crate::orchestration::protocol::SubmitResultRequest {
                         turn_token,
                         output_json: r#"{"ok":true}"#.into(),
                     },
@@ -3923,7 +3923,7 @@ impl Drop for ReopenSlotHook {
 async fn a_start_whose_slot_is_taken_during_reopen_answers_slot_busy() {
     let fixture = Fixture::new("slot-taken-during-reopen");
     let mut roster = crate::hosted::orchestration::RosterInput::test_working_set("selected-tuple");
-    let review = crate::hosted::agent_tree_protocol::TemplateName::parse("review").unwrap();
+    let review = crate::orchestration::protocol::TemplateName::parse("review").unwrap();
     roster.templates.get_mut(&review).unwrap().account = "codex".into();
     roster.bind_hints = crate::hosted::orchestration::BindHints::from_names(
         &[
@@ -4062,7 +4062,7 @@ async fn interrupted_child_with_an_ended_bound_turn(fixture: &Fixture) -> (Strin
             move |tree| {
                 tree.interrupt_agent(
                     "root",
-                    &crate::hosted::agent_tree_protocol::AttemptScopedRequest {
+                    &crate::orchestration::protocol::AttemptScopedRequest {
                         agent_id: id.clone(),
                         expected_attempt_id: None,
                     },
@@ -4179,7 +4179,7 @@ async fn an_interrupted_turn_its_waiter_still_watches_waits_for_the_release() {
 #[test]
 fn a_child_behind_retention_seeds_its_locator_from_its_branch_head() {
     use crate::hosted::agent_tree::ProductAgentTree;
-    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+    use crate::orchestration::protocol::{SpawnAgentRequest, WriterMode};
     let locator = |branch: u32, checkpoint: u32| -> SessionLocator {
         format!(
             "00000000-0000-4000-8000-0000000000c1/00000000-0000-4000-8000-{branch:012x}/\
@@ -4827,7 +4827,7 @@ async fn placement_hold_owner_loss_keeps_consent_pending_and_stop_suppresses_reo
                 .mutate_then_emit(false, move |tree| {
                     tree.interrupt_agent(
                         "root",
-                        &crate::hosted::agent_tree_protocol::AttemptScopedRequest {
+                        &crate::orchestration::protocol::AttemptScopedRequest {
                             agent_id: target,
                             expected_attempt_id: None,
                         },
@@ -4975,7 +4975,7 @@ fn interrupt_hook(fixture: &Fixture, id: &str) -> crate::hosted::agent::park::ho
                 .mutate_then_emit(false, move |tree| {
                     tree.interrupt_agent(
                         "root",
-                        &crate::hosted::agent_tree_protocol::AttemptScopedRequest {
+                        &crate::orchestration::protocol::AttemptScopedRequest {
                             agent_id: target,
                             expected_attempt_id: None,
                         },

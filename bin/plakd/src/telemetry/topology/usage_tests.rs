@@ -3,19 +3,19 @@ use crate::hosted::runtime::test_kit::BlockOn as _;
 
 use super::*;
 use crate::home::paths::PlakPaths;
-use crate::hosted::agent_tree::{
+use crate::orchestration::tree::{
     AgentCommand, AgentCommandKind, MemoryTreeStore, ProductAgentTree, TreeFeed, TreeFeedReads,
     TreeStore,
 };
-use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
 use crate::telemetry_store::{TelemetryItem, TelemetryStore};
 use plakous::agent::{CommandId, TurnUsage};
 use plakous::model::{FinishReason, Usage};
 use plakous::sessions::feed::{FeedCommandKind, FeedFact, FeedHeader, FeedRecord, FeedTurnOutcome};
+use plakous_host_protocol::topology::{SpawnAgentRequest, WriterMode};
 
 struct ChildUsageFixture {
     _workspace: tempfile::TempDir,
-    runtime: Arc<crate::hosted::topology_runtime::ProductTopologyRuntime>,
+    runtime: Arc<crate::orchestration::hub::ProductTopologyRuntime>,
     child: String,
     feed: TreeFeed,
     receiver: std::sync::mpsc::Receiver<TelemetryItem>,
@@ -36,9 +36,9 @@ impl ChildUsageFixture {
         .unwrap();
         tree.pin_template(
             "review",
-            crate::hosted::orchestration::RosterBinding::leaf("openai/child", "selected-tuple"),
+            crate::orchestration::epoch::RosterBinding::leaf("openai/child", "selected-tuple"),
         );
-        tree.pin_bind_hints_for_test(crate::hosted::orchestration::BindHints::from_names(
+        tree.pin_bind_hints_for_test(crate::orchestration::epoch::BindHints::from_names(
             &["openai/child"],
             &[],
         ));
@@ -58,7 +58,7 @@ impl ChildUsageFixture {
         let (writer, receiver) = TelemetryWriter::detached(8);
         let observer = ProductTopologyObserver::port(Some(writer)).unwrap();
         let runtime =
-            crate::hosted::topology_runtime::insert_root_with(tree_id, tree, store, Some(observer))
+            crate::orchestration::hub::insert_root_with(tree_id, tree, store, Some(observer))
                 .block()
                 .unwrap();
         let session = "00000000-0000-4000-8000-0000000000c1";
@@ -112,7 +112,7 @@ impl ChildUsageFixture {
         }
     }
 
-    fn project(&self) -> Result<crate::hosted::agent_tree::TreeProjection, String> {
+    fn project(&self) -> Result<crate::orchestration::tree::TreeProjection, String> {
         let (feed, child) = (self.feed.clone(), self.child.clone());
         self.runtime
             .mutate_then_emit(false, move |tree| {
@@ -133,11 +133,11 @@ struct FailingStore {
 }
 
 impl TreeStore for FailingStore {
-    fn exists(&self, id: &str) -> Result<bool, crate::hosted::agent_tree::TreeStoreError> {
+    fn exists(&self, id: &str) -> Result<bool, crate::orchestration::tree::TreeStoreError> {
         self.inner.exists(id)
     }
 
-    fn ids(&self) -> Result<Vec<String>, crate::hosted::agent_tree::TreeStoreError> {
+    fn ids(&self) -> Result<Vec<String>, crate::orchestration::tree::TreeStoreError> {
         self.inner.ids()
     }
 
@@ -145,8 +145,8 @@ impl TreeStore for FailingStore {
         &self,
         id: &str,
     ) -> Result<
-        Option<crate::hosted::agent_tree::PersistedTree>,
-        crate::hosted::agent_tree::TreeStoreError,
+        Option<crate::orchestration::tree::PersistedTree>,
+        crate::orchestration::tree::TreeStoreError,
     > {
         self.inner.load(id)
     }
@@ -154,18 +154,18 @@ impl TreeStore for FailingStore {
     fn save(
         &self,
         tree: &ProductAgentTree,
-        claim: &crate::hosted::agent_tree::CustodyClaim,
-    ) -> Result<crate::hosted::agent_tree::Revision, crate::hosted::agent_tree::TreeStoreError>
+        claim: &crate::orchestration::tree::CustodyClaim,
+    ) -> Result<crate::orchestration::tree::Revision, crate::orchestration::tree::TreeStoreError>
     {
         if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err(crate::hosted::agent_tree::TreeStoreError::unavailable(
+            return Err(crate::orchestration::tree::TreeStoreError::unavailable(
                 "injected save failure",
             ));
         }
         self.inner.save(tree, claim)
     }
 
-    fn custody_port(&self) -> &dyn crate::hosted::agent_tree::TreeCustody {
+    fn custody_port(&self) -> &dyn crate::orchestration::tree::TreeCustody {
         self.inner.custody_port()
     }
 }

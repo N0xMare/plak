@@ -769,7 +769,7 @@ fn a_repeated_idle_stop_records_nothing_new() {
     runtime
         .mutate_then_emit(false, |tree| {
             use crate::hosted::agent_tree::{AgentCommand, AgentCommandKind};
-            use crate::hosted::agent_tree_protocol::SpawnAgentRequest;
+            use crate::orchestration::protocol::SpawnAgentRequest;
             let child = tree
                 .spawn_agent("root", &SpawnAgentRequest::test_review(), None)
                 .map_err(|error| error.message)?
@@ -1247,7 +1247,7 @@ fn occupy_running_child(
     tree_id: &str,
     child: Box<dyn crate::hosted::topology_runtime::LiveChildHandle>,
 ) {
-    use crate::hosted::agent_tree_protocol::SpawnAgentRequest;
+    use crate::orchestration::protocol::SpawnAgentRequest;
     let runtime = crate::hosted::topology_runtime::lookup(tree_id).expect("the session's tree");
     let id = runtime
         .mutate_then_emit(false, |tree| {
@@ -1327,7 +1327,7 @@ fn turn_terminal_applied(
 
 fn plant_children(tree_id: &str) -> (String, String) {
     use crate::hosted::agent_tree::{AgentCommand, AgentCommandKind};
-    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, SubmitResultRequest};
+    use crate::orchestration::protocol::{SpawnAgentRequest, SubmitResultRequest};
     let runtime = crate::hosted::topology_runtime::lookup(tree_id).expect("the session's tree");
     let planted = runtime
         .mutate_then_emit(false, |tree| {
@@ -1496,7 +1496,7 @@ fn load_tree(
 
 fn children_stopped(lost: &Lost, running: &str, held: &str) -> bool {
     use crate::hosted::agent_tree::InterruptCause;
-    use crate::hosted::agent_tree_protocol::NodeStatus;
+    use crate::orchestration::protocol::NodeStatus;
     let tree = load_tree(&lost.state_roots, &lost.id);
     let running_stopped = tree
         .node(running)

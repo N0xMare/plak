@@ -2,13 +2,13 @@ use super::*;
 use crate::hosted::agent_tree::{
     CommandFact, ContinuationIntent, MemoryTreeStore, ProductAgentTree, TreeStore,
 };
-use crate::hosted::agent_tree_protocol::{
-    AttemptStatus, MessagePurpose, SpawnAgentRequest, WriterMode,
-};
 use crate::hosted::runtime::root_loss_open_tests::Lost;
 use crate::hosted::runtime::test_kit::{scripted_caller_topology_tools, scripted_root_topology};
 use crate::hosted::topology_runtime::{
     ProductTopologyRuntime, TopologyHubAttach, resolve_topology_runtime,
+};
+use crate::orchestration::protocol::{
+    AttemptStatus, MessagePurpose, SpawnAgentRequest, WriterMode,
 };
 use plakous::agent::{CommandId, TurnResultOutcome};
 use plakous::sessions::feed::{FeedFact, FeedRecord, FeedTurnOutcome};

@@ -104,9 +104,7 @@ fn root_certified_owner() {
 
 #[test]
 fn root_startup_rejoins_certified_decision_once_and_settles_waits() {
-    use crate::hosted::agent_tree_protocol::{
-        SendAgentMessageRequest, SpawnAgentRequest, WriterMode,
-    };
+    use crate::orchestration::protocol::{SendAgentMessageRequest, SpawnAgentRequest, WriterMode};
     use std::io::BufRead as _;
     use std::process::{Command, Stdio};
     let root = tempfile::tempdir().unwrap();

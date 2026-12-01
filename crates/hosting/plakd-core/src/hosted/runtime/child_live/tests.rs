@@ -1070,7 +1070,7 @@ fn test_runtime(root: &std::path::Path) -> (String, Arc<ProductTopologyRuntime>)
         "owner",
         root.to_path_buf(),
         "tuple",
-        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
+        crate::orchestration::protocol::WriterMode::SingleLease,
     )
     .unwrap();
     crate::hosted::topology_runtime::insert_root(tree_id.clone(), tree, None)
@@ -1091,7 +1091,7 @@ async fn placement_hold_label_tracks_live_progress_but_not_a_refused_runner() {
             let child = tree
                 .spawn_agent(
                     "root",
-                    &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                    &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
                     None,
                 )
                 .unwrap()
@@ -1157,7 +1157,7 @@ async fn placement_hold_child_only_attention_and_activity_clear_without_a_tree_r
             let child = tree
                 .spawn_agent(
                     "root",
-                    &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                    &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
                     None,
                 )
                 .unwrap()
@@ -1360,7 +1360,7 @@ async fn another_session_drops_the_agent_view() {
 /// else answers at once with empty rows and a note, and opens nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unknown_root_unbound_and_another_trees_agents_answer_with_a_note() {
-    use crate::hosted::agent_tree_protocol::SpawnAgentRequest;
+    use crate::orchestration::protocol::SpawnAgentRequest;
     let (root, sessions, attached, turn, _live) = fixture().await;
     let (tree_id, runtime) = test_runtime(root.path());
     let unbound = runtime
@@ -1378,7 +1378,7 @@ async fn unknown_root_unbound_and_another_trees_agents_answer_with_a_note() {
         "owner",
         root.path().to_path_buf(),
         "tuple",
-        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
+        crate::orchestration::protocol::WriterMode::SingleLease,
     )
     .unwrap();
     let mut foreign = String::new();

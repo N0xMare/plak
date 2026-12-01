@@ -53,7 +53,6 @@ time = { version = "0.3", features = ["formatting", "local-offset", "parsing"] }
 # Usage and credential refresh times resolve each stamp in the process zone.
 jiff = { version = "0.2.35", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
-tokio-util = { workspace = true, features = ["rt"] }
 futures-util = { workspace = true, features = ["std"] }
 # Configuration is real TOML: `toml` loads the typed schema with spans for
 # diagnostics, `toml_edit` makes a single-key save keep the file's comments.

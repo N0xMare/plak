@@ -952,13 +952,11 @@ pub use candidates::AdoptFacts;
 #[cfg(test)]
 pub use commands::MAX_TREE_COMMANDS;
 pub use commands::{AgentCommand, AgentCommandKind, CommandFact};
-#[cfg(any(test, feature = "test-support"))]
-pub use custody::CustodyLiveness;
 pub use custody::{
-    CustodyClaim, CustodyError, CustodyHold, CustodyHolding, CustodyHost, CustodyRecord,
-    CustodyTake, HolderGone, HostInstance, TreeCustody, TreeHostedElsewhere, acquire_custody,
-    bind_custody_host, custody_holder_gone, custody_host, holder_elsewhere, holder_runs_here,
-    machine_name, process_instance, release_custody_hold, with_custody,
+    CustodyClaim, CustodyError, CustodyHold, CustodyHolding, CustodyHost, CustodyLiveness,
+    CustodyRecord, CustodyTake, HolderGone, HostInstance, TreeCustody, TreeHostedElsewhere,
+    acquire_custody, bind_custody_host, custody_holder_gone, custody_host, holder_elsewhere,
+    holder_runs_here, machine_name, process_instance, release_custody_hold, with_custody,
 };
 pub use feed::TreeFeed;
 #[cfg(feature = "test-support")]

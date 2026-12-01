@@ -169,15 +169,13 @@ fn inert_children_are_archivable_but_live_or_sealing_children_refuse() {
 
 #[test]
 fn tree_reference_facts_omit_settled_rows_and_count_them() {
-    use crate::hosted::agent_tree_protocol::{AttemptScopedRequest, SpawnAgentRequest};
+    use plakous_host_protocol::topology::{AttemptScopedRequest, SpawnAgentRequest};
     let (_home, paths) = PlakPaths::isolated_test_home();
     let repo = crate::orchestration::tree::vcs_fixtures::git_repo();
     paths.ensure_layout().unwrap();
     let record = SessionRecord::new(repo.path().to_path_buf());
-    let mut tree = crate::hosted::topology_runtime::test_support::bootstrap(
-        &record.id,
-        repo.path().to_path_buf(),
-    );
+    let mut tree =
+        crate::orchestration::hub::test_support::bootstrap(&record.id, repo.path().to_path_buf());
     let completed = tree
         .spawn_agent("root", &SpawnAgentRequest::test_review(), None)
         .unwrap();
@@ -207,15 +205,13 @@ fn tree_reference_facts_omit_settled_rows_and_count_them() {
 
 #[test]
 fn closed_child_dirty_copy_remains_in_reference_ledger() {
-    use crate::hosted::agent_tree_protocol::{AttemptScopedRequest, SpawnAgentRequest, Tier};
+    use plakous_host_protocol::topology::{AttemptScopedRequest, SpawnAgentRequest, Tier};
     let (_home, paths) = PlakPaths::isolated_test_home();
     let repo = crate::orchestration::tree::vcs_fixtures::git_repo();
     paths.ensure_layout().unwrap();
     let record = SessionRecord::new(repo.path().to_path_buf());
-    let mut tree = crate::hosted::topology_runtime::test_support::bootstrap(
-        &record.id,
-        repo.path().to_path_buf(),
-    );
+    let mut tree =
+        crate::orchestration::hub::test_support::bootstrap(&record.id, repo.path().to_path_buf());
     let child = tree
         .spawn_agent(
             "root",

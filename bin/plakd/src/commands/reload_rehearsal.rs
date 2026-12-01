@@ -69,7 +69,7 @@ pub(crate) fn rehearse(paths: &PlakPaths, id: &str, output: &mut dyn Write) -> C
                 valid = false;
                 format!("invalid-child-{}", index + 1)
             };
-            if node.status == crate::hosted::agent_tree_protocol::NodeStatus::Closed
+            if node.status == plakous_host_protocol::topology::NodeStatus::Closed
                 || node.session_locator.is_none()
             {
                 writeln!(output, "{label}: skipped:{}", node.status.as_str())
@@ -77,7 +77,7 @@ pub(crate) fn rehearse(paths: &PlakPaths, id: &str, output: &mut dyn Write) -> C
                 continue;
             }
             if node.active_turn
-                && node.status == crate::hosted::agent_tree_protocol::NodeStatus::Running
+                && node.status == plakous_host_protocol::topology::NodeStatus::Running
             {
                 writeln!(output, "{label}: busy: active_turn").map_err(stdout_failure)?;
                 valid = false;

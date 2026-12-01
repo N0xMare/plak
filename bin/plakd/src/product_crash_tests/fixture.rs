@@ -974,7 +974,7 @@ async fn run_switch(
 fn seed_switch_tree(home: &Path, workspace: &Path, tree_id: &str) -> ProductResult {
     use crate::hosted::runtime::TreeRows as _;
     let mut tree =
-        crate::hosted::topology_runtime::test_support::bootstrap(tree_id, workspace.to_path_buf());
+        crate::orchestration::hub::test_support::bootstrap(tree_id, workspace.to_path_buf());
     PlakPaths::explicit(home.to_path_buf())
         .save_tree(&mut tree)
         .map_err(|error| error.message())?;

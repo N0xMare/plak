@@ -68,7 +68,6 @@ mod visual_read;
     reason = "agent attachment and provider configuration fields await contracts"
 )]
 pub mod agent;
-pub mod agent_tree_protocol;
 mod driver;
 pub(crate) mod jobs;
 mod node_usage;
@@ -77,9 +76,8 @@ pub(crate) mod off_loop;
 pub mod workspace_reclamation;
 // The hosted driver composes the tree runtime through its public vocabulary.
 pub(crate) use crate::orchestration::task_set::{TaskHandle, TaskSet};
-pub use crate::orchestration::{
-    cell_budget, epoch as orchestration, hub as topology_runtime, tools as agent_tree_tools,
-    tree as agent_tree,
+pub(crate) use crate::orchestration::{
+    epoch as orchestration, hub as topology_runtime, tools as agent_tree_tools, tree as agent_tree,
 };
 pub(crate) mod coding_routes;
 pub mod error;
@@ -88,9 +86,7 @@ pub mod frozen_tools;
 pub mod host_service;
 pub(crate) use crate::workspace::git_redirect_fence;
 #[cfg(any(test, feature = "test-support"))]
-pub use crate::workspace::occupancy_vcs;
-pub use crate::workspace::occupancy_vcs::maintenance as workspace_maintenance;
-pub use crate::workspace::{JJ_CLI_SUPPORTED, built_jj_library_version};
+pub(crate) use crate::workspace::occupancy_vcs;
 pub(crate) mod intent_dispatch;
 pub(crate) mod interrupt;
 pub mod openrouter;
@@ -107,13 +103,12 @@ pub(crate) mod role_table;
 pub mod runtime;
 pub mod skills;
 pub(crate) mod storage_pressure;
-pub mod surface_protocol;
+pub(crate) mod surface_protocol;
 pub mod tool_plan;
-pub mod tools;
+pub(crate) mod tools;
 #[cfg(any(test, feature = "test-support"))]
 pub mod topology_extensions;
 pub mod topology_navigator;
-pub use crate::workspace::workspace;
 
 pub use error::{CliFailure, CliFailureKind, CliResult};
 

@@ -671,9 +671,9 @@ fn every_openrouter_protocol_wears_the_six_tool_pi_pack() {
 #[test]
 fn an_openrouter_hub_presents_the_tree_await_as_pis_wait_and_stop_once() {
     use crate::hosted::agent_tree::ProductAgentTree;
-    use crate::hosted::agent_tree_protocol::WriterMode;
     use crate::hosted::agent_tree_tools::TopologyVocabulary;
     use crate::hosted::topology_extensions::topology_tool_extensions_in;
+    use crate::orchestration::protocol::WriterMode;
     use std::sync::{Arc, Mutex};
 
     let root = tempfile::tempdir().unwrap();
@@ -747,9 +747,7 @@ fn pi_hub_tree(
     Arc<Mutex<crate::hosted::agent_tree::ProductAgentTree>>,
     String,
 ) {
-    use crate::hosted::agent_tree_protocol::{
-        SendAgentMessageRequest, SpawnAgentRequest, WriterMode,
-    };
+    use crate::orchestration::protocol::{SendAgentMessageRequest, SpawnAgentRequest, WriterMode};
 
     let mut tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
         tree_id,
@@ -1018,7 +1016,7 @@ async fn an_openrouter_hubs_wait_and_stop_run_through_the_compiled_projection() 
         let running = tree
             .spawn_agent(
                 "root",
-                &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
                 Some("op-spawn-running"),
             )
             .unwrap()
@@ -1635,7 +1633,7 @@ fn pi_hub_extensions(
         "owner",
         directory.to_path_buf(),
         "vendor/admission-test",
-        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
+        crate::orchestration::protocol::WriterMode::SingleLease,
     )
     .expect("tree");
     crate::hosted::topology_extensions::topology_tool_extensions_in(

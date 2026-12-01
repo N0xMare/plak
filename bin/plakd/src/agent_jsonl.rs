@@ -481,7 +481,7 @@ fn parse_invoke_tool(id: String, value: &Map<String, Value>) -> ParseOutcome {
             message: "invoke_tool requires name".to_owned(),
         };
     };
-    if !crate::hosted::agent_tree_tools::is_topology_invoke_name(&name) {
+    if !crate::orchestration::tools::is_topology_invoke_name(&name) {
         return ParseOutcome::Diagnostic {
             id: Some(id),
             message: format!("invoke_tool name must be a topology tool (`{name}` is not)"),

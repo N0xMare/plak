@@ -13,9 +13,9 @@ pub(super) fn resume_allowed_in(
     identity: &ChildTurnIdentity,
 ) -> bool {
     identity.still_owns(tree, agent_id)
-        && tree.node(agent_id).is_ok_and(|node| {
-            node.status == crate::hosted::agent_tree_protocol::NodeStatus::Running
-        })
+        && tree
+            .node(agent_id)
+            .is_ok_and(|node| node.status == crate::orchestration::protocol::NodeStatus::Running)
         && tree
             .attempt(agent_id)
             .is_some_and(|attempt| !attempt.status.is_stopped() && attempt.output_json.is_none())

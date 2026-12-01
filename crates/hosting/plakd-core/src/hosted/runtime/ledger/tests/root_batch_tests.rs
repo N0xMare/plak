@@ -10,10 +10,10 @@ use crate::hosted::agent_tree::{
     CustodyClaim, MemoryTreeStore, PersistedTree, ProductAgentTree, Revision, TreeCustody,
     TreeStore, TreeStoreError,
 };
-use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, SubmitResultRequest, WriterMode};
 use crate::hosted::runtime::topology_state::{TopologyRows, TreeRows};
 use crate::hosted::session_store::{MemoryStore, RecordStoreError, SessionRecordStore as _};
 use crate::hosted::sessions::{QueueItem, SessionRecord};
+use crate::orchestration::protocol::{SpawnAgentRequest, SubmitResultRequest, WriterMode};
 
 #[derive(Default)]
 struct CapacityStore {

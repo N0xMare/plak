@@ -301,7 +301,7 @@ pub(in crate::hosted::agent) async fn settle_bound_fence(
         && runtime
             .read(|tree| {
                 tree.attempt(id).is_some_and(|attempt| {
-                    attempt.status == crate::hosted::agent_tree_protocol::AttemptStatus::Submitted
+                    attempt.status == crate::orchestration::protocol::AttemptStatus::Submitted
                         && attempt.failure.is_none()
                 })
             })
@@ -449,7 +449,7 @@ async fn mark_and_project(
             // marked again on that turn.
             if let Some(turn) = restored.as_deref()
                 && tree.node(&id).is_ok_and(|node| {
-                    node.status == crate::hosted::agent_tree_protocol::NodeStatus::Interrupted
+                    node.status == crate::orchestration::protocol::NodeStatus::Interrupted
                 })
             {
                 tree.mark_restored_turn_lost(&id, turn);
@@ -492,7 +492,7 @@ async fn mark_and_project(
         let writer = driver.clone();
         move |tree| {
             let stale = tree.node(&id).is_ok_and(|node| {
-                node.status == crate::hosted::agent_tree_protocol::NodeStatus::Interrupted
+                node.status == crate::orchestration::protocol::NodeStatus::Interrupted
             }) && tree
                 .attempt(&id)
                 .is_some_and(|attempt| !attempt.status.is_stopped() && attempt.turn_id.is_some());
@@ -1114,7 +1114,7 @@ pub(super) async fn reconcile_reopened_child_results(
 pub(super) async fn record_reopen_failure(
     runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
     agent_id: &str,
-    expected: Option<&crate::hosted::agent_tree_protocol::AttemptId>,
+    expected: Option<&crate::orchestration::protocol::AttemptId>,
     error: &str,
 ) -> Result<(), String> {
     let (id, expected, error) = (agent_id.to_owned(), expected.cloned(), error.to_owned());
@@ -1144,13 +1144,13 @@ mod tests {
             "owner",
             dir,
             "selected-tuple",
-            crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
+            crate::orchestration::protocol::WriterMode::SingleLease,
         )
         .unwrap();
         let child = tree
             .spawn_agent(
                 "root",
-                &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
                 None,
             )
             .unwrap()

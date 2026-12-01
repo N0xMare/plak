@@ -3,14 +3,14 @@ use crate::hosted::runtime::test_kit::BlockOn as _;
 
 use super::*;
 use crate::hosted::agent_tree::{MailDurableState, ProductAgentTree};
-use crate::hosted::agent_tree_protocol::{
-    MessagePurpose, SendAgentMessageRequest, SpawnAgentRequest, SubmitResultRequest, WriterMode,
-};
 use crate::hosted::runtime::test_kit::TestExtension;
 use crate::hosted::runtime::test_support::fresh_injected_attached_host;
 use crate::hosted::sessions::QueueDrainState;
 use crate::hosted::surface_protocol::HostEvent;
 use crate::hosted::surface_protocol::{HostEventReceiver, UserAction, UserActionSender};
+use crate::orchestration::protocol::{
+    MessagePurpose, SendAgentMessageRequest, SpawnAgentRequest, SubmitResultRequest, WriterMode,
+};
 use std::sync::Arc;
 
 mod starvation;
@@ -476,7 +476,7 @@ fn run_wake_storage_full_exits_once_without_phantom_queue_items() {
             );
             assert_eq!(
                 runtime.read(|tree| tree.nodes()["c1"].status).unwrap(),
-                crate::hosted::agent_tree_protocol::NodeStatus::Interrupted
+                crate::orchestration::protocol::NodeStatus::Interrupted
             );
             assert_eq!(host.role.config.session.pending_queue, queue);
             assert_eq!(
@@ -597,7 +597,7 @@ fn run_waits_without_a_turn_and_timeout_interrupts_resumable_children() {
         assert!(
             runtime
                 .read(|tree| tree.nodes()["c1"].status
-                    == crate::hosted::agent_tree_protocol::NodeStatus::Interrupted)
+                    == crate::orchestration::protocol::NodeStatus::Interrupted)
                 .unwrap()
         );
     });
@@ -786,7 +786,7 @@ fn run_bounds_and_interrupt_join_a_real_child_and_allow_reopen() {
                     .read(|tree| {
                         assert_eq!(
                             tree.node(&child).unwrap().status,
-                            crate::hosted::agent_tree_protocol::NodeStatus::Interrupted
+                            crate::orchestration::protocol::NodeStatus::Interrupted
                         );
                         tree.node(&child).unwrap().session_locator.clone().unwrap()
                     })

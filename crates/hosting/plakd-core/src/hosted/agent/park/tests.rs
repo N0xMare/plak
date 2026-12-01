@@ -15,11 +15,11 @@ use super::*;
 use crate::hosted::agent::AttachedCodingSession;
 use crate::hosted::agent::live::ChildActorHandle;
 use crate::hosted::agent_tree::ProductAgentTree;
-use crate::hosted::agent_tree_protocol::{
+use crate::hosted::topology_runtime::ProductTopologyRuntime;
+use crate::orchestration::protocol::{
     AttemptStatus, NodeStatus, SendAgentMessageRequest, SpawnAgentRequest, SubmitResultRequest,
     TemplateName,
 };
-use crate::hosted::topology_runtime::ProductTopologyRuntime;
 
 mod binding;
 mod drain;
@@ -532,7 +532,7 @@ async fn placement_hold_cut_submit_nudge_waits_and_stop_wins_without_release() {
         .mutate(|tree| {
             tree.interrupt_agent(
                 "root",
-                &crate::hosted::agent_tree_protocol::AttemptScopedRequest {
+                &crate::orchestration::protocol::AttemptScopedRequest {
                     agent_id: fixture.child.clone(),
                     expected_attempt_id: None,
                 },
@@ -603,7 +603,7 @@ async fn transient_failure_continues_same_attempt_after_exact_route_probe() {
             let listed = tree
                 .list_agents(
                     "root",
-                    &crate::hosted::agent_tree_protocol::ListAgentsRequest {
+                    &crate::orchestration::protocol::ListAgentsRequest {
                         include_read: None,
                         include_self: None,
                         include_completed: None,
@@ -735,7 +735,7 @@ async fn a_live_job_parks_the_child_and_its_terminal_wakes_it_to_submit() {
             let listed = tree
                 .list_agents(
                     "root",
-                    &crate::hosted::agent_tree_protocol::ListAgentsRequest {
+                    &crate::orchestration::protocol::ListAgentsRequest {
                         include_read: None,
                         include_self: None,
                         include_completed: None,
@@ -985,7 +985,7 @@ async fn parent_mail_wakes_a_parked_child_and_an_interrupt_keeps_its_job() {
         .mutate(|tree| {
             tree.interrupt_agent(
                 "root",
-                &crate::hosted::agent_tree_protocol::AttemptScopedRequest {
+                &crate::orchestration::protocol::AttemptScopedRequest {
                     agent_id: fixture.child.clone(),
                     expected_attempt_id: None,
                 },
@@ -1381,7 +1381,7 @@ async fn an_interrupt_racing_the_park_decision_releases_the_bound_turn() {
         .mutate(|tree| {
             tree.interrupt_agent(
                 "root",
-                &crate::hosted::agent_tree_protocol::AttemptScopedRequest {
+                &crate::orchestration::protocol::AttemptScopedRequest {
                     agent_id: fixture.child.clone(),
                     expected_attempt_id: None,
                 },
@@ -1461,7 +1461,7 @@ async fn an_interrupt_racing_the_wake_admission_keeps_the_attempt() {
                         move |tree| {
                             tree.interrupt_agent(
                                 "root",
-                                &crate::hosted::agent_tree_protocol::AttemptScopedRequest {
+                                &crate::orchestration::protocol::AttemptScopedRequest {
                                     agent_id: child.clone(),
                                     expected_attempt_id: None,
                                 },
@@ -1594,7 +1594,7 @@ async fn mail_during_a_failed_wake_end_is_refused_not_started() {
                             let status = tree
                                 .interrupt_agent(
                                     "root",
-                                    &crate::hosted::agent_tree_protocol::AttemptScopedRequest {
+                                    &crate::orchestration::protocol::AttemptScopedRequest {
                                         agent_id: child.clone(),
                                         expected_attempt_id: None,
                                     },
@@ -1651,7 +1651,7 @@ async fn mail_during_a_failed_wake_end_is_refused_not_started() {
     let (sent, status, started) = observed.lock().unwrap().take().unwrap();
     assert_eq!(
         sent.unwrap().unwrap_err(),
-        crate::hosted::agent_tree_protocol::TopologyErrorCode::RecipientAttemptTerminal
+        crate::orchestration::protocol::TopologyErrorCode::RecipientAttemptTerminal
     );
     assert_eq!(
         status,
@@ -1758,7 +1758,7 @@ async fn a_mail_start_on_a_starting_slot_is_retried_not_reopened() {
         .mutate(|tree| {
             tree.interrupt_agent(
                 "root",
-                &crate::hosted::agent_tree_protocol::AttemptScopedRequest {
+                &crate::orchestration::protocol::AttemptScopedRequest {
                     agent_id: fixture.child.clone(),
                     expected_attempt_id: None,
                 },

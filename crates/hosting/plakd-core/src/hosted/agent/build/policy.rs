@@ -362,12 +362,12 @@ pub(in crate::hosted::agent) fn install_occupancy_fence(
 /// The tier fence: `read_only` and `execute` refuse Plak file writes and
 /// allow process tools; `mutate` is unfenced.
 pub(crate) fn occupancy_session_fence(
-    tier: crate::hosted::agent_tree_protocol::Tier,
+    tier: crate::orchestration::protocol::Tier,
 ) -> SessionToolFence {
     match tier {
-        crate::hosted::agent_tree_protocol::Tier::ReadOnly => SessionToolFence::OccupancyReadOnly,
-        crate::hosted::agent_tree_protocol::Tier::Execute => SessionToolFence::OccupancyExecute,
-        crate::hosted::agent_tree_protocol::Tier::Mutate => SessionToolFence::Full,
+        crate::orchestration::protocol::Tier::ReadOnly => SessionToolFence::OccupancyReadOnly,
+        crate::orchestration::protocol::Tier::Execute => SessionToolFence::OccupancyExecute,
+        crate::orchestration::protocol::Tier::Mutate => SessionToolFence::Full,
     }
 }
 

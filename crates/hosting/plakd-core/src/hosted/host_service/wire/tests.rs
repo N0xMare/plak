@@ -117,7 +117,7 @@ fn runner_aliases_decorate_each_wire_node_without_changing_another_attachments_f
         "root",
         temporary.path().to_owned(),
         "tuple",
-        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
+        crate::orchestration::protocol::WriterMode::SingleLease,
     )
     .unwrap();
     let mut view = crate::hosted::topology_navigator::project_snapshot(&tree);

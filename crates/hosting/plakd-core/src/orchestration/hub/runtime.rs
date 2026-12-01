@@ -147,7 +147,6 @@ impl ProductTopologyRuntime {
     /// Raw tree access for synthetic fixtures; absent from production builds.
     #[must_use]
     #[cfg(any(test, feature = "test-support"))]
-    #[cfg(any(test, feature = "test-support"))]
     pub fn tree_handle_for_test(&self) -> &Arc<Mutex<ProductAgentTree>> {
         self.driver.tree_handle_for_test()
     }

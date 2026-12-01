@@ -308,13 +308,13 @@ impl Fixture {
             "owner",
             root.path().to_owned(),
             "selected",
-            crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
+            crate::orchestration::protocol::WriterMode::SingleLease,
         )
         .unwrap();
         let child = tree
             .spawn_agent(
                 "root",
-                &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
                 None,
             )
             .unwrap()

@@ -1423,7 +1423,7 @@ mod tests {
             "owner",
             workspace.clone(),
             &prepared.root.model,
-            crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
+            plakous_host_protocol::topology::WriterMode::SingleLease,
         )
         .unwrap();
         tree.acknowledge_revision(product.tree.save_in_custody(&tree).unwrap());

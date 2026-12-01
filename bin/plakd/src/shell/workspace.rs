@@ -8,7 +8,7 @@ pub(super) fn read(workspace: &Path) -> WorkspaceChrome {
     WorkspaceChrome {
         path: workspace.to_path_buf(),
         home: crate::home::paths::user_home(),
-        branch: crate::hosted::workspace::workspace_branch(workspace),
+        branch: plakd_core::workspace::workspace::workspace_branch(workspace),
     }
 }
 

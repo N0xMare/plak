@@ -580,8 +580,7 @@ fn observe_tree_notices<P: plakous_host_protocol::ProtocolExtension>(
                 .values()
                 .filter(|mail| {
                     mail.to == tree.root_agent_id
-                        && mail.purpose
-                            == crate::hosted::agent_tree_protocol::MessagePurpose::Result
+                        && mail.purpose == crate::orchestration::protocol::MessagePurpose::Result
                 })
                 .collect::<Vec<_>>();
             let result_ids = results

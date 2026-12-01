@@ -487,9 +487,9 @@ pub(super) fn finished_fork_tree(
 ) -> (
     crate::hosted::agent_tree::ProductAgentTree,
     Arc<crate::hosted::agent_tree::FakeVcs>,
-    crate::hosted::agent_tree_protocol::CandidateId,
+    crate::orchestration::protocol::CandidateId,
 ) {
-    use crate::hosted::agent_tree_protocol::{
+    use crate::orchestration::protocol::{
         SpawnAgentRequest, SpawnWorkspace, SubmitResultRequest, Tier, WriterMode,
     };
     let vcs = Arc::new(crate::hosted::agent_tree::FakeVcs::new());
@@ -529,7 +529,7 @@ pub(super) fn finished_fork_tree(
 
 pub(super) fn install_live_descendant_on_hub(tree_id: &str, workspace: &std::path::Path) {
     use crate::hosted::agent_tree::ProductAgentTree;
-    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+    use crate::orchestration::protocol::{SpawnAgentRequest, WriterMode};
 
     if let Some(runtime) = crate::hosted::topology_runtime::lookup(tree_id) {
         let mut tree = runtime

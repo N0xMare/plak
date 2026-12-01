@@ -1,4 +1,6 @@
 //! Internal runtime and workspace assembly for the Plak product.
+//!
+//! This published-internal crate has no supported Rust API.
 
 #![allow(
     clippy::doc_markdown,

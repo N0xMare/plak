@@ -168,7 +168,7 @@ fn topology_extensions(
         "owner",
         directory.path().to_path_buf(),
         "selected-tuple",
-        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
+        crate::orchestration::protocol::WriterMode::SingleLease,
     )
     .expect("tree");
     crate::hosted::topology_extensions::topology_tool_extensions_in(

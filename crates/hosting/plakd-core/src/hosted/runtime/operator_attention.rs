@@ -1,8 +1,8 @@
 use crate::hosted::agent_tree::ProductAgentTree;
-use crate::hosted::agent_tree_protocol::{MessagePurpose, NodeStatus};
 use crate::hosted::sessions::projector::{
     HostPauseCause, PauseCause, ProductIntents, SessionViews,
 };
+use crate::orchestration::protocol::{MessagePurpose, NodeStatus};
 use crate::orchestration::tree::{ContinuationCause, LossContinuationState};
 use plakous_host_protocol::notice_remedy::NoticeRemedy;
 use plakous_host_protocol::views::transcript::{NoticeScope, TranscriptRow};

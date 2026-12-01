@@ -3,7 +3,7 @@
 use crate::hosted::runtime::test_kit::BlockOn as _;
 
 use super::bind::StartupWorker;
-use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+use crate::orchestration::protocol::{SpawnAgentRequest, WriterMode};
 use std::sync::Arc;
 use std::time::Duration;
 

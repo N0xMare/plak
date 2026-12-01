@@ -7,10 +7,10 @@ use std::sync::{
 use plakous::sessions::feed::FeedTerminalOrigin;
 
 use crate::hosted::agent_tree::ProductAgentTree;
-use crate::hosted::agent_tree_protocol::WriterMode;
 use crate::hosted::runtime::projection::{RootTreePass, TreePassOutcome, probe, root_tree_pass};
 use crate::hosted::runtime::topology_state::{TopologyRows, TreeRows, TreeWriteError};
 use crate::hosted::sessions::SessionRecord;
+use crate::orchestration::protocol::WriterMode;
 
 use super::{MemoryStore, SessionRecordStore as _, fresh_injected_attached_host, run_prompts};
 

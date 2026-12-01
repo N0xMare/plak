@@ -37,7 +37,7 @@ fn local_stop_stays_pending_behind_the_live_reconciliation_barrier() {
 #[tokio::test]
 async fn unavailable_child_placement_keeps_stop_pending_without_falling_back() {
     use crate::hosted::agent_tree::{InterruptCause, NodePlacement, ProductAgentTree};
-    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+    use crate::orchestration::protocol::{SpawnAgentRequest, WriterMode};
     use plakous::runner::{ConfiguredRunner, RunnerRegistry, WorkspaceCatalog};
 
     let home = tempfile::tempdir().unwrap();
@@ -111,7 +111,7 @@ async fn unavailable_child_placement_keeps_stop_pending_without_falling_back() {
 #[tokio::test]
 async fn child_process_stop_collects_every_failure_instead_of_stopping_at_the_first() {
     use crate::hosted::agent_tree::{InterruptCause, ProductAgentTree};
-    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+    use crate::orchestration::protocol::{SpawnAgentRequest, WriterMode};
     let home = tempfile::tempdir().unwrap();
     let mut roots = ProductStateRoots::with_doubles(home.path().into(), home.path().join("state"));
     roots.daemon_client = Some(bound_daemon(home.path()).await);
@@ -188,7 +188,7 @@ async fn bound_daemon(workspace: &std::path::Path) -> plakous::runner::RunnerCli
 #[tokio::test]
 async fn a_process_stop_skips_only_the_child_line_owned_by_recovery() {
     use crate::hosted::agent_tree::{InterruptCause, ProductAgentTree};
-    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+    use crate::orchestration::protocol::{SpawnAgentRequest, WriterMode};
     let home = tempfile::tempdir().unwrap();
     let mut roots = ProductStateRoots::with_doubles(home.path().into(), home.path().join("state"));
     roots.daemon_client = Some(bound_daemon(home.path()).await);
@@ -355,7 +355,7 @@ async fn next_root_prompt_retries_the_paused_tree_store_without_an_incidental_tr
         "owner",
         home.path().to_path_buf(),
         "tuple",
-        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
+        crate::orchestration::protocol::WriterMode::SingleLease,
     )
     .unwrap();
     store.full.store(true, Ordering::Release);
@@ -415,12 +415,12 @@ fn low_storage_refuses_spawn_before_template_or_store_access() {
     let refusal = binder
         .admit_spawn(
             "root",
-            &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+            &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
         )
         .unwrap_err();
     assert_eq!(
         refusal.code,
-        crate::hosted::agent_tree_protocol::TopologyErrorCode::StorageLow
+        crate::orchestration::protocol::TopologyErrorCode::StorageLow
     );
     assert!(refusal.message.contains("do not delete files or retry"));
     assert!(!refusal.message.contains("0 MiB"));

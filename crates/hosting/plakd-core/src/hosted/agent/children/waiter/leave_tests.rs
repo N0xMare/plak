@@ -9,7 +9,7 @@ use crate::hosted::agent_tree::{
     CustodyClaim, MemoryTreeStore, PersistedTree, ProductAgentTree, Revision, TreeCustody,
     TreeStore, TreeStoreError,
 };
-use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+use crate::orchestration::protocol::{SpawnAgentRequest, WriterMode};
 
 /// A tree store that refuses every save as full until told otherwise.
 #[derive(Default)]

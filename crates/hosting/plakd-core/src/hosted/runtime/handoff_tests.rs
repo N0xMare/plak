@@ -317,7 +317,7 @@ fn a_handed_off_tree_continues_its_parked_child_once() {
         assert_eq!(commands.len(), 1, "{commands:?}");
         assert_eq!(
             fixture.status(&spent),
-            crate::hosted::agent_tree_protocol::NodeStatus::Interrupted
+            crate::orchestration::protocol::NodeStatus::Interrupted
         );
         crate::hosted::topology_runtime::force_release(&tree_id).await;
     });

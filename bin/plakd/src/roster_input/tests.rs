@@ -1,14 +1,14 @@
 use super::*;
-use crate::hosted::agent_tree::text::{
+use crate::orchestration::cell_budget::CEILING_MAX_AGENTS_PER_CELL;
+use crate::orchestration::tree::text::{
     PLAK_DELEGATION_EXPLICIT, PLAK_DELEGATION_PROACTIVE, PLAK_TEMPLATE_CARDS_HEADER,
 };
-use crate::hosted::agent_tree_protocol::{
-    Delegation, MAX_TREE_ATTEMPTS, MAX_TREE_DEPTH, MAX_TREE_NODES, Tier, WorkingSet,
-};
-use crate::hosted::cell_budget::CEILING_MAX_AGENTS_PER_CELL;
 use crate::product_config::{ProductCompositionSelection, ProductProtocolSelection};
 use plakous::model::ProcessingTierDisposition;
 use plakous_host_protocol::selection::{CompositionSelection, ProtocolSelection};
+use plakous_host_protocol::topology::{
+    Delegation, MAX_TREE_ATTEMPTS, MAX_TREE_DEPTH, MAX_TREE_NODES, Tier, WorkingSet,
+};
 
 fn template(account: &str, model: &str) -> AgentTemplate {
     AgentTemplate {

@@ -483,7 +483,7 @@ fn child_shutdown_failure_is_fatal_after_parent_release_and_locator_publication(
     hub.read(|tree| {
         assert_eq!(
             tree.node("c1").unwrap().status,
-            crate::hosted::agent_tree_protocol::NodeStatus::RecoveryRequired
+            crate::orchestration::protocol::NodeStatus::RecoveryRequired
         );
         assert_eq!(
             tree.fault_reason("c1"),

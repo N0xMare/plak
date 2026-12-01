@@ -738,7 +738,7 @@ impl TreeRows for HostRows<'_> {
     fn save_tree(&self, tree: &mut ProductAgentTree) -> Result<(), TreeWriteError> {
         let store = self.trees().map_err(|message| {
             crate::hosted::agent_tree::TopologyError::new(
-                crate::hosted::agent_tree_protocol::TopologyErrorCode::OperationRecoveryRequired,
+                crate::orchestration::protocol::TopologyErrorCode::OperationRecoveryRequired,
                 message,
             )
         })?;

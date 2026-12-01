@@ -441,7 +441,7 @@ async fn templates_profiles_and_defaults_publish_in_separate_validated_steps() -
         .config;
     let new_roster =
         crate::roster_input::snapshot_from_config(&after, "codex/work", "gpt-5.6-luna", None);
-    let name = crate::hosted::agent_tree_protocol::TemplateName::parse("worker")?;
+    let name = plakous_host_protocol::topology::TemplateName::parse("worker")?;
     assert_eq!(
         frozen_roster
             .binding(&name)

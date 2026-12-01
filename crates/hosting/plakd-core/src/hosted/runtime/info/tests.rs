@@ -163,7 +163,7 @@ fn session_context_facts_state_window_admitted_input_and_evidence() {
 /// operator's first prompt truncated to 48 chars and only looks like a name.
 #[tokio::test]
 async fn the_session_root_template_is_a_template_name_never_the_session_title() {
-    use crate::hosted::agent_tree_protocol::WriterMode;
+    use crate::orchestration::protocol::WriterMode;
 
     let root = tempfile::tempdir().unwrap();
     let paths = crate::hosted::runtime::test_kit::MemoryRows::new();

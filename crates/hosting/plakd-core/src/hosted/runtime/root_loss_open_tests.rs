@@ -709,8 +709,8 @@ fn a_fenced_root_turn_records_no_loss_and_holds_nothing() {
 #[test]
 fn a_hosts_open_runs_the_custody_attach_scan() {
     use crate::hosted::agent_tree::ProductAgentTree;
-    use crate::hosted::agent_tree_protocol::WriterMode;
     use crate::hosted::runtime::test_kit::BlockOn as _;
+    use crate::orchestration::protocol::WriterMode;
 
     let root = tempfile::tempdir().unwrap();
     let (config, _) = scripted_host_with(root.path(), script(&serde_json::json!([])));

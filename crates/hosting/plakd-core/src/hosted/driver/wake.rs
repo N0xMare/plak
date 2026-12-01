@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use crate::hosted::agent_tree::{CommandFact, ProductAgentTree};
-use crate::hosted::agent_tree_protocol::AttemptId;
+use crate::orchestration::protocol::AttemptId;
 
 pub(crate) type Arrivals = BTreeSet<String>;
 

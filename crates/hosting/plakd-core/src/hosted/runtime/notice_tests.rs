@@ -1,10 +1,10 @@
 //! Child mail wakes the real process observer, without steering or killing it.
 use super::recover_tests::{script, scripted_host_with, turn_completed, wait_for};
 use super::test_support::{install_live_descendant_on_hub, send_attached_action};
-use crate::hosted::agent_tree_protocol::{MessagePurpose, SendAgentMessageRequest};
 use crate::hosted::runtime::spawn_host_worker;
 use crate::hosted::runtime::test_kit::BlockOn as _;
 use crate::hosted::runtime::test_kit::TestExtension;
+use crate::orchestration::protocol::{MessagePurpose, SendAgentMessageRequest};
 
 type HostEvent = crate::hosted::surface_protocol::HostEvent<TestExtension>;
 type UserAction = crate::hosted::surface_protocol::UserAction<TestExtension>;

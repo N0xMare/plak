@@ -1,13 +1,13 @@
 use super::*;
-use crate::hosted::agent_tree_protocol::{
-    MessagePriority, SendAgentMessageRequest, SpawnAgentRequest, SubmitResultRequest, WriterMode,
-};
 use crate::hosted::sessions::projector::{
     Anchored, AnchoredIntent, PauseCause, RootContinuation, RootContinuationCause,
     RootContinuationDecision, RootInterrupt, RootInterruptCause, RootStopAnchor, SessionViews,
     Submission, SubmissionKind, ViewWrites,
 };
 use plakous::sessions::feed::FeedSeq;
+use plakous_host_protocol::topology::{
+    MessagePriority, SendAgentMessageRequest, SpawnAgentRequest, SubmitResultRequest, WriterMode,
+};
 
 #[test]
 fn parked_child_mail_needs_attention_on_owner_loss_only_with_hold_policy() {

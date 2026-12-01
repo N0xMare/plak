@@ -1,8 +1,8 @@
 use super::*;
-use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, Tier};
 use crate::hosted::occupancy_vcs::fake::{FakeOp, FakeVcs};
 use crate::hosted::runtime::test_kit::BlockOn as _;
 use crate::hosted::topology_runtime::ProductTopologyRuntime;
+use crate::orchestration::protocol::{SpawnAgentRequest, Tier};
 use plakous::model::TurnId;
 use std::{str::FromStr, sync::Arc};
 
@@ -143,7 +143,7 @@ async fn failed_worktree_does_not_seal_a_stale_turn_or_attempt() {
             .is_none()
     );
     identity.turn = turn(1);
-    identity.attempt = crate::hosted::agent_tree_protocol::AttemptId::new("foreign-attempt", 1);
+    identity.attempt = crate::orchestration::protocol::AttemptId::new("foreign-attempt", 1);
     assert!(
         snapshot_failure(runtime.driver(), &identity, &child)
             .await

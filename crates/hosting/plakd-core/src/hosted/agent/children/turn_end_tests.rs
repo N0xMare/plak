@@ -93,7 +93,7 @@ async fn bound_child(
             let child = tree
                 .spawn_agent(
                     "root",
-                    &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                    &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
                     None,
                 )
                 .map_err(|error| error.message)?

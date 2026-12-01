@@ -17,7 +17,7 @@ async fn placement_hold_attention_contention_reuses_only_placement_not_stale_log
         "owner",
         root.path().to_owned(),
         "tuple",
-        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
+        crate::orchestration::protocol::WriterMode::SingleLease,
     )
     .unwrap();
     crate::hosted::topology_runtime::insert_root(id.clone(), tree, None)
@@ -180,7 +180,7 @@ async fn credential_wait_labels_snapshot_without_rewriting_retained_updates() {
             Ok(tree
                 .spawn_agent(
                     "root",
-                    &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                    &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
                     None,
                 )
                 .unwrap()

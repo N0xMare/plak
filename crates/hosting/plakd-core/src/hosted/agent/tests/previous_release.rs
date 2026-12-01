@@ -4,7 +4,7 @@ use plakous::sessions::SessionBackend;
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn previous_epoch_api_checkpoint_reopens_exactly() -> Result<(), Box<dyn std::error::Error>> {
-    use crate::hosted::agent_tree_protocol::WriterMode;
+    use crate::orchestration::protocol::WriterMode;
     use plakous::sessions::{
         AgentSessions, AgentSessionsErrorKind, OpenSessionOutcome, OpenSessionRequest,
         SessionLocator, SessionOperationId,
@@ -89,7 +89,7 @@ async fn current_build_api_presentation_reopens_without_dispatch()
         "owner",
         "/".into(),
         "selected-tuple",
-        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
+        crate::orchestration::protocol::WriterMode::SingleLease,
     )
     .map_err(|error| error.message)?;
     let extensions = crate::hosted::topology_extensions::topology_tool_extensions(

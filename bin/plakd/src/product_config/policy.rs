@@ -3,12 +3,12 @@
 use super::load::{ProductConfig, is_template_account};
 use super::{ProductCompositionSelection, ProductProtocolSelection, RootTemplateFact};
 use crate::home::paths::PlakPaths;
-use crate::hosted::agent_tree_protocol::{
+use crate::hosted::tool_plan::TemplateToolSelection;
+use plakous::model::ProcessingTierDisposition;
+use plakous_host_protocol::topology::{
     Delegation, MAX_DIRECT_CHILDREN, MAX_TREE_ATTEMPTS, MAX_TREE_DEPTH, MAX_TREE_NODES,
     MAX_WORKING_SET, TemplateName, Tier,
 };
-use crate::hosted::tool_plan::TemplateToolSelection;
-use plakous::model::ProcessingTierDisposition;
 use std::collections::BTreeMap;
 
 /// The product's answer to "is a topology admitted now?", as a probe a hosted

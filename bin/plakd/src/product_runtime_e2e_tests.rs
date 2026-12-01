@@ -1175,7 +1175,7 @@ fn same_profile_fork(with_tree: bool) -> Result<(), Box<dyn Error + Send + Sync>
             Some("low".to_owned()),
         );
         let mut tree = crate::orchestration::tree::block_on_for_test(
-            crate::hosted::agent_tree::ProductAgentTree::bootstrap_root(
+            crate::orchestration::tree::ProductAgentTree::bootstrap_root(
                 &source.id,
                 &source.id,
                 "root",
@@ -1185,7 +1185,7 @@ fn same_profile_fork(with_tree: bool) -> Result<(), Box<dyn Error + Send + Sync>
             ),
         )
         .map_err(|error| error.message)?;
-        tree.install_snapshot(crate::hosted::orchestration::OrchestrationSnapshot::freeze(
+        tree.install_snapshot(crate::orchestration::epoch::OrchestrationSnapshot::freeze(
             roster,
         ));
         let _revision = crate::store::tree::tree_store(&paths)?

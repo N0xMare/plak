@@ -10,9 +10,9 @@
 
 use std::sync::Arc;
 
-use crate::hosted::agent_tree::{EpochRebindRefusal, ProductAgentTree};
-use crate::hosted::topology_runtime::lookup;
+use crate::orchestration::hub::lookup;
 use crate::orchestration::store::{SqliteTreeStore, TreeInspection};
+use crate::orchestration::tree::{EpochRebindRefusal, ProductAgentTree};
 use crate::telemetry_sink::TelemetryWriter;
 
 /// Inspects the persisted topology tree of this product session and its

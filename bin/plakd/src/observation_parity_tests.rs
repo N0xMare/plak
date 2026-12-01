@@ -738,10 +738,10 @@ fn binding_for(
 /// in for a real child session — it binds a locator and then, once the tree has
 /// recorded that bind, completes the child's one turn so the parent's
 /// `wait_agent` settles and leaves a candidate to adopt.
-fn topology_driver(workspace: &Path) -> crate::hosted::agent_tree_tools::TreeDriver {
-    use crate::hosted::agent_tree::{FakeVcs, MemoryTreeStore, ProductAgentTree, TreeStore};
-    use crate::hosted::agent_tree_protocol::WriterMode;
-    use crate::hosted::occupancy_vcs::VcsOps;
+fn topology_driver(workspace: &Path) -> crate::orchestration::tools::TreeDriver {
+    use crate::orchestration::tree::{FakeVcs, MemoryTreeStore, ProductAgentTree, TreeStore};
+    use plakd_core::workspace::occupancy_vcs::VcsOps;
+    use plakous_host_protocol::topology::WriterMode;
 
     let vcs: Arc<dyn VcsOps> = Arc::new(FakeVcs::new());
     let mut tree = ProductAgentTree::bootstrap_root_for_test_with(
@@ -756,7 +756,7 @@ fn topology_driver(workspace: &Path) -> crate::hosted::agent_tree_tools::TreeDri
     .expect("parity tree");
     let store: Arc<dyn TreeStore> = Arc::new(MemoryTreeStore::new());
     tree.acknowledge_revision(store.save_in_custody(&tree).expect("parity tree saved"));
-    crate::hosted::agent_tree_tools::TreeDriver::new(
+    crate::orchestration::tools::TreeDriver::new(
         Arc::new(std::sync::Mutex::new(tree)),
         store,
         vcs,
@@ -767,23 +767,23 @@ fn topology_driver(workspace: &Path) -> crate::hosted::agent_tree_tools::TreeDri
 /// Stands in for the product's child session: binds a locator, then completes
 /// the child's turn once the tree has recorded the bind.
 struct ParityChildBinder {
-    tree: Arc<std::sync::Mutex<crate::hosted::agent_tree::ProductAgentTree>>,
+    tree: Arc<std::sync::Mutex<crate::orchestration::tree::ProductAgentTree>>,
 }
 
-impl crate::hosted::agent_tree_tools::ChildController for ParityChildBinder {
-    fn services(&self) -> crate::hosted::agent_tree_tools::ChildServices {
-        crate::hosted::agent_tree_tools::ChildServices::BIND
+impl crate::orchestration::tools::ChildController for ParityChildBinder {
+    fn services(&self) -> crate::orchestration::tools::ChildServices {
+        crate::orchestration::tools::ChildServices::BIND
     }
 
     fn bind(
         &self,
-        start: crate::hosted::agent_tree_tools::SpawnStart,
+        start: crate::orchestration::tools::SpawnStart,
     ) -> std::pin::Pin<
         Box<
             dyn Future<
                     Output = Result<
-                        crate::hosted::agent_tree_tools::SpawnBound,
-                        crate::hosted::agent_tree_tools::SpawnBindError,
+                        crate::orchestration::tools::SpawnBound,
+                        crate::orchestration::tools::SpawnBindError,
                     >,
                 > + Send
                 + '_,
@@ -815,7 +815,7 @@ impl crate::hosted::agent_tree_tools::ChildController for ParityChildBinder {
                                 .map_or(1, |attempt| attempt.turn_token);
                             tree.submit_result(
                                 &agent_id,
-                                &crate::hosted::agent_tree_protocol::SubmitResultRequest {
+                                &plakous_host_protocol::topology::SubmitResultRequest {
                                     turn_token,
                                     output_json: "{\"summary\":\"offline parity child done\"}"
                                         .to_owned(),
@@ -835,7 +835,7 @@ impl crate::hosted::agent_tree_tools::ChildController for ParityChildBinder {
                 }
                 panic!("the parity child was never bound");
             });
-            Ok(crate::hosted::agent_tree_tools::SpawnBound {
+            Ok(crate::orchestration::tools::SpawnBound {
                 durably_registered: false,
                 session_locator: "00000000-0000-4000-8000-0000000000c1/00000000-0000-4000-8000-00000000000b/00000000-0000-4000-8000-000000003001".to_owned(),
                 turn_id: None,
@@ -868,7 +868,7 @@ fn parity_ready_catalog() -> plakous_host_protocol::views::ReadyCatalog {
 /// topology script with this fixture's tree compiled into its tool set.
 fn script_binding(
     script: Script,
-    tree: Option<crate::hosted::agent_tree_tools::TreeDriver>,
+    tree: Option<crate::orchestration::tools::TreeDriver>,
     workspace: &Path,
     controller: BoundaryController,
 ) -> Result<plakous::sessions::SessionRuntimeBinding, String> {
@@ -883,11 +883,11 @@ fn script_binding(
         .clone();
     let binder = Arc::new(ParityChildBinder {
         tree: Arc::clone(driver.tree_handle_for_test()),
-    }) as Arc<dyn crate::hosted::agent_tree_tools::ChildController>;
-    let registrations = crate::hosted::agent_tree_tools::topology_tool_registrations_on(
+    }) as Arc<dyn crate::orchestration::tools::ChildController>;
+    let registrations = crate::orchestration::tools::topology_tool_registrations_on(
         driver,
         caller_id,
-        crate::hosted::agent_tree_tools::TopologyHostPorts {
+        crate::orchestration::tools::TopologyHostPorts {
             controller: Some(binder),
             ..Default::default()
         },
@@ -902,7 +902,7 @@ pub(crate) struct Fixture {
     script: Script,
     /// The tree the topology script drives, kept on the fixture so every
     /// runtime role the host asks for compiles its tools against one tree.
-    tree: std::sync::OnceLock<crate::hosted::agent_tree_tools::TreeDriver>,
+    tree: std::sync::OnceLock<crate::orchestration::tools::TreeDriver>,
 }
 
 impl Fixture {
@@ -915,7 +915,7 @@ impl Fixture {
     }
 
     /// This fixture's one tree, created on first use.
-    fn tree_driver(&self, workspace: &Path) -> crate::hosted::agent_tree_tools::TreeDriver {
+    fn tree_driver(&self, workspace: &Path) -> crate::orchestration::tools::TreeDriver {
         self.tree.get_or_init(|| topology_driver(workspace)).clone()
     }
 
@@ -1223,7 +1223,7 @@ fn drive_config(
                 attach_actions_sent = true;
                 for action in crate::agent_stdio::actions_on_successful_attach(
                     true,
-                    topology_enabled && crate::hosted::topology_runtime::lookup(&tree_id).is_some(),
+                    topology_enabled && crate::orchestration::hub::lookup(&tree_id).is_some(),
                 ) {
                     actions.send(action).expect("attach intent");
                 }

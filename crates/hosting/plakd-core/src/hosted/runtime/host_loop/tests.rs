@@ -39,7 +39,7 @@ fn one_shot_drive_does_not_refuse_a_live_tree_under_contention() {
         "owner",
         config.cwd.clone(),
         "selected-tuple",
-        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
+        crate::orchestration::protocol::WriterMode::SingleLease,
     )
     .unwrap();
     let runtime = crate::hosted::topology_runtime::insert_root(id, tree, None)

@@ -100,9 +100,11 @@ impl TerminalRegistry {
         generation: &str,
         key: &TerminalKey,
     ) -> Result<String, TerminalError> {
-        Ok(crate::hosted::workspace_maintenance::digest_text(
-            &serde_json::to_string(&(generation, key)).map_err(|_| TerminalError::Conflict)?,
-        ))
+        Ok(
+            plakd_core::workspace::occupancy_vcs::maintenance::digest_text(
+                &serde_json::to_string(&(generation, key)).map_err(|_| TerminalError::Conflict)?,
+            ),
+        )
     }
 
     pub(super) fn receipt_fence(

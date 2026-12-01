@@ -10,7 +10,6 @@
 pub mod errors;
 
 #[cfg(any(test, feature = "test-support"))]
-#[cfg(any(test, feature = "test-support"))]
 use plakous::tools::PromptPin;
 
 use crate::orchestration::protocol::Delegation;

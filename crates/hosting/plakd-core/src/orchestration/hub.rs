@@ -1019,7 +1019,6 @@ impl TopologyHub {
     /// Removes a tree regardless of leases (a failed root attach, a test
     /// teardown); `unleased_only` keeps a leased tree in place.
     #[cfg(any(test, feature = "test-support"))]
-    #[cfg(any(test, feature = "test-support"))]
     fn evict(&self, tree_id: &str, unleased_only: bool) -> Option<Arc<ProductTopologyRuntime>> {
         let mut entries = self.entries.lock().ok()?;
         match entries.get(tree_id) {

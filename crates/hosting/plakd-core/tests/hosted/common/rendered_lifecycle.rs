@@ -60,17 +60,17 @@ mod suite {
         topology_submit_request_invalid_message, topology_wait_request_invalid_message,
     };
     use crate::hosted::agent_tree::{AwaitAgents, ProductAgentTree};
-    use crate::hosted::agent_tree_protocol::{
-        AttemptScopedRequest, ListAgentsRequest, MAX_MESSAGE_BYTES, MAX_OUTPUT_JSON_BYTES,
-        MAX_WAIT_TARGETS, MessagePurpose, SendAgentMessageRequest, SpawnAgentRequest,
-        SubmitResultRequest, TopologyErrorCode, WaitAgentRequest, WriterMode,
-    };
     use crate::hosted::binding::CompositionSelection as ProductCompositionSelection;
     use crate::hosted::child_prompts::ChildAssignmentStartKind;
     use crate::hosted::tools::{ProductToolExtensions, product_surface};
     use plakous::prompts::identity::{
         PLAK_PRODUCT_ENVIRONMENT_TEMPLATE, PLAK_PRODUCT_IDENTITY_ENVIRONMENT_MARKER,
         PLAK_PRODUCT_MODEL_IDENTITY_TEMPLATE,
+    };
+    use plakous_host_protocol::topology::{
+        AttemptScopedRequest, ListAgentsRequest, MAX_MESSAGE_BYTES, MAX_OUTPUT_JSON_BYTES,
+        MAX_WAIT_TARGETS, MessagePurpose, SendAgentMessageRequest, SpawnAgentRequest,
+        SubmitResultRequest, TopologyErrorCode, WaitAgentRequest, WriterMode,
     };
 
     /// `crates/harness/tool-process/src/text.rs` `PLAKOUS_TOOL_OUTPUT_OMITTED`, rendered for 1234 bytes.
@@ -1329,7 +1329,7 @@ mod suite {
         let start_with_mail = assignment_start_prompt(
             ChildAssignmentStartKind::ToolsPtc,
             "reviewer",
-            crate::hosted::agent_tree_protocol::Tier::ReadOnly,
+            plakous_host_protocol::topology::Tier::ReadOnly,
             "reviewer",
             "Review src/parser.rs for missing error paths and return a summary.",
             CHILD_SCHEMA,
@@ -1348,11 +1348,11 @@ mod suite {
         // the other two tier lines are shown here.
         for (tier, label) in [
             (
-                crate::hosted::agent_tree_protocol::Tier::Execute,
+                plakous_host_protocol::topology::Tier::Execute,
                 "Start prompt, tier execute (own snapshot copy)",
             ),
             (
-                crate::hosted::agent_tree_protocol::Tier::Mutate,
+                plakous_host_protocol::topology::Tier::Mutate,
                 "Start prompt, tier mutate (own fork)",
             ),
         ] {
@@ -1402,7 +1402,7 @@ mod suite {
                 "root",
                 &SpawnAgentRequest::test_named(
                     "reviewer",
-                    crate::hosted::agent_tree_protocol::Tier::ReadOnly,
+                    plakous_host_protocol::topology::Tier::ReadOnly,
                     "reviewer",
                     "review the diff",
                 ),
@@ -1425,7 +1425,7 @@ mod suite {
                 "root",
                 &SpawnAgentRequest::test_named(
                     "reviewer",
-                    crate::hosted::agent_tree_protocol::Tier::ReadOnly,
+                    plakous_host_protocol::topology::Tier::ReadOnly,
                     "reviewer",
                     "review the diff",
                 ),
@@ -1453,7 +1453,7 @@ mod suite {
                 "root",
                 &SpawnAgentRequest::test_named(
                     "reviewer",
-                    crate::hosted::agent_tree_protocol::Tier::ReadOnly,
+                    plakous_host_protocol::topology::Tier::ReadOnly,
                     "reviewer",
                     "review the diff",
                 ),
@@ -1550,7 +1550,7 @@ mod suite {
                 "root",
                 &SpawnAgentRequest::test_named(
                     "reviewer",
-                    crate::hosted::agent_tree_protocol::Tier::ReadOnly,
+                    plakous_host_protocol::topology::Tier::ReadOnly,
                     "reviewer",
                     "review the diff",
                 ),

@@ -97,7 +97,7 @@ fn observe_delayed_turn(rounds: usize) -> Observation {
         "owner",
         config.cwd.clone(),
         "selected-tuple",
-        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
+        crate::orchestration::protocol::WriterMode::SingleLease,
     )
     .unwrap();
     let _runtime = crate::hosted::topology_runtime::insert_root(id.clone(), tree, None)

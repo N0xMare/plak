@@ -83,7 +83,7 @@ pub(super) async fn wait_ready(
             .read(|tree| {
                 identity.still_owns(tree, agent)
                     && tree.node(agent).is_ok_and(|node| {
-                        node.status == crate::hosted::agent_tree_protocol::NodeStatus::Interrupted
+                        node.status == crate::orchestration::protocol::NodeStatus::Interrupted
                     })
             })
             .unwrap_or(false)
@@ -149,8 +149,8 @@ mod tests {
             root.path().to_owned(),
         );
         tree.set_vcs(vcs.clone());
-        let mut request = crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review();
-        request.workspace = crate::hosted::agent_tree_protocol::SpawnWorkspace::Fork;
+        let mut request = crate::orchestration::protocol::SpawnAgentRequest::test_review();
+        request.workspace = crate::orchestration::protocol::SpawnWorkspace::Fork;
         let held = tree.spawn_agent("root", &request, None).unwrap().agent_id;
         let ready = tree.spawn_agent("root", &request, None).unwrap().agent_id;
         let held_path = tree.node(&held).unwrap().path.clone();

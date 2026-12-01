@@ -576,10 +576,10 @@ pub(crate) fn tree_needs_operator(tree_id: &str) -> bool {
             node.agent_id != tree.root_agent_id
                 && matches!(
                     node.status,
-                    crate::hosted::agent_tree_protocol::NodeStatus::Running
-                        | crate::hosted::agent_tree_protocol::NodeStatus::Pending
-                        | crate::hosted::agent_tree_protocol::NodeStatus::Sealing
-                        | crate::hosted::agent_tree_protocol::NodeStatus::RecoveryRequired
+                    crate::orchestration::protocol::NodeStatus::Running
+                        | crate::orchestration::protocol::NodeStatus::Pending
+                        | crate::orchestration::protocol::NodeStatus::Sealing
+                        | crate::orchestration::protocol::NodeStatus::RecoveryRequired
                 )
                 && !tree.placement_ready(&node.agent_id)
         })

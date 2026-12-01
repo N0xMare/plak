@@ -7,10 +7,10 @@ use crate::hosted::runtime::test_kit::BlockOn as _;
 use super::{RootActor, TerminalErrorPresentation, TurnHostOutcome};
 use crate::hosted::agent::TerminalExchange;
 use crate::hosted::agent_tree::{MailDurableState, ProductAgentTree};
-use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, SubmitResultRequest, WriterMode};
 use crate::hosted::runtime::test_kit::TestExtension;
 use crate::hosted::runtime::test_support::fresh_injected_attached_host;
 use crate::hosted::topology_runtime::ProductTopologyRuntime;
+use crate::orchestration::protocol::{SpawnAgentRequest, SubmitResultRequest, WriterMode};
 use std::sync::Arc;
 use std::time::Instant;
 

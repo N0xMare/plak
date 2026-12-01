@@ -1,7 +1,7 @@
 use super::*;
 use std::path::Path;
 
-use crate::hosted::agent_tree::TreeAdmissionState;
+use crate::orchestration::tree::TreeAdmissionState;
 
 use tempfile::tempdir;
 
@@ -9,18 +9,18 @@ use tempfile::tempdir;
 /// `SpawnAgentRequest::test_review` resolves, under the product's roster.
 fn pin_review(tree: &mut ProductAgentTree, account: &str, tuple: &str, effort: Option<&str>) {
     tree.pin_bind_hints_for_test(crate::roster_input::product_bind_hints());
-    let mut binding = crate::hosted::orchestration::RosterBinding::leaf(account, tuple);
+    let mut binding = crate::orchestration::epoch::RosterBinding::leaf(account, tuple);
     binding.effort = effort.map(str::to_owned);
-    binding.max_tier = crate::hosted::agent_tree_protocol::Tier::ReadOnly;
+    binding.max_tier = plakous_host_protocol::topology::Tier::ReadOnly;
     tree.pin_template("review", binding);
 }
 
 #[test]
 fn pending_workspace_discard_survives_sqlite_reopen_without_removal_replay() {
-    use crate::hosted::agent_tree_protocol::{
+    use plakd_core::workspace::occupancy_vcs::fake::{FakeOp, FakeVcs};
+    use plakous_host_protocol::topology::{
         NodeStatus, SpawnAgentRequest, Tier, WorkspaceIdRequest, WorkspaceStatus, WriterMode,
     };
-    use crate::hosted::occupancy_vcs::fake::{FakeOp, FakeVcs};
     let root = tempdir().unwrap();
     let database = root.path().join("pending-discard.sqlite3");
     let store = SqliteTreeStore::open(&database).unwrap();
@@ -97,7 +97,7 @@ fn pending_workspace_discard_survives_sqlite_reopen_without_removal_replay() {
 
 #[test]
 fn keyed_spawn_identity_survives_sqlite_close_and_reopen() {
-    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, TopologyErrorCode, WriterMode};
+    use plakous_host_protocol::topology::{SpawnAgentRequest, TopologyErrorCode, WriterMode};
     let root = tempdir().unwrap();
     let paths = PlakPaths::explicit(root.path().join("keyed"));
     let mut tree = crate::orchestration::tree::block_on_for_test(ProductAgentTree::bootstrap_root(
@@ -139,8 +139,8 @@ fn keyed_spawn_identity_survives_sqlite_close_and_reopen() {
 
 #[test]
 fn agent_tree_save_load_round_trips_and_reopens_live() {
-    use crate::hosted::agent_tree::{ProductAgentTree, TreeAdmissionState};
-    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+    use crate::orchestration::tree::{ProductAgentTree, TreeAdmissionState};
+    use plakous_host_protocol::topology::{SpawnAgentRequest, WriterMode};
 
     let root = tempdir().unwrap();
     let paths = PlakPaths::explicit(root.path().join("p"));
@@ -191,8 +191,8 @@ fn agent_tree_save_load_round_trips_and_reopens_live() {
 /// a revision that moved, and is a no-op once the tree is gone.
 #[test]
 fn a_tree_deletes_under_its_inspected_revision_and_only_once() {
-    use crate::hosted::agent_tree::{ProductAgentTree, TreeStoreErrorKind};
-    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+    use crate::orchestration::tree::{ProductAgentTree, TreeStoreErrorKind};
+    use plakous_host_protocol::topology::{SpawnAgentRequest, WriterMode};
 
     let root = tempdir().unwrap();
     let paths = PlakPaths::explicit(root.path().join("p"));
@@ -230,11 +230,11 @@ fn a_tree_deletes_under_its_inspected_revision_and_only_once() {
 /// ledger replayable across a reopen. Run over the in-memory store and
 /// the SQLite store alike.
 fn tree_store_conformance(store: &dyn TreeStore, root: &Path) {
-    use crate::hosted::agent_tree::{ProductAgentTree, TreeStoreErrorKind};
-    use crate::hosted::agent_tree_protocol::{
+    use crate::orchestration::tree::{ProductAgentTree, TreeStoreErrorKind};
+    use plakd_core::workspace::occupancy_vcs::fake::FakeVcs;
+    use plakous_host_protocol::topology::{
         AttemptScopedRequest, NodeStatus, SpawnAgentRequest, SpawnWorkspace, Tier, WriterMode,
     };
-    use crate::hosted::occupancy_vcs::fake::FakeVcs;
 
     let fingerprint = |tree: &ProductAgentTree| {
         format!(
@@ -435,7 +435,7 @@ fn tree_store_conformance(store: &dyn TreeStore, root: &Path) {
 
 #[test]
 fn memory_tree_store_conforms() {
-    use crate::hosted::agent_tree::MemoryTreeStore;
+    use crate::orchestration::tree::MemoryTreeStore;
     let root = tempdir().unwrap();
     tree_store_conformance(&MemoryTreeStore::new(), root.path());
 }
@@ -454,8 +454,8 @@ fn sqlite_tree_store_conforms() {
 /// column set, a candidate, and the workspace base/candidate columns.
 #[test]
 fn agent_tree_attempt_and_candidate_rows_round_trip() {
-    use crate::hosted::agent_tree::{BlockedReason, CandidateRecord, ProductAgentTree, UsageRow};
-    use crate::hosted::agent_tree_protocol::{
+    use crate::orchestration::tree::{BlockedReason, CandidateRecord, ProductAgentTree, UsageRow};
+    use plakous_host_protocol::topology::{
         AttemptId, AttemptStatus, CandidateId, SpawnAgentRequest, Tier, WorkspaceStatus, WriterMode,
     };
 
@@ -550,9 +550,9 @@ fn agent_tree_attempt_and_candidate_rows_round_trip() {
 
 #[test]
 fn orchestration_snapshot_roundtrip_preserves_max_depth_and_digest() {
-    use crate::hosted::agent_tree::ProductAgentTree;
-    use crate::hosted::agent_tree_protocol::{MAX_TREE_DEPTH, WriterMode};
+    use crate::orchestration::tree::ProductAgentTree;
     use crate::product_config::ProductConfig;
+    use plakous_host_protocol::topology::{MAX_TREE_DEPTH, WriterMode};
 
     let root = tempdir().unwrap();
     let paths = PlakPaths::explicit(root.path().join("p"));
@@ -588,9 +588,9 @@ fn orchestration_snapshot_roundtrip_preserves_max_depth_and_digest() {
 /// digest.
 #[test]
 fn a_nested_spawn_roster_round_trips_at_current_tree_revision() {
-    use crate::hosted::agent_tree::ProductAgentTree;
-    use crate::hosted::agent_tree_protocol::{TemplateName, WorkingSet, WriterMode};
+    use crate::orchestration::tree::ProductAgentTree;
     use crate::product_config::{AgentTemplate, ProductConfig};
+    use plakous_host_protocol::topology::{TemplateName, WorkingSet, WriterMode};
 
     assert_eq!(crate::orchestration::store::SCHEMA_VERSION, 13);
     let name = |name: &str| TemplateName::parse(name).unwrap();
@@ -651,8 +651,8 @@ fn a_nested_spawn_roster_round_trips_at_current_tree_revision() {
 /// and the tree projector's cursors, exactly.
 #[test]
 fn command_intents_and_feed_cursors_round_trip_at_tree_schema_6() {
-    use crate::hosted::agent_tree::{AgentCommand, AgentCommandKind, ProductAgentTree};
-    use crate::hosted::agent_tree_protocol::WriterMode;
+    use crate::orchestration::tree::{AgentCommand, AgentCommandKind, ProductAgentTree};
+    use plakous_host_protocol::topology::WriterMode;
 
     let root = tempdir().unwrap();
     let paths = PlakPaths::explicit(root.path().join("p"));
@@ -696,9 +696,9 @@ fn command_intents_and_feed_cursors_round_trip_at_tree_schema_6() {
 
 #[test]
 fn agent_tree_account_and_effort_round_trip() {
-    use crate::hosted::agent_tree::ProductAgentTree;
-    use crate::hosted::agent_tree_protocol::SpawnAgentRequest;
-    use crate::hosted::agent_tree_protocol::WriterMode;
+    use crate::orchestration::tree::ProductAgentTree;
+    use plakous_host_protocol::topology::SpawnAgentRequest;
+    use plakous_host_protocol::topology::WriterMode;
 
     let root = tempdir().unwrap();
     let paths = PlakPaths::explicit(root.path().join("p"));
@@ -727,10 +727,8 @@ fn agent_tree_account_and_effort_round_trip() {
 
 #[test]
 fn agent_tree_duplicate_child_ids_across_trees_persist() {
-    use crate::hosted::agent_tree::ProductAgentTree;
-    use crate::hosted::agent_tree_protocol::{
-        SendAgentMessageRequest, SpawnAgentRequest, WriterMode,
-    };
+    use crate::orchestration::tree::ProductAgentTree;
+    use plakous_host_protocol::topology::{SendAgentMessageRequest, SpawnAgentRequest, WriterMode};
 
     let root = tempdir().unwrap();
     let paths = PlakPaths::explicit(root.path().join("p"));
@@ -815,8 +813,8 @@ mod hub_reload {
 
     use crate::orchestration::hub::test_support::unique_tree_id;
     use crate::orchestration::hub::{force_release, insert_root_with, lookup};
-    use crate::orchestration::protocol::WriterMode;
     use crate::orchestration::tree::ProductAgentTree;
+    use plakous_host_protocol::topology::WriterMode;
 
     use super::super::{load_tree, save_tree};
     use crate::home::paths::PlakPaths;

@@ -225,7 +225,7 @@ fn a_switch_keeps_a_running_child_on_its_own_epoch() {
             let root = tree.root_agent_id.clone();
             tree.spawn_agent(
                 &root,
-                &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
                 None,
             )
             .map(|spawned| spawned.agent_id)
@@ -520,7 +520,7 @@ fn a_switch_that_cannot_attach_hands_its_tree_to_the_quit_drain() {
             let root = tree.root_agent_id.clone();
             tree.spawn_agent(
                 &root,
-                &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
                 None,
             )
             .map(|spawned| spawned.agent_id)
@@ -667,14 +667,14 @@ fn a_switch_past_the_epoch_bound_publishes_nothing() {
                 let child = tree
                     .spawn_agent(
                         &root,
-                        &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                        &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
                         None,
                     )
                     .map_err(|error| error.message)?
                     .agent_id;
                 tree.set_node_status_for_test(
                     &child,
-                    crate::hosted::agent_tree_protocol::NodeStatus::Closed,
+                    crate::orchestration::protocol::NodeStatus::Closed,
                 );
                 if epoch < 7 {
                     let mut next = tree.current_epoch().clone();

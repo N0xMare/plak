@@ -1,5 +1,5 @@
 use super::*;
-use crate::hosted::topology_runtime::test_support::bootstrap;
+use crate::orchestration::hub::test_support::bootstrap;
 
 #[test]
 fn holder_status_probe_is_read_only_and_distinguishes_live_absent_and_elsewhere() {
@@ -50,7 +50,7 @@ fn holder_status_probe_is_read_only_and_distinguishes_live_absent_and_elsewhere(
 
 #[test]
 fn session_show_reports_candidate_merged_at() {
-    use crate::hosted::agent_tree_protocol::{AdoptCandidateRequest, SpawnAgentRequest};
+    use plakous_host_protocol::topology::{AdoptCandidateRequest, SpawnAgentRequest};
     let (_home, paths) = crate::home::paths::PlakPaths::isolated_test_home();
     let repo = crate::orchestration::tree::vcs_fixtures::git_repo();
     paths.ensure_layout().unwrap();
@@ -61,7 +61,7 @@ fn session_show_reports_candidate_merged_at() {
             "root",
             &SpawnAgentRequest::test_named(
                 "implement",
-                crate::hosted::agent_tree_protocol::Tier::Mutate,
+                plakous_host_protocol::topology::Tier::Mutate,
                 "editor",
                 "implement",
             )
@@ -118,14 +118,14 @@ fn child_inspection_continues_past_bad_first_locator_and_returns_incomplete() {
     let first = tree
         .spawn_agent(
             "root",
-            &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+            &plakous_host_protocol::topology::SpawnAgentRequest::test_review(),
             None,
         )
         .unwrap();
     let second = tree
         .spawn_agent(
             "root",
-            &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+            &plakous_host_protocol::topology::SpawnAgentRequest::test_review(),
             None,
         )
         .unwrap();

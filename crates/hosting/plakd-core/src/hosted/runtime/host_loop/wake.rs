@@ -832,8 +832,8 @@ fn wake_ids(
                     .filter(|mail| {
                         matches!(
                             mail.purpose,
-                            crate::hosted::agent_tree_protocol::MessagePurpose::Result
-                                | crate::hosted::agent_tree_protocol::MessagePurpose::Question
+                            crate::orchestration::protocol::MessagePurpose::Result
+                                | crate::orchestration::protocol::MessagePurpose::Question
                         )
                     })
                     .map(|mail| mail.message_id.clone())

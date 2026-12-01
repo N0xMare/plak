@@ -4,14 +4,14 @@ use super::*;
 use crate::commands::session::lifecycle;
 use std::sync::Arc;
 
-use crate::hosted::agent_tree::turn_outcome::FailedTurnDisposition;
-use crate::hosted::agent_tree::{ProductAgentTree, RecoveryNeed, TreeStore as _};
-use crate::hosted::agent_tree_protocol::{NodeStatus, SpawnAgentRequest};
-use crate::hosted::topology_runtime::test_support::bootstrap;
+use crate::orchestration::hub::test_support::bootstrap;
+use crate::orchestration::tree::turn_outcome::FailedTurnDisposition;
+use crate::orchestration::tree::{ProductAgentTree, RecoveryNeed, TreeStore as _};
 use plakous::sessions::{
     CreateSessionOutcome, CreateSessionRequest, OpenSessionOutcome, OpenSessionRequest,
     OpenedSession, SessionBackend, SessionLocator, SessionOperationId,
 };
+use plakous_host_protocol::topology::{NodeStatus, SpawnAgentRequest};
 use plakous_offline_crash_harness::protocol::CrashBoundary;
 use plakous_offline_crash_harness::{BoundaryController, runtime_binding};
 
@@ -970,7 +970,7 @@ fn delete_close_then_fault_refuses_or_explicitly_abandons_recovery() -> TestResu
         .recover_host_decision(
             &f.child_id,
             &attempt,
-            crate::hosted::agent_tree::RecoveryResolution::RecoveredWithoutTurn {
+            crate::orchestration::tree::RecoveryResolution::RecoveredWithoutTurn {
                 message: "fixture is quiescent".into(),
             },
         )
@@ -995,7 +995,7 @@ fn delete_close_then_fault_refuses_or_explicitly_abandons_recovery() -> TestResu
     f.tree
         .close_agent(
             "root",
-            &crate::hosted::agent_tree_protocol::AttemptScopedRequest {
+            &plakous_host_protocol::topology::AttemptScopedRequest {
                 agent_id: f.child_id.clone(),
                 expected_attempt_id: Some(attempt),
             },

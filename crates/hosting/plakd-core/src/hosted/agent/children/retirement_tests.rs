@@ -72,7 +72,7 @@ impl LiveChildHandle for CleanupChild {
 
 #[tokio::test]
 async fn attempt_end_retires_self_and_all_descendants_after_one_retirement_fails() {
-    use crate::hosted::agent_tree_protocol::SpawnAgentRequest;
+    use crate::orchestration::protocol::SpawnAgentRequest;
     let root = tempfile::tempdir().unwrap();
     let runtime = runtime(root.path());
     let turn = TurnId::from_str("00000000-0000-0000-0000-000000000001").unwrap();
@@ -178,7 +178,7 @@ fn refused_waiter_bind_does_not_unregister_a_concurrent_waiter() {
                 Ok(tree
                     .spawn_agent(
                         "root",
-                        &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                        &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
                         None,
                     )
                     .unwrap()
@@ -274,8 +274,8 @@ impl crate::hosted::agent_tree::TreeStore for CloseSaveStore {
 #[tokio::test]
 async fn hosted_descendant_close_refusal_and_commit_cut_never_dispatch_unpublished_seals() {
     use crate::hosted::agent_tree::{ProductAgentTree, TreeStore as _};
-    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, Tier, WriterMode};
     use crate::hosted::occupancy_vcs::fake::{FakeOp, FakeVcs};
+    use crate::orchestration::protocol::{SpawnAgentRequest, Tier, WriterMode};
     use std::sync::atomic::{AtomicUsize, Ordering};
     {
         for stale in [false, true] {
@@ -439,7 +439,7 @@ async fn late_terminal_cannot_mutate_a_replacement_turn() {
                 let child = tree
                     .spawn_agent(
                         "root",
-                        &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                        &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
                         None,
                     )
                     .unwrap()
@@ -485,7 +485,7 @@ async fn late_terminal_cannot_mutate_a_replacement_turn() {
             );
             assert_eq!(
                 tree.node(&child).unwrap().status,
-                crate::hosted::agent_tree_protocol::NodeStatus::Running
+                crate::orchestration::protocol::NodeStatus::Running
             );
         })
         .unwrap();
@@ -494,8 +494,8 @@ async fn late_terminal_cannot_mutate_a_replacement_turn() {
 #[tokio::test]
 async fn failed_child_snapshot_error_keeps_original_failure_and_partial_candidate() {
     use crate::hosted::agent_tree::turn_outcome::FailedTurnDisposition;
-    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, Tier};
     use crate::hosted::occupancy_vcs::{VcsError, fake::FakeVcs};
+    use crate::orchestration::protocol::{SpawnAgentRequest, Tier};
     let root = tempfile::tempdir().unwrap();
     let vcs = Arc::new(FakeVcs::new());
     let runtime = ProductTopologyRuntime::new(
@@ -567,7 +567,7 @@ async fn failed_child_snapshot_error_keeps_original_failure_and_partial_candidat
 #[tokio::test]
 async fn failed_child_snapshot_is_reported_for_forks_only() {
     use crate::hosted::agent_tree::turn_outcome::FailedTurnDisposition;
-    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, Tier};
+    use crate::orchestration::protocol::{SpawnAgentRequest, Tier};
     for fork in [false, true] {
         for recovery in [false, true] {
             let root = tempfile::tempdir().unwrap();
@@ -631,7 +631,7 @@ async fn failed_child_snapshot_is_reported_for_forks_only() {
 
 #[tokio::test]
 async fn submitted_child_uses_authoritative_failed_terminal_instead_of_channel_success() {
-    use crate::hosted::agent_tree_protocol::{
+    use crate::orchestration::protocol::{
         AttemptScopedRequest, AttemptStatus, NodeStatus, SpawnAgentRequest, SubmitResultRequest,
         Tier,
     };
@@ -1053,7 +1053,7 @@ impl LiveChildHandle for EndingChild {
 
 #[tokio::test]
 async fn retired_duplicate_restart_marks_child_recovery_required() {
-    use crate::hosted::agent_tree_protocol::{AttemptStatus, NodeStatus, SpawnAgentRequest};
+    use crate::orchestration::protocol::{AttemptStatus, NodeStatus, SpawnAgentRequest};
     let root = tempfile::tempdir().unwrap();
     let runtime = runtime(root.path());
     let turn = TurnId::from_str("00000000-0000-0000-0000-000000000001").unwrap();
@@ -1128,7 +1128,7 @@ async fn transient_gate_interrupt_wins_without_waiting_for_delay() {
                 let child = tree
                     .spawn_agent(
                         "root",
-                        &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                        &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
                         None,
                     )
                     .unwrap();
@@ -1173,7 +1173,7 @@ async fn transient_gate_interrupt_wins_without_waiting_for_delay() {
         .mutate_then_emit_borrowed_for_test(false, |tree| {
             tree.interrupt_agent(
                 "root",
-                &crate::hosted::agent_tree_protocol::AttemptScopedRequest {
+                &crate::orchestration::protocol::AttemptScopedRequest {
                     agent_id: child.agent_id.clone(),
                     expected_attempt_id: None,
                 },
@@ -1189,7 +1189,7 @@ async fn transient_gate_interrupt_wins_without_waiting_for_delay() {
 
 #[tokio::test]
 async fn submit_harness_receives_results_and_supports_followup_attempts() {
-    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, SubmitResultRequest};
+    use crate::orchestration::protocol::{SpawnAgentRequest, SubmitResultRequest};
     use plakous::sessions::{AgentSessions, SessionBackend};
     use plakous_offline_crash_harness::protocol::CrashBoundary;
     use plakous_offline_crash_harness::{BoundaryController, runtime_binding};
@@ -1408,14 +1408,12 @@ async fn submit_harness_receives_results_and_supports_followup_attempts() {
                 .mutate_then_emit_borrowed_for_test(false, |tree| {
                     tree.send_agent_message(
                         "root",
-                        &crate::hosted::agent_tree_protocol::SendAgentMessageRequest {
+                        &crate::orchestration::protocol::SendAgentMessageRequest {
                             acknowledge_recovery: None,
                             refresh: None,
                             agent_id: parent.agent_id.clone(),
                             message: "followup assignment".into(),
-                            purpose: Some(
-                                crate::hosted::agent_tree_protocol::MessagePurpose::Followup,
-                            ),
+                            purpose: Some(crate::orchestration::protocol::MessagePurpose::Followup),
                             priority: None,
                             in_reply_to: None,
                             output_schema_json: None,
@@ -1494,7 +1492,7 @@ async fn reopened_corrective_child_without_results_preserves_round_budget() {
 
 async fn assert_reopened_result_reconciliation(corrective: bool, empty: bool) {
     use crate::hosted::agent_tree::{MemoryTreeStore, ProductAgentTree, TreeStore as _};
-    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, SubmitResultRequest};
+    use crate::orchestration::protocol::{SpawnAgentRequest, SubmitResultRequest};
     use plakous::sessions::{AgentSessions, SessionBackend};
     use plakous_offline_crash_harness::protocol::CrashBoundary;
     use plakous_offline_crash_harness::{BoundaryController, runtime_binding};
@@ -1748,7 +1746,7 @@ async fn reclaimed_child_start_settles_consumed_without_binding() {
             Ok(tree
                 .spawn_agent(
                     "root",
-                    &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                    &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
                     None,
                 )
                 .unwrap()
@@ -1882,7 +1880,7 @@ async fn child_start_control_fixture(
     terminal_before_ack: bool,
     below_retention: bool,
 ) {
-    use crate::hosted::agent_tree_protocol::{AttemptStatus, NodeStatus, SpawnAgentRequest, Tier};
+    use crate::orchestration::protocol::{AttemptStatus, NodeStatus, SpawnAgentRequest, Tier};
     use plakous::model::ModelErrorKind;
     use plakous::sessions::{AgentSessions, SessionBackend};
     use plakous_offline_crash_harness::protocol::CrashBoundary;
@@ -2107,7 +2105,7 @@ async fn child_start_control_fixture(
 
 #[tokio::test]
 async fn real_session_late_start_ack_releases_after_deadline_without_redispatch() {
-    use crate::hosted::agent_tree_protocol::{
+    use crate::orchestration::protocol::{
         AttemptScopedRequest, NodeStatus, SpawnAgentRequest, Tier,
     };
     use plakous::model::ModelErrorKind;
@@ -2403,7 +2401,7 @@ async fn a_child_create_refused_for_a_held_lease_is_not_a_definite_spawn_refusal
 }
 
 async fn child_start_refusal_under_pressure(delete_fresh_session: bool, cancel_at_ack: bool) {
-    use crate::hosted::agent_tree_protocol::{NodeStatus, SpawnAgentRequest, Tier};
+    use crate::orchestration::protocol::{NodeStatus, SpawnAgentRequest, Tier};
     use plakous::model::ModelErrorKind;
     use plakous::sessions::{AgentSessions, AgentSessionsErrorKind, SessionBackend};
     use plakous_offline_crash_harness::protocol::CrashBoundary;
@@ -2534,7 +2532,7 @@ async fn cancellation_at_cleanup_retains_uncertain_fresh_genesis() {
 
 #[tokio::test]
 async fn aborted_startup_worker_frees_its_unpolled_reservation() {
-    use crate::hosted::agent_tree_protocol::NodeStatus;
+    use crate::orchestration::protocol::NodeStatus;
 
     let root = tempfile::tempdir().unwrap();
     let runtime = runtime(root.path());
@@ -2572,7 +2570,7 @@ async fn aborted_startup_worker_frees_its_unpolled_reservation() {
 
 #[tokio::test]
 async fn startup_worker_fallback_does_not_fault_a_transferred_owner() {
-    use crate::hosted::agent_tree_protocol::NodeStatus;
+    use crate::orchestration::protocol::NodeStatus;
 
     let root = tempfile::tempdir().unwrap();
     let runtime = runtime(root.path());
@@ -2759,7 +2757,7 @@ async fn failed_normal_release_clears_slot_and_fails_joined_close_canceller() {
             Ok(tree
                 .spawn_agent(
                     "root",
-                    &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                    &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
                     None,
                 )
                 .unwrap()
@@ -2884,8 +2882,7 @@ async fn exact_operation_replay_never_claims_pending_cancel_or_cancels_replaceme
                         let child = tree
                             .spawn_agent(
                                 "root",
-                                &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(
-                                ),
+                                &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
                                 None,
                             )
                             .unwrap()
@@ -3062,7 +3059,7 @@ async fn fast_release_failure_acknowledges_intent_and_emits_one_owner_notice_for
                 Ok(tree
                     .spawn_agent(
                         "root",
-                        &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                        &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
                         None,
                     )
                     .unwrap()
@@ -3109,7 +3106,7 @@ async fn fast_release_failure_acknowledges_intent_and_emits_one_owner_notice_for
             .read(|tree| {
                 assert_eq!(
                     tree.node(&child).unwrap().status,
-                    crate::hosted::agent_tree_protocol::NodeStatus::RecoveryRequired
+                    crate::orchestration::protocol::NodeStatus::RecoveryRequired
                 );
                 assert!(tree.operations()["fast-failure"].terminal_code.is_some());
             })
@@ -3126,7 +3123,7 @@ async fn stale_startup_caller_cannot_fault_a_new_turn_on_the_same_attempt() {
             Ok(tree
                 .spawn_agent(
                     "root",
-                    &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+                    &crate::orchestration::protocol::SpawnAgentRequest::test_review(),
                     None,
                 )
                 .unwrap()
@@ -3224,7 +3221,7 @@ async fn stale_startup_caller_cannot_fault_a_new_turn_on_the_same_attempt() {
 }
 
 fn assert_late_caller_fault_is_scoped(site: &str) {
-    use crate::hosted::agent_tree_protocol::{
+    use crate::orchestration::protocol::{
         MessagePurpose, SendAgentMessageRequest, SpawnAgentRequest,
     };
     let root = tempfile::tempdir().unwrap();
@@ -3332,7 +3329,7 @@ fn reopen_failure_cannot_fault_a_followup_attempt() {
 
 #[tokio::test]
 async fn stale_startup_caller_is_scoped_to_its_tree_and_attempt() {
-    use crate::hosted::agent_tree_protocol::{
+    use crate::orchestration::protocol::{
         MessagePurpose, SendAgentMessageRequest, SpawnAgentRequest,
     };
     let root = tempfile::tempdir().unwrap();

@@ -12,12 +12,12 @@ use super::park::tests::{
     start_job, turns,
 };
 use crate::hosted::agent_tree::{MailDisposition, NodeDetach, ProductAgentTree, TopologyObserver};
-use crate::hosted::agent_tree_protocol::{
+use crate::hosted::agent_tree_tools::{MailDeliveryAck, MailDeliveryFailure, MailDeliveryRequest};
+use crate::hosted::role_table::{Cell, Class, Column, Covered, Row, UserAction, assert_today};
+use crate::orchestration::protocol::{
     AttemptScopedRequest, AttemptStatus, MessagePriority, MessagePurpose, NodeStatus,
     SendAgentMessageRequest, SpawnAgentRequest, TopologyErrorCode, WriterMode,
 };
-use crate::hosted::agent_tree_tools::{MailDeliveryAck, MailDeliveryFailure, MailDeliveryRequest};
-use crate::hosted::role_table::{Cell, Class, Column, Covered, Row, UserAction, assert_today};
 
 pub(crate) const COVERED: &[Covered] = &[
     Covered {

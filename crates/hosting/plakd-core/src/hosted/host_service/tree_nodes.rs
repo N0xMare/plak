@@ -1,6 +1,6 @@
 //! The session tree's children, looked up on the process's topology hub.
 
-use crate::hosted::agent_tree_protocol::NodeStatus;
+use crate::orchestration::protocol::NodeStatus;
 
 use super::{ChildNodes, NodeState};
 

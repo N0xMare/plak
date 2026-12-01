@@ -13,9 +13,9 @@ use plakous_host_protocol::{
 
 use super::Fixture;
 use crate::hosted::agent_tree::InterruptCause;
-use crate::hosted::agent_tree_protocol::{AttemptScopedRequest, AttemptStatus, NodeStatus};
 use crate::hosted::host_service::wire::Face;
 use crate::hosted::host_service::{HostService, TreeNodes};
+use crate::orchestration::protocol::{AttemptScopedRequest, AttemptStatus, NodeStatus};
 
 /// A child whose bound turn the lost owner left: owed its `recover_node`.
 async fn owed_child(name: &str) -> (Fixture, String) {

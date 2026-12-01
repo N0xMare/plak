@@ -220,7 +220,7 @@ fn a_recorded_stop_cut_repairs_descendants_without_taking_the_head() {
     use crate::hosted::agent_tree::{
         AgentCommand, AgentCommandKind, ProductAgentTree, acquire_custody, release_custody_hold,
     };
-    use crate::hosted::agent_tree_protocol::{SpawnAgentRequest, WriterMode};
+    use crate::orchestration::protocol::{SpawnAgentRequest, WriterMode};
     let case = Recorded::unrecorded();
     let mut record = case.lost.store.load(&case.lost.id).unwrap();
     let trees = case.roots.tree_store().unwrap();

@@ -256,7 +256,6 @@ impl LiveChildTable {
         Some(retirement)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     /// Installs a test child without runtime admission.
     #[cfg(any(test, feature = "test-support"))]
     pub fn insert_for_test(&mut self, agent_id: String, child: Box<dyn LiveChildHandle>) {

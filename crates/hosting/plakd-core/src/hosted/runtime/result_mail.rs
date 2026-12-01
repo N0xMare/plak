@@ -120,9 +120,9 @@ pub(super) async fn settle_terminal_waits(
 }
 
 pub(in crate::hosted::runtime) fn purpose_name(
-    purpose: crate::hosted::agent_tree_protocol::MessagePurpose,
+    purpose: crate::orchestration::protocol::MessagePurpose,
 ) -> &'static str {
-    use crate::hosted::agent_tree_protocol::MessagePurpose;
+    use crate::orchestration::protocol::MessagePurpose;
     match purpose {
         MessagePurpose::Coordinate => "coordinate",
         MessagePurpose::Finding => "finding",

@@ -1711,8 +1711,8 @@ fn a_switch_request_round_trips_and_a_corrupt_selection_refuses_the_load() {
     use crate::hosted::sessions::{RebindSelection, RootProfile, SwitchSelection};
     let root = tempdir().unwrap();
     let (mut store, session) = store_with_session(root.path());
-    let snapshot = crate::hosted::orchestration::OrchestrationSnapshot::freeze(
-        crate::hosted::orchestration::RosterInput::unpinned("gpt-5.6-sol"),
+    let snapshot = crate::orchestration::epoch::OrchestrationSnapshot::freeze(
+        crate::orchestration::epoch::RosterInput::unpinned("gpt-5.6-sol"),
     );
     let request = WorkflowRequest {
         operation_id: "plak:switch:one".to_owned(),

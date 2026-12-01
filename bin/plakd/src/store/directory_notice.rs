@@ -66,8 +66,8 @@ pub(crate) mod local {
     use std::sync::{Arc, Condvar, LazyLock, Mutex, PoisonError, Weak};
     use std::time::Instant;
 
-    use crate::hosted::orchestration::OrchestrationSnapshot;
     use crate::hosted::runtime::{ResumeAfterLoss, operator_attention::PendingTreeWork};
+    use crate::orchestration::epoch::OrchestrationSnapshot;
     use crate::orchestration::tree::ProductAgentTree;
 
     use super::{Change, PathBuf, PlakPaths, TreeChange};

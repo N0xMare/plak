@@ -1,5 +1,5 @@
 use crate::home::paths::PlakPaths;
-use crate::hosted::topology_runtime::test_support::bootstrap;
+use crate::orchestration::hub::test_support::bootstrap;
 use crate::orchestration::store::TreeInspection;
 use crate::store::sessions::SessionRecord;
 
@@ -63,7 +63,7 @@ fn persisted_children_refuse_carry_even_without_a_root_attachment() {
     let mut tree = bootstrap(&record.id, root.path().to_path_buf());
     tree.spawn_agent(
         "root",
-        &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+        &plakous_host_protocol::topology::SpawnAgentRequest::test_review(),
         None,
     )
     .unwrap();

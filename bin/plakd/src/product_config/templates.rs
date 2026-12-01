@@ -7,7 +7,7 @@ use super::load::{
 use super::policy::{AgentTemplate, validate_template_name};
 use super::toml_file;
 use crate::home::paths::PlakPaths;
-use crate::hosted::agent_tree_protocol::Tier;
+use plakous_host_protocol::topology::Tier;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
