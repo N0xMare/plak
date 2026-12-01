@@ -303,6 +303,9 @@ fn a_restart_to_a_replacement_image_preserves_the_saved_session_and_queue() {
 
 #[test]
 fn sigkill_during_a_stalled_stop_recovers_once_with_the_host_default() {
+    use plakd::store::session_records::{SessionRecordStore as _, SqliteSessionStore};
+    use plakd::store::sessions::projector::{LastRootOutcome, RootContinuationDecision};
+
     let Some(fixture) = fixture() else { return };
     let fixture = fixture.with_session_lease_seconds(2);
     let _cleanup = HomeHost(fixture.home());
@@ -364,16 +367,37 @@ fn sigkill_during_a_stalled_stop_recovers_once_with_the_host_default() {
     // Opening the session proves ownership loss and applies the host default.
     let mut client = Client::connect(&host);
     client.attach(4, &node);
+    let store = SqliteSessionStore::new(paths);
     let deadline = Instant::now() + WAIT;
-    while root_record(&fixture, &session).1 == 0 {
+    loop {
+        let intents = store.load_intents(&session).unwrap();
+        // Consent is saved before preparation. Stopping then can cut off the
+        // successor before it dispatches, so wait for this command's terminal.
+        if let [continuation] = intents.root_continuations.as_slice()
+            && let RootContinuationDecision::NewTurn { command_id, .. } =
+                &continuation.value.decision
+            && let Some(turn) = store
+                .load_views(&session)
+                .unwrap()
+                .unwrap()
+                .state
+                .last_root_turn
+            && turn.command_id == *command_id
+            && turn.outcome == Some(LastRootOutcome::Completed)
+        {
+            break;
+        }
         assert!(
             Instant::now() < deadline,
-            "unset host policy did not continue the lost turn"
+            "unset host policy did not complete the lost turn's continuation"
         );
         std::thread::sleep(Duration::from_millis(10));
     }
     drop(client);
     stop(&mut host);
-    assert_eq!(root_record(&fixture, &session).1, 1);
+    assert_eq!(
+        root_record(&fixture, &session),
+        (vec![RootInterruptCause::OwnerLost], 1)
+    );
     assert_eq!(dispatches(&fixture), 2);
 }
