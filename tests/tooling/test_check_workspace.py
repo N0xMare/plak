@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -192,6 +193,23 @@ class CheckWorkspacePolicyTests(unittest.TestCase):
         self.assertTrue(any("rusqlite v0.35.0" in f for f in findings))
         self.assertTrue(any("plakous-runner v0.0.4" in f for f in findings))
         self.assertFalse(any("libc" in f for f in findings))
+
+    def test_worker_lock_rejects_drift_but_allows_a_subset_of_root_versions(self) -> None:
+        def lock(name: str, version: str) -> str:
+            return f'[[package]]\nname = "{name}"\nversion = "{version}"\n'
+
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            example = root / "examples/wasm-worker/Cargo.lock"
+            example.parent.mkdir(parents=True)
+            (root / "Cargo.lock").write_text(lock("shared", "1.0.0") + lock("shared", "2.0.0"))
+            example.write_text(lock("shared", "2.0.0") + lock("example-only", "0.1.0"))
+            self.assertEqual(checker.worker_lockfile_errors(root), [])
+
+            example.write_text(lock("shared", "3.0.0"))
+            findings = checker.worker_lockfile_errors(root)
+            self.assertEqual(len(findings), 1, findings)
+            self.assertIn("shared 3.0.0 differs from Cargo.lock (1.0.0, 2.0.0)", findings[0])
 
     def test_supported_compile_fixture_validator_detects_manifest_and_file_drift(self) -> None:
         contract = {"manifest": {"package": {"name": "x"}}, "files": {"Cargo.toml", "src/main.rs"}}

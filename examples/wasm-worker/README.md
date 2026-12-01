@@ -32,8 +32,16 @@ configuration in a temporary directory. The unbundled linked artifact remains
 in Cargo's target directory. The smoke reports the size of the wasm-bindgen
 artifact actually loaded by workerd.
 
-When dependency versions change, refresh the separate example lockfile from the
-repository root with `cargo generate-lockfile --manifest-path examples/wasm-worker/Cargo.toml`.
+When workspace package versions change, refresh the example lockfile from the
+repository root without updating unrelated dependencies:
+
+```sh
+cargo update --manifest-path examples/wasm-worker/Cargo.toml --workspace
+```
+
+For a specific dependency bump, use `cargo update --manifest-path examples/wasm-worker/Cargo.toml -p <crate> --precise <version>`
+with the version selected by the root lockfile. Review the diff; static checks
+that shared package versions occur in the root lockfile.
 
 The script starts two loopback sockets on ephemeral ports. The proof Worker's
 only outbound service is the fixture Worker; global Fetch cannot go to the

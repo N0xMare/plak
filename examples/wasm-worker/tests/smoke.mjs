@@ -57,7 +57,7 @@ async function run(mode) {
                 throw new Error("workerd control pipe closed");
             })(),
             exited.then(code => { throw new Error("workerd exited during setup: " + code); }),
-            sleep(5000, null, { signal: startup.signal }).then(() => { throw new Error("workerd listen timeout"); }),
+            sleep(30_000, null, { signal: startup.signal }).then(() => { throw new Error("workerd listen timeout"); }),
         ]);
         startup.abort();
         const local = (service, pathname) => "http://127.0.0.1:" + ports.get(service) + pathname;

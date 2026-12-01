@@ -1649,15 +1649,35 @@ def closure_findings(package: str, resolution: str, nodes: list[_TreeNode]) -> l
     return findings
 
 
+def worker_lockfile_errors(root: Path) -> list[str]:
+    """Require versions of packages shared with the Worker to occur in the root lockfile."""
+    root_lock = "Cargo.lock"
+    example_lock = "examples/wasm-worker/Cargo.lock"
+    versions: dict[tuple[str, str | None], set[str]] = {}
+    errors: list[str] = []
+    for relative in (root_lock, example_lock):
+        try:
+            with (root / relative).open("rb") as stream:
+                packages = tomllib.load(stream).get("package", [])
+        except (OSError, tomllib.TOMLDecodeError) as error:
+            return [f"{relative}: {error}"]
+        for package in packages:
+            key = (package["name"], package.get("source"))
+            version = package["version"]
+            if relative == root_lock:
+                versions.setdefault(key, set()).add(version)
+            elif key in versions and version not in versions[key]:
+                expected = ", ".join(sorted(versions[key]))
+                errors.append(
+                    f"{example_lock}: {key[0]} {version} differs from Cargo.lock ({expected}); "
+                    "see examples/wasm-worker/README.md"
+                )
+    return errors
+
+
 def portable_closure_errors(workspace: Workspace) -> list[str]:
     """Fail when a portable crate's normal closure pulls in native-only deps for wasm32."""
-    lock = workspace.root / "Cargo.lock"
-    try:
-        lock.read_bytes()
-    except OSError as error:
-        return [f"Cargo.lock: {error}"]
-
-    errors: list[str] = []
+    errors = worker_lockfile_errors(workspace.root)
     jobs: list[tuple[str, str, list[str]]] = []
     for package in PORTABLE_CRATES:
         if package not in workspace.packages:
