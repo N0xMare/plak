@@ -203,14 +203,9 @@ impl super::Console {
                 .diff(context, &target, &workspace.identity, &entry)?,
             _ => unreachable!(),
         };
-        match execution::workspace_changes(
-            &workspace.environment,
-            query,
-            control,
-            crate::hosted::git_cli_enabled(),
-        )
-        .await
-        .map_err(backend)?
+        match execution::workspace_changes(&workspace.environment, query, control, true)
+            .await
+            .map_err(backend)?
         {
             execution::ChangesAnswer::Status(status) => self
                 .files

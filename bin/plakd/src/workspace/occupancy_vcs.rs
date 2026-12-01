@@ -56,22 +56,14 @@ pub use mint::run_mint_hook;
 #[cfg(test)]
 use mint::run_mint_hook_bounded;
 use mint::{mint_git_worktree, mint_jj_workspace};
-pub use names::{CopyNames, branch_of_copy_dir, copy_names};
+pub use names::{branch_of_copy_dir, copy_names};
 pub use ops::{
-    AdoptRequest, MintRequest, OwnedAdopt, OwnedMint, RevertRange, SystemVcs, UnavailableVcs,
-    VcsFuture, VcsOps,
+    AdoptRequest, MintRequest, OwnedAdopt, OwnedMint, RevertRange, SystemVcs, VcsFuture, VcsOps,
 };
 pub use refresh::{RefreshApplied, RefreshPlan, RefreshPreparation, RefreshRequest};
 pub use transfer::{BUNDLE_CHUNK_BYTES, BundleFacts, transfer_ref};
 
 use plakous_host_protocol::topology::WorkspaceMode;
-
-const GIT_CLI_ENABLED: bool = true;
-
-/// Whether this build admits fixed Git CLI operations, including operator reads.
-pub const fn git_cli_enabled() -> bool {
-    GIT_CLI_ENABLED
-}
 
 /// One `snapshot(path)` result. For git `content` is the written
 /// tree id and `commit` is the `commit-tree` commit; for JJ `content` hashes
@@ -282,7 +274,7 @@ pub enum ReclamationRefusal {
 }
 
 /// A refusal from the VCS, typed so the caller can name it on its own wire
-/// without this crate knowing that wire.
+/// without the workspace module knowing that wire.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct VcsError {
     /// What kind of refusal it is.
@@ -387,11 +379,6 @@ pub(crate) fn detect_vcs(launch: &Path) -> Result<SessionVcs, VcsError> {
     if launch.join(".jj").exists() && super::native_jj::ENABLED {
         Ok(SessionVcs::Jj)
     } else if launch.join(".git").exists() {
-        if !GIT_CLI_ENABLED {
-            return Err(VcsError::mint_unavailable(
-                "Git CLI backend is not included in this build",
-            ));
-        }
         Ok(SessionVcs::Git)
     } else if launch.join(".jj").exists() {
         Err(VcsError::mint_unavailable(
@@ -869,8 +856,7 @@ pub fn digest_text(value: &str) -> String {
 /// call is logged. Minted copies are plain directories under
 /// `<launch>/.plak/fake/<agent_id>`; seals diverge by default, and a seal, an
 /// adopt, or a hook can be pointed at an explicit answer for one call.
-/// Compiled for this crate's tests and, under the `test-support` feature,
-/// for the crates the topology moves into at the cut.
+/// Compiled for unit tests and for integration fixtures under `test-support`.
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
 

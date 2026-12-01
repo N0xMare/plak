@@ -7,9 +7,9 @@ use std::process::{Command, Output};
 use rustix::fs::{Mode, OFlags};
 
 use super::{
-    AdoptFailure, AdoptLanding, AdoptRequest, ChangeKind, ChangedPath, ConflictPath,
-    GIT_CLI_ENABLED, Path, VcsError, VcsErrorKind, VcsSnapshot, create_private, mint_error,
-    private_scratch, wait_bounded_while,
+    AdoptFailure, AdoptLanding, AdoptRequest, ChangeKind, ChangedPath, ConflictPath, Path,
+    VcsError, VcsErrorKind, VcsSnapshot, create_private, mint_error, private_scratch,
+    wait_bounded_while,
 };
 
 /// Ceiling on a `git` read: status, rev-parse, counts, name lists.
@@ -127,7 +127,7 @@ pub(super) fn git_worktree_registered(launch: &Path, path: &Path) -> Result<bool
     }))
 }
 
-/// The one `git` constructor in this crate; every call builds on it.
+/// The one `git` constructor in the workspace module; every call builds on it.
 ///
 /// Repository-controlled code never runs inside Plak's own git steps: the
 /// inherited `GIT_*` steering variables are dropped (a caller re-adds only the
@@ -718,18 +718,12 @@ pub(super) fn strip_git_environment(command: &mut Command) {
 
 /// A `git` step that changes a copy, bounded by [`GIT_WRITE_TIMEOUT`].
 pub(super) fn git_run(cwd: &Path, args: &[&str]) -> Result<Output, std::io::Error> {
-    if !GIT_CLI_ENABLED {
-        return Err(std::io::Error::other("Git CLI backend not included"));
-    }
     let mut command = git_command(cwd);
     command.args(args);
     output_within(command, GIT_WRITE_TIMEOUT)
 }
 
 pub(super) fn git_run_stdin(cwd: &Path, args: &[&str], input: &[u8]) -> std::io::Result<Output> {
-    if !GIT_CLI_ENABLED {
-        return Err(std::io::Error::other("Git CLI backend not included"));
-    }
     let scratch = private_scratch()?;
     let path = scratch.path().join("stdin");
     create_private(&path)?.write_all(input)?;
@@ -749,9 +743,6 @@ fn git_query_stdin(
     args: &[&str],
     stdin: Option<&[u8]>,
 ) -> Result<Output, std::io::Error> {
-    if !GIT_CLI_ENABLED {
-        return Err(std::io::Error::other("Git CLI backend not included"));
-    }
     let scratch = stdin.map(|_| private_scratch()).transpose()?;
     let input_path = scratch.as_ref().map(|dir| dir.path().join("stdin"));
     if let (Some(stdin), Some(path)) = (stdin, input_path.as_ref()) {
