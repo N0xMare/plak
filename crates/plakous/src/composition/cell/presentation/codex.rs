@@ -10,9 +10,9 @@ use super::super::compile::{NestedProjection, compile_cell};
 use super::CellPresentation;
 #[cfg(test)]
 use plakous_model::DigestDomain;
-use plakous_model::{
-    CompiledProviderConfiguration, Digest, IntegrationClass, ToolExecutionDisposition, ToolName,
-};
+#[cfg(feature = "composition")]
+use plakous_model::{CompiledProviderConfiguration, IntegrationClass, ToolExecutionDisposition};
+use plakous_model::{Digest, ToolName};
 use plakous_tools::{
     CODEX_NATIVE_CODE_MODE_DRIVER_MARKER_EXECUTOR_ID_V1, CODEX_NATIVE_CODE_MODE_EXEC_NAME_V1,
     CODEX_NATIVE_CODE_MODE_WAIT_NAME_V1, FrozenToolRegistry, PortableToolSchemaV2,
@@ -25,17 +25,23 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// The one protocol the Codex Code Mode presentation is compiled for.
+#[cfg(feature = "composition")]
 pub const CODEX_PROJECTION_PROTOCOL: &str = "openai.codex.responses";
 /// The one route the Codex Code Mode presentation is compiled for.
+#[cfg(feature = "composition")]
 pub const CODEX_PROJECTION_ROUTE: &str = "openai.codex_subscription";
 /// The one integration profile the Codex Code Mode presentation is compiled for.
+#[cfg(feature = "composition")]
 pub const CODEX_PROJECTION_PROFILE: &str = "openai.codex.compat.2026-07-31.r1";
 /// The `openai` API protocol a Code Mode presentation is also compiled for.
+#[cfg(feature = "composition")]
 pub const OPENAI_PLATFORM_PROJECTION_PROTOCOL: &str = "openai.responses";
 /// The `openai` API route a Code Mode presentation is also compiled for. Which
 /// profiles and models it carries is the route's own enrollment.
+#[cfg(feature = "composition")]
 pub const OPENAI_PLATFORM_PROJECTION_ROUTE: &str = "openai.platform";
 
+#[cfg(feature = "composition")]
 const CODEX_NATIVE_CODE_MODE_FAMILY_V1: &str = "responses-family";
 
 /// Exact default initial `exec`/`wait` yield interval.
@@ -67,7 +73,7 @@ pub const SCRIPTED_CODE_MODE_FAMILY_V1: &str = "offline.scripted.code-mode.respo
 pub const SCRIPTED_CODE_MODE_MODEL_V1: &str = "offline-scripted-code-mode-v1";
 
 /// Whether `target` is the harness's own enrolled Code Mode target.
-#[cfg(feature = "test-support")]
+#[cfg(all(feature = "test-support", feature = "composition"))]
 fn is_scripted_code_mode_target(target: &ProviderModelProjectionIdentityV2) -> bool {
     target.protocol() == SCRIPTED_CODE_MODE_PROTOCOL_V1
         && target.route() == SCRIPTED_CODE_MODE_ROUTE_V1
@@ -417,6 +423,7 @@ impl CodexNativeLocalCodeModeDescriptorV1 {
 ///
 /// Rejects every provider tuple, effective-configuration, registry, marker,
 /// descriptor, or selected outer-projection mismatch without fallback.
+#[cfg(feature = "composition")]
 pub fn validate_codex_native_local_code_mode_candidate_v1(
     descriptor: &CodexNativeLocalCodeModeDescriptorV1,
     projection: &ToolProjectionMap,
@@ -432,6 +439,7 @@ pub fn validate_codex_native_local_code_mode_candidate_v1(
 ///
 /// Rejects provider, configuration, registry, marker, descriptor, or selected
 /// projection drift before provider or evaluator dispatch.
+#[cfg(feature = "composition")]
 pub fn validate_codex_minimal_local_code_mode_candidate_v1(
     descriptor: &CodexMinimalLocalCodeModeDescriptorV1,
     projection: &ToolProjectionMap,
@@ -441,6 +449,7 @@ pub fn validate_codex_minimal_local_code_mode_candidate_v1(
     validate_codex_code_mode_candidate_v1(&descriptor.0, projection, registry, configuration, true)
 }
 
+#[cfg(feature = "composition")]
 fn validate_codex_code_mode_candidate_v1(
     descriptor: &CodexNativeLocalCodeModeDescriptorV1,
     projection: &ToolProjectionMap,

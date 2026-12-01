@@ -13,8 +13,13 @@ mod sdk;
 mod sdk_api;
 
 pub use descriptor::CellDescriptor;
+#[cfg(feature = "composition")]
 pub use host_api::HostApi;
 pub use presentation::*;
-pub use render_py::{PythonBootstrap, PythonInput, python_bootstrap};
+#[cfg(feature = "composition")]
+pub use render_py::PythonBootstrap;
+#[cfg(any(test, feature = "composition"))]
+pub use render_py::{PythonInput, python_bootstrap};
+#[cfg(feature = "composition")]
 pub use render_ts::javascript_globals;
 pub use sdk::{PythonHarnessSdkDescriptorV1, PythonHarnessSdkV1};

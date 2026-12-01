@@ -3,7 +3,9 @@ use crate::composition::text::{
     PLAKOUS_PY_PTC_RUN_CATALOG_PREAMBLE, PLAKOUS_PY_PTC_RUN_DESCRIPTION_BODY,
 };
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+#[cfg(any(test, feature = "composition"))]
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 fn render_python_type(schema: &Value) -> String {
     let Some(object) = schema.as_object() else {
         return "object".to_owned();
@@ -157,11 +159,13 @@ fn tool_signature(tool: &ApiFunction) -> String {
     format!("async def {}({parameters}) -> {result}", tool.python_name)
 }
 
+#[cfg(any(test, feature = "composition"))]
 const HELP_PRELUDE: &str = "\
 _plakous_host_builtin_help = help\n\
 _plakous_host_help_entries = []\n\
 def help(obj):\n    for tool, signature in _plakous_host_help_entries:\n        if obj is tool:\n            print(signature)\n            return\n    return _plakous_host_builtin_help(obj)\n";
 
+#[cfg(any(test, feature = "composition"))]
 pub(super) fn add_help(source: &mut String, entries: &[(String, String)]) -> Result<(), String> {
     use std::fmt::Write as _;
     source.push_str(HELP_PRELUDE);
@@ -179,9 +183,13 @@ pub(super) fn add_help(source: &mut String, entries: &[(String, String)]) -> Res
     }
     Ok(())
 }
+#[cfg(any(test, feature = "composition"))]
 const HOST_PREFIX: &str = "_plakous_host_";
+#[cfg(any(test, feature = "composition"))]
 const MAX_BINDINGS: usize = 64;
+#[cfg(any(test, feature = "composition"))]
 const MAX_BOOTSTRAP_BYTES: usize = 65_536;
+#[cfg(any(test, feature = "composition"))]
 const KEYWORDS: &[&str] = &[
     "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue",
     "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import",
@@ -190,6 +198,7 @@ const KEYWORDS: &[&str] = &[
 ];
 
 /// Interpreter-neutral input representation for one Python host function.
+#[cfg(any(test, feature = "composition"))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PythonInput {
     /// One structured dictionary argument.
@@ -199,6 +208,7 @@ pub enum PythonInput {
 }
 
 /// One generated private Python function and its host-side tool binding.
+#[cfg(any(test, feature = "composition"))]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PythonBootstrapBinding {
     /// Private coroutine target emitted in the bootstrap.
@@ -210,6 +220,7 @@ pub struct PythonBootstrapBinding {
 }
 
 /// Generated Python source and routing data, independent of a worker protocol.
+#[cfg(any(test, feature = "composition"))]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PythonBootstrap {
     /// Exact source run before the first cell.
@@ -218,6 +229,7 @@ pub struct PythonBootstrap {
     pub bindings: Vec<PythonBootstrapBinding>,
 }
 
+#[cfg(any(test, feature = "composition"))]
 pub(super) struct BootstrapTool {
     pub tool_name: String,
     pub input_kind: PythonInput,
@@ -226,6 +238,7 @@ pub(super) struct BootstrapTool {
 
 /// The bootstrap that defines one coroutine per tool, or `None` for an empty
 /// catalog, which needs none.
+#[cfg(any(test, feature = "composition"))]
 fn bootstrap_bindings(
     bindings: BTreeMap<String, BootstrapTool>,
 ) -> Result<Option<PythonBootstrap>, String> {
@@ -281,6 +294,7 @@ fn bootstrap_bindings(
 ///
 /// # Errors
 /// Rejects reserved/invalid Python exports and catalog or source bounds.
+#[cfg(any(test, feature = "composition"))]
 pub fn python_bootstrap(api: &HostApi) -> Result<Option<PythonBootstrap>, String> {
     if let Some(sdk) = &api.sdk {
         return sdk.bootstrap().map(Some);

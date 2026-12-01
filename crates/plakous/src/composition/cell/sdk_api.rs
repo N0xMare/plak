@@ -4,6 +4,7 @@ use serde::Serialize;
 use serde_json::Value;
 use std::fmt::Write as _;
 
+#[cfg(any(test, feature = "composition"))]
 use super::render_py::{PythonBootstrap, PythonBootstrapBinding, PythonInput, add_help};
 
 #[derive(Clone, Debug, Serialize)]
@@ -468,6 +469,7 @@ impl SdkApi {
         );
     }
 
+    #[cfg(any(test, feature = "composition"))]
     pub(super) fn bootstrap(&self) -> Result<PythonBootstrap, String> {
         let mut source = "from collections import namedtuple\n".to_owned();
         for record in &self.records {
@@ -533,6 +535,7 @@ impl SdkApi {
         Ok(PythonBootstrap { source, bindings })
     }
 
+    #[cfg(any(test, feature = "composition"))]
     fn bootstrap_functions(
         &self,
         namespace: &str,
@@ -604,6 +607,7 @@ fn signature(parameters: &[Parameter], typed: bool) -> String {
         .collect::<Vec<_>>()
         .join(", ")
 }
+#[cfg(any(test, feature = "composition"))]
 const UNWRAP: &str = r"
 def _sdk_unwrap(value):
     if isinstance(value, tuple) and hasattr(value, 'kind') and hasattr(value, 'message'):
