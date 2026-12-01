@@ -371,34 +371,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> Sender<P> {
     /// Publish producer content; false when the driver has gone. Keyed
     /// publication frames are owned by the presentation publisher, not callers.
     ///
-    /// ```
-    /// use crate::hosted::runtime::Sender;
-    /// use plakous_host_protocol::{ContentObservation, Core, observation_channel};
-    /// let (channel, _received) = observation_channel::<Core>();
-    /// let sender = Sender::over(channel);
-    /// assert!(sender.send(ContentObservation::AssistantDone));
-    /// ```
     ///
-    /// ```compile_fail,E0308
-    /// use crate::hosted::runtime::Sender;
-    /// use plakous_host_protocol::{Core, SessionObservation, observation_channel};
-    /// use plakous_host_protocol::views::PresentationSnapshot;
-    /// let (channel, _received) = observation_channel::<Core>();
-    /// let sender = Sender::over(channel);
-    /// sender.send(SessionObservation::PresentationSnapshot(PresentationSnapshot::default()));
-    /// ```
-    ///
-    /// ```compile_fail,E0308
-    /// use crate::hosted::runtime::Sender;
-    /// use plakous_host_protocol::{Core, SessionObservation, observation_channel};
-    /// use plakous_host_protocol::views::transcript::{TranscriptPatch, TranscriptScope};
-    /// let (channel, _received) = observation_channel::<Core>();
-    /// let sender = Sender::over(channel);
-    /// sender.send(SessionObservation::TranscriptPatch(TranscriptPatch {
-    ///     scope: TranscriptScope::Root, from_revision: 1, to_revision: 2,
-    ///     upserts: Vec::new(), deletes: Vec::new(),
-    /// }));
-    /// ```
     #[cfg_attr(
         test,
         allow(
@@ -853,11 +826,6 @@ pub enum HostTargetAuthority {
 }
 
 /// Authority for a repository-only scripted route. Only the cfg'd test kit creates one.
-///
-/// ```compile_fail,E0423
-/// use crate::hosted::runtime::RegisteredRuntimeAuthority;
-/// let _ = RegisteredRuntimeAuthority(());
-/// ```
 #[derive(Clone, Debug)]
 pub struct RegisteredRuntimeAuthority(());
 
@@ -1325,17 +1293,6 @@ pub struct HostLaunchPreparation<
     /// Product-owned background work started once the host is up (the live
     /// catalog refresh); it receives the content-only Sender boundary, never
     /// the raw received-observation mailbox. `None` runs nothing.
-    ///
-    /// ```compile_fail,E0308
-    /// use crate::hosted::runtime::HostLaunchPreparation;
-    /// use plakous_host_protocol::{Core, SessionObservation};
-    /// use plakous_host_protocol::views::PresentationSnapshot;
-    /// fn misroute(prepared: &mut HostLaunchPreparation<Core>) {
-    ///     prepared.catalog_refresh = Some(Box::new(|events| {
-    ///         let _ = events.send(SessionObservation::PresentationSnapshot(PresentationSnapshot::default()));
-    ///     }));
-    /// }
-    /// ```
     pub catalog_refresh: Option<Box<dyn FnOnce(Sender<P>) + Send>>,
     /// The product's shell host, for the fallback and the detached mode.
     pub shell_host: Box<dyn ShellHostRunner<P>>,

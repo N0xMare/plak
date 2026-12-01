@@ -414,26 +414,7 @@ where
     /// A new connection writing its frames to `out`, from a client its
     /// acceptor marked `face`; it ends once `stopped` turns true.
     /// The acceptor supplies the same verified principal used for welcome.
-    /// ```
-    /// use plakous_host_protocol::Core;
-    /// use crate::hosted::host_service::wire::{Face, HostPrincipal, SessionHost};
-    /// use std::sync::Arc;
-    /// fn verified(host: Arc<SessionHost<Core>>, verified_uid: u32) {
-    ///     let principal = HostPrincipal::Socket(verified_uid);
-    ///     let _welcome = host.welcome_for(&principal);
-    ///     let _connection = host.connect(std::io::sink(), Face::Remote, principal, || false);
-    /// }
-    /// ```
     ///
-    /// A connection cannot be constructed without that identity:
-    /// ```compile_fail
-    /// use plakous_host_protocol::Core;
-    /// use crate::hosted::host_service::wire::{Face, SessionHost};
-    /// use std::sync::Arc;
-    /// fn missing_identity(host: Arc<SessionHost<Core>>) {
-    ///     host.connect(std::io::sink(), Face::Remote, || false);
-    /// }
-    /// ```
     pub fn connect<W: Write + Clone>(
         self: &Arc<Self>,
         out: W,

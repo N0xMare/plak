@@ -1,5 +1,8 @@
 //! Narrow access for repository integration tests that share the product driver.
 
+#[doc(hidden)]
+pub mod hosted_examples;
+
 pub mod hosted {
     pub mod agent_tree {
         pub use crate::orchestration::tree::{CandidateKind, ProductAgentTree, block_on_for_test};
