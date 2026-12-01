@@ -120,6 +120,7 @@ impl FakeVcs {
             .insert(path, Placement::Refused);
     }
     /// Enables a deterministic Ready/Refreshed pair for indexed refresh cuts.
+    #[cfg(feature = "test-support")]
     pub fn script_refresh(&self) {
         self.scripted_refresh
             .store(true, std::sync::atomic::Ordering::Relaxed);

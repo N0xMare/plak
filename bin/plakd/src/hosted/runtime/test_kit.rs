@@ -759,6 +759,7 @@ impl crate::hosted::topology_runtime::LiveChildHandle for HangingShutdownChild {
 }
 
 /// Returns a fixture child's released construction locator with its real feed.
+#[cfg(feature = "test-support")]
 pub async fn child_release_with_feed(
     sessions: &plakous::sessions::AgentSessions,
     locator: SessionLocator,
@@ -772,6 +773,7 @@ pub async fn child_release_with_feed(
 /// # Errors
 /// Returns the scripted child runtime or session-store read failure; no live provider is
 /// contacted.
+#[cfg(feature = "test-support")]
 pub async fn child_feed(
     sessions: &plakous::sessions::AgentSessions,
     session_id: plakous::model::SessionId,

@@ -1,5 +1,7 @@
+#[cfg(feature = "test-support")]
 use std::sync::Arc;
 
+#[cfg(feature = "test-support")]
 use crate::hosted::CliResult;
 
 pub(super) fn attached<P: plakous_host_protocol::ProtocolExtension>(
@@ -24,6 +26,7 @@ pub(super) fn attached<P: plakous_host_protocol::ProtocolExtension>(
 ///
 /// # Errors
 /// A saved copy does not belong to its runner's recorded mirror.
+#[cfg(feature = "test-support")]
 pub fn scripted_tree_runner_port(
     roots: &crate::hosted::agent::ProductStateRoots,
     tree_id: &str,

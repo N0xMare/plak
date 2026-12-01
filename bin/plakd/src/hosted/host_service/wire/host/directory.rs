@@ -1,6 +1,6 @@
 use crate::hosted::host_service::{KeptActivity, KeptDirectoryAttention};
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 use super::watch;
 use super::{
     BTreeMap, ClientFrame, DeserializeOwned, HostFrame, ProtocolExtension, Serialize, SessionHost,
@@ -71,7 +71,7 @@ where
 
     /// Notify a draft directory watch of changes to the host overlay.
     #[must_use]
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     pub fn directory_slot_changes(&self) -> watch::Receiver<u64> {
         self.changes.subscribe()
     }

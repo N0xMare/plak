@@ -93,7 +93,7 @@ use events::{
 /// Repository-only bounded restore projection preserving the supplied keys.
 #[doc(hidden)]
 #[must_use]
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "maintainer")]
 pub fn rehearse_presentation_snapshot(
     items: Vec<plakous_host_protocol::views::transcript::TranscriptItem>,
 ) -> plakous_host_protocol::views::presentation::PresentationSnapshot {
