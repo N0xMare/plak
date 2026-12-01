@@ -15,6 +15,7 @@ pub struct FrozenSessionPresentation {
     configuration: CompiledProviderConfiguration,
     registry: FrozenToolRegistryDescriptor,
     projection: Option<plakous_tools::FrozenToolProjectionDescriptorV2>,
+    legacy_tools: Option<plakous_agent::ResolvedToolExposurePlan>,
 }
 
 impl FrozenSessionPresentation {
@@ -124,10 +125,12 @@ impl FrozenSessionPresentation {
             _ => return Err(invalid("stored tool presentation codec is unsupported")),
         }
         .map_err(|_| invalid("stored tool presentation is unreadable"))?;
+        let legacy_tools = projection.is_none().then(|| plan.tools().clone());
         Ok(Self {
             configuration,
             registry,
             projection,
+            legacy_tools,
         })
     }
 
@@ -161,6 +164,13 @@ impl FrozenSessionPresentation {
     #[must_use]
     pub fn contains(&self, name: &ToolName) -> bool {
         self.executor_id(name).is_some()
+    }
+
+    /// The V1 profile tool strategy and overrides, if this is a V1 session.
+    /// V2 projects the tools separately rather than through the plan.
+    #[must_use]
+    pub fn legacy_tool_plan(&self) -> Option<&plakous_agent::ResolvedToolExposurePlan> {
+        self.legacy_tools.as_ref()
     }
 
     /// Restores only selected/effective tool data. Every other fresh model,

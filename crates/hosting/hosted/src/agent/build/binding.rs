@@ -333,6 +333,7 @@ pub(crate) async fn api_session_runtime_binding_for(
     topology_attach: crate::topology_runtime::TopologyHubAttach,
     acquired_owner: &mut Option<String>,
 ) -> CliResult<PreparedApiRuntime> {
+    debug_assert!(opening_durable_session || parent.state_roots.frozen_presentation().is_none());
     api_session_runtime_binding_with_owner(
         parent,
         opening_durable_session,
@@ -520,6 +521,29 @@ pub async fn coding_session_runtime_binding_attaching_root(
 /// Builds a native runtime with the caller's attach choice and reports the
 /// tree id when that build took an `AttachRoot` lease.
 pub(crate) async fn coding_session_runtime_binding_with_attach(
+    spec: ProductAgentSpec,
+    stderr: &mut (dyn Write + Send),
+    attach: crate::topology_runtime::TopologyHubAttach,
+    attached_tree: &mut Option<String>,
+) -> CliResult<SessionRuntimeBinding> {
+    debug_assert!(spec.state_roots.frozen_presentation().is_none());
+    build_native_successor(spec, stderr, attach, attached_tree).await
+}
+
+pub(crate) async fn coding_fork_runtime_binding(
+    spec: ProductAgentSpec,
+    stderr: &mut (dyn Write + Send),
+) -> CliResult<SessionRuntimeBinding> {
+    build_native_successor(
+        spec,
+        stderr,
+        crate::topology_runtime::TopologyHubAttach::Inspect,
+        &mut None,
+    )
+    .await
+}
+
+async fn build_native_successor(
     spec: ProductAgentSpec,
     stderr: &mut (dyn Write + Send),
     attach: crate::topology_runtime::TopologyHubAttach,
@@ -848,6 +872,8 @@ pub(in crate::agent) async fn coding_session_runtime_binding_for(
                 .unwrap_or(topology_spec.plan_state_authority.as_str()),
         ),
     );
+    let frozen = product_extensions.frozen_presentation();
+    let legacy_tools = frozen.as_ref().and_then(|frozen| frozen.legacy_tool_plan());
     let mut builder = builder
         .tool_policy(session_tool_policy(fence))
         .request_slots(crate::request_slots::for_account(
@@ -987,7 +1013,7 @@ pub(in crate::agent) async fn coding_session_runtime_binding_for(
                 "Codex Code Mode (rquickjs sidecar) could not attach: {error}"
             ))
         })?;
-    } else if !opening_durable_session {
+    } else if !opening_durable_session && legacy_tools.is_none() {
         let projection = if let Some(frozen) =
             super::tools::fork_projection(&product_extensions, &frozen_tools, surface.projection())?
         {
@@ -1037,6 +1063,10 @@ pub(in crate::agent) async fn coding_session_runtime_binding_for(
         )?
     };
     if let Some(profile) = profile {
+        let profile = match legacy_tools {
+            Some(tools) => profile.with_recorded_tool_exposure(tools),
+            None => profile,
+        };
         let (profile, context_sources) = enroll_product_instructions(
             &profile,
             product_home.as_deref(),

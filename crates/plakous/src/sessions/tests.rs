@@ -77,6 +77,8 @@ use plakous_tools::{
     ToolRegistration, ToolRegistryBuilder, WorkspacePolicy,
 };
 
+mod fork_v1;
+
 #[cfg(all(unix, feature = "sessions-sqlite"))]
 mod capacity;
 #[cfg(all(unix, feature = "composition", feature = "sessions-sqlite"))]

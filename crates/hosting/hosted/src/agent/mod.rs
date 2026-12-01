@@ -110,10 +110,10 @@ pub use build::{
 };
 pub(crate) use build::{
     SessionToolFence, api_session_runtime_binding, build_api_coding_session_seed,
-    build_coding_session_seed, coding_session_runtime_binding_with_attach,
-    invoke_topology_tool_on_hub, node_coding_presentation, occupancy_session_fence,
-    open_api_coding_session_with_fence, verify_api_coding_session, verify_coding_session,
-    vocabulary_for_presentation,
+    build_coding_session_seed, coding_fork_runtime_binding,
+    coding_session_runtime_binding_with_attach, invoke_topology_tool_on_hub,
+    node_coding_presentation, occupancy_session_fence, open_api_coding_session_with_fence,
+    verify_api_coding_session, verify_coding_session, vocabulary_for_presentation,
 };
 pub use build::{TemplateTool, template_tools};
 #[cfg(any(test, feature = "test-support"))]

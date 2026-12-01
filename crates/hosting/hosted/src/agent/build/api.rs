@@ -132,9 +132,11 @@ pub(crate) fn runtime_binding(
         spec.tool_fence,
         spec.composition.runtime(),
     )?;
+    let frozen = spec.topology_extensions.frozen_presentation();
+    let legacy_tools = frozen.as_ref().and_then(|frozen| frozen.legacy_tool_plan());
     match spec.composition {
         CompositionSelection::Direct | CompositionSelection::FollowCatalog => {
-            if !spec.opening_durable_session {
+            if !spec.opening_durable_session && legacy_tools.is_none() {
                 if let Some(projection) = super::tools::fork_projection(
                     spec.topology_extensions,
                     &registry,
@@ -307,6 +309,10 @@ pub(crate) fn runtime_binding(
             ),
             &surface,
         )?;
+        let profile = match legacy_tools {
+            Some(tools) => profile.with_recorded_tool_exposure(tools),
+            None => profile,
+        };
         let (profile, context_sources) = enroll_product_instructions(
             &profile,
             spec.product_home,

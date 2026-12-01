@@ -140,6 +140,15 @@ impl ToolExposureOverride {
 }
 
 impl HarnessProfileSpec {
+    /// Uses a recorded tool plan while leaving instruction and reasoning inputs fresh.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_recorded_tool_exposure(mut self, tools: &super::ResolvedToolExposurePlan) -> Self {
+        self.tool_exposure_strategy = tools.strategy();
+        self.tool_overrides = tools.overrides().to_vec();
+        self
+    }
+
     /// Builds a validated specification from a builder.
     ///
     /// # Errors

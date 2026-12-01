@@ -16,7 +16,7 @@ use super::rebind::{
     durable_tree_id, instruction_sources, interrupted_before_dispatch, note_reread_instructions,
     note_reread_instructions_at, restore_detached_source,
 };
-use super::startup::{api_runtime_for_record, open_session_for_host};
+use super::startup::{api_parent_from_config, open_session_for_host};
 use super::{HostBoundary, HostWorkflow};
 use super::{HostConfig, RuntimeRole, Sender};
 use crate::sessions::{NoticeScope, TranscriptRow};
@@ -486,27 +486,27 @@ pub(super) async fn production_fork_runtime<P: plakous_host_protocol::ProtocolEx
     tree_id: &str,
     stderr_buf: &mut Vec<u8>,
 ) -> CliResult<plakous::sessions::SessionRuntimeBinding> {
-    let mut attached = None;
     if !config.session.target_selection.is_api() {
         let mut spec = super::startup::native_spec(config)?;
         spec.topology_tree_id = Some(tree_id.to_owned());
-        return crate::agent::coding_session_runtime_binding_with_attach(
-            spec,
-            stderr_buf,
-            crate::topology_runtime::TopologyHubAttach::Inspect,
-            &mut attached,
-        )
-        .await;
+        return crate::agent::coding_fork_runtime_binding(spec, stderr_buf).await;
     }
-    api_runtime_for_record(
-        config,
-        &config.session,
+    let mut parent = api_parent_from_config(config, &config.session)?;
+    parent.topology_tree_id = Some(tree_id.to_owned());
+    if let Some(frozen) = parent.state_roots.frozen_presentation() {
+        parent.created_output_bound =
+            Some(frozen.configuration().effective().behavior().output_bound);
+    }
+    crate::agent::build::api_session_runtime_binding_with_owner(
+        &parent,
         false,
+        crate::agent::SessionToolFence::Full,
         crate::topology_runtime::TopologyHubAttach::Inspect,
-        Some(tree_id),
-        &mut attached,
+        None,
+        &mut None,
     )
     .await
+    .map(|prepared| prepared.runtime)
 }
 
 fn fork_progress<P: plakous_host_protocol::ProtocolExtension>(

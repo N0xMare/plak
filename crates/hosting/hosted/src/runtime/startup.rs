@@ -1107,10 +1107,6 @@ pub(super) async fn production_api_runtime_for_record<
     attached_tree: &mut Option<String>,
 ) -> CliResult<SessionRuntimeBinding> {
     let mut parent = api_parent_from_config(config, record)?;
-    if let Some(frozen) = parent.state_roots.frozen_presentation() {
-        parent.created_output_bound =
-            Some(frozen.configuration().effective().behavior().output_bound);
-    }
     if let Some(tree_id) = tree_id {
         parent.topology_tree_id = Some(tree_id.to_owned());
     }

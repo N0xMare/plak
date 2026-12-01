@@ -667,7 +667,9 @@ Root and child exact reopen both reconstruct the model-facing tool data frozen
 in their own runtime, not the release's newest topology definitions. This
 applies to Direct outer menus and to native Code Mode and JavaScript/Python
 nested catalogs. A leaf keeps its own frozen grant and presentation; it never
-inherits the parent's reopen data. New children and explicit binding successors
+inherits the parent's reopen data. Recompiling forks keep the source's frozen
+tool presentation, including the old tool text of a predecessor session, while
+re-reading instructions. New children and explicit Switch or rebind successors
 compile current definitions. Executors are current code with separately checked
 binding identities: a revision cut refuses incompatible old inputs rather than
 silently upgrading their schemas. Keeping frozen data does not retain old code
