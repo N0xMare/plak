@@ -90,7 +90,7 @@ impl OneShot {
     /// # Errors
     /// Returns host startup, canonical execution, publication or release failures. A visible
     /// observation alone is not successful completion.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn run<P: plakous_host_protocol::ProtocolExtension>(
         config: HostConfig<P>,
         prompt: String,

@@ -119,7 +119,6 @@ pub fn unnamed_chip(image: &DraftImage) -> String {
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 #[must_use]
-#[cfg(test)]
 pub fn png(width: u32, height: u32, extra: usize) -> Vec<u8> {
     let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
     png.extend_from_slice(&[0, 0, 0, 13]);

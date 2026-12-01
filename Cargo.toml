@@ -9,6 +9,7 @@ members = [
     "bin/plakd",
     "crates/hosting/host-protocol",
     "crates/hosting/plakd-wire-types",
+    "crates/hosting/plakd-core",
     "crates/plakous",
     "crates/core/agent",
     "crates/providers/plakous-providers",
@@ -109,6 +110,7 @@ plakous-agent = { version = "0.0.4", path = "crates/core/agent", default-feature
 plakous-cell = { version = "0.0.4", path = "crates/runtimes/cell", default-features = false }
 plakous-compose = { version = "0.0.4", path = "crates/harness/compose", default-features = false }
 plakous-host-protocol = { version = "0.0.4", path = "crates/hosting/host-protocol", default-features = false }
+plakd-core = { version = "0.0.4", path = "crates/hosting/plakd-core", default-features = false }
 plakd-wire-types = { version = "0.0.4", path = "crates/hosting/plakd-wire-types", default-features = false }
 plakous-image = { version = "0.0.4", path = "crates/common/image", default-features = false }
 plakous-mcp = { version = "0.0.4", path = "crates/harness/mcp", default-features = false }
@@ -163,16 +165,9 @@ plakous-tool-web = ["plakous-providers"]
 # The one image sniffer is portable and runtime-free, so the tool contracts
 # re-export it rather than own a second one.
 plakous-tools = ["plakous-image"]
-plakd = [
-    "plakd-wire-types",
-    "plakous-host-protocol",
-    # The attachment normalizer is shared with clients that do not link the facade.
-    "plakous-image",
-    # Repository test-support edges only.
-    "plakous-offline-crash-harness",
-    "plakous-store",
-]
+plakd = ["plakd-core", "plakd-wire-types", "plakous-host-protocol", "plakous-offline-crash-harness"]
 plakd-wire-types = ["plakous-host-protocol"]
+plakd-core = ["plakous-host-protocol", "plakous-image", "plakous-store"]
 
 [workspace.metadata.plakous.layout]
 core = ["crates/core/{short}"]

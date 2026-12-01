@@ -473,7 +473,7 @@ pub fn emit(home: &SessionHome, session_id: &str, event: SessionEvent) {
 /// # Errors
 /// Refuses invalid session ids, I/O failures or a tail beyond the bounded
 /// reverse scan. A missing log or zero limit returns an empty window.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn read_tail(
     home: &SessionHome,
     session_id: &str,

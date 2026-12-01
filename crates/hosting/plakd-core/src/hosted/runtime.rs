@@ -231,12 +231,12 @@ mod turn_drive;
 use turn_drive::{TurnHost, drive_one_turn};
 mod usage;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use self::{test_kit::run_scripted_host, topology_state::install_successor_epoch_headless};
 pub use binding_document::{
     RootBindingDocument, RootBindingDraft, RootBindingEdit, RootBindingSaveError,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use clear::clear_session_rebuild;
 pub(crate) use host_loop::publication::RECOVERY_PENDING_NOTE;
 pub use info::effort_label;
@@ -271,7 +271,7 @@ pub use surface::{
 pub use topology_state::epoch_rebind_refusal;
 pub use topology_state::{HostRows, TopologyRows, TreeRows, TreeWriteError};
 pub use topology_state::{durable_tree_id as durable_topology_tree_id, install_successor_epoch};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use topology_state::{settle_switch_epoch_on_open, withdraw_stale_switch_epochs};
 pub use worker::{HostQuitOutcome, HostWorkerHandle, SharedSessionWorkers};
 

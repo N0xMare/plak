@@ -3,7 +3,7 @@
 //! candidate seal, an adopt landing, a mint hook in a real copy) import this
 //! module; everything else runs on `FakeVcs` and a plain temp dir.
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::path::Path;
 
 pub use std::process::Command;
@@ -15,7 +15,7 @@ fn jj_command() -> Command {
 }
 
 /// Installs the current managed fence in an explicitly constructed Git copy.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn install_git_copy_fence(path: &Path) {
     crate::workspace::git_redirect_fence::install_for_copy(path, None).unwrap();
 }

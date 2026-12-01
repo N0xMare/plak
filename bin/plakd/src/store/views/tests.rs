@@ -1496,7 +1496,10 @@ fn only_the_projector_commit_writes_view_tables() {
     let own = manifest.join("src/store/views.rs");
     let own_tests = manifest.join("src/store/views/tests.rs");
     let mut offenders = Vec::new();
-    let mut stack = vec![manifest.join("src")];
+    let mut stack = vec![
+        manifest.join("src"),
+        manifest.join("../../crates/hosting/plakd-core/src"),
+    ];
     while let Some(path) = stack.pop() {
         if path.is_dir() {
             for entry in std::fs::read_dir(&path).unwrap() {

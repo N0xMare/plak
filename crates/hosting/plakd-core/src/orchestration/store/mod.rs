@@ -13,19 +13,19 @@
 //! tree tables are separate from `product.sqlite3`: the two files carry their
 //! own schema versions; no transaction spans both.
 
-pub(crate) mod admission;
+pub mod admission;
 mod custody;
-pub(crate) mod database;
+pub mod database;
 mod directory;
 mod image;
-pub(crate) mod rows;
+pub mod rows;
 #[allow(
     clippy::module_inception,
     reason = "retain the tree store module layout"
 )]
-pub(crate) mod store;
+pub mod store;
 #[cfg(feature = "test-support")]
-pub(crate) mod test_support;
+pub mod test_support;
 #[cfg(not(feature = "test-support"))]
 mod test_support {
     pub(super) const fn schema(
@@ -37,9 +37,9 @@ mod test_support {
     pub(super) const fn record_tree_load(_path: &std::path::Path) {}
 }
 
-pub(crate) use database::{GENERATION, OpenError, SCHEMA_VERSION, TreeInspection};
-pub(crate) use directory::TreeDirectoryProbe;
-pub(crate) use store::{SqliteTreeStore, TreeChange};
+pub use database::{GENERATION, OpenError, SCHEMA_VERSION, TreeInspection};
+pub use directory::TreeDirectoryProbe;
+pub use store::{SqliteTreeStore, TreeChange};
 
 /// The `SQLite` integer bound: every count, stamp, and revision a row carries
 /// has to survive the round trip through `i64`.

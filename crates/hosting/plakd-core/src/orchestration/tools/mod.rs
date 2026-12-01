@@ -68,10 +68,10 @@ pub use registrations::{
 };
 pub use spawn::{SpawnBindError, SpawnBound, SpawnStart};
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use driver::driver_for_tree;
 use jobs::{admit_awaited_jobs, await_job_rows, named_job_settled};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use registrations::{topology_tool_registrations, topology_tool_registrations_in};
 
 /// A call's whole answer, returned early from inside a tree writer. Boxed so

@@ -595,7 +595,7 @@ impl ToolPack for CellTextMenu {
 /// Fake nested-eligible extensions and the surfaces they compile to, for the
 /// prompt and profile tests that need a callable set without a topology tree.
 #[cfg(test)]
-pub(crate) mod test_support {
+pub mod test_support {
     use std::sync::Arc;
 
     use plakous::model::{

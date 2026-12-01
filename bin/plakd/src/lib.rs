@@ -131,9 +131,9 @@ mod host;
 mod host;
 #[path = "host/lock.rs"]
 mod host_lock;
-mod hosted;
+use plakd_core::hosted;
 mod observation_projection;
-mod orchestration;
+use plakd_core::orchestration;
 #[cfg(all(test, unix))]
 mod product_compaction_runtime_e2e_tests;
 #[cfg(test)]
@@ -180,7 +180,7 @@ mod web_dev_login;
 #[path = "web/dev_login_unavailable.rs"]
 mod web_dev_login;
 mod wire_schema;
-mod workspace;
+use plakd_core::workspace;
 
 /// Runs the repository-only product-store persistence benchmark.
 #[cfg(feature = "test-support")]

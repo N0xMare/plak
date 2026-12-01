@@ -47,13 +47,13 @@ pub(in crate::hosted::agent) use waiter::resume_allowed;
 pub(super) use reopen_error_tests::REOPEN_OPERATIONS;
 
 pub(crate) mod runtime_factory;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use bind::spawned_child_spec;
 pub use bind::{ChildBoundBind, spawn_child_start_composition};
 #[cfg(test)]
 pub(super) use reopen::settle_bound_fence;
 pub use turns::{persist_or_fault, retire_live_child, settle_or_fault};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use waiter::finalize_topology_child_turn;
 #[cfg(test)]
 pub(in crate::hosted::agent) use waiter::recycle_tests;

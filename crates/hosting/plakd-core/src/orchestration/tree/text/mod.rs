@@ -10,13 +10,13 @@
 pub mod errors;
 
 #[cfg(any(test, feature = "test-support"))]
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use plakous::tools::PromptPin;
 
 use crate::orchestration::protocol::Delegation;
 
 /// Every model-visible string this module owns.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub static TOPOLOGY_PROMPT_PINS: &[PromptPin] = &[
     PromptPin::new(
         "topology.topology_spawn_description_template",

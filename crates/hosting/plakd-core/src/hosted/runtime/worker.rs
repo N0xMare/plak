@@ -193,7 +193,7 @@ impl SharedSessionWorkers {
     }
 
     /// Whether the host has closed admission to resident drivers.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn is_closed(&self) -> bool {
         self.resident.is_closed()
     }

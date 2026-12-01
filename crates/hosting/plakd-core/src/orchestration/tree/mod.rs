@@ -990,8 +990,8 @@ mod base_pin_recovery_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "unit tests")]
 mod test_support;
-#[cfg(test)]
-pub(crate) use crate::workspace::vcs_fixtures;
+#[cfg(any(test, feature = "test-support"))]
+pub use crate::workspace::vcs_fixtures;
 mod workspaces;
 
 impl ProductAgentTree {

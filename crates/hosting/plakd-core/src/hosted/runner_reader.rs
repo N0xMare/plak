@@ -19,7 +19,7 @@ use plakous::tools::runner::{
 use serde_json::{Value, json};
 
 #[cfg(test)]
-pub(crate) mod test_kit;
+pub mod test_kit;
 
 #[cfg(test)]
 mod tests;

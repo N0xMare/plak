@@ -22,12 +22,10 @@ path = "src/main.rs"
 doc = false
 
 [dependencies]
+plakd-core.workspace = true
 plakd-wire-types.workspace = true
 clap = { workspace = true, features = ["derive", "env"] }
 plakous-host-protocol.workspace = true
-plakous-image = { workspace = true, features = ["normalize"] }
-# Repository-only tree commit tracing, not a runtime store dependency.
-plakous-store = { workspace = true, optional = true }
 # `test-support` only. The optional edge is what keeps the deterministic offline
 # model out of every build that does not explicitly ask for it.
 plakous-offline-crash-harness = { path = "../../tests/harnesses/offline-crash", optional = true }
@@ -57,11 +55,6 @@ jiff = { version = "0.2.35", default-features = false, features = ["std", "tz-sy
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = { workspace = true, features = ["rt"] }
 futures-util = { workspace = true, features = ["std"] }
-futures = { workspace = true, optional = true }
-gix = { version = "=0.90.0", default-features = false, optional = true }
-jj-lib = { version = "=0.47.1", default-features = false, features = ["git"], optional = true }
-prost = { version = "=0.14.4", default-features = false, features = ["std"], optional = true }
-rayon = { version = "=1.12.0", optional = true }
 # Configuration is real TOML: `toml` loads the typed schema with spans for
 # diagnostics, `toml_edit` makes a single-key save keep the file's comments.
 toml.workspace = true
@@ -80,19 +73,13 @@ ring = { workspace = true, optional = true }
 tokio-tungstenite = { workspace = true, optional = true }
 
 [dev-dependencies]
+plakous-store = { workspace = true, features = ["test-support"] }
+plakd-core = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 plakous = { workspace = true, features = ["test-support"] }
 rustix = { workspace = true, features = ["pty", "termios", "net"] }
 plakous-offline-crash-harness = { path = "../../tests/harnesses/offline-crash" }
 plakous-host-protocol = { workspace = true, features = ["test-support"] }
-plakous-providers = { workspace = true, features = ["anthropic", "anthropic-test-clock", "chat-completions", "messages", "openai", "openrouter", "openrouter-test-clock", "responses", "transport"] }
-plakous-compose.workspace = true
-plakous-model.workspace = true
-plakous-tools.workspace = true
-image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
-rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
-rustls = { workspace = true, features = ["ring", "std", "tls12"] }
-tokio-rustls = { workspace = true, features = ["ring", "tls12"] }
 portable-pty.workspace = true
 proptest = { workspace = true, features = ["std"] }
 rusqlite.workspace = true
@@ -113,8 +100,8 @@ required-features = ["test-support"]
 
 [features]
 default = ["web"]
-jj = ["dep:jj-lib", "dep:futures", "dep:gix", "dep:prost", "dep:rayon"]
-maintainer = ["jj", "web"]
+jj = ["plakd-core/jj"]
+maintainer = ["jj", "web", "plakd-core/maintainer"]
 # The supported web endpoint (`plakd host --web`): HTTP/1.1 and WebSocket on a
 # private listener, the web UI's static files.
 web = [
@@ -132,8 +119,7 @@ test-support = [
     "plakous/test-support",
     "dep:plakous-offline-crash-harness",
     "plakous-host-protocol/test-support",
-    "dep:plakous-store",
-    "plakous-store/test-support",
+    "plakd-core/test-support",
 ]
 
 [lints]

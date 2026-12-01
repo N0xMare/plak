@@ -28,13 +28,13 @@
     )
 )]
 
-pub(crate) mod git_redirect_fence;
-pub(crate) mod occupancy_vcs;
+pub mod git_redirect_fence;
+pub mod occupancy_vcs;
 #[allow(
     clippy::module_inception,
     reason = "retain the checkout facts module layout"
 )]
-pub(crate) mod workspace;
+pub mod workspace;
 
 /// Real-`git`/`jj` repository fixtures for the crates whose tests drive a copy.
 /// Behind `test-support`; never compiled into the product.
@@ -44,7 +44,7 @@ pub(crate) mod workspace;
     clippy::expect_used,
     reason = "test fixtures panic on a broken repository rather than typing an error"
 )]
-pub(crate) mod vcs_fixtures;
+pub mod vcs_fixtures;
 
 #[cfg(feature = "jj")]
 mod native_jj;

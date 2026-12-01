@@ -7,7 +7,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use crate::orchestration::store::admission::test_registry::check_revision_paths;
 use crate::orchestration::store::admission::{Revision, Schema};
 
@@ -26,7 +26,7 @@ pub(super) fn record_tree_load(path: &Path) {
 
 /// Number of whole-tree reads against this test database.
 #[must_use]
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn tree_load_count(path: &Path) -> usize {
     TREE_LOADS
         .lock()

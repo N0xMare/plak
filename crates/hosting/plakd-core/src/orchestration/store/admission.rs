@@ -3,7 +3,7 @@
 mod revision;
 pub use revision::{LockedUpgrade, copy_snapshot_bounded};
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod test_registry;
 #[cfg(test)]
 mod tests;
@@ -92,7 +92,7 @@ impl Schema {
 
     /// The DDL fingerprint this build expects at its current revision.
     #[must_use]
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn fingerprint(&self) -> String {
         self.revisions
             .last()
@@ -303,7 +303,7 @@ impl Schema {
     }
 
     /// Requires the current shape and its recorded fingerprint.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn validate(&self, connection: &Connection) -> Result<(), String> {
         self.validate_revision(connection, self.version())
     }

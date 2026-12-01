@@ -76,15 +76,15 @@
 )]
 
 pub(crate) mod call_facts;
-pub(crate) mod cell_budget;
-pub(crate) mod epoch;
-pub(crate) mod hub;
-pub(crate) mod remote_vcs;
+pub mod cell_budget;
+pub mod epoch;
+pub mod hub;
+pub mod remote_vcs;
 pub(crate) mod routed_vcs;
-pub(crate) mod store;
-pub(crate) mod task_set;
-pub(crate) mod tools;
-pub(crate) mod tree;
+pub mod store;
+pub mod task_set;
+pub mod tools;
+pub mod tree;
 
 /// The wire vocabulary the tree speaks: request shapes, node and attempt
 /// statuses, tiers, workspace modes, the caps, and every topology error code.
@@ -92,6 +92,6 @@ pub(crate) mod tree;
 /// Re-exported rather than re-declared so an external `plak agent` client can
 /// depend on `plakous-host-protocol` alone and still name everything a tool
 /// call carries.
-pub(crate) mod protocol {
+pub mod protocol {
     pub use plakous_host_protocol::topology::*;
 }

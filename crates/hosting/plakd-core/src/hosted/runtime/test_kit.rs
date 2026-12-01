@@ -9,7 +9,7 @@
 //! `ProductConfig`, no SQLite. A test that cannot be written against this kit
 //! is a composition test and belongs to the binary.
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
@@ -32,7 +32,7 @@ use super::{
 
 /// Seed the real presentation reducer without constructing a runtime.
 #[must_use]
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn replace_transcript<P: plakous_host_protocol::ProtocolExtension>(
     sender: &Sender<P>,
     snapshot: plakous_host_protocol::views::PresentationSnapshot,
@@ -42,7 +42,7 @@ pub fn replace_transcript<P: plakous_host_protocol::ProtocolExtension>(
 
 /// Publish a fixture's projected prefix through the resident root fence.
 #[must_use]
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn publish_root_projection<P: plakous_host_protocol::ProtocolExtension>(
     sender: &Sender<P>,
     session: &str,
@@ -54,7 +54,7 @@ pub fn publish_root_projection<P: plakous_host_protocol::ProtocolExtension>(
 
 /// Run a root attachment repair intent through the real publisher.
 #[must_use]
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn repair_root_attachment<P: plakous_host_protocol::ProtocolExtension>(
     sender: &Sender<P>,
     delivery: &plakous_host_protocol::IntentDelivery<P>,
@@ -537,7 +537,7 @@ pub fn doubles_shell_host<P: plakous_host_protocol::ProtocolExtension>()
 /// # Panics
 /// Panics if the deterministic fixture cannot create its tree, freeze its roster or
 /// acquire its test-owned topology hub.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn install_idle_topology_hub(
     tree_id: &str,
     workspace: &std::path::Path,
@@ -571,7 +571,7 @@ pub fn install_idle_topology_hub(
 /// # Panics
 /// Panics if fixture tree creation, child spawn or attachment fails; these are test setup
 /// failures, never provider refusals.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub async fn install_failing_child_shutdown(
     tree_id: &str,
     workspace: &std::path::Path,
@@ -599,10 +599,10 @@ pub async fn install_failing_child_shutdown(
     runtime
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 struct FailedShutdownChild;
 #[allow(clippy::unwrap_used, reason = "literal fixture turn identity")]
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl crate::hosted::topology_runtime::LiveChildHandle for FailedShutdownChild {
     fn agent(&self) -> Option<plakous::agent::Agent> {
         None
@@ -671,7 +671,7 @@ impl crate::hosted::topology_runtime::LiveChildHandle for FailedShutdownChild {
 /// # Panics
 /// Panics if fixture tree creation, child spawn or attachment fails before the
 /// deliberately hanging shutdown is installed.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub async fn install_hanging_child_shutdown(
     tree_id: &str,
     workspace: &std::path::Path,
@@ -699,10 +699,10 @@ pub async fn install_hanging_child_shutdown(
     runtime
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 struct HangingShutdownChild;
 #[allow(clippy::unwrap_used, reason = "literal fixture turn identity")]
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl crate::hosted::topology_runtime::LiveChildHandle for HangingShutdownChild {
     fn agent(&self) -> Option<plakous::agent::Agent> {
         None
@@ -835,7 +835,7 @@ impl ScriptedRuntimeFactory {
     /// Holds attachment release completion for `delay` after runtime release,
     /// so switch-back deterministically exercises the tracked join.
     #[must_use]
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_source_release_delay(&self, delay: Duration) -> Arc<Self> {
         let observe = Arc::clone(&self.observe);
         Arc::new(Self {
@@ -859,7 +859,7 @@ impl ScriptedRuntimeFactory {
 /// # Errors
 /// Returns the same host admission, publication and release failures as the production
 /// loop, using only the installed scripted route.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn run_scripted_host<P: plakous_host_protocol::ProtocolExtension>(
     mut config: HostConfig<P>,
     injection: Arc<ScriptedRuntimeFactory>,
@@ -905,11 +905,9 @@ use super::{
     HostBoundary, HostConfig, HostWorkflow, RuntimeFactory, RuntimeFuture, RuntimeRole,
     ScriptedChildBinding,
 };
+use super::{HostEvent, UserAction};
 #[cfg(test)]
-use super::{
-    HostEvent, SessionHome, ShellFallbackFacts, ShellHostConfig, ShellHostRunner, Surface,
-    UserAction,
-};
+use super::{SessionHome, ShellFallbackFacts, ShellHostConfig, ShellHostRunner, Surface};
 use crate::hosted::{
     CliFailure, CliResult,
     agent::{AttachedCodingSession, CodingSessionOpenFailure, ProductAgentSpec, SeededHistory},
@@ -918,7 +916,7 @@ use crate::hosted::{
 use plakous::sessions::{
     SessionLocator, SessionOperationId, SessionRuntimeBinding, SessionTargetBinding,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::{any::Any, thread, time::Duration};
 
 #[must_use]
@@ -946,7 +944,7 @@ pub fn scripted<P: plakous_host_protocol::ProtocolExtension>(
 ///
 /// # Panics
 /// Panics unless the factory is scripted and its Arc has no other owners.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn scripted_mut<P: plakous_host_protocol::ProtocolExtension>(
     config: &mut HostConfig<P>,
 ) -> &mut ScriptedRuntimeFactory {
@@ -959,7 +957,7 @@ pub fn scripted_mut<P: plakous_host_protocol::ProtocolExtension>(
 /// # Panics
 /// Panics unless the removed factory is scripted. The configuration already contains the
 /// production factory when the downcast is checked.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn take_scripted<P: plakous_host_protocol::ProtocolExtension>(
     config: &mut HostConfig<P>,
 ) -> Arc<ScriptedRuntimeFactory> {
@@ -1543,7 +1541,7 @@ impl Drop for ChildRuntimeGuard {
 /// Runs a future to its end from synchronous test code, which the host loop
 /// and its fixtures are: on a shared test runtime, from a separate thread when
 /// the caller is itself on a runtime.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub trait BlockOn: Future + Send + Sized
 where
     Self::Output: Send,
@@ -1574,7 +1572,7 @@ where
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl<F> BlockOn for F
 where
     F: Future + Send,
@@ -1584,7 +1582,7 @@ where
 
 /// [`BlockOn`] for a future that is not `Send`, from a thread outside any
 /// runtime.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub trait BlockHere: Future + Sized {
     /// Blocks the calling thread, which must not be on a runtime.
     #[allow(
@@ -1600,7 +1598,7 @@ pub trait BlockHere: Future + Sized {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl<F: Future> BlockHere for F {}
 
 /// A stop ticket, for a test that builds a [`StopSession`] intent itself.

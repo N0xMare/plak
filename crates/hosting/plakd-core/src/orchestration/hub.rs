@@ -1019,7 +1019,7 @@ impl TopologyHub {
     /// Removes a tree regardless of leases (a failed root attach, a test
     /// teardown); `unleased_only` keeps a leased tree in place.
     #[cfg(any(test, feature = "test-support"))]
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fn evict(&self, tree_id: &str, unleased_only: bool) -> Option<Arc<ProductTopologyRuntime>> {
         let mut entries = self.entries.lock().ok()?;
         match entries.get(tree_id) {
@@ -1249,7 +1249,7 @@ pub fn workspace_base_for_root(
 /// Inserts a working copy over an in-memory store, or returns the occupant
 /// if this tree is already attached. Test attach only: production roots
 /// attach through [`resolve_topology_runtime`] with the product's store.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub async fn insert_root(
     tree_id: impl Into<String>,
     tree: ProductAgentTree,
@@ -1268,7 +1268,7 @@ pub async fn insert_root(
 }
 
 /// Inserts a working copy over an explicit store, or returns the occupant.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub async fn insert_root_with(
     tree_id: impl Into<String>,
     tree: ProductAgentTree,
@@ -1359,7 +1359,7 @@ const RETIRE_JOIN_EXPIRED: &str = "child retirement exceeded its release deadlin
 const HOST_SHUTDOWN_DETACH_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// In-memory fixtures shared by the orchestration and hosted unit tests.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -1409,6 +1409,7 @@ pub mod test_support {
     ///
     /// Panics when a hub hit asks for a store, asks for a tree, or resolves
     /// to a different tree than the one already attached.
+    #[cfg(test)]
     pub async fn hub_hit_opens_no_store(root: PathBuf) {
         use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -1462,7 +1463,7 @@ pub async fn release_unleased(tree_id: &str) {
 
 /// Evicts a tree from the process hub and shuts its runtime down, so one
 /// test's hub state cannot leak into the next.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub async fn force_release(tree_id: &str) {
     if let Some(runtime) = process_hub().evict(tree_id, false)
         && let Err(error) = shutdown_runtime(runtime).await

@@ -1346,7 +1346,7 @@ impl TreeDriver {
 /// ([`topology_tool_registrations_on`], [`invoke_granted_topology_tool_on`]);
 /// this is the bridge for the prompt goldens and unit tests that still hold
 /// the bare tree `Arc`.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn driver_for_tree(
     tree: &Arc<Mutex<ProductAgentTree>>,
 ) -> TreeRuntimeResult<TreeDriver> {
