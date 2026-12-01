@@ -203,7 +203,8 @@ with open(os.environ['GATE_CALLS'], 'a') as log:
                              git_nosystem=os.environ.get('GIT_CONFIG_NOSYSTEM'),
                              target_rustflags=os.environ.get(
                                  'CARGO_TARGET_HOST_TRIPLE_RUSTFLAGS'))) + '\n')
-if args[0] == 'test' and os.environ.get('GATE_TEST_BUILD_WAITS_FOR'):
+test_build = args[0] == 'test' and '--no-run' in args
+if test_build and os.environ.get('GATE_TEST_BUILD_WAITS_FOR'):
     import time
     deadline = time.monotonic() + 5
     while not Path(os.environ['GATE_TEST_BUILD_WAITS_FOR']).exists():
@@ -212,13 +213,13 @@ if args[0] == 'test' and os.environ.get('GATE_TEST_BUILD_WAITS_FOR'):
         time.sleep(0.02)
 if phases := os.environ.get('GATE_PREDECESSOR_PHASES'):
     phases = Path(phases)
-    if args[0] == 'test':
+    if test_build:
         (phases / 'test-build-started').touch()
     if args[:2] == ['nextest', 'run'] and not (phases / 'predecessor-finished').exists():
         raise SystemExit('test lane started before the predecessor build finished')
 if phases := os.environ.get('GATE_OVERLAP_PHASES'):
     phases = Path(phases)
-    if args[0] == 'test':
+    if test_build:
         (phases / 'test-build').touch()
     if args[:2] == ['nextest', 'run']:
         profile = args[args.index('--profile') + 1]
@@ -232,7 +233,7 @@ if args == ['fetch', '--locked', '--offline'] and os.environ.get('GATE_COLD_CACH
     failure = 1
 if failure and args != ['nextest', '--version']:
     raise SystemExit(failure)
-if args[0] == 'test':
+if test_build:
     if os.environ.get('GATE_BUILD_FAIL'):
         raise SystemExit(1)
     worker = Path(os.environ['GATE_WORKER'])
@@ -420,6 +421,24 @@ os.execv(real, [real, *sys.argv[1:]])
         return [c for c in calls if c['args'][:2] == ['nextest', 'run']]
 
     @staticmethod
+    def is_test_build(call):
+        return call['args'][0] == 'test' and '--no-run' in call['args']
+
+    @staticmethod
+    def is_contract_doctest(call):
+        args = call['args']
+        return args[:8] == [
+            'test',
+            '--locked',
+            '--offline',
+            '--doc',
+            '-p',
+            'plakd',
+            '--features',
+            'test-support',
+        ]
+
+    @staticmethod
     def is_wasm_check(call):
         return call['args'][0] == 'check' and 'wasm32-unknown-unknown' in call['args']
 
@@ -439,7 +458,8 @@ os.execv(real, [real, *sys.argv[1:]])
     def test_batch_builds_once_and_passes_the_exact_artifacts_to_all_lanes(self):
         result, calls, _ = self.run_gate()
         self.assertEqual(result.returncode, 0, result.stderr)
-        builds = [c for c in calls if c['args'][0] == 'test']
+        builds = [c for c in calls if self.is_test_build(c)]
+        self.assertEqual(len([c for c in calls if self.is_contract_doctest(c)]), 1)
         self.assertEqual(len(builds), 1)
         self.assertEqual(builds[0]['target'], 'host-triple')
         self.assertEqual(builds[0]['target_dir'], self.env['CARGO_TARGET_DIR'])
@@ -566,9 +586,7 @@ os.execv(real, [real, *sys.argv[1:]])
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('PLAK_PY_HOST', result.stdout + result.stderr)
                 self.assertFalse(
-                    any(
-                        c['args'][0] == 'test' or c['args'][:2] == ['nextest', 'run'] for c in calls
-                    )
+                    any(self.is_test_build(c) or c['args'][:2] == ['nextest', 'run'] for c in calls)
                 )
 
     def test_invalid_js_override_fails_before_any_test_lane(self):
@@ -604,7 +622,11 @@ os.execv(real, [real, *sys.argv[1:]])
         )
         result, calls, scripts = self.run_gate('--steps', 'static,contracts,tooling')
         self.assertEqual(result.returncode, 1)
-        phases = [c['args'][0] for c in calls if c['args'][0] != 'nextest']
+        phases = [
+            c['args'][0]
+            for c in calls
+            if c['args'][0] != 'nextest' and not self.is_contract_doctest(c)
+        ]
         self.assertEqual(phases[0], 'fetch')
         self.assertCountEqual(phases[1:-1], ['fmt', *CLIPPIES])
         self.assertEqual(phases[-1], 'test')
@@ -765,7 +787,8 @@ os.execv(real, [real, *sys.argv[1:]])
         result, calls, scripts = self.run_gate()
         self.assertEqual(result.returncode, 8)
         self.assertEqual(len(self.lanes(calls)), 3)
-        self.assertEqual(sum(c['args'][0] == 'test' for c in calls), 1)
+        self.assertEqual(sum(self.is_test_build(c) for c in calls), 1)
+        self.assertEqual(sum(self.is_contract_doctest(c) for c in calls), 1)
         for name in ('check_public_compile.py', 'run_tooling_tests.py'):
             self.assertTrue(any(s[0].endswith(name) for s in scripts))
         self.assertIn('failed groups: tests-parallel tests-durability tests-serial', result.stdout)
@@ -778,7 +801,7 @@ os.execv(real, [real, *sys.argv[1:]])
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertCountEqual(
             [c['args'][0] for c in calls if c['args'][0] not in {'nextest'}],
-            ['fmt', 'fetch', *CLIPPIES, 'clippy', 'clippy', 'check', 'check', 'test'],
+            ['fmt', 'fetch', *CLIPPIES, 'clippy', 'clippy', 'check', 'check', 'test', 'test'],
         )
         self.assertEqual(
             [c['args'][0:8] for c in calls if c['args'][0] == 'clippy' and '-p' in c['args']],
