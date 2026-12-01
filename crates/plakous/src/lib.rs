@@ -57,8 +57,6 @@ mod local_composition;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod composition;
-#[cfg(test)]
-extern crate self as plakous;
 #[cfg(not(target_arch = "wasm32"))]
 mod prompt_impl;
 

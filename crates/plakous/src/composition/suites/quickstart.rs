@@ -6,9 +6,9 @@ mod scripted;
 #[cfg(feature = "composition")]
 mod custom_code_mode_enrollment {
     use super::scripted;
-    use plakous::construction::provider_model_projection_identity;
-    use plakous::model::{LocalDurabilityDisposition, ToolPresentationMode};
-    use plakous::tools::{
+    use crate::construction::provider_model_projection_identity;
+    use crate::model::{LocalDurabilityDisposition, ToolPresentationMode};
+    use crate::tools::{
         CodexMinimalLocalCodeModeV1, JobConfig, ToolRegistryBuilder, register_packs,
         standard_coding_packs_in_memory,
     };

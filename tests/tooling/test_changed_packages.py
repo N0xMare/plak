@@ -250,7 +250,8 @@ class TouchedPackagesTests(unittest.TestCase):
         dirs = CHANGED.package_dirs()
         self.assertEqual(dirs["bin/plakd"], "plakd")
         for directory, name in dirs.items():
-            expected = ["--workspace"] if directory.startswith("vendor/") else [name]
+            vendor_paths = ("vendor/", "crates/plakous/vendor/codex-code-mode-protocol")
+            expected = ["--workspace"] if directory.startswith(vendor_paths) else [name]
             self.assertEqual(self.touched_in(dirs, f"{directory}/Cargo.toml"), expected)
 
     @staticmethod
