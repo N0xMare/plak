@@ -1,4 +1,6 @@
-use crate::text::{PLAKOUS_TOOL_IMAGE_TOO_LARGE, PLAKOUS_TOOL_INSPECT_IMAGE_DESCRIPTION};
+use crate::packs::files::text::{
+    PLAKOUS_TOOL_IMAGE_TOO_LARGE, PLAKOUS_TOOL_INSPECT_IMAGE_DESCRIPTION,
+};
 use plakous_model::{
     ImageBlock, MediaSource, TextBlock, ToolConcurrency, ToolDefinition, ToolEffect, ToolResultPart,
 };
@@ -17,7 +19,7 @@ use serde_json::json;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::relative_workspace_path;
+use crate::packs::files::relative_workspace_path;
 
 #[derive(Clone)]
 pub(super) struct InspectImageTool;

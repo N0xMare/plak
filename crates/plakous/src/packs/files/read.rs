@@ -1,4 +1,4 @@
-use crate::text::{
+use crate::packs::files::text::{
     PLAKOUS_TOOL_READ_BINARY, PLAKOUS_TOOL_READ_FILE_DESCRIPTION, PLAKOUS_TOOL_READ_OFFSET_PAST_EOF,
 };
 use plakous_model::{ToolConcurrency, ToolDefinition, ToolEffect};
@@ -17,7 +17,7 @@ use serde_json::json;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::relative_workspace_path;
+use crate::packs::files::relative_workspace_path;
 
 pub(crate) mod skill_root;
 
@@ -89,7 +89,8 @@ impl ToolExecutor for ReadFileTool {
             if invocation
                 .exposure()
                 .is_some_and(|binding| binding.exposed_name().as_str() == "Read")
-                && let Some(outcome) = crate::visual::claude_read(&context, &args.path).await?
+                && let Some(outcome) =
+                    crate::packs::files::visual::claude_read(&context, &args.path).await?
             {
                 return Ok(outcome);
             }

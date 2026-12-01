@@ -208,8 +208,6 @@ BANNED_NATIVE_CRATES = frozenset(
         "mio",
         "nix",
         "notify",
-        "plakous-tool-files",
-        "plakous-tool-process",
         "portable-pty",
         "redox_syscall",
         "reqwest",
@@ -859,22 +857,6 @@ def validate_layer_edges(workspace: Workspace) -> list[str]:
     return errors
 
 
-def validate_harness_pack_independence(workspace: Workspace) -> list[str]:
-    errors: list[str] = []
-    edges = internal_production_edges(workspace)
-    for src_name in workspace.policy.harness_pack_independent:
-        src = workspace.packages.get(src_name)
-        if src is None or src.layer != "harness":
-            errors.append(f"harness-pack-independent names invalid package {src_name!r}")
-            continue
-        for dst_name in sorted(edges.get(src_name, set())):
-            if workspace.packages[dst_name].layer == "harness":
-                errors.append(
-                    f"{src_name} -> {dst_name}: instruction text may not depend on a harness pack"
-                )
-    return errors
-
-
 def validate_neutral_dependencies(workspace: Workspace) -> list[str]:
     errors: list[str] = []
     for pkg in sorted(workspace.packages.values(), key=lambda p: p.name):
@@ -1506,17 +1488,9 @@ def validate_facade_prompt_imports(sources: dict[str, str]) -> list[str]:
             continue
         tokens = rust_tokens(source)
         imports = {
-            t.value for t in tokens if t.kind == "identifier" and t.value.startswith("plakous_")
-        }
-        imports |= {
             parts[1] for _, parts in _rooted_paths(tokens) if parts[0] == "crate" and len(parts) > 1
         }
-        forbidden = sorted(
-            name
-            for name in imports
-            if name.startswith("plakous_tool_")
-            or name in {"composition", "local_composition", "packs", "mcp", "plakous_mcp"}
-        )
+        forbidden = sorted(imports & {"composition", "local_composition", "packs", "mcp", "tools"})
         if forbidden:
             errors.append(f"plakous:{path}: prompt code depends on {forbidden!r}")
     return errors
@@ -2422,7 +2396,6 @@ def _check_workspace(root: Path = ROOT) -> int:
     errors.extend(validate_package_metadata(workspace))
     errors.extend(validate_layout(workspace))
     errors.extend(validate_layer_edges(workspace))
-    errors.extend(validate_harness_pack_independence(workspace))
     errors.extend(validate_neutral_dependencies(workspace))
     errors.extend(validate_image_leaf(workspace))
 

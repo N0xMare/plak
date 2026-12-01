@@ -11,11 +11,11 @@ fn environment(root: &std::path::Path) -> TestResult<Arc<ExecutionEnvironment>> 
 }
 
 fn unread(path: &str) -> String {
-    plakous_tool_files::PLAKOUS_TOOL_WRITE_UNREAD.replace("{path}", &json!(path).to_string())
+    crate::packs::files::PLAKOUS_TOOL_WRITE_UNREAD.replace("{path}", &json!(path).to_string())
 }
 
 fn stale(path: &str) -> String {
-    plakous_tool_files::PLAKOUS_TOOL_WRITE_STALE.replace("{path}", &json!(path).to_string())
+    crate::packs::files::PLAKOUS_TOOL_WRITE_STALE.replace("{path}", &json!(path).to_string())
 }
 
 #[tokio::test]
@@ -57,7 +57,7 @@ async fn unreadable_write_targets_refuse_with_actionable_remedies() -> TestResul
         &crate::composition::standard_coding_packs_in_memory()?,
         &mut builder,
     )?;
-    builder.register(plakous_tool_files::FilesToolPack::edit_files_registration()?)?;
+    builder.register(crate::packs::files::FilesToolPack::edit_files_registration()?)?;
     let registry = builder.freeze();
     let environment = environment(root.path())?;
     fs::write(root.path().join("binary"), b"a\0b")?;
@@ -352,7 +352,7 @@ async fn sdk_write_expect_cannot_bypass_read_guard_and_batch_is_zero_effect() ->
         &crate::composition::standard_coding_packs_in_memory()?,
         &mut builder,
     )?;
-    builder.register(plakous_tool_files::FilesToolPack::edit_files_registration()?)?;
+    builder.register(crate::packs::files::FilesToolPack::edit_files_registration()?)?;
     let registry = builder.freeze();
     let environment = environment(root.path())?;
     let revision = plakous_tools::WorkspaceContentIdentity::from_bytes(b"old")?
@@ -530,7 +530,7 @@ async fn shell_and_search_reads_do_not_authorize_blind_writes() -> TestResult {
         &mut builder,
     )?;
     builder.register(
-        Arc::new(plakous_tool_process::ProcessSessionTools::posix_sh()?).exec_registration()?,
+        Arc::new(crate::packs::process::ProcessSessionTools::posix_sh()?).exec_registration()?,
     )?;
     let registry = builder.freeze();
     let environment = environment(root.path())?;
@@ -618,7 +618,7 @@ async fn aliases_share_reads_but_moves_and_context_checked_edits_invalidate_them
 async fn oversized_sdk_path_listing_refuses_before_any_target_is_created() -> TestResult {
     let root = tempfile::tempdir()?;
     let mut builder = ToolRegistryBuilder::default();
-    builder.register(plakous_tool_files::FilesToolPack::edit_files_registration()?)?;
+    builder.register(crate::packs::files::FilesToolPack::edit_files_registration()?)?;
     let registry = builder.freeze();
     let ops = (0..256).map(|index| json!({"op":"write","path":format!("{index:03}-{}", "\n".repeat(200)),"content":""})).collect::<Vec<_>>();
     let result = execute(
@@ -646,7 +646,7 @@ async fn writes_beneath_a_file_component_refuse_with_their_index_before_any_effe
         &crate::composition::standard_coding_packs_in_memory()?,
         &mut builder,
     )?;
-    builder.register(plakous_tool_files::FilesToolPack::edit_files_registration()?)?;
+    builder.register(crate::packs::files::FilesToolPack::edit_files_registration()?)?;
     let registry = builder.freeze();
     let environment = environment(root.path())?;
     fs::write(root.path().join("data.txt"), b"data")?;

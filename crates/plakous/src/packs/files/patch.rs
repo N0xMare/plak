@@ -1,7 +1,7 @@
-use crate::codex_patch::{
+use crate::packs::files::codex_patch::{
     CodexPatchOp, apply_codex_update_chunks, looks_like_codex_patch, parse_codex_patch,
 };
-use crate::text::{
+use crate::packs::files::text::{
     PLAKOUS_TOOL_APPLY_PATCH_DESCRIPTION, PLAKOUS_TOOL_APPLY_PATCH_REQUIRES_INPUT,
     PLAKOUS_TOOL_CREATE_PATCH_NONEMPTY, PLAKOUS_TOOL_DELETE_PATCH_NONEMPTY,
     PLAKOUS_TOOL_EDIT_AMBIGUOUS, PLAKOUS_TOOL_EDIT_EMPTY, PLAKOUS_TOOL_EDIT_NOT_FOUND,
@@ -30,7 +30,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::relative_workspace_path;
+use crate::packs::files::relative_workspace_path;
 
 #[derive(Clone)]
 pub(super) struct ApplyPatchTool;
@@ -119,7 +119,7 @@ impl ToolExecutor for ApplyPatchTool {
                 .or_else(|| arguments.get("patch").and_then(Value::as_str))
                 .and_then(|patch| {
                     if looks_like_codex_patch(patch) {
-                        crate::codex_patch::codex_patch_paths(patch)
+                        crate::packs::files::codex_patch::codex_patch_paths(patch)
                     } else {
                         Some(
                             parse_unified_patch(patch)
@@ -131,7 +131,7 @@ impl ToolExecutor for ApplyPatchTool {
                     }
                 })
         };
-        crate::file_dispatch_concurrency(environment, paths)
+        crate::packs::files::file_dispatch_concurrency(environment, paths)
     }
 
     fn execute(self: Arc<Self>, invocation: ToolInvocation, context: ToolContext) -> ToolFuture {
@@ -332,10 +332,10 @@ impl ToolExecutor for ApplyPatchTool {
                     return ToolOutcome::failure_text(error.message().as_str());
                 }
             };
-            if let Err(error) = crate::mutation::preflight_result(&transaction) {
+            if let Err(error) = crate::packs::files::mutation::preflight_result(&transaction) {
                 return ToolOutcome::failure_text(error.message().as_str());
             }
-            let mut guards = crate::mutation::WriteGuards::new();
+            let mut guards = crate::packs::files::mutation::WriteGuards::new();
             if args.old_string.as_deref().unwrap_or("").is_empty()
                 && args.replace_all.unwrap_or(false)
                 && args.edits.is_none()
@@ -355,7 +355,9 @@ impl ToolExecutor for ApplyPatchTool {
                 .await;
             match result {
                 Ok(result) => {
-                    let outcome = ToolOutcome::success_text(crate::mutation::result_text(&result))?;
+                    let outcome = ToolOutcome::success_text(
+                        crate::packs::files::mutation::result_text(&result),
+                    )?;
                     Ok(if invocation.want_value() {
                         let mut changes = Vec::with_capacity(result.items().len());
                         changes.extend(result.items().iter().zip(value_inputs).filter_map(
@@ -388,7 +390,7 @@ impl ToolExecutor for ApplyPatchTool {
                 }
                 Err(error) if error.kind() == ExecutionBackendErrorKind::Conflict => {
                     ToolOutcome::failure_text(
-                        crate::mutation::guarded_conflict(&error, &guards)
+                        crate::packs::files::mutation::guarded_conflict(&error, &guards)
                             .as_deref()
                             .unwrap_or(PLAKOUS_TOOL_PATCH_WORKSPACE_CONFLICT),
                     )
@@ -447,7 +449,7 @@ async fn search_replace_mutation(
     let path = relative_workspace_path(context, path)?;
     if old_string.is_empty() {
         let expected = if replace_all {
-            crate::mutation::blind_write_expected(context, &path).await?
+            crate::packs::files::mutation::blind_write_expected(context, &path).await?
         } else {
             WorkspaceExpectedFileState::Missing
         };

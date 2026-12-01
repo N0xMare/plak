@@ -8,8 +8,8 @@ in the published-internal `plakous-providers` crate below the facade.
 The facade owns the session workflows and backends (`crates/plakous/src/sessions`),
 reusable composition, and prompt/profile primitives. Product composition and
 prompt selection stay in the core and shell.
-The MCP client and web tool packs live in the facade; portable tool contracts
-remain in `plakous-tools`.
+The MCP client and file, process, and web packs live in the facade; portable
+tool contracts remain in `plakous-tools`.
 **plakd** is the host server and operator/batch CLI. It consumes only the facade
 and higher host-layer crates, owns product policy and wire UX, and has no
 second runtime. No application client or UI is shipped here. Wire DTOs belong
@@ -60,7 +60,7 @@ are not prerequisites or authority for current behavior.
 | Work | Owning spec sections |
 | --- | --- |
 | Layering or compatibility | 00: [crate-set rule](docs/spec/00-overview.md#the-crate-set-rule) or [persisted versions](docs/spec/00-overview.md#persisted-versions) |
-| Library runtime, session backends, providers, auth, tools or facade | [01](docs/spec/01-plakous-library.md): §§1–5 loop and persistence; §§6–10 providers, auth, tools and compaction; §§11–13 observation, facade and errors; §§14–15 evidence and scope |
+| Library runtime, session backends, providers, auth, tools or facade | [01](docs/spec/01-plakous-library.md): §§1–5 loop and persistence; §§6–10 providers, auth, tool packs, MCP and compaction; §§11–13 observation, facade and errors; §§14–15 evidence and scope |
 | Runner wire and retention | [01](docs/spec/01-plakous-library.md): §8.4 runner and retention protocols |
 | Product home, CLI, host, wire, prompts or accounts | [02](docs/spec/02-plak-product.md): §1 product shape; §§2–5 homes, CLI, run loop and clients; §§6–8 prompts, usage and credentials; §9 limits |
 | Agent tree or workspaces | [03](docs/spec/03-orchestration.md): §§1–4 templates, workspaces and grants; §§5–13 lifecycle and tools; §§14–16 recovery and wire; §17 limits |

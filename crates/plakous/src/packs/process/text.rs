@@ -61,21 +61,21 @@ pub(crate) fn lifetime_tail(description: &str) -> Option<&str> {
 pub(crate) fn bound_description(
     description: &str,
     config: plakous_tools::JobConfig,
-    kind: crate::ProcessToolProjectionKind,
+    kind: crate::packs::process::ProcessToolProjectionKind,
     actions: bool,
 ) -> String {
     let action_tail = if actions {
         match kind {
-            crate::ProcessToolProjectionKind::CodexUnifiedExec => {
+            crate::packs::process::ProcessToolProjectionKind::CodexUnifiedExec => {
                 " Read: exec_command with session_id, no cmd; wait/read: write_stdin with empty chars; stop: write_stdin with chars exactly \\u0003."
             }
-            crate::ProcessToolProjectionKind::ClaudeOAuthBash => {
+            crate::packs::process::ProcessToolProjectionKind::ClaudeOAuthBash => {
                 " Wait by giving a long command a timeout long enough to finish; stop with TaskStop using task_id."
             }
-            crate::ProcessToolProjectionKind::PiBash => {
+            crate::packs::process::ProcessToolProjectionKind::PiBash => {
                 " Wait with wait; stop with stop using the id."
             }
-            crate::ProcessToolProjectionKind::GrokTerminal => {
+            crate::packs::process::ProcessToolProjectionKind::GrokTerminal => {
                 " Read with get_command_or_subagent_output using timeout_ms: 0; wait with a positive timeout_ms; stop with kill_command_or_subagent using task_id."
             }
         }
@@ -91,7 +91,7 @@ pub(crate) fn bound_description(
         .replace(
             "(default 30000 ms)",
             &match kind {
-                crate::ProcessToolProjectionKind::PiBash => {
+                crate::packs::process::ProcessToolProjectionKind::PiBash => {
                     format!("({} seconds)", config.foreground_seconds())
                 }
                 _ => format!("({} ms)", config.foreground_seconds() * 1000),
@@ -120,10 +120,10 @@ mod tests {
     #[test]
     fn lifetime_tail_is_the_rendered_bound_suffix() {
         for kind in [
-            crate::ProcessToolProjectionKind::PiBash,
-            crate::ProcessToolProjectionKind::CodexUnifiedExec,
-            crate::ProcessToolProjectionKind::GrokTerminal,
-            crate::ProcessToolProjectionKind::ClaudeOAuthBash,
+            crate::packs::process::ProcessToolProjectionKind::PiBash,
+            crate::packs::process::ProcessToolProjectionKind::CodexUnifiedExec,
+            crate::packs::process::ProcessToolProjectionKind::GrokTerminal,
+            crate::packs::process::ProcessToolProjectionKind::ClaudeOAuthBash,
         ] {
             for actions in [false, true] {
                 let rendered = bound_description(

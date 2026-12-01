@@ -1432,12 +1432,12 @@ pub mod tools {
         validate_process_presentation_candidate_v2,
     };
     #[cfg(not(target_arch = "wasm32"))]
-    pub use plakous_tool_files::{
+    pub use crate::packs::files::{
         FilesToolPack, InMemoryPlanState, PlanItem, PlanItemStatus, PlanReplacement, PlanSnapshot,
         PlanState, PlanStateFuture, PlanToolPack, SearchToolPack, plan_restoration_note,
     };
     #[cfg(not(target_arch = "wasm32"))]
-    pub use plakous_tool_process::{
+    pub use crate::packs::process::{
         PROCESS_PROJECTION_FAMILY, ProcessPackConfig, ProcessSessionTools, ProcessToolPack,
         ProcessToolProjectionKind,
     };

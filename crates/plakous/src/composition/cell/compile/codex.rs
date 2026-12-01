@@ -1,6 +1,6 @@
+use crate::packs::files::codex_patch_envelope_entry;
+use crate::packs::process::ProcessToolProjectionKind;
 use plakous_model::{SemanticJsonV1, ToolDefinition, ToolEffect, ToolInputContract, ToolName};
-use plakous_tool_files::codex_patch_envelope_entry;
-use plakous_tool_process::ProcessToolProjectionKind;
 use plakous_tools::{
     APPLY_PATCH_CAPABILITY_NAME, CanonicalProcessOperationV2, FrozenToolRegistry,
     INSPECT_IMAGE_CAPABILITY_NAME, PortableToolSchemaV2, ProviderModelProjectionIdentityV2,

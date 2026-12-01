@@ -3,12 +3,12 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use super::*;
-use crate::canonical::{
+use crate::packs::process::canonical::{
     CanonicalProcessAwaitRequest, CanonicalProcessInputDisposition, CanonicalProcessPollRequest,
     CanonicalProcessStartRequest, CanonicalProcessWriteRequest, CodexWriteArgs,
 };
-use crate::output::push_output_file;
-use crate::projection::{codex_exec_command_schema, write_stdin_schema};
+use crate::packs::process::output::push_output_file;
+use crate::packs::process::projection::{codex_exec_command_schema, write_stdin_schema};
 use plakous_model::{
     AttemptId, CallId, IntegrationClass, RunId, ToolCorrelation, ToolEffect, ToolName, TurnId,
 };
@@ -1250,7 +1250,7 @@ fn process_utf8_decoder_retains_invalid_terminal_tails_until_replacement_fits() 
 #[tokio::test]
 async fn terminal_utf8_larger_than_observation_bound_returns_without_deadline_spin()
 -> Result<(), Box<dyn Error>> {
-    use crate::session::ObservationWait;
+    use crate::packs::process::session::ObservationWait;
     use plakous_tools::{
         ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope,
         JoinedProcessCommand,

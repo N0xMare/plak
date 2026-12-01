@@ -10,7 +10,7 @@ use plakous_model::{
     Utf8TextContractV1,
 };
 
-use crate::text::PLAKOUS_CODEX_APPLY_PATCH_FREEFORM_DESCRIPTION;
+use crate::packs::files::text::PLAKOUS_CODEX_APPLY_PATCH_FREEFORM_DESCRIPTION;
 use plakous_tools::{ToolRuntimeError, ToolRuntimeErrorKind};
 
 /// Canonical registry name for Codex OAuth freeform patch envelope input.

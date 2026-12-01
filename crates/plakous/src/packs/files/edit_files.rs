@@ -14,8 +14,10 @@ use plakous_tools::{
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::codex_patch::{CodexPatchOp, apply_codex_update_chunks, parse_codex_patch};
-use crate::relative_workspace_path;
+use crate::packs::files::codex_patch::{
+    CodexPatchOp, apply_codex_update_chunks, parse_codex_patch,
+};
+use crate::packs::files::relative_workspace_path;
 
 pub(super) struct EditFilesTool;
 
@@ -24,7 +26,7 @@ impl EditFilesTool {
         Ok((
             standard_definition(
                 "edit_files",
-                crate::text::PLAKOUS_TOOL_EDIT_FILES_DESCRIPTION,
+                crate::packs::files::text::PLAKOUS_TOOL_EDIT_FILES_DESCRIPTION,
                 object_schema(
                     json!({"ops": {
                             "type":"array", "minItems":1, "maxItems":MAX_STANDARD_PATCH_CHANGES,
@@ -148,7 +150,7 @@ async fn load(
     let state = match read {
         Ok(read) if read.next().is_none() => FileState {
             original: WorkspaceExpectedFileState::Content(read.content()),
-            original_is_binary: crate::mutation::is_binary(read.bytes()),
+            original_is_binary: crate::packs::files::mutation::is_binary(read.bytes()),
             bytes: Some(read.bytes().to_vec()),
         },
         Ok(_) => return Err(invalid("edit_files target exceeds the text bound")),
@@ -157,7 +159,11 @@ async fn load(
             original_is_binary: false,
             bytes: None,
         },
-        Err(error) => return Err(crate::mutation::write_read_error(&path, error)),
+        Err(error) => {
+            return Err(crate::packs::files::mutation::write_read_error(
+                &path, error,
+            ));
+        }
     };
     files.insert(path.clone(), state);
     Ok(path)
@@ -272,7 +278,7 @@ async fn apply_op(
     context: &ToolContext,
     files: &mut Overlay,
     op: EditOp,
-    guards: &mut crate::mutation::WriteGuards,
+    guards: &mut crate::packs::files::mutation::WriteGuards,
 ) -> Result<(), EditOpFailure> {
     let (path, expect) = match &op {
         EditOp::Patch { patch, expect } => {
@@ -297,8 +303,13 @@ async fn apply_op(
     match op {
         EditOp::Write { content, .. } => {
             if let WorkspaceExpectedFileState::Content(identity) = state.original {
-                crate::mutation::require_read(context, &path, identity, state.original_is_binary)
-                    .map_err(EditOpFailure::Guard)?;
+                crate::packs::files::mutation::require_read(
+                    context,
+                    &path,
+                    identity,
+                    state.original_is_binary,
+                )
+                .map_err(EditOpFailure::Guard)?;
             }
             guards.insert(path.clone(), state.original);
             state.bytes = Some(content.into_bytes());
@@ -345,7 +356,7 @@ impl ToolExecutor for EditFilesTool {
         invocation: &ToolInvocation,
         environment: &plakous_tools::ExecutionEnvironment,
     ) -> Option<plakous_model::ToolConcurrency> {
-        crate::file_dispatch_concurrency(
+        crate::packs::files::file_dispatch_concurrency(
             environment,
             decode_arguments(invocation).ok().and_then(edit_paths),
         )
@@ -361,7 +372,7 @@ impl ToolExecutor for EditFilesTool {
                 );
             }
             let mut files = Overlay::new();
-            let mut guards = crate::mutation::WriteGuards::new();
+            let mut guards = crate::packs::files::mutation::WriteGuards::new();
             for (index, op) in args.ops.into_iter().enumerate() {
                 let parsed = serde_json::from_value(op)
                     .map_err(|error| invalid(format!("invalid operation: {error}")));
@@ -384,12 +395,12 @@ impl ToolExecutor for EditFilesTool {
                 }
             }
             let transaction = build_transaction(files, &mut guards)?;
-            if let Err(error) = crate::mutation::preflight_result(&transaction) {
+            if let Err(error) = crate::packs::files::mutation::preflight_result(&transaction) {
                 return ToolOutcome::failure_text(error.message().as_str());
             }
             let value_inputs = invocation
                 .want_value()
-                .then(|| crate::patch::file_change_inputs(&transaction))
+                .then(|| crate::packs::files::patch::file_change_inputs(&transaction))
                 .transpose()?;
             let result = context
                 .environment()
@@ -411,7 +422,7 @@ fn edit_paths(args: EditArgs) -> Option<Vec<PathBuf>> {
     for op in args.ops {
         match serde_json::from_value(op).ok()? {
             EditOp::Patch { patch, .. } => {
-                paths.extend(crate::codex_patch::codex_patch_paths(&patch)?);
+                paths.extend(crate::packs::files::codex_patch::codex_patch_paths(&patch)?);
             }
             EditOp::Move { path, to, .. } => paths.extend([path, to]),
             EditOp::Replace { path, .. }
@@ -426,9 +437,9 @@ fn edit_paths(args: EditArgs) -> Option<Vec<PathBuf>> {
 
 fn build_transaction(
     files: Overlay,
-    guards: &mut crate::mutation::WriteGuards,
+    guards: &mut crate::packs::files::mutation::WriteGuards,
 ) -> Result<WorkspaceMutationTransaction, ToolRuntimeError> {
-    let mut normalized_guards = crate::mutation::WriteGuards::new();
+    let mut normalized_guards = crate::packs::files::mutation::WriteGuards::new();
     let changes = files
         .into_iter()
         .map(|(path, state)| {
@@ -453,9 +464,9 @@ fn build_transaction(
 
 fn mutation_failure(
     error: plakous_tools::ExecutionBackendError,
-    guards: &crate::mutation::WriteGuards,
+    guards: &crate::packs::files::mutation::WriteGuards,
 ) -> Result<ToolOutcome, ToolRuntimeError> {
-    if let Some(message) = crate::mutation::guarded_conflict(&error, guards) {
+    if let Some(message) = crate::packs::files::mutation::guarded_conflict(&error, guards) {
         return ToolOutcome::failure_text(message);
     }
     match error {
@@ -482,7 +493,7 @@ fn edit_outcome(
     inputs: Option<Vec<(String, Option<WorkspaceContentIdentity>)>>,
 ) -> Result<ToolOutcome, ToolRuntimeError> {
     use plakous_tools::WorkspaceMutationDisposition as D;
-    let outcome = ToolOutcome::success_text(crate::mutation::result_text(result))?;
+    let outcome = ToolOutcome::success_text(crate::packs::files::mutation::result_text(result))?;
     let Some(inputs) = inputs else {
         return Ok(outcome);
     };

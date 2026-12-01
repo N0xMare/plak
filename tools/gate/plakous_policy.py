@@ -36,7 +36,7 @@ PACKAGE_CLASSES = ("supported", "published-internal", "repository-only")
 
 # Layers whose packages sit strictly below the facade and are reachable by a
 # consumer only through `plakous` (spec 00 "the crate-set rule").
-BELOW_FACADE_LAYERS = ("common", "engine", "provider", "harness")
+BELOW_FACADE_LAYERS = ("common", "engine", "provider")
 # L0: the four-crate supported core plus the facade that re-exports it.
 L0_LAYERS = ("core", "facade")
 # Layers above the facade: Plakous host crates and the product binaries.
@@ -97,7 +97,6 @@ class Policy:
     classes: dict[str, tuple[str, ...]]
     production_dependencies: dict[str, tuple[str, ...]]
     facade_features: dict[str, tuple[str, ...]]
-    harness_pack_independent: tuple[str, ...] = ()
     modules: dict[str, dict[str, dict[str, Any]]] = field(default_factory=dict)
 
     def allowed_targets(self, layer: str) -> tuple[str, ...]:
@@ -217,9 +216,6 @@ def load_policy(root_manifest: dict[str, Any]) -> Policy:
             table.get("production-dependencies", {}), "production-dependencies"
         ),
         facade_features=_string_table(table.get("facade-features", {}), "facade-features"),
-        harness_pack_independent=_string_tuple(
-            table.get("harness-pack-independent", []), "harness-pack-independent"
-        ),
         modules=modules,
     )
 

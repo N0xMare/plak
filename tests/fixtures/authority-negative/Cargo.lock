@@ -1072,6 +1072,8 @@ name = "plakous"
 version = "0.0.4"
 dependencies = [
  "base64",
+ "diffy",
+ "filedescriptor",
  "futures-channel",
  "futures-util",
  "getrandom 0.4.3",
@@ -1085,9 +1087,8 @@ dependencies = [
  "plakous-model",
  "plakous-providers",
  "plakous-runner",
- "plakous-tool-files",
- "plakous-tool-process",
  "plakous-tools",
+ "portable-pty",
  "rusqlite",
  "rustix",
  "serde",
@@ -1242,32 +1243,6 @@ dependencies = [
  "sha2",
  "tokio",
  "uuid",
-]
-
-[[package]]
-name = "plakous-tool-files"
-version = "0.0.4"
-dependencies = [
- "diffy",
- "plakous-model",
- "plakous-tools",
- "rustix",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "plakous-tool-process"
-version = "0.0.4"
-dependencies = [
- "filedescriptor",
- "plakous-model",
- "plakous-tools",
- "portable-pty",
- "rustix",
- "serde",
- "serde_json",
- "tokio",
 ]
 
 [[package]]

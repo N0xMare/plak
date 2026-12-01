@@ -6,7 +6,7 @@
 //! to the tables that lived in `plakous-tools/src/prompts/` before the cut --
 //! a pack move may not move a pin.
 
-use plakous_tool_files::{
+use crate::packs::files::{
     PLAKOUS_CODEX_APPLY_PATCH_FREEFORM_DESCRIPTION, PLAKOUS_CODEX_UPDATE_PLAN_DESCRIPTION,
     PLAKOUS_GROK_GREP_DESCRIPTION, PLAKOUS_GROK_LIST_DIR_DESCRIPTION,
     PLAKOUS_GROK_READ_DESCRIPTION, PLAKOUS_GROK_SEARCH_REPLACE_DESCRIPTION,
@@ -24,7 +24,7 @@ use plakous_tool_files::{
     PLAKOUS_TOOL_SEARCH_REQUIRES_QUERY, PLAKOUS_TOOL_SEARCH_RESULT_BOUND, PLAKOUS_TOOL_WRITE_STALE,
     PLAKOUS_TOOL_WRITE_UNREAD,
 };
-use plakous_tool_process::{
+use crate::packs::process::{
     PLAKOUS_CODEX_EXEC_COMMAND_DESCRIPTION, PLAKOUS_GROK_RUN_TERMINAL_COMMAND_DESCRIPTION,
     PLAKOUS_PROCESS_JOB_LIFETIME_CONTRACT, PLAKOUS_TOOL_OUTPUT_OMITTED,
     PLAKOUS_TOOL_WRITE_STDIN_DESCRIPTION,
@@ -122,7 +122,7 @@ fn grok_prompts_digest_is_stable() {
     assert!(!PLAKOUS_GROK_READ_DESCRIPTION.contains("JSON.parse"));
     assert!(!PLAKOUS_GROK_READ_DESCRIPTION.contains("absolute paths"));
     assert!(PLAKOUS_GROK_READ_DESCRIPTION.contains("one metadata line"));
-    assert!(plakous_tool_files::PLAKOUS_GROK_READ_CELL_DESCRIPTION.contains("JSON.parse"));
+    assert!(crate::packs::files::PLAKOUS_GROK_READ_CELL_DESCRIPTION.contains("JSON.parse"));
     assert!(PLAKOUS_TOOL_READ_FILE_DESCRIPTION.contains("JSON.parse"));
     assert!(combined.contains("regular expressions"));
     assert!(PLAKOUS_GROK_GREP_DESCRIPTION.contains("`full output:`"));

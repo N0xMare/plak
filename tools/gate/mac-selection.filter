@@ -1,7 +1,6 @@
 # parallel and durability: one union member per line
 package(=plakous-tools)
-package(=plakous-tool-process)
-package(=plakous-tool-files)
+(package(=plakous) & kind(lib) & test(/^packs::(files|process)::/))
 # Includes the daemon's socket path limit test and portable protocol fixtures.
 package(=plakous-runner)
 package(=plakous-host-protocol)
@@ -28,7 +27,7 @@ package(=plakous-mcp-fake-server)
 # serial
 (package(=plakous-runner) & test(/operator::pty::/))
 package(=plakous-tools)
-package(=plakous-tool-process)
+(package(=plakous) & kind(lib) & test(/^packs::process::/))
 package(=plakous-cell)
 package(=plakous-js-runtime)
 package(=plakous-py-worker)

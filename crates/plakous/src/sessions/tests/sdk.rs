@@ -290,15 +290,15 @@ async fn sdk_driver(scenario: SdkScenario) -> TestResult {
     std::fs::write(directory.path().join("ref_seed"), "hello SDK\n")?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let process = Arc::new(
-        plakous_tool_process::ProcessSessionTools::posix_sh()?.with_config(
-            plakous_tool_process::ProcessPackConfig {
+        crate::packs::process::ProcessSessionTools::posix_sh()?.with_config(
+            crate::packs::process::ProcessPackConfig {
                 completion_notices: scenario == SdkScenario::BackgroundNotice,
             },
         ),
     );
     let mut registry = ToolRegistryBuilder::default();
     let packs = crate::composition::standard_coding_packs(
-        Arc::new(plakous_tool_files::InMemoryPlanState::default()),
+        Arc::new(crate::packs::files::InMemoryPlanState::default()),
         Arc::clone(&process),
     );
     plakous_tools::register_packs(&packs, &mut registry)?;

@@ -59,7 +59,7 @@ async fn sdk_dot_path_commit_races_keep_the_exact_guard_refusal()
             .ok_or("expected commit conflict")?;
         let outcome = mutation_failure(error, &guards)?;
         assert_eq!(outcome.kind(), plakous_tools::ToolOutcomeKind::Failure);
-        let expected = crate::mutation::write_refusal(Path::new("a"), exists);
+        let expected = crate::packs::files::mutation::write_refusal(Path::new("a"), exists);
         assert!(
             matches!(outcome.parts().first(), Some(plakous_model::ToolResultPart::Text(text)) if text.text() == expected)
         );

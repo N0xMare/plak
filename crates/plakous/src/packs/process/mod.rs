@@ -28,16 +28,16 @@ mod quiet_poll;
 mod session;
 mod text;
 
+#[cfg(test)]
+pub use text::PLAKOUS_PROCESS_JOB_LIFETIME_CONTRACT;
 pub use text::{
     PLAKOUS_CODEX_EXEC_COMMAND_DESCRIPTION, PLAKOUS_GROK_RUN_TERMINAL_COMMAND_DESCRIPTION,
-    PLAKOUS_PROCESS_JOB_LIFETIME_CONTRACT, PLAKOUS_TOOL_OUTPUT_OMITTED,
-    PLAKOUS_TOOL_WRITE_STDIN_DESCRIPTION, output_omitted_marker,
+    PLAKOUS_TOOL_OUTPUT_OMITTED, PLAKOUS_TOOL_WRITE_STDIN_DESCRIPTION, output_omitted_marker,
 };
 
 pub use pack::{ProcessPackConfig, ProcessToolPack};
 pub use projection::{
     PROCESS_PROJECTION_FAMILY, ProcessProjectionResult, ProcessToolProjectionKind,
-    ProjectedProcessTool,
 };
 pub use session::ProcessSessionTools;
 

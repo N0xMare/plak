@@ -1,6 +1,6 @@
 //! Virtual-time observations against a pipe job whose progress we control.
 use super::*;
-use crate::canonical::{
+use crate::packs::process::canonical::{
     CanonicalProcessAwaitRequest, CanonicalProcessInputDisposition, CanonicalProcessPollRequest,
     CanonicalProcessStartRequest, CanonicalProcessWriteRequest,
 };

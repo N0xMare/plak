@@ -18,8 +18,8 @@ use plakous_tools::{
 };
 use plakous_tools::{VIEW_IMAGE_CAPABILITY_NAME, object_schema, standard_definition};
 
-use crate::VIEW_IMAGE_DESCRIPTION;
-use crate::relative_workspace_path;
+use crate::packs::files::VIEW_IMAGE_DESCRIPTION;
+use crate::packs::files::relative_workspace_path;
 
 use plakous_tools::{ToolExecutor, ToolFuture, ToolInvocation, decode_arguments};
 use serde::Deserialize;

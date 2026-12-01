@@ -131,8 +131,8 @@ RESPONSIBILITY_RULES: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         "tool packs",
         (
             ("plakous", "src/mcp/"),
-            ("plakous-tool-files", "src/"),
-            ("plakous-tool-process", "src/"),
+            ("plakous", "src/packs/files/"),
+            ("plakous", "src/packs/process/"),
             ("plakous", "src/packs/web/"),
         ),
     ),

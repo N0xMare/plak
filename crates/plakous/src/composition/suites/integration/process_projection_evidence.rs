@@ -5,11 +5,11 @@ use std::sync::Arc;
 
 use crate::composition::CodingPresentationExt as _;
 use crate::composition::standard_coding_packs_in_memory;
+use crate::packs::process::{ProcessSessionTools, ProcessToolProjectionKind};
 use plakous_model::{
     AttemptId, CallId, Digest, DigestDomain, EffectiveProviderConfigurationId, IntegrationClass,
     RunId, ToolCorrelation, ToolName, ToolResultPart, TurnId,
 };
-use plakous_tool_process::{ProcessSessionTools, ProcessToolProjectionKind};
 use plakous_tools::{
     CanonicalProcessOperationV2, FrozenToolRegistry, PROCESS_SESSION_CAPABILITY_NAME,
     PROCESS_SESSION_POLL_NAME, PROCESS_SESSION_TERMINATE_NAME, PROCESS_SESSION_WRITE_NAME,

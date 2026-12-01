@@ -20,7 +20,7 @@ EXPLICIT = {
     "crates/core/tools/src/environment/backend/owned_child.rs": "owned child shutdown and reaping",
     "crates/core/tools/src/environment/backend/changes/process.rs": "Changes command supervision",
     "crates/core/tools/src/environment/backend/changes/tests/process_stops.rs": "Changes process stop fixtures",
-    "crates/harness/tool-process/": "joined process tools and session fixtures",
+    "crates/plakous/src/packs/process/": "joined process tools and session fixtures",
     "crates/runtimes/runner/src/operator.rs": "operator terminal lifecycle",
     "crates/runtimes/runner/src/operator/": "operator PTY supervision",
     "crates/runtimes/runner/tests/operator_terminal.rs": "serial PTY supervision fixtures",

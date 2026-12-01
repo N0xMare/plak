@@ -9,13 +9,13 @@ use crate::composition::{
     CODEX_NATIVE_CODE_MODE_EXEC_GRAMMAR_V1, CodexMinimalLocalCodeModeV1,
     CodexNativeLocalCodeModeDescriptorV1, CodexNativeLocalCodeModeV1,
 };
+use crate::packs::process::ProcessSessionTools;
 use plakous_model::{
     AttemptId, CallId, CancellationToken, Clock, Digest, DigestDomain,
     EffectiveProviderConfigurationId, FixedClock, IntegrationClass, ProjectedToolPresentationV2,
     RunId, Timestamp, ToolConcurrency, ToolCorrelation, ToolDefinition, ToolEffect,
     ToolInputContract, ToolName, ToolOutputContract, TurnId,
 };
-use plakous_tool_process::ProcessSessionTools;
 use plakous_tools::{
     CODEX_NATIVE_CODE_MODE_EXEC_NAME_V1, CODEX_NATIVE_CODE_MODE_WAIT_NAME_V1,
     EffectAuthorizationGrantSource, ExecutionEnvironment, ExecutionEnvironmentConfig,
@@ -68,7 +68,7 @@ fn cell_descriptor_v3_identities_pin_every_presentation() -> Result<(), TestErro
     use crate::composition::{
         ProductJavaScriptCompositionV1, PythonPtcPresentationV1, PythonPtcV1,
     };
-    use plakous_tool_files::InMemoryPlanState;
+    use crate::packs::files::InMemoryPlanState;
     use plakous_tools::PlanStateIdentity;
 
     let mut builder = ToolRegistryBuilder::default();
@@ -700,15 +700,15 @@ fn nested_text_capabilities_raise_the_raw_string_without_a_result_envelope() -> 
 #[test]
 fn compile_rejects_a_present_but_direct_only_nested_capability() -> Result<(), TestError> {
     let mut builder = ToolRegistryBuilder::default();
-    let plan_state: Arc<dyn plakous_tool_files::PlanState> =
-        Arc::new(plakous_tool_files::InMemoryPlanState::new());
+    let plan_state: Arc<dyn crate::packs::files::PlanState> =
+        Arc::new(crate::packs::files::InMemoryPlanState::new());
     let process = Arc::new(ProcessSessionTools::posix_sh()?);
     // Every pack but the process pack, whose first operation is re-registered
     // Direct-only below so the nested compile has a present but ineligible name.
     for pack in [
-        Arc::new(plakous_tool_files::FilesToolPack::default()) as Arc<dyn plakous_tools::ToolPack>,
-        Arc::new(plakous_tool_files::SearchToolPack),
-        Arc::new(plakous_tool_files::PlanToolPack::new(plan_state)),
+        Arc::new(crate::packs::files::FilesToolPack::default()) as Arc<dyn plakous_tools::ToolPack>,
+        Arc::new(crate::packs::files::SearchToolPack),
+        Arc::new(crate::packs::files::PlanToolPack::new(plan_state)),
     ] {
         register_packs(&[pack], &mut builder)?;
     }

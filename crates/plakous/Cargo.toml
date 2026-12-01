@@ -35,7 +35,7 @@ default = []
 gateway = ["auth", "dep:futures-util", "plakous-providers/auth-gateway", "plakous-providers/gateway-server"]
 anthropic = ["plakous-providers/anthropic", "dep:futures-util"]
 auth = ["dep:plakous-providers", "plakous-providers/auth"]
-web-fetch = ["dep:htmd", "dep:url", "tokio?/sync", "plakous-providers/transport", "dep:futures-util"]
+web-fetch = ["dep:htmd", "dep:url", "plakous-providers/transport", "dep:futures-util"]
 # Code Mode and JavaScript through the engine-free cell client; Python is
 # selected explicitly by composition-python. Neither carries credential,
 # subscription, or HTTP machinery.
@@ -114,13 +114,17 @@ rusqlite = { workspace = true, optional = true, features = ["backup", "hooks"] }
 tracing = { workspace = true, optional = true }
 plakous-codex-code-mode-protocol.workspace = true
 thiserror.workspace = true
-plakous-tool-files.workspace = true
-plakous-tool-process.workspace = true
+diffy.workspace = true
 htmd = { version = "0.5.6", optional = true }
 url = { workspace = true, optional = true }
 plakous-runner = { workspace = true, optional = true }
 rustix = { workspace = true, features = ["fs"] }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
+
+[target.'cfg(all(unix, not(target_arch = "wasm32")))'.dependencies]
+filedescriptor.workspace = true
+portable-pty.workspace = true
+rustix = { workspace = true, features = ["fs", "process"] }
 
 [target.'cfg(unix)'.dependencies]
 nix = { workspace = true, features = ["time", "process"], optional = true }

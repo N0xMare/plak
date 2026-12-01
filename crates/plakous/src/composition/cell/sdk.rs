@@ -47,11 +47,11 @@ impl PythonHarnessSdkV1 {
     /// Returns a registration, collision or executor-definition error.
     pub fn register_into(
         registry: &mut ToolRegistryBuilder,
-        process: Arc<plakous_tool_process::ProcessSessionTools>,
+        process: Arc<crate::packs::process::ProcessSessionTools>,
     ) -> Result<(), ToolRuntimeError> {
         plakous_tools::register_python_sdk_marker_into(registry)?;
-        registry.register(plakous_tool_files::FilesToolPack::edit_files_registration()?)?;
-        registry.register(plakous_tool_files::SearchToolPack::list_entries_registration()?)?;
+        registry.register(crate::packs::files::FilesToolPack::edit_files_registration()?)?;
+        registry.register(crate::packs::files::SearchToolPack::list_entries_registration()?)?;
         registry.register(process.exec_registration()?)
     }
 

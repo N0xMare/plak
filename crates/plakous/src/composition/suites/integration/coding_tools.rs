@@ -14,11 +14,11 @@ use std::fs;
 use std::str::FromStr;
 use std::sync::Arc;
 
+use crate::packs::files::{InMemoryPlanState, PlanItem, PlanItemStatus, PlanState, PlanToolPack};
 use plakous_model::{
     AttemptId, CallId, CancellationToken, Clock, Digest, DigestDomain, FixedClock, RunId,
     Timestamp, ToolCorrelation, ToolEffect, ToolInputContract, ToolName, ToolResultPart, TurnId,
 };
-use plakous_tool_files::{InMemoryPlanState, PlanItem, PlanItemStatus, PlanState, PlanToolPack};
 use plakous_tools::{
     DeterministicExecutionBackend, DeterministicProcessPolicy, EffectAuthorizationGrantSource,
     ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope,
@@ -90,8 +90,8 @@ fn ids(call: u8) -> TestResult<Ids> {
 
 fn registry(plan: Arc<dyn PlanState>) -> TestResult<plakous_tools::FrozenToolRegistry> {
     let packs: Vec<Arc<dyn ToolPack>> = vec![
-        Arc::new(plakous_tool_files::FilesToolPack::default()),
-        Arc::new(plakous_tool_files::SearchToolPack),
+        Arc::new(crate::packs::files::FilesToolPack::default()),
+        Arc::new(crate::packs::files::SearchToolPack),
         Arc::new(PlanToolPack::new(plan)),
     ];
     let mut builder = ToolRegistryBuilder::default();
@@ -456,7 +456,7 @@ async fn read_file_reaches_skill_roots_outside_the_workspace_and_nothing_else() 
     )?;
     fs::write(outside.path().join("secret.txt"), b"secret\n")?;
     let packs: Vec<Arc<dyn ToolPack>> = vec![Arc::new(
-        plakous_tool_files::FilesToolPack::with_skill_roots([
+        crate::packs::files::FilesToolPack::with_skill_roots([
             skills.clone(),
             outside.path().join("missing-root"),
         ]),

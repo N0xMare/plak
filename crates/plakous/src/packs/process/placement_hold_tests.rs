@@ -19,8 +19,8 @@ use plakous_tools::{
     JoinedProcessSessions, LineOwner, OperationClass, OperationContext, RunnerId,
 };
 
-use crate::ProcessSessionTools;
-use crate::canonical::CanonicalProcessStartRequest;
+use crate::packs::process::ProcessSessionTools;
+use crate::packs::process::canonical::CanonicalProcessStartRequest;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -214,7 +214,7 @@ impl Placed {
         &self,
         command: &str,
         yield_time_ms: u64,
-    ) -> TestResult<crate::session::ProcessExecutionResult> {
+    ) -> TestResult<crate::packs::process::session::ProcessExecutionResult> {
         Ok(tokio::time::timeout(
             Duration::from_secs(60),
             ProcessSessionTools::posix_sh()?.start_canonical(
@@ -248,13 +248,17 @@ async fn runner_wait_after_a_notice_reads_only_the_terminal_tombstone() -> TestR
                 .runner
                 .environment
                 .adopt_joined_process_sessions(&placed.runner.sessions);
-            crate::jobs::start_notice_job(
+            crate::packs::process::jobs::start_notice_job(
                 &placed.runner.environment,
                 OperationContext::new(CancellationToken::new()),
             )
             .await?
         } else {
-            crate::jobs::start_notice_job(&placed.environment, placed.control.clone()).await?
+            crate::packs::process::jobs::start_notice_job(
+                &placed.environment,
+                placed.control.clone(),
+            )
+            .await?
         };
         let number = u32::try_from(handle)?;
         let daemon = &placed.runner.sessions;
@@ -284,7 +288,7 @@ async fn runner_wait_after_a_notice_reads_only_the_terminal_tombstone() -> TestR
             }
         })
         .await?;
-        crate::jobs::assert_notice_wait(&placed.environment, handle).await?;
+        crate::packs::process::jobs::assert_notice_wait(&placed.environment, handle).await?;
         daemon.join_all()?;
     }
     Ok(())

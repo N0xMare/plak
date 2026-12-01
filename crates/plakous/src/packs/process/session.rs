@@ -449,10 +449,10 @@ impl ToolExecutor for ProcessSessionTools {
 fn start_program(exec: bool, arguments: &serde_json::Value) -> Option<String> {
     if exec {
         let program = arguments.get("argv")?.as_array()?.first()?.as_str()?;
-        return Some(crate::program::argv_program(program));
+        return Some(crate::packs::process::program::argv_program(program));
     }
     let command = arguments.get("command")?.as_str()?;
-    Some(crate::program::shell_program(command))
+    Some(crate::packs::process::program::shell_program(command))
 }
 
 fn with_start_program(

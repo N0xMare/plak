@@ -87,7 +87,7 @@ Never edit a rendered artifact — `just prompts render` overwrites it from Rust
 | Workspace / `You are {model}` / VCS / working agreements | `crates/plakous/src/prompt_impl/identity.rs` |
 | Spawn, mail, wait, submit, merge, discard | `crates/hosting/plakd-core/src/orchestration/tree/text/mod.rs`, with the argument descriptions in `crates/hosting/plakd-core/src/orchestration/tools/registrations.rs` |
 | Child Start / reminder / force | `crates/hosting/plakd-core/src/hosted/child_prompts.rs` |
-| Coding tool descriptions | each pack's `crates/harness/tool-{files,search,process,plan}/src/text.rs` and `crates/plakous/src/composition/text.rs`; Claude Bash in `crates/harness/tool-process/src/projection.rs`; pi `read`/`edit`/`write` in `crates/harness/tool-files/src/lib.rs` and pi `bash`/`wait`/`stop` in `crates/harness/tool-process/src/text.rs` (schemas in `pi.rs`) |
+| Coding tool descriptions | the file and process packs’ `crates/plakous/src/packs/{files,process}/text.rs` and `crates/plakous/src/composition/text.rs`; Claude Bash in `crates/plakous/src/packs/process/projection.rs`; pi `read`/`edit`/`write` in `crates/plakous/src/packs/files/mod.rs` and pi `bash`/`wait`/`stop` in `crates/plakous/src/packs/process/text.rs` (schemas in `pi.rs`) |
 
 ## What the tests assert without files
 

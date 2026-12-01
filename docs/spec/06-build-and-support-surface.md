@@ -400,7 +400,7 @@ minor and two preceding CLI minors; on a bump update pins/guide and test
 the extremes. The opt-in compatibility lane covers all three, including a
 checkout written with the previous library minor's CLI.
 
-The facade owns the MCP client and local web tool packs. MCP uses the
+The facade owns the MCP client and the native file, process, and web packs. MCP uses the
 service-process seam for stdio and the shared HTTP stack for Streamable HTTP. The independent scripted server uses `rmcp` and
 `sse-stream` only in the test graph. Local fetch
 has bounded optional HTML conversion; host web uses upgraded HTTP, not

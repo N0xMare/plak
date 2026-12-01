@@ -1,5 +1,9 @@
 //! The four canonical process operations and their wire requests.
 
+#[cfg(test)]
+use super::ProcessToolProjectionKind;
+#[cfg(test)]
+use super::projection::ProjectedProcessTool;
 use super::{
     Arc, BoundProcessSession, CanonicalProcessOperationV2, Deserialize, HeadTailPage,
     JoinedProcessCommand, JoinedProcessInputDisposition, JoinedProcessOutputCursor,
@@ -12,8 +16,6 @@ use super::{
     deserialize_semantic_usize, exited_session_refusal, json, lock_process_cursor,
     process_status_label, projection_arguments, status_exit_code,
 };
-#[cfg(test)]
-use super::{ProcessToolProjectionKind, ProjectedProcessTool};
 use std::fmt::Write as _;
 
 #[derive(Deserialize)]

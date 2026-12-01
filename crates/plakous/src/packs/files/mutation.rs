@@ -8,7 +8,7 @@ use plakous_tools::{
     backend_runtime_error, operation_context,
 };
 
-use crate::text::{
+use crate::packs::files::text::{
     PLAKOUS_TOOL_WRITE_BINARY, PLAKOUS_TOOL_WRITE_DIRECTORY,
     PLAKOUS_TOOL_WRITE_PARENT_NOT_DIRECTORY, PLAKOUS_TOOL_WRITE_STALE,
     PLAKOUS_TOOL_WRITE_TOO_LARGE, PLAKOUS_TOOL_WRITE_UNREAD,

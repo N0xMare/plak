@@ -22,12 +22,12 @@ use std::sync::Arc;
 
 use crate::composition::CodingPresentationExt as _;
 use crate::composition::standard_coding_packs;
+use crate::packs::files::InMemoryPlanState;
+use crate::packs::process::ProcessSessionTools;
 use plakous_model::{
     Digest, DigestDomain, EffectiveProviderConfigurationId, IntegrationClass, ToolConcurrency,
     ToolDefinition, ToolEffect, ToolInputContract, ToolName, ToolOutputContract,
 };
-use plakous_tool_files::InMemoryPlanState;
-use plakous_tool_process::ProcessSessionTools;
 use plakous_tools::{
     CodingPresentation, FrozenToolProjectionDescriptorV2, FrozenToolRegistry,
     FrozenToolRegistryDescriptor, NestedToolEligibility, PROCESS_SESSION_EXECUTOR_ID,

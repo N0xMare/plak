@@ -1,5 +1,5 @@
 use super::*;
-use crate::canonical::{
+use crate::packs::process::canonical::{
     AwaitWake, CanonicalProcessAwaitRequest, CanonicalProcessInputDisposition,
     CanonicalProcessPollRequest, CanonicalProcessStartRequest, CanonicalProcessWriteRequest,
 };

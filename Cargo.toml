@@ -19,8 +19,6 @@ members = [
     "crates/runtimes/py-worker",
     "crates/runtimes/runner",
     "crates/core/model",
-    "crates/harness/tool-files",
-    "crates/harness/tool-process",
     "tests/support/plakous-test-support",
     "crates/core/tools",
     "tests/harnesses/offline-crash",
@@ -110,8 +108,6 @@ plakous-image = { version = "0.0.4", path = "crates/common/image", default-featu
 plakous-model = { version = "0.0.4", path = "crates/core/model", default-features = false }
 plakous-providers = { version = "0.0.4", path = "crates/providers/plakous-providers", default-features = false }
 plakous-runner = { version = "0.0.4", path = "crates/runtimes/runner", default-features = false }
-plakous-tool-files = { version = "0.0.4", path = "crates/harness/tool-files", default-features = false }
-plakous-tool-process = { version = "0.0.4", path = "crates/harness/tool-process", default-features = false }
 plakous-tools = { version = "0.0.4", path = "crates/core/tools", default-features = false }
 plakous-codex-code-mode-protocol = { version = "=0.153.3", path = "crates/plakous/vendor/codex-code-mode-protocol" }
 
@@ -122,7 +118,6 @@ layers = [
     "common",
     "engine",
     "provider",
-    "harness",
     "facade",
     "host",
     "bin",
@@ -136,18 +131,17 @@ core = ["core"]
 common = ["common"]
 engine = ["core", "common", "engine", "vendor"]
 provider = ["core:plakous-model"]
-harness = ["core", "common", "engine", "harness"]
-facade = ["core", "common", "engine", "provider", "harness"]
+facade = ["core", "common", "engine", "provider"]
 host = ["facade", "host"]
 bin = ["facade", "host"]
 test = ["*"]
 vendor = []
 
 [workspace.metadata.plakous.edge-exceptions]
-# The one image sniffer is portable and runtime-free, so the tool contracts
-# re-export it rather than own a second one.
 # The composition compiler owns the pinned Codex description/grammar renderer.
 plakous = ["plakous-codex-code-mode-protocol"]
+# The one image sniffer is portable and runtime-free, so the tool contracts
+# re-export it rather than own a second one.
 plakous-tools = ["plakous-image"]
 plakd = ["plakd-core", "plakd-wire-types", "plakous-host-protocol", "plakous-offline-crash-harness"]
 plakd-wire-types = ["plakous-host-protocol"]
@@ -158,7 +152,6 @@ core = ["crates/core/{short}"]
 common = ["crates/common/{short}"]
 engine = ["crates/runtimes/{short}"]
 provider = ["crates/providers/{name}"]
-harness = ["crates/harness/{short}"]
 facade = ["crates/plakous"]
 host = ["crates/hosting/{short}"]
 bin = ["bin/{name}"]
@@ -170,7 +163,6 @@ core = ["supported"]
 common = ["published-internal"]
 engine = ["published-internal"]
 provider = ["published-internal"]
-harness = ["published-internal"]
 facade = ["supported"]
 host = ["published-internal"]
 bin = ["supported", "published-internal"]

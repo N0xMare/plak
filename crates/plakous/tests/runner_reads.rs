@@ -105,8 +105,8 @@ impl Placed {
         );
         let mut builder = ToolRegistryBuilder::default();
         for pack in [
-            Arc::new(plakous_tool_files::FilesToolPack::default()) as Arc<dyn ToolPack>,
-            Arc::new(plakous_tool_files::SearchToolPack),
+            Arc::new(plakous::tools::FilesToolPack::default()) as Arc<dyn ToolPack>,
+            Arc::new(plakous::tools::SearchToolPack),
         ] {
             for registration in pack.registrations()? {
                 builder.register(registration)?;

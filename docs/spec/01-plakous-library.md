@@ -9165,6 +9165,9 @@ The deterministic backend serves a service from a scripted FIFO of in-memory
 duplex peers held by the test, records argv and environment names without
 values, and counts live services in its drain status.
 
+The native file, process, and web packs are facade implementations; portable
+tool contracts remain in `plakous-tools`.
+
 **MCP client.** `plakous::mcp` provides the local MCP client with the
 facade feature `mcp`. An `McpServerSpec` is a frozen
 definition of a stdio server (program and arguments, declared environment,
