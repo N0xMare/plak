@@ -12,8 +12,8 @@ pub(super) fn response(
         return Ok(first);
     }
 
-    // As the native client does, retry only a definite Backpressure and use
-    // a fresh id. Keep it separate from capture ids and older-history ids.
+    // As the native client does, retry only a definite queue refusal. Keep
+    // its fresh id separate from capture ids and older-history ids.
     let mut retry = request.clone();
     let retry_id_base = 1 << 62;
     assert!(id < retry_id_base, "capture id overlaps recovery retry ids");

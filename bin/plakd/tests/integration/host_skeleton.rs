@@ -590,8 +590,7 @@ impl Client {
         }
     }
 
-    /// Attaches, retrying `backpressure` while a resident root reaches its
-    /// first viewport cut.
+    /// Attaches, retrying a definite attach-queue `backpressure` refusal.
     fn attach(&mut self, id: RequestId, node: &NodeAddress) -> u64 {
         let deadline = std::time::Instant::now() + WAIT;
         loop {

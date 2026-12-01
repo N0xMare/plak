@@ -4916,9 +4916,10 @@ settings, usage, profiles, MCP and verdict views remain host-owned metadata.
   answer control requests while it waits. One preparation runs at a time,
   with up to four more attaches queued per connection. Accepted attaches finish
   in request order; an attach beyond the queue limit receives `backpressure`.
-  Once the root is resident, each attach preparation waits up to 10 seconds for
-  a coherent viewport cut. On buffered transports it waits for publication
-  off the frame-handling path and cancels the wait when the connection leaves.
+  Once the root is resident, each attach preparation waits for a coherent
+  viewport cut up to the readiness bound (`attach::VIEWPORT_CAPTURE_WAIT`).
+  On buffered transports it waits for publication off the frame-handling path
+  and cancels the wait when the connection leaves or a release is requested.
   An attach whose prepared viewport is invalidated has one recapture. If no
   coherent cut arrives within the bound or the recapture cannot be installed,
   it answers `session_unavailable`.

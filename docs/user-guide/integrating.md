@@ -98,7 +98,8 @@ agent id is not necessarily the literal `root`. Attach that address:
 The successful response answers `attached` and names an attachment with
 `transcript.mode: "first_page"`. If attach explicitly returns
 `outcome.refused.refusal: "backpressure"`, retry after a short delay with a
-fresh request id and a bounded wait. Read snapshot frames for the returned
+fresh request id and a bounded wait. If attach returns `session_unavailable`,
+try reattaching later. Read snapshot frames for the returned
 attachment, assembling parts from `part: 0` through `last: true` with the same
 scope and revision before applying the page. Keep each item keyed by
 `(anchor, lane, ordinal)` and use those same keys for the `live_rows` byte

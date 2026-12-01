@@ -104,6 +104,8 @@ pub(crate) fn attach(
     let reader = HistoryReader::open(paths, session).map_err(refusal)?;
     let (captured_line, fence, page) = reader
         .read(paths, |history| {
+            // The projector publishes from acknowledged feed commits. If
+            // the store is ahead, wait for that publication before merging.
             if live
                 .applied
                 .is_some_and(|applied| applied != history.applied)

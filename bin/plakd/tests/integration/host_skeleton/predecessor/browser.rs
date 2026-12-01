@@ -66,8 +66,7 @@ impl Browser {
             .or_else(|| next(&mut self.socket, self.welcome.proto))
     }
 
-    /// Attaches, retrying `backpressure` while a resident root reaches its
-    /// first viewport cut.
+    /// Attaches, retrying a definite attach-queue `backpressure` refusal.
     pub(super) fn attach(&mut self, node: &NodeAddress) {
         let deadline = Instant::now() + WAIT;
         let outcome = loop {

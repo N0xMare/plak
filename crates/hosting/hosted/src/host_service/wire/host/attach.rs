@@ -13,11 +13,17 @@ use super::{
 };
 
 const MAX_QUEUED_ATTACHES: usize = 4;
-const VIEWPORT_CAPTURE_WAIT: Duration = Duration::from_secs(10);
+pub(super) const VIEWPORT_CAPTURE_WAIT: Duration = Duration::from_secs(10);
 
 fn viewport_unavailable() -> RequestRefusal {
     RequestRefusal::SessionUnavailable {
         detail: "the session's transcript did not reach a coherent viewport".into(),
+    }
+}
+
+fn released_during_attach() -> RequestRefusal {
+    RequestRefusal::SessionUnavailable {
+        detail: "the session released during attach".into(),
     }
 }
 
@@ -198,11 +204,12 @@ where
         let Some(root) = &session.root_transcript else {
             return Target::Resident(resident, None);
         };
-        let deadline = Instant::now() + VIEWPORT_CAPTURE_WAIT;
+        let deadline = Instant::now() + self.viewport_capture_wait;
         let mut session_changes = session.changes();
         let Some(mut root_changes) = root.changes() else {
             return Target::Refused(viewport_unavailable());
         };
+        let mut captured = None;
         loop {
             // Sample both before the capture, so a publication during the
             // store read is still pending when we start waiting.
@@ -211,7 +218,12 @@ where
             if self.closed() {
                 return Target::Refused(stopping());
             }
-            if session.root() != *node || session.ended() || session.releases() != *releases {
+            if session.releases() != *releases {
+                // Release must not depend on the other connection consuming
+                // its refusal: drop the residency hold on this worker.
+                return Target::Refused(released_during_attach());
+            }
+            if session.root() != *node || session.ended() {
                 return Target::Resident(resident, None);
             }
             if wait.as_ref().is_some_and(|wait| wait.reply.is_closed()) {
@@ -220,7 +232,15 @@ where
             if Instant::now() >= deadline {
                 return Target::Refused(viewport_unavailable());
             }
-            if let Some(stamp) = session.viewport_read(node, self.generation) {
+            let observed = session.viewport_read(node, self.generation);
+            if let Some((_, _, revision)) = &captured
+                && observed.as_ref().is_some_and(|tip| tip.has_seen(*revision))
+            {
+                return Target::Resident(resident, captured.map(|(stamp, page, _)| (stamp, page)));
+            }
+            if captured.is_none()
+                && let Some(stamp) = observed
+            {
                 let id = session.session_id();
                 match self
                     .sessions
@@ -230,10 +250,13 @@ where
                         // The producer can publish a page before the session
                         // pump has observed its revision. Wait for that
                         // publication instead of spending the install retry.
-                        if !matches!(page.mode(), ViewportMode::Page(revision)
-                            if !session.viewport_read(node, self.generation)
-                                .is_some_and(|observed| observed.has_seen(revision)))
+                        if let ViewportMode::Page(revision) = page.mode()
+                            && !session
+                                .viewport_read(node, self.generation)
+                                .is_some_and(|tip| tip.has_seen(revision))
                         {
+                            captured = Some((stamp, page, revision));
+                        } else {
                             return Target::Resident(resident, Some((stamp, page)));
                         }
                     }
@@ -246,7 +269,7 @@ where
                 return Target::Refused(viewport_unavailable());
             }
             if let Some(wait) = &mut wait {
-                if let Err(refusal) = wait.runtime.block_on(async {
+                let waiting = async {
                     tokio::select! {
                         biased;
                         () = wait.reply.closed() => Err(RequestRefusal::Disconnected),
@@ -254,7 +277,24 @@ where
                         _ = session_changes.changed() => Ok(()),
                         _ = root_changes.changed() => Ok(()),
                     }
-                }) {
+                };
+                #[cfg(test)]
+                let mut pending = std::pin::pin!(waiting);
+                #[cfg(test)]
+                let waiting = std::future::poll_fn(|cx| {
+                    let polled = pending.as_mut().poll(cx);
+                    if polled.is_pending()
+                        && let Some(entered) = self
+                            .viewport_waiting
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .take()
+                    {
+                        let _ = entered.send(());
+                    }
+                    polled
+                });
+                if let Err(refusal) = wait.runtime.block_on(waiting) {
                     return Target::Refused(refusal);
                 }
             } else {
@@ -501,9 +541,7 @@ where
                         return Ok(None);
                     }
                     return Ok(Some(Forwarded::Answered(Outcome::Refused(
-                        RequestRefusal::SessionUnavailable {
-                            detail: "the session released during attach".into(),
-                        },
+                        released_during_attach(),
                     ))));
                 }
                 let Some(held) = resident.held.take() else {

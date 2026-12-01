@@ -1220,6 +1220,110 @@ async fn buffered_root_attach_waits_for_a_slow_first_viewport() {
 }
 
 #[tokio::test]
+async fn disconnect_drops_the_hold_of_an_attach_waiting_for_publication() {
+    let (host, mut connection, out) = stalled_viewport_attach(Duration::from_secs(30)).await;
+    let SlotView::Resident(session) = host.slot("s1").peek() else {
+        panic!("the waiting attach has no resident session");
+    };
+    assert_eq!(session.attached(), 1);
+
+    connection.leave();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while session.attached() != 0 {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .expect("disconnect did not release the pending attach's hold");
+    assert_eq!(out.take(), [] as [HostFrame<Core>; 0]);
+}
+
+#[tokio::test]
+async fn another_connection_can_release_a_session_while_attach_waits_for_publication() {
+    let (host, mut connection, out) = stalled_viewport_attach(Duration::from_secs(30)).await;
+    tokio::task::spawn_blocking(move || {
+        let reply = Out::default();
+        let mut operator = host.connect(
+            reply.clone(),
+            Face::Remote,
+            HostPrincipal::Socket(502),
+            || false,
+        );
+        release_session(&mut operator, 2, "s1");
+        assert_eq!(outcome(&reply.take(), 2), Outcome::Ok(Answer::Released));
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        viewport_attach_outcome(&mut connection, &out).await,
+        Outcome::Refused(RequestRefusal::SessionUnavailable { .. })
+    ));
+}
+
+#[tokio::test]
+async fn buffered_root_attach_reports_session_unavailable_at_the_viewport_deadline() {
+    let (_host, mut connection, out) = stalled_viewport_attach(Duration::from_secs(2)).await;
+    assert!(matches!(
+        viewport_attach_outcome(&mut connection, &out).await,
+        Outcome::Refused(RequestRefusal::SessionUnavailable { detail })
+            if detail == "the session's transcript did not reach a coherent viewport"
+    ));
+}
+
+async fn stalled_viewport_attach(
+    budget: Duration,
+) -> (Arc<SessionHost<Core>>, HostConnection<Core, Out>, Out) {
+    let (mut host, fake) = host(&["s1"]);
+    Arc::get_mut(&mut host).unwrap().viewport_capture_wait = budget;
+    let (entered, preparing) = tokio::sync::oneshot::channel();
+    let (return_stale, release) = std::sync::mpsc::channel();
+    let (armed, waiting) = tokio::sync::oneshot::channel();
+    *fake.0.viewport_gate.lock().unwrap() = Some(ViewportGate { entered, release });
+    *host.viewport_waiting.lock().unwrap() = Some(armed);
+    let out = Out::default();
+    let mut connection = host
+        .connect(
+            out.clone(),
+            Face::Remote,
+            HostPrincipal::Socket(501),
+            || false,
+        )
+        .buffered_output();
+    request(&mut connection, 1, Op::Attach { node: node("s1") });
+    tokio::time::timeout(Duration::from_secs(5), preparing)
+        .await
+        .unwrap()
+        .unwrap();
+    return_stale.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), waiting)
+        .await
+        .unwrap()
+        .unwrap();
+    (host, connection, out)
+}
+
+async fn viewport_attach_outcome(
+    connection: &mut HostConnection<Core, Out>,
+    out: &Out,
+) -> Outcome<Core> {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            connection.flush().unwrap();
+            let frames = out.take();
+            if frames
+                .iter()
+                .any(|frame| matches!(frame, HostFrame::Response { id: 1, .. }))
+            {
+                return outcome(&frames, 1);
+            }
+            connection.changed().await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
 async fn disconnect_cancels_queued_attach_and_releases_a_new_unattached_actor() {
     let (host, fake) = host(&["s1", "s2"]);
     let slot = host.slot("s1");

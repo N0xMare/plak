@@ -83,8 +83,10 @@ Additions that don't replace a v12 tag or field:
 ## Reading the stream
 
 Attach starts with the newest whole-turn page (`snapshot`); rows inside a
-page are in ascending transcript order. A root attach can be refused with
-`backpressure` while a resident root reaches its first viewport cut; retry it. Assemble all parts of a page before
+page are in ascending transcript order. For a root attach the host waits for a
+coherent viewport cut and answers `session_unavailable` if none arrives within
+the readiness budget. An attach receives `backpressure` only when the attach
+queue is full. Assemble all parts of a page before
 applying it, then prepend each completed older page. Page totals and the
 next older cursor are the same on every part; the cursor is present exactly
 when `has_older` is true. The older-history cursor is opaque; repeat the

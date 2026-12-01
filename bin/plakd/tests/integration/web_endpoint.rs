@@ -380,8 +380,7 @@ fn response(socket: &mut WebSocket<UnixStream>, id: u64) -> Value {
     }
 }
 
-/// Attaches, retrying `backpressure` while a resident root reaches its first
-/// viewport cut.
+/// Attaches, retrying a definite attach-queue `backpressure` refusal.
 fn attach(socket: &mut WebSocket<UnixStream>, root: &NodeAddress, id: u64) -> u64 {
     let deadline = std::time::Instant::now() + WAIT;
     let outcome = loop {

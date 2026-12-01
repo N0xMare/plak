@@ -312,7 +312,7 @@ impl<P: ProtocolExtension> WireSession<P> {
         served::lock(&self.served).service().lifecycle_busy()
     }
 
-    /// Changes whenever the session published something or ended.
+    /// Changes on publication, release requests, or the session ending.
     #[must_use]
     pub fn changes(&self) -> watch::Receiver<u64> {
         self.changes.clone()
@@ -336,6 +336,8 @@ impl<P: ProtocolExtension> WireSession<P> {
     pub fn request_release(&self) {
         self.releases.fetch_add(1, Ordering::AcqRel);
         self.attachments.request_release_now();
+        self.notify
+            .send_modify(|revision| *revision = revision.wrapping_add(1));
     }
 
     pub(super) fn release_unattached(&self) {

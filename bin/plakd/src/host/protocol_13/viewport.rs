@@ -45,11 +45,15 @@ pub(in crate::host) fn prepare(
             prepare_first_page(paths, session, 0, generation, root).map_err(
                 |reason| match reason {
                     RequestRefusal::Shared(reason) => reason.into_inner(),
-                    RequestRefusal::Draft(_) => wire::RequestRefusal::Backpressure,
+                    RequestRefusal::Draft(_) => wire::RequestRefusal::SessionUnavailable {
+                        detail: "transcript history is unavailable".into(),
+                    },
                 },
             )?;
         let Some(HostFrameV13::Snapshot(first)) = page.frames.get(1) else {
-            return Err(wire::RequestRefusal::Backpressure);
+            return Err(wire::RequestRefusal::SessionUnavailable {
+                detail: "transcript history returned no first snapshot".into(),
+            });
         };
         let revision = first.revision.revision;
         (Prefix::Saved(page), revision)

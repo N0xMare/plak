@@ -34,7 +34,8 @@ pub trait HostSessions<P: ProtocolExtension>: Send + Sync {
     /// Prepare exact replay or a read-only first page for an authorized root.
     ///
     /// # Errors
-    /// The transcript became unavailable or its capture raced publication.
+    /// For a resident root, `Backpressure` means only that the capture raced
+    /// publication; all other refusals terminate the attach preparation.
     fn prepare_viewport(
         &self,
         _session: &str,

@@ -263,6 +263,9 @@ pub struct SessionHost<P: ProtocolExtension> {
     binary_id: String,
     generation: u64,
     release_wait: Duration,
+    viewport_capture_wait: Duration,
+    #[cfg(test)]
+    viewport_waiting: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     /// How long `release_session` waits for an open or a release already
     /// under way ([`RELEASE_JOIN`]).
     release_join: Duration,
@@ -331,6 +334,9 @@ where
             binary_id: binary_id.into(),
             generation,
             release_wait: RELEASE_WAIT,
+            viewport_capture_wait: attach::VIEWPORT_CAPTURE_WAIT,
+            #[cfg(test)]
+            viewport_waiting: Mutex::default(),
             release_join: RELEASE_JOIN,
             closing: Arc::default(),
             deferred: Mutex::default(),
