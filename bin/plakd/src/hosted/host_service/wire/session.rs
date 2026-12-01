@@ -12,9 +12,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
 use crate::hosted::error::{CliFailure, CliResult};
+#[cfg(any(test, feature = "test-support"))]
+use plakous_host_protocol::SessionIntent;
 use plakous_host_protocol::wire::{ClientFrame, HostFrame, NodeAddress};
 use plakous_host_protocol::{
-    IntentSender, ObservationReceiver, ProtocolExtension, SessionIntent, SessionObservation,
+    IntentSender, ObservationReceiver, ProtocolExtension, SessionObservation,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -81,6 +83,7 @@ impl<P: ProtocolExtension> WireSession<P> {
     /// the root of a session it switches to. A switch whose root cannot be
     /// found ends the service as the session's end does.
     #[must_use]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn start(
         root: NodeAddress,
         session_id: String,
@@ -106,6 +109,7 @@ impl<P: ProtocolExtension> WireSession<P> {
     /// [`Self::start`], its service counting its attachments into
     /// `attachments`, which the session's residency reads.
     #[must_use]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn start_counted(
         root: NodeAddress,
         session_id: String,
@@ -407,6 +411,7 @@ impl<P: ProtocolExtension> WireSession<P> {
     }
 
     /// Asks the session to quit; it ends once it has.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn quit(&self) {
         let _ = self.actions.send(SessionIntent::Quit);
     }

@@ -119,6 +119,7 @@ where
     /// A slot serving `opened`; `open` materializes its session again, by
     /// id, after it went dormant.
     #[must_use]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new(
         opened: OpenedSession<P>,
         open: impl Fn(&str) -> CliResult<OpenedSession<P>> + Send + Sync + 'static,
@@ -359,6 +360,7 @@ where
 
     /// Whether the session is dormant now: released, or releasing.
     #[must_use]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn dormant(&self) -> bool {
         match &*self.lock() {
             Slot::Resident {
@@ -419,6 +421,7 @@ where
     /// # Errors
     ///
     /// The worker did not end in time, or ended with a failure.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn quit(&self, deadline: Duration) -> CliResult<()> {
         self.end(deadline, WireSession::quit)
     }

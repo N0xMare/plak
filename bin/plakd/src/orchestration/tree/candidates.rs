@@ -1390,6 +1390,7 @@ const CONFLICT_MESSAGE_CAP: usize = 512;
 /// shortened; conflict paths are not. The adopting call's facts keep every
 /// path, uncut.
 #[must_use]
+#[cfg(test)]
 pub fn merge_conflict_message(paths: &[ConflictPath], child_path: &Path) -> String {
     merge_conflict_message_extra(paths, child_path, "")
 }

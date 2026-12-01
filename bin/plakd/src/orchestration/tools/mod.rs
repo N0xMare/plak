@@ -64,12 +64,15 @@ pub use driver::{HeldEffects, HostShutdown, TreeDriver};
 pub use mail::{MailDeliveryAck, MailDeliveryFailure, MailDeliveryRequest};
 pub use registrations::{
     TopologyHostPorts, invoke_granted_topology_tool_on, topology_executor_identity,
-    topology_tool_registrations, topology_tool_registrations_in, topology_tool_registrations_on,
+    topology_tool_registrations_on,
 };
 pub use spawn::{SpawnBindError, SpawnBound, SpawnStart};
 
+#[cfg(test)]
 use driver::driver_for_tree;
 use jobs::{admit_awaited_jobs, await_job_rows, named_job_settled};
+#[cfg(test)]
+pub use registrations::{topology_tool_registrations, topology_tool_registrations_in};
 
 /// A call's whole answer, returned early from inside a tree writer. Boxed so
 /// the early exit's size does not follow [`ToolOutcome`]'s.
@@ -111,7 +114,7 @@ pub enum TopologyVocabulary {
     Plak,
     /// `get_command_or_subagent_output` and `kill_command_or_subagent`, which
     /// also cover the node's own processes (Grok Build's task tools). The
-    /// host chooses it per node; this crate names no account.
+    /// host chooses it per node; orchestration names no account.
     TaskTools,
     /// `wait` and `stop`, which also cover the node's own processes (the pi
     /// pack's process tools).

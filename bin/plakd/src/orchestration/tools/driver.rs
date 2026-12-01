@@ -21,7 +21,7 @@ pub struct TreeDriver {
     ///
     /// `pub(super)` and not `pub`: the tree's own tools interleave locked and
     /// unlocked phases deliberately and are reviewed as such, but a caller
-    /// above this crate that locked the tree could mutate it and drop the
+    /// outside orchestration that locked the tree could mutate it and drop the
     /// guard without ever taking the [`Effects`] that mutation queued — a
     /// stranded seal or adopt, which reopens `RecoveryRequired`. Outside
     /// callers get [`Self::read`] and [`Self::mutate`] instead, and the
@@ -1346,6 +1346,7 @@ impl TreeDriver {
 /// ([`topology_tool_registrations_on`], [`invoke_granted_topology_tool_on`]);
 /// this is the bridge for the prompt goldens and unit tests that still hold
 /// the bare tree `Arc`.
+#[cfg(test)]
 pub(super) fn driver_for_tree(
     tree: &Arc<Mutex<ProductAgentTree>>,
 ) -> TreeRuntimeResult<TreeDriver> {

@@ -71,6 +71,7 @@ pub enum InterruptCause {
     clippy::option_option,
     reason = "distinguish a missing intent from one without a cause"
 )]
+#[cfg(test)]
 pub fn interrupt_cause(
     operation: &OperationRecord,
 ) -> Result<Option<Option<InterruptCause>>, TopologyError> {

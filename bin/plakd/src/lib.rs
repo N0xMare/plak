@@ -109,7 +109,6 @@ mod profiles;
 pub mod prompts;
 mod reload_request;
 #[doc(hidden)]
-#[doc(hidden)]
 pub mod roster_input;
 #[doc(hidden)]
 pub mod sidecars;
@@ -132,18 +131,8 @@ mod host;
 mod host;
 #[path = "host/lock.rs"]
 mod host_lock;
-#[allow(
-    dead_code,
-    unused_imports,
-    reason = "retain former component helpers and re-exports through the mechanical move"
-)]
 mod hosted;
 mod observation_projection;
-#[allow(
-    dead_code,
-    unused_imports,
-    reason = "retain former component helpers and re-exports through the mechanical move"
-)]
 mod orchestration;
 #[cfg(all(test, unix))]
 mod product_compaction_runtime_e2e_tests;
@@ -191,11 +180,6 @@ mod web_dev_login;
 #[path = "web/dev_login_unavailable.rs"]
 mod web_dev_login;
 mod wire_schema;
-#[allow(
-    dead_code,
-    unused_imports,
-    reason = "retain former component helpers and re-exports through the mechanical move"
-)]
 mod workspace;
 
 /// Runs the repository-only product-store persistence benchmark.

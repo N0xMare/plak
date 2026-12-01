@@ -53,6 +53,7 @@ mod native_jj;
 mod native_jj;
 
 /// jj-lib writer version used by this build (also reported without the jj feature).
+#[cfg(feature = "jj")]
 pub const JJ_LIB_VERSION: &str = "0.47.1";
 /// Tested external CLI minor range, inclusive, for major zero.
 pub const JJ_CLI_SUPPORTED: std::ops::RangeInclusive<u32> = 45..=47;

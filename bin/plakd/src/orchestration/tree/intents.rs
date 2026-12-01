@@ -11,9 +11,11 @@
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+#[cfg(any(test, feature = "test-support"))]
+use super::AttemptFailure;
 use super::{
-    AttemptFailure, AttemptId, CandidateId, FoldAnchor, OperationRecord, OrchestrationSnapshot,
-    TopologyError, TopologyErrorCode, canonical_json, digest_text, valid_id,
+    AttemptId, CandidateId, FoldAnchor, OperationRecord, OrchestrationSnapshot, TopologyError,
+    TopologyErrorCode, canonical_json, digest_text, valid_id,
 };
 
 fn invalid(kind: &str) -> TopologyError {
@@ -282,6 +284,7 @@ impl ContinuationIntent {
 /// was observed on so `close_agent` can end the node after a reopen.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg(any(test, feature = "test-support"))]
 pub struct TerminalRefusalIntent {
     /// The attempt the refusal was observed on.
     pub attempt_id: AttemptId,
@@ -291,6 +294,7 @@ pub struct TerminalRefusalIntent {
     pub observed_at_ms: u64,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl TerminalRefusalIntent {
     /// The operation kind.
     pub const KIND: &'static str = "terminal_refusal";

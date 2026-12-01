@@ -1,4 +1,4 @@
-//! Doubles of the product ports, for the hosted crate's own tests.
+//! Doubles of the product ports, for hosted tests.
 //!
 //! A hosted test should need a product home only when what it is testing *is*
 //! the composition -- the loop over Plak's real files. Everything else runs on
@@ -9,25 +9,30 @@
 //! `ProductConfig`, no SQLite. A test that cannot be written against this kit
 //! is a composition test and belongs to the binary.
 
+#[cfg(test)]
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use plakous_host_protocol::views::ProviderSection;
 
+#[cfg(test)]
 use crate::hosted::agent_tree::TreeStore as _;
 use crate::hosted::binding::CompositionSelection;
+#[cfg(test)]
 use crate::hosted::session_store::SessionRecordStore as _;
 mod tree_runner;
+#[cfg(feature = "test-support")]
 pub use tree_runner::scripted_tree_runner_port;
 
 use super::surface::{ReadinessRead, SurfaceEffect, SurfaceFacts};
 use super::{
     RootBindingDocument, RootBindingDraft, RootBindingEdit, RootBindingSaveError, Sender,
-    SessionHome, ShellFallbackFacts, ShellHostConfig, ShellHostRunner, Surface, SurfaceHandler,
+    SurfaceHandler,
 };
 
 /// Seed the real presentation reducer without constructing a runtime.
 #[must_use]
+#[cfg(test)]
 pub fn replace_transcript<P: plakous_host_protocol::ProtocolExtension>(
     sender: &Sender<P>,
     snapshot: plakous_host_protocol::views::PresentationSnapshot,
@@ -37,6 +42,7 @@ pub fn replace_transcript<P: plakous_host_protocol::ProtocolExtension>(
 
 /// Publish a fixture's projected prefix through the resident root fence.
 #[must_use]
+#[cfg(test)]
 pub fn publish_root_projection<P: plakous_host_protocol::ProtocolExtension>(
     sender: &Sender<P>,
     session: &str,
@@ -46,17 +52,9 @@ pub fn publish_root_projection<P: plakous_host_protocol::ProtocolExtension>(
     sender.publish_root_projection(session, applied, snapshot, None)
 }
 
-/// Republish the real reducer's current canonical and live presentation.
-#[must_use]
-pub fn resync_transcript<P: plakous_host_protocol::ProtocolExtension>(
-    sender: &Sender<P>,
-    scope: &plakous_host_protocol::views::transcript::TranscriptScope,
-) -> bool {
-    sender.resync_transcript(scope)
-}
-
 /// Run a root attachment repair intent through the real publisher.
 #[must_use]
+#[cfg(test)]
 pub fn repair_root_attachment<P: plakous_host_protocol::ProtocolExtension>(
     sender: &Sender<P>,
     delivery: &plakous_host_protocol::IntentDelivery<P>,
@@ -122,26 +120,31 @@ impl<P: plakous_host_protocol::ProtocolExtension> SurfaceHandler<P> for Arc<Reco
     clippy::unnecessary_wraps,
     reason = "return the same optional surface type as caller configuration"
 )]
+#[cfg(test)]
 pub fn recording_surface<P: plakous_host_protocol::ProtocolExtension>() -> Surface<P> {
     Some(Box::new(RecordingSurface::new()))
 }
 
 /// Independent extension used by hosted fixtures; deliberately neither Copy nor Default.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg(test)]
 pub struct TestExtension(pub String);
 /// Read-only request from the independent test driver; it crosses the wire
 /// for the tests that drive a host's sessions over wire v2.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg(test)]
 pub enum ProbeIntent {
     /// Request a usage projection from the independent product surface handler.
     InspectUsage,
 }
 /// Observation owned by the independent test driver.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[cfg(test)]
 pub enum ProbeObservation {
     /// Confirms that the test driver's surface observed the correlated usage intent.
     UsageObserved,
 }
+#[cfg(test)]
 impl plakous_host_protocol::ProtocolExtension for TestExtension {
     type Intent = ProbeIntent;
     type Observation = ProbeObservation;
@@ -157,6 +160,7 @@ impl plakous_host_protocol::ProtocolExtension for TestExtension {
         matches!(intent, ProbeIntent::InspectUsage)
     }
 }
+#[cfg(test)]
 impl plakous_host_protocol::ObservationExtension for ProbeObservation {
     fn latest_state(&self) -> bool {
         true
@@ -314,11 +318,13 @@ impl RootBindingDocument for Arc<UnreadableBindingDocument> {
 /// Durable topology rows held in memory: the tree store and the session
 /// records a topology question reads, with no product home behind them.
 #[derive(Default)]
+#[cfg(test)]
 pub struct MemoryRows {
     trees: crate::hosted::agent_tree::MemoryTreeStore,
     records: crate::hosted::session_store::MemoryStore,
 }
 
+#[cfg(test)]
 impl MemoryRows {
     /// Empty rows.
     #[must_use]
@@ -339,6 +345,7 @@ impl MemoryRows {
     }
 }
 
+#[cfg(test)]
 impl super::TreeRows for MemoryRows {
     fn tree(
         &self,
@@ -373,6 +380,7 @@ impl super::TreeRows for MemoryRows {
     }
 }
 
+#[cfg(test)]
 impl super::TopologyRows for MemoryRows {
     fn session(&self, session_id: &str) -> Result<SessionRecord, String> {
         self.records.load(session_id)
@@ -388,8 +396,9 @@ impl super::TopologyRows for MemoryRows {
 ///
 /// # Errors
 ///
-/// Returns the tree crate's own message when the tree cannot be built or
+/// Returns the tree's own error message when the tree cannot be built or
 /// saved.
+#[cfg(test)]
 pub fn seed_reopened_tree_with_live_descendant(
     rows: &dyn super::TopologyRows,
     tree_id: &str,
@@ -413,22 +422,20 @@ pub fn seed_reopened_tree_with_live_descendant(
     rows.save_tree(&mut tree).map_err(|error| error.message())
 }
 
-/// A detached shell host over doubles, with the two handles a test asserts on.
+/// A detached shell host over doubles.
+#[cfg(test)]
 pub struct ShellHostFixture<
     P: plakous_host_protocol::ProtocolExtension = plakous_host_protocol::Core,
 > {
     /// The configuration to drive.
     pub config: ShellHostConfig<P>,
-    /// The root binding the handlers edit.
-    pub binding: Arc<MemoryBindingDocument>,
-    /// The session records the handlers commit through.
-    pub store: Arc<crate::hosted::session_store::MemoryStore>,
 }
 
 /// Build a detached shell host on doubles: a recording surface, a memory
 /// binding document seeded with `binding`, and a memory record store holding
 /// `session`.
 #[must_use]
+#[cfg(test)]
 pub fn shell_host_on_doubles<P: plakous_host_protocol::ProtocolExtension>(
     root: &std::path::Path,
     session: SessionRecord,
@@ -454,11 +461,7 @@ pub fn shell_host_on_doubles<P: plakous_host_protocol::ProtocolExtension>(
         reason: "test".into(),
         ready_catalog: plakous_host_protocol::views::ReadyCatalog::default(),
     };
-    ShellHostFixture {
-        config,
-        binding: document,
-        store,
-    }
+    ShellHostFixture { config }
 }
 
 /// Spawn the detached shell loop on its own thread, the way the product's
@@ -468,6 +471,7 @@ pub fn shell_host_on_doubles<P: plakous_host_protocol::ProtocolExtension>(
 /// channel out, one thread running `run_shell_host_loop`. Only the
 /// configuration behind it is the product's, and on this path it is doubles.
 #[must_use]
+#[cfg(test)]
 pub fn spawn_shell_host_on_doubles<P: plakous_host_protocol::ProtocolExtension>(
     config: ShellHostConfig<P>,
 ) -> (
@@ -485,8 +489,10 @@ pub fn spawn_shell_host_on_doubles<P: plakous_host_protocol::ProtocolExtension>(
 }
 
 /// The product's half of a shell host, on doubles.
+#[cfg(test)]
 pub struct DoublesShellHost;
 
+#[cfg(test)]
 impl<P: plakous_host_protocol::ProtocolExtension> ShellHostRunner<P> for DoublesShellHost {
     fn fallback_facts(&self) -> ShellFallbackFacts<P> {
         ShellFallbackFacts {
@@ -518,6 +524,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> ShellHostRunner<P> for Doubles
 
 /// A boxed shell host over doubles, for the deferred-startup tests.
 #[must_use]
+#[cfg(test)]
 pub fn doubles_shell_host<P: plakous_host_protocol::ProtocolExtension>()
 -> Box<dyn ShellHostRunner<P>> {
     Box::new(DoublesShellHost)
@@ -530,6 +537,7 @@ pub fn doubles_shell_host<P: plakous_host_protocol::ProtocolExtension>()
 /// # Panics
 /// Panics if the deterministic fixture cannot create its tree, freeze its roster or
 /// acquire its test-owned topology hub.
+#[cfg(test)]
 pub fn install_idle_topology_hub(
     tree_id: &str,
     workspace: &std::path::Path,
@@ -563,6 +571,7 @@ pub fn install_idle_topology_hub(
 /// # Panics
 /// Panics if fixture tree creation, child spawn or attachment fails; these are test setup
 /// failures, never provider refusals.
+#[cfg(test)]
 pub async fn install_failing_child_shutdown(
     tree_id: &str,
     workspace: &std::path::Path,
@@ -590,8 +599,10 @@ pub async fn install_failing_child_shutdown(
     runtime
 }
 
+#[cfg(test)]
 struct FailedShutdownChild;
 #[allow(clippy::unwrap_used, reason = "literal fixture turn identity")]
+#[cfg(test)]
 impl crate::hosted::topology_runtime::LiveChildHandle for FailedShutdownChild {
     fn agent(&self) -> Option<plakous::agent::Agent> {
         None
@@ -660,6 +671,7 @@ impl crate::hosted::topology_runtime::LiveChildHandle for FailedShutdownChild {
 /// # Panics
 /// Panics if fixture tree creation, child spawn or attachment fails before the
 /// deliberately hanging shutdown is installed.
+#[cfg(test)]
 pub async fn install_hanging_child_shutdown(
     tree_id: &str,
     workspace: &std::path::Path,
@@ -687,8 +699,10 @@ pub async fn install_hanging_child_shutdown(
     runtime
 }
 
+#[cfg(test)]
 struct HangingShutdownChild;
 #[allow(clippy::unwrap_used, reason = "literal fixture turn identity")]
+#[cfg(test)]
 impl crate::hosted::topology_runtime::LiveChildHandle for HangingShutdownChild {
     fn agent(&self) -> Option<plakous::agent::Agent> {
         None
@@ -819,6 +833,7 @@ impl ScriptedRuntimeFactory {
     /// Holds attachment release completion for `delay` after runtime release,
     /// so switch-back deterministically exercises the tracked join.
     #[must_use]
+    #[cfg(test)]
     pub fn with_source_release_delay(&self, delay: Duration) -> Arc<Self> {
         let observe = Arc::clone(&self.observe);
         Arc::new(Self {
@@ -842,6 +857,7 @@ impl ScriptedRuntimeFactory {
 /// # Errors
 /// Returns the same host admission, publication and release failures as the production
 /// loop, using only the installed scripted route.
+#[cfg(test)]
 pub fn run_scripted_host<P: plakous_host_protocol::ProtocolExtension>(
     mut config: HostConfig<P>,
     injection: Arc<ScriptedRuntimeFactory>,
@@ -884,8 +900,13 @@ pub fn run_scripted_host<P: plakous_host_protocol::ProtocolExtension>(
 }
 
 use super::{
-    HostBoundary, HostConfig, HostEvent, HostWorkflow, RuntimeFactory, RuntimeFuture, RuntimeRole,
-    ScriptedChildBinding, UserAction,
+    HostBoundary, HostConfig, HostWorkflow, RuntimeFactory, RuntimeFuture, RuntimeRole,
+    ScriptedChildBinding,
+};
+#[cfg(test)]
+use super::{
+    HostEvent, SessionHome, ShellFallbackFacts, ShellHostConfig, ShellHostRunner, Surface,
+    UserAction,
 };
 use crate::hosted::{
     CliFailure, CliResult,
@@ -895,6 +916,7 @@ use crate::hosted::{
 use plakous::sessions::{
     SessionLocator, SessionOperationId, SessionRuntimeBinding, SessionTargetBinding,
 };
+#[cfg(test)]
 use std::{any::Any, thread, time::Duration};
 
 #[must_use]
@@ -906,6 +928,7 @@ use std::{any::Any, thread, time::Duration};
 ///
 /// # Panics
 /// Panics unless this configuration holds a scripted runtime factory.
+#[cfg(test)]
 pub fn scripted<P: plakous_host_protocol::ProtocolExtension>(
     config: &HostConfig<P>,
 ) -> &ScriptedRuntimeFactory {
@@ -921,6 +944,7 @@ pub fn scripted<P: plakous_host_protocol::ProtocolExtension>(
 ///
 /// # Panics
 /// Panics unless the factory is scripted and its Arc has no other owners.
+#[cfg(test)]
 pub fn scripted_mut<P: plakous_host_protocol::ProtocolExtension>(
     config: &mut HostConfig<P>,
 ) -> &mut ScriptedRuntimeFactory {
@@ -933,6 +957,7 @@ pub fn scripted_mut<P: plakous_host_protocol::ProtocolExtension>(
 /// # Panics
 /// Panics unless the removed factory is scripted. The configuration already contains the
 /// production factory when the downcast is checked.
+#[cfg(test)]
 pub fn take_scripted<P: plakous_host_protocol::ProtocolExtension>(
     config: &mut HostConfig<P>,
 ) -> Arc<ScriptedRuntimeFactory> {
@@ -1423,14 +1448,17 @@ pub fn registered_authority(
 
 /// A fixture-owned switchable route. Roots hold only an immutable factory Arc.
 #[derive(Clone)]
+#[cfg(test)]
 pub struct SwitchableChildRuntime {
     state: Arc<Mutex<ChildBindings>>,
 }
+#[cfg(test)]
 struct ChildBindings {
     base: Arc<ScriptedChildBinding>,
     next_id: u64,
     overrides: Vec<(u64, Arc<ScriptedChildBinding>)>,
 }
+#[cfg(test)]
 impl SwitchableChildRuntime {
     /// Create a fixture-owned base registration without changing any product roots.
     #[must_use]
@@ -1469,6 +1497,7 @@ impl SwitchableChildRuntime {
         }
     }
 }
+#[cfg(test)]
 impl crate::hosted::agent::children::runtime_factory::ChildRuntimeFactory
     for SwitchableChildRuntime
 {
@@ -1493,10 +1522,12 @@ impl crate::hosted::agent::children::runtime_factory::ChildRuntimeFactory
     }
 }
 /// Removes its own override, not a stale snapshot of another registration.
+#[cfg(test)]
 pub struct ChildRuntimeGuard {
     state: Arc<Mutex<ChildBindings>>,
     id: u64,
 }
+#[cfg(test)]
 impl Drop for ChildRuntimeGuard {
     fn drop(&mut self) {
         self.state
@@ -1510,6 +1541,7 @@ impl Drop for ChildRuntimeGuard {
 /// Runs a future to its end from synchronous test code, which the host loop
 /// and its fixtures are: on a shared test runtime, from a separate thread when
 /// the caller is itself on a runtime.
+#[cfg(test)]
 pub trait BlockOn: Future + Send + Sized
 where
     Self::Output: Send,
@@ -1540,6 +1572,7 @@ where
     }
 }
 
+#[cfg(test)]
 impl<F> BlockOn for F
 where
     F: Future + Send,
@@ -1549,6 +1582,7 @@ where
 
 /// [`BlockOn`] for a future that is not `Send`, from a thread outside any
 /// runtime.
+#[cfg(test)]
 pub trait BlockHere: Future + Sized {
     /// Blocks the calling thread, which must not be on a runtime.
     #[allow(
@@ -1564,12 +1598,14 @@ pub trait BlockHere: Future + Sized {
     }
 }
 
+#[cfg(test)]
 impl<F: Future> BlockHere for F {}
 
 /// A stop ticket, for a test that builds a [`StopSession`] intent itself.
 ///
 /// [`StopSession`]: plakous_host_protocol::SessionIntent::StopSession
 #[must_use]
+#[cfg(test)]
 pub fn stop_ticket() -> plakous_host_protocol::StopTicket {
     let (sender, _receiver) =
         plakous_host_protocol::intent_channel::<plakous_host_protocol::Core>();

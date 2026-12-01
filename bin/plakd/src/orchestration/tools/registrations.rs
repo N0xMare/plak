@@ -345,6 +345,7 @@ pub fn topology_executor_identity(
 /// Grant-compiled Tact names plus occupancy tools, nested-eligible, bound to
 /// one tree. The host decides what an extension set is; the tree hands back
 /// the registrations it grants and nothing more.
+#[cfg(test)]
 pub fn topology_tool_registrations(
     tree: Arc<Mutex<ProductAgentTree>>,
     caller_id: impl Into<String>,
@@ -354,6 +355,7 @@ pub fn topology_tool_registrations(
 
 /// [`topology_tool_registrations`] with the await and interrupt slots
 /// spelled in `vocabulary`.
+#[cfg(test)]
 pub fn topology_tool_registrations_in(
     tree: Arc<Mutex<ProductAgentTree>>,
     caller_id: impl Into<String>,

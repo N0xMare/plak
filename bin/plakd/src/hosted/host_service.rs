@@ -924,6 +924,7 @@ impl<P: ProtocolExtension> HostService<P> {
     /// for a child that is closed or retiring;
     /// [`RequestRefusal::NodeRetiring`] too once the session is releasing
     /// ([`AttachmentCount`]).
+    #[cfg(any(test, feature = "test-support"))]
     pub fn attach(&self, node: &NodeAddress, face: Face) -> Result<AttachmentId, RequestRefusal> {
         self.attach_asking(node, face, true)
     }
@@ -950,6 +951,7 @@ impl<P: ProtocolExtension> HostService<P> {
     ///
     /// # Errors
     /// As [`Self::attach`]; an address outside this root is also refused.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn attach_keyed_root(
         &self,
         node: &NodeAddress,
@@ -1137,6 +1139,7 @@ impl<P: ProtocolExtension> HostService<P> {
     /// dropped), [`RequestRefusal::Disconnected`] for a face, which sends its
     /// own; the mailbox's own refusals otherwise. A refused intent did
     /// nothing.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn intent(
         &self,
         attachment: AttachmentId,

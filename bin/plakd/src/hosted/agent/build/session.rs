@@ -9,8 +9,7 @@ use super::topology::{
     ApiTopologyParent, ProductAgentSpec, SpawnParent, claim_root_topology_owner, topology_tree_id,
 };
 use crate::hosted::agent::{
-    ProductStateRoots, format_session_reopen_error, incompatible_session_message,
-    recover_owed_children,
+    format_session_reopen_error, incompatible_session_message, recover_owed_children,
 };
 use plakous::agent::{Agent, RecoveredTurnHandle};
 use plakous::sessions::{
@@ -742,6 +741,7 @@ pub(super) enum SessionSource<'a> {
         tool_fence: SessionToolFence,
     },
     /// A runtime binding the caller already sealed.
+    #[cfg(any(test, feature = "test-support"))]
     Runtime {
         sessions: Arc<AgentSessions>,
         runtime: Box<SessionRuntimeBinding>,
@@ -814,6 +814,7 @@ pub(super) async fn build_or_open(
             ))
             .await
         }
+        #[cfg(any(test, feature = "test-support"))]
         SessionSource::Runtime {
             sessions,
             runtime,
@@ -834,29 +835,6 @@ pub(super) async fn build_or_open(
             .await
         }
     }
-}
-
-/// Builds and returns the attached public Plakous session authority.
-///
-/// Product code that persists or later reopens a conversation must retain this
-/// handle while live and persist its current locator.
-///
-/// # Errors
-/// Refuses credential, binding, tool, storage or session-creation failures for the
-/// selected native route.
-pub async fn build_coding_session(
-    spec: ProductAgentSpec,
-    create_operation_id: &str,
-    seed: Option<PortableSessionHistory>,
-    stderr: &mut (dyn Write + Send),
-) -> CliResult<AttachedCodingSession> {
-    build_coding_session_seed(
-        spec,
-        create_operation_id,
-        seed.map(SeededHistory::new),
-        stderr,
-    )
-    .await
 }
 
 pub(crate) async fn build_coding_session_seed(
@@ -903,35 +881,6 @@ pub async fn open_coding_session(
         operation_id,
     ))
     .await
-}
-
-/// Creates a durable product session from an already sealed public Plakous
-/// runtime binding. This is the provider-neutral lane used by API-key dialects.
-///
-/// # Errors
-/// Refuses canonical creation or seed-history validation failures. Failure does not
-/// authorize publishing a product locator.
-pub async fn build_runtime_session(
-    state_roots: &ProductStateRoots,
-    runtime: SessionRuntimeBinding,
-    create_operation_id: &str,
-) -> CliResult<AttachedCodingSession> {
-    let operation_id = SessionOperationId::new(create_operation_id)
-        .map_err(|_| CliFailure::new("plak create operation identity is invalid"))?;
-    Box::pin(build_or_open(
-        SessionSource::Runtime {
-            sessions: state_roots.runtime_sessions()?,
-            runtime: Box::new(runtime),
-            topology_owner: None,
-            output_bound_rederived: None,
-            wording: &PRODUCT_WORDING,
-        },
-        RuntimeTarget::Create,
-        None,
-        operation_id,
-    ))
-    .await
-    .map_err(|error| *error.failure)
 }
 
 /// Answers whether [`open_coding_session`] of `locator` would attach,
@@ -1092,6 +1041,7 @@ async fn attach_native_source(
 /// # Errors
 /// Refuses exact API construction, topology admission or canonical session creation;
 /// subscription credentials are not a fallback.
+#[cfg(test)]
 pub async fn build_api_root_coding_session(
     parent: ApiTopologyParent,
     create_operation_id: &str,
@@ -1107,6 +1057,7 @@ pub async fn build_api_root_coding_session(
     .await
 }
 
+#[cfg(test)]
 pub(crate) async fn build_api_coding_session(
     parent: ApiTopologyParent,
     create_operation_id: &str,
@@ -1153,6 +1104,7 @@ pub(crate) async fn build_api_coding_session_seed(
 /// # Errors
 /// Refuses exact API binding revalidation or canonical open failures, retaining typed
 /// attachment refusal facts.
+#[cfg(test)]
 pub async fn open_api_root_coding_session(
     parent: ApiTopologyParent,
     locator: SessionLocator,
@@ -1167,6 +1119,7 @@ pub async fn open_api_root_coding_session(
     .await
 }
 
+#[cfg(test)]
 pub(crate) async fn open_api_coding_session(
     parent: ApiTopologyParent,
     locator: SessionLocator,

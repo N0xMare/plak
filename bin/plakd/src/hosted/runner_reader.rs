@@ -305,6 +305,7 @@ impl InstructionSourceReader for RunnerInstructionSourceReader {
 /// runner's own filesystem, for every workspace. Unsupported.
 #[doc(hidden)]
 #[must_use]
+#[cfg(any(test, feature = "test-support"))]
 pub fn test_runner_extension() -> Arc<dyn RunnerExtension> {
     runner_extension(
         crate::orchestration::remote_vcs::vcs_runner_extension(Arc::new(|_| true), None),

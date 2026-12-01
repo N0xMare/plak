@@ -37,11 +37,8 @@ mod test_support {
     pub(super) const fn record_tree_load(_path: &std::path::Path) {}
 }
 
-pub(crate) use database::{
-    GENERATION, OpenError, OpenErrorKind, SCHEMA_VERSION, TreeInspection,
-    expected_schema_fingerprint,
-};
-pub(crate) use directory::{TreeDirectoryChanges, TreeDirectoryProbe, TreeQualificationStamp};
+pub(crate) use database::{GENERATION, OpenError, SCHEMA_VERSION, TreeInspection};
+pub(crate) use directory::TreeDirectoryProbe;
 pub(crate) use store::{SqliteTreeStore, TreeChange};
 
 /// The `SQLite` integer bound: every count, stamp, and revision a row carries

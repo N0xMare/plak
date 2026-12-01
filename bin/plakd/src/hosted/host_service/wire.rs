@@ -58,9 +58,6 @@ const ATTACHMENT_CAPACITY: usize = 4096;
 /// How long the host waits for a client's hello before it refuses the
 /// connection.
 pub const HELLO_DEADLINE: Duration = Duration::from_secs(10);
-/// The `unavailable` detail a transport sends before it authenticated its
-/// peer: a failure's own text can name state paths, accounts and sessions.
-pub const UNAVAILABLE_UNAUTHENTICATED: &str = "the session could not be opened";
 
 type SnapshotOutput =
     std::sync::Arc<dyn Fn(AttachmentId, PresentationSnapshot) -> CliResult<()> + Send + Sync>;
@@ -709,6 +706,7 @@ where
     /// it was made on only. Each publication wakes the connection once it
     /// serves.
     #[must_use]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn publisher(&self) -> super::FacePublisher<P> {
         let wake = std::sync::Arc::clone(&self.wake);
         self.service.publisher().waking(move || {
@@ -726,6 +724,7 @@ where
     /// generation: what its welcome names. `None` when the transport named
     /// no session.
     #[must_use]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn welcomed(&self) -> Option<(String, NodeAddress)> {
         self.session
             .clone()
@@ -1637,12 +1636,11 @@ pub use super::retained::{ViewportRead, ViewportRevision, ViewportStart};
 pub use host::{
     ClientInput, Created, Creation, DirectoryProjection, DirectorySlot, HistoryBinding,
     HostConnection, HostPrincipal, HostReadLimits, HostReadTask, HostRequestContext, HostSessions,
-    LifecycleOutput, PickerProgress, PreparedViewport, SessionHost, StoredSessionView,
-    TranscriptRead, ViewportMode,
+    PickerProgress, PreparedViewport, SessionHost, StoredSessionView, TranscriptRead, ViewportMode,
 };
-pub use lines::{Line, LineSender, Lines, lines};
+pub use lines::{Lines, lines};
 pub use session::WireSession;
-pub use slot::{OpenedSession, RootResolver, SessionSlot, SlotView};
+pub use slot::{OpenedSession, SessionSlot, SlotView};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, reason = "unit tests")]

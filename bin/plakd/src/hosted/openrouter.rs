@@ -22,7 +22,7 @@ use plakous::openrouter::{
     OpenRouterToolChoiceModes,
 };
 pub use plakous::openrouter::{OpenRouterChatModelEvidence, OpenRouterKeyUsage};
-use plakous::sessions::{SessionRuntimeBinding, SessionTargetBinding};
+use plakous::sessions::SessionRuntimeBinding;
 use plakous::tools::CodingPresentation;
 #[cfg(test)]
 use plakous::tools::CompiledSurface;
@@ -73,8 +73,6 @@ pub struct ProductOpenRouterSpec {
     pub plan_state_authority: String,
     /// Revalidate frozen creation evidence instead of admitting a fresh session.
     pub opening_durable_session: bool,
-    /// Spawn tier of this session's node; the root is `mutate`.
-    pub occupancy_tier: crate::hosted::agent_tree_protocol::Tier,
     /// Product `compaction.enabled`; gates tool-group scheduled compact.
     pub scheduled_compaction: bool,
     /// Product `turn.max_model_rounds`: the round cap each root turn is admitted under.
@@ -90,14 +88,12 @@ pub struct ProductOpenRouterSpec {
     pub spawned_child: bool,
 }
 
-/// Exact facade runtime plus its reconstruction-complete session target.
+/// Exact facade runtime with its admitted catalog facts.
 pub struct ProductOpenRouterRuntime {
     /// Set when this reopen kept a budget the route has since moved.
     pub output_bound_rederived: Option<OutputBoundRederived>,
     /// Executable facade binding, with the admitted account and tool composition.
     pub runtime: SessionRuntimeBinding,
-    /// Exact reconstruction identity persisted by canonical session creation.
-    pub target: SessionTargetBinding,
     /// Catalog facts that must be revalidated on an exact reopen.
     pub evidence: OpenRouterChatModelEvidence,
 }
@@ -222,18 +218,6 @@ pub struct OpenRouterUsageRead {
     pub observer: Option<Box<dyn KeyUsageObserver>>,
 }
 
-/// Authenticates, discovers one literal model, and constructs its exact Chat runtime.
-///
-/// # Errors
-/// Refuses exact-account credentials, gateway model/protocol admission, tool construction
-/// or frozen-evidence revalidation failures.
-pub async fn construct_openrouter_runtime(
-    spec: ProductOpenRouterSpec,
-) -> CliResult<ProductOpenRouterRuntime> {
-    let fence = crate::hosted::agent::occupancy_session_fence(spec.occupancy_tier);
-    construct_openrouter_runtime_with_fence(spec, fence).await
-}
-
 pub(crate) async fn construct_openrouter_runtime_with_fence(
     spec: ProductOpenRouterSpec,
     fence: crate::hosted::agent::SessionToolFence,
@@ -249,26 +233,11 @@ pub(crate) async fn construct_openrouter_runtime_with_fence(
         fence,
         Arc::new(plakous::model::SystemClock),
     )?;
-    let target = runtime.target_binding();
     Ok(ProductOpenRouterRuntime {
         runtime,
-        target,
         evidence: prepared.evidence,
         output_bound_rederived: prepared.output_bound_rederived,
     })
-}
-
-/// Compaction runtime: same `OpenRouter` coding binding with compact max output only.
-///
-/// # Errors
-/// Refuses gateway compaction construction or exact binding revalidation failures;
-/// construction never authorizes a second paid dispatch.
-pub async fn construct_openrouter_compaction_runtime(
-    mut spec: ProductOpenRouterSpec,
-) -> CliResult<SessionRuntimeBinding> {
-    spec.opening_durable_session = true;
-    let prepared = prepare_openrouter(&spec).await?;
-    api_compaction_runtime_binding(&spec, &prepared.configured, &prepared.registry)
 }
 
 async fn prepare_openrouter(spec: &ProductOpenRouterSpec) -> CliResult<PreparedOpenRouter> {
@@ -430,22 +399,6 @@ async fn prepare_openrouter(spec: &ProductOpenRouterSpec) -> CliResult<PreparedO
         retrieval,
         output_bound_rederived,
     })
-}
-
-fn api_compaction_runtime_binding(
-    spec: &ProductOpenRouterSpec,
-    source: &ConfiguredLanguageModel,
-    registry: &plakous::tools::FrozenToolRegistry,
-) -> CliResult<SessionRuntimeBinding> {
-    openrouter_runtime_binding(
-        spec,
-        source.clone(),
-        registry.clone(),
-        crate::hosted::agent::occupancy_session_fence(spec.occupancy_tier),
-        Arc::new(plakous::model::SystemClock),
-    )?
-    .with_compaction_output_limit()
-    .map_err(|_| CliFailure::new("compaction generation policy is invalid"))
 }
 
 fn evidence_is_fresh(evidence: &OpenRouterChatModelEvidence) -> bool {

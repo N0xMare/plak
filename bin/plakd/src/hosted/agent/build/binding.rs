@@ -54,6 +54,7 @@ use std::sync::Arc;
 /// # Errors
 /// Refuses an unavailable route or an invalid provider/model configuration; no alternate
 /// account or model is selected.
+#[cfg(test)]
 pub fn selected_coding_provider_configuration(
     provider: NativeProvider,
     model: ModelId,
@@ -413,7 +414,6 @@ pub(crate) async fn api_session_runtime_binding_with_owner(
                         cwd: parent.cwd.clone(),
                         plan_state_authority: parent.plan_state_authority.clone(),
                         opening_durable_session,
-                        occupancy_tier: crate::hosted::agent_tree_protocol::Tier::Mutate,
                         scheduled_compaction: parent.scheduled_compaction,
                         max_model_rounds: parent.max_model_rounds,
                         topology_extensions,
@@ -1147,21 +1147,6 @@ pub(in crate::hosted::agent) fn ensure_workspace_excludes_product_state(
         ));
     }
     Ok(())
-}
-
-/// Exact compaction runtime: same coding binding as the live turn with compact max output only.
-///
-/// # Errors
-/// Refuses unavailable credentials, model facts or compaction construction inputs.
-/// Construction itself grants no permission to repeat a paid dispatch.
-pub async fn compaction_session_runtime_binding(
-    spec: &ProductAgentSpec,
-) -> CliResult<SessionRuntimeBinding> {
-    let mut sink = std::io::sink();
-    let binding = coding_session_runtime_binding(spec.clone(), &mut sink).await?;
-    binding
-        .with_compaction_output_limit()
-        .map_err(|_| CliFailure::new("compaction generation policy is invalid"))
 }
 
 #[must_use]

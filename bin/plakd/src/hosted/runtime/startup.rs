@@ -1,6 +1,6 @@
 //! Host startup: worker spawn, lifecycle phases, and session opening.
 use crate::hosted::surface_protocol::ContentEvent;
-use plakous_host_protocol::status::{AttachFailure, DetachedReason, HostPhase, HostStatusDetail};
+use plakous_host_protocol::status::{AttachFailure, HostPhase, HostStatusDetail};
 use std::fmt::Write as _;
 use std::future::Future;
 #[cfg(test)]
@@ -33,10 +33,14 @@ use super::models::effort_from_record;
 use super::rebind::durable_tree_id;
 use super::worker::{SharedSessionWorkers, run_session_task, worker_failed};
 use super::{
-    HostConfig, HostLaunchMode, HostLaunchPreparation, HostLifecyclePhase, HostTargetAuthority,
-    OpenRouterHostEvidence, RuntimeRole, Sender, ShellHostConfig,
+    HostConfig, HostLifecyclePhase, HostTargetAuthority, OpenRouterHostEvidence, RuntimeRole,
+    Sender,
 };
+#[cfg(test)]
+use super::{HostLaunchMode, HostLaunchPreparation, ShellHostConfig};
 use crate::hosted::sessions::{NoticeScope, TranscriptRow};
+#[cfg(test)]
+use plakous_host_protocol::status::DetachedReason;
 
 pub(super) fn observe_phase<P: plakous_host_protocol::ProtocolExtension>(
     events: &Sender<P>,
@@ -226,6 +230,7 @@ pub(super) fn await_host_startup<P: plakous_host_protocol::ProtocolExtension>(
 /// The returned channels are immediately usable by the client. The controller
 /// publishes activity while discovery/attachment runs, then transfers the same
 /// action receiver to either the one canonical runtime host or the shell host.
+#[cfg(test)]
 pub fn spawn_deferred_host<P: plakous_host_protocol::ProtocolExtension>(
     prepare: impl FnOnce() -> HostLaunchPreparation<P> + Send + 'static,
 ) -> (
@@ -239,6 +244,7 @@ pub fn spawn_deferred_host<P: plakous_host_protocol::ProtocolExtension>(
 /// Start one deferred host, transferring the same mailbox into the prepared
 /// attached or shell mode. The optional shared slot records clear publication
 /// for the product supervisor; it is not canonical completion evidence.
+#[cfg(test)]
 pub fn spawn_deferred_host_with_clear_publication<P: plakous_host_protocol::ProtocolExtension>(
     prepare: impl FnOnce() -> HostLaunchPreparation<P> + Send + 'static,
     clear_publication: Option<std::sync::Arc<std::sync::Mutex<Option<String>>>>,
@@ -335,6 +341,7 @@ pub fn spawn_deferred_host_with_clear_publication<P: plakous_host_protocol::Prot
 /// runtime, and returns any runtime construction, release or persistence
 /// failure. A failed save leaves the released runtime unreferenced. Returns
 /// the saved record and the startup notes the host wrote while building it.
+#[cfg(test)]
 pub fn create_seeded_session<P: plakous_host_protocol::ProtocolExtension>(
     config: HostConfig<P>,
 ) -> CliResult<(SessionRecord, String)> {

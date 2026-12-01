@@ -76,6 +76,7 @@ pub(super) fn observation_budget_cap_bytes(effective_input_tokens: u64) -> Optio
 /// that a whole-file write or a long patch fits in one tool call.
 pub(crate) const RESPONSE_OUTPUT_CEILING: u32 = 32_768;
 /// Minimum/fallback bound retained by dynamic and fixture routes.
+#[cfg(test)]
 pub const NATIVE_RUN_MAX_OUTPUT_TOKENS: u32 = 4_096;
 /// Default model-round cap for one root turn: the product `turn.max_model_rounds`.
 ///

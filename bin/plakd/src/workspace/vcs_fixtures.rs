@@ -3,6 +3,7 @@
 //! candidate seal, an adopt landing, a mint hook in a real copy) import this
 //! module; everything else runs on `FakeVcs` and a plain temp dir.
 
+#[cfg(test)]
 use std::path::Path;
 
 pub use std::process::Command;
@@ -14,6 +15,7 @@ fn jj_command() -> Command {
 }
 
 /// Installs the current managed fence in an explicitly constructed Git copy.
+#[cfg(test)]
 pub fn install_git_copy_fence(path: &Path) {
     crate::workspace::git_redirect_fence::install_for_copy(path, None).unwrap();
 }
@@ -74,6 +76,7 @@ pub fn git_repo() -> tempfile::TempDir {
 }
 
 /// Stages `paths` and commits them with `message`.
+#[cfg(test)]
 pub fn git_commit(cwd: &Path, paths: &[&str], message: &str) {
     let mut args = vec!["add"];
     args.extend(paths.iter().copied());
@@ -109,6 +112,7 @@ pub fn jj_available() -> bool {
 /// Runs a jj command in `path` the way a human at the parent checkout
 /// would: enough to stale every other workspace in the repo.
 /// Runs `jj` in `path` and asserts it succeeded.
+#[cfg(test)]
 pub fn jj_in(path: &Path, args: &[&str]) {
     assert!(
         jj_command()
@@ -168,6 +172,7 @@ pub fn jj_repo() -> tempfile::TempDir {
 }
 
 /// Describes and commits `paths` in a jj working copy.
+#[cfg(test)]
 pub fn jj_commit(cwd: &Path, paths: &[&str], message: &str) {
     for path in paths {
         assert!(
@@ -204,6 +209,7 @@ pub fn jj_commit(cwd: &Path, paths: &[&str], message: &str) {
 }
 
 /// The repository's current `HEAD` commit id.
+#[cfg(test)]
 pub fn git_head(cwd: &Path) -> String {
     let output = Command::new("git")
         .args(["rev-parse", "HEAD"])
@@ -215,6 +221,7 @@ pub fn git_head(cwd: &Path) -> String {
 }
 
 /// `git status --porcelain` for the copy, verbatim.
+#[cfg(test)]
 pub fn git_porcelain(cwd: &Path) -> String {
     let output = Command::new("git")
         .args(["status", "--porcelain", "-uall"])
@@ -226,6 +233,7 @@ pub fn git_porcelain(cwd: &Path) -> String {
 }
 
 /// Every path recorded in `tree_id`, sorted.
+#[cfg(test)]
 pub fn git_tree_paths(cwd: &Path, tree_id: &str) -> Vec<String> {
     let output = Command::new("git")
         .args(["ls-tree", "-r", "--name-only", tree_id])

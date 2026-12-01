@@ -139,7 +139,7 @@ pub(super) mod sealed {
 
 /// The host's proof that a custody holder's process is gone (spec 03 §14).
 ///
-/// Sealed: only this crate's liveness module implements it, so
+/// Sealed: only the liveness module implements it, so
 /// [`HolderGone`] cannot be minted from outside.
 pub trait CustodyLiveness: sealed::Sealed {
     /// Whether `holder`'s process is proven gone.

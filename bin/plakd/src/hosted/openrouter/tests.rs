@@ -1963,7 +1963,6 @@ async fn pi_hub_local(
         cwd: directory.path().to_path_buf(),
         plan_state_authority: "fixture-pi-hub".to_owned(),
         opening_durable_session: opening,
-        occupancy_tier: crate::hosted::agent_tree_protocol::Tier::Mutate,
         scheduled_compaction: false,
         max_model_rounds: crate::hosted::agent::NATIVE_RUN_MAX_MODEL_ROUNDS,
         topology_extensions: pi_hub_extensions(directory.path(), vocabulary),

@@ -90,12 +90,6 @@ pub const SCHEMA_OBJECTS: &[(&str, &str)] = &[
     ),
 ];
 
-/// The DDL fingerprint this cohort pins.
-#[must_use]
-pub fn expected_schema_fingerprint() -> String {
-    schema().fingerprint()
-}
-
 const RETIRED_CHILDREN: &str = "CREATE TABLE agent_retired_children(tree_id TEXT NOT NULL REFERENCES agent_trees(tree_id) ON DELETE CASCADE,agent_id TEXT NOT NULL,summary TEXT NOT NULL CHECK(json_valid(summary) AND length(CAST(summary AS BLOB))<=2097152),PRIMARY KEY(tree_id,agent_id))";
 
 pub(super) const RETIREMENT_REVISION: Revision = Revision {

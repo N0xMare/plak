@@ -1477,7 +1477,7 @@ pub(in crate::hosted::agent) fn child_turn_was_cancelled(
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub async fn finalize_topology_child_turn(
     driver: &TreeDriver,
     agent_id: &str,

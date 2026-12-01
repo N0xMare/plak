@@ -29,20 +29,24 @@ impl ChildServices {
         cancel: true,
     };
     /// Binding spawned children only.
+    #[cfg(any(test, feature = "test-support"))]
     pub const BIND: Self = Self {
         bind: true,
         ..Self::NONE
     };
     /// Mail delivery only.
+    #[cfg(test)]
     pub const MAIL: Self = Self {
         mail: true,
         ..Self::NONE
     };
     /// Live-turn cancellation only.
+    #[cfg(test)]
     pub const CANCEL: Self = Self {
         cancel: true,
         ..Self::NONE
     };
+    #[cfg(any(test, feature = "test-support"))]
     const NONE: Self = Self {
         bind: false,
         mail: false,

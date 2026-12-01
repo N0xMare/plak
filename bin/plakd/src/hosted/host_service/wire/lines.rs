@@ -118,6 +118,7 @@ impl Lines {
     /// The next client line, however long it takes; `None` once the lines
     /// ended.
     #[must_use]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn recv(&self) -> Option<Line> {
         loop {
             match self.next(None) {

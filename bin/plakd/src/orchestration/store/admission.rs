@@ -1,9 +1,9 @@
 //! Single-file SQLite admission shared by the product and tree stores.
 
 mod revision;
-pub use revision::{BackedUpUpgrade, LockedUpgrade, copy_snapshot_bounded};
+pub use revision::{LockedUpgrade, copy_snapshot_bounded};
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(crate) mod test_registry;
 #[cfg(test)]
 mod tests;
@@ -92,6 +92,7 @@ impl Schema {
 
     /// The DDL fingerprint this build expects at its current revision.
     #[must_use]
+    #[cfg(test)]
     pub fn fingerprint(&self) -> String {
         self.revisions
             .last()
@@ -117,32 +118,6 @@ impl Schema {
             .unchecked_transaction()
             .map_err(|_| self.unavailable("inspection could not start"))?;
         self.classify(&snapshot)
-    }
-
-    /// Read a known revision and its rows from the same snapshot, without a writer.
-    ///
-    /// # Errors
-    /// Refuses an absent, unsupported, or unreadable store.
-    pub fn inspect_existing<T>(
-        &self,
-        path: &Path,
-        deadline: std::time::Instant,
-        read: impl FnOnce(&Connection, Status) -> T,
-    ) -> Result<T, AdmissionError> {
-        let mut connection = self
-            .open_reader(path)?
-            .ok_or_else(|| self.unavailable("is not initialized"))?;
-        connection
-            .progress_handler(4096, Some(move || std::time::Instant::now() >= deadline))
-            .map_err(|_| self.unavailable("inspection work bound could not be configured"))?;
-        let snapshot = connection
-            .unchecked_transaction()
-            .map_err(|_| self.unavailable("inspection could not start"))?;
-        let status = self.classify(&snapshot)?;
-        if status == Status::Fresh {
-            return Err(self.unavailable("is not initialized"));
-        }
-        Ok(read(&snapshot, status))
     }
 
     /// Check only the revision, without creating the file or inspecting its shape.
@@ -328,6 +303,7 @@ impl Schema {
     }
 
     /// Requires the current shape and its recorded fingerprint.
+    #[cfg(test)]
     pub fn validate(&self, connection: &Connection) -> Result<(), String> {
         self.validate_revision(connection, self.version())
     }

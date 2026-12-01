@@ -230,7 +230,6 @@ enum HostStep {
 }
 
 mod account;
-pub use account::CONTINUATION_PROMPT;
 pub(crate) use account::unsent_continue_notice;
 mod handoff;
 #[cfg(test)]

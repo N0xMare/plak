@@ -8,6 +8,7 @@ use std::thread;
 use std::time::Instant;
 
 use crate::home::paths::PlakPaths;
+#[cfg(test)]
 use crate::hosted::runtime::HostLaunchMode;
 use crate::hosted::runtime::{Sender, oauth_provider_for_account};
 use crate::hosted::session_log::{SessionEvent, SessionLog};
@@ -17,17 +18,15 @@ use plakous::subscriptions::{
     CompatibilityStatus, NativeAuthStatus, NativeProvider, NativeSubscriptions, SubscriptionPaths,
 };
 
-/// The refresh hook for one prepared host mode: only an attached mode
-/// excludes its selected provider. Logs under the record only once published.
+/// The refresh hook for product startup, before any session is attached.
 pub(crate) fn hook(
     paths: PlakPaths,
     custody: crate::gateway::HostCustody,
-    mode: Option<&HostLaunchMode<PlakExtension>>,
 ) -> impl FnOnce(Option<Sender<PlakExtension>>) + Send + use<> {
-    let (session_id, account) = mode.map_or_default(refresh_context);
-    move |events| spawn(paths, custody, session_id, account, events)
+    move |events| spawn(paths, custody, None, None, events)
 }
 
+#[cfg(test)]
 fn refresh_context(mode: &HostLaunchMode<PlakExtension>) -> (Option<String>, Option<String>) {
     let (record, attached_account) = match mode {
         HostLaunchMode::Attached(config) => (&config.session, config.session.account.clone()),

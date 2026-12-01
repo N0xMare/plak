@@ -51,10 +51,8 @@ const ID_PATTERN_MAX: usize = 64;
 /// The one place a VCS failure becomes a topology wire code. Every kind
 /// today lands on `mint_unavailable`, the code the tree has always reported
 /// for a VCS it could not drive; the kinds exist so the workspace module can
-/// say what happened without naming the wire. A free function rather than a
-/// `From` impl because both types are now foreign to this crate — which is
-/// the point: neither the workspace crate nor the protocol crate knows the
-/// other, and this is the only seam that maps between them.
+/// say what happened without naming the wire. Neither the workspace module nor
+/// the protocol crate knows the other; this is the only seam that maps between them.
 pub fn topology_error_from_vcs(error: VcsError) -> TopologyError {
     let code = match error.kind {
         VcsErrorKind::MintUnavailable | VcsErrorKind::MintFailed | VcsErrorKind::SealFailed => {
@@ -921,7 +919,9 @@ mod loss_notice;
 mod mail;
 pub mod observer;
 mod operator_intents;
-pub use operator_intents::{InterruptCause, interrupt_cause, submitted_output};
+#[cfg(test)]
+pub use operator_intents::interrupt_cause;
+pub use operator_intents::{InterruptCause, submitted_output};
 mod parent_recovery;
 mod park;
 mod projection;
@@ -934,44 +934,50 @@ pub use retention::{ChildArchiveReceipt, RetiredChild};
 mod revert;
 mod stages;
 mod succession;
-pub use refresh::{RefreshReport, RefreshStatus};
+pub use refresh::RefreshReport;
 mod runtime_error;
 pub mod text;
 mod tree_store;
 pub mod turn_outcome;
 pub mod view;
 
-/// The recording VCS double, for the topology crates' tests at the cut.
+/// The recording VCS double, for the topology tests.
 #[cfg(any(test, feature = "test-support"))]
-pub use crate::workspace::occupancy_vcs::fake::{FakeCall, FakeOp, FakeVcs};
-pub use await_output::{
-    AwaitAgents, AwaitJobRow, AwaitOmitted, AwaitOutput, AwaitRequest, WAIT_OUTPUT_BUDGET_BYTES,
-};
-pub use candidates::{AdoptFacts, AdoptProbe, merge_conflict_message};
-pub use commands::{AgentCommand, AgentCommandKind, CommandFact, MAX_TREE_COMMANDS};
+pub use crate::workspace::occupancy_vcs::fake::{FakeOp, FakeVcs};
+#[cfg(test)]
+pub use await_output::WAIT_OUTPUT_BUDGET_BYTES;
+pub use await_output::{AwaitAgents, AwaitJobRow, AwaitOutput, AwaitRequest};
+#[cfg(test)]
+pub use candidates::AdoptFacts;
+#[cfg(test)]
+pub use commands::MAX_TREE_COMMANDS;
+pub use commands::{AgentCommand, AgentCommandKind, CommandFact};
+#[cfg(any(test, feature = "test-support"))]
+pub use custody::CustodyLiveness;
 pub use custody::{
-    CustodyClaim, CustodyError, CustodyHold, CustodyHolding, CustodyHost, CustodyLiveness,
-    CustodyRecord, CustodyTake, HolderGone, HostInstance, TreeCustody, TreeHostedElsewhere,
-    acquire_custody, bind_custody_host, custody_holder_gone, custody_host, holder_elsewhere,
-    holder_runs_here, machine_name, process_instance, release_custody_hold, with_custody,
+    CustodyClaim, CustodyError, CustodyHold, CustodyHolding, CustodyHost, CustodyRecord,
+    CustodyTake, HolderGone, HostInstance, TreeCustody, TreeHostedElsewhere, acquire_custody,
+    bind_custody_host, custody_holder_gone, custody_host, holder_elsewhere, holder_runs_here,
+    machine_name, process_instance, release_custody_hold, with_custody,
 };
 pub use feed::TreeFeed;
+#[cfg(feature = "test-support")]
+pub use intents::TerminalRefusalIntent;
 pub use intents::{
     ContinuationAnchor, ContinuationCause, ContinuationDecision, ContinuationIntent, EpochPending,
-    TerminalRefusalIntent, VcsExpectedOutcome, VcsStageClass, VcsStageIntent, VcsStageKind,
+    VcsExpectedOutcome, VcsStageClass, VcsStageIntent, VcsStageKind,
 };
 use lineage::TreeLineage;
-pub use lineage::{
-    ForkedFrom, MAX_REFERENCED_EPOCHS, NodeLineId, NodePlacement, NodeWorkspace, TreeEpochs,
-};
+pub use lineage::{ForkedFrom, NodeLineId, NodePlacement, NodeWorkspace, TreeEpochs};
 pub use loss_continuation::{LossContinuation, LossContinuationState};
-pub use loss_notice::{LossNoticeKey, LossNoticeSummary, split_loss_notice};
+pub use loss_notice::{LossNoticeKey, split_loss_notice};
 pub use observer::{NodeDetach, TopologyObserver};
 pub use park::WaitingOn;
+#[cfg(test)]
+pub use projector::{BindConflict, IntentJoinRefusal};
 pub use projector::{
-    BindConflict, ChildFinalizationDecision, ChildTerminal, FailureRead, IntentJoinRefusal,
-    ProjectedChildTurnUsage, TerminalRead, TreeFeedReads, TreeProjection, TreeProjectorError,
-    terminal_reads_needed,
+    ChildFinalizationDecision, ChildTerminal, FailureRead, ProjectedChildTurnUsage, TerminalRead,
+    TreeFeedReads, TreeProjection, TreeProjectorError, terminal_reads_needed,
 };
 pub use recovery::{RECOVERED_WITHOUT_TURN, RecoverAgentOutput, RecoveryNeed, RecoveryResolution};
 pub use runtime_error::{TreeRuntimeError, TreeRuntimeResult};
@@ -984,7 +990,7 @@ mod base_pin_recovery_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "unit tests")]
 mod test_support;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(crate) use crate::workspace::vcs_fixtures;
 mod workspaces;
 

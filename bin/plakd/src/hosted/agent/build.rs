@@ -11,13 +11,15 @@ mod profile;
 mod session;
 mod template_tools;
 mod tools;
-pub use template_tools::{TemplateTool, template_tools};
+pub use template_tools::template_tools;
 pub(crate) use tools::coding_tool_registry_for_plan;
 pub(crate) mod topology;
 
 pub(super) use binding::coding_session_runtime_binding_for;
 #[cfg(test)]
 pub(super) use binding::ensure_workspace_excludes_product_state;
+#[cfg(test)]
+pub use binding::selected_coding_provider_configuration;
 pub(crate) use binding::{
     api_session_runtime_binding, api_session_runtime_binding_for,
     api_session_runtime_binding_with_owner, coding_fork_runtime_binding,
@@ -25,9 +27,7 @@ pub(crate) use binding::{
 };
 pub use binding::{
     coding_session_runtime_binding, coding_session_runtime_binding_attaching_root,
-    coding_session_target_binding, compaction_session_runtime_binding,
-    selected_coding_provider_configuration,
-    selected_coding_provider_configuration_with_processing_tier,
+    coding_session_target_binding, selected_coding_provider_configuration_with_processing_tier,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use injected::{
@@ -35,11 +35,14 @@ pub use injected::{
     verify_bound_session,
 };
 pub use policy::{
-    NATIVE_RUN_MAX_MODEL_ROUNDS, NATIVE_RUN_MAX_MODEL_ROUNDS_CEILING, NATIVE_RUN_MAX_OUTPUT_TOKENS,
-    NATIVE_RUN_MODEL_CLEANUP_TIMEOUT, NATIVE_RUN_MODEL_OPERATION_TIMEOUT,
-    NATIVE_RUN_TURN_INFERENCE_ALLOWANCE, NATIVE_RUN_TURN_INPUT_LIABILITY_BUDGET,
-    NATIVE_RUN_TURN_RETRY_RESERVE, effective_presentation_label, product_effect_policy,
+    NATIVE_RUN_MAX_MODEL_ROUNDS, NATIVE_RUN_MAX_MODEL_ROUNDS_CEILING, effective_presentation_label,
     product_subscription_request_limits,
+};
+#[cfg(test)]
+pub use policy::{
+    NATIVE_RUN_MAX_OUTPUT_TOKENS, NATIVE_RUN_MODEL_CLEANUP_TIMEOUT,
+    NATIVE_RUN_MODEL_OPERATION_TIMEOUT, NATIVE_RUN_TURN_INFERENCE_ALLOWANCE,
+    NATIVE_RUN_TURN_INPUT_LIABILITY_BUDGET, NATIVE_RUN_TURN_RETRY_RESERVE, product_effect_policy,
 };
 #[cfg(test)]
 pub(super) use policy::{NATIVE_RUN_ROUND_INPUT_LIABILITY_CEILING, PROCESS_SESSION_TOOLS};
@@ -56,14 +59,14 @@ pub(crate) use profile::{
 };
 pub(super) use session::require_reconstructed_coding_projection;
 pub use session::{
-    AttachedCodingSession, AttachedReleaseError, CodingSessionOpenFailure, SeededHistory,
-    SeededLine, build_api_root_coding_session, build_coding_session, build_runtime_session,
-    open_api_root_coding_session, open_coding_session,
+    AttachedCodingSession, CodingSessionOpenFailure, SeededHistory, SeededLine, open_coding_session,
 };
 pub(crate) use session::{
     build_api_coding_session_seed, build_coding_session_seed, open_api_coding_session_with_fence,
     verify_api_coding_session, verify_coding_session,
 };
+#[cfg(test)]
+pub use session::{build_api_root_coding_session, open_api_root_coding_session};
 #[cfg(test)]
 pub(super) use session::{recovery_refusal, reopen_refusal};
 #[cfg(test)]
@@ -86,7 +89,7 @@ pub(super) use topology::SpawnParentInputs;
 #[cfg(test)]
 pub(crate) use topology::topology_extensions_if_enabled;
 pub use topology::{
-    ApiTopologyParent, ProductAgentSpec, SpawnParent, TopologyInvokeReceipt, api_topology_parent,
+    ApiTopologyParent, ProductAgentSpec, SpawnParent, api_topology_parent,
     invoke_topology_tool_on_hub,
 };
 pub(crate) use topology::{

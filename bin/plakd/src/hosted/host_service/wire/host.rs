@@ -55,6 +55,7 @@ where
     /// Sample a root's publication fence. The returned value holds no slot or
     /// service lock; the history worker may page before the writer installs it.
     #[must_use]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn begin_viewport(&self, node: &NodeAddress, host_generation: u64) -> Option<ViewportRead> {
         match &self.served {
             Some(shared) => served::lock(shared).viewport_read(node, host_generation),
@@ -304,6 +305,7 @@ where
     /// A host of `sessions`, from the binary `binary_id` in its process
     /// generation `generation`.
     #[must_use]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new(
         sessions: impl HostSessions<P> + 'static,
         binary_id: impl Into<String>,
@@ -358,6 +360,7 @@ where
     /// # Errors
     ///
     /// The stores cannot be read.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn directory(&self) -> Result<Arc<Vec<SessionRow>>, String> {
         self.directory_with_archived(false)
     }
@@ -609,6 +612,7 @@ where
 
     /// Changes whenever the host opened, released or created a session.
     #[must_use]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn changes(&self) -> watch::Receiver<u64> {
         self.changes.subscribe()
     }

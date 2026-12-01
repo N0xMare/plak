@@ -12,16 +12,9 @@
 //! here is product policy: it names canonical tool identifiers and renders
 //! their payloads, and both are the hosted session's own vocabulary.
 
-use plakous_host_protocol::views::presentation::{ActivityItem, ActivityKind};
-
-/// Derive the semantic tool operation from canonical host facts.
-#[must_use]
-pub fn tool_operation(
-    name: &str,
-    kind: ActivityKind,
-) -> plakous_host_protocol::views::ToolOperation {
-    plakous_host_protocol::views::ToolOperation::classify(name, None, kind, None, None)
-}
+#[cfg(test)]
+use plakous_host_protocol::views::presentation::ActivityItem;
+use plakous_host_protocol::views::presentation::ActivityKind;
 
 /// Canonical outer markers of a Plakous local-composition cell.
 ///
@@ -113,6 +106,7 @@ pub fn tool_activity_kind(canonical_name: &str) -> ActivityKind {
 ///
 /// Host-computed; stable identity and detail are retained.
 #[must_use]
+#[cfg(test)]
 pub fn normalize_process_start(mut item: ActivityItem) -> ActivityItem {
     if is_process_start_alias(&item.label) {
         item.kind = ActivityKind::Process;

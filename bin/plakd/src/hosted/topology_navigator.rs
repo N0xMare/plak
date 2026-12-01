@@ -4,9 +4,11 @@
 //! in deterministic preorder. Missing hub fails closed.
 
 use crate::hosted::surface_protocol::{ContentEvent, UserAction};
+use plakous::sessions::SessionLocator;
+#[cfg(test)]
 use plakous::sessions::{
     SESSION_HISTORY_VISIBILITY_REVISION, SessionHistoryDirection, SessionHistoryPageRequest,
-    SessionHistoryVisibility, SessionLocator,
+    SessionHistoryVisibility,
 };
 use plakous_host_protocol::views::transcript::{
     RowKey, TranscriptItem as KeyedItem, TranscriptScope,
@@ -20,7 +22,9 @@ use crate::hosted::sessions::SessionRecord;
 use crate::hosted::sessions::{NoticeScope, TranscriptRow};
 use crate::hosted::topology_runtime::ProductTopologyRuntime;
 
+#[cfg(test)]
 const HISTORY_PAGE_MAX_ITEMS: u32 = 32;
+#[cfg(test)]
 const HISTORY_PAGE_MAX_BYTES: u32 = 4096;
 
 /// Shell loops with no attached hub: fail closed, never `load_tree`.
@@ -800,6 +804,7 @@ async fn signal_retirement(runtime: &ProductTopologyRuntime, ids: &[String]) {
 /// offline read.
 #[doc(hidden)]
 #[must_use]
+#[cfg(test)]
 pub fn initial_history_page_request(locator: SessionLocator) -> SessionHistoryPageRequest {
     SessionHistoryPageRequest::new(
         locator,

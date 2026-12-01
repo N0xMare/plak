@@ -185,6 +185,7 @@ impl ProductToolExtensions {
 
     #[must_use]
     /// Whether no member is presented.
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.names().next().is_none()
     }

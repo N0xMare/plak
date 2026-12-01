@@ -58,6 +58,7 @@ impl TotalContextWindow {
 
     /// Returns where the total-window figure comes from.
     #[must_use]
+    #[cfg(test)]
     pub const fn basis(self) -> TotalWindowBasis {
         self.basis
     }
@@ -80,6 +81,7 @@ pub enum TotalWindowBasis {
 impl TotalWindowBasis {
     /// Returns stable product wording for the Context tab.
     #[must_use]
+    #[cfg(test)]
     pub const fn label(self) -> &'static str {
         match self {
             Self::ProviderReported => "provider-reported",
@@ -239,6 +241,7 @@ pub enum CeilingExcess {
 impl ActionableUtilization {
     /// Returns half-up utilization, which may exceed 100 to expose overflow.
     #[must_use]
+    #[cfg(test)]
     pub const fn display_percent(self) -> u128 {
         self.display_percent
     }
@@ -481,6 +484,7 @@ impl ContextProjection {
     /// Returns the per-part occupancy estimate when the preparing provider
     /// measured the body's byte composition. Tokens are `part_bytes÷4`.
     #[must_use]
+    #[cfg(test)]
     pub fn input_estimate(self) -> Option<ContextInputEstimate> {
         self.input_estimate_with_enrolled(0)
     }

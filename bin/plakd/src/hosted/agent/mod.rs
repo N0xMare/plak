@@ -94,19 +94,22 @@ pub(crate) use tests::native_fixture_spec;
 #[cfg(test)]
 pub(crate) use build::coding_tool_registry_with_extensions;
 pub use build::direct_composition_capable;
+pub use build::template_tools;
 pub use build::{
-    ApiTopologyParent, AttachedCodingSession, AttachedReleaseError, CodingSessionOpenFailure,
-    NATIVE_RUN_MAX_MODEL_ROUNDS, NATIVE_RUN_MAX_MODEL_ROUNDS_CEILING, NATIVE_RUN_MAX_OUTPUT_TOKENS,
-    NATIVE_RUN_MODEL_CLEANUP_TIMEOUT, NATIVE_RUN_MODEL_OPERATION_TIMEOUT,
-    NATIVE_RUN_TURN_INFERENCE_ALLOWANCE, NATIVE_RUN_TURN_INPUT_LIABILITY_BUDGET,
-    NATIVE_RUN_TURN_RETRY_RESERVE, ProductAgentSpec, SpawnParent, api_topology_parent,
-    build_api_root_coding_session, build_coding_session, build_runtime_session,
-    coding_session_runtime_binding, coding_session_runtime_binding_attaching_root,
-    coding_session_target_binding, compaction_session_runtime_binding,
-    effective_presentation_label, open_api_root_coding_session, open_coding_session,
-    product_effect_policy, product_subscription_request_limits,
-    selected_coding_provider_configuration,
+    ApiTopologyParent, AttachedCodingSession, CodingSessionOpenFailure,
+    NATIVE_RUN_MAX_MODEL_ROUNDS, NATIVE_RUN_MAX_MODEL_ROUNDS_CEILING, ProductAgentSpec,
+    SpawnParent, api_topology_parent, coding_session_runtime_binding,
+    coding_session_runtime_binding_attaching_root, coding_session_target_binding,
+    effective_presentation_label, open_coding_session, product_subscription_request_limits,
     selected_coding_provider_configuration_with_processing_tier,
+};
+#[cfg(test)]
+pub use build::{
+    NATIVE_RUN_MAX_OUTPUT_TOKENS, NATIVE_RUN_MODEL_CLEANUP_TIMEOUT,
+    NATIVE_RUN_MODEL_OPERATION_TIMEOUT, NATIVE_RUN_TURN_INFERENCE_ALLOWANCE,
+    NATIVE_RUN_TURN_INPUT_LIABILITY_BUDGET, NATIVE_RUN_TURN_RETRY_RESERVE,
+    build_api_root_coding_session, open_api_root_coding_session, product_effect_policy,
+    selected_coding_provider_configuration,
 };
 pub(crate) use build::{
     SessionToolFence, api_session_runtime_binding, build_api_coding_session_seed,
@@ -115,7 +118,6 @@ pub(crate) use build::{
     node_coding_presentation, occupancy_session_fence, open_api_coding_session_with_fence,
     verify_api_coding_session, verify_coding_session, vocabulary_for_presentation,
 };
-pub use build::{TemplateTool, template_tools};
 #[cfg(any(test, feature = "test-support"))]
 pub use build::{
     build_or_open_bound_session, injected_root_tool_registrations, verify_bound_session,

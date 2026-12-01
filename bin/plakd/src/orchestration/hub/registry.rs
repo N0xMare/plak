@@ -39,6 +39,7 @@ impl LiveChildTable {
     }
 
     /// Whether every child node is dormant.
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.nodes.is_empty()
     }
@@ -257,6 +258,7 @@ impl LiveChildTable {
 
     #[cfg(any(test, feature = "test-support"))]
     /// Installs a test child without runtime admission.
+    #[cfg(test)]
     pub fn insert_for_test(&mut self, agent_id: String, child: Box<dyn LiveChildHandle>) {
         self.reside(agent_id, child);
     }

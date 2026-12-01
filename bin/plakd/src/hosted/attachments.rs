@@ -9,10 +9,7 @@ use std::path::Path;
 use plakous::agent::{MAX_USER_IMAGE_BYTES, MAX_USER_IMAGES, MAX_USER_MESSAGE_BYTES};
 use plakous_host_protocol::DraftImage;
 
-pub use plakous_image::{
-    MAX_IMAGE_BYTES, MAX_IMAGE_EDGE, MAX_IMAGES, MAX_SOURCE_BYTES, MessageBudgetExceeded,
-    is_image_file,
-};
+pub use plakous_image::{MAX_IMAGE_BYTES, MAX_IMAGES, MessageBudgetExceeded};
 
 // The attachment bounds are the runtime's admission bounds.
 const _: () = assert!(MAX_IMAGE_BYTES == MAX_USER_IMAGE_BYTES);
@@ -36,7 +33,9 @@ pub fn check_message_budget<'a>(
 
 mod normalize;
 
-pub use normalize::{normalize, normalize_rgba, normalize_tool};
+pub use normalize::normalize_tool;
+#[cfg(test)]
+pub use normalize::{normalize, normalize_rgba};
 
 /// Why an image could not be brought within the bounds.
 #[derive(Debug)]
@@ -112,6 +111,7 @@ pub fn chip(image: &DraftImage) -> String {
 /// The chip of an attached image under its type, as the transcript shows
 /// it: `[image: png 2048x1324 1.9 MB, downscaled from 3456x2234]`.
 #[must_use]
+#[cfg(test)]
 pub fn unnamed_chip(image: &DraftImage) -> String {
     crate::hosted::sessions::draft_image_chip(image)
 }
@@ -119,6 +119,7 @@ pub fn unnamed_chip(image: &DraftImage) -> String {
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 #[must_use]
+#[cfg(test)]
 pub fn png(width: u32, height: u32, extra: usize) -> Vec<u8> {
     let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
     png.extend_from_slice(&[0, 0, 0, 13]);

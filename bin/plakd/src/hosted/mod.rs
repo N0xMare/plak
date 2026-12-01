@@ -89,10 +89,8 @@ pub(crate) mod host_service;
 pub(crate) use crate::workspace::git_redirect_fence;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use crate::workspace::occupancy_vcs;
-/// Whether this build may run the git CLI for workspace VCS reads.
-pub(crate) use crate::workspace::occupancy_vcs::git_cli_enabled;
 pub(crate) use crate::workspace::occupancy_vcs::maintenance as workspace_maintenance;
-pub(crate) use crate::workspace::{JJ_CLI_SUPPORTED, JJ_LIB_VERSION, built_jj_library_version};
+pub(crate) use crate::workspace::{JJ_CLI_SUPPORTED, built_jj_library_version};
 pub(crate) mod intent_dispatch;
 pub(crate) mod interrupt;
 pub(crate) mod openrouter;
@@ -112,11 +110,12 @@ pub(crate) mod storage_pressure;
 pub(crate) mod surface_protocol;
 pub(crate) mod tool_plan;
 pub(crate) mod tools;
+#[cfg(test)]
 pub(crate) mod topology_extensions;
 pub(crate) mod topology_navigator;
 pub(crate) use crate::workspace::workspace;
 
-pub(crate) use error::{CliFailure, CliFailureKind, CliResult, ProcessOutcome};
+pub(crate) use error::{CliFailure, CliFailureKind, CliResult};
 
 mod call_detail;
 mod frozen_tables;

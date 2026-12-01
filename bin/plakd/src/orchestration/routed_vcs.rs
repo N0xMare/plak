@@ -43,6 +43,7 @@ impl RoutedVcs {
     /// and `runners`, each another runner's port. Each runner is asked
     /// for its mirror of the tree once; one that names none, or names no
     /// runner, is left out.
+    #[cfg(test)]
     pub async fn new(home: Arc<dyn VcsOps>, tree_id: &str, runners: Vec<Arc<dyn VcsOps>>) -> Self {
         let mut routes = Vec::new();
         for port in runners {

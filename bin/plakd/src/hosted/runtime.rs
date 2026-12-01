@@ -67,7 +67,9 @@ use plakous::agent::{
     Agent, AgentError, AgentErrorKind, AgentEventKind, CancellationStatus, CommandAckDisposition,
     CommandId, ReasoningEffort, TurnControl, TurnEventError, TurnResult, TurnResultOutcome,
 };
-use plakous::sessions::{SessionRuntimeBinding, SessionTargetBinding};
+#[cfg(any(test, feature = "test-support"))]
+use plakous::sessions::SessionRuntimeBinding;
+use plakous::sessions::SessionTargetBinding;
 use plakous::subscriptions::{NativeProvider, NativeSubscriptions, ResolvedProvider};
 
 use crate::hosted::agent::ProductAgentSpec;
@@ -91,6 +93,7 @@ use events::{
 /// Repository-only bounded restore projection preserving the supplied keys.
 #[doc(hidden)]
 #[must_use]
+#[cfg(any(test, feature = "test-support"))]
 pub fn rehearse_presentation_snapshot(
     items: Vec<plakous_host_protocol::views::transcript::TranscriptItem>,
 ) -> plakous_host_protocol::views::presentation::PresentationSnapshot {
@@ -136,7 +139,6 @@ pub(crate) mod events;
 mod extension_tests;
 mod fork;
 mod host_loop;
-pub use host_loop::CONTINUATION_PROMPT;
 mod info;
 pub(crate) mod job_events;
 mod ledger;
@@ -173,7 +175,7 @@ mod idle_release_tests;
 mod intent_wake_tests;
 mod rebind;
 mod reopen;
-pub use reopen::{REOPEN_UNSETTLED_WORK, ReopenVerdict, verify_exact_reopen};
+pub use reopen::{ReopenVerdict, verify_exact_reopen};
 mod reconcile;
 #[cfg(test)]
 mod recover_tests;
@@ -193,7 +195,9 @@ mod stop_tests;
 mod storage;
 #[cfg(test)]
 pub(crate) mod test_seams;
-pub use factory::{ProductionRuntimeFactory, RuntimeFactory, RuntimeFuture, TurnObserver};
+#[cfg(any(test, feature = "test-support"))]
+pub use factory::RuntimeFuture;
+pub use factory::{ProductionRuntimeFactory, RuntimeFactory, TurnObserver};
 pub use root_loss::{
     RootStanding, is_root_loss_command, root_standing, root_standing_from_intents,
 };
@@ -227,11 +231,12 @@ mod turn_drive;
 use turn_drive::{TurnHost, drive_one_turn};
 mod usage;
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub use self::{test_kit::run_scripted_host, topology_state::install_successor_epoch_headless};
 pub use binding_document::{
     RootBindingDocument, RootBindingDraft, RootBindingEdit, RootBindingSaveError,
 };
+#[cfg(test)]
 pub use clear::clear_session_rebuild;
 pub(crate) use host_loop::publication::RECOVERY_PENDING_NOTE;
 pub use info::effort_label;
@@ -252,23 +257,22 @@ pub use startup::HostWorker;
 mod sender;
 pub use sender::{LiveRowReadError, LiveRowSlice, RootHistoryCapture, RootTranscript};
 mod worker;
-pub use startup::spawn_deferred_host;
-pub use startup::spawn_deferred_host_with_clear_publication;
-pub use startup::{
-    SeededSessionCreation, create_seeded_session, create_seeded_session_with_preflight,
-};
+pub use startup::create_seeded_session_with_preflight;
 pub use startup::{spawn_host_worker, spawn_keyed_host_worker};
+#[cfg(test)]
+pub use surface::SurfaceRefusal;
 pub use surface::{
-    AccountChoiceOutcome, AccountChoiceRefusal, AccountReadiness, AccountsRead, AlternativesRead,
-    ProfileForkOutcome, ReadinessRead, ReadyAccount, Surface, SurfaceAccountChoice,
-    SurfaceAccountEffect, SurfaceEffect, SurfaceFacts, SurfaceHandler, SurfaceMcp, SurfacePhase,
-    SurfaceProfileFork, SurfaceRefusal, SurfaceSaved, SurfaceSession, UsageRead, UsageReads,
+    AccountChoiceOutcome, AccountChoiceRefusal, AccountsRead, AlternativesRead, ProfileForkOutcome,
+    ReadinessRead, ReadyAccount, Surface, SurfaceAccountChoice, SurfaceAccountEffect,
+    SurfaceEffect, SurfaceFacts, SurfaceHandler, SurfaceMcp, SurfacePhase, SurfaceProfileFork,
+    SurfaceSaved, SurfaceSession, UsageRead, UsageReads,
 };
+#[cfg(feature = "test-support")]
+pub use topology_state::epoch_rebind_refusal;
 pub use topology_state::{HostRows, TopologyRows, TreeRows, TreeWriteError};
-pub use topology_state::{
-    durable_tree_id as durable_topology_tree_id, epoch_rebind_refusal, install_successor_epoch,
-    settle_switch_epoch_on_open, withdraw_stale_switch_epochs,
-};
+pub use topology_state::{durable_tree_id as durable_topology_tree_id, install_successor_epoch};
+#[cfg(test)]
+pub use topology_state::{settle_switch_epoch_on_open, withdraw_stale_switch_epochs};
 pub use worker::{HostQuitOutcome, HostWorkerHandle, SharedSessionWorkers};
 
 /// Product read-model bounds. Canonical conversation authority remains in
@@ -1089,6 +1093,7 @@ use HostTransitionStage as HostLifecyclePhase;
 pub const COMPLETION_WINS_QUIT_PROMPT: &str = "complete while quit is accepted";
 
 /// Repository-only callback for a child's scoped binding; the test kit registers it.
+#[cfg(any(test, feature = "test-support"))]
 pub type ScriptedChildBinding = dyn Fn(
         &str,
         &str,
@@ -1242,6 +1247,7 @@ pub struct ShellHostConfig<
 /// binding intents a detached shell accepts), so the hosted startup path takes
 /// it as a port rather than calling it by name. The product hands one in with
 /// the preparation it already builds.
+#[cfg(any(test, feature = "test-support"))]
 pub trait ShellHostRunner<P: plakous_host_protocol::ProtocolExtension = plakous_host_protocol::Core>:
     Send
 {
@@ -1269,6 +1275,7 @@ pub trait ShellHostRunner<P: plakous_host_protocol::ProtocolExtension = plakous_
 }
 
 /// The product half of a fallback shell host.
+#[cfg(any(test, feature = "test-support"))]
 pub struct ShellFallbackFacts<
     P: plakous_host_protocol::ProtocolExtension = plakous_host_protocol::Core,
 > {
@@ -1283,6 +1290,7 @@ pub struct ShellFallbackFacts<
 }
 
 /// Result of Plak-owned asynchronous discovery and attachment preparation.
+#[cfg(any(test, feature = "test-support"))]
 pub struct HostLaunchPreparation<
     P: plakous_host_protocol::ProtocolExtension = plakous_host_protocol::Core,
 > {
@@ -1303,6 +1311,7 @@ pub struct HostLaunchPreparation<
     clippy::large_enum_variant,
     reason = "one value, moved once into the host thread; boxing buys nothing"
 )]
+#[cfg(any(test, feature = "test-support"))]
 pub enum HostLaunchMode<P: plakous_host_protocol::ProtocolExtension = plakous_host_protocol::Core> {
     /// Drive the admitted canonical attachment and its product record.
     Attached(HostConfig<P>),

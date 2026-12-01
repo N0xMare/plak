@@ -1,10 +1,14 @@
+#[cfg(test)]
+use super::retire_live;
 use super::{
     Any, Arc, AtomicBool, Future, HashSet, LiveCancelError, LiveCancelOutcome, LiveCancelReport,
-    LiveChildHandle, LiveChildTable, LiveRetirementFailure, Mutex, Ordering, ProductAgentTree,
+    LiveChildTable, LiveRetirementFailure, Mutex, Ordering, ProductAgentTree,
     ProductTopologyRuntime, RETIRE_JOIN_EXPIRED, RecoveryClaim, RecoveryClaimRefusal,
-    RecyclingGuard, RetirementJoin, TopologyObserver, TreeDriver, TreeStore, TurnId, VcsOps,
-    begin_retire_live, retire_live,
+    RecyclingGuard, RetirementJoin, TopologyObserver, TreeDriver, TreeStore, VcsOps,
+    begin_retire_live,
 };
+#[cfg(any(test, feature = "test-support"))]
+use super::{LiveChildHandle, TurnId};
 
 impl ProductTopologyRuntime {
     /// Installs the host's recovery trigger for returned startup/retirement owners.
@@ -143,6 +147,7 @@ impl ProductTopologyRuntime {
     /// Raw tree access for synthetic fixtures; absent from production builds.
     #[must_use]
     #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub fn tree_handle_for_test(&self) -> &Arc<Mutex<ProductAgentTree>> {
         self.driver.tree_handle_for_test()
     }
@@ -183,7 +188,7 @@ impl ProductTopologyRuntime {
     /// One mutation, published, and everything it queued settled — the whole
     /// cycle in one call, so none of the three halves can be forgotten.
     ///
-    /// This is what a caller above this crate reaches for: `work` gets the
+    /// This is what a caller outside orchestration reaches for: `work` gets the
     /// tree under its mutex, the tree is published while still locked, and
     /// the effects the mutation queued run with the lock released.
     ///
@@ -568,6 +573,7 @@ impl ProductTopologyRuntime {
     ///
     /// Returns the rejected handle when the agent is occupied or the hub is
     /// closed.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn try_occupy_live(
         &self,
         agent_id: String,
@@ -586,6 +592,7 @@ impl ProductTopologyRuntime {
     /// # Errors
     ///
     /// Returns the rejected handle, with `admit`'s refusal when it refused.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn try_occupy_live_admitted<A, F>(
         &self,
         agent_id: String,
@@ -627,6 +634,7 @@ impl ProductTopologyRuntime {
     }
 
     /// Cancels or joins the retirement already owning this agent slot.
+    #[cfg(test)]
     pub async fn cancel_live(&self, agent_id: &str) -> Result<LiveCancelOutcome, LiveCancelError> {
         self.driver.cancel_storage_waits(agent_id);
         retire_live(&self.driver, &self.live, agent_id, None, true).await
@@ -730,5 +738,5 @@ impl ProductTopologyRuntime {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 mod test_support;

@@ -145,6 +145,7 @@ impl TaskSet {
     }
 
     /// Whether every task of this set has finished or been dropped.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn is_empty(&self) -> bool {
         self.inner.tracker.is_empty()
     }
@@ -196,6 +197,7 @@ pub enum TaskJoinError {
 impl TaskJoinError {
     /// Whether the task was aborted before it finished.
     #[must_use]
+    #[cfg(any(test, feature = "test-support"))]
     pub const fn is_cancelled(self) -> bool {
         matches!(self, Self::Cancelled)
     }

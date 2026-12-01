@@ -8,8 +8,9 @@
 //! nothing here names a path.
 
 use std::collections::{BTreeMap, HashSet};
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+#[cfg(any(test, feature = "test-support"))]
+use std::{fs, path::Path};
 
 use plakous::model::{now_unix_secs, sha256_hex};
 use plakous::sessions::SessionLocator;
@@ -780,6 +781,7 @@ fn validate_prompt_history(history: &[String]) -> Result<(), String> {
 /// Canonicalize an accessible workspace path, preserving the supplied path when
 /// canonicalization fails. This presentation identity grants no workspace authority.
 #[must_use]
+#[cfg(any(test, feature = "test-support"))]
 pub fn workspace_identity(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }

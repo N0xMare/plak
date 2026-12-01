@@ -210,6 +210,7 @@ impl SessionLog {
     ///
     /// # Errors
     /// Returns lock or I/O failures while refreshing the rebuildable sidecar.
+    #[cfg(test)]
     pub fn flush(&self) -> Result<(), String> {
         flush_writer(&self.home, &mut self.state.borrow_mut())
     }
@@ -472,6 +473,7 @@ pub fn emit(home: &SessionHome, session_id: &str, event: SessionEvent) {
 /// # Errors
 /// Refuses invalid session ids, I/O failures or a tail beyond the bounded
 /// reverse scan. A missing log or zero limit returns an empty window.
+#[cfg(test)]
 pub fn read_tail(
     home: &SessionHome,
     session_id: &str,

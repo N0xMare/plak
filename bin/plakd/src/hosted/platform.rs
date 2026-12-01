@@ -3,8 +3,7 @@ use crate::hosted::binding::{CompositionSelection, PlatformProvider};
 mod catalog;
 mod runtime;
 pub use catalog::{
-    ApiAdmissionError, ApiCatalogSource, ApiModelCatalog, ApiModelStatus, ApiWindow, PlatformModel,
-    bundled_catalog, effort_names,
+    ApiCatalogSource, ApiModelCatalog, ApiWindow, PlatformModel, bundled_catalog, effort_names,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) struct UnavailableCredentials;

@@ -14,6 +14,7 @@ use super::{ImageFileError, NormalizeError};
 ///
 /// Returns [`NormalizeError::Image`] when the bytes are not a supported
 /// image, cannot be decoded, or cannot be brought within the bounds.
+#[cfg(test)]
 pub fn normalize(name: String, bytes: Vec<u8>) -> Result<DraftImage, NormalizeError> {
     normalizer::normalize(bytes)
         .map(|image| draft(name, image))
@@ -40,6 +41,7 @@ pub fn normalize_tool(bytes: &[u8]) -> Result<(String, Vec<u8>), NormalizeError>
 ///
 /// Returns [`NormalizeError::Image`] when the pixel buffer does not match the
 /// dimensions or cannot be brought within the bounds.
+#[cfg(test)]
 pub fn normalize_rgba(
     name: String,
     width: u32,

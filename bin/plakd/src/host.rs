@@ -538,7 +538,7 @@ fn announce_host(
     paths: &crate::home::paths::PlakPaths,
     custody: &crate::gateway::HostCustody,
 ) {
-    crate::shell::catalog_refresh::hook(paths.clone(), custody.clone(), None)(None);
+    crate::shell::catalog_refresh::hook(paths.clone(), custody.clone())(None);
     let identity = crate::orchestration::tree::custody_host();
     let gateway = custody.label();
     eprintln!(
