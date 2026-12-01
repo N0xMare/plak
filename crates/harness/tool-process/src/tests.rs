@@ -2088,7 +2088,7 @@ fn process_poll_permits_share_explicit_sessions_but_exclude_wake() -> Result<(),
         plakous_tools::ExecutionEnvironmentConfig::default(),
     )?;
     let registry = process_session_registry()?;
-    let poll = |mut args: serde_json::Value| -> Result<_, Box<dyn Error>> {
+    let poll = |mut args: Value| -> Result<_, Box<dyn Error>> {
         args["yield_time_ms"] = 100.into();
         args["max_output_bytes"] = 100.into();
         args["max_output_records"] = 4.into();

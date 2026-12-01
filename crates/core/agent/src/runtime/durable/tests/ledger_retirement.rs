@@ -522,8 +522,9 @@ async fn unknown_group_member_remains_uncertain_while_its_siblings_settle() -> T
         .create("create:unknown-mutation-group", builder()?)
         .await?;
     let command = CommandId::new("root:unknown-mutation-group")?;
+    let input = "run three disjoint mutations";
     let turn = agent
-        .start(command.clone(), "run three disjoint mutations")
+        .start(command.clone(), input)
         .await?
         .into_turn()
         .ok_or("expected a new turn")?;
@@ -564,10 +565,19 @@ async fn unknown_group_member_remains_uncertain_while_its_siblings_settle() -> T
     else {
         return Err("uncertain group did not reopen to its exact recovery result".into());
     };
-    let recovered = reopened.checkpoint();
-    let terminal = crate::runtime::checkpoint_root_terminal_result(&recovered, &command)?
-        .ok_or("missing recovered turn")?;
-    assert_eq!(terminal.turn_id(), result.turn_id());
+    let duplicate = reopened
+        .start(command, input)
+        .await?
+        .into_result()
+        .ok_or("missing exact historical result")?
+        .result()
+        .await?;
+    assert!(
+        matches!(duplicate.outcome(), TurnResultOutcome::RecoveryRequired(error) if error.kind() == AgentErrorKind::OutcomeUnknown)
+    );
+    assert_eq!(duplicate.turn_id(), result.turn_id());
+    assert_eq!(duplicate.checkpoint_id(), checkpoint.id());
+    assert_eq!(duplicate.checkpoint().integrity(), checkpoint.integrity());
     assert_eq!(
         probe.started.load(Ordering::Acquire),
         3,
