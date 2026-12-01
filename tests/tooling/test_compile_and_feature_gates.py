@@ -786,7 +786,9 @@ class FeatureGateTests(unittest.TestCase):
 
     def test_a_default_build_enabling_fault_injection_is_an_error(self) -> None:
         def tree(command, **_):  # type: ignore[no-untyped-def]
-            return "plakous-providers v0.1.0 (/repo/crates/providers/plakous-providers) fault-injection\n"
+            if command[command.index("-p") + 1] == "plakd":
+                return "plakous-providers v0.1.0 (/repo/crates/providers/plakous-providers) fault-injection\n"
+            return ""
 
         with (
             mock.patch.object(feature_gate.subprocess, "check_output", side_effect=tree),
@@ -857,7 +859,9 @@ class FeatureGateTests(unittest.TestCase):
                 return set()
             if dependency == "plakous-providers":
                 return {
-                    "fault-injection", "openai-test-support", "openrouter-test-clock",
+                    "fault-injection",
+                    "openai-test-support",
+                    "openrouter-test-clock",
                     "anthropic-test-clock",
                 }
             return {"test-support"}

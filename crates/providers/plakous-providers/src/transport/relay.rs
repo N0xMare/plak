@@ -34,7 +34,7 @@ use crate::transport::{
 
 mod frames;
 
-use crate::transport::transport::test_hop::{self, BeforeSend};
+use crate::transport::native::test_hop::{self, BeforeSend};
 use frames::RelayFrames;
 
 /// How many times one relay request is prepared again after the gateway
@@ -88,12 +88,12 @@ impl InMemoryGateway {
 /// What a gateway hop's connection dials instead of resolving its origin.
 struct Dial(GatewayEndpoint);
 
-impl crate::transport::transport::hooks::Dialer for Dial {
+impl crate::transport::native::hooks::Dialer for Dial {
     fn dial(
         &self,
-    ) -> crate::transport::transport::hooks::HookFuture<
+    ) -> crate::transport::native::hooks::HookFuture<
         'static,
-        Result<Box<dyn crate::transport::transport::hooks::DialedIo>, Failure>,
+        Result<Box<dyn crate::transport::native::hooks::DialedIo>, Failure>,
     > {
         let endpoint = self.0.clone();
         Box::pin(async move {
@@ -111,7 +111,7 @@ impl crate::transport::transport::hooks::Dialer for Dial {
                         .await
                         .map_err(failed)?,
                 )
-                    as Box<dyn crate::transport::transport::hooks::DialedIo>,
+                    as Box<dyn crate::transport::native::hooks::DialedIo>,
                 GatewayEndpoint::Tcp(address) => {
                     let stream = tokio::net::TcpStream::connect(address)
                         .await
@@ -148,14 +148,14 @@ impl crate::transport::RouteTransport {
     }
 }
 
-impl crate::transport::transport::hooks::Relay for RelayClient {
+impl crate::transport::native::hooks::Relay for RelayClient {
     fn execute<'a>(
         &'a self,
         limits: &'a Limits,
         request: Request,
         control: ExchangeControl,
         faults: test_hop::HopFaults,
-    ) -> crate::transport::transport::hooks::HookFuture<'a, Result<Response, Failure>> {
+    ) -> crate::transport::native::hooks::HookFuture<'a, Result<Response, Failure>> {
         Box::pin(self.relay(limits, request, control, faults))
     }
 }
@@ -667,7 +667,7 @@ async fn answer(
                 StatusCode::from_u16(head.status).map_err(|_| lost(ErrorKind::InvalidResponse))?;
             let headers =
                 header_map(&head.headers).ok_or_else(|| lost(ErrorKind::InvalidResponse))?;
-            crate::transport::transport::hooks::hooked_response(
+            crate::transport::native::hooks::hooked_response(
                 status,
                 headers,
                 Box::new(frames),

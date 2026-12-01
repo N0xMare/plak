@@ -2,8 +2,8 @@ use super::{
     ACCOUNT, LOGICAL, Peer, RelayClient, RelayServer, SECOND_ORIGIN, Service, binding, body_chunks,
     control, endpoint, placeholder, read_request, relayed, request,
 };
+use crate::transport::native::test_tls::{Endpoint, endpoint_with_versions};
 use crate::transport::relay::custodied_placeholder;
-use crate::transport::transport::test_tls::{Endpoint, endpoint_with_versions};
 use crate::transport::{
     Client, ConnectionUse, ErrorKind, Failure, FaultPlan, HeaderValue, Limits, Origin, Phase,
     Response, TransmissionFact, sensitive_header_value,

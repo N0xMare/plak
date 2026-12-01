@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use crate::transport::Client;
-use crate::transport::transport::hooks::Relay;
+use crate::transport::native::hooks::Relay;
 
 /// How a route's client reaches upstream. The route still builds its own
 /// client with its own limits, policy and identity; the transport decides

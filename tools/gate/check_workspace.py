@@ -195,6 +195,7 @@ PORTABLE_CRATES = (
     "plakous-agent",
 )
 PORTABLE_DEFAULT_LIBRARIES = ("plakous-store",)
+PORTABLE_FEATURE_LIBRARIES = {"plakous-providers": "gateway-protocol"}
 BANNED_TOKIO_FEATURES = frozenset({"fs", "net", "process", "rt-multi-thread", "signal"})
 BANNED_NATIVE_CRATES = frozenset(
     {
@@ -1310,14 +1311,20 @@ def validate_provider_foundation_imports(sources: dict[str, str]) -> list[str]:
         roots = {
             tokens[i + 2].value
             for i in range(len(tokens) - 2)
-            if tokens[i].value == "crate" and tokens[i + 1].value == "::"
+            if tokens[i].value == "crate"
+            and tokens[i + 1].value == "::"
             and tokens[i + 2].kind == "identifier"
         }
         for statement in _use_statements(tokens):
-            roots.update(parts[1] for parts in _use_tree_paths(statement)
-                         if len(parts) > 1 and parts[0] == "crate")
+            roots.update(
+                parts[1]
+                for parts in _use_tree_paths(statement)
+                if len(parts) > 1 and parts[0] == "crate"
+            )
         if roots - allowed:
-            errors.append(f"plakous-providers:{path}: forbidden foundation imports {sorted(roots - allowed)!r}")
+            errors.append(
+                f"plakous-providers:{path}: forbidden foundation imports {sorted(roots - allowed)!r}"
+            )
     return errors
 
 
@@ -1714,14 +1721,19 @@ def portable_closure_errors(workspace: Workspace) -> list[str]:
                 (package, resolution, portable_tree_args(package, all_features=all_features))
             )
 
-    jobs.append((
-        "plakous-providers",
-        "gateway-protocol",
-        [
-            *portable_tree_args("plakous-providers", all_features=False),
-            "--no-default-features", "--features", "gateway-protocol",
-        ],
-    ))
+    for package, feature in PORTABLE_FEATURE_LIBRARIES.items():
+        jobs.append(
+            (
+                package,
+                feature,
+                [
+                    *portable_tree_args(package, all_features=False),
+                    "--no-default-features",
+                    "--features",
+                    feature,
+                ],
+            )
+        )
     example_name = "plakous-wasm-worker"
     example_args = portable_tree_args(example_name, all_features=False)
     example_args.extend(["--manifest-path", "examples/wasm-worker/Cargo.toml"])
@@ -2434,6 +2446,8 @@ def main() -> int:
     if sys.argv[1:] == ["--wasm-libraries"]:
         for name in (*PORTABLE_CRATES, *PORTABLE_DEFAULT_LIBRARIES):
             print(name)
+        for name, feature in PORTABLE_FEATURE_LIBRARIES.items():
+            print(name, feature)
         return 0
     if sys.argv[1:] == ["--tighten-ceilings"]:
         print("no placement ceilings to tighten")

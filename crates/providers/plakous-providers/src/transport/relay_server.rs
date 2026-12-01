@@ -35,7 +35,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
 use crate::gateway::protocol::frame::{WireFailureKind, WirePhase, WireTransmission};
 use crate::gateway::protocol::header::WireHeader;
-use crate::transport::transport::pool::{Pool, PoolScope, PoolUse};
+use crate::transport::native::pool::{Pool, PoolScope, PoolUse};
 use crate::transport::{
     CancellationToken, Client, ErrorKind, ExchangeControl, Failure, Origin, Phase, Request,
     SensitiveBytes, TransmissionFact, sensitive_header_value,

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
-use crate::transport::transport::{Resolver, TaskGuard, resolve, wait_task};
+use crate::transport::native::{Resolver, TaskGuard, resolve, wait_task};
 use crate::transport::{ConnectAttempts, ExchangeControl, Origin};
 
 #[tokio::test(start_paused = true)]

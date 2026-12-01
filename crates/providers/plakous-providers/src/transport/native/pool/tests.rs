@@ -22,8 +22,8 @@ use tokio_rustls::server::TlsStream;
 use super::{
     ConnectionSettings, IDLE_BOUND, IdleConnection, MAX_IDLE_PER_KEY, Pool, PoolKey, TlsConfigKey,
 };
-use crate::transport::transport::test_tls::{Endpoint, endpoint_with_versions};
-use crate::transport::transport::{ConnectionTask, ProgressSlot, RequestProgress};
+use crate::transport::native::test_tls::{Endpoint, endpoint_with_versions};
+use crate::transport::native::{ConnectionTask, ProgressSlot, RequestProgress};
 use crate::transport::{
     Bytes, CancellationToken, Client, ConnectionUse, ErrorKind, ExchangeControl, Failure,
     HeaderMap, Limits, Method, Origin, Phase, Request, TlsCause, TransmissionFact, WireProtocol,

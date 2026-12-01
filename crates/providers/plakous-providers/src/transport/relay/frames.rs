@@ -142,10 +142,10 @@ const fn frame_error_kind(error: FrameError) -> ErrorKind {
     }
 }
 
-impl crate::transport::transport::hooks::FrameSource for RelayFrames {
+impl crate::transport::native::hooks::FrameSource for RelayFrames {
     fn frame(
         &mut self,
-    ) -> crate::transport::transport::hooks::HookFuture<
+    ) -> crate::transport::native::hooks::HookFuture<
         '_,
         Option<Result<http_body::Frame<Bytes>, ErrorKind>>,
     > {

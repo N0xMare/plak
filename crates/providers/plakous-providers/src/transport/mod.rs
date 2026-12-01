@@ -26,6 +26,8 @@ mod error;
 #[cfg(not(target_arch = "wasm32"))]
 mod gateway_wire;
 mod limits;
+#[cfg(not(target_arch = "wasm32"))]
+mod native;
 mod observation;
 #[cfg(feature = "gateway-client")]
 #[cfg(not(target_arch = "wasm32"))]
@@ -38,8 +40,6 @@ mod request;
 mod route_transport;
 mod sensitive;
 pub mod sse;
-#[cfg(not(target_arch = "wasm32"))]
-mod transport;
 
 /// Whether provider advice forbids replay; `true` never grants permission.
 #[must_use]
@@ -62,21 +62,21 @@ pub use error::{
 };
 pub use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Version};
 pub use limits::{Limits, STREAMING_IDLE_TIMEOUT};
+#[cfg(feature = "fault-injection")]
+#[cfg(not(target_arch = "wasm32"))]
+pub use native::fault::{
+    FAULTS_ENV, FaultHop, FaultPlacement, FaultPlan, FaultSpecError, PLAK_TEST_GATEWAY,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use native::{
+    Client, Response, ResponseBody, TlsConfigIdentity, TransportBehaviorIdentity, TransportPolicy,
+};
 pub use observation::{ExchangeObservation, ExchangeObserver, ExchangeTerminal};
 pub use request::{Headers, Origin, Request};
 #[cfg(not(target_arch = "wasm32"))]
 pub use route_transport::RouteTransport;
 pub use sensitive::{SensitiveBytes, sensitive_header_value};
 pub use sse::{SseDecoder, SseError, SseLimits, SseMessage};
-#[cfg(feature = "fault-injection")]
-#[cfg(not(target_arch = "wasm32"))]
-pub use transport::fault::{
-    FAULTS_ENV, FaultHop, FaultPlacement, FaultPlan, FaultSpecError, PLAK_TEST_GATEWAY,
-};
-#[cfg(not(target_arch = "wasm32"))]
-pub use transport::{
-    Client, Response, ResponseBody, TlsConfigIdentity, TransportBehaviorIdentity, TransportPolicy,
-};
 
 #[cfg(test)]
 mod tests {

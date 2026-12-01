@@ -51,7 +51,7 @@ mod test_dial;
 #[cfg(feature = "fault-injection")]
 pub(in crate::transport) mod test_hop;
 #[cfg(not(feature = "fault-injection"))]
-#[path = "transport/test_hop_off.rs"]
+#[path = "native/test_hop_off.rs"]
 pub(in crate::transport) mod test_hop;
 #[cfg(test)]
 pub(in crate::transport) mod test_tls;
