@@ -96,7 +96,10 @@ impl ContextStatus {
                 field: "context fact",
             })
         } else {
-            match ContextHistoryPlan::new(request.input()) {
+            match ContextHistoryPlan::for_semantic_compaction(
+                request.input(),
+                capacity.rule().input_ceiling(),
+            ) {
                 Err(_) => {
                     ContextStatusKind::Unavailable(ContextUnavailable::HistoryPlanningUnavailable)
                 }
@@ -319,10 +322,12 @@ impl ContextStatus {
                 ContextStatusKind::Unavailable(ContextUnavailable::ArithmeticOverflow)
             }
             Err(EvaluationFailure::Overflow(overflow)) => {
-                let plan = ContextHistoryPlan::new(request.input()).map_err(|_| {
-                    ContextContractError::Serialization {
-                        reason: "history planning unavailable".to_owned(),
-                    }
+                let plan = ContextHistoryPlan::for_semantic_compaction(
+                    request.input(),
+                    capacity.rule().input_ceiling(),
+                )
+                .map_err(|_| ContextContractError::Serialization {
+                    reason: "history planning unavailable".to_owned(),
                 })?;
                 let disposition = plan.disposition().clone();
                 let protected = matches!(

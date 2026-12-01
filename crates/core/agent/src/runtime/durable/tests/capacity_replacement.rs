@@ -291,8 +291,8 @@ async fn recurring_capacity_pressure_rearms_after_the_paid_fold() -> TestResult 
                 )
         })
         .count();
-    assert!(
-        committed_folds >= 2,
+    assert_eq!(
+        committed_folds, 3,
         "later capacity pressure commits a new paid fold"
     );
     assert_eq!(
@@ -306,8 +306,8 @@ async fn recurring_capacity_pressure_rearms_after_the_paid_fold() -> TestResult 
     );
     assert_eq!(
         model.calls.load(Ordering::Acquire),
-        8 + model.paid_compaction_calls.load(Ordering::Acquire),
-        "seven tool rounds, one completing round, and the paid folds; fit probes never dispatch"
+        11,
+        "seven tool rounds, one completing round, and three paid folds; fit probes never dispatch"
     );
     agent.shutdown().await?;
     Ok(())

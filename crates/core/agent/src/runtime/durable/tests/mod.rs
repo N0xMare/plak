@@ -105,6 +105,7 @@ mod continuation_refusal;
 mod continuation_reopen;
 mod descriptor_fixtures;
 mod fence_compaction;
+mod historical_compaction;
 mod lease_permits;
 mod line_owner;
 mod lineage;

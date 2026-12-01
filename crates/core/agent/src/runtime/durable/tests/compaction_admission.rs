@@ -142,6 +142,7 @@ fn harness_compaction_preserves_named_effort_with_room_for_the_summary() -> Test
         ReasoningEffort::High,
         ReasoningEffort::XHigh,
         ReasoningEffort::Max,
+        ReasoningEffort::Ultra,
     ] {
         for (turn_bound, expected) in [(64_000, 32_768), (24_000, 24_000)] {
             let reasoning = ReasoningPolicy::Enabled {
@@ -311,7 +312,7 @@ async fn a_summary_cut_off_at_its_output_bound_is_rejected_and_publishes_nothing
     Ok(())
 }
 
-fn native_compact_test_descriptor(
+pub(super) fn native_compact_test_descriptor(
     route: &str,
     observed_at: Timestamp,
 ) -> TestResult<ResolvedModelDescriptor> {

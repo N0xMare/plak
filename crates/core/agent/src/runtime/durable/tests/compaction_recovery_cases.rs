@@ -2741,7 +2741,7 @@ fn native_compaction_successor_retains_two_small_users_under_budget()
     Ok(())
 }
 
-fn native_text_segment(
+pub(super) fn native_text_segment(
     kind: HistorySegmentKind,
     entry: u128,
     actor: Actor,
@@ -2800,7 +2800,9 @@ fn native_tool_exchange(
     )?)
 }
 
-fn native_summary_segment(entry: u128) -> Result<HistorySegment, Box<dyn std::error::Error>> {
+pub(super) fn native_summary_segment(
+    entry: u128,
+) -> Result<HistorySegment, Box<dyn std::error::Error>> {
     Ok(HistorySegment::new(
         HistorySegmentKind::Compaction,
         vec![ConversationItem::new(
@@ -2853,9 +2855,12 @@ fn native_compaction_successor_keeps_the_current_round_tail_after_the_item()
     ])?;
     let summary = native_summary_segment(35)?;
 
-    let with_tail =
-        native_compaction_successor(&source, summary.clone(), NativeSuccessorShape::WithTail)?
-            .ok_or("the current round has a protected tail")?;
+    let with_tail = native_compaction_successor(
+        &source,
+        summary.clone(),
+        NativeSuccessorShape::WithTail(131_072),
+    )?
+    .ok_or("the current round has a protected tail")?;
     let kept = with_tail.segments().to_vec();
     assert_eq!(kept.len(), 5);
     assert!(kept[0].shares_storage_with(&older));
@@ -2897,8 +2902,12 @@ fn native_compaction_successor_has_no_tail_without_a_current_round_batch()
         native_text_segment(HistorySegmentKind::RecentIntent, 63, Actor::User, "two")?,
     ])?;
     assert!(
-        native_compaction_successor(&answered, summary.clone(), NativeSuccessorShape::WithTail)?
-            .is_none(),
+        native_compaction_successor(
+            &answered,
+            summary.clone(),
+            NativeSuccessorShape::WithTail(131_072)
+        )?
+        .is_none(),
         "a batch before the latest intent is not the current round"
     );
     let no_tools = CanonicalHistory::new(vec![native_text_segment(
@@ -2908,7 +2917,8 @@ fn native_compaction_successor_has_no_tail_without_a_current_round_batch()
         "plain",
     )?])?;
     assert!(
-        native_compaction_successor(&no_tools, summary, NativeSuccessorShape::WithTail)?.is_none()
+        native_compaction_successor(&no_tools, summary, NativeSuccessorShape::WithTail(131_072))?
+            .is_none()
     );
     Ok(())
 }
@@ -2945,8 +2955,9 @@ fn native_turn_fence_successor(
     summary: HistorySegment,
     workflow: u8,
 ) -> Result<CanonicalHistory, Box<dyn std::error::Error>> {
-    let successor = native_compaction_successor(source, summary, NativeSuccessorShape::WithTail)?
-        .ok_or("the current round has a protected tail")?;
+    let successor =
+        native_compaction_successor(source, summary, NativeSuccessorShape::WithTail(131_072))?
+            .ok_or("the current round has a protected tail")?;
     Ok(
         crate::runtime::compaction::continuation::with_turn_continuation_note(
             successor,
@@ -3164,7 +3175,7 @@ fn a_native_successor_retains_no_harness_note_and_spends_no_budget_on_one()
     ])?;
     let summary = native_summary_segment(235)?;
     for shape in [
-        NativeSuccessorShape::WithTail,
+        NativeSuccessorShape::WithTail(131_072),
         NativeSuccessorShape::WithoutTail,
     ] {
         let successor = native_compaction_successor(&source, summary.clone(), shape)?
@@ -3215,9 +3226,12 @@ fn a_plan_shown_in_the_tail_leaves_no_plan_note_above_the_item()
     // nothing for this successor.
     let shown: crate::runtime::PostCompactionNote = Arc::new(|_, _| None);
     let summary = native_summary_segment(264)?;
-    let successor =
-        native_compaction_successor(&source, summary.clone(), NativeSuccessorShape::WithTail)?
-            .ok_or("tail")?;
+    let successor = native_compaction_successor(
+        &source,
+        summary.clone(),
+        NativeSuccessorShape::WithTail(131_072),
+    )?
+    .ok_or("tail")?;
     let published = with_turn_continuation_note(
         with_post_compaction_note(successor, &source, Some(&shown), || {
             EntryId::try_from(uuid::Uuid::from_u128(265))

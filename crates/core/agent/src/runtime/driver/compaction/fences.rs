@@ -10,8 +10,9 @@ use crate::input::UserInput;
 use crate::runtime::compaction::fold::nested_observation_token_upper_bound;
 use crate::runtime::compaction::record::compaction_checkpoint_id;
 use crate::runtime::compaction::request::{
-    native_compaction_facet_enrolled, native_compaction_scheduling_reserve,
-    scheduling_input_headroom, tool_group_fence_occupied_tokens, tool_group_fence_verdict,
+    compaction_recency_ceiling, native_compaction_facet_enrolled,
+    native_compaction_scheduling_reserve, scheduling_input_headroom,
+    tool_group_fence_occupied_tokens, tool_group_fence_verdict,
 };
 use crate::runtime::compaction::{CompactOrigin, DurableCompactionIdentity, FenceTrigger};
 use crate::runtime::driver::Driver;
@@ -478,10 +479,11 @@ impl Driver {
         {
             return Ok(TurnCompactionOutcome::Deferred);
         }
-        let plan =
-            ContextHistoryPlan::for_semantic_compaction(&canonical.projection()).map_err(|_| {
-                AgentError::new(AgentErrorKind::Internal, "compaction cut planning failed")
-            })?;
+        let plan = ContextHistoryPlan::for_semantic_compaction(
+            &canonical.projection(),
+            compaction_recency_ceiling(&self.provider_configuration),
+        )
+        .map_err(|_| AgentError::new(AgentErrorKind::Internal, "compaction cut planning failed"))?;
         if !native_compaction_facet_enrolled(&self.provider_configuration)
             && matches!(
                 plan.disposition().kind(),

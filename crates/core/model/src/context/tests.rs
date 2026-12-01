@@ -1938,6 +1938,118 @@ fn overflow_uses_only_the_internally_derived_closed_history_plan() {
 }
 
 #[test]
+fn overflow_and_paid_cut_agree_with_large_steering_before_recent_exchanges() {
+    use crate::{
+        CallId, ContextHistoryPlan, SemanticCompactionCut, ToolCallBlock, ToolCallState,
+        ToolCorrelation, ToolExecutionOwner, ToolName, ToolResultBlock, ToolResultKind,
+        ToolResultPart,
+    };
+    let exchange = |id: u128| {
+        let call = CallId::try_from(Uuid::from_u128(id)).expect("call id");
+        let items = [
+            (
+                Actor::Assistant,
+                Provenance::ModelOutput,
+                ContentBlock::ToolCall(
+                    ToolCallBlock::new(
+                        call,
+                        ToolName::new("probe").expect("tool"),
+                        ToolExecutionOwner::Local,
+                        ToolCallState::Requested,
+                        ToolCorrelation::default(),
+                        "{}",
+                    )
+                    .expect("call"),
+                ),
+            ),
+            (
+                Actor::Tool,
+                Provenance::ToolExecution,
+                ContentBlock::ToolResult(
+                    ToolResultBlock::new(
+                        call,
+                        ToolExecutionOwner::Local,
+                        ToolResultKind::Success,
+                        vec![ToolResultPart::Text(
+                            TextBlock::new("x".repeat(3_000), None).expect("text"),
+                        )],
+                        ToolCorrelation::default(),
+                    )
+                    .expect("result"),
+                ),
+            ),
+        ];
+        HistorySegment::new(
+            HistorySegmentKind::ToolExchange,
+            items
+                .into_iter()
+                .enumerate()
+                .map(|(offset, (actor, provenance, block))| {
+                    ConversationItem::new(
+                        EntryId::try_from(Uuid::from_u128(id + offset as u128 + 1))
+                            .expect("entry id"),
+                        actor,
+                        vec![block],
+                        provenance,
+                    )
+                    .expect("item")
+                })
+                .collect(),
+        )
+        .expect("exchange")
+    };
+    let steering = HistorySegment::new(
+        HistorySegmentKind::Steering,
+        vec![text_item(11, Actor::User, &"s".repeat(70_000))],
+    )
+    .expect("steering");
+    let intent = HistorySegment::new(
+        HistorySegmentKind::RecentIntent,
+        vec![text_item(10, Actor::User, "intent")],
+    )
+    .expect("intent");
+    for (ceiling, batches, expected) in [
+        (131_072, 2, vec![2]),
+        (131_072, 3, vec![2]),
+        (8_000, 3, vec![2, 3]),
+    ] {
+        let mut segments = vec![intent.clone(), steering.clone()];
+        segments.extend((0..batches).map(|i| exchange(100 + i * 10)));
+        let input = ConversationView::from_shared(
+            CanonicalHistory::new(segments).expect("history"),
+            WorkingProjection::default(),
+        );
+        let paid = ContextHistoryPlan::for_semantic_compaction(&input, ceiling).expect("plan");
+        let cut =
+            SemanticCompactionCut::seal(&input, &paid).expect("steering must not starve a fold");
+        assert_eq!(
+            cut.selected_segment_evidence()
+                .iter()
+                .map(|segment| segment.position())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        let descriptor = descriptor(
+            CapacityRule::Separate {
+                input: SafeLimit::Exact(ceiling),
+                output: SafeLimit::Exact(10),
+            },
+            measurement_certificate(CountCertificateKind::ExactTokenizer),
+        );
+        let request = request_with_input(input, Some(5));
+        let status = prepared_status(
+            &descriptor,
+            &request,
+            authority(b"account-a"),
+            Some(observation(ceiling + 1)),
+            timestamp(2),
+        );
+        assert!(matches!(status.kind(), ContextStatusKind::WouldOverflow(_)));
+        assert_eq!(status.planner_disposition(), Some(paid.disposition()));
+    }
+}
+
+#[test]
 fn context_status_rejects_expired_evidence_and_foreign_descriptor() {
     let certificate = measurement_certificate(CountCertificateKind::ExactTokenizer);
     let descriptor = descriptor(

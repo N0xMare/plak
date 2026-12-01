@@ -228,6 +228,40 @@ pub(super) fn configured_test_model_for_operation_with_tools(
     tool_mode: ToolPresentationMode,
     cache_enabled: bool,
 ) -> TestResult<ConfiguredLanguageModel> {
+    configured_test_model_with_output_bound(
+        model,
+        descriptor,
+        authority,
+        registry,
+        durability,
+        context_evidence_requirement,
+        family_revision,
+        reasoning_effort,
+        configured_tool_names,
+        tool_mode,
+        cache_enabled,
+        128,
+    )
+}
+
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "the fixture retains one explicit complete provider-operation configuration"
+)]
+pub(super) fn configured_test_model_with_output_bound(
+    model: Arc<dyn LanguageModel>,
+    descriptor: ResolvedModelDescriptor,
+    authority: RuntimeModelAuthority,
+    registry: &FrozenToolRegistry,
+    durability: LocalDurabilityDisposition,
+    context_evidence_requirement: ContextAdmissionRequirement,
+    family_revision: u32,
+    reasoning_effort: ReasoningEffortDisposition,
+    configured_tool_names: Option<&[&str]>,
+    tool_mode: ToolPresentationMode,
+    cache_enabled: bool,
+    output_bound: u32,
+) -> TestResult<ConfiguredLanguageModel> {
     let behavior = ProviderBehaviorConfiguration {
         processing_tier: plakous_model::ProcessingTierDisposition::Standard,
         tool_mode,
@@ -263,7 +297,7 @@ pub(super) fn configured_test_model_for_operation_with_tools(
         parallel_tools: ParallelToolDisposition::Disabled,
         output: OutputPolicy::default(),
         output_bound: OutputBoundDisposition::Enforced(
-            NonZeroU32::new(128).ok_or("nonzero configured output bound")?,
+            NonZeroU32::new(output_bound).ok_or("nonzero configured output bound")?,
         ),
         storage: ProviderStorageDisposition::OmittedRouteContract,
         retention: RetentionDisposition::RouteContract {

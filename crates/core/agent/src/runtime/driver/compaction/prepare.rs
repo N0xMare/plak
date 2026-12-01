@@ -10,8 +10,8 @@ use crate::runtime::compaction::fold::compact_diagnostic;
 use crate::runtime::compaction::instruction::CompactionInstruction;
 use crate::runtime::compaction::record::{compaction_attempt_id, compaction_operation_component};
 use crate::runtime::compaction::request::{
-    compact_runtime_endpoint_error, compact_runtime_endpoint_rejected, harness_compaction_input,
-    harness_compaction_input_at_depth, harness_compaction_prefix,
+    compact_runtime_endpoint_error, compact_runtime_endpoint_rejected, compaction_recency_ceiling,
+    harness_compaction_input, harness_compaction_input_at_depth, harness_compaction_prefix,
     harness_compaction_reduction_count, native_compaction_dispatch_prefix,
     portable_compaction_history,
 };
@@ -155,8 +155,11 @@ impl Driver {
         AgentSessionEndpointError,
     > {
         let identity = attempt.identity;
-        let plan = ContextHistoryPlan::for_semantic_compaction(&measured.projection)
-            .map_err(compact_runtime_endpoint_rejected)?;
+        let plan = ContextHistoryPlan::for_semantic_compaction(
+            &measured.projection,
+            compaction_recency_ceiling(&runtime.provider_configuration),
+        )
+        .map_err(compact_runtime_endpoint_rejected)?;
         let cut = match SemanticCompactionCut::seal(&measured.projection, &plan) {
             Ok(cut) => cut,
             Err(plakous_model::SemanticCompactionCutError::NoEligibleSelectedPrefix) => {

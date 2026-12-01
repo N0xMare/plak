@@ -87,7 +87,9 @@ impl DurableCompactionRequestRecord {
 
     pub(super) fn native_successor_shapes(&self) -> impl Iterator<Item = NativeSuccessorShape> {
         [
-            NativeSuccessorShape::WithTail,
+            NativeSuccessorShape::WithTail(super::request::compaction_recency_ceiling(
+                &self.provider_configuration,
+            )),
             NativeSuccessorShape::WithNewestExchange,
             NativeSuccessorShape::WithoutTail,
         ]

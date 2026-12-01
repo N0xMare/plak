@@ -10847,10 +10847,12 @@ groups become eligible only whole, and inside the active turn the sealed
 committed segments between the intent and the protected current-round tail
 become eligible whole — intent, steering and compaction segments never do.
 Protected-only overflow is typed before dispatch. New paid folds also protect
-whole recent exchanges with up to 16,384 estimated tokens of tail, measured
-from canonical bytes at four bytes per token. The newest exchange is still
-protected when it alone exceeds the budget. When every active-turn exchange
-fits the budget, the oldest stays eligible if it is already consumed.
+whole recent exchanges, budgeted at one eighth of the input ceiling and at
+most 16,384 estimated tokens, measured from canonical bytes at four bytes
+per token. The newest exchange remains protected even if it exceeds the
+budget. If the full exchange tail would leave no active work eligible, the
+oldest consumed exchange stays eligible. Oversized protected steering does
+not defeat that fallback.
 
 The successor keeps the latest intent and every steering segment verbatim, so
 a rolling cut inside the active turn replaces its sealed middle with the
@@ -11251,7 +11253,7 @@ The canonical fold still replaces exactly the original sealed cut.
 `semantic_compaction_output_bound(turn bound, reasoning)`: 8,192 tokens of
 summary above a thinking reserve, which is the manual thinking budget when the
 route sets one. Otherwise the default total is 16,384, or 32,768 for High,
-XHigh and Max effort. When the turn has a configured output bound, compaction
+XHigh, Max and Ultra effort. When the turn has a configured output bound, compaction
 never reserves more output than that bound.
 Reasoning is left as the turn configured it — changing thinking parameters
 would forfeit the cache prefix and the exact admission identity — and is capped
@@ -11992,7 +11994,10 @@ summary or native item, the retained tail, full provenance and measurements,
 usage, the sole next `FamilyArtifact`, and invalidation of stale anchors and
 prior continuation and artifact state. Paid folds retain the branch cache
 affinity and epoch. Existing records that rotated cache affinity retain their
-original affinity, output limit and exchange-tail policy on exact reopen.
+original affinity, output limit and exchange-tail policy on exact reopen. An
+older build rejects the new paid-fold provenance because it requires affinity
+rotation. In-place rollback to that build is not supported after a new paid
+fold; restore a pre-fold backup instead.
 
 A paid compaction route without an outcome locator may dispatch **at most
 once**, and only after the exact Working obligations are durable and the

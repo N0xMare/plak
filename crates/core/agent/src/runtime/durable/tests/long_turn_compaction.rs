@@ -232,9 +232,9 @@ async fn long_turn_rearms_pressure_after_committed_paid_folds() -> TestResult {
         .await?;
     assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
     assert_eq!(result.tool_calls(), bodies.len());
-    // Keeping recent exchanges makes the next round reach the fence again.
+    // The scaled tail lets the next round fit without a back-to-back fold.
     assert_eq!(model.paid_compaction_calls.load(Ordering::Acquire), 3);
-    assert_eq!(*lock_mutex(&model.paid_compaction_rounds), [3, 4, 5]);
+    assert_eq!(*lock_mutex(&model.paid_compaction_rounds), [3, 5, 6]);
     agent.shutdown().await?;
     Ok(())
 }

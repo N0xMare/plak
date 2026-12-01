@@ -833,7 +833,7 @@ fn assert_pure_native_derivation(
         &[NativeSuccessorShape::WithoutTail]
     } else {
         &[
-            NativeSuccessorShape::WithTail,
+            NativeSuccessorShape::WithTail(40_000),
             NativeSuccessorShape::WithNewestExchange,
         ]
     };
@@ -932,6 +932,17 @@ async fn turn_with_repeated_fences(
 }
 
 /// Every paid compaction the store recorded, by operation id.
+fn retain_latest_fold(latest: &mut Option<StoredCheckpoint>, checkpoint: &StoredCheckpoint) {
+    let revision =
+        |stored: &StoredCheckpoint| stored.checkpoint().manifest().topology().branch_revision;
+    if latest
+        .as_ref()
+        .is_none_or(|previous| revision(previous) < revision(checkpoint))
+    {
+        *latest = Some(checkpoint.clone());
+    }
+}
+
 fn recorded_compactions(store: &TestCreateStore) -> BTreeMap<String, DurableSessionAddress> {
     let state = lock_mutex(&store.state);
     state
@@ -957,6 +968,7 @@ async fn repeated_native_compactions_in_one_turn_end_each_tail_with_a_fresh_note
     let compactions = recorded_compactions(&prepared.store);
     let mut fresh = BTreeSet::new();
     let mut with_tail = 0;
+    let mut latest = None;
     for (operation_id, source) in &compactions {
         let receipt = prepared
             .sessions
@@ -967,6 +979,7 @@ async fn repeated_native_compactions_in_one_turn_end_each_tail_with_a_fresh_note
         };
         let success = prepared.store.load_checkpoint(target.checkpoint_id).await?;
         let (segments, trailing) = published_native_shape(success.checkpoint())?;
+        retain_latest_fold(&mut latest, &success);
         let source_stored = prepared.store.load_checkpoint(source.checkpoint_id).await?;
         assert_pure_native_derivation(
             source_stored.checkpoint().manifest().canonical().history(),
@@ -1018,13 +1031,8 @@ async fn repeated_native_compactions_in_one_turn_end_each_tail_with_a_fresh_note
         "each compaction appends its own note"
     );
 
-    let checkpoint = prepared.agent.checkpoint();
-    let segments = checkpoint
-        .manifest()
-        .canonical()
-        .history()
-        .segments()
-        .to_vec();
+    let latest = latest.ok_or("last native fold")?;
+    let (segments, _) = published_native_shape(latest.checkpoint())?;
     let notes = continuation_notes(&segments);
     assert_eq!(notes.len(), 1, "{:?}", kinds(&segments));
     assert!(notes[0] > compaction_position(&segments)?);
@@ -1240,6 +1248,7 @@ async fn repeated_native_compactions_in_one_turn_put_the_plan_note_after_the_tai
     let compactions = recorded_compactions(&prepared.store);
     let note = round_plan_note();
     let mut superseding = 0;
+    let mut latest = None;
     for (operation_id, source) in &compactions {
         let receipt = prepared
             .sessions
@@ -1250,6 +1259,7 @@ async fn repeated_native_compactions_in_one_turn_put_the_plan_note_after_the_tai
         };
         let success = prepared.store.load_checkpoint(target.checkpoint_id).await?;
         let (segments, trailing) = published_native_shape(success.checkpoint())?;
+        retain_latest_fold(&mut latest, &success);
         let source_stored = prepared.store.load_checkpoint(source.checkpoint_id).await?;
         let source_history = source_stored.checkpoint().manifest().canonical().history();
         assert_pure_native_derivation(source_history, &segments, trailing, Some(&note))?;
@@ -1285,6 +1295,9 @@ async fn repeated_native_compactions_in_one_turn_put_the_plan_note_after_the_tai
         "a native compaction had an earlier plan note in its source: {superseding} of {}",
         compactions.len()
     );
+    let latest = latest.ok_or("last native fold")?;
+    let (segments, _) = published_native_shape(latest.checkpoint())?;
+    assert_eq!(plan_notes(&segments).len(), 1, "{:?}", kinds(&segments));
     prepared.agent.shutdown().await?;
     let reopened = DurableSessionRuntime::current(
         prepared.store.clone(),

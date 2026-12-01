@@ -124,6 +124,18 @@ pub(in crate::runtime) fn native_compaction_scheduling_reserve(
     }
 }
 
+pub(in crate::runtime) fn compaction_recency_ceiling(
+    configuration: &CompiledProviderConfiguration,
+) -> u64 {
+    configuration
+        .effective()
+        .descriptor()
+        .context_contract()
+        .map_or(u64::MAX, |contract| {
+            contract.capacity().rule().input_ceiling()
+        })
+}
+
 /// The model's total context window. A reference envelope without a reported
 /// window states its own input maximum as the only window.
 pub(in crate::runtime) fn total_context_window_tokens(rule: CapacityRule) -> Option<u64> {

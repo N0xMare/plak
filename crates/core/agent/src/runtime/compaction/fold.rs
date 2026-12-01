@@ -7,8 +7,9 @@ use crate::runtime::compaction::record::{
     compaction_attempt_id, compaction_operation_component, compaction_uuid,
 };
 use crate::runtime::compaction::request::{
-    context_status_audit, harness_compaction_prefix_for_receipt, native_successor_audit,
-    validate_compaction_provider_configuration, validate_harness_compaction_input,
+    compaction_recency_ceiling, context_status_audit, harness_compaction_prefix_for_receipt,
+    native_successor_audit, validate_compaction_provider_configuration,
+    validate_harness_compaction_input,
 };
 use crate::runtime::compaction::{
     CompactionCompletionError, CompactionSuccessFold, DurableCompactionIdentity,
@@ -306,7 +307,7 @@ pub(in crate::runtime) fn record_summarized_turns(
 pub(in crate::runtime) enum NativeSuccessorShape {
     /// Retained messages, the compaction item, then the source's protected
     /// recent exchange tail verbatim.
-    WithTail,
+    WithTail(u64),
     /// Retain only the newest exchange and the segments following it.
     WithNewestExchange,
     /// Retained messages and the compaction item last.
@@ -317,7 +318,7 @@ pub(in crate::runtime) enum NativeSuccessorShape {
 /// any tail that would carry a compaction segment.
 fn native_protected_tail_start(
     source: &CanonicalHistory,
-    preserve_recent_exchanges: bool,
+    recency_input_ceiling: Option<u64>,
 ) -> Option<usize> {
     let segments = source.segments();
     let latest_intent = segments
@@ -326,7 +327,7 @@ fn native_protected_tail_start(
         .filter(|(_, segment)| is_user_intent(segment))
         .map(|(position, _)| position)
         .last()?;
-    let start = source.compaction_exchange_tail_start(latest_intent, preserve_recent_exchanges)?;
+    let start = source.compaction_exchange_tail_start(latest_intent, recency_input_ceiling)?;
     segments
         .iter()
         .skip(start)
@@ -348,9 +349,12 @@ pub(in crate::runtime) fn native_compaction_successor(
     shape: NativeSuccessorShape,
 ) -> Result<Option<CanonicalHistory>, AgentError> {
     let tail_start = match shape {
-        NativeSuccessorShape::WithTail | NativeSuccessorShape::WithNewestExchange => {
-            let recent = shape == NativeSuccessorShape::WithTail;
-            let Some(start) = native_protected_tail_start(source, recent) else {
+        NativeSuccessorShape::WithTail(_) | NativeSuccessorShape::WithNewestExchange => {
+            let ceiling = match shape {
+                NativeSuccessorShape::WithTail(ceiling) => Some(ceiling),
+                _ => None,
+            };
+            let Some(start) = native_protected_tail_start(source, ceiling) else {
                 return Ok(None);
             };
             start
@@ -403,7 +407,8 @@ pub(in crate::runtime) fn native_compaction_successor(
             .iter()
             .skip(tail_start)
             .filter(|segment| {
-                shape != NativeSuccessorShape::WithTail || !is_covered_harness_note(segment)
+                !matches!(shape, NativeSuccessorShape::WithTail(_))
+                    || !is_covered_harness_note(segment)
             })
             .cloned(),
     );
@@ -552,7 +557,10 @@ pub(in crate::runtime) fn reconstruct_compaction_cut(
     let plan = if request.legacy_paid_policy() {
         ContextHistoryPlan::new(&source)
     } else {
-        ContextHistoryPlan::for_semantic_compaction(&source)
+        ContextHistoryPlan::for_semantic_compaction(
+            &source,
+            compaction_recency_ceiling(&request.provider_configuration),
+        )
     }
     .map_err(|_| {
         AgentError::new(
@@ -1030,7 +1038,7 @@ async fn build_native_success_fold(
     let mut measured = None;
     for shape in request.native_successor_shapes() {
         let attempt_role: &[u8] = match shape {
-            NativeSuccessorShape::WithTail => b"successor-tail-measurement",
+            NativeSuccessorShape::WithTail(_) => b"successor-tail-measurement",
             NativeSuccessorShape::WithNewestExchange if request.legacy_paid_policy() => {
                 b"successor-tail-measurement"
             }
@@ -1064,7 +1072,7 @@ async fn build_native_success_fold(
         let shrinks =
             audit.occupancy.is_some() && audit.after.input_tokens() < request.before_input_tokens;
         let acceptable = match shape {
-            NativeSuccessorShape::WithTail | NativeSuccessorShape::WithNewestExchange => {
+            NativeSuccessorShape::WithTail(_) | NativeSuccessorShape::WithNewestExchange => {
                 shrinks && audit.fits
             }
             NativeSuccessorShape::WithoutTail => shrinks,

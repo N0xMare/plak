@@ -510,7 +510,7 @@ fn paid_rolling_cut_keeps_recent_exchanges_within_its_budget() {
         WorkingProjection::default(),
     );
 
-    let plan = ContextHistoryPlan::for_semantic_compaction(&source).expect("plan");
+    let plan = ContextHistoryPlan::for_semantic_compaction(&source, 131_072).expect("plan");
     let cut = SemanticCompactionCut::seal(&source, &plan).expect("cut");
     assert_eq!(
         cut.selected_segment_evidence()
