@@ -52,7 +52,7 @@ fn a_shared_root_releases_its_source_on_the_same_runtime() {
     let worker = HostWorkerHandle::spawn_task(&workers, |_| async {
         Ok(run_session_task(async move {
             let opened = build_session_from_config(&mut config, &mut Vec::new()).await?;
-            let (events, _) = test_support::host_event_sink();
+            let (events, observations) = test_support::host_event_sink();
             let source = config.session.id.clone();
             let release = release_source_attachment(
                 opened,
@@ -67,6 +67,12 @@ fn a_shared_root_releases_its_source_on_the_same_runtime() {
                 config.source_releases.settle(&source, || {}),
                 Settlement::Released
             );
+            while let Ok(event) = observations.try_recv() {
+                assert!(
+                    !matches!(event, HostEvent::Row(TranscriptRow::Notice(notice))
+                    if notice.text.contains("source attachment release failed"))
+                );
+            }
             Ok(())
         })
         .await
@@ -133,23 +139,24 @@ fn shared_worker_panics_keep_the_startup_diagnostic_and_publish_late_failure() {
 fn a_synchronously_parked_root_does_not_delay_a_peer_interrupt() {
     use crate::runtime::recover_tests::{script, scripted_host_with, wait_for};
     use crate::runtime::test_support::send_attached_action;
+    use plakous_offline_crash_harness::gate::GateHandle;
     let runtime = shared_runtime();
     let workers = SharedSessionWorkers::new(runtime.handle().clone());
     let peer_home = tempfile::tempdir().unwrap();
+    let dispatch = GateHandle::new();
     let (peer, _) = scripted_host_with(
         peer_home.path(),
         script(&serde_json::json!([
-            {"stream": [{"reasoning": "dispatch entered"}, {"stall": 30000}]}
+            {"gate": dispatch.script()}
         ])),
     );
     let (actions, events, peer) = spawn_keyed_host_worker(peer, &workers).unwrap();
     send_attached_action(&actions, UserAction::Prompt("start a turn".into()));
-    wait_for(
-        &events,
-        &mut Vec::new(),
-        "model dispatch",
-        |event| matches!(event, HostEvent::ReasoningDelta { text, .. } if text == "dispatch entered"),
-    );
+    runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), dispatch.entered())
+            .await
+            .unwrap();
+    });
 
     thread::scope(|scope| {
         let (entered, parked) = std::sync::mpsc::channel();
@@ -175,7 +182,15 @@ fn a_synchronously_parked_root_does_not_delay_a_peer_interrupt() {
             &events,
             &mut Vec::new(),
             "peer interrupt before the other root is released",
-            |event| matches!(event, HostEvent::Row(TranscriptRow::Interrupted)),
+            |event| {
+                matches!(
+                    event,
+                    HostEvent::Status {
+                        phase: HostPhase::Interrupted,
+                        ..
+                    }
+                )
+            },
         );
         drop(release);
         let (actions, _, worker) = opening.join().unwrap().unwrap();
