@@ -67,7 +67,7 @@ pub mod orchestration {
             pub use crate::orchestration::tree::turn_outcome::FailedTurnDisposition;
         }
         pub mod vcs_fixtures {
-            pub use crate::workspace::vcs_fixtures::git_repo;
+            pub use plakd_core::workspace::vcs_fixtures::git_repo;
         }
         pub mod view {
             pub use crate::orchestration::tree::view::project_tree_view;
@@ -77,17 +77,17 @@ pub mod orchestration {
 
 pub mod workspace {
     pub mod git_redirect_fence {
-        pub use crate::workspace::git_redirect_fence::install_for_copy;
+        pub use plakd_core::workspace::git_redirect_fence::install_for_copy;
     }
     pub mod occupancy_vcs {
-        pub use crate::workspace::occupancy_vcs::{
+        pub use plakd_core::workspace::occupancy_vcs::{
             AdoptFailure, SystemVcs, VcsError, copy_base_ref, digest_text,
         };
         pub mod fake {
-            pub use crate::workspace::occupancy_vcs::fake::FakeOp;
+            pub use plakd_core::workspace::occupancy_vcs::fake::FakeOp;
         }
     }
     pub mod vcs_fixtures {
-        pub use crate::workspace::vcs_fixtures::{git_repo, jj_available, jj_repo};
+        pub use plakd_core::workspace::vcs_fixtures::{git_repo, jj_available, jj_repo};
     }
 }

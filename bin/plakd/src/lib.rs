@@ -180,7 +180,6 @@ mod web_dev_login;
 #[path = "web/dev_login_unavailable.rs"]
 mod web_dev_login;
 mod wire_schema;
-use plakd_core::workspace;
 
 /// Runs the repository-only product-store persistence benchmark.
 #[cfg(feature = "test-support")]
