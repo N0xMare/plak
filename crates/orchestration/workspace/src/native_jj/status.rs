@@ -246,6 +246,7 @@ async fn verify_disk(
             if prior.directories.len() == listing.dirs.len() + 1
                 && stat_pool()?.install(|| {
                     prior.directories.par_iter().all(|(path, stamp)| {
+                        // Recheck age in case the host clock moved backwards.
                         stamp.predates_probe(started)
                             && path
                                 .symlink_metadata()

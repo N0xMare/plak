@@ -2127,10 +2127,12 @@ working-copy or Git index state. They answer from a positively verified
 resolved checkout and immutable trees. The probe uses recorded file metadata
 for unambiguous unchanged files and compares bytes when metadata is ambiguous.
 A verified file or directory stamp is reusable only outside the filesystem's
-timestamp race window. Dirty compares to the parent, and
-divergence compares to the exact recorded base. Unexplained files, stale
-state, sparse or conflicted trees, and a parent merge the probe cannot prove
-are not reported as clean or equal. This does not enable JJ copy reclamation.
+timestamp race window. The one-second stamp margin assumes a local disk using
+the host clock; remote filesystems with skewed server clocks are unsupported.
+Dirty compares to the parent, and divergence compares to the exact recorded base.
+Unexplained files, stale state, sparse or conflicted trees, and a parent merge
+the probe cannot prove are not reported as clean or equal. This does not enable
+JJ copy reclamation.
 
 ### 6.3 When a seal runs
 

@@ -129,3 +129,53 @@ pub(super) fn run_sync<T: Send + 'static>(
         Err(error) => std::panic::resume_unwind(error.into_panic()),
     }
 }
+
+#[cfg(all(test, feature = "git-cli"))]
+mod tests {
+    use std::time::Duration;
+
+    use plakous_host_protocol::topology::WorkspaceMode;
+
+    use crate::occupancy_vcs::{MintRequest, SystemVcs, VcsOps, digest_text};
+
+    #[test]
+    fn git_copy_probe_completes_while_jj_admission_is_saturated() {
+        let root = crate::vcs_fixtures::git_repo();
+        let copy = SystemVcs
+            .mint_from(&MintRequest {
+                launch: root.path(),
+                agent_id: "git-probe",
+                parent_cwd: root.path(),
+                mode: WorkspaceMode::Fork,
+                base: None,
+                namespace: &digest_text("git-admission-fixture"),
+            })
+            .unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let deadline = Duration::from_secs(10);
+            let _all_jj_slots = tokio::time::timeout(deadline, async {
+                loop {
+                    // Don't queue an acquire-many waiter ahead of other JJ tests.
+                    if let Ok(permits) =
+                        super::ADMISSION.try_acquire_many(u32::try_from(super::WORKERS).unwrap())
+                    {
+                        return permits;
+                    }
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            })
+            .await
+            .expect("acquire all JJ execution slots");
+            let vcs: &dyn VcsOps = &SystemVcs;
+            assert!(
+                !tokio::time::timeout(deadline, vcs.dirty(&copy.path))
+                    .await
+                    .expect("Git probe must not wait for a JJ execution slot")
+            );
+        });
+    }
+}
