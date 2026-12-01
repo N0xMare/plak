@@ -1,9 +1,9 @@
 //! Content-free, read-only ledger facts and scripted provider responses for the real-binary crash sweep.
 use plakous::sessions::SessionLocator;
+use plakous::sessions::test_support::SqliteSessionStore;
 use plakous_agent::internal::{
     DurableOperationKind as Kind, DurableOperationState as State, SessionRef,
 };
-use plakous_store::SqliteSessionStore;
 use serde::Serialize;
 use std::path::Path;
 

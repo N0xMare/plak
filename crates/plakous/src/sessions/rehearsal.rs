@@ -5,7 +5,7 @@ use super::{
     store_error,
 };
 use plakous_agent::internal::CheckpointRecoveryVerdict;
-use {plakous_store::SqliteSessionStore, std::path::Path};
+use {crate::sessions::store::SqliteSessionStore, std::path::Path};
 
 #[doc(hidden)]
 pub use crate::EvaluatorArtifactFault;

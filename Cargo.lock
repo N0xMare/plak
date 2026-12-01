@@ -2863,7 +2863,6 @@ dependencies = [
  "plakous",
  "plakous-host-protocol",
  "plakous-offline-crash-harness",
- "plakous-store",
  "portable-pty",
  "proptest",
  "ring",
@@ -2908,7 +2907,6 @@ dependencies = [
  "plakous-model",
  "plakous-offline-crash-harness",
  "plakous-providers",
- "plakous-store",
  "plakous-tools",
  "portable-pty",
  "proptest",
@@ -2952,9 +2950,12 @@ name = "plakous"
 version = "0.0.4"
 dependencies = [
  "futures",
+ "futures-channel",
  "futures-core",
  "futures-util",
  "getrandom 0.4.3",
+ "libsqlite3-sys",
+ "nix",
  "plakous-agent",
  "plakous-cell",
  "plakous-codex-code-mode-protocol",
@@ -2962,12 +2963,12 @@ dependencies = [
  "plakous-model",
  "plakous-providers",
  "plakous-runner",
- "plakous-store",
  "plakous-test-support",
  "plakous-tool-files",
  "plakous-tool-process",
  "plakous-tool-web",
  "plakous-tools",
+ "proptest",
  "rcgen",
  "rusqlite",
  "rustix",
@@ -2975,10 +2976,12 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sysctl",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
+ "tracing",
  "uuid",
 ]
 
@@ -3131,7 +3134,6 @@ dependencies = [
  "plakous-model",
  "plakous-providers",
  "plakous-runner",
- "plakous-store",
  "rusqlite",
  "serde",
  "serde_json",
@@ -3159,9 +3161,9 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jsonwebtoken",
+ "plakous",
  "plakous-agent",
  "plakous-model",
- "plakous-store",
  "plakous-test-support",
  "plakous-tools",
  "rcgen",
@@ -3217,26 +3219,6 @@ dependencies = [
  "sha2",
  "tempfile",
  "tokio",
- "uuid",
-]
-
-[[package]]
-name = "plakous-store"
-version = "0.0.4"
-dependencies = [
- "futures-channel",
- "libsqlite3-sys",
- "nix",
- "plakous-agent",
- "plakous-model",
- "proptest",
- "rusqlite",
- "rustix",
- "serde_json",
- "sysctl",
- "tempfile",
- "tokio",
- "tracing",
  "uuid",
 ]
 

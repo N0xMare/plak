@@ -339,7 +339,7 @@ fn assert_decision_committed_before_dispatch(fixture: &FaceFixture) -> TestResul
         connection.query_row("SELECT session_id, branch_id FROM branches", [], |row| {
             Ok((row.get(0)?, row.get(1)?))
         })?;
-    let loaded = plakous_store::SqliteSessionStore::inspect_branch(
+    let loaded = plakous::sessions::test_support::SqliteSessionStore::inspect_branch(
         &database,
         SessionRef::new(session.parse()?, branch.parse()?),
     )?;

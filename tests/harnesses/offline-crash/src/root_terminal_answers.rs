@@ -1,11 +1,11 @@
 //! Read-only completed root evidence, independent of scripted answer markers.
 
 use plakous::sessions::SessionLocator;
+use plakous::sessions::test_support::SqliteSessionStore;
 use plakous_agent::internal::{
     DurableCommandDisposition, DurableOperationKind, DurableOperationState, SessionRef,
 };
 use plakous_model::ModelResponse;
-use plakous_store::SqliteSessionStore;
 use serde_json::Value;
 use std::path::Path;
 

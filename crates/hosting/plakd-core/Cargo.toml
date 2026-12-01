@@ -25,7 +25,6 @@ plakous = { workspace = true, features = [
 ] }
 plakous-host-protocol.workspace = true
 plakous-image = { workspace = true, features = ["normalize"] }
-plakous-store = { workspace = true, optional = true }
 nix = { workspace = true, features = ["signal"] }
 rusqlite = { workspace = true, features = ["backup", "hooks"] }
 rustix = { workspace = true, features = ["event", "fs", "net", "process", "stdio", "system", "termios", "time"] }
@@ -70,7 +69,7 @@ proptest = { workspace = true, features = ["std"] }
 [features]
 jj = ["dep:jj-lib", "dep:futures", "dep:gix", "dep:prost", "dep:rayon"]
 maintainer = ["jj"]
-test-support = ["plakous/test-support", "plakous-host-protocol/test-support", "dep:plakous-store", "plakous-store/test-support"]
+test-support = ["plakous/test-support", "plakous-host-protocol/test-support"]
 
 [lints]
 workspace = true

@@ -9,7 +9,7 @@ use super::{
 #[cfg(feature = "sessions-sqlite")]
 use {
     super::{PortableSessionHistory, require_export_job_terminals},
-    plakous_store::SqliteSessionStore,
+    crate::sessions::store::SqliteSessionStore,
     std::path::Path,
 };
 

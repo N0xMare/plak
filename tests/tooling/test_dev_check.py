@@ -1177,10 +1177,10 @@ os.execv(real, [real, *sys.argv[1:]])
         self.assertFalse(any(c['args'][0] == 'doc' for c in calls))
 
     def test_fast_tier_takes_explicit_packages_without_reading_the_diff(self):
-        result, calls, scripts = self.run_gate('--fast', '--rdeps', 'plakous-store')
+        result, calls, scripts = self.run_gate('--fast', '--rdeps', 'plakous')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn(['tools/gate/changed_packages.py'], scripts)
-        self.assertEqual(self.filtersets(calls), ['rdeps(=plakous-store)'])
+        self.assertEqual(self.filtersets(calls), ['rdeps(=plakous)'])
 
     def test_fast_tier_with_a_workspace_input_runs_the_whole_suite(self):
         self.env['GATE_CHANGED'] = '--workspace\n'

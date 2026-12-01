@@ -12901,7 +12901,7 @@ driver, private endpoint, durable coordinator, checkpoint/manifest/lifecycle
 authority, object graph and codecs, recovery-scope table,
 rehydration, runtime ledgers, and runtime-only tool scheduling, authorization,
 effect, timer, task, and supervision values; the construction and preview-minimization
-`plakous_tools::internal` seam; `plakous-store` mechanics including the store
+`plakous_tools::internal` seam; private session-store mechanics including the store
 trait, commands, leases, CAS, receipts, backend errors, SQLite schema, and
 rows; and any facade bridge returning those families. The unsupported
 `plakous::sessions::internal::reachability_probe` construction bridge captures
@@ -12989,13 +12989,13 @@ No native route implies MCP; the product selects it explicitly.
 Configuration parsing, named-secret storage, the credential store's location
 and operator views stay with the product.
 `store` compiles `plakous::sessions` (the session workflows, the feed, portable
-histories and `SessionBackend::memory`) and links `plakous-store`, whose
-native memory constructor needs the OS lease clock. The example-only wasm
+histories and `SessionBackend::memory`) with the facade’s private memory
+backend, whose native constructor needs the OS lease clock. The example-only wasm
 path uses `SessionBackend::memory_with_clocks`: lease time comes from the
 injected monotonic runtime in a fresh, store-local domain, while the supplied
 UTC clock stamps its feed. The domain does not survive the heap store.
 Without `store` the
-facade links no session store. `sessions-sqlite` implies `store` and enables
+facade compiles no session store. `sessions-sqlite` implies `store` and enables
 `SessionBackend::sqlite`. `full` is all of the above.
 
 The doc-hidden final host shutdown seams are unsupported: the Unix

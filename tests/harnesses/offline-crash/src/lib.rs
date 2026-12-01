@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 
 /// The shared runtime/product/tree commit tracer; no supported facade API.
-pub use plakous_store::commit_trace;
+pub use plakous::sessions::test_support::commit_trace;
 
 use std::io::{self, BufRead, BufReader};
 

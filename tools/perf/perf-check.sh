@@ -42,7 +42,7 @@ run_jsonl perf-core \
 run_jsonl perf-project \
     cargo bench --locked --offline -p plakous --bench perf_project
 run_jsonl perf-store \
-    cargo bench --locked --offline -p plakous-store --features sqlite,test-support \
+    cargo bench --locked --offline -p plakous --features sessions-sqlite,test-support \
     --bench perf_store -- "${PLAKOUS_PERF_STORE_ARGS[@]}"
 
 printf 'offline benchmark outputs written to %s\n' "$PLAKOUS_PERF_RUN_DIR"

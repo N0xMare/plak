@@ -4,13 +4,13 @@ use std::{error::Error, num::NonZeroU64, path::Path};
 
 use plakous::model::{AttemptId, CallId, CheckpointId, Digest, DigestDomain, RunId, TurnId};
 use plakous::sessions::SessionLocator;
+use plakous::sessions::test_support::SqliteSessionStore;
 use plakous_agent::internal::{
     AcquireBranch, CommitCheckpoint, DurableOperationKind, DurableOperationRecord,
     DurableOperationState, DurableOperationTransition, ReconstructiveComponent, RuntimeCheckpoint,
     RuntimeCheckpointCodec, RuntimeComponentKind, RuntimeManifest, RuntimeOperationLedger,
     RuntimeTopology, SessionRef, SessionStore,
 };
-use plakous_store::SqliteSessionStore;
 use uuid::Uuid;
 
 type FixtureResult<T> = Result<T, Box<dyn Error + Send + Sync>>;

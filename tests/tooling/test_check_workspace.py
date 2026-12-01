@@ -28,19 +28,19 @@ class CheckWorkspacePolicyTests(unittest.TestCase):
 
     def test_commit_trace_forbids_sql_returning(self) -> None:
         clean = checker.validate_commit_trace_sql(
-            "plakous-store", {"src/sqlite.rs": 'let q = "INSERT INTO t VALUES (1)";'}
+            "plakous", {"src/sessions/store/sqlite.rs": 'let q = "INSERT INTO t VALUES (1)";'}
         )
         self.assertEqual(clean, [])
         bad = checker.validate_commit_trace_sql(
-            "plakous-store",
-            {"src/sqlite.rs": 'let q = "INSERT INTO t VALUES (1) RETURNING id";'},
+            "plakous",
+            {"src/sessions/store/sqlite.rs": 'let q = "INSERT INTO t VALUES (1) RETURNING id";'},
         )
         self.assertEqual(len(bad), 1)
         self.assertIn("RETURNING", bad[0])
         test_only = checker.validate_commit_trace_sql(
-            "plakous-store",
+            "plakous",
             {
-                "src/sqlite.rs": (
+                "src/sessions/store/sqlite.rs": (
                     '#[cfg(test)] mod tests { fn t() { let _ = "INSERT INTO t RETURNING id"; } }'
                 )
             },

@@ -36,7 +36,7 @@ pub use plakous_agent::internal::{
     FeedWorkflowKind, FeedWorkflowOutcome, MAX_FEED_PAGE_BYTES, MAX_FEED_RECORDS_PER_SESSION,
 };
 #[cfg(feature = "sessions-sqlite")]
-use {plakous_store::SqliteSessionStore, std::path::Path};
+use {crate::sessions::store::SqliteSessionStore, std::path::Path};
 
 /// Most records one [`AgentSessions::feed_page`] read returns.
 pub const MAX_FEED_PAGE_RECORDS: usize = 256;

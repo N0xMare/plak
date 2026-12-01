@@ -2,7 +2,7 @@
 #[test]
 fn commit_trace_frameless_tree_helpers_release_for_another_thread()
 -> Result<(), Box<dyn std::error::Error>> {
-    use plakous_store::commit_trace::{KILL_ENV, TRACE_ENV};
+    use plakous::sessions::test_support::commit_trace::{KILL_ENV, TRACE_ENV};
     let root = tempfile::tempdir()?;
     let trace = root.path().join("trace.jsonl");
     let output = std::process::Command::new(std::env::current_exe()?)

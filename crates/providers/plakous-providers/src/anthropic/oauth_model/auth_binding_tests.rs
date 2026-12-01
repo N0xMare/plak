@@ -140,8 +140,8 @@ async fn exact_reopen(different_account: bool) -> TestResult {
         CLAUDE_OAUTH_INFERENCE_SCOPE,
     )?;
     let runtime = DurableSessionRuntime::current(
-        Arc::new(plakous_store::MemorySessionStore::new(
-            plakous_store::MemoryStoreLimits::default(),
+        Arc::new(plakous::sessions::test_support::MemorySessionStore::new(
+            plakous::sessions::test_support::MemoryStoreLimits::default(),
         )?),
         RuntimeDurability::Disabled,
         std::num::NonZeroU64::new(60).unwrap(),

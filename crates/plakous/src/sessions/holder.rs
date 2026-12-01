@@ -4,7 +4,7 @@
 
 use super::SessionLocator;
 
-pub use plakous_store::BranchHolder;
+pub use crate::sessions::store::BranchHolder;
 
 /// The [`BranchHolder`] of `locator`'s branch in the SQLite runtime store at
 /// `database`: the process whose holder record names that branch, on another
@@ -16,7 +16,7 @@ pub fn sqlite_branch_holder(
     database: &std::path::Path,
     locator: SessionLocator,
 ) -> Option<BranchHolder> {
-    plakous_store::branch_holder(
+    crate::sessions::store::branch_holder(
         database,
         &locator.session_id.to_string(),
         &locator.branch_id.to_string(),

@@ -2,6 +2,7 @@
 
 use plakous::model::{CheckpointId, Digest, DigestDomain, RunId, TurnId};
 use plakous::sessions::SessionLocator;
+use plakous::sessions::test_support::SqliteSessionStore;
 use plakous_agent::internal::{
     AcquireBranch, CommitCheckpoint, DurableCommandDisposition, DurableCommandRecord,
     DurableOperationKind, DurableOperationRecord, DurableOperationState,
@@ -10,7 +11,6 @@ use plakous_agent::internal::{
     RuntimeComponentKind, RuntimeLifecycle, RuntimeManifest, RuntimeTopology, RuntimeWorkingRoot,
     SessionRef, SessionStore, WorkingRecoveryPhase,
 };
-use plakous_store::SqliteSessionStore;
 use std::{error::Error, num::NonZeroU64, path::Path};
 use uuid::Uuid;
 

@@ -14,8 +14,10 @@ import time
 import crash_sweep_shards as shards
 
 
-# An eligible receipt may still name a commit from before the provider move.
+# Eligible receipts may predate the provider and session store moves.
 PRE_MOVE_FORMAT_SOURCES = {
+    "crates/plakous/src/sessions/store/sqlite.rs": "crates/store/src/sqlite.rs",
+    "crates/plakous/src/sessions/store/sqlite/schema.rs": "crates/store/src/sqlite/schema.rs",
     "crates/providers/plakous-providers/src/auth/private_store.rs": "crates/common/auth/src/private_store.rs",
     "crates/providers/plakous-providers/src/auth/api_key.rs": "crates/common/auth/src/api_key.rs",
     "crates/providers/plakous-providers/src/gateway/protocol/mod.rs": "crates/common/gateway-protocol/src/lib.rs",
@@ -133,7 +135,7 @@ def formats(root, commit):
             "\0".join((schema, objects, steps, *definitions, *sql)).encode()
         ).hexdigest()
 
-    runtime = constant("crates/store/src/sqlite.rs", "SQLITE_SCHEMA_VERSION")
+    runtime = constant("crates/plakous/src/sessions/store/sqlite.rs", "SQLITE_SCHEMA_VERSION")
     epoch = constant("crates/core/agent/src/checkpoint_bundle.rs", "RUNTIME_FORMAT_EPOCH")
     product = constant("bin/plakd/src/store/mod.rs", "GENERATION")
     state_source = source("bin/plakd/src/home/state.rs")
@@ -147,7 +149,7 @@ def formats(root, commit):
     product_revision, product_ddl = sqlite_identity("bin/plakd/src/store/schema.rs", product)
     tree_revision, tree_ddl = sqlite_identity(tree_store, tree)
     runtime_ddl = one(
-        source("crates/store/src/sqlite/schema.rs"),
+        source("crates/plakous/src/sessions/store/sqlite/schema.rs"),
         r'(?s)const SCHEMA: &str = r"(.*?)\n";',
         "runtime schema",
     )

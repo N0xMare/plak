@@ -63,7 +63,7 @@ RESPONSIBILITIES = (
 # implementations are edited. The unit test rejects every unclassified
 # production source and reconciles every line to the scope totals.
 RESPONSIBILITY_RULES: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
-    ("store", (("plakous-store", "src/"),)),
+    ("store", (("plakous", "src/sessions/store/"),)),
     (
         "auth",
         (

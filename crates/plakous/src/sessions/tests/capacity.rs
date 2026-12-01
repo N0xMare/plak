@@ -2,9 +2,9 @@
 //! settlement, terminal publication and recovery need.
 
 use super::*;
+use crate::sessions::store::{SqliteSessionStore, SqliteStoreOptions};
 use plakous_agent::internal::{PruneBranch, StoreAdmission, StoreInvalidReason};
 use plakous_agent::{AgentErrorKind, CommandId, ControlError, ControlErrorKind, TurnCommand};
-use plakous_store::{SqliteSessionStore, SqliteStoreOptions};
 use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};

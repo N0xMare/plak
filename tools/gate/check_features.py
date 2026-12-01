@@ -195,7 +195,6 @@ REQUIRED_DEPENDENCY_FEATURE_EDGES = {
     ("plakous", "claude", "plakous-providers/anthropic-native-auth"),
     ("plakous", "codex", "plakous-providers/openai-native-auth"),
     ("plakous", "grok", "plakous-providers/xai-native-auth"),
-    ("plakous", "sessions-sqlite", "plakous-store/sqlite"),
     ("plakous", "gateway", "plakous-providers/auth-gateway"),
     ("plakous", "gateway", "plakous-providers/gateway-server"),
     ("plakous", "auth", "plakous-providers/auth"),
@@ -219,13 +218,10 @@ REQUIRED_DEPENDENCY_FEATURE_EDGES = {
     ("plakous", "xai", "plakous-tool-web/image-gen"),
     ("plakd", "test-support", "plakous-host-protocol/test-support"),
     ("plakd", "test-support", "plakd-core/test-support"),
-    ("plakd-core", "test-support", "plakous-store/test-support"),
     ("plakd", "jj", "plakd-core/jj"),
     ("plakd", "maintainer", "plakd-core/maintainer"),
     ("plakd-core", "test-support", "plakous/test-support"),
     ("plakd-core", "test-support", "plakous-host-protocol/test-support"),
-    # Content-free checkpoint classes are a repository-only tracing seam.
-    ("plakous-store", "test-support", "plakous-agent/test-hooks"),
 }
 # Named feature profiles and the packages their complete closure must exclude.
 # `composition` is the cell client on its own: no credential, HTTP,
@@ -238,6 +234,7 @@ REPOSITORY_ONLY_PACKAGES = (
 MCP_SERVER_FIXTURE_DEPS = ("rmcp", "sse-stream")
 EXCLUDED_CLOSURE_PACKAGES = {
     ("plakous", ()): ("plakous-runner",),
+    ("plakous", ("store",)): ("rusqlite", "libsqlite3-sys"),
     ("plakd", ("default",)): (
         "micro-monty",
         "plakous-js-runtime",
@@ -318,7 +315,6 @@ TEST_ONLY_DEPENDENCY_FEATURES = {
         ("plakous-tools", "test-support"),
         ("plakous-providers", "openai-test-support"),
         ("plakous-providers", "openrouter-test-clock"),
-        ("plakous-store", "test-support"),
         ("plakous-host-protocol", "test-support"),
     ),
 }
@@ -632,14 +628,6 @@ def validate_feature_contracts(
             if layers.get(package) not in ABOVE_FACADE_LAYERS:
                 continue
             target = edge.split("/", 1)[0].removesuffix("?")
-            # The sole repository-only host -> store exception shares the
-            # process tracer; the manifest gate is pinned by check_workspace.
-            if (package, feature, edge) == (
-                "plakd-core",
-                "test-support",
-                "plakous-store/test-support",
-            ):
-                continue
             if target != "plakous" and layers.get(target) != "host":
                 errors.append(
                     f"{package}: feature edge {edge!r} forwards below the facade; host/bin "

@@ -701,12 +701,12 @@ version = "0.0.4"
 dependencies = [
  "futures-util",
  "getrandom 0.4.3",
+ "nix",
  "plakous-agent",
  "plakous-codex-code-mode-protocol",
  "plakous-mcp",
  "plakous-model",
  "plakous-providers",
- "plakous-store",
  "plakous-tool-files",
  "plakous-tool-process",
  "plakous-tool-web",
@@ -714,6 +714,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "sysctl",
  "thiserror 2.0.21",
  "tokio",
 ]
@@ -808,16 +809,6 @@ dependencies = [
  "uuid",
  "webpki-roots",
  "zeroize",
-]
-
-[[package]]
-name = "plakous-store"
-version = "0.0.4"
-dependencies = [
- "nix",
- "plakous-agent",
- "rustix",
- "sysctl",
 ]
 
 [[package]]

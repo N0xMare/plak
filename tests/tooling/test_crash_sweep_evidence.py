@@ -35,8 +35,8 @@ FORMAT_FILES = (
     "crates/core/tools/src/policy.rs",
     "crates/hosting/plakd-core/src/orchestration/store/database.rs",
     "crates/plakous/src/sessions.rs",
-    "crates/store/src/sqlite.rs",
-    "crates/store/src/sqlite/schema.rs",
+    "crates/plakous/src/sessions/store/sqlite.rs",
+    "crates/plakous/src/sessions/store/sqlite/schema.rs",
 )
 TARGET = "x86_64-unknown-linux-musl"
 MAIN = "refs/remotes/origin/main"
@@ -78,7 +78,7 @@ class GitFixture(unittest.TestCase):
 
 
 class CheckoutTests(GitFixture):
-    def test_provider_source_moves_keep_the_persisted_format_identity(self):
+    def test_source_moves_keep_the_persisted_format_identity(self):
         for current, original in EVIDENCE.PRE_MOVE_FORMAT_SOURCES.items():
             target = self.root / original
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -218,7 +218,7 @@ class EvidenceTests(GitFixture):
         for key, name in (
             ("product", "bin/plakd/src/store/schema.rs"),
             ("tree", "crates/hosting/plakd-core/src/orchestration/store/database.rs"),
-            ("runtime", "crates/store/src/sqlite/schema.rs"),
+            ("runtime", "crates/plakous/src/sessions/store/sqlite/schema.rs"),
         ):
             with self.subTest(schema=key):
                 self.git("checkout", "-q", "--detach", self.base)

@@ -194,7 +194,7 @@ PORTABLE_CRATES = (
     "plakous-tools",
     "plakous-agent",
 )
-PORTABLE_DEFAULT_LIBRARIES = ("plakous-runner", "plakous-store")
+PORTABLE_DEFAULT_LIBRARIES = ("plakous-runner",)
 PORTABLE_FEATURE_LIBRARIES = {"plakous-providers": "gateway-protocol"}
 BANNED_TOKIO_FEATURES = frozenset({"fs", "net", "process", "rt-multi-thread", "signal"})
 BANNED_NATIVE_CRATES = frozenset(
@@ -378,7 +378,7 @@ PRODUCT_ACCOUNT_NAME_EXEMPTIONS: dict[tuple[str, str], set[str]] = {
 }
 
 COMMIT_TRACE_SOURCE_PREFIXES = {
-    "plakous-store": "src/",
+    "plakous": "src/sessions/store/",
     "plakd": ("src/store/",),
     "plakd-core": ("src/orchestration/store/",),
 }
@@ -2159,23 +2159,6 @@ def artifact_linkage_errors(root: Path = ROOT) -> tuple[list[str], str]:
 # ---------------------------------------------------------------------------
 
 
-def validate_commit_trace_edge(manifests: dict[str, dict[str, Any]]) -> list[str]:
-    product = manifests.get("plakd-core", {})
-    dep = product.get("dependencies", {}).get("plakous-store", {})
-    features = product.get("features", {})
-    edges = {"dep:plakous-store", "plakous-store/test-support"}
-    if (
-        dep.get("optional") is not True
-        or dep.get("features", []) != []
-        or not edges <= set(features.get("test-support", []))
-        or any(
-            edges & set(values) for feature, values in features.items() if feature != "test-support"
-        )
-    ):
-        return ["tree store's plakous-store edge must be optional and test-support-only"]
-    return []
-
-
 def validate_commit_trace_sql(package: str, sources: dict[str, str]) -> list[str]:
     prefix = COMMIT_TRACE_SOURCE_PREFIXES.get(package)
     if prefix is None:
@@ -2436,7 +2419,6 @@ def _check_workspace(root: Path = ROOT) -> int:
 
     manifests = {name: pkg.manifest for name, pkg in packages.items()}
     errors.extend(validate_local_production_lints(manifests))
-    errors.extend(validate_commit_trace_edge(manifests))
     errors.extend(validate_package_metadata(workspace))
     errors.extend(validate_layout(workspace))
     errors.extend(validate_layer_edges(workspace))
@@ -2550,17 +2532,20 @@ def _check_workspace(root: Path = ROOT) -> int:
 
     # These exact dev edges compile existing fixtures against the actual
     # implementation. They are never part of a normal dependency closure.
-    fixture_backedges = {("plakous-tools", "plakous-runner"), ("plakous-agent", "plakous")}
+    fixture_backedges = {
+        ("plakous-tools", "plakous-runner"): [],
+        ("plakous-agent", "plakous"): [],
+        ("plakous-providers", "plakous"): ["store", "test-support"],
+    }
     adjacency = {
         name: {
             dep["name"]
             for dep in pkg.metadata.get("dependencies", [])
             if dep["name"] in packages
             and not (
-                (name, dep["name"]) in fixture_backedges
-                and dep.get("kind") == "dev"
+                dep.get("kind") == "dev"
                 and not dep["uses_default_features"]
-                and not dep["features"]
+                and sorted(dep["features"]) == fixture_backedges.get((name, dep["name"]))
             )
         }
         for name, pkg in packages.items()

@@ -879,7 +879,7 @@ fn tree_matrix_child() {
             .rows()
             .clone();
         tree.stored_revision = previous;
-        let _label = plakous_store::commit_trace::label("tree-matrix-frame");
+        let _label = plakous::sessions::test_support::commit_trace::label("tree-matrix-frame");
         tree.acknowledge_revision(store.save(&tree, &matrix_claim()).unwrap());
         previous = tree.revision;
     }
@@ -895,11 +895,14 @@ fn run_child(root: &Path, cut: Option<u64>) -> std::process::Output {
         ])
         .env(CHILD_ENV, root)
         .env(
-            plakous_store::commit_trace::TRACE_ENV,
+            plakous::sessions::test_support::commit_trace::TRACE_ENV,
             root.join("trace.jsonl"),
         );
     if let Some(cut) = cut {
-        command.env(plakous_store::commit_trace::KILL_ENV, format!("tree:{cut}"));
+        command.env(
+            plakous::sessions::test_support::commit_trace::KILL_ENV,
+            format!("tree:{cut}"),
+        );
     }
     command.output().unwrap()
 }

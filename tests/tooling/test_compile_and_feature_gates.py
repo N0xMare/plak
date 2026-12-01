@@ -905,7 +905,7 @@ class FeatureGateTests(unittest.TestCase):
 
     def test_commit_trace_inventory_is_test_only(self) -> None:
         pins = feature_gate.TEST_ONLY_DEPENDENCY_FEATURES
-        self.assertIn(("plakous-store", "test-support"), pins[("plakd", "test-support")])
+        self.assertIn(("plakous", "test-support"), pins[("plakd", "test-support")])
         self.assertIn(("plakous-host-protocol", "test-support"), pins[("plakd", "test-support")])
 
     def test_commit_trace_is_absent_from_default_and_release_feature_closures(self) -> None:
@@ -913,12 +913,8 @@ class FeatureGateTests(unittest.TestCase):
             with self.subTest(profile=profile):
                 self.assertNotIn(
                     "test-support",
-                    feature_gate.resolved_dependency_features("plakd", profile, "plakous-store"),
+                    feature_gate.resolved_dependency_features("plakd", profile, "plakous"),
                 )
-        command = feature_gate.cargo_command("tree", (), True, "plakd")
-        command.extend(["-e", "normal,build", "--depth", "1", "--prefix", "none"])
-        output = subprocess.check_output(command, cwd=ROOT, text=True)
-        self.assertNotIn("plakous-store ", output)
 
     def test_expected_native_closure_includes_non_plakous_internal_packages(self) -> None:
         manifests = feature_gate.load_workspace_manifests()
@@ -941,8 +937,6 @@ class FeatureGateTests(unittest.TestCase):
         facade = feature_gate.optional_features(manifests["plakous"])
         self.assertEqual(len(feature_gate.feature_sets(facade, True)), 2 * len(facade) + 3)
         self.assertLessEqual(len(facade), feature_gate.MAX_OPTIONAL_FEATURES)
-        store = feature_gate.optional_features(manifests["plakous-store"])
-        self.assertEqual(len(feature_gate.feature_sets(store, False)), 2 * len(store) + 3)
         self.assertEqual(
             feature_gate.cargo_command("tree", (), True, "plakd")[:6],
             ["cargo", "tree", "--locked", "--offline", "-p", "plakd"],

@@ -705,12 +705,12 @@ async fn pruned_terminal_lookup_does_not_compare_an_older_turn_with_later_histor
 
 fn sqlite_sessions_with_feed_limits(
     path: &Path,
-    feed: plakous_store::MemoryFeedLimits,
+    feed: store::MemoryFeedLimits,
 ) -> TestResult<AgentSessions> {
     let store = SqliteSessionStore::open_with_clock_and_options(
         path,
         Arc::new(FixedLeaseClock::new(timestamp()?)),
-        plakous_store::SqliteStoreOptions::new(
+        store::SqliteStoreOptions::new(
             MemoryStoreLimits::default().with_feed_limits(feed),
             NonZeroUsize::new(8).ok_or("queue")?,
         ),
@@ -847,7 +847,7 @@ async fn inspect_feed_sqlite_answers_behind_retention_below_the_window() -> Test
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let sessions = sqlite_sessions_with_feed_limits(
         &database,
-        plakous_store::MemoryFeedLimits::new(2, u64::MAX, NonZeroUsize::MIN),
+        store::MemoryFeedLimits::new(2, u64::MAX, NonZeroUsize::MIN),
     )?;
     let released = sqlite_completed_session(&sessions, &workspace, "inspect-behind").await?;
     let session = released.session_id();

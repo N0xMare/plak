@@ -75,8 +75,10 @@ catalogs, protocols, shared exchange, transport and auth stay below the facade
 in `plakous-providers`, which depends only on the model among workspace
 libraries. Network packs share transport and auth; transport and gateway
 framing cannot depend on auth or provider dialects. The provider crate's
-agent, store and shared fixture edges are dev-only. API-key providers
-re-export one common secret type, not compatibility aliases.
+agent, facade session fixture and shared fixture edges are dev-only. The
+facade owns both session backends and exports raw store fixtures only under
+`test-support`. API-key providers re-export one common secret type, not
+compatibility aliases.
 
 ### 3.1 What each supported package promises
 
@@ -434,7 +436,8 @@ semantic admission, duplicate detection or resource limits. Only
 explicitly open provider envelopes tolerate additive fields; persisted,
 internal and semantic JSON remain strict. SQLite is bundled and
 source-ID-checked, not system SQLite; exact pins reach fresh consumers.
-Product alone enables SQLite backup. PRAGMA overhead stays inside the
+The runtime bootstrap and product use the bundled SQLite backup API.
+PRAGMA overhead stays inside the
 fixed admission statement budget. Pin reviewed dependency artifacts
 exactly in Cargo.
 

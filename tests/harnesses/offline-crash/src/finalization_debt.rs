@@ -4,6 +4,7 @@ use std::path::Path;
 
 use plakous::model::{AttemptId, CallId, CheckpointId, Digest, DigestDomain, RunId, TurnId};
 use plakous::sessions::SessionLocator;
+use plakous::sessions::test_support::SqliteSessionStore;
 use plakous_agent::internal::{
     AcquireBranch, CommitCheckpoint, DurableOperationKind, DurableOperationRecord,
     DurableOperationState, DurableOperationTransition, ReconstructiveComponent, RecoveryAction,
@@ -12,7 +13,6 @@ use plakous_agent::internal::{
     RuntimeOperationRoot, RuntimeTopology, RuntimeWorkingRoot, SessionRef, SessionStore,
     WorkingRecoveryPhase,
 };
-use plakous_store::SqliteSessionStore;
 use uuid::Uuid;
 
 /// Seeds exact locally settled sibling debt behind an already-finalized root.

@@ -82,7 +82,7 @@ use plakous_tools::{ToolExecutorId, ToolOutcome};
 /// Schema version of the SQLite runtime store this build reads and writes.
 /// A product keys its state directory by it and by [`RUNTIME_FORMAT_CUT`].
 #[cfg(feature = "sessions-sqlite")]
-pub const RUNTIME_STORE_SCHEMA_VERSION: i64 = plakous_store::SQLITE_SCHEMA_VERSION;
+pub const RUNTIME_STORE_SCHEMA_VERSION: i64 = store::SQLITE_SCHEMA_VERSION;
 /// Last declared runtime format cut; encoding-epoch bumps do not move it.
 pub const RUNTIME_FORMAT_CUT: u32 = 39;
 /// Encoding epoch of newly published runtime checkpoint graphs. The reader
@@ -125,6 +125,22 @@ pub async fn abandon_and_release(
         .map_err(|error| runtime_error(&error))
 }
 mod backend;
+mod store;
+
+/// Repository-only access to the store for conformance and crash tests.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod test_support {
+    #[cfg(feature = "sessions-sqlite")]
+    pub use super::store::{
+        BUNDLED_SQLITE_REQUIRED_COMPILE_OPTIONS, BUNDLED_SQLITE_SOURCE_ID, BUNDLED_SQLITE_VERSION,
+        SQLITE_SCHEMA_VERSION, SqliteCommitTrace, SqliteFeedUsage, SqliteSessionStore,
+        SqliteStoreOptions, SqliteStoreStats, SqliteTraceCollector, commit_trace,
+    };
+    pub use super::store::{
+        MemoryFeedLimits, MemorySessionStore, MemoryStoreLimits, MemoryStoreStats,
+    };
+}
 pub mod feed;
 pub use backend::{SessionBackend, SessionRetention, SessionStoreBound, SessionStoreBoundUsage};
 mod call_detail;

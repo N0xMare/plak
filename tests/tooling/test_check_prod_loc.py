@@ -110,7 +110,7 @@ class ResponsibilityReportTests(unittest.TestCase):
             ("plakous-cell", "src/lib.rs"): "runtime",
             ("plakous-agent", "src/manifest.rs"): "checkpoint/rehydration",
             ("plakous-agent", "src/session.rs"): "session/facade",
-            ("plakous-store", "src/sqlite.rs"): "store",
+            ("plakous", "src/sessions/store/sqlite.rs"): "store",
             ("plakous-providers", "src/families/responses/stream/kernel.rs"): "family kernels",
             ("plakous-providers", "src/openai/model.rs"): "provider glue",
             ("plakous-providers", "src/openai/native_auth.rs"): "auth",

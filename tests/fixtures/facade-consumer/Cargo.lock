@@ -890,25 +890,30 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 name = "plakous"
 version = "0.0.4"
 dependencies = [
+ "futures-channel",
  "futures-util",
  "getrandom 0.4.3",
+ "libsqlite3-sys",
+ "nix",
  "plakous-agent",
  "plakous-cell",
  "plakous-codex-code-mode-protocol",
  "plakous-mcp",
  "plakous-model",
  "plakous-providers",
- "plakous-store",
  "plakous-tool-files",
  "plakous-tool-process",
  "plakous-tool-web",
  "plakous-tools",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",
  "sha2",
+ "sysctl",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
  "uuid",
 ]
 
@@ -1030,22 +1035,6 @@ dependencies = [
  "uuid",
  "webpki-roots",
  "zeroize",
-]
-
-[[package]]
-name = "plakous-store"
-version = "0.0.4"
-dependencies = [
- "futures-channel",
- "libsqlite3-sys",
- "nix",
- "plakous-agent",
- "rusqlite",
- "rustix",
- "serde_json",
- "sysctl",
- "tokio",
- "tracing",
 ]
 
 [[package]]

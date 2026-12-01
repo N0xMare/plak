@@ -3,12 +3,12 @@
 //! creates, forks and replays meet the mark exactly as the class rules say.
 
 use super::*;
+#[cfg(all(unix, feature = "sessions-sqlite"))]
+use crate::sessions::store::SqliteStoreOptions;
 use plakous_agent::internal::{
     self as store_api, CommitReceipt, StoreAdmission, StoreFuture, StoreReclaimMode,
     StoreReclaimReport, StoreUsage,
 };
-#[cfg(all(unix, feature = "sessions-sqlite"))]
-use plakous_store::SqliteStoreOptions;
 #[cfg(all(unix, feature = "sessions-sqlite"))]
 use std::num::NonZeroUsize;
 use std::sync::atomic::AtomicU64;

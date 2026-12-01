@@ -72,7 +72,6 @@ ring = { workspace = true, optional = true }
 tokio-tungstenite = { workspace = true, optional = true }
 
 [dev-dependencies]
-plakous-store = { workspace = true, features = ["test-support"] }
 plakd-core = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 plakous = { workspace = true, features = ["test-support"] }

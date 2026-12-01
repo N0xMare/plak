@@ -111,7 +111,7 @@ futures-util = { workspace = true, features = ["std"] }
 hyper = { workspace = true, features = ["http2", "server"] }
 plakous-agent.workspace = true
 plakous-model.workspace = true
-plakous-store.workspace = true
+plakous = { workspace = true, features = ["store", "test-support"] }
 plakous-test-support = { path = "../../../tests/support/plakous-test-support" }
 plakous-tools.workspace = true
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }

@@ -46,7 +46,7 @@ def socket_layout() -> tuple[str, int, int]:
         return int(match[1])
 
     state = "r{}.e{}.p{}.t{}".format(
-        version("crates/store/src/sqlite.rs", "SQLITE_SCHEMA_VERSION"),
+        version("crates/plakous/src/sessions/store/sqlite.rs", "SQLITE_SCHEMA_VERSION"),
         version("crates/plakous/src/sessions.rs", "RUNTIME_FORMAT_CUT"),
         version("bin/plakd/src/store/mod.rs", "GENERATION"),
         version("crates/hosting/plakd-core/src/orchestration/store/database.rs", "GENERATION"),

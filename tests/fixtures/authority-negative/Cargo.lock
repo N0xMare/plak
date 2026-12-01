@@ -1071,8 +1071,11 @@ dependencies = [
 name = "plakous"
 version = "0.0.4"
 dependencies = [
+ "futures-channel",
  "futures-util",
  "getrandom 0.4.3",
+ "libsqlite3-sys",
+ "nix",
  "plakous-agent",
  "plakous-cell",
  "plakous-codex-code-mode-protocol",
@@ -1080,17 +1083,19 @@ dependencies = [
  "plakous-model",
  "plakous-providers",
  "plakous-runner",
- "plakous-store",
  "plakous-tool-files",
  "plakous-tool-process",
  "plakous-tool-web",
  "plakous-tools",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",
  "sha2",
+ "sysctl",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
  "uuid",
 ]
 
@@ -1251,22 +1256,6 @@ dependencies = [
  "sha2",
  "tokio",
  "uuid",
-]
-
-[[package]]
-name = "plakous-store"
-version = "0.0.4"
-dependencies = [
- "futures-channel",
- "libsqlite3-sys",
- "nix",
- "plakous-agent",
- "rusqlite",
- "rustix",
- "serde_json",
- "sysctl",
- "tokio",
- "tracing",
 ]
 
 [[package]]

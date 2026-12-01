@@ -12,7 +12,7 @@ use super::{
 #[cfg(feature = "sessions-sqlite")]
 use {
     super::{RecoveryRequiredReport, reads::check_head_locator, store_error},
-    plakous_store::SqliteSessionStore,
+    crate::sessions::store::SqliteSessionStore,
     std::path::Path,
 };
 

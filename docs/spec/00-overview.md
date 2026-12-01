@@ -27,8 +27,8 @@ chapter.
 
 Except for the product-owned `plakd-core` and `plakd-wire-types`, every
 other `crates/**` package is a Plakous library in one of two positions.
-**Below the facade** — `plakous-providers`, the store, the engines,
-and the harness packs and prompts — composed behind the facade. Direct package
+**Below the facade** — `plakous-providers`, the engines,
+and the harness packs — composed behind the facade. Direct package
 nameability does not confer a support promise. **Above the facade**,
 `plakous-host-protocol` owns the neutral wire protocol and is never re-exported
 by the facade. The facade is the only L0 complete-workflow surface.
@@ -66,7 +66,7 @@ Publication and Rust nameability confer accessibility, not support. A published
 package carries no direct-use compatibility, qualification, or support promise
 unless it is in the supported class.
 
-The workspace contains 23 packages: five supported, 15 published internal
+The workspace contains 22 packages: five supported, 14 published internal
 (the vendored `plakous-codex-code-mode-protocol` among them), and three
 repository-only. The supported and published-internal packages are publishable
 to crates.io as one exact cohort; the repository-only packages set
@@ -75,7 +75,7 @@ to crates.io as one exact cohort; the repository-only packages set
 - **Supported:** `plakous`, `plakous-agent`, `plakous-model`, `plakous-tools`,
   `plakd`. Each has an exact inventory pinned by a compile fixture or process
   test, not by whatever happens to be `pub`.
-- **Published internal:** the common, engine, protocol, provider, store,
+- **Published internal:** the common, engine, protocol, provider,
   harness, host, and vendor crates listed in the crate map below.
 - **Repository-only:** `plakous-test-support`,
   `plakous-offline-crash-harness`, `plakous-mcp-fake-server`.
@@ -117,12 +117,11 @@ classes and directory policy.
 | `plakous-py-worker` | `crates/runtimes/py-worker` | `engine` | The `plakous-py-host` cell worker: the pinned micro-monty interpreter on the cell protocol, the host-value codec, nested-call batching and acceptance, worker-side refusal strings |
 | `plakous-runner` | `crates/runtimes/runner` | `engine` | Portable `protocol` framing and wire types (chapter 01 §8.4); with `native`, the host link, runner service and retention endpoint, joined in process as a loopback for conformance. Product use is through the facade's hidden `plakous::runner` |
 | `plakous-providers` | `crates/providers/plakous-providers` | `provider` | Provider dialects, three wire families, shared exchange, bounded HTTP and SSE framing, exact-route auth and portable credential gateway framing |
-| `plakous-store` | `crates/store` | `store` | `SessionStore` backends: bounded in-memory by default, SQLite behind the `sqlite` feature |
 | `plakous-tool-files` | `crates/harness/tool-files` | `harness` | Bounded reads, exact-content patching and image inspection; separate repository search and revisioned `PlanState` packs |
 | `plakous-tool-web` | `crates/harness/tool-web` | `harness` | Local wrapper tools for provider-hosted web search, page fetch and X search over a `RetrievalPort`, behind `ToolPack` |
 | `plakous-tool-process` | `crates/harness/tool-process` | `harness` | Joined process sessions and the per-vocabulary shell tool, behind `ToolPack` |
 | `plakous-mcp` | `crates/harness/mcp` | `harness` | The MCP client: the process-wide stdio and streamable HTTP server pool, frozen tool listings, input-schema lowering, `mcp__<server>__<tool>` naming, the mutating MCP tool pack and its `read_resource` tool, resource and prompt operations, and MCP OAuth over `plakous_providers::auth` |
-| `plakous` | `crates/plakous` | `facade` | Public facade: curated re-exports, session workflows, reusable composition, prompts and profiles, and feature closures. The only dependency a complete-workflow embedder needs, and the only L0 complete-workflow surface |
+| `plakous` | `crates/plakous` | `facade` | Public facade: curated re-exports, session workflows with memory and SQLite backends, reusable composition, prompts and profiles, and feature closures. The only dependency a complete-workflow embedder needs, and the only L0 complete-workflow surface |
 | `plakous-host-protocol` | `crates/hosting/host-protocol` | `host` | Provider-neutral host wire types shared by the hosted session and the product: session intents and observations, their bounded channels, the typed views, the topology wire vocabulary, the presentation limits, and the JSONL projection |
 | `plakd-wire-types` | `crates/hosting/plakd-wire-types` | `host` | Serialized product DTOs and extension classification over the host protocol; no settings, store, probe or mailbox authority |
 | `plakd-core` | `crates/hosting/plakd-core` | `host` | Internal hosted coordinator, workspace operations, agent tree and its persistence |

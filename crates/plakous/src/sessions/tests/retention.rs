@@ -2,7 +2,7 @@
 //! explicit prune a product drives for `gc`.
 
 use super::*;
-use plakous_store::{SqliteSessionStore, SqliteStoreOptions};
+use crate::sessions::store::{SqliteSessionStore, SqliteStoreOptions};
 
 fn retention_binding(workspace: &Arc<WorkspacePolicy>) -> TestResult<SessionRuntimeBinding> {
     Ok(completing_runtime_binding_with_capture_and_durability(

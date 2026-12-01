@@ -24,6 +24,7 @@ test-support = [
     "plakous-cell?/test-hooks",
     "plakous-agent/test-hooks",
     "plakous-tools/test-support",
+    "nix?/signal",
 ]
 default = []
 # Provider selectors expose the curated provider adapters under plakous::*.
@@ -78,8 +79,8 @@ openai-compat = ["plakous-providers/openai-compat"]
 openrouter = ["plakous-providers/openrouter", "dep:futures-util", "plakous-tool-web/image-gen"]
 # Session workflows (`plakous::sessions`) over the process-memory store;
 # `sessions-sqlite` adds the durable SQLite store.
-store = ["dep:plakous-store"]
-sessions-sqlite = ["store", "plakous-store/sqlite"]
+store = ["dep:nix", "dep:sysctl", "rustix/process", "rustix/system"]
+sessions-sqlite = ["store", "dep:futures-channel", "dep:libsqlite3-sys", "dep:rusqlite", "dep:tracing", "tokio/sync"]
 xai = ["plakous-providers/xai", "dep:futures-util", "plakous-tool-web/image-gen"]
 
 [package.metadata.docs.rs]
@@ -94,13 +95,17 @@ plakous-agent.workspace = true
 plakous-cell = { workspace = true, optional = true }
 plakous-mcp.workspace = true
 plakous-model.workspace = true
-plakous-store = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"], optional = true }
 serde_json.workspace = true
 sha2 = { workspace = true, optional = true }
 plakous-tools.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+futures-channel = { workspace = true, optional = true }
+# Keep fresh consumer resolutions on the engine admitted by the runtime source pin.
+libsqlite3-sys = { workspace = true, optional = true }
+rusqlite = { workspace = true, optional = true, features = ["backup", "hooks"] }
+tracing = { workspace = true, optional = true }
 plakous-codex-code-mode-protocol.workspace = true
 serde = { workspace = true, features = ["derive"] }
 thiserror.workspace = true
@@ -111,10 +116,17 @@ plakous-runner = { workspace = true, optional = true }
 rustix = { workspace = true, features = ["fs"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true, features = ["time", "process"], optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+sysctl = { version = "=0.7.1", optional = true }
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom = { workspace = true, features = ["wasm_js"] }
 
 [dev-dependencies]
+proptest = { workspace = true, features = ["std"] }
 futures = { workspace = true, features = ["async-await", "executor", "std"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 rustls = { workspace = true, features = ["ring", "std", "tls12"] }
@@ -123,9 +135,9 @@ futures-core.workspace = true
 futures-util.workspace = true
 plakous-providers = { workspace = true, features = ["anthropic", "fault-injection", "openai", "openai-native-auth", "openai-test-support", "transport", "xai"] }
 plakous-test-support = { path = "../../tests/support/plakous-test-support" }
-rusqlite.workspace = true
+rusqlite = { workspace = true, features = ["hooks", "trace"] }
 rustix = { workspace = true, features = ["pty", "termios"] }
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "macros", "rt-multi-thread", "test-util", "time"] }
 uuid = { workspace = true, features = ["v4"] }
@@ -161,6 +173,16 @@ required-features = ["composition", "sessions-sqlite"]
 [[test]]
 name = "runner_reads"
 required-features = ["runner"]
+
+[[test]]
+name = "store_integration"
+path = "tests/store/integration/main.rs"
+required-features = ["store", "test-support"]
+
+[[bench]]
+name = "perf_store"
+harness = false
+required-features = ["sessions-sqlite", "test-support"]
 
 [[bench]]
 name = "perf_core"

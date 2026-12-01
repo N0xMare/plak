@@ -40,9 +40,14 @@ fn export_requires_terminal_process_evidence() {
         "background process outcomes are not settled; resume the session and send a prompt to deliver their notices before exporting"
     );
 }
+#[cfg(all(unix, feature = "sessions-sqlite"))]
+use crate::sessions::store::SqliteSessionStore;
+use crate::sessions::store::{MemorySessionStore, MemoryStoreLimits};
+#[cfg(feature = "sessions-sqlite")]
+use plakous_agent::internal::CreateSession;
 use plakous_agent::internal::{
-    AcquireBranch, CommitCheckpoint, CreateSession, DurableCommandDisposition,
-    DurableCommandRecord, DurableOperationKind, DurableOperationRecord, DurableOperationState,
+    AcquireBranch, CommitCheckpoint, DurableCommandDisposition, DurableCommandRecord,
+    DurableOperationKind, DurableOperationRecord, DurableOperationState,
     DurableOperationTransition, FamilyArtifact, LeaseClock, LeaseDomain, LeaseInstant,
     RESPONSES_FAMILY_ARTIFACT_CODEC_REVISION, RESPONSES_FAMILY_ARTIFACT_SCHEMA_REVISION,
     ReconstructiveComponent, RecoveryHandlerSignature, RecoveryObligationKind,
@@ -68,9 +73,6 @@ use plakous_model::{
     CountObservation, HistorySegmentKind, ModelCallRecoveryOperation, ModelCallRecoveryRequest,
     ModelEvent, ModelOperationRoot, ResponseStarted, Usage,
 };
-#[cfg(all(unix, feature = "sessions-sqlite"))]
-use plakous_store::SqliteSessionStore;
-use plakous_store::{MemorySessionStore, MemoryStoreLimits};
 use plakous_tools::{
     AlwaysAllowPolicy, FrozenToolRegistry, RegisteredToolId, ToolExecutorId, ToolOutcome,
     ToolPolicy, ToolPolicyDecision, ToolPolicyFuture, ToolPolicyRequest, ToolPolicyRevision,
@@ -6230,7 +6232,7 @@ async fn sqlite_recovery_inspection_is_exact_and_does_not_change_authority() -> 
 async fn sqlite_terminal_capacity_failure_recovers_exactly_within_the_reserve() -> TestResult {
     use std::num::NonZeroUsize;
 
-    use plakous_store::SqliteStoreOptions;
+    use crate::sessions::store::SqliteStoreOptions;
 
     fn options(bytes: usize) -> TestResult<SqliteStoreOptions> {
         let nonzero = |value| NonZeroUsize::new(value).ok_or("nonzero SQLite fixture limit");

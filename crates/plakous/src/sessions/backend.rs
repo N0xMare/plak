@@ -2,11 +2,11 @@
 use super::error::store_path_error;
 use super::registry::DriverRegistry;
 use super::{AgentSessionsError, error::store_error};
+use crate::sessions::store::{MemorySessionStore, MemoryStoreLimits};
+#[cfg(feature = "sessions-sqlite")]
+use crate::sessions::store::{SqliteFeedUsage, SqliteFileUsage, SqliteSessionStore};
 use plakous_agent::internal::{RuntimeDurability, SessionStore};
 use plakous_agent::internal::{StoreBoundUsage, StoreUsage};
-use plakous_store::{MemorySessionStore, MemoryStoreLimits};
-#[cfg(feature = "sessions-sqlite")]
-use plakous_store::{SqliteFeedUsage, SqliteFileUsage, SqliteSessionStore};
 #[cfg(feature = "sessions-sqlite")]
 use std::path::Path;
 use std::{fmt, sync::Arc};
@@ -77,7 +77,7 @@ impl SessionBackend {
             bound(8 * 1024 * 1024),
             bound(32),
         )
-        .with_feed_limits(plakous_store::MemoryFeedLimits::new(
+        .with_feed_limits(crate::sessions::store::MemoryFeedLimits::new(
             256,
             256 * 1024,
             bound(32),
@@ -228,7 +228,7 @@ impl SessionBackend {
     /// Default SQLite caps in checkpoint, object, accounted-byte, session order.
     #[must_use]
     pub fn default_sqlite_retention_bounds() -> [std::num::NonZeroUsize; 4] {
-        let limits = plakous_store::SqliteStoreOptions::default().limits();
+        let limits = crate::sessions::store::SqliteStoreOptions::default().limits();
         [
             limits.max_checkpoints(),
             limits.max_objects(),
@@ -246,8 +246,8 @@ impl SessionBackend {
         bounds: [std::num::NonZeroUsize; 4],
         probe: Arc<dyn Fn(bool) -> bool + Send + Sync>,
     ) -> Result<Self, AgentSessionsError> {
-        let defaults = plakous_store::SqliteStoreOptions::default();
-        let options = plakous_store::SqliteStoreOptions::new(
+        let defaults = crate::sessions::store::SqliteStoreOptions::default();
+        let options = crate::sessions::store::SqliteStoreOptions::new(
             sqlite_limits(bounds),
             defaults.queue_capacity(),
         );
@@ -270,7 +270,7 @@ impl SessionBackend {
     pub fn classify_sqlite(
         path: impl AsRef<Path>,
     ) -> Result<SessionPersistenceShape, AgentSessionsError> {
-        use plakous_store::SqlitePersistenceShape;
+        use crate::sessions::store::SqlitePersistenceShape;
 
         let path = path.as_ref();
         SqliteSessionStore::classify_persistence(path)
@@ -355,7 +355,7 @@ fn bound64(limit: std::num::NonZeroUsize) -> u64 {
 fn sqlite_limits(
     [checkpoints, objects, bytes, sessions]: [std::num::NonZeroUsize; 4],
 ) -> MemoryStoreLimits {
-    let defaults = plakous_store::SqliteStoreOptions::default().limits();
+    let defaults = crate::sessions::store::SqliteStoreOptions::default().limits();
     MemoryStoreLimits::new(
         sessions,
         defaults.max_branches_per_session(),

@@ -19,7 +19,6 @@ members = [
     "crates/runtimes/py-worker",
     "crates/runtimes/runner",
     "crates/core/model",
-    "crates/store",
     "crates/harness/tool-files",
     "crates/harness/tool-process",
     "crates/harness/mcp",
@@ -114,7 +113,6 @@ plakous-mcp = { version = "0.0.4", path = "crates/harness/mcp", default-features
 plakous-model = { version = "0.0.4", path = "crates/core/model", default-features = false }
 plakous-providers = { version = "0.0.4", path = "crates/providers/plakous-providers", default-features = false }
 plakous-runner = { version = "0.0.4", path = "crates/runtimes/runner", default-features = false }
-plakous-store = { version = "0.0.4", path = "crates/store", default-features = false }
 plakous-tool-files = { version = "0.0.4", path = "crates/harness/tool-files", default-features = false }
 plakous-tool-process = { version = "0.0.4", path = "crates/harness/tool-process", default-features = false }
 plakous-tool-web = { version = "0.0.4", path = "crates/harness/tool-web", default-features = false }
@@ -128,7 +126,6 @@ layers = [
     "common",
     "engine",
     "provider",
-    "store",
     "harness",
     "facade",
     "host",
@@ -143,9 +140,8 @@ core = ["core"]
 common = ["common"]
 engine = ["core", "common", "engine", "vendor"]
 provider = ["core:plakous-model"]
-store = ["core"]
 harness = ["core", "common", "engine", "harness"]
-facade = ["core", "common", "engine", "provider", "store", "harness"]
+facade = ["core", "common", "engine", "provider", "harness"]
 host = ["facade", "host"]
 bin = ["facade", "host"]
 test = ["*"]
@@ -162,14 +158,13 @@ plakous = ["plakous-codex-code-mode-protocol"]
 plakous-tools = ["plakous-image"]
 plakd = ["plakd-core", "plakd-wire-types", "plakous-host-protocol", "plakous-offline-crash-harness"]
 plakd-wire-types = ["plakous-host-protocol"]
-plakd-core = ["plakous-host-protocol", "plakous-image", "plakous-store"]
+plakd-core = ["plakous-host-protocol", "plakous-image"]
 
 [workspace.metadata.plakous.layout]
 core = ["crates/core/{short}"]
 common = ["crates/common/{short}"]
 engine = ["crates/runtimes/{short}"]
 provider = ["crates/providers/{name}"]
-store = ["crates/store"]
 harness = ["crates/harness/{short}"]
 facade = ["crates/plakous"]
 host = ["crates/hosting/{short}"]
@@ -182,7 +177,6 @@ core = ["supported"]
 common = ["published-internal"]
 engine = ["published-internal"]
 provider = ["published-internal"]
-store = ["published-internal"]
 harness = ["published-internal"]
 facade = ["supported"]
 host = ["published-internal"]
