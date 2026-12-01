@@ -570,7 +570,9 @@ pub(crate) mod suite {
         let cwd = std::env::current_dir().expect("cwd");
         let mut dir = cwd.clone();
         loop {
-            if dir.join("AGENTS.md").is_file() && dir.join("bin/plakd/src/hosted").is_dir() {
+            if dir.join("AGENTS.md").is_file()
+                && dir.join("crates/hosting/plakd-core/src/hosted").is_dir()
+            {
                 return dir;
             }
             assert!(

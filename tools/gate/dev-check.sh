@@ -672,7 +672,7 @@ run_group() {
         targets=(--lib --bins)
         standalone_features=()
         case " ${supported_packages[*]} " in
-          *" $package "*) targets=(--all-targets) ;;
+          *" $package "*|*" plakd-core "*) targets=(--all-targets) ;;
           *) if [[ "$package" == plakous-py-worker ]]; then targets=(--bins); fi ;;
         esac
         if [[ "$package" == plakous-runner ]]; then standalone_features=(--features native); fi

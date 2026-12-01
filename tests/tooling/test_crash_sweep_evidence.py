@@ -33,7 +33,7 @@ FORMAT_FILES = (
     "crates/core/agent/src/manifest.rs",
     "crates/core/model/src/history.rs",
     "crates/core/tools/src/policy.rs",
-    "bin/plakd/src/orchestration/store/database.rs",
+    "crates/hosting/plakd-core/src/orchestration/store/database.rs",
     "crates/plakous/src/sessions.rs",
     "crates/store/src/sqlite.rs",
     "crates/store/src/sqlite/schema.rs",
@@ -217,7 +217,7 @@ class EvidenceTests(GitFixture):
         before = EVIDENCE.formats(self.root, self.base)
         for key, name in (
             ("product", "bin/plakd/src/store/schema.rs"),
-            ("tree", "bin/plakd/src/orchestration/store/database.rs"),
+            ("tree", "crates/hosting/plakd-core/src/orchestration/store/database.rs"),
             ("runtime", "crates/store/src/sqlite/schema.rs"),
         ):
             with self.subTest(schema=key):

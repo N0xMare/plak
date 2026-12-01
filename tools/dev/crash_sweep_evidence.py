@@ -141,7 +141,7 @@ def formats(root, commit):
     tree_store = (
         "crates/orchestration/recursive-subagents-store/src/database.rs"
         if old_tree_path
-        else "bin/plakd/src/orchestration/store/database.rs"
+        else "crates/hosting/plakd-core/src/orchestration/store/database.rs"
     )
     tree = constant(tree_store, "GENERATION")
     product_revision, product_ddl = sqlite_identity("bin/plakd/src/store/schema.rs", product)

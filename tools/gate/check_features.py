@@ -218,7 +218,9 @@ REQUIRED_DEPENDENCY_FEATURE_EDGES = {
     ("plakous", "openrouter", "plakous-tool-web/image-gen"),
     ("plakous", "xai", "plakous-tool-web/image-gen"),
     ("plakd", "test-support", "plakous-host-protocol/test-support"),
-    ("plakd", "test-support", "plakous-store/test-support"),
+    ("plakd", "test-support", "plakd-core/test-support"),
+    ("plakd-core", "test-support", "plakous-store/test-support"),
+    ("plakd", "jj", "plakd-core/jj"),
     # Content-free checkpoint classes are a repository-only tracing seam.
     ("plakous-store", "test-support", "plakous-agent/test-hooks"),
 }
@@ -900,7 +902,7 @@ def library_compile_commands(package: str) -> list[tuple[str, list[str]]]:
                 ("web-fetch", ("web-fetch",)),
             )
         ]
-    if package == "plakd":
+    if package in {"plakd", "plakd-core"}:
         return [
             ("default", cargo_command("check", (), True, package) + lib),
             (
@@ -1073,6 +1075,8 @@ def main() -> int:
             errors.extend(check_facade_profiles(manifests))
         if args.library_packages is None or "plakd" in args.library_packages:
             errors.extend(check_product_profiles(manifests))
+        if args.library_packages is None or "plakd-core" in args.library_packages:
+            errors.extend(check_library_profiles(manifests, "plakd-core"))
     if errors:
         for error in errors:
             print(f"error: {error}", file=sys.stderr)

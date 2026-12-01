@@ -278,7 +278,7 @@ COMPILE_TIME_ENVIRONMENT_SITES: set[SourceKey] = {
 WORKING_DIRECTORY_SITES: set[SourceKey] = {
     ("plakd", "src/build_identity.rs"),
     ("plakd", "src/shell/home.rs"),
-    ("plakd", "src/workspace/git_redirect_fence.rs"),
+    ("plakd-core", "src/workspace/git_redirect_fence.rs"),
 }
 ENVIRONMENT_READER_SITES: set[SourceKey] = {
     ("plakd", "src/build_identity/interactive.rs"),
@@ -296,12 +296,12 @@ ENVIRONMENT_READER_SITES: set[SourceKey] = {
     ("plakd", "src/sidecars/python_bundle.rs"),
     ("plakd", "src/test_hooks.rs"),
     ("plakd", "src/test_support.rs"),
-    ("plakd", "src/hosted/runtime/oneshot/test_support_run_deadline.rs"),
-    ("plakd", "src/hosted/test_support_runner.rs"),
-    ("plakd", "src/workspace/git_redirect_fence.rs"),
-    ("plakd", "src/workspace/occupancy_vcs/git.rs"),
-    ("plakd", "src/workspace/occupancy_vcs/mint.rs"),
-    ("plakd", "src/workspace/vcs_fixtures.rs"),
+    ("plakd-core", "src/hosted/runtime/oneshot/test_support_run_deadline.rs"),
+    ("plakd-core", "src/hosted/test_support_runner.rs"),
+    ("plakd-core", "src/workspace/git_redirect_fence.rs"),
+    ("plakd-core", "src/workspace/occupancy_vcs/git.rs"),
+    ("plakd-core", "src/workspace/occupancy_vcs/mint.rs"),
+    ("plakd-core", "src/workspace/vcs_fixtures.rs"),
 }
 LAUNCH_DIRECTORY_SITES: dict[str, SourceKey] = {
     "launch_directory": ("plakd", "src/lib.rs"),
@@ -324,9 +324,9 @@ PROCESS_SITES: set[SourceKey] = {
     ("plakd", "src/product_doctor/jj_cli.rs"),
     ("plakd", "src/product_doctor/runner_ssh.rs"),
     ("plakd", "src/terminal_application.rs"),
-    ("plakd", "src/workspace/occupancy_vcs/git.rs"),
-    ("plakd", "src/workspace/occupancy_vcs/mint.rs"),
-    ("plakd", "src/workspace/vcs_fixtures.rs"),
+    ("plakd-core", "src/workspace/occupancy_vcs/git.rs"),
+    ("plakd-core", "src/workspace/occupancy_vcs/mint.rs"),
+    ("plakd-core", "src/workspace/vcs_fixtures.rs"),
 }
 NON_LAUNCH_PROCESS_SITES: set[SourceKey] = {
     ("plakd", "src/lib.rs"),
@@ -380,7 +380,8 @@ PRODUCT_ACCOUNT_NAME_EXEMPTIONS: dict[tuple[str, str], set[str]] = {
 
 COMMIT_TRACE_SOURCE_PREFIXES = {
     "plakous-store": "src/",
-    "plakd": ("src/store/", "src/orchestration/store/"),
+    "plakd": ("src/store/",),
+    "plakd-core": ("src/orchestration/store/",),
 }
 
 HYGIENE_HOME_PATH = re.compile(rb"(?<![\w$}.~/-])/(?:Users|home)/([A-Za-z0-9._-]+)")
@@ -1460,6 +1461,7 @@ def validate_product_session_authority_sources(
 def validate_product_update_hook_sources(
     sources: dict[str, str],
     tokens_by_file: dict[str, list[RustToken]] | None = None,
+    package: str = "plakd",
 ) -> list[str]:
     """Allow only the submission invalidator and its exclusive trace alternative."""
     update_hooks: list[str] = []
@@ -1475,13 +1477,17 @@ def validate_product_update_hook_sources(
             path for index in range(len(tokens)) if tokens[index : index + len(trace)] == trace
         )
     errors: list[str] = []
-    if update_hooks != ["src/store/views/submissions.rs"]:
+    expected_updates = ["src/store/views/submissions.rs"] if package == "plakd" else []
+    if update_hooks != expected_updates:
         errors.append(
-            f"plakd: one update hook belongs to the submission index, found {update_hooks!r}"
+            f"{package}: one update hook belongs to the submission index, found {update_hooks!r}"
         )
-    if trace_hooks != ["src/orchestration/store/database.rs", "src/store/mod.rs"]:
+    expected_trace = [
+        "src/store/mod.rs" if package == "plakd" else "src/orchestration/store/database.rs"
+    ]
+    if trace_hooks != expected_trace:
         errors.append(
-            f"plakd: only the tree and product store openers may install the trace, found {trace_hooks!r}"
+            f"{package}: only the tree and product store openers may install the trace, found {trace_hooks!r}"
         )
     return errors
 
@@ -1513,7 +1519,7 @@ def validate_product_module_imports(sources: dict[str, str]) -> list[str]:
             }
             if forbidden := reached - PRODUCT_MODULE_EDGES[owner]:
                 errors.append(
-                    f"plakd:{path}: {owner} has forbidden module imports {sorted(forbidden)!r}"
+                    f"plakd-core:{path}: {owner} has forbidden module imports {sorted(forbidden)!r}"
                 )
     return errors
 
@@ -1522,9 +1528,7 @@ def validate_product_home_discovery(package: str, sources: dict[str, str]) -> li
     """No host library may discover the product home for its caller."""
     errors: list[str] = []
     for path, source in sorted(sources.items()):
-        if package == "plakd" and not path.startswith(
-            ("src/hosted/", "src/orchestration/", "src/workspace/")
-        ):
+        if package == "plakd":
             continue
         if "PlakPaths::from_env" in source:
             errors.append(
@@ -2133,7 +2137,7 @@ def artifact_linkage_errors(root: Path = ROOT) -> tuple[list[str], str]:
 
 
 def validate_commit_trace_edge(manifests: dict[str, dict[str, Any]]) -> list[str]:
-    product = manifests.get("plakd", {})
+    product = manifests.get("plakd-core", {})
     dep = product.get("dependencies", {}).get("plakous-store", {})
     features = product.get("features", {})
     edges = {"dep:plakous-store", "plakous-store/test-support"}
@@ -2496,9 +2500,12 @@ def _check_workspace(root: Path = ROOT) -> int:
             errors.extend(
                 validate_product_session_authority_sources(name, prod_files, tokens_by_file)
             )
-            if name == "plakd":
+            if name == "plakd-core":
                 errors.extend(validate_product_module_imports(prod_files))
-                errors.extend(validate_product_update_hook_sources(prod_files, tokens_by_file))
+            if name in {"plakd", "plakd-core"}:
+                errors.extend(
+                    validate_product_update_hook_sources(prod_files, tokens_by_file, name)
+                )
             errors.extend(validate_product_home_discovery(name, prod_files))
             errors.extend(validate_cli_security_sources(name, prod_files, tokens_by_file))
             errors.extend(

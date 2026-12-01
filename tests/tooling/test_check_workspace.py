@@ -249,7 +249,7 @@ class CheckWorkspacePolicyTests(unittest.TestCase):
             [],
         )
         bad_home = checker.validate_product_home_discovery(
-            "plakous-host-protocol", {"src/x.rs": "PlakPaths::from_env()"}
+            "plakd-core", {"src/hosted/x.rs": "PlakPaths::from_env()"}
         )
         self.assertEqual(len(bad_home), 1)
 

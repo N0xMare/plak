@@ -15,7 +15,7 @@ import nextest_layout
 
 ROOT = Path(__file__).resolve().parents[2]
 HOSTED = ROOT / "bin/plakd/tests/hosted"
-HOSTED_TEST = ["cargo", "test", "--locked", "--offline", "-p", "plakd", "--lib"]
+HOSTED_TEST = ["cargo", "test", "--locked", "--offline", "-p", "plakd-core", "--lib"]
 PROMPT_TABLES = {
     "PROMPT_RENDER_PINS": "rendered_prompts.rs",
     "LIFECYCLE_RENDER_PINS": "rendered_lifecycle.rs",

@@ -1,4 +1,4 @@
-# Product unit suites in the plakd lib target select test(/^hosted::/),
+# Product core unit suites in the plakd-core lib target select test(/^hosted::/),
 # test(/^workspace::/), test(/^orchestration::/) or test(/^orchestration::store::/).
 # The tree_store and topology_resources binaries are separate integration targets.
 # nextest profiles for Plak / Plakous

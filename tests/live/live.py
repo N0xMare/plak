@@ -49,7 +49,7 @@ def socket_layout() -> tuple[str, int, int]:
         version("crates/store/src/sqlite.rs", "SQLITE_SCHEMA_VERSION"),
         version("crates/plakous/src/sessions.rs", "RUNTIME_FORMAT_CUT"),
         version("bin/plakd/src/store/mod.rs", "GENERATION"),
-        version("bin/plakd/src/orchestration/store/database.rs", "GENERATION"),
+        version("crates/hosting/plakd-core/src/orchestration/store/database.rs", "GENERATION"),
     )
     protocol = version("crates/runtimes/runner/src/protocol/mod.rs", "PROTOCOL_VERSION")
     retention = version("crates/runtimes/runner/src/protocol/retention.rs", "VERSION")

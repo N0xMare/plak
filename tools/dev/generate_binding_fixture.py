@@ -46,7 +46,7 @@ def main():
             with (test_root / "tests.rs").open("a") as output:
                 output.write("\nmod previous_release_generator;\n")
                 output.write("\nmod production_predecessor;\n")
-            candidate_tests = root / "bin/plakd/src/hosted"
+            candidate_tests = root / "crates/hosting/plakd-core/src/hosted"
             (test_root / "tests/production_predecessor.rs").write_text(
                 (candidate_tests / "agent/tests/production_predecessor.rs")
                 .read_text()
@@ -113,9 +113,9 @@ def main():
                 path: hashlib.sha256((root / path).read_bytes()).hexdigest()
                 for path in (
                     "tools/dev/fixtures/previous_release.rs",
-                    "bin/plakd/src/hosted/agent/tests/production_predecessor.rs",
+                    "crates/hosting/plakd-core/src/hosted/agent/tests/production_predecessor.rs",
                     "crates/plakous/src/subscriptions/test_support.rs",
-                    "bin/plakd/src/hosted/platform/tests/previous_fixture.rs",
+                    "crates/hosting/plakd-core/src/hosted/platform/tests/previous_fixture.rs",
                 )
             }
             (destination / "manifest.json").write_text(

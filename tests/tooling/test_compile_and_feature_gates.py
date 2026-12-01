@@ -163,6 +163,7 @@ class FeatureClosureCacheTests(unittest.TestCase):
                 mock.patch.object(
                     feature_gate, "check_product_profiles", return_value=[]
                 ) as hosted,
+                mock.patch.object(feature_gate, "check_library_profiles", return_value=[]),
                 mock.patch.object(feature_gate.sys, "stdout", new_callable=io.StringIO) as output,
             ):
                 self.assertEqual(feature_gate.main(), 0)
@@ -473,12 +474,13 @@ class PublicCompileGateTests(unittest.TestCase):
         self.assertEqual(compile_gate.AUTHORITY_NEGATIVE_ERROR_CODES[binary], "E0599")
         self.assertTrue(compile_gate.has_authority_diagnostic(self.diagnostic(binary), binary))
 
-    def test_product_authority_pins_require_the_exact_private_module_error(
+    def test_product_authority_pins_require_the_exact_seal_error(
         self,
     ) -> None:
         for binary, code, line in (
-            ("hosted_runtime_factory", "E0603", 1),
-            ("tree_custody_liveness", "E0603", 1),
+            ("hosted_runtime_factory", "E0277", 12),
+            ("hosted_registered_authority", "E0423", 4),
+            ("tree_custody_liveness", "E0277", 4),
         ):
             with self.subTest(binary=binary):
                 self.assertEqual(compile_gate.AUTHORITY_NEGATIVE_ERROR_CODES[binary], code)
@@ -968,7 +970,9 @@ class FeatureGateTests(unittest.TestCase):
     def test_maintainer_feature_enables_opt_in_jj(self) -> None:
         manifests = feature_gate.load_workspace_manifests()
         self.assertNotIn("maintainer", manifests["plakous"]["features"])
-        self.assertEqual(manifests["plakd"]["features"]["maintainer"], ["jj", "web"])
+        self.assertEqual(
+            manifests["plakd"]["features"]["maintainer"], ["jj", "web", "plakd-core/maintainer"]
+        )
         self.assertIn("maintainer", feature_gate.optional_features(manifests["plakd"]))
 
 

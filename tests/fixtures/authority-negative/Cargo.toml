@@ -17,7 +17,8 @@ class = "repository-only"
 plakous = { version = "0.0.4", path = "../../../crates/plakous", features = ["full"] }
 plakous-agent = { version = "0.0.4", path = "../../../crates/core/agent" }
 plakous-tools = { version = "0.0.4", path = "../../../crates/core/tools" }
-plakd = { version = "0.0.4", path = "../../../bin/plakd" }
+plakd-core = { version = "0.0.4", path = "../../../crates/hosting/plakd-core", features = ["test-support"] }
+plakous-host-protocol = { version = "0.0.4", path = "../../../crates/hosting/host-protocol" }
 
 [[bin]]
 name = "tools_internal_process_dispatch"
