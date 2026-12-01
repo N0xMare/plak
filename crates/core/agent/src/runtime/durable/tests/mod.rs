@@ -250,7 +250,7 @@ use crate::{
 use fake_composition::{CompositionCounters, FakeComposition};
 use futures_util::StreamExt;
 use plakous::tools::{
-    CodexNativeLocalCodeModeV1, CodingPresentationExt, ProductJavaScriptCompositionV1,
+    CodexNativeLocalCodeModeV1, CodingPresentationExt, ProcessSessionTools, ProcessToolProjectionKind, ProductJavaScriptCompositionV1,
     PythonPtcPresentationV1, PythonPtcV1,
 };
 use plakous_model::{
@@ -286,7 +286,6 @@ use plakous_model::{
     TurnId, TurnPosition, Usage, UsageUpdate, ValidatedRequestPlan, ValidationMode,
     WorkingProjection,
 };
-use plakous_tool_process::{ProcessSessionTools, ProcessToolProjectionKind};
 use plakous_tools::{
     AlwaysAllowPolicy, CodingPresentation, EffectDecisionAuditId, EffectDecisionPrompt,
     ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope,

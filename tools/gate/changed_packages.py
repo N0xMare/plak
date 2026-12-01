@@ -68,7 +68,7 @@ RUNTIME_EDGES = {
     "plakous-js-runtime": CELL_WORKER_CONSUMERS,
     "plakous-cell": CELL_WORKER_CONSUMERS,
     "plakd": ("plakous-offline-crash-harness",),
-    "plakous-mcp-fake-server": ("plakous-mcp", "plakd", "plakd-core"),
+    "plakous-mcp-fake-server": ("plakous", "plakd", "plakd-core"),
 }
 
 

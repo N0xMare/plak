@@ -185,7 +185,6 @@ def cached_workspace(root: Path = ROOT) -> Workspace:
 
 
 REQUIRED_DEPENDENCY_FEATURE_EDGES = {
-    ("plakous", "mcp", "plakous-mcp/client"),
     ("plakous", "test-support", "plakous-providers?/openai-test-support"),
     ("plakous", "test-support", "plakous-providers?/openrouter-test-clock"),
     ("plakous", "test-support", "plakous-cell?/test-hooks"),
@@ -199,23 +198,13 @@ REQUIRED_DEPENDENCY_FEATURE_EDGES = {
     ("plakous", "gateway", "plakous-providers/gateway-server"),
     ("plakous", "auth", "plakous-providers/auth"),
     ("plakous", "web-fetch", "plakous-providers/transport"),
-    ("plakous-mcp", "client", "plakous-providers/auth-refresh"),
-    ("plakous-tool-web", "fetch", "plakous-providers/transport"),
+    ("plakous", "mcp", "plakous-providers/auth-refresh"),
     ("plakous", "openai", "plakous-providers/openai"),
     ("plakous", "anthropic", "plakous-providers/anthropic"),
     ("plakous", "xai", "plakous-providers/xai"),
     ("plakous", "openrouter", "plakous-providers/openrouter"),
     ("plakous", "openai-compat", "plakous-providers/openai-compat"),
     ("plakous", "runner", "plakous-runner/native"),
-    # Local fetch is independent of provider-hosted tools and composition.
-    ("plakous", "web-fetch", "plakous-tool-web/fetch"),
-    ("plakous", "anthropic", "plakous-tool-web/image-gen"),
-    ("plakous", "codex", "plakous-tool-web/image-gen"),
-    ("plakous", "grok", "plakous-tool-web/image-gen"),
-    ("plakous", "claude", "plakous-tool-web/image-gen"),
-    ("plakous", "openai", "plakous-tool-web/image-gen"),
-    ("plakous", "openrouter", "plakous-tool-web/image-gen"),
-    ("plakous", "xai", "plakous-tool-web/image-gen"),
     ("plakd", "test-support", "plakous-host-protocol/test-support"),
     ("plakd", "test-support", "plakd-core/test-support"),
     ("plakd", "jj", "plakd-core/jj"),

@@ -6,7 +6,7 @@
 use std::str::FromStr;
 use std::sync::Arc;
 
-use plakous_mcp::{McpPool, McpServerSpec, McpToolPack, McpToolSelection};
+use plakous::mcp::{McpPool, McpServerSpec, McpToolPack, McpToolSelection};
 use plakous_model::{
     AttemptId, BranchId, CallId, CancellationToken, Clock, Digest, DigestDomain, FixedClock, RunId,
     SessionId, Timestamp, ToolCorrelation, ToolName, TurnId,

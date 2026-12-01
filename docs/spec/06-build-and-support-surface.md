@@ -397,8 +397,8 @@ minor and two preceding CLI minors; on a bump update pins/guide and test
 the extremes. The opt-in compatibility lane covers all three, including a
 checkout written with the previous library minor's CLI.
 
-MCP uses the service-process seam for stdio and the shared HTTP stack for
-Streamable HTTP. The independent scripted server uses `rmcp` and
+The facade owns the MCP client and local web tool packs. MCP uses the
+service-process seam for stdio and the shared HTTP stack for Streamable HTTP. The independent scripted server uses `rmcp` and
 `sse-stream` only in the test graph. Local fetch
 has bounded optional HTML conversion; host web uses upgraded HTTP, not
 another TLS/client stack. Schema derives reflect the exact built protocol.

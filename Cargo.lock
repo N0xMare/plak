@@ -2949,24 +2949,25 @@ dependencies = [
 name = "plakous"
 version = "0.0.4"
 dependencies = [
+ "base64 0.22.1",
  "futures",
  "futures-channel",
  "futures-core",
  "futures-util",
  "getrandom 0.4.3",
+ "htmd",
+ "http",
  "libsqlite3-sys",
  "nix",
  "plakous-agent",
  "plakous-cell",
  "plakous-codex-code-mode-protocol",
- "plakous-mcp",
  "plakous-model",
  "plakous-providers",
  "plakous-runner",
  "plakous-test-support",
  "plakous-tool-files",
  "plakous-tool-process",
- "plakous-tool-web",
  "plakous-tools",
  "proptest",
  "rcgen",
@@ -2982,7 +2983,9 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
+ "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -2995,8 +2998,6 @@ dependencies = [
  "plakous",
  "plakous-model",
  "plakous-test-support",
- "plakous-tool-files",
- "plakous-tool-process",
  "plakous-tools",
  "proptest",
  "serde",
@@ -3065,24 +3066,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "plakous-mcp"
-version = "0.0.4"
-dependencies = [
- "base64 0.22.1",
- "http",
- "plakous-model",
- "plakous-providers",
- "plakous-tools",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tracing",
- "url",
- "zeroize",
-]
-
-[[package]]
 name = "plakous-mcp-fake-server"
 version = "0.0.4"
 dependencies = [
@@ -3091,7 +3074,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "plakous-mcp",
+ "plakous",
  "plakous-model",
  "plakous-providers",
  "plakous-tools",
@@ -3267,26 +3250,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
-]
-
-[[package]]
-name = "plakous-tool-web"
-version = "0.0.4"
-dependencies = [
- "htmd",
- "plakous-agent",
- "plakous-model",
- "plakous-providers",
- "plakous-test-support",
- "plakous-tools",
- "rcgen",
- "rustls",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tokio-rustls",
- "url",
 ]
 
 [[package]]

@@ -8,6 +8,8 @@ in the published-internal `plakous-providers` crate below the facade.
 The facade owns the session workflows and backends (`crates/plakous/src/sessions`),
 reusable composition, and prompt/profile primitives. Product composition and
 prompt selection stay in the core and shell.
+The MCP client and web tool packs live in the facade; portable tool contracts
+remain in `plakous-tools`.
 **plakd** is the host server and operator/batch CLI. It consumes only the facade
 and higher host-layer crates, owns product policy and wire UX, and has no
 second runtime. No application client or UI is shipped here. Wire DTOs belong

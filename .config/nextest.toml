@@ -1,6 +1,7 @@
 # Product core unit suites in the plakd-core lib target select test(/^hosted::/),
 # test(/^workspace::/), test(/^orchestration::/) or test(/^orchestration::store::/).
 # The tree_store and topology_resources binaries are separate integration targets.
+# Facade MCP and web unit suites select test(/^mcp::/) and test(/^packs::web::/).
 # nextest profiles for Plak / Plakous
 #
 # `just install-checks` runs the four offline test lanes without batch scoping.

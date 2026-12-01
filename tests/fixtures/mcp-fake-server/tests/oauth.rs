@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use plakous_mcp::{
+use plakous::mcp::{
     McpErrorKind, McpHttpEndpoint, McpLocalRetirement, McpLoginOptions, McpLogoutOutcome,
     McpOAuthSettings, McpOAuthStatus, McpPool, McpRemoteLogin, McpServerSpec, McpToolPack,
     McpToolSelection, SensitiveBytes,

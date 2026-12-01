@@ -893,17 +893,16 @@ dependencies = [
  "futures-channel",
  "futures-util",
  "getrandom 0.4.3",
+ "htmd",
  "libsqlite3-sys",
  "nix",
  "plakous-agent",
  "plakous-cell",
  "plakous-codex-code-mode-protocol",
- "plakous-mcp",
  "plakous-model",
  "plakous-providers",
  "plakous-tool-files",
  "plakous-tool-process",
- "plakous-tool-web",
  "plakous-tools",
  "rusqlite",
  "rustix",
@@ -914,6 +913,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "url",
  "uuid",
 ]
 
@@ -968,16 +968,6 @@ dependencies = [
 [[package]]
 name = "plakous-image"
 version = "0.0.4"
-
-[[package]]
-name = "plakous-mcp"
-version = "0.0.4"
-dependencies = [
- "plakous-model",
- "plakous-tools",
- "serde",
- "serde_json",
-]
 
 [[package]]
 name = "plakous-model"
@@ -1061,20 +1051,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
-]
-
-[[package]]
-name = "plakous-tool-web"
-version = "0.0.4"
-dependencies = [
- "htmd",
- "plakous-model",
- "plakous-providers",
- "plakous-tools",
- "serde",
- "serde_json",
- "tokio",
- "url",
 ]
 
 [[package]]

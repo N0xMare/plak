@@ -33,9 +33,9 @@ default = []
 # The credential gateway: the remote custodian a caller dispatches through and
 # the hidden relay server core a gateway serves (`plakous::gateway`).
 gateway = ["auth", "dep:futures-util", "plakous-providers/auth-gateway", "plakous-providers/gateway-server"]
-anthropic = ["plakous-providers/anthropic", "dep:futures-util", "plakous-tool-web/image-gen"]
+anthropic = ["plakous-providers/anthropic", "dep:futures-util"]
 auth = ["dep:plakous-providers", "plakous-providers/auth"]
-web-fetch = ["plakous-tool-web/fetch", "plakous-providers/transport", "dep:futures-util"]
+web-fetch = ["dep:htmd", "dep:url", "tokio?/sync", "plakous-providers/transport", "dep:futures-util"]
 # Code Mode and JavaScript through the engine-free cell client; Python is
 # selected explicitly by composition-python. Neither carries credential,
 # subscription, or HTTP machinery.
@@ -43,7 +43,6 @@ composition = [
     "dep:thiserror",
     "dep:uuid",
     "dep:plakous-cell",
-    "dep:serde",
     "dep:sha2",
 ]
 composition-python = ["composition"]
@@ -70,32 +69,39 @@ full = [
 ]
 # Model Context Protocol client: the server pool, frozen listings and the MCP
 # tool pack. Configuration, secrets and views stay with the embedding product.
-mcp = ["plakous-mcp/client"]
-codex = ["plakous-providers/openai-native-auth", "dep:futures-util", "plakous-tool-web/image-gen", "rustix/process", "dep:serde", "dep:uuid"]
-grok = ["plakous-providers/xai-native-auth", "dep:futures-util", "plakous-tool-web/image-gen", "rustix/process", "dep:serde", "dep:uuid"]
-claude = ["plakous-providers/anthropic-native-auth", "dep:futures-util", "plakous-tool-web/image-gen", "rustix/process", "dep:serde", "dep:uuid"]
-openai = ["plakous-providers/openai", "dep:futures-util", "plakous-tool-web/image-gen"]
+mcp = [
+    "dep:base64", "dep:http", "dep:tracing", "dep:zeroize",
+    "plakous-providers/auth-refresh", "serde_json/raw_value",
+    "dep:tokio", "tokio/io-util", "tokio/macros", "tokio/net", "tokio/rt", "tokio/sync", "tokio/time",
+]
+codex = ["plakous-providers/openai-native-auth", "dep:futures-util", "rustix/process", "dep:uuid"]
+grok = ["plakous-providers/xai-native-auth", "dep:futures-util", "rustix/process", "dep:uuid"]
+claude = ["plakous-providers/anthropic-native-auth", "dep:futures-util", "rustix/process", "dep:uuid"]
+openai = ["plakous-providers/openai", "dep:futures-util"]
 openai-compat = ["plakous-providers/openai-compat"]
-openrouter = ["plakous-providers/openrouter", "dep:futures-util", "plakous-tool-web/image-gen"]
+openrouter = ["plakous-providers/openrouter", "dep:futures-util"]
 # Session workflows (`plakous::sessions`) over the process-memory store;
 # `sessions-sqlite` adds the durable SQLite store.
 store = ["dep:nix", "dep:sysctl", "rustix/process", "rustix/system"]
 sessions-sqlite = ["store", "dep:futures-channel", "dep:libsqlite3-sys", "dep:rusqlite", "dep:tracing", "tokio/sync"]
-xai = ["plakous-providers/xai", "dep:futures-util", "plakous-tool-web/image-gen"]
+xai = ["plakous-providers/xai", "dep:futures-util"]
 
 [package.metadata.docs.rs]
 all-features = true
 
 [dependencies]
+base64 = { workspace = true, optional = true }
+http = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
+zeroize = { workspace = true, optional = true }
 futures-util = { workspace = true, features = ["std"], optional = true }
 thiserror = { workspace = true, optional = true }
 uuid = { workspace = true, features = ["v4"], optional = true }
 plakous-providers = { workspace = true, optional = true }
 plakous-agent.workspace = true
 plakous-cell = { workspace = true, optional = true }
-plakous-mcp.workspace = true
 plakous-model.workspace = true
-serde = { workspace = true, features = ["derive"], optional = true }
+serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2 = { workspace = true, optional = true }
 plakous-tools.workspace = true
@@ -107,11 +113,11 @@ libsqlite3-sys = { workspace = true, optional = true }
 rusqlite = { workspace = true, optional = true, features = ["backup", "hooks"] }
 tracing = { workspace = true, optional = true }
 plakous-codex-code-mode-protocol.workspace = true
-serde = { workspace = true, features = ["derive"] }
 thiserror.workspace = true
 plakous-tool-files.workspace = true
 plakous-tool-process.workspace = true
-plakous-tool-web.workspace = true
+htmd = { version = "0.5.6", optional = true }
+url = { workspace = true, optional = true }
 plakous-runner = { workspace = true, optional = true }
 rustix = { workspace = true, features = ["fs"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
@@ -124,6 +130,7 @@ sysctl = { version = "=0.7.1", optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom = { workspace = true, features = ["wasm_js"] }
+tokio = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest = { workspace = true, features = ["std"] }

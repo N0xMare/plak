@@ -19,7 +19,7 @@ pub struct ResolvedNativeModel {
     /// The route's hosted-retrieval port on the same model and grant.
     pub(super) retrieval: Option<Arc<dyn plakous_tools::RetrievalPort>>,
     /// The route's image generation port on the same model and grant.
-    pub(super) image_gen: Option<Arc<dyn plakous_tool_web::ImageGenPort>>,
+    pub(super) image_gen: Option<Arc<dyn crate::packs::web::ImageGenPort>>,
 }
 
 /// One exact native provider resolution carrying both the executable model and
@@ -42,7 +42,7 @@ impl ResolvedProvider {
     /// The route's image generation port bound to the same model, account
     /// and credential, when the route has one.
     #[must_use]
-    pub fn image_gen_port(&self) -> Option<Arc<dyn plakous_tool_web::ImageGenPort>> {
+    pub fn image_gen_port(&self) -> Option<Arc<dyn crate::packs::web::ImageGenPort>> {
         self.model.image_gen.clone()
     }
 

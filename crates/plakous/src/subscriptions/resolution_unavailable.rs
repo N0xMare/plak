@@ -37,7 +37,7 @@ impl ResolvedProvider {
     /// The route's image generation port bound to the same model, account
     /// and credential, when the route has one.
     #[must_use]
-    pub fn image_gen_port(&self) -> Option<Arc<dyn plakous_tool_web::ImageGenPort>> {
+    pub fn image_gen_port(&self) -> Option<Arc<dyn crate::packs::web::ImageGenPort>> {
         match self.0 {}
     }
     /// Returns the exact resolved model handle.

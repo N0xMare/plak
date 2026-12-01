@@ -453,11 +453,9 @@ dependencies = [
  "plakous-agent",
  "plakous-cell",
  "plakous-codex-code-mode-protocol",
- "plakous-mcp",
  "plakous-model",
  "plakous-tool-files",
  "plakous-tool-process",
- "plakous-tool-web",
  "plakous-tools",
  "rusqlite",
  "rustix",
@@ -520,16 +518,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "plakous-mcp"
-version = "0.0.4"
-dependencies = [
- "plakous-model",
- "plakous-tools",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "plakous-model"
 version = "0.0.4"
 dependencies = [
@@ -570,16 +558,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
-]
-
-[[package]]
-name = "plakous-tool-web"
-version = "0.0.4"
-dependencies = [
- "plakous-model",
- "plakous-tools",
- "serde",
- "serde_json",
 ]
 
 [[package]]

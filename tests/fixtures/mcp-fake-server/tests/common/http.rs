@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use plakous_mcp::{
+use plakous::mcp::{
     HeaderName, McpHttpEndpoint, McpHttpSecret, McpHttpSecretResolver, McpServerSpec,
     SensitiveBytes,
 };

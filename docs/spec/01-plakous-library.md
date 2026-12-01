@@ -9165,8 +9165,8 @@ The deterministic backend serves a service from a scripted FIFO of in-memory
 duplex peers held by the test, records argv and environment names without
 values, and counts live services in its drain status.
 
-**MCP client.** `plakous-mcp` (harness layer; facade feature `mcp`) is the
-local MCP client. An `McpServerSpec` is a frozen
+**MCP client.** `plakous::mcp` provides the local MCP client with the
+facade feature `mcp`. An `McpServerSpec` is a frozen
 definition of a stdio server (program and arguments, declared environment,
 secret environment names with a resolver called at every spawn, and runner
 secrets: variables a runner fills from its own store by secret name,
@@ -9627,7 +9627,7 @@ A definite failure falls to the placeholder rung (section 10.5); possible
 acceptance retains the existing failure/unknown-outcome classification.
 
 The hosted class policy above is normative. Read-only retrieval is
-implemented as local wrappers (`plakous-tool-web`, `plakous::tools::web`):
+implemented as local wrappers (`plakous::tools::web`):
 `web_search`, `web_fetch` and `x_search` register as `PlakLocal`,
 `ToolEffect::ReadOnly`, `ToolConcurrency::Parallel` tools appended after the
 core menu in that order, under the vocabulary's name (Claude `WebSearch` /
@@ -13046,8 +13046,8 @@ reports whether the committed history holds at least the 4,032 segments at
 which the next round is refused.
 
 
-`web-fetch` independently builds `plakous-tool-web/fetch`, the Plak-run
-`fetch_url` tool and its HTML-to-Markdown converter. It enables no provider;
+`web-fetch` independently builds the Plak-run `fetch_url` tool and its
+HTML-to-Markdown converter. It enables no provider;
 provider, subscription and MCP features do not imply local web fetch.
 `FetchUrlLimits` and its bound constants remain available without the fetch
 implementation, so a smaller build can still read a frozen tool selection.

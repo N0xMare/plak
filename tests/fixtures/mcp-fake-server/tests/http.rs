@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use plakous_mcp::{McpErrorKind, McpPool, McpServerSpec, McpToolPack, McpToolSelection};
+use plakous::mcp::{McpErrorKind, McpPool, McpServerSpec, McpToolPack, McpToolSelection};
 use plakous_mcp_fake_server::http::{SeenRequest, serve_http};
 use plakous_mcp_fake_server::{FakeServer, Style};
 use plakous_providers::transport::{Client, FaultPlan, Limits};

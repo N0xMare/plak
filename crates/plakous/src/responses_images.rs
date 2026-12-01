@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use plakous_tool_web::{ImageGenFuture, ImageGenPort, ImageGenRequest};
+use crate::packs::web::{ImageGenFuture, ImageGenPort, ImageGenRequest};
 use plakous_tools::OperationContext;
 
 #[cfg(any(feature = "openai", feature = "codex"))]
@@ -53,7 +53,7 @@ fn lowered(
 
 #[cfg(test)]
 mod tests {
-    use plakous_tool_web::ImageGenSource;
+    use crate::packs::web::ImageGenSource;
 
     use super::*;
 

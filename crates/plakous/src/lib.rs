@@ -772,11 +772,9 @@ pub mod model {
 }
 /// Model Context Protocol client: a process-wide server pool, frozen tool
 /// listings and the MCP tool pack.
-#[cfg(feature = "mcp")]
 pub mod mcp;
-#[cfg(not(feature = "mcp"))]
-#[path = "mcp_vocabulary.rs"]
-pub mod mcp;
+#[cfg(not(target_arch = "wasm32"))]
+mod packs;
 /// Exact-origin OpenAI API-key execution and the separate Codex subscription integration.
 ///
 /// The colliding upstream names are re-exported only under `OpenAi*` names:
@@ -1452,7 +1450,7 @@ pub mod tools {
     pub mod web {
         /// The Plak-run `fetch_url` tool, selected independently of providers.
         #[cfg(feature = "web-fetch")]
-        pub use plakous_tool_web::FetchUrlPack;
+        pub use crate::packs::web::FetchUrlPack;
         /// The `image_gen` execution pack, selected by provider routes, not MCP
         /// or the independent local page fetcher.
         #[cfg(any(
@@ -1464,21 +1462,21 @@ pub mod tools {
             feature = "openrouter",
             feature = "xai"
         ))]
-        pub use plakous_tool_web::ImageGenPack;
+        pub use crate::packs::web::ImageGenPack;
         #[doc(hidden)]
-        pub use plakous_tool_web::current_executor_bindings;
-        pub use plakous_tool_web::{
+        pub use crate::packs::web::current_executor_bindings;
+        pub use crate::packs::web::{
             DEFAULT_FETCH_MAX_BYTES, DEFAULT_FETCH_TIMEOUT_SECONDS, FetchUrlLimits,
             MAX_FETCH_MAX_BYTES, MAX_FETCH_REDIRECTS, MAX_FETCH_TIMEOUT_SECONDS,
             MAX_INLINE_FETCH_TEXT_BYTES,
         };
         /// Transport-free image generation vocabulary remains available without
         /// an execution pack or a compiled provider.
-        pub use plakous_tool_web::{
+        pub use crate::packs::web::{
             ImageGenFuture, ImageGenPort, ImageGenRequest, ImageGenSource,
             MAX_IMAGE_EDIT_INPUT_BYTES, MAX_IMAGE_EDIT_INPUTS, MAX_IMAGE_PROMPT_BYTES,
         };
-        pub use plakous_tool_web::{
+        pub use crate::packs::web::{
             MAX_DOMAINS, MAX_PROMPT_BYTES, MAX_QUERY_BYTES, MAX_URL_BYTES, RetrievalOptions,
             WebTool, WebToolPack, render_outcome,
         };

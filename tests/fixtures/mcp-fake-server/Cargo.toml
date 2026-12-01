@@ -29,7 +29,7 @@ tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-th
 
 [dev-dependencies]
 plakous-providers = { workspace = true, features = ["auth", "fault-injection", "transport"] }
-plakous-mcp = { workspace = true, features = ["client"] }
+plakous = { workspace = true, features = ["mcp"] }
 plakous-model.workspace = true
 plakous-tools.workspace = true
 tempfile.workspace = true

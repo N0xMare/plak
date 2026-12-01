@@ -9,12 +9,12 @@ use std::pin::Pin;
 use std::str::FromStr;
 use std::sync::Arc;
 
+use plakous::tools::{InMemoryPlanState, PlanState};
 use plakous_agent::internal::{EffectAuthorization, ToolExecutionControl, ToolRuntime};
 use plakous_model::{
     AttemptId, CallId, CancellationToken, Clock, Digest, DigestDomain, FixedClock, RunId,
     Timestamp, ToolCorrelation, ToolName, ToolResultPart, TurnId,
 };
-use plakous_tool_files::{InMemoryPlanState, PlanState};
 use plakous_tools::{
     ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope, ProgressSink,
     ReadOnlyToolPolicy, ToolExposure, ToolExposureMap, ToolInvocation, ToolInvocationRequest,
@@ -54,9 +54,9 @@ fn registry() -> TestResult<plakous_tools::FrozenToolRegistry> {
 
 fn registry_with_plan(plan: Arc<dyn PlanState>) -> TestResult<plakous_tools::FrozenToolRegistry> {
     let packs: Vec<Arc<dyn plakous_tools::ToolPack>> = vec![
-        Arc::new(plakous_tool_files::FilesToolPack::default()),
-        Arc::new(plakous_tool_files::SearchToolPack),
-        Arc::new(plakous_tool_files::PlanToolPack::new(plan)),
+        Arc::new(plakous::tools::FilesToolPack::default()),
+        Arc::new(plakous::tools::SearchToolPack),
+        Arc::new(plakous::tools::PlanToolPack::new(plan)),
     ];
     let mut builder = ToolRegistryBuilder::default();
     plakous_tools::register_packs(&packs, &mut builder)?;

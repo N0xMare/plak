@@ -56,3 +56,9 @@ pub use credential::*;
 pub use private_store::*;
 pub use secret::*;
 pub use single_flight::*;
+
+// Share the OAuth URL dependency with the facade's MCP client. The facade's
+// direct URL dependency belongs to its native page-fetch feature.
+#[cfg(feature = "auth-refresh")]
+#[doc(hidden)]
+pub use url as oauth_url;

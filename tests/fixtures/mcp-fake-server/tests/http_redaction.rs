@@ -3,7 +3,7 @@
 use std::io::Write;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use plakous_mcp::{McpPool, McpToolPack, McpToolSelection};
+use plakous::mcp::{McpPool, McpToolPack, McpToolSelection};
 use plakous_mcp_fake_server::http::serve_http;
 use plakous_mcp_fake_server::{FakeServer, Style};
 use plakous_tools::{ToolPack, ToolRegistryBuilder, register_packs};
