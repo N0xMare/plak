@@ -35,7 +35,7 @@ fn live_compaction_policy_uses_template_over_home_and_excludes_it_from_template_
             paths.config_file(),
             format!("[compaction]\ntrigger_percent = {percent}\n"),
         )
-        .unwrap()
+        .unwrap();
     };
     std::fs::create_dir_all(paths.user_agents_dir()).unwrap();
     let agent = paths.user_agents_dir().join("worker.toml");

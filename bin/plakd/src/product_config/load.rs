@@ -420,7 +420,7 @@ impl ProductConfig {
                 self.compaction_enabled = source.compaction_enabled;
             }
             ConfigField::CompactionTriggerPercent => {
-                self.compaction_trigger_percent = source.compaction_trigger_percent
+                self.compaction_trigger_percent = source.compaction_trigger_percent;
             }
             ConfigField::SkillsEnabled => self.skills_enabled = source.skills_enabled,
             ConfigField::RuntimeStoreMaxCheckpoints => {
@@ -1467,7 +1467,7 @@ impl ProductConfig {
             ConfigField::CompactionTriggerPercent => {
                 self.compaction_trigger_percent = Some(
                     super::policy::parse_compaction_trigger_percent(value.integer())?,
-                )
+                );
             }
             ConfigField::SkillsEnabled => self.skills_enabled = value.boolean()?,
             ConfigField::RuntimeStoreMaxCheckpoints
