@@ -183,7 +183,13 @@ fn production_predecessor_restart_upgrade_preserves_live_work() {
 }
 
 fn verify_predecessor_fork(fixture: &Fixture, client: &mut Client, root: &Root) {
-    let db = PlakPaths::explicit(fixture.home()).runtime_database();
+    let paths = PlakPaths::explicit(fixture.home());
+    // The child can submit before its turn and attempt have settled.
+    eventually(
+        "the predecessor's child did not settle before the fork",
+        || plakous_hosted::runtime::epoch_rebind_refusal(&paths, &root.node.tree_id).is_none(),
+    );
+    let db = paths.runtime_database();
     let attachment = client.attach(101, &root.node);
     let known = client.rows(102);
     let source = inspect_branch_checkpoint(&db, root.locator).unwrap();
