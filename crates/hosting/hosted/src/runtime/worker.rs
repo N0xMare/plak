@@ -211,10 +211,13 @@ impl SharedSessionWorkers {
                         CliFailure::new("the host is no longer opening sessions")
                     }
                     TryAcquireError::NoPermits => {
-                        CliFailure::new("the host has reached its resident session capacity")
-                            .with_wire_refusal(
-                                plakous_host_protocol::wire::RequestRefusal::Backpressure,
-                            )
+                        let detail = "the host has reached its resident session capacity; \
+                                      retry after a session becomes dormant";
+                        CliFailure::new(detail).with_wire_refusal(
+                            plakous_host_protocol::wire::RequestRefusal::SessionUnavailable {
+                                detail: detail.to_owned(),
+                            },
+                        )
                     }
                 })?;
         let runtime = self.runtime.clone();

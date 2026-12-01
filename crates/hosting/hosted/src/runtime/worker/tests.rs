@@ -1,6 +1,33 @@
 use super::*;
 
 #[test]
+fn resident_admission_leaves_half_the_blocking_pool_free_and_refuses_the_next_open() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    let workers = SharedSessionWorkers::new(runtime.handle().clone());
+    // Hold all resident slots without starting hundreds of test threads.
+    let reserved = workers
+        .resident
+        .try_acquire_many(u32::try_from(SharedSessionWorkers::BLOCKING_THREADS / 2).unwrap())
+        .unwrap();
+    let start = || HostWorkerHandle::spawn_task(&workers, |_| async { Ok(Ok(())) });
+    let refused = start().unwrap_err();
+    assert!(matches!(
+        refused.wire_refusal(),
+        Some(plakous_host_protocol::wire::RequestRefusal::SessionUnavailable { detail })
+            if detail.contains("retry after a session becomes dormant")
+    ));
+    drop(reserved);
+    assert_eq!(
+        start().unwrap().join().unwrap().unwrap(),
+        HostQuitOutcome::Clean
+    );
+}
+
+#[test]
 fn escalation_is_available_before_cleanup_finishes_and_clean_completion_stays_clean() {
     let clean = HostWorkerHandle::spawn(|| Ok(()));
     assert_eq!(clean.join().unwrap().unwrap(), HostQuitOutcome::Clean);

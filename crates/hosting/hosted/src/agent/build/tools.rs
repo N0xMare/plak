@@ -450,6 +450,9 @@ pub(in crate::agent) fn compiled_configuration_with_direct_extensions(
         .map_err(|_| CliFailure::new("extended Direct provider configuration is invalid"))
 }
 
+#[cfg(test)]
+mod tests;
+
 pub(super) async fn bind_node_tool_plan_async(
     tools: &crate::tool_plan::NodeToolSelection,
     route: Option<crate::tool_plan::ToolRoute>,

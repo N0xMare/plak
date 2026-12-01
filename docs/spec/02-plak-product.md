@@ -4918,6 +4918,9 @@ settings, usage, profiles, MCP and verdict views remain host-owned metadata.
   in request order; an attach beyond the queue limit receives `backpressure`.
   A root attach is also refused with `backpressure` while a resident root
   has not yet reached its first coherent viewport cut; clients retry it.
+  If a dormant open needs a new resident driver and the host is at its
+  resident limit, the open is refused with `session_unavailable`; it is
+  not queued to wait for a resident driver to release.
   If a lifecycle change retires the prepared actor before delivery, the host
   prepares the same attach one more time before serving the next queued request.
   If archive won, it serves the archived read-only view.

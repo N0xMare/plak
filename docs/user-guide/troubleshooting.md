@@ -926,6 +926,12 @@ in a way that cannot be proven, release it explicitly with
 `plakd tree release --force <tree-id>` (see the CLI reference), then open the
 session again.
 
+## The host has reached its resident session capacity
+
+An attach that needs to open a dormant session can return
+`session_unavailable` at the resident limit. Retry after another session
+becomes dormant.
+
 ## Restored sessions with a paused queue
 
 Reopening a session preserves queued prompts but pauses automatic delivery.
