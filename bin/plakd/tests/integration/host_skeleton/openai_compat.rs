@@ -73,6 +73,8 @@ fn compatible_chat_binds_templates_spawns_and_reopens_through_the_gateway() {
                 }
                 Err(error) => panic!("Chat accept: {error}"),
             };
+            // Accepted sockets can inherit the listener's nonblocking mode.
+            stream.set_nonblocking(false).unwrap();
             let body = request(&mut stream);
             let model = body["model"].as_str().unwrap();
             assert_eq!(body["max_tokens"], 512);
