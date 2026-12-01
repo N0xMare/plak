@@ -47,6 +47,55 @@ class CheckWorkspacePolicyTests(unittest.TestCase):
         )
         self.assertEqual(test_only, [])
 
+    def test_provider_modules_reject_reverse_and_cross_family_imports(self) -> None:
+        cases = [
+            ("src/auth/oauth.rs", "use crate::exchange::Attempt;", "exchange"),
+            ("src/auth/mod.rs", "use super::families::responses::Wire;", "families::responses"),
+            (
+                "src/exchange/mod.rs",
+                "use super::{transport, families::messages::Wire};",
+                "families::messages",
+            ),
+            ("src/families/responses/mod.rs", "use super::messages::Wire;", "families::messages"),
+            (
+                "src/families/messages/mod.rs",
+                "type Wire = super::super::anthropic::Wire;",
+                "anthropic",
+            ),
+            ("src/openai/model.rs", "mod nested { use super::super::super::xai::Model; }", "xai"),
+            ("src/transport/mod.rs", "use super::{gateway, auth::api_key};", "auth"),
+            ("src/gateway/protocol/mod.rs", "use super::super::transport;", "transport"),
+            ("src/openai/mod.rs", "use crate as all_providers;", "<crate root>"),
+        ]
+        for path, source, forbidden in cases:
+            with self.subTest(path=path, source=source):
+                errors = checker.validate_provider_foundation_imports({path: source})
+                self.assertEqual(len(errors), 1)
+                self.assertIn(f"[{forbidden!r}]", errors[0])
+
+    def test_provider_direction_resolves_path_modules_at_the_declared_depth(self) -> None:
+        sources = {
+            "src/lib.rs": "mod auth;",
+            "src/auth/mod.rs": '#[path = "platform/deeper/implementation.rs"] mod logic;',
+            "src/auth/platform/deeper/implementation.rs": "use super::super::exchange::Attempt;",
+        }
+        errors = checker.validate_provider_foundation_imports(sources)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("auth has forbidden module imports ['exchange']", errors[0])
+
+    def test_provider_direction_accepts_local_and_forward_imports_not_test_imports(self) -> None:
+        sources = {
+            "src/anthropic/mod.rs": "use super::families::messages::Wire;",
+            "src/auth/refresh.rs": """
+                use super::Credentials;
+                use super::super::{gateway::protocol, transport};
+                #[cfg(test)]
+                use crate::native_auth_fixture::{fixture, clock};
+            """,
+            "src/families/responses/mod.rs": "use super::super::{auth, exchange};",
+        }
+        self.assertEqual(checker.validate_provider_foundation_imports(sources), [])
+
     def test_neutral_sources_forbid_provider_names(self) -> None:
         self.assertEqual(
             checker.validate_neutral_sources("plakous-model", {"src/lib.rs": "pub struct Foo;"}),

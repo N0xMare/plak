@@ -123,7 +123,7 @@ impl RefreshClaim {
 
     /// Borrows the old provider payload for local request construction.
     ///
-    /// This does not authorize transmission. Callers using the `http-refresh`
+    /// This does not authorize transmission. Callers using the `auth-refresh`
     /// bridge must finish constructing the concrete request locally, then move
     /// this exact claim into `PrivateCredentialStore::execute_claimed_http`,
     /// which owns the adjacent start/execute boundary.

@@ -721,6 +721,37 @@ class PublicCompileGateTests(unittest.TestCase):
 
 
 class FeatureGateTests(unittest.TestCase):
+    def test_provider_selections_reject_extra_and_missing_dialects_and_families(self) -> None:
+        def resolved(package, selected, dependency):
+            self.assertEqual((package, dependency), ("plakous", "plakous-providers"))
+            return {
+                ("anthropic",): {"anthropic", "messages", "responses", "auth"},
+                ("openai",): {"openai", "responses", "xai", "auth"},
+                ("openrouter",): {"openrouter", "chat-completions", "responses"},
+                ("auth",): {"auth", "messages"},
+            }[selected]
+
+        profiles = {
+            "anthropic": "anthropic",
+            "openai": "openai",
+            "openrouter": "openrouter",
+            "auth": None,
+        }
+        with (
+            mock.patch.object(feature_gate, "FACADE_PROVIDER_SELECTIONS", profiles),
+            mock.patch.object(feature_gate, "resolved_dependency_features", side_effect=resolved),
+        ):
+            errors = feature_gate.validate_provider_selections()
+        self.assertEqual(len(errors), 4)
+        self.assertIn(
+            "['anthropic', 'messages', 'responses'], expected ['anthropic', 'messages']", errors[0]
+        )
+        self.assertIn("['openai', 'responses', 'xai'], expected ['openai', 'responses']", errors[1])
+        self.assertIn(
+            "expected ['chat-completions', 'messages', 'openrouter', 'responses']", errors[2]
+        )
+        self.assertIn("['messages'], expected []", errors[3])
+
     def test_default_product_closure_rejects_planted_terminal_and_js_engine_edges(self) -> None:
         def planted(package, selected):
             return (

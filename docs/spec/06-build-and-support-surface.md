@@ -64,7 +64,7 @@ decoder. L0's edge remains featureless; hosted bounds match L0. Provider
 catalogs, protocols, shared exchange, transport and auth stay below the facade
 in `plakous-providers`, which depends only on the model among workspace
 libraries. Network packs share transport and auth; transport and gateway
-framing cannot depend on auth or provider dialects. The provider crate’s
+framing cannot depend on auth or provider dialects. The provider crate's
 agent, store and shared fixture edges are dev-only. API-key providers
 re-export one common secret type, not compatibility aliases.
 

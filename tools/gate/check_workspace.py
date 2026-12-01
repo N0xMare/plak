@@ -425,7 +425,7 @@ CFG_TEST_BLOCK_ITEM = re.compile(
 CFG_TEST_SEMICOLON_ITEM = re.compile(
     r"(?P<attributes>(?:#\s*\[[^\]]*\]\s*)+)"
     r"(?:pub(?:\s*\([^)]*\))?\s+)?"
-    r"(?:mod|use|type|const|static|extern\s+crate)\b[^;{]*;",
+    r"(?:use\b[^;]*|(?:mod|type|const|static|extern\s+crate)\b[^;{]*);",
     re.DOTALL,
 )
 _FAST_TOKEN = re.compile(
@@ -677,8 +677,10 @@ def _inline_modules(tokens: list[RustToken]) -> list[tuple[str, ...]]:
     return names
 
 
-def declared_test_module_paths(files: dict[str, str], crate_roots: set[str]) -> set[str]:
-    """Package-relative external module files reachable only under `#[cfg(test)]`."""
+def _rust_module_inventory(
+    files: dict[str, str], crate_roots: set[str]
+) -> tuple[dict[str, set[tuple[str, ...]]], set[str]]:
+    """Map production files to Rust module paths and identify test-only files."""
     mod_decl = re.compile(
         r"(?P<attrs>(?:#\s*\[[^\]]*\]\s*)*)"
         r"(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*;",
@@ -728,18 +730,21 @@ def declared_test_module_paths(files: dict[str, str], crate_roots: set[str]) -> 
                 depth = max(0, depth - 1)
         return tuple(name for name, _ in stack)
 
-    prod_reached: set[str] = set()
+    production: dict[str, set[tuple[str, ...]]] = {}
     test_reached: set[str] = set()
-    queue: deque[tuple[str, bool, bool]] = deque(
-        (root, False, False) for root in sorted(crate_roots) if root in files
+    queue: deque[tuple[str, bool, bool, tuple[str, ...]]] = deque(
+        (root, False, False, ()) for root in sorted(crate_roots) if root in files
     )
     seen: set[tuple[str, bool, bool]] = set()
     while queue:
-        current, in_test, via_path = queue.popleft()
+        current, in_test, via_path, module = queue.popleft()
+        if in_test:
+            test_reached.add(current)
+        else:
+            production.setdefault(current, set()).add(module)
         if (current, in_test, via_path) in seen:
             continue
         seen.add((current, in_test, via_path))
-        (test_reached if in_test else prod_reached).add(current)
         source = files[current]
         if "mod " not in source and "mod\n" not in source and "mod\t" not in source:
             continue
@@ -762,8 +767,20 @@ def declared_test_module_paths(files: dict[str, str], crate_roots: set[str]) -> 
                 via_path,
             )
             if child is not None:
-                queue.append((child, is_test, explicit_val is not None))
-    return test_reached - prod_reached
+                queue.append(
+                    (
+                        child,
+                        is_test,
+                        explicit_val is not None,
+                        (*module, *inline, match.group("name")),
+                    )
+                )
+    return production, test_reached - production.keys()
+
+
+def declared_test_module_paths(files: dict[str, str], crate_roots: set[str]) -> set[str]:
+    """Package-relative external module files reachable only under `#[cfg(test)]`."""
+    return _rust_module_inventory(files, crate_roots)[1]
 
 
 # ---------------------------------------------------------------------------
@@ -1297,34 +1314,101 @@ def _component_crate_paths(tokens: list[RustToken]) -> set[str]:
     return crates
 
 
+PROVIDER_MODULE_EDGES = {
+    "gateway": (),
+    "transport": ("gateway",),
+    "auth": ("gateway", "transport"),
+    "exchange": ("transport",),
+    "families::chat_completions": ("exchange", "transport"),
+    "families::messages": ("exchange", "transport"),
+    "families::responses": ("auth", "exchange", "transport"),
+    "anthropic": ("auth", "exchange", "families::messages", "transport"),
+    "openai": ("auth", "exchange", "families::responses", "transport"),
+    "openai_compat": ("auth", "exchange", "families::chat_completions", "transport"),
+    "openrouter": (
+        "auth",
+        "exchange",
+        "families::chat_completions",
+        "families::messages",
+        "families::responses",
+        "transport",
+    ),
+    "xai": ("auth", "exchange", "families::responses", "transport"),
+}
+
+
+def _provider_module(parts: tuple[str, ...]) -> str:
+    return "::".join(parts[:2] if parts and parts[0] == "families" else parts[:1])
+
+
+def _provider_rooted_paths(
+    tokens: list[RustToken],
+) -> Iterable[tuple[int, list[str]]]:
+    roots = {"crate", "self", "super"}
+    spans = dict(_use_statement_spans(tokens))
+    index = 0
+    while index < len(tokens):
+        if index in spans:
+            end = spans[index]
+            for parts in _use_tree_paths(tokens[index:end]):
+                if parts[0] in roots:
+                    yield index - 1, parts
+            index = end
+        elif tokens[index].value in roots and (index == 0 or tokens[index - 1].value != "::"):
+            start = index
+            parts = [tokens[index].value]
+            while (
+                index + 2 < len(tokens)
+                and tokens[index + 1].value == "::"
+                and tokens[index + 2].kind == "identifier"
+            ):
+                index += 2
+                parts.append(tokens[index].value)
+            if len(parts) > 1:
+                yield start, parts
+        index += 1
+
+
+def _resolve_provider_path(module: tuple[str, ...], parts: list[str]) -> tuple[str, ...]:
+    if parts[0] == "crate":
+        return tuple(parts[1:])
+    if parts[0] == "self":
+        return (*module, *parts[1:])
+    while parts and parts[0] == "super":
+        module = module[:-1]
+        parts = parts[1:]
+    return (*module, *parts)
+
+
 def validate_provider_foundation_imports(sources: dict[str, str]) -> list[str]:
-    """Preserve the one-way dependency between transport and gateway framing."""
+    """Keep the former crate dependency directions between provider modules."""
     errors: list[str] = []
-    for path, source in sources.items():
-        if path.startswith("src/transport/"):
-            allowed = {"transport", "gateway"}
-        elif path.startswith("src/gateway/"):
-            allowed = {"gateway"}
-        else:
+    inventory, _ = _rust_module_inventory(sources, {"src/lib.rs"})
+    for path, source in sorted(sources.items()):
+        if path == "src/lib.rs":
             continue
-        tokens = rust_tokens(production_rust_source(source))
-        roots = {
-            tokens[i + 2].value
-            for i in range(len(tokens) - 2)
-            if tokens[i].value == "crate"
-            and tokens[i + 1].value == "::"
-            and tokens[i + 2].kind == "identifier"
-        }
-        for statement in _use_statements(tokens):
-            roots.update(
-                parts[1]
-                for parts in _use_tree_paths(statement)
-                if len(parts) > 1 and parts[0] == "crate"
-            )
-        if roots - allowed:
-            errors.append(
-                f"plakous-providers:{path}: forbidden foundation imports {sorted(roots - allowed)!r}"
-            )
+        # Files reached through #[path] may not match their logical module depth.
+        file_module = tuple(Path(path.removeprefix("src/")).with_suffix("").parts)
+        if file_module[-1] == "mod":
+            file_module = file_module[:-1]
+        tokens = rust_tokens(source)
+        inline = _inline_modules(tokens)
+        paths = list(_provider_rooted_paths(tokens))
+        for module in sorted(inventory.get(path, {file_module})):
+            owner = _provider_module(module)
+            if owner not in PROVIDER_MODULE_EDGES:
+                continue
+            allowed = {owner, *PROVIDER_MODULE_EDGES[owner]}
+            reached = {
+                _provider_module(_resolve_provider_path((*module, *inline[index]), parts))
+                or "<crate root>"
+                for index, parts in paths
+            }
+            if reached - allowed:
+                errors.append(
+                    f"plakous-providers:{path}: {owner} has forbidden module imports "
+                    f"{sorted(reached - allowed)!r}"
+                )
     return errors
 
 
@@ -2404,23 +2488,8 @@ def _check_workspace(root: Path = ROOT) -> int:
     linkage_errors, linkage_note = artifact_linkage_errors(root)
     errors.extend(linkage_errors)
 
-    # Consolidation gives these existing cross-component tests the same package
-    # identity as the transport used by their fixture dependencies. Only the
-    # provider's dev edges may close that loop; normal and build edges still count.
-    provider_fixture_deps = {"plakous-agent", "plakous-store", "plakous-test-support"}
-    adjacency = {
-        name: {
-            dep["name"]
-            for dep in pkg.metadata.get("dependencies", [])
-            if dep["name"] in packages
-            and not (
-                name == "plakous-providers"
-                and dep.get("kind") == "dev"
-                and dep["name"] in provider_fixture_deps
-            )
-        }
-        for name, pkg in packages.items()
-    }
+    # Acyclicity across workspace packages, including dev and build edges.
+    adjacency = {name: pkg.dependency_names() & set(packages) for name, pkg in packages.items()}
     complete: set[str] = set()
 
     def visit(node: str, active: set[str]) -> None:

@@ -9338,7 +9338,7 @@ skipped with the paste-back notice.
 *Authorization.* Authorization code with PKCE S256 and a random `state`;
 `resource=` carries the resource value the metadata confirmed, on both the
 authorize and the token request. The issuer is recorded with the verifier
-before the browser opens. Callback `state` is compared with the shared auth module’s
+before the browser opens. Callback `state` is compared with the shared auth module's
 bounded constant-time verifier. The callback's `iss` is compared to it by simple
 string comparison when present, and its absence refuses the response when the
 metadata sets `authorization_response_iss_parameter_supported`; on a mismatch
@@ -12987,7 +12987,7 @@ closure links neither auth nor HTTP. `mcp` selects the internal crate's
 `McpToolPack`, the frozen listing and record types, the resource and prompt
 types, the OAuth settings, login and status types, `McpError`, and
 `ServiceSecretValue` for secret resolvers); it links `plakous_providers::auth` with its
-`http-refresh` orchestrators, for MCP OAuth, and does not expose `plakous::auth`.
+`auth-refresh` orchestrators, for MCP OAuth, and does not expose `plakous::auth`.
 No native route implies MCP; the product selects it explicitly.
 Configuration parsing, named-secret storage, the credential store's location
 and operator views stay with the product.
@@ -13405,7 +13405,7 @@ diagnostic text.
 **One bounded retry policy covers every protocol kernel.** A turn's model
 request is replayed automatically in every case where a replay can only cost a
 duplicate inference, and in no other. The pure policy is `RetryPolicy::TURN` in
-`plakous_exchange::attempt`; the Messages, Chat Completions and Responses kernels each own
+`plakous_providers::exchange::attempt`; the Messages, Chat Completions and Responses kernels each own
 the loop, the wait, cancellation and their deadline, and nothing above a kernel
 adds a second loop. They share one decline ladder, `retry_decline` in
 `plakous_providers::exchange`: a passed deadline, then a decline the exchange already
