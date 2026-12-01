@@ -1,6 +1,6 @@
 # Plak agent template (non-secret): ~/.plak/agents/researcher.toml
 #
-# One flat object plus an optional [env] table. The file stem is the
+# One flat object plus optional [compaction] and [env] tables. The stem is the
 # template's name. A project's .plak/agents/<name>.toml wins over the
 # user's file of the same name. An unknown key is a named load error.
 
@@ -71,6 +71,11 @@ delegation = "explicit"
 # Put the model id on the spawn card next to the description.
 # type: bool · default: false
 show_model = true
+
+# Live lower-only compaction trigger, overriding the home value for this template.
+# type: integer · default: (unset) · 1..=100
+# [compaction]
+# trigger_percent = 85
 
 # Environment for on_mint only; not passed to the copy's tool calls.
 # type: table of string · default: {} · keys are not validated; values are strings

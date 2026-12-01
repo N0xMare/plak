@@ -106,7 +106,7 @@ requires a gateway restart and never retargets saved sessions.
 | `api.full_window` | bool | `false` | true or false | Admit direct API sessions (openai, anthropic, xai-api) under the model's full input window instead of the provider's price threshold. Bound at session construction and rebind; exact reopen keeps the stored value. |
 | `host.reload_requests` | bool | `false` | true or false; home-scoped | Permit this user's own processes to request a hosted-session reload (plakd session reload <session> --expect-binary <id>). The serving host records the outcome and points to the operator-managed host restart; replacing a client does not upgrade its sessions. |
 | `compaction.enabled` | bool | `true` | — | Automatic transcript compaction when a session approaches its context bound. |
-| `compaction.trigger_percent` | integer | `(unset)` | 1..=100 | Lower the scheduled trigger as a percent of the model window, clamped to the route default and safe bounds. Unset uses the route default. A template override wins. |
+| `compaction.trigger_percent` | integer | `(unset)` | 1..=100; unset uses the route default | Lower the scheduled compaction trigger as a percent of the context window, within safe input bounds. A template override wins; existing sessions read the setting at their next fence. |
 | `skills.enabled` | bool | `true` | true or false | Discover Agent Skills (<workspace>/.agents/skills, then ~/.agents/skills; both on the selected runner for a remote session, using that runner process's home, never the host's) when a session is constructed, list them in its instructions, let its read tool read files under that user skill root on the same machine, and give Claude-vocabulary sessions the Skill tool. Bound when a new session or spawn is constructed; exact reopen keeps the listing and tools it froze, and a fork, rebind or switch keeps the source session's on or off. |
 | `runtime_store.max_sessions` | integer | `1024` | greater than 0, representable by the SQLite and platform integer ranges; home-scoped | Whole runtime-store session cap; includes children and archived sessions. Serving hosts read these limits at startup. |
 | `runtime_store.max_checkpoints` | integer | `524288` | at least 16, representable by the SQLite and platform integer ranges; home-scoped | Whole runtime-store cap; checkpoints, not disk usage. Serving hosts read these limits at startup. |
@@ -378,14 +378,15 @@ An `openai-compat` template binds a non-empty model literal, omits
 | `delegation` | enum | `"explicit"` | explicit\|proactive | Whether the model is told to delegate unprompted or only when asked. |
 | `cost_tier` | integer | `(unset)` | 0..=255 | Static label a parent sees on the spawn card; never a measured cost. |
 | `max_turns` | integer | `(unset)` | 1 or more | Turn budget for a copy of this template. |
-| `compaction.trigger_percent` | integer | `(unset)` | 1..=100 | Set under `[compaction]`. Overrides the home value for sessions bound to this template; if omitted, inherits the home value. |
 | `on_mint` | string | `(unset)` | not validated at parse; runs in the copy's workspace | Command run once when a copy is minted, before its first turn. |
 | `runner` | string | `(unset)` | `local` or a runner name; pairing and readiness checked at spawn | Default child placement when `spawn_agent` omits `runner`. Does not place a root. |
 | `show_model` | bool | `false` | — | Put the model id on the spawn card next to the description. |
+| `compaction.trigger_percent` | integer | `(unset)` | 1..=100 | Live lower-only compaction trigger, overriding the home value for this template. |
 | `env` | table of string | `{}` | keys are not validated; values are strings | Environment for on_mint only; not passed to the copy's tool calls. |
 
 `account` and `model` are required. Reject a non-integer or out-of-range
-`compaction.trigger_percent` in either file. The trigger does not enter the
+`compaction.trigger_percent` in either file. Use the `[compaction]` table
+in both. The trigger does not enter the
 frozen roster digest or require a new epoch. Enforce cross-field rules on load and
 save. A self-only spawn list is a leaf, not adoption authority; cycles
 respect depth and all reachable or unreferenced listed children still

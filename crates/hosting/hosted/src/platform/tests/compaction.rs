@@ -1010,6 +1010,21 @@ async fn api_working_window_is_measured_in_provider_tokens() {
                 panic!("{label}: {:?}", status.kind())
             };
             let projection = project_context_status(status);
+            let lowered = status.clone().with_compaction_schedule(None, Some(40));
+            assert_eq!(lowered.identity(), status.identity());
+            let lowered_projection = project_context_status(&lowered);
+            assert_eq!(
+                lowered_projection.safe_admitted_input_ceiling(),
+                projection.safe_admitted_input_ceiling()
+            );
+            assert_eq!(
+                lowered_projection.auto_compact_trigger(),
+                lowered.compaction_trigger_tokens()
+            );
+            assert!(
+                lowered_projection.auto_compact_trigger().unwrap()
+                    < projection.auto_compact_trigger().unwrap()
+            );
             let ceiling = projection.safe_admitted_input_ceiling().unwrap().tokens();
             assert_eq!(ceiling, row.window(window), "{label}");
             let occupied = projection.occupied_tokens().unwrap();
