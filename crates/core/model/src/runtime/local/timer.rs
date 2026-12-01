@@ -1,6 +1,5 @@
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::{AbortHandle, Abortable};
@@ -19,7 +18,7 @@ impl Drop for AbortOnDrop {
 
 /// A cancellable Send waiter for a host-local timer.
 pub fn sleep_on(
-    runtime: Arc<dyn Runtime + Send + Sync>,
+    runtime: &(dyn Runtime + Send + Sync),
     duration: Duration,
 ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
     let (elapsed, waiter) = oneshot::channel();
@@ -40,8 +39,8 @@ pub fn sleep_on(
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use std::future::pending;
-    use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, PoisonError};
     use std::task::{Context, Waker};
 
     use crate::{RuntimeSleep, RuntimeTask, SpawnedTask};
@@ -71,7 +70,7 @@ mod tests {
 
     impl Runtime for ManualRuntime {
         fn spawn(&self, task: RuntimeTask) -> Box<dyn SpawnedTask> {
-            *self.task.lock().expect("task lock") = Some(task);
+            *self.task.lock().unwrap_or_else(PoisonError::into_inner) = Some(task);
             Box::new(Detached)
         }
 
@@ -79,7 +78,7 @@ mod tests {
             let timer = Timer(self.timer_dropped.clone());
             Box::pin(async move {
                 let _timer = timer;
-                pending().await
+                pending::<()>().await;
             })
         }
 
@@ -89,15 +88,15 @@ mod tests {
     }
 
     #[test]
-    fn dropping_waiter_aborts_polled_local_timer_task() {
-        let runtime = Arc::new(ManualRuntime::default());
-        let mut waiter = sleep_on(runtime.clone(), Duration::from_secs(30));
+    fn dropping_waiter_aborts_polled_local_timer_task() -> Result<(), &'static str> {
+        let runtime = ManualRuntime::default();
+        let mut waiter = sleep_on(&runtime, Duration::from_secs(30));
         let mut task = runtime
             .task
             .lock()
-            .expect("task lock")
+            .map_err(|_| "task lock poisoned")?
             .take()
-            .expect("task");
+            .ok_or("runtime did not start a timer task")?;
         let mut cx = Context::from_waker(Waker::noop());
 
         assert!(task.as_mut().poll(&mut cx).is_pending());
@@ -107,5 +106,6 @@ mod tests {
         drop(waiter);
         assert!(task.as_mut().poll(&mut cx).is_ready());
         assert!(runtime.timer_dropped.load(Ordering::Relaxed));
+        Ok(())
     }
 }

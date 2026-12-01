@@ -223,7 +223,7 @@ impl Executor {
 
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn sleep(&self, duration: Duration) -> Sleep {
-        plakous_model::local_runtime::sleep_on(self.runtime.clone(), duration)
+        plakous_model::local_runtime::sleep_on(self.runtime.as_ref(), duration)
     }
 
     pub(crate) fn sleep_until(&self, deadline: Instant) -> Sleep {

@@ -117,7 +117,7 @@ impl Sub for Instant {
 
 /// Sleeps on the scoped runtime.
 pub fn sleep(duration: Duration) -> impl Future<Output = ()> + Send {
-    sleep_on(current(), duration)
+    sleep_on(current().as_ref(), duration)
 }
 
 /// Sleeps until the scoped monotonic deadline.

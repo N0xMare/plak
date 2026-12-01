@@ -778,7 +778,7 @@ os.execv(real, [real, *sys.argv[1:]])
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertCountEqual(
             [c['args'][0] for c in calls if c['args'][0] not in {'nextest'}],
-            ['fmt', 'fetch', *CLIPPIES, 'clippy', 'clippy', 'check', 'test'],
+            ['fmt', 'fetch', *CLIPPIES, 'clippy', 'clippy', 'check', 'check', 'test'],
         )
         self.assertEqual(
             [c['args'][0:8] for c in calls if c['args'][0] == 'clippy' and '-p' in c['args']],
