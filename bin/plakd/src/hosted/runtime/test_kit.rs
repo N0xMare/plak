@@ -118,6 +118,10 @@ impl<P: plakous_host_protocol::ProtocolExtension> SurfaceHandler<P> for Arc<Reco
 
 /// A surface for a test that does not inspect the driver's extension payload.
 #[must_use]
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "return the same optional surface type as caller configuration"
+)]
 pub fn recording_surface<P: plakous_host_protocol::ProtocolExtension>() -> Surface<P> {
     Some(Box::new(RecordingSurface::new()))
 }
