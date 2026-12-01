@@ -816,7 +816,10 @@ pub(super) fn checkpoint_wal_shutdown(c: &Connection) -> Result<(), SessionStore
     c.busy_timeout(Duration::ZERO).map_err(map_sqlite)?;
     let checkpoint = match checkpoint_wal(c, true) {
         Err(SessionStoreError::BackendBusy) => {
-            tracing::warn!("runtime store WAL truncation deferred; committed data remains durable");
+            tracing::warn!(
+                target: "plakous_store::sqlite::schema",
+                "runtime store WAL truncation deferred; committed data remains durable"
+            );
             match checkpoint_wal(c, false) {
                 Err(SessionStoreError::BackendBusy) => Ok(()),
                 result => result,
