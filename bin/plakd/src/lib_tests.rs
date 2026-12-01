@@ -1312,7 +1312,7 @@ fn two_workspaces_in_one_process_keep_their_own_contexts() {
         assert!(config.state_roots.shares_jobs(services.process_jobs()));
     }
     assert_eq!(
-        crate::orchestration::tree::custody_host().host_id,
+        orchestration::tree::custody_host().host_id,
         commands::runner::host_id(&home).unwrap(),
         "both sessions' trees are held under the home's one host id"
     );
