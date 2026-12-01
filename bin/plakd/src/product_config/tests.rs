@@ -1663,12 +1663,22 @@ fn every_template_field_is_documented_once() {
         delegation: Delegation::Proactive,
         cost_tier: Some(2),
         max_turns: Some(24),
+        compaction_trigger_percent: Some(85),
         on_mint: Some("cargo fetch".to_owned()),
         show_model: true,
         runner: Some("build".into()),
         env: BTreeMap::from([("KEY".to_owned(), "value".to_owned())]),
     };
     let rendered = render_template(&populated);
+    let rendered_table: toml::Table = toml::from_str(&rendered).unwrap();
+    let mut rendered_keys = BTreeSet::new();
+    for (key, value) in rendered_table {
+        if let Some(table) = value.as_table().filter(|_| key != "env") {
+            rendered_keys.extend(table.keys().map(|field| format!("{key}.{field}")));
+        } else {
+            rendered_keys.insert(key);
+        }
+    }
     let mut documented = BTreeSet::new();
     for doc in TEMPLATE_FIELD_DOCS {
         assert!(
@@ -1677,21 +1687,14 @@ fn every_template_field_is_documented_once() {
             doc.key
         );
         assert!(doc.meaning.ends_with('.'), "{} has no sentence", doc.key);
-        assert!(
-            rendered.contains(&format!("{} = ", doc.key)) || doc.key == "env",
-            "{} is documented but never rendered",
-            doc.key
-        );
     }
-    for line in rendered.lines() {
-        let Some((key, _)) = line.split_once(" = ") else {
-            continue;
-        };
-        assert!(
-            TEMPLATE_FIELD_DOCS.iter().any(|doc| doc.key == key) || key == "KEY",
-            "{key} is rendered but undocumented"
-        );
-    }
+    assert_eq!(
+        rendered_keys
+            .iter()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>(),
+        documented
+    );
     // The annotated form is still a template file: it parses back.
     let annotated = render_template_annotated("worker", &populated);
     assert_eq!(parse_template(&annotated, "worker").unwrap(), populated);

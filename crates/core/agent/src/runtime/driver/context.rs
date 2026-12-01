@@ -12,6 +12,15 @@ use plakous_model::{
 };
 use std::sync::Arc;
 impl Driver {
+    pub(super) fn with_compaction_schedule(&self, status: ContextStatus) -> ContextStatus {
+        status.with_compaction_schedule(
+            self.model.reference_compaction_trigger(),
+            self.compaction_trigger_percent
+                .as_ref()
+                .and_then(|policy| policy()),
+        )
+    }
+
     pub(super) async fn inspect_context_status(
         &mut self,
         active: Option<&PromptCommand>,
@@ -101,7 +110,11 @@ impl Driver {
                 return error
                     .context_status()
                     .cloned()
-                    .map(|status| status.with_context_anchor(self.context_anchor))
+                    .map(|status| {
+                        self.with_compaction_schedule(
+                            status.with_context_anchor(self.context_anchor),
+                        )
+                    })
                     .ok_or(AgentSessionEndpointError::Unavailable);
             }
         };
@@ -115,9 +128,11 @@ impl Driver {
         // The byte split of the body the measurement counted and the anchor
         // occupancy is measured from ride along for presentation; both are
         // outside the identity just checked.
-        Ok(status
-            .with_input_parts(record.projection().token_projection().input_parts())
-            .with_context_anchor(self.context_anchor))
+        Ok(self.with_compaction_schedule(
+            status
+                .with_input_parts(record.projection().token_projection().input_parts())
+                .with_context_anchor(self.context_anchor),
+        ))
     }
 
     pub(super) async fn measure_live_context_status(
@@ -180,6 +195,7 @@ impl Driver {
                 return error
                     .context_status()
                     .cloned()
+                    .map(|status| self.with_compaction_schedule(status))
                     .ok_or(AgentSessionEndpointError::Unavailable);
             }
         };
@@ -192,8 +208,10 @@ impl Driver {
         }
         // The byte split of the body the measurement counted rides along for
         // presentation; it is outside the identity just checked.
-        Ok(status
-            .with_input_parts(record.projection().token_projection().input_parts())
-            .with_context_anchor(self.context_anchor))
+        Ok(self.with_compaction_schedule(
+            status
+                .with_input_parts(record.projection().token_projection().input_parts())
+                .with_context_anchor(self.context_anchor),
+        ))
     }
 }

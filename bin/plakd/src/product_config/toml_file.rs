@@ -160,6 +160,13 @@ struct ApiSection {
 #[serde(deny_unknown_fields)]
 struct CompactionSection {
     enabled: Entry,
+    trigger_percent: Entry,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TemplateCompactionSection {
+    trigger_percent: Entry,
 }
 
 #[derive(Debug, Deserialize)]
@@ -197,7 +204,7 @@ struct McpSection {
     client_id_metadata_url: Entry,
 }
 
-/// One `agents/<name>.toml`: one flat object plus an optional `[env]` table.
+/// One `agents/<name>.toml`: one flat object plus optional `[compaction]` and `[env]` tables.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TemplateFile {
@@ -218,6 +225,7 @@ struct TemplateFile {
     max_turns: Entry,
     on_mint: Entry,
     show_model: Entry,
+    compaction: Option<TemplateCompactionSection>,
     env: Option<BTreeMap<String, Spanned<toml::Value>>>,
 }
 
@@ -330,6 +338,7 @@ pub(super) fn parse_config(text: &str) -> Result<ProductConfig, String> {
     }
     if let Some(section) = &file.compaction {
         assign("compaction.enabled", &section.enabled)?;
+        assign("compaction.trigger_percent", &section.trigger_percent)?;
     }
     if let Some(section) = &file.skills {
         assign("skills.enabled", &section.enabled)?;
@@ -539,6 +548,13 @@ pub(super) fn parse_template(text: &str, name: &str) -> Result<AgentTemplate, St
         template.cost_tier = Some(
             u8::try_from(cost_tier)
                 .map_err(|_| format!("template {name}: cost_tier must be 0..=255"))?,
+        );
+    }
+    if let Some(entry) = file.compaction.and_then(|section| section.trigger_percent) {
+        template.compaction_trigger_percent = Some(
+            super::policy::parse_compaction_trigger_percent(entry.as_ref().as_integer()).map_err(
+                |message| located(text, entry.span(), &format!("template {name}: {message}")),
+            )?,
         );
     }
     if let Some(max_turns) = integer("max_turns", &file.max_turns)? {
@@ -785,7 +801,7 @@ fn template_translate(text: &str, name: &str, error: &toml::de::Error) -> String
     match unknown_field(error) {
         Some(field) => match site(text, error.span()) {
             Site::Section(section) => format!(
-                "template {name}: unknown section [{section}]; a template is one flat object plus an optional [env] table"
+                "template {name}: unknown section [{section}]; a template is one flat object plus optional [compaction] and [env] tables"
             ),
             Site::Key(section) if section.is_empty() && field == "fast_mode" => format!(
                 "template {name}: fast_mode was removed; replace fast_mode = true with service_tier = \"fast\", or remove fast_mode = false for Standard"

@@ -269,6 +269,7 @@ pub mod agent {
         CompactionRefusalReason,
         CompactionRung,
         CompactionSummary,
+        CompactionTriggerPolicy,
         ContextOverflowRemedy,
         ContextSourceCatalog,
         ContextSourceResolver,

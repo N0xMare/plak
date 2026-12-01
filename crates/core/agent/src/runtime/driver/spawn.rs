@@ -261,6 +261,7 @@ impl PreparedAgent {
             nested_committed_observation_tokens: 0,
             seed_compaction_pending,
             post_compaction_note: self.post_compaction_note,
+            compaction_trigger_percent: self.compaction_trigger_percent,
             request_slots: self.request_slots,
             request_slot: None,
             credential_wait_elapsed: std::time::Duration::ZERO,

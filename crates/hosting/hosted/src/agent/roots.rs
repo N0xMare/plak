@@ -88,6 +88,13 @@ pub trait RosterSource: Send + Sync {
     /// permission to create a tree.
     fn topology_admitted(&self) -> CliResult<bool>;
 
+    /// Live scheduling override for a session's template, with home fallback.
+    /// # Errors
+    /// An unreadable policy leaves the last successfully read override in force.
+    fn compaction_trigger_percent(&self, _template: Option<&str>) -> CliResult<Option<u8>> {
+        Ok(None)
+    }
+
     /// The read of the account a spawn binds for `kind` when the session has
     /// no choice for it: the product's fill rule in best-effort mode (the
     /// kind's bare default slot if Ready, else its single Ready account). The

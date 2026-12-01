@@ -58,6 +58,22 @@ understand. A typo, a duplicate key, a value of the wrong type and a key that
 does not exist are all errors that name the file, and the line and column
 wherever there is one to name.
 
+## Automatic compaction
+
+To compact earlier, add this to your home `config.toml`:
+
+```toml
+[compaction]
+trigger_percent = 85
+```
+
+Use an integer from 1 to 100. You can set the same key in an agent template;
+its value wins over the home setting for that agent. Remove both keys to use
+the route default. The setting only moves compaction earlier: it cannot raise
+the route's trigger or spend the room reserved for the next summary. Already
+open sessions read changes at their next compaction fence, without a rebind.
+This setting does not turn compaction on if `compaction.enabled` is false.
+
 ## Environment variables
 
 plakd never loads a `.env` file. Set these in the process environment yourself.

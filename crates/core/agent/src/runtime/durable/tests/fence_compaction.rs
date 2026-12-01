@@ -1600,43 +1600,88 @@ async fn scheduled_compaction_disabled_does_not_compact_at_tool_fence() -> TestR
 }
 
 #[tokio::test]
-async fn million_token_reference_envelope_compacts_at_tool_fence_without_binding_drift()
+async fn million_token_reference_envelope_compacts_when_live_override_lowers_the_fence()
 -> TestResult {
+    for override_percent in [None, Some(25), Some(100)] {
+        run_million_token_fence(override_percent).await?;
+    }
+    Ok(())
+}
+
+async fn run_million_token_fence(override_percent: Option<u8>) -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let descriptor = reference_client_envelope_test_descriptor("test.route")?;
-    let model = Arc::new(
-        ArtifactModel::new(
-            descriptor.clone(),
-            artifact_authority(&descriptor, 1)?,
-            4,
-            9_750,
-            false,
+    let fixture = || -> TestResult<AgentBuilder> {
+        let model = Arc::new(
+            ArtifactModel::new(
+                descriptor.clone(),
+                artifact_authority(&descriptor, 1)?,
+                4,
+                9_750,
+                false,
+            )
+            .with_tool_call_on(2)
+            .with_context_tokens_from_prepare(4, 270_000),
+        );
+        scheduled_tool_group_fence_builder_with_model(
+            workspace.clone(),
+            true,
+            model,
+            LocalDurabilityDisposition::DurableRequired,
         )
-        .with_tool_call_on(2)
-        .with_context_tokens_from_prepare(4, 270_000),
-    );
-    let builder = scheduled_tool_group_fence_builder_with_model(
-        workspace,
-        true,
-        Arc::clone(&model),
-        LocalDurabilityDisposition::Ephemeral,
+    };
+    let sessions = DurableSessionRuntime::current(
+        Arc::new(TestCreateStore::default()),
+        RuntimeDurability::Required,
+        NonZeroU64::new(30).ok_or("lease")?,
     )?;
-    let agent = builder.build()?;
+    let live_percent = Arc::new(std::sync::atomic::AtomicU8::new(0));
+    let read_percent = live_percent.clone();
+    let agent = sessions
+        .create(
+            "create:live-compaction-policy",
+            fixture()?.compaction_trigger_percent(Some(Arc::new(move || {
+                match read_percent.load(Ordering::Acquire) {
+                    0 => None,
+                    percent => Some(percent),
+                }
+            }))),
+        )
+        .await?;
     let binding = agent.checkpoint().manifest().binding().clone();
     for prompt in ["older replaceable intent", "latest protected intent"] {
         let result = agent.prompt(prompt).await?.result().await?;
         assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
     }
+    live_percent.store(override_percent.unwrap_or(0), Ordering::Release);
     let mut turn = agent.prompt("run the growing tool probe").await?;
     let mut events = turn.take_events()?;
     let result = turn.result().await?;
     assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
     assert_eq!(result.tool_calls(), 1);
-    assert_scheduled_fence_compaction_chrome(&mut events).await?;
-    assert_eq!(compaction_workflow_count(result.checkpoint()), 1);
+    if override_percent == Some(25) {
+        assert_scheduled_fence_compaction_chrome(&mut events).await?;
+        assert_eq!(compaction_workflow_count(result.checkpoint()), 1);
+    } else {
+        assert_eq!(compaction_workflow_count(result.checkpoint()), 0);
+    }
     assert_eq!(result.checkpoint().manifest().binding(), &binding);
+    let address = DurableSessionAddress::new(
+        agent.session_id(),
+        agent.branch_id(),
+        result.checkpoint().id(),
+    );
     agent.shutdown().await?;
+    let DurableRuntimeOpen::Opened(reopened) = sessions
+        .open("open:live-compaction-policy", address, fixture()?)
+        .await?
+    else {
+        return Err("changed scheduling policy must not prevent exact reopen".into());
+    };
+    assert_eq!(reopened.checkpoint().id(), address.checkpoint_id);
+    assert_eq!(reopened.checkpoint().manifest().binding(), &binding);
+    reopened.shutdown().await?;
     Ok(())
 }
 

@@ -440,12 +440,14 @@ impl Driver {
             .record()
             .context_status(&descriptor, &plan, prepared_at)
             .map(|status| {
-                status.with_input_parts(
-                    prepared
-                        .record()
-                        .projection()
-                        .token_projection()
-                        .input_parts(),
+                self.with_compaction_schedule(
+                    status.with_input_parts(
+                        prepared
+                            .record()
+                            .projection()
+                            .token_projection()
+                            .input_parts(),
+                    ),
                 )
             });
         self.request_anchor = prepared

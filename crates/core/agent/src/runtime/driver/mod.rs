@@ -158,6 +158,7 @@ struct Driver {
     seed_compaction_pending: bool,
     /// Derives the note a committed compaction leaves behind.
     post_compaction_note: Option<crate::runtime::PostCompactionNote>,
+    compaction_trigger_percent: Option<crate::runtime::CompactionTriggerPolicy>,
     /// The host's shared bound on concurrent model requests, if any.
     request_slots: Option<crate::runtime::RequestSlots>,
     request_slot: Option<crate::runtime::request_slots::RequestSlot>,

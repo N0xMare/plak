@@ -267,6 +267,7 @@ pub struct ProductConfig {
     /// `[host] reload_requests`: accept same-user reload requests (home-scoped).
     pub reload_requests: bool,
     pub compaction_enabled: bool,
+    pub compaction_trigger_percent: Option<u8>,
     /// `[skills] enabled`: Agent Skills discovery for new sessions.
     pub skills_enabled: bool,
     pub telemetry_max_bytes: u64,
@@ -417,6 +418,9 @@ impl ProductConfig {
             ConfigField::ReloadRequests => self.reload_requests = source.reload_requests,
             ConfigField::CompactionEnabled => {
                 self.compaction_enabled = source.compaction_enabled;
+            }
+            ConfigField::CompactionTriggerPercent => {
+                self.compaction_trigger_percent = source.compaction_trigger_percent
             }
             ConfigField::SkillsEnabled => self.skills_enabled = source.skills_enabled,
             ConfigField::RuntimeStoreMaxCheckpoints => {
@@ -575,6 +579,7 @@ impl ProductConfig {
             openai_compat: crate::openai_compat_product::Settings::default(),
             reload_requests: false,
             compaction_enabled: true,
+            compaction_trigger_percent: None,
             skills_enabled: true,
             telemetry_max_bytes: crate::telemetry_store::DEFAULT_TELEMETRY_MAX_BYTES,
             retire_finished_children: false,
@@ -909,6 +914,9 @@ impl ProductConfig {
             }
             ConfigField::ReloadRequests => Value::from(self.reload_requests),
             ConfigField::CompactionEnabled => Value::from(self.compaction_enabled),
+            ConfigField::CompactionTriggerPercent => {
+                Value::from(i64::from(self.compaction_trigger_percent?))
+            }
             ConfigField::RuntimeStoreRetireFinishedChildren => {
                 Value::from(self.retire_finished_children)
             }
@@ -1456,6 +1464,11 @@ impl ProductConfig {
             }
             ConfigField::ReloadRequests => self.reload_requests = value.boolean()?,
             ConfigField::CompactionEnabled => self.compaction_enabled = value.boolean()?,
+            ConfigField::CompactionTriggerPercent => {
+                self.compaction_trigger_percent = Some(
+                    super::policy::parse_compaction_trigger_percent(value.integer())?,
+                )
+            }
             ConfigField::SkillsEnabled => self.skills_enabled = value.boolean()?,
             ConfigField::RuntimeStoreMaxCheckpoints
             | ConfigField::RuntimeStoreMaxObjects

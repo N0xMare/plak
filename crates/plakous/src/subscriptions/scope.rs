@@ -47,6 +47,10 @@ fn scope_native_prepared_call(
 }
 
 impl LanguageModel for TurnScopedNativeModel {
+    fn reference_compaction_trigger(&self) -> Option<u64> {
+        self.inner.reference_compaction_trigger()
+    }
+
     fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
         self.inner.reachability_probe()
     }

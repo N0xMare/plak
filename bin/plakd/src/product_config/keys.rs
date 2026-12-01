@@ -293,6 +293,8 @@ pub enum ConfigField {
     ReloadRequests,
     /// `[compaction] enabled`.
     CompactionEnabled,
+    /// `[compaction] trigger_percent`.
+    CompactionTriggerPercent,
     /// `[skills] enabled`.
     SkillsEnabled,
     /// `[telemetry] max_bytes`.
@@ -732,6 +734,15 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         constraint: "",
         doc: "Automatic transcript compaction when a session approaches its context bound.",
         example: "true",
+        scope: ConfigScope::Immediate,
+    },
+    ConfigKey {
+        path: "compaction.trigger_percent",
+        field: ConfigField::CompactionTriggerPercent,
+        kind: "integer",
+        constraint: "1..=100; unset uses the route default",
+        doc: "Lower the scheduled compaction trigger as a percent of the context window, within safe input bounds. A template override wins; existing sessions read the setting at their next fence.",
+        example: "85",
         scope: ConfigScope::Immediate,
     },
     ConfigKey {

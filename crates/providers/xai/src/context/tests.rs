@@ -36,10 +36,12 @@ fn grok_47_window_is_the_catalog_window() -> Result<(), Box<dyn std::error::Erro
     ))?;
     assert_eq!(facts["revision"], XAI_GROK_47_ENROLLMENT_REVISION);
     assert_eq!(facts["model"], XAI_GROK_47_CODING_MODEL);
-    for (model, reported) in [
-        (XAI_GROK_47_CODING_MODEL, 256_000),
-        (XAI_GROK_47_CODING_MODEL, 1_000_000),
-        (XAI_GROK_47_FAST_CODING_MODEL, 500_000),
+    for (model, reported, expected) in [
+        (XAI_GROK_47_CODING_MODEL, 256_000, 217_600),
+        (XAI_GROK_47_CODING_MODEL, 500_000, 425_000),
+        (XAI_GROK_47_FAST_CODING_MODEL, 256_000, 217_600),
+        (XAI_GROK_47_FAST_CODING_MODEL, 500_000, 425_000),
+        (XAI_GROK_47_CODING_MODEL, 1_000_000, 850_000),
     ] {
         let contract = contract(model, reported)?.ok_or("missing Grok 4.7 contract")?;
         assert_eq!(
@@ -49,6 +51,16 @@ fn grok_47_window_is_the_catalog_window() -> Result<(), Box<dyn std::error::Erro
                 maximum_projected_input: reported,
                 auto_compact_input: None,
             }
+        );
+        assert_eq!(
+            contract.capacity().rule().compaction_trigger_with_policy(
+                0,
+                0,
+                16_384,
+                grok_reference_compaction_trigger(model, reported),
+                None
+            ),
+            expected
         );
         assert!(matches!(contract.capacity().evidence_class(),
             plakous_model::ContextEvidenceClass::ReferenceClientEnvelope { catalog_receipt, .. }

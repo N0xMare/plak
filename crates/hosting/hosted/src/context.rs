@@ -689,7 +689,7 @@ pub fn project_context_status(status: &ContextStatus) -> ContextProjection {
     let Some(capacity) = status.capacity() else {
         return ContextProjection::unavailable();
     };
-    let Some((total_window, safe_admitted_input_ceiling, auto_compact_input)) = capacity_projection(
+    let Some((total_window, safe_admitted_input_ceiling)) = capacity_projection(
         capacity.rule(),
         status
             .reservation()
@@ -702,7 +702,7 @@ pub fn project_context_status(status: &ContextStatus) -> ContextProjection {
         prepared_input: Some(prepared_input),
         total_window: Some(total_window),
         safe_admitted_input_ceiling: Some(safe_admitted_input_ceiling),
-        auto_compact_input: status.compaction_trigger_tokens().or(auto_compact_input),
+        auto_compact_input: status.compaction_trigger_tokens(),
         evidence,
         non_guarantee,
         input_parts: status.input_parts(),
@@ -769,18 +769,7 @@ pub const fn scheduled_compaction_disabled_note(disposition: ContextDisposition)
 fn capacity_projection(
     rule: CapacityRule,
     reserved_output: Option<u64>,
-) -> Option<(TotalContextWindow, SafeAdmittedInputCeiling, Option<u64>)> {
-    let reserved = match rule {
-        CapacityRule::SharedWindow { .. } | CapacityRule::SharedWindowWithOutputCap { .. } => {
-            reserved_output.unwrap_or(0)
-        }
-        _ => 0,
-    };
-    let auto_compact_input = Some(rule.compaction_trigger_tokens(
-        reserved,
-        0,
-        u64::from(plakous::model::SEMANTIC_COMPACTION_SUMMARY_TOKENS),
-    ));
+) -> Option<(TotalContextWindow, SafeAdmittedInputCeiling)> {
     let (window, tokens, basis) = match rule {
         CapacityRule::ProviderReservedInput {
             reported_context_window,
@@ -819,11 +808,7 @@ fn capacity_projection(
         ),
         _ => return None,
     };
-    Some((
-        window,
-        SafeAdmittedInputCeiling { tokens, basis },
-        auto_compact_input,
-    ))
+    Some((window, SafeAdmittedInputCeiling { tokens, basis }))
 }
 
 const fn safe_limit_basis(limit: SafeLimit) -> AdmittedCeilingBasis {

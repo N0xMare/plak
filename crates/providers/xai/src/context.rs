@@ -36,6 +36,13 @@ const FIXED_MARGIN: u64 = 4_096;
 const PROOF_CORPUS: &[u8] =
     include_bytes!("../tests/fixtures/context/grok-responses-v1/corpus.json");
 
+pub(crate) fn grok_reference_compaction_trigger(model: &str, window: u64) -> Option<u64> {
+    grok_enrollment(model)
+        .and_then(|row| row.auto_compact_percent)
+        .and_then(|percent| window.checked_mul(percent))
+        .map(|tokens| tokens / 100)
+}
+
 pub(crate) fn build_context_contract(
     model: &str,
     reported_context_length: u64,
@@ -60,6 +67,9 @@ pub(crate) fn build_context_contract(
     let maximum_projected_input = window;
     let auto_compact_input = enrollment
         .auto_compact_percent
+        // Only the original 4.5/4.6 trigger was certified in the envelope.
+        // New reference defaults must not change an existing binding.
+        .filter(|_| enrollment.reference_revision == crate::native_auth::GROK_REFERENCE_REVISION)
         .map(|percent| {
             window
                 .checked_mul(percent)

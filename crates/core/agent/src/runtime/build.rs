@@ -314,6 +314,7 @@ impl AgentBuilder {
             tool_scheduler: None,
             local_composition: None,
             post_compaction_note: None,
+            compaction_trigger_percent: None,
             decision_barrier: DecisionBarrier::Restore,
             model_reresolver: None,
             request_slots: None,
@@ -551,6 +552,16 @@ impl AgentBuilder {
     #[must_use]
     pub fn post_compaction_note(mut self, note: PostCompactionNote) -> Self {
         self.post_compaction_note = Some(note);
+        self
+    }
+
+    /// Reads the host's trigger override at each fence, without freezing it into the session.
+    #[must_use]
+    pub fn compaction_trigger_percent(
+        mut self,
+        policy: Option<super::CompactionTriggerPolicy>,
+    ) -> Self {
+        self.compaction_trigger_percent = policy;
         self
     }
 
@@ -1017,6 +1028,7 @@ impl PreparedAgent {
             local_composition: builder.local_composition,
             interpreter_observation,
             post_compaction_note: builder.post_compaction_note,
+            compaction_trigger_percent: builder.compaction_trigger_percent,
             decision_barrier: builder.decision_barrier,
             request_slots: builder.request_slots,
             model_rebind: builder

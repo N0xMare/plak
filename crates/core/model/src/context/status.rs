@@ -36,6 +36,10 @@ pub struct ContextStatus {
     unanchored_estimate: bool,
     local_input_upper_bound: Option<u64>,
     semantic_summary_bound: u64,
+    #[serde(skip)]
+    reference_compaction_trigger: Option<u64>,
+    #[serde(skip)]
+    compaction_trigger_percent: Option<u8>,
 }
 
 #[derive(Serialize)]
@@ -185,6 +189,8 @@ impl ContextStatus {
             unanchored_estimate: false,
             local_input_upper_bound: None,
             semantic_summary_bound: u64::from(crate::SEMANTIC_COMPACTION_SUMMARY_TOKENS),
+            reference_compaction_trigger: None,
+            compaction_trigger_percent: None,
         })
     }
 
@@ -223,6 +229,18 @@ impl ContextStatus {
         .ok()
     }
 
+    /// Attaches live scheduling inputs without affecting admission or status identity.
+    #[must_use]
+    pub const fn with_compaction_schedule(
+        mut self,
+        reference_trigger: Option<u64>,
+        trigger_percent: Option<u8>,
+    ) -> Self {
+        self.reference_compaction_trigger = reference_trigger;
+        self.compaction_trigger_percent = trigger_percent;
+        self
+    }
+
     /// Shared hosted/core compaction trigger, using this request's stable prefix.
     #[must_use]
     pub fn compaction_trigger_tokens(&self) -> Option<u64> {
@@ -233,13 +251,18 @@ impl ContextStatus {
                 .saturating_add(parts.tool_definition_bytes().div_ceil(4))
         });
         Some(
-            self.capacity.as_ref()?.rule().compaction_trigger_tokens(
-                self.reservation
-                    .as_ref()
-                    .map_or(0, OutputReservation::tokens),
-                stable,
-                self.semantic_summary_bound,
-            ),
+            self.capacity
+                .as_ref()?
+                .rule()
+                .compaction_trigger_with_policy(
+                    self.reservation
+                        .as_ref()
+                        .map_or(0, OutputReservation::tokens),
+                    stable,
+                    self.semantic_summary_bound,
+                    self.reference_compaction_trigger,
+                    self.compaction_trigger_percent,
+                ),
         )
     }
 

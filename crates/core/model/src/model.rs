@@ -253,6 +253,11 @@ impl ModelOperationScope for UnscopedModelOperation {}
 
 /// The stable object-safe generation seam used by the agent runtime.
 pub trait LanguageModel: Send + Sync + 'static {
+    /// Live scheduling facts, not part of the descriptor or any recovery identity.
+    fn reference_compaction_trigger(&self) -> Option<u64> {
+        None
+    }
+
     /// Returns a credential-free probe of this model's exact route, if available.
     /// Scripted and custom models without network reachability use `None`.
     fn reachability_probe(&self) -> Option<ReachabilityProbe> {

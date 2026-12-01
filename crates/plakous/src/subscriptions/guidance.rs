@@ -23,6 +23,10 @@ pub(super) fn with_content_filter_guidance(
 }
 
 impl LanguageModel for GuidedModel {
+    fn reference_compaction_trigger(&self) -> Option<u64> {
+        self.inner.reference_compaction_trigger()
+    }
+
     fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
         self.inner.reachability_probe()
     }

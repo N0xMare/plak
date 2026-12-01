@@ -925,6 +925,25 @@ mod shared_host_model {
     }
 
     impl LanguageModel for XaiLanguageModel {
+        fn reference_compaction_trigger(&self) -> Option<u64> {
+            self.current_target().ok().and_then(|target| {
+                let descriptor = target.resolved.descriptor();
+                match descriptor
+                    .context_contract()
+                    .map(|contract| contract.capacity().rule())
+                {
+                    Some(plakous_model::CapacityRule::ProviderReservedInput {
+                        reported_context_window: Some(window),
+                        ..
+                    }) => crate::context::grok_reference_compaction_trigger(
+                        descriptor.requested_model().as_str(),
+                        window,
+                    ),
+                    _ => None,
+                }
+            })
+        }
+
         fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
             let origin = plakous_http::Origin::parse(
                 self.current_target()

@@ -131,6 +131,25 @@ impl CapacityRule {
         stable_prefix_tokens: u64,
         summary_tokens: u64,
     ) -> u64 {
+        self.compaction_trigger_with_policy(
+            reserved_output,
+            stable_prefix_tokens,
+            summary_tokens,
+            None,
+            None,
+        )
+    }
+
+    /// Schedules with live route defaults and a host override, neither of which is capacity evidence.
+    #[must_use]
+    pub fn compaction_trigger_with_policy(
+        self,
+        reserved_output: u64,
+        stable_prefix_tokens: u64,
+        summary_tokens: u64,
+        reference_trigger: Option<u64>,
+        trigger_percent: Option<u8>,
+    ) -> u64 {
         let reserved = match self {
             Self::SharedWindow { .. } | Self::SharedWindowWithOutputCap { .. } => reserved_output,
             _ => 0,
@@ -139,21 +158,33 @@ impl CapacityRule {
         let headroom = summary_tokens
             .saturating_add(4096)
             .max(ceiling.div_ceil(10));
-        let rule_trigger = self.auto_compact_input().unwrap_or_else(|| match self {
-            // This is a scheduling default, not part of the capacity certificate.
+        let floor = stable_prefix_tokens
+            .saturating_add(summary_tokens)
+            .saturating_add(4096);
+        let default = reference_trigger
+            .or(self.auto_compact_input())
+            .unwrap_or_else(|| ceiling.saturating_sub(headroom))
+            .max(floor)
+            .min(ceiling.saturating_sub(4096));
+        let Some(percent @ 1..=100) = trigger_percent else {
+            return default;
+        };
+        let window = match self {
             Self::ProviderReservedInput {
-                reported_context_window: Some(1_000_000..),
+                reported_context_window: Some(window),
                 ..
-            } => ceiling.saturating_sub(headroom).min(250_000),
-            _ => ceiling.saturating_sub(headroom),
-        });
-        rule_trigger
-            .max(
-                stable_prefix_tokens
-                    .saturating_add(summary_tokens)
-                    .saturating_add(4096),
-            )
-            .min(ceiling.saturating_sub(4096))
+            } => window,
+            _ => self.input_ceiling(),
+        };
+        let percent = u64::from(percent);
+        let target = (window / 100) * percent + (window % 100) * percent / 100;
+        if target >= default {
+            return default;
+        }
+        target
+            .max(floor)
+            .min(default)
+            .min(ceiling.saturating_sub(summary_tokens.saturating_add(4096)))
     }
 
     fn validate(self) -> Result<(), ContextContractError> {

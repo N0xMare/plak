@@ -405,6 +405,19 @@ impl plakous_hosted::agent::RosterSource for ProductRosterSource {
         }))
     }
 
+    fn compaction_trigger_percent(&self, template: Option<&str>) -> CliResult<Option<u8>> {
+        self.paths.as_ref().map_or(Ok(None), |paths| {
+            ProductConfig::load(paths)
+                .map(|config| {
+                    template
+                        .and_then(|name| config.templates.get(name))
+                        .and_then(|template| template.compaction_trigger_percent)
+                        .or(config.compaction_trigger_percent)
+                })
+                .map_err(CliFailure::new)
+        })
+    }
+
     fn topology_admitted(&self) -> CliResult<bool> {
         self.paths.as_ref().map_or(Ok(false), |paths| {
             crate::product_config::SessionPolicy::load(paths)

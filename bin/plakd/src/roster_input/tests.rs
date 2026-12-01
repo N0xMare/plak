@@ -24,6 +24,75 @@ fn name(value: &str) -> TemplateName {
 }
 
 #[test]
+fn live_compaction_policy_uses_template_over_home_and_excludes_it_from_template_binding() {
+    use plakous_hosted::agent::RosterSource as _;
+    let dir = tempfile::tempdir().unwrap();
+    let paths = PlakPaths::explicit(dir.path().to_owned());
+    let source = ProductRosterSource::new(Some(paths.clone()), crate::gateway::HostCustody::Local);
+    let plain = "account = \"claude\"\nmodel = \"claude-sonnet-5\"\n";
+    let write_home = |percent: &str| {
+        std::fs::write(
+            paths.config_file(),
+            format!("[compaction]\ntrigger_percent = {percent}\n"),
+        )
+        .unwrap()
+    };
+    std::fs::create_dir_all(paths.user_agents_dir()).unwrap();
+    let agent = paths.user_agents_dir().join("worker.toml");
+    assert_eq!(source.compaction_trigger_percent(None).unwrap(), None);
+    write_home("85");
+    std::fs::write(&agent, plain).unwrap();
+    assert_eq!(
+        source.compaction_trigger_percent(Some("worker")).unwrap(),
+        Some(85)
+    );
+    let before = ProductConfig::load(&paths).unwrap();
+    std::fs::write(
+        &agent,
+        format!("{plain}\n[compaction]\ntrigger_percent = 60\n"),
+    )
+    .unwrap();
+    write_home("75");
+    assert_eq!(source.compaction_trigger_percent(None).unwrap(), Some(75));
+    assert_eq!(
+        source.compaction_trigger_percent(Some("worker")).unwrap(),
+        Some(60)
+    );
+    let after = ProductConfig::load(&paths).unwrap();
+    assert_eq!(
+        crate::product_config::render_template_for_digest(&before.templates["worker"]),
+        crate::product_config::render_template_for_digest(&after.templates["worker"])
+    );
+    assert_eq!(
+        after.templates["worker"].compaction_trigger_percent,
+        Some(60)
+    );
+    for invalid in ["0", "101", "-1", "85.0", "\"85\""] {
+        write_home(invalid);
+        assert!(
+            source
+                .compaction_trigger_percent(None)
+                .unwrap_err()
+                .message()
+                .contains("integer in 1..=100")
+        );
+        write_home("75");
+        std::fs::write(
+            &agent,
+            format!("{plain}\n[compaction]\ntrigger_percent = {invalid}\n"),
+        )
+        .unwrap();
+        assert!(
+            source
+                .compaction_trigger_percent(Some("worker"))
+                .unwrap_err()
+                .message()
+                .contains("integer in 1..=100")
+        );
+    }
+}
+
+#[test]
 fn one_shared_source_resolves_each_saved_profile_without_selector_leakage() {
     use plakous_hosted::agent::RosterSource as _;
     use plakous_hosted::sessions::RootProfile;

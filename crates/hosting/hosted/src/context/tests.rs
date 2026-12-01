@@ -439,7 +439,7 @@ fn exact_overflow_is_distinct_from_conservative_bound_excess() {
 
 #[test]
 fn shared_window_subtracts_enforced_output_reservation_but_keeps_the_total() {
-    let Some((window, ceiling, _)) = capacity_projection(
+    let Some((window, ceiling)) = capacity_projection(
         CapacityRule::SharedWindow {
             total: SafeLimit::Exact(100_000),
         },
@@ -456,7 +456,7 @@ fn shared_window_subtracts_enforced_output_reservation_but_keeps_the_total() {
 
 #[test]
 fn guaranteed_floor_is_not_presented_as_exact_capacity() {
-    let Some((window, ceiling, _)) = capacity_projection(
+    let Some((window, ceiling)) = capacity_projection(
         CapacityRule::Separate {
             input: SafeLimit::GuaranteedLowerBound(90_000),
             output: SafeLimit::Exact(10_000),
@@ -480,7 +480,7 @@ fn guaranteed_floor_is_not_presented_as_exact_capacity() {
 /// and says so.
 #[test]
 fn reserved_input_window_is_provider_reported_or_declared() {
-    let Some((window, ceiling, _)) = capacity_projection(
+    let Some((window, ceiling)) = capacity_projection(
         CapacityRule::ProviderReservedInput {
             reported_context_window: Some(272_000),
             maximum_projected_input: 258_400,
@@ -495,7 +495,7 @@ fn reserved_input_window_is_provider_reported_or_declared() {
     assert_eq!(ceiling.tokens(), 258_400);
     assert_eq!(ceiling.basis(), AdmittedCeilingBasis::OperatingEnvelope);
 
-    let Some((declared, _, _)) = capacity_projection(
+    let Some((declared, _)) = capacity_projection(
         CapacityRule::ProviderReservedInput {
             reported_context_window: None,
             maximum_projected_input: 64_000,

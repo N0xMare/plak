@@ -288,6 +288,16 @@ impl SessionRuntimeBinding {
         self
     }
 
+    /// Sets the live compaction scheduling override for this exact binding.
+    #[must_use]
+    pub fn with_compaction_trigger_percent(
+        mut self,
+        policy: crate::agent::CompactionTriggerPolicy,
+    ) -> Self {
+        self.builder = self.builder.compaction_trigger_percent(Some(policy));
+        self
+    }
+
     /// Test stand-in for a local daemon or paired runner. Transfer still
     /// requires the job host `with_job_host` installs. Production hosts do
     /// not call this.

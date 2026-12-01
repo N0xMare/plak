@@ -28,6 +28,7 @@ impl PartialEq for ProductConfig {
             && self.max_model_rounds == other.max_model_rounds
             && self.reload_requests == other.reload_requests
             && self.compaction_enabled == other.compaction_enabled
+            && self.compaction_trigger_percent == other.compaction_trigger_percent
             && self.skills_enabled == other.skills_enabled
             && self.runtime_store_bounds == other.runtime_store_bounds
             && self.retire_finished_children == other.retire_finished_children

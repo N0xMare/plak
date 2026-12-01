@@ -198,6 +198,13 @@ pub fn validate_template_name(name: &str) -> Result<(), String> {
     TemplateName::parse(name).map(|_| ())
 }
 
+pub(super) fn parse_compaction_trigger_percent(value: Option<i64>) -> Result<u8, String> {
+    value
+        .and_then(|value| u8::try_from(value).ok())
+        .filter(|value| (1..=100).contains(value))
+        .ok_or_else(|| "[compaction] trigger_percent must be an integer in 1..=100".to_owned())
+}
+
 /// One complete, named Plakous construction plus its spawn authority.
 /// Authored as one flat file,
 /// `~/.plak/agents/<name>.toml` or `<project>/.plak/agents/<name>.toml`.
@@ -225,6 +232,8 @@ pub struct AgentTemplate {
     /// Static, user-written label; never a measured cost.
     pub cost_tier: Option<u8>,
     pub max_turns: Option<u32>,
+    /// Live scheduling override, independent of the frozen template binding.
+    pub compaction_trigger_percent: Option<u8>,
     /// Hook run once when a copy is minted.
     pub on_mint: Option<String>,
     /// Environment for the `on_mint` hook only; not passed to the copy's tool calls.
@@ -251,6 +260,7 @@ impl Default for AgentTemplate {
             delegation: Delegation::Explicit,
             cost_tier: None,
             max_turns: None,
+            compaction_trigger_percent: None,
             on_mint: None,
             env: BTreeMap::new(),
             show_model: false,

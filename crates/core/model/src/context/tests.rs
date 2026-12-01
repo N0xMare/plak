@@ -1707,6 +1707,60 @@ fn provider_reserved_input_requires_a_positive_ceiling_within_the_reported_windo
 }
 
 #[test]
+fn compaction_trigger_uses_the_route_default_and_only_accepts_earlier_overrides() {
+    let window = CapacityRule::ProviderReservedInput {
+        reported_context_window: Some(1_000_000),
+        maximum_projected_input: 1_000_000,
+        auto_compact_input: None,
+    };
+    // Claude's full window and other full-window provider-reserved routes use the generic fence.
+    assert_eq!(window.compaction_trigger_tokens(0, 0, 16_384), 900_000);
+    assert_eq!(
+        window.compaction_trigger_with_policy(0, 0, 16_384, None, Some(85)),
+        850_000
+    );
+    assert_eq!(
+        window.compaction_trigger_with_policy(0, 0, 16_384, None, Some(100)),
+        900_000
+    );
+    // A reference trigger is independent of the generic default and is also lower-only.
+    assert_eq!(
+        window.compaction_trigger_with_policy(0, 0, 16_384, Some(850_000), Some(90)),
+        850_000
+    );
+    assert_eq!(
+        window.compaction_trigger_with_policy(0, 0, 16_384, Some(850_000), Some(80)),
+        800_000
+    );
+    assert_eq!(
+        window.compaction_trigger_with_policy(0, 50_000, 16_384, None, Some(1)),
+        70_480
+    );
+    // Use the raw model window rather than the discounted envelope where available.
+    let discounted = CapacityRule::ProviderReservedInput {
+        reported_context_window: Some(1_000_000),
+        maximum_projected_input: 500_000,
+        auto_compact_input: None,
+    };
+    assert_eq!(
+        discounted.compaction_trigger_with_policy(0, 0, 16_384, None, Some(30)),
+        300_000
+    );
+    assert_eq!(
+        discounted.compaction_trigger_with_policy(0, 0, 16_384, None, Some(85)),
+        450_000
+    );
+    // An early override cannot spend the shared-window output or summary reserve.
+    let shared = CapacityRule::SharedWindow {
+        total: SafeLimit::Exact(32_000),
+    };
+    assert_eq!(
+        shared.compaction_trigger_with_policy(4_000, 14_000, 8192, None, Some(1)),
+        15_712
+    );
+}
+
+#[test]
 fn invalid_or_product_shaped_evidence_never_reaches_descriptor_authority() {
     let freshness = EvidenceFreshness::new(timestamp(1), Some(timestamp(10))).expect("freshness");
     assert!(matches!(

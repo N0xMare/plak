@@ -194,6 +194,7 @@ pub struct AgentBuilder {
     tool_scheduler: Option<(ToolScheduler, ToolRuntimeConfig)>,
     local_composition: Option<LocalCompositionConstruction>,
     post_compaction_note: Option<PostCompactionNote>,
+    compaction_trigger_percent: Option<CompactionTriggerPolicy>,
     /// What a durable reopen does with a turn waiting at an effect decision.
     decision_barrier: durable::turn_recovery::DecisionBarrier,
     model_reresolver: Option<(Arc<dyn ModelReresolver>, plakous_model::Timestamp)>,
@@ -211,6 +212,9 @@ pub struct AgentBuilder {
     /// never sets it. Transfer still requires a job host.
     retain_jobs_for_test: bool,
 }
+
+/// A live host override read at each compaction fence; `None` uses the route default.
+pub type CompactionTriggerPolicy = Arc<dyn Fn() -> Option<u8> + Send + Sync>;
 
 /// Derives a note to append after a committed compaction from its source and
 /// its successor. `None` means the successor needs no note.
@@ -264,6 +268,7 @@ struct PreparedAgent {
     local_composition: Option<LocalCompositionConstruction>,
     interpreter_observation: Option<InterpreterObservation>,
     post_compaction_note: Option<PostCompactionNote>,
+    compaction_trigger_percent: Option<CompactionTriggerPolicy>,
     decision_barrier: durable::turn_recovery::DecisionBarrier,
     model_rebind: Option<reresolution::ModelRebind>,
     request_slots: Option<RequestSlots>,

@@ -361,6 +361,8 @@ pub(crate) use internal::{
     ToolRuntimeManifest, WorkingRecoveryPhase, submit_actor_command,
 };
 
+pub use runtime::CompactionTriggerPolicy;
+
 pub use internal::{
     AbandonedTurnClaim, AbandonedTurnReport, AbandonmentCause, Actor, Agent, AgentBuilder,
     AgentConfig, AgentError, AgentErrorKind, AgentEvent, AgentEventKind, AgentRequestPolicy,

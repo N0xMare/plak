@@ -542,6 +542,12 @@ model received the file contents. When nothing can be kept, the notice says:
 
 > Tool output was withheld for context capacity. The harness compacts automatically when enabled; retry with a smaller read or a narrower query afterwards.
 
+If a session usually compacts too late, lower `compaction.trigger_percent`
+in your home config or the session's agent template. The percentage is a
+scheduling target, not the size of the history a model can accept. Values
+at or above the route default leave the default in force. Protected history
+and the space needed to write a summary can also limit how early it fires.
+
 With Auto compaction enabled, capacity clipping schedules a compact immediately
 after the tool group commits, even when the retained output fits and occupancy is
 below the normal trigger. Tools are not rerun. If no compact commits, the turn

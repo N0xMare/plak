@@ -116,6 +116,43 @@ impl SpawnParent {
         Self::Native(spec)
     }
 
+    pub(in crate::agent) fn compaction_trigger_policy(
+        &self,
+    ) -> plakous::agent::CompactionTriggerPolicy {
+        let (root_profile, caller) = match self {
+            Self::Native(spec) => (&spec.root_profile, spec.topology_caller_id.as_deref()),
+            Self::Api(spec) => (&spec.root_profile, spec.topology_caller_id.as_deref()),
+        };
+        let template = if let Some(caller) = caller {
+            crate::topology_runtime::lookup(spawn_parent_tree_id(self)).and_then(|runtime| {
+                runtime
+                    .read(|tree| {
+                        tree.node(caller)
+                            .ok()
+                            .and_then(|node| node.template.as_ref())
+                            .map(ToString::to_string)
+                    })
+                    .ok()
+                    .flatten()
+            })
+        } else {
+            root_profile
+                .as_ref()
+                .and_then(|profile| profile.root_template.clone())
+        };
+        let source = Arc::clone(self.state_roots().roster_source());
+        let last_valid = std::sync::Mutex::new(None);
+        Arc::new(move || {
+            let mut last_valid = last_valid
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Ok(override_percent) = source.compaction_trigger_percent(template.as_deref()) {
+                *last_valid = override_percent;
+            }
+            *last_valid
+        })
+    }
+
     pub(crate) fn state_roots(&self) -> &ProductStateRoots {
         match self {
             Self::Native(spec) => &spec.state_roots,

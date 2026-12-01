@@ -182,6 +182,14 @@ pub const TEMPLATE_FIELD_DOCS: &[TemplateFieldDoc] = &[
         example: "false",
     },
     TemplateFieldDoc {
+        key: "compaction.trigger_percent",
+        value_type: "integer",
+        default: "(unset)",
+        constraint: "1..=100",
+        meaning: "Live lower-only compaction trigger, overriding the home value for this template.",
+        example: "85",
+    },
+    TemplateFieldDoc {
         key: "env",
         value_type: "table of string",
         default: "{}",
@@ -201,12 +209,23 @@ pub fn render_template_annotated(name: &str, template: &AgentTemplate) -> String
     let mut out = format!(
         "# Plak agent template (non-secret): ~/.plak/agents/{name}.toml\n\
          #\n\
-         # One flat object plus an optional [env] table. The file stem is the\n\
+         # One flat object plus optional [compaction] and [env] tables. The stem is the\n\
          # template's name. A project's .plak/agents/<name>.toml wins over the\n\
          # user's file of the same name. An unknown key is a named load error.\n"
     );
     for doc in TEMPLATE_FIELD_DOCS {
         out.push_str(&doc.comment_block());
+        if doc.key == "compaction.trigger_percent" {
+            if let Some(percent) = template.compaction_trigger_percent {
+                out.push_str(&format!("[compaction]\ntrigger_percent = {percent}\n"));
+            } else {
+                out.push_str(&format!(
+                    "# [compaction]\n# trigger_percent = {}\n",
+                    doc.example
+                ));
+            }
+            continue;
+        }
         if doc.key == "env" {
             let table = rendered
                 .split_once("\n[env]\n")
@@ -306,6 +325,9 @@ fn render_template_body(template: &AgentTemplate, frozen_digest: bool) -> String
         out.push_str(&format!("runner = {}\n", toml_text(runner)));
     }
     out.push_str(&format!("show_model = {}\n", template.show_model));
+    if !frozen_digest && let Some(percent) = template.compaction_trigger_percent {
+        out.push_str(&format!("\n[compaction]\ntrigger_percent = {percent}\n"));
+    }
     if !template.env.is_empty() {
         out.push_str("\n[env]\n");
         for (key, value) in &template.env {

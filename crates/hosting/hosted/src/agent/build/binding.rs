@@ -427,6 +427,7 @@ pub(crate) async fn api_session_runtime_binding_with_owner(
                 runtime: parent
                     .state_roots
                     .bind_process_transport(prepared.runtime)
+                    .with_compaction_trigger_percent(spawn_parent.compaction_trigger_policy())
                     .with_job_host(
                         parent.state_roots.job_registry().for_agent(
                             parent
@@ -457,6 +458,7 @@ pub(crate) async fn api_session_runtime_binding_with_owner(
                 runtime: parent
                     .state_roots
                     .bind_process_transport(runtime)
+                    .with_compaction_trigger_percent(spawn_parent.compaction_trigger_policy())
                     .with_job_host(
                         parent.state_roots.job_registry().for_agent(
                             parent
@@ -858,6 +860,7 @@ pub(in crate::agent) async fn coding_session_runtime_binding_for(
     // route catalog, so the product is what admits it at construction.
     .projection_admission(Arc::new(crate::coding_routes::ProductProjectionAdmission))
     .post_compaction_note(Arc::new(plan_restoration_note))
+    .compaction_trigger_percent(Some(SpawnParent::Native(topology_spec.clone()).compaction_trigger_policy()))
     .host_process_options(crate::process_environment::options_on(&physical_root, probe)?)
     .job_config(state_roots.job_config())
     .job_host(

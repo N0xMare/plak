@@ -11469,12 +11469,11 @@ its independent operation deadline.
 
 ### 10.3 Admission and the context meter
 
-Provider-specific triggers supply the rule trigger: Grok's enrolled 80 % rows
-and Codex's catalog effective auto-compact limit. Without an explicit trigger,
-provider-reserved input envelopes with a reported window of at least one
-million tokens schedule by 250,000 occupied tokens, subject to the same
-headroom and stable-prefix floor; capacity and binding identity are unchanged.
-Otherwise the rule trigger is
+Provider-specific triggers supply the rule trigger: Grok 4.5 and 4.6 use
+80 % of the authenticated window, Grok 4.7 and 4.7-build-fast use 85 %, and
+Codex uses the smaller of its catalog auto-compact limit and 90 % of its
+window. Claude (including 1M routes), OpenRouter and other API-key routes
+use the generic rule trigger
 `ceiling - max(ceil(ceiling/10), configured semantic summary bound + 4096)`.
 One shared hosted/core calculation makes it floor-aware:
 `trigger = min(ceiling - 4096, max(rule trigger, stable_prefix_tokens + summary_tokens + 4096))`.
@@ -11482,7 +11481,16 @@ Subtractions saturate at zero. The ceiling subtracts the requested output
 reservation once on shared-window routes only. Stable prefix tokens come from
 status input parts (system bytes/4 plus tool-definition bytes/4, rounded up);
 summary tokens are the configured semantic compaction output bound, including
-explicit thinking budget. After scheduled compaction, a successor that Fits
+explicit thinking budget. A live host percentage override is lower-only.
+Its target is the percentage of the reported model window (or the declared
+window when no separate model window is known). A target at or above the
+route default leaves the default unchanged. A lower target respects the same
+stable-prefix floor, bounded above by the smaller of the route default and
+`ceiling - summary_tokens - 4096`. Headroom takes priority if those bounds
+cross. The driver reads the policy at each fence, and the hosted status
+projects the same trigger. Scheduling defaults and overrides do not change
+capacity certificates, binding digests, or persisted encoding. After
+scheduled compaction, a successor that Fits
 with adequate observation headroom admits the queued prompt even when occupancy
 still meets the trigger; it does not pay for another fold merely for occupancy.
 A scheduled pass that ends `NoEligibleRange` paid nothing and changed nothing,
