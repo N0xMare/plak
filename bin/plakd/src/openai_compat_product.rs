@@ -105,7 +105,7 @@ impl Settings {
         }
         ChatClient::connect_custodied(
             endpoint,
-            gateway.transport(),
+            &gateway.transport(),
             CredentialField::custodied(&slot, &fence),
             fence.generation.get(),
             fence.account_binding.to_hex(),

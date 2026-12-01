@@ -191,10 +191,10 @@ impl LocalKeyStore for ConfiguredChatKey {
         }
         let config = crate::product_config::ProductConfig::load_home_file(&self.home)
             .map_err(|_| CustodyError::Store)?;
-        if !config
+        if config
             .openai_compat
             .pin()
-            .is_some_and(|(_, binding, _)| binding == self.binding)
+            .is_none_or(|(_, binding, _)| binding != self.binding)
         {
             return Ok(None);
         }

@@ -197,7 +197,7 @@ impl ChatClient {
             .unwrap_or((None, 1));
         Self::connect_with(
             endpoint,
-            plakous_http::RouteTransport::direct(),
+            &plakous_http::RouteTransport::direct(),
             authorization,
             generation,
             None,
@@ -210,7 +210,7 @@ impl ChatClient {
     /// Rejects a direct transport, invalid header, or invalid client configuration.
     pub fn connect_custodied(
         endpoint: Endpoint,
-        transport: plakous_http::RouteTransport,
+        transport: &plakous_http::RouteTransport,
         field: CredentialField,
         generation: u64,
         custody_binding: String,
@@ -231,7 +231,7 @@ impl ChatClient {
 
     fn connect_with(
         endpoint: Endpoint,
-        transport: plakous_http::RouteTransport,
+        transport: &plakous_http::RouteTransport,
         authorization: Option<HeaderValue>,
         generation: u64,
         custody_binding: Option<String>,

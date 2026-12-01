@@ -134,6 +134,7 @@ pub(crate) mod suite {
                 Self::Platform(PlatformProvider::OpenAi) => "openai-api",
                 Self::Platform(PlatformProvider::Xai) => "xai-api",
                 Self::Platform(PlatformProvider::Anthropic) => "anthropic-api",
+                Self::Platform(PlatformProvider::OpenAiCompat) => "openai-compat",
             }
         }
 
@@ -295,6 +296,7 @@ pub(crate) mod suite {
             ProviderKind::Platform(PlatformProvider::OpenAi) => "OpenAI API",
             ProviderKind::Platform(PlatformProvider::Xai) => "xAI API",
             ProviderKind::Platform(PlatformProvider::Anthropic) => "Anthropic API",
+            ProviderKind::Platform(PlatformProvider::OpenAiCompat) => "OpenAI-compatible Chat",
         }
     }
 
@@ -339,6 +341,9 @@ pub(crate) mod suite {
             } => format!("OpenRouter Messages{extra}"),
             ProviderKind::Platform(PlatformProvider::Anthropic) => {
                 format!("Anthropic API / Messages{extra}")
+            }
+            ProviderKind::Platform(PlatformProvider::OpenAiCompat) => {
+                "OpenAI-compatible Chat".to_owned()
             }
             ProviderKind::Platform(provider) => {
                 format!(
@@ -680,7 +685,8 @@ pub(crate) mod suite {
             ProviderKind::Claude | ProviderKind::Platform(PlatformProvider::Anthropic) => {
                 SkillsPresentation::Claude
             }
-            ProviderKind::OpenRouter { .. } => SkillsPresentation::Pi,
+            ProviderKind::OpenRouter { .. }
+            | ProviderKind::Platform(PlatformProvider::OpenAiCompat) => SkillsPresentation::Pi,
         }
     }
 
@@ -1084,6 +1090,9 @@ pub(crate) mod suite {
         effective: EffectiveProviderConfigurationId,
     ) -> ProviderModelProjectionIdentityV2 {
         let (class, protocol, route, profile, family) = match spec.provider {
+            ProviderKind::Platform(PlatformProvider::OpenAiCompat) => {
+                unreachable!("configured Chat is exercised through the hosted loopback fixture")
+            }
             ProviderKind::Codex => (
                 IntegrationClass::Standard,
                 "openai.codex.responses",

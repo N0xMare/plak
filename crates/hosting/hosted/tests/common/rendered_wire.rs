@@ -303,6 +303,9 @@ pub(crate) mod suite {
 
     fn lower_body(spec: &prompts::RouteSpec, request: ModelRequest) -> (Vec<u8>, bool) {
         let protocol = match spec.provider {
+            prompts::ProviderKind::Platform(PlatformProvider::OpenAiCompat) => {
+                unreachable!("configured Chat is exercised through the hosted loopback fixture")
+            }
             prompts::ProviderKind::Codex => OPENAI_CODEX_RESPONSES_PROTOCOL_ID,
             prompts::ProviderKind::Grok => "xai.responses.grok-subscription.2026-07",
             prompts::ProviderKind::Claude
@@ -324,6 +327,9 @@ pub(crate) mod suite {
             }
         };
         let family = match spec.provider {
+            prompts::ProviderKind::Platform(PlatformProvider::OpenAiCompat) => {
+                unreachable!("configured Chat is exercised through the hosted loopback fixture")
+            }
             prompts::ProviderKind::Codex
             | prompts::ProviderKind::Grok
             | prompts::ProviderKind::Platform(PlatformProvider::OpenAi | PlatformProvider::Xai) => {
@@ -350,6 +356,9 @@ pub(crate) mod suite {
         let reasoning = request.reasoning();
 
         match spec.provider {
+            prompts::ProviderKind::Platform(PlatformProvider::OpenAiCompat) => {
+                unreachable!("configured Chat is exercised through the hosted loopback fixture")
+            }
             prompts::ProviderKind::Codex
             | prompts::ProviderKind::Grok
             | prompts::ProviderKind::Platform(PlatformProvider::OpenAi | PlatformProvider::Xai)
