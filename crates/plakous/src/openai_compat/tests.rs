@@ -48,6 +48,7 @@ fn endpoint_validation_uses_literal_loopback_and_preserves_the_base_path() -> Te
     Ok(())
 }
 
+#[cfg(feature = "store")]
 #[tokio::test]
 async fn compatible_exact_reopen_refuses_changed_endpoint_profile_window_or_key() -> TestResult {
     use crate::sessions::{
@@ -57,6 +58,10 @@ async fn compatible_exact_reopen_refuses_changed_endpoint_profile_window_or_key(
 
     let root = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(root.path(), ".")?);
+    let policy = AgentRequestPolicy::new(
+        GenerationLimits::new(Some(OUTPUT), Vec::new())?,
+        ReasoningPolicy::Disabled,
+    );
     let baseline_url = "http://127.0.0.1:8080/v1";
     let baseline_profile = ChatProfile::default();
     let configure = |url: &str, window, profile, key| -> TestResult<_> {
@@ -72,11 +77,14 @@ async fn compatible_exact_reopen_refuses_changed_endpoint_profile_window_or_key(
         )
     };
     let runtime = |configured| {
-        SessionRuntimeBinding::new(AgentBuilder::new(
-            configured,
-            ToolRegistryBuilder::default().freeze(),
-            Arc::clone(&workspace),
-        ))
+        SessionRuntimeBinding::new(
+            AgentBuilder::new(
+                configured,
+                ToolRegistryBuilder::default().freeze(),
+                Arc::clone(&workspace),
+            )
+            .request_policy(policy.clone()),
+        )
     };
     let original = || configure(baseline_url, 16_384, baseline_profile, "fixture-one");
     let configured = original()?;
