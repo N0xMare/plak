@@ -66,7 +66,7 @@ Publication and Rust nameability confer accessibility, not support. A published
 package carries no direct-use compatibility, qualification, or support promise
 unless it is in the supported class.
 
-The workspace contains 25 packages: five supported, 17 published internal
+The workspace contains 23 packages: five supported, 15 published internal
 (the vendored `plakous-codex-code-mode-protocol` among them), and three
 repository-only. The supported and published-internal packages are publishable
 to crates.io as one exact cohort; the repository-only packages set
@@ -118,13 +118,11 @@ classes and directory policy.
 | `plakous-runner` | `crates/runtimes/runner` | `engine` | Portable `protocol` framing and wire types (chapter 01 §8.4); with `native`, the host link, runner service and retention endpoint, joined in process as a loopback for conformance. Product use is through the facade's hidden `plakous::runner` |
 | `plakous-providers` | `crates/providers/plakous-providers` | `provider` | Provider dialects, three wire families, shared exchange, bounded HTTP and SSE framing, exact-route auth and portable credential gateway framing |
 | `plakous-store` | `crates/store` | `store` | `SessionStore` backends: bounded in-memory by default, SQLite behind the `sqlite` feature |
-| `plakous-prompts` | `crates/harness/prompts` | `harness` | Model-visible instruction text, the first-turn assembler, the recommended profiles, and `AGENTS.md` and Agent Skills discovery. Depends on no pack |
-| `plakous-compose` | `crates/harness/compose` | `harness` | Cell presentations and their single compiler, the host-API descriptor and TypeScript/Python generators, Codex exec parsing/DTO helpers, nested catalogs, and the `SidecarLocator` port |
 | `plakous-tool-files` | `crates/harness/tool-files` | `harness` | Bounded reads, exact-content patching and image inspection; separate repository search and revisioned `PlanState` packs |
 | `plakous-tool-web` | `crates/harness/tool-web` | `harness` | Local wrapper tools for provider-hosted web search, page fetch and X search over a `RetrievalPort`, behind `ToolPack` |
 | `plakous-tool-process` | `crates/harness/tool-process` | `harness` | Joined process sessions and the per-vocabulary shell tool, behind `ToolPack` |
 | `plakous-mcp` | `crates/harness/mcp` | `harness` | The MCP client: the process-wide stdio and streamable HTTP server pool, frozen tool listings, input-schema lowering, `mcp__<server>__<tool>` naming, the mutating MCP tool pack and its `read_resource` tool, resource and prompt operations, and MCP OAuth over `plakous_providers::auth` |
-| `plakous` | `crates/plakous` | `facade` | Public facade: curated re-exports, session workflows, feature closures. The only dependency a complete-workflow embedder needs, and the only L0 complete-workflow surface |
+| `plakous` | `crates/plakous` | `facade` | Public facade: curated re-exports, session workflows, reusable composition, prompts and profiles, and feature closures. The only dependency a complete-workflow embedder needs, and the only L0 complete-workflow surface |
 | `plakous-host-protocol` | `crates/hosting/host-protocol` | `host` | Provider-neutral host wire types shared by the hosted session and the product: session intents and observations, their bounded channels, the typed views, the topology wire vocabulary, the presentation limits, and the JSONL projection |
 | `plakd-wire-types` | `crates/hosting/plakd-wire-types` | `host` | Serialized product DTOs and extension classification over the host protocol; no settings, store, probe or mailbox authority |
 | `plakd-core` | `crates/hosting/plakd-core` | `host` | Internal hosted coordinator, workspace operations, agent tree and its persistence |
@@ -137,14 +135,15 @@ it is a `[[bin]]` of `plakous-js-runtime`, and it is the rquickjs worker for Cod
 micro-monty release. The host side is the same engine-free `plakous-cell`
 client and session as for JavaScript.
 
-`plakous-compose::cell::codex_exec` consumes the reviewed vendor snapshot at
-`vendor/codex-code-mode-protocol`, packaged as
+The facade's private `composition::cell::codex_exec` consumes the reviewed vendor snapshot at
+`crates/plakous/vendor/codex-code-mode-protocol`, packaged as
 `plakous-codex-code-mode-protocol` (upstream `codex-code-mode-protocol`, renamed),
 which carries only the description and schema-rendering closure Plakous calls,
 with its upstream identity and license recorded in its `PROVENANCE.md`. It is
 the one member of the `vendor` layer, with no internal dependencies, and keeps
-its upstream edition, rust-version, license and lints; `plakous-compose`
-depends on it by path and exact version, so no consumer carries a Codex
+its upstream edition, rust-version, license and lints. Its independent
+manifest keeps the Apache license and NOTICE in the release inventory. The
+facade depends on it by path and exact version; no consumer needs a Codex
 `[patch]` table.
 
 ## Facade features

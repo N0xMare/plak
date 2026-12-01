@@ -48,8 +48,10 @@ packages are not yanked. No retired `plak` alias or shim ships.
 Cargo metadata owns layout, layers, classes and edges; directory placement
 grants no dependency permission. The checker refuses unreviewed changes and
 nested exclusions; `.plak` is excluded. The vendor crate keeps upstream
-metadata/lints and depends on no workspace crate. Composition may use packs;
-prompts depend on neither packs nor composition. The facade re-exports no host
+metadata/lints and depends on no workspace crate. The facade's private
+composition compiler may use packs; its prompt module depends on neither
+packs nor composition. Product selection and sidecar location stay in the
+product. The facade re-exports no host
 authority. The host layer includes protocol contracts and the published-internal
 `plakd-core`, which owns hosted
 execution, workspaces, orchestration and the tree store. The tree store
@@ -419,7 +421,7 @@ notices; the allowlist and confidence threshold live in cargo-deny policy.
 
 No dependency uses a workspace patch or a Git source.
 
-Code Mode uses the reviewed `vendor/codex-code-mode-protocol` snapshot and the
+Code Mode uses the reviewed `crates/plakous/vendor/codex-code-mode-protocol` snapshot and the
 local `plakous-js-runtime` rquickjs evaluator, which runs only in the
 `plakous-js-host` sidecar. No upstream Codex remote
 client or official native host binary is part of this execution path.

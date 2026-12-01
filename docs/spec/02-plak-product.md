@@ -6991,20 +6991,20 @@ A first turn is built in one fixed order, and each layer has one owner:
 1. **The dialect costume** — a compatibility shape sent to a provider edge that
    expects its own client — where the enrolled envelope has one. Only Claude
    OAuth carries a model-visible costume block; §6.4 states the costume law.
-2. **The family and composition base instruction**, owned by `plakous-prompts`
+2. **The family and composition base instruction**, owned by the facade's prompt module
    for the three OAuth verticals' Direct and native Code Mode profiles, for
    the JavaScript and Python PTC harnesses, the typed Python SDK and for the pi base that OpenRouter
    Direct wears (§6.3). A
    JavaScript, Python PTC or Python SDK composition replaces the family base outright, so
    the family wording described below reaches Direct and native Code Mode only.
-3. **The identity tail**, owned by `plakous-prompts`: workspace root, cwd, OS,
+3. **The identity tail**, owned by the facade's prompt module: workspace root, cwd, OS,
    `You are {model}.`, the current-turn-wins sentence, the selected reasoning
    effort where the profile names one, the execution sentence, and the commit
    rule.
-4. **The working-agreements paragraph**, owned by `plakous-prompts`, plus the
+4. **The working-agreements paragraph**, owned by the facade's prompt module, plus the
    topology, completion-channel or assignment paragraph when the node's compiled
    tools and host facts earn one. These contributions are owned by
-   `plakous-prompts`; the tools are owned by product orchestration.
+   the facade's prompt module; the tools are owned by product orchestration.
 5. **Enrolled `AGENTS.md`**, identified separately as a context source.
 6. **The skills listing**, one context source (`plak.skills.v1`) after the
    `AGENTS.md` files, only when skills were found (§6.1.1).
@@ -7231,7 +7231,7 @@ on one task set. An unrecognised value selects `parity`.
 
 The variable is read in exactly one place, where the product picks a
 recommended profile, and the variant is then passed into the profile
-constructor. `plakous-prompts` takes the variant as an argument everywhere and
+constructor. the facade's prompt module takes the variant as an argument everywhere and
 reads nothing itself, so no library-reachable path decides model-visible text
 from the process environment (chapter 01 §2.1). A resumed session carries the
 instructions its checkpoint recorded; changing the variable does not re-word an
@@ -7247,7 +7247,7 @@ gets and stays.
 
 **Codex.** The parity base is Codex's own base instruction text, copied
 verbatim under Apache-2.0 from the OpenAI Codex repository at the revision the
-Code Mode protocol snapshot already pins, and vendored at `crates/harness/prompts/vendor/codex-prompt` (inside the package that embeds it)
+Code Mode protocol snapshot already pins, and vendored at `crates/plakous/vendor/codex-prompt` (inside the package that embeds it)
 with a `PROVENANCE.md` that records the upstream paths, the exact line ranges,
 the whole-file digests and the vendored digests. Five sections are kept: the
 identity line; the one Personality paragraph that is about technical

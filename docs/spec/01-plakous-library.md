@@ -104,7 +104,7 @@ never composes that text and never reads the environment to decide what it
 says; a profile arrives with one settled string, and construction freezes it.
 
 Where alternative wordings exist, the choice is a parameter, not an ambient
-read. `plakous-prompts` owns the two family-base variants (spec 02 §6.2.1) and
+read. the facade's prompt module owns the two family-base variants (spec 02 §6.2.1) and
 the model-keyed GPT-6 Codex parity base. The product's first-turn assembler
 selects it from the explicit model id on Direct/native Code Mode before
 freezing the complete instruction string; other models retain their base.
@@ -10030,7 +10030,7 @@ bytes is not exactly reopened; it moves by export/carry. A child recorded under
 a different occupancy policy identity likewise moves by export/carry (chapter
 02 §6.7). There is no descriptor or policy fallback.
 
-All local cell presentations compile through one `plakous-compose::cell`
+All local cell presentations compile through one private facade `composition::cell`
 compiler. `CellPresentation` supplies the outer markers, input contracts,
 catalog style, limits, yield mode, lifecycle, result grammar and revisions.
 The ordered `HostApi` describes namespaces, functions, parameters and return
@@ -10110,8 +10110,7 @@ closed `LocalCompositionSessionLoss` outcome. These process-local error types
 change no model-visible grammar, binding input or persisted encoding.
 
 `LocalCompositionProfile::cell(&CellDescriptor)` is the sole profile
-constructor. The crate-root `plakous-compose::CellDescriptor` (also exposed as
-`plakous::tools::CellDescriptor`) holds an exact native/minimal Codex,
+constructor. The facade's `plakous::tools::CellDescriptor` holds an exact native/minimal Codex,
 JavaScript, Python PTC or Python SDK compiler output. Converting a typed compiler descriptor
 into it preserves the v3 identity and both projections; it does not admit a
 different engine. The selected variant determines the required worker contract.
@@ -12945,7 +12944,7 @@ and are provider internals rather than a presentation surface. `auth` adds the
 secret, credential-store, OAuth, pin, and account-binding foundations without
 enabling any provider.
 
-The default facade closure includes `plakous-compose` and its reviewed
+The default native facade includes its private compiler and the reviewed
 vendored Codex protocol dependency for the pinned description and grammar
 renderers. It does not include `plakous-cell`: the composition compiler returns
 interpreter-neutral bootstrap data and links no worker client or interpreter.
