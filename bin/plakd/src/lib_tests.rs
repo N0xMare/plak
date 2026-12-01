@@ -34,26 +34,20 @@ fn args(values: &[&str]) -> Vec<OsString> {
 }
 
 /// One ladder: `--effort` and template effort both read
-/// `crate::hosted::effort`. A level added there must reach the CLI
+/// `hosted::effort`. A level added there must reach the CLI
 /// without a second list being edited.
 #[test]
 fn the_cli_effort_ladder_is_the_shared_table() {
-    for level in crate::hosted::effort::LEVELS {
+    for level in hosted::effort::LEVELS {
         assert!(
             RunEffort::parse(level).is_some(),
             "{level} is on the shared ladder but not in --effort"
         );
     }
-    assert_eq!(
-        run_effort_levels(),
-        crate::hosted::effort::levels_pipe_list()
-    );
+    assert_eq!(run_effort_levels(), hosted::effort::levels_pipe_list());
     assert_eq!(
         run_effort_usage(),
-        format!(
-            "effort must be {}",
-            crate::hosted::effort::levels_pipe_list()
-        )
+        format!("effort must be {}", hosted::effort::levels_pipe_list())
     );
     assert_eq!(RunEffort::parse("ULTRA"), Some(RunEffort::Ultra));
     assert_eq!(RunEffort::parse("turbo"), None);
@@ -320,8 +314,8 @@ enum Call {
 struct FakePendingLogin(NativeLoginMode);
 
 struct FakeBackend {
-    selected_accounts: Vec<crate::hosted::account::AccountRef>,
-    same_upstream: Option<crate::hosted::account::AccountRef>,
+    selected_accounts: Vec<hosted::account::AccountRef>,
+    same_upstream: Option<hosted::account::AccountRef>,
     login_completion: Option<plakous::subscriptions::NativeLoginCompletion>,
     login_outcome: Option<commands::application::LoginOutcome>,
     login_failure: Option<&'static str>,
@@ -491,25 +485,25 @@ fn host_logout_notice_refusal_happens_before_any_credential_effect() {
 }
 
 impl AccountOps for FakeBackend {
-    fn prepare_login(&mut self, account: &crate::hosted::account::AccountRef) -> CliResult<()> {
+    fn prepare_login(&mut self, account: &hosted::account::AccountRef) -> CliResult<()> {
         self.selected_accounts.push(account.clone());
         Ok(())
     }
     fn same_upstream_account(
         &mut self,
-        account: &crate::hosted::account::AccountRef,
-    ) -> Option<crate::hosted::account::AccountRef> {
+        account: &hosted::account::AccountRef,
+    ) -> Option<hosted::account::AccountRef> {
         self.selected_accounts.push(account.clone());
         account
             .is_named()
             .then(|| self.same_upstream.clone())
             .flatten()
     }
-    fn remove_account(&mut self, account: &crate::hosted::account::AccountRef) -> CliResult<()> {
+    fn remove_account(&mut self, account: &hosted::account::AccountRef) -> CliResult<()> {
         self.selected_accounts.push(account.clone());
         Ok(())
     }
-    fn notice(&self, _provider: &crate::hosted::account::AccountRef) -> CliResult<CliNotice> {
+    fn notice(&self, _provider: &hosted::account::AccountRef) -> CliResult<CliNotice> {
         Ok(CliNotice {
             profile_id: "fixture-profile",
             notice_revision: "exact-review",
@@ -518,10 +512,7 @@ impl AccountOps for FakeBackend {
         })
     }
 
-    fn offline_status(
-        &mut self,
-        account: &crate::hosted::account::AccountRef,
-    ) -> CliResult<CliStatus> {
+    fn offline_status(&mut self, account: &hosted::account::AccountRef) -> CliResult<CliStatus> {
         let provider = commands::application::native_provider(account)?;
         self.calls.push(Call::Status(provider));
         Ok(CliStatus {
@@ -532,7 +523,7 @@ impl AccountOps for FakeBackend {
 
     fn stored_credential(
         &mut self,
-        account: &crate::hosted::account::AccountRef,
+        account: &hosted::account::AccountRef,
     ) -> CliResult<commands::application::StoredCredential> {
         let provider = commands::application::native_provider(account)?;
         self.calls.push(Call::Status(provider));
@@ -547,7 +538,7 @@ impl AccountOps for FakeBackend {
 
     fn subscription_usage(
         &mut self,
-        account: &crate::hosted::account::AccountRef,
+        account: &hosted::account::AccountRef,
     ) -> CliResult<SubscriptionUsageRead> {
         let provider = commands::application::native_provider(account)?;
         self.calls.push(Call::Usage(provider));
@@ -558,10 +549,7 @@ impl AccountOps for FakeBackend {
         })
     }
 
-    fn access_token_expired(
-        &mut self,
-        account: &crate::hosted::account::AccountRef,
-    ) -> CliResult<bool> {
+    fn access_token_expired(&mut self, account: &hosted::account::AccountRef) -> CliResult<bool> {
         let provider = commands::application::native_provider(account)?;
         self.calls.push(Call::Expiry(provider));
         Ok(self.access_token_expired)
@@ -569,7 +557,7 @@ impl AccountOps for FakeBackend {
 
     fn openrouter_key_usage(
         &mut self,
-        _account: &crate::hosted::account::AccountRef,
+        _account: &hosted::account::AccountRef,
     ) -> CliResult<product_usage::VerticalObservation> {
         self.openrouter_key_usage
             .clone()
@@ -578,7 +566,7 @@ impl AccountOps for FakeBackend {
 
     fn acknowledge_exact(
         &mut self,
-        account: &crate::hosted::account::AccountRef,
+        account: &hosted::account::AccountRef,
         operator_response: &str,
     ) -> CliResult<()> {
         let provider = commands::application::native_provider(account)?;
@@ -595,7 +583,7 @@ impl AccountOps for FakeBackend {
 
     fn begin_login(
         &mut self,
-        account: &crate::hosted::account::AccountRef,
+        account: &hosted::account::AccountRef,
         mode: NativeLoginMode,
     ) -> CliResult<commands::application::LoginChallenge<Self::PendingLogin>> {
         self.selected_accounts.push(account.clone());
@@ -662,14 +650,11 @@ impl AccountOps for FakeBackend {
             )))
     }
 
-    fn record_login_host(&mut self, _provider: &crate::hosted::account::AccountRef) -> bool {
+    fn record_login_host(&mut self, _provider: &hosted::account::AccountRef) -> bool {
         !self.host_identity_unavailable
     }
 
-    fn refresh(
-        &mut self,
-        account: &crate::hosted::account::AccountRef,
-    ) -> CliResult<CredentialState> {
+    fn refresh(&mut self, account: &hosted::account::AccountRef) -> CliResult<CredentialState> {
         let provider = commands::application::native_provider(account)?;
         self.calls.push(Call::Refresh(provider));
         Ok(self.terminal)
@@ -677,7 +662,7 @@ impl AccountOps for FakeBackend {
 
     fn refresh_now(
         &mut self,
-        account: &crate::hosted::account::AccountRef,
+        account: &hosted::account::AccountRef,
     ) -> CliResult<(CredentialState, u64)> {
         let provider = commands::application::native_provider(account)?;
         self.calls.push(Call::RefreshNow(provider));
@@ -689,7 +674,7 @@ impl AccountOps for FakeBackend {
 
     fn revoke(
         &mut self,
-        account: &crate::hosted::account::AccountRef,
+        account: &hosted::account::AccountRef,
     ) -> CliResult<commands::application::Revocation> {
         let provider = commands::application::native_provider(account)?;
         self.calls.push(Call::Revoke(provider));
@@ -705,7 +690,7 @@ impl AccountOps for FakeBackend {
 
     fn logout_local(
         &mut self,
-        account: &crate::hosted::account::AccountRef,
+        account: &hosted::account::AccountRef,
     ) -> CliResult<CredentialState> {
         let provider = commands::application::native_provider(account)?;
         self.calls.push(Call::LogoutLocal(provider));
@@ -714,7 +699,7 @@ impl AccountOps for FakeBackend {
 
     fn replace_newer_build(
         &mut self,
-        account: &crate::hosted::account::AccountRef,
+        account: &hosted::account::AccountRef,
     ) -> CliResult<CredentialState> {
         let provider = commands::application::native_provider(account)?;
         self.calls.push(Call::ReplaceNewerBuild(provider));
@@ -724,7 +709,7 @@ impl AccountOps for FakeBackend {
 
     fn openrouter_models(
         &mut self,
-        _account: &crate::hosted::account::AccountRef,
+        _account: &hosted::account::AccountRef,
     ) -> CliResult<Vec<String>> {
         self.calls.push(Call::OpenRouterModels);
         if let Some(failure) = self.models_failure.clone() {
@@ -735,9 +720,9 @@ impl AccountOps for FakeBackend {
 
     fn platform_catalog(
         &mut self,
-        account: &crate::hosted::account::AccountRef,
-    ) -> CliResult<crate::hosted::platform::ApiModelCatalog> {
-        Ok(crate::hosted::platform::bundled_catalog(
+        account: &hosted::account::AccountRef,
+    ) -> CliResult<hosted::platform::ApiModelCatalog> {
+        Ok(hosted::platform::bundled_catalog(
             account.vertical().capability().platform_provider().unwrap(),
             "offline test backend",
         ))
@@ -745,7 +730,7 @@ impl AccountOps for FakeBackend {
 
     fn models(
         &mut self,
-        account: &crate::hosted::account::AccountRef,
+        account: &hosted::account::AccountRef,
     ) -> CliResult<commands::application::LiveModelList> {
         let provider = commands::application::native_provider(account)?;
         self.calls.push(Call::Models(provider));
@@ -1101,22 +1086,22 @@ fn invoke(
 
 #[test]
 fn child_wake_config_set_is_immediate_even_with_a_non_quiescent_tree() {
-    use crate::hosted::runtime::SurfaceHandler;
+    use hosted::runtime::SurfaceHandler;
     let home = tempfile::tempdir().unwrap();
     let paths = product_paths::PlakPaths::explicit(home.path().join("product"));
     paths.ensure_layout().unwrap();
-    let mut tree = crate::hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
+    let mut tree = hosted::agent_tree::ProductAgentTree::bootstrap_root_for_test(
         "wake-config-tree",
         "root",
         "owner",
         home.path().to_owned(),
         "selected",
-        crate::hosted::agent_tree_protocol::WriterMode::SingleLease,
+        hosted::agent_tree_protocol::WriterMode::SingleLease,
     )
     .unwrap();
     tree.spawn_agent(
         "root",
-        &crate::hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
+        &hosted::agent_tree_protocol::SpawnAgentRequest::test_review(),
         None,
     )
     .unwrap();
@@ -1442,7 +1427,7 @@ fn session_id_prefix_resolves_uniquely_or_refuses() {
 fn slow_host_join_prints_the_quitting_notice_once_and_a_quick_one_never() {
     let mut quick = Vec::new();
     join_host_worker_bounded_with_notice(
-        crate::hosted::runtime::HostWorkerHandle::spawn(|| Ok(())),
+        hosted::runtime::HostWorkerHandle::spawn(|| Ok(())),
         Duration::from_secs(1),
         "quick",
         Some(&mut quick),
@@ -1452,7 +1437,7 @@ fn slow_host_join_prints_the_quitting_notice_once_and_a_quick_one_never() {
 
     let mut slow = Vec::new();
     join_host_worker_bounded_with_notice(
-        crate::hosted::runtime::HostWorkerHandle::spawn(|| {
+        hosted::runtime::HostWorkerHandle::spawn(|| {
             thread::sleep(QUIT_NOTICE_DELAY * 3);
             Ok(())
         }),
@@ -1466,7 +1451,7 @@ fn slow_host_join_prints_the_quitting_notice_once_and_a_quick_one_never() {
 
 #[test]
 fn host_worker_join_preserves_the_terminal_failure() {
-    let worker = crate::hosted::runtime::HostWorkerHandle::spawn(|| {
+    let worker = hosted::runtime::HostWorkerHandle::spawn(|| {
         Err(CliFailure::new("owned root release refused"))
     });
     let error = join_host_worker_bounded(worker, Duration::from_secs(1), "typed").unwrap_err();
@@ -1476,7 +1461,7 @@ fn host_worker_join_preserves_the_terminal_failure() {
 #[test]
 fn host_worker_join_returns_within_its_deadline_and_says_it_detached() {
     join_host_worker_bounded(
-        crate::hosted::runtime::HostWorkerHandle::spawn(|| Ok(())),
+        hosted::runtime::HostWorkerHandle::spawn(|| Ok(())),
         Duration::from_secs(1),
         "timely",
     )
@@ -1485,7 +1470,7 @@ fn host_worker_join_returns_within_its_deadline_and_says_it_detached() {
     let (release, held) = std::sync::mpsc::channel();
     let (entered, running) = std::sync::mpsc::channel();
     let (finished, settled) = std::sync::mpsc::channel();
-    let worker = crate::hosted::runtime::HostWorkerHandle::spawn(move || {
+    let worker = hosted::runtime::HostWorkerHandle::spawn(move || {
         entered.send(()).unwrap();
         let _ = held.recv();
         finished.send(()).unwrap();
@@ -1617,7 +1602,7 @@ fn parses_exact_run_route_for_both_providers() {
             "world",
         ])),
         Ok(Command::Run {
-            limits: crate::hosted::runtime::RunBounds::default(),
+            limits: hosted::runtime::RunBounds::default(),
             provider: "grok".parse().unwrap(),
             model: "exact-model".to_owned(),
             effort: None,
@@ -1640,7 +1625,7 @@ fn parses_exact_run_route_for_both_providers() {
             "world",
         ])),
         Ok(Command::Run {
-            limits: crate::hosted::runtime::RunBounds::default(),
+            limits: hosted::runtime::RunBounds::default(),
             provider: "codex".parse().unwrap(),
             model: "exact-model".to_owned(),
             effort: None,
@@ -1664,7 +1649,7 @@ fn parses_exact_run_route_for_both_providers() {
             "research me",
         ])),
         Ok(Command::Run {
-            limits: crate::hosted::runtime::RunBounds::default(),
+            limits: hosted::runtime::RunBounds::default(),
             provider: "grok".parse().unwrap(),
             model: "exact-model".to_owned(),
             effort: Some(ReasoningEffort::High),
@@ -1688,7 +1673,7 @@ fn parses_exact_run_route_for_both_providers() {
             "spark me",
         ])),
         Ok(Command::Run {
-            limits: crate::hosted::runtime::RunBounds::default(),
+            limits: hosted::runtime::RunBounds::default(),
             provider: "codex".parse().unwrap(),
             model: "gpt-5.3-codex-spark".to_owned(),
             effort: Some(ReasoningEffort::XHigh),
@@ -1712,7 +1697,7 @@ fn parses_exact_run_route_for_both_providers() {
             "patch me",
         ])),
         Ok(Command::Run {
-            limits: crate::hosted::runtime::RunBounds::default(),
+            limits: hosted::runtime::RunBounds::default(),
             provider: "grok".parse().unwrap(),
             model: "exact-model".to_owned(),
             effort: Some(ReasoningEffort::Medium),
@@ -2128,7 +2113,7 @@ fn concrete_run_declined_compatibility_cannot_open_a_product_session() {
     let mut output = Vec::new();
     let result = execute_application_command(
         Command::Run {
-            limits: crate::hosted::runtime::RunBounds::default(),
+            limits: hosted::runtime::RunBounds::default(),
             provider: "codex".parse().unwrap(),
             model: "gpt-5.6-sol".into(),
             effort: None,

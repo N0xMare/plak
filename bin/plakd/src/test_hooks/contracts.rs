@@ -34,11 +34,15 @@ pub mod orchestration {
         pub use crate::orchestration::epoch::OrchestrationSnapshot;
     }
     pub mod store {
-        pub use crate::orchestration::store::{
-            SCHEMA_VERSION, SqliteTreeStore, TreeInspection, rows,
-        };
+        pub use crate::orchestration::store::database::{SCHEMA_VERSION, TreeInspection};
+        pub use crate::orchestration::store::store::SqliteTreeStore;
         pub mod database {
             pub use crate::orchestration::store::database::SubagentsDatabase;
+        }
+        pub mod rows {
+            pub use crate::orchestration::store::rows::{
+                delete_agent_tree_rows, insert_agent_tree_rows, load_agent_tree,
+            };
         }
     }
     pub mod tools {
