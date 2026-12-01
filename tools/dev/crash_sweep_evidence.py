@@ -14,6 +14,13 @@ import time
 import crash_sweep_shards as shards
 
 
+# An eligible receipt may still name a commit from before the provider move.
+PRE_MOVE_FORMAT_SOURCES = {
+    "crates/providers/plakous-providers/src/auth/private_store.rs": "crates/common/auth/src/private_store.rs",
+    "crates/providers/plakous-providers/src/auth/api_key.rs": "crates/common/auth/src/api_key.rs",
+    "crates/providers/plakous-providers/src/gateway/protocol/mod.rs": "crates/common/gateway-protocol/src/lib.rs",
+}
+
 SHIPPED_TARGET = "x86_64-unknown-linux-musl"
 MAX_AGE = 24 * 60 * 60
 
@@ -39,6 +46,13 @@ def commit_time(root, commit):
 def formats(root, commit):
     @cache
     def source(path):
+        if path in PRE_MOVE_FORMAT_SOURCES:
+            current = subprocess.run(
+                ["git", "show", f"{commit}:{path}"], cwd=root, capture_output=True, check=False
+            )
+            if current.returncode == 0:
+                return current.stdout.decode()
+            path = PRE_MOVE_FORMAT_SOURCES[path]
         return git(root, "show", f"{commit}:{path}").decode()
 
     def one(text, pattern, description):

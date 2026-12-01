@@ -78,6 +78,16 @@ class GitFixture(unittest.TestCase):
 
 
 class CheckoutTests(GitFixture):
+    def test_provider_source_moves_keep_the_persisted_format_identity(self):
+        for current, original in EVIDENCE.PRE_MOVE_FORMAT_SOURCES.items():
+            target = self.root / original
+            target.parent.mkdir(parents=True, exist_ok=True)
+            (self.root / current).rename(target)
+        before_move = self.commit()
+        self.assertEqual(
+            EVIDENCE.formats(self.root, before_move), EVIDENCE.formats(self.root, self.base)
+        )
+
     def test_dirty_tracked_checkout(self):
         self.path(SWEEP_FILES[0]).write_text("changed")
         with self.assertRaisesRegex(ValueError, "requires a clean checkout"):

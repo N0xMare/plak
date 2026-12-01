@@ -2404,8 +2404,23 @@ def _check_workspace(root: Path = ROOT) -> int:
     linkage_errors, linkage_note = artifact_linkage_errors(root)
     errors.extend(linkage_errors)
 
-    # Acyclicity across workspace packages.
-    adjacency = {name: pkg.dependency_names() & set(packages) for name, pkg in packages.items()}
+    # Consolidation gives these existing cross-component tests the same package
+    # identity as the transport used by their fixture dependencies. Only the
+    # provider's dev edges may close that loop; normal and build edges still count.
+    provider_fixture_deps = {"plakous-agent", "plakous-store", "plakous-test-support"}
+    adjacency = {
+        name: {
+            dep["name"]
+            for dep in pkg.metadata.get("dependencies", [])
+            if dep["name"] in packages
+            and not (
+                name == "plakous-providers"
+                and dep.get("kind") == "dev"
+                and dep["name"] in provider_fixture_deps
+            )
+        }
+        for name, pkg in packages.items()
+    }
     complete: set[str] = set()
 
     def visit(node: str, active: set[str]) -> None:
