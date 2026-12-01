@@ -9187,9 +9187,10 @@ Stdio uses one JSON-RPC object per newline-terminated line. It strips a leading
 UTF-8 BOM, skips blank lines, and logs and discards syntax-invalid lines
 without closing the pipe. A line that exceeds its size or wire budget is
 discarded through the next newline; EOF does not complete a partial line.
-A malformed envelope cannot settle a request. Invalid requests receive
-JSON-RPC Invalid Request; malformed
-responses do not receive replies. A request from a modern stdio peer receives
+A malformed envelope cannot settle a request. Invalid requests, including
+unsupported JSON-RPC batches, receive a best-effort Invalid Request reply.
+Uncorrelated refusals are rate-limited, and malformed responses do not
+receive replies. A request from a modern stdio peer receives
 a correlated Method not found. Both transports bound retained wire bytes,
 correlation and pagination. Repeated cursors or duplicate tool identities
 refuse a listing.

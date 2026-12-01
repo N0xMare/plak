@@ -46,6 +46,7 @@ struct Outbound {
     bytes: Frame,
     dispatch: Arc<AtomicU8>,
     deadline: Instant,
+    best_effort: bool,
 }
 
 impl Stdio {
@@ -128,6 +129,7 @@ impl Stdio {
                 bytes,
                 dispatch: Arc::new(AtomicU8::new(QUEUED)),
                 deadline,
+                best_effort: false,
             })
             .map_err(|_| Error::NotSent)
     }
@@ -137,6 +139,7 @@ impl Stdio {
             bytes,
             dispatch: Arc::new(AtomicU8::new(QUEUED)),
             deadline: Instant::now() + Duration::from_secs(2),
+            best_effort: false,
         });
     }
 
@@ -169,6 +172,7 @@ impl Stdio {
                 bytes,
                 dispatch,
                 deadline,
+                best_effort: false,
             })
             .map_err(|_| Error::NotSent)?;
         tokio::select! {
@@ -231,6 +235,7 @@ async fn writer(
     mut requests: mpsc::Receiver<Outbound>,
     mut control: mpsc::Receiver<Outbound>,
 ) {
+    let mut reported_stall = false;
     loop {
         let outbound = tokio::select! {
             outbound = control.recv() => outbound,
@@ -240,6 +245,7 @@ async fn writer(
             bytes,
             dispatch,
             deadline,
+            best_effort,
         }) = outbound
         else {
             return;
@@ -253,13 +259,32 @@ async fn writer(
         {
             continue;
         }
+        let mut started = false;
         let write = async {
-            pipe.write_all(&bytes).await?;
+            let offset = if best_effort {
+                let count = pipe.write(&bytes).await?;
+                if count == 0 {
+                    return Err(std::io::ErrorKind::WriteZero.into());
+                }
+                started = true;
+                count
+            } else {
+                0
+            };
+            pipe.write_all(&bytes[offset..]).await?;
             pipe.write_all(b"\n").await?;
             pipe.flush().await
         };
-        if !matches!(tokio::time::timeout_at(deadline, write).await, Ok(Ok(()))) {
-            return;
+        match tokio::time::timeout_at(deadline, write).await {
+            Ok(Ok(())) => {}
+            Err(_) if best_effort && !started => {
+                if !reported_stall {
+                    tracing::warn!("mcp stdio dropped a best-effort reply blocked on stdin");
+                    reported_stall = true;
+                }
+            }
+            // A partial write cannot be abandoned without corrupting framing.
+            _ => return,
         }
     }
 }
@@ -275,6 +300,8 @@ async fn reader(
     let mut discard = false;
     let mut reported_limit = false;
     let mut reported_malformed = false;
+    let mut reported_reply_drop = false;
+    let mut sent_uncorrelated_refusal = false;
     loop {
         let chunk = reader.fill_buf().await.map_err(|_| Error::Closed)?;
         if chunk.is_empty() {
@@ -310,11 +337,18 @@ async fn reader(
                 reported_malformed = true;
             }
             if let Some(id) = super::protocol::invalid_request_id(&line) {
-                let reply = state.control_budget.encode(&serde_json::json!({
-                    "jsonrpc": "2.0", "id": id,
-                    "error": {"code": -32600, "message": "Invalid Request"}
-                }))?;
-                queue_reply(control, reply)?;
+                let uncorrelated = matches!(id, super::protocol::InvalidRequestId::Null);
+                // JSON logs can look like invalid requests. Do not let a
+                // stream of null-ID replies fill the peer's stdin.
+                if !uncorrelated || !sent_uncorrelated_refusal {
+                    let queued = try_reply(control, &mut reported_reply_drop, || {
+                        state.control_budget.encode(&serde_json::json!({
+                            "jsonrpc": "2.0", "id": id,
+                            "error": {"code": -32600, "message": "Invalid Request"}
+                        }))
+                    });
+                    sent_uncorrelated_refusal |= uncorrelated && queued;
+                }
             }
             line = state.budget.frame();
             continue;
@@ -350,8 +384,12 @@ async fn reader(
             }
             Message::Callback(id, method) => {
                 let root = (!state.modern.load(Ordering::Acquire)).then_some(root);
-                let bytes = super::client::callback(&state.control_budget, &id, &method, root)?;
-                queue_reply(control, bytes)?;
+                let encode = || super::client::callback(&state.control_budget, &id, &method, root);
+                if root.is_some() && matches!(method.as_str(), "ping" | "roots/list") {
+                    queue_reply(control, encode()?)?;
+                } else {
+                    try_reply(control, &mut reported_reply_drop, encode);
+                }
             }
             _ => {}
         }
@@ -361,12 +399,37 @@ async fn reader(
 
 fn queue_reply(control: &mpsc::Sender<Outbound>, bytes: Frame) -> Result<(), Error> {
     control
-        .try_send(Outbound {
-            bytes,
-            dispatch: Arc::new(AtomicU8::new(QUEUED)),
-            deadline: Instant::now() + Duration::from_secs(2),
-        })
+        .try_send(reply(bytes, false))
         .map_err(|_| Error::Limit)
+}
+
+fn try_reply(
+    control: &mpsc::Sender<Outbound>,
+    reported_drop: &mut bool,
+    encode: impl FnOnce() -> Result<Frame, Error>,
+) -> bool {
+    // Leave queue capacity for required replies.
+    if control.capacity() > 1
+        && let Ok(slot) = control.try_reserve()
+        && let Ok(bytes) = encode()
+    {
+        slot.send(reply(bytes, true));
+        return true;
+    }
+    if !*reported_drop {
+        tracing::warn!("mcp stdio dropped a best-effort reply under control pressure");
+        *reported_drop = true;
+    }
+    false
+}
+
+fn reply(bytes: Frame, best_effort: bool) -> Outbound {
+    Outbound {
+        bytes,
+        dispatch: Arc::new(AtomicU8::new(QUEUED)),
+        deadline: Instant::now() + Duration::from_secs(2),
+        best_effort,
+    }
 }
 
 impl Pending {

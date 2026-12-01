@@ -1,65 +1,23 @@
 //! The MCP client against the scripted server over streamable HTTP on a
 //! loopback port, through the pool and the registered pack's executor.
 
-use std::io::Write;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use plakous_http::{Client, FaultPlan, Limits};
-use plakous_mcp::{
-    HeaderName, McpErrorKind, McpHttpEndpoint, McpHttpSecret, McpHttpSecretResolver, McpPool,
-    McpServerSpec, McpToolPack, McpToolSelection, SensitiveBytes,
-};
-use plakous_mcp_fake_server::http::{HttpFixture, HttpGate, SeenRequest, serve_http};
+use plakous_mcp::{McpErrorKind, McpPool, McpServerSpec, McpToolPack, McpToolSelection};
+use plakous_mcp_fake_server::http::{SeenRequest, serve_http};
 use plakous_mcp_fake_server::{FakeServer, Style};
 use plakous_tools::{
-    FrozenToolRegistry, McpServerName, ToolOutcomeKind, ToolPack, ToolRegistryBuilder,
-    register_packs,
+    FrozenToolRegistry, ToolOutcomeKind, ToolPack, ToolRegistryBuilder, register_packs,
 };
 
 mod common;
+#[path = "common/http.rs"]
+mod http_fixture;
 
 use common::{TestResult, Workspace, execute, workspace};
-
-const TOKEN: &str = "tok-7f3a9c";
-const API_KEY: &str = "key-51d0e2";
-
-fn gate() -> HttpGate {
-    HttpGate {
-        bearer: Some(TOKEN.to_owned()),
-        header: Some(("x-api-key".to_owned(), API_KEY.to_owned())),
-        oauth: None,
-    }
-}
-
-/// A definition whose bearer token is read from `token` at each start, as
-/// a host reads its secret store.
-fn spec(fixture: &HttpFixture, token: Arc<Mutex<&'static str>>) -> TestResult<McpServerSpec> {
-    let api_key = HeaderName::from_static("x-api-key");
-    let slots = [
-        McpHttpSecret::Bearer,
-        McpHttpSecret::Header(api_key.clone()),
-    ];
-    let resolver: McpHttpSecretResolver = Arc::new(move || {
-        let token = *token.lock().unwrap_or_else(PoisonError::into_inner);
-        Ok(vec![
-            (
-                McpHttpSecret::Bearer,
-                SensitiveBytes::new(token.as_bytes().to_vec()),
-            ),
-            (
-                McpHttpSecret::Header(api_key.clone()),
-                SensitiveBytes::new(API_KEY.as_bytes().to_vec()),
-            ),
-        ])
-    });
-    Ok(McpServerSpec::http(
-        McpServerName::new("remote")?,
-        McpHttpEndpoint::new(&fixture.url())?.with_secret_headers(slots, resolver)?,
-    )
-    .with_startup_timeout(Duration::from_secs(20))
-    .with_call_timeout(Duration::from_secs(20)))
-}
+use http_fixture::{TOKEN, gate, spec};
 
 async fn registry(
     pool: &McpPool,
@@ -434,98 +392,5 @@ async fn reset_after_progress_does_not_replay_the_effect_or_resume_the_stream() 
             .iter()
             .all(|request| request.method == "POST" && request.header("last-event-id").is_none())
     );
-    Ok(())
-}
-
-#[derive(Clone, Default)]
-struct Capture(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Capture {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-#[tokio::test]
-async fn secrets_reach_the_server_but_never_logs_outcomes_or_debug() -> TestResult {
-    let capture = Capture::default();
-    let writer = capture.clone();
-    // The client side traces everything; the fixture's own server modules
-    // are not under test.
-    let subscriber = tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::new(
-            "trace,rmcp::transport::streamable_http_server=off,rmcp::handler::server=off,rmcp::service::server=off",
-        ))
-        .with_writer(move || writer.clone())
-        .with_ansi(false)
-        .finish();
-    let _default = tracing::subscriber::set_default(subscriber);
-
-    let server = FakeServer::new(Style::Initialize, Arc::new(|| {}));
-    let fixture = serve_http(server, gate()).await?;
-    let workspace = workspace()?;
-    let pool = McpPool::new();
-    let spec = spec(&fixture, Arc::new(Mutex::new(TOKEN)))?;
-    let spec_debug = format!("{spec:?}");
-    let lease = pool.lease(spec, Arc::clone(&workspace.environment)).await?;
-    let listing = lease.freeze(&McpToolSelection::All).await?;
-    let mut shown = vec![spec_debug, format!("{lease:?}"), format!("{listing:?}")];
-    let pack: Arc<dyn ToolPack> = Arc::new(McpToolPack::new(lease, &listing));
-    let mut builder = ToolRegistryBuilder::default();
-    register_packs(&[pack], &mut builder)?;
-    let registry = builder.freeze();
-    for (tool, arguments) in [("echo", r#"{"text":"hi"}"#), ("fail", "{}")] {
-        let outcome = execute(
-            &registry,
-            Arc::clone(&workspace.environment),
-            &format!("mcp__remote__{tool}"),
-            arguments,
-        )
-        .await?;
-        shown.push(format!("{outcome:?}"));
-        shown.push(outcome.joined_text());
-    }
-    fixture.revoke_credentials();
-    let refused = execute(
-        &registry,
-        Arc::clone(&workspace.environment),
-        "mcp__remote__echo",
-        "{\"text\":\"x\"}",
-    )
-    .await?;
-    shown.push(refused.joined_text());
-    pool.shutdown().await;
-
-    let requests = fixture.observed().requests();
-    let authorized = requests
-        .iter()
-        .find(|request| request.refused.is_none())
-        .ok_or("no request")?;
-    assert_eq!(
-        authorized.header("authorization"),
-        Some(format!("Bearer {TOKEN}").as_str())
-    );
-    assert_eq!(authorized.header("x-api-key"), Some(API_KEY));
-
-    let logs = String::from_utf8(
-        capture
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone(),
-    )?;
-    assert!(logs.contains("mcp"), "the client traced nothing");
-    shown.push(logs);
-    for text in shown {
-        assert!(!text.contains(TOKEN) && !text.contains(API_KEY), "{text}");
-    }
     Ok(())
 }

@@ -854,6 +854,61 @@ async fn scripted_stdio(
     Ok((harness.backend, stdio, peer))
 }
 
+#[tokio::test(start_paused = true)]
+async fn structured_stdout_flood_does_not_close_stdio_when_stdin_is_not_drained() -> TestResult {
+    use super::protocol::{Id, Message};
+    use super::wire_budget::Budget;
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+    use tokio::time::Instant;
+
+    let budget = Budget::default();
+    let (backend, stdio, peer) = scripted_stdio(budget.clone()).await?;
+    let pending = {
+        let stdio = stdio.clone();
+        let frame = budget.encode(&json!({"jsonrpc":"2.0","id":0,"method":"ping"}))?;
+        tokio::spawn(async move {
+            stdio
+                .request(
+                    0,
+                    frame,
+                    Instant::now() + Duration::from_secs(10),
+                    &CancellationToken::new(),
+                    None,
+                )
+                .await
+        })
+    };
+    let (read, mut write) = tokio::io::split(peer);
+    let mut lines = BufReader::new(read).lines();
+    assert!(lines.next_line().await?.is_some());
+
+    // No further stdin reads until shutdown. Keep the read half open so this
+    // is backpressure, not a broken pipe. Start with a burst of identifiable
+    // invalid requests, then stream enough JSON logs to fill the pipe if
+    // every log were answered.
+    write
+        .write_all(&b"{\"jsonrpc\":\"2.0\",\"id\":\"invalid\",\"method\":1}\n".repeat(32))
+        .await?;
+    let logs = b"{\"level\":\"info\",\"msg\":\"working\"}\n".repeat(200);
+    for _ in 0..100 {
+        write.write_all(&logs).await?;
+    }
+    write
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{}}\n")
+        .await?;
+    assert!(matches!(
+        Message::parse(&pending.await??)?,
+        Message::Terminal(Id::Number(0), Ok(_))
+    ));
+    tokio::time::advance(Duration::from_secs(3)).await;
+    assert!(!stdio.is_closed());
+    assert_eq!(backend.status().active_services(), 1);
+    stdio.close().await;
+    drop(lines);
+    assert_eq!(backend.status().active_services(), 0);
+    Ok(())
+}
+
 #[tokio::test]
 async fn stdio_keeps_reading_after_noise_and_refuses_modern_callbacks() -> TestResult {
     use super::protocol::{Id, Message};
