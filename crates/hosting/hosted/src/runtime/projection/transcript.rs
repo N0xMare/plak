@@ -88,8 +88,10 @@ impl Presentations {
         self.root_changes.is_some()
     }
 
-    pub(in crate::runtime) fn root_changes(&self) -> tokio::sync::watch::Receiver<()> {
-        self.root_changes.as_ref().expect("keyed root").subscribe()
+    pub(in crate::runtime) fn root_changes(&self) -> Option<tokio::sync::watch::Receiver<()>> {
+        self.root_changes
+            .as_ref()
+            .map(tokio::sync::watch::Sender::subscribe)
     }
 
     pub(in crate::runtime) fn mark_root_publication(

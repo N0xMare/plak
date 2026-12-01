@@ -200,7 +200,9 @@ where
         };
         let deadline = Instant::now() + VIEWPORT_CAPTURE_WAIT;
         let mut session_changes = session.changes();
-        let mut root_changes = root.changes();
+        let Some(mut root_changes) = root.changes() else {
+            return Target::Refused(viewport_unavailable());
+        };
         loop {
             // Sample both before the capture, so a publication during the
             // store read is still pending when we start waiting.

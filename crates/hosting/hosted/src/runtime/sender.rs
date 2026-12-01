@@ -54,7 +54,7 @@ pub enum LiveRowReadError {
 }
 
 impl RootTranscript {
-    pub(crate) fn changes(&self) -> tokio::sync::watch::Receiver<()> {
+    pub(crate) fn changes(&self) -> Option<tokio::sync::watch::Receiver<()>> {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
