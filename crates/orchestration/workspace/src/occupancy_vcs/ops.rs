@@ -423,20 +423,27 @@ fn blocking<'a, T: Send + 'static>(
     })
 }
 
+// A Git-only build does not construct the owned path or backend selector.
+macro_rules! repository_blocking {
+    ($path:expr, $detect:expr, $work:expr, $lost:expr $(,)?) => {{
+        #[cfg(feature = "jj-lib")]
+        {
+            repository_blocking($path, $detect, $work, $lost)
+        }
+        #[cfg(not(feature = "jj-lib"))]
+        {
+            blocking($work, $lost)
+        }
+    }};
+}
+
+#[cfg(feature = "jj-lib")]
 fn repository_blocking<'a, T: Send + 'static>(
-    #[cfg_attr(not(feature = "jj-lib"), allow(unused_variables))] path: PathBuf,
-    #[cfg_attr(not(feature = "jj-lib"), allow(unused_variables))] detect: fn(
-        &Path,
-    ) -> Result<
-        SessionVcs,
-        VcsError,
-    >,
+    path: PathBuf,
+    detect: fn(&Path) -> Result<SessionVcs, VcsError>,
     work: impl FnOnce() -> T + Send + 'static,
     lost: impl FnOnce() -> T + Send + 'a,
 ) -> VcsFuture<'a, T> {
-    #[cfg(not(feature = "jj-lib"))]
-    return blocking(work, lost);
-    #[cfg(feature = "jj-lib")]
     Box::pin(async move {
         // Classify on the existing blocking worker. Git finishes there
         // without taking any JJ admission slot or starting another job.
@@ -939,7 +946,7 @@ impl VcsOps for SystemVcs {
             agent.to_owned(),
             base.to_owned(),
         );
-        repository_blocking(
+        repository_blocking!(
             path.clone(),
             SessionVcs::of_copy,
             move || Self.restore_copy_base(&path, &namespace, &agent, &base),
@@ -988,7 +995,7 @@ impl VcsOps for SystemVcs {
         request: &'a MintRequest<'_>,
     ) -> VcsFuture<'a, Result<MintedCopy, VcsError>> {
         let request = OwnedMint::of(request);
-        repository_blocking(
+        repository_blocking!(
             request.launch.clone(),
             detect_vcs,
             move || Self.mint_from(&request.request()),
@@ -1003,7 +1010,7 @@ impl VcsOps for SystemVcs {
         sealed: &'a str,
     ) -> VcsFuture<'a, Result<bool, VcsError>> {
         let (path, base, sealed) = (path.to_owned(), base.to_owned(), sealed.to_owned());
-        repository_blocking(
+        repository_blocking!(
             path.clone(),
             detect_vcs,
             move || Self.history_left_base(&path, &base, &sealed),
@@ -1024,7 +1031,7 @@ impl VcsOps for SystemVcs {
             candidate_id.to_owned(),
             base_commit.to_owned(),
         );
-        repository_blocking(
+        repository_blocking!(
             path.clone(),
             SessionVcs::of_copy,
             move || Self.seal(&path, &namespace, &candidate, &base),
@@ -1043,7 +1050,7 @@ impl VcsOps for SystemVcs {
             namespace.to_owned(),
             candidate_id.to_owned(),
         );
-        repository_blocking(
+        repository_blocking!(
             path.clone(),
             SessionVcs::of_copy,
             move || Self.unpin(&path, &namespace, &candidate),
@@ -1056,7 +1063,7 @@ impl VcsOps for SystemVcs {
         request: &'a AdoptRequest<'_>,
     ) -> VcsFuture<'a, Result<AdoptLanding, AdoptFailure>> {
         let request = OwnedAdopt::of(request);
-        repository_blocking(
+        repository_blocking!(
             request.target_path.clone(),
             super::detect_target_vcs,
             move || Self.adopt(&request.request()),
@@ -1089,7 +1096,7 @@ impl VcsOps for SystemVcs {
         namespace: &'a str,
     ) -> VcsFuture<'a, Result<(), VcsError>> {
         let (launch, path, namespace) = (launch.to_owned(), path.to_owned(), namespace.to_owned());
-        repository_blocking(
+        repository_blocking!(
             path.clone(),
             SessionVcs::of_copy,
             move || Self.unmint(&launch, &path, &namespace),
@@ -1099,7 +1106,7 @@ impl VcsOps for SystemVcs {
 
     fn dirty<'a>(&'a self, path: &'a Path) -> VcsFuture<'a, bool> {
         let path = path.to_owned();
-        repository_blocking(
+        repository_blocking!(
             path.clone(),
             SessionVcs::of_copy,
             move || Self.dirty(&path),
@@ -1114,7 +1121,7 @@ impl VcsOps for SystemVcs {
         base: Option<&'a str>,
     ) -> VcsFuture<'a, Option<(u64, u64)>> {
         let (child, parent, base) = (child.to_owned(), parent.to_owned(), base.map(str::to_owned));
-        repository_blocking(
+        repository_blocking!(
             child.clone(),
             SessionVcs::of_copy,
             move || Self.ahead_behind(&child, &parent, base.as_deref()),
@@ -1134,7 +1141,7 @@ impl VcsOps for SystemVcs {
         Box::pin(async move {
             // The cache travels with the work and comes back with its answer;
             // a lost worker loses only this render's reuse.
-            let (answer, owned) = repository_blocking(
+            let (answer, owned) = repository_blocking!(
                 child.clone(),
                 SessionVcs::of_copy,
                 move || {
@@ -1166,7 +1173,7 @@ impl VcsOps for SystemVcs {
             base_change_id.map(str::to_owned),
             base_commit.to_owned(),
         );
-        repository_blocking(
+        repository_blocking!(
             path.clone(),
             SessionVcs::of_copy,
             move || Self.diverged_from_base(&path, change.as_deref(), &commit),
@@ -1182,7 +1189,7 @@ impl VcsOps for SystemVcs {
     ) -> VcsFuture<'a, Result<bool, VcsError>> {
         let (launch, copy_id, candidate) =
             (launch.to_owned(), copy_id.to_owned(), candidate.clone());
-        repository_blocking(
+        repository_blocking!(
             launch.clone(),
             detect_vcs,
             move || Self.copy_is_over_candidate(&launch, &copy_id, &candidate),
