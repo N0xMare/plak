@@ -385,6 +385,7 @@ impl Driver {
         prepared_wire_output_limit: &mut Option<NonZeroU32>,
         output_deltas: &mut u64,
     ) -> Result<ModelResponse, AgentError> {
+        let trigger_percent = self.read_compaction_trigger_percent().await;
         let wait_elapsed_before = self.credential_wait_elapsed;
         let held_before = self.placement_wait_elapsed;
         let base_deadline = operation_deadline;
@@ -436,12 +437,11 @@ impl Driver {
             .projection()
             .output_limit()
             .map(plakous_model::PreparedOutputLimit::tokens);
-        let sent_status = match prepared
+        let sent_status = prepared
             .record()
             .context_status(&descriptor, &plan, prepared_at)
-        {
-            Ok(status) => Ok(self
-                .with_compaction_schedule(
+            .map(|status| {
+                self.with_compaction_schedule(
                     status.with_input_parts(
                         prepared
                             .record()
@@ -449,10 +449,9 @@ impl Driver {
                             .token_projection()
                             .input_parts(),
                     ),
+                    trigger_percent,
                 )
-                .await),
-            Err(error) => Err(error),
-        };
+            });
         self.request_anchor = prepared
             .record()
             .projection()

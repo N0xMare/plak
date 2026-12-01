@@ -12,11 +12,8 @@ use plakous_model::{
 };
 use std::sync::Arc;
 impl Driver {
-    pub(super) async fn with_compaction_schedule(
-        &mut self,
-        status: ContextStatus,
-    ) -> ContextStatus {
-        let trigger_percent = match &self.compaction_trigger_percent {
+    pub(super) async fn read_compaction_trigger_percent(&mut self) -> Option<u8> {
+        match &self.compaction_trigger_percent {
             Some(policy) => crate::executor::spawn_blocking({
                 let policy = Arc::clone(policy);
                 move || policy()
@@ -25,7 +22,14 @@ impl Driver {
             .ok()
             .flatten(),
             None => None,
-        };
+        }
+    }
+
+    pub(super) fn with_compaction_schedule(
+        &self,
+        status: ContextStatus,
+        trigger_percent: Option<u8>,
+    ) -> ContextStatus {
         status.with_compaction_schedule(self.model.reference_compaction_trigger(), trigger_percent)
     }
 
@@ -61,6 +65,7 @@ impl Driver {
         if active.is_some() || !matches!(manifest.lifecycle(), RuntimeLifecycle::Quiescent) {
             return Err(AgentSessionEndpointError::Busy);
         }
+        let trigger_percent = self.read_compaction_trigger_percent().await;
         let pending = request.pending_user_input.as_ref();
         let notice = if pending.is_some() {
             self.process_notices()
@@ -119,9 +124,10 @@ impl Driver {
                     .context_status()
                     .cloned()
                     .ok_or(AgentSessionEndpointError::Unavailable)?;
-                return Ok(self
-                    .with_compaction_schedule(status.with_context_anchor(self.context_anchor))
-                    .await);
+                return Ok(self.with_compaction_schedule(
+                    status.with_context_anchor(self.context_anchor),
+                    trigger_percent,
+                ));
             }
         };
         let record = prepared.record();
@@ -134,13 +140,12 @@ impl Driver {
         // The byte split of the body the measurement counted and the anchor
         // occupancy is measured from ride along for presentation; both are
         // outside the identity just checked.
-        Ok(self
-            .with_compaction_schedule(
-                status
-                    .with_input_parts(record.projection().token_projection().input_parts())
-                    .with_context_anchor(self.context_anchor),
-            )
-            .await)
+        Ok(self.with_compaction_schedule(
+            status
+                .with_input_parts(record.projection().token_projection().input_parts())
+                .with_context_anchor(self.context_anchor),
+            trigger_percent,
+        ))
     }
 
     pub(super) async fn measure_live_context_status(
@@ -156,6 +161,7 @@ impl Driver {
         &mut self,
         input: ConversationView,
     ) -> Result<ContextStatus, AgentSessionEndpointError> {
+        let trigger_percent = self.read_compaction_trigger_percent().await;
         let position = turn_position(input.history());
         let (turn_id, attempt_id) =
             context_status_request_ids(self.authority.checkpoint().id(), None)?;
@@ -204,7 +210,7 @@ impl Driver {
                     .context_status()
                     .cloned()
                     .ok_or(AgentSessionEndpointError::Unavailable)?;
-                return Ok(self.with_compaction_schedule(status).await);
+                return Ok(self.with_compaction_schedule(status, trigger_percent));
             }
         };
         let record = prepared.record();
@@ -216,12 +222,11 @@ impl Driver {
         }
         // The byte split of the body the measurement counted rides along for
         // presentation; it is outside the identity just checked.
-        Ok(self
-            .with_compaction_schedule(
-                status
-                    .with_input_parts(record.projection().token_projection().input_parts())
-                    .with_context_anchor(self.context_anchor),
-            )
-            .await)
+        Ok(self.with_compaction_schedule(
+            status
+                .with_input_parts(record.projection().token_projection().input_parts())
+                .with_context_anchor(self.context_anchor),
+            trigger_percent,
+        ))
     }
 }
