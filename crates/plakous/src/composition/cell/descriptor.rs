@@ -15,7 +15,7 @@ use super::{
 /// Inner compiler output fields remain private even when constructing a variant:
 ///
 /// ```compile_fail,E0451
-/// use plakous_compose::{CellDescriptor, PythonPtcDescriptorV1};
+/// use plakous::tools::{CellDescriptor, PythonPtcDescriptorV1};
 /// fn forge(descriptor: PythonPtcDescriptorV1) -> CellDescriptor {
 ///     CellDescriptor::PythonPtcV1(PythonPtcDescriptorV1 {
 ///         identity: descriptor.identity(),

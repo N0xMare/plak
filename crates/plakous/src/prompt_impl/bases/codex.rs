@@ -9,7 +9,7 @@
 //! the tool-specific editing bullet when `apply_patch` is absent. The
 //! environment block that corrects the copied
 //! text's sandbox and approval assumptions is written after the base by
-//! [`crate::plan::PromptPlan`].
+//! [`crate::prompt_impl::plan::PromptPlan`].
 //!
 //! Every entry here takes the variant explicitly. Nothing in this crate reads
 //! the environment to decide what a model is told: the product reads
@@ -25,8 +25,9 @@ use super::variant::PromptVariant;
 /// `83086188ae0614bd882818ff1aa23f3194962012`, `gpt-6.1-sol` instructions_template.
 /// Source sha256: `e1bdd4f8f0df4b20f4a0ffc8a861ce819df45325d8cecdfb92e80379cf8d142e`.
 /// The approved edits and omissions are recorded in the vendor provenance.
-pub(crate) const GPT6_NATIVE: &str = include_str!("../../vendor/codex-prompt/gpt6/native-ptc.md");
-pub(crate) const GPT6_DIRECT: &str = include_str!("../../vendor/codex-prompt/gpt6/direct.md");
+pub(crate) const GPT6_NATIVE: &str =
+    include_str!("../../../vendor/codex-prompt/gpt6/native-ptc.md");
+pub(crate) const GPT6_DIRECT: &str = include_str!("../../../vendor/codex-prompt/gpt6/direct.md");
 
 pub(crate) const GPT6_EDIT_BULLET: &str = "- Edit files with apply_patch. Do not use it for generated changes (lockfiles, formatter output) or for a search-and-replace across many files; script those.\n";
 
@@ -40,13 +41,15 @@ pub(crate) fn is_codex_parity_base(base: &str) -> bool {
 pub(crate) fn model_base(
     base: &str,
     model: &str,
-    composition: crate::vocabulary::Composition,
+    composition: crate::prompt_impl::vocabulary::Composition,
     names: &[plakous_model::ToolName],
 ) -> String {
     if model.starts_with("gpt-6") && base.starts_with(CODEX_VENDOR_BASE.trim_end()) {
         match composition {
-            crate::vocabulary::Composition::Direct => return GPT6_DIRECT.trim_end().to_owned(),
-            crate::vocabulary::Composition::NativeCell => {
+            crate::prompt_impl::vocabulary::Composition::Direct => {
+                return GPT6_DIRECT.trim_end().to_owned();
+            }
+            crate::prompt_impl::vocabulary::Composition::NativeCell => {
                 return GPT6_NATIVE.trim_end().replace(
                     "{names}",
                     &names

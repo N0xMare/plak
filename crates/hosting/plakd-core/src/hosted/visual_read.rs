@@ -65,7 +65,7 @@ mod executor {
     use std::str::FromStr;
     use std::sync::Arc;
 
-    use plakous_compose::{CodingPresentationExt as _, standard_coding_packs_in_memory};
+    use plakous::tools::{CodingPresentationExt as _, standard_coding_packs_in_memory};
     use plakous_model::{
         AttemptId, CallId, CancellationToken, Clock, Digest, DigestDomain,
         EffectiveProviderConfigurationId, FixedClock, IntegrationClass, RunId, Timestamp,

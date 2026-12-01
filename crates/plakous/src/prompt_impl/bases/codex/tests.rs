@@ -6,7 +6,7 @@ fn gpt6_source_and_approved_bases_are_pinned() {
     let pins = [
         PromptPin::new(
             "codex.gpt6.source",
-            include_str!("../../../vendor/codex-prompt/gpt6/instructions-template.md"),
+            include_str!("../../../../vendor/codex-prompt/gpt6/instructions-template.md"),
             "3449952e84d7b22b05d440ffcb36c45f546dd91c20949b6360eedbbea712fa0a",
         ),
         PromptPin::new(
@@ -27,7 +27,7 @@ fn gpt6_source_and_approved_bases_are_pinned() {
 
 #[test]
 fn model_family_selects_only_gpt6_parity_bases() {
-    use crate::vocabulary::Composition;
+    use crate::prompt_impl::vocabulary::Composition;
     let names = [plakous_model::ToolName::new("exec_command").expect("name")];
     for composition in [Composition::Direct, Composition::NativeCell] {
         let base = match composition {

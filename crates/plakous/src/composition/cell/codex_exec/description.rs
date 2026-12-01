@@ -1,6 +1,10 @@
+#[cfg(test)]
 use super::ToolDefinition;
+#[cfg(test)]
 use super::ToolNamespaceDescription;
+#[cfg(test)]
 use plakous_codex_code_mode_protocol::ImageDetailVisibility;
+#[cfg(test)]
 use std::collections::BTreeMap;
 
 /// Exact parsed form of raw `exec` tool input.
@@ -15,6 +19,7 @@ pub struct ParsedExecSource {
 }
 
 /// Inputs to the pinned upstream exec-description renderer.
+#[cfg(test)]
 pub struct ExecDescription<'a> {
     /// Immediately enabled nested tools.
     pub enabled_tools: &'a [ToolDefinition],
@@ -40,6 +45,7 @@ pub fn parse_exec_source(input: &str) -> Result<ParsedExecSource, String> {
 }
 
 /// Renders the exact pinned upstream exec tool description.
+#[cfg(test)]
 pub fn build_exec_description(input: &ExecDescription<'_>) -> String {
     let enabled = input
         .enabled_tools
@@ -79,6 +85,7 @@ pub fn build_exec_description(input: &ExecDescription<'_>) -> String {
 }
 
 /// Returns the exact pinned upstream wait tool description.
+#[cfg(test)]
 pub fn build_wait_description() -> &'static str {
     plakous_codex_code_mode_protocol::build_wait_tool_description()
 }

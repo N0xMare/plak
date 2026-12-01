@@ -51,23 +51,23 @@ pub const CODEX_NATIVE_CODE_MODE_DEFAULT_OUTPUT_TOKENS_V1: u64 = 10_000;
 /// composition, and the alternative was giving a test model an identity that
 /// claims to be an enrolled Codex model, which is what this check exists to
 /// prevent.
-#[cfg(feature = "scripted-code-mode-enrolment")]
+#[cfg(feature = "test-support")]
 pub const SCRIPTED_CODE_MODE_PROTOCOL_V1: &str = "offline.scripted.code-mode.responses";
 /// Route of [`SCRIPTED_CODE_MODE_PROTOCOL_V1`]'s target.
-#[cfg(feature = "scripted-code-mode-enrolment")]
+#[cfg(feature = "test-support")]
 pub const SCRIPTED_CODE_MODE_ROUTE_V1: &str = "offline.scripted.code-mode";
 /// Integration profile of [`SCRIPTED_CODE_MODE_PROTOCOL_V1`]'s target.
-#[cfg(feature = "scripted-code-mode-enrolment")]
+#[cfg(feature = "test-support")]
 pub const SCRIPTED_CODE_MODE_PROFILE_V1: &str = "offline-scripted-code-mode-adapter-v1";
 /// Model family of [`SCRIPTED_CODE_MODE_PROTOCOL_V1`]'s target.
-#[cfg(feature = "scripted-code-mode-enrolment")]
+#[cfg(feature = "test-support")]
 pub const SCRIPTED_CODE_MODE_FAMILY_V1: &str = "offline.scripted.code-mode.responses";
 /// Model of [`SCRIPTED_CODE_MODE_PROTOCOL_V1`]'s target.
-#[cfg(feature = "scripted-code-mode-enrolment")]
+#[cfg(feature = "test-support")]
 pub const SCRIPTED_CODE_MODE_MODEL_V1: &str = "offline-scripted-code-mode-v1";
 
 /// Whether `target` is the harness's own enrolled Code Mode target.
-#[cfg(feature = "scripted-code-mode-enrolment")]
+#[cfg(feature = "test-support")]
 fn is_scripted_code_mode_target(target: &ProviderModelProjectionIdentityV2) -> bool {
     target.protocol() == SCRIPTED_CODE_MODE_PROTOCOL_V1
         && target.route() == SCRIPTED_CODE_MODE_ROUTE_V1
@@ -347,13 +347,13 @@ impl CodexMinimalLocalCodeModeDescriptorV1 {
 /// Reconstruction-complete tools-owned Code Mode presentation descriptor.
 #[derive(Clone)]
 pub struct CodexNativeLocalCodeModeDescriptorV1 {
-    pub(in crate::cell) job_config: plakous_tools::JobConfig,
-    pub(in crate::cell) outer_projection: ToolProjectionMap,
-    pub(in crate::cell) nested_projection: ToolProjectionMap,
-    pub(in crate::cell) nested_tools: Arc<[CodexCodeModeNestedToolV1]>,
-    pub(in crate::cell) exec_description: Arc<str>,
-    pub(in crate::cell) wait_description: Arc<str>,
-    pub(in crate::cell) identity: Digest,
+    pub(in crate::composition::cell) job_config: plakous_tools::JobConfig,
+    pub(in crate::composition::cell) outer_projection: ToolProjectionMap,
+    pub(in crate::composition::cell) nested_projection: ToolProjectionMap,
+    pub(in crate::composition::cell) nested_tools: Arc<[CodexCodeModeNestedToolV1]>,
+    pub(in crate::composition::cell) exec_description: Arc<str>,
+    pub(in crate::composition::cell) wait_description: Arc<str>,
+    pub(in crate::composition::cell) identity: Digest,
 }
 
 impl CodexNativeLocalCodeModeDescriptorV1 {
@@ -498,7 +498,7 @@ fn validate_codex_code_mode_candidate_v1(
             && expected_target.route() == OPENAI_PLATFORM_PROJECTION_ROUTE);
     // One additional enrolled target under the harness feature; the condition
     // above is unchanged and still the only way a Codex target qualifies.
-    #[cfg(feature = "scripted-code-mode-enrolment")]
+    #[cfg(feature = "test-support")]
     let exact_codex_target = exact_codex_target || is_scripted_code_mode_target(&expected_target);
     if !exact_codex_target {
         return Err(ToolRuntimeError::new(
@@ -573,11 +573,11 @@ fn validate_codex_code_mode_candidate_v1(
 /// One ordered function entry in the exact seven-tool nested catalog.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct CodexCodeModeNestedToolV1 {
-    pub(in crate::cell) exposed_name: ToolName,
-    pub(in crate::cell) description: String,
-    pub(in crate::cell) input_schema: Option<PortableToolSchemaV2>,
-    pub(in crate::cell) string_input: bool,
-    pub(in crate::cell) projection_identity: Digest,
+    pub(in crate::composition::cell) exposed_name: ToolName,
+    pub(in crate::composition::cell) description: String,
+    pub(in crate::composition::cell) input_schema: Option<PortableToolSchemaV2>,
+    pub(in crate::composition::cell) string_input: bool,
+    pub(in crate::composition::cell) projection_identity: Digest,
 }
 
 impl CodexCodeModeNestedToolV1 {

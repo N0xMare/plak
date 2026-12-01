@@ -8,8 +8,7 @@
 //! Each one is a *presentation of the coding packs*: it renders their nested
 //! catalog into the outer tool's description and compiles a nested projection
 //! that lowers onto the same canonical capabilities the Direct menu uses. That
-//! is why this crate sees the packs, and why the instruction text does not
-//! (`harness-pack-independent` in the root manifest).
+//! is why composition sees the packs and instruction text does not.
 //!
 //! What is *not* here is the durable identity of the outer markers: their
 //! names, ids, revisions, schemas and definitions stay in
@@ -32,3 +31,11 @@ pub use candidate::*;
 pub use cell::*;
 pub use coding_menu::*;
 pub use sidecar::SidecarLocator;
+
+#[cfg(test)]
+mod suites {
+    mod codex_exec;
+    mod integration;
+    #[cfg(feature = "composition")]
+    mod quickstart;
+}

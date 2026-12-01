@@ -125,7 +125,7 @@ const PROCESS_CLAUDE_WAIT_AGREEMENTS: &str = "Use Bash to wait: give a long comm
 pub const PLAK_PRODUCT_ASSIGNMENT_AGREEMENTS: &str = "Your turn is an assignment: submit_result is the outcome, using the assignment schema. Assistant text and native plan or todo updates are not a result.";
 
 /// The first line of the identity tail. Production assembles the tail once
-/// ([`crate::plan::PromptPlan::assemble`]) and never searches for it; the
+/// ([`crate::prompt_impl::plan::PromptPlan::assemble`]) and never searches for it; the
 /// render pins in the crate above use the marker to assert the tail is present
 /// exactly once.
 pub const PLAK_PRODUCT_IDENTITY_ENVIRONMENT_MARKER: &str = "Workspace root:";
@@ -432,8 +432,8 @@ fn process_agreements(host_wakes: bool) -> Vec<PromptContribution> {
             "process_session_poll",
             "plak.agreements.process-sdk-wake",
             "plak.agreements.process-sdk-wait",
-            crate::bases::python_sdk::WAKE,
-            crate::bases::python_sdk::WAIT,
+            crate::prompt_impl::bases::python_sdk::WAKE,
+            crate::prompt_impl::bases::python_sdk::WAIT,
         ),
     ] {
         let (id, text) = if host_wakes {

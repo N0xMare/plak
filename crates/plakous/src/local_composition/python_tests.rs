@@ -25,7 +25,7 @@ use plakous_cell::{BindingInput, CellClient, EngineConfig, MONTY_WORKER};
 
 use super::python::{Monty, PYTHON_WORKER_REQUEST_BOUND};
 use super::session::session_bundle;
-use plakous_compose::{PythonInput, PythonPtcPresentationV1, PythonPtcV1, python_bootstrap};
+use crate::composition::{PythonInput, PythonPtcPresentationV1, PythonPtcV1, python_bootstrap};
 
 const MAX_OUTSTANDING_NESTED: usize = 16;
 const MAX_PRINT_BYTES: usize = 1_048_576 - 64;

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use plakous_compose::{
+use crate::composition::{
     CodexNativeLocalCodeModeV1, PRODUCT_JAVASCRIPT_RESULT_GRAMMAR_REVISION_V1,
     PRODUCT_JAVASCRIPT_RESULT_GRAMMAR_V1, ProductJavaScriptCompositionV1,
 };
@@ -525,7 +525,7 @@ fn catalog_cardinality_is_bounded_before_descriptor_or_host_construction() -> Re
 fn product_profile_does_not_change_codex_native_outer_contract() -> Result<(), TestError> {
     let mut builder = ToolRegistryBuilder::default();
     plakous_tools::register_packs(
-        &plakous_compose::standard_coding_packs_in_memory()?,
+        &crate::composition::standard_coding_packs_in_memory()?,
         &mut builder,
     )?;
     CodexNativeLocalCodeModeV1::register_markers_into(&mut builder)?;
@@ -695,7 +695,7 @@ fn a_numeric_wait_js_cell_id_is_accepted_and_normalised_to_its_string_form() -> 
 fn process_object_signatures_follow_the_selected_projection() -> Result<(), TestError> {
     let mut builder = ToolRegistryBuilder::default();
     plakous_tools::register_packs(
-        &plakous_compose::standard_coding_packs_in_memory()?,
+        &crate::composition::standard_coding_packs_in_memory()?,
         &mut builder,
     )?;
     ProductJavaScriptCompositionV1::register_markers_into(&mut builder)?;

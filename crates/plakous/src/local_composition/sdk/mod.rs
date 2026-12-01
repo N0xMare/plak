@@ -6,6 +6,7 @@ use super::{
     python::Monty,
     session::{SessionCore, SessionEngine, SessionFuture},
 };
+use crate::composition::{PythonHarnessSdkDescriptorV1, PythonHarnessSdkV1};
 use plakous_agent::internal::{
     LocalCompositionContentItem, LocalCompositionDescriptor, LocalCompositionError,
     LocalCompositionEventReceiver, LocalCompositionExecuteInput, LocalCompositionExecuteRequest,
@@ -15,7 +16,6 @@ use plakous_agent::internal::{
     LocalCompositionWaitInput,
 };
 use plakous_cell::{CellPrelude, CellSessionEvents, ObservationMode};
-use plakous_compose::{PythonHarnessSdkDescriptorV1, PythonHarnessSdkV1};
 use plakous_model::{CompiledProviderConfiguration, ToolExecutionDisposition};
 use plakous_tools::{
     FrozenToolRegistry, JobConfig, ProviderModelProjectionIdentityV2, ToolProjectionMap,
@@ -30,7 +30,7 @@ mod values;
 pub(super) struct SdkPresentation {
     pub(super) budget: std::time::Duration,
     pub(super) evidence: ProductExtensionEvidence,
-    pub(super) api: plakous_compose::HostApi,
+    pub(super) api: crate::composition::HostApi,
 }
 
 pub(super) fn descriptor(
@@ -216,14 +216,14 @@ impl Presentation for SdkPresentation {
 }
 
 struct SdkEngine {
-    api: Arc<plakous_compose::HostApi>,
+    api: Arc<crate::composition::HostApi>,
     tasks: Arc<host::Tasks>,
     monty: Monty,
     refs: Arc<Mutex<refs::Refs>>,
     budget: std::time::Duration,
 }
 impl SdkEngine {
-    fn new(api: plakous_compose::HostApi, budget: std::time::Duration) -> Self {
+    fn new(api: crate::composition::HostApi, budget: std::time::Duration) -> Self {
         Self {
             api: Arc::new(api),
             tasks: Arc::default(),
@@ -263,7 +263,7 @@ impl SessionEngine for SdkEngine {
                     request,
                     CellPrelude::MontySdk {
                         bootstrap: super::python::worker_bootstrap(
-                            plakous_compose::python_bootstrap(&self.api)
+                            crate::composition::python_bootstrap(&self.api)
                                 .map_err(LocalCompositionSessionLoss::ProtocolViolation)?
                                 .ok_or_else(|| {
                                     LocalCompositionSessionLoss::ProtocolViolation(

@@ -14,12 +14,12 @@
 #[must_use]
 pub fn instruction_prompt_pins() -> Vec<&'static [plakous_tools::PromptPin]> {
     vec![
-        crate::bases::codex_vendor::CODEX_VENDOR_PROMPT_PINS,
-        crate::bases::python_sdk::PINS,
-        crate::identity::IDENTITY_PROMPT_PINS,
-        crate::ptc::PTC_PROMPT_PINS,
-        crate::content_filter::CONTENT_FILTER_PROMPT_PINS,
-        crate::skills::SKILLS_PROMPT_PINS,
+        crate::prompt_impl::bases::codex_vendor::CODEX_VENDOR_PROMPT_PINS,
+        crate::prompt_impl::bases::python_sdk::PINS,
+        crate::prompt_impl::identity::IDENTITY_PROMPT_PINS,
+        crate::prompt_impl::ptc::PTC_PROMPT_PINS,
+        crate::prompt_impl::content_filter::CONTENT_FILTER_PROMPT_PINS,
+        crate::prompt_impl::skills::SKILLS_PROMPT_PINS,
     ]
 }
 

@@ -172,7 +172,7 @@ pub(super) struct LineageIntegration {
 pub(super) fn lineage_registry() -> TestResult<FrozenToolRegistry> {
     let mut builder = ToolRegistryBuilder::default();
     plakous_tools::register_packs(
-        &plakous_compose::standard_coding_packs_in_memory()?,
+        &plakous::tools::standard_coding_packs_in_memory()?,
         &mut builder,
     )?;
     CodexNativeLocalCodeModeV1::register_markers_into(&mut builder)?;
@@ -743,7 +743,7 @@ async fn direct_custom_patch_decodes_canonical_model_string_before_executor(
         lineage_registry()?
     } else {
         let mut builder = ToolRegistryBuilder::default();
-        for pack in plakous_compose::standard_coding_packs_in_memory()? {
+        for pack in plakous::tools::standard_coding_packs_in_memory()? {
             for registration in pack.registrations()? {
                 if registration.name().as_str() == "patch_envelope" {
                     builder.register(registration)?;

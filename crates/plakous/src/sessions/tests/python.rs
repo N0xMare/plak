@@ -1,9 +1,9 @@
 use super::*;
+use crate::composition::{PythonPtcPresentationV1, PythonPtcV1};
 use crate::local_composition::{
     LocalCompositionAttachment, LocalCompositionEngineArtifact, LocalCompositionProfile,
     ProductExtensionEvidence,
 };
-use plakous_compose::{PythonPtcPresentationV1, PythonPtcV1};
 use plakous_model::{CallId, ToolCallBlock, ToolCallState, ToolCorrelation, ToolExecutionOwner};
 use std::path::PathBuf;
 use tokio::sync::Notify;

@@ -249,7 +249,7 @@ use crate::{
 };
 use fake_composition::{CompositionCounters, FakeComposition};
 use futures_util::StreamExt;
-use plakous_compose::{
+use plakous::tools::{
     CodexNativeLocalCodeModeV1, CodingPresentationExt, ProductJavaScriptCompositionV1,
     PythonPtcPresentationV1, PythonPtcV1,
 };

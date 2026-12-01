@@ -12,12 +12,12 @@
 use super::*;
 
 use super::session::{Quickjs, SessionEngine, session_bundle};
-use plakous_cell::{CellClient, EngineConfig, QUICKJS_WORKER, WorkerIdentity};
-use plakous_compose::{
+use crate::composition::{
     CodexMinimalLocalCodeModeV1, CodexNativeLocalCodeModeV1,
     validate_codex_minimal_local_code_mode_candidate_v1,
     validate_codex_native_local_code_mode_candidate_v1,
 };
+use plakous_cell::{CellClient, EngineConfig, QUICKJS_WORKER, WorkerIdentity};
 
 pub(super) struct CellIntegration {
     pub(super) worker: PathBuf,

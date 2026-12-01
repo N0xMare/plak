@@ -1,9 +1,9 @@
 use super::*;
+use crate::composition::PythonHarnessSdkV1;
 use crate::local_composition::{
     LocalCompositionAttachment, LocalCompositionEngineArtifact, LocalCompositionProfile,
     ProductExtensionEvidence,
 };
-use plakous_compose::PythonHarnessSdkV1;
 use plakous_model::{CallId, ToolCallBlock, ToolCallState, ToolCorrelation, ToolExecutionOwner};
 
 struct SdkModel {
@@ -297,7 +297,7 @@ async fn sdk_driver(scenario: SdkScenario) -> TestResult {
         ),
     );
     let mut registry = ToolRegistryBuilder::default();
-    let packs = plakous_compose::standard_coding_packs(
+    let packs = crate::composition::standard_coding_packs(
         Arc::new(plakous_tool_files::InMemoryPlanState::default()),
         Arc::clone(&process),
     );

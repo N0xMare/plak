@@ -244,7 +244,7 @@ pub(super) fn cancel_cell_python_descriptor(
 }
 
 pub(super) fn cancel_cell_descriptor(
-    exact: &plakous_compose::ProductJavaScriptCompositionDescriptorV1,
+    exact: &plakous::tools::ProductJavaScriptCompositionDescriptorV1,
 ) -> TestResult<LocalCompositionDescriptor> {
     Ok(LocalCompositionDescriptor {
         outer_projection: exact.outer_projection().clone(),

@@ -235,7 +235,7 @@ pub(super) fn descriptor_over_protocol(
 /// The scripted Code Mode descriptor, whose ids are the enrolled target.
 ///
 /// Every field carries a `scripted` marker and matches the extra enrolment
-/// `plakous-compose` adds under `scripted-code-mode-enrolment`, so this can
+/// the facade adds under `test-support`, so this can
 /// never be mistaken for a Codex model and never widens anything when that
 /// feature is off.
 pub(super) fn scripted_code_mode_descriptor(

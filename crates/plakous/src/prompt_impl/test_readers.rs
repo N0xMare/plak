@@ -8,7 +8,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use crate::instructions::{
+use crate::prompt_impl::instructions::{
     DirectoryAnswer, DirectoryRefusal, InstructionChainEntry, InstructionSourceReader,
     LocalInstructionSourceReader, SourceEntryKind, SourceFile, SourceReadError, SourceResolution,
 };

@@ -1,6 +1,7 @@
 //! Real interpreter loss at nested-result boundaries, followed by exact SQLite reopen.
 
 use super::*;
+use crate::composition::{ProductJavaScriptCompositionV1, PythonPtcPresentationV1, PythonPtcV1};
 use crate::local_composition::{
     LocalCompositionAttachment, LocalCompositionEngineArtifact, LocalCompositionProfile,
     ProductExtensionEvidence,
@@ -9,7 +10,6 @@ use crate::sessions::feed::{
     FeedChange, FeedCursor, FeedFact, FeedPage, FeedPageRequest, FeedTerminalOutcome,
     FeedTerminalRequest,
 };
-use plakous_compose::{ProductJavaScriptCompositionV1, PythonPtcPresentationV1, PythonPtcV1};
 use plakous_model::{
     CallId, HistorySegment, ToolCallBlock, ToolCallState, ToolCorrelation, ToolExecutionOwner,
 };

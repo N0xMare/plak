@@ -102,7 +102,7 @@ async fn sampling_filter_retries_with_guidance_and_second_filter_is_terminal_pol
             scenarios(second_filter)?,
             observed,
         )?);
-        let instruction = plakous_prompts::content_filter::render(None);
+        let instruction = crate::prompt_impl::content_filter::render(None);
         let model = with_content_filter_guidance(Arc::clone(&inner) as _, None);
         let output_bound = NonZeroU32::new(128).ok_or("nonzero scripted output bound")?;
         let configured = crate::test_model::configured_model(

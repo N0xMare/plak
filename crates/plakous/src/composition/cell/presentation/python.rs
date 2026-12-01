@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 /// Exact backend-independent profile name.
+#[cfg(test)]
 pub const PYTHON_PTC_PROFILE_V1: &str = "PythonPtcV1";
 /// Closed result grammar for local Python cell observations.
 pub const PYTHON_PTC_RESULT_GRAMMAR_V1: &str = "tool_result := status_line \"\\n\" output; status_line := \"Python cell running with cell ID \" cell_id | \"Python cell terminated\" | \"Python cell completed\" | \"Python cell failed\" | \"Python interpreter reset\"; output := bounded_utf8; nested_success := utf8 | process_object; nested_failure := python_exception; uncaught_exception := sanitized_utf8_failure; reset := typed_generation_change_without_source_replay";
@@ -167,13 +168,13 @@ impl PythonPtcV1 {
 #[derive(Clone)]
 pub struct PythonPtcDescriptorV1 {
     api: Arc<HostApi>,
-    pub(in crate::cell) job_config: plakous_tools::JobConfig,
-    pub(in crate::cell) outer_projection: ToolProjectionMap,
-    pub(in crate::cell) nested_projection: ToolProjectionMap,
-    pub(in crate::cell) nested_tools: Arc<[PythonPtcNestedToolV1]>,
-    pub(in crate::cell) authoring_contract: Arc<str>,
-    pub(in crate::cell) presentation: PythonPtcPresentationV1,
-    pub(in crate::cell) identity: Digest,
+    pub(in crate::composition::cell) job_config: plakous_tools::JobConfig,
+    pub(in crate::composition::cell) outer_projection: ToolProjectionMap,
+    pub(in crate::composition::cell) nested_projection: ToolProjectionMap,
+    pub(in crate::composition::cell) nested_tools: Arc<[PythonPtcNestedToolV1]>,
+    pub(in crate::composition::cell) authoring_contract: Arc<str>,
+    pub(in crate::composition::cell) presentation: PythonPtcPresentationV1,
+    pub(in crate::composition::cell) identity: Digest,
 }
 
 impl PythonPtcDescriptorV1 {
@@ -228,12 +229,12 @@ impl PythonPtcDescriptorV1 {
 /// One exact ordered nested injected function.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct PythonPtcNestedToolV1 {
-    pub(in crate::cell) canonical_name: ToolName,
-    pub(in crate::cell) python_name: String,
-    pub(in crate::cell) description: String,
-    pub(in crate::cell) input_schema: Option<PortableToolSchemaV2>,
-    pub(in crate::cell) string_input: bool,
-    pub(in crate::cell) projection_identity: Digest,
+    pub(in crate::composition::cell) canonical_name: ToolName,
+    pub(in crate::composition::cell) python_name: String,
+    pub(in crate::composition::cell) description: String,
+    pub(in crate::composition::cell) input_schema: Option<PortableToolSchemaV2>,
+    pub(in crate::composition::cell) string_input: bool,
+    pub(in crate::composition::cell) projection_identity: Digest,
 }
 
 impl PythonPtcNestedToolV1 {

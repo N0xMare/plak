@@ -20,9 +20,11 @@
 
 use plakous_tools::{CompiledSurface, PromptContribution};
 
-use crate::identity::{PLAK_PRODUCT_WORKING_AGREEMENTS, PromptWorkspace, product_identity_tail};
-use crate::ptc::PtcHarness;
-use crate::vocabulary::Composition;
+use crate::prompt_impl::identity::{
+    PLAK_PRODUCT_WORKING_AGREEMENTS, PromptWorkspace, product_identity_tail,
+};
+use crate::prompt_impl::ptc::PtcHarness;
+use crate::prompt_impl::vocabulary::Composition;
 
 /// One first-turn instruction plan.
 ///
@@ -118,10 +120,13 @@ pub fn target_instructions(
             PtcHarness::Python.instructions(surface.exposed_names()),
             false,
         ),
-        Composition::PythonSdk => (crate::bases::python_sdk::BASE.to_owned(), false),
+        Composition::PythonSdk => (
+            crate::prompt_impl::bases::python_sdk::BASE.to_owned(),
+            false,
+        ),
         Composition::Direct | Composition::NativeCell => {
-            let codex_parity = crate::bases::codex::is_codex_parity_base(family_base);
-            let base = crate::bases::codex::model_base(
+            let codex_parity = crate::prompt_impl::bases::codex::is_codex_parity_base(family_base);
+            let base = crate::prompt_impl::bases::codex::model_base(
                 family_base,
                 selected_model,
                 composition,
@@ -138,7 +143,7 @@ pub fn target_instructions(
         surface.contributions().to_vec(),
     );
     if codex_agreements {
-        plan.agreements = crate::identity::CODEX_WORKING_AGREEMENTS;
+        plan.agreements = crate::prompt_impl::identity::CODEX_WORKING_AGREEMENTS;
     }
     plan.assemble()
 }
@@ -182,10 +187,11 @@ fn catalog_bound_family_base(base: &str, surface: &CompiledSurface) -> String {
         }
     }
     if !presents("apply_patch") {
-        base = base.replace(crate::bases::codex::GPT6_EDIT_BULLET, "");
-        for line in crate::bases::codex_vendor::CODEX_VENDOR_GENERAL_AND_EDITING_CONSTRAINTS
-            .lines()
-            .filter(|line| line.contains("apply_patch"))
+        base = base.replace(crate::prompt_impl::bases::codex::GPT6_EDIT_BULLET, "");
+        for line in
+            crate::prompt_impl::bases::codex_vendor::CODEX_VENDOR_GENERAL_AND_EDITING_CONSTRAINTS
+                .lines()
+                .filter(|line| line.contains("apply_patch"))
         {
             base = base.replace(&format!("{line}\n"), "");
         }

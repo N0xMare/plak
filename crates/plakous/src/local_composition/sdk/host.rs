@@ -5,6 +5,7 @@ use super::{
     refs::Refs,
     values::{self, ValueBudget},
 };
+use crate::composition::PythonHarnessSdkDescriptorV1 as Limits;
 use plakous_agent::internal::{
     LocalCompositionEvent as Event, LocalCompositionEventReceiver, LocalCompositionFuture,
     LocalCompositionNestedCall, LocalCompositionNestedDelivery as Delivery,
@@ -12,7 +13,6 @@ use plakous_agent::internal::{
     StateError, StateOp, StateResult,
 };
 use plakous_cell::{CellSessionEvent, CellSessionEvents, CellValue as V};
-use plakous_compose::PythonHarnessSdkDescriptorV1 as Limits;
 use plakous_tools::{ExecutionValue, ProcessValue};
 use serde_json::{Value, json};
 use std::sync::{
@@ -69,7 +69,7 @@ impl Tasks {
 }
 
 pub(super) struct Events {
-    api: Arc<plakous_compose::HostApi>,
+    api: Arc<crate::composition::HostApi>,
     raw: CellSessionEvents,
     tasks: Arc<Tasks>,
     tx: mpsc::Sender<Event>,
@@ -84,7 +84,7 @@ impl Events {
     pub(super) fn new(
         raw: CellSessionEvents,
         refs: Arc<Mutex<Refs>>,
-        api: Arc<plakous_compose::HostApi>,
+        api: Arc<crate::composition::HostApi>,
         tasks: Arc<Tasks>,
     ) -> Self {
         let (tx, rx) = mpsc::channel(32);
@@ -216,7 +216,7 @@ impl LocalCompositionStateResponder for StateReply {
 }
 
 struct Scope {
-    api: Arc<plakous_compose::HostApi>,
+    api: Arc<crate::composition::HostApi>,
     cell: String,
     tx: mpsc::Sender<Event>,
     next: Arc<AtomicU64>,

@@ -69,7 +69,7 @@ fn discovers_global_then_root_to_cwd_with_exact_enrollment_inputs() {
 
 #[test]
 fn equal_host_and_runner_paths_use_explicit_source_authorities() {
-    use crate::test_readers::{RUNNER_ROOT, RemappedReader};
+    use crate::prompt_impl::test_readers::{RUNNER_ROOT, RemappedReader};
     let host = tempfile::tempdir().unwrap();
     let remote = tempfile::tempdir().unwrap();
     for (directory, content) in [(&host, "host-global"), (&remote, "runner-workspace")] {
@@ -248,7 +248,7 @@ fn workspace_scope_ids_distinguish_same_depth_directories() {
 /// scopes and bytes as a local one, and the host filesystem is never asked.
 #[test]
 fn discovery_reads_the_workspace_only_through_its_reader() {
-    use crate::test_readers::{RUNNER_ROOT, RemappedReader};
+    use crate::prompt_impl::test_readers::{RUNNER_ROOT, RemappedReader};
 
     let temporary = tempfile::tempdir().unwrap();
     let nested = temporary.path().join("repo/a");
@@ -290,7 +290,7 @@ fn discovery_reads_the_workspace_only_through_its_reader() {
 /// The product-global file is resolved and read through the reader too.
 #[test]
 fn the_product_home_is_read_through_the_reader() {
-    use crate::test_readers::{RUNNER_ROOT, RemappedReader};
+    use crate::prompt_impl::test_readers::{RUNNER_ROOT, RemappedReader};
 
     let temporary = tempfile::tempdir().unwrap();
     fs::create_dir_all(temporary.path().join("home")).unwrap();
@@ -333,7 +333,7 @@ fn the_product_home_is_read_through_the_reader() {
 /// fail; none is trusted, and the budget cannot underflow.
 #[test]
 fn a_misbehaving_reader_is_refused_not_trusted() {
-    use crate::test_readers::{Misbehavior, ScriptedReader};
+    use crate::prompt_impl::test_readers::{Misbehavior, ScriptedReader};
 
     let temporary = tempfile::tempdir().unwrap();
     let home = temporary.path().join("home");

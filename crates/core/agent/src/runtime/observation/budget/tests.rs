@@ -555,7 +555,7 @@ fn raise_read(
     presentation: plakous_tools::CodingPresentation,
     canonical: &serde_json::Value,
 ) -> TestResult<(plakous_tools::ToolOutcome, String)> {
-    use plakous_compose::{CodingPresentationExt as _, standard_coding_packs_in_memory};
+    use plakous::tools::{CodingPresentationExt as _, standard_coding_packs_in_memory};
     use plakous_model::{
         AttemptId, CallId, Digest, DigestDomain, IntegrationClass, RunId, ToolCorrelation,
         ToolName, ToolResultPart, TurnId,

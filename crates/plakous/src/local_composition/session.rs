@@ -9,6 +9,7 @@
 
 use super::*;
 
+use crate::composition::javascript_globals;
 use plakous_agent::internal::{
     ChildExitEscalation, ChildProcessExit, ChildProcessKind, LocalCompositionEvent,
     LocalCompositionEventReceiver, LocalCompositionExecuteRequest, LocalCompositionNestedCall,
@@ -22,7 +23,6 @@ use plakous_cell::{
     CellStartError, ChildProcessUsage, LossClass, NestedDeliveryOutcome, NestedResponder,
     NotificationResponder, ObservationMode, OutputItem, WaitOutcome,
 };
-use plakous_compose::javascript_globals;
 
 /// A future the session seam returns, borrowing the session.
 pub(super) type SessionFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;

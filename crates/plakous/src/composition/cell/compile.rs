@@ -16,7 +16,7 @@ use super::identity::descriptor_identity;
 use super::presentation::{CatalogStyle, CellPresentation, OuterInput, OuterTool};
 use super::render_py::render_pyi;
 use super::render_ts::{normalize_javascript_identifier, render_ts};
-use crate::coding_menu::CodingPresentationExt as _;
+use crate::composition::coding_menu::CodingPresentationExt as _;
 
 mod codex;
 

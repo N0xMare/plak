@@ -748,10 +748,10 @@ async fn apply_patch_codex_envelope_accepts_absolute_path_under_root() -> TestRe
 #[cfg(unix)]
 #[tokio::test]
 async fn codex_projected_patch_preserves_raw_utf8_through_prepare_and_execution() -> TestResult {
-    use plakous_compose::CodingPresentationExt as _;
+    use crate::composition::CodingPresentationExt as _;
     let mut builder = ToolRegistryBuilder::default();
     plakous_tools::register_packs(
-        &plakous_compose::standard_coding_packs_in_memory()?,
+        &crate::composition::standard_coding_packs_in_memory()?,
         &mut builder,
     )?;
     let registry = builder.freeze();
@@ -1728,7 +1728,7 @@ async fn grep_refuses_unissued_and_listed_job_output_paths() -> TestResult {
 fn grok_search_projection(
     registry: plakous_tools::FrozenToolRegistry,
 ) -> TestResult<plakous_tools::ToolProjectionMap> {
-    use plakous_compose::CodingPresentationExt as _;
+    use crate::composition::CodingPresentationExt as _;
     let effective = serde_json::from_value(serde_json::to_value(Digest::sha256(
         DigestDomain::EffectiveProviderConfiguration,
         5,
@@ -2111,7 +2111,7 @@ async fn regex_search_clipping_reports_reserved_budget_once() -> TestResult {
 
 #[tokio::test]
 async fn projected_search_headers_name_the_exposed_parameters() -> TestResult {
-    use plakous_compose::CodingPresentationExt as _;
+    use crate::composition::CodingPresentationExt as _;
     use plakous_tools::{CodingPresentation, ProviderModelProjectionIdentityV2};
     let workspace = tempfile::tempdir()?;
     for index in 0..10_001 {
@@ -2122,7 +2122,7 @@ async fn projected_search_headers_name_the_exposed_parameters() -> TestResult {
     }
     let mut builder = ToolRegistryBuilder::default();
     plakous_tools::register_packs(
-        &plakous_compose::standard_coding_packs_in_memory()?,
+        &crate::composition::standard_coding_packs_in_memory()?,
         &mut builder,
     )?;
     let registry = builder.freeze();
@@ -2648,12 +2648,12 @@ async fn read_pages_past_the_slice_bound_clips_long_lines_and_caps_a_page() -> T
 #[cfg(unix)]
 #[tokio::test]
 async fn grok_direct_read_returns_file_text_and_one_metadata_line() -> TestResult {
-    use plakous_compose::CodingPresentationExt as _;
+    use crate::composition::CodingPresentationExt as _;
     let workspace = tempfile::tempdir()?;
     fs::write(workspace.path().join("seed.txt"), "one\ntwo")?;
     let mut builder = ToolRegistryBuilder::default();
     plakous_tools::register_packs(
-        &plakous_compose::standard_coding_packs_in_memory()?,
+        &crate::composition::standard_coding_packs_in_memory()?,
         &mut builder,
     )?;
     let registry = builder.freeze();
@@ -2721,10 +2721,10 @@ async fn grok_direct_read_returns_file_text_and_one_metadata_line() -> TestResul
 #[cfg(unix)]
 #[tokio::test]
 async fn nested_read_then_write_preserves_exact_file_bytes() -> TestResult {
-    use plakous_compose::CodingPresentationExt as _;
+    use crate::composition::CodingPresentationExt as _;
     let mut builder = ToolRegistryBuilder::default();
     plakous_tools::register_packs(
-        &plakous_compose::standard_coding_packs_in_memory()?,
+        &crate::composition::standard_coding_packs_in_memory()?,
         &mut builder,
     )?;
     let registry = builder.freeze();
@@ -2926,7 +2926,7 @@ async fn search_reports_entries_it_could_not_traverse_instead_of_failing() -> Te
 fn claude_standard_projection(
     registry: plakous_tools::FrozenToolRegistry,
 ) -> TestResult<plakous_tools::ToolProjectionMap> {
-    use plakous_compose::CodingPresentationExt as _;
+    use crate::composition::CodingPresentationExt as _;
     let effective = serde_json::from_value(serde_json::to_value(Digest::sha256(
         DigestDomain::EffectiveProviderConfiguration,
         5,
@@ -2953,7 +2953,7 @@ fn claude_standard_projection(
 fn standard_coding_registry() -> TestResult<plakous_tools::FrozenToolRegistry> {
     let mut builder = ToolRegistryBuilder::default();
     plakous_tools::register_packs(
-        &plakous_compose::standard_coding_packs_in_memory()?,
+        &crate::composition::standard_coding_packs_in_memory()?,
         &mut builder,
     )?;
     Ok(builder.freeze())
@@ -3160,11 +3160,11 @@ async fn codex_moves_apply_content_and_share_the_all_file_transaction() -> TestR
 
 #[tokio::test]
 async fn pi_read_pages_at_two_thousand_lines_or_fifty_kib() -> TestResult {
-    use plakous_compose::CodingPresentationExt as _;
+    use crate::composition::CodingPresentationExt as _;
     let workspace = tempfile::tempdir()?;
     let mut builder = ToolRegistryBuilder::default();
     plakous_tools::register_packs(
-        &plakous_compose::standard_coding_packs_in_memory()?,
+        &crate::composition::standard_coding_packs_in_memory()?,
         &mut builder,
     )?;
     let registry = builder.freeze();

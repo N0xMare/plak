@@ -822,7 +822,7 @@ pub fn tool_context(
 // a cell, so it builds its own projections instead of taking a compiled menu.
 // `ToolProjectionMap` retains executable authority, so its constructors are
 // not part of the supported inventory; they are here, on the same unsupported
-// tier as the agent's dispatch seam, for `plakous-compose`.
+// tier as the agent's dispatch seam, for the facade.
 
 use crate::{
     CanonicalProcessOperationV2, PortableToolSchemaV2, ProviderModelProjectionIdentityV2,

@@ -702,17 +702,19 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "plakous-agent",
- "plakous-compose",
+ "plakous-codex-code-mode-protocol",
  "plakous-mcp",
  "plakous-model",
- "plakous-prompts",
  "plakous-providers",
  "plakous-store",
  "plakous-tool-files",
  "plakous-tool-process",
  "plakous-tool-web",
  "plakous-tools",
+ "rustix",
+ "serde",
  "serde_json",
+ "thiserror 2.0.21",
  "tokio",
 ]
 
@@ -739,20 +741,6 @@ version = "0.153.3"
 dependencies = [
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "plakous-compose"
-version = "0.0.4"
-dependencies = [
- "plakous-codex-code-mode-protocol",
- "plakous-model",
- "plakous-tool-files",
- "plakous-tool-process",
- "plakous-tools",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -784,16 +772,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "uuid",
-]
-
-[[package]]
-name = "plakous-prompts"
-version = "0.0.4"
-dependencies = [
- "plakous-agent",
- "plakous-model",
- "plakous-tools",
- "rustix",
 ]
 
 [[package]]

@@ -75,7 +75,7 @@ fn monty_artifact_reconstructs_from_exact_held_paths() -> Result<(), Box<dyn std
 fn compiled_python_descriptor_declares_wait_py() -> Result<(), Box<dyn std::error::Error>> {
     let mut registry = plakous_tools::ToolRegistryBuilder::default();
     plakous_tools::register_packs(
-        &plakous_compose::standard_coding_packs_in_memory()?,
+        &crate::composition::standard_coding_packs_in_memory()?,
         &mut registry,
     )?;
     super::PythonPtcV1::register_markers_into(&mut registry)?;
@@ -98,7 +98,7 @@ fn compiled_python_descriptor_declares_wait_py() -> Result<(), Box<dyn std::erro
     let exact = super::PythonPtcV1::compile(
         registry.freeze(),
         target,
-        plakous_compose::PythonPtcPresentationV1::StructuredFunctions,
+        crate::composition::PythonPtcPresentationV1::StructuredFunctions,
         [plakous_model::ToolName::new("read_file")?],
     )?;
     let compiled = super::python::neutral_python_descriptor(&exact)?;

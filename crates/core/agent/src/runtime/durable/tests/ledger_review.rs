@@ -47,7 +47,7 @@ pub(super) fn review_composition(
     target: ProviderModelProjectionIdentityV2,
     direct_probe: bool,
 ) -> TestResult<LocalCompositionDescriptor> {
-    let exact = plakous_compose::CodexMinimalLocalCodeModeV1::compile_with_extensions(
+    let exact = plakous::tools::CodexMinimalLocalCodeModeV1::compile_with_extensions(
         plakous_tools::JobConfig::default(),
         registry.clone(),
         target.clone(),

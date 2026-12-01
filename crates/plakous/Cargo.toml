@@ -70,9 +70,9 @@ full = [
 # Model Context Protocol client: the server pool, frozen listings and the MCP
 # tool pack. Configuration, secrets and views stay with the embedding product.
 mcp = ["plakous-mcp/client"]
-codex = ["plakous-providers/openai-native-auth", "dep:futures-util", "plakous-tool-web/image-gen", "dep:rustix", "dep:serde", "dep:uuid"]
-grok = ["plakous-providers/xai-native-auth", "dep:futures-util", "plakous-tool-web/image-gen", "dep:rustix", "dep:serde", "dep:uuid"]
-claude = ["plakous-providers/anthropic-native-auth", "dep:futures-util", "plakous-tool-web/image-gen", "dep:rustix", "dep:serde", "dep:uuid"]
+codex = ["plakous-providers/openai-native-auth", "dep:futures-util", "plakous-tool-web/image-gen", "rustix/process", "dep:serde", "dep:uuid"]
+grok = ["plakous-providers/xai-native-auth", "dep:futures-util", "plakous-tool-web/image-gen", "rustix/process", "dep:serde", "dep:uuid"]
+claude = ["plakous-providers/anthropic-native-auth", "dep:futures-util", "plakous-tool-web/image-gen", "rustix/process", "dep:serde", "dep:uuid"]
 openai = ["plakous-providers/openai", "dep:futures-util", "plakous-tool-web/image-gen"]
 openai-compat = ["plakous-providers/openai-compat"]
 openrouter = ["plakous-providers/openrouter", "dep:futures-util", "plakous-tool-web/image-gen"]
@@ -101,19 +101,21 @@ sha2 = { workspace = true, optional = true }
 plakous-tools.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-plakous-compose.workspace = true
+plakous-codex-code-mode-protocol.workspace = true
+serde = { workspace = true, features = ["derive"] }
+thiserror.workspace = true
 plakous-tool-files.workspace = true
 plakous-tool-process.workspace = true
 plakous-tool-web.workspace = true
-plakous-prompts.workspace = true
 plakous-runner = { workspace = true, optional = true }
-rustix = { workspace = true, features = ["fs", "process"], optional = true }
+rustix = { workspace = true, features = ["fs"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom = { workspace = true, features = ["wasm_js"] }
 
 [dev-dependencies]
+futures = { workspace = true, features = ["async-await", "executor", "std"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 rustls = { workspace = true, features = ["ring", "std", "tls12"] }
 tokio-rustls = { workspace = true, features = ["ring", "tls12"] }

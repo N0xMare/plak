@@ -13,7 +13,7 @@
 
 use std::sync::Arc;
 
-use plakous_compose::standard_coding_packs_in_memory;
+use crate::composition::standard_coding_packs_in_memory;
 use plakous_model::{
     Digest, DigestDomain, EffectiveProviderConfigurationId, IntegrationClass, ToolConcurrency,
     ToolDefinition, ToolEffect, ToolInputContract, ToolName, ToolOutputContract,

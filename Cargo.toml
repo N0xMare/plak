@@ -18,9 +18,7 @@ members = [
     "crates/runtimes/js-runtime",
     "crates/runtimes/py-worker",
     "crates/runtimes/runner",
-    "crates/harness/compose",
     "crates/core/model",
-    "crates/harness/prompts",
     "crates/store",
     "crates/harness/tool-files",
     "crates/harness/tool-process",
@@ -30,7 +28,7 @@ members = [
     "crates/core/tools",
     "tests/harnesses/offline-crash",
     "tests/fixtures/mcp-fake-server",
-    "vendor/codex-code-mode-protocol",
+    "crates/plakous/vendor/codex-code-mode-protocol",
 ]
 resolver = "3"
 
@@ -108,7 +106,6 @@ zeroize = "1"
 plakous = { version = "0.0.4", path = "crates/plakous", default-features = false }
 plakous-agent = { version = "0.0.4", path = "crates/core/agent", default-features = false }
 plakous-cell = { version = "0.0.4", path = "crates/runtimes/cell", default-features = false }
-plakous-compose = { version = "0.0.4", path = "crates/harness/compose", default-features = false }
 plakous-host-protocol = { version = "0.0.4", path = "crates/hosting/host-protocol", default-features = false }
 plakd-core = { version = "0.0.4", path = "crates/hosting/plakd-core", default-features = false }
 plakd-wire-types = { version = "0.0.4", path = "crates/hosting/plakd-wire-types", default-features = false }
@@ -116,14 +113,13 @@ plakous-image = { version = "0.0.4", path = "crates/common/image", default-featu
 plakous-mcp = { version = "0.0.4", path = "crates/harness/mcp", default-features = false }
 plakous-model = { version = "0.0.4", path = "crates/core/model", default-features = false }
 plakous-providers = { version = "0.0.4", path = "crates/providers/plakous-providers", default-features = false }
-plakous-prompts = { version = "0.0.4", path = "crates/harness/prompts", default-features = false }
 plakous-runner = { version = "0.0.4", path = "crates/runtimes/runner", default-features = false }
 plakous-store = { version = "0.0.4", path = "crates/store", default-features = false }
 plakous-tool-files = { version = "0.0.4", path = "crates/harness/tool-files", default-features = false }
 plakous-tool-process = { version = "0.0.4", path = "crates/harness/tool-process", default-features = false }
 plakous-tool-web = { version = "0.0.4", path = "crates/harness/tool-web", default-features = false }
 plakous-tools = { version = "0.0.4", path = "crates/core/tools", default-features = false }
-plakous-codex-code-mode-protocol = { version = "=0.153.3", path = "vendor/codex-code-mode-protocol" }
+plakous-codex-code-mode-protocol = { version = "=0.153.3", path = "crates/plakous/vendor/codex-code-mode-protocol" }
 
 # Dependency boundaries enforced by the workspace checker (Spec 06).
 [workspace.metadata.plakous]
@@ -141,7 +137,6 @@ layers = [
     "vendor",
 ]
 
-harness-pack-independent = ["plakous-prompts"]
 
 [workspace.metadata.plakous.edges]
 core = ["core"]
@@ -158,12 +153,12 @@ vendor = []
 
 [workspace.metadata.plakous.edge-exceptions]
 # The composition compiler owns the pinned Codex description/grammar renderer.
-plakous-compose = ["plakous-codex-code-mode-protocol"]
 # The network packs share the provider-blind transport and credential foundations.
 plakous-mcp = ["plakous-providers"]
 plakous-tool-web = ["plakous-providers"]
 # The one image sniffer is portable and runtime-free, so the tool contracts
 # re-export it rather than own a second one.
+plakous = ["plakous-codex-code-mode-protocol"]
 plakous-tools = ["plakous-image"]
 plakd = ["plakd-core", "plakd-wire-types", "plakous-host-protocol", "plakous-offline-crash-harness"]
 plakd-wire-types = ["plakous-host-protocol"]
@@ -180,7 +175,7 @@ facade = ["crates/plakous"]
 host = ["crates/hosting/{short}"]
 bin = ["bin/{name}"]
 test = ["tests/**"]
-vendor = ["vendor/{short}"]
+vendor = ["crates/plakous/vendor/{short}"]
 
 [workspace.metadata.plakous.classes]
 core = ["supported"]

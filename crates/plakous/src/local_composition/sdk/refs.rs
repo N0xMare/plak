@@ -1,5 +1,5 @@
 use super::LocalCompositionError;
-use plakous_compose::PythonHarnessSdkDescriptorV1 as Limits;
+use crate::composition::PythonHarnessSdkDescriptorV1 as Limits;
 use std::collections::{BTreeMap, VecDeque};
 
 #[derive(Default)]

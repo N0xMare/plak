@@ -55,6 +55,13 @@ pub mod exchange_observation {
 #[cfg(feature = "composition")]
 mod local_composition;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod composition;
+#[cfg(test)]
+extern crate self as plakous;
+#[cfg(not(target_arch = "wasm32"))]
+mod prompt_impl;
+
 /// An environmental fault at a recorded evaluator artifact.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -390,11 +397,10 @@ pub mod agent {
 /// select these specifications and compile them through
 /// [`agent::compile_explicit_profile`].
 ///
-/// Re-exported from `plakous-prompts`, which owns the profiles and the base
-/// instructions they name.
+/// The profiles carry the base instructions they name.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod profiles {
-    pub use plakous_prompts::profiles::{claude, codex, grok, neutral_coding};
+    pub use crate::prompt_impl::profiles::{claude, codex, grok, neutral_coding};
 }
 
 /// Model-visible instruction text and the first-turn assembler.
@@ -404,7 +410,7 @@ pub mod profiles {
 /// and bounded `AGENTS.md` and Agent Skills discovery (spec 01 §12).
 #[cfg(not(target_arch = "wasm32"))]
 pub mod prompts {
-    pub use plakous_prompts::{
+    pub use crate::prompt_impl::{
         bases, content_filter, identity, instructions, pins, plan, ptc, skills, vocabulary,
     };
 }
@@ -1417,7 +1423,7 @@ pub mod openrouter {
 /// ```
 pub mod tools {
     #[cfg(not(target_arch = "wasm32"))]
-    pub use plakous_compose::{
+    pub use crate::composition::{
         CellDescriptor, CodexMinimalLocalCodeModeDescriptorV1, CodexMinimalLocalCodeModeV1,
         CodexNativeLocalCodeModeDescriptorV1, CodexNativeLocalCodeModeV1, CodingPresentationExt,
         ProductJavaScriptCompositionDescriptorV1, ProductJavaScriptCompositionV1,

@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use plakous_agent::{ProfileError, RegisteredContextSource};
 use plakous_model::{hex_lower, sha256_bytes};
 
-use crate::instructions::{
+use crate::prompt_impl::instructions::{
     InstructionSourceReader, SourceEntryKind, SourceFile, SourceReadError, SourceResolution,
 };
 

@@ -3,7 +3,7 @@
 use std::str::FromStr;
 use std::sync::Arc;
 
-use plakous_compose::{
+use crate::composition::{
     CodexNativeLocalCodeModeV1, PYTHON_PTC_PROFILE_V1, PYTHON_PTC_RESULT_GRAMMAR_V1,
     ProductJavaScriptCompositionV1, PythonPtcLimitsV1, PythonPtcPresentationV1, PythonPtcV1,
 };
@@ -361,7 +361,7 @@ fn limits_result_and_descriptor_identity_are_explicit_and_exact() -> Result<(), 
 
 #[test]
 fn python_host_api_generates_the_exact_sorted_worker_bootstrap() -> Result<(), TestError> {
-    use plakous_compose::python_bootstrap;
+    use crate::composition::python_bootstrap;
 
     let descriptor = PythonPtcV1::compile(
         registry([
@@ -401,12 +401,12 @@ fn python_host_api_generates_the_exact_sorted_worker_bootstrap() -> Result<(), T
             (
                 "_plakous_host_0",
                 "helper",
-                plakous_compose::PythonInput::Dictionary
+                crate::composition::PythonInput::Dictionary
             ),
             (
                 "_plakous_host_1",
                 "read-file",
-                plakous_compose::PythonInput::Dictionary
+                crate::composition::PythonInput::Dictionary
             ),
         ]
     );
@@ -577,7 +577,7 @@ fn invalid_catalogs_fail_closed_before_any_execution() -> Result<(), TestError> 
 fn python_signatures_preserve_freeform_and_structured_input_kinds() -> Result<(), TestError> {
     let mut builder = ToolRegistryBuilder::default();
     plakous_tools::register_packs(
-        &plakous_compose::standard_coding_packs_in_memory()?,
+        &crate::composition::standard_coding_packs_in_memory()?,
         &mut builder,
     )?;
     PythonPtcV1::register_markers_into(&mut builder)?;
@@ -650,7 +650,7 @@ fn enrolling_python_markers_preserves_javascript_and_codex_projection_bytes()
     fn coding_registry(with_python: bool) -> Result<plakous_tools::FrozenToolRegistry, TestError> {
         let mut builder = ToolRegistryBuilder::default();
         plakous_tools::register_packs(
-            &plakous_compose::standard_coding_packs_in_memory()?,
+            &crate::composition::standard_coding_packs_in_memory()?,
             &mut builder,
         )?;
         CodexNativeLocalCodeModeV1::register_markers_into(&mut builder)?;

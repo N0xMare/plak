@@ -313,7 +313,7 @@ pub(super) fn neutral_composition_registry_with_tools(
         plakous_tools::PlanStateIdentity::new("test.neutral-composition.plan", 1)?,
     );
     plakous_tools::register_packs(
-        &plakous_compose::standard_coding_packs(
+        &plakous::tools::standard_coding_packs(
             Arc::new(plan_state),
             Arc::new(
                 ProcessSessionTools::posix_sh()?

@@ -3,8 +3,8 @@
 use std::str::FromStr;
 use std::sync::Arc;
 
-use plakous_compose::CodingPresentationExt as _;
-use plakous_compose::standard_coding_packs_in_memory;
+use crate::composition::CodingPresentationExt as _;
+use crate::composition::standard_coding_packs_in_memory;
 use plakous_model::{
     AttemptId, CallId, Digest, DigestDomain, EffectiveProviderConfigurationId, IntegrationClass,
     RunId, ToolCorrelation, ToolName, ToolResultPart, TurnId,

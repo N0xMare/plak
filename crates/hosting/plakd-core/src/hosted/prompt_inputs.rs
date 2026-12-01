@@ -1,7 +1,7 @@
 //! Product vocabulary → prompt vocabulary.
 //!
 //! `prompts/**` names only the neutral enums in `prompts::vocabulary`, so that
-//! directory can move into `plakous-prompts` as a pure move. This
+//! directory can move into the facade's prompt module as a pure move. This
 //! module is the one place the product's own enums are translated into them,
 //! and the only place that has to change when either side does.
 

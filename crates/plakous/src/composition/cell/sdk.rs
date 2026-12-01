@@ -122,7 +122,7 @@ impl PythonHarnessSdkV1 {
 /// Exact compiler output for the typed SDK. Cannot be forged by a consumer.
 ///
 /// ```compile_fail,E0451
-/// use plakous_compose::PythonHarnessSdkDescriptorV1;
+/// use plakous::tools::PythonHarnessSdkDescriptorV1;
 /// fn forge(descriptor: PythonHarnessSdkDescriptorV1) -> PythonHarnessSdkDescriptorV1 {
 ///     PythonHarnessSdkDescriptorV1 { identity: descriptor.identity(), ..descriptor }
 /// }

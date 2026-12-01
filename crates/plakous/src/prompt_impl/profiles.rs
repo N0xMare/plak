@@ -6,7 +6,7 @@
 //!
 //! Each family has two constructors. `recommended()` and `code_mode()` carry
 //! the default base-instruction variant and read nothing; the `_for` forms
-//! take a [`crate::bases::PromptVariant`]. A product that offers the
+//! take a [`crate::prompt_impl::bases::PromptVariant`]. A product that offers the
 //! `PLAK_PROMPT_VARIANT` switch calls the `_for` form with
 //! `PromptVariant::from_env()`, so the environment is read once, above the
 //! library, and spec 01 §2.1 still holds: nothing under construction decides
@@ -23,7 +23,7 @@ pub mod codex {
         ReasoningPreferenceStrategy, ToolExposureStrategy,
     };
 
-    use crate::bases::PromptVariant;
+    use crate::prompt_impl::bases::PromptVariant;
 
     /// Returns the data-only Codex coding profile shipped by the facade.
     ///
@@ -45,7 +45,9 @@ pub mod codex {
             .semantic_version(ProfileSemanticVersion::new(0, 2, 0))
             .provenance(HarnessProfileProvenance::Recommended)
             .display_name("Codex coding")
-            .base_instructions(crate::bases::codex_direct_base_instructions_for(variant))
+            .base_instructions(
+                crate::prompt_impl::bases::codex_direct_base_instructions_for(variant),
+            )
             .instruction_strategy(InstructionCompositionStrategy::BaseOnly)
             .tool_exposure_strategy(ToolExposureStrategy::None)
             .reasoning_strategy(ReasoningPreferenceStrategy::PreferEffort)
@@ -88,10 +90,12 @@ pub mod codex {
             .semantic_version(ProfileSemanticVersion::new(0, 2, 0))
             .provenance(HarnessProfileProvenance::Recommended)
             .display_name("Codex Code Mode coding")
-            .base_instructions(crate::bases::render_codex_code_mode_base_instructions_for(
-                variant,
-                nested_tool_names,
-            ))
+            .base_instructions(
+                crate::prompt_impl::bases::render_codex_code_mode_base_instructions_for(
+                    variant,
+                    nested_tool_names,
+                ),
+            )
             .instruction_strategy(InstructionCompositionStrategy::BaseOnly)
             .tool_exposure_strategy(ToolExposureStrategy::None)
             .reasoning_strategy(ReasoningPreferenceStrategy::PreferEffort)
@@ -165,7 +169,7 @@ pub mod grok {
         ReasoningPreferenceStrategy, ToolExposureStrategy,
     };
 
-    use crate::bases::PromptVariant;
+    use crate::prompt_impl::bases::PromptVariant;
 
     /// Returns the data-only Grok coding profile shipped by the facade.
     ///
@@ -190,7 +194,9 @@ pub mod grok {
             .semantic_version(ProfileSemanticVersion::new(0, 4, 0))
             .provenance(HarnessProfileProvenance::Recommended)
             .display_name("Grok coding")
-            .base_instructions(crate::bases::grok_direct_base_instructions_for(variant))
+            .base_instructions(
+                crate::prompt_impl::bases::grok_direct_base_instructions_for(variant),
+            )
             .instruction_strategy(InstructionCompositionStrategy::BaseOnly)
             .tool_exposure_strategy(ToolExposureStrategy::None)
             .reasoning_strategy(ReasoningPreferenceStrategy::PreferEffort)
@@ -239,7 +245,7 @@ pub mod claude {
         ReasoningPreferenceStrategy, ToolExposureStrategy,
     };
 
-    use crate::bases::PromptVariant;
+    use crate::prompt_impl::bases::PromptVariant;
 
     /// Returns the data-only Claude OAuth coding profile shipped by the facade.
     ///
@@ -263,7 +269,9 @@ pub mod claude {
             .semantic_version(ProfileSemanticVersion::new(0, 2, 0))
             .provenance(HarnessProfileProvenance::Recommended)
             .display_name("Claude OAuth coding")
-            .base_instructions(crate::bases::claude_direct_base_instructions_for(variant))
+            .base_instructions(
+                crate::prompt_impl::bases::claude_direct_base_instructions_for(variant),
+            )
             .instruction_strategy(InstructionCompositionStrategy::BaseOnly)
             .tool_exposure_strategy(ToolExposureStrategy::None)
             .reasoning_strategy(ReasoningPreferenceStrategy::PreferEffort)

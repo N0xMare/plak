@@ -18,7 +18,7 @@ prompts crate reads the files with `include_str!` and pins their digests.
 | Package version | `0.153.3` |
 | License | Apache-2.0 (`LICENSE`, with upstream `NOTICE`) |
 
-The revision is the same one `vendor/codex-code-mode-protocol` pins, so the
+The revision is the same one `crates/plakous/vendor/codex-code-mode-protocol` pins, so the
 model-visible instruction text and the model-visible `exec`/`wait` tool
 descriptions come from one upstream snapshot.
 

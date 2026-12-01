@@ -54,7 +54,7 @@ async fn unreadable_write_targets_refuse_with_actionable_remedies() -> TestResul
     let root = tempfile::tempdir()?;
     let mut builder = ToolRegistryBuilder::default();
     plakous_tools::register_packs(
-        &plakous_compose::standard_coding_packs_in_memory()?,
+        &crate::composition::standard_coding_packs_in_memory()?,
         &mut builder,
     )?;
     builder.register(plakous_tool_files::FilesToolPack::edit_files_registration()?)?;
@@ -349,7 +349,7 @@ async fn sdk_write_expect_cannot_bypass_read_guard_and_batch_is_zero_effect() ->
     fs::write(root.path().join("a"), "old")?;
     let mut builder = ToolRegistryBuilder::default();
     plakous_tools::register_packs(
-        &plakous_compose::standard_coding_packs_in_memory()?,
+        &crate::composition::standard_coding_packs_in_memory()?,
         &mut builder,
     )?;
     builder.register(plakous_tool_files::FilesToolPack::edit_files_registration()?)?;
@@ -382,11 +382,11 @@ async fn sdk_write_expect_cannot_bypass_read_guard_and_batch_is_zero_effect() ->
 
 #[tokio::test]
 async fn direct_and_nested_write_vocabularies_share_guard_and_named_typed_results() -> TestResult {
-    use plakous_compose::CodingPresentationExt as _;
+    use crate::composition::CodingPresentationExt as _;
     use plakous_tools::{CodingPresentation, JobConfig, ProviderModelProjectionIdentityV2};
     let mut builder = ToolRegistryBuilder::default();
     plakous_tools::register_packs(
-        &plakous_compose::standard_coding_packs_in_memory()?,
+        &crate::composition::standard_coding_packs_in_memory()?,
         &mut builder,
     )?;
     let registry = builder.freeze();
@@ -526,7 +526,7 @@ async fn shell_and_search_reads_do_not_authorize_blind_writes() -> TestResult {
     fs::write(root.path().join("a"), "old")?;
     let mut builder = ToolRegistryBuilder::default();
     plakous_tools::register_packs(
-        &plakous_compose::standard_coding_packs_in_memory()?,
+        &crate::composition::standard_coding_packs_in_memory()?,
         &mut builder,
     )?;
     builder.register(
@@ -643,7 +643,7 @@ async fn writes_beneath_a_file_component_refuse_with_their_index_before_any_effe
     let root = tempfile::tempdir()?;
     let mut builder = ToolRegistryBuilder::default();
     plakous_tools::register_packs(
-        &plakous_compose::standard_coding_packs_in_memory()?,
+        &crate::composition::standard_coding_packs_in_memory()?,
         &mut builder,
     )?;
     builder.register(plakous_tool_files::FilesToolPack::edit_files_registration()?)?;

@@ -136,7 +136,7 @@ pub enum InstructionChainEntry {
 /// Reads instruction and skill files where they live.
 ///
 /// [`discover_instruction_sources`](super::discover_instruction_sources) and
-/// the Agent Skills discovery and load in [`crate::skills`] reach files only
+/// the Agent Skills discovery and load in [`crate::prompt_impl::skills`] reach files only
 /// through this port. Every answer is fallible with
 /// [`SourceReadError::Unavailable`], which is never an "absent" answer.
 /// [`LocalInstructionSourceReader`] reads this process's filesystem.

@@ -1,16 +1,16 @@
 use std::path::Path;
 
 use super::*;
-use crate::identity::{
+use crate::prompt_impl::identity::{
     PLAK_PRODUCT_ASSIGNMENT_AGREEMENTS, PLAK_PRODUCT_IDENTITY_ENVIRONMENT_MARKER,
     PLAK_PRODUCT_TOPOLOGY_AGREEMENTS, product_target_identity_block,
 };
-use crate::surface_fixture::surface;
+use crate::prompt_impl::surface_fixture::surface;
 use plakous_tools::CodingPresentation;
 
 #[test]
 fn gpt6_assembly_uses_the_model_family_and_compiled_catalog() {
-    use crate::bases::{self, PromptVariant};
+    use crate::prompt_impl::bases::{self, PromptVariant};
     for composition in [Composition::Direct, Composition::NativeCell] {
         let family_base = match composition {
             Composition::Direct => bases::codex_direct_base_instructions_for(PromptVariant::Parity),
@@ -39,7 +39,7 @@ fn gpt6_assembly_uses_the_model_family_and_compiled_catalog() {
                 .any(|name| name.as_str() == "apply_patch")
         );
         assert!(gpt6.contains("Never sleep-poll.")); // No-wake paragraph stays intact.
-        assert!(gpt6.contains(crate::identity::CODEX_WORKING_AGREEMENTS));
+        assert!(gpt6.contains(crate::prompt_impl::identity::CODEX_WORKING_AGREEMENTS));
         assert!(!gpt6.contains("Do not narrate tool calls"));
         assert!(!gpt6.contains("You may call independent presented tools together"));
         assert_eq!(gpt6.matches("Workspace root:").count(), 1);
@@ -53,7 +53,7 @@ fn gpt6_assembly_uses_the_model_family_and_compiled_catalog() {
 
 #[test]
 fn catalog_bound_edit_sentences_occur_verbatim_in_family_bases() {
-    use crate::bases::{self, PromptVariant};
+    use crate::prompt_impl::bases::{self, PromptVariant};
 
     let mut family_bases = Vec::new();
     for variant in [PromptVariant::Parity, PromptVariant::Legacy] {
@@ -305,7 +305,7 @@ fn a_ptc_hub_earns_the_topology_paragraph_from_the_callable_surface() {
 /// Legacy Codex bases also lack the parity base's commentary/parallel clauses.
 #[test]
 fn codex_ptc_and_legacy_compositions_keep_product_working_agreements() {
-    use crate::bases::{self, PromptVariant};
+    use crate::prompt_impl::bases::{self, PromptVariant};
 
     let surface = surface(CodingPresentation::Codex, &[]);
     let workspace =

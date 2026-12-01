@@ -4703,8 +4703,8 @@ text(one.output + "|" + two.output);
 /// Four things had to be true at once for a scripted model to reach local Code
 /// Mode from a spawned process, and each was a separate refusal:
 ///
-/// 1. `plakous-compose` carries one extra enrolled target under
-///    `scripted-code-mode-enrolment`, every field a `scripted`/`offline`
+/// 1. the facade carries one extra enrolled target under
+///    `test-support`, every field a `scripted`/`offline`
 ///    identifier, so the scripted model's projection target is recognised
 ///    without widening anything for a real provider.
 /// 2. The provider configuration owns **exactly** the `exec` and `wait`

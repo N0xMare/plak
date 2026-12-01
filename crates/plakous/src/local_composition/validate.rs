@@ -110,7 +110,7 @@ pub(super) fn validate_python_configuration(
     registry: FrozenToolRegistry,
     configuration: &CompiledProviderConfiguration,
     nested_names: &[ToolName],
-    presentation: plakous_compose::PythonPtcPresentationV1,
+    presentation: crate::composition::PythonPtcPresentationV1,
     presentation_kind: plakous_tools::CodingPresentation,
     evidence: &ProductExtensionEvidence,
 ) -> Result<(), LocalCompositionError> {

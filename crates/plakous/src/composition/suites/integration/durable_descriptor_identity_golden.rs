@@ -10,7 +10,7 @@
 //! Shell enrollment reads host metadata; the serialization fixture replaces
 //! only that host-specific binding after independently checking its composition.
 //! No tools execute. Re-pin deliberately with
-//! `PLAK_PRINT_DESCRIPTOR_PINS=1 cargo test -p plakous-compose --test integration durable_descriptor_identity_golden:: -- --nocapture`.
+//! `PLAK_PRINT_DESCRIPTOR_PINS=1 cargo test -p plakous --lib durable_descriptor_identity_golden:: -- --nocapture`.
 
 #![allow(
     clippy::expect_used,
@@ -20,8 +20,8 @@
 
 use std::sync::Arc;
 
-use plakous_compose::CodingPresentationExt as _;
-use plakous_compose::standard_coding_packs;
+use crate::composition::CodingPresentationExt as _;
+use crate::composition::standard_coding_packs;
 use plakous_model::{
     Digest, DigestDomain, EffectiveProviderConfigurationId, IntegrationClass, ToolConcurrency,
     ToolDefinition, ToolEffect, ToolInputContract, ToolName, ToolOutputContract,
@@ -55,7 +55,7 @@ fn sdk_registry(marker_in_nested: bool) -> Result<FrozenToolRegistry, TestError>
         ),
         &mut builder,
     )?;
-    plakous_compose::PythonHarnessSdkV1::register_into(&mut builder, process)?;
+    crate::composition::PythonHarnessSdkV1::register_into(&mut builder, process)?;
     let real = stable_serialization_fixture(&builder.freeze())?;
     if !marker_in_nested {
         return Ok(real);
@@ -89,7 +89,7 @@ fn sdk_registry(marker_in_nested: bool) -> Result<FrozenToolRegistry, TestError>
 
 #[test]
 fn python_harness_sdk_identity_golden() -> Result<(), TestError> {
-    let descriptor = plakous_compose::PythonHarnessSdkV1::compile(
+    let descriptor = crate::composition::PythonHarnessSdkV1::compile(
         plakous_tools::JobConfig::default(),
         sdk_registry(false)?,
         target()?,
@@ -105,14 +105,14 @@ fn python_harness_sdk_identity_golden() -> Result<(), TestError> {
 fn python_harness_sdk_compile_refuses_missing_registration_and_nested_marker()
 -> Result<(), TestError> {
     assert!(
-        plakous_compose::PythonHarnessSdkV1::compile(
+        crate::composition::PythonHarnessSdkV1::compile(
             plakous_tools::JobConfig::default(),
             registry(false)?,
             target()?
         )
         .is_err()
     );
-    let error = plakous_compose::PythonHarnessSdkV1::compile(
+    let error = crate::composition::PythonHarnessSdkV1::compile(
         plakous_tools::JobConfig::default(),
         sdk_registry(true)?,
         target()?,
@@ -524,7 +524,7 @@ fn durable_tool_descriptor_bytes_are_pinned() -> Result<(), TestError> {
     }
     assert!(
         failures.is_empty(),
-        "durable tool descriptor drift; a change here is a wire/durable-format change and needs the maintainers' decision (re-pin with PLAK_PRINT_DESCRIPTOR_PINS=1 cargo test -p plakous-compose --test integration durable_descriptor_identity_golden:: -- --nocapture):\n\n{}",
+        "durable tool descriptor drift; a change here is a wire/durable-format change and needs the maintainers' decision (re-pin with PLAK_PRINT_DESCRIPTOR_PINS=1 cargo test -p plakous --lib durable_descriptor_identity_golden:: -- --nocapture):\n\n{}",
         failures.join("\n\n")
     );
     Ok(())

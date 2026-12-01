@@ -10,7 +10,7 @@
     reason = "integration test crate"
 )]
 
-use plakous_compose::{
+use crate::composition::{
     CodingPresentationExt as _, standard_coding_menus, standard_coding_packs_in_memory,
 };
 use serde_json::Value;

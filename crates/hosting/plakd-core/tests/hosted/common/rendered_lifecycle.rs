@@ -1306,7 +1306,7 @@ mod suite {
         md.push_str("| Field | Value |\n| --- | --- |\n");
         md.push_str("| what | Child Start/reminder/force prompts, parent-visible topology tool JSON, topology error samples |\n");
         md.push_str("| why | First-turn route Markdown embeds genesis Start in the child wire user turn; this file shows the rest of the child lifecycle |\n");
-        md.push_str("| production fns | `assignment_start_prompt` / `submit_harness_prompt` (`crates/hosting/plakd-core/src/hosted/agent/children/` filling `crates/harness/prompts/src/child.rs`); `ProductAgentTree::{list_agents,timeout_wait,send_agent_message,interrupt_agent,close_agent,record_turn_completed,record_host_materialization,submit_result}`; topology tools wrap payloads with `serde_json::json!(output).to_string()`; errors from `prompts/errors.rs` |\n");
+        md.push_str("| production fns | `assignment_start_prompt` / `submit_harness_prompt` (`crates/hosting/plakd-core/src/hosted/agent/children/` filling `crates/plakous/src/prompt_impl/child.rs`); `ProductAgentTree::{list_agents,timeout_wait,send_agent_message,interrupt_agent,close_agent,record_turn_completed,record_host_materialization,submit_result}`; topology tools wrap payloads with `serde_json::json!(output).to_string()`; errors from `prompts/errors.rs` |\n");
         md.push_str("| faithful vs synthetic | Prompt fills and tree JSON are faithful. Workspace `path` is pinned to `/work/repo`. `list_agents` occupancy (`dirty`/`branch`/`ahead`/`behind`) is pinned (live VCS would drift). Mail ids are tree-assigned `m1`. |\n\n");
 
         md.push_str("## Start prompt\n\n");
@@ -1966,7 +1966,7 @@ mod suite {
         ),
         (
             "child-mail",
-            "b6399907a60bcf8f318ce2b4431aa593392910c2e78c7d74f7477bee7a629448",
+            "d2ff104fcb9158fd2f30d6f09916d5c3963375976bd5cc4c6378c0f09a822433",
         ),
         (
             "mid-session",

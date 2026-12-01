@@ -13,7 +13,7 @@ use super::*;
 /// Plakous. It contains no evaluator, dispatcher, registry, or operation authority.
 #[derive(Clone)]
 pub struct LocalCompositionProfile {
-    pub(super) descriptor: plakous_compose::CellDescriptor,
+    pub(super) descriptor: crate::composition::CellDescriptor,
     profile_identity: Digest,
     engine_contract_identity: Digest,
 }
@@ -33,10 +33,10 @@ impl LocalCompositionProfile {
     ///
     /// # Errors
     /// Returns an identity error if the required worker contract cannot be identified.
-    pub fn cell(descriptor: &plakous_compose::CellDescriptor) -> Result<Self, AgentError> {
+    pub fn cell(descriptor: &crate::composition::CellDescriptor) -> Result<Self, AgentError> {
         let worker = match descriptor {
-            plakous_compose::CellDescriptor::PythonPtcV1(_)
-            | plakous_compose::CellDescriptor::PythonHarnessSdkV1(_) => {
+            crate::composition::CellDescriptor::PythonPtcV1(_)
+            | crate::composition::CellDescriptor::PythonHarnessSdkV1(_) => {
                 if !python_capability::COMPILED {
                     return Err(invalid(
                         "Python composition is not included in this build (compiled without feature `composition-python`)",
@@ -44,9 +44,9 @@ impl LocalCompositionProfile {
                 }
                 &plakous_cell::MONTY_WORKER
             }
-            plakous_compose::CellDescriptor::CodexNativeLocalCodeModeV1(_)
-            | plakous_compose::CellDescriptor::CodexMinimalLocalCodeModeV1(_)
-            | plakous_compose::CellDescriptor::ProductJavaScriptV1(_) => {
+            crate::composition::CellDescriptor::CodexNativeLocalCodeModeV1(_)
+            | crate::composition::CellDescriptor::CodexMinimalLocalCodeModeV1(_)
+            | crate::composition::CellDescriptor::ProductJavaScriptV1(_) => {
                 &plakous_cell::QUICKJS_WORKER
             }
         };
@@ -60,8 +60,8 @@ impl LocalCompositionProfile {
     const fn requires_presentation_kind(&self) -> bool {
         matches!(
             self.descriptor,
-            plakous_compose::CellDescriptor::ProductJavaScriptV1(_)
-                | plakous_compose::CellDescriptor::PythonPtcV1(_)
+            crate::composition::CellDescriptor::ProductJavaScriptV1(_)
+                | crate::composition::CellDescriptor::PythonPtcV1(_)
         )
     }
 
@@ -81,13 +81,13 @@ impl LocalCompositionProfile {
     #[must_use]
     pub const fn language(&self) -> LocalCompositionLanguage {
         match self.descriptor {
-            plakous_compose::CellDescriptor::CodexNativeLocalCodeModeV1(_)
-            | plakous_compose::CellDescriptor::CodexMinimalLocalCodeModeV1(_)
-            | plakous_compose::CellDescriptor::ProductJavaScriptV1(_) => {
+            crate::composition::CellDescriptor::CodexNativeLocalCodeModeV1(_)
+            | crate::composition::CellDescriptor::CodexMinimalLocalCodeModeV1(_)
+            | crate::composition::CellDescriptor::ProductJavaScriptV1(_) => {
                 LocalCompositionLanguage::JavaScript
             }
-            plakous_compose::CellDescriptor::PythonPtcV1(_)
-            | plakous_compose::CellDescriptor::PythonHarnessSdkV1(_) => {
+            crate::composition::CellDescriptor::PythonPtcV1(_)
+            | crate::composition::CellDescriptor::PythonHarnessSdkV1(_) => {
                 LocalCompositionLanguage::Python
             }
         }
@@ -231,13 +231,13 @@ impl LocalCompositionAttachmentBuilder {
         )?;
         let evidence = match (&self.profile.descriptor, self.evidence) {
             (
-                plakous_compose::CellDescriptor::CodexNativeLocalCodeModeV1(_)
-                | plakous_compose::CellDescriptor::CodexMinimalLocalCodeModeV1(_),
+                crate::composition::CellDescriptor::CodexNativeLocalCodeModeV1(_)
+                | crate::composition::CellDescriptor::CodexMinimalLocalCodeModeV1(_),
                 None,
             ) => None,
             (
-                plakous_compose::CellDescriptor::CodexNativeLocalCodeModeV1(_)
-                | plakous_compose::CellDescriptor::CodexMinimalLocalCodeModeV1(_),
+                crate::composition::CellDescriptor::CodexNativeLocalCodeModeV1(_)
+                | crate::composition::CellDescriptor::CodexMinimalLocalCodeModeV1(_),
                 Some(_),
             ) => {
                 return Err(AgentError::new(
@@ -246,18 +246,18 @@ impl LocalCompositionAttachmentBuilder {
                 ));
             }
             (
-                plakous_compose::CellDescriptor::ProductJavaScriptV1(_)
-                | plakous_compose::CellDescriptor::PythonPtcV1(_)
-                | plakous_compose::CellDescriptor::PythonHarnessSdkV1(_),
+                crate::composition::CellDescriptor::ProductJavaScriptV1(_)
+                | crate::composition::CellDescriptor::PythonPtcV1(_)
+                | crate::composition::CellDescriptor::PythonHarnessSdkV1(_),
                 Some(evidence),
             ) => {
                 validate_product_evidence(&self.profile, &artifact, &evidence)?;
                 Some(evidence)
             }
             (
-                plakous_compose::CellDescriptor::ProductJavaScriptV1(_)
-                | plakous_compose::CellDescriptor::PythonPtcV1(_)
-                | plakous_compose::CellDescriptor::PythonHarnessSdkV1(_),
+                crate::composition::CellDescriptor::ProductJavaScriptV1(_)
+                | crate::composition::CellDescriptor::PythonPtcV1(_)
+                | crate::composition::CellDescriptor::PythonHarnessSdkV1(_),
                 None,
             ) => {
                 return Err(invalid(
@@ -348,11 +348,11 @@ pub fn attach_local_composition(
     };
     let (descriptor, presentation): (_, Box<dyn integration::Presentation>) =
         match (profile.descriptor, evidence) {
-            (plakous_compose::CellDescriptor::CodexNativeLocalCodeModeV1(descriptor), None) => (
+            (crate::composition::CellDescriptor::CodexNativeLocalCodeModeV1(descriptor), None) => (
                 neutral_descriptor(&descriptor).map_err(invalid)?,
                 Box::new(JavaScriptPresentation::CodexExact),
             ),
-            (plakous_compose::CellDescriptor::CodexMinimalLocalCodeModeV1(descriptor), None) => {
+            (crate::composition::CellDescriptor::CodexMinimalLocalCodeModeV1(descriptor), None) => {
                 let nested_catalog = descriptor
                     .nested_tools()
                     .iter()
@@ -363,7 +363,10 @@ pub fn attach_local_composition(
                     Box::new(JavaScriptPresentation::CodexMinimal { nested_catalog }),
                 )
             }
-            (plakous_compose::CellDescriptor::ProductJavaScriptV1(descriptor), Some(evidence)) => {
+            (
+                crate::composition::CellDescriptor::ProductJavaScriptV1(descriptor),
+                Some(evidence),
+            ) => {
                 let presentation_kind = presentation_kind.ok_or_else(|| {
                     invalid("product JavaScript attachment requires presentation kind")
                 })?;
@@ -376,12 +379,15 @@ pub fn attach_local_composition(
                     )?),
                 )
             }
-            (plakous_compose::CellDescriptor::PythonHarnessSdkV1(descriptor), Some(evidence)) => (
+            (
+                crate::composition::CellDescriptor::PythonHarnessSdkV1(descriptor),
+                Some(evidence),
+            ) => (
                 sdk::descriptor(&descriptor).map_err(invalid)?,
                 Box::new(sdk::SdkPresentation {
                     budget: {
                         let budget = std::time::Duration::from_millis(
-                            plakous_compose::PythonHarnessSdkDescriptorV1::FOREGROUND_MS,
+                            crate::composition::PythonHarnessSdkDescriptorV1::FOREGROUND_MS,
                         );
                         #[cfg(test)]
                         let budget = sdk_foreground_budget.unwrap_or(budget);
@@ -391,7 +397,7 @@ pub fn attach_local_composition(
                     api: descriptor.host_api().clone(),
                 }),
             ),
-            (plakous_compose::CellDescriptor::PythonPtcV1(descriptor), Some(evidence)) => {
+            (crate::composition::CellDescriptor::PythonPtcV1(descriptor), Some(evidence)) => {
                 let presentation_kind = presentation_kind.ok_or_else(|| {
                     invalid("product Python attachment requires presentation kind")
                 })?;

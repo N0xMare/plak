@@ -205,7 +205,7 @@ fn local_composition_child_call_identity_is_deterministic_and_digest_sensitive()
 fn local_composition_nested_owner_resolves_the_exact_projected_names_and_their_registered_owner() {
     use std::sync::Arc;
 
-    use plakous_compose::{
+    use plakous::tools::{
         CodexMinimalLocalCodeModeV1, CodexNativeLocalCodeModeV1, standard_coding_packs_in_memory,
     };
     use plakous_model::{Digest, DigestDomain, IntegrationClass, RunId};

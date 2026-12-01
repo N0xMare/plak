@@ -1064,7 +1064,7 @@ fn one_tool_registry() -> TestResult<FrozenToolRegistry> {
 
 fn composition_marker_registry() -> TestResult<FrozenToolRegistry> {
     let mut registry = ToolRegistryBuilder::default();
-    plakous_compose::ProductJavaScriptCompositionV1::register_markers_into(&mut registry)?;
+    crate::composition::ProductJavaScriptCompositionV1::register_markers_into(&mut registry)?;
     Ok(registry.freeze())
 }
 
@@ -4771,12 +4771,12 @@ async fn monty_receipt_round_trips_through_stored_binding() -> TestResult {
 
 #[cfg(feature = "composition")]
 async fn historical_evaluator_round_trip(kind: u8) -> TestResult {
+    use crate::composition::{CodexMinimalLocalCodeModeV1, ProductJavaScriptCompositionV1};
+    use crate::composition::{PythonPtcPresentationV1, PythonPtcV1};
     use crate::local_composition::{
         LocalCompositionAttachment, LocalCompositionEngineArtifact, LocalCompositionProfile,
         ProductExtensionEvidence,
     };
-    use plakous_compose::{CodexMinimalLocalCodeModeV1, ProductJavaScriptCompositionV1};
-    use plakous_compose::{PythonPtcPresentationV1, PythonPtcV1};
     let directory = tempfile::tempdir()?;
     let historical = directory.path().join("historical-host");
     let current = directory.path().join("current-host");
@@ -4801,12 +4801,12 @@ async fn historical_evaluator_round_trip(kind: u8) -> TestResult {
         let base = descriptor()?;
         let facts = ResolvedModelDescriptor::new(
             &plakous_model::StandardIntegrationAuthority::release_owned(),
-            ProtocolId::new(plakous_compose::CODEX_PROJECTION_PROTOCOL)?,
-            RouteId::new(plakous_compose::CODEX_PROJECTION_ROUTE)?,
+            ProtocolId::new(crate::composition::CODEX_PROJECTION_PROTOCOL)?,
+            RouteId::new(crate::composition::CODEX_PROJECTION_ROUTE)?,
             ModelId::new("offline-historical-code-mode")?,
             None,
             Some(ModelFamilyId::new("responses-family")?),
-            ModelAdapterProfileId::new(plakous_compose::CODEX_PROJECTION_PROFILE)?,
+            ModelAdapterProfileId::new(crate::composition::CODEX_PROJECTION_PROFILE)?,
             base.capabilities().clone(),
         );
         let facts = crate::test_model::with_context_contract(facts, timestamp()?)?;

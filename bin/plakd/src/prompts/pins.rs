@@ -1,6 +1,6 @@
 //! One walker over the prompt pins that stay with the topology tools.
 //!
-//! The instruction text and its pins moved to `plakous-prompts`;
+//! The instruction text and its pins moved to the facade's prompt module;
 //! the topology text moved beside its tools in `agent_tree::text`. The rule is
 //! unchanged either way — a pin table lives with its text, and this is the only
 //! thing that hashes.

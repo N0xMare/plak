@@ -1,6 +1,8 @@
 use super::host_api::HostApi;
 use super::presentation::CatalogStyle;
-use crate::text::{PLAKOUS_JS_PTC_RUN_CATALOG_PREAMBLE, PLAKOUS_JS_PTC_RUN_DESCRIPTION_PREFIX};
+use crate::composition::text::{
+    PLAKOUS_JS_PTC_RUN_CATALOG_PREAMBLE, PLAKOUS_JS_PTC_RUN_DESCRIPTION_PREFIX,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 const EXACT_REFERENCE_EXEC_DESCRIPTION_TEMPLATE: &str = r#"Run JavaScript code to orchestrate/compose tool calls

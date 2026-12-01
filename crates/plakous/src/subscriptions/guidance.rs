@@ -18,7 +18,7 @@ pub(super) fn with_content_filter_guidance(
 ) -> Arc<dyn LanguageModel> {
     Arc::new(GuidedModel {
         inner,
-        instruction: plakous_prompts::content_filter::render(override_text),
+        instruction: crate::prompt_impl::content_filter::render(override_text),
     })
 }
 

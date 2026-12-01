@@ -5,7 +5,7 @@
 
 #![allow(clippy::expect_used, reason = "integration test crate")]
 
-use plakous_compose::standard_coding_packs_in_memory;
+use crate::composition::standard_coding_packs_in_memory;
 use std::error::Error;
 use std::str::FromStr;
 

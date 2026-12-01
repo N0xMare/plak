@@ -1,12 +1,12 @@
 use super::*;
-use plakous_compose::{CodexMinimalLocalCodeModeV1, CodexNativeLocalCodeModeV1};
+use crate::composition::{CodexMinimalLocalCodeModeV1, CodexNativeLocalCodeModeV1};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn profiles() -> TestResult<Vec<LocalCompositionProfile>> {
     let mut registry = plakous_tools::ToolRegistryBuilder::default();
     plakous_tools::register_packs(
-        &plakous_compose::standard_coding_packs_in_memory()?,
+        &crate::composition::standard_coding_packs_in_memory()?,
         &mut registry,
     )?;
     CodexNativeLocalCodeModeV1::register_markers_into(&mut registry)?;
@@ -52,7 +52,7 @@ fn profiles() -> TestResult<Vec<LocalCompositionProfile>> {
                 job,
                 registry,
                 target,
-                plakous_compose::PythonPtcPresentationV1::StructuredFunctions,
+                crate::composition::PythonPtcPresentationV1::StructuredFunctions,
                 plakous_tools::CodingPresentation::Codex,
                 [ToolName::new("read_file")?],
             )?)

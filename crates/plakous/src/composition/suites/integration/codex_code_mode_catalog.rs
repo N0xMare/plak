@@ -3,8 +3,8 @@
 use std::str::FromStr;
 use std::sync::Arc;
 
-use plakous_compose::standard_coding_packs_in_memory;
-use plakous_compose::{
+use crate::composition::standard_coding_packs_in_memory;
+use crate::composition::{
     CODEX_NATIVE_CODE_MODE_DEFAULT_OUTPUT_TOKENS_V1, CODEX_NATIVE_CODE_MODE_DEFAULT_YIELD_MS_V1,
     CODEX_NATIVE_CODE_MODE_EXEC_GRAMMAR_V1, CodexMinimalLocalCodeModeV1,
     CodexNativeLocalCodeModeDescriptorV1, CodexNativeLocalCodeModeV1,
@@ -65,12 +65,14 @@ fn descriptor() -> Result<CodexNativeLocalCodeModeDescriptorV1, TestError> {
 
 #[test]
 fn cell_descriptor_v3_identities_pin_every_presentation() -> Result<(), TestError> {
-    use plakous_compose::{ProductJavaScriptCompositionV1, PythonPtcPresentationV1, PythonPtcV1};
+    use crate::composition::{
+        ProductJavaScriptCompositionV1, PythonPtcPresentationV1, PythonPtcV1,
+    };
     use plakous_tool_files::InMemoryPlanState;
     use plakous_tools::PlanStateIdentity;
 
     let mut builder = ToolRegistryBuilder::default();
-    let packs = plakous_compose::standard_coding_packs(
+    let packs = crate::composition::standard_coding_packs(
         Arc::new(InMemoryPlanState::with_identity(PlanStateIdentity::new(
             "golden.plan",
             1,
@@ -445,7 +447,7 @@ fn production_exec_preamble_advertises_enrolled_helpers_only() -> Result<(), Tes
             wait_description,
             format!(
                 "Waits on a yielded `exec` cell and returns new output or completion.\n{}",
-                plakous_compose::codex_exec::build_wait_description()
+                crate::composition::codex_exec::build_wait_description()
                     .trim()
                     .replace(
                         "Defaults to 10000 ms.",

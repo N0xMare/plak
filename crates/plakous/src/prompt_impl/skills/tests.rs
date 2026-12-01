@@ -1,5 +1,5 @@
 use super::*;
-use crate::instructions::LocalInstructionSourceReader;
+use crate::prompt_impl::instructions::LocalInstructionSourceReader;
 use std::fs;
 
 fn skill_file(name: &str, description: &str) -> String {
@@ -446,7 +446,7 @@ fn the_registered_source_is_the_listing_under_one_stable_id() {
     assert!(source.version().starts_with("sha256:"));
     assert_eq!(source.provenance(), "plak-skills-v1:grok");
     assert_eq!(
-        crate::instructions::instruction_source_scope_label(SKILLS_SOURCE_ID),
+        crate::prompt_impl::instructions::instruction_source_scope_label(SKILLS_SOURCE_ID),
         "skills listing"
     );
 }
@@ -834,7 +834,7 @@ fn disable_model_invocation_takes_the_yaml_core_booleans_only() {
 /// canonical path and loads from there.
 #[test]
 fn skills_are_discovered_and_loaded_only_through_the_reader() {
-    use crate::test_readers::{RUNNER_ROOT, RemappedReader};
+    use crate::prompt_impl::test_readers::{RUNNER_ROOT, RemappedReader};
 
     let fixture = Fixture::new();
     write_skill(
@@ -882,7 +882,7 @@ fn skills_are_discovered_and_loaded_only_through_the_reader() {
 /// listing's duplicate or non-name entries are never read.
 #[test]
 fn a_misbehaving_reader_fails_skills_closed() {
-    use crate::test_readers::{Misbehavior, ScriptedReader};
+    use crate::prompt_impl::test_readers::{Misbehavior, ScriptedReader};
 
     let fixture = Fixture::new();
     write_skill(

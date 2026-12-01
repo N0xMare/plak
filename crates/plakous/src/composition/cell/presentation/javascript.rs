@@ -108,12 +108,12 @@ impl ProductJavaScriptCompositionV1 {
 /// Reconstruction-complete tools-owned product JavaScript profile descriptor.
 #[derive(Clone)]
 pub struct ProductJavaScriptCompositionDescriptorV1 {
-    pub(in crate::cell) job_config: plakous_tools::JobConfig,
-    pub(in crate::cell) outer_projection: ToolProjectionMap,
-    pub(in crate::cell) nested_projection: ToolProjectionMap,
-    pub(in crate::cell) nested_tools: Arc<[ProductJavaScriptNestedToolV1]>,
-    pub(in crate::cell) run_description: Arc<str>,
-    pub(in crate::cell) identity: Digest,
+    pub(in crate::composition::cell) job_config: plakous_tools::JobConfig,
+    pub(in crate::composition::cell) outer_projection: ToolProjectionMap,
+    pub(in crate::composition::cell) nested_projection: ToolProjectionMap,
+    pub(in crate::composition::cell) nested_tools: Arc<[ProductJavaScriptNestedToolV1]>,
+    pub(in crate::composition::cell) run_description: Arc<str>,
+    pub(in crate::composition::cell) identity: Digest,
 }
 
 impl ProductJavaScriptCompositionDescriptorV1 {
@@ -175,11 +175,11 @@ impl ProductJavaScriptCompositionDescriptorV1 {
 /// One ordered function entry in the local JavaScript host catalog.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct ProductJavaScriptNestedToolV1 {
-    pub(in crate::cell) exposed_name: ToolName,
-    pub(in crate::cell) description: String,
-    pub(in crate::cell) input_schema: Option<PortableToolSchemaV2>,
-    pub(in crate::cell) string_input: bool,
-    pub(in crate::cell) projection_identity: Digest,
+    pub(in crate::composition::cell) exposed_name: ToolName,
+    pub(in crate::composition::cell) description: String,
+    pub(in crate::composition::cell) input_schema: Option<PortableToolSchemaV2>,
+    pub(in crate::composition::cell) string_input: bool,
+    pub(in crate::composition::cell) projection_identity: Digest,
 }
 
 impl ProductJavaScriptNestedToolV1 {

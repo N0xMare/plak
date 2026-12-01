@@ -11,13 +11,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::integration::Presentation;
 use super::session::{SessionCore, SessionEngine, SessionFuture, child_exit, response};
+use crate::composition::{PythonBootstrap, PythonInput, python_bootstrap};
 use plakous_agent::internal::{
     ChildProcessExit, ChildProcessKind, LocalCompositionExecuteRequest, LocalCompositionResponse,
     LocalCompositionSessionFuture, LocalCompositionSessionLoss, LocalCompositionStartedCell,
     LocalCompositionTerminateResult, LocalCompositionWaitOutcome,
 };
 use plakous_cell::{CellPrelude, MontyBootstrap, ObservationMode, WaitOutcome};
-use plakous_compose::{PythonBootstrap, PythonInput, python_bootstrap};
 
 /// Bound on one uninterrupted stretch of Python computation: from a start, a
 /// nested call or an accepted result to the next nested call, wait or
@@ -78,7 +78,7 @@ const PLAKOUS_PY_PTC_ERROR_CONCURRENT_CELL_SUFFIX: &str =
 pub(super) struct PythonPresentation {
     pub(super) nested_names: Arc<[ToolName]>,
     pub(super) bootstrap: Option<MontyBootstrap>,
-    pub(super) presentation: plakous_compose::PythonPtcPresentationV1,
+    pub(super) presentation: crate::composition::PythonPtcPresentationV1,
     pub(super) presentation_kind: plakous_tools::CodingPresentation,
     pub(super) evidence: ProductExtensionEvidence,
 }
@@ -220,7 +220,7 @@ impl Presentation for PythonPresentation {
         input: serde_json::Value,
     ) -> Result<LocalCompositionExecuteInput, LocalCompositionError> {
         let (source, max_output_bytes, yield_time_ms) = match self.presentation {
-            plakous_compose::PythonPtcPresentationV1::StructuredFunctions => {
+            crate::composition::PythonPtcPresentationV1::StructuredFunctions => {
                 let value: PythonStructuredRunInput =
                     serde_json::from_value(input).map_err(|error| {
                         LocalCompositionError::with_source(
@@ -242,7 +242,7 @@ impl Presentation for PythonPresentation {
                         })?,
                 )
             }
-            plakous_compose::PythonPtcPresentationV1::CustomRunFunctionWait => {
+            crate::composition::PythonPtcPresentationV1::CustomRunFunctionWait => {
                 let source = input
                     .as_str()
                     .ok_or_else(|| "custom Python run input must be raw UTF-8 text".to_owned())?

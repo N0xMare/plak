@@ -257,17 +257,18 @@ struct ExtensionFacts {
 
 fn extension_facts(profile: &LocalCompositionProfile) -> Result<ExtensionFacts, AgentError> {
     let limits = match &profile.descriptor {
-        plakous_compose::CellDescriptor::ProductJavaScriptV1(_) => javascript_extension_limits(),
-        plakous_compose::CellDescriptor::PythonPtcV1(_) => python_extension_limits(),
-        plakous_compose::CellDescriptor::PythonHarnessSdkV1(_) => ProductExtensionLimits {
+        crate::composition::CellDescriptor::ProductJavaScriptV1(_) => javascript_extension_limits(),
+        crate::composition::CellDescriptor::PythonPtcV1(_) => python_extension_limits(),
+        crate::composition::CellDescriptor::PythonHarnessSdkV1(_) => ProductExtensionLimits {
             max_source_bytes: u64::from(
-                plakous_compose::PythonHarnessSdkDescriptorV1::SOURCE_BYTES,
+                crate::composition::PythonHarnessSdkDescriptorV1::SOURCE_BYTES,
             ),
-            max_yield_time_ms: plakous_compose::PythonHarnessSdkDescriptorV1::FOREGROUND_MS,
-            max_output_tokens: plakous_compose::PythonHarnessSdkDescriptorV1::OUTPUT_BYTES as u64,
+            max_yield_time_ms: crate::composition::PythonHarnessSdkDescriptorV1::FOREGROUND_MS,
+            max_output_tokens: crate::composition::PythonHarnessSdkDescriptorV1::OUTPUT_BYTES
+                as u64,
         },
-        plakous_compose::CellDescriptor::CodexNativeLocalCodeModeV1(_)
-        | plakous_compose::CellDescriptor::CodexMinimalLocalCodeModeV1(_) => {
+        crate::composition::CellDescriptor::CodexNativeLocalCodeModeV1(_)
+        | crate::composition::CellDescriptor::CodexMinimalLocalCodeModeV1(_) => {
             return Err(invalid(
                 "native Codex local composition forbids product-extension evidence",
             ));

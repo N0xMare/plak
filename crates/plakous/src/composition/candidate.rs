@@ -12,7 +12,7 @@ use plakous_tools::{
     ProviderModelProjectionIdentityV2, ToolProjectionMap, ToolRuntimeError, ToolRuntimeErrorKind,
 };
 
-use crate::coding_menu::CodingPresentationExt as _;
+use crate::composition::coding_menu::CodingPresentationExt as _;
 
 /// Compiles the exact process-presentation candidate for a standard provider
 /// configuration.
@@ -106,7 +106,7 @@ pub fn validate_process_presentation_candidate_v2(
     }
     let core =
         process_presentation_candidate_v2(job_config, registry.clone(), configuration, routes)?;
-    let extra = crate::coding_menu::extension_names(projection, &core);
+    let extra = crate::composition::coding_menu::extension_names(projection, &core);
     let expected = if extra.is_empty() {
         core
     } else {

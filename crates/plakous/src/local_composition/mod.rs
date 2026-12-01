@@ -28,6 +28,12 @@ use std::{
     sync::Arc,
 };
 
+use crate::composition::codex_exec as native;
+use crate::composition::{
+    CodexMinimalLocalCodeModeDescriptorV1, CodexNativeLocalCodeModeDescriptorV1,
+    ProductJavaScriptCompositionDescriptorV1, ProductJavaScriptCompositionV1,
+};
+use crate::composition::{PythonPtcDescriptorV1, PythonPtcLimitsV1, PythonPtcV1};
 use plakous_agent::internal::{
     AgentBuilder, AgentError, AgentErrorKind, LocalCompositionAttachmentIdentity,
     LocalCompositionConstruction, LocalCompositionContentItem, LocalCompositionDescriptor,
@@ -37,12 +43,6 @@ use plakous_agent::internal::{
     LocalCompositionSessionBundle, LocalCompositionShutdownResult, LocalCompositionToolDefinition,
     LocalCompositionWaitInput,
 };
-use plakous_compose::codex_exec as native;
-use plakous_compose::{
-    CodexMinimalLocalCodeModeDescriptorV1, CodexNativeLocalCodeModeDescriptorV1,
-    ProductJavaScriptCompositionDescriptorV1, ProductJavaScriptCompositionV1,
-};
-use plakous_compose::{PythonPtcDescriptorV1, PythonPtcLimitsV1, PythonPtcV1};
 use plakous_model::{
     CompiledProviderConfiguration, Digest, DigestDomain, EffectiveProviderConfigurationId,
     IntegrationClass, SelectedProviderConfigurationId, ToolExecutionDisposition, ToolName,

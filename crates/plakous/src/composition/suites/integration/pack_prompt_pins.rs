@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use plakous_compose::standard_coding_menus;
+use crate::composition::standard_coding_menus;
 use plakous_tools::PromptDigest;
 
 #[test]

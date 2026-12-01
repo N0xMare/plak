@@ -1,5 +1,7 @@
 use super::host_api::{ApiFunction, HostApi};
-use crate::text::{PLAKOUS_PY_PTC_RUN_CATALOG_PREAMBLE, PLAKOUS_PY_PTC_RUN_DESCRIPTION_BODY};
+use crate::composition::text::{
+    PLAKOUS_PY_PTC_RUN_CATALOG_PREAMBLE, PLAKOUS_PY_PTC_RUN_DESCRIPTION_BODY,
+};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 fn render_python_type(schema: &Value) -> String {

@@ -10,7 +10,7 @@ use plakous_tools::{
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::text::{
+use crate::composition::text::{
     PLAKOUS_JS_PTC_WAIT_DESCRIPTION, PLAKOUS_PY_PTC_CUSTOM_RUN_DESCRIPTION,
     PLAKOUS_PY_PTC_WAIT_DESCRIPTION,
 };

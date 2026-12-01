@@ -4,11 +4,11 @@
 
 use super::subordinate::{BETWEEN, MARK, durable_metered_store};
 use super::*;
+use crate::composition::ProductJavaScriptCompositionV1;
 use crate::local_composition::{
     LocalCompositionAttachment, LocalCompositionEngineArtifact, LocalCompositionProfile,
     ProductExtensionEvidence,
 };
-use plakous_compose::ProductJavaScriptCompositionV1;
 use plakous_model::{
     CallId, ToolCallBlock, ToolCallState, ToolCallerLineage, ToolCorrelation, ToolExecutionOwner,
     ToolResultPart,

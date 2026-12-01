@@ -4,7 +4,7 @@ use super::*;
 fn filtered_native_catalog_rebuild_keeps_file_writing_absent() {
     let mut builder = plakous_tools::ToolRegistryBuilder::default();
     plakous_tools::register_packs(
-        &plakous_compose::standard_coding_packs_in_memory().expect("packs"),
+        &crate::composition::standard_coding_packs_in_memory().expect("packs"),
         &mut builder,
     )
     .expect("register");

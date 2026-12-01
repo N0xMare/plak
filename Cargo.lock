@@ -2903,7 +2903,6 @@ dependencies = [
  "jj-lib",
  "nix",
  "plakous",
- "plakous-compose",
  "plakous-host-protocol",
  "plakous-image",
  "plakous-model",
@@ -2952,15 +2951,15 @@ dependencies = [
 name = "plakous"
 version = "0.0.4"
 dependencies = [
+ "futures",
  "futures-core",
  "futures-util",
  "getrandom 0.4.3",
  "plakous-agent",
  "plakous-cell",
- "plakous-compose",
+ "plakous-codex-code-mode-protocol",
  "plakous-mcp",
  "plakous-model",
- "plakous-prompts",
  "plakous-providers",
  "plakous-runner",
  "plakous-store",
@@ -2990,7 +2989,7 @@ dependencies = [
  "futures",
  "futures-util",
  "getrandom 0.4.3",
- "plakous-compose",
+ "plakous",
  "plakous-model",
  "plakous-test-support",
  "plakous-tool-files",
@@ -3024,23 +3023,6 @@ version = "0.153.3"
 dependencies = [
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "plakous-compose"
-version = "0.0.4"
-dependencies = [
- "futures",
- "plakous-codex-code-mode-protocol",
- "plakous-model",
- "plakous-tool-files",
- "plakous-tool-process",
- "plakous-tools",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
 ]
 
 [[package]]
@@ -3146,7 +3128,6 @@ dependencies = [
  "futures-util",
  "plakous",
  "plakous-agent",
- "plakous-compose",
  "plakous-model",
  "plakous-providers",
  "plakous-runner",
@@ -3157,19 +3138,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "uuid",
-]
-
-[[package]]
-name = "plakous-prompts"
-version = "0.0.4"
-dependencies = [
- "plakous-agent",
- "plakous-compose",
- "plakous-model",
- "plakous-tools",
- "rustix",
- "serde_json",
- "tempfile",
 ]
 
 [[package]]

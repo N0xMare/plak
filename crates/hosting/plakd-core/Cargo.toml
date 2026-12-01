@@ -58,7 +58,6 @@ plakous = { workspace = true, features = ["test-support"] }
 plakous-host-protocol = { workspace = true, features = ["test-support"] }
 plakous-offline-crash-harness = { path = "../../../tests/harnesses/offline-crash" }
 plakous-providers = { workspace = true, features = ["anthropic", "anthropic-test-clock", "chat-completions", "messages", "openai", "openrouter", "openrouter-test-clock", "responses", "transport"] }
-plakous-compose.workspace = true
 plakous-model.workspace = true
 plakous-tools.workspace = true
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }

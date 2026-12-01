@@ -1,15 +1,25 @@
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use serde_json::Value as JsonValue;
-use std::{fmt, path::PathBuf};
+#[cfg(test)]
+use std::fmt;
+#[cfg(test)]
 use thiserror::Error;
 
 pub const MAX_SOURCE_BYTES: usize = 1_048_576;
+#[cfg(test)]
 pub const MAX_ID_BYTES: usize = 256;
+#[cfg(test)]
 pub const MAX_TOOL_NAME_BYTES: usize = 128;
+#[cfg(test)]
 pub const MAX_TOOL_DESCRIPTION_BYTES: usize = 16_384;
+#[cfg(test)]
 pub const MAX_TOOL_SCHEMA_BYTES: usize = 65_536;
+#[cfg(test)]
 pub const MAX_CATALOG_TOOLS: usize = 7;
+#[cfg(test)]
 pub const MAX_PRODUCT_CATALOG_TOOLS: usize = 64;
+#[cfg(test)]
 pub const V1_NESTED_TOOL_NAMES: [&str; MAX_CATALOG_TOOLS] = [
     "exec_command",
     "write_stdin",
@@ -19,40 +29,21 @@ pub const V1_NESTED_TOOL_NAMES: [&str; MAX_CATALOG_TOOLS] = [
     "search_repository",
     "inspect_image",
 ];
+#[cfg(test)]
 pub const MAX_CATALOG_BYTES: usize = 262_144;
 /// Largest integer exactly representable by JavaScript, matching the exec pragma parser.
 pub const MAX_YIELD_TIME_MS: u64 = (1_u64 << 53) - 1;
 /// Largest output-token value encodable by the pinned V1 host wire protocol.
 pub const MAX_OUTPUT_TOKENS: usize = i32::MAX as usize;
-pub const MAX_NESTED_INPUT_BYTES: usize = 1_048_576;
-pub const MAX_NESTED_OUTPUT_BYTES: usize = 1_048_576;
-pub const MAX_NOTIFICATION_BYTES: usize = 65_536;
-pub const MAX_RUNTIME_RESPONSE_BYTES: usize = 4_194_304;
 
 #[derive(Debug, Error)]
+#[cfg(test)]
 pub enum SidecarError {
-    #[error("failed to inspect code-mode host {path}: {source}")]
-    HostIo {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-    #[error("code-mode host {path} is unavailable: {reason}")]
-    HostUnavailable { path: PathBuf, reason: String },
     #[error("invalid code-mode {field}: {reason}")]
     InvalidInput { field: &'static str, reason: String },
-    #[error("code-mode {operation} failed: {reason}")]
-    Protocol {
-        operation: &'static str,
-        reason: String,
-    },
-    #[error("code-mode session was lost during {operation}: {reason}")]
-    SessionLost {
-        operation: &'static str,
-        reason: String,
-    },
 }
 
+#[cfg(test)]
 impl SidecarError {
     pub(super) fn invalid(field: &'static str, reason: impl Into<String>) -> Self {
         Self::InvalidInput {
@@ -62,6 +53,7 @@ impl SidecarError {
     }
 }
 
+#[cfg(test)]
 fn bounded_nonempty(
     field: &'static str,
     value: String,
@@ -80,15 +72,15 @@ fn bounded_nonempty(
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[cfg(test)]
 pub struct CellId(String);
+#[cfg(test)]
 impl CellId {
     pub fn try_new(value: impl Into<String>) -> Result<Self, SidecarError> {
         bounded_nonempty("cell ID", value.into(), MAX_ID_BYTES).map(Self)
     }
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
 }
+#[cfg(test)]
 impl fmt::Display for CellId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
@@ -96,10 +88,12 @@ impl fmt::Display for CellId {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg(test)]
 pub struct ToolName {
     name: String,
     namespace: Option<String>,
 }
+#[cfg(test)]
 impl ToolName {
     pub fn try_new(
         namespace: Option<String>,
@@ -114,18 +108,6 @@ impl ToolName {
     pub fn plain(name: impl Into<String>) -> Result<Self, SidecarError> {
         Self::try_new(None, name)
     }
-    pub fn namespaced(
-        namespace: impl Into<String>,
-        name: impl Into<String>,
-    ) -> Result<Self, SidecarError> {
-        Self::try_new(Some(namespace.into()), name)
-    }
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-    pub fn namespace(&self) -> Option<&str> {
-        self.namespace.as_deref()
-    }
     pub(super) fn to_upstream(&self) -> plakous_codex_code_mode_protocol::ToolName {
         plakous_codex_code_mode_protocol::ToolName::new(self.namespace.clone(), self.name.clone())
     }
@@ -133,10 +115,12 @@ impl ToolName {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg(test)]
 pub enum CodeModeToolKind {
     Function,
     Freeform,
 }
+#[cfg(test)]
 impl CodeModeToolKind {
     pub(super) fn to_upstream(self) -> plakous_codex_code_mode_protocol::CodeModeToolKind {
         match self {
@@ -147,6 +131,7 @@ impl CodeModeToolKind {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg(test)]
 pub struct ToolDefinition {
     name: String,
     tool_name: ToolName,
@@ -155,6 +140,7 @@ pub struct ToolDefinition {
     input_schema: Option<JsonValue>,
     output_schema: Option<JsonValue>,
 }
+#[cfg(test)]
 impl ToolDefinition {
     pub fn try_new(
         name: impl Into<String>,
@@ -200,24 +186,6 @@ impl ToolDefinition {
             output_schema,
         })
     }
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-    pub fn tool_name(&self) -> &ToolName {
-        &self.tool_name
-    }
-    pub fn description(&self) -> &str {
-        &self.description
-    }
-    pub fn kind(&self) -> CodeModeToolKind {
-        self.kind
-    }
-    pub fn input_schema(&self) -> Option<&JsonValue> {
-        self.input_schema.as_ref()
-    }
-    pub fn output_schema(&self) -> Option<&JsonValue> {
-        self.output_schema.as_ref()
-    }
     pub(super) fn to_upstream(&self) -> plakous_codex_code_mode_protocol::ToolDefinition {
         plakous_codex_code_mode_protocol::ToolDefinition {
             name: self.name.clone(),
@@ -230,6 +198,7 @@ impl ToolDefinition {
     }
 }
 
+#[cfg(test)]
 fn validate_json_bound(
     field: &'static str,
     value: Option<&JsonValue>,
@@ -245,16 +214,19 @@ fn validate_json_bound(
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg(test)]
 pub struct ToolNamespaceDescription {
     pub name: String,
     pub description: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg(test)]
 pub struct ExecutionLimits {
     max_yield_time_ms: u64,
     max_output_tokens: usize,
 }
+#[cfg(test)]
 impl ExecutionLimits {
     pub fn try_new(max_yield_time_ms: u64, max_output_tokens: usize) -> Result<Self, SidecarError> {
         if max_yield_time_ms > MAX_YIELD_TIME_MS {
@@ -274,15 +246,10 @@ impl ExecutionLimits {
             max_output_tokens,
         })
     }
-    pub fn max_yield_time_ms(&self) -> u64 {
-        self.max_yield_time_ms
-    }
-    pub fn max_output_tokens(&self) -> usize {
-        self.max_output_tokens
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[cfg(test)]
 pub struct ExecuteRequest {
     tool_call_id: String,
     enabled_tools: Vec<ToolDefinition>,
@@ -290,6 +257,7 @@ pub struct ExecuteRequest {
     yield_time_ms: u64,
     max_output_tokens: usize,
 }
+#[cfg(test)]
 impl ExecuteRequest {
     pub fn try_new(
         tool_call_id: impl Into<String>,
@@ -331,23 +299,9 @@ impl ExecuteRequest {
             max_output_tokens,
         })
     }
-    pub fn tool_call_id(&self) -> &str {
-        &self.tool_call_id
-    }
-    pub fn enabled_tools(&self) -> &[ToolDefinition] {
-        &self.enabled_tools
-    }
-    pub fn source(&self) -> &str {
-        &self.source
-    }
-    pub fn yield_time_ms(&self) -> u64 {
-        self.yield_time_ms
-    }
-    pub fn max_output_tokens(&self) -> usize {
-        self.max_output_tokens
-    }
 }
 
+#[cfg(test)]
 pub(super) fn validate_catalog(tools: &[ToolDefinition]) -> Result<(), SidecarError> {
     if tools.len() != MAX_CATALOG_TOOLS {
         return Err(SidecarError::invalid(
@@ -392,6 +346,7 @@ pub(super) fn validate_catalog(tools: &[ToolDefinition]) -> Result<(), SidecarEr
     Ok(())
 }
 
+#[cfg(test)]
 fn validate_bounded_catalog(tools: &[ToolDefinition]) -> Result<(), SidecarError> {
     if tools.is_empty() || tools.len() > MAX_PRODUCT_CATALOG_TOOLS {
         return Err(SidecarError::invalid(
@@ -428,10 +383,12 @@ fn validate_bounded_catalog(tools: &[ToolDefinition]) -> Result<(), SidecarError
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg(test)]
 pub struct WaitRequest {
     cell_id: CellId,
     yield_time_ms: u64,
 }
+#[cfg(test)]
 impl WaitRequest {
     pub fn try_new(cell_id: CellId, yield_time_ms: u64) -> Result<Self, SidecarError> {
         if yield_time_ms > MAX_YIELD_TIME_MS {
@@ -444,12 +401,6 @@ impl WaitRequest {
             cell_id,
             yield_time_ms,
         })
-    }
-    pub fn cell_id(&self) -> &CellId {
-        &self.cell_id
-    }
-    pub fn yield_time_ms(&self) -> u64 {
-        self.yield_time_ms
     }
 }
 
@@ -474,40 +425,4 @@ pub enum ContentItem {
     InputAudio {
         audio_url: String,
     },
-}
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub enum RuntimeResponse {
-    Yielded {
-        cell_id: CellId,
-        content_items: Vec<ContentItem>,
-    },
-    Terminated {
-        cell_id: CellId,
-        content_items: Vec<ContentItem>,
-    },
-    Result {
-        cell_id: CellId,
-        content_items: Vec<ContentItem>,
-        error_text: Option<String>,
-    },
-}
-#[derive(Clone, Debug, PartialEq)]
-pub enum WaitOutcome {
-    LiveCell(RuntimeResponse),
-    MissingCell(RuntimeResponse),
-}
-#[derive(Clone, Debug, PartialEq)]
-pub struct NestedToolCall {
-    pub cell_id: CellId,
-    pub runtime_tool_call_id: String,
-    pub tool_name: ToolName,
-    pub tool_kind: CodeModeToolKind,
-    pub input: Option<JsonValue>,
-}
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Notification {
-    pub call_id: String,
-    pub cell_id: CellId,
-    pub text: String,
 }

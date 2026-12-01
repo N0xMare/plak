@@ -1,5 +1,5 @@
 use super::*;
-use crate::surface_fixture::{earned_contributions, surface};
+use crate::prompt_impl::surface_fixture::{earned_contributions, surface};
 use std::path::Path;
 
 #[test]
