@@ -12,7 +12,7 @@
 //! announced with [`TransferOwner`] before the new owner's first request.
 //!
 //! Operation payloads and backend errors are JSON values whose schema the
-//! execution environment owns: this crate frames, keys and orders them, and
+//! execution environment owns: this module frames, keys and orders them, and
 //! does not interpret them. Streams ([`StreamFrame`]) are framed here so that
 //! long-lived processes and their output fit the same connection.
 

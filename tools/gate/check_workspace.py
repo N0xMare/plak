@@ -2491,8 +2491,8 @@ def _check_workspace(root: Path = ROOT) -> int:
     linkage_errors, linkage_note = artifact_linkage_errors(root)
     errors.extend(linkage_errors)
 
-    # The featureless Tools wire-fixture edge cannot build the native runner,
-    # which is the only direction that depends on Tools.
+    # The declared Tools wire-fixture dev edge requests no features or defaults.
+    # The normal-edge fence still enforces runner -> Tools, never the reverse.
     adjacency = {
         name: {
             dep["name"]

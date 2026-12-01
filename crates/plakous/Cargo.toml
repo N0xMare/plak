@@ -46,6 +46,7 @@ composition = [
     "dep:sha2",
 ]
 composition-python = ["composition"]
+# The native runner integration for official hosting (`plakous::runner`).
 runner = ["dep:plakous-runner", "plakous-runner/native"]
 full = [
     "anthropic",

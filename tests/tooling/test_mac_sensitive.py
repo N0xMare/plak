@@ -75,7 +75,6 @@ class MacSensitiveTests(unittest.TestCase):
                 "crates/core/tools/src/environment/backend/process/cleanup/reaper.rs",
                 "crates/harness/tool-process/src/session.rs",
                 "crates/runtimes/runner/src/operator/pty/tests.rs",
-                "crates/runtimes/runner/src/protocol/mod.rs",
                 "crates/runtimes/runner/tests/operator_terminal.rs",
             ]
             for path in supervision:
@@ -88,6 +87,7 @@ class MacSensitiveTests(unittest.TestCase):
                 "crates/runtimes/runner/src/operator_console.rs",
             ]:
                 write(path, "#[cfg(unix)]\n")
+            write("crates/runtimes/runner/src/protocol/mod.rs", "pub const VERSION: u32 = 9;\n")
             rev = snapshot()
             result = subprocess.check_output(
                 [sys.executable, str(CLASSIFIER), base, rev], cwd=repo, text=True

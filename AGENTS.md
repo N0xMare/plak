@@ -29,9 +29,6 @@ just regenerate PART       # rebuild the affected derived pins or fixtures
 just --list                # other recipes
 ```
 
-Runner wire types live in `plakous-runner::protocol`; the `standalone` group
-checks that they build on wasm32 without the native engine.
-
 Production install requires exact-tree batch and install evidence and
 [qualifying strict sweep evidence](docs/spec/06-build-and-support-surface.md#8-repository-settings).
 
@@ -57,6 +54,7 @@ are not prerequisites or authority for current behavior.
 | --- | --- |
 | Layering or compatibility | 00: [crate-set rule](docs/spec/00-overview.md#the-crate-set-rule) or [persisted versions](docs/spec/00-overview.md#persisted-versions) |
 | Library runtime, providers, auth, tools or facade | [01](docs/spec/01-plakous-library.md): §§1–5 loop and persistence; §§6–10 providers, auth, tools and compaction; §§11–13 observation, facade and errors; §§14–15 evidence and scope |
+| Runner wire and retention | [01](docs/spec/01-plakous-library.md): §8.4 runner and retention protocols |
 | Product home, CLI, host, wire, prompts or accounts | [02](docs/spec/02-plak-product.md): §1 product shape; §§2–5 homes, CLI, run loop and clients; §§6–8 prompts, usage and credentials; §9 limits |
 | Agent tree or workspaces | [03](docs/spec/03-orchestration.md): §§1–4 templates, workspaces and grants; §§5–13 lifecycle and tools; §§14–16 recovery and wire; §17 limits |
 | Security and authority | [04](docs/spec/04-security-and-boundaries.md): §§1–2 trust, §§3–5 credentials, effects and redaction, §§6–9 remaining boundaries |

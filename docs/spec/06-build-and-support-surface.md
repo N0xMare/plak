@@ -116,8 +116,7 @@ standalone compile witness. The host binds it only when locally configured.
 
 The facade's optional `runner` integration selects `plakous-runner/native`
 and is included in `full`. Without that native feature, `plakous-runner`
-has empty defaults and exposes only the portable `protocol` module, which
-the standalone group checks on wasm32.
+has empty defaults and exposes only the portable `protocol` module.
 
 No-JJ product handles colocated repos as Git with diagnostics; JJ-only
 refuses. Backends are explicit and independently selectable without

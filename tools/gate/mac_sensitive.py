@@ -23,7 +23,6 @@ EXPLICIT = {
     "crates/harness/tool-process/": "joined process tools and session fixtures",
     "crates/runtimes/runner/src/operator.rs": "operator terminal lifecycle",
     "crates/runtimes/runner/src/operator/": "operator PTY supervision",
-    "crates/runtimes/runner/src/protocol/": "runner wire protocol and fixtures",
     "crates/runtimes/runner/tests/operator_terminal.rs": "serial PTY supervision fixtures",
     "crates/providers/plakous-providers/src/auth/": "credential storage and loopback custody",
     "crates/providers/plakous-providers/src/transport/": "native HTTP and gateway transports",
