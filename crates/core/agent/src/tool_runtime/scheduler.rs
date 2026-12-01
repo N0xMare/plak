@@ -532,6 +532,11 @@ fn is_workspace_path_key(key: &str) -> bool {
     key == "workspace.filesystem" || key.starts_with("workspace.filesystem/")
 }
 
+fn workspace_root_key(key: &str) -> Option<&str> {
+    key.strip_prefix("workspace.filesystem/r-")
+        .and_then(|key| key.split('/').next())
+}
+
 pub(crate) fn resource_keys_conflict(left: &ToolResourceKey, right: &ToolResourceKey) -> bool {
     let left = left.as_str();
     let right = right.as_str();
@@ -539,11 +544,15 @@ pub(crate) fn resource_keys_conflict(left: &ToolResourceKey, right: &ToolResourc
         path.strip_prefix(parent)
             .is_some_and(|suffix| suffix.starts_with('/'))
     };
+    // Opaque workspace roots can be nested on disk. Without a common root
+    // identity the scheduler cannot prove their paths are disjoint.
     // Only the standard filesystem namespace has ancestor semantics.
     left == right
         || (is_workspace_path_key(left)
             && is_workspace_path_key(right)
-            && (descendant(left, right) || descendant(right, left)))
+            && (descendant(left, right)
+                || descendant(right, left)
+                || workspace_root_key(left) != workspace_root_key(right)))
 }
 
 fn release_allocation(allocation: &Allocation, state: &mut SchedulerState) {

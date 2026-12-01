@@ -159,6 +159,7 @@ struct OrderedDispatchProbe {
     second_finished: Notify,
     hold_first: bool,
     first_release: Notify,
+    unknown_first: bool,
 }
 
 impl plakous_tools::ToolExecutor for OrderedDispatchProbe {
@@ -171,10 +172,10 @@ impl plakous_tools::ToolExecutor for OrderedDispatchProbe {
         if self.hold_first && id == 0x6002 {
             return None;
         }
-        let resource = plakous_model::ToolResourceKey::new(if id == 0x6001 {
-            "test:independent"
-        } else {
-            "test:shared"
+        let resource = plakous_model::ToolResourceKey::new(match id {
+            0x6001 => "test:independent",
+            0x6002 if self.unknown_first => "test:sibling",
+            _ => "test:shared",
         })
         .ok()?;
         Some(ToolConcurrency::ResourceExclusive(vec![resource]))
@@ -192,8 +193,11 @@ impl plakous_tools::ToolExecutor for OrderedDispatchProbe {
                 0x6000 if self.hold_first => self.first_release.notified().await,
                 0x6000 => self.second_finished.notified().await,
                 0x6001 => self.second_finished.notify_one(),
-                0x6002 if previous == 2 => {}
+                0x6002 if self.unknown_first || previous == 2 => {}
                 _ => return ToolOutcome::failure_text("conflicting mutation started too early"),
+            }
+            if id == 0x6000 && self.unknown_first {
+                return ToolOutcome::outcome_unknown_text("uncertain write");
             }
             ToolOutcome::success_text(format!("{id:x}"))
         })
@@ -323,6 +327,42 @@ async fn grouped_tool_preparation_and_mutation_settlement_keep_source_order() ->
 #[tokio::test]
 async fn steering_a_mutation_group_settles_running_work_and_proves_no_dispatch_for_queued_work()
 -> TestResult {
+    Box::pin(check_steered_mutation_group(false)).await
+}
+
+#[tokio::test]
+async fn steering_before_mutation_group_flush_never_claims_the_staged_member() -> TestResult {
+    Box::pin(check_steered_mutation_group(true)).await
+}
+
+#[derive(Default)]
+struct HoldSecondPolicy {
+    waiting: Arc<Notify>,
+    release: Arc<Notify>,
+}
+
+impl ToolPolicy for HoldSecondPolicy {
+    fn revision(&self) -> ToolPolicyRevision {
+        ToolPolicyRevision::new("test.hold-second", 1).expect("fixed revision")
+    }
+
+    fn evaluate(&self, request: ToolPolicyRequest) -> ToolPolicyFuture {
+        let second = request.invocation().call_id().as_uuid().as_u128() == 0x6001;
+        if !second {
+            return Box::pin(async { Ok(ToolPolicyDecision::Allowed) });
+        }
+        // The owned synchronization crosses the policy's static future.
+        let waiting = self.waiting.clone();
+        let release = self.release.clone();
+        Box::pin(async move {
+            waiting.notify_one();
+            release.notified().await;
+            Ok(ToolPolicyDecision::Allowed)
+        })
+    }
+}
+
+async fn check_steered_mutation_group(before_flush: bool) -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let sessions = DurableSessionRuntime::current(
@@ -336,6 +376,15 @@ async fn steering_a_mutation_group_settles_running_work_and_proves_no_dispatch_f
     let probe = Arc::new(OrderedDispatchProbe {
         hold_first: true,
         ..Default::default()
+    });
+    let hold = Arc::new(HoldSecondPolicy::default());
+    let policy: Arc<dyn ToolPolicy> = if before_flush {
+        hold.clone()
+    } else {
+        Arc::new(AlwaysAllowPolicy)
+    };
+    let sink = Arc::new(RecordingTelemetrySink {
+        observations: Mutex::new(Vec::new()),
     });
     let registry = probe_registry(probe.clone(), ToolConcurrency::Serial, ToolEffect::Mutating)?;
     let configured = configured_test_model(
@@ -351,7 +400,8 @@ async fn steering_a_mutation_group_settles_running_work_and_proves_no_dispatch_f
             "create:steer-mutation-group",
             AgentBuilder::new(configured, registry, workspace)
                 .tool_scheduler(ToolScheduler::new(1)?, ToolRuntimeConfig::new(1)?)
-                .tool_policy(Arc::new(AlwaysAllowPolicy))
+                .tool_policy(policy)
+                .telemetry(Arc::new(TelemetryEmitter::enabled(sink.clone())))
                 .request_policy(AgentRequestPolicy::new(
                     GenerationLimits::new(NonZeroU32::new(128), Vec::new())?,
                     ReasoningPolicy::Disabled,
@@ -363,12 +413,16 @@ async fn steering_a_mutation_group_settles_running_work_and_proves_no_dispatch_f
         )
         .await?;
     let turn = agent.prompt("run the mutations").await?;
-    tokio::time::timeout(
-        Duration::from_secs(20),
-        wait_for_scheduler_count(&probe.started, 1),
-    )
+    tokio::time::timeout(Duration::from_secs(20), async {
+        if before_flush {
+            hold.waiting.notified().await;
+        } else {
+            wait_for_scheduler_count(&probe.started, 1).await;
+        }
+    })
     .await?;
     turn.control().steer("do not start any more tools").await?;
+    hold.release.notify_one();
     probe.first_release.notify_one();
     let result = tokio::time::timeout(Duration::from_secs(20), turn.result()).await??;
     assert!(
@@ -376,20 +430,44 @@ async fn steering_a_mutation_group_settles_running_work_and_proves_no_dispatch_f
         "{:?}",
         result.outcome()
     );
-    assert_eq!(probe.started.load(Ordering::Acquire), 1);
+    assert_eq!(
+        probe.started.load(Ordering::Acquire),
+        usize::from(!before_flush)
+    );
     let operations = result.checkpoint().manifest().ledger().operations();
     let effects = operations
         .iter()
         .filter(|record| matches!(record.kind(), DurableOperationKind::Effect { .. }))
         .collect::<Vec<_>>();
     assert_eq!(effects.len(), 3);
-    assert!(
-        effects[0]
-            .transitions()
-            .iter()
-            .any(|step| { matches!(step.state(), DurableOperationState::Completed(_)) })
-    );
-    for effect in &effects[1..] {
+    if before_flush {
+        assert!(
+            effects[0]
+                .transitions()
+                .iter()
+                .all(|step| !matches!(step.state(), DurableOperationState::Claimed(_)))
+        );
+    } else {
+        assert!(
+            effects[0]
+                .transitions()
+                .iter()
+                .any(|step| { matches!(step.state(), DurableOperationState::Completed(_)) })
+        );
+        assert!(lock_mutex(&sink.observations).iter().any(|observation| {
+            observation
+                .context()
+                .call_id()
+                .is_some_and(|call| call.as_uuid().as_u128() == 0x6001)
+                && matches!(
+                    observation.kind(),
+                    TelemetryObservationKind::JobPreempted {
+                        kind: crate::JobPreemption::Superseded
+                    }
+                )
+        }));
+    }
+    for effect in &effects[usize::from(!before_flush)..] {
         assert!(
             effect.transitions().iter().any(|step| {
                 matches!(step.state(), DurableOperationState::ProvenNotDispatched(_))
@@ -397,6 +475,105 @@ async fn steering_a_mutation_group_settles_running_work_and_proves_no_dispatch_f
         );
     }
     agent.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn unknown_group_member_remains_uncertain_while_its_siblings_settle() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
+    let store = Arc::new(TestCreateStore::default());
+    let sessions = DurableSessionRuntime::current(
+        store.clone(),
+        RuntimeDurability::Required,
+        NonZeroU64::new(30).ok_or("lease")?,
+    )?;
+    let descriptor = durable_test_descriptor("test.route")?;
+    let authority = artifact_authority(&descriptor, 1)?;
+    let probe = Arc::new(OrderedDispatchProbe {
+        unknown_first: true,
+        ..Default::default()
+    });
+    let registry = probe_registry(probe.clone(), ToolConcurrency::Serial, ToolEffect::Mutating)?;
+    let builder = || -> TestResult<AgentBuilder> {
+        let configured = configured_test_model(
+            batch_model(&descriptor, &authority, [3])?,
+            descriptor.clone(),
+            authority.clone(),
+            &registry,
+            LocalDurabilityDisposition::DurableRequired,
+            ContextAdmissionRequirement::AnyBounded,
+        )?;
+        Ok(
+            AgentBuilder::new(configured, registry.clone(), Arc::clone(&workspace))
+                .tool_scheduler(ToolScheduler::new(3)?, ToolRuntimeConfig::new(3)?)
+                .tool_policy(Arc::new(AlwaysAllowPolicy))
+                .request_policy(AgentRequestPolicy::new(
+                    GenerationLimits::new(NonZeroU32::new(128), Vec::new())?,
+                    ReasoningPolicy::Disabled,
+                ))
+                .identity_sources(
+                    Arc::new(FixedClock::new(Timestamp::new(10, 0)?)),
+                    Arc::new(SystemIdGenerator),
+                ),
+        )
+    };
+    let agent = sessions
+        .create("create:unknown-mutation-group", builder()?)
+        .await?;
+    let command = CommandId::new("root:unknown-mutation-group")?;
+    let turn = agent
+        .start(command.clone(), "run three disjoint mutations")
+        .await?
+        .into_turn()
+        .ok_or("expected a new turn")?;
+    let result = tokio::time::timeout(Duration::from_secs(20), turn.result()).await??;
+    assert!(
+        matches!(result.outcome(), TurnResultOutcome::RecoveryRequired(error) if error.kind() == AgentErrorKind::OutcomeUnknown),
+        "{:?}",
+        result.outcome()
+    );
+    assert_eq!(probe.started.load(Ordering::Acquire), 3);
+    let checkpoint = result.checkpoint();
+    let operations = checkpoint.manifest().ledger().operations();
+    let effects = operations
+        .iter()
+        .filter(|record| matches!(record.kind(), DurableOperationKind::Effect { .. }))
+        .collect::<Vec<_>>();
+    assert_eq!(effects.len(), 3);
+    assert!(matches!(
+        effects[0].state(),
+        DurableOperationState::OutcomeUnknown(_)
+    ));
+    for effect in &effects[1..] {
+        assert!(matches!(
+            effect.state(),
+            DurableOperationState::Completed(_)
+        ));
+        assert_eq!(
+            effects[0].transitions()[0].checkpoint_id(),
+            effect.transitions()[0].checkpoint_id()
+        );
+    }
+    let address =
+        DurableSessionAddress::new(agent.session_id(), agent.branch_id(), checkpoint.id());
+    let _ = agent.shutdown().await;
+    let DurableRuntimeOpen::Opened(reopened) = sessions
+        .open("open:unknown-mutation-group", address, builder()?)
+        .await?
+    else {
+        return Err("uncertain group did not reopen to its exact recovery result".into());
+    };
+    let recovered = reopened.checkpoint();
+    let terminal = crate::runtime::checkpoint_root_terminal_result(&recovered, &command)?
+        .ok_or("missing recovered turn")?;
+    assert_eq!(terminal.turn_id(), result.turn_id());
+    assert_eq!(
+        probe.started.load(Ordering::Acquire),
+        3,
+        "reopen redispatched an effect"
+    );
+    reopened.shutdown().await?;
     Ok(())
 }
 

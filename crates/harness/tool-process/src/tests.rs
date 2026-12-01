@@ -2051,13 +2051,22 @@ async fn execute_process_session_tool(
     tool: &str,
     arguments: &str,
 ) -> Result<ToolOutcome, Box<dyn Error>> {
+    let invocation = prepare_process_session_tool(registry, tool, arguments)?;
+    execute_process_invocation(registry, environment, invocation).await
+}
+
+fn prepare_process_session_tool(
+    registry: &FrozenToolRegistry,
+    tool: &str,
+    arguments: &str,
+) -> Result<ToolInvocation, Box<dyn Error>> {
     let ids = (
         RunId::from_str("00000000-0000-0000-0000-000000000580")?,
         TurnId::from_str("00000000-0000-0000-0000-000000000581")?,
         AttemptId::from_str("00000000-0000-0000-0000-000000000582")?,
         CallId::from_str("00000000-0000-0000-0000-000000000583")?,
     );
-    let invocation = registry.prepare(ToolInvocationRequest::new(
+    Ok(registry.prepare(ToolInvocationRequest::new(
         ids.0,
         ids.1,
         ids.2,
@@ -2065,8 +2074,45 @@ async fn execute_process_session_tool(
         ToolName::new(tool)?,
         ToolCorrelation::default(),
         arguments,
-    ))?;
-    execute_process_invocation(registry, environment, invocation).await
+    ))?)
+}
+
+#[test]
+fn process_poll_permits_share_explicit_sessions_but_exclude_wake() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let run = "00000000-0000-0000-0000-000000000580".parse::<RunId>()?;
+    let environment = ExecutionEnvironment::host(
+        plakous_tools::ExecutionEnvironmentScope::Run(run),
+        directory.path(),
+        ".",
+        plakous_tools::ExecutionEnvironmentConfig::default(),
+    )?;
+    let registry = process_session_registry()?;
+    let poll = |mut args: serde_json::Value| -> Result<_, Box<dyn Error>> {
+        args["yield_time_ms"] = 100.into();
+        args["max_output_bytes"] = 100.into();
+        args["max_output_records"] = 4.into();
+        let invocation =
+            prepare_process_session_tool(&registry, PROCESS_SESSION_POLL_NAME, &args.to_string())?;
+        Ok(executor(&registry, &invocation)?.dispatch_concurrency(&invocation, &environment))
+    };
+    let single = poll(json!({"session_id": 3}))?;
+    let second = poll(json!({"session_id": 4}))?;
+    assert_ne!(single, second);
+    assert_eq!(single, poll(json!({"session_ids": [3]}))?);
+    let Some(ToolConcurrency::ResourceExclusive(keys)) = poll(json!({"session_ids":[3,4]}))? else {
+        return Err("explicit sessions did not receive scheduler keys".into());
+    };
+    assert_eq!(
+        single,
+        Some(ToolConcurrency::ResourceExclusive(vec![keys[0].clone()]))
+    );
+    assert_eq!(
+        second,
+        Some(ToolConcurrency::ResourceExclusive(vec![keys[1].clone()]))
+    );
+    assert_eq!(poll(json!({"session_ids":[3,4], "wake":"any"}))?, None);
+    Ok(())
 }
 
 async fn execute_process_invocation(

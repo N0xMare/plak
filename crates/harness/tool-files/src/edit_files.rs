@@ -345,7 +345,10 @@ impl ToolExecutor for EditFilesTool {
         invocation: &ToolInvocation,
         environment: &plakous_tools::ExecutionEnvironment,
     ) -> Option<plakous_model::ToolConcurrency> {
-        crate::file_dispatch_concurrency(environment, edit_paths(invocation))
+        crate::file_dispatch_concurrency(
+            environment,
+            decode_arguments(invocation).ok().and_then(edit_paths),
+        )
     }
 
     fn execute(self: Arc<Self>, invocation: ToolInvocation, context: ToolContext) -> ToolFuture {
@@ -400,8 +403,7 @@ impl ToolExecutor for EditFilesTool {
     }
 }
 
-fn edit_paths(invocation: &ToolInvocation) -> Option<Vec<PathBuf>> {
-    let args: EditArgs = decode_arguments(invocation).ok()?;
+fn edit_paths(args: EditArgs) -> Option<Vec<PathBuf>> {
     if args.ops.len() > MAX_STANDARD_PATCH_CHANGES {
         return None;
     }

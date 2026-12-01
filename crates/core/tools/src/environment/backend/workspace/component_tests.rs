@@ -15,6 +15,26 @@ const DIRECTORY: OFlags = OFlags::RDONLY
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
 
+#[test]
+fn parent_creation_rollback_leaves_the_directory_won_by_another_writer() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let parent = fs::File::open(root.path())?;
+    let mut winner = super::CreatedParents {
+        created: Vec::new(),
+    };
+    let mut loser = super::CreatedParents {
+        created: Vec::new(),
+    };
+    let name = std::ffi::OsStr::new("shared");
+    winner.mkdir(&parent, name, Path::new("shared"))?;
+    loser.mkdir(&parent, name, Path::new("shared"))?;
+    drop(loser);
+    assert!(root.path().join(name).is_dir());
+    drop(winner);
+    assert!(!root.path().join(name).exists());
+    Ok(())
+}
+
 /// Both kernels answer a no-follow directory open of any link with ENOTDIR;
 /// the component open reports every link as a loop and leaves the rest alone.
 #[test]

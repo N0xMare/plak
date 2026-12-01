@@ -372,6 +372,13 @@ async fn execute_tool(
         if let Some(error) = dispatch_observer.take_error() {
             return Err(error);
         }
+        dispatch_observer.telemetry.emit(TelemetryObservation::new(
+            telemetry_context,
+            clock.now(),
+            TelemetryObservationKind::JobPreempted {
+                kind: crate::JobPreemption::Superseded,
+            },
+        ));
         return super::tools::superseded_tool_execution(&call);
     }
     if let Ok(outcome) = &execution_outcome {

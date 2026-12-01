@@ -118,6 +118,51 @@ fn spec() -> TestResult<McpServerSpec> {
     ))
 }
 
+#[tokio::test]
+async fn dispatch_permits_are_shared_by_the_server_not_the_tool_name() -> TestResult {
+    use plakous_model::{AttemptId, ToolCorrelation, ToolName, ToolResourceKey, TurnId};
+    use plakous_tools::{ToolInvocationRequest, ToolRegistryBuilder};
+
+    let (harness, _) = harness(standard(Style::Initialize, 2))?;
+    let pool = McpPool::new();
+    for server in ["first", "second"] {
+        let spec = McpServerSpec::stdio(McpServerName::new(server)?, "mcp-fake-server", []);
+        let lease = pool.lease(spec, Arc::clone(&harness.environment)).await?;
+        let listing = lease
+            .freeze(&McpToolSelection::Named(vec![
+                "image".into(),
+                "fail".into(),
+            ]))
+            .await?;
+        let pack = McpToolPack::new(lease, &listing);
+        let mut registry = ToolRegistryBuilder::default();
+        for registration in pack.registrations()? {
+            registry.register(registration)?;
+        }
+        let registry = registry.freeze();
+        for tool in ["image", "fail"] {
+            let invocation = registry.prepare(ToolInvocationRequest::new(
+                "00000000-0000-0000-0000-000000000041".parse::<RunId>()?,
+                "00000000-0000-0000-0000-000000000042".parse::<TurnId>()?,
+                "00000000-0000-0000-0000-000000000043".parse::<AttemptId>()?,
+                "00000000-0000-0000-0000-000000000044".parse::<CallId>()?,
+                ToolName::new(format!("mcp__{server}__{tool}"))?,
+                ToolCorrelation::default(),
+                "{}",
+            ))?;
+            let executor = plakous_tools::internal::executor(&registry, &invocation)?;
+            assert_eq!(
+                executor.dispatch_concurrency(&invocation, &harness.environment),
+                Some(ToolConcurrency::ResourceExclusive(vec![
+                    ToolResourceKey::new(format!("mcp-server:{server}"))?
+                ]))
+            );
+        }
+    }
+    pool.shutdown().await;
+    Ok(())
+}
+
 fn progress() -> TestResult<(ProgressSink, ProgressReceiver)> {
     Ok(ProgressSink::channel(
         16,

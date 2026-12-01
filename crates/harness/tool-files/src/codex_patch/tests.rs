@@ -1,6 +1,19 @@
 use super::*;
 
 #[test]
+fn patch_permit_paths_include_both_ends_of_moves_and_other_files() {
+    let patch = "*** Begin Patch\n*** Update File: old\n*** Move to: new\n*** Add File: added\n+x\n*** Delete File: removed\n*** End Patch";
+    assert_eq!(
+        codex_patch_paths(patch),
+        Some(
+            ["old", "new", "added", "removed"]
+                .map(PathBuf::from)
+                .to_vec()
+        )
+    );
+}
+
+#[test]
 fn parses_add_update_and_delete() {
     let patch = "*** Begin Patch\n*** Add File: hello.txt\n+Hello\n*** Update File: src/app.py\n@@ def greet():\n-print(\"Hi\")\n+print(\"Hello\")\n*** Delete File: obsolete.txt\n*** End Patch\n";
     let ops = parse_codex_patch(patch).expect("parse");

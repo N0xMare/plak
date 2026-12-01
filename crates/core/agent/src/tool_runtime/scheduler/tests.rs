@@ -56,9 +56,10 @@ fn filesystem_permits_exclude_ancestors_but_not_siblings() -> Result<(), Box<dyn
     let scheduler = ToolScheduler::with_waiter_limit(3, 8)?;
     let first_lane = scheduler.runtime_lane(ToolRuntimeConfig::new(3)?);
     let second_lane = scheduler.runtime_lane(ToolRuntimeConfig::new(3)?);
-    let file = resource("workspace.filesystem/dir/one")?;
-    let sibling = resource("workspace.filesystem/dir/two")?;
-    let parent = resource("workspace.filesystem/dir")?;
+    let file = resource("workspace.filesystem/r-first/dir/one")?;
+    let sibling = resource("workspace.filesystem/r-first/dir/two")?;
+    let parent = resource("workspace.filesystem/r-first/dir")?;
+    let other_root = resource("workspace.filesystem/r-second/one")?;
     let root = resource("workspace.filesystem")?;
     let one =
         futures::executor::block_on(SchedulerPermits::acquire(&scheduler, &first_lane, &file))?;
@@ -70,6 +71,13 @@ fn filesystem_permits_exclude_ancestors_but_not_siblings() -> Result<(), Box<dyn
     let Poll::Ready(Ok(two)) = poll_once(two.as_mut()) else {
         return Err("a sibling file should be independent".into());
     };
+    let mut alias = Box::pin(SchedulerPermits::acquire(
+        &scheduler,
+        &second_lane,
+        &other_root,
+    ));
+    assert!(poll_once(alias.as_mut()).is_pending());
+    drop(alias);
     let mut directory = Box::pin(SchedulerPermits::acquire(&scheduler, &second_lane, &parent));
     assert!(poll_once(directory.as_mut()).is_pending());
     let mut workspace = Box::pin(SchedulerPermits::acquire(&scheduler, &first_lane, &root));

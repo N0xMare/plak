@@ -94,34 +94,22 @@ fn file_dispatch_concurrency(
     paths: Option<Vec<PathBuf>>,
 ) -> Option<plakous_model::ToolConcurrency> {
     use plakous_model::{ToolConcurrency, ToolResourceKey};
-    use std::path::Component;
 
     if environment.is_remote() {
         return None;
     }
+    let workspace = environment.workspace();
+    let root = plakous_model::sha256_hex(&[&workspace
+        .root()
+        .as_os_str()
+        .as_encoded_bytes()
+        .to_ascii_lowercase()]);
     let keys = paths.and_then(|paths| {
         paths
             .iter()
             .map(|path| {
-                let relative = environment.workspace().relative_input(path).ok()?;
-                let absolute = environment.workspace().root().join(relative);
-                let path = absolute
-                    .components()
-                    .filter(|part| !matches!(part, Component::CurDir | Component::RootDir))
-                    .map(|part| match part {
-                        Component::Normal(name) => name.to_str().filter(|name| name.is_ascii()),
-                        _ => None,
-                    })
-                    .collect::<Option<Vec<_>>>()?
-                    .join("/");
-                if path.is_empty() {
-                    return None;
-                }
-                ToolResourceKey::new(format!(
-                    "workspace.filesystem/{}",
-                    path.to_ascii_lowercase()
-                ))
-                .ok()
+                let relative = workspace.relative_input(path).ok()?;
+                ToolResourceKey::new(file_path_key(&root[..24], &relative)?).ok()
             })
             .collect::<Option<std::collections::BTreeSet<_>>>()
     });
@@ -131,6 +119,81 @@ fn file_dispatch_concurrency(
         }
         _ => plakous_tools::workspace_concurrency(&["workspace.filesystem"]).ok()?,
     })
+}
+
+fn file_path_key(root: &str, relative: &Path) -> Option<String> {
+    use std::fmt::Write as _;
+    use std::path::Component;
+
+    let mut key = format!("workspace.filesystem/r-{root}");
+    for part in relative.components() {
+        let name = match part {
+            Component::CurDir => continue,
+            Component::Normal(name) => name.to_str().filter(|name| name.is_ascii())?,
+            _ => return None,
+        };
+        key.push('/');
+        for byte in name.bytes().map(|byte| byte.to_ascii_lowercase()) {
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.') {
+                key.push(char::from(byte));
+            } else {
+                write!(key, ":{byte:02x}").ok()?;
+            }
+            if key.len() > 128 {
+                return None;
+            }
+        }
+    }
+    Some(key)
+}
+
+#[cfg(test)]
+#[test]
+fn file_permits_normalize_case_and_escape_names_and_bound_the_key_set()
+-> Result<(), Box<dyn std::error::Error>> {
+    use plakous_model::{RunId, ToolConcurrency};
+    use plakous_tools::{
+        ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope,
+    };
+
+    let directory = tempfile::tempdir()?;
+    let deep = directory.path().join("root".repeat(42));
+    std::fs::create_dir(&deep)?;
+    let environment = ExecutionEnvironment::host(
+        ExecutionEnvironmentScope::Run("00000000-0000-0000-0000-000000000041".parse::<RunId>()?),
+        &deep,
+        ".",
+        ExecutionEnvironmentConfig::default(),
+    )?;
+    let permits = |paths| file_dispatch_concurrency(&environment, Some(paths));
+    let single = |path: &str| permits(vec![PathBuf::from(path)]);
+    let whole = Some(plakous_tools::workspace_concurrency(&[
+        "workspace.filesystem",
+    ])?);
+    assert_eq!(single("Foo"), single("foo"));
+    let parent = single("Some Dir+@~");
+    let child = single("some dir+@~/File");
+    let (
+        Some(ToolConcurrency::ResourceExclusive(parent)),
+        Some(ToolConcurrency::ResourceExclusive(child)),
+    ) = (parent, child)
+    else {
+        return Err("expected file permits".into());
+    };
+    assert!(parent[0].as_str().ends_with("/some:20dir:2b:40:7e"));
+    assert_eq!(child[0].as_str(), format!("{}/file", parent[0].as_str()));
+    assert_ne!(single("a b"), single("a:20b"));
+    assert_eq!(single("ä"), whole);
+    assert_eq!(single(&"a".repeat(129)), whole);
+    assert_eq!(
+        permits(
+            (0..17)
+                .map(|n| PathBuf::from(format!("file-{n}")))
+                .collect()
+        ),
+        whole
+    );
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

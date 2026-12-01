@@ -5,6 +5,20 @@ use plakous_tools::{
 };
 use std::str::FromStr;
 
+#[test]
+fn edit_permit_paths_include_both_ends_of_moves_and_other_ops()
+-> Result<(), Box<dyn std::error::Error>> {
+    let args = serde_json::from_value(json!({"ops":[
+        {"op":"move","path":"old","to":"new"},
+        {"op":"delete","path":"removed"}
+    ]}))?;
+    assert_eq!(
+        edit_paths(args),
+        Some(["old", "new", "removed"].map(PathBuf::from).to_vec())
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn sdk_dot_path_commit_races_keep_the_exact_guard_refusal()
 -> Result<(), Box<dyn std::error::Error>> {

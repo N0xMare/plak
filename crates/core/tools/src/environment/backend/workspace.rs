@@ -1266,6 +1266,25 @@ struct CreatedParents {
 }
 
 impl CreatedParents {
+    fn mkdir(
+        &mut self,
+        parent: &fs::File,
+        name: &std::ffi::OsStr,
+        path: &Path,
+    ) -> Result<(), ExecutionBackendError> {
+        let owner = parent
+            .try_clone()
+            .map_err(|_| io_error("workspace mutation parent could not be retained"))?;
+        match mkdirat(parent, name, Mode::from_raw_mode(0o755)) {
+            Ok(()) => self.created.push((owner, PathBuf::from(name))),
+            Err(Errno::EXIST) => return Ok(()),
+            Err(errno) => return Err(workspace_open_error(path, errno)),
+        }
+        parent
+            .sync_all()
+            .map_err(|_| io_error("workspace mutation parent sync failed"))
+    }
+
     fn keep(&mut self) {
         self.created.clear();
     }
@@ -1307,18 +1326,11 @@ fn create_missing_parents(
         match openat_component(&current, name, directory_flags, Mode::empty()) {
             Ok(descriptor) => current = fs::File::from(descriptor),
             Err(Errno::NOENT) => {
-                match mkdirat(&current, name, Mode::from_raw_mode(0o755)) {
-                    Ok(()) | Err(Errno::EXIST) => {}
-                    Err(errno) => return Err(workspace_open_error(parent, errno)),
-                }
-                current
-                    .sync_all()
-                    .map_err(|_| io_error("workspace mutation parent sync failed"))?;
+                created.mkdir(&current, name, parent)?;
                 let next = fs::File::from(
                     openat_component(&current, name, directory_flags, Mode::empty())
                         .map_err(|errno| workspace_open_error(parent, errno))?,
                 );
-                created.created.push((current, PathBuf::from(name)));
                 current = next;
             }
             Err(errno) => return Err(workspace_open_error(parent, errno)),

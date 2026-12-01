@@ -299,9 +299,11 @@ impl ToolExecutor for ProcessSessionTools {
     fn dispatch_concurrency(
         &self,
         invocation: &ToolInvocation,
-        _environment: &plakous_tools::ExecutionEnvironment,
+        environment: &plakous_tools::ExecutionEnvironment,
     ) -> Option<ToolConcurrency> {
-        if invocation.identity().name().as_str() != PROCESS_SESSION_POLL_NAME {
+        if environment.is_remote()
+            || invocation.identity().name().as_str() != PROCESS_SESSION_POLL_NAME
+        {
             return None;
         }
         let arguments = invocation.arguments().value();
