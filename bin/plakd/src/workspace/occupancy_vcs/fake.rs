@@ -51,6 +51,10 @@ impl FakeOp {
     /// Kept as a predicate so a caller's oracle reads as a rule rather
     /// than as a hard-coded set.
     #[must_use]
+    #[allow(
+        clippy::unused_self,
+        reason = "the fixture predicate describes every port operation"
+    )]
     pub const fn is_effect(self) -> bool {
         true
     }

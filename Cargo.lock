@@ -2851,25 +2851,36 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "clap",
+ "futures",
  "futures-util",
  "getrandom 0.4.3",
+ "gix",
  "http-body-util",
  "hyper",
  "hyper-util",
+ "image",
  "jiff",
+ "jj-lib",
  "nix",
  "plakd-wire-types",
  "plakous",
+ "plakous-compose",
  "plakous-host-protocol",
- "plakous-hosted",
+ "plakous-image",
+ "plakous-model",
  "plakous-offline-crash-harness",
- "plakous-recursive-subagents",
- "plakous-recursive-subagents-store",
+ "plakous-providers",
+ "plakous-store",
+ "plakous-tools",
  "portable-pty",
  "proptest",
+ "prost",
+ "rayon",
+ "rcgen",
  "ring",
  "rusqlite",
  "rustix",
+ "rustls",
  "schemars",
  "serde",
  "serde_json",
@@ -2879,7 +2890,9 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite",
+ "tokio-util",
  "toml",
  "toml_edit",
  "tracing",
@@ -3007,40 +3020,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "uuid",
- "zeroize",
-]
-
-[[package]]
-name = "plakous-hosted"
-version = "0.0.4"
-dependencies = [
- "image",
- "nix",
- "plakous",
- "plakous-compose",
- "plakous-host-protocol",
- "plakous-image",
- "plakous-model",
- "plakous-offline-crash-harness",
- "plakous-providers",
- "plakous-recursive-subagents",
- "plakous-recursive-subagents-store",
- "plakous-tools",
- "plakous-workspace",
- "proptest",
- "rcgen",
- "rusqlite",
- "rustls",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "time",
- "tokio",
- "tokio-rustls",
- "toml",
- "tracing",
  "uuid",
  "zeroize",
 ]
@@ -3222,44 +3201,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "plakous-recursive-subagents"
-version = "0.0.4"
-dependencies = [
- "futures-util",
- "plakous",
- "plakous-host-protocol",
- "plakous-offline-crash-harness",
- "plakous-workspace",
- "proptest",
- "rustix",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tokio-util",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "plakous-recursive-subagents-store"
-version = "0.0.4"
-dependencies = [
- "plakous",
- "plakous-recursive-subagents",
- "plakous-store",
- "plakous-workspace",
- "proptest",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "tokio",
- "uuid",
-]
-
-[[package]]
 name = "plakous-runner"
 version = "0.0.4"
 dependencies = [
@@ -3387,23 +3328,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "zeroize",
-]
-
-[[package]]
-name = "plakous-workspace"
-version = "0.0.4"
-dependencies = [
- "futures",
- "gix",
- "jj-lib",
- "plakous-host-protocol",
- "prost",
- "rayon",
- "rustix",
- "serde",
- "sha2",
- "tempfile",
- "tokio",
 ]
 
 [[package]]

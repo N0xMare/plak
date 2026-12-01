@@ -407,7 +407,24 @@ class ReleaseClosureTests(unittest.TestCase):
     def test_both_targets_match_cargo_tree_without_jj_or_gix(self) -> None:
         for triple in (DARWIN, LINUX):
             with self.subTest(triple=triple):
-                metadata = release_tarball.load_metadata(triple, None)
+                # Native JJ is a product opt-in, so request it explicitly
+                # in metadata to exercise filtering back to the shipping closure.
+                metadata = json.loads(
+                    subprocess.check_output(
+                        [
+                            "cargo",
+                            "metadata",
+                            "--locked",
+                            "--offline",
+                            "--format-version=1",
+                            "--filter-platform",
+                            triple,
+                            "--features",
+                            "plakd/jj",
+                        ],
+                        cwd=ROOT,
+                    )
+                )
                 linked = release_tarball.release_closure(triple)
                 listed = release_tarball.third_party(metadata, linked)
                 names = [package["name"] for package in listed]

@@ -902,7 +902,7 @@ def library_compile_commands(package: str) -> list[tuple[str, list[str]]]:
         ]
     if package == "plakd":
         return [
-            ("no-optional-features", cargo_command("check", (), False, package) + lib),
+            ("default", cargo_command("check", (), True, package) + lib),
             (
                 "all-features",
                 [
@@ -926,7 +926,7 @@ def check_facade_profiles(manifests: dict[str, dict[str, object]], root: Path = 
 
 
 def check_product_profiles(manifests: dict[str, dict[str, object]], root: Path = ROOT) -> list[str]:
-    """Compile the product without optional features and with all features."""
+    """Compile the product with its default and all-features selections."""
     return check_library_profiles(manifests, "plakd", root)
 
 

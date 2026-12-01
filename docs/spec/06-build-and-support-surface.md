@@ -140,7 +140,7 @@ raised without review. Use 2n+3 closure witnesses (none, single,
 all-minus-single, default, full/public union), not a cross-product.
 Repository-only seam features are excluded. Verify named transitive
 exclusions and actual standalone compile profiles, including minimal
-composition and both product feature extremes; a Cargo graph is not a
+composition and default and all-features product builds; a Cargo graph is not a
 compile result. Cache hits still validate checkout-specific inputs;
 without a Git inventory bypass the cache. Build/no-cache selections
 query Cargo directly.

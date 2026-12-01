@@ -17,7 +17,7 @@ class = "repository-only"
 plakous = { version = "0.0.4", path = "../../../crates/plakous", features = ["full"] }
 plakous-agent = { version = "0.0.4", path = "../../../crates/core/agent" }
 plakous-tools = { version = "0.0.4", path = "../../../crates/core/tools" }
-plakd = { version = "0.0.4", path = "../../../bin/plakd", default-features = false }
+plakd = { version = "0.0.4", path = "../../../bin/plakd" }
 
 [[bin]]
 name = "tools_internal_process_dispatch"

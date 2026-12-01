@@ -313,7 +313,7 @@ class FacadeProfileTests(unittest.TestCase):
             ["plakous: package missing from workspace metadata"],
         )
 
-    def test_product_profiles_are_none_and_all_features(self):
+    def test_product_profiles_are_default_and_all_features(self):
         clean = subprocess.CompletedProcess([], 0, "", "")
         manifests = {"plakd": self.MANIFESTS["plakous"]}
         with mock.patch.object(feature_gate.subprocess, "run", return_value=clean) as run:
@@ -321,7 +321,7 @@ class FacadeProfileTests(unittest.TestCase):
         commands = [call.args[0] for call in run.call_args_list]
         self.assertEqual(len(commands), 2)
         self.assertEqual(commands[0][commands[0].index("-p") + 1], "plakd")
-        self.assertIn("--no-default-features", commands[0])
+        self.assertNotIn("--no-default-features", commands[0])
         self.assertNotIn("--features", commands[0])
         self.assertNotIn("--all-features", commands[0])
         self.assertEqual(commands[1][commands[1].index("-p") + 1], "plakd")
