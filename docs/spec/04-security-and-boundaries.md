@@ -590,6 +590,14 @@ same exchange. A failed write may have emitted ciphertext, but the peer can
 have received at most an incomplete request prefix. A failure after the TLS
 stream accepts any request plaintext is not replaced (chapter 01 §13.1).
 
+For `openai-compat`, the gateway latches the home's exact POST URL and
+named-secret reference. Only the gateway reads that bearer; URL, method,
+unnamed account, custodied header names and credential fence must match.
+Never redirect or fall back. Plain HTTP requires a numeric loopback literal;
+LAN requires publicly trusted HTTPS. With no configured bearer, the route
+sends directly without credentials. Response bodies and credential fields
+do not appear in diagnostics.
+
 A custodied placeholder that reaches a direct exchange is refused unsent,
 so a route can never send one
 to a provider, and the placeholder carries only the account reference and

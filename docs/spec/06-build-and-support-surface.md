@@ -104,6 +104,9 @@ implementation is not a public auth feature. JWT supports only the
 explicit provider selections. Manifest edges own the remaining closure
 inventory, including default-web and JJ forwarding.
 
+The facade's `openai-compat` capability is off by default and has a
+standalone compile witness. The host binds it only when locally configured.
+
 No-JJ product handles colocated repos as Git with diagnostics; JJ-only
 refuses. Backends are explicit and independently selectable without
 defaults. Source builds without web reject the web host capability.

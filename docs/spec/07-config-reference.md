@@ -56,7 +56,8 @@ Recommendation aliases are presentation, not admission. Ambiguous bare
 
 ## 3. `config.toml`
 
-Only the scalar keys below and named families §§3.4–3.6 load. Named families
+Only the fifteen scalar-key sections below and the three named families
+in §§3.4–3.6 load. Named families
 are file-authored; scalar saves preserve them, and show renders the tool/server
 tables. Absence of unset host/web sections is preserved on save; clearing
 their last key removes the empty table. Doctor reports present host, runner
@@ -68,6 +69,12 @@ Refuse a CLI cap at or below its settlement threshold; warn at the ordinary
 threshold alone. Hand edits can bypass this check but startup/doctor diagnose
 it without rewriting. Session counts have no settlement reserve; aggregate
 hard caps also stop growing settlement and recovery (chapter 01 §5).
+
+The home-only `[openai_compat]` table binds one account, with no named
+variants or discovery. The endpoint allows HTTP only to `127.0.0.1` or
+`[::1]`; use publicly trusted HTTPS otherwise. A configured bearer is
+gateway-held on the exact POST pin; changing the URL or secret reference
+requires a gateway restart and never retargets saved sessions.
 
 | key | type | default | constraint | meaning |
 | --- | --- | --- | --- | --- |
@@ -91,6 +98,12 @@ hard caps also stop growing settlement and recovery (chapter 01 §5).
 | `jobs.foreground_seconds` | integer | `30` | 1..=600 | Default process foreground budget before promotion. Bound at session construction and rebind; exact reopen keeps the stored value. |
 | `jobs.max_runtime_hours` | integer | `10` | 1..=24 | Hard runtime cap per background process. Bound at session construction and rebind; exact reopen keeps the stored value. |
 | `api.full_window` | bool | `false` | true or false | Admit direct API sessions (openai, anthropic, xai-api) under the model's full input window instead of the provider's price threshold. Bound at session construction and rebind; exact reopen keeps the stored value. |
+| `openai_compat.base_url` | string | `(unset)` | HTTPS or HTTP to a loopback literal; home-scoped | API prefix; appends `/chat/completions`. |
+| `openai_compat.api_key_secret` | string | `(unset)` | named secret; home-scoped | Optional gateway-held bearer reference. |
+| `openai_compat.context_window` | integer | `(unset)` | greater than max_output_tokens; home-scoped | Required token window for model literals on this endpoint. |
+| `openai_compat.max_output_tokens` | integer | `4096` | 1..=4294967295; home-scoped | Completion token reservation and request bound. |
+| `openai_compat.reasoning_field` | bool | `false` | home-scoped | Read visible reasoning fields without requesting effort. |
+| `openai_compat.strict_tool_schemas` | bool | `false` | home-scoped | Emit the optional strict field for tool functions. |
 | `host.reload_requests` | bool | `false` | true or false; home-scoped | Permit this user's own processes to request a hosted-session reload (plakd session reload <session> --expect-binary <id>). The serving host records the outcome and points to the operator-managed host restart; replacing a client does not upgrade its sessions. |
 | `compaction.enabled` | bool | `true` | — | Automatic transcript compaction when a session approaches its context bound. |
 | `skills.enabled` | bool | `true` | true or false | Discover Agent Skills (<workspace>/.agents/skills, then ~/.agents/skills; both on the selected runner for a remote session, using that runner process's home, never the host's) when a session is constructed, list them in its instructions, let its read tool read files under that user skill root on the same machine, and give Claude-vocabulary sessions the Skill tool. Bound when a new session or spawn is constructed; exact reopen keeps the listing and tools it froze, and a fork, rebind or switch keeps the source session's on or off. |
@@ -344,11 +357,14 @@ checks precede existence.
 
 ## 4. `agents/<name>.toml`
 
+An `openai-compat` template binds a non-empty model literal, omits
+`effort`, and accepts only `direct` or `plakous-default` (which binds direct).
+
 | field | type | default | constraint | meaning |
 | --- | --- | --- | --- | --- |
-| `account` | string | `(required)` | a provider kind: codex\|chatgpt\|grok\|supergrok\|xai-oauth\|claude\|openrouter\|openai\|anthropic\|xai-api; a named account (codex/work) is a load error naming the template | Provider kind the copy runs on. The session holds the named account per kind (chapter 02 §4.4.1); a spawn binds the session's account for this kind. |
-| `model` | string | `(required)` | non-empty; a direct API account must name an enrolled model, checked at load; every other account is checked at bind | Exact model id. |
-| `effort` | string | `(unset)` | none\|low\|medium\|high\|xhigh\|max\|ultra; Codex offers low through max (never ultra); none is an explicit API effort, not an omitted one; a direct API account requires a level on the model's published ladder, checked at load; every other account is checked at bind | Reasoning effort; on a subscription account a typo surfaces as a bind failure, not a load error. |
+| `account` | string | `(required)` | a provider kind: codex\|chatgpt\|grok\|supergrok\|xai-oauth\|claude\|openrouter\|openai\|openai-compat\|anthropic\|xai-api; a named account (codex/work) is a load error naming the template | Provider kind the copy runs on. The session holds the named account per kind (chapter 02 §4.4.1); a spawn binds the session's account for this kind. |
+| `model` | string | `(required)` | non-empty; openai, anthropic and xai-api require an enrolled model at load; other accounts are checked at bind | Exact model id. |
+| `effort` | string | `(unset)` | none\|low\|medium\|high\|xhigh\|max\|ultra; Codex offers low through max (never ultra); none is an explicit API effort, not an omission; openai, anthropic and xai-api require a published level at load | Reasoning effort; a subscription account checks it at bind. |
 | `service_tier` | enum | (unset) | fast\|ultrafast; Codex kind only; the exact account and model must advertise the tier at bind | Request a named Codex processing tier. Omit for Standard. A child runs on its own template's tier, never its parent's. |
 | `composition` | enum | `"plakous-default"` | direct\|plakous-default\|native-ptc\|js-ptc\|py-ptc; native-ptc is refused for openrouter, anthropic and xai-api, and on openai is valid only for a model enrolled as CodeModeOnly | How the model composes the product tools: direct calls one at a time, or a programmatic tool calling (PTC) cell. native-ptc is the provider's own PTC system (today only Codex Code Mode is enrolled); js-ptc and py-ptc are harness PTC on every account. plakous-default uses the versioned Plakous-recommended tool presentation for this provider/model; the resolved presentation is pinned for the session and does not select or substitute a model. |
 | `protocol` | enum | `"auto"` | auto\|chat\|responses\|messages; anything but auto is OpenRouter-only | Wire protocol pin for an OpenRouter model whose family the gateway reports wrongly. |
