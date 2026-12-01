@@ -221,6 +221,9 @@ REQUIRED_DEPENDENCY_FEATURE_EDGES = {
     ("plakd", "test-support", "plakd-core/test-support"),
     ("plakd-core", "test-support", "plakous-store/test-support"),
     ("plakd", "jj", "plakd-core/jj"),
+    ("plakd", "maintainer", "plakd-core/maintainer"),
+    ("plakd-core", "test-support", "plakous/test-support"),
+    ("plakd-core", "test-support", "plakous-host-protocol/test-support"),
     # Content-free checkpoint classes are a repository-only tracing seam.
     ("plakous-store", "test-support", "plakous-agent/test-hooks"),
 }
@@ -632,7 +635,7 @@ def validate_feature_contracts(
             # The sole repository-only host -> store exception shares the
             # process tracer; the manifest gate is pinned by check_workspace.
             if (package, feature, edge) == (
-                "plakd",
+                "plakd-core",
                 "test-support",
                 "plakous-store/test-support",
             ):

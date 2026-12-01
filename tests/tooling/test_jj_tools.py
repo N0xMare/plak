@@ -140,7 +140,7 @@ class JjToolsTests(unittest.TestCase):
         import re
         import tomllib
 
-        manifest = tomllib.loads((ROOT / 'bin/plakd/Cargo.toml').read_text())
+        manifest = tomllib.loads((ROOT / 'crates/hosting/plakd-core/Cargo.toml').read_text())
         pin = manifest['dependencies']['jj-lib']['version'].removeprefix('=')
         source = (ROOT / 'crates/hosting/plakd-core/src/workspace/mod.rs').read_text()
         self.assertEqual(re.search(r'JJ_LIB_VERSION: &str = "([^"]+)"', source).group(1), pin)
