@@ -18,8 +18,8 @@ CODEX_LOCAL_LOGIN_ARGS = re.compile(r'\[\s*"login"\s*,\s*"codex"\s*(?P<rest>[^\]
 # The two managers guard every in-crate test with `cfg(test)`, and the facade
 # switches its own unit tests to the ephemeral seam.
 BROWSER_LOGIN_CALLERS = (
-    "crates/providers/openai/src/native_auth/",
-    "crates/providers/xai/src/native_auth",
+    "crates/providers/plakous-providers/src/openai/native_auth/",
+    "crates/providers/plakous-providers/src/xai/native_auth",
     "crates/plakous/src/subscriptions/codex.rs",
 )
 SCANNED_ROOTS = ("bin", "crates", "tests")
@@ -87,21 +87,21 @@ class PinnedCallbackPortTests(unittest.TestCase):
         self.assertEqual(findings, [])
 
     def test_listeners_bind_the_endpoint_seam_and_tests_guard_it(self) -> None:
-        codex = read("crates/providers/openai/src/native_auth/login.rs")
+        codex = read("crates/providers/plakous-providers/src/openai/native_auth/login.rs")
         self.assertIn("bind_loopback_listener(self.endpoints.loopback_ports)", codex)
         self.assertIn("refuse_pinned_test_loopback(self.endpoints.loopback_ports);", codex)
         self.assertIn("ports, CODEX_OAUTH.loopback_ports,", codex)
-        xai = read("crates/providers/xai/src/native_auth/manager.rs")
+        xai = read("crates/providers/plakous-providers/src/xai/native_auth/manager.rs")
         self.assertIn("bind_loopback_listener(self.core.endpoints.loopback_ports)", xai)
         self.assertIn("refuse_pinned_test_loopback(self.core.endpoints.loopback_ports);", xai)
-        xai_pins = read("crates/providers/xai/src/native_auth.rs")
+        xai_pins = read("crates/providers/plakous-providers/src/xai/native_auth.rs")
         self.assertIn("ports, XAI_OAUTH.loopback_ports,", xai_pins)
         facade = read("crates/plakous/src/subscriptions/codex.rs")
         self.assertRegex(
             facade,
             r"#\[cfg\(test\)\]\s*\{\s*manager = manager\s*\.with_fixture_endpoints_for_tests\(fixture_transport\.map\(\|\(_, origin\)\| origin\)\);",
         )
-        manager = read("crates/providers/openai/src/native_auth/manager.rs")
+        manager = read("crates/providers/plakous-providers/src/openai/native_auth/manager.rs")
         self.assertIn("self.endpoints.loopback_ports = &[0];", manager)
 
     def test_scanner_finds_pinned_binds_in_every_spelling(self) -> None:

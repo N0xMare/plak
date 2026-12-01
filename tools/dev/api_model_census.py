@@ -147,9 +147,9 @@ def public_error(status: int, body: bytes) -> str:
 
 def table_paths(root: Path) -> dict[str, Path]:
     return {
-        "openai": root / "crates/providers/openai/src/api_models.json",
-        "anthropic": root / "crates/providers/anthropic/src/api_models.json",
-        "xai": root / "crates/providers/xai/src/api_models.json",
+        "openai": root / "crates/providers/plakous-providers/src/openai/api_models.json",
+        "anthropic": root / "crates/providers/plakous-providers/src/anthropic/api_models.json",
+        "xai": root / "crates/providers/plakous-providers/src/xai/api_models.json",
     }
 
 

@@ -61,9 +61,11 @@ support or musl evidence.
 
 The image leaf owns inspection and limits; only normalization links a
 decoder. L0's edge remains featureless; hosted bounds match L0. Provider
-catalog transport stays below the facade; explicit shared exchange/auth
-edges do not move provider vocabulary or credentials into core. API-key
-providers re-export one common secret type, not compatibility aliases.
+catalogs, protocols, shared exchange, transport and auth stay below the facade
+in `plakous-providers`, which depends only on the model among workspace
+libraries. Network packs share transport and auth; transport and gateway
+framing cannot depend on auth or provider dialects. API-key providers
+re-export one common secret type, not compatibility aliases.
 
 ### 3.1 What each supported package promises
 
@@ -104,7 +106,8 @@ implementation is not a public auth feature. JWT supports only the
 explicit provider selections. Manifest edges own the remaining closure
 inventory, including default-web and JJ forwarding.
 
-The facade's `openai-compat` capability is off by default and has a
+Provider selectors enable only their wire families; native auth is a separate
+selection. The facade's `openai-compat` capability is off by default and has a
 standalone compile witness. The host binds it only when locally configured.
 
 No-JJ product handles colocated repos as Git with diagnostics; JJ-only

@@ -27,7 +27,7 @@ chapter.
 
 Except for the product-owned `plakd-wire-types`, every other `crates/**`
 package is a Plakous library in one of two positions.
-**Below the facade** — transports, kernels, providers, the store, the engines,
+**Below the facade** — `plakous-providers`, the store, the engines,
 the harness packs and prompts -- composed behind the facade. plakd and the
 host-layer libraries reach these through the facade, apart from the one
 recorded exception below; direct package nameability
@@ -69,7 +69,7 @@ Publication and Rust nameability confer accessibility, not support. A published
 package carries no direct-use compatibility, qualification, or support promise
 unless it is in the supported class.
 
-The workspace contains 39 packages: five supported, 31 published internal
+The workspace contains 29 packages: five supported, 21 published internal
 (the vendored `plakous-codex-code-mode-protocol` among them), and three
 repository-only. The supported and published-internal packages are publishable
 to crates.io as one exact cohort; the repository-only packages set
@@ -114,31 +114,20 @@ classes and directory policy.
 | `plakous-model` | `crates/core/model` | `core` | Provider-neutral model contracts: the object-safe `LanguageModel` boundary, validated descriptors and capabilities, canonical tool definitions and schemas, deterministic response assembly |
 | `plakous-tools` | `crates/core/tools` | `core` | Portable tool contracts, registries, exposure maps, execution environments and policy, the `ToolPack` seam and its compiler, durable composition markers and the standard identity vocabulary |
 | `plakous-agent` | `crates/core/agent` | `core` | The single-agent runtime: private single-owner driver, canonical history, checkpoints, tool/effect scheduling, compaction, telemetry sink. Implementation lives in the unsupported `internal` tier of the same package |
-| `plakous-http` | `crates/common/http` | `common` | Provider-blind bounded HTTP transport and SSE framing. One fresh connection per execute unless the client is explicitly pooled; no redirect, proxy, retry, or auth semantics |
-| `plakous-auth` | `crates/common/auth` | `common` | Provider-neutral auth foundations: secret containers, OAuth pins and workflow, callback binding, credential metadata, durable private storage |
 | `plakous-runner-protocol` | `crates/common/runner-protocol` | `common` | Runner protocol (chapter 01 §8.4): length-prefixed JSON frames, the hello, bind and paired read-only qualification handshake, request classes, owner transfer, fixed Changes reads, separate operator-terminal control and answers |
-| `plakous-gateway-protocol` | `crates/common/gateway-protocol` | `common` | Portable credential gateway protocol (chapter 01 §7.5): relay envelope, response frames and their bounded decoder, refusals, account facts, admin calls, caller keys and scopes; no product caller or I/O |
 | `plakous-image` | `crates/common/image` | `common` | The one image sniffer (re-exported by `plakous-tools`), the attachment count and per-message byte budget, and, under `normalize`, the one attachment and tool-result normalizer and image-file reader: decode, bound, downscale and re-encode, clipboard RGBA, the 64 MiB unread refusal; no runtime, and it reads only a caller-named file |
 | `plakous-cell` | `crates/runtimes/cell` | `engine` | Cell protocol (`plakous-cell-protocol.v2`), worker client and session for isolated interpreter workers; never links an interpreter |
 | `plakous-js-runtime` | `crates/runtimes/js-runtime` | `engine` | QuickJS runtime for the `plakous-js-host` binary and opt-in library embedding |
 | `plakous-py-worker` | `crates/runtimes/py-worker` | `engine` | The `plakous-py-host` cell worker: the pinned micro-monty interpreter on the cell protocol, the host-value codec, nested-call batching and acceptance, worker-side refusal strings |
 | `plakous-runner` | `crates/runtimes/runner` | `engine` | The runner protocol's host end (a runner link) and runner end (owner and op tables over an execution environment), joined in process as a loopback for conformance; reached through the facade's hidden `plakous::runner` |
-| `plakous-responses` | `crates/protocols/responses` | `protocol` | Responses-family wire grammar, stream lifecycle, projection and shared dialect hosts |
-| `plakous-messages` | `crates/protocols/messages` | `protocol` | Messages-family kernel: request grammar, block ordering, thinking/signature replay, stream grammar, wire accounting |
-| `plakous-chat-completions` | `crates/protocols/chat-completions` | `protocol` | Chat Completions kernel: message lowering, one-choice streaming lifecycle, indexed function calls, exact usage, SSE `[DONE]` |
-| `plakous-exchange` | `crates/protocols/exchange` | `protocol` | Shared physical-generation host, attempt lifecycle, observation ledger and retry policy for all three families; the canonical Chat/Messages attempt sink, bounded catalog transport, and isolated side requests |
-| `plakous-openai` | `crates/providers/openai` | `provider` | OpenAI route/catalog/authz dialect plus Codex OAuth subscription execution |
-| `plakous-anthropic` | `crates/providers/anthropic` | `provider` | Anthropic Messages dialect: route, authz, catalog, error hooks, Claude OAuth costume |
-| `plakous-xai` | `crates/providers/xai` | `provider` | xAI Responses provider facts and SuperGrok subscription auth |
-| `plakous-openrouter` | `crates/providers/openrouter` | `provider` | Dynamic OpenRouter route, discovery, authz, and capability tables across three wire dialects |
-| `plakous-openai-compat` | `crates/providers/openai-compat` | `provider` | Operator-configured Chat Completions dialect for local and self-hosted models |
+| `plakous-providers` | `crates/providers/plakous-providers` | `provider` | Provider dialects, three wire families, shared exchange, bounded HTTP and SSE framing, exact-route auth and portable credential gateway framing |
 | `plakous-store` | `crates/store` | `store` | `SessionStore` backends: bounded in-memory by default, SQLite behind the `sqlite` feature |
 | `plakous-prompts` | `crates/harness/prompts` | `harness` | Model-visible instruction text, the first-turn assembler, the recommended profiles, and `AGENTS.md` and Agent Skills discovery. Depends on no pack |
 | `plakous-compose` | `crates/harness/compose` | `harness` | Cell presentations and their single compiler, the host-API descriptor and TypeScript/Python generators, Codex exec parsing/DTO helpers, nested catalogs, and the `SidecarLocator` port |
 | `plakous-tool-files` | `crates/harness/tool-files` | `harness` | Bounded reads, exact-content patching and image inspection; separate repository search and revisioned `PlanState` packs |
 | `plakous-tool-web` | `crates/harness/tool-web` | `harness` | Local wrapper tools for provider-hosted web search, page fetch and X search over a `RetrievalPort`, behind `ToolPack` |
 | `plakous-tool-process` | `crates/harness/tool-process` | `harness` | Joined process sessions and the per-vocabulary shell tool, behind `ToolPack` |
-| `plakous-mcp` | `crates/harness/mcp` | `harness` | The MCP client: the process-wide stdio and streamable HTTP server pool, frozen tool listings, input-schema lowering, `mcp__<server>__<tool>` naming, the mutating MCP tool pack and its `read_resource` tool, resource and prompt operations, and MCP OAuth over `plakous-auth` |
+| `plakous-mcp` | `crates/harness/mcp` | `harness` | The MCP client: the process-wide stdio and streamable HTTP server pool, frozen tool listings, input-schema lowering, `mcp__<server>__<tool>` naming, the mutating MCP tool pack and its `read_resource` tool, resource and prompt operations, and MCP OAuth over `plakous_providers::auth` |
 | `plakous` | `crates/plakous` | `facade` | Public facade: curated re-exports, session workflows, feature closures. The only dependency a complete-workflow embedder needs, and the only L0 complete-workflow surface |
 | `plakous-host-protocol` | `crates/hosting/host-protocol` | `host` | Provider-neutral host wire types shared by the hosted session and the product: session intents and observations, their bounded channels, the typed views, the topology wire vocabulary, the presentation limits, and the JSONL projection |
 | `plakd-wire-types` | `crates/hosting/plakd-wire-types` | `host` | Serialized product DTOs and extension classification over the host protocol; no settings, store, probe or mailbox authority |
@@ -178,7 +167,7 @@ agent, application, construction, sessions, model, tools, profiles, `VERSION` �
 | `composition` | The local composition attachment seam in `plakous::agent` (`LocalCompositionAttachment`, `attach_local_composition`): Code Mode and JavaScript through the engine-free cell client and explicit worker artifacts. It reaches no credential, HTTP, subscription, or interpreter machinery |
 | `composition-python` | Explicitly admits Python PTC and Python SDK profiles through the same cell client; implies `composition`, never an interpreter |
 | `codex`, `grok`, `claude` | Each selects exactly its native subscription implementation, without a provider re-export or evaluator. Subscription vocabulary remains readable without any route |
-| `mcp` | The MCP client (servers, tools, resources, prompts and MCP OAuth) through `plakous::mcp`. The frozen `McpToolRecord` vocabulary remains available without the client or its transports. The client links `plakous-auth` for MCP OAuth without exposing `plakous::auth`; of the other features only `full` enables it |
+| `mcp` | The MCP client (servers, tools, resources, prompts and MCP OAuth) through `plakous::mcp`. The frozen `McpToolRecord` vocabulary remains available without the client or its transports. The client links `plakous_providers::auth` for MCP OAuth without exposing `plakous::auth`; of the other features only `full` enables it |
 | `gateway` | The credential gateway (chapter 01 §7.5) through the doc-hidden, unsupported `plakous::gateway` module: the wire protocol, and as they land the remote custodian and the relay server core. Implies `auth`; enables no provider and no JWT crypto. plakd always enables it |
 | `store` | `plakous::sessions`: the session workflows, the feed, portable histories and the process-memory `SessionStore` |
 | `sessions-sqlite` | The SQLite `SessionStore` backend; implies `store` |
@@ -186,7 +175,7 @@ agent, application, construction, sessions, model, tools, profiles, `VERSION` �
 
 Evaluator capability and subscription authentication are separate choices. A
 Custom-model embedder that wants JavaScript or Python selects `composition` and links
-neither `plakous-auth` nor `plakous-http` nor an interpreter. No facade or worker consumer needs a `[patch]` table.
+neither shared auth nor transport nor an interpreter. No facade or worker consumer needs a `[patch]` table.
 
 ## Persisted versions
 

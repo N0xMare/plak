@@ -15,7 +15,7 @@ login reaches Plak's callback. Keycloak includes `session_state` along with
 names (never their secret values), exact redirect/state matches and the issuer.
 Plak refuses with `the login callback is invalid`, before a token request.
 
-`crates/common/auth/src/oauth_workflow/callback.rs`'s standard callback parser
+`crates/providers/plakous-providers/src/auth/oauth_workflow/callback.rs`'s standard callback parser
 rejects unknown parameters; `crates/harness/mcp/src/oauth/login.rs` removes
 `iss` but uses that standard parser for the remaining MCP callback. RFC 6749
 section 4.1.2 requires clients to ignore unrecognized response parameters.

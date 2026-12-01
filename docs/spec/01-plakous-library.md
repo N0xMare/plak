@@ -285,7 +285,7 @@ Body chunks are owned byte vectors.
 The facade's `plakous::runtime` re-exports these interfaces with their native
 implementations: `TokioRuntime`, on the Tokio runtime the caller runs on, and,
 with any HTTP-capable feature, `http::NativeHttpTransport`, over one bounded
-`plakous-http` client for absolute `https` URLs. `TokioRuntime` is defined in
+`plakous_providers::transport` client for absolute `https` URLs. `TokioRuntime` is defined in
 `plakous-agent` (native targets only) and `spawn_blocking` runs on Tokio's
 blocking pool. The interfaces compile for `wasm32-unknown-unknown`;
 the native implementations are not portable. The example-only OpenAI
@@ -3616,9 +3616,9 @@ the feed, never the events.
 
 ## 6. Providers, protocol families, and admission
 
-`plakous-responses` owns the Responses wire kernel and its shared dialect hosts.
+`plakous_providers::families::responses` owns the Responses wire kernel and its shared dialect hosts.
 
-`plakous-auth::api_key` owns the single zeroizing, non-`Clone`, non-Serde
+`plakous_providers::auth::api_key` owns the single zeroizing, non-`Clone`, non-Serde
 `ApiKey`, `ApiKeyGenerationGrant<A>`, `ApiKeySource<R, A>` and
 `StaticApiKeySource<A>`. The supported facade exposes them through `api_key`.
 The four API-key integrations retain their own origin and source-owned authority
@@ -3646,7 +3646,7 @@ wrappers. Key construction rejects empty, over-64-KiB or control-byte text;
 xAI product key loading applies its 16-KiB ASCII-graphic bound before granting
 a generation; the dispatch fence checks that bound as well.
 Raw text access is absent from the supported API-key facade; integrations read
-it through the unsupported, doc-hidden `plakous_auth::api_key::ExposeApiKey`
+it through the unsupported, doc-hidden `plakous_providers::auth::api_key::ExposeApiKey`
 trait. Bearer formatting and execution-authority
 derivation stay integration-private. Source failures use
 redaction-safe `ApiKeyError` variants, translated to each provider's error type.
@@ -3655,7 +3655,7 @@ are unchanged. Anthropic's opaque key-container identity is separate from the
 generation fingerprint; renewal retains container identity only when supplied
 the original key, after the integration's OAuth renewal fence.
 
-`plakous-exchange::catalog` owns bounded catalog GET/body/status handling,
+`plakous_providers::exchange::catalog` owns bounded catalog GET/body/status handling,
 ordered safe-id and duplicate checks, effort-ladder lookup and exact-id
 classification traversal. Integrations supply their exact
 origin, authentication headers, schema, punctuation policy, row checks and
@@ -4111,7 +4111,7 @@ response records and re-derived on recovery, so it is part of runtime
 checkpoint format epoch 39.
 
 **Read-only model lookup exchanges.** The shared bounded GET retry in
-`plakous-exchange` applies where the operator is waiting on a bind: `plakd run`,
+`plakous_providers::exchange` applies where the operator is waiting on a bind: `plakd run`,
 `plakd agent`, hosted new-session/attach and an explicit model binding request.
 No provider owns a second retry copy. Native host background catalog refresh uses
 one physical attempt. Native child binding has no separate catalog probe: its
@@ -4447,7 +4447,7 @@ transport uses that same executor and credential-origin authority without
 turning fixture authority into production authority.
 
 OpenAI Platform, xAI Platform and OpenRouter Responses prepare and dispatch
-through one API-key skeleton in `plakous-responses`. Preparation receives the
+through one API-key skeleton in `plakous_providers::families::responses`. Preparation receives the
 route label, admitted descriptor, validated plan, preparation context, attempt
 dialect, canonical dialect, request authority, output-item replay kind,
 optional previous-response replay kind, the route's adapter, projection and
@@ -5030,7 +5030,7 @@ model-specific trigger; the ceiling-minus-headroom policy applies.
 behind mutable precedence.
 
 `grok-4.7` is a release-owned literal enrollment recorded in
-`crates/providers/xai/tests/fixtures/context/grok-4.7-enrollment.json`, plus
+`crates/providers/plakous-providers/tests/xai/fixtures/context/grok-4.7-enrollment.json`, plus
 discovery by Grok 1.0.40 (`eb1a2256660d`). `grok-4.7-build-fast` is a separate
 exact catalog id, enrolled from the Grok Build 1.0.41 model list
 (`4220f3b224a6`), where it is the default and is named Grok 4.7 Fast. It is not
@@ -5208,8 +5208,8 @@ authorization or endorsement. Compiled provider reviews carry advisory due
 dates. These dates confer no authority over a credential or admission (§7.2).
 
 Credential custody is the seam between a route and whoever holds its
-credential (`plakous_auth::custody`). A route prepares its request and sends
-it through one `plakous_http::Client`; every credential header value it
+credential (`plakous_providers::auth::custody`). A route prepares its request and sends
+it through one `plakous_providers::transport::Client`; every credential header value it
 inserts (an authorization bearer, an API-key header, a Codex account id or a
 SuperGrok subject) is a `CredentialField` supplied by the credential's
 custodian, never a value the provider code formats from secret material
@@ -5327,7 +5327,7 @@ acceptance. Every other side-request 401 keeps the single claimed refresh.
 Every other 401 body, a missing or unparseable body, and every other route (the
 OpenAI API-key route, xAI and OpenRouter) keep the credential-rejection path.
 
-`plakous-auth` owns provider-neutral authentication scaffolding: bounded,
+`plakous_providers::auth` owns provider-neutral authentication scaffolding: bounded,
 zeroizing response-body pulls, media-type recognition, unvalidated audience
 and subject claim shapes (in the claimed-HTTP orchestrator module, not the
 facade's re-exported workflow helpers), and content-free JWT failure
@@ -5423,7 +5423,7 @@ refresh and catalog modules own the login flows, the claimed refresh/revoke
 hooks and the catalog shapes. Credential managers retain selected-account state
 and claimed refresh/revoke orchestration.
 The established provider exports remain the entry points. Both share one
-implementation, in the auth crate, of the JWKS single flight (one async mutex
+implementation, in the shared auth module, of the JWKS single flight (one async mutex
 held across the key-set fetch; a login bounds both the wait behind another
 fetch and each fetch round by its flow deadline), the login selection epoch,
 the loopback callback result page and the flow-deadline helpers; the providers
@@ -6136,7 +6136,7 @@ account.**
 
 ### 7.5 The credential gateway protocol
 
-`plakous-gateway-protocol` is the portable, I/O-free vocabulary between a
+`plakous_providers::gateway::protocol` is the portable, I/O-free vocabulary between a
 Plakous caller and a credential gateway: the process that holds credentials,
 injects them into one upstream exchange at a time and reports how far that
 exchange got. Local custody (§7.1-§7.4) is the default; a route reaches a
@@ -6215,7 +6215,7 @@ management and drain; operation-level refusals are typed, and secret
 inputs (keys, pastes, authorize URLs, user codes, issued caller keys) are
 zeroized and never printed.
 
-The relay client is a `plakous_http::Client` made with `with_relay` over a
+The relay client is a `plakous_providers::transport::Client` made with `with_relay` over a
 `RelayClient` (a Unix socket, a TCP address or an in-memory duplex, the
 caller key, and the highest common version negotiated once from
 `GET /versions`). It keeps
@@ -6258,7 +6258,7 @@ same request again inside the same logical attempt with the moved fence, at
 most twice (`MAX_FENCE_REPREPARATIONS`), each one proven unsent; otherwise
 it is refused unsent. A changed binding is `account_changed`.
 
-The relay server core (`plakous_http::relay_server`, provider-blind) reads
+The relay server core (`plakous_providers::transport::relay_server`, provider-blind) reads
 each request whole before it validates anything or dials upstream, checks
 the path version (an unserved one is `version_unsupported` with the served
 list), lets the caller's `GatewayService` authenticate, authorize and
@@ -6289,7 +6289,7 @@ never rows; the only profile row is the Claude subscription's
 `GET https://api.anthropic.com/api/oauth/profile` with no query.
 `InProcessGateway` serves local custody to the process's own host
 (and a same-user Unix socket peer) over an in-memory duplex. A repository-only
-dial override (`plakous-http/fault-injection`, absent from product builds) maps
+dial override (`plakous-providers/fault-injection`, absent from product builds) maps
 a pinned origin to a loopback fixture
 while every check still runs on the logical URL; the gateway's upstream
 client keeps its own transport fault plan, so upstream faults apply to the
@@ -6358,13 +6358,13 @@ On the calling side, `plakous::custody::Custody` names who holds route
 credentials: local (the default, byte-identical) or a `GatewayCustody`
 (`GatewayCustody::connect(endpoint, caller_key, credential_headers)`). Each
 route builds its own client as before and passes it through
-`plakous_http::RouteTransport`, which relays every exchange under gateway
+`plakous_providers::transport::RouteTransport`, which relays every exchange under gateway
 custody. A key the gateway holds is a `CustodiedKeySource`: its generation
 grant carries the fingerprint the gateway reports (the local key's exact
 fingerprint, so a session admits and binds the same generation), its field
 is a custodied placeholder, and it never yields the key. A route that binds
 a digest of the key's bytes reads it through `ApiKeySource::key_binding`
-(`plakous_auth::api_key::provider_key_binding`): the Anthropic Platform's
+(`plakous_providers::auth::api_key::provider_key_binding`): the Anthropic Platform's
 `anthropic.platform.credential.v1` model-binding digest, which
 `LocalKeyCustodian` reports as the non-secret wire identity `key_binding`,
 so an Anthropic Platform route over a custodied key binds the bytes a local
@@ -6730,7 +6730,7 @@ locally executed `ConfiguredTool` built with `with_mcp_owner(server)` names its
 MCP server, `ModelRequest::local_tool_owner(exposed)` answers the owner of a
 provider-visible name (through the V2 projection's canonical name when there is
 one), and Messages defaults an advertised tool's `ToolOwnership` entry and
-`plakous-responses` `canonical_local_tools` its `ResponsesCanonicalToolOwner`
+`plakous_providers::families::responses` `canonical_local_tools` its `ResponsesCanonicalToolOwner`
 from it. Plak sets it on every Direct tool from the frozen registry's owner. A
 configured MCP owner is part of the provider configuration: it is serialized
 only when present (the field is absent for every other tool, so their encoding
@@ -7905,7 +7905,7 @@ service processes such as MCP stdio; this is not limited to
 Network authority is granted by selection, not by approval. The one Plakous
 tool that reaches the network on the model's behalf, `fetch_url`
 (`plakous::tools::web::FetchUrlPack`, built whenever the facade links
-`plakous-http`, section 12.1), is `PlakLocal`, `ToolEffect::ReadOnly`,
+`plakous_providers::transport`, section 12.1), is `PlakLocal`, `ToolEffect::ReadOnly`,
 `ToolConcurrency::Parallel` and nested-eligible: a template that lists it
 grants every call, and no call asks again. Its authority is a single `GET` of
 one URL the model names: absolute `https` (`http` is upgraded before the first
@@ -7954,7 +7954,7 @@ never overwritten. The result is `image_gen wrote <path>: media_type=<type>
 dimensions=<w>x<h> bytes=<n>` and an image part when the file is at most
 196,608 bytes. Under the local write-ahead claim a crash after the claim
 settles `OutcomeUnknown` and is never replayed, so recovery never pays for a
-second image. The Responses kernel (`plakous-responses`,
+second image. The Responses kernel (`plakous_providers::families::responses`,
 `run_responses_image`) sends one JSON body to `images/generations`, or
 `images/edits` when inputs are named: `{model, prompt, n:1, size?}` with
 `images[].image_url` data URLs on OpenAI and Codex (at most 16 and 5 inputs),
@@ -9239,7 +9239,7 @@ slot (MCP authorization, below). `Authorization` is never a
 literal header, a header is literal or secret but not both, and the transport
 owns the HTTP and standard MCP routing headers. The digest covers the URL,
 literal headers and slots, never secret values. Streamable HTTP runs over
-`plakous-http`: one TLS policy, no proxy or redirects, and the pool's
+`plakous_providers::transport`: one TLS policy, no proxy or redirects, and the pool's
 transport client (`McpPool::with_http_client`, default WebPKI), so the fault
 plan covers MCP traffic (chapter 05 §2.8). Secret headers live only in that
 transport client as sensitive values. Modern HTTP is stateless and mirrors
@@ -9304,7 +9304,7 @@ document whose `issuer` is not identical to the issuer the URL was built from
 is not used; when no valid document is found, a mismatch diagnostic names the
 found document and both sanitized issuer values. A document whose `code_challenge_methods_supported` is absent or
 lacks `S256` refuses the login. Discovery, registration, token, device and
-revocation requests go through the pool's `plakous-http` transport client: an
+revocation requests go through the pool's `plakous_providers::transport` transport client: an
 `https://` origin, or plain HTTP to a loopback literal only when the endpoint
 itself is loopback; no proxy; no redirect (a 3xx at a well-known URL counts as
 absent there, anywhere else it fails the login); response bodies within
@@ -9338,7 +9338,7 @@ skipped with the paste-back notice.
 *Authorization.* Authorization code with PKCE S256 and a random `state`;
 `resource=` carries the resource value the metadata confirmed, on both the
 authorize and the token request. The issuer is recorded with the verifier
-before the browser opens. Callback `state` is compared with plakous-auth's
+before the browser opens. Callback `state` is compared with the shared auth module’s
 bounded constant-time verifier. The callback's `iss` is compared to it by simple
 string comparison when present, and its absence refuses the response when the
 metadata sets `authorization_response_iss_parameter_supported`; on a mismatch
@@ -9601,7 +9601,7 @@ per-tool replay knob; any future control may only tighten it. The existing
 | Standalone compaction, including Codex native | Retry only provably unsent, never after possible acceptance |
 
 Chat, Messages, Responses and image side requests share one bounded executor
-(`plakous-exchange::side_request`): exact-route authorization before each
+(`plakous_providers::exchange::side_request`): exact-route authorization before each
 physical request, lease or permit retention through the response head, bounded
 body reads, and the turn retry budget. A 401 is not a transport retry. The
 transport may report one claimed refresh of the rejected login; when it does
@@ -9691,7 +9691,7 @@ calls, other annotation types, a second choice and unknown message fields;
 main-exchange streams keep refusing annotations. Binding precedes model
 construction on API routes, so the plan binds a deferred port the executor
 connects once; a call before that connection is an ordinary tool error.
-The Responses kernel (`plakous-responses`) runs one exchange per side
+The Responses kernel (`plakous_providers::families::responses`) runs one exchange per side
 request: a one-message `input`, one hosted tool, `tool_choice:"required"`,
 `max_output_tokens` 4,096, `store:false`, the lowest effort the model's ladder
 admits, and `include:["web_search_call.action.sources"]` for web search. Its
@@ -12955,7 +12955,7 @@ interpreter-neutral bootstrap data and links no worker client or interpreter.
 `composition` is the evaluator capability on its own: the `plakous::agent`
 local composition attachment seam, the Code Mode presentation, and the cell client. It links
 `plakous-cell` and no other optional Plakous crate,
-so it reaches neither `plakous-auth` nor `plakous-http`, and it links neither
+so it reaches neither shared auth nor transport, and it links neither
 rquickjs nor micro-monty. Python PTC and Python SDK profiles additionally
 require `composition-python`, which implies `composition`; without it profile
 construction refuses with an invalid-input error naming the omitted feature.
@@ -12986,7 +12986,7 @@ closure links neither auth nor HTTP. `mcp` selects the internal crate's
 `client` feature and exposes the complete `plakous::mcp` client (`McpPool`, `McpServerSpec`,
 `McpToolPack`, the frozen listing and record types, the resource and prompt
 types, the OAuth settings, login and status types, `McpError`, and
-`ServiceSecretValue` for secret resolvers); it links `plakous-auth` with its
+`ServiceSecretValue` for secret resolvers); it links `plakous_providers::auth` with its
 `http-refresh` orchestrators, for MCP OAuth, and does not expose `plakous::auth`.
 No native route implies MCP; the product selects it explicitly.
 Configuration parsing, named-secret storage, the credential store's location
@@ -13057,7 +13057,7 @@ implementation, so a smaller build can still read a frozen tool selection.
 Image-generation port vocabulary remains available independently of provider
 implementations. Provider routes select their own HTTP-backed execution;
 MCP vocabulary alone selects neither a provider nor page fetching.
-Composition-only closures reach neither `plakous-http` nor `htmd`.
+Composition-only closures reach neither `plakous_providers::transport` nor `htmd`.
 
 Native routes are independent `codex`, `grok` and `claude` facade features;
 there is no aggregate native feature. Each links only its own provider's
@@ -13075,7 +13075,7 @@ route's records merely because it cannot execute that route.
 Evaluator deployment, subscription authentication, and durability are therefore
 independent choices. `tools/gate/check_features.py` pins this over the
 complete closure Cargo reports: a `composition` selection reaches no
-`htmd`, `micro-monty`, `plakous-auth`, `plakous-http`, `plakous-py-worker`, or
+`htmd`, `micro-monty`, shared auth or transport, `plakous-py-worker`, or
 `rquickjs`, and no facade selection reaches `micro-monty`.
 
 Every feature combination preserves the facade boundary: a consumer never needs
@@ -13408,7 +13408,7 @@ duplicate inference, and in no other. The pure policy is `RetryPolicy::TURN` in
 `plakous_exchange::attempt`; the Messages, Chat Completions and Responses kernels each own
 the loop, the wait, cancellation and their deadline, and nothing above a kernel
 adds a second loop. They share one decline ladder, `retry_decline` in
-`plakous-exchange`: a passed deadline, then a decline the exchange already
+`plakous_providers::exchange`: a passed deadline, then a decline the exchange already
 established (a provider retry-disabled header), then no re-authorizable resend
 (`retry_disabled`), then a non-turn workflow whose request may have been sent
 (`workflow`), then a possible server effect, then the physical, wait or
@@ -13797,7 +13797,7 @@ Read-only model lookup GETs additionally use the bounded retry in §6.2;
 OAuth, refresh, profile and key-usage exchanges do not inherit it.
 
 **Connection reuse is opt-in and limited to inference.** A plain
-`plakous-http` client opens a fresh connection for every `execute`.
+`plakous_providers::transport` client opens a fresh connection for every `execute`.
 `Client::pooled()` opts the client into reuse. Unscoped pools belong to that
 client and its derivatives. Authenticated inference clients set an opaque
 scope from the exact route, account binding, and credential authority. Only

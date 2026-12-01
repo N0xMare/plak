@@ -138,10 +138,10 @@ def formats(root, commit):
             "bin/plakd/src/telemetry_store.rs", "TELEMETRY_SCHEMA_VERSION"
         ),
         "auth_private_store_version": constant(
-            "crates/common/auth/src/private_store.rs", "FORMAT_VERSION"
+            "crates/providers/plakous-providers/src/auth/private_store.rs", "FORMAT_VERSION"
         ),
         "api_key_binding_version": constant(
-            "crates/common/auth/src/api_key.rs", "KEY_BINDING_VERSION"
+            "crates/providers/plakous-providers/src/auth/api_key.rs", "KEY_BINDING_VERSION"
         ),
         "reload_request_version": constant("bin/plakd/src/reload_request.rs", "VERSION"),
         "canonical_item_prefix_digest_revision": constant(
@@ -154,7 +154,7 @@ def formats(root, commit):
             "crates/common/runner-protocol/src/retention.rs", "VERSION"
         ),
         "gateway_version": constant(
-            "crates/common/gateway-protocol/src/lib.rs", "PROTOCOL_VERSION"
+            "crates/providers/plakous-providers/src/gateway/protocol/mod.rs", "PROTOCOL_VERSION"
         ),
     }
 

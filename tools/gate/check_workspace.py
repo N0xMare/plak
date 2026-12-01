@@ -190,7 +190,6 @@ SUPPORTED_COMPILE_FIXTURE_PATHS = frozenset(
 PORTABLE_CRATES = (
     "plakous-model",
     "plakous-runner-protocol",
-    "plakous-gateway-protocol",
     "plakous-image",
     "plakous-tools",
     "plakous-agent",
@@ -1297,6 +1296,31 @@ def _component_crate_paths(tokens: list[RustToken]) -> set[str]:
     return crates
 
 
+def validate_provider_foundation_imports(sources: dict[str, str]) -> list[str]:
+    """Preserve the one-way dependency between transport and gateway framing."""
+    errors: list[str] = []
+    for path, source in sources.items():
+        if path.startswith("src/transport/"):
+            allowed = {"transport", "gateway"}
+        elif path.startswith("src/gateway/"):
+            allowed = {"gateway"}
+        else:
+            continue
+        tokens = rust_tokens(production_rust_source(source))
+        roots = {
+            tokens[i + 2].value
+            for i in range(len(tokens) - 2)
+            if tokens[i].value == "crate" and tokens[i + 1].value == "::"
+            and tokens[i + 2].kind == "identifier"
+        }
+        for statement in _use_statements(tokens):
+            roots.update(parts[1] for parts in _use_tree_paths(statement)
+                         if len(parts) > 1 and parts[0] == "crate")
+        if roots - allowed:
+            errors.append(f"plakous-providers:{path}: forbidden foundation imports {sorted(roots - allowed)!r}")
+    return errors
+
+
 def validate_claude_oauth_state_comparison(source: str) -> list[str]:
     """Pin the production callback rejection to subtle's constant-time comparison."""
     tokens = rust_tokens(source)
@@ -1321,7 +1345,7 @@ def validate_claude_oauth_state_comparison(source: str) -> list[str]:
     if any(body[index : index + len(rejection)] == rejection for index in range(len(body))):
         return []
     return [
-        "plakous-anthropic:src/oauth.rs: callback state must reject through the pinned constant-time ct_eq comparison"
+        "plakous-providers:src/anthropic/oauth.rs: callback state must reject through the pinned constant-time ct_eq comparison"
     ]
 
 
@@ -1690,6 +1714,14 @@ def portable_closure_errors(workspace: Workspace) -> list[str]:
                 (package, resolution, portable_tree_args(package, all_features=all_features))
             )
 
+    jobs.append((
+        "plakous-providers",
+        "gateway-protocol",
+        [
+            *portable_tree_args("plakous-providers", all_features=False),
+            "--no-default-features", "--features", "gateway-protocol",
+        ],
+    ))
     example_name = "plakous-wasm-worker"
     example_args = portable_tree_args(example_name, all_features=False)
     example_args.extend(["--manifest-path", "examples/wasm-worker/Cargo.toml"])
@@ -2328,9 +2360,10 @@ def _check_workspace(root: Path = ROOT) -> int:
         errors.extend(validate_package_local_includes(name, rust_files))
         if name in COMMIT_TRACE_SOURCE_PREFIXES:
             errors.extend(validate_commit_trace_sql(name, rust_files))
-        if name == "plakous-anthropic":
+        if name == "plakous-providers":
+            errors.extend(validate_provider_foundation_imports(_production_src_files(rust_files)))
             errors.extend(
-                validate_claude_oauth_state_comparison(rust_files.get("src/oauth.rs", ""))
+                validate_claude_oauth_state_comparison(rust_files.get("src/anthropic/oauth.rs", ""))
             )
         if pkg.neutral:
             errors.extend(validate_neutral_sources(name, _production_src_files(rust_files)))

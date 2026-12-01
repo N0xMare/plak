@@ -155,6 +155,7 @@ class FeatureClosureCacheTests(unittest.TestCase):
                 ),
                 mock.patch.object(feature_gate, "validate_feature_contracts", return_value=[]),
                 mock.patch.object(feature_gate, "validate_excluded_closures", return_value=[]),
+                mock.patch.object(feature_gate, "validate_provider_selections", return_value=[]),
                 mock.patch.object(
                     feature_gate, "validate_test_only_dependency_features", return_value=[]
                 ),
@@ -766,8 +767,8 @@ class FeatureGateTests(unittest.TestCase):
     def test_test_only_dependency_features_are_read_from_normal_edges(self) -> None:
         tree = (
             "plakd v0.1.0 (/repo/bin/plakd) default\n"
-            "plakous-http v0.1.0 (/repo/crates/common/http) fault-injection\n"
-            "plakous-http v0.1.0 (/repo/crates/common/http) fault-injection (*)\n"
+            "plakous-providers v0.1.0 (/repo/crates/providers/plakous-providers) fault-injection\n"
+            "plakous-providers v0.1.0 (/repo/crates/providers/plakous-providers) fault-injection (*)\n"
             "tokio v1.53.1 io-util,rt\n"
         )
         with mock.patch.object(
@@ -775,7 +776,7 @@ class FeatureGateTests(unittest.TestCase):
         ) as check_output:
             self.assertEqual(
                 feature_gate.resolved_dependency_features(
-                    "plakd", ("test-support",), "plakous-http"
+                    "plakd", ("test-support",), "plakous-providers"
                 ),
                 {"fault-injection"},
             )
@@ -785,13 +786,13 @@ class FeatureGateTests(unittest.TestCase):
 
     def test_a_default_build_enabling_fault_injection_is_an_error(self) -> None:
         def tree(command, **_):  # type: ignore[no-untyped-def]
-            return "plakous-http v0.1.0 (/repo/crates/common/http) fault-injection\n"
+            return "plakous-providers v0.1.0 (/repo/crates/providers/plakous-providers) fault-injection\n"
 
         with (
             mock.patch.object(feature_gate.subprocess, "check_output", side_effect=tree),
             mock.patch.dict(
                 feature_gate.TEST_ONLY_DEPENDENCY_FEATURES,
-                {("plakd", "test-support"): (("plakous-http", "fault-injection"),)},
+                {("plakd", "test-support"): (("plakous-providers", "fault-injection"),)},
                 clear=True,
             ),
         ):
@@ -799,33 +800,28 @@ class FeatureGateTests(unittest.TestCase):
         self.assertEqual(
             errors,
             [
-                "plakd [default]: enables plakous-http/fault-injection, which only "
+                "plakd [default]: enables plakous-providers/fault-injection, which only "
                 "`test-support` may enable",
-                "plakd [maintainer]: enables plakous-http/fault-injection, which only "
+                "plakd [maintainer]: enables plakous-providers/fault-injection, which only "
                 "`test-support` may enable",
             ],
         )
 
     def test_test_clock_cannot_enter_supported_closures(self) -> None:
         def features(package, profile, dependency):
-            clocked = {
-                "plakous",
-                "plakous-anthropic",
-                "plakous-openai",
-                "plakous-openrouter",
-            }
-            if dependency in {"plakous", "plakous-openai"}:
+            if dependency == "plakous":
                 return {"test-support"}
-            return {"test-clock"} if dependency in clocked else set()
+            if dependency == "plakous-providers":
+                return {"anthropic-test-clock", "openai-test-support", "openrouter-test-clock"}
+            return set()
 
         with mock.patch.object(feature_gate, "resolved_dependency_features", side_effect=features):
             errors = feature_gate.validate_test_only_dependency_features()
-        for name in ("plakous", "plakous-openai", "plakous-openrouter"):
-            seam = "test-clock" if name == "plakous-openrouter" else "test-support"
-            self.assertTrue(any(f"{name}/{seam}" in error for error in errors))
+        for seam in ("openai-test-support", "openrouter-test-clock"):
+            self.assertTrue(any(f"plakous-providers/{seam}" in error for error in errors))
         self.assertTrue(any("plakd [maintainer]" in error for error in errors))
         self.assertTrue(any("plakous [full]" in error for error in errors))
-        self.assertIn("plakous-anthropic [default]: test-clock is test-only", errors)
+        self.assertIn("plakous-providers [default]: anthropic-test-clock is test-only", errors)
         self.assertNotIn(
             "test-clock",
             feature_gate.optional_features({"features": {"test-clock": [], "auth": []}}),
@@ -857,24 +853,19 @@ class FeatureGateTests(unittest.TestCase):
 
     def test_no_plak_build_resolves_the_binding_fixture_clock(self) -> None:
         def features(package, profile, dependency):
-            if (
-                package == "plakd"
-                and profile == ("test-support",)
-                and dependency == "plakous-anthropic"
-            ):
-                return {"native-auth", "test-clock"}
-            return {"test-clock"} if (package, profile, dependency) in pinned else set()
+            if (package, profile) != ("plakd", ("test-support",)):
+                return set()
+            if dependency == "plakous-providers":
+                return {
+                    "fault-injection", "openai-test-support", "openrouter-test-clock",
+                    "anthropic-test-clock",
+                }
+            return {"test-support"}
 
-        pinned = {
-            ("plakd", ("test-support",), "plakous-http"),
-            ("plakd", ("test-support",), "plakous"),
-            ("plakd", ("test-support",), "plakous-openai"),
-            ("plakd", ("test-support",), "plakous-openrouter"),
-        }
         with mock.patch.object(feature_gate, "resolved_dependency_features", side_effect=features):
             errors = feature_gate.validate_test_only_dependency_features()
         self.assertIn(
-            "plakd [test-support]: enables plakous-anthropic/test-clock, which only offline test builds may enable",
+            "plakd [test-support]: enables plakous-providers/anthropic-test-clock, which only offline test builds may enable",
             errors,
         )
         self.assertEqual(

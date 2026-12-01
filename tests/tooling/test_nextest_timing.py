@@ -36,13 +36,13 @@ class NextestTimingTests(unittest.TestCase):
         self.assertEqual(
             [test.name for test in lane.tests],
             [
-                "native_auth::tests::fast",
-                "native_auth::tests::slow",
+                "xai::native_auth::tests::fast",
+                "xai::native_auth::tests::slow",
                 "offline_e2e::longest",
                 "cli_contract::quick",
             ],
         )
-        self.assertEqual({test.package for test in lane.tests}, {"plakous-xai", "plak"})
+        self.assertEqual({test.package for test in lane.tests}, {"plakous-providers", "plak"})
         self.assertEqual([test.failed for test in lane.tests], [False, False, True, False])
         span, last = timing.test_span(lane)
         self.assertAlmostEqual(span, 9.5)
@@ -66,7 +66,7 @@ class NextestTimingTests(unittest.TestCase):
         )
         slowest = lines.index("slowest 2 tests:")
         self.assertEqual(lines[slowest + 1].split()[:3], ["8.50", "s", "offline"])
-        self.assertEqual(lines[slowest + 2].split()[-1], "native_auth::tests::slow")
+        self.assertEqual(lines[slowest + 2].split()[-1], "xai::native_auth::tests::slow")
         self.assertIn("top 2 binaries by summed test time:", lines)
         packages = lines.index("top 2 packages by summed test time:")
         self.assertTrue(lines[packages + 1].endswith(" plak"))
@@ -77,9 +77,9 @@ class NextestTimingTests(unittest.TestCase):
         self.assertEqual(lane.wall, 166.044)
         self.assertEqual(len(lane.tests), 6)
         self.assertEqual(
-            {test.binary for test in lane.tests}, {"plak", "plak::integration", "plakous-xai"}
+            {test.binary for test in lane.tests}, {"plak", "plak::integration", "plakous-providers"}
         )
-        self.assertEqual({test.package for test in lane.tests}, {"plak", "plakous-xai"})
+        self.assertEqual({test.package for test in lane.tests}, {"plak", "plakous-providers"})
         self.assertTrue(all(test.started is not None and test.seconds > 0 for test in lane.tests))
         self.assertFalse(any(test.failed or test.retries for test in lane.tests))
         self.assertTrue(timing.report([lane], 3))

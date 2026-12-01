@@ -166,9 +166,9 @@ trial. `claude_instruction_projection_sha256` normalizes only three known
 per-request values on the first `x-anthropic-billing-header` system line:
 `cc_prompt_id` UUID, the five-hex body-derived `cch`, and the three-hex
 first-user-text suffix of `cc_version`. Their first-party definitions are
-`crates/providers/anthropic/src/cch.rs:41` (version suffix),
-`crates/providers/anthropic/src/cch.rs:78` (prompt UUID), and
-`crates/providers/anthropic/src/cch.rs:142` (body attestation). The base client
+`crates/providers/plakous-providers/src/anthropic/cch.rs:41` (version suffix),
+`crates/providers/plakous-providers/src/anthropic/cch.rs:78` (prompt UUID), and
+`crates/providers/plakous-providers/src/anthropic/cch.rs:142` (body attestation). The base client
 version, entrypoint, all other fields (including unknown new fields), all
 other instruction text and every other wire control stay pinned. Only Claude
 arms match this projection at the trial gate; Codex/Grok remain exact, and

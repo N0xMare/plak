@@ -3,6 +3,8 @@
 **Plakous** is an embeddable single-agent, multi-provider harness. It owns the
 loop, providers, profiles, auth, admission and revalidation. L0 is exactly
 `plakous-model`, `plakous-tools`, `plakous-agent` and the `plakous` facade.
+Provider implementations and their shared transport, auth and protocols live
+in the published-internal `plakous-providers` crate below the facade.
 **plakd** is the host server and operator/batch CLI. It consumes only the facade
 and higher host-layer crates, owns product policy and wire UX, and has no
 second runtime. No application client or UI is shipped here. Wire DTOs belong

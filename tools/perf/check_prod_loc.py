@@ -67,19 +67,19 @@ RESPONSIBILITY_RULES: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     (
         "auth",
         (
-            ("plakous-auth", "src/"),
-            ("plakous-gateway-protocol", "src/"),
+            ("plakous-providers", "src/auth/"),
+            ("plakous-providers", "src/gateway/"),
         ),
     ),
     (
         "auth",
         (
-            ("plakous-openai", "src/native_auth.rs"),
-            ("plakous-openai", "src/native_auth/"),
-            ("plakous-anthropic", "src/native_auth.rs"),
-            ("plakous-anthropic", "src/native_auth/"),
-            ("plakous-xai", "src/native_auth.rs"),
-            ("plakous-xai", "src/native_auth/"),
+            ("plakous-providers", "src/openai/native_auth.rs"),
+            ("plakous-providers", "src/openai/native_auth/"),
+            ("plakous-providers", "src/anthropic/native_auth.rs"),
+            ("plakous-providers", "src/anthropic/native_auth/"),
+            ("plakous-providers", "src/xai/native_auth.rs"),
+            ("plakous-providers", "src/xai/native_auth/"),
         ),
     ),
     (
@@ -113,20 +113,19 @@ RESPONSIBILITY_RULES: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
     (
         "family kernels",
         (
-            ("plakous-anthropic", "src/"),
-            ("plakous-chat-completions", "src/"),
-            ("plakous-exchange", "src/"),
-            ("plakous-messages", "src/"),
-            ("plakous-responses", "src/"),
+            ("plakous-providers", "src/anthropic/"),
+            ("plakous-providers", "src/families/"),
+            ("plakous-providers", "src/exchange/"),
         ),
     ),
     (
         "provider glue",
         (
-            ("plakous-openai", "src/"),
-            ("plakous-openai-compat", "src/"),
-            ("plakous-openrouter", "src/"),
-            ("plakous-xai", "src/"),
+            ("plakous-providers", "src/lib.rs"),
+            ("plakous-providers", "src/openai/"),
+            ("plakous-providers", "src/openai_compat/"),
+            ("plakous-providers", "src/openrouter/"),
+            ("plakous-providers", "src/xai/"),
         ),
     ),
     # The harness layer: model-visible instruction text and its assembler.
@@ -154,7 +153,7 @@ RESPONSIBILITY_RULES: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ("plakous-py-worker", "src/"),
             ("plakous-runner", "src/"),
             ("plakous-runner-protocol", "src/"),
-            ("plakous-http", "src/"),
+            ("plakous-providers", "src/transport/"),
             ("plakous-image", "src/"),
             ("plakous-model", "src/"),
             ("plakous-tools", "src/"),

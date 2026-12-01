@@ -36,7 +36,7 @@ PACKAGE_CLASSES = ("supported", "published-internal", "repository-only")
 
 # Layers whose packages sit strictly below the facade and are reachable by a
 # consumer only through `plakous` (spec 00 "the crate-set rule").
-BELOW_FACADE_LAYERS = ("common", "engine", "protocol", "provider", "store", "harness")
+BELOW_FACADE_LAYERS = ("common", "engine", "provider", "store", "harness")
 # L0: the four-crate supported core plus the facade that re-exports it.
 L0_LAYERS = ("core", "facade")
 # Layers above the facade: Plakous host crates and the product binaries.

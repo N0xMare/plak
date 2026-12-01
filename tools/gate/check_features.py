@@ -186,23 +186,27 @@ def cached_workspace(root: Path = ROOT) -> Workspace:
 
 REQUIRED_DEPENDENCY_FEATURE_EDGES = {
     ("plakous", "mcp", "plakous-mcp/client"),
-    ("plakous", "test-support", "plakous-openai?/test-support"),
-    ("plakous", "test-support", "plakous-openrouter?/test-clock"),
+    ("plakous", "test-support", "plakous-providers?/openai-test-support"),
+    ("plakous", "test-support", "plakous-providers?/openrouter-test-clock"),
     ("plakous", "test-support", "plakous-cell?/test-hooks"),
     ("plakous", "test-support", "plakous-agent/test-hooks"),
     ("plakous", "test-support", "plakous-tools/test-support"),
     ("plakd", "test-support", "plakous/test-support"),
-    ("plakous", "claude", "plakous-anthropic/native-auth"),
-    ("plakous", "codex", "plakous-auth/http-refresh"),
-    ("plakous", "grok", "plakous-auth/http-refresh"),
-    ("plakous", "claude", "plakous-auth/http-refresh"),
-    ("plakous", "codex", "plakous-openai/native-auth"),
-    ("plakous", "grok", "plakous-xai/native-auth"),
+    ("plakous", "claude", "plakous-providers/anthropic-native-auth"),
+    ("plakous", "codex", "plakous-providers/openai-native-auth"),
+    ("plakous", "grok", "plakous-providers/xai-native-auth"),
     ("plakous", "sessions-sqlite", "plakous-store/sqlite"),
-    ("plakous", "gateway", "plakous-auth/gateway"),
-    ("plakous", "gateway", "plakous-http/gateway-client"),
-    ("plakous", "gateway", "plakous-http/gateway-server"),
-    ("plakous-auth", "gateway", "plakous-http/gateway-client"),
+    ("plakous", "gateway", "plakous-providers/auth-gateway"),
+    ("plakous", "gateway", "plakous-providers/gateway-server"),
+    ("plakous", "auth", "plakous-providers/auth"),
+    ("plakous", "web-fetch", "plakous-providers/transport"),
+    ("plakous-mcp", "client", "plakous-providers/auth-refresh"),
+    ("plakous-tool-web", "fetch", "plakous-providers/transport"),
+    ("plakous", "openai", "plakous-providers/openai"),
+    ("plakous", "anthropic", "plakous-providers/anthropic"),
+    ("plakous", "xai", "plakous-providers/xai"),
+    ("plakous", "openrouter", "plakous-providers/openrouter"),
+    ("plakous", "openai-compat", "plakous-providers/openai-compat"),
     # Local fetch is independent of provider-hosted tools and composition.
     ("plakous", "web-fetch", "plakous-tool-web/fetch"),
     ("plakous", "anthropic", "plakous-tool-web/image-gen"),
@@ -212,11 +216,6 @@ REQUIRED_DEPENDENCY_FEATURE_EDGES = {
     ("plakous", "openai", "plakous-tool-web/image-gen"),
     ("plakous", "openrouter", "plakous-tool-web/image-gen"),
     ("plakous", "xai", "plakous-tool-web/image-gen"),
-    ("plakous-anthropic", "native-auth", "plakous-auth/http-refresh"),
-    ("plakous-openai", "native-auth", "plakous-auth/http-refresh"),
-    ("plakous-openai", "native-auth", "plakous-auth/jwt"),
-    ("plakous-xai", "native-auth", "plakous-auth/http-refresh"),
-    ("plakous-xai", "native-auth", "plakous-auth/jwt"),
     # `FakeVcs` and the real-repository fixtures the tree's tests drive live in
     # `plakous-workspace`; `plakous-hosted`'s own test-support turns them on.
     # `MemoryStore` is the hosted session-record double `plakous-hosted`'s own
@@ -317,48 +316,34 @@ EXCLUDED_CLOSURE_PACKAGES = {
         "aws-lc-rs",
         "aws-lc-sys",
         "rsa",
-        "plakous-xai",
-        "plakous-anthropic",
         "micro-monty",
         "htmd",
     ),
     ("plakous", ("grok",)): ("aws-lc-rs", "aws-lc-sys", "rsa"),
     ("plakous", ("claude",)): ("aws-lc-rs", "aws-lc-sys", "rsa"),
-    ("plakous-openai", ("native-auth",)): ("aws-lc-rs", "aws-lc-sys", "rsa"),
-    ("plakous-xai", ("native-auth",)): ("aws-lc-rs", "aws-lc-sys", "rsa"),
+    ("plakous-providers", ("openai-native-auth",)): ("aws-lc-rs", "aws-lc-sys", "rsa"),
+    ("plakous-providers", ("xai-native-auth",)): ("aws-lc-rs", "aws-lc-sys", "rsa"),
     ("plakd", ()): ("tungstenite", "tokio-tungstenite"),
     ("plakous", ("composition",)): (
         "htmd",
         "micro-monty",
-        "plakous-auth",
-        "plakous-http",
+        "plakous-providers",
         "plakous-js-runtime",
         "plakous-py-worker",
         "rquickjs",
     ),
     ("plakous", ("composition", "sessions-sqlite")): (
-        "plakous-auth",
-        "plakous-http",
+        "plakous-providers",
         "micro-monty",
     ),
     # Credential-store, MCP and Claude closures never acquire JWT crypto.
-    ("plakous", ("auth",)): ("jsonwebtoken", "plakous-openai", "plakous-xai"),
+    ("plakous", ("auth",)): ("jsonwebtoken",),
     ("plakous", ("openai",)): ("htmd", "jsonwebtoken"),
-    ("plakous", ("web-fetch",)): (
-        "plakous-openai",
-        "plakous-xai",
-        "plakous-anthropic",
-        "plakous-openrouter",
-    ),
     ("plakous", ("mcp",)): ("jsonwebtoken", *MCP_SERVER_FIXTURE_DEPS),
     # The gateway client and server core link no provider and no JWT crypto.
     ("plakous", ("gateway",)): (
         "jsonwebtoken",
         "htmd",
-        "plakous-anthropic",
-        "plakous-openai",
-        "plakous-openrouter",
-        "plakous-xai",
     ),
     ("plakous", ("anthropic",)): ("jsonwebtoken",),
 }
@@ -369,12 +354,12 @@ EXCLUDED_CLOSURE_PACKAGES = {
 # under `plakd/test-support`, where the live smoke depends on it.
 TEST_ONLY_DEPENDENCY_FEATURES = {
     ("plakd", "test-support"): (
-        ("plakous-http", "fault-injection"),
+        ("plakous-providers", "fault-injection"),
         ("plakous", "test-support"),
         ("plakous-agent", "test-hooks"),
         ("plakous-tools", "test-support"),
-        ("plakous-openai", "test-support"),
-        ("plakous-openrouter", "test-clock"),
+        ("plakous-providers", "openai-test-support"),
+        ("plakous-providers", "openrouter-test-clock"),
         ("plakous-store", "test-support"),
         ("plakous-recursive-subagents-store", "test-support"),
         ("plakous-hosted", "test-support"),
@@ -399,6 +384,47 @@ def resolved_dependency_features(
     return features
 
 
+PROVIDER_TEST_SEAMS = (
+    "anthropic-test-clock",
+    "fault-injection",
+    "openai-test-support",
+    "openrouter-test-clock",
+)
+PROVIDER_FAMILIES = {
+    "anthropic": {"messages"},
+    "openai": {"responses"},
+    "openai-compat": {"chat-completions"},
+    "openrouter": {"responses", "messages", "chat-completions"},
+    "xai": {"responses"},
+}
+FACADE_PROVIDER_SELECTIONS = {
+    **{name: name for name in PROVIDER_FAMILIES},
+    "claude": "anthropic",
+    "codex": "openai",
+    "grok": "xai",
+    "auth": None,
+    "gateway": None,
+    "web-fetch": None,
+    "mcp": None,
+}
+
+
+def validate_provider_selections() -> list[str]:
+    """One facade provider choice links exactly that dialect and its wire families."""
+    errors: list[str] = []
+    selectors = set(PROVIDER_FAMILIES) | set().union(*PROVIDER_FAMILIES.values())
+    for profile, provider in FACADE_PROVIDER_SELECTIONS.items():
+        features = resolved_dependency_features("plakous", (profile,), "plakous-providers")
+        reached = features & selectors
+        expected = {provider, *PROVIDER_FAMILIES[provider]} if provider else set()
+        if reached != expected:
+            errors.append(
+                f"plakous [{profile}]: provider/family features {sorted(reached)!r}, "
+                f"expected {sorted(expected)!r}"
+            )
+    return errors
+
+
 def validate_test_only_dependency_features() -> list[str]:
     """A default build never enables a test-only dependency feature; its gate does."""
     errors: list[str] = []
@@ -414,15 +440,11 @@ def validate_test_only_dependency_features() -> list[str]:
                     )
             if feature not in resolved_dependency_features(package, (gate,), dependency):
                 errors.append(f"{package} [{gate}]: no longer enables {dependency}/{feature}")
-    for package in (
-        "plakous-anthropic",
-        "plakous-openrouter",
-    ):
-        if "test-clock" in resolved_dependency_features(package, (), package):
-            errors.append(f"{package} [default]: test-clock is test-only")
+    for feature in PROVIDER_TEST_SEAMS:
+        if feature in resolved_dependency_features("plakous-providers", (), "plakous-providers"):
+            errors.append(f"plakous-providers [default]: {feature} is test-only")
     for package, profiles in (
         ("plakous", ((), ("full",))),
-        ("plakous-openai", ((),)),
         ("plakous-tools", ((),)),
     ):
         for profile in profiles:
@@ -436,9 +458,11 @@ def validate_test_only_dependency_features() -> list[str]:
     # Anthropic's binding fixtures use an explicit clock, never a shipping
     # profile (including the test-support live smoke build).
     for profile in PLAK_PROFILES_WITHOUT_BINDING_FIXTURE_CLOCK:
-        if "test-clock" in resolved_dependency_features("plakd", profile, "plakous-anthropic"):
+        if "anthropic-test-clock" in resolved_dependency_features(
+            "plakd", profile, "plakous-providers"
+        ):
             errors.append(
-                f"plakd [{','.join(profile) or 'default'}]: enables plakous-anthropic/test-clock, "
+                f"plakd [{','.join(profile) or 'default'}]: enables plakous-providers/anthropic-test-clock, "
                 "which only offline test builds may enable"
             )
     return errors
@@ -682,6 +706,8 @@ def optional_features(manifest: dict[str, object]) -> list[str]:
         hidden.add("test-support")
     if name in {"plakous-cell", "plakous-agent"}:
         hidden.add("test-hooks")
+    if name == "plakous-providers":
+        hidden.update(PROVIDER_TEST_SEAMS)
     return sorted(feature for feature in features if feature not in hidden)
 
 
@@ -1031,6 +1057,7 @@ def main() -> int:
     errors.extend(validate_uuid_features(workspace))
     errors.extend(validate_excluded_closures())
     errors.extend(validate_test_only_dependency_features())
+    errors.extend(validate_provider_selections())
     errors.extend(validate_test_hook_methods(ROOT))
     validated = 0
     packages_run = 0
