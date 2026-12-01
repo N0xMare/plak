@@ -162,6 +162,21 @@ class EvidenceTests(GitFixture):
         self.write(self.candidate, kind="merged", passed_at=self.stamp - 1)
         self.assertEqual(self.check(), self.receipt)
 
+    def test_ancestor_retention_source_before_the_module_move(self):
+        self.git("checkout", "--detach", "-q", self.base)
+        path = self.root / "crates/runtimes/runner/src/protocol/retention.rs"
+        legacy = self.root / "crates/common/runner-wire/src/retention.rs"
+        legacy.parent.mkdir(parents=True)
+        path.rename(legacy)
+        self.base = self.commit()
+        self.git("update-ref", MAIN, self.base)
+        self.stamp = EVIDENCE.commit_time(self.root, self.base)
+        self.now = self.stamp + EVIDENCE.MAX_AGE
+        self.write(passed_at=self.stamp)
+        legacy.rename(path)
+        self.candidate = self.commit()
+        self.assertEqual(self.check(), self.receipt)
+
     def test_stale_main_ancestor(self):
         self.write(passed_at=self.stamp - 1)
         self.assert_refused()

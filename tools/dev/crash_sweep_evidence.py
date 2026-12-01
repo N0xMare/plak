@@ -43,6 +43,30 @@ def commit_time(root, commit):
     return int(git(root, "show", "-s", "--format=%ct", commit))
 
 
+def runner_retention_source(root, commit):
+    path = "crates/runtimes/runner/src/protocol/retention.rs"
+    if git(root, "ls-tree", "--name-only", commit, "--", path):
+        return path
+    # A qualifying main ancestor can predate the move into the runner module.
+    old_source = (
+        git(
+            root,
+            "grep",
+            "-l",
+            "-F",
+            "//! Independent job-only cross-build carrier.",
+            commit,
+            "--",
+            ":(glob)crates/common/*/src/retention.rs",
+        )
+        .decode()
+        .splitlines()
+    )
+    if len(old_source) != 1:
+        raise ValueError(f"cannot locate runner retention at {commit}")
+    return old_source[0].split(":", 1)[1]
+
+
 def formats(root, commit):
     @cache
     def source(path):
@@ -164,9 +188,7 @@ def formats(root, commit):
         "effect_authorization_binding_version": constant(
             "crates/core/tools/src/policy.rs", "EFFECT_AUTHORIZATION_BINDING_VERSION"
         ),
-        "runner_retention_version": constant(
-            "crates/runtimes/runner/src/protocol/retention.rs", "VERSION"
-        ),
+        "runner_retention_version": constant(runner_retention_source(root, commit), "VERSION"),
         "gateway_version": constant(
             "crates/providers/plakous-providers/src/gateway/protocol/mod.rs", "PROTOCOL_VERSION"
         ),
