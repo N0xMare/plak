@@ -4916,8 +4916,12 @@ settings, usage, profiles, MCP and verdict views remain host-owned metadata.
   answer control requests while it waits. One preparation runs at a time,
   with up to four more attaches queued per connection. Accepted attaches finish
   in request order; an attach beyond the queue limit receives `backpressure`.
-  A root attach is also refused with `backpressure` while a resident root
-  has not yet reached its first coherent viewport cut; clients retry it.
+  Once the root is resident, each attach preparation waits up to 10 seconds for
+  a coherent viewport cut. On buffered transports it waits for publication
+  off the frame-handling path and cancels the wait when the connection leaves.
+  An attach whose prepared viewport is invalidated has one recapture. If no
+  coherent cut arrives within the bound or the recapture cannot be installed,
+  it answers `session_unavailable`.
   If a dormant open needs a new resident driver and the host is at its
   resident limit, the open is refused with `session_unavailable`; it is
   not queued to wait for a resident driver to release.

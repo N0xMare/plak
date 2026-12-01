@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
 use plakous_host_protocol::wire::RequestId;
+use tokio::runtime::Handle;
 use tokio::sync::oneshot::{self, error::TryRecvError};
 
 use super::super::slot::HeldSession;
@@ -12,7 +13,18 @@ use super::{
 };
 
 const MAX_QUEUED_ATTACHES: usize = 4;
-const VIEWPORT_CAPTURE_WAIT: Duration = Duration::from_millis(120);
+const VIEWPORT_CAPTURE_WAIT: Duration = Duration::from_secs(10);
+
+fn viewport_unavailable() -> RequestRefusal {
+    RequestRefusal::SessionUnavailable {
+        detail: "the session's transcript did not reach a coherent viewport".into(),
+    }
+}
+
+struct BufferedWait<'a, P: ProtocolExtension> {
+    runtime: &'a Handle,
+    reply: &'a mut oneshot::Sender<Target<P>>,
+}
 
 enum Target<P: ProtocolExtension> {
     Resident(
@@ -51,7 +63,7 @@ pub(super) struct AttachRequest {
 pub(super) struct PendingAttach<P: ProtocolExtension> {
     request: AttachRequest,
     result: oneshot::Receiver<Target<P>>,
-    runtime: tokio::runtime::Handle,
+    runtime: Handle,
     retry: bool,
 }
 
@@ -68,6 +80,7 @@ where
         node: &NodeAddress,
         allow_open: bool,
         retained: Option<&ViewportRevision>,
+        wait: Option<BufferedWait<'_, P>>,
     ) -> Target<P> {
         if self.closed() {
             return Target::Refused(stopping());
@@ -86,6 +99,7 @@ where
                     from_open: false,
                 },
                 retained,
+                wait,
             );
         }
         if !allow_open {
@@ -122,7 +136,7 @@ where
                 if self.closed() {
                     return Target::Refused(stopping());
                 }
-                self.prepare_resident(node, opened, retained)
+                self.prepare_resident(node, opened, retained, wait)
             }
             Err(failure) => self
                 .stored_target(node, &id, Some(&failure))
@@ -176,36 +190,75 @@ where
         node: &NodeAddress,
         resident: Undelivered<P>,
         retained: Option<&ViewportRevision>,
+        mut wait: Option<BufferedWait<'_, P>>,
     ) -> Target<P> {
-        let Some((session, _, _)) = &resident.held else {
+        let Some((session, _, releases)) = &resident.held else {
             unreachable!("a prepared attach owns its session hold");
         };
         let Some(root) = &session.root_transcript else {
             return Target::Resident(resident, None);
         };
-        if session.root() != *node {
-            return Target::Resident(resident, None);
-        }
         let deadline = Instant::now() + VIEWPORT_CAPTURE_WAIT;
-        let id = session.session_id();
+        let mut session_changes = session.changes();
+        let mut root_changes = root.changes();
         loop {
+            // Sample both before the capture, so a publication during the
+            // store read is still pending when we start waiting.
+            session_changes.borrow_and_update();
+            root_changes.borrow_and_update();
+            if self.closed() {
+                return Target::Refused(stopping());
+            }
+            if session.root() != *node || session.ended() || session.releases() != *releases {
+                return Target::Resident(resident, None);
+            }
+            if wait.as_ref().is_some_and(|wait| wait.reply.is_closed()) {
+                return Target::Refused(RequestRefusal::Disconnected);
+            }
+            if Instant::now() >= deadline {
+                return Target::Refused(viewport_unavailable());
+            }
             if let Some(stamp) = session.viewport_read(node, self.generation) {
+                let id = session.session_id();
                 match self
                     .sessions
                     .prepare_viewport(&id, self.generation, Some(root), retained)
                 {
-                    Ok(Some(page)) => return Target::Resident(resident, Some((stamp, page))),
+                    Ok(Some(page)) => {
+                        // The producer can publish a page before the session
+                        // pump has observed its revision. Wait for that
+                        // publication instead of spending the install retry.
+                        if !matches!(page.mode(), ViewportMode::Page(revision)
+                            if !session.viewport_read(node, self.generation)
+                                .is_some_and(|observed| observed.has_seen(revision)))
+                        {
+                            return Target::Resident(resident, Some((stamp, page)));
+                        }
+                    }
                     Ok(None) => return Target::Resident(resident, None),
                     Err(RequestRefusal::Backpressure) => {}
                     Err(refusal) => return Target::Refused(refusal),
                 }
             }
-            // Store and observation publication run independently. Let an
-            // opening or committing root reach its next coherent cut.
-            if Instant::now() >= deadline || session.ended() {
-                return Target::Refused(RequestRefusal::Backpressure);
+            if Instant::now() >= deadline {
+                return Target::Refused(viewport_unavailable());
             }
-            std::thread::sleep(Duration::from_millis(4));
+            if let Some(wait) = &mut wait {
+                if let Err(refusal) = wait.runtime.block_on(async {
+                    tokio::select! {
+                        biased;
+                        () = wait.reply.closed() => Err(RequestRefusal::Disconnected),
+                        () = tokio::time::sleep_until(deadline.into()) => Err(viewport_unavailable()),
+                        _ = session_changes.changed() => Ok(()),
+                        _ = root_changes.changed() => Ok(()),
+                    }
+                }) {
+                    return Target::Refused(refusal);
+                }
+            } else {
+                // The direct synchronous port has no connection executor.
+                std::thread::sleep(Duration::from_millis(4));
+            }
         }
     }
 
@@ -313,17 +366,14 @@ where
             });
             return Ok(Forwarded::Reading(true));
         }
-        let Some(runtime) = tokio::runtime::Handle::try_current()
-            .ok()
-            .filter(|_| self.buffered_output)
-        else {
+        let Some(runtime) = Handle::try_current().ok().filter(|_| self.buffered_output) else {
             let target = self
                 .host
-                .prepare_attach(&node, allow_open, retained.as_ref());
+                .prepare_attach(&node, allow_open, retained.as_ref(), None);
             if let Some(done) = self.finish_attach(id, target, text, true)? {
                 return Ok(done);
             }
-            let target = self.host.prepare_attach(&node, allow_open, None);
+            let target = self.host.prepare_attach(&node, allow_open, None, None);
             let Some(done) = self.finish_attach(id, target, text, false)? else {
                 unreachable!("the second preparation answers");
             };
@@ -343,23 +393,27 @@ where
         Ok(Forwarded::Reading(true))
     }
 
-    fn prepare_buffered(
-        &mut self,
-        request: AttachRequest,
-        runtime: tokio::runtime::Handle,
-        retry: bool,
-    ) {
-        let (send, result) = oneshot::channel();
+    fn prepare_buffered(&mut self, request: AttachRequest, runtime: Handle, retry: bool) {
+        let (mut send, result) = oneshot::channel();
         let host = Arc::clone(&self.host);
         let wake = Arc::clone(&self.read_ready);
         let node = request.node.clone();
         let allow_open = request.allow_open;
         let retained = request.retained.clone();
+        let waiter = runtime.clone();
         runtime.spawn_blocking(move || {
             if send.is_closed() {
                 return;
             }
-            let result = host.prepare_attach(&node, allow_open, retained.as_ref());
+            let result = host.prepare_attach(
+                &node,
+                allow_open,
+                retained.as_ref(),
+                Some(BufferedWait {
+                    runtime: &waiter,
+                    reply: &mut send,
+                }),
+            );
             if send.is_closed() {
                 return;
             }
@@ -503,7 +557,7 @@ where
             }
             Ok(None) if retry => Ok(None),
             Ok(None) => Ok(Some(Forwarded::Answered(Outcome::Refused(
-                RequestRefusal::Backpressure,
+                viewport_unavailable(),
             )))),
             Err(reason) => Ok(Some(Forwarded::Answered(Outcome::Refused(reason)))),
         }

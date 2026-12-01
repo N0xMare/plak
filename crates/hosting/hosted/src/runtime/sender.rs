@@ -54,6 +54,13 @@ pub enum LiveRowReadError {
 }
 
 impl RootTranscript {
+    pub(crate) fn changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .root_changes()
+    }
+
     /// Capture from the same producer fence as keyed appends and canonical
     /// replacement. No capture is available until this session publishes a
     /// known canonical prefix.

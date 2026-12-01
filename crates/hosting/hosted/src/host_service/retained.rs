@@ -36,6 +36,13 @@ pub struct ViewportRead {
     pub(super) node: NodeAddress,
     pub(super) generation: u64,
     epoch: Uuid,
+    tip: Option<u64>,
+}
+
+impl ViewportRead {
+    pub(super) fn has_seen(&self, revision: u64) -> bool {
+        self.tip.is_some_and(|tip| tip >= revision)
+    }
 }
 
 /// An admitted viewport and its immutable ordered prefix. Patches are numbered
@@ -87,6 +94,7 @@ impl Viewports {
             node,
             generation,
             epoch,
+            tip: self.tip,
         }
     }
 

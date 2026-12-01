@@ -59,7 +59,7 @@ fn apply_bounded(state: &mut TranscriptState, patch: &mut TranscriptPatch) -> bo
 
 #[derive(Default)]
 pub(in crate::runtime) struct Presentations {
-    keyed_root: bool,
+    root_changes: Option<tokio::sync::watch::Sender<()>>,
     root_applied: Option<(String, FeedSeq)>,
     root_overrides: BTreeSet<RowKey>,
     pending_product_rows: BTreeMap<String, RowKey>,
@@ -79,13 +79,17 @@ pub(in crate::runtime) struct Presentations {
 impl Presentations {
     pub(in crate::runtime) fn keyed_root() -> Self {
         Self {
-            keyed_root: true,
+            root_changes: Some(tokio::sync::watch::channel(()).0),
             ..Self::default()
         }
     }
 
     pub(in crate::runtime) const fn emits_keyed_root(&self) -> bool {
-        self.keyed_root
+        self.root_changes.is_some()
+    }
+
+    pub(in crate::runtime) fn root_changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.root_changes.as_ref().expect("keyed root").subscribe()
     }
 
     pub(in crate::runtime) fn mark_root_publication(
@@ -93,9 +97,10 @@ impl Presentations {
         session: &str,
         applied: Option<FeedSeq>,
     ) {
-        if self.keyed_root {
+        if let Some(changes) = &self.root_changes {
             self.root_applied = applied.map(|applied| (session.to_owned(), applied));
             self.root_overrides.clear();
+            changes.send_replace(());
         }
     }
 
@@ -136,8 +141,12 @@ impl Presentations {
     pub(in crate::runtime) fn advance_root_history(&mut self, session: &str, applied: FeedSeq) {
         if let Some((owner, current)) = &mut self.root_applied
             && owner == session
+            && *current < applied
         {
-            *current = (*current).max(applied);
+            *current = applied;
+            if let Some(changes) = &self.root_changes {
+                changes.send_replace(());
+            }
         }
     }
 
@@ -489,7 +498,7 @@ impl Presentations {
     ) -> bool {
         let scope = TranscriptScope::Root;
         self.states.entry(scope.clone()).or_default();
-        let key = if self.keyed_root && provisional(key) {
+        let key = if self.root_changes.is_some() && provisional(key) {
             *self
                 .pending_product_rows
                 .entry(id.to_owned())
@@ -604,7 +613,7 @@ impl Presentations {
         if !attached && !matches!(event, HostEvent::Row(_)) {
             return true;
         }
-        if self.keyed_root && scope == TranscriptScope::Root {
+        if self.root_changes.is_some() && scope == TranscriptScope::Root {
             match event {
                 HostEvent::AssistantDelta(text) => return self.stream_root(None, text, sink),
                 HostEvent::ReasoningDelta { location_key, text } => {
@@ -709,7 +718,7 @@ impl Presentations {
         if !apply_bounded(state, &mut patch) {
             return false;
         }
-        if self.keyed_root && scope == TranscriptScope::Root {
+        if self.root_changes.is_some() && scope == TranscriptScope::Root {
             self.pending_product_rows
                 .retain(|_, key| state.items().contains_key(key));
             self.root_overrides.extend(

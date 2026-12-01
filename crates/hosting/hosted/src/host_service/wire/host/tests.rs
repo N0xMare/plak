@@ -135,6 +135,8 @@ struct Script {
     stay: std::sync::atomic::AtomicBool,
     /// An open waits for this to be sent (or dropped) before it opens.
     gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    viewport_gate: Mutex<Option<ViewportGate>>,
+    viewport_publisher: Mutex<Option<crate::runtime::Sender<Core>>>,
     /// How long a releasing session's worker lingers before it ends.
     linger: AtomicU64,
     /// The image byte counts of every prompt a session took.
@@ -147,6 +149,60 @@ struct Script {
 
 #[derive(Clone, Default)]
 struct Fake(Arc<Script>);
+
+struct ViewportGate {
+    entered: tokio::sync::oneshot::Sender<()>,
+    release: std::sync::mpsc::Receiver<()>,
+}
+
+struct TestViewport(u64);
+
+impl PreparedViewport for TestViewport {
+    fn fence(&self) -> Arc<str> {
+        Arc::from("viewport fixture")
+    }
+
+    fn mode(&self) -> ViewportMode {
+        ViewportMode::Page(self.0)
+    }
+
+    fn write(
+        self: Box<Self>,
+        out: &mut dyn Write,
+        id: RequestId,
+        start: ViewportStart,
+    ) -> CliResult<Box<dyn HistoryBinding>> {
+        let line = encode_line(&HostFrame::<Core>::Response {
+            id,
+            outcome: Outcome::Ok(Answer::Attached {
+                attachment: start.attachment,
+            }),
+        })
+        .unwrap();
+        out.write_all(line.as_bytes()).unwrap();
+        Ok(self)
+    }
+}
+
+impl HistoryBinding for TestViewport {
+    fn repair(
+        &self,
+        _: &mut dyn Write,
+        _: &plakous_host_protocol::views::PresentationSnapshot,
+    ) -> CliResult<bool> {
+        unreachable!("this test only attaches")
+    }
+
+    fn read(
+        &self,
+        _: &mut dyn Write,
+        _: RequestId,
+        _: Option<&crate::runtime::RootTranscript>,
+        _: TranscriptRead,
+    ) -> CliResult<()> {
+        unreachable!("this test only attaches")
+    }
+}
 
 impl Script {
     fn root(&self, session: &str) -> NodeAddress {
@@ -433,7 +489,12 @@ impl HostSessions<Core> for Fake {
         let lease = script.lease.lock().unwrap().take();
         let identity = session.to_owned();
         script.active_workers.fetch_add(1, Ordering::SeqCst);
-        let worker = HostWorkerHandle::spawn(move || {
+        let keyed = self.0.viewport_gate.lock().unwrap().is_some().then(|| {
+            let (publisher, root) = crate::runtime::Sender::over_keyed_root(observations.clone());
+            *self.0.viewport_publisher.lock().unwrap() = Some(publisher);
+            root
+        });
+        let mut worker = HostWorkerHandle::spawn(move || {
             drop(observations);
             let mut stops = Vec::new();
             let mut active = false;
@@ -489,6 +550,7 @@ impl HostSessions<Core> for Fake {
             script.active_workers.fetch_sub(1, Ordering::SeqCst);
             Ok(())
         });
+        worker.root_transcript = keyed;
         Ok(OpenedSession {
             runner_pending: None,
             root: self.0.root(session),
@@ -502,6 +564,27 @@ impl HostSessions<Core> for Fake {
                 Box::new(move |id| Some(script.root(id)))
             },
         })
+    }
+
+    fn prepare_viewport(
+        &self,
+        session: &str,
+        _: u64,
+        root: Option<&crate::runtime::RootTranscript>,
+        _: Option<&ViewportRevision>,
+    ) -> Result<Option<Box<dyn PreparedViewport>>, RequestRefusal> {
+        let gate = self.0.viewport_gate.lock().unwrap().take();
+        if let Some(gate) = gate {
+            assert!(root.unwrap().capture(session).is_none());
+            gate.entered.send(()).unwrap();
+            gate.release.recv().unwrap();
+            return Err(RequestRefusal::Backpressure);
+        }
+        if let Some(root) = root {
+            let capture = root.capture(session).ok_or(RequestRefusal::Backpressure)?;
+            return Ok(Some(Box::new(TestViewport(capture.revision))));
+        }
+        Ok(None)
     }
 
     fn refusal(&self, session: &str, failure: &CliFailure) -> RequestRefusal {
@@ -1080,6 +1163,60 @@ async fn slow_dormant_attach_leaves_the_connection_free_to_answer_ping_and_list(
     .await
     .unwrap();
     assert_eq!(fake.0.opens.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn buffered_root_attach_waits_for_a_slow_first_viewport() {
+    let (host, fake) = host(&["s1"]);
+    let (entered, preparing) = tokio::sync::oneshot::channel();
+    let (publish, release) = std::sync::mpsc::channel();
+    *fake.0.viewport_gate.lock().unwrap() = Some(ViewportGate { entered, release });
+    let out = Out::default();
+    let mut connection = host
+        .connect(
+            out.clone(),
+            Face::Remote,
+            HostPrincipal::Socket(501),
+            || false,
+        )
+        .buffered_output();
+    request(&mut connection, 1, Op::Attach { node: node("s1") });
+    tokio::time::timeout(Duration::from_secs(10), preparing)
+        .await
+        .unwrap()
+        .unwrap();
+    request(&mut connection, 2, Op::Ping);
+    let frames = out.take();
+    assert!(matches!(outcome(&frames, 2), Outcome::Ok(Answer::Pong)));
+    assert_eq!(frames.len(), 1, "attach answered before publication");
+
+    // Keep the first capture stale beyond the former capture budget, then
+    // publish before it returns. A waiter must not lose that notification.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let publisher = fake.0.viewport_publisher.lock().unwrap().take().unwrap();
+    assert!(publisher.publish_root_projection(
+        "s1",
+        plakous::sessions::feed::FeedSeq::ZERO,
+        plakous_host_protocol::views::PresentationSnapshot::default(),
+        None,
+    ));
+    publish.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            connection.flush().unwrap();
+            let frames = out.take();
+            if frames
+                .iter()
+                .any(|frame| matches!(frame, HostFrame::Response { id: 1, .. }))
+            {
+                attached(&frames, 1);
+                break;
+            }
+            connection.changed().await;
+        }
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
