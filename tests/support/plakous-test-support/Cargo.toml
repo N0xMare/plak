@@ -15,19 +15,16 @@ class = "repository-only"
 [dependencies]
 futures-core.workspace = true
 futures-util = { workspace = true, features = ["std"] }
-plakous-providers = { workspace = true, features = ["fault-injection", "gateway-client", "gateway-server"] }
 plakous-model.workspace = true
 plakous-tools.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "test-util", "time"] }
 
 [dev-dependencies]
 futures = { workspace = true, features = ["async-await", "executor", "std"] }
 proptest = { workspace = true, features = ["std"] }
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 uuid.workspace = true
 
 [lints]

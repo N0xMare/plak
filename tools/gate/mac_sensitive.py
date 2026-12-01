@@ -27,6 +27,7 @@ EXPLICIT = {
     "crates/providers/plakous-providers/src/auth/": "credential storage and loopback custody",
     "crates/providers/plakous-providers/src/transport/": "native HTTP and gateway transports",
     "crates/providers/plakous-providers/tests/http/": "native transport timing and TLS fixtures",
+    "crates/providers/plakous-providers/tests/gateway/": "gateway transport and durability fixtures",
     "crates/plakous/src/subscriptions/custody/tests/durability.rs": "credential custody durability",
     "tests/harnesses/offline-crash/": "durability crash driver",
     "tests/support/plakous-test-support/": "shared process and durability fixtures",

@@ -9,9 +9,6 @@ mod model;
 mod store;
 mod tool;
 
-/// Scripted credential gateway over the shared relay server core.
-pub mod gateway;
-
 pub use conformance::{recover_model_operation, run_model_operation};
 pub use model::{
     ExpectedRequest, ModelScenario, ScenarioBarrier, ScenarioStart, ScenarioStep, ScriptedModel,
