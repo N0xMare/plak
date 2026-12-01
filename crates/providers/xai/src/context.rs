@@ -14,12 +14,11 @@ use plakous_model::{
 use plakous_responses::{ResponsesWireOccurrence, ResponsesWireOccurrenceCounts};
 use thiserror::Error;
 
-use crate::native_auth::grok_enrollment;
+use crate::native_auth::{GROK_REFERENCE_REVISION, grok_enrollment};
 #[cfg(test)]
 use crate::native_auth::{
-    GROK_REFERENCE_REVISION, XAI_GROK_46_CODING_MODEL, XAI_GROK_47_CODING_MODEL,
-    XAI_GROK_47_ENROLLMENT_REVISION, XAI_GROK_47_FAST_CODING_MODEL, XAI_GROK_BUILD_MODEL,
-    XAI_GROK_PRIMARY_CODING_MODEL,
+    XAI_GROK_46_CODING_MODEL, XAI_GROK_47_CODING_MODEL, XAI_GROK_47_ENROLLMENT_REVISION,
+    XAI_GROK_47_FAST_CODING_MODEL, XAI_GROK_BUILD_MODEL, XAI_GROK_PRIMARY_CODING_MODEL,
 };
 
 pub(crate) const GROK_CONTEXT_ACCOUNTING_REVISION: &str = "responses-wire-accounting-v4";
@@ -69,7 +68,7 @@ pub(crate) fn build_context_contract(
         .auto_compact_percent
         // Only the original 4.5/4.6 trigger was certified in the envelope.
         // New reference defaults must not change an existing binding.
-        .filter(|_| enrollment.reference_revision == crate::native_auth::GROK_REFERENCE_REVISION)
+        .filter(|_| enrollment.reference_revision == GROK_REFERENCE_REVISION)
         .map(|percent| {
             window
                 .checked_mul(percent)

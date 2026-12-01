@@ -932,7 +932,7 @@ mod shared_host_model {
                     .context_contract()
                     .map(|contract| contract.capacity().rule())
                 {
-                    Some(plakous_model::CapacityRule::ProviderReservedInput {
+                    Some(CapacityRule::ProviderReservedInput {
                         reported_context_window: Some(window),
                         ..
                     }) => crate::context::grok_reference_compaction_trigger(
