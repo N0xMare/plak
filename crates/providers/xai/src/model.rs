@@ -378,12 +378,11 @@ mod shared_host_model {
     use plakous_exchange::attempt::LedgerPolicy;
     #[cfg(test)]
     use plakous_model::{
-        CapacityCertificate, CapacityRule, ContextContract, ContextEvidenceSource,
-        CountCertificateKind, CountObservation, DigestDomain, EvidenceFreshness,
-        MeasurementCertificate, SafeLimit,
+        CapacityCertificate, ContextContract, ContextEvidenceSource, CountCertificateKind,
+        CountObservation, DigestDomain, EvidenceFreshness, MeasurementCertificate, SafeLimit,
     };
     use plakous_model::{
-        Clock, Digest, LanguageModel, ModelPreparationContext, ModelPreparationError,
+        CapacityRule, Clock, Digest, LanguageModel, ModelPreparationContext, ModelPreparationError,
         ModelPreparationErrorKind, PreparedCacheUse, PreparedCallRecord, PreparedModelCall,
         PreparedModelProjection, PreparedOutputLimit, PreparedTokenProjection, ProtocolId,
         ReasoningPolicy, ResolvedModelDescriptor, RuntimeModelAuthority,
