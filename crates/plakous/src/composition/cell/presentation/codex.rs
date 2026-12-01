@@ -14,11 +14,12 @@ use plakous_model::DigestDomain;
 use plakous_model::{CompiledProviderConfiguration, IntegrationClass, ToolExecutionDisposition};
 use plakous_model::{Digest, ToolName};
 use plakous_tools::{
-    CODEX_NATIVE_CODE_MODE_DRIVER_MARKER_EXECUTOR_ID_V1, CODEX_NATIVE_CODE_MODE_EXEC_NAME_V1,
-    CODEX_NATIVE_CODE_MODE_WAIT_NAME_V1, FrozenToolRegistry, PortableToolSchemaV2,
+    CODEX_NATIVE_CODE_MODE_DRIVER_MARKER_EXECUTOR_ID_V1, FrozenToolRegistry, PortableToolSchemaV2,
     ProviderModelProjectionIdentityV2, ToolExecutorId, ToolProjectionMap, ToolRegistryBuilder,
     ToolRuntimeError, ToolRuntimeErrorKind, register_codex_code_mode_markers_into,
 };
+#[cfg(feature = "composition")]
+use plakous_tools::{CODEX_NATIVE_CODE_MODE_EXEC_NAME_V1, CODEX_NATIVE_CODE_MODE_WAIT_NAME_V1};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
