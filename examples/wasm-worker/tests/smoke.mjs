@@ -67,9 +67,9 @@ async function run(mode) {
         const negative = ["malformed", "truncated", "redirect"].includes(mode);
         if (!negative) {
             assert.equal(response.status, 200, report);
-        assert.deepEqual(JSON.parse(report), {
-            created: true, completed: 2, readback: ["first question", "first café"],
-            usage_reports: 2, cancelled: 1, observed_stream_before_cancel: true,
+            assert.deepEqual(JSON.parse(report), {
+                created: true, completed: 2, readback: ["first question", "first café"],
+                usage_reports: 2, cancelled: 1, observed_stream_before_cancel: true,
             });
         } else {
             assert.equal(response.status, 500, report);
@@ -87,7 +87,11 @@ async function run(mode) {
             if (negative || counts.cancelled === 1) break;
             await sleep(25);
         }
-        assert.deepEqual(counts, {
+        const { retryDelayMs, ...requestCounts } = counts;
+        if (mode === "retry") {
+            assert.ok(retryDelayMs >= 2900, "HTTP-date retry dispatched after only " + retryDelayMs + " ms");
+        }
+        assert.deepEqual(requestCounts, {
             requests: negative ? 1 : mode === "retry" ? 4 : 3,
             cancelled: negative ? 0 : 1, rejected: 0,
         });

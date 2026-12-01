@@ -561,6 +561,9 @@ run_wasm_portability_checks() {
     CARGO_BUILD_TARGET="$triple" run_build_denying_warnings \
       nice -n 5 cargo check --locked -p "$crate" --lib --target "$triple"
   done <<<"$crates"
+  echo "== wasm: plakous-wasm-worker (${triple}) =="
+  CARGO_BUILD_TARGET="$triple" run_build_denying_warnings \
+    nice -n 5 cargo check --locked --target "$triple" --manifest-path examples/wasm-worker/Cargo.toml
 }
 
 feature_target="$target_dir/feature-check"

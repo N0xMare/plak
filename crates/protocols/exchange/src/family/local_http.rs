@@ -77,11 +77,15 @@ impl Client {
             } else {
                 ErrorKind::DeadlineExceeded
             };
-            return Err(Failure::new(phase, TransmissionFact::NotStarted, kind));
+            return Err(Failure::from_host(
+                phase,
+                TransmissionFact::NotStarted,
+                kind,
+            ));
         }
         // Fetch does not expose connection-pool authority.
         if control.fresh_connection {
-            return Err(Failure::new(
+            return Err(Failure::from_host(
                 phase,
                 TransmissionFact::NotStarted,
                 ErrorKind::Protocol,
@@ -126,8 +130,11 @@ impl Client {
                     None
                 };
                 if let Some(kind) = refused {
-                    let _ =
-                        head_tx.send(Err(Failure::new(phase, TransmissionFact::NotStarted, kind)));
+                    let _ = head_tx.send(Err(Failure::from_host(
+                        phase,
+                        TransmissionFact::NotStarted,
+                        kind,
+                    )));
                     return;
                 }
                 dispatch_started.store(true, Ordering::Release);
@@ -140,7 +147,7 @@ impl Client {
                         } else {
                             (TransmissionFact::MayHaveTransmitted, ErrorKind::Io)
                         };
-                        let _ = head_tx.send(Err(Failure::new(phase, sent, kind)));
+                        let _ = head_tx.send(Err(Failure::from_host(phase, sent, kind)));
                         return;
                     }
                 };
@@ -181,7 +188,7 @@ impl Client {
         })));
         let wait = tokio::select! {
             biased;
-            () = control.cancellation.cancelled() => Err(ErrorKind::Cancelled),
+            () = control.cancellation.host_cancelled() => Err(ErrorKind::Cancelled),
             () = sleep_until(deadline) => Err(ErrorKind::DeadlineExceeded),
             result = head_rx => result.map_err(|_| ErrorKind::Internal),
         };
@@ -196,7 +203,7 @@ impl Client {
                 } else {
                     TransmissionFact::NotStarted
                 };
-                return Err(Failure::new(phase, sent, kind));
+                return Err(Failure::from_host(phase, sent, kind));
             }
         };
         Ok(Response {
@@ -220,7 +227,7 @@ fn response_head(
     limits: &Limits,
 ) -> Result<(StatusCode, Headers), Failure> {
     let fail = |kind| {
-        Failure::new(
+        Failure::from_host(
             Phase::ResponseHead,
             TransmissionFact::MayHaveTransmitted,
             kind,
@@ -252,11 +259,11 @@ fn response_head(
         value.set_sensitive(true);
         map.append(name, value);
     }
-    Ok((status, Headers::new(map)))
+    Ok((status, Headers::from_host(map)))
 }
 
 fn body_failure(kind: ErrorKind) -> Failure {
-    Failure::new(
+    Failure::from_host(
         Phase::ResponseBody,
         TransmissionFact::MayHaveTransmitted,
         kind,
@@ -315,7 +322,7 @@ impl ResponseBody {
         };
         let chunk = tokio::select! {
             biased;
-            () = self.cancellation.cancelled() => Err(ErrorKind::Cancelled),
+            () = self.cancellation.host_cancelled() => Err(ErrorKind::Cancelled),
             () = sleep_until(deadline) => Err(ErrorKind::DeadlineExceeded),
             result = read => result,
         }

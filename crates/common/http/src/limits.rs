@@ -62,9 +62,11 @@ impl Limits {
     /// Limits for a streaming model exchange: response-head and per-pull
     /// response-body waits are [`STREAMING_IDLE_TIMEOUT`] rather than the
     /// 30-second REST stall, because reasoning and compaction routinely go
-    /// quiet longer than that between SSE frames. Pair it with
-    /// `ExchangeControl::streaming` so the body idle bound restarts on every
-    /// frame with no absolute cap on a stream that keeps making progress.
+    /// quiet longer than that between SSE frames.
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        doc = "Pair it with [`ExchangeControl::streaming`](crate::ExchangeControl::streaming) so the body idle bound restarts on every frame with no absolute cap on a stream that keeps making progress."
+    )]
     #[must_use]
     pub fn for_streaming_inference() -> Self {
         Self {

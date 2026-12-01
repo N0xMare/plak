@@ -303,9 +303,10 @@ thread outside it can still start the agent's job stop. The handle is `Send`
 and `Sync` on every target, because the agent's own futures are; on `wasm32` a
 sleep runs as a runtime task that signals a `Send` waiter. Dropping the waiter
 aborts the local timer task. On that target the facade's `runtime::scope`
-binds the supplied runtime and UTC clock to host-side session workflows; there
-is no native fallback. Through that
-runtime go the driver task, the durable lease heartbeat, every job-stop and
+binds the supplied runtime and UTC clock to host-side session workflows.
+The example does not require a native Tokio runtime: it uses Tokio
+synchronization and task locals, while the host supplies scheduling and time.
+Through that runtime go the driver task, the durable lease heartbeat, every job-stop and
 cleanup blocking call, every sleep, deadline and store or model timeout, and
 every monotonic reading (operation deadlines, queue and telemetry durations).
 The driver, every task started through the runtime, durable construction and

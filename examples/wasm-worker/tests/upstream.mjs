@@ -2,6 +2,7 @@ const encoder = new TextEncoder();
 let requests = 0;
 let cancelled = 0;
 let rejected = 0;
+let firstDispatchAt, retryDispatchAt;
 
 function events(model, text, index) {
     const id = "resp_fixture_" + index;
@@ -27,9 +28,14 @@ export default {
     async fetch(request, env) {
         const url = new URL(request.url);
         if (url.pathname === "/counts" && request.method === "GET") {
-            return Response.json({requests, cancelled, rejected});
+            return Response.json({requests, cancelled, rejected,
+                retryDelayMs: retryDispatchAt - firstDispatchAt});
         }
         const physical = ++requests;
+        if (env.CASE === "retry") {
+            if (physical === 1) firstDispatchAt = Date.now();
+            if (physical === 2) retryDispatchAt = Date.now();
+        }
         const index = env.CASE === "retry" ? Math.max(1, physical - 1) : physical;
         const refuse = () => {
             rejected++;
@@ -54,7 +60,7 @@ export default {
         if (env.CASE === "retry" && physical === 1) {
             return new Response('{"error":{"type":"rate_limit_error"}}', { status: 429, headers: {
                 "content-type": "application/json",
-                "retry-after": new Date().toUTCString(),
+                "retry-after": new Date(Math.ceil((firstDispatchAt + 3000) / 1000) * 1000).toUTCString(),
             }});
         }
         if (env.CASE === "redirect") {

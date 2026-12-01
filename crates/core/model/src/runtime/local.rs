@@ -3,14 +3,11 @@
 use std::cell::RefCell;
 use std::future::{Future, poll_fn};
 use std::ops::{Add, Sub};
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::future::{AbortHandle, Abortable};
-use tokio::sync::oneshot;
-
 use super::Runtime;
+pub use super::local_timer::{AbortOnDrop, sleep_on};
 use crate::{Clock, Timestamp};
 
 #[derive(Clone)]
@@ -72,15 +69,6 @@ pub fn wall_now() -> Option<Timestamp> {
     clock().map(|clock| clock.now())
 }
 
-/// Aborts an owned local task on drop.
-pub struct AbortOnDrop(pub AbortHandle);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
 /// An instant on the scoped runtime's clock.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct Instant(Duration);
@@ -125,26 +113,6 @@ impl Sub for Instant {
     fn sub(self, earlier: Self) -> Duration {
         self.saturating_duration_since(earlier)
     }
-}
-
-/// A cancellable Send waiter for a host-local timer.
-pub fn sleep_on(
-    runtime: Arc<dyn Runtime + Send + Sync>,
-    duration: Duration,
-) -> Pin<Box<dyn Future<Output = ()> + Send>> {
-    let (elapsed, waiter) = oneshot::channel();
-    let (abort, registration) = AbortHandle::new_pair();
-    let timer = runtime.sleep(duration);
-    drop(runtime.spawn(Box::pin(async move {
-        if Abortable::new(timer, registration).await.is_ok() {
-            let _ = elapsed.send(());
-        }
-    })));
-    let guard = AbortOnDrop(abort);
-    Box::pin(async move {
-        let _guard = guard;
-        let _ = waiter.await;
-    })
 }
 
 /// Sleeps on the scoped runtime.

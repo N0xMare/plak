@@ -80,8 +80,11 @@ pub enum ErrorKind {
     LimitExceeded(LimitKind),
     /// DNS resolution failed or returned no address.
     Resolution,
-    /// The client's `AddressPolicy` refused the origin
-    /// host name or every address it resolved to; nothing was connected.
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        doc = "The client's [`AddressPolicy`](crate::AddressPolicy) refused the origin host name or resolved addresses."
+    )]
+    /// Nothing was connected.
     AddressRefused,
     /// TCP I/O failed.
     Io,
@@ -289,9 +292,14 @@ impl ConnectAttempts {
 }
 
 impl Failure {
-    /// Constructs a failure from closed, redaction-safe transport facts.
+    /// Constructs a failure from closed, redaction-safe host transport facts.
+    #[cfg(target_arch = "wasm32")]
     #[must_use]
-    pub const fn new(phase: Phase, transmission: TransmissionFact, kind: ErrorKind) -> Self {
+    pub const fn from_host(phase: Phase, transmission: TransmissionFact, kind: ErrorKind) -> Self {
+        Self::new(phase, transmission, kind)
+    }
+
+    pub(crate) const fn new(phase: Phase, transmission: TransmissionFact, kind: ErrorKind) -> Self {
         Self {
             phase,
             transmission,

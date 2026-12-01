@@ -38,7 +38,12 @@ impl CancellationToken {
     }
 
     /// Waits for cancellation, including cancellation before this call.
-    pub async fn cancelled(&self) {
+    #[cfg(target_arch = "wasm32")]
+    pub async fn host_cancelled(&self) {
+        self.cancelled().await;
+    }
+
+    pub(crate) async fn cancelled(&self) {
         loop {
             let notified = self.inner.notify.notified();
             if self.is_cancelled() {

@@ -151,9 +151,14 @@ impl fmt::Debug for Origin {
 pub struct Headers(HeaderMap<HeaderValue>);
 
 impl Headers {
-    /// Wraps a header map and marks every value as sensitive.
+    /// Wraps host response headers and marks every value as sensitive.
+    #[cfg(target_arch = "wasm32")]
     #[must_use]
-    pub fn new(mut headers: HeaderMap<HeaderValue>) -> Self {
+    pub fn from_host(headers: HeaderMap<HeaderValue>) -> Self {
+        Self::new(headers)
+    }
+
+    pub(crate) fn new(mut headers: HeaderMap<HeaderValue>) -> Self {
         for value in headers.values_mut() {
             value.set_sensitive(true);
         }

@@ -1087,8 +1087,19 @@ os.execv(real, [real, *sys.argv[1:]])
         result, calls, _ = self.run_gate('--full')
         self.assertEqual(result.returncode, 0, result.stderr)
         wasm = [call for call in calls if self.is_wasm_check(call)]
-        self.assertEqual(len(wasm), 1)
-        self.assertNotIn('--target', wasm[0]['args'][: wasm[0]['args'].index('--target')])
+        self.assertEqual(len(wasm), 2)
+        self.assertEqual(
+            wasm[1]['args'],
+            [
+                'check',
+                '--locked',
+                '--target',
+                'wasm32-unknown-unknown',
+                '--manifest-path',
+                'examples/wasm-worker/Cargo.toml',
+            ],
+        )
+        self.assertIn('-D warnings', wasm[1]['rustflags'])
         for call in calls:
             if self.is_wasm_check(call):
                 self.assertEqual(
@@ -1115,7 +1126,7 @@ os.execv(real, [real, *sys.argv[1:]])
     def test_the_container_flag_runs_the_wasm_check_when_the_target_exists(self):
         result, calls, _ = self.run_gate('--qual-container', '--steps', 'standalone')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len([c for c in calls if self.is_wasm_check(c)]), 1)
+        self.assertEqual(len([c for c in calls if self.is_wasm_check(c)]), 2)
         self.assertNotIn('skipped:', result.stdout)
 
     def test_musl_container_skips_a_missing_wasm_target_and_names_it_last(self):

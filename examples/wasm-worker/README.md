@@ -32,6 +32,9 @@ configuration in a temporary directory. The unbundled linked artifact remains
 in Cargo's target directory. The smoke reports the size of the wasm-bindgen
 artifact actually loaded by workerd.
 
+When dependency versions change, refresh the separate example lockfile from the
+repository root with `cargo generate-lockfile --manifest-path examples/wasm-worker/Cargo.toml`.
+
 The script starts two loopback sockets on ephemeral ports. The proof Worker's
 only outbound service is the fixture Worker; global Fetch cannot go to the
 internet in this configuration. Rust still constructs the exact official
@@ -43,13 +46,21 @@ reads the first checkpoint through the session API, verifies both usage
 reports, waits for a live text delta before cancelling the third turn, and
 requires exactly three upstream requests and one upstream stream cancellation.
 It also checks that an unpolled request and a foreign route do not dispatch.
-A second run tests one retry after HTTP 429 with an HTTP-date Retry-After.
-Malformed SSE and a stream that ends before its terminal each fail without
-another dispatch, and a redirect is surfaced without following its Location.
+A second run tests that an HTTP 429 with an HTTP-date Retry-After delays the
+next dispatch by about three seconds or more. The malformed and truncated
+responses carry `x-should-retry: false`; the smoke checks that the attempt
+fails without replay under that advice. A redirect is surfaced without
+following its Location.
 
 Workerd supplies independent wall and monotonic clocks, a local task executor
-and cancellable timers. Fetch never follows redirects and checks the exact URL before
-constructing the request. The adapter limits request, response head, chunk,
-total and error bytes, and has head, idle and total wait bounds. Dropping its
-pending request or body aborts Fetch. There is no native executor, socket or
-TLS client in the example's target closure.
+and cancellable timers. Fetch never follows redirects and checks the exact URL
+before constructing the request. The adapter bounds request, response head,
+chunk, total and error bytes. Its 8 s total, 3 s head and 2 s idle Fetch
+timeouts are fixture values, not real inference defaults.
+`SessionBackend::memory_with_clocks` uses fixed example storage limits.
+Dropping a pending request or body aborts Fetch.
+
+The example does not require a native Tokio runtime, socket or TLS client.
+The dependency graph still enables Tokio's `rt` and `time` features for
+shared code, but the example uses host scheduling and timers. The standalone
+check compiles the exact example selection.
