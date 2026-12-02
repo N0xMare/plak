@@ -267,7 +267,7 @@ pub(super) async fn project_to_tail_interruptible(
     interrupted: impl Fn() -> bool,
     progress: impl Fn(FeedSeq, FeedSeq),
 ) -> Result<SessionViews, ReadFailure> {
-    project_to_tail_controlled(
+    Box::pin(project_to_tail_controlled(
         sessions,
         store,
         product_id,
@@ -275,7 +275,7 @@ pub(super) async fn project_to_tail_interruptible(
         None,
         interrupted,
         progress,
-    )
+    ))
     .await
     .map(|projected| projected.views)
 }
@@ -297,7 +297,7 @@ async fn project_to_tail_cached(
     followed: plakous::sessions::SessionLocator,
     cached: Option<SessionViews>,
 ) -> Result<ProjectedViews, ReadFailure> {
-    project_to_tail_controlled(
+    Box::pin(project_to_tail_controlled(
         sessions,
         store,
         product_id,
@@ -305,7 +305,7 @@ async fn project_to_tail_cached(
         cached,
         || false,
         |_, _| {},
-    )
+    ))
     .await
 }
 

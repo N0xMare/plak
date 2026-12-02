@@ -57,6 +57,7 @@ fn rollback_releases_only_its_own_pending_commit() -> std::io::Result<()> {
     PENDING.with(|pending| {
         *pending.borrow_mut() = Some(Pending {
             context: owner.clone(),
+            store: "runtime",
             label: "commit",
             classes: (Vec::new(), 0),
         });
@@ -116,6 +117,7 @@ fn settlement_guard_releases_frameless_claim_after_unwind() -> std::io::Result<(
         PENDING.with(|pending| {
             *pending.borrow_mut() = Some(Pending {
                 context: context.clone(),
+                store: "runtime",
                 label: "commit",
                 classes: (Vec::new(), 0),
             });

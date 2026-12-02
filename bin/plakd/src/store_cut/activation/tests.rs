@@ -1,3 +1,4 @@
+use std::os::unix::fs::DirBuilderExt as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -27,7 +28,6 @@ fn fixture(root: &Path) -> (PlakPaths, PathBuf, String) {
     drop(plakous::sessions::SessionBackend::sqlite(cut.source.join(FILES[0])).unwrap());
     let staged = root.join("candidate");
     let mut builder = fs::DirBuilder::new();
-    use std::os::unix::fs::DirBuilderExt as _;
     builder.mode(0o700).create(&staged).unwrap();
     let mut source_cut = std::collections::BTreeMap::new();
     for name in FILES {
@@ -261,8 +261,6 @@ fn inventory_names(path: &Path) -> Vec<PathBuf> {
 #[test]
 #[ignore = "requires the pinned install-predecessor executable"]
 fn pinned_predecessor_backup_reopens_through_the_cut_and_rollback() {
-    use std::os::unix::fs::DirBuilderExt as _;
-
     let binary = PathBuf::from(std::env::var_os("PLAK_CUT_PREDECESSOR").unwrap());
     let root = sandbox();
     let paths = PlakPaths::explicit(root.path().join("home"));

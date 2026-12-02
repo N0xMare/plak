@@ -222,6 +222,8 @@ async fn indexed(
     locator: SessionLocator,
     cursor: FeedSeq,
 ) -> Result<Option<Vec<TranscriptItem>>, String> {
+    use crate::hosted::sessions::TranscriptRow;
+
     let store = Arc::clone(&selected.store);
     let Some(mut items) =
         tokio::task::spawn_blocking(move || store.child_transcript_at(&id, locator, cursor))
@@ -230,7 +232,6 @@ async fn indexed(
     else {
         return Ok(None);
     };
-    use crate::hosted::sessions::TranscriptRow;
     let mut truncated = false;
     items.retain(|item| {
         if matches!(item.row, TranscriptRow::Truncated) {

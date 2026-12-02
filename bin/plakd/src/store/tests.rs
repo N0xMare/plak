@@ -434,12 +434,9 @@ fn result_mail_and_root_submission_share_one_commit() {
             .command(&submission.command_id)
             .is_none()
     );
-    assert!(
-        store
-            .load_intents(&session.id)
-            .unwrap()
-            .submissions
-            .is_empty()
+    assert_eq!(
+        store.load_intents(&session.id).unwrap().submissions.len(),
+        0
     );
 
     store
@@ -603,7 +600,7 @@ fn failed_switch_settlement_keeps_the_old_head_and_pending_epoch() {
         Some(target)
     );
     let after = trees.load(&tree.tree_id).unwrap().unwrap();
-    assert!(after.rows().epoch_pending().unwrap().is_empty());
+    assert_eq!(after.rows().epoch_pending().unwrap().len(), 0);
     assert_eq!(
         after.rows().nodes()[&tree.root_agent_id].session_locator,
         Some(target.to_string())

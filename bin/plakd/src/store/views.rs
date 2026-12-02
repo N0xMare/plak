@@ -78,8 +78,8 @@ impl ProductStore {
         writes: &ViewWrites,
         state: &SessionViewState,
     ) -> Result<ProjectionCommit, RecordStoreError> {
-        let writer = self.connection.clone();
-        let mut connection = writer.lock()?;
+        let shared = self.connection.clone();
+        let mut connection = shared.lock()?;
         connection.durability(false)?;
         let tx = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -658,8 +658,8 @@ impl ProductStore {
     ) -> Result<ProjectionCommit, RecordStoreError> {
         #[cfg(test)]
         self.capacity_fault()?;
-        let writer = self.connection.clone();
-        let mut connection = writer.lock()?;
+        let shared = self.connection.clone();
+        let mut connection = shared.lock()?;
         connection.durability(tree.is_some())?;
         let tx = match connection.transaction_with_behavior(TransactionBehavior::Immediate) {
             Ok(tx) => tx,

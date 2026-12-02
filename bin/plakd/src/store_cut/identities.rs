@@ -102,7 +102,7 @@ pub(super) fn compare_live_heads(
 }
 
 async fn probe_live_heads(path: &Path, eligible: &BTreeSet<Scope>) -> CliResult<Vec<HeadProbe>> {
-    let live: Vec<_> =
+    let eligible_locators: Vec<_> =
         rehearsal::inspect_selected_binding_presentations_sqlite(path, |_, _, _| false)
             .map_err(|error| {
                 refuse(format!(
@@ -122,17 +122,19 @@ async fn probe_live_heads(path: &Path, eligible: &BTreeSet<Scope>) -> CliResult<
     // frozen registries. Keep only the typed disposition and exact locator.
     let mut compatible = BTreeSet::new();
     let mut refusal = None;
-    rehearsal::inspect_child_bindings_sqlite(path, &live, |locator, frozen| match frozen {
-        Ok(frozen) => match crate::hosted::agent::check_frozen_child_binding(&frozen) {
-            Ok(None) => {
-                if let Some(locator) = locator {
-                    compatible.insert(locator.to_string());
+    rehearsal::inspect_child_bindings_sqlite(path, &eligible_locators, |locator, frozen| {
+        match frozen {
+            Ok(frozen) => match crate::hosted::agent::check_frozen_child_binding(&frozen) {
+                Ok(None) => {
+                    if let Some(locator) = locator {
+                        compatible.insert(locator.to_string());
+                    }
                 }
-            }
-            Ok(Some(_)) => refusal = Some("runtime probe found a changed frozen binding"),
-            Err(_) => refusal = Some("runtime probe could not check its frozen binding"),
-        },
-        Err(_) => refusal = Some("runtime probe found an invalid evaluator or frozen binding"),
+                Ok(Some(_)) => refusal = Some("runtime probe found a changed frozen binding"),
+                Err(_) => refusal = Some("runtime probe could not check its frozen binding"),
+            },
+            Err(_) => refusal = Some("runtime probe found an invalid evaluator or frozen binding"),
+        }
     })
     .map_err(|error| {
         refuse(format!(
@@ -143,7 +145,7 @@ async fn probe_live_heads(path: &Path, eligible: &BTreeSet<Scope>) -> CliResult<
     if let Some(refusal) = refusal {
         return Err(refuse(refusal));
     }
-    if compatible.len() != live.len() {
+    if compatible.len() != eligible_locators.len() {
         return Err(refuse("runtime probe omitted a live head's frozen binding"));
     }
     let backend = SessionBackend::sqlite(path).map_err(|error| {
@@ -155,7 +157,7 @@ async fn probe_live_heads(path: &Path, eligible: &BTreeSet<Scope>) -> CliResult<
     let sessions = AgentSessions::new(backend)
         .map_err(|error| refuse(format!("runtime probe refused ({:?})", error.kind())))?;
     let mut probes = Vec::new();
-    for locator in live {
+    for locator in eligible_locators {
         if !compatible.remove(&locator.to_string()) {
             return Err(refuse(
                 "runtime binding inspection returned a different head",
