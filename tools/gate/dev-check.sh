@@ -609,7 +609,7 @@ begin_static() {
   if [[ "$tier" != batch-mac ]]; then
     # Populate the registry before checks launch Cargo in separate targets.
     echo "== dependencies: fetch locked (offline first) =="
-    cargo fetch --locked --offline || cargo fetch --locked || fetch_failed=fetch
+    cargo fetch --locked --offline || cargo fetch --locked || static_preflight_failed=fetch
     structure_jobs=$((jobs / 4))
     if [[ "$batch_scoped" == true && "$test_build_needed" == true && "$jobs" -ge 4 ]] \
       && selected standalone && ! selected builds \
@@ -631,7 +631,7 @@ begin_static() {
     fi
   else
     if ! nice -n 5 python3 tools/gate/check_public_api.py --portable-only; then
-      fetch_failed=public-api
+      static_preflight_failed=public-api
     fi
   fi
   # Clippy and the test build share the main target. Finish clippy first.
@@ -653,7 +653,7 @@ finish_static() {
       tree_end=$SECONDS tree_failed=structure
     fi
   fi
-  failed="${fetch_failed}${tree_failed:+ ${tree_failed}}${clippy_failed:+ ${clippy_failed}}"
+  failed="${static_preflight_failed}${tree_failed:+ ${tree_failed}}${clippy_failed:+ ${clippy_failed}}"
   if [[ -n "$failed" ]]; then
     echo "== failed static steps: ${failed# } =="
     status=1
@@ -853,7 +853,7 @@ if selected tooling; then test_build_mode=tooling; fi
 test_jobs=$jobs
 defer_static=false
 if selected static; then
-  fetch_failed='' clippy_failed='' structure_pid=''
+  static_preflight_failed='' clippy_failed='' structure_pid=''
   begin_static >"$group_spool/static.log" 2>&1
   if [[ "$batch_scoped" == true && "$test_build_needed" == true && -n "$structure_pid" ]] \
     && ! selected builds && ! selected rustdoc && ! selected rustdoc-alone; then

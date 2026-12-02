@@ -8,6 +8,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -165,6 +166,9 @@ def main() -> None:
     if unknown:
         parser.error(f"unknown parts: {', '.join(sorted(unknown))}")
     for name, generate in generators.items():
+        if not parts and name == "public-api" and sys.platform == "darwin":
+            print("skipping public-api (regenerate on Linux)", flush=True)
+            continue
         if not parts or name in parts:
             print(f"regenerating {name}", flush=True)
             try:
