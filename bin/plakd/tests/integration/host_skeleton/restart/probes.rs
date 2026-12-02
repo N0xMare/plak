@@ -33,10 +33,7 @@ fn pre_stop_probes_read_the_live_stores_and_the_wake_verb_reaches_the_host() {
     let session = seed(&fixture, 7);
     let mut host = start(&fixture);
     let paths = plakd::home::paths::PlakPaths::explicit(fixture.home());
-    let before = (
-        revision(&paths.product_database()),
-        revision(&paths.product_database()),
-    );
+    let before = revision(&paths.product_database());
 
     let rehearsal = fixture.home().join(".rehearsal");
     let (ok, report) = json_output(
@@ -81,10 +78,7 @@ fn pre_stop_probes_read_the_live_stores_and_the_wake_verb_reaches_the_host() {
     );
     assert_eq!(
         before,
-        (
-            revision(&paths.product_database()),
-            revision(&paths.product_database()),
-        ),
+        revision(&paths.product_database()),
         "the probes changed a live store revision"
     );
 
@@ -168,7 +162,6 @@ fn pending_revision_is_rehearsed_and_both_probes_read_the_revised_copies() {
     };
     let paths = plakd::home::paths::PlakPaths::explicit(fixture.home());
     let product = revision(&paths.product_database());
-    let tree = revision(&paths.product_database());
     let into = fixture.home().join(".pending-rehearsal");
     let report = candidate(&["store", "rehearse", "--into", into.to_str().unwrap()]);
     assert_eq!(report["revisions_pending"], json!(true));
@@ -177,10 +170,7 @@ fn pending_revision_is_rehearsed_and_both_probes_read_the_revised_copies() {
         revision(&Path::new(stores).join("product.sqlite3")),
         product + 1
     );
-    assert_eq!(
-        revision(&Path::new(stores).join("subagents.sqlite3")),
-        tree + 1
-    );
+    assert!(!Path::new(stores).join("subagents.sqlite3").exists());
     let binding = candidate(&[
         "session",
         "check-binding",
@@ -202,6 +192,5 @@ fn pending_revision_is_rehearsed_and_both_probes_read_the_revised_copies() {
         "the reopen probe did not read the revised copies"
     );
     assert_eq!(revision(&paths.product_database()), product);
-    assert_eq!(revision(&paths.product_database()), tree);
     stop(&mut host);
 }

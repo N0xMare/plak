@@ -4,27 +4,17 @@ use std::{collections::BTreeMap, path::Path};
 
 use super::*;
 
-const BASE: [i64; 2] = [41, 13];
-const CURRENT: [i64; 2] = [BASE[0] + 1, BASE[1] + 1];
+const BASE: i64 = 40;
+const CURRENT: i64 = BASE + 1;
 
 #[test]
-fn product_revision_crash_before_commit_leaves_both_stores_openable_by_the_source() {
+fn product_revision_crash_before_commit_leaves_the_source_openable() {
     crash("product:before-commit", BASE);
 }
 
 #[test]
-fn product_revision_crash_after_commit_restarts_a_mixed_revision_home() {
-    crash("product:after-commit", [CURRENT[0], BASE[1]]);
-}
-
-#[test]
-fn tree_revision_crash_before_commit_restarts_a_mixed_revision_home() {
-    crash("subagents:before-commit", [CURRENT[0], BASE[1]]);
-}
-
-#[test]
-fn tree_revision_crash_after_commit_skips_both_steps_and_the_old_host_refuses_tree_only() {
-    crash("subagents:after-commit", CURRENT);
+fn product_revision_crash_after_commit_restarts_at_the_new_revision() {
+    crash("product:after-commit", CURRENT);
 }
 
 #[test]
@@ -71,7 +61,7 @@ fn startup_revision_excludes_a_standalone_writer_and_stopped_backup_does_too() {
     let (code, stderr) = exit(child, &lines);
     assert_ne!(code, Some(0), "{stderr}");
     assert!(stderr.contains("writer"), "{stderr}");
-    assert_eq!(versions(&paths), BASE);
+    assert_eq!(version(&paths.product_database()), BASE);
 
     std::fs::write(release, []).unwrap();
     let deadline = Instant::now() + WAIT;
@@ -90,14 +80,14 @@ fn startup_revision_excludes_a_standalone_writer_and_stopped_backup_does_too() {
         .output()
         .unwrap();
     assert!(result.status.success(), "{result:?}");
-    assert_eq!(version(&backup.join("product.sqlite3")), BASE[0]);
-    assert_eq!(version(&backup.join("subagents.sqlite3")), BASE[1]);
+    assert_eq!(version(&backup.join("product.sqlite3")), BASE);
+    assert!(!backup.join("subagents.sqlite3").exists());
     let mut host = start_env(&fixture, &[], &environment);
-    assert_eq!(versions(&paths), CURRENT);
+    assert_eq!(version(&paths.product_database()), CURRENT);
     stop(&mut host);
 }
 
-fn crash(cut: &str, expected: [i64; 2]) {
+fn crash(cut: &str, expected: i64) {
     let Some(fixture) = fixture() else { return };
     let image = PathBuf::from(env!("CARGO_BIN_EXE_plakd"))
         .canonicalize()
@@ -105,7 +95,7 @@ fn crash(cut: &str, expected: [i64; 2]) {
     let paths = plakd::home::paths::PlakPaths::explicit(fixture.home());
     let session = restart::seed(&fixture, 1);
     stop(&mut start(&fixture));
-    assert_eq!(versions(&paths), BASE);
+    assert_eq!(version(&paths.product_database()), BASE);
 
     let (child, lines) = spawn_env(
         &fixture,
@@ -120,21 +110,18 @@ fn crash(cut: &str, expected: [i64; 2]) {
     );
     let (status, stderr) = wait_for_exit(child, &lines);
     assert_eq!(status.signal(), Some(9), "{cut}: {stderr}");
-    assert_eq!(versions(&paths), expected);
+    assert_eq!(version(&paths.product_database()), expected);
     let product_backup = paths
         .state_dir()
-        .join(format!("product.pre-revision-{}.sqlite3", BASE[0]));
-    let tree_backup = paths.state_dir().join("subagents.pre-revision-13.sqlite3");
-    for (backup, revision) in [(&product_backup, BASE[0]), (&tree_backup, BASE[1])] {
-        assert_eq!(version(backup), revision);
-    }
+        .join(format!("product.pre-revision-{}.sqlite3", BASE));
+    assert_eq!(version(&product_backup), BASE);
     if expected == BASE {
         stop(&mut start(&fixture));
     } else {
-        older_refuses_unchanged(&fixture, &paths, &format!("product schema {}", CURRENT[0]));
+        older_refuses_unchanged(&fixture, &paths, &format!("product schema {CURRENT}"));
+        embedded_commands_refuse_unchanged(&fixture, &paths, &session);
     }
     let product_copy_time = product_backup.metadata().unwrap().modified().unwrap();
-    let tree_copy_time = tree_backup.metadata().unwrap().modified().unwrap();
     let mut environment = vec![(
         "PLAK_TEST_STORE_REVISION_IMAGE",
         image.to_str().unwrap().to_owned(),
@@ -144,7 +131,7 @@ fn crash(cut: &str, expected: [i64; 2]) {
         environment.push(("PLAK_TEST_HOST_UPGRADE_CUT", cut.to_owned()));
     }
     let mut resumed = start_env(&fixture, &[], &environment);
-    assert_eq!(versions(&paths), CURRENT);
+    assert_eq!(version(&paths.product_database()), CURRENT);
     assert!(
         Client::connect(&resumed)
             .rows(1)
@@ -152,21 +139,11 @@ fn crash(cut: &str, expected: [i64; 2]) {
             .any(|row| row.session == session)
     );
     stop(&mut resumed);
-    if expected[0] == CURRENT[0] {
+    if expected == CURRENT {
         assert_eq!(
             product_backup.metadata().unwrap().modified().unwrap(),
             product_copy_time
         );
-    }
-    if expected[1] == CURRENT[1] {
-        assert_eq!(
-            tree_backup.metadata().unwrap().modified().unwrap(),
-            tree_copy_time
-        );
-        std::fs::copy(product_backup, paths.product_database()).unwrap();
-        assert_eq!(versions(&paths), [BASE[0], CURRENT[1]]);
-        older_refuses_unchanged(&fixture, &paths, "subagents schema 14");
-        embedded_commands_refuse_unchanged(&fixture, &paths, &session);
     }
 }
 
@@ -200,13 +177,6 @@ fn version(path: &Path) -> i64 {
         .unwrap()
 }
 
-fn versions(paths: &plakd::home::paths::PlakPaths) -> [i64; 2] {
-    [
-        version(&paths.product_database()),
-        version(&paths.product_database()),
-    ]
-}
-
 fn older_refuses_unchanged(fixture: &Fixture, paths: &plakd::home::paths::PlakPaths, reason: &str) {
     let before = state_snapshot(&paths.state_dir());
     let (code, stderr) = {
@@ -235,7 +205,7 @@ fn embedded_commands_refuse_unchanged(
     assert!(!deleted.status.success(), "{deleted:?}");
     assert_incompatible(
         &String::from_utf8_lossy(&deleted.stderr),
-        "subagents schema 14",
+        &format!("product schema {CURRENT}"),
     );
     assert_snapshot_unchanged(&before, &state);
 
@@ -247,7 +217,7 @@ fn embedded_commands_refuse_unchanged(
         .unwrap();
     assert!(!embedded.status.success(), "{embedded:?}");
     let stdout = String::from_utf8(embedded.stdout).unwrap();
-    assert_incompatible(&stdout, "subagents schema 14");
+    assert_incompatible(&stdout, &format!("product schema {CURRENT}"));
     assert_eq!(
         stdout
             .lines()
