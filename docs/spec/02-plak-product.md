@@ -2335,12 +2335,13 @@ write. All faces follow these steps, including after host loss:
    Discard an unrecorded host wake and withdraw an unadmitted workflow
    in the same revision CAS as its single anchored notice and remedy.
    Never resubmit a workflow automatically. A refused pass leaves
-   them intact. Runtime owns admitted workflows. Discarded identities
+   them intact. Wake cleanup reads the projected delivery view, not
+   a separate runtime command-reconciliation API. Runtime owns admitted workflows. Discarded identities
    and below-retention intents author no notice or successor deletion.
 
-Drive a restored pending decision on the original turn only after
-surface attach and before another prompt, including on launch, switch
-and recovery. The early bounded receiver preserves the event; JSONL
+The ordinary turn drive owns a restored decision, with the original
+identity and result. Start it only after attachment and before another
+prompt, including on launch, switch and recovery. The early bounded receiver preserves the event; JSONL
 sends hello before approval and accepts the newly offered opaque handle,
 interrupt and quit. This is neither abandonment nor effect replay.
 
@@ -2352,7 +2353,8 @@ product-to-tree join keeps pending user IDs and withdraws other
 unrecorded batches with mail unread. A refused pass cannot authorize
 withdrawal. Commit submission/removal and queue changes with the
 record CAS; an unrecorded session-wide refusal also writes its pause
-cause, not a rejected command view.
+cause, not a rejected command view. The item stays queued and drain
+remains paused until explicit resume.
 
 A product view can be behind but is never a contradictory head oracle.
 Startup refuses only stale-head projection debt or the runtime's typed
@@ -2368,7 +2370,8 @@ item-specific rejections may continue the drain, session-wide ones stop.
 committed fact and named checkpoint, with the same result on live and
 open-time closure. Completion joins nonempty final text with blank
 lines except already newline-ended text. One recovery notice names
-accepted-but-unapplied steering; applied steering gets none. Abandonment
+accepted-but-unapplied steering, which is not retried. Applied steering
+gets no recovery notice. Abandonment
 has one claim/cause line and, if applicable, one unapplied steering
 clause, retaining the canonical statement; CompactionNotApplied says
 whether earlier completed rounds remain. Truthful facts take precedence
@@ -2376,7 +2379,8 @@ over byte-identical notes. A plain Failed or Cancelled terminal does not
 grow a steering clause. Failed, Refused and RecoveryRequired use their
 committed error; RecoveryRequired with an abandonment report uses the
 recovery line instead. Capacity commits its error, pause and head
-together. No other path writes a terminal row.
+together. No other path writes a terminal row, and projection of its
+head cannot omit it.
 
 A fenced turn's abandonment is in its closing record, so projection
 lag cannot lose the claim or recovery line. In-place recovery logs
@@ -2407,7 +2411,7 @@ the hosted queue intent diagnostics.
 A definite admission refusal reports prompt not admitted, not completed
 or recovery-pending. There is no canonical prompt row or new turn
 count. Retained input stays queued without a duplicate DraftRejected;
-return a draft only before queue acceptance. A recorded rejection
+return a draft through DraftRejected only before queue acceptance. A recorded rejection
 marks the exact item in the view for edit or explicit submission.
 Continue a live pass only past a classified item-specific rejection;
 capacity, storage/integrity or unclassified failure stops the pass.
@@ -2441,7 +2445,7 @@ oversize replay stays queued and paused. Disabled oversize work parks.
 An uncompacted scheduled result leaves any unsent prompt queued with
 drain paused and gives the exact outcome and retry remedy. A fitting
 prompt can still send without another payment. NoEligibleRange pays
-nothing, changes nothing and never follows on: a fitting prompt
+nothing, changes nothing and never follows on. Log its distinct outcome; a fitting prompt
 sends with the no-range notice; a non-fitting draft returns with the
 shorter-prompt remedy, no child mail or paid-retry advice. A host wake
 returns no draft and suppresses auto-continue until a user prompt.
@@ -2456,7 +2460,8 @@ sections 6.1 and 10.1).
 Compaction is a workflow intent, settled only by the runtime feed.
 A synchronous NotNeeded, NoEligibleRange or Unavailable, or proven
 pre-admission Busy/StaleLocator, has no fact. After a tail pass the
-host may discard only that request and permanently terminalize its
+host may discard only that unadmitted request under the session CAS and
+permanently terminalize its
 identity, with no notice. If it crashes first, open withdraws once
 with the did-not-start remedy. Unknown outcomes stay pending. Failed
 projection/discard logs and defers without suppressing a committed
@@ -2515,8 +2520,8 @@ does not alter durable revision or root command correlation. Only a parked
 child has `waiting_on`, listing its running processes before live children;
 an empty list still means parked, and the field is absent during wake
 admission. Only non-root nodes show true dormancy facts, omitting an empty
-object. Interrupt causes and held, pending or running continuations reflect
-the recorded tree facts (chapter 03 sections 5.2 and 14.1). The exact DTO is
+object. An interrupted row shows a cause only if recorded. Held,
+pending or running continuation follows its recorded tree fact (chapter 03 sections 5.2 and 14.1). The exact DTO is
 in `crates/hosting/host-protocol/src/jsonl.rs`; the event set stays closed.
 
 A switch publishes the target binding before its session facts, history
