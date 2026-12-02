@@ -4,6 +4,13 @@ use sha2::{Digest as _, Sha256};
 use std::io::Read as _;
 use std::os::unix::fs::symlink as snapshot_link;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StopCase {
+    Settled,
+    RootAndChild,
+    ChildOnly,
+}
+
 #[test]
 fn pinned_predecessor_planned_stop_distinguishes_handoff_from_settled_cut() {
     let directory = std::env::var_os("PLAK_INSTALL_PREDECESSOR")
@@ -12,24 +19,32 @@ fn pinned_predecessor_planned_stop_distinguishes_handoff_from_settled_cut() {
     let candidate = PathBuf::from(
         std::env::var_os("PLAK_TEST_BINARY").expect("install profile requires the candidate build"),
     );
-    let (fixture, script) = root_wake::child_fixture(false).expect("short fixture socket paths");
+    let (fixture, _) = root_wake::child_fixture(false).expect("short fixture socket paths");
     let info = probe(&fixture, &old);
     assert_eq!(info["state_key"], "r28.e39.p39.t11");
     let artifact = tempfile::tempdir_in(old.parent().unwrap().parent().unwrap()).unwrap();
     let snapshot = maintainer_layout(artifact.path(), old.parent().unwrap(), info);
-    stopped_cut(&fixture, &old, &candidate, &snapshot, false);
+    stopped_cut(&fixture, &old, &candidate, &snapshot, StopCase::Settled);
 
-    let (fixture, _) = root_wake::child_fixture(false).expect("short fixture socket paths");
-    let mut script = script;
-    script["product_child_script"] = json!(fixture.root.join("child.json"));
+    let (fixture, mut script) =
+        root_wake::child_fixture(false).expect("short fixture socket paths");
     script["steps"][1]["stream"] = json!([
         {"text": PREFIX}, {"gate": {"file": fixture.root.join("unreleased-root")}}
     ]);
     fixture.write_script(&script);
-    stopped_cut(&fixture, &old, &candidate, &snapshot, true);
+    stopped_cut(
+        &fixture,
+        &old,
+        &candidate,
+        &snapshot,
+        StopCase::RootAndChild,
+    );
+
+    let (fixture, _) = root_wake::child_fixture(false).expect("short fixture socket paths");
+    stopped_cut(&fixture, &old, &candidate, &snapshot, StopCase::ChildOnly);
 }
 
-fn stopped_cut(fixture: &Fixture, old: &Path, candidate: &Path, snapshot: &Path, handoff: bool) {
+fn stopped_cut(fixture: &Fixture, old: &Path, candidate: &Path, snapshot: &Path, case: StopCase) {
     let socket = fixture.gateway_socket();
     write_private(
         &fixture.home().join("gateway.toml"),
@@ -49,7 +64,11 @@ fn stopped_cut(fixture: &Fixture, old: &Path, candidate: &Path, snapshot: &Path,
         3,
         attachment,
         "exercise the cut",
-        if handoff { PREFIX } else { ANSWER },
+        if case == StopCase::RootAndChild {
+            PREFIX
+        } else {
+            ANSWER
+        },
     );
 
     let paths = PlakPaths::explicit(fixture.home());
@@ -59,13 +78,23 @@ fn stopped_cut(fixture: &Fixture, old: &Path, candidate: &Path, snapshot: &Path,
         leases >= 2 && unsettled > 0 && custody > 0
     });
     let active = blockers(&live);
-    if !handoff {
+    if case == StopCase::Settled {
         std::fs::write(fixture.root.join("release-child"), []).unwrap();
         source::idle_locator(&read_only(&live.join("product.sqlite3")), &session, 2);
         eventually("predecessor child did not settle", || {
             blockers(&live).1 == 0
         });
+    } else if case == StopCase::ChildOnly {
+        source::idle_locator(&read_only(&live.join("product.sqlite3")), &session, 1);
+        assert!(blockers(&live).1 > 0, "only the root may have finished");
     }
+    let child: String = read_only(&live.join("subagents.sqlite3"))
+        .query_row(
+            "SELECT agent_id FROM agent_nodes WHERE parent_agent_id IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
     assert!(blockers(&live).0 > 0, "the host must release a real lease");
     drop(client);
     stop(&mut host);
@@ -82,7 +111,7 @@ fn stopped_cut(fixture: &Fixture, old: &Path, candidate: &Path, snapshot: &Path,
         .args(["store", "backup", "--stopped"])
         .arg(&backup));
     eprintln!(
-        "predecessor occupancy (leases, active/sealing nodes, pending effects, custody): live {active:?}; stopped {stopped:?}; handoff={handoff}"
+        "predecessor occupancy (leases, active/sealing nodes, pending effects, custody): live {active:?}; stopped {stopped:?}; case={case:?}"
     );
     let digest = hash(&backup.join("manifest.json")).1;
     let staged = fixture.root.join("staged");
@@ -97,14 +126,25 @@ fn stopped_cut(fixture: &Fixture, old: &Path, candidate: &Path, snapshot: &Path,
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&stage.stderr);
-    if handoff {
+    if case != StopCase::Settled {
         assert_eq!(stage.status.code(), Some(5), "{stderr}");
         assert!(
             stderr.contains("offline_cut_refused: unsettled source"),
             "{stderr}"
         );
-        assert!(stderr.contains("root_continuations=1"), "{stderr}");
-        assert!(stderr.contains("held_child_nodes=1"), "{stderr}");
+        let held = format!("held_child_nodes=1 [tree={} node={child}]", node.tree_id);
+        assert!(stderr.contains(&held), "{stderr}");
+        if case == StopCase::ChildOnly {
+            assert!(
+                stderr.contains(&format!("unsettled source ({held});")),
+                "{stderr}"
+            );
+        } else {
+            assert!(
+                stderr.contains(&format!("root_continuations=1 [session={session}]")),
+                "{stderr}"
+            );
+        }
         assert!(stderr.contains("fresh stopped backup"), "{stderr}");
         assert!(!staged.exists());
         assert!(live.is_dir());

@@ -6,26 +6,22 @@ use super::{VerifiedSubmissions, intents::read_intents, view_cursor_and_state};
 use crate::hosted::runtime::root_standing_from_intents;
 use crate::hosted::sessions::projector::{PauseCause, SessionViews};
 
-#[derive(Default)]
-pub(crate) struct StoppedRootWork {
-    pub(crate) continuations: usize,
-    pub(crate) submissions: usize,
-    pub(crate) workflows: usize,
-}
-
-pub(crate) fn stopped_root_work(connection: &Connection) -> Result<StoppedRootWork, String> {
+pub(crate) fn visit_stopped_root_work(
+    connection: &Connection,
+    mut visit: impl FnMut(&'static str, &str, Option<&str>),
+) -> Result<(), String> {
     // Bare paused drafts are portable. Only commands already submitted, work
     // reserved by a workflow, and durable continuation debt block this cut.
     let mut sessions = connection.prepare(
         "SELECT session_id FROM submissions
          UNION SELECT session_id FROM workflow_requests
          UNION SELECT session_id FROM host_intents WHERE kind IN('interrupt_cause','continuation_decision')
-         UNION SELECT session_id FROM session_views",
+         UNION SELECT session_id FROM session_views
+         ORDER BY session_id",
     ).map_err(super::unavailable)?;
     let ids = sessions
         .query_map([], |row| row.get::<_, String>(0))
         .map_err(super::unavailable)?;
-    let mut work = StoppedRootWork::default();
     for id in ids {
         let id = id.map_err(super::invalid)?;
         let intents = read_intents(connection, &mut VerifiedSubmissions::default(), &id, false)?;
@@ -42,28 +38,26 @@ pub(crate) fn stopped_root_work(connection: &Connection) -> Result<StoppedRootWo
                     Some(PauseCause::RecoveryRequired { .. })
                 ))
         {
-            work.continuations += 1;
+            visit("root_continuations", &id, None);
         }
-        work.submissions += intents
-            .submissions
-            .iter()
-            .filter(|submission| {
-                !intents.submission_consumed(&submission.command_id, views.state.retained_from)
-                    && !views.state.deliveries.contains_key(&submission.command_id)
-            })
-            .count();
-        work.workflows += intents
-            .workflow_requests
-            .iter()
-            .filter(|workflow| {
-                !intents.workflow_consumed(&workflow.operation_id, views.state.retained_from)
-                    && views
-                        .state
-                        .workflows
-                        .get(&workflow.operation_id)
-                        .is_none_or(|completion| completion.settled.is_none())
-            })
-            .count();
+        for submission in &intents.submissions {
+            if !intents.submission_consumed(&submission.command_id, views.state.retained_from)
+                && !views.state.deliveries.contains_key(&submission.command_id)
+            {
+                visit("unsettled_submissions", &id, Some(&submission.command_id));
+            }
+        }
+        for workflow in &intents.workflow_requests {
+            if !intents.workflow_consumed(&workflow.operation_id, views.state.retained_from)
+                && views
+                    .state
+                    .workflows
+                    .get(&workflow.operation_id)
+                    .is_none_or(|completion| completion.settled.is_none())
+            {
+                visit("pending_root_workflows", &id, Some(&workflow.operation_id));
+            }
+        }
     }
-    Ok(work)
+    Ok(())
 }

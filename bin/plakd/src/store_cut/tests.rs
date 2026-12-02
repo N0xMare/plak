@@ -157,12 +157,17 @@ fn a_live_predecessor_reservation_counts_as_pending_until_its_effect_settles() {
     let tree = legacy(root.path(), COHORTS[1]);
     tree.execute_batch(
         "INSERT INTO agent_trees VALUES
-           ('tree','root',1,1,'live','single_lease','fixture','/fixture','{}',0,NULL);
+           ('00000000-0000-4000-8000-000000000101','00000000-0000-4000-8000-000000000102',1,1,'live','single_lease','fixture','/fixture','{}',0,NULL);
          INSERT INTO agent_workspaces (
            tree_id,workspace_id,owner_agent_id,path,mode,status,base_commit,base_content,generation,conflict_paths
-         ) VALUES ('tree','work','root','/fixture','inherit','adopting','base','base',0,'[]');
-         INSERT INTO agent_commands VALUES ('tree','owed','root',NULL,'resume','fixture','[]',0,NULL,NULL,NULL);",
+         ) VALUES ('00000000-0000-4000-8000-000000000101','private-text','00000000-0000-4000-8000-000000000102','/fixture','inherit','adopting','base','base',0,'[]');",
     ).unwrap();
+    for i in 1..=21 {
+        tree.execute(
+            "INSERT INTO agent_commands VALUES ('00000000-0000-4000-8000-000000000101',?1,'00000000-0000-4000-8000-000000000102',NULL,'resume','fixture','[]',0,NULL,NULL,NULL)",
+            [format!("00000000-0000-4000-8000-{i:012}")],
+        ).unwrap();
+    }
     let check = || {
         settled::require_settled_source(
             &runtime,
@@ -172,8 +177,13 @@ fn a_live_predecessor_reservation_counts_as_pending_until_its_effect_settles() {
     };
     let error = check().unwrap_err();
     assert_eq!(error.exit_code(), 5);
-    assert!(error.message().contains("pending_workspace_effects=1"));
-    assert!(error.message().contains("unsettled_agent_commands=1"));
+    let message = error.message();
+    assert!(message.contains("pending_workspace_effects=1 [tree=00000000-0000-4000-8000-000000000101 node=00000000-0000-4000-8000-000000000102 workspace=sha256:"));
+    assert!(!message.contains("private-text"));
+    assert!(message.contains("unsettled_agent_commands=21"));
+    assert_eq!(message.matches("command=").count(), 20);
+    assert!(message.contains("command=00000000-0000-4000-8000-000000000020"));
+    assert!(!message.contains("command=00000000-0000-4000-8000-000000000021"));
     tree.execute_batch(
         "UPDATE agent_workspaces SET status='active';
          UPDATE agent_commands SET withdrawn=1;",

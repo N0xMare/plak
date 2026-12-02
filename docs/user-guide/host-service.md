@@ -464,15 +464,52 @@ For the exact cut on Linux:
    from native state. A nightly or live backup is not a substitute. Staging
    checks the actual stopped source and refuses unreleased leases, unsettled
    turns or seals, handed-off continuations, unsettled submissions, pending
-   effects, or held tree custody. If staging refuses,
-   keep the predecessor in place. Reopen it with the predecessor build,
-   recover affected sessions in their original placement (use
-   `plakd session recover <full-root-id>` for a recoverable held root), and let
-   the host recover, finish or explicitly stop children. If an orphan session
-   lease blocks reopening, wait out its 30-second lease from the last renewal
-   before retrying the open that can recover and release it. Do not edit
-   SQLite or forcibly release live custody. Repeat the clean stop and take
-   a new stopped backup before retrying staging.
+   effects, or held tree custody. The refusal lists total counts and up to
+   20 affected records per class. UUIDs and canonical child selectors such
+   as `c1` are shown directly; other keys are shown as short SHA-256
+   fingerprints.
+
+If staging refuses, keep the predecessor in place. Diagnose the reported
+IDs with the predecessor build and in the original workspace and runner
+placement. Old or archived records are not exempt:
+
+- **Root turns, submissions, continuations and workflows.** Inspect the
+  root with `plakd session show <id>`. If archived, use
+  `plakd session unarchive <id>` before `plakd session recover <id>`.
+  Reopen in the predecessor host to let a continuation or workflow settle,
+  or use its stop controls to cancel held work rather than dispatch it.
+  For an orphan runtime lease, wait 30 seconds from its last renewal before
+  retrying the open that can recover and release it.
+- **Tree commands, child turns, seals and workspace or profile effects.**
+  Recover the owning root (unarchive it first if needed). Inspect the
+  reported node in the predecessor's tree view. Let admitted work settle
+  or use the child close controls when recovery names close as the remedy.
+  Inspect the workspace before settling an interrupted adopt, discard or
+  refresh. Finish a pending profile switch through the predecessor that
+  reserved it. Terminal trees can accept some cleanup, but a closed tree
+  cannot be reopened to admit work.
+- **Pending child retirement.** Let predecessor recovery finish it. To
+  cancel before the child runtime is archived or deleted, stop writers and
+  use `plakd tree abort-retirement <tree-id> <child>`. It does not undo an
+  irreversible retirement.
+- **Custody and stale closed records.** Ordinary recovery takes over custody
+  from a dead local holder. Use `plakd tree release --force <tree-id>` only
+  after verifying an otherwise unverifiable holder is stopped; it releases
+  custody, not work. For an interrupted root deletion, retry the original
+  `plakd session delete <id>` with its approved options, or use
+  `plakd session gc --all` to finish eligible interrupted deletions.
+  An obsolete closed tree owned by a root may be removed through normal
+  `session delete` only if its history can be discarded and deletion admits
+  it. Neither GC nor `state prune-legacy` clears arbitrary current-key
+  rows. If there is no recoverable owner, deletion refuses, or a runtime
+  move fence has no supported recovery path, keep the source and resolve
+  the reported blocker before cutting. Do not edit SQLite or remove the
+  state key to bypass the refusal.
+
+The stopped-store counts do not enumerate live runner processes. Job-related
+refusals can arrive later as runtime reopen-probe errors. Inspect and settle
+retained jobs through the predecessor and their original runner. Once all
+blockers are resolved, repeat the clean stop and take a fresh stopped backup.
 
 Use the pinned predecessor's approved, unchanged, private artifact directory
 owned by the operator (not a symlink) for

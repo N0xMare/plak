@@ -1,11 +1,56 @@
 //! Qualify pending work from the sealed predecessor cohort, not process vacancy.
 
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 use rusqlite::{Connection, OpenFlags};
+use sha2::{Digest as _, Sha256};
 
-use super::{COHORTS, CliFailure, CliResult, inspect, refuse, sql};
+use super::{COHORTS, CliFailure, CliResult, artifact, inspect, refuse, sql};
 use crate::hosted::error::CliFailureKind;
+
+const SAMPLE_LIMIT: usize = 20;
+
+#[derive(Default)]
+struct Blockers {
+    count: u64,
+    samples: Vec<String>,
+}
+
+impl Blockers {
+    fn sample<'a>(&mut self, ids: impl IntoIterator<Item = (&'static str, Option<&'a str>)>) {
+        if self.samples.len() < SAMPLE_LIMIT {
+            self.samples.push(
+                ids.into_iter()
+                    .filter_map(|(label, id)| {
+                        id.map(|id| format!("{label}={}", diagnostic_id(label, id)))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+        }
+    }
+}
+
+fn diagnostic_id(label: &str, id: &str) -> String {
+    // Predecessor TEXT columns can also carry program-derived keys. Do not
+    // echo arbitrary stored strings as though they were validated UUIDs.
+    if label == "node"
+        && let Some(number) = id.strip_prefix('c').and_then(|n| n.parse::<u32>().ok())
+        && number != 0
+        && id == format!("c{number}")
+    {
+        return id.to_owned();
+    }
+    uuid::Uuid::parse_str(id).map_or_else(
+        |_| {
+            format!(
+                "sha256:{}",
+                &artifact::hex_digest(&Sha256::digest(id.as_bytes()))[..12]
+            )
+        },
+        |uuid| uuid.to_string(),
+    )
+}
 
 pub(super) fn require_settled_source(runtime: &Path, product: &Path, tree: &Path) -> CliResult<()> {
     let read = |path| {
@@ -21,12 +66,12 @@ pub(super) fn require_settled_source(runtime: &Path, product: &Path, tree: &Path
     inspect(&product, COHORTS[0])?;
     inspect(&tree, COHORTS[1])?;
     let checks = [
-        (&runtime, "SELECT count(*) FROM branches WHERE active_owner IS NOT NULL", "runtime_leases"),
-        (&runtime, "SELECT count(*) FROM runtime_move_lines", "runtime_move_fences"),
-        (&product, "SELECT count(*) FROM session_open_turn_views", "open_root_turns"),
-        (&tree, "SELECT count(*) FROM agent_nodes WHERE active_turn<>0 OR status='sealing'", "active_or_sealing_nodes"),
-        (&tree, "SELECT count(*) FROM agent_commands WHERE fact IS NULL AND withdrawn=0", "unsettled_agent_commands"),
-        (&tree, "SELECT count(*) FROM agent_nodes AS n WHERE
+        (&runtime, "SELECT session_id, branch_id, line_id FROM branches WHERE active_owner IS NOT NULL", "runtime_leases", ["runtime_session", "branch", "line"]),
+        (&runtime, "SELECT m.line_id, l.head_session, l.head_branch FROM runtime_move_lines AS m LEFT JOIN lines AS l USING(line_id)", "runtime_move_fences", ["line", "runtime_session", "branch"]),
+        (&product, "SELECT session_id, turn_id, NULL FROM session_open_turn_views", "open_root_turns", ["session", "turn", ""]),
+        (&tree, "SELECT tree_id, agent_id, NULL FROM agent_nodes WHERE active_turn<>0 OR status='sealing'", "active_or_sealing_nodes", ["tree", "node", ""]),
+        (&tree, "SELECT tree_id, recipient_agent_id, command_id FROM agent_commands WHERE fact IS NULL AND withdrawn=0", "unsettled_agent_commands", ["tree", "node", "command"]),
+        (&tree, "SELECT n.tree_id, n.agent_id, NULL FROM agent_nodes AS n WHERE
             n.status = 'recovery_required'
             OR (n.parent_agent_id IS NOT NULL AND n.status = 'pending')
             OR (n.parent_agent_id IS NOT NULL AND n.status = 'interrupted' AND EXISTS (
@@ -37,40 +82,63 @@ pub(super) fn require_settled_source(runtime: &Path, product: &Path, tree: &Path
                 FROM agent_operations AS o WHERE o.tree_id=n.tree_id AND o.caller_agent_id=n.agent_id
                     AND o.tool_name='interrupt' AND json_extract(o.canonical_request,'$.attempt_id')=n.attempt_id
                 ORDER BY o.fold_anchor DESC, o.fold_order DESC, o.operation_id DESC LIMIT 1
-            ), 'unknown') NOT IN ('operator','parent','cascade','stopped'))", "held_child_nodes"),
-        (&tree, "SELECT count(*) FROM agent_workspaces WHERE status IN('adopting','discarding')", "pending_workspace_effects"),
-        (&tree, "SELECT count(*) FROM agent_operations WHERE tool_name='workspace_refresh' AND terminal_response IS NULL", "pending_workspace_refreshes"),
-        (&tree, "SELECT count(*) FROM agent_operations WHERE tool_name='epoch_pending'", "pending_profile_switches"),
-        (&tree, "SELECT count(*) FROM agent_operations WHERE tool_name='child_retirement'
+            ), 'unknown') NOT IN ('operator','parent','cascade','stopped'))", "held_child_nodes", ["tree", "node", ""]),
+        (&tree, "SELECT tree_id, owner_agent_id, workspace_id FROM agent_workspaces WHERE status IN('adopting','discarding')", "pending_workspace_effects", ["tree", "node", "workspace"]),
+        (&tree, "SELECT tree_id, caller_agent_id, operation_id FROM agent_operations WHERE tool_name='workspace_refresh' AND terminal_response IS NULL", "pending_workspace_refreshes", ["tree", "node", "operation"]),
+        (&tree, "SELECT tree_id, caller_agent_id, operation_id FROM agent_operations WHERE tool_name='epoch_pending'", "pending_profile_switches", ["tree", "node", "operation"]),
+        (&tree, "SELECT tree_id, caller_agent_id, operation_id FROM agent_operations WHERE tool_name='child_retirement'
             AND operation_id LIKE 'plak:child_retirement:%'
-            AND COALESCE(json_extract(canonical_request,'$.collected'),0)=0", "pending_child_retirements"),
-        (&tree, "SELECT count(*) FROM agent_tree_custody WHERE released=0", "tree_custody"),
+            AND COALESCE(json_extract(canonical_request,'$.collected'),0)=0", "pending_child_retirements", ["tree", "node", "operation"]),
+        (&tree, "SELECT tree_id, NULL, NULL FROM agent_tree_custody WHERE released=0", "tree_custody", ["tree", "", ""]),
     ];
-    let mut pending = Vec::new();
-    for (db, query, name) in checks {
-        let count: i64 = db.query_row(query, [], |row| row.get(0)).map_err(sql)?;
-        if count != 0 {
-            pending.push(format!("{name}={count}"));
+    let mut pending = BTreeMap::<_, Blockers>::new();
+    for (db, query, name, labels) in checks {
+        let mut statement = db.prepare(&format!(
+            "SELECT count(*) OVER (), blocked.* FROM ({query}) AS blocked ORDER BY 2,3,4 LIMIT {SAMPLE_LIMIT}"
+        )).map_err(sql)?;
+        let mut rows = statement.query([]).map_err(sql)?;
+        while let Some(row) = rows.next().map_err(sql)? {
+            let count: i64 = row.get(0).map_err(sql)?;
+            let ids: [Option<String>; 3] = [
+                row.get(1).map_err(sql)?,
+                row.get(2).map_err(sql)?,
+                row.get(3).map_err(sql)?,
+            ];
+            let blockers = pending.entry(name).or_default();
+            blockers.count =
+                u64::try_from(count).map_err(|_| refuse("invalid unsettled row count"))?;
+            blockers.sample(labels.into_iter().zip(ids.iter().map(Option::as_deref)));
         }
     }
-    let roots = crate::store::views::stopped_root_work(&product).map_err(refuse)?;
-    for (name, count) in [
-        ("root_continuations", roots.continuations),
-        ("unsettled_submissions", roots.submissions),
-        ("pending_root_workflows", roots.workflows),
-    ] {
-        if count != 0 {
-            pending.push(format!("{name}={count}"));
-        }
-    }
+    crate::store::views::visit_stopped_root_work(&product, |name, session, key| {
+        let blockers = pending.entry(name).or_default();
+        blockers.count += 1;
+        let label = if name == "pending_root_workflows" {
+            "operation"
+        } else {
+            "command"
+        };
+        blockers.sample([("session", Some(session)), (label, key)]);
+    })
+    .map_err(refuse)?;
     if pending.is_empty() {
         return Ok(());
     }
+    let detail = pending
+        .into_iter()
+        .map(|(name, blockers)| {
+            format!(
+                "{name}={} [{}]",
+                blockers.count,
+                blockers.samples.join("; ")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
     Err(CliFailure::classified(
         CliFailureKind::RecoveryRequired,
         format!(
-            "offline_cut_refused: unsettled source ({}); reopen with the predecessor, let the work settle, cleanly stop it, and take a fresh stopped backup",
-            pending.join(", ")
+            "offline_cut_refused: unsettled source ({detail}); reopen with the predecessor where possible, settle the reported blockers, cleanly stop it, and take a fresh stopped backup; see the offline migration guide for archived sessions and non-live trees",
         ),
     ))
 }
