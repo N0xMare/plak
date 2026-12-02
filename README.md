@@ -124,7 +124,10 @@ Live tests are opt-in and may incur provider usage; see
 
 ## License
 
-plakd and Plakous are licensed under the [MIT License](LICENSE).
+Project-authored code is licensed under the [MIT License](LICENSE). The
+published `plakous` facade package is licensed `MIT AND Apache-2.0` because
+it includes Apache-2.0 excerpts. Source and release distributions retain the
+excerpts' license and attribution.
 
 Third-party material keeps its upstream license:
 

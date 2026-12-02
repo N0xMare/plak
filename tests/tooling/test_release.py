@@ -73,7 +73,9 @@ def fake_metadata(base: pathlib.Path) -> dict:
         directory.mkdir(parents=True, exist_ok=True)
         (directory / "Cargo.toml").write_text("")
         for file, text in files.items():
-            (directory / file).write_text(text)
+            path = directory / file
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
         return {
             "id": f"{name}-id",
             "name": name,
@@ -87,6 +89,18 @@ def fake_metadata(base: pathlib.Path) -> dict:
     registry = "registry+https://github.com/rust-lang/crates.io-index"
     packages = [
         package("plakd", base / "ws/bin/plakd", None, "MIT", {"LICENSE": "ours"}),
+        package(
+            "plakous",
+            base / "ws/crates/plakous",
+            None,
+            "MIT AND Apache-2.0",
+            {
+                "LICENSE": "facade MIT",
+                "vendor/codex-prompt/LICENSE": "prompt Apache",
+                "vendor/codex-prompt/NOTICE": "prompt notice",
+                "vendor/codex-prompt/PROVENANCE.md": "prompt provenance",
+            },
+        ),
         package("plakous-js-runtime", base / "ws/crates/js", None, "MIT", {"LICENSE": "ours"}),
         package("plakous-py-worker", base / "ws/crates/py", None, "MIT", {"LICENSE": "ours"}),
         package(
@@ -116,11 +130,13 @@ def fake_metadata(base: pathlib.Path) -> dict:
     nodes = [
         node(
             "plakd-id",
+            ("plakous-id", normal),
             ("vendored-protocol-id", normal),
             ("left-id", normal),
             ("testonly-id", [{"kind": "dev", "target": None}]),
             ("buildonly-id", [{"kind": "build", "target": None}]),
         ),
+        node("plakous-id"),
         node("plakous-js-runtime-id"),
         node("plakous-py-worker-id", ("left-id", normal)),
         node("vendored-protocol-id"),
@@ -129,7 +145,13 @@ def fake_metadata(base: pathlib.Path) -> dict:
         node("testonly-id"),
         node("buildonly-id"),
     ]
-    members = ["plakd-id", "plakous-js-runtime-id", "plakous-py-worker-id", "vendored-protocol-id"]
+    members = [
+        "plakd-id",
+        "plakous-id",
+        "plakous-js-runtime-id",
+        "plakous-py-worker-id",
+        "vendored-protocol-id",
+    ]
     return {
         "packages": packages,
         "resolve": {"nodes": nodes},
@@ -213,6 +235,13 @@ class ReleaseTarballTests(unittest.TestCase):
                         f"{stem}/licenses/left-1.0.0",
                         f"{stem}/licenses/left-1.0.0/LICENSE-APACHE",
                         f"{stem}/licenses/left-1.0.0/LICENSE-MIT",
+                        f"{stem}/licenses/plakous-1.0.0",
+                        f"{stem}/licenses/plakous-1.0.0/LICENSE",
+                        f"{stem}/licenses/plakous-1.0.0/vendor",
+                        f"{stem}/licenses/plakous-1.0.0/vendor/codex-prompt",
+                        f"{stem}/licenses/plakous-1.0.0/vendor/codex-prompt/LICENSE",
+                        f"{stem}/licenses/plakous-1.0.0/vendor/codex-prompt/NOTICE",
+                        f"{stem}/licenses/plakous-1.0.0/vendor/codex-prompt/PROVENANCE.md",
                         f"{stem}/licenses/vendored-protocol-1.0.0",
                         f"{stem}/licenses/vendored-protocol-1.0.0/LICENSE",
                         f"{stem}/licenses/vendored-protocol-1.0.0/NOTICE",
@@ -228,13 +257,22 @@ class ReleaseTarballTests(unittest.TestCase):
                 {(m.uid, m.gid, m.uname, m.mtime) for m in members.values()},
                 {(0, 0, "", 1_700_000_000)},
             )
+            facade = f"{stem}/licenses/plakous-1.0.0"
+            for name, expected in {
+                "LICENSE": b"facade MIT",
+                "vendor/codex-prompt/LICENSE": b"prompt Apache",
+                "vendor/codex-prompt/NOTICE": b"prompt notice",
+                "vendor/codex-prompt/PROVENANCE.md": b"prompt provenance",
+            }.items():
+                self.assertEqual(archive.extractfile(f"{facade}/{name}").read(), expected)
             third_party = archive.extractfile(f"{stem}/THIRD-PARTY").read().decode()
             self.assertEqual(
                 archive.extractfile(f"{stem}/LICENSE").read(), (ROOT / "LICENSE").read_bytes()
             )
         listed = [line.split()[0] for line in third_party.splitlines()[3:]]
-        self.assertEqual(listed, ["deep", "left", "vendored-protocol"])
+        self.assertEqual(listed, ["deep", "left", "plakous", "vendored-protocol"])
         self.assertIn("left 1.0.0  MIT OR Apache-2.0  https://example.invalid/left", third_party)
+        self.assertIn("plakous 1.0.0  MIT AND Apache-2.0", third_party)
         self.assertEqual(
             (out / "SHA256SUMS").read_text(), f"{sha(first)}  plakd-{VERSION}-{LINUX}.tar.gz\n"
         )
@@ -327,9 +365,10 @@ class ReleaseTarballTests(unittest.TestCase):
                         {"pkg": f"{name}-id", "dep_kinds": [{"kind": None, "target": None}]}
                     )
         unified = [package["name"] for package in release_tarball.third_party(metadata)]
-        self.assertEqual(unified, ["deep", "gix", "jj-lib", "left", "vendored-protocol"])
+        self.assertEqual(unified, ["deep", "gix", "jj-lib", "left", "plakous", "vendored-protocol"])
         linked = {
             ("plakd", "1.0.0"),
+            ("plakous", "1.0.0"),
             ("plakous-js-runtime", "1.0.0"),
             ("plakous-py-worker", "1.0.0"),
             ("vendored-protocol", "1.0.0"),
@@ -337,7 +376,7 @@ class ReleaseTarballTests(unittest.TestCase):
             ("deep", "1.0.0"),
         }
         exact = [package["name"] for package in release_tarball.third_party(metadata, linked)]
-        self.assertEqual(exact, ["deep", "left", "vendored-protocol"])
+        self.assertEqual(exact, ["deep", "left", "plakous", "vendored-protocol"])
         metadata["packages"].append(dict(metadata["packages"][-1], id="gix-other"))
         with self.assertRaisesRegex(release_tarball.ReleaseError, "ambiguous package gix"):
             release_tarball.third_party(metadata, linked | {("gix", "1.0.0")})
@@ -452,7 +491,7 @@ class ReleaseClosureTests(unittest.TestCase):
                     package = by_key[key]
                     directory = pathlib.Path(package["manifest_path"]).parent
                     vendored = vendor_root in directory.parents
-                    if package["id"] not in members or vendored:
+                    if package["id"] not in members or vendored or package["name"] == "plakous":
                         expected.add(key)
                 self.assertEqual(
                     {(package["name"], package["version"]) for package in listed}, expected
@@ -693,7 +732,7 @@ case "$1" in
       *) cat {self.metadata} ;; esac ;;
   tree)
     printf '%s\\n' 'plakd v1.0.0' 'plakous-js-runtime v1.0.0' 'plakous-py-worker v1.0.0' \\
-      'vendored-protocol v1.0.0' 'left v1.0.0' 'deep v1.0.0' ;;
+      'plakous v1.0.0' 'vendored-protocol v1.0.0' 'left v1.0.0' 'deep v1.0.0' ;;
   build) out="$CARGO_TARGET_DIR/$CARGO_BUILD_TARGET/release"; mkdir -p "$out"; {writer};;
 esac""",
         )
@@ -767,7 +806,7 @@ esac""",
                         archive.extractfile(f"plakd-{VERSION}-{triple}/THIRD-PARTY").read().decode()
                     )
                 listed = [line.split()[0] for line in third_party.splitlines()[3:]]
-                self.assertEqual(listed, ["deep", "left", "vendored-protocol"])
+                self.assertEqual(listed, ["deep", "left", "plakous", "vendored-protocol"])
                 self.assertNotIn("jj-lib", third_party)
                 builds = [
                     line

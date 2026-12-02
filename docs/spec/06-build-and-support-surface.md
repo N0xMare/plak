@@ -418,8 +418,11 @@ SDKs are references/oracles, not production dependencies.
 
 ### 7.2 Licenses
 
-Workspace MIT does not relicense vendored code. Review allowances by
-crate and license, not blanket permission for a source or license kind.
+Workspace MIT does not relicense vendored code. The published `plakous`
+facade package declares `MIT AND Apache-2.0` for its bundled excerpts. The
+release third-party inventory lists the facade and includes the excerpts'
+license and notice. Review allowances by crate and license, not blanket
+permission for a source or license kind.
 Include supplemental upstream attributions and full licenses in release
 notices; the allowlist and confidence threshold live in cargo-deny policy.
 

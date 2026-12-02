@@ -41,6 +41,7 @@ from plakous_policy import (  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKSPACE_LICENSE = "MIT"
+FACADE_LICENSE = "MIT AND Apache-2.0"
 WORKSPACE_REPOSITORY = "https://github.com/N0xMare/plak"
 VENDOR_PACKAGE = "plakous-codex-code-mode-protocol"
 IMAGE_LEAF = "plakous-image"
@@ -2498,7 +2499,8 @@ def _check_workspace(root: Path = ROOT) -> int:
                 errors.append(f"{name}: edition must be 2024")
             if meta.get("rust_version") != "1.100.0":
                 errors.append(f"{name}: rust-version must be 1.100.0")
-            if meta.get("license") != WORKSPACE_LICENSE:
+            expected_license = FACADE_LICENSE if name == "plakous" else WORKSPACE_LICENSE
+            if meta.get("license") != expected_license:
                 errors.append(f"{name}: license expression is inconsistent")
 
         rust_files = _package_rust_files(root, pkg, listed)

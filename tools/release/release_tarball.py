@@ -3,7 +3,7 @@
 
 The tarball holds one top-level directory `plakd-<version>-<triple>/` with the
 three executables (`plakd`, `plakous-js-host`, `plakous-py-host`), the shipping manifest, the repository
-`LICENSE`, `THIRD-PARTY` (every package outside this repository that the three
+`LICENSE`, `THIRD-PARTY` (third-party material that the three
 executables reach through normal dependency edges for the target), and
 `licenses/<name>-<version>/` with the license and NOTICE files those packages
 ship, vendored code included. The closure is the release build's, not the
@@ -147,15 +147,15 @@ def release_closure(triple: str) -> set[tuple[str, str]]:
     return found
 
 
-def _outside_repository(package: dict, members: set[str]) -> bool:
-    """True for registry crates and for vendored workspace members."""
-    if package["id"] not in members:
+def _carries_third_party_material(package: dict, members: set[str]) -> bool:
+    """Includes the facade because its shipped prompt excerpts are vendored."""
+    if package["id"] not in members or package["name"] == "plakous":
         return True
     return (package.get("metadata") or {}).get("plakous", {}).get("layer") == "vendor"
 
 
 def third_party(metadata: dict, linked: set[tuple[str, str]] | None = None) -> list[dict]:
-    """Packages outside this repository reachable by normal dependency edges.
+    """Packages with third-party material reachable by normal dependency edges.
 
     `linked` is the release build's closure (`release_closure`). Without it,
     the normal edges of `metadata`'s resolve are used; that is right only when
@@ -177,7 +177,9 @@ def third_party(metadata: dict, linked: set[tuple[str, str]] | None = None) -> l
                 # `kind` null is a normal edge. Build and dev edges are not linked.
                 if any(kind["kind"] is None for kind in dep["dep_kinds"]):
                     pending.append(dep["pkg"])
-        found = [packages[id_] for id_ in seen if _outside_repository(packages[id_], members)]
+        found = [
+            packages[id_] for id_ in seen if _carries_third_party_material(packages[id_], members)
+        ]
     else:
         chosen: dict[tuple[str, str], dict] = {}
         for package in metadata["packages"]:
@@ -191,20 +193,28 @@ def third_party(metadata: dict, linked: set[tuple[str, str]] | None = None) -> l
         if missing:
             sample = ", ".join(f"{name} {version}" for name, version in missing[:5])
             raise ReleaseError(f"cargo tree package not in metadata: {sample}")
-        found = [package for package in chosen.values() if _outside_repository(package, members)]
+        found = [
+            package
+            for package in chosen.values()
+            if _carries_third_party_material(package, members)
+        ]
     return sorted(found, key=lambda package: (package["name"], package["version"]))
 
 
 def license_files(package: dict) -> list[Path]:
     directory = Path(package["manifest_path"]).parent
-    return sorted(
+    files = [
         path for path in directory.iterdir() if path.is_file() and LICENSE_FILE.search(path.name)
-    )
+    ]
+    if package["name"] == "plakous":
+        prompts = directory / "vendor/codex-prompt"
+        files.extend(prompts / name for name in ("LICENSE", "NOTICE", "PROVENANCE.md"))
+    return sorted(files)
 
 
 def third_party_text(triple: str, packages: list[dict]) -> str:
     lines = [
-        f"Packages outside this repository linked into plakd, plakous-js-host and plakous-py-host for {triple}.",
+        f"Packages carrying third-party material linked into plakd, plakous-js-host and plakous-py-host for {triple}.",
         "License and NOTICE files each package ships are under licenses/<name>-<version>/.",
         "",
     ]
@@ -261,8 +271,10 @@ def pack(
     files["LICENSE"] = ((ROOT / "LICENSE").read_bytes(), 0o644)
     files["THIRD-PARTY"] = (third_party_text(triple, packages).encode(), 0o644)
     for package in packages:
+        package_root = Path(package["manifest_path"]).parent
         for path in license_files(package):
-            files[f"licenses/{package['name']}-{package['version']}/{path.name}"] = (
+            relative = path.relative_to(package_root).as_posix()
+            files[f"licenses/{package['name']}-{package['version']}/{relative}"] = (
                 path.read_bytes(),
                 0o644,
             )
