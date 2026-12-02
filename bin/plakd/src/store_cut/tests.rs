@@ -96,6 +96,20 @@ fn runtime_admission_does_not_change_the_sealed_image() {
 }
 
 #[test]
+fn source_custody_holder_prevents_staging() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = crate::home::paths::PlakPaths::explicit(root.path().to_owned());
+    let holders = paths.state_root().join(SOURCE_KEY).join("custody-hosts");
+    fs::create_dir_all(&holders).unwrap();
+    let file = create(&holders.join("fixture.lock")).unwrap();
+    rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
+    let stage = || panic!("must not stage while source custody is held");
+    assert!(crate::home::state::with_cut_source::<()>(&paths, SOURCE_KEY, stage).is_err());
+    drop(file);
+    assert!(crate::home::state::with_cut_source(&paths, SOURCE_KEY, || Ok(())).is_ok());
+}
+
+#[test]
 fn rejected_staging_cannot_replace_a_complete_candidate() {
     let root = tempfile::tempdir().unwrap();
     let directory = File::open(root.path()).unwrap();

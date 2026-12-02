@@ -38,7 +38,7 @@ pub(crate) const CARRY_REFUSED_TURN: &str =
 /// session, for the same reason.
 pub(crate) const CARRY_REFUSED_CHILDREN: &str = "reload refused: sub-agents are still running";
 
-pub(crate) const OFFLINE_MIGRATION_REQUIRED: &str = "host_upgrade_offline_migration_required: a state-key change requires offline migration; settle work and stop the source host, use the source build to export sessions and the destination build to import them, then start the destination host";
+pub(crate) const OFFLINE_MIGRATION_REQUIRED: &str = "host_upgrade_offline_migration_required: a state-key change requires offline migration; settle work, stop the source host and use the procedure for these two state keys before starting the destination";
 
 pub(crate) fn state_key_valid(value: &str) -> bool {
     let mut parts = value.split('.');
