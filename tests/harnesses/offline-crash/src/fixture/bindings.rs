@@ -914,7 +914,7 @@ pub fn parallel_effect_registration(
         ToolInputContract::structured(json!({
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "type": "object",
-            "properties": {"resource": {"type": "integer", "minimum": 1, "maximum": 16}},
+            "properties": {"resource": {"type": "integer"}},
             "required": ["resource"],
             "additionalProperties": false
         }))?,
