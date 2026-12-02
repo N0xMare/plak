@@ -87,17 +87,49 @@ class StrictSweepShardTests(unittest.TestCase):
                 self.assertEqual(sum(len(sweep.expected_rows(names)[0]) for names in plan), 2111)
 
     def test_merge_is_order_independent_and_preserves_invariant_rows(self):
+        rows = [receipt(i, 5) for i in (4, 3, 1, 5, 2)]
+        wire_count = sum(len(group["rows"]) for row in rows for group in row["wire"])
         with tempfile.TemporaryDirectory() as scratch:
             directory = Path(scratch)
-            counts = merge([receipt(i, 5) for i in (4, 3, 1, 5, 2)], directory)
+            counts = merge(rows, directory)
             self.assertEqual(counts["indexed_cuts"], 2111)
             self.assertEqual(counts["indexed_shapes"], 50)
             self.assertEqual(counts["runner_cases"], 12)
             self.assertEqual(counts["wire_groups"], 32)
-            self.assertEqual(counts["wire_invariant_rows"], 187)
+            self.assertEqual(counts["wire_invariant_rows"], wire_count)
             self.assertEqual(counts["passed_at"], 101)
             self.assertEqual(len((directory / "merged/sweep.jsonl").read_text().splitlines()), 2111)
-            self.assertEqual(len((directory / "merged/wire.jsonl").read_text().splitlines()), 187)
+            self.assertEqual(
+                len((directory / "merged/wire.jsonl").read_text().splitlines()), wire_count
+            )
+
+    def test_wire_inventory_refresh_requires_exact_complete_passing_groups(self):
+        observed = [
+            dict(
+                family=family,
+                child=child,
+                group=group,
+                rows=[
+                    dict(shape=family, child=bool(child), store=store, cut=cut, invariants=True)
+                    for store, cut in [("product", group + 1), ("runtime", group + 1)]
+                ],
+            )
+            for family in sweep.WIRE
+            for child in (0, 1)
+            for group in range(8)
+        ]
+        updated = sweep.derive_wire_inventory(observed)
+        for family, config in updated.items():
+            self.assertEqual(config["weight"], sweep.WIRE[family]["weight"])
+            self.assertEqual(config["stores"], [{"product": 8, "runtime": 8}] * 2)
+        with self.assertRaisesRegex(ValueError, "wire groups"):
+            sweep.derive_wire_inventory(observed[:-1])
+        observed[0]["rows"][0]["cut"] = 2
+        with self.assertRaisesRegex(ValueError, "missing="):
+            sweep.derive_wire_inventory(observed)
+        observed[0]["rows"][0].update(cut=1, invariants=False)
+        with self.assertRaisesRegex(ValueError, "wire invariant failed"):
+            sweep.derive_wire_inventory(observed)
 
     def test_missing_duplicate_or_mixed_shards_do_not_yield_evidence(self):
         first, second = receipt(1, 2), receipt(2, 2)

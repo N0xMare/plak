@@ -52,7 +52,7 @@
     "uncertain_mcp_tool": {"weight": 26, "stores": {"product": 10, "runtime": 16}}
   },
   "wire": {
-    "wire_host_restart": {"weight": 9, "stores": [{"product": 12, "runtime": 10, "tree": 1}, {"product": 14, "runtime": 33, "tree": 16}]},
-    "wire_host_restart_switch": {"weight": 14, "stores": [{"product": 15, "runtime": 13, "tree": 1}, {"product": 17, "runtime": 36, "tree": 19}]}
+    "wire_host_restart": {"weight": 9, "stores": [{"product": 11, "runtime": 10, "tree": 1}, {"product": 13, "runtime": 33, "tree": 16}]},
+    "wire_host_restart_switch": {"weight": 14, "stores": [{"product": 14, "runtime": 13, "tree": 1}, {"product": 16, "runtime": 36, "tree": 19}]}
   }
 }

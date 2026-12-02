@@ -114,8 +114,12 @@ def validate(receipt, names):
         if row["repeat"] != 1 or row["invariants"] is not True or outcome not in PASSING_OUTCOMES:
             raise ValueError(f"strict cut failed: {indexed_key(row)} ({row['outcome']})")
     verify_keys(names & RUNNERS, receipt["runners"], "runner cases")
-    verify_keys(groups.keys(), (group_key(item) for item in receipt["wire"]), "wire groups")
-    for item in receipt["wire"]:
+    validate_wire(receipt["wire"], groups)
+
+
+def validate_wire(observed, groups):
+    verify_keys(groups.keys(), (group_key(item) for item in observed), "wire groups")
+    for item in observed:
         key = group_key(item)
         verify_keys(groups[key], ((row["store"], row["cut"]) for row in item["rows"]), str(key))
         for row in item["rows"]:
@@ -125,6 +129,28 @@ def validate(receipt, names):
                 or row["invariants"] is not True
             ):
                 raise ValueError(f"wire invariant failed: {key} {row['store']}:{row['cut']}")
+
+
+def derive_wire_inventory(observed):
+    counts = {(family, child): Counter() for family in WIRE for child in (0, 1)}
+    for item in observed:
+        family, child, _ = group_key(item)
+        for row in item["rows"]:
+            store = row["store"]
+            if store not in {"product", "runtime", "tree"}:
+                raise ValueError(f"unknown wire store: {store}")
+            counts[family, child][store] += 1
+    wire = {
+        family: dict(
+            config, stores=[dict(sorted(counts[family, child].items())) for child in (0, 1)]
+        )
+        for family, config in WIRE.items()
+    }
+    _, groups = expected_rows(WIRE.keys(), {"indexed": {}, "wire": wire})
+    if any(not cuts for cuts in groups.values()):
+        raise ValueError("empty wire restart group")
+    validate_wire(observed, groups)
+    return wire
 
 
 def indexed_key(row):

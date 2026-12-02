@@ -401,6 +401,9 @@ source and target; keep all pilots/cuts per shape together. Rebuilds
 after initial compile refuse. Accept a merge only with exact inventory,
 each shard/cut/runner case/restart group once and all passing invariants.
 Update inventory from real unsharded affected cuts, not estimated cost.
+`tools/dev/crash-sweep.py --update-wire-inventory` refreshes only the
+tracked wire counts from both complete restart families, without issuing
+qualification evidence.
 Receipts bind stored format identities; any format change changes at
 least one. Merged time is oldest shard; verify tracked driver/inventory,
 fingerprint and counts. Shards alone do not qualify. Apply chapter 06 §8

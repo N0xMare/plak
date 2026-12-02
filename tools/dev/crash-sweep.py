@@ -71,6 +71,44 @@ def wire_rows(name, log):
     return groups
 
 
+def run_wire_family(name, selector, env, jobs):
+    if not list_family(name, selector, env, check_compile=True):
+        raise ValueError(f"{name}: incomplete restart family")
+    log = cargo_evidence(
+        [*COMMAND, selector, "--", "--test-threads", str(jobs), "--nocapture"], env, 16
+    )
+    return wire_rows(name, log)
+
+
+def update_wire_inventory(env, jobs):
+    # This is a pin refresh, not a qualification run. The wire tests still
+    # require matching twin pilots and run every cut and recovery assertion.
+    env["CARGO_BUILD_TARGET"] = build_target(env)
+    rc = build(env)
+    if rc:
+        return rc
+    groups = [
+        group
+        for name in sorted(shards.WIRE)
+        for group in run_wire_family(name, TERMINAL_SHAPES[name], env, jobs)
+    ]
+    wire = shards.derive_wire_inventory(groups)
+    coverage = dict(shards.COVERAGE, wire=wire)
+    # Keep one entry per shape so intentional inventory changes are reviewable.
+    sections = []
+    for section, shapes in coverage.items():
+        rows = [f"    {json.dumps(name)}: {json.dumps(row)}" for name, row in shapes.items()]
+        sections.append(f"  {json.dumps(section)}: {{\n" + ",\n".join(rows) + "\n  }")
+    updated = "{\n" + ",\n".join(sections) + "\n}\n"
+    path = shards.INVENTORY.relative_to(ROOT)
+    if shards.INVENTORY.read_text(encoding="utf-8") == updated:
+        print(f"wire cut counts match {path}", flush=True)
+    else:
+        shards.INVENTORY.write_text(updated, encoding="utf-8")
+        print(f"refreshed wire cut counts in {path}", flush=True)
+    return 0
+
+
 def refuse_compile(log):
     if re.search(r"^[ \t]+Compiling \S+ v\d", log, re.M):
         raise ValueError("Cargo compiled after the strict sweep fixture build")
@@ -144,14 +182,7 @@ def run_shard(env, args, shard):
     for name in sorted(names & TERMINAL_SHAPES.keys()):
         selector = TERMINAL_SHAPES[name]
         if name in shards.WIRE:
-            if not list_family(name, selector, env, check_compile=True):
-                return 1
-            log = cargo_evidence(
-                [*COMMAND, selector, "--", "--test-threads", str(args.jobs), "--nocapture"],
-                env,
-                16,
-            )
-            receipt["wire"].extend(wire_rows(name, log))
+            receipt["wire"].extend(run_wire_family(name, selector, env, args.jobs))
         else:
             cargo_evidence([*COMMAND, selector, "--", "--exact", "--nocapture"], env, 1)
             receipt["runners"].append(name)
@@ -197,6 +228,11 @@ def main() -> int:
     )
     mode.add_argument(
         "--check-evidence", action="store_true", help="check production sweep evidence"
+    )
+    mode.add_argument(
+        "--update-wire-inventory",
+        action="store_true",
+        help="refresh the tracked wire counts from both complete restart families (no receipt)",
     )
     parser.add_argument("--candidate", help="candidate revision for --check-evidence")
     parser.add_argument("--receipts", type=Path, help="directory of completed strict JSON receipts")
@@ -268,6 +304,11 @@ def main() -> int:
         return 0
     if args.expect_commit or args.expect_target:
         parser.error("--expect-commit and --expect-target require --merge")
+    if args.update_wire_inventory:
+        if args.strict or args.output or args.shapes is not None or args.repeat != 1:
+            parser.error("--update-wire-inventory runs both families once without a strict receipt")
+        if any(name in os.environ for name in PRUNE_KNOBS):
+            parser.error("--update-wire-inventory requires default pruning settings")
     shard = None
     if args.output:
         mode_name = "--shard" if args.shard is not None else "--output"
@@ -293,6 +334,11 @@ def main() -> int:
         PLAK_CRASH_SWEEP_REPEAT=str(args.repeat),
         PLAK_CRASH_SWEEP_STRICT=str(int(args.strict)),
     )
+    if args.update_wire_inventory:
+        try:
+            return update_wire_inventory(env, args.jobs)
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+            parser.error(str(error))
     if args.output:
         try:
             return run_shard(env, args, shard)
