@@ -787,6 +787,8 @@ impl NativeVertical for Vertical {
                         };
                         NativeModelResolutionError::after_selection(selected_model.clone(), error)
                     })?;
+                #[cfg(feature = "openai")]
+                let codex_model = Some(Arc::clone(&model));
                 let model = guidance::with_content_filter_guidance(
                     model,
                     resolution.content_filter_guidance(),
@@ -843,6 +845,8 @@ impl NativeVertical for Vertical {
                         selected_model,
                         descriptor,
                         model,
+                        #[cfg(feature = "openai")]
+                        codex_model,
                         evidence,
                         retrieval: Some(Arc::new(
                             crate::responses_retrieval::CodexRetrievalPort::new(retrieval),

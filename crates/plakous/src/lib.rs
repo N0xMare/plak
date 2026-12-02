@@ -9,7 +9,7 @@
 //!
 //! | Tier | Modules | Stability |
 //! | --- | --- | --- |
-//! | **Embedder workflow** | [`agent`], [`application`], [`construction`], `sessions` (including `feed`; feature `store`), [`model`], [`tools`], [`profiles`], [`prompts`], [`VERSION`] | Exact-set supported inventory in the `tests/fixtures/facade-consumer` fixture |
+//! | **Embedder workflow** | [`agent`], `application`, [`construction`], `sessions` (including `feed`; feature `store`), [`model`], [`tools`], `profiles`, `prompts`, [`VERSION`] | Exact-set supported inventory in the `tests/fixtures/facade-consumer` fixture |
 //! | **Credentials/subscriptions** | `auth`, `subscriptions` | Feature-gated library workflows; supported inventory imports, not product UX |
 //! | **Observations** | `exchange_observation` | Passive feature-gated hooks; no dispatch authority |
 //! | **Provider integrations** | `openai`, `xai`, `openrouter`, `anthropic`, `openai-compat` | Feature-gated; only inventory-named facade workflows are supported; remaining exports are nameable internals |
@@ -798,7 +798,11 @@ pub mod openai {
     pub use crate::responses_retrieval::CodexRetrievalPort;
     #[cfg(not(target_arch = "wasm32"))]
     pub use crate::responses_retrieval::OpenAiRetrievalPort;
+    pub use plakous_providers::families::responses::{
+        ResponsesProviderConfigurationError, ResponsesStreamLimitError, ResponsesStreamLimits,
+    };
     pub use plakous_providers::openai::OPENAI_PLATFORM_MODEL_MANIFEST_REVIEW_DUE_AT_UNIX_SECONDS;
+    pub use plakous_providers::openai::OPENAI_RESPONSES_ADAPTER_REVISION;
     #[cfg(not(target_arch = "wasm32"))]
     pub use plakous_providers::openai::list_openai_api_models;
     pub use plakous_providers::openai::{
@@ -806,11 +810,14 @@ pub mod openai {
         CodexSubscriptionRouteConfig, ConfigError as OpenAiConfigError, CredentialAuthorityId,
         CredentialReference, EndpointOrigin, ErrorPhase as OpenAiErrorPhase, OPENAI_CHATGPT_ORIGIN,
         OPENAI_CODEX_RESPONSES_PATH, OpenAiApiKeyRequest, OpenAiApiModel, OpenAiApiModelStatus,
-        OpenAiError, OpenAiKeyGeneration, OpenAiKeySource, OpenAiListedModel, OpenAiPlatformModel,
-        OpenAiPlatformModelBuilder, OpenAiPlatformModelFacts, OpenAiRoute, OpenAiTarget,
-        PlatformProjectPolicy, PlatformStoragePolicy, RetryClass as OpenAiRetryClass,
-        StaticOpenAiKeySource, accept_openai_listed_models, openai_api_bundled_listing,
-        openai_api_key_fingerprint, openai_api_models, static_openai_api_key_source,
+        OpenAiError, OpenAiKeyGeneration, OpenAiKeySource, OpenAiListedModel,
+        OpenAiPlatformBuildError, OpenAiPlatformConfigurationAuthority, OpenAiPlatformModel,
+        OpenAiPlatformModelBuilder, OpenAiPlatformModelFacts, OpenAiPlatformRouteConfig,
+        OpenAiProjectId, OpenAiRoute, OpenAiTarget, PlatformProjectPolicy, PlatformStoragePolicy,
+        RetryClass as OpenAiRetryClass, Routability, StandardOpenAiHttpBuildError,
+        StandardOpenAiHttpConfig, StaticOpenAiKeySource, accept_openai_listed_models,
+        openai_api_bundled_listing, openai_api_key_fingerprint, openai_api_models,
+        static_openai_api_key_source,
     };
     pub use plakous_providers::openai::{CODEX_HOSTED_RETRIEVAL, OPENAI_API_HOSTED_RETRIEVAL};
     #[cfg(not(target_arch = "wasm32"))]
@@ -818,16 +825,13 @@ pub mod openai {
         CODEX_IMAGE_EDITS_PATH, CODEX_IMAGE_GENERATIONS_PATH, CODEX_IMAGE_MODEL,
         OPENAI_IMAGE_MODEL, OpenAiImages,
     };
-    #[cfg(target_arch = "wasm32")]
-    pub use plakous_providers::openai::{
-        OPENAI_RESPONSES_ADAPTER_REVISION, OpenAiPlatformBuildError,
-        OpenAiPlatformConfigurationAuthority,
-    };
     #[cfg(not(target_arch = "wasm32"))]
-    pub use plakous_providers::openai::{OpenAiRetrieval, lowest_responses_effort};
+    pub use plakous_providers::openai::{
+        OpenAiPlatformResolveError, OpenAiRetrieval, lowest_responses_effort,
+    };
 
     #[cfg(feature = "codex")]
-    pub use plakous_providers::openai::OpenAiLanguageModel;
+    pub use plakous_providers::openai::{CodexImages, CodexRetrieval, OpenAiLanguageModel};
 }
 /// Direct Chat Completions for an operator-configured endpoint.
 #[cfg(feature = "openai-compat")]

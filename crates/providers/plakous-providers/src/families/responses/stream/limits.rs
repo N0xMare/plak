@@ -60,7 +60,7 @@ impl ResponsesStreamLimits {
 
     /// Converts these limits into shared SSE framing limits.
     #[must_use]
-    pub const fn sse_limits(self) -> crate::transport::SseLimits {
+    pub(crate) const fn sse_limits(self) -> crate::transport::SseLimits {
         crate::transport::SseLimits {
             max_line_bytes: self.max_frame_bytes,
             max_event_bytes: self.max_frame_bytes,

@@ -54,10 +54,12 @@ async fn main() -> Fallible<()> {
     let turn = agent.prompt("start a long turn").await?;
     model.parked.notified().await;
     turn.control().cancel().await?;
+    let cancelled = turn.result().await?;
     assert!(matches!(
-        turn.result().await?.outcome(),
+        cancelled.outcome(),
         TurnResultOutcome::Cancelled(_)
     ));
+    assert_eq!(cancelled.text(), None);
     assert!(matches!(
         agent
             .prompt("still usable")

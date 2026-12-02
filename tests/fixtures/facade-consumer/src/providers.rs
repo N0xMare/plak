@@ -44,3 +44,38 @@ pub fn xai_platform_credential_source_surface() -> Result<(), Box<dyn std::error
     assert_eq!(grant.authority(), &authority);
     Ok(())
 }
+
+#[allow(dead_code)]
+fn codex_side_request_executor(
+    provider: &plakous::subscriptions::ResolvedProvider,
+) -> Option<plakous::openai::CodexRetrievalPort> {
+    let model: std::sync::Arc<plakous::openai::OpenAiLanguageModel> = provider.codex_model()?;
+    Some(plakous::openai::CodexRetrievalPort::new(
+        model.codex_retrieval(),
+    ))
+}
+#[allow(dead_code)]
+fn native_openai_and_http_construction(
+    builder: plakous::openai::OpenAiPlatformModelBuilder,
+    behavior: plakous::model::ProviderBehaviorConfiguration,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use plakous::openai::{
+        OpenAiPlatformConfigurationAuthority, OpenAiPlatformModel, ResponsesStreamLimits,
+        StandardOpenAiHttpConfig,
+    };
+    use plakous::runtime::http::{NativeHttpTransport, RouteTransport};
+    use std::time::Duration;
+
+    let deadline = Duration::from_secs(10);
+    let http = StandardOpenAiHttpConfig::new(deadline, 16, ResponsesStreamLimits::default())?;
+    let authority: OpenAiPlatformConfigurationAuthority = builder.http_config(http).seal()?;
+    let selected = authority.selected_configuration(behavior)?;
+    let _model = OpenAiPlatformModel::with_exchange_observer(
+        authority,
+        selected,
+        None,
+        &RouteTransport::direct(),
+    )?;
+    let _: Box<dyn plakous::runtime::HttpTransport> = Box::new(NativeHttpTransport::new(deadline)?);
+    Ok(())
+}

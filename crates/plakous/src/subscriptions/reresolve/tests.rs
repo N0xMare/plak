@@ -85,6 +85,8 @@ pub(in crate::subscriptions) fn resolved(fixture: &Fixture) -> TestResult<Resolv
             selected_model: descriptor.requested_model().clone(),
             descriptor,
             model,
+            #[cfg(all(feature = "openai", feature = "codex"))]
+            codex_model: None,
             evidence: SubscriptionResolutionEvidence {
                 account_fingerprint: "fixture-account".to_owned(),
                 credential_authority_binding: "fixture-credential".to_owned(),

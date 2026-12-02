@@ -322,6 +322,12 @@ resolve a merge; use its [fixture instructions](../../crates/hosting/plakd-core/
 only for format/presentation changes. Historical witnesses are not
 regenerations of current behavior.
 
+The native contracts gate compares the documented facade API against
+committed, reviewable snapshots for the empty, OpenAI-only, full and wasm
+Worker profiles. A signature change requires review and regeneration with
+`just regenerate public-api`. Compile contracts remain necessary: the
+snapshot is not evidence that an external caller can actually use the API.
+
 ### 2.5 Prompt renders are pinned in code, not in files
 
 Pin in-memory route instructions, tool definitions, request and compaction

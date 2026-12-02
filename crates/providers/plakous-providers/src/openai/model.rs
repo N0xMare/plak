@@ -137,7 +137,7 @@ pub(in crate::openai) fn with_test_context_contract(
     )?))
 }
 
-/// Immutable logical-operation and shared stream bounds for Codex Responses.
+/// Immutable logical-operation and stream bounds for OpenAI Responses.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct StandardOpenAiHttpConfig {
     operation_timeout: Duration,

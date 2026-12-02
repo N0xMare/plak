@@ -8,13 +8,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use plakous::agent::{AgentBuilder, AgentEventKind, AgentRequestPolicy, TurnResultOutcome};
+use plakous::construction::AgentBuilderSessionExt;
 use plakous::model::*;
 use plakous::openai::*;
 use plakous::runtime::Runtime as _;
 use plakous::sessions::{
-    AgentSessions, CreateSessionOutcome, CreateSessionRequest, SESSION_HISTORY_VISIBILITY_REVISION,
-    SessionBackend, SessionHistoryDirection, SessionHistoryPageOutcome, SessionHistoryPageRequest,
-    SessionHistoryVisibility, SessionOperationId, SessionRuntimeBinding,
+    AgentSessions, CreateSessionOutcome, SESSION_HISTORY_VISIBILITY_REVISION, SessionBackend,
+    SessionHistoryDirection, SessionHistoryPageOutcome, SessionHistoryPageRequest,
+    SessionHistoryVisibility, SessionOperationId,
 };
 use plakous::tools::{ToolRegistryBuilder, WorkspacePolicy};
 use wasm_bindgen::prelude::*;
@@ -121,11 +122,8 @@ async fn proof(runtime: Arc<WorkerRuntime>, utc: Arc<dyn Clock>) -> Result<serde
     .runtime(runtime.clone())
     .clock(utc.clone());
     let sessions = AgentSessions::new(SessionBackend::memory_with_clocks(runtime, utc)?)?;
-    let CreateSessionOutcome::Created { session, .. } = sessions
-        .create(CreateSessionRequest::new(
-            SessionOperationId::new("worker-create")?,
-            SessionRuntimeBinding::new(builder),
-        ))
+    let CreateSessionOutcome::Created { session, .. } = builder
+        .create_session(&sessions, SessionOperationId::new("worker-create")?)
         .await?
     else {
         return Err("initial create did not attach a new session".into());

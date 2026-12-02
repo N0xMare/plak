@@ -93,12 +93,20 @@ cargo run --locked -p plakous --example worker_js_sidecar \
   --features composition,sessions-sqlite -- target/debug/plakous-js-host
 cargo run --locked -p plakous --example provider_direct --features openrouter \
   -- ./openrouter-key openai/gpt-4o-mini
+cargo run --locked -p plakous --example mcp_tools --features mcp \
+  -- TOOL /path/to/mcp-server [server-args...]
 ```
 
 `provider_direct` uses a caller-supplied key-file path and one exact model
 literal. With no arguments it prints what it needs and dispatches nothing. Its
 live path is opt-in, not an offline test. Other embedders must not use
 `with_plak_attribution`: those headers identify plakd product traffic.
+
+`mcp_tools` starts an explicit stdio server, freezes one named tool and
+registers its pack without calling the tool or a model. Use the frozen
+registry's definitions when configuring the model, as in `direct_custom_tool`.
+For a portable runtime, see the [wasm Worker example](../../examples/wasm-worker/README.md)
+for OpenAI over a host-supplied HTTP port with a memory session store.
 
 `worker_js_sidecar` canonicalizes its explicit argument before attachment. The
 facade itself requires an **absolute, canonical path without symlink
@@ -227,6 +235,31 @@ that could not be read back within the per-result quota.
 
 ## Construction
 
+Once your provider returns a sealed `ConfiguredLanguageModel`, pass it to
+`AgentBuilder::new(configured, registry, workspace)`. Call `build()` for an
+agent without a session store. With `store`, import
+`plakous::construction::AgentBuilderSessionExt` and call
+`builder.create_session(&sessions, operation_id).await` to create and attach
+the agent in an existing `AgentSessions` store. Use explicit session requests
+for seeded histories and reopening by locator.
+
+With `openai`, use `OpenAiPlatformModelBuilder` to bind an exact reviewed
+model and caller-supplied API-key source. Set the caller's input budget with
+`context_envelope`, seal the builder, select behavior on the
+sealed authority and pass both to `OpenAiPlatformModel::new` on native builds
+or `with_http_transport` on wasm. Call `configured().await` on the resulting
+shared model before building the agent. If you need a native implementation of
+the portable HTTP port, construct
+`plakous::runtime::http::NativeHttpTransport::new(deadline)`; you do not need
+an internal transport dependency.
+Use `plakous::runtime::http::RouteTransport::direct()` when a native provider
+method asks for a route transport, for example when listing OpenAI models.
+
+For Codex subscriptions, use the authenticated `NativeSubscriptions`
+workflow. Its `ResolvedProvider::configured_model()` is the builder input.
+When both `openai` and `codex` are enabled, `ResolvedProvider::codex_model()`
+also gives access to the executor's typed retrieval and image clients.
+
 `plakous::construction` computes facts the library already owns:
 `CustomProviderConfigurationRequest` derives descriptor selection fields;
 `bind_custom_model_authority` binds authority after the context contract is
@@ -260,6 +293,9 @@ writing the ledger.
 
 Take a turn's `TurnEvents` to stream observations; the final `TurnResult`, not
 an event, is terminal authority. Observation loss must not replace the result.
+`TurnResult::text()` returns the final response's concatenated text, if any.
+If you need to distinguish a textless success from an error or cancellation,
+inspect `outcome()` or `error()`.
 Cancellation settles one turn and leaves the agent usable. Shutdown is
 terminal: it cancels and joins owned work and refuses later prompts. See
 `cancellation_shutdown` for both paths, `durable_session` for exact reopening

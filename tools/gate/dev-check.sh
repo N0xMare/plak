@@ -749,6 +749,11 @@ run_group() {
       mv "$group_spool/predecessor.build" "$group_spool/predecessor.path" ;;
     contracts)
       echo "== positive/negative public compile contracts =="
+      if [[ "$qual_container" != true ]]; then
+        nice -n 5 python3 tools/gate/check_public_api.py
+      else
+        echo "public facade API snapshot: covered by the exact-tree native contracts gate"
+      fi
       nice -n 5 python3 tools/gate/check_public_compile.py
       nice -n 5 cargo test --locked --offline --doc -p plakd --features test-support "${target_args[@]}" ;;
     tooling)

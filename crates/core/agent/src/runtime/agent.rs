@@ -1234,6 +1234,15 @@ impl TurnResult {
         }
     }
 
+    /// Returns the final response's text blocks concatenated in output order.
+    ///
+    /// Returns `None` for a non-completed turn or a response with no text.
+    #[must_use]
+    pub fn text(&self) -> Option<String> {
+        let text = self.response()?.output_text();
+        (!text.is_empty()).then_some(text)
+    }
+
     /// Returns the terminal error for a non-completed turn.
     #[must_use]
     pub const fn error(&self) -> Option<&AgentError> {

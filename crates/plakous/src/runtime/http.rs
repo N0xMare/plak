@@ -3,8 +3,9 @@
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt as _;
+pub use plakous_providers::transport::RouteTransport;
 use plakous_providers::transport::{
-    Client, ExchangeControl, HeaderMap, HeaderName, HeaderValue, Method,
+    Client, ExchangeControl, HeaderMap, HeaderName, HeaderValue, Limits, Method,
 };
 
 use super::{
@@ -22,10 +23,21 @@ pub struct NativeHttpTransport {
 }
 
 impl NativeHttpTransport {
-    /// A transport over `client`, bounding each exchange's head by `deadline`.
-    #[must_use]
-    pub const fn new(client: Client, deadline: Duration) -> Self {
-        Self { client, deadline }
+    /// Creates a transport with the library's bounded streaming HTTP client.
+    ///
+    /// `deadline` bounds each exchange up to the response head.
+    ///
+    /// # Errors
+    ///
+    /// Refuses an invalid deadline or unusable native HTTP configuration.
+    pub fn new(deadline: Duration) -> Result<Self, HttpTransportError> {
+        if deadline.is_zero() || Instant::now().checked_add(deadline).is_none() {
+            return Err(invalid("invalid response-head deadline"));
+        }
+        let client = Client::new(Limits::for_streaming_inference())
+            .map_err(|_| invalid("invalid native HTTP client configuration"))?
+            .pooled();
+        Ok(Self { client, deadline })
     }
 }
 
@@ -73,8 +85,11 @@ impl HttpTransport for NativeHttpTransport {
         let deadline = self.deadline;
         Box::pin(async move {
             let wire = wire_request(&client, &request)?;
+            let deadline = Instant::now()
+                .checked_add(deadline)
+                .ok_or_else(|| invalid("invalid response-head deadline"))?;
             let control = ExchangeControl::streaming(
-                Instant::now() + deadline,
+                deadline,
                 plakous_providers::transport::CancellationToken::new(),
             );
             let response = client.execute(wire, control).await.map_err(|failure| {

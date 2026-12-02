@@ -63,6 +63,7 @@ EMBEDDING_EXAMPLES = (
     ("cancellation_shutdown", "", True),
     ("direct_custom_tool", "sessions-sqlite", True),
     ("durable_session", "sessions-sqlite", True),
+    ("mcp_tools", "mcp", True),
     ("provider_direct", "openrouter", True),
     ("worker_js_sidecar", "composition,sessions-sqlite", False),
 )
@@ -71,7 +72,7 @@ SUPPORTED_INVENTORY_SOURCES = tuple(
     for _, _, manifest in SUPPORTED_API_FIXTURES
     for source in sorted((ROOT / manifest.parent / "src").rglob("*.rs"))
 )
-# The five embedding examples are external consumer workflows and must stay
+# The embedding examples are external consumer workflows and must stay
 # test-support free. The repository scripted quickstart is an integration test.
 EMBEDDING_SOURCES = tuple(
     source

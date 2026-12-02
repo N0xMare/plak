@@ -2292,6 +2292,8 @@ async fn turn_scoped_prepare_without_root_does_not_start_inference() -> Result<(
             selected_model: descriptor.requested_model().clone(),
             descriptor: descriptor.clone(),
             model: unwrapped,
+            #[cfg(all(feature = "openai", feature = "codex"))]
+            codex_model: None,
             evidence: SubscriptionResolutionEvidence {
                 account_fingerprint: "fixture-account".to_owned(),
                 credential_authority_binding: "fixture-credential".to_owned(),

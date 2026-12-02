@@ -12,11 +12,12 @@
 
 use std::sync::Arc;
 
-use plakous::agent::{AgentBuilder, TurnResultOutcome};
+use plakous::agent::AgentBuilder;
+use plakous::construction::AgentBuilderSessionExt;
 use plakous::model::{ConfiguredLanguageModel, LocalDurabilityDisposition, ToolPresentationMode};
 use plakous::sessions::{
-    AgentSessions, CreateSessionOutcome, CreateSessionRequest, OpenSessionOutcome,
-    OpenSessionRequest, SessionBackend, SessionOperationId, SessionRuntimeBinding,
+    AgentSessions, CreateSessionOutcome, OpenSessionOutcome, OpenSessionRequest, SessionBackend,
+    SessionOperationId, SessionRuntimeBinding,
 };
 use plakous::tools::{ToolRegistryBuilder, WorkspacePolicy};
 
@@ -25,8 +26,8 @@ mod scripted;
 
 use scripted::{Fallible, ScriptedModel, Turn, Vocabulary};
 
-/// Builds one runtime binding over a fresh scripted model.
-fn runtime(model: &Arc<ScriptedModel>, root: &std::path::Path) -> Fallible<SessionRuntimeBinding> {
+/// Configures the same model, tools and workspace for create and reopen.
+fn builder(model: &Arc<ScriptedModel>, root: &std::path::Path) -> Fallible<AgentBuilder> {
     let configuration = model.provider_configuration(
         ToolPresentationMode::Direct,
         LocalDurabilityDisposition::DurableRequired,
@@ -34,11 +35,11 @@ fn runtime(model: &Arc<ScriptedModel>, root: &std::path::Path) -> Fallible<Sessi
     )?;
     let configured =
         ConfiguredLanguageModel::custom(model.clone(), configuration, model.authority.clone())?;
-    Ok(SessionRuntimeBinding::new(AgentBuilder::new(
+    Ok(AgentBuilder::new(
         configured,
         ToolRegistryBuilder::default().freeze(),
         Arc::new(WorkspacePolicy::host(root, ".")?),
-    )))
+    ))
 }
 
 #[tokio::main]
@@ -54,25 +55,23 @@ async fn main() -> Fallible<()> {
     )?);
 
     let sessions = AgentSessions::new(SessionBackend::sqlite(&database)?)?;
-    let CreateSessionOutcome::Created { session, .. } = sessions
-        .create(CreateSessionRequest::new(
-            SessionOperationId::new("example-create")?,
-            runtime(&model, &root)?,
-        ))
+    let CreateSessionOutcome::Created { session, .. } = builder(&model, &root)?
+        .create_session(&sessions, SessionOperationId::new("example-create")?)
         .await?
     else {
         return Err("create did not produce a new session".into());
     };
-    assert!(matches!(
+    assert_eq!(
         session
             .agent()
             .prompt("first question")
             .await?
             .result()
             .await?
-            .outcome(),
-        TurnResultOutcome::Completed(_)
-    ));
+            .text()
+            .as_deref(),
+        Some("first answer")
+    );
     let before = serde_json::to_string(
         &session
             .agent()
@@ -91,7 +90,7 @@ async fn main() -> Fallible<()> {
         .open(OpenSessionRequest::new(
             SessionOperationId::new("example-reopen")?,
             locator,
-            runtime(&model, &root)?,
+            SessionRuntimeBinding::new(builder(&model, &root)?),
         ))
         .await?
     else {
@@ -106,16 +105,17 @@ async fn main() -> Fallible<()> {
             .collect::<Vec<_>>(),
     )?;
     assert_eq!(before, after, "the reopened history must be identical");
-    assert!(matches!(
+    assert_eq!(
         session
             .agent()
             .prompt("second question")
             .await?
             .result()
             .await?
-            .outcome(),
-        TurnResultOutcome::Completed(_)
-    ));
+            .text()
+            .as_deref(),
+        Some("second answer")
+    );
     session.release().await?;
     println!("durable session: created, released, reopened by locator with identical history");
     Ok(())

@@ -49,6 +49,12 @@ jobs:
           python3 tools/gate/check_workspace.py
           tools/gate/dev-tools.sh deny
           cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
+      - name: Public facade API
+        run: |
+          rustup target add wasm32-unknown-unknown
+          bash tools/gate/dev-tools.sh install-public-api
+          cargo fetch --locked
+          python3 tools/gate/check_public_api.py
       - name: Offline test suite
         run: tools/gate/dev-check.sh --steps tests-parallel
 

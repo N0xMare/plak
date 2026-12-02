@@ -96,6 +96,7 @@ dev_tools="$repo_root/.dev-tools/bin"
 install_pinned cargo-nextest "$dev_tools/cargo-nextest"
 install_pinned cargo-deny "$dev_tools/cargo-deny"
 install_pinned ruff "$dev_tools/ruff"
+bash "$repo_root/tools/gate/dev-tools.sh" install-public-api
 
 step "Prefetch locked Rust dependencies"
 cd "$repo_root"

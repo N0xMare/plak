@@ -93,6 +93,12 @@ case "${1:-check}" in
     cd "$root"
     exec cargo deny check --config "$root/.config/deny.toml" advisories bans licenses sources
     ;;
+  install-public-api)
+    [[ $# -eq 1 ]] || fail 'usage: dev-tools.sh install-public-api'
+    require_python
+    cd "$root"
+    exec python3 tools/gate/check_public_api.py --install "$prefix"
+    ;;
   install)
     [[ $# -eq 1 ]] || fail 'usage: dev-tools.sh check|check-nextest|install|deny'
     cd "$root"
@@ -102,6 +108,7 @@ case "${1:-check}" in
     install_crate cargo-nextest "$nextest_version"
     install_crate cargo-deny "$deny_version"
     install_crate ruff "$ruff_version"
+    python3 tools/gate/check_public_api.py --install "$prefix"
     python3 tools/gate/check_public_compile.py --fetch
     python3 tools/dev/jj-tools.py install "$prefix"
     command -v rustup >/dev/null 2>&1 || fail 'rustup is required to install the wasm32-unknown-unknown target; install the repository-pinned Rust toolchain'
@@ -109,8 +116,8 @@ case "${1:-check}" in
     printf 'Installed verification tools in %s/bin and the rustc target wasm32-unknown-unknown; the gates and just dev-tools deny use this prefix.\n' "$prefix"
     ;;
   -h|--help)
-    printf 'usage: dev-tools.sh check|check-nextest|install|deny\n'
+    printf 'usage: dev-tools.sh check|check-nextest|install|install-public-api|deny\n'
     printf 'Install pins: cargo-nextest %s, cargo-deny %s, ruff %s. Installation is explicit and repository-local.\n' "$nextest_version" "$deny_version" "$ruff_version"
     ;;
-  *) fail 'usage: dev-tools.sh check|check-nextest|install|deny' ;;
+  *) fail 'usage: dev-tools.sh check|check-nextest|install|install-public-api|deny' ;;
 esac

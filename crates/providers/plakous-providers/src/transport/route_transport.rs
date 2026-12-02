@@ -27,6 +27,7 @@ impl RouteTransport {
     }
 
     /// `client` taking this transport.
+    #[doc(hidden)]
     #[must_use]
     pub fn client(&self, client: Client) -> Client {
         match &self.0 {

@@ -172,6 +172,10 @@ name = "durable_session"
 required-features = ["sessions-sqlite"]
 
 [[example]]
+name = "mcp_tools"
+required-features = ["mcp"]
+
+[[example]]
 name = "provider_direct"
 required-features = ["openrouter"]
 

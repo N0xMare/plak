@@ -15,6 +15,8 @@ pub struct ResolvedNativeModel {
     pub(super) selected_model: ModelId,
     pub(super) descriptor: ResolvedModelDescriptor,
     pub(super) model: Arc<dyn LanguageModel>,
+    #[cfg(all(feature = "openai", feature = "codex"))]
+    pub(super) codex_model: Option<Arc<crate::openai::OpenAiLanguageModel>>,
     pub(super) evidence: SubscriptionResolutionEvidence,
     /// The route's hosted-retrieval port on the same model and grant.
     pub(super) retrieval: Option<Arc<dyn plakous_tools::RetrievalPort>>,
@@ -32,6 +34,17 @@ pub struct ResolvedProvider {
 }
 
 impl ResolvedProvider {
+    /// Returns the authenticated Codex executor for its typed side-request
+    /// clients, or `None` for any other provider.
+    ///
+    /// Use [`Self::configured_model`] for agent construction: that handle
+    /// retains the resolved behavior, guidance and admission evidence.
+    #[must_use]
+    #[cfg(all(feature = "openai", feature = "codex"))]
+    pub fn codex_model(&self) -> Option<Arc<crate::openai::OpenAiLanguageModel>> {
+        self.model.codex_model.clone()
+    }
+
     /// The route's hosted-retrieval port bound to the same model, account
     /// and credential, when the route has one.
     #[must_use]

@@ -18,7 +18,7 @@
 
 use std::sync::Arc;
 
-use plakous::agent::{AgentBuilder, TurnResultOutcome};
+use plakous::agent::AgentBuilder;
 use plakous::model::{
     CachePolicy, ContextAdmissionRequirement, LocalDurabilityDisposition, ModelAdapterProfileId,
     OutputBoundDisposition, OutputPolicy, ParallelToolDisposition, ProcessingTierDisposition,
@@ -108,14 +108,10 @@ async fn main() -> Fallible<()> {
         .await?
         .result()
         .await?;
-    assert!(
-        matches!(result.outcome(), TurnResultOutcome::Completed(_)),
-        "{:?}",
-        result.outcome()
-    );
     agent.shutdown().await?;
-    println!(
-        "provider Direct: discovered {model} from an explicit key file and completed one turn"
-    );
+    if let Some(error) = result.error() {
+        return Err(error.clone().into());
+    }
+    println!("{}", result.text().ok_or("turn returned no text")?);
     Ok(())
 }

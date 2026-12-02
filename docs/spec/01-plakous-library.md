@@ -12478,6 +12478,18 @@ coordinators, family state machines, database mechanics, or a
 trait-per-component framework, and public signatures must be fully nameable
 through it.
 
+Complete-workflow construction uses `AgentBuilder` with a sealed
+`ConfiguredLanguageModel`, frozen tools and workspace policy. The same
+builder starts a standalone agent or, with `store`, creates an attached
+session in a caller-selected store. Explicit session requests still own
+seeded creation, reopen, recovery and rebind. Builder convenience does not
+select credentials, invent provider policy or bypass session admission.
+
+`TurnResult::text` projects the final completed response's text blocks in
+output order, without separators. It returns no text for non-completed turns
+or empty text output. Structured response and terminal outcome remain the
+authority.
+
 `plakous-agent::internal::ToolExecutionControl` is a nameable unsupported
 executor seam, not a supported component contract. Only the core driver can
 attach its turn-scoped preempt watch through the crate-private `with_preempt`.
@@ -12491,7 +12503,11 @@ the external `tests/fixtures/facade-consumer`.
 `plakous::runtime` names the runtime interfaces of §2.5 (with
 `RuntimeBlockingTask`) and their native implementations, `TokioRuntime`
 (re-exported from `plakous-agent`) and the feature-gated
-`http::NativeHttpTransport`. `AgentBuilder::runtime` and `AgentBuilder::clock`
+`http::NativeHttpTransport`, constructible with a response-head deadline
+without importing a provider client. The OpenAI Platform builder and its
+sealed configuration inputs are nameable on both native and portable builds.
+Native execution owns its bounded client; portable execution takes the
+host's HTTP port. `AgentBuilder::runtime` and `AgentBuilder::clock`
 (§2.5) are on the facade's agent builder.
 
 **Agent lines** (§5.1, §5.7, §8.5) are on the facade:

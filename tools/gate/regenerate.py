@@ -11,6 +11,7 @@ import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
+import check_public_api
 import nextest_layout
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -153,6 +154,7 @@ def main() -> None:
         "bindings": bindings,
         "nextest": nextest,
         "prompts": prompts,
+        "public-api": check_public_api.regenerate,
         "reference": reference,
         "wire": wire,
     }

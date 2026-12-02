@@ -30,6 +30,11 @@ use plakous_tools::{
     WorkspacePolicy,
 };
 
+#[cfg(feature = "store")]
+pub use self::session::AgentBuilderSessionExt;
+#[cfg(feature = "store")]
+mod session;
+
 /// The caller-owned half of one Custom provider configuration.
 ///
 /// The route, integration profile, requested model, and model family are read

@@ -16,14 +16,15 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use plakous::agent::{AgentBuilder, AgentEventKind, TurnResultOutcome};
+use plakous::agent::{AgentBuilder, AgentEventKind};
+use plakous::construction::AgentBuilderSessionExt;
 use plakous::model::{
     ConfiguredLanguageModel, LocalDurabilityDisposition, ToolConcurrency, ToolDefinition,
     ToolEffect, ToolInputContract, ToolName, ToolOutputContract, ToolPresentationMode,
 };
 use plakous::sessions::{
-    AgentSessions, CreateSessionOutcome, CreateSessionRequest, OpenSessionOutcome,
-    OpenSessionRequest, SessionBackend, SessionLocator, SessionOperationId, SessionRuntimeBinding,
+    AgentSessions, CreateSessionOutcome, OpenSessionOutcome, OpenSessionRequest, SessionBackend,
+    SessionLocator, SessionOperationId, SessionRuntimeBinding,
 };
 use plakous::tools::{
     FrozenToolRegistry, RegisteredToolId, ToolContext, ToolExecutor, ToolExecutorBindingIdentity,
@@ -76,12 +77,12 @@ fn registry(lookup: Arc<Lookup>) -> Fallible<FrozenToolRegistry> {
     Ok(registry.freeze())
 }
 
-/// Builds one runtime binding: the registry's definitions are the model's tools.
-fn runtime(
+/// The registry's definitions are the model's tools.
+fn builder(
     model: &Arc<ScriptedModel>,
     registry: FrozenToolRegistry,
     root: &std::path::Path,
-) -> Fallible<SessionRuntimeBinding> {
+) -> Fallible<AgentBuilder> {
     let configuration = model.provider_configuration(
         ToolPresentationMode::Direct,
         LocalDurabilityDisposition::DurableRequired,
@@ -89,11 +90,11 @@ fn runtime(
     )?;
     let configured =
         ConfiguredLanguageModel::custom(model.clone(), configuration, model.authority.clone())?;
-    Ok(SessionRuntimeBinding::new(AgentBuilder::new(
+    Ok(AgentBuilder::new(
         configured,
         registry,
         Arc::new(WorkspacePolicy::host(root, ".")?),
-    )))
+    ))
 }
 
 #[tokio::main]
@@ -116,12 +117,10 @@ async fn main() -> Fallible<()> {
         ],
     )?);
     let sessions = AgentSessions::new(SessionBackend::sqlite(&database)?)?;
-    let CreateSessionOutcome::Created { session, .. } = sessions
-        .create(CreateSessionRequest::new(
-            SessionOperationId::new("example-direct-create")?,
-            runtime(&model, registry(lookup.clone())?, &root)?,
-        ))
-        .await?
+    let CreateSessionOutcome::Created { session, .. } =
+        builder(&model, registry(lookup.clone())?, &root)?
+            .create_session(&sessions, SessionOperationId::new("example-direct-create")?)
+            .await?
     else {
         return Err("create did not produce a new session".into());
     };
@@ -139,8 +138,9 @@ async fn main() -> Fallible<()> {
         tools_completed
     });
     let result = turn.result().await?;
-    assert!(
-        matches!(result.outcome(), TurnResultOutcome::Completed(_)),
+    assert_eq!(
+        result.text().as_deref(),
+        Some("the answer is forty-two"),
         "{:?}",
         result.outcome()
     );
@@ -162,7 +162,7 @@ async fn main() -> Fallible<()> {
         .open(OpenSessionRequest::new(
             SessionOperationId::new("example-direct-reopen")?,
             persisted.parse::<SessionLocator>()?,
-            runtime(&model, registry(lookup.clone())?, &root)?,
+            SessionRuntimeBinding::new(builder(&model, registry(lookup.clone())?, &root)?),
         ))
         .await?
     else {
@@ -174,8 +174,9 @@ async fn main() -> Fallible<()> {
         .await?
         .result()
         .await?;
-    assert!(
-        matches!(result.outcome(), TurnResultOutcome::Completed(_)),
+    assert_eq!(
+        result.text().as_deref(),
+        Some("still forty-two"),
         "{:?}",
         result.outcome()
     );
