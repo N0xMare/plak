@@ -10,7 +10,7 @@ use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
-use super::{CliResult, artifact, frame, io_error, private_directory, refuse, sql};
+use super::{CliResult, artifact, frame, io_error, refuse, sql};
 
 #[derive(Debug, Eq, PartialEq, Serialize)]
 pub(super) struct Inventory {
@@ -19,11 +19,15 @@ pub(super) struct Inventory {
 }
 
 pub(super) fn inventory(original: &Path) -> CliResult<Inventory> {
-    collect(original, None)
+    collect(original, None, 0o022)
+}
+
+pub(super) fn verify_candidate(candidate: &Path) -> CliResult<Inventory> {
+    collect(candidate, None, 0o077)
 }
 
 pub(super) fn copy(original: &Path, candidate: &Path) -> CliResult<Inventory> {
-    let inventory = collect(original, Some(candidate))?;
+    let inventory = collect(original, Some(candidate), 0o022)?;
     for directory in [candidate.join("jobs"), candidate.join("sessions")] {
         if directory.is_dir() {
             fs::File::open(directory)
@@ -40,22 +44,23 @@ impl Inventory {
     }
 }
 
-fn collect(original: &Path, candidate: Option<&Path>) -> CliResult<Inventory> {
+// The predecessor's logs may be 0644 below its private home. Staging never
+// changes those bytes or modes, but it creates private candidate members.
+fn collect(original: &Path, candidate: Option<&Path>, forbidden_mode: u32) -> CliResult<Inventory> {
     let mut jobs = InventoryBuilder::default();
-    for session in directory(&original.join("jobs"))? {
+    for session in directory(&original.join("jobs"), forbidden_mode)? {
         let session_name = name(&session)?;
         if !canonical::<SessionId>(session_name) {
             return Err(refuse("unknown job output session directory"));
         }
-        private_directory(&session)?;
-        for output in directory(&session)? {
+        for output in directory(&session, forbidden_mode)? {
             let output_name = name(&output)?;
             if job_branch(output_name).is_none() {
                 return Err(refuse("unknown job output file layout"));
             }
             let identity = format!("{session_name}/{output_name}");
             let dest = candidate.map(|root| root.join("jobs").join(&identity));
-            jobs.add(&output, &identity, dest.as_deref())?;
+            jobs.add(&output, &identity, dest.as_deref(), forbidden_mode)?;
         }
         if let Some(root) = candidate {
             let copied = root.join("jobs").join(session_name);
@@ -67,13 +72,13 @@ fn collect(original: &Path, candidate: Option<&Path>) -> CliResult<Inventory> {
         }
     }
     let mut session_logs = InventoryBuilder::default();
-    for log in directory(&original.join("sessions"))? {
+    for log in directory(&original.join("sessions"), forbidden_mode)? {
         let file = name(&log)?;
         if let Some(id) = file.strip_suffix(".events.jsonl")
             && canonical::<uuid::Uuid>(id)
         {
             let dest = candidate.map(|root| root.join("sessions").join(file));
-            session_logs.add(&log, file, dest.as_deref())?;
+            session_logs.add(&log, file, dest.as_deref(), forbidden_mode)?;
         } else if !log_index(file) {
             return Err(refuse("unknown session log file layout"));
         }
@@ -102,9 +107,9 @@ pub(super) fn verify_owners(original: &Path, runtime: &Path, product: &Path) -> 
              OR EXISTS(SELECT 1 FROM delete_tombstones WHERE session_id=?1)",
         )
         .map_err(sql)?;
-    for session in directory(&original.join("jobs"))? {
+    for session in directory(&original.join("jobs"), 0o022)? {
         let session_name = name(&session)?;
-        for output in directory(&session)? {
+        for output in directory(&session, 0o022)? {
             let branch = job_branch(name(&output)?)
                 .ok_or_else(|| refuse("invalid retained job output name"))?;
             if !job
@@ -129,7 +134,7 @@ pub(super) fn verify_owners(original: &Path, runtime: &Path, product: &Path) -> 
              OR EXISTS(SELECT 1 FROM delete_tombstones WHERE session_id=?1)",
         )
         .map_err(sql)?;
-    for log in directory(&original.join("sessions"))? {
+    for log in directory(&original.join("sessions"), 0o022)? {
         if let Some(id) = name(&log)?.strip_suffix(".events.jsonl")
             && !root
                 .query_row([id], |row| row.get::<_, bool>(0))
@@ -154,13 +159,19 @@ struct InventoryBuilder {
 }
 
 impl InventoryBuilder {
-    fn add(&mut self, path: &Path, identity: &str, destination: Option<&Path>) -> CliResult<()> {
+    fn add(
+        &mut self,
+        path: &Path,
+        identity: &str,
+        destination: Option<&Path>,
+        forbidden_mode: u32,
+    ) -> CliResult<()> {
         let mut file = artifact::open(path)?;
         let before = file.metadata().map_err(io_error)?;
         if !before.is_file()
             || before.nlink() != 1
             || before.uid() != rustix::process::geteuid().as_raw()
-            || before.mode() & 0o077 != 0
+            || before.mode() & forbidden_mode != 0
         {
             return Err(refuse("retained artifact is not a private owned file"));
         }
@@ -214,11 +225,19 @@ struct Summary {
     sha256: String,
 }
 
-fn directory(path: &Path) -> CliResult<Vec<PathBuf>> {
+fn directory(path: &Path, forbidden_mode: u32) -> CliResult<Vec<PathBuf>> {
     match fs::symlink_metadata(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(io_error(error)),
-        Ok(_) => private_directory(path)?,
+        Ok(metadata)
+            if metadata.is_dir()
+                && metadata.uid() == rustix::process::geteuid().as_raw()
+                && metadata.mode() & forbidden_mode == 0 => {}
+        Ok(_) => {
+            return Err(refuse(
+                "retained artifact directory has unsafe owner or mode",
+            ));
+        }
     }
     let mut files = fs::read_dir(path)
         .map_err(io_error)?

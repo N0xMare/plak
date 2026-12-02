@@ -258,6 +258,169 @@ fn inventory_names(path: &Path) -> Vec<PathBuf> {
     names
 }
 
+#[test]
+#[ignore = "requires the pinned install-predecessor executable"]
+fn pinned_predecessor_backup_reopens_through_the_cut_and_rollback() {
+    use std::os::unix::fs::DirBuilderExt as _;
+
+    let binary = PathBuf::from(std::env::var_os("PLAK_CUT_PREDECESSOR").unwrap());
+    let root = sandbox();
+    let paths = PlakPaths::explicit(root.path().join("home"));
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(paths.home())
+        .unwrap();
+    let socket = root.path().join("g.sock");
+    let script = root.path().join("script.json");
+    record(
+        &script,
+        br#"{"version":1,"repeat_last_step":true,"steps":[{"output":{"text":"settled synthetic reply"}}]}"#,
+    )
+    .unwrap();
+    record(
+        &paths.home().join("gateway.toml"),
+        format!("socket = {:?}\n", socket.to_str().unwrap()).as_bytes(),
+    )
+    .unwrap();
+    record(
+        &paths.home().join("config.toml"),
+        format!("[gateway]\naddress = \"unix:{}\"\n", socket.display()).as_bytes(),
+    )
+    .unwrap();
+    let command = || {
+        let mut command = Command::new(&binary);
+        command
+            .env_clear()
+            .env("HOME", root.path().join("fake-home"))
+            .env("XDG_STATE_HOME", root.path().join("xdg"))
+            .env("PLAK_HOME", paths.home())
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("TMPDIR", "/tmp")
+            .env("PLAK_TEST_MODEL", "offline-loopback-v1")
+            .env("PLAK_TEST_SCRIPT", &script)
+            .env("PLAK_TEST_EVIDENCE", root.path().join("offline.jsonl"))
+            .env("PLAK_TEST_RUNNER_DETACHED", "1")
+            .current_dir(root.path())
+            .stdin(Stdio::null());
+        command
+    };
+    let run = |args: &[&str]| {
+        let output = command().args(args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let info: serde_json::Value =
+        serde_json::from_slice(&run(&["version", "--build-info"])).unwrap();
+    assert_eq!(info["revision"], SOURCE_REVISION);
+    assert_eq!(info["state_key"], SOURCE_KEY);
+    assert_eq!(info["test_hooks"], true);
+    let mut gateway = Gateway(
+        command()
+            .args(["gateway", "serve"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while std::os::unix::net::UnixStream::connect(&socket).is_err() {
+        assert!(gateway.0.try_wait().unwrap().is_none() && Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let sessions =
+        std::env::var("PLAK_CUT_REHEARSAL_ROOTS").map_or(2, |value| value.parse::<i64>().unwrap());
+    assert!((2..=16_384).contains(&sessions));
+    for i in 0..sessions {
+        let prompt = format!("synthetic cut prompt {i}");
+        let result = run(&[
+            "run",
+            "--account",
+            "codex",
+            "--model",
+            "offline-loopback-v1",
+            "--timeout",
+            "15",
+            "--",
+            &prompt,
+        ]);
+        assert!(
+            String::from_utf8(result)
+                .unwrap()
+                .contains("settled synthetic reply")
+        );
+    }
+    let cut = Cut::at(&paths);
+    let old = rusqlite::Connection::open(cut.source.join(FILES[1])).unwrap();
+    let id: String = old
+        .query_row("SELECT id FROM sessions ORDER BY id LIMIT 1", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    drop(old);
+    run(&["session", "archive", &id, "--yes"]);
+    let backup = root.path().join("backup");
+    run(&["store", "backup", backup.to_str().unwrap(), "--stopped"]);
+    let manifest = fs::read(backup.join("manifest.json")).unwrap();
+    let expected = artifact::hex_digest(&Sha256::digest(&manifest));
+    let staged = root.path().join("staged");
+    let transfer = {
+        let _host =
+            crate::host_lock::HostLock::take_home_only(&paths, crate::build_identity::binary_id())
+                .unwrap();
+        let _writers = crate::writers::admission(&paths, true).unwrap();
+        crate::home::state::with_cut_source(&paths, SOURCE_KEY, |sources| {
+            // Only the shipping CLI accepts source manifests. This fixture
+            // verified the pinned install-test executable's reported identity.
+            super::super::prepare_qualified(
+                &paths,
+                &backup,
+                "install-test-predecessor",
+                &expected,
+                &staged,
+                sources,
+            )
+        })
+        .unwrap()
+    };
+    let receipt: serde_json::Value = serde_json::from_slice(&transfer).unwrap();
+    assert_eq!(receipt["runtime_heads_rehearsed"], sessions - 1);
+    let image = fs::read(backup.join(FILES[0])).unwrap();
+    assert_eq!(fs::read(staged.join(FILES[0])).unwrap(), image);
+    let transfer_digest = artifact::hex_digest(&Sha256::digest(&transfer));
+    promote(&paths, &staged, &transfer_digest, &mut io::sink()).unwrap();
+    assert!(admits_native(&paths).unwrap());
+    assert_eq!(fs::read(cut.native.join(FILES[0])).unwrap(), image);
+    let database = rusqlite::Connection::open_with_flags(
+        format!("file:{}?immutable=1", cut.native.join(FILES[1]).display()),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+            | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW
+            | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+    )
+    .unwrap();
+    let roots: (i64, i64) = database
+        .query_row("SELECT count(*),sum(archived) FROM sessions", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(roots, (sessions, 1));
+    let prompts: i64 = database.query_row(
+        "SELECT count(*) FROM transcript_rows WHERE json_extract(row,'$.text') LIKE 'synthetic cut prompt %'",
+        [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(prompts, sessions);
+    drop(database);
+    rollback(&paths, false, &mut io::sink()).unwrap();
+    let intent: Intent = read_json(&cut.record(INTENT)).unwrap();
+    check_image(&cut.source, &intent.source_sha256).unwrap();
+    eprintln!(
+        "predecessor cut: {sessions} roots, one archived, {} exact leases, unchanged runtime and rollback images",
+        sessions - 1
+    );
+}
+
 struct Gateway(Child);
 
 impl Drop for Gateway {

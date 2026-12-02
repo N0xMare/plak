@@ -26,11 +26,13 @@ pub(super) struct Inventory {
     historical_branches: u64,
     archived_branches: u64,
     deleted_runtime_sessions: u64,
+    #[serde(skip)]
+    eligible_heads: BTreeSet<Scope>,
 }
 
 impl Inventory {
-    pub(super) fn eligible_heads(&self) -> u64 {
-        self.current_bound_heads + self.current_provenance_only_heads
+    pub(super) fn eligible_heads(&self) -> &BTreeSet<Scope> {
+        &self.eligible_heads
     }
 }
 
@@ -49,10 +51,24 @@ pub(super) fn qualify(runtime_path: &Path, product: &Path, tree: &Path) -> CliRe
     inspect(&product, COHORTS[0])?;
     let mut inventory = Inventory::default();
     let mut scope = BTreeSet::new();
-    read_roots(&product, &runtime, &mut inventory, &mut scope)?;
-    read_nodes(&tree, &runtime, &mut inventory, &mut scope)?;
+    let mut executable = BTreeSet::new();
+    read_roots(
+        &product,
+        &runtime,
+        &mut inventory,
+        &mut scope,
+        &mut executable,
+    )?;
+    read_nodes(&tree, &runtime, &mut inventory, &mut scope, &mut executable)?;
     let create = create_provenance(&product)?;
-    enumerate_runtime(&runtime, runtime_path, &scope, &create, &mut inventory)?;
+    enumerate_runtime(
+        &runtime,
+        runtime_path,
+        &scope,
+        &executable,
+        &create,
+        &mut inventory,
+    )?;
     Ok(inventory)
 }
 
@@ -69,23 +85,23 @@ struct HeadProbe {
 pub(super) fn compare_live_heads(
     source_probe: &Path,
     candidate_probe: &Path,
-    expected: u64,
+    expected: &BTreeSet<Scope>,
 ) -> CliResult<u64> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(io_error)?;
-    let source = runtime.block_on(probe_live_heads(source_probe))?;
-    let candidate = runtime.block_on(probe_live_heads(candidate_probe))?;
-    if source != candidate || source.len() as u64 != expected {
+    let source = runtime.block_on(probe_live_heads(source_probe, expected))?;
+    let candidate = runtime.block_on(probe_live_heads(candidate_probe, expected))?;
+    if source != candidate || source.len() != expected.len() {
         return Err(refuse(
             "source and candidate runtime reopen evidence differ",
         ));
     }
-    Ok(expected)
+    Ok(source.len() as u64)
 }
 
-async fn probe_live_heads(path: &Path) -> CliResult<Vec<HeadProbe>> {
+async fn probe_live_heads(path: &Path, eligible: &BTreeSet<Scope>) -> CliResult<Vec<HeadProbe>> {
     let live: Vec<_> =
         rehearsal::inspect_selected_binding_presentations_sqlite(path, |_, _, _| false)
             .map_err(|error| {
@@ -95,7 +111,11 @@ async fn probe_live_heads(path: &Path) -> CliResult<Vec<HeadProbe>> {
                 ))
             })?
             .into_iter()
-            .filter(|head| !head.archived && head.line_head)
+            .filter(|head| {
+                !head.archived
+                    && head.line_head
+                    && eligible.contains(&(head.locator.session_id(), head.locator.branch_id()))
+            })
             .map(|head| head.locator)
             .collect();
     // Stream decoded bindings: a large home may retain many different
@@ -262,10 +282,11 @@ fn read_roots(
     runtime: &Connection,
     inventory: &mut Inventory,
     scopes: &mut BTreeSet<Scope>,
+    executable: &mut BTreeSet<Scope>,
 ) -> CliResult<()> {
     let mut read = product
         .prepare(
-            "SELECT s.locator,v.head_locator FROM sessions s
+            "SELECT s.locator,v.head_locator,s.archived FROM sessions s
          LEFT JOIN session_views v ON v.session_id=s.id ORDER BY s.id",
         )
         .map_err(sql)?;
@@ -280,6 +301,11 @@ fn read_roots(
         for raw in created.iter().chain(projected.iter()) {
             scopes.insert(verify_binding(runtime, raw)?);
         }
+        if !row.get::<_, bool>(2).map_err(sql)?
+            && let Some(current) = projected.as_deref().or(created.as_deref())
+        {
+            executable.insert(verify_binding(runtime, current)?);
+        }
     }
     Ok(())
 }
@@ -289,6 +315,7 @@ fn read_nodes(
     runtime: &Connection,
     inventory: &mut Inventory,
     scopes: &mut BTreeSet<Scope>,
+    executable: &mut BTreeSet<Scope>,
 ) -> CliResult<()> {
     let malformed: bool = tree
         .query_row(
@@ -319,7 +346,7 @@ fn read_nodes(
     }
     let mut read = tree
         .prepare(
-            "SELECT session_locator,line_id FROM agent_nodes WHERE session_locator IS NOT NULL
+            "SELECT session_locator,line_id,parent_agent_id,status FROM agent_nodes WHERE session_locator IS NOT NULL
          ORDER BY tree_id,agent_id",
         )
         .map_err(sql)?;
@@ -331,6 +358,14 @@ fn read_nodes(
             verify_node_line(runtime, scope, &line)?;
         }
         scopes.insert(scope);
+        if row.get::<_, Option<String>>(2).map_err(sql)?.is_some()
+            && matches!(
+                row.get::<_, String>(3).map_err(sql)?.as_str(),
+                "running" | "paused" | "interrupted"
+            )
+        {
+            executable.insert(scope);
+        }
         inventory.node_bindings += 1;
     }
     let mut read = tree
@@ -483,6 +518,7 @@ fn enumerate_runtime(
     runtime: &Connection,
     runtime_path: &Path,
     scopes: &BTreeSet<Scope>,
+    executable: &BTreeSet<Scope>,
     create: &BTreeSet<SessionId>,
     inventory: &mut Inventory,
 ) -> CliResult<()> {
@@ -542,6 +578,10 @@ fn enumerate_runtime(
             )?;
             if bound {
                 inventory.current_bound_heads += 1;
+                let scope = (locator.session_id(), locator.branch_id());
+                if executable.contains(&scope) {
+                    inventory.eligible_heads.insert(scope);
+                }
             } else {
                 inventory.current_provenance_only_heads += 1;
             }

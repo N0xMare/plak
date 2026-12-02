@@ -114,7 +114,8 @@ fn write_child(
     Ok(id)
 }
 
-fn child_id(tree: &str, agent: &str, session: &str, branch: &str) -> String {
+#[doc(hidden)]
+pub fn child_id(tree: &str, agent: &str, session: &str, branch: &str) -> String {
     let mut digest = Sha256::new();
     digest.update(b"plak.product.child-conversation.v1");
     for part in [tree, agent, session, branch] {

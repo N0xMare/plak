@@ -441,7 +441,7 @@ fn verify_candidate(path: &Path, approval: &str) -> CliResult<Envelope> {
             return Err(refuse("candidate has unexpected members"));
         }
     }
-    let inventory = super::artifacts::inventory(path)?;
+    let inventory = super::artifacts::verify_candidate(path)?;
     if serde_json::to_value(inventory).map_err(|_| refuse("cannot encode candidate artifacts"))?
         != envelope.artifact_inventory
     {
@@ -557,7 +557,7 @@ fn parent_leaf(path: &Path) -> CliResult<(&Path, &OsStr)> {
 }
 
 fn require_platform() -> CliResult<()> {
-    if cfg!(target_os = "linux") {
+    if cfg!(any(target_os = "linux", target_os = "macos")) {
         Ok(())
     } else {
         Err(unsupported_exchange())

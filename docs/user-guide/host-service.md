@@ -441,6 +441,8 @@ build's private `plakd store stage-cut` procedure. Record the approved
 SHA-256 of the staged `transfer.json`. The staged directory also carries
 verified retained job output and session event logs, not live jobs,
 credentials, workspaces, or derived log indexes.
+The files keep their paths relative to the state key. Historical text
+that contains an old absolute output path is not rewritten.
 
 On a supported atomic-exchange filesystem, run
 `plakd store promote-cut --from <staged-directory> --transfer-sha256 <digest>`.
@@ -453,7 +455,9 @@ file; do not prune or manually relink either state directory.
 If interrupted, inspect `plakd store cut-status`; repeat the same promotion
 or rollback command to finish its receipt. To go back, stop the candidate
 and run `plakd store rollback-cut`. Only restart the predecessor after the
-status is `rolled_back`. If the candidate has been admitted for writing or
+status is `rolled_back`. Use `cut-status` rather than opening SQLite files
+directly: even a read-only SQLite open can create sidecars. If the candidate
+has been admitted for writing or
 its bytes changed, the command refuses without `--discard-candidate`. Use
 that flag only if you intend to abandon all candidate authority; this does
 not transfer candidate work back to the predecessor.

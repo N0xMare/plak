@@ -18,6 +18,7 @@ use crate::{CliFailure, CliResult, ProcessOutcome};
 pub(crate) mod activation;
 mod artifacts;
 mod evidence;
+mod history;
 mod identities;
 
 pub(crate) const SOURCE_KEY: &str = "r28.e39.p39.t11";
@@ -80,6 +81,7 @@ struct Receipt<'a> {
     artifact_inventory: artifacts::Inventory,
     identity_inventory: identities::Inventory,
     candidate_inventory: identities::Candidate,
+    historical_child_bindings: history::Inventory,
     runtime_heads_rehearsed: u64,
     authorities: BTreeMap<String, Authority>,
 }
@@ -138,7 +140,24 @@ fn prepare(
         return Err(refuse("wrong source artifact or state key"));
     }
     build.files["plakd"].verify(&source_artifact.join("plakd"))?;
+    prepare_qualified(
+        paths,
+        backup,
+        &build.snapshot_id,
+        expected_manifest,
+        into,
+        sources,
+    )
+}
 
+fn prepare_qualified(
+    paths: &crate::home::paths::PlakPaths,
+    backup: &Path,
+    source_artifact: &str,
+    expected_manifest: &str,
+    into: &Path,
+    sources: &[(std::path::PathBuf, Connection)],
+) -> CliResult<Vec<u8>> {
     private_directory(backup)?;
     let manifest = artifact::read(&backup.join("manifest.json"), artifact::LIMIT)?;
     if artifact::hex_digest(&Sha256::digest(&manifest)) != expected_manifest {
@@ -244,6 +263,7 @@ fn prepare(
     copy_image(&sealed_runtime, &runtime, runtime_image)?;
     let product = candidate.path().join(FILES[1]);
     let authorities = transform(scratch.path(), &product)?;
+    let historical_child_bindings = history::seed(&sealed_runtime, &product)?;
     let candidate_inventory = identities::validate_candidate(paths, &product, scratch.path())?;
     let candidate_probe = scratch.path().join("candidate-validation.sqlite3");
     copy_image(&runtime, &candidate_probe, runtime_image)?;
@@ -260,7 +280,7 @@ fn prepare(
         version: 1,
         source_key: SOURCE_KEY,
         source_revision: SOURCE_REVISION,
-        source_artifact: &build.snapshot_id,
+        source_artifact,
         source_manifest: expected_manifest,
         destination_key: crate::home::state::state_key(),
         destination_fingerprint: crate::orchestration::store::schema::SCHEMA.base_fingerprint,
@@ -274,6 +294,7 @@ fn prepare(
         artifact_inventory,
         identity_inventory,
         candidate_inventory,
+        historical_child_bindings,
         runtime_heads_rehearsed,
         authorities,
     };

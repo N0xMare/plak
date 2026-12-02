@@ -109,6 +109,38 @@ fn a_scaled_sealed_product_fixture_preserves_rows_and_refuses_shape_drift() {
             "44444444-4444-4444-8444-444444444444".into()
         )
     );
+    let runtime_path = root.path().join(FILES[0]);
+    let runtime = Connection::open(&runtime_path).unwrap();
+    runtime
+        .execute_batch(
+            "CREATE TABLE branches(session_id,branch_id,checkpoint_id,line_id,line_generation);
+             INSERT INTO branches VALUES
+               ('11111111-1111-4111-8111-111111111111','22222222-2222-4222-8222-222222222222',
+                '33333333-3333-4333-8333-333333333333','44444444-4444-4444-8444-444444444444',X'0000000000000002'),
+               ('11111111-1111-4111-8111-111111111112','22222222-2222-4222-8222-222222222223',
+                '33333333-3333-4333-8333-333333333334','44444444-4444-4444-8444-444444444444',X'0000000000000001'),
+               ('11111111-1111-4111-8111-111111111113','22222222-2222-4222-8222-222222222224',
+                '33333333-3333-4333-8333-333333333335','44444444-4444-4444-8444-444444444445',X'0000000000000001');",
+        )
+        .unwrap();
+    drop(runtime);
+    history::seed(&runtime_path, &transferred).unwrap();
+    let predecessor: String = merged
+        .query_row(
+            "SELECT p.runtime_session FROM node_session_heads n
+             JOIN child_conversations current ON current.id=n.child_id
+             JOIN child_conversations p ON p.id=current.predecessor_id",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(predecessor, "11111111-1111-4111-8111-111111111112");
+    let all_children: i64 = merged
+        .query_row("SELECT count(*) FROM child_conversations", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(all_children, 2);
     assert!(
         crate::orchestration::store::schema::SCHEMA
             .inspect(&transferred)
@@ -187,7 +219,12 @@ async fn a_valid_sqlite_image_with_a_corrupt_runtime_receipt_is_refused() {
     let compare = {
         let source_probe = source_probe.clone();
         let candidate_probe = candidate_probe.clone();
-        move || identities::compare_live_heads(&source_probe, &candidate_probe, 1).unwrap()
+        move || {
+            let expected = [(locator.session_id(), locator.branch_id())]
+                .into_iter()
+                .collect();
+            identities::compare_live_heads(&source_probe, &candidate_probe, &expected).unwrap()
+        }
     };
     assert_eq!(tokio::task::spawn_blocking(compare).await.unwrap(), 1);
     for probe in [&source_probe, &candidate_probe] {
