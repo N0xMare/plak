@@ -1,11 +1,13 @@
 # The Plakous library
 
 This is the normative behavior of Plakous: what an embedder may rely on, what
-fails closed, and where authority lives. Application UI, product workflow,
-multi-agent topology, and paid-campaign infrastructure are outside it and
-cannot alter the semantics below. Where a rule here needs a Plak-product fact
-to be readable — a device id, a home or shim path, a product meter — that fact
-is named and chapter 02 owns it.
+fails closed, and where authority lives. Application UI, product workflows,
+topology and paid-campaign infrastructure cannot alter these semantics.
+Chapter 02 owns product behavior. Interactive and detached loops share
+the hosted runtime in `plakd-core`. The `plakd` shell supplies configuration,
+credentials, persistence and presentation through hosted ports. Neither
+owns a second agent runtime.
+The [crate-set rule](00-overview.md#the-crate-set-rule) owns these boundaries.
 
 **MUST**, **MUST NOT**, **SHOULD**, and **MAY** mark boundaries where omission
 would change safety, portability, or a claimed contract. Everything else is
@@ -13,7 +15,7 @@ ordinary present-tense description of shipped behavior.
 
 ## 1. Behavioral model
 
-An agent drives one branch of exactly one agent line (§5.1) and at most one
+An agent drives one branch of exactly one agent line (Section 5.1) and at most one
 active root turn. A line is durable single-agent lineage, never topology: its
 head branch is the only branch that commits. A turn contains one or more model rounds. A round contains one complete
 provider response and, when that response requests local tools, the associated
@@ -82,40 +84,23 @@ Construction resolves and freezes:
   requirements;
 - bounded runtime policy, resource limits, and durability mode.
 
-`plakous::construction` computes the parts of that input set the library
-already determines, so an ordinary caller states only what it owns.
-`CustomProviderConfigurationRequest` reads the route, integration profile,
-requested model, and model family off the descriptor, applies one behavior to
-both halves of the pipeline, and compiles the selected and effective
-configurations together. `provider_model_projection_identity` derives the
-process-tool projection target from a compiled configuration.
-`compile_local_composition_plan` compiles the harness plan a composition
-deployment needs. `bind_custom_model_authority` mints the runtime authority
-once: adding a context contract changes the descriptor's binding digest, so it
-hands the caller the authority-class binding its certificates need and re-binds
-against the final descriptor.
-
-These helpers materialize complete configuration. None reads the environment,
-discovers a credential, selects a provider default, or falls back across routes,
-and an input that disagrees with the descriptor is refused rather than repaired.
+The helpers in `plakous::construction` materialize complete configuration.
+They derive projection and authority from the compiled descriptor, compile
+selected and effective configurations together, and bind against the final
+descriptor after any context contract is attached. They compile the harness
+plan required for composition. They do not read the environment, discover
+credentials, choose provider defaults or fall back across routes. They
+refuse inputs that disagree with the descriptor.
 
 A `HarnessProfileSpec` carries its base instruction text as data. The library
 never composes that text and never reads the environment to decide what it
 says; a profile arrives with one settled string, and construction freezes it.
 
-Where alternative wordings exist, the choice is a parameter, not an ambient
-read. The facade's prompt module owns the two family-base variants
-(spec 02 §6.2.1) and the model-keyed GPT-6 Codex parity base. The product's
-first-turn assembler selects it from the explicit model id on Direct/native
-Code Mode before freezing the complete instruction string; other models retain
-their base.
-Every variant accessor takes the variant as an argument; the recommended
-profile constructors come in pairs, one carrying the default variant and one
-taking an explicit variant. Reading the `PLAK_PROMPT_VARIANT` switch is the
-product's job, done once where it selects a recommended profile, above
-construction. A resumed session is bound to the instructions its checkpoint
-recorded: changing the variable does not re-word an open session, exactly as no
-newly recommended profile is substituted on resume (§5.4).
+Select alternative prompt wordings explicitly. The facade owns family
+variants and the model-keyed parity base. Chapter 02 owns prompt assembly
+and product variant selection. Resume restores the recorded instructions;
+neither a changed variant setting nor a new recommended profile changes
+them (Section 5.4).
 
 A core-owned compiler deterministically produces an immutable
 `ResolvedHarnessPlan` from those inputs. Compilation performs no credential
@@ -180,19 +165,17 @@ what a session's tools say (for example new spawn cards) does so on a new
 branch, never by reopening an old checkpoint with different tools.
 
 A session's tools run on one runner, and the runner is part of its binding:
-the execution backend descriptor names it (§8.5), the run-stable workspace
+the execution backend descriptor names it (Section 8.5), the run-stable workspace
 facts record it, and reopen compares it like every other environment fact.
 The runner is the machine-and-user authority the tools act as, not the
 transport that carries them: the local runner's processes may run in process
-or through the home's home-local runner (§8.4), and either way the session
+or through the home's home-local runner (Section 8.4), and either way the session
 presents the `local` descriptor and run-stable facts and reopens on either.
 Every L0 branch transition (a rebind or fork compiled by this library) keeps
 its source's runner; a transition whose target names another runner is refused
 before any branch is written, as `InvalidInput` with `BindingChange::Runner`
-naming the recorded and the derived runner. This rule is scoped to today's
-branch transitions: a fork that starts a new line, and children placed on
-another runner, may later choose their runner. Today every session runs on the
-local runner.
+naming the recorded and the derived runner. This is an L0 branch-transition
+rule; product child runner placement is separate (chapter 03, Section 2).
 
 ### 2.4 Handles and shutdown
 
@@ -217,7 +200,7 @@ in-process runtime retirement.
 `Agent` is a cheap cloneable command capability; mutable state stays private to
 one driver task. A weak handle does not keep the driver alive. `shutdown` is
 idempotent across clones, stops admitting work, joins running mutating tools
-(ending only one held on its runner placement, §5.4) and owned model and tool
+(ending only one held on its runner placement, Section 5.4) and owned model and tool
 resources, releases or records lease obligations, flushes required durability,
 and returns one shared cleanup result. Finalization attempts each remaining
 queued settlement and every owned cleanup stage even if an earlier dependency
@@ -252,12 +235,10 @@ nested execution futures, dispatches tools, publishes canonical operations,
 charges the observation budget, and chooses root terminals. The owner receives
 committed dispositions and operation identities, never checkpoint authority.
 
-Runtime modules follow those ownership boundaries. The runtime parent retains
-private shared construction and turn storage; Driver owns actor fields and its
-responsibility-specific method children. Durable session storage and recovery
-publication remain under the durable owner. Admission, continuation, terminal,
-observation and request codecs are shared through explicit private imports;
-module organization grants no additional public runtime or persistence authority.
+Private module organization grants no public runtime or persistence
+authority. Construction, admission, continuation, terminal, observation,
+request codecs and recovery use the same runtime, with Driver owning actor
+state and the durable owner publishing session storage and recovery.
 
 ### 2.5 Runtime interfaces
 
@@ -373,7 +354,7 @@ This applies to idle rejected commands as well as turn terminals; a long idle
 rejection sequence cannot permanently fill the 4096-command actor ledger.
 A ledger full during owned work remains recovery-requiring; reopen settles that
 work before quiescent retention can free capacity. After adding a new root
-receipt, quiescent admission prunes the previous root’s settled operations
+receipt, quiescent admission prunes the previous root's settled operations
 before appending the new root operation, in the same admission commit. A
 recovered latest turn occupying all 4096 operation slots therefore does not
 prevent re-tasking. Retained root terminal evidence and unresolved operations
@@ -396,7 +377,7 @@ round, the turn abandonment fold closes both the exact cell group and that
 provider attempt without restarting either. This cell abandonment accepts only
 a same-turn Prepared, Dispatched or OutcomeUnknown provider strictly after a
 LocatorBound evaluation. A LocatorBound provider, or a provider without such
-an earlier evaluation, remains outside that cell-abandonment scope (§5.5). Preserve the latest response/provenance, newest
+an earlier evaluation, remains outside that cell-abandonment scope (Section 5.5). Preserve the latest response/provenance, newest
 finalized-provider fence, failed paid-fold pairs, latest successful fold pair,
 and latest harness-fold pair. Post-P fold evidence cannot disappear and change
 an open/committed/unsent Fold or Retry closure row. Settled controls remain while
@@ -408,7 +389,7 @@ Quiescent retention keeps its existing combined command/operation high-water.
 The pre-CAS builder checks every removed record against staged finalizations,
 the P cutoff, pins and reference closure, and checks the root-bound retired
 local-attempt counter equals its old value plus exactly the removed dispatched
-effects/evaluations/continuations (§5.5). History, ledger and counter publish
+effects/evaluations/continuations (Section 5.5). History, ledger and counter publish
 atomically; failed
 or fenced CAS installs none, lost acknowledgement reconciles the exact commit,
 and reopening after publication needs no retired ancestor to reconstruct usage.
@@ -442,7 +423,7 @@ terminal result, and idempotency paths as `start`, but appends a historical
 `User` item with existing `Instruction` provenance rather than `UserInput`.
 The command digest distinguishes instruction starts from user starts. `Start`
 and `StartInstruction` under one command id are one command; the feed's
-`CommandAccepted` names it (§5.11). Continuation recovery already carries the
+`CommandAccepted` names it (Section 5.11). Continuation recovery already carries the
 admitted input in history.
 No canonical item encoding or session export document changes.
 
@@ -461,7 +442,7 @@ recognize as PNG, JPEG, GIF or WebP, or a declared media type that differs
 from the sniffed one. Admission also checks the message's canonical encoding
 against the per-message budget `MAX_USER_MESSAGE_BYTES` (16 MiB, which leaves
 1 KiB of the checkpoint segment budget for item/segment framing). Images
-encode as base64 (§4), so about 12 MiB of raw images fit one message: three
+encode as base64 (Section 4), so about 12 MiB of raw images fit one message: three
 maximum-size images or eight images of up to about 1.4 MiB each (typical
 screenshots) fit, and four maximum-size images do not. An oversized message
 is `InvalidInput` before publication or provider dispatch; the refusal states
@@ -472,9 +453,9 @@ names the route and model, and nothing is dropped silently. An admitted input
 becomes one `User` item whose blocks follow the parts in order, images as
 `ContentBlock::Image` with `MediaSource::Bytes`; steering is lowered the same
 way at its boundary. Context accounting counts each image at the image token
-default (§6.8). A pending input — `ContextQuery::WithPendingUserInput` and
+default (Section 6.8). A pending input -- `ContextQuery::WithPendingUserInput` and
 `CompactSessionRequest::with_pending_user_input` take a `UserInput`, and the
-turn's own admission-compaction fit check uses the turn's input — is measured
+turn's own admission-compaction fit check uses the turn's input -- is measured
 with all its parts, images included, so a pending image counts exactly as it
 will once admitted. An input with no text part (images only) is valid.
 
@@ -485,7 +466,7 @@ measurement is 1 MiB, and the result is an ordinary image part. The decoder
 always runs: PNG, JPEG and WebP that decode cleanly and already fit are kept
 byte-identical, and a GIF is re-encoded from its first frame as PNG. A decode
 failure is a tool failure, not a runtime error. The final runtime tool-result
-boundary (§8.2) applies that same decoder to fetched, MCP and generated images,
+boundary (Section 8.2) applies that same decoder to fetched, MCP and generated images,
 including MCP base64 data URLs, before they enter model history. A missing
 decoder or a route without tool-image acceptance yields metadata and an
 explicit omission note instead. Image residency then applies
@@ -554,7 +535,7 @@ is ready. It never cancels work, supersedes undispatched calls or consumes
 mail. Waiting tools, including a 600-second Bash foreground observation and
 repeat quiet process holds, yield an ordinary successful partial result:
 running status, the issued session id, and output observed so far (the fixed
-quiet line in §8.5 when applicable). Terminal results remain terminal. A
+quiet line in Section 8.5 when applicable). Terminal results remain terminal. A
 process start promotes before returning its running handle. Non-waiting work
 finishes normally; model streams and provider-hosted operations are unchanged.
 Nested waits receive Notice but not the Steer or Background variants; an
@@ -623,7 +604,7 @@ the remaining running nested calls' own execution
 budget plus durable settlement and delivery, not a new steer deadline. For a
 nested process start the foreground hint is at most 600 seconds; a nested empty
 `write_stdin` poll retains its first 5..300-second window, or its repeat quiet
-hold of up to 900 seconds when completion notices are enabled (§8.5). Other non-promotable tools
+hold of up to 900 seconds when completion notices are enabled (Section 8.5). Other non-promotable tools
 retain their own operation bounds. Steer forwards Notice to nested waiting
 tools, shortening process observations without cancellation; non-waiting
 mutations still settle under their own budgets.
@@ -669,7 +650,7 @@ a submission with no feed fact pauses product auto-drain. This
 idempotent bridge requires no transaction spanning the product store and the
 `SessionStore`.
 
-The bridge is bounded by history retention (§4). A duplicate of a finished root
+The bridge is bounded by history retention (Section 4). A duplicate of a finished root
 command replays its acknowledgement and turn result only while the command is
 among the 4 most recent finalized root commands of the branch; past that bound
 the duplicate is refused, unrecorded, as `ControlErrorKind::Reclaimed`. Past that
@@ -687,7 +668,7 @@ item (consume it on the first acknowledgement or a duplicate within the bound)
 before 4 further root turns finish, and treats `Reclaimed` as proof that the
 command was admitted and finished: it consumes the item and does not resend it.
 
-While a turn is parked on a held runner placement (§5.4), steering, follow-up
+While a turn is parked on a held runner placement (Section 5.4), steering, follow-up
 and notices are still accepted and queued by the same driver; they apply at
 the next safe boundary after release and never release the hold themselves.
 
@@ -717,7 +698,7 @@ Round and tool-call limits are checked before dispatch. A provider finish is
 interpreted by the owning protocol family; the neutral loop never infers
 provider-specific stop semantics.
 
-A held runner placement (§8.4) suspends the procedure only at its boundaries:
+A held runner placement (Section 8.4) suspends the procedure only at its boundaries:
 before a request slot and before each paid dispatch (step 3), and at each
 unsent runner call of step 6. The same driver, turn and terminal remain;
 completed outcomes keep committing in source order, an exchange already
@@ -742,14 +723,14 @@ round whose request withdraws tool selection on the wire (`ToolChoice::None`,
 which every kernel expresses natively) and changes nothing else it does not have
 to. The declared tools, the prompt prefix and its cache affinity are retained
 wherever the route keeps a tools array with `tool_choice: "none"`; a route whose
-lowering policy omits `tools` under that choice — OpenRouter Chat — loses the
+lowering policy omits `tools` under that choice -- OpenRouter Chat -- loses the
 prefix and its affinity for that one round, as it already does for compaction.
 A Responses family artifact binds the stable prefix with tool selection left
 out, so the wrap-up round still continues the artifact the last ordinary round
 produced, and the next turn's first round continues the artifact the wrap-up
-produced: both keep bound replay and cache affinity (§6.1), and only the wire's
+produced: both keep bound replay and cache affinity (Section 6.1), and only the wire's
 `tool_choice` changes. Visible text from that round completes the turn, retaining
-a Length finish and warning when truncated (§5.5). An empty Length fails
+a Length finish and warning when truncated (Section 5.5). An empty Length fails
 immediately with OutputLimit; the wrap-up never gets another retry. The note stays in canonical history for the model, and the
 runtime publishes the spent budget as its own observation at the same moment,
 because canonical history is not what a surface reads: that observation is what
@@ -761,7 +742,7 @@ round under the same cancellation and per-operation bounds.
 A root turn has no wall clock. It ends when the model answers, when the
 wrap-up round answers, when it is cancelled, or when one bounded operation
 fails: each model call keeps its own `model_operation_timeout` until its stream
-starts and its transport idle bound after (§13.1), each
+starts and its transport idle bound after (Section 13.1), each
 compaction and local-composition operation its own operation bound, and each
 tool call the execution bound of its environment. The model-round cap is
 therefore the only runaway stop, and `AgentConfig` has no turn timeout. A
@@ -783,21 +764,21 @@ Partial streamed output stays observable but does not advance canonical
 history. A possibly completed external effect remains `OutcomeUnknown`;
 cancellation MUST NOT relabel it as absent or retry it automatically.
 
-Cancellation reaches a turn parked on a held runner placement (§5.4, §8.4) at
+Cancellation reaches a turn parked on a held runner placement (Section 5.4, Section 8.4) at
 once and through its existing owner: the placement wait and every held runner
 call end without sending, controls never wait on the hold, and a held call
 already sent keeps its unknown outcome. Cancellation never releases the hold
 or opens a competing driver; release is the placement owner's alone.
 
 The admitted prompt stays in canonical history, which only appends (the one
-exception is a prompt withheld because it alone did not fit the window, §3.5). A turn
+exception is a prompt withheld because it alone did not fit the window, Section 3.5). A turn
 cancelled after its prompt was appended therefore commits, in the same
 terminal checkpoint, one harness note after it (`User` actor, `Instruction`
 provenance, an entry id derived from the turn): the user cancelled the request
 before it was answered, and the model must not act on it unless asked again.
 Without it the next turn reads the prompt as still pending and answers both. A
 turn cancelled before its prompt was appended adds nothing. A turn restored
-at a hosted frame (§5.5) has its prompt in history from its original
+at a hosted frame (Section 5.5) has its prompt in history from its original
 admission, so its cancel adds the note even before its round loop runs; its
 other terminals keep their own rule. A plain `TurnControl::cancel` is that
 note and `Cancelled { cause: Requested }`. `TurnControl::abandon(cause)`
@@ -806,7 +787,7 @@ first cause wins; it is the runtime's own state, not the model crate's
 `CancellationToken`, so nothing a tool holds can set it, and a plain cancel
 racing it never reads it) and submits the same cancel. When that cancel is the one that stops
 the turn, the terminal is still `Cancelled`, the record carries an
-`AbandonedTurnReport`, and the note is the abandonment note of §5.5 rather
+`AbandonedTurnReport`, and the note is the abandonment note of Section 5.5 rather
 than this one. A cancel the turn already had keeps the operator's note and a
 null report, and an abandon of a turn already terminal changes nothing. The
 report is read when the cancel is observed: if it cannot be built (the head
@@ -822,7 +803,7 @@ tool result, while a call proven not dispatched receives an explicit cancelled
 result. A local composition cell's cancelled outer result includes bounded
 completed nested effect receipts from its durable child graph. An unresolved
 effect instead ends the turn `RecoveryRequired`, and the next newly opened owner
-of the session abandons it (§13.1); an observation or transcript row alone never
+of the session abandons it (Section 13.1); an observation or transcript row alone never
 proves a result. Provider-hosted
 programmatic continuations keep their own recovery fence rather than being
 rewritten as ordinary local tool history. A restored local effect decision may
@@ -843,13 +824,13 @@ checkpoint identity. `Completed`, `Cancelled`, and ordinary `Failed` become
 ready only after the resulting checkpoint crosses the selected durability
 boundary. `RecoveryRequired` names the last known checkpoint and the exact
 unresolved effect or commit identity; the branch admits no new work until that
-obligation is reconciled or a newly opened owner abandons it (§13.1).
+obligation is reconciled or a newly opened owner abandons it (Section 13.1).
 Abandoning a turn that already delivered `RecoveryRequired` publishes no second
 terminal result. Operational failure and model-visible tool failure remain
 distinguishable.
 
 An operational failure that stops a local tool batch closes it exactly as
-cancellation does (§3.4) before the `Failed` result is published: the
+cancellation does (Section 3.4) before the `Failed` result is published: the
 provider response and one source-ordered result per proposed call commit as a
 single tool exchange, completed effect evidence supplying the exact result and
 every call that did not complete receiving a typed failure result saying it was
@@ -871,14 +852,14 @@ kind, never diagnostic text), the tool results above are what actually ran, and
 the model must not act on the request unless asked again.
 
 **A prompt that does not fit is withheld.** When the failure is
-`ContextLimit` — local admission or the provider refused the input as over the
-window — the turn's own prompt is still the last canonical segment (no round of
+`ContextLimit` -- local admission or the provider refused the input as over the
+window -- the turn's own prompt is still the last canonical segment (no round of
 the turn committed after it), and the projection without that prompt fits the
 checked capacity under the same measurement the overflow check uses (the prompt
 itself is the cause), the terminal checkpoint does not keep that prompt
 verbatim: its segment is replaced by one harness note (`User` actor,
 `Instruction` provenance, still the turn's recent intent; a person's prompt's
-note has an entry identity with a fixed leading tag, §10.6) stating that a user message of N bytes was withheld because it did not
+note has an entry identity with a fixed leading tag, Section 10.6) stating that a user message of N bytes was withheld because it did not
 fit the context window and was never answered. Replaying it would refuse every
 later turn the same way, because the fold's own input would carry it too. The
 prompt was only ever in non-forkable working checkpoints, which stay loadable,
@@ -914,7 +895,7 @@ head.
 must know is written in a checkpoint CAS before anything acts on it, and is
 written with its consequences or, for a turn's end, followed by exactly one
 consequence commit that recovery can run itself; no checkpoint holds half a
-decision (§5.5 defines the recorded facts). Each of these is exactly the
+decision (Section 5.5 defines the recorded facts). Each of these is exactly the
 commits named:
 
 1. A turn ended by a provider attempt (`Terminal` or `FailTurn`) is two
@@ -940,7 +921,7 @@ commits named:
    process sessions; those commits record job terminals, not a turn decision.
    The final answer therefore never exists only in memory once its stream has
    ended: a host lost between (a) and (b) leaves the recorded decision, and the
-   next owner finishes the turn with the same consequence commit (§5.5). A
+   next owner finishes the turn with the same consequence commit (Section 5.5). A
    refused consequence commit (for example a full store) likewise leaves the
    decision commit: the live turn reports `RecoveryRequired`, and the next
    owner finishes it from the record.
@@ -963,7 +944,7 @@ commits named:
    `Completed` until the fold's commit or the turn's terminal commit
    finalizes it; when no fold commits, the turn ends with the refused
    attempt's failure, and a host lost before that terminal leaves the
-   "compaction did not start" row of §5.5.
+   "compaction did not start" row of Section 5.5.
 8. A tool exchange: the provider (`ToolBatch`) and every batch record
    finalized with the exchange segment.
 9. A control command (cancellation status, effect decision, shutdown) and an
@@ -986,7 +967,7 @@ round resumed into a provider-hosted server pause, the driver first finalizes
 that pause's continuation baton, then commits item 2. A terminal commit never
 closes a restorable frame except the restored tool-batch or unpromoted
 server pause a caller ends with `TurnControl::cancel` or
-`TurnControl::abandon` (§5.5): its finalization covers settled records
+`TurnControl::abandon` (Section 5.5): its finalization covers settled records
 only, and any other live `ContinuationRequired` frame is restored, not
 closed. Each cut
 between the two has a row. Before the baton's finalization the frame restores,
@@ -1003,10 +984,10 @@ fence (next-round capacity, zero headroom, resident-image budget). Definite
 means typed `Model` (other than cancellation or outcome unknown),
 `RequestBudget`, `RoundLimit` or `InvalidInput` without a storage failure.
 Cancellation, outcome-unknown, storage and unavailable-binding failures keep
-the baton for their own recovery, except the restored frame §5.5 names.
+the baton for their own recovery, except the restored frame Section 5.5 names.
 
 Before a response's stream ends the provider operation stays `Dispatched`; a
-host lost there closes the turn as an unobserved model request (§5.5). Effect
+host lost there closes the turn as an unobserved model request (Section 5.5). Effect
 completions inside a batch remain their own commits; they are execution
 evidence, and the exchange decision follows in item 8.
 
@@ -1016,12 +997,12 @@ content, plan, producer, target, or action fails closed.
 
 A host learns whether an exact command was recorded from the session's change
 feed: the `CommandAccepted` or `CommandRejected` fact carrying that command id
-(§5.11). The feed is complete from `feed_retained_from` to its tail, so a
+(Section 5.11). The feed is complete from `feed_retained_from` to its tail, so a
 command id absent from the records in that window was either not recorded or
 recorded below the retained window. Resubmitting the same command id with the
 same canonical text is exactly once either way: a recorded command answers with
 its original disposition (a `Duplicate`, or `Reclaimed` past the duplicate
-window of §3.2), and other text under the same id is a content conflict. There
+window of Section 3.2), and other text under the same id is a content conflict. There
 is no separate command reconciliation read.
 
 ## 4. Canonical history, checkpoints, and the runtime manifest
@@ -1069,14 +1050,14 @@ model round, is derived from the effective capacity contract at construction
 and rebind, and is not a user configuration key. A cap-only cut does not signal
 capacity pressure or compel compaction.
 Tool-call observation subjects are single-line UTF-8 previews bounded to 240
-bytes, with newlines represented as `↵` and a single trailing `…` on clipping.
+bytes, with newlines represented as `U+21B5` and a single trailing `U+2026` on clipping.
 Complete patch-shaped arguments supply their file and line-count subject before
 the arguments preview is bounded; this is an inert observation, not effect or
 recovery authority, and does not classify providers or topology tools.
 The topology await, and any other tool, may attach
 the tool outcome's host-only presentation subject on the tool-result
 observation. The tool sets it with `ToolOutcome::with_presentation_subject`:
-redacted, one line, bounded to 240 bytes with one trailing `…`. It never
+redacted, one line, bounded to 240 bytes with one trailing `...`. It never
 enters the model-visible result or the canonical `ToolResultBlock`. The
 runtime copies it onto the observation and stores it on the conversation item
 beside the blocks (omitted from the item encoding when absent; provider
@@ -1106,7 +1087,7 @@ when enabled, and to retry narrower afterwards; it never hands recovery to the
 operator. A text or process `output` body over its
 allowance keeps about 30 % of the allowance from its head and 70 % from its
 tail, cut on line boundaries where one is near and always on UTF-8 boundaries,
-with one `[N bytes omitted …]` line between them: builds and test runs print
+with one `[N bytes omitted ...]` line between them: builds and test runs print
 their failures last.
 An existing `full output: <path>` line survives both clipping and withholding,
 including process `output` fields, multi-process `tasks` pages and one raised
@@ -1115,14 +1096,14 @@ smallest withheld notice still keeps the path and process status/identifiers.
 A paged file read stays head-first, because it continues from `next_offset`.
 Every read shape keeps whole lines from the head (an unterminated last line is
 never shown part-way) and says where to continue after the last line shown.
-The neutral JSON read and the Grok Direct plain read (§9.2) rewrite their
+The neutral JSON read and the Grok Direct plain read (Section 9.2) rewrite their
 metadata to describe the lines kept: `lines` counts the lines shown, `eof` is
 false, `next_offset` continues after the last line shown, and
 `observation_truncated` is added (`observation_truncated: true` in the neutral
 JSON read). A JSON read cut that keeps every line keeps the page's own
 metadata. The Grok plain read also keeps its metadata line and drops
 `final_newline`. The Claude Direct `cat -n` read and pi's `read` (chapter 02
-§6.3) keep their clipping and decoding notes and end in their own
+Section 6.3) keep their clipping and decoding notes and end in their own
 continuation for the lines shown: Claude's line numbers already give position,
 so it adds `... page truncated to fit the context budget` and then its
 documented last line `... more lines; next_offset=N`; pi's ends with
@@ -1178,7 +1159,7 @@ under current authority, keeping the admission's attempt id, which nothing
 durable has recorded. Any other change prepares the round afresh under
 a new attempt id. The retained preparation never outlives its turn. Either way
 the round's request, sent status and context measure are the ones a fresh
-preparation of that history produces (§10.3).
+preparation of that history produces (Section 10.3).
 
 Exactly one immutable `RuntimeCheckpoint` is authority at each recorded commit
 fence, and its `RuntimeCheckpointKind` is one of two:
@@ -1221,7 +1202,7 @@ is complete in the head itself, so history paging, export, resume and fork are
 unchanged by it. A pruned checkpoint or receipt is refused as
 `SessionStoreError::Pruned`, never as corruption, and a duplicate of an older
 root command is refused as `ControlErrorKind::Reclaimed` rather than
-rehydrated (§3.2).
+rehydrated (Section 3.2).
 
 After every successful terminal publication of a root or child turn, the
 runtime records retention due. It drains ready control ingress and starts
@@ -1241,11 +1222,11 @@ and the prune frontier could number 64 (the head's parent, or for a Working head
 transaction, and a reopened owner does not repeat its predecessor's prune; the prune runs under
 the owner's lease gate (the heartbeat waits for it), bounded by the store
 operation deadline and checkpoint-pruning work. SQLite defers the object walk
-to its bounded background lane (§5.2). This never changes or delays the published result: it runs after
+to its bounded background lane (Section 5.2). This never changes or delays the published result: it runs after
 publication, and a failure is only a `RetentionFinished` telemetry observation.
 This store-level checkpoint/object reclamation is distinct from in-turn
-operation-ledger retirement (§3.1), which publishes with semantic finalization
-and authenticates removed local-attempt contributions (§5.5). Neither operation
+operation-ledger retirement (Section 3.1), which publishes with semantic finalization
+and authenticates removed local-attempt contributions (Section 5.5). Neither operation
 adds a paid dispatch or changes a recovery closure row.
 The live owner also prunes at a Working head, at the top of every model round
 after the first of a turn's run (a turn's first round is not delayed, and
@@ -1263,7 +1244,7 @@ between every pair of rounds. Both knobs are for the crash sweep only
 (spec 05); parity tests run at the default margin. The test-only
 `PLAK_TEST_LEDGER_RETIREMENT_HIGH_WATER` and
 `PLAK_TEST_LEDGER_HEADROOM_LIMIT` knobs separately lower operation-retirement
-and admission thresholds (§3.1); they do not enlarge any persisted bound. Before
+and admission thresholds (Section 3.1); they do not enlarge any persisted bound. Before
 dispatching the prune, the owner
 unconditionally reduces its object cache to the current root's reachable
 closure. Cache membership must not imply that a superseded object survives
@@ -1282,7 +1263,7 @@ A consumer that submits runtime work against a recorded source (compaction,
 fork, rebind, clear) keeps its request until the feed settles it, and prunes
 explicitly only at its head view after applying the feed to its tail; it skips
 a session whose request has no fact. An admitted session-workflow compaction
-that loses its owner is the runtime's to close at the next open (§5.5), never
+that loses its owner is the runtime's to close at the next open (Section 5.5), never
 the consumer's. Automatic retention runs after a root or child turn's terminal
 publication and between the rounds of a Working turn the owner runs live; a
 released Working head is never pruned.
@@ -1300,7 +1281,7 @@ A checkpoint contains or references:
   plan and input digests, tool and environment identities, context-source
   facts, and the runtime-policy revision;
 - namespaced component state and integrity metadata;
-- session-owned named state (§9.8).
+- session-owned named state (Section 9.8).
 
 That reconstruction set is the `RuntimeManifest`. Digests prove identity and
 detect corruption; they are not reconstruction data,
@@ -1344,12 +1325,12 @@ or canonical opaque block duplicates the aggregate artifact.
 
 ### 4.1 Recovery scope
 
-Reopen decodes a supported checkpoint under its recorded encoding epoch (§5.2)
+Reopen decodes a supported checkpoint under its recorded encoding epoch (Section 5.2)
 and still requires exact binding and recovery evidence. A working checkpoint
 additionally requires its recovery phase and exact set of (obligation kind,
 action) pairs to be a row of the release's recovery-scope table
 (`recovery_scope.rs`), or its unfinished turn to be one the recovery verdict
-closes (§5.5). The table has no ranges, wildcards or checkpoint-supplied
+closes (Section 5.5). The table has no ranges, wildcards or checkpoint-supplied
 rows, and no row contains `EffectEvidenceRequired`: the verdict, not the table,
 is the one authority for closure, which closes an effect as outcome-unknown and
 never acts on it. A working shape outside both keeps its typed
@@ -1371,7 +1352,7 @@ behavioral conformance law.
 `SessionStore::load_branch_metadata` reads the current head of a session and
 branch with its authenticated topology, lifecycle, durability, and recovery
 obligation request identities. It needs no lease and does not certify
-non-metadata objects for reopen (§5.2).
+non-metadata objects for reopen (Section 5.2).
 
 As defense-in-depth parity, both memory and SQLite require the exact
 `checkpoint_commit_identity` on create recovery/replay and commit replay,
@@ -1382,10 +1363,10 @@ a replay receipt on either backend, so invalid genesis topology takes
 precedence over a receipt identity conflict; create recovery checks only the
 bundle's validity before the receipt.
 
-Every accepted mutation that changes session authority — create (including a
+Every accepted mutation that changes session authority -- create (including a
 seeded create), commit, fork and rebind, lease release, prune, archive and a
-line job terminal write that records a new terminal — appends exactly one record to that session's change feed inside the same atomic
-publication (§5.11). The store assigns the record's sequence and stamps its
+line job terminal write that records a new terminal -- appends exactly one record to that session's change feed inside the same atomic
+publication (Section 5.11). The store assigns the record's sequence and stamps its
 `committed_at_ms`; the runtime supplies its facts. `SessionStore::read_feed` and `SessionStore::feed_tail` are
 the port's only feed operations, and both are reads. Renewal, revival,
 acquisition and the `recover_*` lookups append nothing; an exact recovery of an
@@ -1405,8 +1386,8 @@ line, named in its checkpoint topology (`RuntimeTopology::line`) together with
 the line generation at which the branch became the line's head; both are fixed
 for the branch's life. A branch that starts a line (a genesis, an ordinary or
 recompiling fork, a new-line rebind) names it by its own id (`LineId::
-started_by`) at generation 1. A head-advancing rebind (§5.7) or a same-store
-carry (§5.10) publishes a branch at the next generation of the source's line
+started_by`) at generation 1. A head-advancing rebind (Section 5.7) or a same-store
+carry (Section 5.10) publishes a branch at the next generation of the source's line
 and moves the line's head to it in the same transaction that publishes it. The
 store keeps one head per line (`SessionStore::load_line`): head session, head
 branch, generation and where the line came from (created, forked from a branch
@@ -1424,8 +1405,8 @@ exit-path terminal publication and automatic pruning. A head move whose
 acknowledgement is lost is settled by the same check: whichever branch the
 store names as head after recovery is the only one that commits.
 
-Both head moves, the head-advancing rebind (§5.7) and the same-store carry
-(§5.10), are fenced alike, inside the transaction that publishes the target:
+Both head moves, the head-advancing rebind (Section 5.7) and the same-store carry
+(Section 5.10), are fenced alike, inside the transaction that publishes the target:
 the request presents the source head's current lease (so no other owner,
 including a lease-only holder, holds it), names the exact source `BranchHead`
 whose job ledger the target took over (so a commit since refuses the move as
@@ -1452,7 +1433,7 @@ lease, and is the only writer of the line's job terminal table:
 `record_job_terminals(jobs)` records the terminal snapshots (exited, stopped,
 released) that match a job row of the head still lacking terminal evidence, as
 a fenced write under the held lease and the head check above, appending one
-`LineJobTerminals` feed record (§5.11). A job already recorded keeps its first
+`LineJobTerminals` feed record (Section 5.11). A job already recorded keeps its first
 evidence. The head's next owner publication folds the recorded terminals into
 its job ledger and deletes them in the same commit (`LineJobTerminalsConsumed`);
 an open of a Quiescent head publishes that fold at once. Until then the
@@ -1525,7 +1506,7 @@ clock domain is refused too. Thus quitting after a laptop suspend releases an
 untouched expired lease without inventing authority or revoking another grant.
 
 **A lease that expired without being replaced is revived under its fence.** A
-holder suspended past its lease — a machine that slept, a stopped process —
+holder suspended past its lease -- a machine that slept, a stopped process --
 still owns a branch nobody else acquired. `SessionStore::revive` extends that
 exact lease under the **same fence** only when the branch still names exactly
 this lease as active, the branch's last granted fence is still this one (so no
@@ -1548,49 +1529,24 @@ establish lease loss. Start admission that refuses
 because authority was lost or expired is a definite `Session` failure, because
 nothing was started; only a loss after dispatch remains `OutcomeUnknown`.
 
-**Holder claims (`plak-holder-v3`)** are the SQLite store's host-local proof
-that a lease holder is gone (§13.1); they are evidence only, never lease
-authority, which stays the database fence. They live in the directory
-`<database>-holders` beside the database and are a state-directory file
-format, not database state. The store creates that directory mode `0700` and
-uses it only while it is a real directory owned by the effective user, with
-the owner write bit and no group or other write bit; otherwise claims are
-unavailable and the clock rule applies. Each process that takes a branch holds an exclusive `flock` on
-`<identity>.lock`, where the identity is the decimal process id, a hyphen and
-16 random lowercase hex digits drawn per process image (so a process-image replacement is
-a new identity), opened close-on-exec so a spawned child never inherits it.
-Every store of the process using that directory (by device and inode) shares
-the one lock, which is released when the last of them closes. A record is
-published only while that lock is the file its path names in the directory as
-it is now; a directory or lock file replaced under a live process is locked
-again before anything is published into it. Each grant the
-process receives has a record `<session>.<branch>.holder`, mode `0600`,
-published whole by creating `<session>.<branch>.holder.<identity>.tmp`
-exclusively without following links and renaming it over the record; it is
-exactly three lines, `plak-holder-v3 <host> <identity>`, `fence <n>` and
-`owner <run id>`. Locks and records are opened without following links and
-without blocking, and anything that is not a regular file is ignored. **A
-record proves only its own grant:** proof requires the record's fence and
-owner to equal the active lease's. A fence alone does not name a grant,
-because a grant that never committed leaves its fence unconsumed. The owner
-narrows it to one runtime's grants, but an owner is not unique to a process: a
-create's owner and fence are fixed by its operation identity, and a fork's
-target branch takes its source's owner under fence 1, so a create or fork
-retried after a crash can be the same grant as the attempt that died. A claim therefore replaces
-or removes the record it finds; when it can do neither and that record names
-this grant under another process, the grant is refused
-(`BackendUnavailable`) and its transaction rolled back, because committing it
-would leave proof that its live holder is gone. Release and a
-superseded claim's forfeit remove a record only while it still names this
-process and the claim's grant; archive and delete remove every record of the
-session. The first claim a process makes in a directory schedules a sweep,
-run after the granting transaction: a free process lock that no record names,
-and a temporary record whose writer's lock is free or gone, are removed; a free
-lock a record still names is kept as the proof the next opener needs.
-Cross-build safety comes from the state key, not from the file format: the
-directory lives in the build's keyed state directory (chapter 02 §2.5), and a
-holder-format change must ride a state-key bump, so builds with different
-holder formats never share holder files.
+**Holder claims** are host-local evidence, not lease authority. The exact
+record and lock formats live beside the database; a format change requires
+a state-key bump (chapter 02, Section 2.5). The directory must be real,
+owner-writable, owned by the effective user and not writable by anyone else.
+Claims use regular files, nonblocking no-follow opens, a close-on-exec lock
+and atomic publication. One lock per process image per physical directory proves
+liveness; neither PID reuse nor a replaced directory or lock reuses that
+proof. Revalidate the path before publishing.
+
+A same-host record of another process proves loss only if the exact lease
+fence AND owner match and the named lock is free. Everything else preserves
+clock admission. Create, fork and acquire publish the claim before committing
+the grant. A claim replaces or removes the prior record; if neither is
+possible and another process's record names the same grant, roll back with
+`BackendUnavailable`. A retried create or fork can name the same grant.
+Release and forfeit remove only their own exact record; archive and delete
+remove the session's records. Sweep abandoned temporary records and free
+locks that no record names, retaining any proof still in use.
 
 A product names who holds a branch from the same records, read-only:
 `plakous::sessions::holder::sqlite_branch_holder(database, locator)` answers the
@@ -1618,14 +1574,14 @@ held lease's expiry or cannot be read. A clock check every 100 ms wakes an
 immediate renewal or same-owner revival attempt after suspend; neither expiry nor an unreadable
 clock alone irreversibly ends authority. A refusal or a failed attempt after
 expiry ends authority, except while capacity refusal parks the owner's runtime
-write (§5.2). This does not extend an expired lease or bypass fencing;
+write (Section 5.2). This does not extend an expired lease or bypass fencing;
 renewal and checkpoint publication still require live authority. Each durable
 checkpoint publication checks the held lease under the same lease gate immediately
 before constructing its commit request, after candidate encoding: when the lease is
 within its first third on the same authority clock and storage is available, publication
 reuses the freshly acknowledged lease; otherwise it renews under the gate first. The
 commit and any acknowledgement recovery bind that exact lease, or a same-owner
-same-fence revival of it established while capacity-parked (§5.2). A failed
+same-fence revival of it established while capacity-parked (Section 5.2). A failed
 renewal cannot fall back to the earlier lease or dispatch the checkpoint. Renewing
 once the lease ages past one-third avoids redundant per-commit renewal transactions
 while still protecting slow commits when publication excludes the heartbeat. It does
@@ -1726,7 +1682,7 @@ A checkpoint also retains at most 4,096 records of each kind: commands,
 operations, canonical history segments and lifecycle obligations; decoding
 refuses a larger count. History segments are bounded by turn admission rather
 than by retention: the turn fences schedule compaction on segment pressure and
-refuse the next round below this bound (§10.3), so no turn's own publication
+refuse the next round below this bound (Section 10.3), so no turn's own publication
 reaches it. A Working head already at exactly 4,096 segments, which an earlier
 build could leave when its turn's terminal publication exceeded the bound, is
 not recoverable: every recovery finish appends a segment, so reopen fails and
@@ -1749,10 +1705,12 @@ only record, ledger and checkpoint digests do.
 
 ### 5.2 SQLite
 
-The backend uses bundled SQLite 3.54.0 (dependency policy: chapter 06 §7).
-The SQLite engine version does not version application state: schema and
-epoch admission, canonical codecs and the export-document contract remain
-explicit boundaries, independent of SQLite's stable database/WAL format.
+The runtime has its own SQLite schema and encoding admission, independent
+of the SQLite engine version and portable export version. Chapter 00 owns
+[persisted versions](00-overview.md#persisted-versions). Chapter 02,
+Section 2.2 owns the product store: it persists product session and tree
+state together, separately from canonical runtime state. Its schema,
+lifecycle and state-key selection do not confer runtime authority.
 
 The built-in durable backend is SQLite behind `SessionStore`: one database,
 one bounded blocking actor and connection, WAL, `synchronous=FULL` for every
@@ -1945,7 +1903,7 @@ stops while settlement, terminal publication and recovery still have headroom:
 
 - `Ordinary`: writes that begin work: root and steer command receipts, the
   user prompt and harness-note history appends (a retry's note or guidance is
-  not one: it commits with the failed attempt's outcome, §3.5 item 6, as
+  not one: it commits with the failed attempt's outcome, Section 3.5 item 6, as
   settlement; the retried attempt's preparation is ordinary), preparing a model, tool,
   effect, Code Cell or compaction operation, session creation and fork, and
   the first fence out of `Prepared`. That fence is one commit per operation
@@ -2064,93 +2022,44 @@ one page. An object deleted between pages is skipped, so a store written
 meanwhile gives approximate figures. It is an operator inspection, never
 a runtime path.
 
-**Pruning in SQLite.** One `IMMEDIATE` transaction checks the lease, exact
-head and Quiescent kind, selects the superseded checkpoints through indexes on
-(session, branch, revision), parent and fork checkpoint, with one indexed probe
-per referencing column (fork receipt source and target, branch fork, create
-receipt), deletes commit
-receipts at or below the horizon, records each pruned id in
-`pruned_checkpoints` (so a later lookup is typed `Pruned` exactly) and the
-branch's integrity-sealed `branch_horizons` row (horizon and cumulative pruned
-checkpoints), queues the released roots in `gc_candidates`, and deletes the
-checkpoints. Session deletion queues its roots in the same transaction too.
-Neither acknowledgement waits for an object graph traversal or sweep.
-A `pruned_checkpoints` row lives until its session is deleted, so the table
-grows with every checkpoint a session has ever pruned: the bound is the
-session's lifetime, not its retained window. A reopened branch seeds its known
-prune horizon from `branch_horizons`, so reopening never re-prunes or re-records
-ids at or below that horizon.
-Every foreign-key child column is indexed (the leading columns of a primary
-key, unique constraint or index cover it), so the per-row foreign-key checks of
-a checkpoint, branch or session delete probe each child table by index rather
-than scanning it; prune and session-deletion cost therefore does not grow with
-the fork receipts and branches elsewhere in the store. Session deletion likewise
-removes its fork receipts (as source and as target), commit receipts and other
-per-session rows through indexes. Unit tests assert an index search in the
-query plan of every foreign-key child probe, of the prune candidate query and of
-every session-deletion statement.
+**Pruning in SQLite.** One transaction checks the lease, exact head and
+quiescence, prunes superseded checkpoints and receipts, records exact pruned
+identities and the sealed branch horizon, and queues released roots. Session
+deletion also queues roots in its transaction. Neither acknowledgement waits
+for traversal. A pruned identity remains a typed `Pruned` lookup until
+session deletion; reopen seeds the recorded horizon and does not re-prune.
+Use indexed reference checks and deletes, not scans of unrelated forks or
+branches.
 
-Schema 27 keeps one `lines` row per line (`line_id`, `head_session`,
-`head_branch`, `generation`, `forked_from`, with an index on the head), each
-branch's fixed `line_id` and `line_generation`, and `line_job_terminals`
-(`line_id`, `generation`, `job`, canonical `evidence`) keyed by line,
-generation and job. Commits, forks, creates, prunes and terminal writes read
-and write them in the transaction they fence; session deletion removes the
-lines whose head is in the session with their terminals. Full verification
-checks that every head names a branch of its line at its generation and that
-every recorded terminal is at its line's generation.
-It stores object metadata in a rowid `runtime_objects` table with an
-integer primary key, unique `(kind,codec,digest)` address and `byte_len`.
-`runtime_object_bytes` stores the payload by integer id; edges and checkpoint
-roots still reference the unique address. Accounting sums metadata lengths plus
-37 bytes per edge, without reading payload pages. Full verification checks
-payload presence, canonical bytes, exact lengths and foreign keys. Verifying
-inside a writer's admission transaction (the store's hidden `open_verified`)
-is test support only: it holds the writer lock under the readiness window.
-The product audit instead verifies in a read-only snapshot without taking
-writer authority. Ordinary open admits shape, schema and counters; cold
-loads and checkpoint-materializing inspections validate their full object graphs.
-Recovery-status diagnostics validate only their addressed metadata and obligation
-paths (§5.5).
+Lease-fenced writes update line metadata and terminal evidence in the
+transaction they fence. Full verification checks matching line, generation
+and head, and deletion removes the affected line and its terminals. Object
+metadata accounting does not read payload pages. Full verification checks
+payload presence, canonical bytes, exact lengths and references. Product
+audit is read-only and claims no writer authority; verified writer admission
+is test-only. Ordinary open checks shape, schema and counters. Cold loads and
+checkpoint-materializing inspections validate the exact graph; recovery
+diagnostics read only addressed metadata and obligations (Section 5.5).
 
-The persistent candidate queue is drained by bounded `IMMEDIATE` transactions:
-examine at most 256 candidates and delete at most 8 MiB of accounted bytes per
-step. A single oversized object may be deleted to ensure progress. A candidate
-named by a surviving checkpoint or any incoming edge is dropped from the queue,
-not deleted. An unreferenced candidate queues its children, deletes its outgoing
-edges, payload and metadata, and updates retained and cumulative reclaim
-counters atomically. Later parent deletion queues a previously skipped child
-again. Every retained object is reachable from a checkpoint root, queued, or
-reachable from a queued object; full verification checks this invariant.
-Crashes preserve either the entire step or none of it. Open schedules a nonempty
-queue; the background lane publishes the usage snapshot after each GC step.
-`SessionStore::reclaim` supports a bounded pressure batch or an explicit drain;
-eager backends have no deferred work. Both built-in backends refuse maintenance
-after shutdown. `AgentSessions::reclaim` drains bounded
-transactions and reports only objects and bytes its request actually reclaimed.
-Prune/delete receipts and facade reports contain checkpoint removals, not
-untrue per-call object totals. Cumulative reclaim totals live in SQLite stats.
+Drain the persistent reclaim queue in bounded transactions. A single
+oversized object may be deleted for progress. Drop a referenced candidate
+without deleting it; later parent deletion queues released children again.
+Each step atomically queues children, deletes unreferenced objects and
+updates counters. Every retained object is reachable from a checkpoint
+or a queued object, or is itself queued. Open schedules pending work;
+publish usage after each committed step. Explicit reclaim drains bounded
+transactions and reports only objects and bytes it reclaimed. Eager
+backends have no deferred work. Shutdown refuses maintenance. Prune/delete
+receipts report checkpoint removals, not guessed object totals.
 
-After reclaim, best-effort background housekeeping alternates a passive
-WAL checkpoint with `PRAGMA incremental_vacuum` steps of at most 1,024 pages
-until the free list is empty. A failed vacuum defers further reclaim to a later
-prune. The explicit passive checkpoint has no page cap (SQLite exposes none);
-it follows the actor's idle/32-job scheduling rule, not the prune acknowledgment
-path. SQLite's default 1,000-page WAL auto-checkpoint remains enabled on commits
-to keep the WAL small. Shutdown runs only its final truncating WAL checkpoint,
-never drains a vacuum backlog. An open with a nonempty free list schedules
-housekeeping again; unfinished vacuum resumes at idle or through the aging rule.
-Freed pages return to the file system without a whole-file
-rewrite; the writer sets `journal_size_limit` to 64 MiB so
-a large reclaim does not leave the WAL file that size. Stores are created with
-`auto_vacuum=INCREMENTAL`, set before WAL; open requires it. Full verification
-accepts a dangling parent only when the parent id is a recorded pruned id, and
-refuses a commit receipt at or below a horizon or a pruned id that still
-exists. The pruned-id rows (about 80 bytes each) are not counted against the
-aggregate bounds. They grow with the session's pruned history and are removed
-only with the session, so their growth is bounded by session lifetime;
-replacing them with branch-and-revision ranges waits for a runtime schema
-change that is already happening for another reason.
+Background housekeeping returns free pages without a whole-file rewrite.
+It resumes on open with pending work, can defer after vacuum failure, and
+does not delay prune or require shutdown to drain a vacuum backlog.
+The writer requires incremental vacuum and finishes with a truncating WAL
+checkpoint. Full verification accepts a missing parent only if recorded
+as pruned; it rejects surviving pruned ids and receipts below or at the
+prune horizon. Pruned ids live until session deletion and do not count
+against the aggregate retention bounds.
 
 **The feed in SQLite.** The `session_feed` table holds one row per record,
 keyed `(session_id, seq)`, `WITHOUT ROWID`: the branch id, the change kind, the
@@ -2164,7 +2073,7 @@ create and fork receipts record their record's sequence, so `recover_commit`,
 `recover_create` and `recover_fork` return it exactly. The transaction that
 publishes a mutation reads `feed_tail`, writes the record at `feed_tail + 1`
 and advances `feed_tail` and `feed_bytes`; a rolled-back transaction consumes
-no sequence. Trimming (§5.11) deletes at most 4,096 of the oldest rows per
+no sequence. Trimming (Section 5.11) deletes at most 4,096 of the oldest rows per
 transaction, in its own transactions after a publishing commit, never inside
 one. Feed
 rows are not counted against the aggregate retention bounds, and archive,
@@ -2212,7 +2121,7 @@ then call `SessionBackend::bootstrap_sqlite` explicitly before opening it
 with the new build. If another handle prevents exclusive ownership, bootstrap
 returns `BootstrapBusy`. The paired product upgrade rehearses the same
 transition and admission checks on a detached copy before draining the live
-owner (chapter 06 §6.3). Rehearsing the legacy table rebuild also verifies all
+owner (chapter 06 Section 6.3). Rehearsing the legacy table rebuild also verifies all
 retained content. For the additive revision, that separate full verification
 is available through the operator audit.
 Unknown schema versions are `UnsupportedSchema`. A runtime store reads the
@@ -2256,7 +2165,7 @@ guarantee. Version admission precedes writer WAL configuration and file
 permission changes. A wrong application identity, malformed file, or damaged
 current schema is an integrity refusal, never permission to replace state.
 A product keeps each build's store in its own versioned directory (chapter 02
-§2.5), so an unsupported schema there means a damaged or hand-placed file. The
+Section 2.5), so an unsupported schema there means a damaged or hand-placed file. The
 facade exposes `RUNTIME_STORE_SCHEMA_VERSION` and `RUNTIME_FORMAT_CUT` for
 that key. The bundled SQLite is 3.54.0 with reviewed
 compile options including `DEFAULT_FOREIGN_KEYS`, `ENABLE_API_ARMOR`,
@@ -2301,7 +2210,7 @@ If store-clock expiry precedes the heartbeat after suspend, inspection renews
 the same owner under the lease gate before measuring. A failed heartbeat,
 shutdown, takeover or archive remains unavailable.
 Without an attached owner, context-status reads the exact head's authenticated
-lifecycle metadata (§5.2) only to report recovery requirements or unavailability.
+lifecycle metadata (Section 5.2) only to report recovery requirements or unavailability.
 High-level compact workflows also route through the owner; exact open, resume,
 recover, fork, and rebind remain facade workflows rather than caller-assembled
 store operations. The registry is a locator only: it holds no provider loop, history,
@@ -2328,14 +2237,14 @@ binding; absent authority stays unanchored. Fork, rebind and compaction
 successors never inherit that anchor.
 
 For OpenRouter, exact model/configuration binding uses the selected wire's
-admission identity, not the authenticated catalog snapshot identity (§6.5).
+admission identity, not the authenticated catalog snapshot identity (Section 6.5).
 Endpoint additions, removals and ordering changes preserve exact resume only
 when the complete admission projection is equal. Fresh discovery still supplies
 the full candidate set; a changed projected fact refuses before inference.
 
 A session another build wrote can refuse with
 `AgentSessionsErrorKind::IncompatibleBuild`. An unsupported retained record
-epoch directs the caller to offline migration (§5.2). This error also covers a
+epoch directs the caller to offline migration (Section 5.2). This error also covers a
 session whose schema or terminal record the build does not decode, or one that
 decodes but this build rebuilds with different semantics (a different
 stable request prefix, harness plan, tool presentation, or tool, environment or
@@ -2353,7 +2262,7 @@ revision, declared features or context contract, compared by digest), the
 provider configuration, one tool's executor binding identity (named by its
 executor id), the tool presentation, the tool registry, the execution
 environment, or the runner (with its recorded and current runner id; a branch
-transition onto another runner is refused with it, §2.3). A plan model-binding refusal reads `resolved harness plan is bound
+transition onto another runner is refused with it, Section 2.3). A plan model-binding refusal reads `resolved harness plan is bound
 to a different <change>`; the most specific differing input is named first, and
 the comparison accepts only fully identical bindings. Identifiers are build and catalog
 constants; no credential, account bytes or content enters a change. A missing or
@@ -2393,7 +2302,7 @@ stored identity. Each runtime enrollment retains the canonical target and Unix
 device/inode. Before spawning, it requires the enrolled name to resolve to that
 same executable regular object; replacement or retarget refuses. Only a fresh
 runtime enrollment accepts the replacement, without changing the persisted
-executor contract. The canonical target and enrolled argv[0] follow §8's process
+executor contract. The canonical target and enrolled argv[0] follow Section 8's process
 rules. Other executable bindings retain
 their exact configuration identity checks. Invocation metadata carries the
 actual frozen definition used for argument validation, so current executors can
@@ -2486,7 +2395,7 @@ generation and observation time; it does not require the old credential to
 remain unexpired. Descriptor and context-admission expiry are still checked.
 No historical record or Working attempt is rewritten. Exactly one dispatch
 consumes the captured capability after readiness. A crash while parked therefore
-recovers under the existing Prepared, undispatched-operation rules (§5.5).
+recovers under the existing Prepared, undispatched-operation rules (Section 5.5).
 
 `SessionRuntimeBinding::with_request_slots` is a doc-hidden host/test integration
 hook, not part of the supported embedding surface. It attaches the host's explicit
@@ -2494,7 +2403,7 @@ shared `RequestSlots` to each constructed runtime, including reopen and refresh.
 This is process-local scheduling, never a stored binding or routing fact.
 
 Placement parking is the same kind of wait for a node placed on a runner whose
-placement is held (§8.4): its link is lost or its reconnect barrier has not yet
+placement is held (Section 8.4): its link is lost or its reconnect barrier has not yet
 published readiness. Before taking a request slot and again before each paid
 physical dispatch of a model round or compaction, the driver parks while the
 environment's placement gate reads held, and parks again if the gate reads
@@ -2517,8 +2426,8 @@ and excluded from the model operation deadline and from `ModelFinished`
 elapsed. A model exchange already dispatched finishes and accounts normally; a
 final answer needing no further work may finish. Placement parking creates no
 event, terminal, Start, stop debt or persisted record; a host crash while
-parked recovers under the ordinary Prepared/Working rules (§5.5). A refused
-placement ends the wait without a model error; its calls refuse as §8.4 states.
+parked recovers under the ordinary Prepared/Working rules (Section 5.5). A refused
+placement ends the wait without a model error; its calls refuse as Section 8.4 states.
 
 Exact reopen validates the recorded and fresh runtime admission evidence against
 their respective complete provider configurations. Credential generations may
@@ -2533,7 +2442,7 @@ unchanged.
 Recovery replays decisions the live driver recorded; it never infers them.
 Every decision that determines how an unfinished root turn closes is durable
 in the same checkpoint as its consequences, or, for a turn's end, in a decision
-commit whose one consequence commit recovery can run itself (§3.5), so a newly
+commit whose one consequence commit recovery can run itself (Section 3.5), so a newly
 opened owner reads the recorded decision, applies the closure the
 table below assigns to it, and publishes that closure in one checkpoint CAS
 under its fenced lease, before it admits work. A turn cut before any decision
@@ -2570,7 +2479,7 @@ and local-composition child dispositions, the abandonment evidence of provider
 attempts, compactions, tool effects and process sessions, Code Cell
 abandonment, and the not-started terminal record); any other tag is typed
 integrity. A compaction's own provider attempt is a compaction
-record and keeps compaction evidence (§10.5):
+record and keeps compaction evidence (Section 10.5):
 
 - `result`: the commit-valid `ModelResponse`, or the typed `DurableAgentError`
   of a definite failure;
@@ -2588,13 +2497,13 @@ or that recovery cannot complete itself:
 
 | Decision | Taken when | Committed with |
 |---|---|---|
-| `Terminal` | the post-round classifier returns `Terminal` and no accepted steer is pending | its own decision commit (§3.5 item 1a); P carries the recorded decision only between that commit and the root's terminal commit, which finalizes it |
+| `Terminal` | the post-round classifier returns `Terminal` and no accepted steer is pending | its own decision commit (Section 3.5 item 1a); P carries the recorded decision only between that commit and the root's terminal commit, which finalizes it |
 | `FailTurn` | any other definite outcome of the attempt that ends the turn, including a capacity failure and a wrap-up round that still asks for tools | as `Terminal` |
 | `ToolBatch` | the response requests local or MCP tools | the provider's `Completed` transition; the exchange promotion later finalizes it |
-| `Continue` | an assistant continuation (`end_turn: false`), a provider-hosted server pause, or a `Terminal` classification while accepted steering is pending at the decision | the response's history promotion and, for a server pause, its restorable frame; the steers it saw apply at the safe boundary that follows (§3.5 item 4) |
+| `Continue` | an assistant continuation (`end_turn: false`), a provider-hosted server pause, or a `Terminal` classification while accepted steering is pending at the decision | the response's history promotion and, for a server pause, its restorable frame; the steers it saw apply at the safe boundary that follows (Section 3.5 item 4) |
 | `RetryOutputLimit` | `OutputLimit && !output_limit_retry_taken && !over_budget` | the output-limit retry note |
 | `RetryContentFilter` | an incomplete content-filter refusal while `content_filter_retry_spent` is false | the guidance note |
-| `OverflowFold` | a provider context-overflow refusal while overflow recovery is available | `overflow_recovery_taken`; the fold's own workflow (§10.5) prepares in a later commit |
+| `OverflowFold` | a provider context-overflow refusal while overflow recovery is available | `overflow_recovery_taken`; the fold's own workflow (Section 10.5) prepares in a later commit |
 
 **Length classification.** With no local call, a `Length` response with visible
 non-whitespace text is a terminal answer carrying `FinishReason::Length`, even
@@ -2610,7 +2519,7 @@ consecutive empty Length fails the turn. A successful classified round resets
 the guard. An incomplete local call also uses the existing output-limit path
 and never dispatches, whether it reaches the driver as a call inside a Length
 response or was revoked by the protocol kernel into an empty Length (a Messages
-`max_tokens` stop, or a Chat `length` stop, with client tool input, §6.1). A
+`max_tokens` stop, or a Chat `length` stop, with client tool input, Section 6.1). A
 Messages `model_context_window_exceeded` stop is not that output limit: the
 stream fails before a terminal response is sealed, and with no hosted effect
 the providers classify it as `ContextLimit`, so the driver takes one
@@ -2639,7 +2548,7 @@ recorded. `TurnBudgets` is the only authority for each guard, live and
 restored: in particular the content-filter retry is spent exactly when
 `content_filter_retry_spent` says so, whatever later folds did to the guidance
 note in history. Paid-fold failure
-accounting (the round backoff and the per-turn failure count, §10.5) stays
+accounting (the round backoff and the per-turn failure count, Section 10.5) stays
 derived from the ordered ledger's paid finalization fences; `paid_fold_spent`
 only carries that derivation into a restored driver.
 
@@ -2664,7 +2573,7 @@ abandoned root's terminal record names its claim, cause and closed operations,
 and the recovery note's entry identity derives from the turn, so recovering the
 same cut twice does not publish a second closure.
 For a root already Finalized `RecoveryRequired`, the closure commit appends
-exactly one Command `Finalized` → `Finalized` enrichment transition that only
+exactly one Command `Finalized` -> `Finalized` enrichment transition that only
 adds this report. The original terminal result, checkpoint and conversation
 bindings, and usage remain byte-identical. The codec validates this sole
 exception to a record finalizing once; it is allowed only for
@@ -2677,9 +2586,9 @@ added report must reproduce that checkpoint's terminal bytes exactly. Replay
 keeps the original checkpoint and conversation bindings and dispatches nothing;
 a different canonical input under the same command identity remains refused.
 
-These encodings, and the exposed name on each canonical tool call (§6.5), are
+These encodings, and the exposed name on each canonical tool call (Section 6.5), are
 runtime checkpoint encodings (chapter 00). Reopen uses the readable
-checkpoint window (§5.2), not a substitution of current semantics for old
+checkpoint window (Section 5.2), not a substitution of current semantics for old
 canonical bytes.
 
 The recovered-turn handle exposes a single-take `Turn` capability, shared across
@@ -2697,7 +2606,7 @@ this is an observation, not a new decision operation or dispatch admission.
 **The closure table.** Let T be the branch's newest open root turn, R its root
 command and P T's newest round provider operation (a compaction's own
 provider attempt is a compaction record, not a round). A commit obligation is recovered
-first (§5.3), and a pending effect decision, tool batch or hosted server-pause
+first (Section 5.3), and a pending effect decision, tool batch or hosted server-pause
 frame is restored, not closed. Otherwise the first matching row closes T.
 
 An open whose builder closes effect-decision barriers
@@ -2754,7 +2663,7 @@ still commits `Cancelled { cause: Requested }` and the cancelled-prompt
 note "the user cancelled the request above before it was answered. Do not
 continue or act on it unless the user asks for it again.", and finalizes
 the same baton. This build never writes an unpromoted server pause,
-because a pause's decision, frame and response are one commit (§3.5 item
+because a pause's decision, frame and response are one commit (Section 3.5 item
 5); a head that has one restores whether or not the option is set, and
 `abandon` is how a caller that does not continue it closes it.
 Restore requires a decodable effect-decision, server-pause or tool-batch frame,
@@ -2835,9 +2744,9 @@ driver of this build never writes one.
 
 **Session-workflow compactions.** A Working head whose open obligations all
 belong to one session-workflow compaction (a `/compact`, scheduled or
-capacity-recovery pass admitted with `WorkflowAdmitted`, §10.5) and that has no
+capacity-recovery pass admitted with `WorkflowAdmitted`, Section 10.5) and that has no
 open root turn closes by these rows, in the open's closure commit; each row
-commits that workflow's `WorkflowSettled` fact (§5.11):
+commits that workflow's `WorkflowSettled` fact (Section 5.11):
 
 This row owns only Endpoint compactions, as recorded in the compaction request.
 A TurnFence fold outstanding after its turn's `RecoveryRequired` terminal
@@ -2849,7 +2758,7 @@ Its feed settlement remains `TurnFence`, not `Endpoint`.
 |---|---|---|
 | summary provider Prepared | ProvenNotDispatched; both records finalized | `Abandoned { summary_unsent: true }` |
 | summary provider Dispatched, LocatorBound or OutcomeUnknown | closed outcome unknown; both records finalized | `Abandoned { summary_unsent: false }` |
-| summary provider Completed with its summary | the live fold publication applied over the recorded summary (§10.5), exactly as the live workflow would have published it | `Compacted` |
+| summary provider Completed with its summary | the live fold publication applied over the recorded summary (Section 10.5), exactly as the live workflow would have published it | `Compacted` |
 | failure evidence recorded (compaction Completed or ProvenNotDispatched with its failure, summary settled) | the live failure publication over the recorded failure | `Failed` |
 
 Both abandonment rows are one quiescent closure commit at the workflow's
@@ -2922,9 +2831,9 @@ operation-ledger authority. Rebuilds and recovery enrichment preserve it.
 Abandonment never promotes a family artifact or reconstructs a request or
 occupancy anchor: it publishes the head's retained artifact and anchors, so
 the next request's artifact, cache affinity, history and stable prefix are
-unchanged. Checkpoint/object pruning at a Working head (§4) retains the
+unchanged. Checkpoint/object pruning at a Working head (Section 4) retains the
 head's recovery closure and the bounded recent checkpoint horizon; live ledger
-retirement (§3.1) separately removes only finalized dependency-free records
+retirement (Section 3.1) separately removes only finalized dependency-free records
 below P. Neither permits reopening to infer dispatch authority from absence.
 The authenticated head counter survives pruning; retained evidence missing from
 its closure is integrity failure, never replay permission.
@@ -2953,11 +2862,11 @@ the evidence comes from:
   and all later commits remain fenced by the lease;
 - the `sessions::rehearsal` inspector reads it from one
   `SqliteSessionStore::inspect_branch` snapshot;
-- the recovery-scope check (§4.1) accepts every verdict except `Refuse`.
+- the recovery-scope check (Section 4.1) accepts every verdict except `Refuse`.
 
 The full rehearsal inspector therefore predicts the closure an open performs
 on the same bytes by construction. The closure an open performs is committed atomically with
-its feed record (§5.11); a consumer learns the closed turn's single terminal, or
+its feed record (Section 5.11); a consumer learns the closed turn's single terminal, or
 the closed workflow's settlement, from that record's `TurnTerminal` or
 `WorkflowSettled` fact. Restorable frames are not closures; typed integrity
 failures are not non-matches.
@@ -2989,7 +2898,7 @@ does not authorize recovery or turn an unknown effect into a completed one.
 ### 5.6 Fork
 
 A fork starts a new branch from an exact safe checkpoint and leaves the source
-branch unchanged. The new branch starts a new agent line (§5.1) whose origin
+branch unchanged. The new branch starts a new agent line (Section 5.1) whose origin
 names the source's line, branch and checkpoint; the source keeps its line and
 its processes. A fork of a read-only predecessor branch is allowed and is the
 way to continue it. A fork copies the job counter (`next_id`) and no job rows:
@@ -2998,7 +2907,7 @@ not forkable. History sharing is copy-on-write, so persisted object writes are
 proportional to new branch data rather than retained history. Validation may
 traverse the current-root closure. Post-publication cache seeding only retains
 Arc clones; closure traversal and O(current-root closure) additional memory
-are deferred to the first read hit (§5.2), never the fork commit path.
+are deferred to the first read hit (Section 5.2), never the fork commit path.
 
 An ordinary fork preserves the binding and the runtime configuration exactly
 (`ForkSessionRequest::new`; the store refuses an ordinary fork that changes
@@ -3012,7 +2921,7 @@ continuation is cleared.
 A recompiling fork (`ForkSessionRequest::recompiling`) carries a freshly
 admitted runtime for the source's own target and keeps the source's history.
 It compiles that runtime the way a rebind that recompiles for its target does
-(§5.7), so its plan carries the caller's current instruction sources. When the
+(Section 5.7), so its plan carries the caller's current instruction sources. When the
 compilation equals the source's configuration it publishes an ordinary fork;
 otherwise it publishes a rebind onto the same target. Both identities are
 derived from the source checkpoint alone: the rebind identity's selectors are
@@ -3028,7 +2937,7 @@ canonical-tool-authority change, not as another target. Recovery
 uses the same request and finds the receipt under either identity.
 A host that crashed mid-fork learns from the source session's feed whether the
 fork was published: a `Branched` record carrying the fork's `WorkflowSettled`
-fact (§5.11). Repeating the same request after the source is open is exactly
+fact (Section 5.11). Repeating the same request after the source is open is exactly
 once by operation id. There is no separate fork or rebind receipt
 reconciliation read.
 `AgentSessions::created_instruction_sources` reads the instruction-source
@@ -3059,10 +2968,10 @@ A rebind names its line transition. Two exist:
   moves the line's head and adds one to its generation. The target's job
   ledger takes every source row, running and pending-notice, owned by the
   target head (`JobOwner` at the new generation); a `JobHost` hands the live
-  process service to the target when it attaches (§8.5). The source becomes
+  process service to the target when it attaches (Section 8.5). The source becomes
   read-only history: it can be viewed, exported and forked, and every commit on
   it is refused `NotLineHead`. A source that is not its line's head cannot be
-  rebound this way. The move is fenced as §5.1 describes, and the line's
+  rebound this way. The move is fenced as Section 5.1 describes, and the line's
   pending job terminals are folded into the handed-off ledger by the
   publication itself.
 - **New-line rebind** (`RebindSessionRequest::starting_line`): a fork onto a
@@ -3077,7 +2986,7 @@ A rebind names its line transition. Two exist:
 
 **Running jobs need a `JobHost` to move.** A head advance hands running rows to
 the target, and only a host-owned `JobHost` can hand the process service with
-them (§8.5); a driver's private service dies with it. The rule is decided on
+them (Section 8.5); a driver's private service dies with it. The rule is decided on
 durable state: a head-advancing rebind whose source head checkpoint has job
 rows without terminal evidence is refused before any lease is taken, with
 `RebindSessionOutcome::Refused` and `RebindRefused::RunningJobsWithoutJobHost`,
@@ -3129,8 +3038,8 @@ archived but not deleted, with their archived revisions, so a consumer can
 finish each with `delete`. Whether an archived session is an interrupted
 deletion is the consumer's rule, not the library's: a consumer that archives
 only as the first half of a deletion may treat every listed session as one
-(Plak does, chapter 02 §2.5.3). A closed child-agent session is an ordinary
-session. In the opt-in host retirement workflow (chapter 03 §6.7), the
+(Plak does, chapter 02 Section 2.5.3). A closed child-agent session is an ordinary
+session. In the opt-in host retirement workflow (chapter 03 Section 6.7), the
 facade can prove a released, quiescent single-branch session is eligible and
 return its current session revision without changing it. Archive rechecks
 that revision and the exact branch checkpoint together with lease, runtime
@@ -3143,7 +3052,7 @@ A read-only head proof can also bind authenticated quiescent metadata to a
 feed cursor. It needs a complete retained suffix after that cursor, not
 necessarily an empty one: release and prune records do not publish a head.
 
-Pruning superseded history (§4, §5.1) is the in-place reclaim: it keeps the
+Pruning superseded history (Section 4, Section 5.1) is the in-place reclaim: it keeps the
 session whole and needs no archive. It runs only on a line's head: a
 predecessor branch of a live line is kept whole as read-only history
 (`AgentSessions::prune_history` answers `PruneHistoryOutcome::Superseded`) and
@@ -3157,7 +3066,7 @@ before: nothing is promoted to head, and they are still reclaimed only by
 deleting their sessions. Opening one for work, or verifying that open, is
 refused as `AgentSessionsErrorKind::LineEnded` (not `NotFound`: the branch is
 still there); `prune_history` answers `PruneHistoryOutcome::LineEnded`; a fork
-of one starts a new line. A carry from one starts a new line too (§5.10).
+of one starts a new line. A carry from one starts a new line too (Section 5.10).
 
 ### 5.10 Portable history and seeded sessions
 
@@ -3171,10 +3080,10 @@ It also refuses a job row without durable terminal evidence as
 `AgentSessionsErrorKind::UnsettledProcesses`. The remedy is to resume the
 session and send a prompt to deliver its process notices before exporting.
 Lease-release metadata is not evidence that a process stopped. The product
-export encoding is owned by chapter 02 §2.5.1.
+export encoding is owned by chapter 02 Section 2.5.1.
 
 The product also uses three unsupported SQLite inspection seams for child
-traces (chapter 02 §2.5.1). `SqliteSessionStore::inspect_live_head_metadata`
+traces (chapter 02 Section 2.5.1). `SqliteSessionStore::inspect_live_head_metadata`
 reads the owning non-archived session row, current branch head and verified
 checkpoint metadata in one read-only snapshot. It validates the metadata
 and obligation paths, not the conversation objects. The facade's
@@ -3198,7 +3107,7 @@ replay material. Export also captures the committed named-state map.
 grammar and quotas; `named_state` returns those values as JSON. Session creation
 seeds them atomically with history at genesis. Replay stripping and validation
 do not discard named state; reopen and fork retain the ordinary map authority.
-This neutral JSON carrier is available with `store` (§12.1); it does not
+This neutral JSON carrier is available with `store` (Section 12.1); it does not
 require the `composition` feature or link a worker, provider or HTTP
 implementation.
 
@@ -3235,12 +3144,12 @@ ledger under it and folds the line's pending job terminals, and the genesis
 names that line at the next generation with every row handed to the new head.
 The create transaction moves the line's head across sessions only if that
 lease is still current and that exact head is still the line's head and
-Quiescent (§5.1), so the source branch becomes read-only with every row and
+Quiescent (Section 5.1), so the source branch becomes read-only with every row and
 notice handed over exactly once; the source lease ends once the create
 settles. The create is refused as `Ownership` while another owner, including a
 lease-only holder, holds the head, as `NotQuiescent` while the head has an
 unfinished turn or workflow, and as `UnsettledProcesses` when the head has
-running jobs and the new binding installs no `JobHost` (§5.7); a refusal
+running jobs and the new binding installs no `JobHost` (Section 5.7); a refusal
 releases the head's lease it took. An exact retry of a published carry's
 operation is answered from its create receipt: the same session at the same
 genesis. `AgentSessions::line_head_of(locator)` reads where the line of a
@@ -3279,7 +3188,7 @@ prose) and which keeps that block's `summarized_turns` record. The segment
 stays a compaction segment and moves to position zero, ahead of the retained
 user, developer and system prefix: the marker stands in for context before
 those messages. A plain summary occupies position zero; only a bound native
-successor may retain its instruction prefix ahead of its summary (§10.2).
+successor may retain its instruction prefix ahead of its summary (Section 10.2).
 The count is a sum, so the move does not change `(prompts, turns)`.
 A reasoning-replay segment left with no reasoning becomes conversation. An item
 that remains keeps
@@ -3374,7 +3283,7 @@ consumer table:
 An effect's presentation subject is the one a live `ToolStarted` carries,
 computed by Plakous core from the committed call block (the history variant
 when the arguments exceed 64 KiB), never from live event state, redacted by the
-shared preview redactor and bounded to one line of 240 bytes (chapter 04 §5).
+shared preview redactor and bounded to one line of 240 bytes (chapter 04 Section 5).
 It is the only display text a fact carries. An operation reports each reported
 state it reached in that commit, in order (a closure may record two, such as
 `OutcomeUnknown` then `Finalized`). After the longest common prefix with the
@@ -3420,7 +3329,7 @@ removes from the store, so
 a fact can never describe work the checkpoint does not hold, and a recovery
 commit (an abandonment, a local terminal finalization, a compaction closure)
 states its closure in the same vocabulary as live work. A turn's decision
-commit (§3.5 item 1a) yields only the provider's `OperationAdvanced` to
+commit (Section 3.5 item 1a) yields only the provider's `OperationAdvanced` to
 `Completed`, `ProvenNotDispatched` or `OutcomeUnknown`, according to the
 recorded attempt outcome; its `TurnTerminal` comes from the consequence commit, whether the
 live driver or a recovering open runs it. A fork or rebind record
@@ -3446,7 +3355,7 @@ Read-only context inspection's `Unavailable` carries no
 workflow-admission claim.
 A workflow is settled only by a commit: an admitted
 workflow whose owner was lost is settled by the next open's closure commit
-(§5.5), so there is no recovery-required settlement. Every committed runtime
+(Section 5.5), so there is no recovery-required settlement. Every committed runtime
 outcome a consumer can observe through a result or receipt is also a fact of
 the record that made it durable, so no consumer needs a lookup to learn what
 happened.
@@ -3469,7 +3378,7 @@ conversation, any `create`) starts a new feed at 1.
 `feed_tail`. A record's encoding is at most 1 MiB, the page bound; the round,
 tool-call and batch bounds keep every record this build writes far below it,
 and a mutation whose record would exceed it is refused before commit as a typed
-limit error (§13.2): `SessionStoreError::Capacity` with bound `feed record
+limit error (Section 13.2): `SessionStoreError::Capacity` with bound `feed record
 bytes`. When a session holds more than 262,144 records or more
 than 64 MiB of encoded records, the store trims the oldest records down to
 seven eighths of the exceeded bound, in batches of at most 4,096 records, each
@@ -3481,7 +3390,7 @@ and a history read through such a checkpoint returns the ordinary `Pruned`
 refusal. A consumer whose cursor is below `feed_retained_from - 1` receives
 `FeedPage::BehindRetention` with `feed_retained_from` and the session's current
 branch heads. It rebuilds its state from the current head and its canonical
-history (§12) and resumes at the current tail; nothing older is recoverable from
+history (Section 12) and resumes at the current tail; nothing older is recoverable from
 Plakous. A cursor that reached the tail through such a rebuild proves nothing
 about records below `feed_retained_from`: a command or workflow the consumer
 submitted and finds no fact for is resubmitted under its own identity, and the
@@ -3490,7 +3399,7 @@ runtime's answer to a recorded identity (a `Duplicate` whose `feed_seq` is below
 `AgentSessions::head_running_turn` reads the ordinary running turn from an
 exact head without a lease; quiescent and session-workflow heads return none,
 and a stale locator refuses rather than adopting a later head. The metadata
-read does not check for corruption in non-metadata objects (§5.2).
+read does not check for corruption in non-metadata objects (Section 5.2).
 
 **Reads.** The port reads `read_feed(session, after, max_records)` and
 `feed_tail(session)` without a lease, a driver or a write, also after archive
@@ -3498,16 +3407,16 @@ and shutdown. A store page is at most `max_records` records and 1 MiB encoded
 (one record always fits); a cursor at or past the tail reads an empty page, and
 an unknown or deleted session is `NotFound` at the port. The facade exposes:
 
-- `AgentSessions::feed_page(FeedPageRequest)` — records after a cursor, oldest
+- `AgentSessions::feed_page(FeedPageRequest)` -- records after a cursor, oldest
   first, at most 256 records or 1 MiB encoded per page, with the tail observed
   in the same read; `BehindRetention` as above; an unknown session is a typed
   lookup refusal and a deleted one is `Deleted`;
-- `AgentSessions::subscribe_feed(session_id)` — an in-process, coalescing tail
+- `AgentSessions::subscribe_feed(session_id)` -- an in-process, coalescing tail
   notification: `FeedSubscription::changed()` resolves with the newest tail
   after the store acknowledged a mutation. It carries no records and never
   backpressures the runtime; a consumer reads pages after it fires;
 - `AgentSessions::inspect_feed_sqlite(path, request)` (feature
-  `sessions-sqlite`) — the same page read over one read-only SQLite snapshot,
+  `sessions-sqlite`) -- the same page read over one read-only SQLite snapshot,
   for offline inspection, with no runtime, lease or write.
 
 A projector reads the content a record names through three bounded reads at
@@ -3515,8 +3424,8 @@ the record's checkpoint. They need no lease, take no driver and write nothing,
 and a checkpoint other than the branch head is never a stale refusal:
 
 - `AgentSessions::feed_items(FeedItemsRequest { session, branch, checkpoint,
-  first_ordinal, count, first_entry, last_entry })` — the `HistoryAppended`
-  items as the transcript-source presentation parts (§12), byte-identical to
+  first_ordinal, count, first_entry, last_entry })` -- the `HistoryAppended`
+  items as the transcript-source presentation parts (Section 12), byte-identical to
   live observations, at most 4,096 items per read. `first_entry` and
   `last_entry` are optional and checked when named. A reader splits a longer
   range into chunks of at most 4,096 items read at the same checkpoint: only
@@ -3526,7 +3435,7 @@ and a checkpoint other than the branch head is never a stale refusal:
   named checkpoint itself, never from the fallback below (it returns
   `NotRetained` there), so a split range is either read whole at its own
   checkpoint or reported not retained;
-- `AgentSessions::feed_call(FeedCallRequest { session, branch, checkpoint, call })` —
+- `AgentSessions::feed_call(FeedCallRequest { session, branch, checkpoint, call })` --
   one call, named by its operation id or, for a call rejected before
   preparation, by its call id: an effect's, process session's or Code Cell's
   call block (canonical and exposed names, arguments) and, once committed, its
@@ -3537,7 +3446,7 @@ and a checkpoint other than the branch head is never a stale refusal:
   result (a wait's wake reason, an adoption's file count); the consumer's row
   rules bound and redact whatever it persists;
 - `AgentSessions::feed_terminal(FeedTerminalRequest { session, branch,
-  checkpoint, turn_id })` — the root's terminal record: the result, the failure with its
+  checkpoint, turn_id })` -- the root's terminal record: the result, the failure with its
   kind and diagnostic message, the abandonment claim, cause and closed
   operations, and the steering settled unapplied.
 
@@ -3608,7 +3517,7 @@ sequence. Expiry of a lease without a release appends nothing. A consumer that
 crashed after the store committed and before it applied the record finds the
 record on its next read: the consumer is simply behind.
 
-**Relation to live events.** Live events (§11.1) observe the same work earlier
+**Relation to live events.** Live events (Section 11.1) observe the same work earlier
 and in more detail (deltas, progress, retries), but they are observation. An
 event that reports a commit (a turn terminal, a tool outcome, a compaction) names
 the feed sequence of that commit. Event loss, coalescing, a lossy subscriber or a
@@ -3664,18 +3573,18 @@ reviewed family rules. Unsafe ids are skipped for OpenAI and xAI but fail the
 Anthropic listing. Row bounds precede filtering; duplicate checks precede
 provider-specific row validation. Reviewed-table loading, schema and family
 admission belong to each provider, including the Anthropic admission timestamp
-and OpenAI manifest. Hosted listing-cache policy is specified in spec 02 §2.3.
+and OpenAI manifest. Hosted listing-cache policy is specified in spec 02 Section 2.3.
 
 ### 6.1 Three kernels, thin dialects
 
 Plakous has one neutral runtime and three wire-family kernels:
 
-- **Responses** — OpenAI Responses-shaped routes: shared request construction,
+- **Responses** -- OpenAI Responses-shaped routes: shared request construction,
   streaming projector, continuation, and Responses-specific attempt hooks.
-- **Messages** — Anthropic Messages semantics: its own ordering, tool-result
+- **Messages** -- Anthropic Messages semantics: its own ordering, tool-result
   adjacency, thinking and signature handling, cache prefixes, and compaction
   behavior.
-- **Chat Completions** — bounded messages and tools, choice lifecycle, finish
+- **Chat Completions** -- bounded messages and tools, choice lifecycle, finish
   and usage, exact configured reasoning replay, and SSE `[DONE]` semantics.
 
 Chat ignores additive fields on known chunk and choice envelopes and usage
@@ -3721,7 +3630,7 @@ canonical output is empty, finish reason is `Refusal`, and usage, response
 identity, request-plan identity, and provider metadata are retained. Optional
 provider refusal category and explanation enter the existing neutral finish
 detail only after control-character removal, credential redaction (the shared
-display redactor of chapter 04 §5), and the
+display redactor of chapter 04 Section 5), and the
 2,048-byte public diagnostic bound. Missing or null fields add no explanation. Stream
 observations remain provisional; they are not assistant history or replay
 material. No refused proposal executes and no tool result is fabricated.
@@ -3734,7 +3643,7 @@ or not, the entire provisional response is revoked exactly as for refusal: no
 client input is parsed, canonical output is empty, finish reason is `Length`
 with detail `stop_reason=max_tokens`, and usage, response identity,
 request-plan identity, and provider metadata are retained. The driver
-classifies that empty Length as typed `OutputLimit` (§5.5): it discards the
+classifies that empty Length as typed `OutputLimit` (Section 5.5): it discards the
 response, retries once with the output-limit note, and a second consecutive
 output limit fails the turn. No revoked proposal is offered for execution,
 recorded as a call, or replayed. An output-limit stop without client input
@@ -3747,12 +3656,10 @@ not an output limit. The stream fails before a terminal response is sealed:
 there is no empty `Length` and nothing from the provisional response is
 committed. With no hosted effect, Anthropic and OpenRouter mark the failure
 `context_overflow` and classify `ModelErrorKind::ContextLimit`, so the driver
-takes one `OverflowFold` (§5.5). Closed client-tool input is dropped unparsed.
-After possible hosted effects the same stop is an unsupported terminal
-requiring reconciliation and is not classified as `ContextLimit`. The
-context-window stop is rejected before finish mapping, so it never commits the
-`Length` terminal that stop used to produce. Replay ignores stop reasons, so
-that former mapping is unused.
+takes one `OverflowFold` (Section 5.5). Closed client-tool input is dropped unparsed.
+After possible hosted effects
+the same stop requires reconciliation, not `ContextLimit`. It never
+produces a `Length` terminal. Replay ignores stop reasons.
 
 A programmatic `tool_use` (a customer tool invoked by a provider-hosted
 caller) stays deferred until the terminal reason is known, and it is a hosted
@@ -3770,7 +3677,7 @@ same way as a Messages `max_tokens` client tool: no slot is parsed or
 projected, and the terminal is an empty `Length`. `tool_calls` without a slot
 and any other finish with a slot remain invalid. Responses already reports an
 unfinished function call at `max_output_tokens` as a definite output-limit
-failure (§6.5), with the same consequence.
+failure (Section 6.5), with the same consequence.
 
 The neutral response assembler permits an empty `Refusal` or `Length` terminal
 to revoke provisional output after validating normal identity, metadata, plan,
@@ -3874,13 +3781,13 @@ serializer unwraps it into native JSON. Existing variants, artifact revisions
 and sealed digests are unchanged. An older decoder refuses that unfamiliar
 persisted tag as an invalid artifact envelope, rather than treating native cited
 text as uncited text. Exports v14 and v13 carry the opaque replay vocabulary
-(chapter 02 §2.5.1).
+(chapter 02 Section 2.5.1).
 
 **On this wire reasoning has exactly two forms, and text is not one of them.** A
 thinking block is replayed with its signature or not at all, and a redacted block
 is replayed opaque or not at all. **Under exact thinking replay, reasoning that
 cannot take one of those two forms is dropped, never flattened into assistant
-text** — whether it arrived without a signature, carried one bound to another
+text** -- whether it arrived without a signature, carried one bound to another
 protocol or configuration, carried an empty one, or has a visibility this wire
 has no native form for. **Claude OAuth and the maintained Anthropic API route both require exact
 thinking replay**, and both build their request translator through one
@@ -4001,21 +3908,21 @@ that still refuses preparation and names its axis; it is checked before the
 stable prefix, so it is never downgraded to a fresh request. Within one driver the stable prefix is fixed at construction, and a
 reopen must reproduce it exactly (a mismatch is an incompatible session whose
 diagnostic names the differing fields), so the in-session changes are the
-operation-budget wrap-up's `tool_choice` (§3.3), which keeps bound replay, and
+operation-budget wrap-up's `tool_choice` (Section 3.3), which keeps bound replay, and
 the native compaction dispatch's own prefix, which differs only by that
 workflow-only trigger and carries the validated active artifact.
 Harness-summary, portable-retry and offline-successor probe prefixes never
 attach the artifact; native fit probes use the same replay basis as native
 dispatch. A rebind clears the artifact. When the driver observed the round that produced the active
 artifact, a round whose full stable prefix differs, `tool_choice` included,
-emits `ModelArtifactPrefixDrift` telemetry naming the fields (§11.2); the
+emits `ModelArtifactPrefixDrift` telemetry naming the fields (Section 11.2); the
 artifact binding holds only the reuse digest, so a producer from before a
 reopen is unnamed.
 There is no artifact replay floor: an artifact authorizes every compatible
 historical envelope in its covered prefix. The exact binding, the stable-prefix
 reuse identity with its closed native-trigger refinement and fresh preparation
 on every other prefix difference are the guards;
-the offline compaction rules of §10.2 keep a pass from re-admitting replay a
+the offline compaction rules of Section 10.2 keep a pass from re-admitting replay a
 later artifact would resurrect.
 For Responses, compatibility requires the envelope's exact producing account,
 model, family and dialect. The canonical replay scope and its digest include the
@@ -4041,7 +3948,7 @@ limits and ordinary context admission still apply.
 Long stateless requests remain bounded by context admission: byte estimators
 count `encrypted_content` as part of the request, not as free replay. The
 complete prepared wire body and the standard inference transport (including
-the default credential gateway) have the same 32,000,000-byte ceiling (§13.2).
+the default credential gateway) have the same 32,000,000-byte ceiling (Section 13.2).
 Fresh Responses lowering preserves local and MCP calls in their stored
 `Requested` state, with the ordinary protected call/result correlation checks.
 Tool execution appends results without changing that stored state. A projected
@@ -4119,7 +4026,7 @@ one physical attempt. Native child binding has no separate catalog probe: its
 provider resolution obtains fresh exact-route catalog evidence once and uses
 that same row to validate the selected model, native tool mode and named
 processing tier. Enrollment chooses a presentation candidate, never admission
-authority; missing or contradictory authenticated facts fail closed (§7).
+authority; missing or contradictory authenticated facts fail closed (Section 7).
 Named processing tiers are validated against the fresh row for every lineage,
 including root binding, attach and re-resolution: Codex may advertise tiers;
 xAI and Claude rows advertise none.
@@ -4132,7 +4039,7 @@ whole resolution operation after 500-750 ms jittered backoff (or the provider's
 longer `Retry-After`). The failed operation must finish and release its
 compatibility flock, lifecycle lock and Ready lease **before** that wait.
 Both operations and backoff nest inside the caller's 120-second startup wait
-for creation, Start acknowledgement and registration (chapter 03 §2.1), never
+for creation, Start acknowledgement and registration (chapter 03 Section 2.1), never
 restart it. Resolution uses the earlier of its own bound and the caller's
 deadline, reserving ten seconds for startup completion. A retry is allowed only
 when its delay is at most 15 seconds and the remaining startup budget covers
@@ -4235,7 +4142,7 @@ input windows, output limits, effort levels, thinking types and lifecycle.
 It never decides whether
 or how a model is driven: a crate-reviewed family rule maps the id to an
 existing capability profile, and pricing thresholds and hosted-feature support
-come only from the provider crate's bundled reviewed table. A listed id with no
+come only from the provider module's bundled reviewed table. A listed id with no
 family rule or no reviewed row is refused with its reason, never admitted on a
 pattern match alone.
 
@@ -4274,13 +4181,8 @@ lowering and never stored as a turn.
 The credential authority selects one immutable exact URL/API profile, and
 compatible bearer material or wire grammar cannot change it.
 
-| Route | Profile |
-| --- | --- |
-| OpenAI API key | `https://api.openai.com/v1/responses` |
-| Codex OAuth (ChatGPT subscription) | `https://chatgpt.com/backend-api/codex/models` and `https://chatgpt.com/backend-api/codex/responses` |
-| SuperGrok OAuth (`xai.grok_subscription`) | `https://cli-chat-proxy.grok.com/v1`, with `GET /models` and `POST /responses` |
-| xAI API key | `https://api.x.ai/v1` |
-| OpenAI-compatible local/self-hosted | Operator-configured base URL plus `/chat/completions` |
+The provider integration owns the profile table, including each exact origin,
+catalog path and inference endpoint.
 
 Codex OAuth never reaches OpenAI Platform. OAuth subscription and API-key
 Platform credentials never cross origins or fall back to one another, and
@@ -4293,88 +4195,37 @@ literal, declares its context window, and reserves output within that window.
 The endpoint and optional caller-injected bearer are bound together before
 preparation; there is no credential lookup, redirect, or fallback to a different
 URL, credential, or protocol. Plain HTTP is available only on the two numeric
-loopback origins in §13.1; LAN endpoints require HTTPS. The dialect may project
+loopback origins in Section 13.1; LAN endpoints require HTTPS. The dialect may project
 visible reasoning and emit strict function annotations when explicitly enabled;
 neither setting implies opaque replay or a provider reasoning-effort contract.
 
-The Codex OAuth reference client is `0.169.0`; the authenticated catalog request
-sends `client_version=0.169.0`. Its catalog contract is the `rust-v0.169.0`
-source revision's `codex-rs/models-manager/models.json` at commit
-`d32063f96c2dff1dc96af839b3952abb6acfeda4`. The 2026-11-15 source review
-compared `rust-v0.166.0` (`6ff1e1ca3b30fc8b914720681fcf5fe62e95f856`)
-with that stable tag. The bundled catalog is byte-identical: SHA-256
-`1384625c0b6b3e67d3c60da29becea2b017f2c283fc1e2d05b8edafb4698eb10`.
-Existing enrolled rows' tool modes, reasoning levels, windows, truncation,
-Responses Lite, parallel calls, service tiers and minimum versions are unchanged;
-`gpt-6.1-terra` remains unenrolled. OAuth client, scopes, endpoints, callback,
-refresh request and truthful Plak identity are unchanged, so the consent profile
-and its original source provenance remain unchanged. The source comparison is
-not a native 0.169.0 capture or live qualification. The earlier native 0.166.0
-capture remains historical evidence only. Plak sends the new reference version
-while retaining `originator=plak` and its truthful user agent. The reference
-client also sends
-`x-codex-beta-features: remote_compaction_v2` on ordinary turns; Plak sends that
-header only on a remote-compaction request, because it claims a capability
-only that request uses. Ordinary and remote-compaction requests send
-`session-id` equal to the body's `prompt_cache_key`, bound exactly to physical
-dispatch. The backend keys prompt caching on this header, not the body field.
-A missing, non-string, or header-invalid key is refused. This Plak-owned affinity
-does not borrow client identity: `originator=plak` and the truthful Plak user
-agent remain unchanged. Its compiled compatibility
-profile carries an advisory review due date; a re-review that changes no
-contract keeps earlier acceptances current (§7.2).
+Codex OAuth binds its reviewed reference-client revision and authenticated
+catalog. The catalog distinguishes bundled rows from exact enrolled
+server-delivered rows. Subscription windows do not establish API limits;
+catalog admission does not qualify inference. The compatibility review
+deadline is advisory; a re-review with no contract change does not invalidate
+acceptance (Section 7.2).
 
-The 2026-11-17 sanitized authenticated capture with `client_version=0.169.0`
-also enrolls exact server-delivered `gpt-6.2-sol` and `gpt-6.2-astra` rows.
-Both advertise visibility `list`, `code_mode_only`, Responses Lite,
-`low, medium, high, xhigh, max` (default `low`), 95% effective context and
-`priority` service tier. Sol's working context is 500,000 tokens; Astra's is
-272,000; both advertise a maximum context of 872,000. These subscription
-windows are not Platform API limits. The stable 0.169.0 and latest reviewed
-prerelease `rust-v0.171.0-alpha.12` public catalogs contain no 6.2 rows or
-6.2-specific prompt source. No first bundled release is established by that
-source review: delivery is authenticated and server-side. The existing parser,
-Code Mode contract and GPT-6 prompt base apply unchanged; there is no reference
-bump, consent revision, prompt-source change or additional format cut. The
-capture proves catalog admission, not inference qualification.
-The hidden, non-default `test-support` feature alone exposes the Codex manager
-and `NativeSubscriptions` clock seams for offline fixtures; it is not a
-supported facade API. Consent, catalog, side requests and token time checks
-share that test clock. Refresh-lead fixtures advance from a fixed review
-epoch using monotonic elapsed time. Production constructors remain clock-free
-and use the system clock.
-Authenticated catalog
-`use_responses_lite` evidence selects the request mode and binds its identity.
-No Codex request carries a top-level `instructions` string: instructions travel
-as a developer message prepended to the input, identified as `msg_` plus a
-hyphenated RFC 9562 v8 UUID derived from the first 16 SHA-256 digest bytes of
-the session's cache affinity and instruction text (with the existing domain
-preimage). The Lite `additional_tools` item uses `at_` plus the same UUID shape,
-derived from its existing tools-domain preimage, affinity and serialized tools.
-UUID version and variant bits are set by `uuid::Builder::from_custom_bytes`.
-Retries and reopened sessions keep the same item identity. Bare-hex
-client-minted item ids select a degraded backend path; server-issued history
-ids are unchanged. Responses request-policy execution revision is **11**.
-Ordinary requests keep top-level `tools`. Lite requests additionally prepend a
-developer `additional_tools` item
-(client tools under `functions`, omitted when there are no client tools) before
-that message, omit top-level `tools`, set `parallel_tool_calls=false`, use
-`reasoning.context=all_turns` and low text verbosity, and bind the exact
-`x-openai-internal-codex-responses-lite: true` header to physical dispatch.
-Plak serializes the request body with sorted keys rather than the reference
-client's routing-first field order; field order carries no semantics.
-The reference client's opt-in incremental tool declarations are not adopted.
-The 0.169.0 source also adds optional `prompt_cache_options.ttl`, additional
-catalog Apps/plugin wording and a web-search-provider preference. These do not
-change the enrolled wire: Plak requests no TTL override, ignores unrelated
-catalog extensions, and retains its own tool descriptions. New upstream terminal
-codes (`inference_hook_denied`, `budget_reached`, access-program and audio
-refusals) remain terminal under Plak's conservative unknown-error policy;
-`content_policy_violation` already maps to Policy. Plak does not copy native
-compaction retries, fallback models, background installation or audio retention:
-paid compaction remains single-dispatch and uses the admitted Standard/Lite
-Responses grammar. This is a source review, not evidence that a private backend
-accepts the updated pin.
+The reference-client version does not imply a borrowed client identity.
+Plak uses its truthful originator and user agent. Only remote compaction
+sends its capability header. Both ordinary inference and remote compaction
+bind the physical request's session header to its body cache key. Refuse a
+missing, non-string or header-invalid key.
+Authenticated catalog evidence selects and binds Standard or Responses Lite.
+Codex prepends instructions as a developer message, never a top-level
+instructions string. Client-minted instruction and additional-tools ids
+use distinct digest domains and UUIDv8 syntax, binding session affinity
+and exact content; retry and reopen preserve them. Server ids are unchanged.
+
+Standard uses top-level tools. Lite uses a developer additional-tools
+item before the instruction message, omitting functions when there are no
+client tools. Lite omits top-level tools, disables parallel tool calls,
+requests all-turn reasoning context and low text verbosity, and binds its
+mode header to physical dispatch. Field order is not semantic. The route
+does not adopt incremental tool declarations, a cache TTL override,
+unrelated catalog extensions or fallback models. Unknown terminal codes
+are terminal. Paid compaction stays single-dispatch and uses the selected
+mode.
 Retry advice the reference client reads from a `response.failed` event's
 `error.headers` is not read; that failure keeps the ordinary jittered backoff.
 Tool calls and results retain their call identities on subsequent turns.
@@ -4395,7 +4246,7 @@ On a sampling request, a Responses `response.incomplete` with reason
 retrying once, the host durably appends one user-role `Instruction` fragment
 to canonical history, inside `<content_filter_guidance>` markers. Its entry
 identity is derived from the admitted turn. The failed attempt's recorded
-`TurnBudgets::content_filter_retry_spent` is the retry-budget authority (§5.5);
+`TurnBudgets::content_filter_retry_spent` is the retry-budget authority (Section 5.5);
 the guidance commits with that decision. The guidance uses the same
 host-authored history shape as wake instructions, so
 retained or seeded history lowers on every protocol family. The failure's
@@ -4403,7 +4254,7 @@ retryability still records possible duplicate inference or billing; a possible
 provider-hosted effect suppresses the guided retry and requires reconciliation.
 Likewise, a Length aggregate carrying provider-hosted ToolCall/ToolResult blocks
 is never re-dispatched: keep visible final text, or fail empty output with
-OutputLimit (§5.5).
+OutputLimit (Section 5.5).
 When the model error carries retry-delay advice, the host waits before retrying,
 with cancellation and shutdown still active. The Responses hosts attach none to
 this error: it arrives on an accepted HTTP 200 stream, whose head `Retry-After`
@@ -4446,30 +4297,17 @@ The production constructor fixes the official origin. Explicit loopback test
 transport uses that same executor and credential-origin authority without
 turning fixture authority into production authority.
 
-OpenAI Platform, xAI Platform and OpenRouter Responses prepare and dispatch
-through one API-key skeleton in `plakous_providers::families::responses`. Preparation receives the
-route label, admitted descriptor, validated plan, preparation context, attempt
-dialect, canonical dialect, request authority, output-item replay kind,
-optional previous-response replay kind, the route's adapter, projection and
-accounting revisions, cache classification, observation capacity, clock,
-attempt service and operation timeout. Dispatch receives the route origin,
-path, authorization header, extra headers, body, transport limits, generation
-fingerprint, physical binding and response-head guard. The skeleton never
-reads a bearer and never selects an origin. Exact-URL auth holds: each route
-dials its own origin with its own key slot and never falls back to another
-route's.
+OpenAI Platform, xAI Platform and OpenRouter Responses use the same API-key
+preparation and dispatch skeleton. It neither reads a bearer nor selects an
+origin; each dialect binds its own credential slot, destination, revisions
+and physical request identity.
 
 **API working window unit.** On the three API-key routes (OpenAI, Anthropic,
-xAI) the context envelope maximum is the session's window in **provider input
-tokens**: the provider's input price threshold (Haiku 5.5: 100,000; the
-reviewed OpenAI GPT-6 and GPT-5.6 rows: 272,000; xAI: 200,000) or, under the
-full-window selection, the model's full input window. The envelope's
-measurement certificates name a byte upper bound
-(`complete-messages-body-byte-upper-bound`,
-`responses-wire-bytes-openai-platform-v1`,
-`responses-wire-bytes-xai-platform-v1`), but that bound is only the
-conservative ceiling of §6.8, never the unit compared once a provider count
-exists. Each route requires the stream's reported model to equal the admitted
+xAI) the context envelope maximum is the session's window in **provider
+input tokens**. Use the enrolled working window or, with full-window
+selection, the full input window. The whole-wire byte upper bound is
+the conservative ceiling of Section 6.8, not the comparison unit after
+anchoring. Each route requires the stream's reported model to equal the admitted
 id (Messages `message_start.model`, Responses `ExactRequest`), so every
 completed round with positive input usage anchors: from then on **hard
 admission** and overflow headroom compare `A` (the provider-reported input plus
@@ -4482,137 +4320,49 @@ while using `bytes/4` for scheduled compaction prevents roughly 4x premature
 paid compaction after large tool outputs. Only the unanchored portion is bytes:
 the first request after creation, import or rebind is admitted by the
 whole-wire byte bound or, when that exceeds the window, by the non-guaranteed
-`bytes/4` estimate (§6.8); an unanchored estimate never fires the occupancy
-trigger. A tested consequence: Haiku with a reported 60,000 input tokens on a
-request larger than 100,000 wire bytes fits without compaction; a reported
-95,000 reaches the trigger and 105,000 overflows the working window, while the
-full window (1,000,000) admits it.
+`bytes/4` estimate (Section 6.8); an unanchored estimate never fires the occupancy
+trigger.
 
-**OpenAI API-key model catalog.** `plakous::openai` lists model ids with one
-bounded authenticated `GET /v1/models` on `https://api.openai.com` (the same
-API key, `Authorization: Bearer`, at most 2048 rows and 4 MiB). The listing
-parser admits ids only, ignoring ownership, creation and shutdown
-metadata. Windows, output bounds, efforts and hosted-feature
-flags come from the bundled reviewed table (`api_models.json`, revision
-`openai.api-models.2026-11-17.v1`), checked against the model pages and, where
-a page states no price threshold, the Codex catalog's per-model
-`context_window`. The working window is the documented input price threshold
-(272,000 where the page states the 2x price step), else that Codex window when
-it is below the documented maximum input (so `gpt-daybreak-red-latest` stays
-at its documented 272,000 maximum input rather than the Codex 372,000 window),
-else the full maximum input. The output bound is the documented maximum output
-(128,000 on the reviewed GPT-5.x and GPT-6 profiles). Classification
-(`openai_api_models`) admits `gpt-6-luna`, `gpt-6-sol`, `gpt-5.6-luna`,
-`gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-6.2-sol` and `gpt-6.2-astra`. The first
-five admit `none` through `max`; the 6.2 rows admit only `low, medium, high,
-xhigh, max`, never `none` or `ultra`. Their exact manifest tuples use family
-`gpt-6.2` and profile `openai.platform.gpt-6.2.2026-11-17.r1`. Existing rows retain
-their 2026-11-15 fact provenance; the new review does not rotate their
-unchanged binding contracts.
-The 2026-11-17 official Sol and Astra model pages and compare page establish
-1,050,000 total context, 922,000 maximum input, 128,000 maximum output,
-text/image input, text output, streaming, structured output and Responses
-function tools. Both pages reject `none`; the named ladder is corroborated by
-the sanitized authenticated catalog. The documented input price step gives a
-272,000 working input window for both API rows. Chat Completions is available
-upstream, but tool calling requires Responses (official latest-model guide);
-this route remains Responses only. Sources:
-`https://developers.openai.com/api/docs/models/gpt-6.2-sol`,
-`https://developers.openai.com/api/docs/models/gpt-6.2-astra`,
-`https://developers.openai.com/api/docs/models/compare?model=gpt-6.2-sol&model=gpt-6.2-astra`,
-`https://developers.openai.com/api/docs/guides/latest-model`.
-Other text Responses ids are
-`NeedsReview`. The 2026-11-15 review records `gpt-6.1-terra` with 922,000
-maximum input, 128,000 output, a 272,000 price threshold and `none` through
-`max`, but does not enroll a coding/tool-mode profile for this visual reasoning,
-computer-use and writing model. `gpt-6-cyber` records the same input/output and
-price threshold but no effort ladder: its model page states none. It remains
-`NeedsReview` because approved Daybreak Red access, project setup and an
-`access_programs.cyber` request contract are not implemented. The newly documented
-`gpt-6-rosalind` also remains `NeedsReview`: it is a specialized life-sciences
-model requiring Rosalind Research approval, not an enrolled coding profile.
-`gpt-6-astra` and `gpt-6.1-sol` remain outside the seven reviewed coding profiles.
-The Models endpoint publishes identity and ownership/availability metadata, not
-capability evidence; no authenticated listing was captured for this review.
-Ids containing the reviewed non-coding markers (`tts`,
-`whisper`, `dall-e`, `dalle`, `embedding`, `moderation`, `realtime`, `sora`,
-`audio`, `transcri`, `image`) are `NotCodingModel`. Duplicate safe ids fail
-the listing; unsafe ids are skipped. The caller appends
-an opaque admitted-facts binding to provider semantic evidence schema
-`openai-platform-semantic-evidence-v2` (revision 1). Empty admitted-fact bytes
-leave the previous evidence bytes unchanged. `openai_api_key_fingerprint` is a
-16-hex-digit prefix of the key generation digest, for cache keying, never a
-credential. It and `list_openai_api_models` take the caller's credential
-reference, the one the platform model builder resolves the key under. A table
-row naming an effort or hosted feature the crate does not know fails the
-table rather than being dropped. The cache file is mode `0600` in a directory
-created `0700`, written via a unique temporary name.
-Rows read back from the cache pass the same id checks as a fetched page
-(safe token, no duplicates, row bound). The parsed live page carries ids only;
-ownership, creation or shutdown metadata cannot raise a reviewed limit; an id outside
-the table stays `NeedsReview` or `NotCodingModel`. The provider facts digest
-binds the id, profile, effort ladder and output limit only; price thresholds,
-windows and hosted-feature flags are not in it. The listing function has no
-dial-origin parameter; an installed exchange observer sees its request.
+**OpenAI API-key catalog.** Fetch one bounded authenticated model-list
+page at the fixed API origin. The live listing establishes identity only.
+Skip unsafe ids; duplicate safe ids fail. Apply the same id, uniqueness
+and size validation to cache reads. Use the reviewed API table for
+capabilities, never live ownership or lifecycle metadata to grant them.
+Unknown efforts or hosted features refuse the table. Report unknown
+coding ids as needs-review and exclude known non-coding ids.
 
-**Anthropic API-key model catalog.** `plakous::anthropic` lists models with
-bounded authenticated `GET /v1/models` requests on `https://api.anthropic.com`
-(`x-api-key`, `anthropic-version: 2023-06-01`, `limit=1000`, `after_id`
-pagination, at most 8 pages, 2048 rows, 4 MiB per page and 20 seconds for the
-whole listing). The next cursor must be the page's last id. Malformed JSON,
-unsafe or repeated ids, efforts off the ladder and malformed read fields --
-including a `deprecated_at` or `retires_at` that is not RFC 3339 -- fail the
-whole listing (`accept_anthropic_listed_models`, which a cached list also
-passes); unknown fields are ignored. The listing function has no dial-origin
-parameter; an installed exchange observer sees its requests (empty bodies, the
-key header sensitive). The bundled reviewed table (`api_models.json` in the crate, revision
-`anthropic.api-models.2026-11-15.v2`, reviewed 2026-11-15) carries, per id, the published window,
-output limit, effort levels and adaptive-thinking support, the published
-lifecycle with its `deprecated_at` and `retires_at` times (Sonnet 4.5,
-`claude-sonnet-4-5-20250929`, is deprecated from 2026-09-30 and retires
-2026-11-30; Anthropic names `claude-sonnet-5-5` as its replacement, which the
-table does not record), the input price threshold where the pricing page
-publishes one (Haiku 5.5: 100,000 tokens, rechecked on 2026-11-15) and
-the hosted features its docs list (`featureMetadata.supportedModels`:
-compaction, hosted programmatic tool calling, tool search, web search, web
-fetch, code execution; recorded, not yet used). Classification
-(`anthropic_api_models`) combines a listing with the table and the family
-rules: a live fact may lower the table's (a smaller window or output limit,
-fewer efforts) but never raise it -- a live window, output limit, effort or
-adaptive-thinking claim above the reviewed row is `NeedsReview`, as is any
-`lifecycle` other than `active`, `deprecated` or `retired`; Claude 5.x (`opus`,
-`sonnet`, `haiku`, `fable` lines) and Opus/Sonnet 4.6 and later are admitted
-under the stable adaptive client-tools profile (`claude-5-<line>` /
-`claude-4-<line>` families, output at most 128,000); Claude 4.5 needs manual
-thinking budgets, which this route has not reviewed, and is `NeedsReview`; an
-id outside the table, without adaptive thinking or effort levels, or with limits
-above the family's is `NeedsReview`; a past `retires_at` or `lifecycle:
-retired` is `Retired`, and `deprecated` warns. Classification uses the real
-clock, including for the bundled fallback. The API-key model requires a
-`Usable` model, an effort on its published ladder and an output bound at most
-the model's own `max_tokens`; the config-level reviewed admission
-(`AnthropicPlatformModelConfig`) admits an adaptive id only when it is a usable
-bundled-table row, never on a family-pattern match alone, under that row's
-output limit. The caller appends an opaque admitted-facts binding to the
-provider semantic evidence, so those facts are identity-bearing; the provider
-facts digest (`anthropic.api-model-facts.v2`) binds the id, family, effort
-ladder and output limit only. `anthropic_api_key_fingerprint` is the first 16 hex digits of a
-domain-separated SHA-256 of the key, for keying a cache: not a credential, but
-a candidate key can be checked against it, so it stays in owner-only files.
+Use the documented price threshold for the working window, otherwise the
+reviewed Codex window when below documented maximum input, otherwise full
+maximum input. Do not copy Codex route authority. The documented output
+bound and reviewed effort ladder govern the row. The facts digest binds
+id, profile, efforts and output, not the price threshold, windows or
+hosted-feature flags. Nonempty caller admitted-fact bytes extend semantic
+evidence; empty bytes leave it unchanged. The listing and key fingerprint
+use the constructor's credential reference. The fingerprint is a cache
+key, not a credential. Cache files are owner-only and publish atomically.
+The listing has no caller-selected origin and remains observable.
 
-The 2026-11-15 API review enrolls `claude-fable-5-2` as `claude-5-fable`:
-1,000,000 input tokens, 128,000 output tokens, always-on adaptive thinking and
-low/medium/high/xhigh/max effort. Its API default is high, not the native
-client's medium; this route always sends the caller's explicit effort.
-The November 9 [Platform release notes](https://platform.claude.com/docs/en/release-notes/overview),
-[models overview](https://platform.claude.com/docs/en/about-claude/models/overview),
-[Messages reference](https://platform.claude.com/docs/en/api/messages), thinking,
-effort and pricing pages are the authorities. The Messages endpoint,
-`x-api-key` and `anthropic-version: 2023-06-01` are unchanged. The API review
-is due 2027-02-13T00:00:00Z and does not calendar-refuse. Mythos 5.2 is
-verification-gated and its line remains unreviewed (`NeedsReview`), even if
-listed by a key. A future Fable id without its own reviewed row also stays
-`NeedsReview`; API enrollment does not confer subscription enrollment.
+**Anthropic API-key catalog.** Fetch bounded authenticated pages at the
+fixed API origin. The next cursor must be the last id. Bad JSON, unsafe or
+duplicate ids, unknown efforts or malformed known fields (including
+non-RFC 3339 lifecycle dates) fail the whole list; ignore unknown fields.
+Cache reads use the same validation. The listing is observable.
+
+Use the reviewed table for capabilities. Live facts can narrow window,
+output and effort but cannot expand a reviewed row; an expanded fact or
+an unknown lifecycle is needs-review. Past retirement or a retired
+lifecycle is retired; deprecated warns. Classify against the real clock
+even on fallback. Admit reviewed usable adaptive-thinking rows with an
+explicit effort on their ladder and an output bound no larger than the
+row's. Family resemblance alone, an unreviewed id, missing adaptive
+thinking or effort evidence, or a limit above the family bound is not
+admission. Manual thinking is not enrolled on this route. API enrollment
+does not confer subscription enrollment.
+
+Nonempty caller admitted facts bind semantic evidence. Provider facts
+bind only id, family, effort ladder and output bound. The key fingerprint
+is not a credential but can verify a candidate key, so keep it in
+owner-only files.
 
 Fable 5.2 enforces preserved-thinking prefix checks for every account. Existing
 exact account/model/configuration replay checks remain mandatory; they are not
@@ -4620,76 +4370,39 @@ a local certificate of the provider's prefix check. A prefix rejection is a
 permanent HTTP 400, with no retry, header removal or model fallback. Frozen
 construction keeps system/tools stable; history edits and compaction still
 need the provider's prefix rules and live replay qualification. A model/account
-switch strips incompatible opaque thinking rather than using the API's broader
-cross-model/account-link allowances. Computer toolsets,
-advisor tools, fast mode, per-message effort and provider fallback are not
-enrolled by this coding profile. In particular, the release's
-`computer_toolset_20260801` and advisor-model restrictions do not authorize
-new tools. The refreshed table records documented web-fetch support for every
-bundled row and tool-search support for Sonnet 5. These are provider facts,
-not newly enabled hosted tools in the local client-tools execution profile.
+switch strips incompatible opaque thinking rather than using broader
+provider allowances. Computer toolsets, advisors, fast mode, per-message
+effort and provider fallback are not enrolled. Catalog hosted-feature
+facts do not enable hosted tools in the client-tools profile.
 Fable 5.2 requires 30-day provider retention unless Anthropic expressly
 authorizes otherwise; this route makes no zero-retention claim.
 
-The OpenAI Platform manifest was reviewed on 2026-11-17 and the xAI Platform
-binding and model table on 2026-11-15 against official model pages, Responses,
-function-calling, reasoning and storage documentation. The OpenAI review adds
-the two 6.2 coding profiles; `gpt-6.1-sol` remains unenrolled. The xAI
-review retains its four coding enrollments and conservative capabilities;
-Grok 4.7 Fast remains subscription-only, not an API enrollment. Grok 4.7's
-default encrypted reasoning output is already preserved and replayed unchanged
-by the Responses host. Optional `safety_identifier` and moderation `guidelines`
-are not sent. The OpenAI review is due at 2027-02-15T00:00:00Z and xAI
-at 2027-02-13T00:00:00Z (90 days after each review), but the routes
-never refuse on the calendar: construction, preparation and runtime
-revalidation ignore the review date, built-in facts carry no expiry, and a
-skewed clock before the review date refuses nothing. The review-due date drives
-only local warnings and the publish floor (chapters 02 and 06). Each surface
-derives that date from one review-date constant, as do the OpenRouter Chat and
-Anthropic API surfaces. Re-dating changes no profile, request, or persisted
-encoding.
+The API review deadline is advisory. Construction, preparation and runtime
+revalidation do not refuse on that calendar, including before the review
+date. Built-in facts do not expire. A date-only review changes no profile,
+request or encoding. Chapters 02 and 06 own review warnings and release
+qualification. xAI preserves encrypted reasoning for exact replay; it
+does not send optional safety identifiers or moderation guidelines.
 
-**xAI API-key model catalog.** `plakous::xai` lists models with one bounded
-authenticated `GET /v1/models` on `https://api.x.ai` (the same API key,
-`Authorization: Bearer`, at most 2048 rows and 4 MiB). A second page
-(`has_more` or a cursor), an unknown `lifecycle`, or an unparseable `created`
-or limit fails the listing. The bundled reviewed table (`api_models.json`,
-revision `xai.api-models.2026-11-15.v1`) carries `context_length`, the
-200,000-token long-context price threshold and the effort ladder; an effort
-name off the ladder fails the table. xAI publishes no output limit and input
-and output share `context_length`, so the output bound is reserved out of it:
-`XAI_PLATFORM_MAX_OUTPUT_TOKENS` (128,000), capped at half the context. The
-full input window (`max_input_tokens`) is the context less that reserve; the
-working window is the threshold where it is smaller, else the full input
-window. Classification (`xai_api_models`) admits `grok-4.3`, `grok-4.5`,
-`grok-4.6` and `grok-4.7` under the existing platform profile
-(`grok-4.7`/`4.6`/`4.5`: `low` through `xhigh`; `grok-4.3` also `none`). A
-live `context_length`, threshold or effort above the reviewed row is
-`NeedsReview` and is not adopted; a lower one narrows the row (the smaller
-context and threshold, and the live efforts that are also reviewed when the
-live row publishes any). The platform request policy admits `none`, `low`,
-`medium`, `high` and `xhigh` on the wire as `reasoning.effort`; the
-construction check admits exactly the row's ladder, and refuses an input
-envelope plus output bound above the reviewed context or an output bound
-above the reserve, before any credential is read. Non-reasoning and multi-agent variants, and `grok-build-0.1` (no
-effort parameter), are `NeedsReview`. Image and video ids are
-`NotCodingModel`. The requested model id is the catalog id; the profile id
-stays the shared custom-envelope policy. The caller appends opaque
-admitted-fact bytes to the existing provider semantic evidence (revision 1).
-Empty bytes leave the previous evidence unchanged. The context envelope is
-the token window of "API working window unit" above; its whole-wire upper
-bound is complete lowered wire bytes (`responses-wire-bytes-xai-platform-v1`,
-measurement `xai-platform-complete-wire-bytes`). `xai_api_key_fingerprint` is
-a 16-hex-digit prefix of the key generation digest. The provider facts digest
-binds the id, effort ladder and output limit only. The listing function has no
-dial-origin parameter; an installed exchange observer sees its request.
+**xAI API-key catalog.** Fetch one bounded authenticated page at the
+fixed API origin; pagination, unknown lifecycle or malformed known
+fields fail the listing. The listing is observable. Use the reviewed
+table and reject unknown table efforts. Live facts can narrow context,
+price threshold and effort; a live claim that raises a reviewed value
+is needs-review. Unreviewed non-reasoning and multi-agent rows remain
+needs-review; image and video ids are not coding models.
 
-A maintainer census (`tools/dev/api_model_census.py`, `just live census`; opt-in,
-networked, not a gate) regenerates these bundled tables from each provider's
-model list and docs. It reports new, removed and changed windows, limits,
-efforts, thresholds, features and lifecycle. `--write` does not mark a model
-usable: a new id stays needs-review, and an id the family rules would admit is
-not added unless the maintainer passes `--promote`.
+Input and output share the context. Reserve the reviewed output ceiling,
+capped at half the context. Full input is context less that reserve;
+working input is the smaller of that and the price threshold. Require the
+row's explicit effort and refuse output above the reserve or input plus
+output above reviewed context before reading credentials. Use the exact
+catalog id and the shared custom-envelope profile. The whole-wire upper
+bound measures complete lowered wire bytes. Nonempty caller facts extend
+semantic evidence; the provider facts digest binds only id, efforts and
+output. The key fingerprint is for cache identity.
+
+The maintainer census does not grant model admission.
 
 The xAI facade exposes caller-owned API-key selectors, keys, and grants so an
 embedder can implement its credential source. Constructing
@@ -4849,7 +4562,7 @@ this derivation. Sessions pinned to the previous admission identity refuse exact
 reopen with typed Revalidation; create a new session (or export/import as a new
 session) rather than silently adopting a different admission contract.
 
-The provider-neutral Length classification and retry law is in §5.5. It applies
+The provider-neutral Length classification and retry law is in Section 5.5. It applies
 to OpenRouter as to every other route.
 
 A Responses terminal with `status: incomplete` and
@@ -4898,40 +4611,20 @@ operator action; Plak does not retry or change credentials automatically. A 401
 carried inside an accepted HTTP 200 stream, or evidence of possible hosted
 effects, does not acquire that pre-acceptance disposition.
 
-The built-in OpenRouter Chat Completions dialect is a reviewed pin: request
-fields, SSE framing including `: OPENROUTER PROCESSING` comment keepalives, the
-final usage chunk that repeats `finish_reason`, `reasoning` and
-`reasoning_details`, tool calls, and the pre-commit JSON and mid-stream
-`error` shapes were last reviewed against the public
-[OpenRouter docs](https://openrouter.ai/docs/api_reference/streaming) on
-2026-11-15, with no change to pinned facts. The review is due again at
-2027-02-13T00:00:00Z, 90 days later. The review also covers the official
-[tool-calling](https://openrouter.ai/docs/guides/features/tool-calling),
-[reasoning](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens),
-[error](https://openrouter.ai/docs/api/reference/errors-and-debugging) and
-[attribution](https://openrouter.ai/docs/app-attribution) contracts. DeepSeek
-models use this same dynamic Chat route: indexed streamed function calls and
-correlated `role: tool` results, with `reasoning` or `reasoning_content` bound
-per response. The offline DeepSeek round trip is a synthetic protocol witness,
-not live qualification of a model or serving endpoint. OpenRouter is a
-documented public API, so
-the review-due date never refuses the route: an authority's validity is the
-discovery evidence's expiry alone, and the built-in dialect facts carry no
-expiry. The test-only `test-clock` feature permits a route clock shared by
-discovery, target construction, side retrieval and runtime revalidation.
-Offline fixtures use an instant after the review and test construction and
-revalidation long past the review-due date. Supported builds always use the
-system clock for credential time checks.
-
-Compiled review-due metadata is available for local product warnings
-and maintainer packaging checks (chapters 02 and 06); it confers no credential
-or route authority.
+OpenRouter Chat uses reviewed Chat framing. SSE comment keepalives do not
+create output; preserve the final usage chunk, per-response reasoning and
+indexed function-call correlation. Handle provider errors both before and
+during streaming. Dynamic Chat uses the same route for DeepSeek and other
+models; offline protocol evidence does not qualify a serving endpoint.
+Only discovery evidence expires; built-in API facts do not expire on the
+review calendar. The review date grants no credential or route authority.
+Supported builds use system time for credential checks.
 
 Chat lowering refuses a function name exposed twice. One canonical tool may be
 exposed under several names (pi's `edit` and `write` over the patch tool); such
 a canonical name maps to no single exposure, so a specific tool choice cannot
 name it. History replay never maps a canonical name to an exposure: every
-canonical tool call records the exposed name the model called (§8.2), and
+canonical tool call records the exposed name the model called (Section 8.2), and
 lowering replays that exact name as the function when the current request
 exposes it, and as inert history otherwise.
 
@@ -4977,7 +4670,7 @@ implementations still cannot publish managed family artifacts.
 
 The Codex OAuth subscription profile enrolls as `ReferenceClientEnvelope` with
 `CapacityRule::ProviderReservedInput { maximum_projected_input }`. Its
-complete prepared input is evaluated against the authenticated exact-scope effective input envelope used by the pinned reference profile (§6.8), and its count
+complete prepared input is evaluated against the authenticated exact-scope effective input envelope used by the pinned reference profile (Section 6.8), and its count
 binds the same catalog receipt and reference revision. The contract has no
 output reservation and rejects any prepared output limit: Plakous invents no
 output maximum and claims no shared-window or provider hard-cap guarantee.
@@ -4990,7 +4683,7 @@ The input-only envelope does not subtract an output reservation.
 
 Claude OAuth uses its full reported input window (`ProviderReservedInput`,
 100 %). Its wire `max_tokens` is the smaller of the configured output bound
-and the model enrollment's request default (§7.2); this route's admission does
+and the model enrollment's request default (Section 7.2); this route's admission does
 not subtract it. The Anthropic API route uses the caller's explicit **input** maximum
 unchanged; its constructor does not reduce that maximum by `max_tokens` either.
 The caller must choose an input envelope appropriate to its service contract.
@@ -4999,53 +4692,24 @@ alone subtract the exact wire-enforced requested output maximum; separate input
 and output rules check their two axes independently. A previous response's
 output is counted once in A, never again as a fresh output reservation.
 
-The Grok proxy enrolls only a reviewed literal. One table in the xAI crate
-(`GROK_ENROLLMENTS`) holds every enrolled model's facts: its effort ladder,
-catalog evidence revision, capacity evidence id, reference revision,
-optional compact percent and the exact served-model ids the subscription
-reports for that same model. Admission, the effort list, the catalog receipt,
-the context contract and the descriptor all read that table, so adding a model
-is one row.
+Grok subscription admits only a reviewed literal whose exact authenticated
+catalog row agrees with it. The xAI enrollment table owns per-model facts,
+including effort, evidence, served ids and optional compact triggers.
 
-The **window is always the authenticated catalog's own `contextWindow`**,
-recorded as `ReferenceClientEnvelope` plus `CapacityRule::ProviderReservedInput`
-with `reported_context_window` equal to the admitted input. No reviewed
-constant caps or raises it. The window is whatever the account's catalog row
-reports at attach; this chapter pins no value for it. A catalog row
-that reports no window (or zero) has no contract: the model is not offered and
-cannot be opened, rather than running against a guessed window. Aliases,
-public model pages, synthetic tests and foreign-route observations never admit
-a model.
+The window is the account's authenticated catalog `contextWindow`, without
+a local cap or increase. Bind it as a `ReferenceClientEnvelope` with
+`ProviderReservedInput` and equal reported context window. Missing or zero
+means no offer and no admission. Aliases, public model pages, synthetic
+tests and other routes do not establish admission.
 
-`grok-4.5` and `grok-4.6` keep Grok Build source
-`5163763e703c319e4554c2f455535c5adb6e51e8`'s 80 % rows as the **compact
-trigger** (`auto_compact_input` = 80 % of the catalog window), not a send cap.
-Compaction must land far below the trigger (paid fold replaces history with a
-summary; placeholders prefer the shallowest successor meeting the 5 % reduction
-minimum below 50 % of the window, else the smallest measured fitting successor
-meeting that minimum). `grok-4.7` and
-`grok-4.7-build-fast` assert no
-model-specific trigger; the ceiling-minus-headroom policy applies.
-`grok-build-0.1` remains unavailable because its 85 % value is only a fallback
-behind mutable precedence.
-
-`grok-4.7` is a release-owned literal enrollment recorded in
-`crates/providers/plakous-providers/tests/xai/fixtures/context/grok-4.7-enrollment.json`, plus
-discovery by Grok 1.0.40 (`eb1a2256660d`). `grok-4.7-build-fast` is a separate
-exact catalog id, enrolled from the Grok Build 1.0.41 model list
-(`4220f3b224a6`), where it is the default and is named Grok 4.7 Fast. It is not
-an alias of `grok-4.7` and it is not a Codex processing tier. It uses the same
-low/medium/high/xhigh effort table and the same foreground-terminal process
-presentation. A catalog row whose id and model disagree, and the unreviewed
-labels `grok-4.7-latest` and `grok-4.7-build`, stay refused. SuperGrok answers
-`grok-4.7` requests with the served id `grok-4.7-build`, so the `grok-4.7` row
-declares it as its one same served model (§10.3); the descriptor carries that
-declaration and binds it, responses still report `grok-4.7-build` as the actual
-model, and the label is never selectable. The other rows declare no other
-served id.
-Model enrollment
-does not change OAuth client, credential, origin or authentication authority,
-and discovery does not constitute live inference qualification.
+Use the enrollment-specific compact percentage as a trigger, not a send cap.
+Without one,
+apply ceiling minus headroom. Successor selection follows Section 10.2.
+Separately enrolled literals are never aliases or processing tiers.
+A declared same-served id binds the descriptor and may be reported as the
+actual model, but is not selectable by virtue of that declaration
+(Section 10.3). Model enrollment changes no OAuth authority; catalog
+discovery is not live inference qualification.
 
 OpenAI Platform and Codex OAuth function definitions explicitly send
 `strict: false`, preserving the registered schemas' optional fields and input
@@ -5205,7 +4869,7 @@ catalog and inference. The built-in subscription routes use immutable
 revision-pinned provider-owned profiles. Codex and SuperGrok expose
 `PinnedCompatibility` provenance: observed compatibility, not provider
 authorization or endorsement. Compiled provider reviews carry advisory due
-dates. These dates confer no authority over a credential or admission (§7.2).
+dates. These dates confer no authority over a credential or admission (Section 7.2).
 
 Credential custody is the seam between a route and whoever holds its
 credential (`plakous_providers::auth::custody`). A route prepares its request and sends
@@ -5227,7 +4891,7 @@ credential still holds the request's `ExpectedFence` (account-binding digest
 and exact generation): a non-Ready credential refuses `NotReady`, another
 account `AccountChanged` and another generation `FenceMoved`. The
 selection-epoch digest is one-way; a route that binds the raw epoch
-(SuperGrok) receives the epoch itself as wire identity (§7.5). Debug output
+(SuperGrok) receives the epoch itself as wire identity (Section 7.5). Debug output
 of facts names wire-identity keys, never their values. Custody location
 (machine, path, gateway address) is never a fact and never enters a
 binding. `LocalKeyCustodian` holds API keys from an application key store:
@@ -5312,7 +4976,7 @@ subscription route only, a 401 whose parsed error has that type and a message
 that starts with `authentication failed (status=503)` and contains
 `Too many concurrent requests` is the `WrappedOverload` HTTP status class. It
 is refused before acceptance and is retried under the turn policy
-(§13.1) as that 503, honoring `Retry-After`. It never runs the 401 credential
+(Section 13.1) as that 503, honoring `Retry-After`. It never runs the 401 credential
 refresh, gives a re-login remedy, or quarantines the credential. Its retry
 records `HttpStatus { status: 503 }` with the detail
 `HTTP 401 wrapping upstream HTTP 503`. An exhausted budget ends the turn
@@ -5337,10 +5001,9 @@ The shared native-auth primitives own usage-credential refusal and semantic-evid
 serialization. Provider adapters retain plain acceptance-field comparisons,
 refresh-detail copying and their exact semantic projections; the shared layer
 does not choose pins or failure reasons.
-The provider crates retain header multiplicity rules, request construction,
-signed-claim validation, account binding, token payload encodings, compatibility
-drift checks and consent pins. Sharing scaffolding does not change their wire
-bytes, stored credentials or compiled identities.
+Provider modules own header multiplicity, request construction, signed-claim
+validation, account binding, payload encoding, drift checks and consent
+pins. Shared auth scaffolding does not grant that authority.
 
 JWT identity verification uses a process-wide `jsonwebtoken` provider. An
 embedder needing its own algorithms or signing MUST call that provider's
@@ -5386,7 +5049,7 @@ follows from that:
   pairs, the Codex `originator`) is a new profile id (the new contract pin date, or `r<N+1>`
   on the same date) with new notice and kill-switch revisions. The stored login
   was written under another profile, so it needs a new login, which replaces
-  it, and the notice is accepted again (chapter 04 §3.3).
+  it, and the notice is accepted again (chapter 04 Section 3.3).
 - A notice wording or risk-statement change is a new notice revision: the
   operator accepts again, and the login is rebound as above without a new
   login.
@@ -5429,11 +5092,21 @@ fetch and each fetch round by its flow deadline), the login selection epoch,
 the loopback callback result page and the flow-deadline helpers; the providers
 supply only pins, key shapes and error mapping.
 
-| Vertical | Grant | Pins |
-| --- | --- | --- |
-| Codex (ChatGPT) | Authorization code + PKCE S256 against `https://auth.openai.com`, client id `app_EMoamEEZ73f0CkXaXp7hrann`, scopes `openid profile email offline_access api.connectors.read api.connectors.invoke` | Loopback on the first free of ports 1455 and 1457, redirect `http://localhost:<port>/auth/callback`. Token exchange verifies the RS256 `id_token` against JWKS and cross-checks `sub` against `/oauth/userinfo`. Remote revoke exists. Authenticated catalog evidence lasts 6 h from its observation, independent of the access token; runtime authority is separately bounded by the access expiry less the 5-minute refresh skew, and a running model renews its receipt inside the catalog window (§7.4). Each login stores a random login selection epoch in the private credential payload that refresh preserves |
-| SuperGrok (xAI) | Authorization code + PKCE S256 + OIDC nonce against `https://auth.x.ai`, client id `b1a00492-073a-47ea-816f-4c329264a828`, scopes `openid profile email offline_access grok-cli:access api:access` | Paste-completed in both local and remote modes; no loopback socket is ever bound. Remote revoke exists. Authenticated catalog evidence lasts 6 h. Every revalidation (each model operation's preparation and dispatch check, compaction, the next turn) refreshes the access token when it is inside the 5-minute lead, and a running model renews its receipt after any refresh of the shared store (§7.4). A still-current catalog receipt is not a session-ending event |
-| Claude (Max) | Authorization code + PKCE S256 at `https://claude.com/cai/oauth/authorize`, client id `9d1c250a-e61b-44d9-88ed-5944d1962f5e`, redirect `https://platform.claude.com/oauth/code/callback` | Always paste-completed; no loopback listener at all. **No remote revoke exists**; logout retires the local credential only |
+All three verticals use authorization code with PKCE S256; SuperGrok also
+uses an OIDC nonce. Their provider modules own the exact endpoints, client
+ids, scopes and redirect pins.
+
+Codex offers a bounded loopback callback. It verifies the issuer's RS256
+identity token using JWKS and checks that the subject agrees with userinfo.
+It supports remote revoke. Catalog lifetime is independent of access
+expiry; refresh keeps the login selection epoch and runtime renewal
+follows Section 7.4.
+
+SuperGrok and Claude are paste-completed without a loopback listener.
+SuperGrok supports remote revoke and revalidates within the refresh lead,
+renewing running receipts after a shared-store refresh (Section 7.4).
+A current catalog receipt does not end a session. Claude has no remote
+revoke; logout retires the local credential only.
 
 Every subscription request identifies truthfully as Plak (`originator=plak`,
 never a borrowed CLI identity) and is pinned to HTTP/1.1.
@@ -5444,87 +5117,30 @@ limit (`InvalidTokenResponse`). Body transport failures preserve their network
 classification. These paths use the shared `AuthBodyError` directly, not a
 usage-only alias, and never retain response bodies in diagnostics.
 
-SuperGrok's `x-grok-client-version` is `1.0.77`, the stable release confirmed on
-2026-11-15 by both official installer channel pointers (`https://x.ai/cli/stable`
-and its documented storage fallback), independently of npm's `latest` tag.
-The official npm Linux artifact identifies itself as `1.0.77 (50ca579fa996)`;
-its version-gate header is derived from that CLI version, not a fixed protocol
-version. The isolated native recorder confirms `/v1/models`, `/v1/responses`,
-`store: false`, `include: ["reasoning.encrypted_content"]`, named effort and the
-existing token-auth/response-authentication markers. Plakous keeps its truthful
-client identifier and interactive mode rather than copying the recorder's
-native `grok-shell` / headless identity. The wire pin advances the xAI Responses
-adapter revision to v10 in the same unshipped epoch-38 cut; it adds no state-key
-transition. Existing model enrollments remain. The public source mirror at
-`2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8` (`SOURCE_REV`
-`559751fdcec02d413e4c57c8832ab275e4f44980`) is not the released artifact's
-source commit and is not substituted for its provenance.
+SuperGrok uses its pinned reference version and exact route endpoints.
+Inference is stateless, with encrypted reasoning and explicit named effort.
+It uses truthful Plak identification and interactive mode, not a borrowed
+native identity. OAuth stays within the admitted inference-route scopes:
+no cloud conversation or workspace scopes, including on refresh. Reference
+review alone changes neither consent nor credential authority.
 
-The isolated native OAuth initiation retains the public client, PKCE S256 and
-nonce, but also requests `conversations:read`, `conversations:write`,
-`workspaces:read` and `workspaces:write` for cloud features. Plakous does not
-implement those features and retains its narrower six requested scopes, fixed
-redirect and truthful `referrer=plak`; the current official OIDC discovery
-still advertises all six and the pinned endpoints. An isolated expired-token
-refresh sends the same `client_id`, `grant_type=refresh_token` and
-`refresh_token` form to the token endpoint; no extra scopes are requested.
-The profile review dates do not change the consent scopes, client, redirects,
-endpoints, profile id, notice or kill-switch revisions. The cloud scopes are
-not adopted. Existing acceptance and credentials remain current.
+Claude OAuth Messages applies the pinned native-compatible inference
+attribution, system framing and body attestation. Inference costume
+evidence is not a context certificate and does not change the consent
+contract.
 
-The release artifact is
-[`@xai-official/grok-linux-x64@1.0.77`](https://registry.npmjs.org/@xai-official/grok-linux-x64/1.0.77):
-archive SHA-256 `09025f571741742aac83edaeebab934288b0ad816acae05003a85f849b888e51`,
-decompressed executable SHA-256
-`b702950aa5827d855e493278ab6215a4e0f5bceb5bba6c6243a9f55cdd143b0a`.
-The [installer](https://x.ai/cli/install.sh) names its stable fallback as
-`https://storage.googleapis.com/grok-build-public-artifacts/cli/stable`.
-The official changelog locations returned HTTP 403 during this review; no
-release-note claim is inferred from them. The recorder used only synthetic
-local credentials and did not qualify a subscription account or paid traffic.
+The product requires explicit selection for non-default Claude models.
+A bundled row says nothing about a specific account's access or whether
+its plan includes usage. There is no alias migration, credit consent flow
+or automatic model fallback.
 
-Claude OAuth Messages inference uses the pinned Claude Code 2.1.325 gateway
-costume — HTTP attribution plus `system[0]`/`system[1]`, with native `cch` body
-attestation. The 2026-11-15 review captured all seven enrolled models through the
-interactive native TUI against an isolated recorder with synthetic credentials.
-GitHub's latest non-prerelease release and npm's `latest`/`next` tags agree on
-2.1.325 (published 2026-11-13); npm's separately named delayed `stable` channel
-is 2.1.311, not a reason to downgrade the inference reference. The public
-release tag commit is `715ff104ba2f38c7158fbb7dd831f5cc3f21e5c9`; the native
-artifact embeds source commit `a360e7297ecfcddeae9ec99fb3c93153ed86aca4`.
-The official Linux x64 npm tarball's SHA-256 is
-`e8735d37521f49c31d65c3dcd8c0c8babe6d1f5f72c2066346b3ae88d32ac31d`,
-and its executable's SHA-256 is
-`0dc4f4a9a165fc60746d7ae8489712e5fc352f1e7ad4eb22e7141bd0812eb0cf`.
-These identify the inference review, not a new context-envelope certificate.
-Primary sources are the [official release](https://github.com/anthropics/claude-code/releases/tag/v2.1.325),
-[npm package metadata](https://registry.npmjs.org/@anthropic-ai/claude-code/2.1.325)
-and its exact-version `@anthropic-ai/claude-code-linux-x64` dependency.
+Claude OAuth requests only the admitted inference scopes, not native
+client plugin or privacy scopes. The admitted scope subset is separate
+from inference attribution; neither can expand the other. A change to
+inference attribution alone does not alter acceptance or require login.
 
-The [official model configuration guide](https://code.claude.com/docs/en/model-config)
-describes Fable 5.2 selection on Pro, Max, Ultra, Team and Enterprise plans;
-organization settings may defer or prevent selection. Fable is never a native
-account-type default, and depending on plan/seat tier it may require usage
-credits instead of included subscription limits. Plak keeps Sonnet 5 as its
-default, requires explicit Fable selection and does not implement native
-model-alias migration, credit-consent prompts or automatic model fallback.
-Bundled picker/runtime evidence is not evidence that every account can use a
-model or that usage is included in its plan; service acceptance is unqualified.
-
-The native full-product login additionally requests `user:plugins` and
-`user:privacy_consents:write`; refresh adds plugins and preserves already
-granted optional project/privacy scopes. Plak implements none of those
-surfaces and keeps its six authorize/five refresh inference-route scopes.
-The native inference gate still checks only `user:inference` membership and
-supports an inference-only login. Client id, authorize/token endpoints,
-manual redirect, PKCE and refresh JSON remain unchanged. This intentional
-bounded scope subset is separate from the inference costume; its consent
-fingerprint, profile id, notice, kill switch and source revision do not move.
-
-The inference costume revision does not alter the OAuth client,
-credential slot, token exchange, or compatibility acceptance/source revision
-and must not require a fresh login or consent. Billing attribution carries the
-entry UUID of the direct user prompt that opened the turn (§10.6), fixed across
+Billing attribution carries the
+entry UUID of the direct user prompt that opened the turn (Section 10.6), fixed across
 its rounds, steers and notes except after the intra-turn cut that section
 names, as Plak's logical `cc_prompt_id`,
 `cc_turn_origin=human` for a rooted direct customer prompt. When the newest
@@ -5540,7 +5156,7 @@ turns a person submitted. The 2.1.325 captures (three human turns, one with two
 tool rounds, one answered after a 529 retry, then `--continue` and a fourth)
 show 1, 2, 3 and 4: the position is fixed per turn, unchanged across tool
 continuations and retries, and continues across resume. Plakous derives it from
-canonical history (§10.6), never from a separate counter; a wake turn and a
+canonical history (Section 10.6), never from a separate counter; a wake turn and a
 spawned child carry no indices, like no `cc_turn_origin`, because no non-human
 or child spelling was captured. Every Claude OAuth request also sends
 `diagnostics` `{"previous_message_id": <id>}`: the provider message id of the
@@ -5573,7 +5189,7 @@ available; a failed check abandons that permit without authorizing it.
 An Anthropic API-key target instead carries reviewed API admission: its
 revision and review time and no expiry, so its facts never refuse on the
 calendar, and an API-key model refuses a subscription admission.
-The native request-ID grammar is `req_` plus 1–36 ASCII alphanumeric, underscore,
+The native request-ID grammar is `req_` plus 1-36 ASCII alphanumeric, underscore,
 or hyphen characters. The version suffix selects UTF-16 units 4, 7, and 20 from
 the first user text, matching the pinned native JavaScript implementation; body
 attestation runs after all attribution fields are present. Its xxHash64 input is
@@ -5585,99 +5201,24 @@ preceding comma within the current scan range. The fallback-array scan respects
 nested arrays and quoted strings. Retained bytes are never reserialized, and all
 excluded fields remain unchanged on the wire; only the five billing-placeholder
 bytes are overwritten. Bodies without billing attribution remain untouched.
-The refreshed header omits `mid-conversation-system-2026-04-07`;
-`tool-provenance-2026-10-26` follows the optional per-turn/tool flags, then
-`thinking-token-count-2026-05-13` starts the unchanged tail.
-The 2.1.325 costume is reviewed against native interactive request captures
-(mock origin, synthetic OAuth): user agent `claude-cli/2.1.325 (external, cli)`,
-Stainless package `0.128.0`, runtime `v26.12.1`, and billing `cc_version=2.1.325.<suffix>`
-(`hello` is `f16`, empty first text `ff3`); the `cch` attestation algorithm is
-reviewed against the native artifact and synthetic request captures. A fresh
-Fable 5.2 raw request matches independent xxHash 0.8.3 with the existing seed
-and model/maximum-output exclusions; retained historical routing-exclusion
-vectors remain unchanged. The
-`anthropic-beta` header and the Messages `max_tokens` value come from that
-model's enrollment row, not from one shared list. Every enrolled row, including both Fable 5.1 and 5.2, has its own 2.1.325
-capture; Fable 5.2 was captured at both low and max effort. Header
-order is: Sonnet 5 sends the 14-beta baseline and `max_tokens`
-64000; Opus 5 adds `mid-conversation-tool-changes-2026-07-01` after
-`prompt-caching-scope-2026-01-05` and before `thinking-token-count-2026-05-13` and sends 64000; Sonnet 5.5 and Opus 5.5
-add that beta and `per-turn-control-2026-07-01` (16 betas) and send 128000;
-Haiku 5.5 sends those same 16 with `claude-code-20250219` fifth and sends
-128000. Fable 5.1 sets both flags and a 64000 request default; Fable 5.2 uses
-128000. Both take the non-Haiku 16-beta header. Effort does
-not change the header. The 128000 figure remains the output ceiling: the
-descriptor maximum and the product output bound. It is not the
-semantic-compaction bound. Compaction asks for the minimum of the turn's
-configured bound and 16384 tokens (a manual thinking budget plus 8192 when
-that budget is set). The
-request value is the minimum of the configured bound and the row's request
-default, so a smaller configured bound is not raised. A Claude OAuth
-request sends `context_management`
-`{"edits":[{"type":"clear_thinking_20251015","keep":"all"}]}` only when
-thinking is enabled or adaptive (`thinking.type` is not `disabled`). Disabled
-reasoning, which Sonnet 5, Opus 5 and Fable 5.1 admit, sends none.
-Fable 5.2 requires adaptive thinking and refuses disabled thinking before dispatch. That edit is
-request-only; it does not rewrite canonical thinking or the response
-`applied_edits` parser. These request-lowering semantics are bound by
-`anthropic.claude.oauth.lowering.2026-10-09.v12` (adapter revision
-`anthropic.claude.oauth.2026-11-15.v10`) and the
-prepared wire/context projection by `messages.projection.v3`. The native
-context reference pins still identify Claude Code 2.1.284 executables. The
-context reference is deliberately decoupled from the costume: a costume
-refresh does not move it, and it moves only in a separate cutover that records
-reviewed cross-platform context-envelope evidence for the new version. The macOS arm64
-identity comes from the installed native binary; Linux x86_64 and arm64
-identities come from the same official manifest.
-Those binary identities do not by themselves establish captured wire behavior.
-Accounting, authentication, and projection revisions do not change. The adapter
-revision is part of every Claude OAuth capability note and the lowering
-revision of the prepared output limit, projection and context scope, so both
-feed every Claude OAuth binding. A session bound to a different runtime format
-epoch does not reopen; cross-build session transfer uses export and import
-(§5.4).
+The enrollment row owns ordered beta headers and request defaults; effort
+does not change the beta header. Clamp ordinary requested output to the
+smaller of the configured bound and enrollment default. Compaction instead
+uses its smaller strategy bound, accounting for a manual thinking budget
+when set. A thinking-enabled or adaptive request includes a keep-all
+thinking edit; a disabled one does not. This edits the request only, not
+canonical thinking or response parsing. Enforce the row's thinking and
+tool-choice limits before dispatch. Preserve the difference between a
+prohibited forced choice and an admitted but unqualified one.
 
-The native 2.1.284 registry is authority for the OAuth `claude-opus-5-5`
-capacity: 1,000,000 context tokens and 128,000 output tokens, with adaptive
-thinking and low/medium/high/xhigh/max effort. Direct Anthropic API enrollment
-is independent: the same slug uses the Platform adaptive-client-tools profile
-with the API catalog row's effort ladder and output bound (128,000). The
-reviewed native Claude output-profile lookup is nameable through the curated
-`plakous::anthropic::claude_max_output_tokens` facade entry for hosted product
-selection; unknown model ids retain the provider helper's smaller fallback.
-Native product selection still rejects ids without an enrolled presentation.
-The lookup does not alter direct Anthropic API or OpenRouter request bounds.
-Native interactive transcript observations establish served model and tool behavior;
-debug logs lacking request headers or SSE frames are not complete wire evidence.
-
-`claude-sonnet-5-5` is enrolled on Claude OAuth with low–max adaptive effort.
-The pinned 2.1.284 native interactive request captures at low, medium and max
-show the exact model id, 128,000-token output request, adaptive thinking with
-updates, and the beta/header costume. The native catalog supplies the
-1,000,000-token context limit; authenticated interactive turns at those efforts
-reached the response stream. The native
-registry supplies the intervening high/xhigh settings. Disabled thinking and
-forced `tool_choice` (`any` or a named tool) fail before dispatch. Multi-turn
-thinking replay and a Sonnet 5.5 native PTC profile remain unqualified. Sonnet
-5 remains the Claude OAuth default.
-
-`claude-haiku-5-5` is enrolled on Claude OAuth; on the Anthropic API-key
-route it is admitted by the reviewed table and family rules (§6.3). Its family
-is `claude-5-haiku`. It uses the shared enrollment
-window: 1,000,000 context tokens and 128,000 output tokens, with adaptive
-thinking and low/medium/high/xhigh/max effort. Picker order places it after
-the Sonnet rows. The 2.1.325 low capture (synthetic OAuth, no provider acceptance) shows the exact model id, a
-128,000-token output request, adaptive thinking with updates, and
-`output_config.effort`. Its enrollment row supplies the Haiku beta header
-(`claude-code-20250219` fifth, including `per-turn-control-2026-07-01` and
-`mid-conversation-tool-changes-2026-07-01`) and the 128000 request default.
-The OAuth `context_management` edit is on this request because Haiku admits
-only adaptive thinking. User agent,
-Stainless headers, `diagnostics` and the turn indices stay the pinned costume.
-Disabled thinking fails before dispatch. Forced `tool_choice` stays admitted
-and is unqualified: Claude Code demotes forced tool choice to auto while
-thinking is active. Live acceptance, multi-turn thinking replay, and a
-Haiku native PTC profile are unqualified.
+Adapter and lowering revisions bind capability evidence, output,
+projection and context scope. Context reference and inference attribution
+are independently pinned; a context cutover requires reviewed cross-platform
+context-envelope evidence. A binary identity or an incomplete debug log
+does not establish wire behavior. Native catalog and API-key enrollment
+remain independent; the native output-profile lookup does not change API
+or OpenRouter bounds, and selection rejects a model with no enrolled
+presentation. Admission does not certify multi-turn replay or native PTC.
 
 The native interactive Opus 5.5 wire observation also admits three
 Claude OAuth stream extensions: `message_start.diagnostics` (null or the
@@ -5699,7 +5240,7 @@ token-estimate shape is named as a static category (number, string, boolean,
 array, or object), never by its raw value. API-key Anthropic admits the same
 `message.diagnostics` object as Claude OAuth, but rejects the known OAuth-only
 context and input transformation fields. Additive metadata on known stream
-objects follows the family rule in §6.1.
+objects follows the family rule in Section 6.1.
 `message.diagnostics` is null or a bounded advisory object on both routes.
 It is non-semantic, content-free telemetry and never fails a turn.
 `cache_miss_reason` is absent, null, or an object. A present, well-formed
@@ -5714,9 +5255,9 @@ Code reads only `type` and `cache_missed_input_tokens`. A present, well-formed
 `cache_miss_reason` emits `ModelEvent::PromptCacheDiagnosis` before the
 response start. The missed-token count is optional: omitting
 `cache_missed_input_tokens` still emits the event with no count. A malformed
-`diagnostics` or `cache_miss_reason` — a non-object, an absent or non-string
+`diagnostics` or `cache_miss_reason` -- a non-object, an absent or non-string
 `type`, or a negative, non-integer, or oversized
-`cache_missed_input_tokens` — records nothing and does not fail the turn.
+`cache_missed_input_tokens` -- records nothing and does not fail the turn.
 Every other unknown `message_start` field still fails closed. The driver
 records `PromptCacheDiagnosis` on turn model rounds and on compaction
 provider streams, and does not publish the event, so it never enters
@@ -5816,7 +5357,7 @@ and device identity in addition to the runtime session UUID.
 API keys are a separate class with no OAuth flow: `openrouter`, `openai`,
 `xai`, `anthropic`. Resolution order is environment variable first, then the
 private file store; while the environment variable is set, the file store is
-neither written nor cleared. A key supplies only a fingerprint (`sha256:…`) or
+neither written nor cleared. A key supplies only a fingerprint (`sha256:...`) or
 the name of the environment variable that won, and there is no revocation call.
 
 ### 7.3 Refresh, generations, and quarantine
@@ -5964,7 +5505,7 @@ and fails the attached branch closed until explicit construction or rebind.
 
 OpenRouter snapshot renewal is similarly not semantic rebinding: a fresh full
 catalog may differ only where its selected-wire admission projection remains
-equal (§6.5). Reopen and physical dispatch validate the current authenticated
+equal (Section 6.5). Reopen and physical dispatch validate the current authenticated
 snapshot, route/account/credential bindings and expiry as well as admission;
 missing, malformed, stale or expired evidence still fails closed. A changed
 admission identity refuses before inference, without catalog-driven defaults or
@@ -6043,7 +5584,7 @@ codex` or `plakd login grok` for an unusable credential, an explicit rebind for 
 changed login or model) before any inference; there is no fallback and no
 replay. A prepared call is never re-targeted: a window that closes between
 preparation and the dispatch fence refuses that dispatch. Each attempt emits a
-content-free `ModelReresolved { accepted }` observation (§11.2). The swap
+content-free `ModelReresolved { accepted }` observation (Section 11.2). The swap
 touches neither canonical history nor the durable binding: the checkpoint keeps
 the provider configuration and admission evidence it carried, as an ordinary
 reopen does, so the session reopens exactly afterwards. That includes a turn
@@ -6139,7 +5680,7 @@ account.**
 `plakous_providers::gateway::protocol` is the portable, I/O-free vocabulary between a
 Plakous caller and a credential gateway: the process that holds credentials,
 injects them into one upstream exchange at a time and reports how far that
-exchange got. Local custody (§7.1-§7.4) is the default; a route reaches a
+exchange got. Local custody (Section 7.1-Section 7.4) is the default; a route reaches a
 gateway only through the custody seam below. It is the third cross-build exception (chapter 00): a gateway
 serves its own protocol version and the immediately previous one, a caller
 speaks the same two, and any change to an endpoint, encoding or binding fact
@@ -6240,7 +5781,7 @@ on a typed `busy` reply to a read-only facts call (including version
 discovery), which covers both drain and capacity. A failed write, missing
 response or other ambiguous outcome does not authorize retry. Authorization
 and policy refusals stop preparation immediately; a missing or logged-out
-native credential still parks as described in §5.4.
+native credential still parks as described in Section 5.4.
 
 Between attempts the caller releases any shared request slot and per-session
 dispatch gate it holds. It must reacquire them before resuming the same
@@ -6271,17 +5812,14 @@ upstream exchange's head, idle and body bounds are the gateway client's,
 narrowed by the caller's; `plakous::gateway::server::http1_upstream` carries
 streaming-inference bounds, so a caller's own bounds always govern.
 After authorization and injection, explicitly marked inference pin rows may
-use the gateway's upstream pool (§13.1); other relays open a fresh connection.
+use the gateway's upstream pool (Section 13.1); other relays open a fresh connection.
 Dropping the relay connection or its response cancels the upstream
 exchange. `plakous::gateway::server::LocalCustody` supplies injection from
 each kind's local custodian and its provider's exact upstream pin table:
 the request must match a row on origin, method, path and query rule, its
 custodied names must equal that row's credential headers, and the
-credential must hold the request's fence. Pin tables are `pub const` rows
-built from each provider crate's path constants (`CODEX_UPSTREAM_PINS`,
-`CLAUDE_UPSTREAM_PINS`, `SUPERGROK_UPSTREAM_PINS` and the four API-key
-tables, including OpenRouter's per-model endpoint list and the SuperGrok
-credits read). A templated path segment admits only the slug the send sites
+credential must hold the request's fence. Provider modules own the exact
+upstream pin tables. A templated path segment admits only the slug the send sites
 emit (ASCII letters, digits, `-`, `_`, `.` and the `%3A` escape), never `.`
 or `..` and no other escape, so no segment decodes to a separator or a dot
 segment. Token, device, JWKS, userinfo and OAuth discovery endpoints are
@@ -6294,7 +5832,7 @@ a pinned origin to a loopback fixture
 while every check still runs on the logical URL; the gateway's upstream
 client keeps its own transport fault plan, so upstream faults apply to the
 in-process gateway's upstream hop, and the relaying client applies only its
-plan's gateway-hop rules, to its own relay requests (chapter 05 §2.8).
+plan's gateway-hop rules, to its own relay requests (chapter 05 Section 2.8).
 
 A custodian may keep what it read the fields from held until the request's
 response head (`CredentialFields::holding`, carried by the server's
@@ -6418,7 +5956,7 @@ account fingerprint) refuse `NativeSubscriptionError::GatewayCustody`;
 they belong to the gateway. A caller with an explicit host-owned catalog cache
 can read and publish non-secret snapshots for the exact slot and account
 binding; it never opens the gateway's subscription store for them (chapter 02
-§4.7). A cached read requires Ready and current consent. A successful live
+Section 4.7). A cached read requires Ready and current consent. A successful live
 listing can return models without publishing if those checks do not hold
 after discovery or the account binding or login selection moved. A routine
 credential generation change does not invalidate publication. The facade
@@ -6553,7 +6091,7 @@ retains the value reparsed from the raw text; it does not replace the raw text
 or change history bytes or identities. A top-level JSON `null` retains its
 parsed null value even though the redundant optional wire value decodes as
 absent; both encode as JSON `null`. Structured executors still receive
-the validated `SemanticJsonV1` normalized value (§8.3), not the raw numeric
+the validated `SemanticJsonV1` normalized value (Section 8.3), not the raw numeric
 spelling; bounded UTF-8 executors receive exact validated text.
 The SuperGrok `read_file` presentation advertises the canonical maximum of
 2,000 lines per call; its `target_file` lowering cannot admit a larger
@@ -6614,7 +6152,7 @@ bump is needed. Binding inputs change for generic menu projections, fetch
 executors, and SuperGrok's context contract and adapter policy.
 Raising never fails on size: every result the canonical output contract admits raises,
 bounded by that contract (the wrapper escapes it once more), not by the
-semantic-JSON string bound. The runtime's per-result observation cut (§10.3)
+semantic-JSON string bound. The runtime's per-result observation cut (Section 10.3)
 is what brings the raised text under the model-visible bound, and it keeps the
 wrapper one valid object. A completed tool operation's durable evidence
 retains the raised outcome from before that cut: about twice the canonical
@@ -6642,7 +6180,7 @@ while retaining process and plan tools. Exact reopen uses the checkpoint
 identity, not a wider current default.
 
 Each vertical's Direct presentation projects the coding pack its model was
-trained on over one canonical Plakous tool set; chapter 02 §6.3 holds the pack
+trained on over one canonical Plakous tool set; chapter 02 Section 6.3 holds the pack
 per vertical and the lowering of each name.
 
 **One resolved namespace.** Construction builds one outer namespace (the
@@ -6685,7 +6223,7 @@ entry's lowering: only Grok's `get_command_or_subagent_output` and
 a registration its host flags (`ToolRegistration::presented_name_claimer`)
 claims them. The setter is public because embedders are hosts, and the host is
 trusted with it; Plak flags only its topology output and kill registrations
-and pi's `wait` and `stop` (chapter 03 §3). The flag is construction-only: it is in no persisted byte
+and pi's `wait` and `stop` (chapter 03 Section 3). The flag is construction-only: it is in no persisted byte
 and no durable identity digest. Reconstruction re-takes it from the live host:
 `ToolExecutorBindings::capture` records which registered tool IDs the host's
 registry flagged (`ToolExecutorBindingsBuilder::presented_name_claimer` flags
@@ -6744,7 +6282,7 @@ projection digest and not part of `RegisteredToolIdentity` equality, and
 reconstruction re-takes it from the live host (`ToolExecutorBindings::capture`
 records every non-local owner; `ToolExecutorBindingsBuilder::owner` sets one by
 hand). It adds no encoding: an MCP owner is the existing
-`ToolExecutionOwner::Mcp` canonical variant (§8.6). Every protocol replays an
+`ToolExecutionOwner::Mcp` canonical variant (Section 8.6). Every protocol replays an
 MCP-owned exchange exactly like a local one. Calls a local composition cell
 issues keep the `Local` owner.
 
@@ -6756,22 +6294,22 @@ the xAI API the Grok pack and the Anthropic API the Claude pack. The transfer co
 pack's base instruction, never the OAuth costume: client identity headers,
 reference-client versions, identity system blocks and billing blocks.
 `CodingPresentation::Pi` is the one generic presentation the library ships:
-pi 1.1.0's `read`, `bash`, `edit` and `write` plus `wait` and `stop` (§8.5).
+pi 1.1.0's `read`, `bash`, `edit` and `write` plus `wait` and `stop` (Section 8.5).
 Plak declares it for OpenRouter and every custom integration
 (`PresentationRoute::custom_integrations(CodingPresentation::Pi)`); an
 embedder chooses the presentation its own route catalog declares. The frozen
-seven-tool Code Mode reference profile (§9.3) is a composition profile, not a
+seven-tool Code Mode reference profile (Section 9.3) is a composition profile, not a
 Direct presentation. The
 Codex base's opening identity line (`You are Codex, a coding agent based on
 GPT-5.`, or `You are Codex, an agent based on GPT-6.` for the `gpt-6` family;
-chapter 02 §6.2.1) is pack text, part of the base instruction, not costume. Code Mode
+chapter 02 Section 6.2.1) is pack text, part of the base instruction, not costume. Code Mode
 presentations are compiled only for the Codex OAuth route tuple and the OpenAI
 API `openai.responses`/`openai.platform` route; which profiles and models the
 API route carries is its own enrollment. The library admits Code Mode on the
 `openai.platform` route for any model it serves: it binds no model family
 there and adds no port for one. The product's enrolled API model table is the
 fence. An API route reads no Codex OAuth catalog, so the tool mode it runs
-under comes from that table (chapter 02 §2.3), not from Codex catalog
+under comes from that table (chapter 02 Section 2.3), not from Codex catalog
 evidence.
 
 Admitting a compiled V2 tool projection as the exact candidate for a route is
@@ -6847,7 +6385,7 @@ unless policy requires the turn to fail.
 Approval binds the exact invocation, canonical and exposed tool identities,
 arguments digest, environment authority, and policy revision. Any drift
 invalidates it. Plakous guarantees at most one in-process dispatch for one
-canonical attempt — **not** exactly-once behavior in an external system.
+canonical attempt -- **not** exactly-once behavior in an external system.
 
 Every environment operation carries an `OperationContext`: the line head it
 runs for (`LineOwner`: the agent line, its generation, the head branch and that
@@ -6859,11 +6397,11 @@ cancellation token and yield signal. `plakous_tools::operation_context`, a
 pack-author helper in `plakous-tools` that the facade does not re-export,
 builds it for a tool call from the call's `ToolContext`; the owner is the one the
 agent named on its execution environment at construction
-(`ExecutionEnvironment::with_line_owner`, from the job owner of §8.5). The
+(`ExecutionEnvironment::with_line_owner`, from the job owner of Section 8.5). The
 direct local backend carries the owner, class and budget without reading them;
 they are the fence and idempotency key a runner checks once execution leaves
 the process (runner protocol v9, below). The owner a runner checks comes from
-the session's current job owner (§8.5), not from an owner a joined process
+the session's current job owner (Section 8.5), not from an owner a joined process
 service stored when it started. `LineOwner` lives in `plakous-tools`; it never
 enters `plakous-model`.
 
@@ -6947,7 +6485,7 @@ renewed generation and the target must be superseded; a stale connection cannot
 use an explicit target to close its successor. It cannot create, attach, resize or input to
 an old terminal, nor close another principal's terminal. Omitted generation means
 the connection's current generation. Cleanup retains quota and workspace pins until whole-session absence is
-proven (chapter 04 §§2.2, 2.9). Live and unknown terminals block both daemon idle-exit
+proven (chapter 04 Section Section 2.2, 2.9). Live and unknown terminals block both daemon idle-exit
 paths. The reclamation guard canonicalizes aliases and excludes opens in either
 admission order through actual removal/trim completion. VCS extensions identify removal,
 reclamation checks and disposable-target trims through `reclamation_path`; they cannot
@@ -6967,7 +6505,7 @@ remaining bulk-frame capacity before advancing any cursor or directional sequenc
 
 The client wire protocol maps these operations through consented product requests,
 independent terminal streams and explicit operator-terminal residency outcomes
-(chapter 02 §4.4); runner versioning remains independent.
+(chapter 02 Section 4.4); runner versioning remains independent.
 `operator.scope.inventory` is paired-host recovery metadata, not a client listing:
 it returns bounded live-pin inventory for the authenticated host and state key,
 including original namespaces/generations/workspaces and states, but no raw output.
@@ -6981,7 +6519,7 @@ a connection-scoped Close-only stream. Drop/disconnect releases it; invalid traf
 terminates it. Leases prevent idle exit while held and exclude opens through actual
 host-local removal/trim. With operator PTYs disabled, inventory is empty and reclaim
 needs no stream because that instance can spawn no terminals. All terminal state
-is process-local; product schema and state key are unchanged (chapter 02 §2.2). `RunnerConnectionRevision::is_current` is a read-only connection
+is process-local; product schema and state key are unchanged (chapter 02 Section 2.2). `RunnerConnectionRevision::is_current` is a read-only connection
 fence for that registry, not permission to skip namespace table reconciliation.
 
 **Runner protocol v9.** This version adds bounded `OwnerFloors` and
@@ -6993,17 +6531,17 @@ never merely because it read a snapshot. The existing `OperatorControl` and
 paired read-only qualification (`Qualify`) remain independent of that control.
 Retention endpoint v1 is separately versioned, not a native compatibility path.
 `plakous-runner::protocol` defines what a host and a runner say to each other
-over one byte stream. The published-internal runner package (chapter 06 §3)
+over one byte stream. The published-internal runner package (chapter 06 Section 3)
 implements both ends over an `ExecutionEnvironment` under its `native` feature
 and joins them in process as a loopback. Official hosting reaches them through
 the facade's hidden `plakous::runner` module. The native feature also includes
 the daemon, which serves one runner on a private socket, and the stdio bridge a
-host reaches it through (`plakd runner`, chapter 02 §3.1). An unavailable remote
+host reaches it through (`plakd runner`, chapter 02 Section 3.1). An unavailable remote
 root-identity probe refuses a new effect as proven-no-effect I/O unavailability,
 not identity drift, and never inspects the host filesystem. Runner authority is
 supplied explicitly to each node and facade binding. The host and a remote
 runner may use different supported operating systems. The hello descriptor is
-validated as the runner's platform data (§8.5), not as a claim about the host's
+validated as the runner's platform data (Section 8.5), not as a claim about the host's
 platform; binding does not require OS equality.
 Current limit: the search pack still reads the host filesystem in two places
 on a remote placement. Directory listing (`search_repository` with
@@ -7174,7 +6712,7 @@ wall-clock cap: memory, queue and owner Stop bound the hold. Release is
 automatic after the barrier; a stale Ready never releases a newer loss, and a
 fixed unknown outcome (restart, `Spent`, `Expired`) closes its call through
 the normal recovery-required path before Ready. The driver's placement parking
-(§5.4) keeps the hold from admitting new paid model work.
+(Section 5.4) keeps the hold from admitting new paid model work.
 
 - **Frames.** A big-endian `u32` length, then one JSON value. Neither end
   reads or writes a frame over 16 MiB; an answer that would exceed it is
@@ -7226,7 +6764,7 @@ the normal recovery-required path before Ready. The driver's placement parking
   retained listing. The complete proof read has a four-second bound; an
   unreachable or stalled original returns a refusal, never cached proof.
 - **Bounded ownership witnesses.** Only a normally bound host may send
-  `OwnerFloors { request_id, lines }`: 1–256 distinct, nonempty line IDs, each
+  `OwnerFloors { request_id, lines }`: 1-256 distinct, nonempty line IDs, each
   at most 128 printable non-whitespace ASCII bytes. The reply has one
   `{ line, owner, retained }` row per requested ID in request order; an unseen native line has
   `owner = null`. The authenticated bound host supplies the namespace, never
@@ -7313,11 +6851,11 @@ the normal recovery-required path before Ready. The driver's placement parking
   `process.stop`, `process.promote`, `jobs.snapshot`, `jobs.watch`,
   `jobs.stop` and `jobs.disown`, which act on the owner's line;
   `service.spawn` and `service.terminate`; and the embedder's extension verbs
-  `instructions.read`, `vcs.read` and `vcs.effect` (§8.5). `jobs.watch` is an unkeyed read
+  `instructions.read`, `vcs.read` and `vcs.effect` (Section 8.5). `jobs.watch` is an unkeyed read
   whose result opens a stream of the line's job events: a JSON line with the
   runner instance and the line's jobs at once, and another whenever they
   change. Their payloads and errors are the execution
-  environment's own schema (the runner seam of §8.5); the protocol frames,
+  environment's own schema (the runner seam of Section 8.5); the protocol frames,
   keys and orders them without interpreting them, except that a result which
   opens a stream names it in its `stream` field. Control frames are `Cancel`,
   `Preempt`, `Ack`, `TransferOwner`, `Lines`, `OwnerFloors`, `JobTerminals` and `Ping`. `Preempt { request_id, value }`
@@ -7352,7 +6890,7 @@ the normal recovery-required path before Ready. The driver's placement parking
   instance (`Bind`'s `host_instance`) whose transfer it last accepted. A host
   instance is one host process: it binds every connection it makes to a
   runner with the same instance, keeping one connection per runner (Plak's
-  is the process's tree-custody instance, chapter 03 §14), while
+  is the process's tree-custody instance, chapter 03 Section 14), while
   `host_id` names the home and is shared by every process of it, of every
   state key. The host sends `TransferOwner {
   from, to }` after the new owner's lease is granted and before that owner's
@@ -7520,7 +7058,7 @@ the normal recovery-required path before Ready. The driver's placement parking
   refused by name, by the daemon and by the bridge; `plakd runner serve`,
   `connect` and `ps` check it before they prepare or ask anything.
 - **Home-local runner.** A home's own daemon (`RunnerOptions::home_local`,
-  `plakd runner serve --local`, chapter 02 §2.1) carries the local runner's
+  `plakd runner serve --local`, chapter 02 Section 2.1) carries the local runner's
   processes so that they can outlive the host process that started them. It
   binds only the host id it was started for, whatever its allowlist says and
   for inspection too (`NotPaired` otherwise), and binds any build of its
@@ -7641,7 +7179,7 @@ The at-most-once law across restarts:
   startup refusal. Only process verbs reach
   that journal; the sweep reconciles starts before recovery settles their
   answered keys. A
-  host re-adopts its lines by holding each line's head lease-only (§5.1),
+  host re-adopts its lines by holding each line's head lease-only (Section 5.1),
   transferring the line to that lease's `(generation, fence)`, recording the
   terminals of the line's ended jobs into the head's line terminal table
   under that fence, and releasing the lease; the head's next full open folds
@@ -7658,10 +7196,10 @@ The at-most-once law across restarts:
   number the handle has seen on the line), and the runner numbers the line
   from the larger of it and its own counter.
 
-Every potentially effectful invocation follows one small protocol: validate →
-authorize or approve → record identity → dispatch → observe outcome → commit or
+Every potentially effectful invocation follows one small protocol: validate ->
+authorize or approve -> record identity -> dispatch -> observe outcome -> commit or
 reconcile. A mutating tool has exactly one durable operation with states
-`Prepared → Claimed → Dispatched → Completed | OutcomeUnknown → Finalized`;
+`Prepared -> Claimed -> Dispatched -> Completed | OutcomeUnknown -> Finalized`;
 `Claimed` is persisted before the non-cloneable claimed invocation is minted.
 There is no consumer-facing effect journal. Cancellation and future drop use
 the same bounded cleanup path.
@@ -7694,14 +7232,14 @@ options. Unknown machine evidence requires re-pair for remote placement, never a
 local-open refusal. `WorkspaceCatalog::local` takes an optional explicit default;
 a serving host supplies None, not its launch cwd. Invalid implicit recent paths
 are omitted from discovery, and explicit admission keeps its typed refusal.
-Workspace metadata follows chapter 07 §3.7. The host reuses
+Workspace metadata follows chapter 07 Section 3.7. The host reuses
 one connection per pinned identity, with aliases as labels. Explicit facade
 `SessionRuntimeBinding::with_runner_services` pins backend and executor per node.
 
 Foreground cleanup is based on terminal **driver operation** state after recovery,
 not a process.start answer/Ack. `process.foreground_stop` is a keyed owner control;
 it checks the starting call and PID together, cannot stop promoted jobs and does
-not insert a job terminal. Same-owner wake itself stops nothing. The runner’s
+not insert a job terminal. Same-owner wake itself stops nothing. The runner's
 lease clock excludes suspend. Floors, socket, lock and log are isolated by exact
 triple; no floors migration crosses a protocol/revision/flavor boundary.
 
@@ -7802,7 +7340,7 @@ product/tree schema, export-document version or state-key component.
 
 Runner protocol 6 adds `workspace.changes`, an ownerless `BuildRead` with a
 closed, validating `status|diff` payload. It runs the fixed bounded Changes
-executor (chapter 04 §2.6) in the admitted canonical workspace; no caller argv,
+executor (chapter 04 Section 2.6) in the admitted canonical workspace; no caller argv,
 revision or arbitrary Git directory is accepted. Changed status identities
 answer conflict. It never reserves an effect key, enters the runtime journal,
 or wakes an agent. A home-local process daemon refuses the verb: local Changes
@@ -7820,12 +7358,12 @@ client field can grant that capability.
 A dropped unkeyed workspace-construction probe releases its host pending-reply
 slot and sends Cancel. This cleanup does not retire an effect-call key or change
 other call kinds' completion ownership. Operator inspection applies its own
-absolute deadline to these synchronous construction ports (chapter 04 §2.1).
+absolute deadline to these synchronous construction ports (chapter 04 Section 2.1).
 
 The runner seam keeps a read's `OperationClass::EffectCall` context intact:
 it identifies the model call and its placement-hold eligibility, not an effect
 to deduplicate. The host and runner classify the verb's read-only semantics
-as §8.4 states; no distinct wire class or per-read operation key is required.
+as Section 8.4 states; no distinct wire class or per-read operation key is required.
 
 File mutations report `changed_files=N`, then every committed changed
 workspace-relative path in lexical order as `A`, `M` or `D`, a space and a JSON
@@ -7864,7 +7402,7 @@ keys (both sides of a move, including no-ops) are invalidated for mutation;
 eviction or loss requires rereading. Tokens survive turns, cells and compaction
 on the same attached environment, not environment reconstruction, resume/reload,
 fork/import or another agent. They are neither persisted nor reconstructed from
-transcript text. Exact unread/stale refusals are specified in chapter 02 §6.3.
+transcript text. Exact unread/stale refusals are specified in chapter 02 Section 6.3.
 
 Mutation descriptions state these contracts in every presentation, including
 SDK enrollment. Their compiled tool/plan identities are sealed: exact reopen
@@ -7980,7 +7518,7 @@ credential preflight and takes an inference permit exactly like the Codex
 `alpha/search` side request, and holds both until the response head. A 401 on
 the Codex or SuperGrok images request gets the same single claimed refresh and
 one more request as a retrieval side request, except the Codex wrapped-503
-overload (§7.2), which is retried as that 503 and never refreshes. A 401 head
+overload (Section 7.2), which is retried as that 503 and never refreshes. A 401 head
 made no image.
 The hosted module binds `image_gen` only where the route's release-owned row is
 `Supported` and the route has a port, on a deferred port the executor connects
@@ -7998,7 +7536,7 @@ includes them.
 
 `FilesToolPack::with_skill_roots(roots)` builds the files pack whose canonical
 read also admits regular files under those skill roots outside the workspace
-(spec 04 §2.1; Plak passes only the user skill root); each root is
+(spec 04 Section 2.1; Plak passes only the user skill root); each root is
 canonicalized when the pack is built and one that is not a directory then is
 dropped. Such a read requires a regular file and opens it with `O_NOFOLLOW |
 O_NONBLOCK`. `FilesToolPack::default()` admits none.
@@ -8009,7 +7547,7 @@ discovers Agent Skills under explicit roots, renders the per-family listing
 and registers it as one context source (`plak.skills.v1`), narrows a discovery to
 the skills a frozen Claude listing names, and loads one listed skill again
 with the same validation; it reads no environment, and the product supplies
-the roots (spec 02 §6.1.1). `AGENTS.md` discovery
+the roots (spec 02 Section 6.1.1). `AGENTS.md` discovery
 (`plakous::prompts::instructions`), skill discovery and a skill's load reach
 files only through an `InstructionSourceReader`. A reader gives raw, bounded
 answers about single paths: a resolution (`Resolved`, `NotFound`,
@@ -8083,8 +7621,8 @@ bounds like other repository queries.
 A repository query walks a live tree, so it surveys rather than transacts. Every
 directory child is opened relative to its parent descriptor with `O_NOFOLLOW`:
 symbolic links are refused and never followed, and the walk stays beneath the
-root. A child that is not a directory, regular file or symbolic link — a socket,
-fifo or device — is skipped without being opened, and a child whose open or
+root. A child that is not a directory, regular file or symbolic link -- a socket,
+fifo or device -- is skipped without being opened, and a child whose open or
 metadata fails is skipped too. Only an entry that vanished between the listing
 and the open is silently ignored; every other skipped entry is counted and
 reported in the query result, and the search tool surfaces that count. **A
@@ -8130,7 +7668,7 @@ file would exceed the scan ceiling before the byte counter reaches it. Results
 report bounds and skips on the first line. `incomplete` reflects only a backend
 resource stop: skipped binary, oversized, changed or unreadable entries do not
 set it.
-Issued job-output search is the admitted-file exception (chapter 04 §2.1):
+Issued job-output search is the admitted-file exception (chapter 04 Section 2.1):
 invalid UTF-8 is replaced with U+FFFD per line and reported, without hiding
 later matches. A NUL-containing line instead identifies the file as binary;
 the result withdraws any earlier text matches and reports one skipped binary
@@ -8183,20 +7721,20 @@ the enrolled skill roots locally for a local node or through that node's runner
 for a placed node; the hosted `Skill` load, which reads
 through an `InstructionSourceReader`; and the orchestration topology tools,
 whose mints, seals, adoptions, removals, refreshes and occupancy probes reach
-copies and checkouts through the orchestration VCS port (chapter 03 §16). The few
+copies and checkouts through the orchestration VCS port (chapter 03 Section 16). The few
 workspace-path questions a host asks outside tool operations, before and around
 construction, go through `plakous::tools::WorkspaceProbe`: the physical path of a
 recorded root or cwd (`canonicalize`, which is also the existence check), whether
 a copy-shim file is installed (`is_file`), and the bytes under a copy
 (`tree_bytes`, without following links). `LocalWorkspaceProbe` answers from the
 embedding process's filesystem. A host and the orchestration tree take their
-probe and instruction-source reader from the node’s explicit runner services.
+probe and instruction-source reader from the node's explicit runner services.
 Canonical root/cwd and physical root-object identity come from that runner, never
 a same-spelled host path. Explicitly global instruction sources use a separate
 host reader; path prefixes never select authority. The local reader/policy path
 keeps its existing descriptor bytes. Hub stamp and mint-base lookups carry
-`(runner_id, path)`, and process sessions use the environment’s pinned executor. A runner answers a probe only about an absolute path without `..`
-under its roots and outside its home (chapter 04 §2.9); any other is a
+`(runner_id, path)`, and process sessions use the environment's pinned executor. A runner answers a probe only about an absolute path without `..`
+under its roots and outside its home (chapter 04 Section 2.9); any other is a
 workspace refusal, which the host sees as `Unavailable`. The probe is a
 port, not authority: it grants nothing a tool could use, and the product-state
 exclusion and copy-layout rules applied to its answers stay with the host.
@@ -8236,12 +7774,12 @@ is `Unavailable`. They become async only with an async session construction,
 which a WebAssembly core requires. `JoinedSessionsPort` stays synchronous, and
 every caller runs its stops on a thread of its own or a blocking worker. The
 orchestration VCS port is async: every answer is awaited outside the tree's
-lock and its writers (chapter 03 §16). On a selected runner it is the
-orchestration crate's `RemoteVcs` over the runner link: questions go as
+lock and its writers (chapter 03 Section 16). On a selected runner it is the
+tree's `RemoteVcs` over the runner link: questions go as
 unkeyed `vcs.read` calls, and effects (a mint, seal, adopt, unmint, `on_mint`
 hook, refresh application, pin or cache trim) as `vcs.effect` steps of a tree
 operation (`RunnerCall::tree`, protocol class `TreeOperation`), keyed by the
-tree and the stage the tree recorded before the effect ran (chapter 03 §14).
+tree and the stage the tree recorded before the effect ran (chapter 03 Section 14).
 The runner answers both through its registered extension
 (`remote_vcs::vcs_runner_extension`, given the admission and the copies
 root), which runs the system port over the runner's filesystem for the paths
@@ -8253,7 +7791,7 @@ whose key the runner reports spent (it ran and its answer was already taken,
 `RunnerFailure::Spent`), marks its stage unknown and is `RecoveryRequired`. A presentation read the runner cannot answer reads nothing.
 The port reports its runner (`VcsOps::stage_runner`); an in-process port
 reports none and records no stages. Copies that cross runners (chapter 03
-§14) use the port's transfer calls: `transfer_port` (another runner's port
+Section 14) use the port's transfer calls: `transfer_port` (another runner's port
 the tree's port reaches), `transfer_root` (the tree's mirror on a runner,
 `<copies root>/<runner id>/<tree id>`, from the extension's copies root; a
 runner without
@@ -8280,22 +7818,19 @@ process's. The descriptor's kind is `ExecutionBackendKind::Runner` with a
 `RunnerId`, or `DeterministicFake` with none; a descriptor whose kind and
 runner disagree does not decode. The in-process host backend is the local
 runner: `ExecutionBackendDescriptor::local_runner()` is the descriptor every
-host backend allocated in the process presents, with `RunnerId::local()`
-(`local`), whether its calls are made in process or, later, through a local
-runner daemon, so neither mode changes a session's binding. `local` is
-host-relative and reserved: it always names the host's own runner, so a local
-runner daemon's announced identity maps to `local`, and pairing a remote runner
-refuses `local` as its identity. Other runners are named by the identity their
-own home records. `RunnerId::new` accepts `local` today, since no daemon or
-pairing exists yet to enforce either rule. The runner is inside the environment
-digest (descriptor digest format 5) and the descriptor wire encoding carries
-`runner_id`. A `Runner` descriptor's `operating_system` is `linux` or `macos`,
+host backend allocated in the process presents, with `RunnerId::local()`,
+whether its calls run in process or through the home-local daemon. The
+transport choice does not change a session's binding. `local` is reserved
+and host relative: map a home-local daemon to it and reject it as a remote
+runner identity. Other runners use their recorded home identity. The
+descriptor encoding and environment digest carry the runner id. A
+`Runner` descriptor's `operating_system` is `linux` or `macos`,
 the supported runner platforms; any other tag does not decode, so a runner
 whose hello names one is refused at bind. Decoding a descriptor derives its
 expected filesystem containment from the descriptor's own `operating_system`:
 `linux` requires descriptor-relative no-follow containment; `macos`, and any
 other platform tag a deterministic fake names, require host path policy only
-(chapter 04 §2.3). Process and network containment must match the backend
+(chapter 04 Section 2.3). Process and network containment must match the backend
 kind: a runner descriptor requires inherited host process and network
 authority; deterministic fakes simulate processes and deny network. Crossed
 containment claims are refused, independently of the decoding process's OS.
@@ -8337,7 +7872,7 @@ yield, stops, promotion, the line's jobs, stopping them and disowning
 leftovers, each sent under the handle's owner. It mirrors the jobs it has seen, so a
 runner restart reports them as of unknown outcome, and it starts each session
 past every number it has seen and its seed (`seed_job_numbers`,
-`next_job_number`), so a restarted runner reuses none (§8.4).
+`next_job_number`), so a restarted runner reuses none (Section 8.4).
 `RunnerSessions::watch`
 follows the line's job events (`jobs.watch`) into the same mirror. The runner
 side answers these from one `JoinedProcessSessions` per line (`line_sessions`,
@@ -8384,36 +7919,29 @@ unknown; the stale-owner `IdentityMismatch` when the runner refused its owner;
 and `InvalidRequest` when the runner refused it as malformed. The seam does
 not depend on the protocol crate.
 
-Runner selection (unsupported). A process selects at most one runner, once,
-before its first session (`select_process_runner`); without one, every
-session runs on the local runner as before. Only two test-only routes select
-one, from an offline script in a `test-support` build: `loopback_runner`, a
-runner in the same process that registers every workspace a request names,
-reached only through the seam; and `child_runner`, a real runner daemon
-(`plakd runner serve` over the script's runner home) reached through
-`plakd runner connect --stdio` run from the product's own executable, as a
-host's ssh reaches one, bound under the script's host identity with its
-keyed calls journaled. The test hook supplies explicit runner services to the facade builder, so the run's
-environment is a runner environment: its reads, queries, mutations, literal
-processes and services go to the runner, and its descriptor names the runner,
-so its sessions do not reopen on another runner or on the local one. Its
-process sessions are the runner's, through the runner arm above; a runner
-environment with no pinned runner runtime or no line owner refuses every
-start, `Unsupported` with no effect. Production placement resolves configured paired identities, never an ambient runner. The facade reaches the seam only through the hidden
-`plakous::tools::runner` and `plakous::agent::select_runner_services`.
+Runner selection is an unsupported, explicit per-node binding, never
+a process-global or ambient choice. In production resolve configured paired
+identities. Fixtures may supply the same seam through an in-process
+loopback or a real child runner daemon with a journaled link.
+
+A placed environment issues its reads, queries, writes, processes and
+services on the named runner. Exact reopen will not substitute a different
+runner or the local runner. Process starts require an explicit runner
+runtime and line owner, or refuse with `Unsupported` and no effect. Use the
+hidden `plakous::tools::runner` and `plakous::agent::select_runner_services`
+seams.
 
 An unpromoted runner process never outlives its owning instance's authority:
-transfer or lease lapse stops it and reports `OutcomeUnknown` (§8.4).
+transfer or lease lapse stops it and reports `OutcomeUnknown` (Section 8.4).
 Disconnect alone does not revoke that authority. Embedded mode is unchanged:
 direct calls, no daemon, and instance exit stops its processes.
 
-The home-local transport (unsupported hosting seam; `plakd host` selects it
-explicitly through its services, not through the test route's process-global
-runner selection). `local_daemon_environment` builds the local runner's host
+The host selects the home-local transport explicitly, without changing
+the runner binding. `local_daemon_environment` builds the local runner's host
 environment, with the local descriptor, run-stable facts, files, version
 control and process options of `host_with_policy_and_process_options`, whose
 `joined_process_sessions` is a runner arm over the line's sessions on the
-home-local runner (§8.4), reached through a `RunnerLink` on a given runtime.
+home-local runner (Section 8.4), reached through a `RunnerLink` on a given runtime.
 Each start resolves this environment's process context (the prefix's
 identity checked as for a direct start, and sent with it so the runner
 checks it again) and sends it with the start; the
@@ -8456,7 +7984,7 @@ answers inline. Hint or preemption produces a handle and irrevocably promotes
 the process to session ownership, detaching dispatch cancellation. Nested code
 cell starts promote on their hint or Notice, including a forwarded steer. An outer cell observation
 waits for an in-flight nested process call to settle before yielding on steer
-(§3.2); a nested empty `write_stdin` poll observes the forwarded Notice too.
+(Section 3.2); a nested empty `write_stdin` poll observes the forwarded Notice too.
 Notice yields either observation without killing its process. Cancellation before
 promotion still kills the foreground process. Promotion and the supervisor share
 one atomic foreground/promoted/cancelling decision; a cancellation winner
@@ -8471,7 +7999,7 @@ construction and rebind. Exact reopen uses stored values, not live config.
 Every process tool description, including read/await/stop tools and nested
 JavaScript, Python and native Code Mode catalogs, states the actual bound
 foreground budget in seconds and milliseconds and hard runtime cap in hours.
-The job-lifetime sentence — a still-running command continues in the background
+The job-lifetime sentence -- a still-running command continues in the background
 with its id, completion is reported automatically, and the job survives the
 turn. A local daemon or paired runner keeps it across quit, including an escalated quit, and across a same-build restart or upgrade; otherwise it stops on session release. It also stops on explicit stop, attempt end, or the hard cap. The sentence appears
 once per family, on the process-starting tool (`exec_command`,
@@ -8573,7 +8101,7 @@ not a process id is refused with a `Policy` error before any effect (``task id
 `X` is not a process id; this agent has no agent tools``). On a node granted
 agent tools the orchestration layer claims the output and kill names (the
 namespace rule above) with one capability over children and own processes
-(chapter 03 §3, §4.4, §4.5); a call naming only process ids there runs this
+(chapter 03 Section 3, Section 4.4, Section 4.5); a call naming only process ids there runs this
 exact path through `ProcessSessionTools::await_jobs` and
 `ProcessSessionTools::stop_job`, the pack-neutral entry points the facade
 exports for a layer that covers these slots, and returns the same bytes.
@@ -8648,7 +8176,7 @@ with a `Policy` error before any effect, without claiming to know what it names
 (``id `X` is not a process id; this agent has no agent tools``). On a node granted
 agent tools the orchestration layer claims both names (the namespace rule
 above) with one capability over children and own processes, and `wait_agent`
-and `interrupt_agent` are not presented there (chapter 03 §3, §4.4, §4.5); a
+and `interrupt_agent` are not presented there (chapter 03 Section 3, Section 4.4, Section 4.5); a
 call naming only process ids, and a bare `wait` with no child pending or with
 an own process already ended unreported, runs this
 exact path through `ProcessSessionTools::await_first_job` and
@@ -8695,7 +8223,7 @@ its text. That text is ordinary tool-result and notice history, so
 it is persisted and exported like any other history. Admission is not: the
 issued set and the recorded (device, inode) are process-local service state,
 durable job rows, export documents and carry never contain them, and a restart
-does not re-issue them. Reads and searches follow chapter 04 §2.1.
+does not re-issue them. Reads and searches follow chapter 04 Section 2.1.
 
 `JoinedProcessSessions::spill_output` issues the same kind of file for one
 finished tool result too large to keep inline (an MCP result over 256 KiB of
@@ -8748,7 +8276,7 @@ When the hosted registry first opens the root, before it takes its services
 lock, it
 deletes every job file whose last write or consumption is at least 7 days
 old, consumed or not, and removes session directories left empty. Session
-deletion removes the runtime sessions' directories (chapter 02 §2.5.2).
+deletion removes the runtime sessions' directories (chapter 02 Section 2.5.2).
 Without a bound root nothing is spooled and no path is issued.
 
 When a joined shell leader exits while its process group still has live
@@ -8864,8 +8392,8 @@ only a default, which any raise site overrides.** `IdentityMismatch`,
 `Cancelled`, `TimedOut`, `CleanupUnresolved` and `Io` at the backend, and
 `EffectSafety`, `Cancelled`, `ExecutionTimeout`, `CleanupTimeout` and
 `Execution` at the tool, default to undetermined. A site that knows its default
-is wrong — an output bound noticed after the child ran, a handle refused after
-the spawn succeeded — records the true disposition, and the executor reads what
+is wrong -- an output bound noticed after the child ran, a handle refused after
+the spawn succeeded -- records the true disposition, and the executor reads what
 was recorded rather than matching on conditions. The process executor classifies on that disposition alone: a
 malformed argument, an unknown or exited `session_id`, a `workdir` outside the
 workspace, a session limit, a full operation queue and an unsupported mode
@@ -8949,7 +8477,7 @@ terminal. Selecting a runner backend alone does not select Transfer: the
 agent must also have a `JobHost`, including for an in-process loopback runner.
 The daemon, not an in-process registry, keeps promoted work through
 host loss. Remote continuation requires the unchanged exact runner triple;
-the host-upgrade changed-triple process gate remains chapter 02 §4.6.
+the host-upgrade changed-triple process gate remains chapter 02 Section 4.6.
 
 The host decides release disposition. Before that decision a driver that exits
 itself (including RecoveryRequired, fatal error or panic) closes admission for
@@ -8961,7 +8489,7 @@ retirement (interrupted, RecoveryRequired recycle, a child recovery) select
 Transfer through `OpenedSession::release_for_transfer`. A new same-branch owner, or the
 line's next head, reopens admission when it binds the retained service. Transfer
 needs a `JobHost` to retain the service: without one the release is Terminal
-(§5.7). Admission closure and stop snapshots are
+(Section 5.7). Admission closure and stop snapshots are
 scoped to the exact owning agent, so late cleanup from a released owner cannot
 close or stop its replacement's jobs.
 
@@ -8998,7 +8526,7 @@ characters (including C1 and DEL) except newline and tab with U+FFFD before enfo
 the UTF-8 byte bound. A tail starts where a line does: where the output does,
 after a line the 40-line bound left out, or, when the byte bound or an
 earlier cut of retained output fell inside a line, at the next line; a tail
-cut inside its only line starts with `…` (`JOB_TAIL_FRAGMENT`) instead, so a
+cut inside its only line starts with `...` (`JOB_TAIL_FRAGMENT`) instead, so a
 host can tell a fragment from a line's start. A tail is its own tail.
 Terminal construction defensively applies the same bound
 and sanitation. Missing stop attribution is `outcome_unknown`, never an
@@ -9014,7 +8542,7 @@ Every publish copies newly available terminal evidence without overwriting
 durable facts. `Agent::record_job_terminals` publishes a history-unchanged,
 manifest-only successor on a Quiescent head when terminal evidence changes;
 it does nothing on a Working head. Process-exit abandonment records that
-evidence on a Working head as well and leaves the head Working (§2.4).
+evidence on a Working head as well and leaves the head Working (Section 2.4).
 
 Promotion rows commit with the enclosing tool exchange, including overflow
 shrink, interrupted close and restored-turn resume; nested promotion commits
@@ -9101,7 +8629,7 @@ generation and fence. It never reads or stops them through the predecessor's
 stale port. This applies both to a home-local daemon and to a placed runner.
 
 Terminals a lease-only holder records for a head that cannot open fully
-(`line_job_terminals`, §5.1) take precedence over `outcome_unknown` on the
+(`line_job_terminals`, Section 5.1) take precedence over `outcome_unknown` on the
 head's next open and are folded into its ledger by its next commit.
 
 **Cleanup correlates durable ownership with live handles and joined proof.**
@@ -9130,7 +8658,7 @@ construction when unavailable. Executors report only containment they can
 prove.
 
 Process tools run with the embedding host's full authority on every platform;
-there is no OS sandbox (chapter 04 §2.3). Joined proof requires the owned
+there is no OS sandbox (chapter 04 Section 2.3). Joined proof requires the owned
 process group to be absent and its leader reaped after bounded cleanup; a child
 that leaves that group leaves its cleanup authority.
 
@@ -9209,7 +8737,7 @@ call restarts the server once, and a second exit within 60 s fails the entry
 for 60 s, during which calls fail without dispatch. Shutdown closes each client
 and terminates its process group through `ServiceHandle::terminate`. On final
 product host shutdown, a bounded group reap also covers local stdio children
-whose pool close does not finish (chapter 02 §4.6). The
+whose pool close does not finish (chapter 02 Section 4.6). The
 client advertises legacy roots support with `listChanged: false` and answers
 legacy root requests with exactly the workspace root as a `file://` URI.
 It ignores `notifications/tools/list_changed`, the
@@ -9242,7 +8770,7 @@ owns the HTTP and standard MCP routing headers. The digest covers the URL,
 literal headers and slots, never secret values. Streamable HTTP runs over
 `plakous_providers::transport`: one TLS policy, no proxy or redirects, and the pool's
 transport client (`McpPool::with_http_client`, default WebPKI), so the fault
-plan covers MCP traffic (chapter 05 §2.8). Secret headers live only in that
+plan covers MCP traffic (chapter 05 Section 2.8). Secret headers live only in that
 transport client as sensitive values. Modern HTTP is stateless and mirrors
 routing fields from the request and validated raw tool schema; a mirror
 cannot replace a configured header. An invalid mirror annotation omits the
@@ -9265,7 +8793,7 @@ policy at the next call.
 **MCP authorization.** An HTTP endpoint may authenticate with OAuth
 (`McpHttpEndpoint::with_oauth`) under the MCP authorization specification
 2026-07-28; a stdio server never does. `McpOAuthSettings` names the endpoint's
-credential store (one `PrivateCredentialStore` record, chapter 04 §3.1), an
+credential store (one `PrivateCredentialStore` record, chapter 04 Section 3.1), an
 optional issuer pin, an optional pre-registered client (its id, and an
 optional client secret resolved at each use, both requiring the issuer pin),
 and an optional fixed loopback callback port. Login requirements are typed
@@ -9287,7 +8815,7 @@ endpoint. When its 401 carries a `WWW-Authenticate` Bearer challenge with
 order. The protected-resource metadata's `resource` MUST be an HTTPS URL
 (or loopback HTTP where the endpoint allows it), without credentials, query
 or fragment, with the same scheme, host and port as the endpoint. Plak policy allows a path-segment prefix only when the fetched metadata URL
-is the published resource's own RFC 9728 §3.1 well-known URL: its origin plus
+is the published resource's own RFC 9728 Section 3.1 well-known URL: its origin plus
 `/.well-known/oauth-protected-resource` plus its path with one terminating
 slash removed as Plak normalization (locations are compared as parsed URLs). Everywhere else, including custom challenge and endpoint-path
 well-known locations, resource and endpoint must be equal ignoring one trailing
@@ -9347,7 +8875,7 @@ the response, error fields included, is discarded and no token endpoint is
 contacted.
 
 MCP loopback and remote paste-back callbacks ignore unrecognized response
-parameters, including `session_state`, as RFC 6749 §4.1.2 requires. Duplicate
+parameters, including `session_state`, as RFC 6749 Section 4.1.2 requires. Duplicate
 recognized parameters (`code`, `state`, `iss`, `error`, `error_description`,
 `error_uri`, and optional `scope`) still refuse the response before token
 exchange. Redirect, state and issuer checks and input bounds are unchanged.
@@ -9366,7 +8894,7 @@ scope input normalizes whitespace before validation.
 The redirect URI is
 `http://127.0.0.1:<port>/callback`. A local login binds the configured port,
 else an ephemeral one, and completes on the loopback callback, checked as
-chapter 04 §3.6 states. A
+chapter 04 Section 3.6 states. A
 remote login chooses its port the same way but keeps nothing bound: it runs
 the device grant (with `resource=`) when the authorization server advertises
 `device_authorization_endpoint` and policy admits it, falls back to paste-back
@@ -9379,7 +8907,7 @@ the full callback URL the browser was sent to.
 binds the canonical server URI, the issuer and the client id, with the access
 token, its expiry and original lifetime, whether it was renewed after a 401,
 the refresh token, the requested scope and the token and revocation endpoints.
-Refresh is a claimed refresh (chapter 04 §3.3) with
+Refresh is a claimed refresh (chapter 04 Section 3.3) with
 `grant_type=refresh_token` and `resource=`; a returned refresh token replaces
 the stored one and an absent one keeps it. Logout revokes (RFC 7009) the
 refresh token, else the access token, at the stored revocation endpoint and
@@ -9396,7 +8924,7 @@ is retired locally.
 *Use.* At each start the transport opens the store and refuses when it holds
 no usable login or a login bound to another canonical URI, issuer or client
 id. It resolves the bearer for every request, sends it only to the endpoint
-URL (the exact-URL rule, §7.1), and never falls back to any other credential.
+URL (the exact-URL rule, Section 7.1), and never falls back to any other credential.
 Before a request whose access token expires within the lesser of 300 seconds
 and half its original issued lifetime it refreshes; a refresh that fails or
 finds the record quarantined is a definite failure, the
@@ -9555,7 +9083,7 @@ inherits local executor or recovery claims from a familiar name or schema.
 
 `ToolExecutionOwner` is product-neutral: `Local` (the local runtime), `Mcp`
 (a configured tool server) or `ProviderHosted` (the inference service). A local
-MCP call (owner `Mcp`, §8.5) is not provider-hosted: it runs through the local
+MCP call (owner `Mcp`, Section 8.5) is not provider-hosted: it runs through the local
 runtime under the ordinary mutating write-ahead claim, so a crash after the
 claim settles `OutcomeUnknown` and is never replayed. Provider-hosted MCP and
 connectors stay in the stop class below. Its
@@ -9607,10 +9135,10 @@ physical request, lease or permit retention through the response head, bounded
 body reads, and the turn retry budget. A 401 is not a transport retry. The
 transport may report one claimed refresh of the rejected login; when it does
 not, the refusal ends the side request and no further physical request is
-sent. A transport may opt into the Codex wrapped-503 401 (§7.2). That refusal
+sent. A transport may opt into the Codex wrapped-503 401 (Section 7.2). That refusal
 is retried as the upstream 503, honoring `Retry-After`, and the claimed
 refresh is not run. A transport may also claim a proven contract refusal
-(§7.2) as its route's remedy text; that refusal ends the side request with no
+(Section 7.2) as its route's remedy text; that refusal ends the side request with no
 retry or claimed refresh. A 401 or 403 is never offered as one and keeps the
 credential-rejection path. Each family still owns its request builder, typed
 replay allowlist, provider status interpretation and result collector. Retrieval
@@ -9643,9 +9171,9 @@ retrieval side request: its own logical operation on the session's exact
 route, account, credential and model, with admission revalidated before every
 physical request as before a model round, the kernel's `RetryPolicy::TURN`
 inside each exchange, on a subscription route (Codex, SuperGrok) the model
-round's answer to an HTTP 401 — one claimed refresh of the session's login,
+round's answer to an HTTP 401 -- one claimed refresh of the session's login,
 then one more physical request under the renewed grant, except the Codex
-wrapped-503 overload (§7.2), which is retried as that 503 and never refreshes —
+wrapped-503 overload (Section 7.2), which is retried as that 503 and never refreshes --
 and at most three `pause_turn` continuations that send
 the paused assistant content back unchanged inside the same side request. The
 side request emits no model event, never streams into the transcript and
@@ -9662,7 +9190,7 @@ requires thinking. A `RetrievalRequest::WebSearch` carries the call's
 `[tools.web_search]` and `[tools.x_search]` tables (`RetrievalOptions`) on
 every call: a set domain or handle list replaces the one the model passed,
 and the search count is always the table's. The hosted module refuses at bind
-an option the route's provider has no parameter for (chapter 07 §3.4). A
+an option the route's provider has no parameter for (chapter 07 Section 3.4). A
 template binds a wrapper only where its route's release-owned
 table row is `Supported` and the route has a port serving it; elsewhere
 binding refuses. The Anthropic API and Claude OAuth
@@ -9762,8 +9290,8 @@ contracts only, authorizing no live or paid call: OpenAI Platform Responses
 customer calls and results, `program_output`, mandatory fingerprint, and
 provider-order replay, whose nested caller is exactly
 `{type: "program", caller_id: <program call id>}`; Anthropic Platform Messages
-`claude-sonnet-5` Python **PTC** — programmatic tool calling, where the model
-writes a program that calls tools rather than emitting one tool call at a time —
+`claude-sonnet-5` Python **PTC** -- programmatic tool calling, where the model
+writes a program that calls tools rather than emitting one tool call at a time --
 using request tool `code_execution_20260120`,
 admitting only the documented `code_execution_20260120` and
 `code_execution_20260521` caller values; and an opaque-safe xAI Platform
@@ -9771,26 +9299,16 @@ Responses `grok-4.6` `code_interpreter` witness with model preparation
 disabled.
 
 xAI has no native PTC. Its minimum-optimal and default presentation is Direct.
-The xAI hosted `code_interpreter` is a distinct optional product extension —
-not PTC, not a Plakous default, and not a fallback — and the current witness is
+The xAI hosted `code_interpreter` is a distinct optional product extension --
+not PTC, not a Plakous default, and not a fallback -- and the current witness is
 an offline codec only.
 
-**Hosted retrieval route support.** Hosted retrieval tools
-(`HostedRetrievalTool`: web search, web page fetch, X search) run inside an
-isolated side request a local wrapper issues; whether a route serves one is a
-release-owned fact, never a runtime probe. Each provider crate states one
-`HostedRetrievalTable` per route it owns (`CODEX_HOSTED_RETRIEVAL`,
-`OPENAI_API_HOSTED_RETRIEVAL`, `SUPERGROK_HOSTED_RETRIEVAL`,
-`XAI_API_HOSTED_RETRIEVAL`, `CLAUDE_OAUTH_HOSTED_RETRIEVAL`,
-`ANTHROPIC_API_HOSTED_RETRIEVAL`, `OPENROUTER_HOSTED_RETRIEVAL`, re-exported
-from the provider facade modules) with one `HostedRetrievalSupport` row per
-tool: `Supported`, or `Unsupported` with reason `NotOffered` (the provider has
-no such tool) or `NotQualified` (it has one, but no live qualification on this
-route is recorded). A row moves to `Supported` only with a reviewed live
-qualification. Every row that has a provider tool is `Supported`: web search
-on every route, web fetch on Claude and the Anthropic API, and X search on
-SuperGrok and the xAI API; every other row is
-`NotOffered`. The tables do not key on the model: no row differs per model.
+**Hosted retrieval route support.** A local wrapper issues an isolated
+provider-hosted retrieval request. Each provider module owns its route
+table, not a model-specific table or a runtime probe. Distinguish not
+offered, offered but unqualified, and supported. Only reviewed live
+qualification makes a route/tool pair supported; the facade exposes
+those table decisions.
 
 ## 9. Code Mode and local programmatic composition
 
@@ -9830,7 +9348,7 @@ wait, or inherit composition qualification.
 ### 9.2 Nested eligibility and catalogs
 
 Nested file operations use the same explicit-read guard and named mutation
-results as Direct calls (§8.5); entering a cell grants no blind-write bypass.
+results as Direct calls (Section 8.5); entering a cell grants no blind-write bypass.
 Clones within the attachment share observations across cells and compaction.
 
 Each registered tool declares closed direct-only or nested-eligible status.
@@ -9876,7 +9394,7 @@ non-empty file text that does not end in a newline gets one separator newline
 before that metadata line and the `final_newline=false` field, so removing the
 metadata line, and that separator when the field is present, recovers the
 selected text exactly (LF, CRLF and final-newline presence included). An
-observation cut adds `observation_truncated=true` (§4).
+observation cut adds `observation_truncated=true` (Section 4).
 Nested Grok `read_file` keeps the neutral JSON string and the parsing
 instructions. Claude Direct
 renders the neutral result as cat-n text inside its JSON result wrapper,
@@ -9888,7 +9406,7 @@ neutral JSON contract and its corresponding description. A runtime observation
 cut preserves valid JSON, marks `observation_truncated: true`, and keeps the
 cut marker outside `content`; consumers must not treat a cut observation as
 complete file content. A cut rewrites the page metadata to the whole lines
-it kept (`lines`, `eof: false`, `next_offset` after the last kept line; §4). A read
+it kept (`lines`, `eof: false`, `next_offset` after the last kept line; Section 4). A read
 resumes exact slices of the same file content until it holds the requested
 lines, up to the 16 MiB workspace file bound, so any line of a large log is
 reachable by `offset`. One page holds at most 2,000 lines and continues at
@@ -9898,7 +9416,7 @@ text JSON-escaped twice (the neutral result's `content` inside a
 line-number prefix, and a page's lines together cost at most the semantic-JSON
 maximum string size less 8,192 bytes, so content never exceeds 256 KiB and a
 whole page in any presentation, with its metadata and notes, fits the
-per-result observation bound (§10.3) without a cut; a line over 2,000 characters is clipped with
+per-result observation bound (Section 10.3) without a cut; a line over 2,000 characters is clipped with
 `[line clipped: N more characters]` and counted in `clipped_lines`; invalid
 UTF-8 is replaced with U+FFFD and marks `lossy: true`, while an incomplete
 sequence that a read bound cut at the end of the bytes read is dropped and
@@ -9906,7 +9424,7 @@ does not count; a file with a NUL byte in its first 8 KiB is refused as binary. 
 closing note for clipped lines and lossy decoding. An observation cut of a
 Claude Direct page keeps whole numbered lines from the head, its notes,
 `... page truncated to fit the context budget` and `... more lines;
-next_offset=N` after the last line shown (§4).
+next_offset=N` after the last line shown (Section 4).
 
 Nested delivery inspects the committed canonical tool result kind. Successful
 results preserve their existing values, including exact UTF-8 strings, except
@@ -9962,27 +9480,14 @@ profile's footprint leaves that reviewed text byte-identical. Plak's separately
 identified minimal/native-PTC profile instead uses compact Plakous-authored
 exec text derived from upstream; it does not claim upstream prompt-byte
 identity. The host's wait schema and
-description additionally declare the 600-second observation clamp. The new
-content-filter guidance is a separate host-authored instruction fragment, not a
-change to those renders. The release-enrolled Codex
-OAuth slugs are `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6-astra`, `gpt-6.1-sol`, `gpt-6-sol`, `gpt-6-luna`,
-`gpt-5.6-sol`, `gpt-5.6-terra`, and
-`gpt-5.6-luna`, each `CodeModeOnly`. Fresh authenticated catalog evidence
-selects `Direct`, `CodeMode`, or `CodeModeOnly`, and all three are
-identity-bearing. A catalog row that is not on the enrolled list is not
-executable. `CodeModeOnly` and an explicit composition requirement fail
-closed when the rquickjs engine is unavailable. The enrolled list and each
-row's `CodeModeOnly` pin are one table in the OpenAI crate
-(`RELEASE_ENROLLED_CODEX_MODELS`); product presentation, coding selection and
-native Code Mode eligibility all read it through `NativeProvider::enrolls` and
-`NativeProvider::enrolled_tool_mode`, and the neutral tools and composition
-crates hold no model ids. Provider catalog admission alone cannot make a
-product session executable.
-The reviewed Codex 0.169.0 `CodeModeOnly` rows use Responses Lite and do not
-advertise parallel tool calls. Their selected product configuration disables
-parallel calls for native, Direct, JavaScript and Python presentations so it
-can compile against the exact resolved descriptor. A future catalog row with
-more capability may retain the conservative serial selection.
+description additionally declare the observation clamp. Content-filter guidance is a separate host-authored fragment, not a render
+change. The OpenAI provider module owns the exact OAuth enrollment list
+and tool modes. Fresh catalog evidence selects an identity-bearing
+Direct, CodeMode or CodeModeOnly mode; an unenrolled row is not executable.
+Provider admission alone does not make a product session executable.
+CodeModeOnly or an explicit composition requirement refuses an unavailable
+engine. When catalog evidence does not support parallel calls, the product
+selects serial calls for all presentations.
 Any hybrid `CodeMode`
 resolution to effective `Direct` happens visibly before dispatch and binds the
 effective configuration. **A missing engine never rewrites `CodeModeOnly` to
@@ -10031,7 +9536,7 @@ Exec description bytes participate in the native descriptor identity. A Codex
 native-PTC session, root or child, recorded under different exec description
 bytes is not exactly reopened; it moves by export/carry. A child recorded under
 a different occupancy policy identity likewise moves by export/carry (chapter
-02 §6.7). There is no descriptor or policy fallback.
+02 Section 6.7). There is no descriptor or policy fallback.
 
 All local cell presentations compile through one private facade `composition::cell`
 compiler. `CellPresentation` supplies the outer markers, input contracts,
@@ -10061,8 +9566,8 @@ still refused.
 The same superset accepts **"no particular cell"**: a `cell_id` written
 `"none"`, `"null"` or `"all"` in any case, with surrounding space ignored. With
 at most one cell active per agent that names the running cell and nothing else,
-so the driver substitutes it before validation, and the presented schema — which
-still declares a required string — then decides. Only the driver can do this,
+so the driver substitutes it before validation, and the presented schema -- which
+still declares a required string -- then decides. Only the driver can do this,
 because only the driver knows what is running; a model that has lost track
 writes one of these rather than inventing an identifier, which is the sane thing
 to do. An identifier that merely resembles one of them, such as `"nonesuch"`, is
@@ -10129,9 +9634,9 @@ vertical's **own** programmatic tool calling system, whatever its execution
 site: Codex Code Mode is a client-executed contract (freeform `exec` plus
 `wait`) that Plakous runs locally, while another vertical's native PTC may be
 provider-hosted (the offline-only Anthropic `code_execution` and OpenAI
-Platform `program` slices, §8.6). Today only Codex Code Mode is enrolled — on
+Platform `program` slices, Section 8.6). Today only Codex Code Mode is enrolled -- on
 Codex `CodeModeOnly` rows and on OpenAI API models enrolled as `CodeModeOnly`
-— and every other vertical has no native PTC enrolled, so an explicit
+-- and every other vertical has no native PTC enrolled, so an explicit
 `native-ptc` there fails closed with a refusal that names the vertical and the
 harness alternatives. `js-ptc` and `py-ptc` are Plakous harness PTC runtimes
 available on every vertical. `plakous-default` is the versioned per-model
@@ -10139,31 +9644,18 @@ recommended choice among them. Local programmatic runtimes (Codex Code Mode,
 `js-ptc`, `py-ptc`) share the coordinator below; provider-hosted PTC keeps its
 own replay and recovery rules.
 
-Product selection enrolls three local PTC deployments, the typed Python SDK,
-and `direct` (no PTC).
-The SDK is an explicit embedding presentation and the root-only `py-sdk` product selection:
+Chapter 02 owns selectable compositions, including the root-only Python
+SDK selection. The embedding SDK has fresh cell globals and session-owned
+named state, with no wait tool (Section 9.9). Each supported local
+presentation selects its exact worker contract: JavaScript for native
+Code Mode and JavaScript PTC, Python for Python PTC and Python SDK.
+Direct has no evaluator.
 
-| Selector | Owner | Outer tools | Engine |
-| --- | --- | --- | --- |
-| `native-ptc` | Plakous | freeform `exec`, structured `wait` | rquickjs — the sidecar `plakous-js-host`, reached by the cell client that `composition` links |
-| `js-ptc` | Product | `exec_js`, `wait_js`, JSON field `source` | rquickjs in the sidecar `plakous-js-host`, one process per agent |
-| `py-ptc` | Product | `exec_py`, `wait_py`, JSON field `code` | micro-monty exactly `0.0.3` in `plakous-py-host`, one worker per agent incarnation |
-| `py-sdk` / embedding SDK | Product / consumer | `run_py`, JSON field `code`; no wait tool | Same micro-monty worker; fresh globals per cell, named session state |
-| `direct` | — | none | — |
-
-The host identity carries the deployment — `rquickjs-host/<digest>` or
-`monty-host/<worker digest>` — and checkpoints do not resume across engines.
-Python cell-worker identities (engine contract, artifact, host and containment
-bindings) are part of the frozen binding; a session recorded under another
-worker contract is not reopened in place. Carry it through export/import of an
-importable document version. The `monty-host` framing label and the
-`monty_worker_v1` artifact constructor name are not engine identities.
-The JavaScript engine contract is the five-part recipe
-`sha256(ExecutionEnvironment, 1, ["plakous.cell-engine-contract.v1", engine,
-engine version, cell protocol revision, adapter revision])`, today
-`quickjs`, `rquickjs-0.12`, `plakous-cell-protocol.v2` and
-`plakous-js-host-bootstrap.v7`. The official V8 `codex-code-mode-host` is **not
-an evaluator**, and no host is embedded by `include_bytes`.
+Bind the worker artifact, engine, protocol and adapter, host identity and
+containment. Do not reopen across worker contracts. Use the portable carry
+rules in Section 5.10 and chapter 00. A framing or constructor name is not
+an engine identity. Do not use the official Codex host as an evaluator or
+embed a host executable.
 
 Hosted and Plak locate workers by environment variable or as a sibling of the
 running binary. The facade instead takes an explicit absolute canonical path
@@ -10189,13 +9681,11 @@ the target class, profile, artifact, host, engine contract and containment at
 attachment. Configuration validation separately binds the selected and
 effective provider configuration.
 
-rquickjs construction-time limits are a 64 MiB heap, a 512 KiB JS stack, and
-interrupt cycles plus a wall bound, with no `console`, `WebAssembly`,
-`SharedArrayBuffer`, or `Atomics`. V1 bounds source, catalog, calls, yields,
-output, and wall time and joins timeout, termination, kill, and cleanup, but
-makes **no whole-process memory or OS-sandbox claim**. rquickjs is linked only
-by `plakous-js-runtime`; `plakous-cell` owns the engine-free cell protocol,
-client and session.
+JavaScript limits cover heap, stack, interrupt cycles, wall time and
+cell I/O; its engine excludes console, WebAssembly and shared-memory
+concurrency APIs. Timeout, termination and kill join cleanup. This is
+not a whole-process memory bound or OS sandbox. The cell client does
+not link an interpreter.
 
 Each JavaScript cell admits at most 8 MiB of generated callback payloads and
 4,096 callback items, with at most 64 pending nested calls and 64 timers.
@@ -10231,8 +9721,8 @@ allocation, so a truncated length, an oversize length and an unterminated
 body are all loss. The worker opens with a `Hello` naming the protocol
 revision, engine and adapter; the client refuses any other worker before it
 sends its one `Configure` (the engine's heap and stack limits). Any refused
-worker — wrong or malformed `Hello`, EOF before or during it, no `Hello`
-within 30 s, or a failed `Configure` — is killed and reaped within the
+worker -- wrong or malformed `Hello`, EOF before or during it, no `Hello`
+within 30 s, or a failed `Configure` -- is killed and reaped within the
 two-second settle bound, or is reported unreaped. The same thirty-second
 handshake deadline covers reading `Hello` and writing `Configure`; it is
 started after spawn returns and is not renewed between those steps. Worker
@@ -10394,11 +9884,11 @@ replay. The engine contract is the cell recipe over `micro-monty`,
 distinguishes releases at startup, since the worker's `Hello` does not carry
 the engine build id. A suspended cell resumes in the same worker; Plak does
 not store or export interpreter snapshots. SDK named state
-uses the host-owned encoding (§9.8). Exact reopen requires the current engine,
+uses the host-owned encoding (Section 9.8). Exact reopen requires the current engine,
 adapter, profile and presentation identities. Cross-build session transfer
 uses export/carry; there is no migration. The library's incompatible evaluator
-refusal is `IncompatibleSession`: “recorded evaluator path, bytes or contract
-is unavailable or inconsistent; no inference was dispatched”. Plak renders
+refusal is `IncompatibleSession`: "recorded evaluator path, bytes or contract
+is unavailable or inconsistent; no inference was dispatched". Plak renders
 the recovery commands with the actual
 session id: `plakd session export <id>` then `plakd session import <file>`.
 
@@ -10428,11 +9918,11 @@ killed by the request bound, returns Lost on every later shutdown and never
 certifies Joined. Repeated stops retain the original child receipt, including
 its forced-kill escalation; a later wait cannot relabel it as voluntary.
 Python `execute` starts a cell and returns a terminal result or a yield within
-the requested observation window (§9.5). A completed result surfaces printed
+the requested observation window (Section 9.5). A completed result surfaces printed
 stdout when the last expression is
 `None`, an expression result when stdout is empty, and both when a cell prints
-and returns a value. The expression result is the value's Python `str()` —
-text as is, every other value (including `complex`) its `repr()` — rendered
+and returns a value. The expression result is the value's Python `str()` --
+text as is, every other value (including `complex`) its `repr()` -- rendered
 under the 1 MiB cap with an explicit truncation notice, because a shared
 sub-object renders once per reference. An `int` past 4300 digits renders as
 `<int with N bits>`: decimal conversion is quadratic, so every host-side
@@ -10470,8 +9960,8 @@ It leaves room for transient native copies and fails closed on allocations
 past that backstop. A worker abort is host loss, not a Python exception or an
 OS/process-tree memory limit. The engine caps Python recursion at 1000
 frames and additionally limits the size of individual objects. Each
-uninterrupted stretch of computation — from a start, a nested call or submission
-of the complete pending result batch to the next nested call, wait or terminal — is bounded at 90
+uninterrupted stretch of computation -- from a start, a nested call or submission
+of the complete pending result batch to the next nested call, wait or terminal -- is bounded at 90
 seconds by the host session, which kills the worker at the bound; that is a
 host loss. Time suspended on host calls does not spend that bound; resumption
 starts a new bounded compute segment. It is not a
@@ -10483,14 +9973,14 @@ timer. There is no
 independent per-cell wall watchdog and no separate external-wait budget. The
 `PythonPtcLimitsV1` descriptor states only these enforced bounds; its limits
 revision is `plakous.python-ptc-limits.v2`. The worker's OS-call policy and
-authority boundary are chapter 04 §7. Cancellation and shutdown abort and
+authority boundary are chapter 04 Section 7. Cancellation and shutdown abort and
 stop the worker inside the shutdown ladder; a generation that cannot be reaped
 reports Lost and never replays source.
 
 ### 9.5 Cell lifetime and the `CompositionChild` record
 
 Final product host shutdown also seals worker starts and attempts to reap
-workers still owned by the process (chapter 02 §4.6).
+workers still owned by the process (chapter 02 Section 4.6).
 
 Native Code Mode `wait`, JavaScript `wait_js` and Python `wait_py` default to
 10 seconds and clamp explicit whole non-negative `yield_time_ms` hints to 600,000 ms before
@@ -10501,7 +9991,7 @@ observation deadline is the clamped requested yield plus a five-second settle
 margin, not the model-operation deadline. Nested execution and settlement
 suspend that observation deadline; nested quiescence re-arms the same window
 from now, including delivery acknowledgements. Steer settlement instead re-arms
-the model-operation timeout (§3.2). Accepted steer forwards Notice to active
+the model-operation timeout (Section 3.2). Accepted steer forwards Notice to active
 nested waits; a repeat quiet process poll can therefore yield before its
 900-second ceiling. The outer deadline remains suspended through nested
 settlement and delivery. Host Notice uses the same quiescent-yield path.
@@ -10516,7 +10006,7 @@ and resets a still-running interpreter without replay. Terminating a
 finished-but-unobserved cell returns its buffered result and preserves the
 generation and persistent globals. A generation lost with its cell is reaped
 before the result is buffered, so a buffered terminate still returns the
-joined result and a later shutdown still certifies the reaped worker. The §9.4 exact engine,
+joined result and a later shutdown still certifies the reaped worker. The Section 9.4 exact engine,
 adapter, profile and presentation identity requirement also covers
 yielded py-ptc roots and children. Python observations are
 cancellation-safe and keep a buffered terminal result until it is observed.
@@ -10524,7 +10014,7 @@ Nested awaits (including agent waits) are permitted inside either language;
 no Python outer-only await exception exists.
 
 Steer yields only after dispatched nested work and its committed-result
-deliveries are quiescent (§3.2), before admitting the next queued request.
+deliveries are quiescent (Section 3.2), before admitting the next queued request.
 The outer result is `Ok` with the same running cell id and no synthetic output.
 The evaluator owns the cell and retains unread output; dropping an initial
 response or wait observation is cancellation-safe and does not terminate the
@@ -10539,7 +10029,7 @@ across completed cells, root turns, and compaction, but admits only **one
 active cell**. Root and subagent interpreters never share state.
 
 An interpreter is resettable external execution state. Durable state records
-generation, availability, typed reset reason, and lifecycle boundary — **never
+generation, availability, typed reset reason, and lifecycle boundary -- **never
 VM bytes**, heap, stack, closures, timers, pointers, or host promises. Crash,
 expiry, restart, termination, explicit reset, or profile/tool/security drift
 destroys or resets the generation. A cell that ends **definitely** may destroy
@@ -10580,8 +10070,8 @@ configuration, and qualification remain exact profile facts.
 Product `js-ptc` and `py-ptc` are one harness PTC class: custom, non-default,
 consumer-attached, one engine per agent, not Plakous-native, not experimental
 relative to each other, and not a substitute for Codex-native Code Mode. They
-require a Direct-capable catalog row — catalog `Direct`, or catalog
-`CodeModeOnly` with an explicit `js-ptc`/`py-ptc` selection — MUST NOT attach
+require a Direct-capable catalog row -- catalog `Direct`, or catalog
+`CodeModeOnly` with an explicit `js-ptc`/`py-ptc` selection -- MUST NOT attach
 Native Code Mode `exec`/`wait`, and MUST NOT compose with another profile or
 with each other.
 
@@ -10606,7 +10096,7 @@ the process executor follows for a refused write applies here, for the same
 reason: **a condition the host can decide is a definite composition failure, and
 only an acceptance that can be neither proved nor ruled out requires
 `OutcomeUnknown`.** The question a verdict answers is not whether the child tool
-had an effect — that is already journaled and committed before delivery begins —
+had an effect -- that is already journaled and committed before delivery begins --
 but whether the cell observed the result and could have acted on it. A cell that
 never saw a result cannot have done anything with it, so that outcome is known.
 
@@ -10657,9 +10147,9 @@ delivery; doing so escalates a turn whose outcome is fully known, and the
 definite cell failure the model needs to see is never reported.
 
 The same reading governs a batch the host itself abandons. A result the host
-declined to write to the interpreter — because the encoded frame exceeds the
+declined to write to the interpreter -- because the encoded frame exceeds the
 protocol's bounds, or the batch failed validation, or a correlated reply was
-missing — never reached the cell, so every acknowledgement in that batch is a
+missing -- never reached the cell, so every acknowledgement in that batch is a
 proved non-delivery and the cell's own loss is reported on its own terms.
 
 ### 9.8 Session-owned named state
@@ -10726,7 +10216,7 @@ v13 imports preserve named values; v12 and older are refused.
 ### 9.9 Typed Python SDK cells
 
 SDK `fs.apply` preserves typed `FileChanges` values while returning the same
-named mutation text and blind-write refusals as other file presentations (§8.5).
+named mutation text and blind-write refusals as other file presentations (Section 8.5).
 An explicit SDK `expect` does not replace the attachment's text-read observation.
 
 `PythonHarnessSdkV1::compile` uses the same cell compiler and v3 identity
@@ -10760,7 +10250,7 @@ There are no optional retrieval, image-generation, MCP or helper namespaces.
 The ordinary coding packs are registered first with the same process-session
 service. No Direct, Code Mode, JavaScript or Python PTC menu enrolls those
 extensions implicitly. SDK functions map to these canonical nested tools
-through the sole driver; state operations use §9.8 instead. Every child is
+through the sole driver; state operations use Section 9.8 instead. Every child is
 authorized, journaled and committed before its result is handed to the SDK.
 Only value-consuming SDK child calls request ephemeral `ExecutionValue`s;
 other presentations and non-value-consuming writes request none. Values are
@@ -10774,7 +10264,7 @@ dictionary; `help(tool)` prints the typed declaration. Neither Python
 presentation runs a pre-run type checker. A later error does not roll back an
 earlier tool effect. Python PTC instead keeps its globals. Only successful,
 presented SDK terminals publish named-state writes
-(§9.8); failed, stopped or abandoned cells publish none. Invalid keys,
+(Section 9.8); failed, stopped or abandoned cells publish none. Invalid keys,
 non-JSON/inexact values raise `ValueError`; state and encoded-value capacity
 refusals raise `OverflowError`; nested tool failures raise `ToolError`.
 Exception classes come from typed host refusals, not diagnostic-string parsing.
@@ -10787,7 +10277,7 @@ the model-request timeout cannot shorten it.
 A Python-raised `MemoryError("memory limit exceeded")` remains an ordinary
 cell failure, never a typed stop. In-engine memory remains bounded at 256 MiB.
 `proc.start` is for long work; `proc.run` and `proc.shell` join within their
-`timeout_s` bound (0–300 s) and stop a job that exceeds it. A pending
+`timeout_s` bound (0-300 s) and stop a job that exceeds it. A pending
 Steer stops an SDK foreground wait and reports termination. Background job
 completion and unread-mail notices do not interrupt this host-owned wait;
 they remain available at the next model boundary. Explicit process
@@ -10840,12 +10330,12 @@ the call; recovery remains a separate operation and cannot repeat paid dispatch.
 Protection is a closed, revisioned driver policy. The stable prefix; complete
 tool-call and result, reasoning, encrypted-replay, and native-compaction
 groups; committed compaction outputs; the latest user intent verbatim; every
-steering segment verbatim; and the newest complete tool exchange — the batch
-of the current round — with everything after it, are protected as whole
+steering segment verbatim; and the newest complete tool exchange -- the batch
+of the current round -- with everything after it, are protected as whole
 groups. Callers cannot supply protected ranges or split a group. Older intent
 groups become eligible only whole, and inside the active turn the sealed
 committed segments between the intent and the protected current-round tail
-become eligible whole — intent, steering and compaction segments never do.
+become eligible whole -- intent, steering and compaction segments never do.
 Protected-only overflow is typed before dispatch. New paid folds also protect
 whole recent exchanges, budgeted at one eighth of the input ceiling and at
 most 16,384 estimated tokens, measured from canonical bytes at four bytes
@@ -10858,12 +10348,12 @@ The successor keeps the latest intent and every steering segment verbatim, so
 a rolling cut inside the active turn replaces its sealed middle with the
 summary while the instruction and the current round's tool calls and results
 survive byte for byte, except that replay-bearing reasoning invalidated by the
-new prefix is omitted (§6.1). The summarizer's input is the folded set in
-source order — plus the
+new prefix is omitted (Section 6.1). The summarizer's input is the folded set in
+source order -- plus the
 latest intent when the cut reaches inside the turn, since the summary must
 preserve the user intent it is folding work for. A Codex native successor keeps
 the same protected current-round tail verbatim after its compaction item
-(§10.4).
+(Section 10.4).
 
 Protection bounds a group's body; it does not make a group immovable. Inside
 the protected tail, a completed tool-call-and-result group may have its
@@ -10871,7 +10361,7 @@ the protected tail, a completed tool-call-and-result group may have its
 split, reordered or dropped. User intent, assistant text, reasoning, encrypted
 replay, native compaction items and committed compaction outputs are never
 rewritten by a tool-result-body placeholder pass, except that native reasoning
-whose preceding content changes is omitted (§6.1). Image residency is a separate
+whose preceding content changes is omitted (Section 6.1). Image residency is a separate
 revisioned exception: it can replace an image block in an older user intent or
 an image part in a consumed tool result, keeping the group, item identity,
 block/part position, call/result correlation and all other content unchanged,
@@ -10995,12 +10485,12 @@ same live head:
 2. **The fold**, when the closed protection policy selects at least one whole
    older intent group or a sealed middle inside the active turn. This is the
    paid semantic summary described below; it is what lets one long turn keep
-   running inside the window — each pass folds the completed sealed prefix,
+   running inside the window -- each pass folds the completed sealed prefix,
    and after the model consumes new work a later pass may fold the newly sealed
    prefix forward with the prior summary. The history still admits exactly one
    compaction segment. A successful pass is not a per-turn cap; a failed pass
    spends the failure guard described below.
-3. **The placeholder rung**, when the cut selects nothing — the shape where the
+3. **The placeholder rung**, when the cut selects nothing -- the shape where the
    active turn has no foldable middle: the intent and the newest complete
    exchange are the whole session. Only older tool exchanges that a later model
    round has already consumed are replaceable; the current round is retained.
@@ -11160,7 +10650,7 @@ while `publish_placeholders` applies the same post-compaction plan-restoration
 note seam as a paid fold.
 
 The result is a committed compaction with the same durability, provenance,
-measurements and lease-fenced CAS publication as the fold (§10.5), never a
+measurements and lease-fenced CAS publication as the fold (Section 10.5), never a
 silent deletion, and the exact source checkpoint stays immutable and loadable.
 Because no provider operation exists, the durable compaction operation is
 published in a single atomic `Finalized` transition in that one CAS, and its
@@ -11173,8 +10663,8 @@ malformed paid request. A durable resume across a placeholder pass restores the 
 successor exactly. Cancellation and deadline semantics are unchanged.
 
 Harness-side model-generated compaction runs under the same driver and the
-admitted coding configuration: request-level `ToolChoice::None` only — tools
-are not stripped and reasoning is not forced off — with input equal to the
+admitted coding configuration: request-level `ToolChoice::None` only -- tools
+are not stripped and reasoning is not forced off -- with input equal to the
 sealed compaction-cut prefix plus one trailing user compaction instruction so
 the last role is user, the live turn's effort/thinking/cache, and an
 authoritative bounded summary output. On OpenRouter Chat the compaction request
@@ -11255,12 +10745,12 @@ summary above a thinking reserve, which is the manual thinking budget when the
 route sets one. Otherwise the default total is 16,384, or 32,768 for High,
 XHigh, Max and Ultra effort. When the turn has a configured output bound, compaction
 never reserves more output than that bound.
-Reasoning is left as the turn configured it — changing thinking parameters
-would forfeit the cache prefix and the exact admission identity — and is capped
+Reasoning is left as the turn configured it -- changing thinking parameters
+would forfeit the cache prefix and the exact admission identity -- and is capped
 by this bound instead. A Messages manual thinking budget stays strictly below
 the bound. **A summary that stops for `Length` is rejected**: it lost whatever it
 would have said last, usually the open work and the next step, so the fold is a
-definite paid failure that publishes no summary (§10.5). It falls to the free
+definite paid failure that publishes no summary (Section 10.5). It falls to the free
 placeholder rung over the unchanged source, including idle manual and scheduled
 passes; cancellation and ambiguous outcomes do not fall back. A placeholder
 commit keeps the paid failure visible and does not authorize a paid follow-on
@@ -11305,7 +10795,7 @@ gives each earlier one a line and merges earlier finished ones into at most
 10 lines, marks each done, interrupted, unanswered or in progress, and copies exactly
 the values a done request produced; a request still in progress is named but
 not quoted, since the latest intent is retained verbatim after the cut
-(§10.1). Constraints quotes exactly every user-set rule, preference or
+(Section 10.1). Constraints quotes exactly every user-set rule, preference or
 requirement from any request that still applies, including older requests
 whose entries were shortened or merged. Constraints lists each rule even
 when it is also quoted under Requests. A finished request's values move to
@@ -11327,19 +10817,19 @@ to their one-line entries to bound growth across folds.
 post-compaction note: a function of the source and successor histories that
 the driver calls while constructing a committed successor. Plakous knows
 nothing of what it says; the plan pack's `plan_restoration_note` derives the
-newest plan tool result or earlier note from the canonical history — which is
-durable, unlike the in-memory plan state — and returns a note of at most 2 KiB (completed
+newest plan tool result or earlier note from the canonical history -- which is
+durable, unlike the in-memory plan state -- and returns a note of at most 2 KiB (completed
 items dropped first, `todo_write` ids kept) unless the successor still shows
 the same plan. The note is a steering segment with `Instruction` provenance,
 appended atomically to the compacted successor. Mid-turn it is therefore
 visible immediately after the fold; after an idle compaction it is already the
 last segment when the next turn appends its prompt. A native successor retains
-no earlier post-compaction note ahead of its compaction item (§10.4), so the function is given
+no earlier post-compaction note ahead of its compaction item (Section 10.4), so the function is given
 that successor, and the note it derives is appended after the retained tail,
 before the continuation note, as after a first compaction. It is ordinary committed
 history, so release, resume and recovery replay it exactly once. A
 session-workflow fold that `recover_compaction` or the next open publishes from
-its recorded summary (§10.5) appends the note the same way, derived by the
+its recorded summary (Section 10.5) appends the note the same way, derived by the
 recovering or opening builder's function from the same source and successor,
 so a fold recovered after owner loss keeps its restoration note; recovery still
 never dispatches. Failure to construct or append the note fails the compaction
@@ -11371,7 +10861,7 @@ tail: a native successor that keeps the current round's batch after its
 compaction item ends in that tool exchange (or the steering after it) and gets
 the note last, while one published without the tail ends in the compaction
 item and gets none. A native successor retains no continuation note among
-the groups before its compaction item (§10.4), so a repeated native compaction
+the groups before its compaction item (Section 10.4), so a repeated native compaction
 in one turn drops the earlier note and, when it keeps the tail, appends a fresh
 one after it. The note is recognized by its shape and marker: a steering
 segment of exactly one `Instruction` user text item opening with the marker.
@@ -11404,10 +10894,10 @@ next turn revalidate that receipt; they refresh the access token when it is
 inside the 5-minute lead rather than treating a still-current catalog as a
 session-ending event. Codex catalog evidence likewise lasts 6 h from its
 observation, independent of the access token, so a running Codex model renews
-its receipt across a token rollover (§7.4). Past either window an agent with a
+its receipt across a token rollover (Section 7.4). Past either window an agent with a
 host reresolver continues on a fresh resolution between model operations
-(§7.4). Neither lifetime is sized
-to a turn: a turn has no wall clock (§3.3), and the subscription request gate
+(Section 7.4). Neither lifetime is sized
+to a turn: a turn has no wall clock (Section 3.3), and the subscription request gate
 has no elapsed clock either. Auth and catalog traffic inside a turn is charged
 to that turn's inference scope rather than to one allowance for the whole
 resolved provider, so an attached session is not bounded by its first turn's
@@ -11469,11 +10959,8 @@ its independent operation deadline.
 
 ### 10.3 Admission and the context meter
 
-Provider-specific triggers supply the rule trigger: Grok 4.5 and 4.6 use
-80 % of the authenticated window, Grok 4.7 and 4.7-build-fast use 85 %, and
-Codex uses the smaller of its catalog auto-compact limit and 90 % of its
-window. Claude (including 1M routes), OpenRouter and other API-key routes
-use the generic rule trigger
+The enrolled provider trigger comes from Section 6.7. Routes without an
+enrolled trigger use the generic rule
 `ceiling - max(ceil(ceiling/10), configured semantic summary bound + 4096)`.
 One shared hosted/core calculation makes it floor-aware:
 `trigger = min(ceiling - 4096, max(rule trigger, stable_prefix_tokens + summary_tokens + 4096))`.
@@ -11497,7 +10984,7 @@ A scheduled pass that ends `NoEligibleRange` paid nothing and changed nothing,
 so it never starts a follow-on. If the queued prompt Fits it goes to ordinary
 turn admission even when occupancy or the observation reserve still triggers;
 if it does not, it goes to turn admission too, where the turn withholds it
-(§3.5) and the host restores the draft with the resend-shorter remedy. The
+(Section 3.5) and the host restores the draft with the resend-shorter remedy. The
 paid-retry guidance never applies to such a pass. A scheduled pass that ends
 in a definite `Failed` never starts a follow-on either, since the same source
 would fail the same way: a queued prompt that Fits goes to ordinary turn
@@ -11507,11 +10994,11 @@ tokens; percentages are presentation only, never rounded back into token limits.
 The gauge may still display occupancy as a percentage of the working envelope;
 that display percentage is not itself an admission or scheduling rule.
 
-The item-delta measure and admission of §6.8 operate on the exact lowered input.
+The item-delta measure and admission of Section 6.8 operate on the exact lowered input.
 A completed response records usage anchors only when its provider-reported
 served model is the binding's model: the descriptor's requested or reported
 id, or one of its declared same served models. That declaration is a sorted,
-unique, neutral id list set only from an integration's reviewed facts (§6.7);
+unique, neutral id list set only from an integration's reviewed facts (Section 6.7);
 it is part of the descriptor's semantic binding when non-empty and absent
 otherwise. Any other served id leaves the round unanchored, so admission keeps
 the whole-wire bound. The anchor and telemetry keep the actual served id.
@@ -11556,16 +11043,13 @@ An exhausted-capacity fence tries the portable native/placeholder projection
 and the final replay-omission rung before aborting; a measured fitting committed
 successor lets the turn continue without repeating a tool or paid compaction.
 An unanchored estimate alone never fires the percentage/token trigger; only the
-admission-headroom reserve, the explicit pre-send overflow rule of §6.8, or a
+admission-headroom reserve, the explicit pre-send overflow rule of Section 6.8, or a
 current-binding provider refusal can force compaction before a credible anchor
 exists.
 
 The context-state encoding and digest are version 4. The optional imported
 compaction selection is reserved in that encoding. Its decode and display
 semantics are unchanged.
-Epoch 39 carries the same context codec. It bumps because Codex and
-SuperGrok credential-authority digests no longer include the store path,
-which changes persisted session-binding bytes.
 Compaction provenance
 records the retained segment count and how many of those segments follow the
 summary segment: a native successor's protected current-round tail, zero for
@@ -11605,11 +11089,11 @@ lowered item digests and the exact
 route/model/binding authority survive verified resume, including parked
 continuation frames. Every publication, not only a turn terminal, carries the
 driver's current anchors, so a turn's decision commit already holds the anchors
-its live terminal records; a recovered finish (§5.5) publishes them unchanged
+its live terminal records; a recovered finish (Section 5.5) publishes them unchanged
 and the next turn starts from the same anchored measure as after the live
 terminal. The overflow-recovery, failed-paid-fold, and pressure-paid-fold guards are also
 carried in each frame, inside the same `TurnBudgets` value every provider
-outcome record carries (§5.5), so a resume cannot reset any per-root-turn budget.
+outcome record carries (Section 5.5), so a resume cannot reset any per-root-turn budget.
 The pressure guard is spent immediately before the paid call, never by an
 offline commit or an unadmitted paid preparation, and re-arms after that paid
 fold commits. Newly consumed work in a long turn can therefore require another
@@ -11641,7 +11125,7 @@ Headroom is in tokens: after subtracting the 4096-token reserve, the byte
 allowance equals the usable tokens (saturating). Anchored item-delta and
 whole-wire admission charge one token per UTF-8 wire byte. A request admitted
 only on the unanchored `ceil(UTF-8 bytes/4)` estimate grants half of the
-allowance its estimated headroom derives (§4).
+allowance its estimated headroom derives (Section 4).
 Each result is additionally capped at the canonical semantic-JSON maximum
 string size minus 4096 bytes of envelope reserve, using the existing exact
 omitted-bytes clipping marker. Every cut fits its bound; only a bound below
@@ -11650,7 +11134,7 @@ a small structured skeleton, or a withheld text read's guidance with its
 metadata line or its notes and continuation. A full-output path is also retained when its
 minimal notice and process fields exceed the allowance; the canonical
 per-result bound still applies. A cut keeps structure where it fits: a file read (the neutral
-JSON, the Grok plain-text read, or the Claude `cat -n` and pi pages) stays head-first and says where to continue (§4), a process result keeps its fields
+JSON, the Grok plain-text read, or the Claude `cat -n` and pi pages) stays head-first and says where to continue (Section 4), a process result keeps its fields
 around a clipped `output`, and a raised `{"result": string}` presentation stays
 one valid object whose wrapped text is cut as an observation of its own (so a
 read or process result nested in it keeps its structure; a deeper wrapper is cut
@@ -11682,15 +11166,15 @@ contain no anchor, so import is unanchored. A nonempty root genesis seed
 occupancy measure, once, for its first preflight fold; this is not paid admission
 authority.
 The export document is version 14; this build imports versions 14 and 13,
-refusing v12 and older (chapter 02 §2.5.1).
+refusing v12 and older (chapter 02 Section 2.5.1).
 
 A paid fold's **own input must admit under a conservative bound, or on a
-`ReferenceClientEnvelope` contract its enrolled reference envelope (§6.8,
+`ReferenceClientEnvelope` contract its enrolled reference envelope (Section 6.8,
 not a guarantee)** before
 physical dispatch; it seals the current-binding anchor and uses the same
 minimum of anchored item-delta and whole-wire upper bounds as ordinary admission.
 An enrolled reference-client complete-input bound participates in that same
-minimum (§6.8), including for a native request or a fresh harness-summary
+minimum (Section 6.8), including for a native request or a fresh harness-summary
 projection that cannot reuse the previous request's item digests. Only the
 current descriptor's certified counter takes part.
 It never uses the unanchored bytes/4 permission. Elision is probed only when
@@ -11721,7 +11205,7 @@ A fresh-preparable source can never use that rescue basis: it requires strict
 shrink against its fresh, unanchored audit on the same lowering basis.
 A subsequent provider context overflow
 uses the existing one-recovery-per-root-turn backstop, never a compaction loop.
-Portable projection has the single authorization rule in §10.2; merely
+Portable projection has the single authorization rule in Section 10.2; merely
 preparing an unchanged successor does not prove that it fits.
 
 There are two fences. Both, and a host's idle fence, read one scheduling rule,
@@ -11765,7 +11249,7 @@ authorize paid redispatch or change the backoff and single-dispatch rules.
   loop.
 - **Fence (b), sequenced tool-group.** A scheduled compact starts only after a
   committed complete tool-call/result group and before the next model round of
-  the **same** turn — never mid-stream, mid-tool, during an in-flight model
+  the **same** turn -- never mid-stream, mid-tool, during an in-flight model
   call, or while another compaction is Working or `RecoveryRequired`. The
   driver pauses the next round, runs the one-identity compact against the live
   head, and continues the same turn on the successor. Inference is sequenced,
@@ -11775,7 +11259,7 @@ authorize paid redispatch or change the backoff and single-dispatch rules.
   withheld for context capacity, however, only a committed successor permits
   continuation; otherwise a typed context-limit error stops the shrunken history.
 
-**Segment pressure.** The checkpoint's 4,096-segment history bound (§5) is
+**Segment pressure.** The checkpoint's 4,096-segment history bound (Section 5) is
 independent of tokens: a session of short turns adds about three segments per
 prompt and reaches it with no token pressure. When the committed head holds at
 least 3,072 segments (three quarters of the bound) and no other trigger applies,
@@ -11786,7 +11270,7 @@ like the occupancy trigger, it waits for another model round when the newest
 finalized provider call is a fold that failed after dispatch. Only a model
 round or a committed fold or native successor clears that; a placeholder
 successor makes no provider call and does not, and a fold a lost process
-abandoned (§10.5) never holds back the next pass. Quiescent retention keeps
+abandoned (Section 10.5) never holds back the next pass. Quiescent retention keeps
 the newest finalized provider record, so it never clears it either. It uses the
 sealed harness cut even on a route with a native facet, because a native
 successor keeps every newest user message its token budget admits, which in a
@@ -11812,9 +11296,9 @@ publishes its terminal and the session stays quiescent, reopens, exports, and
 compacts through the idle endpoint. The refusal never withholds the prompt: the
 prompt's size is not its cause, so the remedy is compaction, not a shorter
 resend. A genuine token overflow near the limit still withholds its prompt as
-in §3.5. A host that compacts once after a Compactable capacity terminal does
+in Section 3.5. A host that compacts once after a Compactable capacity terminal does
 not when the newest finalized provider call is a fold that failed after
-dispatch (chapter 02 §5.4), so a refusal after a failed segment fold pays for
+dispatch (chapter 02 Section 5.4), so a refusal after a failed segment fold pays for
 no second fold of the same source.
 
 `ProtectedOverflow` requests compaction on **every** route at both fences.
@@ -11847,7 +11331,7 @@ its floor is `NoEligibleRange`. There is **no emergency hard-drop**: overflow
 parks with a typed outcome naming its remedy, and a turn whose own prompt is
 the cause (the history fits without it) withholds that prompt behind a note
 rather than replaying it; a prompt on a history that itself overflows stays,
-behind the failure note (§3.5).
+behind the failure note (Section 3.5).
 
 **Local or current-binding provider overflow re-runs the round.** When the meter misses and the
 provider itself refuses a round's input as over its window, every kernel
@@ -11888,19 +11372,19 @@ a successful Codex native compaction the successor keeps user, developer, and
 system groups that precede the protected tail newest-first up to a
 retained-message budget of **64 000 tokens** (`ceil(utf8/4)` of item text),
 whole groups only, then exactly one native compaction segment, then the
-source's protected recent tail (§10.1) verbatim, so steering between retained
+source's protected recent tail (Section 10.1) verbatim, so steering between retained
 batches stays in order; a recent tail does not carry notes covered by the
 new compaction item. Older assistant, tool, reasoning and
 prior compaction groups are not retained, and neither are harness notes before
 the tail (steering segments of exactly one `Instruction` user text item): the
 continuation note, post-compaction notes, placeholder notes and replay-omission
-notes (§10.2). The compaction item covers them, and they are removed before
-the budget walk, so they consume none of it. Process-notice batches (§8.5) use
+notes (Section 10.2). The compaction item covers them, and they are removed before
+the budget walk, so they consume none of it. Process-notice batches (Section 8.5) use
 the same encoding but carry facts delivered once, so they are retained as
 user-role groups, as is a person's steering. A tail that would hold a
 compaction segment is not kept. Publication then appends, after the tail, the
 post-compaction note the builder's function derives for this successor and,
-after a live turn-fence fold, the continuation note (§10.2), exactly as after
+after a live turn-fence fold, the continuation note (Section 10.2), exactly as after
 a first compaction. Upstream Codex drops every tool item; Plak
 keeps the current batch because the model has not yet acted on it.
 
@@ -11922,11 +11406,11 @@ exactly `{"type": "compaction", "encrypted_content": <summary>}`, and only when
 the native item parses as a JSON object whose `type` is `compaction` and whose
 `encrypted_content` is a non-empty string equal to the summary; extra keys are
 dropped. The producing dialect, model family, requested model and account
-binding must also match (§10.2); a missing or incompatible binding, malformed
+binding must also match (Section 10.2); a missing or incompatible binding, malformed
 native item, or ciphertext mismatch refuses preparation as `ProtectedHistory`.
 Codex input metering substitutes each such compaction item's and each
 `reasoning` item's serialized bytes, when `encrypted_content` is a string, with
-`max(0, len(encrypted_content) * 3 / 4 − 650)` before `ceil(bytes / 4)`,
+`max(0, len(encrypted_content) * 3 / 4 - 650)` before `ceil(bytes / 4)`,
 matching the pinned Codex `rust-v0.169.0` `estimate_reasoning_length` rule for
 both encrypted Reasoning and Compaction items. The enrolled measurement
 revision is `codex-complete-input-utf8-bytes-div4-encrypted-v6`.
@@ -11938,9 +11422,9 @@ After a committed scheduled compact the host remeasures the successor plus the
 queued prompt. If it `Fits` with more than the reserved observation headroom,
 the queue drains without a human. If the token trigger or observation-reserve
 trigger still holds, at most **one** additional scheduled compact may run under
-a new `SessionOperationId` — a new paid operation, not a recovery of the first.
+a new `SessionOperationId` -- a new paid operation, not a recovery of the first.
 This paid follow-on is not permitted when the first pass's paid rung failed
-and only its free placeholder rung committed (§10.2).
+and only its free placeholder rung committed (Section 10.2).
 Otherwise the host parks with a typed idle outcome, leaving the prompt queued
 and files untouched.
 
@@ -11949,7 +11433,7 @@ and files untouched.
 A session-workflow paid compaction (an idle `/compact`, or a scheduled or
 capacity-recovery pass a host runs as its own workflow) whose owner was lost
 after admission is closed by the runtime when the session's next owner opens
-it, never by a consumer step before the open and never by redispatch (§5.5,
+it, never by a consumer step before the open and never by redispatch (Section 5.5,
 the workflow rows). A summary proven not dispatched settles `Abandoned` with
 its summary unsent; a summary that may have been dispatched settles
 `Abandoned` with that uncertainty kept; a summary the ledger holds as Completed
@@ -11983,10 +11467,10 @@ without a result and restores quiescence over the unchanged semantic source.
 
 **A provider failure keeps the disposition the provider gave it.** Compaction
 publishes nothing until it holds a complete result, so a failure the provider
-classified definitely — a deadline, a rate limit, an overload — leaves the
+classified definitely -- a deadline, a rate limit, an overload -- leaves the
 canonical history exactly as it was at that paid rung: no summary was written.
 The separately recorded free rung may still replace eligible tool results
-under §10.2; when it cannot, the session continues on the unchanged history.
+under Section 10.2; when it cannot, the session continues on the unchanged history.
 A failure whose outcome
 the provider itself could not determine still keeps the exact-recovery boundary,
 and that is the one condition: paid recovery is not a second one, because a
@@ -12011,7 +11495,7 @@ A paid compaction route without an outcome locator may dispatch **at most
 once**, and only after the exact Working obligations are durable and the
 immutable source remains addressable. Lost acknowledgement, or success plus
 ambiguous publication, becomes `RecoveryRequired` for the caller, and the
-session's next open closes the obligations by the workflow rows of §5.5. With an exact recovery
+session's next open closes the obligations by the workflow rows of Section 5.5. With an exact recovery
 locator, recovery may read and fold provider evidence to finalize the same
 operation without another model call; same-operation recovery performs receipt
 lookup and evidence folding only and **never** starts or redispatches. Without
@@ -12031,10 +11515,10 @@ is cancelled (Esc), the fold's deadline elapses, or the runtime's control
 closes, the fold ends as a definite failure carrying that evidence, its two
 operations are finalized, and it is never redispatched. A cancelled turn then
 ends `Cancelled`; a cancelled idle `/compact` ends with no change. Other definite
-failures may take the free rung under §10.2. Only process or lease
+failures may take the free rung under Section 10.2. Only process or lease
 loss mid-fold leaves the obligations for the next open, which abandons them with
 the `CompactionNotApplied` claim; an idle session-workflow compaction is closed
-by the workflow rows of §5.5 at that open.
+by the workflow rows of Section 5.5 at that open.
 
 **A fold refused locally is definite.** A start that local admission or final
 revalidation refused, with dispatch-rejection proof bound to that exact
@@ -12047,12 +11531,12 @@ error and never publishes. Both fall to the placeholder rung like any definite
 failure. Reopen validation refuses a recorded harness or native fold whose
 after input is not strictly smaller than its recorded before. A native receipt
 is accepted only when its successor is exactly one of the source-derived
-shapes of §10.4, rebuilt from the source checkpoint and the recorded compaction
+shapes of Section 10.4, rebuilt from the source checkpoint and the recorded compaction
 item, with provenance, ledger and context recomputed from that shape; any other
 successor, such as one retaining a continuation, post-compaction, placeholder
 or replay-omission note ahead of its compaction item, is corrupt. A success receipt's published history, harness or
 native, must be that recomputed successor followed by nothing but what
-publication appends to it (§10.2): at most one post-compaction note and, after
+publication appends to it (Section 10.2): at most one post-compaction note and, after
 a live turn-fence fold, the turn continuation note (recovery never publishes a
 turn-fence fold; a lost owner's fold is abandoned). A recovery-published fold
 carries the note its own builder derives, which may be none, so the bare
@@ -12066,7 +11550,7 @@ segment is corrupt.
 **A failed paid fold falls to the placeholder rung with round backoff.** A definite
 paid-fold failure mid-turn changed nothing, so the ladder continues with the
 free placeholder rung over the unchanged source, under its own workflow
-identity (idle manual and scheduled endpoint passes take it too, §10.2),
+identity (idle manual and scheduled endpoint passes take it too, Section 10.2),
 and the turn goes on under the window when a useful older result is
 eligible. A cancelled fold is not retried in any form. After a paid fold in a
 root turn fails to commit, scheduled compaction uses placeholders during the
@@ -12085,14 +11569,14 @@ within the per-turn pressure-forced fold cap above.
 ### 10.6 Turn position
 
 A root turn's session position (the Claude OAuth `cc_prompt_index` and
-`cc_turn_index`, §7.2) is read back from canonical history, never kept as a
+`cc_turn_index`, Section 7.2) is read back from canonical history, never kept as a
 separate counter. A root turn is recognised by what the driver appended to
 open it, never by reading text: turn admission appends the turn's prompt, or a
 host wake's instruction, as the turn's one `RecentIntent` segment, and nothing
 else the driver writes is recent intent. Each `RecentIntent` segment whose
 first item is a `User` item opens one root turn; `UserInput` provenance makes
 it a person's prompt and `Instruction` a host wake, except that the note
-standing where a person's withheld prompt was (§3.5) keeps the prompt's place
+standing where a person's withheld prompt was (Section 3.5) keeps the prompt's place
 as recent intent and is a person's prompt by its entry identity, which carries
 a fixed leading tag. Notes the driver appends inside a running turn (the
 operation-budget wrap-up and output-limit retry notes, content-filter
@@ -12117,10 +11601,10 @@ the position unknown and the indices are omitted, as native omits an unknown
 position. The record is an optional field of the canonical compaction block
 encoding; exports v14 and v13 carry the turn record in its independent neutral
 compaction fields, so conversation carry preserves the position (spec 02
-§2.5.1). Carrying a history to
+Section 2.5.1). Carrying a history to
 another binding turns a native compaction block into a plain compaction block
 that keeps its record and places that segment at position zero, ahead of the
-retained prefix (§5.10); `(prompts, turns)` is unchanged. Withheld-prompt note
+retained prefix (Section 5.10); `(prompts, turns)` is unchanged. Withheld-prompt note
 identities use the domain `plakous-agent/withheld-prompt-note-v2`. A context measurement
 for a pending prompt counts that prompt, so it measures the billing line the
 prompt's turn will send.
@@ -12213,7 +11697,7 @@ gap, or resnapshot-required. After restart the event run is fresh; committed
 history and results come from checkpoint authority, never reconstructed events.
 **Result readiness does not depend on draining events.**
 
-Events and the change feed (§5.11) state the same facts at two strengths. An
+Events and the change feed (Section 5.11) state the same facts at two strengths. An
 envelope that observes a committed mutation carries that mutation's feed
 sequence; the feed record is the authority, and a consumer's durable state is
 derived from records, never from events. Events stay lossy, bounded and
@@ -12269,10 +11753,9 @@ persisted request or checkpoint field.
 typed; its analytics lane is content-**incapable**, nonblocking, and panic-contained: a
 `TelemetryObservation` is `Copy`, `try_emit` never blocks and accounts for
 drops, and an observation can never carry prompt text, tool content,
-credentials, or an arbitrary error source. No `tracing`, `log`,
-`opentelemetry`, or metrics crate is a dependency of `plakous-model`,
-`plakous-agent`, or any provider or protocol crate. The sink is never recovery
-authority. Its optional `observe_model_retry` hook receives a transient,
+credentials, or an arbitrary error source. The sink is never recovery
+authority and is separate from provider diagnostics. Its optional
+`observe_model_retry` hook receives a transient,
 bounded, redaction-safe retry notice and correlation context for application
 logging from every agent, independently of analytics queue admission. This
 logging hook is not a `TelemetryObservation` or a persistence format; it may
@@ -12330,85 +11813,42 @@ A single-session poll or write is a process wait over one target; it ended on
 its deadline while the observed process still runs or left processes behind,
 and completed otherwise, including a process its own timer killed.
 
-`TelemetryObservationKind` is lifecycle-only:
+The lifecycle-only observation shapes live in the typed telemetry port.
+Finished operation durations are summed by compartment: concurrent calls can
+sum to more than turn elapsed. Prepared-input high water is a measured
+maximum, absent when nothing was measured. Model re-resolution reports
+whether it was accepted (Section 7.4); the product does not persist it.
 
-- `TurnStarted { queue_time, origin }`;
-- `TurnFinished { elapsed, status, usage, model_wall, tool_wall,
-  compaction_wall, model_attempts, tool_calls, compactions,
-  prepared_input_high_water }`, where each
-  compartment wall sums finished operation durations within the turn, so
-  concurrent tool calls may exceed turn elapsed. The high water is the largest
-  prepared-input token figure observed on the turn, or absent when no attempt
-  measured one;
-- `ModelReresolved { accepted }`, a model past its admitted evidence window
-  re-resolved between model operations (§7.4); `accepted` is false when the
-  turn ended on a refused or failed resolution. The product does not persist
-  it;
-- `ModelStarted`, `ModelFirstEvent { elapsed }` (time to first token), and
-  `ModelFinished { elapsed, status, usage, served_by, output_deltas,
-  measurement }` (time to
-  last byte). The delta count covers text, reasoning and tool input in the
-  final physical response; discarded retries reset it. `measurement` carries
-  the route descriptor's context window, the attempt's prepared-input upper
-  bound, the idle gap since this driver's previous provider request (taken once
-  before any retry, absent for the driver's first request), and, only on the
-  turn's first model attempt, the UTF-8 byte length of the stable instruction
-  text and the serialized configured-tool input schemas, measured once per
-  driver. A retried first round does not record them again. It is
-  observational, not history or admission authority;
-- `PromptCacheDiagnosis { reason, missed_input_tokens }`, a Messages
-  `message_start.diagnostics.cache_miss_reason` (§7.2). `reason` is the closed
-  class `model_changed`, `system_changed`, `tools_changed`,
-  `messages_changed`, `previous_message_not_found`, `unavailable`, or `other`.
-  `missed_input_tokens` is an optional non-negative integer, absent when the
-  provider omitted the count. The observation carries no provider message id
-  and no raw unknown spelling. Malformed diagnostics are not an observation.
-  The product persists that pair in telemetry schema 22, with the count
-  column nullable. Turn model rounds and
-  compaction provider streams both record it. It is not canonical usage;
-- `ModelArtifactPrefixDrift { fields }`, a model round whose stable request
-  prefix differs from the round that produced the active family artifact, with
-  the differing `StableRequestPrefixField` names only (for example
-  `tool-choice` on the operation-budget wrap-up). A Responses route still
-  replays the artifact when only `tool-choice` differs and prepares any other
-  drift fresh. The product does not persist it;
-- `ToolStarted { tool }` (exact presented name as a bounded opaque token) and
-  `ToolFinished { elapsed, status, output_bytes, measurement }`. The
-  `ToolMeasurement` is content-free: for a read, search or listing the salted
-  digest, a read's page range and whether the result is partial; for a process
-  start its program label; for a wait its target count, kind (`agent` when any
-  child agent was watched, else `process`) and outcome (`completed`,
-  `timeout`, `mail`, `interrupted`, or `cancelled` when the call was
-  cancelled). Paths, queries, arguments and result text never enter the
-  observation. `ToolObservationClipped { bytes_kept, bytes_dropped }` follows
-  in the call's context when the observation budget cut that call's result;
-- `JobPromoted { tool, nested, hint_source, hint_ms }`, `JobWaited { tool }`,
-  `JobPreempted { kind }`, and `JobNoticesDelivered { point, count }`. All
-  classifications are closed neutral enums: operations `start`, `poll`,
-  `write_wait`, `await`, and hint sources `default`, `model_hint`, `background`.
-  `hint_ms` is the selected budget before early preemption, not elapsed time.
-  Promotion and wait observations come from
-  execution metadata, independently of retained process output, on both
-  read-only and mutating dispatch paths. Process calls inside evaluator cells
-  report promotions with `nested: true`. Notices are
-  counted only after their canonical consuming commit, never during a context
-  preview. These observations are optional analytics, not job or checkpoint
-  authority;
-- `CompactionStarted { reason }` and `CompactionFinished { elapsed, outcome,
-  reason, refusal, tokens_before, tokens_after, usage, measurement }`, whose token figures are the
-  §10.3 unanchored estimate of the source and successor (the envelope bound
-  only when no parts were measured). `measurement` is the route window, the
-  trigger and occupancy of the context status that decided this compaction,
-  and the idle gap before its paid call. The deciding fence passes its status
-  explicitly; endpoint, manual, overflow and capacity-pressure compactions that
-  no status decided leave trigger and occupancy absent, and nothing measured
-  by an earlier deferred check carries over;
-- `DurabilityFinished { elapsed, status }` and
-  `DurabilityAttemptFinished { elapsed, attempt, outcome }`;
-- `RetentionFinished { elapsed, status, pruned_checkpoints }`, emitted after an automatic history prune (§4)
-  that removed something or failed;
-- `ChildProcessExited { user_cpu, system_cpu, peak_rss_bytes }`; and
-- `CredentialRefresh`.
+Measure the first event and end of the final physical model response.
+Count text, reasoning and tool-input deltas, resetting on discarded retries.
+Record known route window and prepared-input measurement, and sample the
+idle gap once before retries (absent on the first request). On the turn's
+first model attempt report stable instruction and tool-schema bytes measured
+once per driver, not again on retry. None of these facts is admission.
+
+Messages cache-miss telemetry carries only a closed reason and optional
+nonnegative missed-token count, including on a compaction provider stream.
+Discard malformed diagnostics; never retain raw unknown spellings or
+provider message ids. This is not canonical usage. Chapter 02 owns product
+persistence. Stable-prefix drift reports field names only; Responses
+replays the existing artifact on tool-choice-only drift, otherwise prepares
+fresh. The product does not persist that drift observation.
+
+Tool measurements use typed, content-free facts; paths, queries, arguments
+and results never enter them. A wait involving any child is an agent wait.
+Report clipping in the call's context when its result spends the observation
+budget. Job promotion and wait observations use execution metadata, not
+output, on read-only and mutating paths. Nested promotion is attributed
+as nested, and a reported time hint is a selected budget, not elapsed time.
+Count delivered notices only after their consuming commit.
+
+Compaction reports the source and successor estimates from Section 10.3,
+using the envelope bound only when parts are unmeasured. The deciding
+fence supplies its own trigger and occupancy; endpoint, manual, overflow
+and capacity-pressure folds with no deciding status omit them. An earlier
+deferred check contributes nothing. Keep paid-call idle time separate.
+Automatic retention observation is emitted only if pruning removed
+something or failed.
 
 Credential refresh observations carry an optional content-free physical transport
 phase, including failed response-body pulls. Local dispatch refusals remain
@@ -12451,7 +11891,7 @@ whether the paid response reported usage.
 `Usage` carries `cache_write_tokens` (from Chat
 `prompt_tokens_details.cache_write_tokens` or Messages
 `cache_creation_input_tokens`, otherwise zero) and
-`cost_micros: Option<u64>` in USD × 10⁶ where a gateway reports it.
+`cost_micros: Option<u64>` in USD * 10^6 where a gateway reports it.
 
 UI timing, JSONL latency, tree topology, and process resource samples are
 product observations, not library enum variants. A consumer attaches a sink and
@@ -12464,7 +11904,7 @@ the runtime store.
 queue at 64 items; neither bound is configurable by callers.
 
 Complete-workflow embedders depend on the `plakous` facade crate, by version
-from the registry cohort or by path from a source checkout (chapter 06 §1). Narrow component embedders may use the
+from the registry cohort or by path from a source checkout (chapter 06 Section 1). Narrow component embedders may use the
 explicit supported `plakous-agent`,
 `plakous-model` (Custom model integration), or `plakous-tools` (Custom tool
 integration) roots.
@@ -12493,13 +11933,13 @@ output. Structured response and terminal outcome remain the authority.
 executor seam, not a supported component contract. Only the core driver can
 attach its turn-scoped preempt watch through the crate-private `with_preempt`.
 
-`plakous::tools` names the registration owner class (§8.2): `ToolOwnerClass`,
+`plakous::tools` names the registration owner class (Section 8.2): `ToolOwnerClass`,
 `McpServerName` and `MAX_MCP_SERVER_NAME_BYTES`, with
 `ToolRegistration::with_owner`, `RegisteredToolIdentity::owner` and
 `ToolExecutorBindingsBuilder::owner`. They are supported inventory, pinned by
 the external `tests/fixtures/facade-consumer`.
 
-`plakous::runtime` names the runtime interfaces of §2.5 (with
+`plakous::runtime` names the runtime interfaces of Section 2.5 (with
 `RuntimeBlockingTask`) and their native implementations, `TokioRuntime`
 (re-exported from `plakous-agent`) and the feature-gated
 `http::NativeHttpTransport`, constructible with a response-head deadline
@@ -12507,128 +11947,36 @@ without importing a provider client. The OpenAI Platform builder and its
 sealed configuration inputs are nameable on both native and portable builds.
 Native execution owns its bounded client; portable execution takes the
 host's HTTP port. `AgentBuilder::runtime` and `AgentBuilder::clock`
-(§2.5) are on the facade's agent builder.
+(Section 2.5) are on the facade's agent builder.
 
-**Agent lines** (§5.1, §5.7, §8.5) are on the facade:
-`plakous::model::LineId`, `AgentSessions::line_head`, `line_head_of` and `LineHead`,
-`AgentSessions::line_provenance` and `plakous::sessions::carried_from_provenance`,
-`AgentSessions::hold_branch`, `BranchHold` and `lease_period_seconds`,
-`AgentSessions::open_lease_only` and `LeaseOnlyHead`, `OpenedSession::line`,
-`CreateSessionRequest::continuing_line` and `with_line_provenance`,
-`RebindSessionRequest::starting_line`, `RebindSessionOutcome::Refused` with
-`RebindRefused`, `PruneHistoryOutcome::Superseded` and `LineEnded`,
-`AgentSessionsErrorKind::NotLineHead`, `LineEnded` and `NotQuiescent`,
-`AgentError::is_not_line_head`, `AgentError::is_durable_lease_loss`, and
-`plakous::tools::LocalJobHost`. The lease-loss predicate requires
-`OutcomeUnknown` from a typed expired lease or superseded fence, with no
-provider or tool source. An unreadable clock, incomparable clock domains,
-and diagnostic text alone do not prove loss. The predicate neither grants
-custody nor certifies recovery. These surfaces break earlier embedders in these ways:
+The facade exposes agent-line and branch-head workflows through
+`plakous::sessions`; Sections 5.1, 5.7 and 8.5 own their behavior. A
+durable lease-loss classification requires typed expiry or a superseding
+fence, reported as `OutcomeUnknown` without a provider or tool source.
+An unreadable clock, incomparable domains or diagnostic text do not
+prove lease loss. The classification grants no custody or recovery.
 
-1. A head-advancing rebind's source becomes read-only (a non-head branch):
-   opening it for work, committing on it, rebinding or pruning it are refused
-   `NotLineHead`. An embedder that compares two bindings on one history forks,
-   or uses `RebindSessionRequest::starting_line`.
-2. `JobOwner` is `{ line, generation, session_id, branch_id, fence }`, and
-   `JobHost::service` takes a `LineId` (`service_at` takes a session and
-   branch). `JobHost` implementers update both, and transfer a line's service
-   only to an owner that `JobOwner::succeeds` its holder.
-3. The per-construction `AgentId` is renamed `DriverInstanceId` across the
-   facade; it still scopes late cleanup.
-4. A head-advancing rebind or carry whose source head has running job rows is
-   refused (`RebindRefused::RunningJobsWithoutJobHost`, or `UnsettledProcesses`
-   for a carry) unless the target binding installs a `JobHost`, and
-   `OpenedSession::release_for_transfer` without a `JobHost` is now a terminal
-   release: it stops the jobs and records their terminals.
-5. A same-store carry (`CreateSessionRequest::continuing_line`) takes the
-   source head's lease: it is refused as `Ownership` while the source is
-   attached or held lease-only, and as `NotQuiescent` while its head has an
-   unfinished turn.
-6. History pruning keeps a line's predecessor branches whole
-   (`PruneHistoryOutcome::Superseded`, or `LineEnded` once the session holding
-   the head was deleted); deleting the session is the reclaim. Opening a
-   predecessor of an ended line is `LineEnded`.
-7. A fork or new-line rebind copies no running job rows: it keeps the job
-   numbers and the rows of jobs with terminal evidence, under its own owner.
-8. `JobView::owner` names the owning agent line (`LineId`) for a view read from
-   a durable job row, and the owning driver instance (`DriverInstanceId`) for a
-   live process snapshot; it was the per-construction agent id for both. It is
-   display attribution, never authority.
+Job service attachment names the line, generation, session, branch and
+fence. A transfer requires a succeeding owner, not a display label.
+Durable job views attribute the line; live process snapshots attribute
+the driver instance. Neither grants authority.
 
-**Runners and operation context** (§2.3, §8.4, §8.5) are on the facade:
-`plakous::tools::RunnerId`, `ExecutionBackendKind::Runner`,
-`ExecutionBackendDescriptor::local_runner` and `runner_id`,
-`ExecutionBackendIdentity::runner_id`, `OperationContext`, `LineOwner`,
-`OperationClass`, `ExecutionEnvironment::with_line_owner` and `line_owner`, and
-`plakous::agent::BindingChange::Runner`; `plakous_tools::operation_context`
-stays a `plakous-tools` helper. They break earlier embedders in these ways:
+Sections 2.3, 8.4 and 8.5 own runner identity and operation context. Plan
+compilation binds the selected backend, and prompt assembly uses that
+backend's OS rather than the agent process's. See `plakous::prompts`,
+`plakous::agent` and `plakous::tools` for the typed interfaces.
 
-1. `ExecutionOperationControl` is renamed `OperationContext`, and
-   `plakous_tools::operation_control` is renamed `operation_context`. Its
-   constructor and cancellation and yield accessors are unchanged; it adds
-   `owner`, `class` and `budget`. `RetrievalPort::retrieve` and
-   `ImageGenPort::generate` take an `OperationContext` in place of the
-   `ExecutionOperationControl` they took.
-2. `ExecutionBackendKind::Host` is gone: the in-process host backend reports
-   `ExecutionBackendKind::Runner` on `RunnerId::local()`, and
-   `ExecutionBackendDescriptor::current_host` is renamed `local_runner`.
-3. The descriptor wire encoding gains `runner_id`, the execution-environment
-   digest moves to format 5 and the run-stable workspace facts to
-   `workspace-environment-v2`, so every environment descriptor, plan digest and
-   runtime environment component changes; the runtime format epoch of the cut
-   already separates them from earlier state. The descriptor's `Debug`
-   output gains `runner_id`.
-4. A rebind or fork whose target names another runner is refused
-   (`InvalidInput`, `BindingChange::Runner`).
-
-**Runner placement** (§8.4, §8.5) changes these facade signatures.
-`plakous::agent::compile_explicit_runtime_profile` takes the descriptor of the
-backend the plan will run on after the workspace policy
-(`&plakous::tools::ExecutionBackendDescriptor`). The `plakous::prompts`
-assembler takes a `plakous::prompts::identity::PromptWorkspace` (the
-workspace root and cwd and the backend's OS tag, built with
-`PromptWorkspace::new`; its `Debug` redacts the paths) in place of the root and
-cwd pair: `identity::product_environment_sentence(workspace)`,
-`identity::product_identity_tail(workspace, model, effort)`,
-`plan::PromptPlan::new(base, workspace, model, effort, contributions)` and
-`plan::target_instructions(family_base, composition, surface, workspace, model,
-effort)`. They break earlier embedders in these ways:
-
-1. A caller of `compile_explicit_runtime_profile` passes
-   `&ExecutionBackendDescriptor::local_runner()` for the local runner, or the
-   selected runner's descriptor; a plan compiled for one backend is refused on
-   another (`InvalidInput`, `BindingChange::ExecutionEnvironment`).
-   `construction::compile_local_composition_plan` compiles for the local
-   runner.
-2. A caller of the prompt assembler names the backend's OS tag; the
-   environment sentence states it instead of the process's OS.
-3. A `Runner` descriptor naming an OS other than `linux` or `macos` no longer
-   decodes, and a runner whose hello names one is refused.
-
-`plakous::sessions::feed` is the change feed's public surface (§5.11):
-`FeedSeq`, `FeedCursor`, `FeedRecord`, `FeedChange`, `FeedFact` and its typed
-summaries, `FeedPageRequest`, `FeedPage` and `FeedSubscription`, with the
-`AgentSessions` reads and the `feed_seq` accessors named there. `FeedRecord` is
-opaque behind read-only accessors and only a store backend assembles one; the
-fact enums and their summary types are `#[non_exhaustive]`, so a host matches
-them with a wildcard and a new variant is not a breaking change. The header,
-change and locator are plain values the store port assembles. The
-reads are `feed_page`, `subscribe_feed`, `feed_items`, `feed_call` and
-`feed_terminal` with their request and outcome types, and with
-`sessions-sqlite` their `inspect_feed_sqlite`, `inspect_feed_items_sqlite`,
-`inspect_feed_call_sqlite` and `inspect_feed_terminal_sqlite` twins; the
-accessors are `CommandAck::feed_seq`, `TurnResult::feed_seq`,
-`AgentEvent::feed_seq` (the `ModelStarted` committed prefix), and the compact,
-fork and rebind outcomes' `feed_seq`. All of it is supported inventory, pinned
-by the external `tests/fixtures/facade-consumer`. It is the only public surface the feed adds:
-the store port's feed methods and the SQLite table remain store mechanics.
+`plakous::sessions::feed` exposes the bounded change feed (Section 5.11).
+Only the store assembles records; consumers get read-only accessors.
+Fact summaries are extensible and callers must handle unknown variants.
+The store methods and backing table are not consumer authority.
 
 The feed is the only cross-store reconciliation surface. The facade has no
 fork or rebind receipt reconciliation read or type and no opened-session parent
 locator; negative compile contracts in `plakous::sessions` pin that. Fork and
 rebind outcomes name their publication records through `feed_seq`. The facade
 also exposes no pre-open compaction abandonment inspection: an admitted
-compaction closes in the runtime (§5.5).
+compaction closes in the runtime (Section 5.5).
 
 The facade has no root command reconciliation read or type and no stale-head
 command-coverage inspection or adoption authority. Consumers settle immutable
@@ -12686,7 +12034,7 @@ identities or export fields.
 A part is text (text and refusal blocks),
 reasoning that carries display text together with its declared visibility, a
 tool call (call id, canonical and exposed names from the call's
-`ToolCallBlock` (§8.2), and the `ToolCallObservation` a live `ToolStarted`
+`ToolCallBlock` (Section 8.2), and the `ToolCallObservation` a live `ToolStarted`
 carries), a tool result (call id and the `ToolResultObservation`
 a live `ToolCompleted` carries), a compaction marker, or an inline image's
 metadata (declared media type, raw byte length, and the dimensions its header
@@ -12731,7 +12079,7 @@ carries the stored subject. Arguments and result
 text up to 64 KiB are observed by the live functions themselves, so the
 observation is byte-identical to the live one; past that, each string is cut
 to a 20 KiB window (16 KiB margin plus twice the 2 KiB preview bound) before
-redaction, and the last 16 KiB of the redacted window are held back (chapter 04 §5).
+redaction, and the last 16 KiB of the redacted window are held back (chapter 04 Section 5).
 A result whose live preview source starts with `{` or `[` is parsed by a bounded
 visitor that keeps only that window of each string leaf and key, never retaining
 more than the window of a string (the parser may copy an escaped string, or one
@@ -12762,7 +12110,7 @@ is skipped. It reads newest first and stops at the first match, and returns
 terminal result from the exact checkpoint's committed canonical history, the
 same history `history_page` projects, without a lease, mutable driver or
 write. The input is the call's arguments. When they parse, the JSON value is
-redacted with the shared preview redactor's JSON rules (spec 04 §5) and
+redacted with the shared preview redactor's JSON rules (spec 04 Section 5) and
 pretty-printed by a writer that stops after a window of the bound plus a 16
 KiB margin (272 KiB); the unread tail is not copied or visited, and a string
 leaf is redacted whole before any of it is written. Otherwise the raw argument
@@ -12787,48 +12135,28 @@ dropped from a carry, not committed yet, or another session's) is the typed
 or a moved head is the usual lookup or stale-locator refusal.
 
 `AgentBuilder::job_host` optionally accepts a `JobHost` registry, keyed by
-agent line (§8.5). Without one, the agent privately owns its process service
+agent line (Section 8.5). Without one, the agent privately owns its process service
 and jobs stop when it drops: its transfer release is terminal, and a head
-advance with running rows onto a binding without one is refused (§5.7).
-`plakous::tools::LocalJobHost` is the shipped in-memory registry.
-A registry holds, returns and transfers each line's service as a
-`JoinedSessionsPort`, never as the concrete service, so a service that lives
-with a remote runner can stand behind the same handle. A port is attached for
-one `JobOwner` and found again by that owner's line (`JobHost::service`) or by
-the session and branch of the head that owns it (`JobHost::service_at`). Every
-port is an in-process `JoinedProcessSessions` (`JoinedSessionsPort::local`,
-`as_local`) with that service's exact operation semantics; a runner port
-(`JoinedSessionsPort::runner`, unsupported) holds one whose runner arm sends
-its processes to a runner and answers its job reads from that runner's job
-events (§8.5), and binds no host capacity. The agent restores its jobs and
-adopts its service through the port, and refuses construction if `attach`
-returns a port with no service to adopt. The remote service is a second variant
-of the handle, not a caller-implemented trait: its read accessors (`jobs`, the
-counts and flags, the terminal generation and its change watch,
-`terminal_jobs_since`, `session_for_number`) are served from the host-side
-mirror the runner's job events keep current, which also feed `observe_jobs`,
-and `leftover` reports none;
-its effects (`stop_with_grace`, `stop_jobs`, `stop_foreground`,
-`disown_leftovers`) are forwarded and wait for the runner. Both variants' stops
-block, and every caller runs them on a thread of its own or a blocking worker
-(§8.5).
+advance with running rows onto a binding without one is refused (Section 5.7).
+The registry attaches and transfers a `JoinedSessionsPort` per owner and
+finds it by line or the owning session and branch. Construction refuses
+if no service can be adopted. The local variant runs the joined service
+in process. The unsupported runner variant forwards effects, owns no host
+capacity and answers reads from the runner's job-event mirror; it reports
+no local leftovers. Stops on both variants require a blocking worker or
+dedicated thread (Section 8.5).
 After committing a terminal notice's consumption and immediately before
 removing its process snapshot, the driver calls `JobHost::observe_terminal`
 with the exact owner and terminal `JobView` rows. The default is a no-op.
 This observational callback grants no control authority; hosted consumers
 use it to retain memory-only recent completions even between host polls.
-`Agent::jobs()` matches terminal snapshots to ledger rows by number, session id
-and owner generation; unmatched terminal snapshots are retired at bind. It returns
-live and pending-notice `JobView` snapshots, including
-durable terminal evidence after reopen. `JobPromoted` and `JobFinished` events
-are hints, never delivery authority; waking is host policy.
-`Agent::jobs()` also provides the host's pending-notice seam: terminal statuses
-(`Exited`, `Stopped`, `OutcomeUnknown`) are unconsumed notices; `Running` is
-live work, not a notice. The driver rechecks the ledger at admission. L0 does
-not schedule idle wake, auto-continuation or post-cancel suppression.
-`JobConfig` binds foreground and hard runtime budgets. `ToolContext::preempt()` carries a
-turn-scoped watch receiver (`None`, `Steer`, `Notice`, `Background`), distinct from the
-kill token; the host/driver owns setting it.
+Job reads match terminal snapshots to the ledger by number, session and
+owner generation; binding retires unmatched terminal snapshots. Read live
+jobs and unconsumed terminal notices, including durable evidence after
+reopen, and recheck notice eligibility at admission. Events are hints;
+L0 does not choose idle wake, auto-continuation or post-cancel suppression.
+Job configuration binds foreground and hard runtime budgets. Preemption
+is a turn-scoped driver/host decision, distinct from the kill token.
 `AgentSessions::created_job_config` reads these construction bounds from an
 exact stored checkpoint before the host compiles tool descriptors or local
 composition attachments for reopen. Lookup, stale-head, integrity and invalid
@@ -12904,10 +12232,10 @@ job generations after notification; the hint itself is not durable authority.
 and the stop of the caller's own jobs from inside another capability's
 executor, with the process tools' exact semantics and model-visible bytes
 (`{ "tasks": [...] }` and `{ exit_code?, status?, output }`), for a layer that
-covers those slots (§8, Grok on a node granted agent tools).
+covers those slots (Section 8, Grok on a node granted agent tools).
 `ProcessSessionTools::await_first_job(context, numbers, timeout_ms)` is pi's
 first-terminal await the same way: the first terminal among `numbers`, or
-among every own job still listed when `numbers` is empty (§8.5, pi on a node
+among every own job still listed when `numbers` is empty (Section 8.5, pi on a node
 granted agent tools).
 
 `plakous-agent` is an explicit curated inventory over one concrete driver whose
@@ -12932,101 +12260,46 @@ and committed consumption are unsupported `plakous_tools::internal` authority
 seams, not public `JoinedProcessSessions` mutators. Job-host attachment,
 retention, attributed stops and job views remain available to host embedders.
 
-The shared best-effort preview redactor is the unsupported
-`plakous_tools::internal::preview` seam, reached by the agent directly and
-by hosted through the hidden `plakous::tools::preview_redaction` bridge.
-The runner seam is the unsupported `plakous_tools::internal::runner` and
-`plakous_agent::internal::select_runner_backend`, reached by hosted and the
-orchestration tree through the hidden `plakous::tools::runner` and
-`plakous::agent::select_runner_services` bridges (§8.5). Each consumer is
-granted the bridge's items one by one: hosted its `workspace_probe` and, in
-its hidden `runner_reader`, the link and extension items the instruction
-reader uses; the orchestration tree `workspace_probe` and `process_runner`.
-The hidden `JoinedSessionsPort::runner` constructor and its restore and
-adoption methods are part of the same seam.
-It is display minimization, not credential authority (chapter 04 §5).
+The shared preview redactor is an unsupported, display-only seam; it
+confers no credential authority (chapter 04, Section 5). Official hosting
+reaches it through `plakous::tools::preview_redaction`.
+
+The hidden `plakous::runner` module exposes official hosting's protocol,
+client and service (Section 8.4). `plakous::tools::runner` exposes the
+tool-side services; `plakous::agent::select_runner_services` binds those to
+a node (Section 8.5). The runner arm of `JoinedSessionsPort` and its
+restore and adoption methods are part of that unsupported seam. No seam
+grants a consumer independent runtime or store authority.
 
 ### 12.1 Feature closures
 
-The always-on `application` module provides an executor and
-`run_once_until_signal`: cancellation is a future supplied by the caller, not
-a terminal or subscription opinion. Plak owns the Ctrl-C adapter, bounded
-terminal secret input and browser launching. `sessions::isolated_tool_scheduler`
-gives one agent its own scheduler when one process runs concurrent sessions;
-it contains no child or topology policy. Child assignment prompts and their
-byte-pinned renderers belong to the product’s child prompt module, not the L0 facade.
+Chapter 06, Section 4 and the facade manifest own the feature closures.
+Supported inventory is pinned by `tests/fixtures/facade-consumer`.
+The native application workflow accepts caller-owned cancellation
+and supplies no terminal, browser, account or topology policy. Sessions'
+isolated scheduler serves one agent and adds no child policy.
 
-Default features are empty, and the embedder-safe workflow surface — agent,
-sessions, model, tools, profiles, `VERSION` — is always on. `openai`, `xai`,
-`anthropic`, and `openrouter` re-export those provider crates as `plakous::*`
-and are provider internals rather than a presentation surface. `auth` adds the
-secret, credential-store, OAuth, pin, and account-binding foundations without
-enabling any provider.
+Provider access, native subscriptions, evaluator deployment, MCP, web
+fetch and durable storage are independent choices. With an omitted route,
+frozen vocabulary remains readable; operations refuse before acquiring
+storage or credential authority or starting transport. Do not fall back
+or rewrite unrelated route records. An evaluator profile requires its
+compiled evaluator, including its explicit Python feature if needed.
+Neither the evaluator client nor the plan compiler links an interpreter.
+MCP's data-only closure links neither auth nor HTTP. Configuration and
+operator UX stay in the product.
 
-The default native facade includes its private compiler and the reviewed
-vendored Codex protocol dependency for the pinned description and grammar
-renderers. It does not include `plakous-cell`: the composition compiler returns
-interpreter-neutral bootstrap data and links no worker client or interpreter.
+The `store` feature gates `plakous::sessions`, including its memory backend.
+`sessions-sqlite` adds the SQLite backend. A workflow does not choose
+durability or an implicit backend. On the
+example-only wasm lane, the caller supplies memory-store lease and UTC
+clocks; the heap-local lease domain does not survive the store.
 
-`composition` is the evaluator capability on its own: the `plakous::agent`
-local composition attachment seam, the Code Mode presentation, and the cell client. It links
-`plakous-cell` and no other optional Plakous crate,
-so it reaches neither shared auth nor transport, and it links neither
-rquickjs nor micro-monty. Python PTC and Python SDK profiles additionally
-require `composition-python`, which implies `composition`; without it profile
-construction refuses with an invalid-input error naming the omitted feature.
-They share the same attach path and cell client; micro-monty lives
-only in `plakous-py-host`.
-All presentations select profiles through `LocalCompositionProfile::cell`
-using the compiled `plakous::tools::CellDescriptor`; language-specific profile
-constructors and Python-only component identity accessors are absent.
-
-`codex`, `grok` and `claude` independently select their native subscription
-implementation and its provider crate's `native-auth` facet. None implies
-an API-provider re-export, `composition`, Python, MCP or page fetch. A native
-CodeModeOnly selection still requires an explicitly compiled evaluator and
-fails closed without one. The `subscriptions` provider, model, status, login
-instruction and error vocabulary remains available without any native route.
-The private vertical registry dispatches only to linked implementations;
-an omitted provider returns `NativeSubscriptionError::NotCompiled(provider)`
-before acquiring storage authority or starting a transport. `notice` is
-fallible for the same reason. There is no replacement provider or route.
-
-Classified subscription request accounting is provider-neutral vocabulary in
-`plakous-model::subscription_limit`, re-exported by the curated facade. The auth
-crate consumes that one gate and owns only its HTTP-dispatch adapter. Gate
-permits, root identity, refund proof and request budgets retain their semantics.
-The frozen `plakous::mcp::McpToolRecord` vocabulary is always available so
-smaller products can decode and export existing bindings. That data-only
-closure links neither auth nor HTTP. `mcp` selects the internal crate's
-`client` feature and exposes the complete `plakous::mcp` client (`McpPool`, `McpServerSpec`,
-`McpToolPack`, the frozen listing and record types, the resource and prompt
-types, the OAuth settings, login and status types, `McpError`, and
-`ServiceSecretValue` for secret resolvers); it links `plakous_providers::auth` with its
-`auth-refresh` orchestrators, for MCP OAuth, and does not expose `plakous::auth`.
-No native route implies MCP; the product selects it explicitly.
-Configuration parsing, named-secret storage, the credential store's location
-and operator views stay with the product.
-`store` compiles `plakous::sessions` (the session workflows, the feed, portable
-histories and `SessionBackend::memory`) with the facade's private memory
-backend, whose native constructor needs the OS lease clock. The example-only wasm
-path uses `SessionBackend::memory_with_clocks`: lease time comes from the
-injected monotonic runtime in a fresh, store-local domain, while the supplied
-UTC clock stamps its feed. The domain does not survive the heap store.
-Without `store` the
-facade compiles no session store. `sessions-sqlite` implies `store` and enables
-`SessionBackend::sqlite`. `full` is all of the above.
-
-The doc-hidden final host shutdown seams are unsupported: the Unix
-`tools::host_child_shutdown` seal and reap need no feature, and
-`agent::host_worker_shutdown` is available with `composition`.
-
-The `sessions-sqlite` feature also compiles the doc-hidden
-`sessions::rehearsal` inspector, an unsupported repository-only maintainer seam,
-not part of the supported public facade inventory. There is no facade
-`maintainer` feature. Its read-only exact-head inspection decodes
+The doc-hidden final host shutdown and rehearsal seams are unsupported.
+There is no facade maintainer feature. Rehearsal performs a read-only exact-head
+inspection. It decodes
 and validates the same checkpoint graph as resume, evaluates the one recovery
-verdict (§5.5) the open uses, verifies recorded
+verdict (Section 5.5) the open uses, verifies recorded
 process budgets, and restores the recorded evaluator artifact using the same
 canonical-path, byte, engine-contract and attachment checks as exact reopen
 when `composition` is enabled. Without composition, a recorded evaluator
@@ -13038,20 +12311,19 @@ categories describe pure predicates, not successful runtime reconstruction.
 `abandon_compaction` reports the recovery verdict's typed integrity failure
 (scope, decoding, source reduction, workflow debt no row admits) and classifies
 only a valid mixed settled/open pair as RecoveryRequired.
-The inspector adds no public feature. Only Plak's
-`src/commands/reload_rehearsal.rs` is approved to name the inspector's
-`rehearsal`, `inspect_sqlite`, and `OfflineReopenOutcome` facade symbols.
+Only the product rehearsal command may name those private inspector
+symbols.
 Phase eligibility is the verdict's `Restore(phase)`, with unknown restorable
 phases reported as a recovery-scope refusal rather than a panic. The read-only
 inspector differs from the live open only in its evidence loader: one snapshot
 reads the exact head checkpoint into the same `RecoveryEvidence`, and both
-call the one `recovery_verdict` (§5.5); the inspector's outcome categories are
+call the one `recovery_verdict` (Section 5.5); the inspector's outcome categories are
 that verdict's. Its errors preserve typed lookup and integrity failures.
 Rehearsal also pages the session's feed from a caller cursor through
 `inspect_feed_sqlite` and reads the content records name through the
 `inspect_feed_*_sqlite` twins, so a consumer can run its own projector, in
 memory, over the records an open would deliver; a consumer's head position is
-derived from the feed (§5.11).
+derived from the feed (Section 5.11).
 The doc-hidden `OpenedSession::close_admission` host seam closes turn and process
 admission before canonical release; it does not stop owned work and
 must be followed by release or abandonment. It adds no public Agent method and
@@ -13060,42 +12332,16 @@ The doc-hidden `OpenedSession::paid_fold_failed_since_last_round` and
 `OpenedSession::segment_limit_reached` host seams read the attached agent's
 current checkpoint in memory, without a store load, lease or write. The first
 reports whether the newest finalized provider call is a fold that failed after
-dispatch; it clears when a model round or a fold commits (§10.3). The second
+dispatch; it clears when a model round or a fold commits (Section 10.3). The second
 reports whether the committed history holds at least the 4,032 segments at
 which the next round is refused.
 
 
-`web-fetch` independently builds the Plak-run `fetch_url` tool and its
-HTML-to-Markdown converter. It enables no provider;
-provider, subscription and MCP features do not imply local web fetch.
-`FetchUrlLimits` and its bound constants remain available without the fetch
-implementation, so a smaller build can still read a frozen tool selection.
-Image-generation port vocabulary remains available independently of provider
-implementations. Provider routes select their own HTTP-backed execution;
-MCP vocabulary alone selects neither a provider nor page fetching.
-Composition-only closures reach neither `plakous_providers::transport` nor `htmd`.
-
-Native routes are independent `codex`, `grok` and `claude` facade features;
-there is no aggregate native feature. Each links only its own provider's
-native-auth implementation privately, without exposing that provider's API
-module or enabling an evaluator. `auth` enables provider-neutral credential
-and OAuth foundations only. Subscription identifiers, statuses, notices and
-frozen model vocabulary remain nameable with no route compiled. Operations
-on an omitted route return `NativeSubscriptionError::NotCompiled` before
-private-state locks, credential reads or transport work. No operation selects
-another vertical. These independent features are for facade consumers; the
-hosted product includes every route (chapter 06 §4). Cached listings retain
-their provider-tagged encoding; a facade consumer does not rewrite another
-route's records merely because it cannot execute that route.
-
-Evaluator deployment, subscription authentication, and durability are therefore
-independent choices. `tools/gate/check_features.py` pins this over the
-complete closure Cargo reports: a `composition` selection reaches no
-`htmd`, `micro-monty`, shared auth or transport, `plakous-py-worker`, or
-`rquickjs`, and no facade selection reaches `micro-monty`.
-
-Every feature combination preserves the facade boundary: a consumer never needs
-a component crate to complete a workflow.
+The optional fetch implementation enables no provider. Frozen fetch limits
+and image port vocabulary remain readable without implementations.
+A composition-only closure reaches neither credential transport nor
+the fetch converter. Every complete workflow is nameable through the
+facade without importing a component crate.
 
 ### 12.2 Claim separation
 
@@ -13137,7 +12383,7 @@ value-shaped token (at least 16 credential-alphabet characters containing a
 digit, or a known credential prefix). Sanitization is idempotent, including
 deserialize/re-encode of retained diagnostics.
 
-A relayed exchange (§7.5) composes the two hops into one transmission fact
+A relayed exchange (Section 7.5) composes the two hops into one transmission fact
 on facts, not phases. The caller opens a fresh HTTP/1.1 connection for each
 gateway request, including version negotiation, JSON calls and relay
 envelopes. A negotiated version is cached, not a connection. A new request
@@ -13195,9 +12441,9 @@ classification, telemetry labels and dispatch authority are unchanged.
 Each terminal kernel model failure appends one canonical attempt-accounting
 suffix: physical request count, last classified point/phase, proof that nothing
 was sent, and the closed reason retry was declined, when known. When the last
-failure is a refusal the provider named — an HTTP status before the stream
+failure is a refusal the provider named -- an HTTP status before the stream
 (`429`, `5xx`, `408`) or the same status or an overload or rate limit inside
-it — the last classification is that refusal's class instead of its
+it -- the last classification is that refusal's class instead of its
 point/phase: `rate limited`, `unavailable` or `timeout`, the classes the
 terminal is typed as (`RateLimited`, `Unavailable`, `Timeout`). Every kernel
 derives it from the typed retry cause, records an HTTP error status with its
@@ -13223,7 +12469,7 @@ grants inference/replay authority. Captive portals that cannot verify TLS fail
 the probe. Native model wrappers forward the probe unchanged. Custom/scripted
 models without a probe let the host use its fixed network backoff.
 
-Exact reopen owns interrupted-turn closure (§5.5). Neither the facade nor
+Exact reopen owns interrupted-turn closure (Section 5.5). Neither the facade nor
 the component's sibling bridge offers `reconcile_turn` or its request,
 evidence and result types. The read-only rehearsal retains
 `checkpoint_recovery_verdict`, the same pure verdict exact reopen uses; it
@@ -13235,7 +12481,7 @@ terminal. In the latter case that root
 gets its one ordinary abandonment terminal, with no invented cell result.
 A dispatched command justifies root finalization only when its request bytes
 equal the accepted root command; sharing a turn id is insufficient.
-Exact reopen abandons both shapes under the scope in §5.5, preserves completed
+Exact reopen abandons both shapes under the scope in Section 5.5, preserves completed
 siblings and closes queued,
 never-dispatched follow-up root commands without dispatch, and settles pending
 accepted steering as unapplied at turn end. It never infers a
@@ -13297,7 +12543,7 @@ an admission class also records that class and the configured limit (an
 `admission` member of the terminal record's capacity fact), so a turn's
 published failure keeps its typed storage pressure across reopen. The
 `StoragePressure` control error and these capacity facts belong to the current
-runtime encoding (§5.2); an unsupported schema or record epoch is refused as
+runtime encoding (Section 5.2); an unsupported schema or record epoch is refused as
 an incompatible build.
 
 The version-2 terminal error codec represents every built-in tool error category,
@@ -13308,54 +12554,26 @@ Stable classes cover construction and configuration, unsupported capability,
 admission and authentication, backpressure, protocol and transport, timeout,
 cancellation, tool and policy, durability/conflict/fence, corruption and
 incompatible build, recovery-required, and resource exhaustion. A session another build
-wrote is refused as `IncompatibleBuild` (§5.4), and nothing else is: a
+wrote is refused as `IncompatibleBuild` (Section 5.4), and nothing else is: a
 revalidation, integrity or ownership failure keeps its own class.
 An ownership refusal says the session is busy and its lease is held by another
 owner; it names contention, not recovery-required.
 
-Physical HTTP protocol failures retain an optional closed transport-library
-cause category, numeric HTTP/2 reason and numeric operating-system error in
-observation metadata. Categories
-distinguish parsing, incomplete messages, connection reset/abort/EOF, and local
-versus remote HTTP/2 reset/GOAWAY when the dependency retains that fact.
-Closed I/O labels include `connection_refused` and `not_found`. An I/O
-cause that Rustls raised (`invalid_data`), on a request or in the TLS handshake,
-also keeps a closed `TlsCause`: a received alert with its numeric alert
-description, a decrypt failure, an invalid or inappropriate message, peer
-misbehavior or incompatibility, a rejected certificate, an oversized record, or
-`tls_other`. A failure after ALPN names the negotiated protocol (`h2` or
-`http/1.1`), and an HTTP/2 failure says whether its I/O cause came through the
-connection's own I/O rather than a stream or frame error, and a failure on a
-connection names its `ConnectionUse` (below).
+HTTP observations retain bounded cause classes, negotiated wire protocol,
+connection reuse and, when available, numeric HTTP/2 and OS error codes.
+Distinguish connection-level HTTP/2 I/O from stream/frame failure and
+local from remote reset/GOAWAY when the transport retains the fact.
+TLS causes are closed classes with numeric received alerts; never print
+raw library errors, TLS messages, OS error text or peer GOAWAY bytes.
 
-On every physical HTTP route, including direct provider routes and the
-gateway's provider leg, Hyper may report only `incomplete_message`,
-`channel_closed`, `request_canceled`, or `http_protocol`. On such a protocol
-failure, the stream's first observed I/O error or EOF supplies the cause, OS
-error number, and TLS cause, where present. A successful read of zero bytes
-into a buffer with room yields the synthetic `eof` cause. Without a stream
-observation, the generic cause stands. The fallback does not replace specific
-causes such as an HTTP/2 frame error, a parse error, or `peer_rejected_record`.
-These transport facts, including `eof`, appear in the `Failure` debug form that
-capture logs and `.info` terminals print. Raw library errors, Rustls message
-text, OS error text, and peer-controlled GOAWAY debug bytes are never formatted.
-
-`Failure::transport_error_class()` returns a closed diagnostic label. It
-normalizes deadlines and I/O or library timeouts to `timeout`, otherwise
-prefers the closed TLS label when known, maps `unexpected_eof` and
-`incomplete_message` to `eof`, and passes through other closed cause labels.
-When there is no cause it uses the failure kind's label: `cancelled`,
-`limit_exceeded`, `resolution`, `address_refused`, `io`, `tls`, `protocol`,
-`invalid_response`, or `internal`.
-`Failure::idle_age()` reports the pool idle age at checkout, including for a
-stale connection that was replaced. `ConnectionUse::label()` yields
-`fresh`, `reused`, or `replaced_stale`. `WireProtocol::http_version()`
-yields `http/1.1` or `http/2` rather than the ALPN label.
-`Failure::request_body_bytes_written()` reports HTTP/1.1 body bytes confirmed
-accepted by the stream, excluding the head, or zero for an unsent request.
-It can omit partial progress on an errored write and is absent when upload
-progress is unmeasured (including HTTP/2). The count is not printed in
-`Failure` debug output and does not measure delivery.
+On all physical routes, including the gateway's upstream leg, enrich an
+otherwise generic protocol failure with the first observed stream I/O
+error or EOF. A zero-byte read with room is EOF. Retain a specific
+protocol cause instead of replacing it; without a stream observation,
+retain the generic cause. Show these facts in safe transport diagnostics.
+The live HTTP/1.1 upload count excludes the head, may omit errored-write
+progress and is absent for unmeasured uploads, including HTTP/2. It is
+zero when unsent, is not printed in debug output and proves no delivery.
 
 These diagnostics do not change transmission classification, retry eligibility,
 canonical history, or provider failure semantics. Transmission is decided by
@@ -13367,8 +12585,8 @@ accepted may all have arrived.
 
 **A refusal the provider named is a definite outcome when it produced nothing.**
 Acceptance decides what may have happened, not what did. A provider that opens a
-stream and then sends only its own refusal — a rate limit, an overload, or a
-deadline that elapsed — has told the client exactly why it did no work. When
+stream and then sends only its own refusal -- a rate limit, an overload, or a
+deadline that elapsed -- has told the client exactly why it did no work. When
 that exchange started no provider-hosted effect, nothing was committed, nothing
 was mutated and there is nothing to reconcile: the
 turn **fails definitely**, keeps the provider's exact message and its retry
@@ -13387,11 +12605,11 @@ the input as over the model's window is `ContextLimit` with no local capacity
 evidence, on every kernel and whatever the head's acceptance facts, unless a
 hosted effect may have run. It is never a kernel retry, since the same request
 would be refused again; the driver answers it with one compaction and a new
-operation (§10.3).
+operation (Section 10.3).
 
 **Only a possible provider-hosted effect leaves an outcome undetermined.** The
-same rule covers a failure the client had to infer — a reset, an EOF before the
-terminal, a stall, a malformed frame — on every dialect. After possible
+same rule covers a failure the client had to infer -- a reset, an EOF before the
+terminal, a stall, a malformed frame -- on every dialect. After possible
 acceptance with no hosted effect possible, such a break is a **definite
 failure**: kind `Transport` for a connection that failed, reset, stalled or
 ended before its terminal, `Protocol` for a frame or event that violated the
@@ -13400,9 +12618,9 @@ grammar, `Timeout` for the dispatch deadline or the stream idle bound, and retry
 such a break on a cost-only turn request that had not begun a tool call; what
 it does not replay, or what exhausts its budget, ends here. It left nothing to
 reconcile:
-only complete protocol-valid aggregates advance the safe head (§3.5), so the
+only complete protocol-valid aggregates advance the safe head (Section 3.5), so the
 partial output is discarded, no tool from an incomplete aggregate runs, the
-user's prompt stays in history followed by the failure note (§3.5), and the session stays quiescent. The
+user's prompt stays in history followed by the failure note (Section 3.5), and the session stays quiescent. The
 next prompt is a new admission, not a replay. A break with a hosted effect
 possible is `OutcomeUnknown` with `Unsafe{ProviderHostedEffect}` and fences the
 session, under a named refusal too.
@@ -13466,7 +12684,7 @@ attempt ledger at admission.
 | --- | --- |
 | `SessionWorkflow` (including compaction, context measurement, titles) | only typed proof of unsent request: connect failure before request bytes or `RequestIncomplete` (including `peer_rejected_record`); no HTTP response grants permission |
 | Hosted activity with side effects was observed, or the request is `ServerEffect` | never (except a provable pre-acceptance refusal below, which cannot have run anything) |
-| Refused or never sent: connect/TLS failure, `RequestIncomplete` (including `peer_rejected_record`), HTTP `429`/`503`/`529` the transport proves refused, the Codex subscription's wrapped-503 `401` (§7.2) | yes |
+| Refused or never sent: connect/TLS failure, `RequestIncomplete` (including `peer_rejected_record`), HTTP `429`/`503`/`529` the transport proves refused, the Codex subscription's wrapped-503 `401` (Section 7.2) | yes |
 | Sent, response head not received (`MayHaveTransmitted` with `Io`/`Protocol`/`Tls`/timeout cause), `CostOnly` | yes |
 | HTTP `500`, `502`, `504` or `408` with no stream, or a refusal status not proven refused, `CostOnly` | yes |
 | Mid-stream break, including after a local tool call began, no hosted event, `CostOnly`: reset, EOF or missing terminal, idle timeout, or an in-stream provider error naming overload or rate limit | yes; the partial output is discarded |
@@ -13603,8 +12821,8 @@ the budget, becomes:
   generations, beyond the round allowance.
 - **Discarding a partial stream.** Before each wait the kernel emits
   `ModelEvent::Retry` (`ModelRetry`: next and maximum physical request, delay,
-  typed `ModelRetryCause` — `http_status`, `connect`, `transport_after_send`,
-  `stream_interrupted` with a `ModelTransportFault` — a safe transport detail,
+  typed `ModelRetryCause` -- `http_status`, `connect`, `transport_after_send`,
+  `stream_interrupted` with a `ModelTransportFault` -- a safe transport detail,
   and `output_discarded`). It is ordered after every event of the failed
   request. When `output_discarded` is true every consumer drops what it
   accumulated for this model call: the stream assembler returns to awaiting a
@@ -13666,7 +12884,7 @@ preflight lease, never the one already authorized.
 
 OpenRouter Chat classifies initial HTTP 403 as definite rejection before
 provider acceptance. OpenRouter [documents HTTP 200 as the acceptance boundary](https://openrouter.ai/docs/api_reference/errors-and-debugging),
-so an in-band failure is post-acceptance by construction — and that is exactly
+so an in-band failure is post-acceptance by construction -- and that is exactly
 why acceptance cannot be what decides it. **A refusal the gateway names reads the
 same whether it arrived before the stream or inside it**: a rate limit, an
 overload, or an edge status for an upstream it could not reach, on an exchange
@@ -13680,7 +12898,7 @@ disconnect is a failure the client had to infer; with no hosted effect each is a
 definite `Protocol` or `Transport` failure under the rule above.
 
 The status is read where the gateway put it: `error.code`, as a number or its
-decimal string. One prose spelling is also read, and only one — an edge relaying
+decimal string. One prose spelling is also read, and only one -- an edge relaying
 its upstream's body writes `error code: 520` and nothing else machine-readable,
 which is the shape observed in the field. Anything that does not match that
 anchored spelling leaves the status unnamed, and the failure reads as the
@@ -13809,7 +13027,7 @@ Deadline exhaustion keeps `Connect`/`DeadlineExceeded`/`NotStarted`. Request-wri
 idle is 30 seconds. Auth, catalog, discovery and other REST exchanges keep
 30-second stalls and a
 whole-exchange deadline (`ExchangeControl::new`), including their bodies.
-Read-only model lookup GETs additionally use the bounded retry in §6.2;
+Read-only model lookup GETs additionally use the bounded retry in Section 6.2;
 OAuth, refresh, profile and key-usage exchanges do not inherit it.
 
 **Connection reuse is opt-in and limited to inference.** A plain
@@ -13937,180 +13155,44 @@ enter this diagnostic.
 Aggregation performs no I/O, and changes neither execution authority, deadlines,
 terminal cutoff nor dispatch/retry policy.
 
-**A newly opened owner abandons an unfinished turn.** Two things leave a turn
-unfinished. A process that dies mid-turn — a signal past the graceful stop
-deadline, a `SIGKILL`, a crash, a machine that stopped — leaves the turn's
-command dispatched with no result (cause `ProcessLost`). A live owner that loses
-sight of one outcome — a stream break where a provider-hosted effect was
-possible, a teardown it cannot prove, a commit it cannot confirm, a lost lease —
-delivers `RecoveryRequired`, finalizes the command, and leaves the operation it
-could not see outstanding (cause `Interrupted`). Nothing can establish those
-outcomes afterwards: recovery classification is read-only, and no route
-implements the provider recovery facet. So the only way forward is to record the
-uncertainty and continue, and a newly opened owner does exactly that before it
-accepts work. It is the same operation whatever opened it: a relaunch after a
-crash, a product reopening the same session in place after an in-process fence
-("recycle"), or a parent reattaching a child. The driver itself never abandons a
-turn; its only in-place closure is a compaction it owns (§10.5).
+Exact reopen owns unfinished-turn recovery (Section 5.5). It distinguishes
+a dead process that left no result from a live owner that returned
+`RecoveryRequired` without closing every operation. Closing a turn does not
+invent a response, dispatch an attempt or execute a tool. A live owner can
+close its own compaction under Section 10.5; it cannot abandon its own turn.
 
-What it does is bounded and recorded. Each provider attempt moves to
-`OutcomeUnknown` and then to `Finalized` carrying the same evidence, which says
-the outcome was never observed, that the attempt may have been dispatched and
-billed, and that it is never replayed. A still-dispatched root command
-finalizes as cancelled, which is the turn's one terminal result; a root already
-finalized as `RecoveryRequired` is left alone, because that result was already
-delivered. The canonical history gains one harness-authored note. Same-turn
-accepted controls are closed without replay. A steer is applied only when
-its operation is Finalized with `steering-applied`, which the live driver
-writes in the commit that appends its `Steering` segment (§3.5); every other
-steer is unapplied, whatever text history holds. Recovery records
-`steering-not-applied-turn-ended`; non-steer controls retain their Completed
-evidence, and Finalized controls keep theirs.
-Whenever abandonment settles queued steering unapplied, the single abandonment
-note says "Queued steering was not applied and is not retried." exactly once,
-including on Code Cell abandonment heads with pending steering. For interrupted
-in-turn compaction, the note states whether earlier completed rounds remain. A retained round is a
-same-turn provider Finalized with the recorded decision `ToolBatch` or
-`Continue` (§5.5); a failed attempt or a retry decision does not establish one.
-The note is spelled with the `User` actor and `Instruction` provenance, the pair a
-transcript reads as harness-authored, because that is the only historical actor
-every wire format can carry: a `System` actor is rendered as a system message
-inside a Responses request and refused outright by the backend, and the Messages
-route will not translate a historical instruction actor at all. A note the next
-request cannot carry does not merely go missing, it fails every turn the
-recovered session is asked for. The session log records `turn.abandoned` with
-the claim, the cause and the operation identities, and the operator is told in
-one line which claim applies.
+The closure table in Section 5.5 owns operation settlement, terminal
+results and control handling. If queued steering settles unapplied, the
+single abandonment note says once that the steer was not applied and
+is not retried.
+Use `User` actor with `Instruction` provenance; a system actor cannot
+carry the note on all routes. For interrupted compaction use the recorded
+decision to distinguish retained earlier rounds, not the apparent history.
+The session log and operator line project the recorded claim and cause;
+the log also records operation identities.
 
-**A branch held by a process this host can prove is gone is reclaimed at once.**
-A lease is time-bounded because the only evidence about a holder this process
-cannot see is the clock. That is the right rule for a holder on another machine
-or one whose identity was never recorded, and the wrong one for the common case:
-a `plakd` that died on the machine in front of you leaves a session nothing is
-using, and waiting out its lease reads as a session that will not open.
+Section 5.1 owns holder-loss proof. A free lock named by an exact same-host
+claim permits immediate reclaim. Without proof, keep the lease clock and
+report that the holder could not be confirmed gone and the approximate wait.
 
-So a holder process also takes one exclusive advisory lock on a file of its
-own beside its database, under the product home and with the store's own
-permission discipline, never in the workspace, and holds it while it has the
-store open; every grant it receives gets a record naming this host, that
-process and the grant's fence and owner (the holder-claim format is §5.1). The
-kernel releases the lock when the process ends, however it ends, so a later
-acquire that finds a record naming exactly the active grant and can take the
-lock it names has proof rather than an inference, and a recycled process
-identifier cannot make that proof ambiguous. Create, fork and acquire all
-record the claim with the lease they grant, before the grant commits; a claim
-replaces whatever record the branch had, and a claim that cannot publish its
-record removes the old one. Proof is a free process lock named by a record
-that names this host, another process and exactly the active lease's fence and
-owner. A held lock, a missing record or lock file, a record naming another
-host, an empty or unreadable record, a record naming another grant, or a
-branch this process itself holds is not proof, and each keeps the lease's
-clock exactly as it was, with the refusal saying that the holder could not be
-confirmed gone and roughly how long the wait is. A store that sees its grant
-superseded on renew, revive or release drops its claim for that grant and
-leaves its successor's record alone. Records hold no descriptor: a process
-keeps one descriptor per store directory however many branches it holds, so
-claims have no count bound and never fall back to the clock for being
-numerous.
+Section 5.5 owns abandonment claims, priority, note and closure evidence.
+For an uncertain tool, say that the outcome was not observed, the command
+may have changed the workspace, and the operator should check it. Proof
+of non-dispatch, not an absent later transition, lets recovery say a tool
+never ran. Never infer a charge for an unsent request. A live process may
+outlast its lost owner. No PID is persisted for recovery, and reopen neither
+locates nor signals the orphan. A Code Cell retains its own evidence and
+claims possible nested effects without replay.
 
-The holder files are not database state. A missing holder record establishes
-no proof of owner loss, so acquisition preserves the lease's clock-based rule.
-
-**It also covers a turn cut while one of its tools was running.** That is the
-common crash for a coding agent: the model asks for a command, the command takes
-a while, and the process dies inside it. The checkpoint at such a cut is
-outstanding on its own command, on a
-provider attempt that had already settled and was waiting only to be finalized,
-and on the effect itself.
-
-Each of those three is closed on its own terms, and the differences are the
-point. The settled attempt is finalized with the evidence it already carries,
-because that round landed and rewriting it as uncertain would lose it. The
-effect is recorded `OutcomeUnknown` and then `Finalized`, carrying evidence that
-says the process was lost while the tool was running, that **the command may
-have run to completion and changed the workspace**, that its result was never
-observed, and that it is never replayed. The canonical history note and the
-operator line say the same thing and tell the user to check the workspace before
-carrying on. Nothing is executed, re-executed or reconciled: abandonment closes
-the effect, it does not finish it.
-
-An effect that exact evidence proves never started is closed differently and
-deliberately so. It is finalized with that evidence and named among the
-operations the abandonment closed. `Prepared` and `Claimed` are not that
-evidence: the ledger's contract is that the absence of a later state proves
-nothing, so an effect in either may still have started and is closed as
-uncertain.
-
-**An abandoned turn always leaves exactly one note, and the note says only what
-is true of that cut.** There are five claims it can make and never more than
-one. That a tool or process was running and its command may have changed the
-workspace, which also tells the operator to look (`RunningTool`). That a model
-request's outcome was never observed and it may have been billed
-(`ModelRequest`). That the conversation was being compacted, compaction was not
-applied and the history is unchanged, and the request may have been billed
-(`CompactionNotApplied`). Or that the tool the last round asked the harness for
-never started, so nothing after that round ran (`NothingStarted`, lost
-process); a turn stopped inside a live owner says the asked-for work had not
-started. Earlier completed rounds stay in the history. The strongest applicable
-claim at the completed-tool / before-next-model boundary is `ToolRoundCompleted`
-when no process session is still running: that tool round completed, its results
-remain in history, and the turn was interrupted before the next request was
-prepared. A live process keeps `RunningTool` and the note also states that the
-tool round completed. The report's `tool_round_completed()` records this
-boundary independently of its strongest claim. The abandonment report is
-recorded in the runtime terminal evidence (§5.5) and projected into the feed
-terminal fact (§5.11); it is not export-document or tree-store authority.
-A newest provider Finalized with the recorded decision `Continue` selects the
-same closure claim; `model_round_completed()` distinguishes that model boundary
-from a real tool round. No finish reason is read to decide it. For an unapplied compaction after finalized
-turn-owned provider rounds, the note explicitly keeps those earlier completed
-rounds instead of claiming no response from the turn is in history.
-For the other shapes the strongest applicable
-claim wins in that order, because a running tool can have changed something
-outside the session, an unobserved request is the turn's own work, and an
-unapplied compaction changed nothing. The wording also names the cause: a lost
-process, or a turn that stopped inside a live one.
-
-A note is written in all five cases, including the last. Without one the turn
-reads as simply unanswered and the next round repeats the prompt as if nothing
-had been sent, which is the failure the note exists to prevent. Borrowing the
-wrong one is its own failure and a worse one: an operator warned about a
-workspace nothing touched learns to disregard the warning that matters, and a
-turn that never reached a provider must not claim a charge.
-
-Two things this deliberately does not claim. It does not say whether the command
-succeeded, because nothing can. And it does not go looking for the orphaned
-child: a durable process-session operation records a runtime-minted session
-identity and **never a PID**, so there is no identifier a later process could
-act on, and a recycled identifier would make any such action a hazard rather
-than a courtesy. A process session that was running is reported the same way as
-any other unobserved effect. The child itself is not signalled: a later
-process has nothing it could safely act on, so the reopen pins that the
-orphan may still be running and tells the operator to check the workspace.
-A spawn-time parent-death kill (session-leader wrapper, held pipe) is not
-this recovery; the offline crash matrix asserts the child is still alive
-after reopen.
-
-It is safe because nothing is invented. No response is fabricated, no attempt
-and no tool is replayed, and the uncertainty is the thing that gets written
-down. A fenced Code Cell is abandoned through its own evidence (a failure result
-for the outer call saying it may have run tools that changed the workspace) and
-then finalized, with the `RunningTool` claim. A checkpoint outstanding on
-anything else — a pending effect decision, a hosted continuation — keeps its own
-recovery rule, unless the open closes effect-decision barriers, which also
-closes a promoted server pause (§5.5). A
-consumer learns a terminal result it never recorded from the
-session's change feed: the closing commit carries the `TurnTerminal` fact
-(and, for an abandonment, its claim and cause), and the result's content is the
-committed checkpoint it names (§5.11). Publication is chapter 02's
-responsibility.
+Section 5.11 owns the terminal fact and exact checkpoint-content read that
+allow a consumer to learn a previously unobserved terminal.
 
 The neutral abandonment report also carries only the `(CallId, ToolName)`
 identities of uncommitted direct and nested tool invocations, captured before
 the fold, so hosts can reconcile their own effects without arguments or payloads.
 
 **A refusal says whether waiting can change it.** A consumer opens the head its
-own feed view names (§5.11), so a stale locator is only a transient race: another
+own feed view names (Section 5.11), so a stale locator is only a transient race: another
 owner committed between the consumer's feed read and its open. The consumer
 applies the feed to its tail once more and opens the head it now names; a second
 stale answer is a lease-contention refusal, which waiting can change, not a
@@ -14118,11 +13200,11 @@ recovery-required one. A Working head this build cannot close exists only as
 typed integrity, and that refusal says a retry will not change it. A pending
 effect decision or a hosted continuation is restored, not closed, except that
 an open closing effect-decision barriers abandons a pending decision and a
-promoted server pause (§5.5). A
+promoted server pause (Section 5.5). A
 turn cut
 inside a running tool, a joined process, a compaction or a Code Cell is
 abandonable, including a native Code Mode, JavaScript or Python cell whose
-nested tool or process was in flight when the host was lost (§5.5). A sibling
+nested tool or process was in flight when the host was lost (Section 5.5). A sibling
 call rejected before exec closes with its own proven-not-dispatched evidence,
 and a steer queued in the window settles unapplied.
 
@@ -14132,32 +13214,19 @@ All queues, frames, events, blocks, JSON depth/nodes/strings, accumulated text
 and arguments, media and blobs, decompression, snapshot graphs,
 tool output, rounds, concurrency, and retries have explicit hard bounds.
 Exceeding one returns a typed limit error without a partial semantic commit.
-For standard inference, the local maximum is 32,000,000 bytes of the exact
-serialized request body, including base64 and all other JSON fields, not the
-decoded image size. This is the prepared-wire bound, a conservative decimal
-32 MB ceiling for Anthropic Messages and below the documented
-[OpenAI image input](https://developers.openai.com/api/docs/guides/images-vision)
-aggregate limit. On routes without an established body-wide ceiling,
-including brokered and subscription routes, this is a local ceiling, not a
-promise of provider acceptance; upstream/model media and context limits
-still apply. An oversized preparation reports `WireTooLarge` mapped to
-`ContextLimit`, not a transport configuration error. REST clients keep the
-8 MiB default and an explicitly lower gateway limit still applies at its own
-boundary.
-Responses-family streaming admits at most 100,000 decoded JSON events per
-operation by default, including the typed terminal event. Its independent
-2 MiB frame and 16 MiB total stream byte limits still apply. This event
-budget accommodates valid long streams of small deltas; it does not promise
-that every model output fitting its token allowance fits the client's byte,
-event, or operation deadline bounds. Chat Completions and Messages streams
-carry the same kind of total wire-byte bound, 64 MiB by default, counting SSE
-comments, so it also caps the output and tool arguments retained across all
-calls. No kernel reports per-attempt wire byte or event counts: a stream that
-crosses a bound reports only the typed limit error naming that bound.
-JavaScript generated-data,
-queue, retained-storage and frame limits are fixed in §9.4 and apply before
-final token presentation limits; crossing one destroys the evaluation without
-silently accepting truncated nested arguments or results.
+The prepared-wire limit counts the exact serialized inference request,
+including base64 and every other field, not decoded media size.
+`WireTooLarge` maps to `ContextLimit`, not a transport configuration error.
+A local ceiling does not guarantee upstream acceptance. REST and the
+gateway retain their independent bounds.
+
+Responses bounds event count, frame size and total stream bytes separately,
+counting the typed terminal event. Chat and Messages bound the entire SSE
+wire stream, including comments, outputs and arguments across calls. A
+token allowance grants no deadline or wire-budget exemption. Failure
+reports the crossed bound, not per-attempt totals. JavaScript limits apply
+before result presentation; crossing one destroys the evaluation rather
+than truncating nested arguments or results (Section 9.4).
 
 ### 13.3 Secrets and data at rest
 
@@ -14206,23 +13275,23 @@ and no latency or throughput optimization may weaken a normative boundary.
 
 Architecture claims require layered proof, not documentation:
 
-1. **Unit and model tests** — state transitions, canonical codecs and digests,
+1. **Unit and model tests** -- state transitions, canonical codecs and digests,
    compiler determinism, capability denial, command acknowledgement, exactly
    one result, effect reconciliation, bounds, redaction.
-2. **Family conformance** — request and stream ordering, projector behavior,
+2. **Family conformance** -- request and stream ordering, projector behavior,
    continuation artifacts, attempt fences, dialect deltas, and malformed-input
    refusal, independently per family.
-3. **Offline integration** — deterministic schedules with scripted transports,
+3. **Offline integration** -- deterministic schedules with scripted transports,
    stores, clocks, and executors; cancellation and fault injection at every
    dispatch and commit boundary; result-before/after-event races; retry and
    lost acknowledgement; restart, fork, incompatible-build refusal, corruption, and
    backpressure.
-4. **Backend conformance** — identical semantic store suites for memory and
+4. **Backend conformance** -- identical semantic store suites for memory and
    SQLite plus crash/reopen, fencing, canonical-byte, and durability evidence.
-5. **Facade and structure** — public-facade compile tests, feature-closure
+5. **Facade and structure** -- public-facade compile tests, feature-closure
    checks, and workspace boundary checks proving consumers need no component
    crate.
-6. **Opt-in live end-to-end** — live scenarios (`tests/live`), only after
+6. **Opt-in live end-to-end** -- live scenarios (`tests/live`), only after
    offline proofs pass. **Live success never
    substitutes for deterministic coverage**, and live procedure and scheduling
    belong to consumers while admission and single-agent behavior remain library
@@ -14232,7 +13301,7 @@ Architecture claims require layered proof, not documentation:
 
 Plakous is not:
 
-- a CLI, client UI, or any presentation layer — the typed views the host protocol
+- a CLI, client UI, or any presentation layer -- the typed views the host protocol
   carries are observation read models, not a presentation layer;
 - a multi-agent supervisor, topology, role system, or work scheduler **in L0**:
   the core has no notion of a subagent, roster, tier, or tree; orchestration is
@@ -14250,22 +13319,9 @@ Plakous is not:
 - a source of provider capacity guarantees outside a release-verified
   certificate.
 
-Rejected designs, and why:
-
-| Design | Why rejected |
-| --- | --- |
-| Provider-specific agent loops | Duplicate history, effects, cancellation, recovery, and proof obligations |
-| One mega wire kernel | Hides family differences or collapses to a least-common denominator |
-| A full stack per commercial name | Scales cost and defect surface linearly; route and auth differences are dialect data |
-| Public `Engine`, `Coordinator`, or universal plugin traits | Freeze private decomposition, widen authority, and create unusable abstraction surface |
-| Executable profile callbacks | Form a second loop that can seize history or effect authority |
-| Events as terminal truth | Make correctness depend on drain timing and create result/event races |
-| Transcript or wire replay as resume | Cannot reconstruct canonical identity, effects, plan, or family continuation safely |
-| Digest-only checkpoints | Prove sameness but contain no reconstruction data |
-| Raw event or wire persistence | Couples recovery to transport timing and presentation accidents |
-| Unbounded queues or fire-and-forget effects | Defeat cancellation, memory bounds, and exact recovery |
-| Consumer-owned session or runtime repair | Creates competing authorities and a second runtime |
-| Compatibility wrappers for unshipped prototypes | Preserve accidental private design without consumer value |
+The crate-set rule in chapter 00 and Sections 1, 4, 5 and 11 exclude
+parallel runtimes, representation-level recovery and projection authority.
+Unsupported prototype seams confer no compatibility guarantee.
 
 An extension is acceptable only when it preserves the invariants above: prefer
 a new dialect as tables, values, and hooks inside an existing family; add a
