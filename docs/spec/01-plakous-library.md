@@ -7428,7 +7428,7 @@ Product owns parsing, named secrets, credential location and views.
 Store gates session workflows, feeds, portability and memory backend.
 Native memory leases use OS time; example wasm injects monotonic lease
 and UTC feed clocks into a fresh store-local domain. sessions-sqlite adds
-SQLite; full includes all features. Hidden Unix child seal/reap is
+SQLite; the manifest defines the combined `full` closure. Hidden Unix child seal/reap is
 feature-independent; worker shutdown requires composition. Neither is
 supported API.
 
@@ -7716,23 +7716,15 @@ hosted effect may have run. It is never a kernel retry, since the same request
 would be refused again; the driver answers it with one compaction and a new
 operation (Section 10.3).
 
-**Only a possible provider-hosted effect leaves an outcome undetermined.** The
-same rule covers a failure the client had to infer -- a reset, an EOF before the
-terminal, a stall, a malformed frame -- on every dialect. After possible
-acceptance with no hosted effect possible, such a break is a **definite
-failure**: kind `Transport` for a connection that failed, reset, stalled or
-ended before its terminal, `Protocol` for a frame or event that violated the
-grammar, `Timeout` for the dispatch deadline or the stream idle bound, and retryability
-`Unsafe{DuplicateInferenceOrBilling}`. The turn retry policy below first replays
-such a break on a cost-only turn request that had not begun a tool call; what
-it does not replay, or what exhausts its budget, ends here. It left nothing to
-reconcile:
-only complete protocol-valid aggregates advance the safe head (Section 3.5), so the
-partial output is discarded, no tool from an incomplete aggregate runs, the
-user's prompt stays in history followed by the failure note (Section 3.5), and the session stays quiescent. The
-next prompt is a new admission, not a replay. A break with a hosted effect
-possible is `OutcomeUnknown` with `Unsafe{ProviderHostedEffect}` and fences the
-session, under a named refusal too.
+After possible acceptance without a possible hosted effect, an interrupted
+stream fails definitely as Transport (connection/stall/EOF), Protocol
+(grammar) or Timeout (dispatch/idle), with Unsafe duplicate billing if
+not replayed or the budget is exhausted. A cost-only replay can follow
+even if local tool input began streaming. Section 3.5 owns the incomplete
+aggregate boundary: no tool runs, partial output is discarded, and the
+prompt plus failure note remains in a quiescent session. A later prompt is
+new admission. A possible hosted effect makes even a named refusal
+OutcomeUnknown with Unsafe ProviderHostedEffect and fences the session.
 
 "Hosted effect possible" is the attempt-ledger fact: a provider-hosted effect
 was observed, or the request could start one and was possibly accepted. Per
@@ -7842,8 +7834,8 @@ the budget, becomes:
   `crates/providers/plakous-providers/src/exchange/attempt/retry.rs` owns
   the numeric budgets. The original plus three ordinary replays share one
   count with 401 refresh. Honor whole-second Retry-After through 60 seconds
-  without jitter; clamp longer advice and decline immediately if that
-  wait exceeds the remaining allowance. Retained advice saturates at 24
+  without jitter. Decline immediately if the advised wait exceeds the
+  remaining allowance, before clamping. Retained advice saturates at 24
   hours, which is then a floor, not exact. Otherwise exponential backoff
   doubles from a one-second base, half fixed and half uniformly random;
   tests can inject randomness. Only proved TLS record rejection allows
