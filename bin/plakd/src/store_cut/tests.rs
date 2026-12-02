@@ -256,3 +256,67 @@ fn publication_process_kill_is_absent_or_complete() {
         }
     }
 }
+
+#[test]
+fn a_crash_during_the_product_transaction_cannot_publish_a_partial_transfer() {
+    use std::os::unix::process::ExitStatusExt as _;
+
+    const TEST: &str = "store_cut::tests::a_crash_during_the_product_transaction_cannot_publish_a_partial_transfer";
+    const DIRECTORY: &str = "PLAK_CUT_TRANSACTION_TEST_DIRECTORY";
+    const COMMITTED: &str = "PLAK_CUT_TRANSACTION_TEST_AFTER_COMMIT";
+    if let Some(root) = std::env::var_os(DIRECTORY) {
+        let root = std::path::PathBuf::from(root);
+        let after = std::env::var_os(COMMITTED).is_some();
+        transform_at_boundary(&root, &root.join("unpublished.sqlite3"), |committed| {
+            if committed == after {
+                rustix::process::kill_process(
+                    rustix::process::getpid(),
+                    rustix::process::Signal::KILL,
+                )
+                .unwrap();
+            }
+        })
+        .unwrap();
+        panic!("transaction boundary did not kill the subprocess");
+    }
+
+    for after in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let source = legacy(root.path(), COHORTS[0]);
+        source.execute_batch(
+            "INSERT INTO sessions(id,revision,create_operation_id,workspace_root,workspace_identity,
+               created_at,updated_at,node_tree_id,node_agent_id,archived)
+             VALUES('root',1,'create-root','/work','workspace',1,1,'tree','root',1);
+             INSERT INTO identity_bindings VALUES('create-root','create','root','binding',NULL,NULL);",
+        ).unwrap();
+        drop(source);
+        drop(legacy(root.path(), COHORTS[1]));
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args(["--exact", TEST])
+            .env(DIRECTORY, root.path())
+            .env_remove(COMMITTED);
+        if after {
+            child.env(COMMITTED, "yes");
+        }
+        assert_eq!(
+            child.status().unwrap().signal(),
+            Some(rustix::process::Signal::KILL.as_raw())
+        );
+        let interrupted = root.path().join("unpublished.sqlite3");
+        let staged = Connection::open(&interrupted).unwrap();
+        let rows: (i64, i64) = staged
+            .query_row(
+                "SELECT (SELECT count(*) FROM sessions),(SELECT count(*) FROM identity_bindings)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(rows, (i64::from(after), i64::from(after)));
+        assert!(!root.path().join("transfer.json").exists());
+        assert!(transform(root.path(), &interrupted).is_err());
+        let rerun = transform(root.path(), &root.path().join("rerun.sqlite3")).unwrap();
+        assert_eq!(rerun["sessions"].rows, 1);
+        assert_eq!(rerun["identity_bindings"].rows, 1);
+    }
+}

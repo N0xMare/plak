@@ -71,6 +71,14 @@ fn ensure_usable_state_with_notice(
 /// A stopped backup can be prepared while the old key is present, but
 /// ordinary serving must not silently replace that state with a fresh home.
 pub(crate) fn refuse_unqualified_cut(paths: &PlakPaths) -> Result<(), String> {
+    if paths
+        .state_dir()
+        .join("transfer.json")
+        .try_exists()
+        .map_err(|error| error.to_string())?
+    {
+        return Err("offline_cut_not_activated: a staged transfer is not a native home".to_owned());
+    }
     if state_key() != crate::store_cut::SOURCE_KEY
         && paths
             .state_root()

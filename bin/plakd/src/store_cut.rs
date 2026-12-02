@@ -428,6 +428,14 @@ fn publish_with(
 }
 
 fn transform(source: &Path, product: &Path) -> CliResult<BTreeMap<String, Authority>> {
+    transform_at_boundary(source, product, |_| {})
+}
+
+fn transform_at_boundary(
+    source: &Path,
+    product: &Path,
+    boundary: impl Fn(bool),
+) -> CliResult<BTreeMap<String, Authority>> {
     use crate::orchestration::store::schema::SCHEMA;
     create(product)?;
     let mut destination = SCHEMA
@@ -485,7 +493,9 @@ fn transform(source: &Path, product: &Path) -> CliResult<BTreeMap<String, Author
         }
     }
     check_integrity(&tx)?;
+    boundary(false);
     tx.commit().map_err(sql)?;
+    boundary(true);
     SCHEMA
         .require_current(&destination)
         .map_err(|error| refuse(error.to_string()))?;

@@ -332,11 +332,13 @@ fn enumerate_runtime(
         }
     }
     // The sealed image also carries the bytes and digests of every tombstone.
-    inventory.deleted_runtime_sessions = runtime
+    let deleted: i64 = runtime
         .query_row("SELECT count(*) FROM delete_tombstones", [], |row| {
             row.get(0)
         })
         .map_err(sql)?;
+    inventory.deleted_runtime_sessions =
+        u64::try_from(deleted).map_err(|_| refuse("invalid runtime tombstone count"))?;
     Ok(())
 }
 
