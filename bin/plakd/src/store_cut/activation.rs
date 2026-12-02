@@ -306,9 +306,13 @@ fn promote_with(
             rename(staged, &cut.native, false)?;
             boundary("candidate-published");
         }
+        // A resumed promotion must reacquire the same store and holder
+        // fences as a fresh one. Keep them through the namespace exchange.
         check_image(&cut.native, &intent.candidate_sha256)?;
-        check_image(&cut.source, &intent.source_sha256)?;
-        rename(&cut.source, &cut.retained, true)?;
+        crate::home::state::with_cut_predecessor(paths, SOURCE_KEY, || {
+            check_image(&cut.source, &intent.source_sha256)?;
+            rename(&cut.source, &cut.retained, true)
+        })?;
         boundary("promotion-exchanged");
     }
     if cut.status()? == Phase::PromotionExchanged {

@@ -827,6 +827,20 @@ pub(crate) fn with_cut_source<T>(
     stage(&databases)
 }
 
+/// Hold the predecessor namespace's database and holder locks through the
+/// exchange. Do not open the sealed candidate, which must remain untouched.
+pub(crate) fn with_cut_predecessor<T>(
+    paths: &PlakPaths,
+    key: &str,
+    exchange: impl FnOnce() -> crate::CliResult<T>,
+) -> crate::CliResult<T> {
+    let mut holders = Vec::new();
+    let mut databases = Vec::new();
+    probe_legacy_locks(&paths.state_root().join(key), &mut holders, &mut databases)
+        .map_err(crate::CliFailure::new)?;
+    exchange()
+}
+
 /// Probes legacy state (`current_job_outputs: None`) or the current state
 /// directory, whose live job output files are neither locked nor removed and
 /// may vanish under a retention sweep, so their root is not walked.

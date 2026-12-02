@@ -76,6 +76,35 @@ fn rollback_rejects_write_admission_unless_discard_is_explicit() {
 }
 
 #[test]
+fn promotion_cannot_exchange_a_source_reopened_after_candidate_publication() {
+    let root = sandbox();
+    let (paths, staged, approved) = fixture(root.path());
+    let cut = Cut::at(&paths);
+    let writer = std::cell::OnceCell::new();
+    let result = promote_with(&paths, &staged, &approved, &mut io::sink(), |at| {
+        if at == "candidate-published" {
+            let connection = rusqlite::Connection::open(cut.source.join(FILES[1])).unwrap();
+            connection
+                .execute_batch("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE;")
+                .unwrap();
+            assert!(writer.set(connection).is_ok());
+        }
+    });
+    assert!(writer.get().is_some());
+    assert!(
+        result
+            .unwrap_err()
+            .message()
+            .contains("in use or unreadable")
+    );
+    assert!(cut.status().unwrap() == Phase::PromotionPrepared);
+    assert!(!admits_native(&paths).unwrap());
+    drop(writer);
+    promote(&paths, &staged, &approved, &mut io::sink()).unwrap();
+    assert!(admits_native(&paths).unwrap());
+}
+
+#[test]
 fn cut_interruptions_are_resumable_at_every_publication_boundary() {
     const FILTER: &str = "store_cut::activation::tests::cut_interruptions_are_resumable_at_every_publication_boundary";
     const ROOT: &str = "PLAK_CUT_EXCHANGE_TEST_HOME";
