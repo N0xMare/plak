@@ -40,6 +40,14 @@ pub struct ViewportRead {
 }
 
 impl ViewportRead {
+    pub(super) fn same_epoch(&self, other: &Self) -> bool {
+        self.epoch == other.epoch
+    }
+
+    pub(super) fn needs_baseline(&self) -> bool {
+        self.tip.is_none()
+    }
+
     pub(super) fn has_seen(&self, revision: u64) -> bool {
         self.tip.is_some_and(|tip| tip >= revision)
     }

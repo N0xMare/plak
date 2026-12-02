@@ -15,7 +15,8 @@ use super::{
 const MAX_QUEUED_ATTACHES: usize = 4;
 pub(super) const VIEWPORT_CAPTURE_WAIT: Duration = Duration::from_secs(10);
 
-fn viewport_unavailable() -> RequestRefusal {
+fn viewport_unavailable(reason: &'static str) -> RequestRefusal {
+    tracing::warn!(target: "plak.attach", reason, "root transcript viewport unavailable");
     RequestRefusal::SessionUnavailable {
         detail: "the session's transcript did not reach a coherent viewport".into(),
     }
@@ -207,9 +208,11 @@ where
         let deadline = Instant::now() + self.viewport_capture_wait;
         let mut session_changes = session.changes();
         let Some(mut root_changes) = root.changes() else {
-            return Target::Refused(viewport_unavailable());
+            return Target::Refused(viewport_unavailable("root has no publication signal"));
         };
         let mut captured = None;
+        let mut repair_requested = false;
+        let mut wait_reason = "viewport capture deadline expired";
         loop {
             // Sample both before the capture, so a publication during the
             // store read is still pending when we start waiting.
@@ -230,17 +233,35 @@ where
                 return Target::Refused(RequestRefusal::Disconnected);
             }
             if Instant::now() >= deadline {
-                return Target::Refused(viewport_unavailable());
+                return Target::Refused(viewport_unavailable(wait_reason));
             }
             let observed = session.viewport_read(node, self.generation);
-            if let Some((_, _, revision)) = &captured
-                && observed.as_ref().is_some_and(|tip| tip.has_seen(*revision))
+            // A reset while waiting can acknowledge a newer revision but
+            // cannot supply a patch chain from the invalidated capture.
+            if let Some((stamp, _, _)) = &captured
+                && observed.as_ref().is_some_and(|tip| !tip.same_epoch(stamp))
             {
-                return Target::Resident(resident, captured.map(|(stamp, page, _)| (stamp, page)));
+                captured = None;
             }
-            if captured.is_none()
-                && let Some(stamp) = observed
-            {
+            if let Some((_, _, revision)) = &captured {
+                if observed.as_ref().is_some_and(|tip| tip.has_seen(*revision)) {
+                    return Target::Resident(
+                        resident,
+                        captured.map(|(stamp, page, _)| (stamp, page)),
+                    );
+                }
+                if observed.as_ref().is_some_and(ViewportRead::needs_baseline) {
+                    // The pump lost its root baseline, but the producer
+                    // still has a page. An idle driver may not publish again
+                    // unless asked, just as for an unpaged attach.
+                    if !repair_requested {
+                        repair_requested = session.request_root_attachment_repair();
+                    }
+                    wait_reason = "deadline expired with no observed root baseline";
+                } else {
+                    wait_reason = "deadline expired before the pump observed the captured revision";
+                }
+            } else if let Some(stamp) = observed {
                 let id = session.session_id();
                 match self
                     .sessions
@@ -248,32 +269,30 @@ where
                 {
                     Ok(Some(page)) => {
                         // The producer can publish a page before the session
-                        // pump has observed its revision. Wait for that
-                        // publication instead of spending the install retry.
-                        if let ViewportMode::Page(revision) = page.mode()
-                            && !session
-                                .viewport_read(node, self.generation)
-                                .is_some_and(|tip| tip.has_seen(revision))
-                        {
-                            captured = Some((stamp, page, revision));
-                        } else {
+                        // pump observes it. Check the epoch and revision
+                        // again before offering the page for installation.
+                        let ViewportMode::Page(revision) = page.mode() else {
                             return Target::Resident(resident, Some((stamp, page)));
-                        }
+                        };
+                        wait_reason =
+                            "deadline expired before the pump observed the captured revision";
+                        captured = Some((stamp, page, revision));
+                        continue;
                     }
                     Ok(None) => return Target::Resident(resident, None),
                     Err(RequestRefusal::Backpressure) => {}
                     Err(refusal) => return Target::Refused(refusal),
                 }
-            }
-            if Instant::now() >= deadline {
-                return Target::Refused(viewport_unavailable());
+                wait_reason = "deadline expired before a root page could be captured";
+            } else {
+                wait_reason = "deadline expired before the root binding became ready";
             }
             if let Some(wait) = &mut wait {
                 let waiting = async {
                     tokio::select! {
                         biased;
                         () = wait.reply.closed() => Err(RequestRefusal::Disconnected),
-                        () = tokio::time::sleep_until(deadline.into()) => Err(viewport_unavailable()),
+                        () = tokio::time::sleep_until(deadline.into()) => Ok(()),
                         _ = session_changes.changed() => Ok(()),
                         _ = root_changes.changed() => Ok(()),
                     }
@@ -597,7 +616,9 @@ where
             }
             Ok(None) if retry => Ok(None),
             Ok(None) => Ok(Some(Forwarded::Answered(Outcome::Refused(
-                viewport_unavailable(),
+                viewport_unavailable(
+                    "recaptured viewport could not be installed at the live fence",
+                ),
             )))),
             Err(reason) => Ok(Some(Forwarded::Answered(Outcome::Refused(reason)))),
         }

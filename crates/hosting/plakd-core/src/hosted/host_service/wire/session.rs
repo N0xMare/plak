@@ -244,6 +244,16 @@ impl<P: ProtocolExtension> WireSession<P> {
         served::lock(&self.served).viewport_read(node, generation)
     }
 
+    pub(super) fn request_root_attachment_repair(&self) -> bool {
+        self.actions.request_root_attachment_repair().is_ok()
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_pump_paused(&self, f: impl FnOnce()) {
+        let _guard = served::lock(&self.served);
+        f();
+    }
+
     /// Publishes host-owned observations to the currently served generation,
     /// waking its connections just as a session observation does. A later
     /// session switch does not redirect a retained publisher.

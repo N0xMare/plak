@@ -135,6 +135,7 @@ struct Script {
     stay: std::sync::atomic::AtomicBool,
     /// An open waits for this to be sent (or dropped) before it opens.
     gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    keyed_viewport: std::sync::atomic::AtomicBool,
     viewport_gate: Mutex<Option<ViewportGate>>,
     viewport_publisher: Mutex<Option<crate::hosted::runtime::Sender<Core>>>,
     /// How long a releasing session's worker lingers before it ends.
@@ -489,9 +490,18 @@ impl HostSessions<Core> for Fake {
         let lease = script.lease.lock().unwrap().take();
         let identity = session.to_owned();
         script.active_workers.fetch_add(1, Ordering::SeqCst);
-        let keyed = self.0.viewport_gate.lock().unwrap().is_some().then(|| {
+        let keyed_viewport = self.0.keyed_viewport.load(Ordering::SeqCst);
+        let keyed = (keyed_viewport || self.0.viewport_gate.lock().unwrap().is_some()).then(|| {
             let (publisher, root) =
                 crate::hosted::runtime::Sender::over_keyed_root(observations.clone());
+            if keyed_viewport {
+                assert!(publisher.publish_root_projection(
+                    session,
+                    plakous::sessions::feed::FeedSeq::ZERO,
+                    plakous_host_protocol::views::PresentationSnapshot::default(),
+                    None,
+                ));
+            }
             *self.0.viewport_publisher.lock().unwrap() = Some(publisher);
             root
         });
@@ -510,6 +520,14 @@ impl HostSessions<Core> for Fake {
                     }
                 }
                 match intents.recv_timeout(Duration::from_millis(10)) {
+                    Ok(delivery) if delivery.is_root_attachment_repair() => {
+                        if let Some(publisher) = script.viewport_publisher.lock().unwrap().as_ref()
+                        {
+                            assert!(crate::hosted::runtime::test_kit::repair_root_attachment(
+                                publisher, &delivery
+                            ));
+                        }
+                    }
                     Ok(delivery) => match &*delivery {
                         SessionIntent::Quit => break,
                         SessionIntent::StopSession { ticket } => {
@@ -1218,6 +1236,71 @@ async fn buffered_root_attach_waits_for_a_slow_first_viewport() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn idle_root_reattaches_after_the_observation_pump_loses_transcript_content() {
+    let (mut host, fake) = host(&["s1"]);
+    fake.0.keyed_viewport.store(true, Ordering::SeqCst);
+    Arc::get_mut(&mut host).unwrap().viewport_capture_wait = Duration::from_secs(2);
+    let out = Out::default();
+    let connect = || {
+        host.connect(
+            out.clone(),
+            Face::Remote,
+            HostPrincipal::Socket(501),
+            || false,
+        )
+        .buffered_output()
+    };
+    let mut viewer = connect();
+    request(&mut viewer, 1, Op::Attach { node: node("s1") });
+    assert!(matches!(
+        viewport_attach_outcome(&mut viewer, &out).await,
+        Outcome::Ok(Answer::Attached { .. })
+    ));
+    let SlotView::Resident(session) = host.slot("s1").peek() else {
+        panic!("attached session is not resident");
+    };
+    let events = fake.0.ends.lock().unwrap()["s1"].clone();
+    let mut changes = session.changes();
+    session.with_pump_paused(|| {
+        // The pump can take one batch before it blocks. Keep filling until
+        // the bounded mailbox actually refuses a root transcript event.
+        while events
+            .send(SessionObservation::Row(
+                plakous_host_protocol::views::transcript::TranscriptRow::assistant("mailbox fill"),
+            ))
+            .is_ok()
+        {}
+        assert!(events.transcript_resnapshot_required());
+    });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if !session
+                .viewport_read(&node("s1"), host.generation)
+                .unwrap()
+                .has_seen(1)
+            {
+                break;
+            }
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("the pump did not observe the transcript loss");
+    viewer.leave();
+    drop(viewer);
+
+    let mut reconnect = connect();
+    request(&mut reconnect, 1, Op::Attach { node: node("s1") });
+    let outcome = viewport_attach_outcome(&mut reconnect, &out).await;
+    assert!(
+        matches!(outcome, Outcome::Ok(Answer::Attached { .. })),
+        "{outcome:?}"
+    );
+    assert!(!events.transcript_resnapshot_required());
+    assert_eq!(fake.0.opens.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
