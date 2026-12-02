@@ -216,7 +216,10 @@ pub(in super::super) fn recover_create(
     }
 }
 
-fn load_create(c: &Connection, sid: SessionId) -> Result<Option<CreateReceipt>, SessionStoreError> {
+pub(in super::super) fn load_create(
+    c: &Connection,
+    sid: SessionId,
+) -> Result<Option<CreateReceipt>, SessionStoreError> {
     c.query_row(
         "SELECT branch_id,created_s,created_ns,durability,owner,duration,checkpoint_id,
         fence,expires_time,expires_ns,receipt_integrity,feed_seq FROM create_receipts WHERE session_id=?1",

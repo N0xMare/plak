@@ -72,6 +72,7 @@ mod reads;
 mod retention;
 mod rows;
 mod schema;
+mod spawn_genesis;
 #[cfg(test)]
 #[allow(
     clippy::expect_used,

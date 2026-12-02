@@ -5,7 +5,42 @@ use super::{
     SessionLocator, store_error,
 };
 
+/// Durable evidence at a deterministic spawn-create address.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SpawnGenesis {
+    /// Neither a session nor retired authority is present.
+    Absent,
+    /// An authenticated create with only initial checkpoint and lease releases.
+    Unstarted {
+        /// The exact runtime revision for retirement.
+        revision: u64,
+    },
+    /// The retained state does not prove an unstarted create.
+    Other,
+}
+
 impl AgentSessions {
+    /// Inspects a deterministic spawn without constructing its runtime.
+    ///
+    /// # Errors
+    /// Refuses inaccessible or corrupt evidence.
+    #[doc(hidden)]
+    #[cfg(feature = "sessions-sqlite")]
+    pub fn inspect_spawn_genesis_sqlite(
+        path: &std::path::Path,
+        operation: &super::SessionOperationId,
+    ) -> Result<SpawnGenesis, AgentSessionsError> {
+        let genesis = Self::genesis_locator_for(operation)?;
+        super::store::SqliteSessionStore::inspect_spawn_genesis(
+            path,
+            genesis.session_ref(),
+            genesis.checkpoint_id(),
+            operation.as_str(),
+        )
+        .map_err(store_error)
+    }
+
     /// Reads the revision to bind a child-retirement intent without changing runtime state.
     ///
     /// # Errors

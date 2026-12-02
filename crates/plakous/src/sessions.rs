@@ -422,6 +422,8 @@ pub struct AgentSessions {
 mod branch;
 mod compaction;
 mod maintenance;
+#[doc(hidden)]
+pub use maintenance::SpawnGenesis;
 mod open;
 pub use open::OpenVerification;
 mod reads;
