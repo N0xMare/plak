@@ -9,8 +9,8 @@
 pub use plakous_agent::TokioRuntime;
 pub use plakous_model::{
     HttpBody, HttpRequest, HttpResponse, HttpResponseFuture, HttpTransport, HttpTransportError,
-    HttpTransportErrorKind, MaybeSend, Runtime, RuntimeBlockingTask, RuntimeSleep, RuntimeTask,
-    SpawnedTask,
+    HttpTransportErrorKind, MaybeSend, MaybeSync, Runtime, RuntimeBlockingTask, RuntimeSleep,
+    RuntimeTask, SpawnedTask,
 };
 
 /// Runs host-side session workflows on an explicitly scoped runtime where

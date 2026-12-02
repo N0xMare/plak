@@ -1358,7 +1358,7 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
                 self.assertIn('PLAK_NEXTEST_PARTITION requires --steps', result.stderr)
                 self.assertEqual(calls, [])
 
-    def test_mac_batch_runs_only_platform_clippy_and_filtered_lanes(self):
+    def test_mac_batch_runs_platform_clippy_portable_api_and_filtered_lanes(self):
         self.env['PLAK_BATCH_BASE'] = 'test-base'
         self.env['GATE_BATCH_FILTER'] = 'rdeps(=plakd)'
         result, calls, scripts = self.run_gate('--batch-mac')
@@ -1374,7 +1374,10 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
             [call['args'][0] for call in calls if call['args'][0] != 'nextest'],
             ['clippy', 'test'],
         )
-        self.assertFalse(any(Path(script[0]).name.startswith('check_') for script in scripts))
+        self.assertEqual(
+            [script for script in scripts if Path(script[0]).name.startswith('check_')],
+            [['tools/gate/check_public_api.py', '--portable-only']],
+        )
 
     def test_named_batches_without_a_base_keep_all_packages(self):
         self.env['PLAK_FAST_BASE'] = 'unused-fast-base'

@@ -39,8 +39,6 @@ pub fn resolved_provider(
             selected_model: descriptor.requested_model().clone(),
             descriptor,
             model,
-            #[cfg(all(feature = "openai", feature = "codex"))]
-            codex_model: None,
             evidence,
             retrieval: None,
             image_gen: None,

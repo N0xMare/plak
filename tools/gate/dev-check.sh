@@ -629,6 +629,10 @@ begin_static() {
     else
       run_static_structure
     fi
+  else
+    if ! nice -n 5 python3 tools/gate/check_public_api.py --portable-only; then
+      fetch_failed=public-api
+    fi
   fi
   # Clippy and the test build share the main target. Finish clippy first.
   if ! CARGO_BUILD_JOBS=$clippy_jobs tools/gate/clippy.sh --status-file "$group_spool/clippy.state" ${worker_clippy[@]+"${worker_clippy[@]}"}; then

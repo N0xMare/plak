@@ -257,8 +257,7 @@ method asks for a route transport, for example when listing OpenAI models.
 
 For Codex subscriptions, use the authenticated `NativeSubscriptions`
 workflow. Its `ResolvedProvider::configured_model()` is the builder input.
-When both `openai` and `codex` are enabled, `ResolvedProvider::codex_model()`
-also gives access to the executor's typed retrieval and image clients.
+Use `retrieval_port()` and `image_gen_port()` for its bound side requests.
 
 `plakous::construction` computes facts the library already owns:
 `CustomProviderConfigurationRequest` derives descriptor selection fields;
@@ -294,6 +293,7 @@ writing the ledger.
 Take a turn's `TurnEvents` to stream observations; the final `TurnResult`, not
 an event, is terminal authority. Observation loss must not replace the result.
 `TurnResult::text()` returns the final response's concatenated text, if any.
+It excludes refusal blocks and text from earlier tool-calling steps.
 If you need to distinguish a textless success from an error or cancellation,
 inspect `outcome()` or `error()`.
 Cancellation settles one turn and leaves the agent usable. Shutdown is

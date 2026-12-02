@@ -23,7 +23,7 @@ pub struct NativeHttpTransport {
 }
 
 impl NativeHttpTransport {
-    /// Creates a transport with the library's bounded streaming HTTP client.
+    /// Creates a transport with the library's bounded, pooled streaming HTTP client.
     ///
     /// `deadline` bounds each exchange up to the response head.
     ///

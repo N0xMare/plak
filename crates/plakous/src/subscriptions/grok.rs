@@ -718,8 +718,6 @@ impl NativeVertical for Vertical {
                         selected_model,
                         descriptor,
                         model,
-                        #[cfg(all(feature = "openai", feature = "codex"))]
-                        codex_model: None,
                         evidence,
                         retrieval: Some(Arc::new(
                             crate::responses_retrieval::XaiRetrievalPort::new(retrieval),

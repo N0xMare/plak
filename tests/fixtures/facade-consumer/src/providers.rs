@@ -46,15 +46,6 @@ pub fn xai_platform_credential_source_surface() -> Result<(), Box<dyn std::error
 }
 
 #[allow(dead_code)]
-fn codex_side_request_executor(
-    provider: &plakous::subscriptions::ResolvedProvider,
-) -> Option<plakous::openai::CodexRetrievalPort> {
-    let model: std::sync::Arc<plakous::openai::OpenAiLanguageModel> = provider.codex_model()?;
-    Some(plakous::openai::CodexRetrievalPort::new(
-        model.codex_retrieval(),
-    ))
-}
-#[allow(dead_code)]
 fn native_openai_and_http_construction(
     builder: plakous::openai::OpenAiPlatformModelBuilder,
     behavior: plakous::model::ProviderBehaviorConfiguration,

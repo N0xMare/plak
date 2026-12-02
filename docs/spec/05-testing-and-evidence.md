@@ -322,11 +322,15 @@ resolve a merge; use its [fixture instructions](../../crates/hosting/plakd-core/
 only for format/presentation changes. Historical witnesses are not
 regenerations of current behavior.
 
-The native contracts gate compares the documented facade API against
-committed, reviewable snapshots for the empty, OpenAI-only, full and wasm
-Worker profiles. A signature change requires review and regeneration with
-`just regenerate public-api`. Compile contracts remain necessary: the
-snapshot is not evidence that an external caller can actually use the API.
+The Linux contracts gate compares public API listings for the empty,
+OpenAI-only, full and wasm Worker facade profiles. The Mac batch compares
+the wasm profile. Each listing covers the facade and the whole public API
+of every first-party library in that resolution's normal dependency
+closure, including doc-hidden items and excluding blanket impls. This
+pins definitions behind cross-crate re-exports without extending the
+support contract to internal crates. Review intentional changes and run
+`just regenerate public-api` on Linux. Compile contracts still verify
+that external callers can use the supported APIs.
 
 ### 2.5 Prompt renders are pinned in code, not in files
 

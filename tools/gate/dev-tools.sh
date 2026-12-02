@@ -23,6 +23,7 @@ pin_version() {
 nextest_version="$(pin_version cargo-nextest)"
 deny_version="$(pin_version cargo-deny)"
 ruff_version="$(pin_version ruff)"
+public_api_version="$(pin_version cargo-public-api)"
 [[ -n "$nextest_version" && -n "$deny_version" && -n "$ruff_version" ]] \
   || fail 'tools/gate/dev-tools.pins does not pin cargo-nextest, cargo-deny and ruff'
 
@@ -97,7 +98,8 @@ case "${1:-check}" in
     [[ $# -eq 1 ]] || fail 'usage: dev-tools.sh install-public-api'
     require_python
     cd "$root"
-    exec python3 tools/gate/check_public_api.py --install "$prefix"
+    [[ -n "$public_api_version" ]] || fail 'tools/gate/dev-tools.pins does not pin cargo-public-api'
+    install_crate cargo-public-api "$public_api_version"
     ;;
   install)
     [[ $# -eq 1 ]] || fail 'usage: dev-tools.sh check|check-nextest|install|deny'
@@ -108,7 +110,8 @@ case "${1:-check}" in
     install_crate cargo-nextest "$nextest_version"
     install_crate cargo-deny "$deny_version"
     install_crate ruff "$ruff_version"
-    python3 tools/gate/check_public_api.py --install "$prefix"
+    [[ -n "$public_api_version" ]] || fail 'tools/gate/dev-tools.pins does not pin cargo-public-api'
+    install_crate cargo-public-api "$public_api_version"
     python3 tools/gate/check_public_compile.py --fetch
     python3 tools/dev/jj-tools.py install "$prefix"
     command -v rustup >/dev/null 2>&1 || fail 'rustup is required to install the wasm32-unknown-unknown target; install the repository-pinned Rust toolchain'

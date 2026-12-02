@@ -1,5 +1,65 @@
 use super::*;
 use crate::runtime::terminal::{DurableTerminalResultRecord, encode_terminal_result_record};
+use plakous_model::RefusalBlock;
+
+async fn completed_with_block(
+    block: Option<ContentBlock>,
+    finish: FinishReason,
+) -> TestResult<TurnResult> {
+    let directory = tempfile::tempdir()?;
+    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
+    let (registry, _) = session_update_registry(SessionUpdateFixtureMode::Active)?;
+    let sessions = DurableSessionRuntime::current(
+        Arc::new(TestCreateStore::default()),
+        RuntimeDurability::Required,
+        NonZeroU64::new(30).ok_or("lease")?,
+    )?;
+    let builder = session_update_builder(workspace, artifact_test_model(0, 88_400)?, registry)?;
+    let agent = sessions.create("create:terminal-text", builder).await?;
+    let response = ModelResponse::new(
+        match block {
+            Some(block) => vec![ConversationItem::new(
+                EntryId::try_from(uuid::Uuid::from_u128(1))?,
+                Actor::Assistant,
+                vec![block],
+                Provenance::ModelOutput,
+            )?],
+            None => Vec::new(),
+        },
+        FinishDetails::new(finish, None),
+        None,
+        None,
+        Digest::sha256(DigestDomain::RequestPlan, 1, &[b"terminal-text"])?,
+    );
+    let result = crate::runtime::terminal::completed_turn_result(
+        TurnId::try_from(uuid::Uuid::from_u128(2))?,
+        response,
+        TurnUsage::default(),
+        agent.checkpoint(),
+    );
+    agent.shutdown().await?;
+    Ok(result)
+}
+
+#[tokio::test]
+async fn completed_empty_text_returns_none() -> TestResult {
+    let result = completed_with_block(None, FinishReason::Stop).await?;
+    assert!(result.response().is_some());
+    assert_eq!(result.text(), None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn completed_refusal_without_text_returns_none() -> TestResult {
+    let result = completed_with_block(
+        Some(ContentBlock::Refusal(RefusalBlock::new("refused")?)),
+        FinishReason::Refusal,
+    )
+    .await?;
+    assert!(result.response().is_some());
+    assert_eq!(result.text(), None);
+    Ok(())
+}
 
 #[tokio::test]
 async fn historical_terminal_replay_refuses_non_enrichment_usage_changes() -> TestResult {

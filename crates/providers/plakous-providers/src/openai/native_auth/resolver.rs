@@ -221,7 +221,7 @@ impl CodexModelResolver {
         model_id: &str,
     ) -> Result<
         (
-            Arc<OpenAiLanguageModel>,
+            Arc<dyn LanguageModel>,
             CodexModelResolutionEvidence,
             crate::openai::CodexRetrieval,
             crate::openai::CodexImages,
@@ -231,6 +231,7 @@ impl CodexModelResolver {
         let (model, evidence) = self.resolve_exact(model_id)?;
         let retrieval = model.codex_retrieval();
         let images = model.codex_images();
+        let model: Arc<dyn LanguageModel> = model;
         Ok((model, evidence, retrieval, images))
     }
 

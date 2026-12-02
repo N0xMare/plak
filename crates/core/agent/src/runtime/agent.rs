@@ -1236,6 +1236,7 @@ impl TurnResult {
 
     /// Returns the final response's text blocks concatenated in output order.
     ///
+    /// Refusal blocks and text from earlier tool-calling steps are excluded.
     /// Returns `None` for a non-completed turn or a response with no text.
     #[must_use]
     pub fn text(&self) -> Option<String> {

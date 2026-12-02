@@ -12486,9 +12486,9 @@ seeded creation, reopen, recovery and rebind. Builder convenience does not
 select credentials, invent provider policy or bypass session admission.
 
 `TurnResult::text` projects the final completed response's text blocks in
-output order, without separators. It returns no text for non-completed turns
-or empty text output. Structured response and terminal outcome remain the
-authority.
+output order, without separators. It excludes refusal blocks and earlier
+tool-calling steps. It returns no text for non-completed turns or empty text
+output. Structured response and terminal outcome remain the authority.
 
 `plakous-agent::internal::ToolExecutionControl` is a nameable unsupported
 executor seam, not a supported component contract. Only the core driver can

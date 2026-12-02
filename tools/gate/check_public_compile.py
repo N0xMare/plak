@@ -12,6 +12,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
+MCP_EXAMPLE_RUN = "positive-example-run-mcp-tools"
 
 
 def contract_environment() -> dict[str, str]:
@@ -147,6 +148,34 @@ def example_command(verb: str, name: str, features: str) -> tuple[str, ...]:
     if features:
         command.extend(["--features", features])
     return tuple(command)
+
+
+def mcp_example_arguments(environment: dict[str, str]) -> tuple[str, ...]:
+    """Build the fixture in the same isolated target as the example."""
+    artifacts = subprocess.check_output(
+        [
+            "cargo",
+            "build",
+            "--locked",
+            "--offline",
+            "-p",
+            "plakous-mcp-fake-server",
+            "--bin",
+            "mcp-fake-server",
+            "--message-format=json",
+        ],
+        cwd=ROOT,
+        env=environment,
+        text=True,
+    )
+    (executable,) = [
+        artifact["executable"]
+        for artifact in map(json.loads, artifacts.splitlines())
+        if artifact.get("reason") == "compiler-artifact"
+        and artifact["target"]["name"] == "mcp-fake-server"
+        and artifact["executable"]
+    ]
+    return ("--", "echo", executable)
 
 
 EXAMPLE_POSITIVE = tuple(
@@ -824,6 +853,8 @@ def main() -> int:
     cargo_environment = os.environ.copy() if args.fetch else contract_environment()
 
     for labels, command in batch_passing_commands(passing_commands):
+        if MCP_EXAMPLE_RUN in labels:
+            command += mcp_example_arguments(cargo_environment)
         header = f"== {', '.join(labels)} ==\n$ {' '.join(command)}\n"
         print(header, end="", flush=True)
         result = subprocess.run(
@@ -843,6 +874,14 @@ def main() -> int:
                 (args.archive_dir / f"{label}.log").write_text(log, encoding="utf-8")
         if result.returncode:
             return result.returncode
+        if (
+            MCP_EXAMPLE_RUN in labels
+            and "registered mcp__example__echo" not in result.stdout.splitlines()
+        ):
+            print(
+                "error: the MCP example did not register the fixture's echo tool", file=sys.stderr
+            )
+            return 1
     if failing_pairs:
         command = (
             "cargo",

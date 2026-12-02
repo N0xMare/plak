@@ -7,8 +7,16 @@ use crate::sessions::{
     SessionOperationId, SessionRuntimeBinding,
 };
 
+mod sealed {
+    pub trait Sealed {}
+
+    impl Sealed for super::AgentBuilder {}
+}
+
 /// Adds store-backed creation to the same builder used for standalone agents.
-pub trait AgentBuilderSessionExt {
+///
+/// This trait is sealed and implemented only for [`AgentBuilder`].
+pub trait AgentBuilderSessionExt: sealed::Sealed {
     /// Creates and attaches a new session in an existing store.
     ///
     /// This uses the same admission and retry rules as [`AgentSessions::create`].
