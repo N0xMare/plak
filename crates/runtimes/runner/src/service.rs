@@ -17,9 +17,10 @@ use crate::protocol::{
 use plakous_model::{AttemptId, BranchId, CallId, CancellationToken, LineId, Timestamp};
 use plakous_tools::internal::runner::{
     RunnerExtension, RunnerSecretResolver, RunnerVerb, RunnerVerbFamily, ServeFailure, ServeFuture,
-    decode_preempt, environment_failure, job_capacity, line_sessions, requested_workspace,
-    runner_descriptor, serve, serve_failure, serve_jobs_watch, serve_probe, serve_service_spawn,
-    serve_service_terminate, serve_sessions, service_spawned, terminated_service,
+    check_workspace, decode_preempt, environment_failure, job_capacity, line_sessions,
+    requested_workspace, runner_descriptor, serve, serve_failure, serve_jobs_watch, serve_probe,
+    serve_service_spawn, serve_service_terminate, serve_sessions, service_spawned,
+    terminated_service,
 };
 use plakous_tools::{
     ExecutionEnvironment, ExecutionEnvironmentError, JoinedProcessHostCapacity,
@@ -46,6 +47,8 @@ mod operator;
 mod owner_floors;
 pub(crate) mod qualification;
 mod retention;
+#[cfg(test)]
+mod workspace_restart_tests;
 
 /// One runner process: its identity, its environment and the state every
 /// connection to it shares. A new service is a new instance.
@@ -1012,8 +1015,8 @@ impl RunnerService {
         }
     }
 
-    /// The line's sessions and their environment, made on first use from the
-    /// workspace the request names.
+    /// Only a request that names an admitted workspace establishes a line.
+    /// Controls for an absent line act on empty sessions without binding it.
     fn line(
         &self,
         host: &str,
@@ -1021,20 +1024,33 @@ impl RunnerService {
         payload: &Value,
     ) -> Result<(JoinedProcessSessions, ExecutionEnvironment), ServeFailure> {
         let mut lines = lock(&self.inner.lines);
-        if let Some(found) = lines.get(&(host.to_owned(), line.to_owned())) {
+        let key = (host.to_owned(), line.to_owned());
+        let workspace = requested_workspace(payload);
+        if let Some(found) = lines.get(&key) {
+            if let Some((root, cwd)) = workspace {
+                check_workspace(&found.1, &root, &cwd)?;
+            }
             return Ok(found.clone());
         }
         let environment = self.environment_for(payload)?;
+        if let Some((root, cwd)) = &workspace {
+            check_workspace(&environment, root, cwd)?;
+        }
         let sessions = line_sessions(&environment, &self.inner.capacity)
             .map_err(|error| serve_failure(&error))?;
         let found = (sessions, environment);
-        lines.insert((host.to_owned(), line.to_owned()), found.clone());
+        if workspace.is_some() {
+            lines.insert(key, found.clone());
+        }
         Ok(found)
     }
 
     /// Opens the line's job event stream on this connection. Nothing is sent
     /// on it until the host grants credit.
     fn watch_jobs(&self, host: &str, connection: u64, line: &str, payload: &Value) -> ServeFuture {
+        if requested_workspace(payload).is_none() {
+            return Box::pin(std::future::ready(Err(ServeFailure::Unsupported)));
+        }
         let (sessions, _) = match self.line(host, line, payload) {
             Ok(found) => found,
             Err(failure) => return Box::pin(std::future::ready(Err(failure))),

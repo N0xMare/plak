@@ -132,15 +132,31 @@ pub(super) fn open_envelope(
     payload: Value,
 ) -> Result<Value, ExecutionBackendError> {
     let envelope: Envelope = from_value(payload)?;
-    if Path::new(&envelope.root) != environment.root()
-        || Path::new(&envelope.cwd) != environment.cwd()
-    {
-        return Err(ExecutionBackendError::new(
-            ExecutionBackendErrorKind::WorkspacePolicy,
-            "the request names another workspace than this runner serves",
-        ));
-    }
+    check_workspace(
+        environment,
+        Path::new(&envelope.root),
+        Path::new(&envelope.cwd),
+    )?;
     Ok(envelope.request)
+}
+
+pub(super) fn check_workspace(
+    environment: &ExecutionEnvironment,
+    root: &Path,
+    cwd: &Path,
+) -> Result<(), ExecutionBackendError> {
+    let mismatch = match (root == environment.root(), cwd == environment.cwd()) {
+        (true, true) => return Ok(()),
+        (false, true) => "workspace root",
+        (true, false) => "workspace working directory",
+        (false, false) => "workspace root and working directory",
+    };
+    Err(ExecutionBackendError::new(
+        ExecutionBackendErrorKind::WorkspacePolicy,
+        format!(
+            "workspace identity mismatch: expected the runner's canonical {mismatch}, but the request presented a different {mismatch}; check the session's runner placement and workspace"
+        ),
+    ))
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]

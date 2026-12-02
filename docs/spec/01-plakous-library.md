@@ -3544,9 +3544,13 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   interpret them, except that a stream-opening result names its stream.
 
 - One joined-session service per host and line outlives connections and
-  owner changes. Transferring the line preserves its jobs and fences off
-  the old owner. A start above the advertised all-host/all-line bound refuses
-  with no effect.
+  owner changes. A request that names an admitted canonical workspace root
+  and working directory establishes the process line on the live runner.
+  Workspace-free job control on an absent line does not establish a workspace.
+  Transferring the line preserves its workspace and jobs and fences off the
+  old owner. A request that names a different root or working directory for
+  the same process line refuses without effect or disclosing the paths.
+  A start above the advertised all-host/all-line bound refuses with no effect.
 - Connection-scoped service stdio requires advertised streams. Directional
   sequence starts at zero and is gap-free. Data consumes granted credit;
   writes replenish it. The runner waits for the first host grant; the

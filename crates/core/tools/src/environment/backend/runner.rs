@@ -1091,6 +1091,19 @@ pub fn requested_workspace(payload: &Value) -> Option<(std::path::PathBuf, std::
     wire::envelope_workspace(payload)
 }
 
+/// Checks a presented root and cwd against the runner's canonical workspace.
+///
+/// # Errors
+///
+/// Refuses a different root or cwd without disclosing either path.
+pub fn check_workspace(
+    environment: &ExecutionEnvironment,
+    root: &Path,
+    cwd: &Path,
+) -> Result<(), ServeFailure> {
+    wire::check_workspace(environment, root, cwd).map_err(|error| backend_failure(&error))
+}
+
 /// Waits for `effect` on a thread of its own, so a synchronous caller on
 /// any thread, async worker or not, gets the runner's answer.
 pub(crate) fn wait_on<T: Send>(

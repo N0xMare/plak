@@ -27577,6 +27577,7 @@ pub fn plakous_tools::internal::runner::RunnerLink::placement(&self) -> core::op
 pub fn plakous_tools::internal::runner::adopt_runner_process_sessions(&plakous_tools::ExecutionEnvironment, &tokio::runtime::handle::Handle) -> core::result::Result<plakous_tools::JoinedProcessSessions, plakous_tools::ExecutionBackendError>
 pub fn plakous_tools::internal::runner::answer_too_large() -> serde_json::value::Value
 pub fn plakous_tools::internal::runner::call_blocking(&dyn plakous_tools::internal::runner::RunnerLink, &tokio::runtime::handle::Handle, plakous_tools::internal::runner::RunnerCall) -> core::result::Result<serde_json::value::Value, plakous_tools::internal::runner::RunnerFailure>
+pub fn plakous_tools::internal::runner::check_workspace(&plakous_tools::ExecutionEnvironment, &std::path::Path, &std::path::Path) -> core::result::Result<(), plakous_tools::internal::runner::ServeFailure>
 pub fn plakous_tools::internal::runner::decode_jobs_snapshot(serde_json::value::Value) -> core::result::Result<(alloc::string::String, alloc::vec::Vec<plakous_tools::JobView>), plakous_tools::ExecutionBackendError>
 pub fn plakous_tools::internal::runner::decode_preempt(&serde_json::value::Value) -> plakous_tools::ToolPreempt
 pub fn plakous_tools::internal::runner::encode_preempt(plakous_tools::ToolPreempt) -> serde_json::value::Value

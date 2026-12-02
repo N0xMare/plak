@@ -434,6 +434,10 @@ cleanup may remain pending until the runner answers; a stopped row is not a
 claim that an unreachable process was killed. A fixed unknown outcome, replaced
 runner identity or permanent refusal still ends the affected work honestly;
 reconnection does not make an uncertain effect or seal safe to repeat.
+If a process tool reports a workspace identity mismatch, check the
+session's saved runner placement and that its workspace root and working
+directory still resolve to the same directories on that runner. The refusal
+identifies which part mismatched without printing either path.
 
 A host restart is different from a runner reconnect: a live hold is not durable.
 Ordinary unpaid recovery and the host's `resume_after_loss` policy apply, with
