@@ -16,6 +16,7 @@ use crate::shipping_artifact as artifact;
 use crate::{CliFailure, CliResult, ProcessOutcome};
 
 mod artifacts;
+mod identities;
 
 pub(crate) const SOURCE_KEY: &str = "r28.e39.p39.t11";
 const SOURCE_REVISION: &str = "38466be7a114b9caf2f8acf4d5e73c91367bdd62";
@@ -75,6 +76,8 @@ struct Receipt<'a> {
     product: Image,
     source_cut: BTreeMap<&'static str, CutImage>,
     artifact_inventory: artifacts::Inventory,
+    identity_inventory: identities::Inventory,
+    candidate_inventory: identities::Candidate,
     authorities: BTreeMap<String, Authority>,
 }
 
@@ -228,9 +231,15 @@ fn prepare(
     )?;
     require_settled_source(&sealed_runtime, &scratch.path().join(FILES[2]))?;
     let artifact_inventory = artifacts::inventory(&original)?;
+    let identity_inventory = identities::qualify(
+        &sealed_runtime,
+        &scratch.path().join(FILES[1]),
+        &scratch.path().join(FILES[2]),
+    )?;
     copy_image(&sealed_runtime, &runtime, runtime_image)?;
     let product = candidate.path().join(FILES[1]);
     let authorities = transform(scratch.path(), &product)?;
+    let candidate_inventory = identities::validate_candidate(paths, &product, scratch.path())?;
     let mut sealed_product = File::open(&product).map_err(io_error)?;
     sealed_product.sync_all().map_err(io_error)?;
     let (product_bytes, product_sha256) =
@@ -251,6 +260,8 @@ fn prepare(
         },
         source_cut,
         artifact_inventory,
+        identity_inventory,
+        candidate_inventory,
         authorities,
     };
     let bytes = artifact::canonical(&receipt)?;
