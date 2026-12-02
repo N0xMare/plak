@@ -279,15 +279,20 @@ fn a_crash_during_the_product_transaction_cannot_publish_a_partial_transfer() {
     if let Some(root) = std::env::var_os(DIRECTORY) {
         let root = std::path::PathBuf::from(root);
         let after = std::env::var_os(COMMITTED).is_some();
-        transform_at_boundary(&root, &root.join("unpublished.sqlite3"), |committed| {
-            if committed == after {
-                rustix::process::kill_process(
-                    rustix::process::getpid(),
-                    rustix::process::Signal::KILL,
-                )
-                .unwrap();
-            }
-        })
+        transform_at_boundary(
+            &root,
+            &root.join("unpublished.sqlite3"),
+            |_| Ok(()),
+            |committed| {
+                if committed == after {
+                    rustix::process::kill_process(
+                        rustix::process::getpid(),
+                        rustix::process::Signal::KILL,
+                    )
+                    .unwrap();
+                }
+            },
+        )
         .unwrap();
         panic!("transaction boundary did not kill the subprocess");
     }
@@ -331,4 +336,39 @@ fn a_crash_during_the_product_transaction_cannot_publish_a_partial_transfer() {
         assert_eq!(rerun["sessions"].rows, 1);
         assert_eq!(rerun["identity_bindings"].rows, 1);
     }
+}
+
+#[test]
+fn sqlite_capacity_refusal_rolls_back_the_staged_authority() {
+    let root = tempfile::tempdir().unwrap();
+    let source = legacy(root.path(), COHORTS[0]);
+    source.execute_batch(
+        "INSERT INTO sessions(id,revision,create_operation_id,workspace_root,workspace_identity,
+           created_at,updated_at,node_tree_id,node_agent_id,archived,title)
+         VALUES('root',1,'create-root','/work','workspace',1,1,'tree','root',1,hex(zeroblob(1048576)));",
+    ).unwrap();
+    drop(source);
+    drop(legacy(root.path(), COHORTS[1]));
+    let target = root.path().join("unpublished.sqlite3");
+    let refusal = transform_at_boundary(
+        root.path(),
+        &target,
+        |database| {
+            let pages: i64 = database
+                .query_row("PRAGMA page_count", [], |row| row.get(0))
+                .map_err(sql)?;
+            database
+                .pragma_update(None, "max_page_count", pages)
+                .map_err(sql)
+        },
+        |_| panic!("the full transaction must not reach its commit boundary"),
+    )
+    .unwrap_err();
+    assert!(refusal.message().contains("insufficient storage"));
+    let partial = Connection::open(target).unwrap();
+    let sessions: i64 = partial
+        .query_row("SELECT count(*) FROM sessions", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(sessions, 0);
+    assert!(!root.path().join("transfer.json").exists());
 }

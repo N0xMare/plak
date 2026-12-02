@@ -428,12 +428,13 @@ fn publish_with(
 }
 
 fn transform(source: &Path, product: &Path) -> CliResult<BTreeMap<String, Authority>> {
-    transform_at_boundary(source, product, |_| {})
+    transform_at_boundary(source, product, |_| Ok(()), |_| {})
 }
 
 fn transform_at_boundary(
     source: &Path,
     product: &Path,
+    before_copy: impl FnOnce(&Connection) -> CliResult<()>,
     boundary: impl Fn(bool),
 ) -> CliResult<BTreeMap<String, Authority>> {
     use crate::orchestration::store::schema::SCHEMA;
@@ -441,6 +442,7 @@ fn transform_at_boundary(
     let mut destination = SCHEMA
         .open_writer(product, |_| Ok(()))
         .map_err(|error| refuse(error.to_string()))?;
+    before_copy(&destination)?;
     let tx = destination.transaction().map_err(sql)?;
     let mut authorities = BTreeMap::new();
     for cohort in COHORTS {
@@ -769,8 +771,12 @@ fn io_error(error: io::Error) -> CliFailure {
     refuse(error)
 }
 
-fn sql(_error: rusqlite::Error) -> CliFailure {
-    refuse("authority database operation failed")
+fn sql(error: rusqlite::Error) -> CliFailure {
+    if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) {
+        refuse("insufficient storage for the authority database")
+    } else {
+        refuse("authority database operation failed")
+    }
 }
 
 #[cfg(test)]
