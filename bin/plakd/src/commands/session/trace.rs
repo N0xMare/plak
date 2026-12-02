@@ -308,9 +308,12 @@ pub(crate) fn list_traces(
     let allow_absent = roots.is_empty();
     if !SqliteTreeStore::inspect_store(&paths.product_database())
         .map_err(|error| CliFailure::new(format!("trace inventory tree store: {error}")))?
-        && !allow_absent
+        && (!allow_absent
+            || paths.runtime_database().try_exists().map_err(|error| {
+                CliFailure::new(format!("trace inventory runtime store: {error}"))
+            })?)
     {
-        return Err(missing_tree_store());
+        return Err(missing_product_store());
     }
     inspect_runtime_inventory(paths, allow_absent)?;
     let mut revisions = Vec::new();
@@ -325,7 +328,7 @@ pub(crate) fn list_traces(
         let tree = match selected_tree(paths, &root)? {
             TreeInspection::Tree(tree) => tree,
             TreeInspection::TreeAbsent => continue,
-            TreeInspection::StoreAbsent => return Err(missing_tree_store()),
+            TreeInspection::StoreAbsent => return Err(missing_product_store()),
         };
         for id in tree.rows().nodes().keys() {
             let Ok(child) = settled_child(tree.rows(), id) else {
@@ -362,8 +365,8 @@ pub(crate) fn list_traces(
         .map_err(|_| CliFailure::new("stdout failed"))
 }
 
-fn missing_tree_store() -> CliFailure {
-    CliFailure::new("trace inventory tree store is missing for a home with saved roots")
+fn missing_product_store() -> CliFailure {
+    CliFailure::new("trace inventory product store is missing for a home with saved runtime state")
 }
 
 fn inspect_runtime_inventory(paths: &PlakPaths, allow_absent: bool) -> CliResult<()> {

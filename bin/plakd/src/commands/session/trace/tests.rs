@@ -489,7 +489,7 @@ fn inventory_refuses_a_removed_runtime_database() {
 }
 
 #[test]
-fn inventory_distinguishes_an_empty_home_from_a_removed_tree_store() {
+fn inventory_distinguishes_an_empty_home_from_a_removed_product_store() {
     let (_home, paths) = PlakPaths::isolated_test_home();
     let mut stdout = Vec::new();
     list_traces(&paths, None, &mut stdout, &mut Vec::new()).unwrap();
@@ -502,7 +502,7 @@ fn inventory_distinguishes_an_empty_home_from_a_removed_tree_store() {
     let database = paths.product_database();
     fs::rename(&database, database.with_extension("removed")).unwrap();
 
-    assert_inventory_fails_without_json(&paths, "trace inventory tree store is missing");
+    assert_inventory_fails_without_json(&paths, "trace inventory product store is missing");
 }
 
 #[test]
