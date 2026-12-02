@@ -716,24 +716,26 @@ pub(crate) fn operator_interrupt(
 
 async fn close_node<P: plakous_host_protocol::ProtocolExtension>(
     session: &SessionRecord,
-    runtime: &ProductTopologyRuntime,
+    runtime: &std::sync::Arc<ProductTopologyRuntime>,
     send: impl Fn(ContentEvent<P>) + Copy,
     answer: impl Fn(ContentEvent<P>) + Copy,
     agent_id: &str,
 ) {
     let operation_id = uuid::Uuid::new_v4().to_string();
-    let agent = agent_id.to_owned();
+    let request = AttemptScopedRequest {
+        agent_id: agent_id.to_owned(),
+        expected_attempt_id: None,
+    };
+    if let Err(error) =
+        crate::hosted::agent::settle_uncreated_for_operator_close(runtime, &request).await
+    {
+        emit_navigator_unavailable(answer, &error.message);
+        return;
+    }
     let Some(closed) = mutate_tree(runtime, answer, "close failed", move |tree| {
         let root = tree.root_agent_id.clone();
         let closed = tree
-            .close_agent(
-                &root,
-                &AttemptScopedRequest {
-                    agent_id: agent,
-                    expected_attempt_id: None,
-                },
-                Some(&operation_id),
-            )
+            .close_agent(&root, &request, Some(&operation_id))
             .map_err(|error| error.message)?;
         Ok(closed)
     })

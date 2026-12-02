@@ -49,7 +49,7 @@ pub(super) use reopen_error_tests::REOPEN_OPERATIONS;
 pub(crate) mod runtime_factory;
 #[cfg(any(test, feature = "test-support"))]
 pub use bind::spawned_child_spec;
-pub use bind::{ChildBoundBind, spawn_child_start_composition};
+pub use bind::{ChildBoundBind, spawn_child_operation_id, spawn_child_start_composition};
 #[cfg(test)]
 pub(super) use reopen::settle_bound_fence;
 pub use turns::{persist_or_fault, retire_live_child, settle_or_fault};
@@ -61,9 +61,7 @@ pub(in crate::hosted::agent) use waiter::recycle_tests;
 pub(crate) use bind::assignment_start_prompt;
 pub(crate) use reopen::incompatible_session_message;
 
-pub(super) use bind::{
-    ProductChildSessionBinder, child_session_runtime_binding, spawn_child_operation_id,
-};
+pub(super) use bind::{ProductChildSessionBinder, child_session_runtime_binding};
 #[cfg(test)]
 pub(super) use bind::{
     child_plan_state_authority, child_session_workspace_root, create_spawned_child_session,

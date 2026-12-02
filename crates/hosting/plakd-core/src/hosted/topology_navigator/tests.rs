@@ -112,12 +112,12 @@ async fn navigator_close_of_starting_child_emits_closed_detach() {
             .agent_id;
         tree.bind_session_locator(&id, "sess/starting").unwrap();
         let observer = Arc::new(Detaches::default());
-        let runtime = ProductTopologyRuntime::new(
+        let runtime = Arc::new(ProductTopologyRuntime::new(
             tree,
             crate::hosted::topology_runtime::test_support::memory_store(),
             Arc::new(crate::hosted::occupancy_vcs::fake::FakeVcs::new()),
             Some(observer.clone()),
-        );
+        ));
         let startup = runtime.reserve_startup(&id).await.unwrap();
         let session = session_for("navtree", root.path().to_path_buf());
         tokio::time::timeout(std::time::Duration::from_secs(1), async {
@@ -202,12 +202,12 @@ async fn assert_idle_detach(stop: bool) {
             id
         });
         let observer = Arc::new(Detaches::default());
-        let runtime = ProductTopologyRuntime::new(
+        let runtime = Arc::new(ProductTopologyRuntime::new(
             tree,
             crate::hosted::topology_runtime::test_support::memory_store(),
             Arc::new(crate::hosted::occupancy_vcs::fake::FakeVcs::new()),
             Some(observer.clone()),
-        );
+        ));
         let finish = Arc::new(tokio::sync::Notify::new());
         let join = if let Some(id) = &active {
             let entered = Arc::new(tokio::sync::Notify::new());

@@ -240,20 +240,57 @@ fn show_child_recovery_status_with(
                     )
                 )
                 .map_err(|_| CliFailure::new("stdout failed"))?;
-                let Some(locator_text) = node.session_locator.as_deref() else {
-                    writeln!(stdout, "    Canonical    locator unavailable")
-                        .map_err(|_| CliFailure::new("stdout failed"))?;
-                    incomplete = true;
-                    continue;
+                let recorded = match node.session_locator.as_deref() {
+                    Some(locator) => match locator.parse::<SessionLocator>() {
+                        Ok(locator) => locator,
+                        Err(_) => {
+                            writeln!(stdout, "    Canonical    invalid recorded locator")
+                                .map_err(|_| CliFailure::new("stdout failed"))?;
+                            incomplete = true;
+                            continue;
+                        }
+                    },
+                    None if node.line_id.is_none()
+                        && attempt.is_some_and(|row| {
+                            row.failure
+                                .as_ref()
+                                .is_some_and(|failure| failure.kind == "spawn_refused")
+                        }) =>
+                    {
+                        writeln!(stdout, "    Canonical    no child session (spawn refused)")
+                            .map_err(|_| CliFailure::new("stdout failed"))?;
+                        continue;
+                    }
+                    None if attempt.is_some_and(|row| row.needs_spawn_absence_check(node)) => {
+                        let operation = crate::hosted::agent::children::spawn_child_operation_id(
+                            &tree_id,
+                            &node.agent_id,
+                        )
+                        .map_err(CliFailure::new)?;
+                        let genesis = AgentSessions::genesis_locator_for(&operation)
+                            .map_err(|error| CliFailure::new(error.to_string()))?;
+                        if AgentSessions::inspect_recovery_sqlite(paths.runtime_database(), genesis)
+                            .is_err_and(|error| error.kind() == AgentSessionsErrorKind::NotFound)
+                        {
+                            writeln!(stdout, "    Canonical    no child session (create refused; tree settlement pending)")
+                                .map_err(|_| CliFailure::new("stdout failed"))?;
+                            continue;
+                        }
+                        writeln!(stdout, "    Derived      {genesis} (spawn create identity)")
+                            .map_err(|_| CliFailure::new("stdout failed"))?;
+                        genesis
+                    }
+                    None => {
+                        writeln!(stdout, "    Canonical    locator unavailable")
+                            .map_err(|_| CliFailure::new("stdout failed"))?;
+                        incomplete = true;
+                        continue;
+                    }
                 };
-                let Ok(recorded) = locator_text.parse::<SessionLocator>() else {
-                    writeln!(stdout, "    Canonical    invalid recorded locator")
+                if node.session_locator.is_some() {
+                    writeln!(stdout, "    Recorded     {recorded}")
                         .map_err(|_| CliFailure::new("stdout failed"))?;
-                    incomplete = true;
-                    continue;
-                };
-                writeln!(stdout, "    Recorded     {recorded}")
-                    .map_err(|_| CliFailure::new("stdout failed"))?;
+                }
                 let (current, recovery) = match inspect(recorded) {
                     Ok(result) => result,
                     Err(error) => {

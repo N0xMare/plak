@@ -22,6 +22,25 @@ impl crate::hosted::agent_tree_tools::ChildController for ProductChildController
         crate::hosted::agent_tree_tools::ChildServices::ALL
     }
 
+    fn settle_spawn_refusal_for_close<'a>(
+        &'a self,
+        agent_id: &'a str,
+        attempt_id: &'a crate::orchestration::protocol::AttemptId,
+    ) -> Boxed<'a, Result<(), crate::hosted::agent_tree::TopologyError>> {
+        Box::pin(async move {
+            let port = super::super::recovery::ParentSessionPort {
+                parent: self.binder.parent.clone(),
+            };
+            super::super::recovery::settle_uncreated_for_close(
+                &self.deliverer.runtime,
+                &port,
+                agent_id,
+                attempt_id,
+            )
+            .await
+        })
+    }
+
     fn paired_runner_names(&self) -> Vec<String> {
         self.binder
             .parent

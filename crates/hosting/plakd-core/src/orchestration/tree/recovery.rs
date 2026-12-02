@@ -103,6 +103,17 @@ pub struct RecoverAgentOutput {
 }
 
 impl ProductAgentTree {
+    pub(crate) fn spawn_absence_candidate(&self, agent_id: &str) -> Option<&super::AttemptRecord> {
+        let node = self.nodes.get(agent_id)?;
+        let attempt = self.current_attempt(agent_id)?;
+        (attempt.needs_spawn_absence_check(node)
+            && !self.operations.contains_key(&format!(
+                "{}:{agent_id}",
+                super::projector::CHILD_SESSION_KIND
+            )))
+        .then_some(attempt)
+    }
+
     /// Closes an unresolved child's obligation for explicit session deletion.
     /// The host must fence its runtime session before publishing this change.
     /// This records an operator abandonment, not a successful recovery, and

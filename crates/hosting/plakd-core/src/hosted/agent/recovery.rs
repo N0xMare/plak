@@ -7,7 +7,8 @@
 //! a child ran is replayed: no model call, no tool. A child whose startup
 //! never published a session locator is settled by replaying the spawn's own
 //! deterministic create, which either returns the session that create already
-//! made or makes the one it was admitted to make.
+//! made or makes the one it was admitted to make. A recorded runner read
+//! refusal during create is settled without replay if no create landed.
 //!
 //! The same [`recover_child`] serves the operator's retry of one child (the
 //! Agents list's `u`, or JSONL `invoke_tool` of `recover_agent`), which may
@@ -83,6 +84,10 @@ type PortFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, PortRefusal>> + S
 /// The session operations recovery needs, so the settlement rules below are
 /// one implementation over the product's real reopen.
 pub(super) trait ChildSessionPort: Send + Sync {
+    fn spawn_create_absent<'a>(&'a self, _agent_id: &'a str) -> PortFuture<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
+
     /// Reopens the child at its head.
     fn reopen<'a>(
         &'a self,
@@ -116,6 +121,29 @@ pub(super) struct ParentSessionPort {
 }
 
 impl ChildSessionPort for ParentSessionPort {
+    fn spawn_create_absent<'a>(&'a self, agent_id: &'a str) -> PortFuture<'a, bool> {
+        Box::pin(async move {
+            let operation = spawn_child_operation_id(spawn_parent_tree_id(&self.parent), agent_id)
+                .map_err(|reason| session_refusal(&reason))?;
+            let sessions = self
+                .parent
+                .state_roots()
+                .child_runtime_sessions()
+                .map_err(|_| session_refusal("plak runtime service is unavailable"))?;
+            sessions
+                .accepted_create(&operation)
+                .await
+                .map(|receipt| receipt.is_none())
+                .map_err(|error| {
+                    reopen_refusal(ChildReopenError::from_sessions(
+                        "the spawn's accepted create could not be inspected",
+                        &error,
+                    ))
+                    .into()
+                })
+        })
+    }
+
     fn reopen<'a>(
         &'a self,
         agent_id: &'a str,
@@ -315,8 +343,10 @@ pub(super) async fn replay_create_with(
 /// What one `recover_node` run over a tree's unresolved sessions did.
 #[derive(Debug, Default)]
 pub(crate) struct ChildRecoveryReport {
-    /// Children this run settled: each is interrupted, its attempt kept.
+    /// Children this run settled without replacing their attempt.
     pub(crate) recovered: Vec<String>,
+    /// The settled children that failed before a session was created.
+    spawn_refused: Vec<String>,
     /// Children whose session recovery can be retried.
     pub(crate) refused: Vec<(String, TopologyError)>,
     /// Children needing closure rather than a session retry. This includes a
@@ -329,12 +359,24 @@ impl ChildRecoveryReport {
     #[must_use]
     pub(crate) fn note(&self) -> Option<String> {
         let mut parts = Vec::new();
-        if !self.recovered.is_empty() {
+        let ordinary: Vec<_> = self
+            .recovered
+            .iter()
+            .filter(|id| !self.spawn_refused.contains(id))
+            .map(String::as_str)
+            .collect();
+        if !ordinary.is_empty() {
             parts.push(format!(
                 "recovered {} child agent(s) ({}) as interrupted, attempt kept; followup \
                  continues and close_agent ends each",
-                self.recovered.len(),
-                self.recovered.join(", ")
+                ordinary.len(),
+                ordinary.join(", ")
+            ));
+        }
+        if !self.spawn_refused.is_empty() {
+            parts.push(format!(
+                "settled {} as spawn_refused; no child session was created",
+                self.spawn_refused.join(", ")
             ));
         }
         parts.extend(
@@ -734,6 +776,98 @@ fn owner_live() -> TopologyError {
     )
 }
 
+pub(super) async fn settle_uncreated_for_close(
+    runtime: &Arc<ProductTopologyRuntime>,
+    port: &ParentSessionPort,
+    agent_id: &str,
+    attempt: &AttemptId,
+) -> Result<(), TopologyError> {
+    let _claim = claim_child(runtime, agent_id)
+        .await
+        .map_err(|_| owner_live())?;
+    settle_uncreated_spawn(runtime, port, agent_id, Some(attempt)).await?;
+    Ok(())
+}
+
+pub(crate) async fn settle_uncreated_for_operator_close(
+    runtime: &Arc<ProductTopologyRuntime>,
+    request: &crate::orchestration::protocol::AttemptScopedRequest,
+) -> Result<(), TopologyError> {
+    let targets =
+        runtime.read(|tree| tree.close_spawn_absence_targets(&tree.root_agent_id, request))?;
+    if targets.is_empty() {
+        return Ok(());
+    }
+    let parent = super::build::rejoin_parent(runtime)
+        .ok_or_else(|| session_refusal("no parent session is attached"))?;
+    let port = ParentSessionPort { parent };
+    for (agent, attempt) in targets {
+        settle_uncreated_for_close(runtime, &port, &agent, &attempt).await?;
+    }
+    Ok(())
+}
+
+// Requires the same claim as ordinary recovery. The tree fence and exact
+// runtime lookup are both necessary: create can commit before binding.
+async fn settle_uncreated_spawn(
+    runtime: &ProductTopologyRuntime,
+    port: &dyn ChildSessionPort,
+    agent_id: &str,
+    expected: Option<&AttemptId>,
+) -> Result<Option<RecoverAgentOutput>, TopologyError> {
+    let Some((attempt, inherited)) = runtime.read(|tree| {
+        let attempt = tree.spawn_absence_candidate(agent_id)?;
+        if expected.is_some_and(|id| *id != attempt.attempt_id) {
+            return None;
+        }
+        let inherited = tree
+            .node(agent_id)
+            .ok()
+            .and_then(|node| tree.workspace(&node.workspace_id))
+            .is_some_and(|row| {
+                row.owner_agent_id != agent_id
+                    || row.mode == crate::orchestration::protocol::WorkspaceMode::Inherit
+            });
+        Some((attempt.attempt_id.clone(), inherited))
+    })?
+    else {
+        return Ok(None);
+    };
+    if !port
+        .spawn_create_absent(agent_id)
+        .await
+        .map_err(|refusal| refusal.error)?
+    {
+        return Ok(None);
+    }
+    if !inherited && !crate::hosted::agent::placement::ready(runtime.driver(), agent_id) {
+        return Err(session_refusal(
+            "child copy placement is unavailable; cleanup is deferred",
+        ));
+    }
+    let id = agent_id.to_owned();
+    let fenced = attempt.clone();
+    let recorded = runtime
+        .record_then_apply(agent_id, move |tree| {
+            let Some(current) = tree
+                .spawn_absence_candidate(&id)
+                .filter(|current| current.attempt_id == fenced)
+            else {
+                return Err(owner_live());
+            };
+            let message = current.failure.as_ref().map_or_else(
+                || "child session creation was refused".to_owned(),
+                |failure| failure.message.clone(),
+            );
+            tree.record_host_recovery(&id, &fenced, RecoveryResolution::NeverCreated { message })
+        })
+        .await
+        .map_err(|error| session_refusal(&error))?;
+    runtime
+        .read(|tree| tree.recover_receipt(agent_id, Some(&attempt), recorded))?
+        .map(Some)
+}
+
 /// [`recover_child`] for a child its caller holds.
 async fn recover_claimed_child(
     runtime: &ProductTopologyRuntime,
@@ -741,6 +875,11 @@ async fn recover_claimed_child(
     agent_id: &str,
     expected_attempt_id: Option<&AttemptId>,
 ) -> Result<RecoverAgentOutput, TopologyError> {
+    if let Some(settled) =
+        settle_uncreated_spawn(runtime, port, agent_id, expected_attempt_id).await?
+    {
+        return Ok(settled);
+    }
     if !crate::hosted::agent::placement::ready(runtime.driver(), agent_id) {
         return Err(session_refusal(
             "child placement is unavailable; recovery is deferred",
@@ -1179,7 +1318,12 @@ pub(super) async fn recover_unresolved_children(
                     agent_id,
                     TopologyError::new(TopologyErrorCode::RecoveryVcsAmbiguous, reason),
                 )),
-                None => report.recovered.push(agent_id),
+                None => {
+                    if output.failure_kind.as_deref() == Some("spawn_refused") {
+                        report.spawn_refused.push(agent_id.clone());
+                    }
+                    report.recovered.push(agent_id);
+                }
             },
             Ok(_) => {}
             Err(error) => {

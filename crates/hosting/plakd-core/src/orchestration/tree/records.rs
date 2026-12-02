@@ -177,6 +177,39 @@ pub struct AttemptFailure {
     pub message: String,
 }
 
+/// Selects the legacy runner refusal recorded as debt during child creation.
+/// This is not proof of absence; the deterministic runtime identity must be checked.
+#[doc(hidden)]
+#[must_use]
+pub fn is_spawn_runner_read_refusal(kind: &str, message: &str) -> bool {
+    kind == "session_retirement"
+        && message
+            .strip_prefix("startup Creating: child session could not be created (Internal): ")
+            .is_some_and(|reason| reason.contains(" did not answer the job read:"))
+}
+
+impl AttemptRecord {
+    /// Whether this is a legacy runner refusal with no recorded session or turn.
+    #[must_use]
+    pub fn needs_spawn_absence_check(&self, node: &NodeRecord) -> bool {
+        node.parent_agent_id.is_some()
+            && node.status == NodeStatus::RecoveryRequired
+            && !node.active_turn
+            && node.session_locator.is_none()
+            && node.line_id.is_none()
+            && node.fold_order.is_some()
+            && node.attempt_id.as_ref() == Some(&self.attempt_id)
+            && self.attempt_id == AttemptId::new(&node.agent_id, 1)
+            && self.agent_id == node.agent_id
+            && self.status == AttemptStatus::RecoveryRequired
+            && self.retry_of.is_none()
+            && self.turn_id.is_none()
+            && self.failure.as_ref().is_some_and(|failure| {
+                is_spawn_runner_read_refusal(&failure.kind, &failure.message)
+            })
+    }
+}
+
 /// Why an attempt is `blocked`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct BlockedReason {

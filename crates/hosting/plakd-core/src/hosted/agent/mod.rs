@@ -144,7 +144,8 @@ pub(crate) use recovery::resume_race_hook;
 pub(crate) use recovery::tests::Fixture as RecoveryFixture;
 pub(crate) use recovery::{
     TerminalExchange, TreeRecoveryStart, operator_child_recover, read_tree_feed,
-    read_tree_feed_from, start_tree_recovery, wait_evidence_in,
+    read_tree_feed_from, settle_uncreated_for_operator_close, start_tree_recovery,
+    wait_evidence_in,
 };
 pub use roots::TelemetryHealth;
 pub use roots::{ProcessJobs, ProductStateRoots};

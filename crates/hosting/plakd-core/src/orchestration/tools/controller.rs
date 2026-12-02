@@ -78,6 +78,16 @@ pub trait ChildController: Send + Sync {
     /// controller's lifetime: a tool may consult it more than once per call.
     fn services(&self) -> ChildServices;
 
+    /// Resolves an unbound create refusal before closing that exact attempt.
+    /// Does not retry creation or open a session.
+    fn settle_spawn_refusal_for_close<'a>(
+        &'a self,
+        _agent_id: &'a str,
+        _attempt_id: &'a crate::orchestration::protocol::AttemptId,
+    ) -> Pin<Box<dyn Future<Output = Result<(), TopologyError>> + Send + 'a>> {
+        Box::pin(async { Ok(()) })
+    }
+
     /// The configured paired names this host offers in the spawn description.
     fn paired_runner_names(&self) -> Vec<String> {
         Vec::new()

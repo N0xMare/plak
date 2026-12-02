@@ -1523,7 +1523,7 @@ pub use records::{
     ListAgentsOutput, MailDisposition, MailDurableState, MailRecord, MintHook, NodeRecord,
     OperationRecord, SendMessageOutput, Settled, SpawnAgentOutput, SubmitResultOutput,
     UnmintTicket, UsageRow, WaitAgentRow, WaitReceiptSettlement, WaitWakeReason, WorkspaceReceipt,
-    WorkspaceRecord,
+    WorkspaceRecord, is_spawn_runner_read_refusal,
 };
 
 #[cfg(any(test, feature = "test-support"))]

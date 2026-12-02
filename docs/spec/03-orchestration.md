@@ -529,6 +529,13 @@ same-branch services; parked child jobs stay visible/count as live jobs. Grok
 kill and pi stop on a child run interrupt under its receipt kind, with no
 expected-attempt argument; ordinary grant/refusals still apply.
 
+For a legacy runner job-read refusal recorded during child creation without a
+bound child or turn, recovery and `close_agent` check the deterministic
+accepted-create identity before settling it. Only proven absence allows a
+`spawn_refused` settlement without retrying creation; an accepted create or
+a failed lookup is not evidence of absence. Cleanup never removes a workspace
+the child only inherited.
+
 ### 4.5a The operator's retry of one child's recovery
 
 Recovery has no model tool. JSONL `recover_agent` uses the operator port

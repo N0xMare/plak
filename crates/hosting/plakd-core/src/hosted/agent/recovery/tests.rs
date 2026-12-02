@@ -2463,6 +2463,105 @@ async fn a_startup_whose_create_never_produced_a_session_settles_failed_and_clos
     assert_eq!(fixture.dispatches(), 0);
 }
 
+#[tokio::test]
+async fn close_settles_a_legacy_runner_read_failure_without_replaying_create() {
+    let fixture = Fixture::new("close-runner-create-refused");
+    let id = fixture.spawn();
+    let legacy_failure = concat!(
+        "startup Creating: child session could not be created (Internal): ",
+        "runner fixture did not answer the job read: the runner is unavailable: ",
+        "the runner did not answer the owner transfer"
+    );
+    fixture
+        .runtime
+        .mutate_then_emit(false, {
+            let id = id.clone();
+            move |tree| {
+                tree.record_host_retirement(&id, legacy_failure.into())
+                    .and_then(|()| tree.fold_due(&id).map(|_| ()))
+                    .map_err(|error| error.message)
+            }
+        })
+        .await
+        .unwrap();
+    assert_eq!(fixture.status(&id), NodeStatus::RecoveryRequired);
+    // The tree-only close has no runtime evidence and must preserve the fault.
+    let kept = fixture
+        .runtime
+        .read(|tree| {
+            tree.clone()
+                .close_agent(
+                    "root",
+                    &crate::orchestration::protocol::AttemptScopedRequest {
+                        agent_id: id.clone(),
+                        expected_attempt_id: None,
+                    },
+                    None,
+                )
+                .unwrap()
+        })
+        .unwrap();
+    assert_eq!(kept, [(id.clone(), NodeStatus::RecoveryRequired)]);
+    let (closed, receipt) = fixture.invoke("close_agent", json!({"agent_id": id})).await;
+    assert!(closed, "{receipt}");
+    assert_eq!(fixture.status(&id), NodeStatus::Closed);
+    assert_eq!(fixture.failure_kind(&id).as_deref(), Some("spawn_refused"));
+    assert!(fixture.locator(&id).is_none());
+    let operation = spawn_child_operation_id(&fixture.tree_id, &id).unwrap();
+    assert_eq!(
+        fixture
+            .sessions()
+            .accepted_create(&operation)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(fixture.dispatches(), 0);
+}
+
+#[tokio::test]
+async fn a_runner_job_attachment_failure_can_leave_a_hidden_genesis() {
+    use plakous::tools::{ExecutionBackendError, JobHost, JobOwner, JoinedSessionsPort};
+    struct Unavailable;
+    impl JobHost for Unavailable {
+        fn service(&self, _: plakous::model::LineId) -> Option<JoinedSessionsPort> {
+            None
+        }
+        fn attach(
+            &self,
+            _: JobOwner,
+            _: JoinedSessionsPort,
+        ) -> Result<JoinedSessionsPort, ExecutionBackendError> {
+            Err(ExecutionBackendError::stale_job_owner())
+        }
+    }
+    let fixture = Fixture::new("hidden-runner-create");
+    let id = fixture.spawn();
+    let operation = spawn_child_operation_id(&fixture.tree_id, &id).unwrap();
+    let sessions = fixture.sessions();
+    let error = match sessions
+        .create(CreateSessionRequest::new(
+            operation.clone(),
+            fixture.binding().with_job_host(Arc::new(Unavailable)),
+        ))
+        .await
+    {
+        Err(error) => error,
+        Ok(_) => panic!("job attachment should have failed"),
+    };
+    assert_eq!(
+        error.kind(),
+        plakous::sessions::AgentSessionsErrorKind::Internal
+    );
+    let receipt = sessions.accepted_create(&operation).await.unwrap();
+    assert_eq!(
+        receipt,
+        Some(AgentSessions::genesis_locator_for(&operation).unwrap())
+    );
+    assert!(fixture.locator(&id).is_none());
+    assert_eq!(fixture.dispatches(), 0);
+}
+
 /// A node recovery settled `spawn_refused` never produced a session, so a
 /// `followup` has nothing to run in: it is refused at admission with
 /// `followup_closed` (not admitted and then failed closed at delivery, which

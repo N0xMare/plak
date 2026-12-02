@@ -673,6 +673,7 @@ impl ProductAgentTree {
             .map(|node| node.workspace_id.clone());
         if let Some(workspace_id) = workspace_id
             && let Some(row) = self.workspaces.get_mut(&workspace_id)
+            && row.owner_agent_id == agent_id
             && row.mode != WorkspaceMode::Inherit
         {
             row.status = WorkspaceStatus::Discarding;

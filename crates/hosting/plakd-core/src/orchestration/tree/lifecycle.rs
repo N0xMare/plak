@@ -122,18 +122,7 @@ impl ProductAgentTree {
         if let Some(prior) = self.replay_typed(operation_id, "close_agent", request)? {
             return Ok(prior);
         }
-        self.require_expected_attempt(&request.agent_id, request.expected_attempt_id.as_ref())?;
-        let grant = self.grant(caller_id)?;
-        let allowed = grant.managed_ids.iter().any(|id| id == &request.agent_id)
-            || grant.close_ids.iter().any(|id| id == &request.agent_id);
-        if !allowed {
-            return Err(TopologyError::new(
-                TopologyErrorCode::GrantDenied,
-                "caller may not close that node",
-            ));
-        }
-        let mut subtree = Vec::new();
-        self.collect_subtree(&request.agent_id, &mut subtree);
+        let subtree = self.close_targets(caller_id, request)?;
         let mut closed = Vec::new();
         let closed_at_ms = now_unix_millis();
         for id in subtree.into_iter().rev() {
@@ -158,6 +147,42 @@ impl ProductAgentTree {
             self.remember_success(id, caller_id, "close_agent", request, &closed)?;
         }
         Ok(closed)
+    }
+
+    fn close_targets(
+        &self,
+        caller_id: &str,
+        request: &AttemptScopedRequest,
+    ) -> Result<Vec<String>, TopologyError> {
+        self.require_expected_attempt(&request.agent_id, request.expected_attempt_id.as_ref())?;
+        let grant = self.grant(caller_id)?;
+        if !grant.managed_ids.contains(&request.agent_id)
+            && !grant.close_ids.contains(&request.agent_id)
+        {
+            return Err(TopologyError::new(
+                TopologyErrorCode::GrantDenied,
+                "caller may not close that node",
+            ));
+        }
+        let mut subtree = Vec::new();
+        self.collect_subtree(&request.agent_id, &mut subtree);
+        Ok(subtree)
+    }
+
+    pub(crate) fn close_spawn_absence_targets(
+        &self,
+        caller_id: &str,
+        request: &AttemptScopedRequest,
+    ) -> Vec<(String, AttemptId)> {
+        self.close_targets(caller_id, request)
+            .unwrap_or_default()
+            .into_iter()
+            .rev()
+            .filter_map(|id| {
+                let attempt = self.spawn_absence_candidate(&id)?.attempt_id.clone();
+                Some((id, attempt))
+            })
+            .collect()
     }
 
     /// Records the child's own result against its current attempt.

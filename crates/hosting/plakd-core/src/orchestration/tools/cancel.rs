@@ -133,6 +133,27 @@ impl TopologyTool {
         // an idle closed copy seals, and the snapshot MUST run
         // with the tree mutex released. Phase one closes and queues tickets
         // under the lock; the seals land after it drops.
+        if let Some(controller) = self.canceller() {
+            let unbound = self
+                .driver
+                .read(|tree| {
+                    if tree.operations().contains_key(&operation_id) {
+                        return Vec::new();
+                    }
+                    tree.close_spawn_absence_targets(&caller, &request)
+                })
+                .map_err(|error| {
+                    ToolRuntimeError::new(ToolRuntimeErrorKind::Execution, error.message)
+                })?;
+            for (id, attempt) in unbound {
+                if let Err(error) = controller
+                    .settle_spawn_refusal_for_close(&id, &attempt)
+                    .await
+                {
+                    return Self::topology_failure(&error);
+                }
+            }
+        }
         let tool = self.clone();
         let (writer_caller, writer_operation, writer_request) =
             (caller.clone(), operation_id.clone(), request.clone());

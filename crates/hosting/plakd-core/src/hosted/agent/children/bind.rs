@@ -747,7 +747,12 @@ pub fn spawn_child_start_composition(
     spawn_child_composition(parent_composition, target_provider, roster_composition)
 }
 
-pub(in crate::hosted::agent) fn spawn_child_operation_id(
+/// Deterministic runtime create identity for a child of a persisted tree.
+///
+/// # Errors
+/// The combined tree and child selector is not a valid operation identity.
+#[doc(hidden)]
+pub fn spawn_child_operation_id(
     tree_id: &str,
     agent_id: &str,
 ) -> Result<SessionOperationId, String> {
