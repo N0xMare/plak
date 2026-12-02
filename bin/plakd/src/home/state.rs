@@ -949,11 +949,7 @@ fn probe_state_locks(
         .extension()
         .is_some_and(|extension| extension == "sqlite3")
     {
-        if !legacy
-            && !path
-                .file_name()
-                .is_some_and(|name| name == "product.sqlite3")
-        {
+        if !legacy && path.file_name().is_none_or(|name| name != "product.sqlite3") {
             return Ok(());
         }
         let connection = rusqlite::Connection::open_with_flags(
