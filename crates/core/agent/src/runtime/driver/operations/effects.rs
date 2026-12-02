@@ -1,3 +1,5 @@
+use crate::{ReconstructiveComponent, RuntimeCheckpoint};
+
 use super::{
     ActorCommandEffect, AgentError, AgentErrorKind, AuthorizedToolInvocation,
     ClaimedToolInvocation, CommandId, ControlError, Digest, Driver, DurableCommandDisposition,
@@ -147,8 +149,16 @@ impl Driver {
         let claim_evidence_digest = self
             .persist_effect_claim(turn_id, effect_operation, &intent)
             .await?;
-        let tools = self.tools.clone();
-        tools
+        self.mint_claimed_effect(authorized, intent, claim_evidence_digest)
+    }
+
+    pub(in crate::runtime::driver) fn mint_claimed_effect(
+        &self,
+        authorized: AuthorizedToolInvocation,
+        intent: EffectDispatchIntent,
+        claim_evidence_digest: Digest,
+    ) -> Result<ClaimedToolInvocation, AgentError> {
+        self.tools
             .claim_effect(authorized, intent, claim_evidence_digest)
             .map_err(|error| {
                 self.accepting.store(false, Ordering::Release);
@@ -162,54 +172,79 @@ impl Driver {
         effect_operation: OperationId,
         intent: &EffectDispatchIntent,
     ) -> Result<Digest, AgentError> {
-        if intent.digest()
-            != effect_operation_intent_digest(&self.authority.checkpoint(), effect_operation)?
-        {
-            return Err(AgentError::new(
-                AgentErrorKind::InvalidInput,
-                "effect claim disagrees with the prepared durable intent",
-            ));
-        }
-        let kind = {
-            let authority = self.authority.checkpoint();
-            let manifest = authority.manifest();
-            let effect = manifest
-                .ledger()
-                .operation(effect_operation.0)
-                .ok_or_else(|| {
-                    AgentError::new(
-                        AgentErrorKind::Internal,
-                        "effect claim referenced an unknown prepared operation",
-                    )
-                })?;
-            if !matches!(effect.kind(), DurableOperationKind::Effect { .. })
-                || !matches!(effect.state(), DurableOperationState::Prepared)
-            {
-                return Err(AgentError::new(
-                    AgentErrorKind::InvalidInput,
-                    "effect claim is not bound to a prepared effect",
-                ));
-            }
-            effect.kind().clone()
-        };
-        if operation_kind_turn_id(&kind) != Some(turn_id) {
-            return Err(AgentError::new(
-                AgentErrorKind::InvalidInput,
-                "effect claim targets another turn",
-            ));
-        }
-        let evidence = runtime_component(
-            RuntimeComponentKind::Operation,
-            effect_intent_bytes(intent)?,
+        let evidence = Self::effect_claim_evidence(
+            &self.authority.checkpoint(),
+            turn_id,
+            effect_operation,
+            intent,
         )?;
-        let claim_evidence_digest = evidence.integrity();
+        let digest = evidence.integrity();
         self.transition_operation(
             turn_id,
             effect_operation,
             DurableOperationState::Claimed(evidence),
         )
         .await?;
-        Ok(claim_evidence_digest)
+        Ok(digest)
+    }
+
+    pub(in crate::runtime::driver) async fn persist_effect_claims<'a>(
+        &mut self,
+        turn_id: TurnId,
+        operations: impl IntoIterator<Item = (OperationId, &'a EffectDispatchIntent)> + Send,
+    ) -> Result<Vec<Digest>, AgentError> {
+        let checkpoint = self.authority.checkpoint();
+        let mut transitions = Vec::new();
+        let mut digests = Vec::new();
+        for (operation, intent) in operations {
+            let evidence = Self::effect_claim_evidence(&checkpoint, turn_id, operation, intent)?;
+            digests.push(evidence.integrity());
+            transitions.push((operation, DurableOperationState::Claimed(evidence)));
+        }
+        self.transition_operations(turn_id, transitions).await?;
+        Ok(digests)
+    }
+
+    fn effect_claim_evidence(
+        checkpoint: &RuntimeCheckpoint,
+        turn_id: TurnId,
+        effect_operation: OperationId,
+        intent: &EffectDispatchIntent,
+    ) -> Result<ReconstructiveComponent, AgentError> {
+        if intent.digest() != effect_operation_intent_digest(checkpoint, effect_operation)? {
+            return Err(AgentError::new(
+                AgentErrorKind::InvalidInput,
+                "effect claim disagrees with the prepared durable intent",
+            ));
+        }
+        let effect = checkpoint
+            .manifest()
+            .ledger()
+            .operation(effect_operation.0)
+            .ok_or_else(|| {
+                AgentError::new(
+                    AgentErrorKind::Internal,
+                    "effect claim referenced an unknown prepared operation",
+                )
+            })?;
+        if !matches!(effect.kind(), DurableOperationKind::Effect { .. })
+            || !matches!(effect.state(), DurableOperationState::Prepared)
+        {
+            return Err(AgentError::new(
+                AgentErrorKind::InvalidInput,
+                "effect claim is not bound to a prepared effect",
+            ));
+        }
+        if operation_kind_turn_id(effect.kind()) != Some(turn_id) {
+            return Err(AgentError::new(
+                AgentErrorKind::InvalidInput,
+                "effect claim targets another turn",
+            ));
+        }
+        runtime_component(
+            RuntimeComponentKind::Operation,
+            effect_intent_bytes(intent)?,
+        )
     }
 
     pub(in crate::runtime::driver) async fn persist_command_classification(

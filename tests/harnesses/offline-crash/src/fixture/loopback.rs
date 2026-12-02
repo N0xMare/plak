@@ -560,6 +560,26 @@ impl LanguageModel for LoopbackModel {
     }
 }
 
+pub(super) struct ParallelLoopbackEffect(pub(super) Arc<LoopbackEffect>);
+
+impl ToolExecutor for ParallelLoopbackEffect {
+    fn dispatch_concurrency(
+        &self,
+        invocation: &ToolInvocation,
+        _environment: &plakous::tools::ExecutionEnvironment,
+    ) -> Option<plakous::model::ToolConcurrency> {
+        let resource = invocation.arguments().value().get("resource")?.as_u64()?;
+        let key = plakous::model::ToolResourceKey::new(format!("offline:{resource}")).ok()?;
+        Some(plakous::model::ToolConcurrency::ResourceExclusive(vec![
+            key,
+        ]))
+    }
+
+    fn execute(self: Arc<Self>, invocation: ToolInvocation, context: ToolContext) -> ToolFuture {
+        Arc::clone(&self.0).execute(invocation, context)
+    }
+}
+
 impl ToolExecutor for LoopbackEffect {
     fn execute(self: Arc<Self>, invocation: ToolInvocation, context: ToolContext) -> ToolFuture {
         let dispatch = self.controller.announce_operation(

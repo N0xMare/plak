@@ -72,8 +72,9 @@ use plakous_offline_crash_harness::evidence::{EvidenceKind, EvidenceRecord, read
 use plakous_offline_crash_harness::protocol::CrashBoundary;
 use plakous_offline_crash_harness::script::ScriptPlan;
 use plakous_offline_crash_harness::{
-    BoundaryController, scripted_code_mode_runtime_binding, scripted_pi_runtime_binding,
-    scripted_runtime_binding_with_cursor,
+    BoundaryController, parallel_effect_registration, scripted_code_mode_runtime_binding,
+    scripted_pi_runtime_binding, scripted_runtime_binding_with_cursor,
+    scripted_runtime_binding_with_extensions,
 };
 use plakous_providers::families::chat_completions::{
     ChatOutputLimitField, ChatReasoningReplay, ChatRequestPolicy, ReasoningAliasPolicy,
@@ -119,6 +120,8 @@ const FINAL_TEXT: &str = "loopback turn committed";
 enum Scenario {
     /// The scripted loopback model with one mutating loopback effect.
     Direct,
+    /// Three mutations in one resource-disjoint execution group.
+    ParallelEffects,
     /// The standard coding packs over a real POSIX shell: the tool starts a
     /// child process and joins it, so a cut lands inside a running process.
     Process,
@@ -340,6 +343,15 @@ fn code_mode_script() -> Value {
 fn script_for(scenario: Scenario, workspace: &Path) -> ChildResult<Arc<ScriptPlan>> {
     let document = match scenario {
         Scenario::Direct => direct_script(),
+        Scenario::ParallelEffects => json!({
+            "version": 1,
+            "steps": [
+                {"output": {"tools": (1..=3).map(|resource| json!({
+                    "name": "parallel_effect", "arguments": {"resource": resource}
+                })).collect::<Vec<_>>()}, "finish": "tool_calls"},
+                {"output": {"text": FINAL_TEXT}}
+            ]
+        }),
         Scenario::Process => process_script(workspace),
         Scenario::Growth => growth_script(),
         Scenario::Decision => decision_script(),
@@ -447,6 +459,13 @@ fn main_binding(
                 None,
             )
         }
+        Scenario::ParallelEffects => scripted_runtime_binding_with_extensions(
+            &command.workspace,
+            controller.clone(),
+            script,
+            Arc::clone(cursor),
+            vec![parallel_effect_registration(controller)?],
+        ),
         // One script position per process, shared by every binding built for
         // the session: a second turn is round three, not round one again.
         _ => scripted_runtime_binding_with_cursor(
@@ -946,6 +965,15 @@ struct CrashChild {
 
 impl CrashChild {
     fn spawn(fixture: &Fixture, mode: Mode, cut: Cut) -> TestResult<Self> {
+        Self::spawn_with_trace(fixture, mode, cut, None)
+    }
+
+    fn spawn_with_trace(
+        fixture: &Fixture,
+        mode: Mode,
+        cut: Cut,
+        trace: Option<(&Path, Option<u64>)>,
+    ) -> TestResult<Self> {
         let command = ChildCommand {
             mode,
             cut,
@@ -957,7 +985,14 @@ impl CrashChild {
             .path()
             .join(format!("command-{}.json", u8::from(mode == Mode::Probe)));
         std::fs::write(&command_file, serde_json::to_vec(&command)?)?;
-        let child = Command::new(std::env::current_exe()?)
+        let mut child = Command::new(std::env::current_exe()?);
+        if let Some((path, kill)) = trace {
+            child.env("PLAK_TEST_COMMIT_TRACE", path);
+            if let Some(ordinal) = kill {
+                child.env("PLAK_TEST_COMMIT_KILL", format!("runtime:{ordinal}"));
+            }
+        }
+        let child = child
             .args([
                 "--ignored",
                 "--exact",
@@ -975,6 +1010,21 @@ impl CrashChild {
             child: Some(child),
             _command_file: command_file,
         })
+    }
+
+    fn wait_for_trace_kill(&mut self) -> TestResult {
+        let deadline = Instant::now() + CHILD_DEADLINE;
+        let child = self.child.as_mut().ok_or("no traced child")?;
+        loop {
+            if let Some(status) = child.try_wait()? {
+                assert_eq!(status.signal(), Some(9), "trace did not kill the child");
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err("traced child did not reach the commit cut".into());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     fn sigkill(&mut self) -> TestResult<i32> {
@@ -1926,6 +1976,98 @@ fn direct_route_cuts_have_one_deterministic_reopen_contract_each() -> TestResult
             killed_by: "M-probe-prompt",
         },
     ])
+}
+
+#[test]
+fn parallel_effect_claims_publish_as_one_crash_fence() -> TestResult {
+    use plakous_offline_crash_harness::ledger_signature::inspect_ledger;
+
+    let pilot = Fixture::new(Scenario::ParallelEffects)?;
+    let trace = pilot.root.path().join("commit-trace.jsonl");
+    CrashChild::spawn_with_trace(&pilot, Mode::Run, Cut::None, Some((&trace, None)))?
+        .wait_success(Instant::now() + CHILD_DEADLINE)?;
+    let (pilot_evidence, _) = pilot.evidence()?;
+    assert_no_duplicate_dispatch(&pilot_evidence)?;
+    assert_eq!(
+        pilot_evidence
+            .iter()
+            .filter(|r| r.kind == EvidenceKind::EffectDispatched)
+            .count(),
+        3
+    );
+    let commits = BufReader::new(File::open(trace)?)
+        .lines()
+        .map(|line| -> TestResult<Value> { Ok(serde_json::from_str(&line?)?) })
+        .collect::<TestResult<Vec<_>>>()?;
+
+    for state in ["prepared", "claimed", "dispatched"] {
+        let class = Value::from(format!("change:effect:{state}"));
+        let cuts = commits
+            .iter()
+            .filter(|row| {
+                row["classes"]
+                    .as_array()
+                    .is_some_and(|classes| classes.contains(&class))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(cuts.len(), 1, "{state} must publish the whole group");
+        let ordinal = cuts[0]["store_ordinal"]
+            .as_u64()
+            .ok_or("missing trace ordinal")?;
+        let fixture = Fixture::new(Scenario::ParallelEffects)?;
+        let path = fixture.root.path().join("commit-trace.jsonl");
+        CrashChild::spawn_with_trace(&fixture, Mode::Run, Cut::None, Some((&path, Some(ordinal))))?
+            .wait_for_trace_kill()?;
+        let locators: LocatorState = serde_json::from_reader(File::open(&fixture.command.state)?)?;
+        let ledger = inspect_ledger(
+            &fixture.command.database,
+            locators.latest.parse()?,
+            FINAL_TEXT,
+        )?;
+        assert_eq!(
+            ledger
+                .iter()
+                .filter(|op| op.kind == "effect")
+                .map(|op| op.state)
+                .collect::<Vec<_>>(),
+            vec![state; 3]
+        );
+        let evidence = fixture.evidence()?.0;
+        assert_eq!(
+            evidence
+                .iter()
+                .filter(|r| r.kind == EvidenceKind::ProviderDispatched)
+                .count(),
+            1
+        );
+        assert!(
+            !evidence
+                .iter()
+                .any(|r| r.kind == EvidenceKind::EffectDispatched)
+        );
+        let Report::Abandoned {
+            effects,
+            items,
+            note,
+            ..
+        } = probe(&fixture)?
+        else {
+            return Err(format!("the {state} cut did not abandon the interrupted turn").into());
+        };
+        assert_eq!(effects, [3, 4, 5]);
+        assert_eq!(items.len(), 2);
+        assert!(note.contains(TOOL_NOTE));
+        assert_eq!(
+            fixture.evidence()?.0,
+            evidence,
+            "probe must not replay effects or provider"
+        );
+        assert!(
+            matches!(probe(&fixture)?, Report::Exact { .. }),
+            "the loss settles once"
+        );
+    }
+    Ok(())
 }
 
 /// A cut inside a real process reports abandonment without waiting on,

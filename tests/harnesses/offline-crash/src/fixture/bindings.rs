@@ -901,6 +901,42 @@ pub fn scripted_runtime_binding_with_extensions(
     scripted_runtime_binding_with_telemetry(workspace, controller, script, cursor, extensions, None)
 }
 
+/// Registers the crash fixture's mutation with argument-selected disjoint keys.
+/// # Errors
+/// Returns an invalid tool definition or identity.
+pub fn parallel_effect_registration(
+    controller: BoundaryController,
+) -> HarnessResult<ToolRegistration> {
+    let definition = ToolDefinition::new(
+        ToolName::new("parallel_effect")?,
+        "1.0.0",
+        "Record one offline effect on a named resource.",
+        ToolInputContract::structured(json!({
+            "type": "object",
+            "properties": {"resource": {"type": "integer", "minimum": 1, "maximum": 16}},
+            "required": ["resource"],
+            "additionalProperties": false
+        }))?,
+        ToolOutputContract::portable_model_content(),
+        ToolConcurrency::Serial,
+        ToolEffect::Mutating,
+    )?;
+    Ok(ToolRegistration::new(
+        RegisteredToolId::new("offline.parallel.effect")?,
+        ToolExecutorId::new("offline.parallel.effect.v1")?,
+        plakous::tools::ToolExecutorBindingIdentity::new(1, &[b"offline.parallel.effect.v1"])?,
+        definition,
+        Arc::new(super::loopback::ParallelLoopbackEffect(Arc::new(
+            LoopbackEffect {
+                controller,
+                fail: false,
+                body_bytes: None,
+                images: 0,
+            },
+        ))),
+    ))
+}
+
 /// [`scripted_runtime_binding_with_extensions`] reporting to the host's
 /// telemetry emitter, as a product binding does.
 ///

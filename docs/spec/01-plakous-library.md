@@ -3798,7 +3798,8 @@ Every potentially effectful invocation follows one small protocol: validate ->
 authorize or approve -> record identity -> dispatch -> observe outcome -> commit
 or reconcile. A mutating tool has exactly one durable operation with states
 `Prepared -> Claimed -> Dispatched -> Completed | OutcomeUnknown -> Finalized`;
-`Claimed` is persisted before the non-cloneable claimed invocation is minted.
+`Claimed` is persisted before the non-cloneable claimed invocation is minted;
+a parallel mutation group persists every claim in one atomic commit.
 There is no consumer-facing effect journal. Cancellation and future drop use the
 same bounded cleanup path.
 

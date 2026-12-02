@@ -689,19 +689,23 @@ impl Driver {
         let operations = self
             .prepare_effect_operations(command.turn_id, requests)
             .await?;
+        // Publish the whole first fence before minting any capability. The
+        // executors still wait for the separate group dispatch fence.
+        let claims = self
+            .persist_effect_claims(
+                command.turn_id,
+                operations
+                    .iter()
+                    .copied()
+                    .zip(mutations.iter().map(|pending| pending.intent.as_ref())),
+            )
+            .await?;
         let parent_call_id = self.active_composition_marker_call();
         let executions = FuturesUnordered::<IndexedToolFuture>::new();
         let mut dispatch = Vec::with_capacity(operations.len());
-        for (pending, operation_id) in mutations.into_iter().zip(operations) {
+        for ((pending, operation_id), claim) in mutations.into_iter().zip(operations).zip(claims) {
             let entry = batch.result_entry_ids[pending.index];
-            let claimed = self
-                .claim_mutating_effect(
-                    command.turn_id,
-                    operation_id,
-                    *pending.intent,
-                    *pending.authorized,
-                )
-                .await?;
+            let claimed = self.mint_claimed_effect(*pending.authorized, *pending.intent, claim)?;
             progress.operations.push(operation_id);
             dispatch.push((operation_id, DurableOperationState::Dispatched));
             executions.push(self.indexed_tool_future(
