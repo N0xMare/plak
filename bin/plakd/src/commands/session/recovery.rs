@@ -241,15 +241,15 @@ fn show_child_recovery_status_with(
                 )
                 .map_err(|_| CliFailure::new("stdout failed"))?;
                 let recorded = match node.session_locator.as_deref() {
-                    Some(locator) => match locator.parse::<SessionLocator>() {
-                        Ok(locator) => locator,
-                        Err(_) => {
+                    Some(locator) => {
+                        let Ok(recorded) = locator.parse::<SessionLocator>() else {
                             writeln!(stdout, "    Canonical    invalid recorded locator")
                                 .map_err(|_| CliFailure::new("stdout failed"))?;
                             incomplete = true;
                             continue;
-                        }
-                    },
+                        };
+                        recorded
+                    }
                     None if node.line_id.is_none()
                         && attempt.is_some_and(|row| {
                             row.failure

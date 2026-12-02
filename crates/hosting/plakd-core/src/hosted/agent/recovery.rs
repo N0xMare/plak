@@ -1313,18 +1313,19 @@ pub(super) async fn recover_unresolved_children(
         };
         let outcome = recover_claimed_child(runtime, port, &agent_id, None).await;
         match outcome {
-            Ok(output) if output.recovered => match output.workspace_recovery {
-                Some(reason) => report.close.push((
-                    agent_id,
-                    TopologyError::new(TopologyErrorCode::RecoveryVcsAmbiguous, reason),
-                )),
-                None => {
+            Ok(output) if output.recovered => {
+                if let Some(reason) = output.workspace_recovery {
+                    report.close.push((
+                        agent_id,
+                        TopologyError::new(TopologyErrorCode::RecoveryVcsAmbiguous, reason),
+                    ));
+                } else {
                     if output.failure_kind.as_deref() == Some("spawn_refused") {
                         report.spawn_refused.push(agent_id.clone());
                     }
                     report.recovered.push(agent_id);
                 }
-            },
+            }
             Ok(_) => {}
             Err(error) => {
                 let close = matches!(

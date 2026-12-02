@@ -2539,15 +2539,14 @@ async fn a_runner_job_attachment_failure_can_leave_a_hidden_genesis() {
     let id = fixture.spawn();
     let operation = spawn_child_operation_id(&fixture.tree_id, &id).unwrap();
     let sessions = fixture.sessions();
-    let error = match sessions
+    let Err(error) = sessions
         .create(CreateSessionRequest::new(
             operation.clone(),
             fixture.binding().with_job_host(Arc::new(Unavailable)),
         ))
         .await
-    {
-        Err(error) => error,
-        Ok(_) => panic!("job attachment should have failed"),
+    else {
+        panic!("job attachment should have failed");
     };
     assert_eq!(
         error.kind(),
