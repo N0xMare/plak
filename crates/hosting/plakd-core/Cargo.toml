@@ -10,6 +10,7 @@ documentation = "https://docs.rs/plakd-core"
 readme = "README.md"
 keywords = ["agent", "orchestration", "workspace", "sessions"]
 categories = ["development-tools"]
+# Cargo cannot extend an inherited exclude list. The release test checks this copy.
 exclude = [
     "/tests/",
     "/benches/",

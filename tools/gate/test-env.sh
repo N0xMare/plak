@@ -41,7 +41,7 @@ done
 
 # Route every cache invocation through the same environment, including
 # daemon auto-start after an idle timeout. Explicit Cargo wrapper overrides
-# win; otherwise check Cargo's config search before falling back to PATH.
+# win; otherwise use Cargo's configured wrapper, if any.
 if [[ -n "${RUSTC_WRAPPER+x}" || -n "${CARGO_BUILD_RUSTC_WRAPPER+x}" ]]; then
   wrapper="${RUSTC_WRAPPER-${CARGO_BUILD_RUSTC_WRAPPER}}"
 else
@@ -65,7 +65,7 @@ for directory in (*(path / ".cargo" for path in (cwd, *cwd.parents)), cargo_home
             print(wrapper)
             raise SystemExit
         break
-print("sccache")
+print("")
 PY_CONFIG
 )"
 fi

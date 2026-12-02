@@ -119,6 +119,7 @@ class DevCheckWorkerTests(unittest.TestCase):
             "dev-tools-prefix.sh",
             "test-tmpdir.sh",
             "test-env.sh",
+            "sccache-wrapper.sh",
             "clippy.sh",
             "dev-tools.pins",
             "mac-selection.filter",
@@ -203,6 +204,9 @@ with open(os.environ['GATE_CALLS'], 'a') as log:
                              git_nosystem=os.environ.get('GIT_CONFIG_NOSYSTEM'),
                              target_rustflags=os.environ.get(
                                  'CARGO_TARGET_HOST_TRIPLE_RUSTFLAGS'))) + '\n')
+if args[0] == 'build' and os.environ.get('GATE_VERIFY_CACHE'):
+    import subprocess
+    subprocess.run([os.environ['RUSTC_WRAPPER'], 'rustc', '--version'], check=True)
 test_build = args[0] == 'test' and '--no-run' in args
 if test_build and os.environ.get('GATE_TEST_BUILD_WAITS_FOR'):
     import time
@@ -396,6 +400,28 @@ os.execv(real, [real, *sys.argv[1:]])
         self.assertTrue(all(call['rustc_wrapper'] == 'custom-compiler-cache' for call in builds))
         rustdoc = next(call for call in calls if call['args'][0] == 'doc')
         self.assertEqual(rustdoc['rustc_wrapper'], 'custom-compiler-cache')
+
+    def test_builds_use_the_gate_shim_for_configured_sccache(self):
+        cache_log = self.root / 'cache-invocations'
+        self.executable(
+            'sccache',
+            r"""import os, sys
+with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
+    log.write(' '.join([os.environ['TMPDIR'], *sys.argv[1:]]) + '\n')
+""",
+        )
+        self.env.pop('RUSTC_WRAPPER', None)
+        self.env.pop('CARGO_BUILD_RUSTC_WRAPPER', None)
+        self.env['GATE_VERIFY_CACHE'] = str(cache_log)
+        (self.root / '.cargo').mkdir(exist_ok=True)
+        (self.root / '.cargo/config.toml').write_text('[build]\nrustc-wrapper = "bin/sccache"\n')
+        result, calls, _ = self.run_gate('--steps', 'builds')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        builds = [call for call in calls if call['args'][0] == 'build']
+        self.assertEqual(len(builds), len(BUILDS))
+        shim = self.root / 'tools/gate/sccache-wrapper.sh'
+        self.assertTrue(all(call['rustc_wrapper'] == str(shim) for call in builds))
+        self.assertEqual(cache_log.read_text().splitlines(), ['/tmp rustc --version'] * len(BUILDS))
 
     def assert_nextest_home_is_isolated(self, calls):
         lanes = [c for c in calls if c['args'][:2] in (['nextest', 'run'], ['nextest', 'list'])]

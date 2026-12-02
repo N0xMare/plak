@@ -195,8 +195,11 @@ class TestTmpdirSelectorTests(unittest.TestCase):
         wrapper = bin_dir / "sccache"
         start_log = self.base / "sccache-start"
         wrapper.write_text(
-            '#!/bin/sh\nprintf "%s\\n" "$TMPDIR" "${OPENAI_API_KEY-unset}" '
-            '"${PLAK_TEST_SESSION_LEASE_SECONDS-unset}" "$@" >"$START_LOG"\n'
+            '#!/bin/sh\n'
+            'printf "%s\\n" "$TMPDIR" "$@" >"$START_LOG"\n'
+            'for name in $STRIPPED_NAMES; do\n'
+            '  if printenv "$name" >/dev/null; then printf "%s\\n" "$name" >>"$START_LOG"; fi\n'
+            'done\n'
         )
         wrapper.chmod(0o700)
         scratch = self.base / "gate-scratch"
@@ -210,18 +213,40 @@ class TestTmpdirSelectorTests(unittest.TestCase):
         (cargo_home / "config.toml").write_text(
             f'[build]\nrustc-wrapper = {json.dumps(str(wrapper))}\n'
         )
+        relative_cargo_home = self.base / "relative-cargo-home"
+        relative_cargo_home.mkdir()
+        (relative_cargo_home / "config.toml").write_text(
+            '[build]\nrustc-wrapper = "fake-bin/sccache"\n'
+        )
+        stripped_names = {
+            "PLAK_TEST_SESSION_LEASE_SECONDS",
+            "PLAK_TEST_CELL_HELLO_MS",
+            "PLAK_TEST_HOST_IDLE_EXIT_SECONDS",
+            "PLAK_TEST_OWNER_LOCK",
+            "PLAK_PRINT_PROMPT_PINS",
+            "PLAK_UPDATE_GOLDENS",
+            "PLAK_UPDATE_BINDING_CONTRACTS",
+            "OPENAI_API_KEY",
+            "XAI_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "OPENROUTER_API_KEY",
+        }
+        listed_names = subprocess.check_output(["bash", str(script), "--unset-names"], text=True)
+        self.assertEqual(set(listed_names.splitlines()), stripped_names)
+        stripped_names.add("PLAK_TEST_FUTURE_OVERRIDE")
         env = dict(
             self.env,
             CARGO_HOME=str(self.base / "unconfigured-cargo-home"),
             PLAK_TEST_TMPDIR=str(scratch),
             START_LOG=str(start_log),
         )
-        for key in ("RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"):
+        for key in ("RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER", "PLAK_GATE_SCCACHE"):
             env.pop(key, None)
         for override in (
             {"RUSTC_WRAPPER": str(wrapper)},
             {"CARGO_BUILD_RUSTC_WRAPPER": str(wrapper), "PATH": path_without_sccache},
             {"CARGO_HOME": str(cargo_home), "PATH": path_without_sccache},
+            {"CARGO_HOME": str(relative_cargo_home), "PATH": path_without_sccache},
             {},
             {"RUSTC_WRAPPER": ""},
         ):
@@ -239,28 +264,27 @@ class TestTmpdirSelectorTests(unittest.TestCase):
                 values = json.loads(result.stdout)
                 self.assertEqual(Path(values["TMPDIR"]), scratch.resolve())
                 self.assertFalse(start_log.exists())
-                if override == {"RUSTC_WRAPPER": ""}:
+                if override in ({}, {"RUSTC_WRAPPER": ""}):
+                    self.assertNotIn("RUSTC_WRAPPER", values)
                     self.assertNotIn("PLAK_GATE_SCCACHE", values)
                     continue
                 self.assertEqual(Path(values["PLAK_GATE_SCCACHE"]), wrapper)
                 # Even after scratch is deleted, a new cache client starts
                 # with the stable environment, not its test caller's.
                 shutil.rmtree(scratch)
+                client_env = env | values | dict.fromkeys(stripped_names, "test-value")
+                client_env["STRIPPED_NAMES"] = " ".join(sorted(stripped_names))
+                if override == {"RUSTC_WRAPPER": str(wrapper)}:
+                    # Direct use of the shim without the helper variable.
+                    client_env.pop("PLAK_GATE_SCCACHE")
+                    client_env["PATH"] = f"{bin_dir}{os.pathsep}{path_without_sccache}"
                 subprocess.run(
                     [values["RUSTC_WRAPPER"], "rustc", "--version"],
-                    env=env
-                    | values
-                    | {
-                        "OPENAI_API_KEY": "test-key",
-                        "PLAK_TEST_SESSION_LEASE_SECONDS": "10",
-                    },
+                    env=client_env,
                     check=True,
                     timeout=20,
                 )
-                self.assertEqual(
-                    start_log.read_text().splitlines(),
-                    ["/tmp", "unset", "unset", "rustc", "--version"],
-                )
+                self.assertEqual(start_log.read_text().splitlines(), ["/tmp", "rustc", "--version"])
 
     def test_test_env_falls_back_to_the_newest_installed_pinned_jj(self):
         gate = self.checkout / "tools/gate"

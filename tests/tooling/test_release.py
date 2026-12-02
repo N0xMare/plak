@@ -23,6 +23,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+import tomllib
 import unittest
 
 from tests.tooling.shipping_fixture import REVISION, copy_emitter, executable
@@ -465,6 +466,12 @@ class ReleaseClosureTests(unittest.TestCase):
                     text=True,
                 ).splitlines()
             )
+
+        with (ROOT / "Cargo.toml").open("rb") as manifest:
+            workspace_exclude = tomllib.load(manifest)["workspace"]["package"]["exclude"]
+        with (ROOT / "crates/hosting/plakd-core/Cargo.toml").open("rb") as manifest:
+            core_exclude = tomllib.load(manifest)["package"]["exclude"]
+        self.assertLessEqual(set(workspace_exclude), set(core_exclude))
 
         core = files("plakd-core")
         self.assertNotIn("src/hosted/agent/fixtures/codex-reference-catalog.json", core)

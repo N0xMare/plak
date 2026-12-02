@@ -129,6 +129,8 @@ published `plakous` facade package is licensed `MIT AND Apache-2.0` because
 it includes Apache-2.0 excerpts. Third-party notices are in
 [`crates/plakous/NOTICE`](crates/plakous/NOTICE) and the release inventory.
 
+Third-party material keeps its upstream license:
+
 - OpenAI Codex prompt and code-mode protocol material (Apache-2.0) carries
   its upstream license and attribution.
 - The Python worker embeds micro-monty (`MIT AND PSF-2.0 AND Unicode-3.0`).
