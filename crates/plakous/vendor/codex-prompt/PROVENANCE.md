@@ -6,8 +6,8 @@ Plakous Codex recommended profiles can carry Codex's own wording, byte for
 byte, instead of a paraphrase: a frontier model tuned against these
 instructions behaves measurably worse under a short substitute.
 
-It is data, not a crate. Nothing here is compiled as a package; the Plakous
-prompts crate reads the files with `include_str!` and pins their digests.
+It is data, not a crate. Nothing here is compiled as a package; the facade's
+prompt module reads the files with `include_str!` and pins their digests.
 
 ## Upstream identity
 

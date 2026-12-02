@@ -2371,6 +2371,47 @@ def _production_src_files(rust_files: dict[str, str]) -> dict[str, str]:
     return {k: v for k, v in src_only.items() if k.removeprefix("src/") not in test_only}
 
 
+def dependency_cycle_errors(packages: dict[str, Package]) -> list[str]:
+    errors: list[str] = []
+    # These exact dev edges compile existing fixtures against the actual
+    # implementation. They are never part of a normal dependency closure.
+    fixture_backedges = {
+        ("plakous-tools", "plakous-runner"): [],
+        ("plakous-agent", "plakous"): [],
+        ("plakous-providers", "plakous"): ["store", "test-support"],
+    }
+    adjacency = {
+        name: {
+            dep["name"]
+            for dep in pkg.metadata.get("dependencies", [])
+            if dep["name"] in packages
+            and not (
+                dep.get("kind") == "dev"
+                and not dep["uses_default_features"]
+                and sorted(dep["features"]) == fixture_backedges.get((name, dep["name"]))
+            )
+        }
+        for name, pkg in packages.items()
+    }
+    complete: set[str] = set()
+
+    def visit(node: str, active: set[str]) -> None:
+        if node in active:
+            errors.append(f"workspace dependency cycle reaches {node}")
+            return
+        if node in complete:
+            return
+        active.add(node)
+        for dep in adjacency.get(node, set()):
+            visit(dep, active)
+        active.remove(node)
+        complete.add(node)
+
+    for pkg_name in sorted(adjacency):
+        visit(pkg_name, set())
+    return errors
+
+
 def _check_workspace(root: Path = ROOT) -> int:
     graph = _cargo_resolve_graph(root)
     workspace = load_workspace(root, graph=graph)
@@ -2503,42 +2544,7 @@ def _check_workspace(root: Path = ROOT) -> int:
     linkage_errors, linkage_note = artifact_linkage_errors(root)
     errors.extend(linkage_errors)
 
-    # These exact dev edges compile existing fixtures against the actual
-    # implementation. They are never part of a normal dependency closure.
-    fixture_backedges = {
-        ("plakous-tools", "plakous-runner"): [],
-        ("plakous-agent", "plakous"): [],
-        ("plakous-providers", "plakous"): ["store", "test-support"],
-    }
-    adjacency = {
-        name: {
-            dep["name"]
-            for dep in pkg.metadata.get("dependencies", [])
-            if dep["name"] in packages
-            and not (
-                dep.get("kind") == "dev"
-                and not dep["uses_default_features"]
-                and sorted(dep["features"]) == fixture_backedges.get((name, dep["name"]))
-            )
-        }
-        for name, pkg in packages.items()
-    }
-    complete: set[str] = set()
-
-    def visit(node: str, active: set[str]) -> None:
-        if node in active:
-            errors.append(f"workspace dependency cycle reaches {node}")
-            return
-        if node in complete:
-            return
-        active.add(node)
-        for dep in adjacency.get(node, set()):
-            visit(dep, active)
-        active.remove(node)
-        complete.add(node)
-
-    for pkg_name in sorted(adjacency):
-        visit(pkg_name, set())
+    errors.extend(dependency_cycle_errors(packages))
 
     if errors:
         for error in errors:

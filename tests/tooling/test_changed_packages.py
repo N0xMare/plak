@@ -178,7 +178,10 @@ class TouchedPackagesTests(unittest.TestCase):
                 self.assertEqual(self.touched("bin/plakd/src/lib.rs", path), ["--workspace"])
 
     def test_vendored_patch_sources_select_the_whole_workspace(self):
-        self.assertEqual(self.touched("vendor/unclassified/src/lib.rs"), ["--workspace"])
+        self.assertEqual(
+            self.touched("crates/plakous/vendor/codex-code-mode-protocol/src/lib.rs"),
+            ["--workspace"],
+        )
 
     def test_loose_test_fixtures_select_all_but_fixture_crates_keep_their_owners(self):
         self.assertEqual(self.touched("tests/fixtures/config-scenarios/home.toml"), ["--workspace"])
@@ -250,8 +253,8 @@ class TouchedPackagesTests(unittest.TestCase):
         dirs = CHANGED.package_dirs()
         self.assertEqual(dirs["bin/plakd"], "plakd")
         for directory, name in dirs.items():
-            vendor_paths = ("vendor/", "crates/plakous/vendor/codex-code-mode-protocol")
-            expected = ["--workspace"] if directory.startswith(vendor_paths) else [name]
+            vendor_path = "crates/plakous/vendor/codex-code-mode-protocol"
+            expected = ["--workspace"] if directory == vendor_path else [name]
             self.assertEqual(self.touched_in(dirs, f"{directory}/Cargo.toml"), expected)
 
     @staticmethod

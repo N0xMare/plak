@@ -91,11 +91,12 @@ def fake_metadata(base: pathlib.Path) -> dict:
         package("plakous-py-worker", base / "ws/crates/py", None, "MIT", {"LICENSE": "ours"}),
         package(
             "vendored-protocol",
-            base / "ws/vendor/protocol",
+            base / "ws/crates/plakous/vendor/protocol",
             None,
             "Apache-2.0",
             {"LICENSE": "apache", "NOTICE": "notice text", "README.md": "no"},
-        ),
+        )
+        | {"metadata": {"plakous": {"layer": "vendor"}}},
         package(
             "left",
             base / "registry/left",
@@ -441,7 +442,7 @@ class ReleaseClosureTests(unittest.TestCase):
                 )
                 members = set(metadata["workspace_members"])
                 workspace = pathlib.Path(metadata["workspace_root"])
-                vendor_roots = (workspace / "vendor", workspace / "crates/plakous/vendor")
+                vendor_root = workspace / "crates/plakous/vendor"
                 by_key = {
                     (package["name"], package["version"]): package
                     for package in metadata["packages"]
@@ -450,7 +451,7 @@ class ReleaseClosureTests(unittest.TestCase):
                 for key in linked:
                     package = by_key[key]
                     directory = pathlib.Path(package["manifest_path"]).parent
-                    vendored = any(root in directory.parents for root in vendor_roots)
+                    vendored = vendor_root in directory.parents
                     if package["id"] not in members or vendored:
                         expected.add(key)
                 self.assertEqual(

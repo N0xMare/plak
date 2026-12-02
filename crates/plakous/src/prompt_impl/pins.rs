@@ -1,15 +1,14 @@
-//! One walker over every prompt pin this crate owns.
+//! One walker over the facade's prompt-module pins.
 //!
 //! This replaces the sha256 helper the prompt modules borrowed from
 //! `occupancy_vcs` — a VCS digest doing prompt duty — and the per-constant
 //! `(len, digest)` tuples that repeated the same assertion in five files. The
 //! pin tables live with their text; this is the only thing that hashes.
 
-/// Every instruction pin table in this crate, in module order.
+/// Every instruction pin table in the prompt module, in module order.
 ///
 /// The topology tool descriptions and error strings are not here: they travel
-/// with the topology pack, and the crate that owns them
-/// walks its own tables the same way.
+/// with the product topology pack, which walks its own tables.
 #[cfg(test)]
 #[must_use]
 pub fn instruction_prompt_pins() -> Vec<&'static [plakous_tools::PromptPin]> {

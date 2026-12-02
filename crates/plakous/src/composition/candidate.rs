@@ -2,8 +2,8 @@
 //!
 //! The answer needs both halves the core does not have: the route catalog that
 //! chooses a vocabulary, and the packs that fill it. The composition root hands
-//! the first in and this crate holds the second, so the candidate compiler
-//! lives here and reaches the agent through
+//! the first in and the facade supplies the second. The candidate compiler
+//! reaches the agent through
 //! `plakous_tools::ProjectionCandidateAdmission`.
 
 use plakous_model::{CompiledProviderConfiguration, IntegrationClass, ToolName};

@@ -104,10 +104,11 @@ never composes that text and never reads the environment to decide what it
 says; a profile arrives with one settled string, and construction freezes it.
 
 Where alternative wordings exist, the choice is a parameter, not an ambient
-read. the facade's prompt module owns the two family-base variants (spec 02 §6.2.1) and
-the model-keyed GPT-6 Codex parity base. The product's first-turn assembler
-selects it from the explicit model id on Direct/native Code Mode before
-freezing the complete instruction string; other models retain their base.
+read. The facade's prompt module owns the two family-base variants
+(spec 02 §6.2.1) and the model-keyed GPT-6 Codex parity base. The product's
+first-turn assembler selects it from the explicit model id on Direct/native
+Code Mode before freezing the complete instruction string; other models retain
+their base.
 Every variant accessor takes the variant as an argument; the recommended
 profile constructors come in pairs, one carrying the default variant and one
 taking an explicit variant. Reading the `PLAK_PROMPT_VARIANT` switch is the
@@ -4407,8 +4408,8 @@ OutputLimit (§5.5).
 When the model error carries retry-delay advice, the host waits before retrying,
 with cancellation and shutdown still active. The Responses hosts attach none to
 this error: it arrives on an accepted HTTP 200 stream, whose head `Retry-After`
-is not read, so the guided retry dispatches without a delay. The bundled reference-client
-guidance is verbatim in the neutral prompts crate. A catalog
+is not read, so the guided retry dispatches without a delay. The facade's
+prompt module carries the reference-client guidance verbatim. A catalog
 `model_messages.content_filter_guidance` overrides it only when nonblank and
 at most 512 UTF-8 bytes; the accepted value binds catalog row identity.
 A second filter in the same turn is terminal `Policy`, displayed as
@@ -12992,7 +12993,7 @@ No native route implies MCP; the product selects it explicitly.
 Configuration parsing, named-secret storage, the credential store's location
 and operator views stay with the product.
 `store` compiles `plakous::sessions` (the session workflows, the feed, portable
-histories and `SessionBackend::memory`) with the facade’s private memory
+histories and `SessionBackend::memory`) with the facade's private memory
 backend, whose native constructor needs the OS lease clock. The example-only wasm
 path uses `SessionBackend::memory_with_clocks`: lease time comes from the
 injected monotonic runtime in a fresh, store-local domain, while the supplied

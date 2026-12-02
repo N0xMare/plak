@@ -147,10 +147,9 @@ def release_closure(triple: str) -> set[tuple[str, str]]:
     return found
 
 
-def _outside_repository(package: dict, members: set[str], vendor: Path) -> bool:
+def _outside_repository(package: dict, members: set[str]) -> bool:
     """True for registry crates and for vendored workspace members."""
-    directory = Path(package["manifest_path"]).parent
-    if package["id"] not in members or vendor in directory.parents:
+    if package["id"] not in members:
         return True
     return (package.get("metadata") or {}).get("plakous", {}).get("layer") == "vendor"
 
@@ -163,7 +162,6 @@ def third_party(metadata: dict, linked: set[tuple[str, str]] | None = None) -> l
     the resolve is not workspace-unified.
     """
     members = set(metadata["workspace_members"])
-    vendor = Path(metadata["workspace_root"]) / "vendor"
     if linked is None:
         packages = {package["id"]: package for package in metadata["packages"]}
         nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
@@ -179,9 +177,7 @@ def third_party(metadata: dict, linked: set[tuple[str, str]] | None = None) -> l
                 # `kind` null is a normal edge. Build and dev edges are not linked.
                 if any(kind["kind"] is None for kind in dep["dep_kinds"]):
                     pending.append(dep["pkg"])
-        found = [
-            packages[id_] for id_ in seen if _outside_repository(packages[id_], members, vendor)
-        ]
+        found = [packages[id_] for id_ in seen if _outside_repository(packages[id_], members)]
     else:
         chosen: dict[tuple[str, str], dict] = {}
         for package in metadata["packages"]:
@@ -195,9 +191,7 @@ def third_party(metadata: dict, linked: set[tuple[str, str]] | None = None) -> l
         if missing:
             sample = ", ".join(f"{name} {version}" for name, version in missing[:5])
             raise ReleaseError(f"cargo tree package not in metadata: {sample}")
-        found = [
-            package for package in chosen.values() if _outside_repository(package, members, vendor)
-        ]
+        found = [package for package in chosen.values() if _outside_repository(package, members)]
     return sorted(found, key=lambda package: (package["name"], package["version"]))
 
 

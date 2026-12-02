@@ -11,7 +11,7 @@
 //! text's sandbox and approval assumptions is written after the base by
 //! [`crate::prompt_impl::plan::PromptPlan`].
 //!
-//! Every entry here takes the variant explicitly. Nothing in this crate reads
+//! Every entry here takes the variant explicitly. Prompt assembly does not read
 //! the environment to decide what a model is told: the product reads
 //! [`super::PromptVariant::from_env`] once and passes the answer down.
 

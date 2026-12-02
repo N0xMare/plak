@@ -33,9 +33,5 @@ pub use coding_menu::*;
 pub use sidecar::SidecarLocator;
 
 #[cfg(test)]
-mod suites {
-    mod codex_exec;
-    mod integration;
-    #[cfg(feature = "composition")]
-    mod quickstart;
-}
+#[path = "tests/mod.rs"]
+mod suites;

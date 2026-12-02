@@ -3328,7 +3328,7 @@ stderr; and `plakd agent` keeps stdout machine-only with every diagnostic on
 stderr.
 
 Native subscription failures retain distinct content-free catalog and authentication
-diagnostics. They use product wording or the facade’s redaction-safe display,
+diagnostics. They use product wording or the facade's redaction-safe display,
 each followed by its repair (§3.3), never debug output or embedded details.
 
 Diagnostics are environment-gated rather than flag-gated. `PLAK_LOG` installs
@@ -7231,9 +7231,9 @@ on one task set. An unrecognised value selects `parity`.
 
 The variable is read in exactly one place, where the product picks a
 recommended profile, and the variant is then passed into the profile
-constructor. the facade's prompt module takes the variant as an argument everywhere and
-reads nothing itself, so no library-reachable path decides model-visible text
-from the process environment (chapter 01 §2.1). A resumed session carries the
+constructor. The facade's prompt module takes the variant as an argument
+and reads nothing itself, so no library-reachable path decides model-visible
+text from the process environment (chapter 01 §2.1). A resumed session carries the
 instructions its checkpoint recorded; changing the variable does not re-word an
 open session.
 
@@ -7276,10 +7276,10 @@ id starts with `gpt-6` use the base vendored from `openai/codex`
 `codex-rs/models-manager/models.json`, `gpt-6.1-sol`'s
 `model_messages.instructions_template`. The decoded UTF-8 source is 21,779 bytes,
 sha256 `e1bdd4f8f0df4b20f4a0ffc8a861ce819df45325d8cecdfb92e80379cf8d142e`.
-Source and approved bases are under `vendor/codex-prompt/gpt6` in the prompts
-package, with source and base pins in `bases/codex.rs`. GPT-5.6 and other models
-keep the earlier base; legacy keeps its control base. JavaScript/Python PTC
-still replace the family base outright. No provider request policy changes.
+Source and approved bases are under `crates/plakous/vendor/codex-prompt/gpt6`,
+with source and base pins in the facade's `prompt_impl/bases/codex.rs`. GPT-5.6
+and other models keep the earlier base; legacy keeps its control base.
+JavaScript/Python PTC still replace the family base outright. No provider request policy changes.
 
 This base keeps permission and persistence guidance, personality and concise
 writing, technical communication, commentary/final channel discipline,

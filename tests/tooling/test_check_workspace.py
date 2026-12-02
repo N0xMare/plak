@@ -17,6 +17,61 @@ class CheckWorkspacePolicyTests(unittest.TestCase):
     def test_live_workspace_passes(self) -> None:
         self.assertEqual(checker._check_workspace(ROOT), 0)
 
+    def test_cycles_allow_only_the_exact_fixture_dev_edges(self) -> None:
+        def dependency(name, kind=None, defaults=True, features=()):
+            return {
+                "name": name,
+                "kind": kind,
+                "uses_default_features": defaults,
+                "features": list(features),
+            }
+
+        def pkg(name, edge):
+            return checker.Package(
+                name,
+                Path(name) / "Cargo.toml",
+                name,
+                "",
+                "",
+                False,
+                {},
+                {"dependencies": [edge]},
+            )
+
+        for fixture, owner, features in (
+            ("plakous-agent", "plakous", ()),
+            ("plakous-tools", "plakous-runner", ()),
+            ("plakous-providers", "plakous", ("test-support", "store")),
+            ("plakous-tools", "plakous", ()),
+        ):
+            for kind, defaults, requested in (
+                ("dev", False, features),
+                ("dev", False, (*features, "extra")),
+                ("dev", True, features),
+                (None, False, features),
+                ("build", False, features),
+            ):
+                with self.subTest(
+                    fixture=fixture, owner=owner, kind=kind, defaults=defaults, features=requested
+                ):
+                    graph = {
+                        fixture: pkg(fixture, dependency(owner, kind, defaults, requested)),
+                        owner: pkg(owner, dependency(fixture)),
+                    }
+                    expected_exemption = (
+                        (fixture, owner) != ("plakous-tools", "plakous")
+                        and kind == "dev"
+                        and not defaults
+                        and requested == features
+                    )
+                    errors = checker.dependency_cycle_errors(graph)
+                    if expected_exemption:
+                        self.assertEqual(errors, [])
+                    else:
+                        self.assertEqual(
+                            errors, [f"workspace dependency cycle reaches {min(graph)}"]
+                        )
+
     def test_lints_forbid_unsafe(self) -> None:
         self.assertEqual(
             checker.validate_local_production_lints({"pkg": {"lints": {"workspace": True}}}),

@@ -17,7 +17,8 @@ layer = "facade"
 class = "supported"
 
 [features]
-# Test clocks and deadline overrides; never in `default` or `full`.
+# Test clocks, deadline overrides, and scripted Code Mode enrolment.
+# Never in `default` or `full`.
 test-support = [
     "plakous-providers?/openai-test-support",
     "plakous-providers?/openrouter-test-clock",

@@ -1,9 +1,7 @@
-#[cfg(feature = "composition")]
 #[path = "../../../examples/common/scripted.rs"]
 mod scripted;
 
 /// A Custom adapter cannot borrow the Codex enrollment vocabulary.
-#[cfg(feature = "composition")]
 mod custom_code_mode_enrollment {
     use super::scripted;
     use crate::construction::provider_model_projection_identity;
