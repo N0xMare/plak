@@ -2255,7 +2255,8 @@ admitted-to-completed latency, never content.
 
 ### 4.4 Wire v2
 
-The product serves **13** only, with no negotiation. Welcome carries
+The product serves client protocol **14** only, with no negotiation.
+Welcome carries
 binary identity, native state key (empty without a product extension)
 and host generation. Compare generations for equality only. Lifecycle
 is a latest-only advisory, never delivery acknowledgement, admission
@@ -2266,14 +2267,16 @@ stop including upgrade. Other phase/reason variants are reserved.
 Bounded final delivery and
 joins share the stop deadline and margin; peers may miss or repeat
 notices. This build emits no deadline or countdown. A ready carried
-alias uses ordinary Moved. Wire values belong to plakd-wire-types v13,
+alias uses ordinary Moved. Wire values belong to `plakd-wire-types::v14`,
 not the neutral host protocol, SessionIntent, model tools or history.
 Product handlers keep config, reload and store authority. The
 standalone neutral diagnostic serves only its reserved version.
 
 The public stdio bridge reads one bounded Hello before discovery or
 start, within the handshake deadline, then forwards it unchanged.
-Even absent a host, wrong version gets only version_mismatch (13),
+A wrong version gets only `version_mismatch`, even without a host. A
+protocol 13 Hello receives
+`{"frame":"refused","kind":"version_mismatch","host":14,"client":13}`,
 not Welcome or lifecycle. Discovery refusal answers once and exits
 1 with typed BridgeUnavailable, no raw path/error or stderr parsing.
 Absent means neither live socket nor kernel-held lock. Incompatible
@@ -2451,12 +2454,13 @@ sentinel. Attach, turns and reopen leave it unchanged; it is not
 updated_at. Picker, directory and placement refusal share
 typed reconciliation meaning.
 
-The protocol 13 schema pin is SHA-256
-`f86d0fd6147b7d067c18a78b9174e801e7e87bc323c74b19a74960173a73030d`:
+The protocol 14 schema pin is SHA-256
+`aac3305a1854ec580a4435ccef73da40216b8bf6be7acca3a70b7f53d0dd11f6`:
 compact JSON with sorted keys, removing only binary_id. The title
-is `plakd wire v2`. The [protocol 13 contract](../protocol/13/README.md)
-owns the newest-first history, retained replay, keyed appends and
-addressed repair details. They do not change persisted transcript.
+is `plakd wire v2`. The [protocol 13 predecessor reference](../protocol/13/README.md)
+describes newest-first history, retained replay, keyed appends and
+addressed repair. The [protocol 14 contract](../protocol/14/README.md)
+defines attachment loss accounting. Neither changes the persisted transcript.
 
 - **Framing.** One JSON object per line in both directions, each carrying
   `frame`, at most 16 MiB including the newline. A longer line is refused
@@ -2503,9 +2507,9 @@ addressed repair details. They do not change persisted transcript.
   id; a host of many sessions names none, below) or
   `refused` with `version_mismatch`, `malformed`, `busy` or `unavailable`
   (the session could not be opened, with why), and closes. The version must
-  match exactly; product is 13, without negotiation. The session opens
-  before the welcome is sent, so any
-  failure before dispatch, `plakd agent --wire v2` included, is that
+  match the serving endpoint exactly, without negotiation. The session
+  opens before Welcome, so any failure before dispatch, including
+  `plakd agent --wire v2`, is that
   `unavailable` frame and never a JSONL record. Its detail is the failure's
   own text only for an authenticated peer (stdio's parent process, a web
   client past its gate); before authentication it is the fixed `the session
@@ -3074,9 +3078,9 @@ addressed repair details. They do not change persisted transcript.
   do not count against the separate 4096-item live queue limit.
   A newer snapshot removes queued snapshots and patches of its scope,
   then takes its turn after the surviving observations; output already
-  handed to the writer is not replaced. Neither an attach-time nor a queued
-  baseline consumes an event sequence number. Retained replay patches still
-  consume numbers starting at one. A droppable event evicts the oldest
+  handed to the writer is not replaced. Neither attach-time nor queued
+  repair baselines consume event sequence numbers; retained replay patches
+  still consume numbers starting at one. A droppable event evicts the oldest
   droppable one (its
   sequence gap shows the loss) or is itself dropped; a state replaces a
   queued state of its kind, taking a fresh sequence number after what came
@@ -4511,9 +4515,10 @@ catalog with composition-specific instructions; it never prepends onto it.
 After spawn semantics and one delegation sentence, a spawn-capable
 node's description renders its working set as template cards. Route on
 description and ceiling, not account or effort; show model ID only when
-requested by the template. Chapter 03 section 1.1 owns the capability line:
-append the tools suffix in template order only when nonempty, using its
-separator and grant vocabulary.
+requested by the template. Chapter 03 section 1.1 owns the capability
+line and its optional tool ordering. The renderer in
+`crates/hosting/plakd-core/src/orchestration/epoch.rs:154` owns the exact
+tools suffix and separator.
 The delegation sentence is chosen by the spawner's **own** template policy, so
 a hub renders its own sentence rather than the root's. The tool description
 also states the ceilings -- nodes, depth, direct children, running set, message
