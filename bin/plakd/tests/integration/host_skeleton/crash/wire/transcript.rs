@@ -1,7 +1,7 @@
 //! The complete face transcript must equal the same journey's durable view.
 
 use super::*;
-use plakd_wire_types::v13::{HistoryCursor, HostFrameV13};
+use plakd_wire_types::v14::{HistoryCursor, HostFrameV14};
 use plakous_host_protocol::views::transcript::{
     RowKey, TranscriptRow, TranscriptScope, TranscriptState,
 };
@@ -21,7 +21,7 @@ pub(super) struct FaceTranscript {
 impl FaceTranscript {
     pub(super) fn observe(&mut self, frame: &Value) -> io::Result<()> {
         if frame["frame"] == "history_page" {
-            let HostFrameV13::HistoryPage {
+            let HostFrameV14::HistoryPage {
                 attachment,
                 id,
                 items,
@@ -42,7 +42,7 @@ impl FaceTranscript {
             }
             return Ok(());
         }
-        let Some(observation) = crate::protocol_13::decode(&frame.to_string()).map_err(invalid)?
+        let Some(observation) = crate::protocol_14::decode(&frame.to_string()).map_err(invalid)?
         else {
             return Ok(());
         };

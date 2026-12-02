@@ -4359,7 +4359,7 @@ latency, and nothing else. Prompt text never reaches a span.
 
 ### 4.4 Wire v2
 
-The host serves client protocol **13** only.
+The host serves client protocol **14** only.
 `Welcome.state_key` identifies the serving host's
 native state identity, alongside its binary id and process generation.
 `host_generation` is a wall-clock-nanosecond identity, not a monotonic counter.
@@ -4394,13 +4394,13 @@ connection admitted after the start completed receives no startup notice. Failur
 notice remains possible. A destination serves ordinary Welcome; committed,
 ready carried-root aliases use the existing `RequestRefusal::Moved`, not a new
 successor field. The served product listeners match versions exactly, without
-negotiation. On those listeners, a protocol 12 Hello gets only
-`{"frame":"refused","kind":"version_mismatch","host":13,"client":12}`.
+negotiation. On those listeners, a protocol 13 Hello gets only
+`{"frame":"refused","kind":"version_mismatch","host":14,"client":13}`.
 There is no Welcome or lifecycle frame after that refusal.
 The unsupported standalone neutral diagnostic accepts only its reserved
 version, not any product version. The host protocol crate's neutral convenience
-clients are not product v13 clients; product clients use the exact contract in
-`plakd-wire-types::v13`.
+clients are not product clients; product clients use the exact contract in
+`plakd-wire-types::v14`.
 
 The public stdio bridge reads exactly one bounded newline-terminated Hello,
 within the same ten-second handshake deadline and maximum line bound, before
@@ -4586,7 +4586,7 @@ own Git version.
 The fixed execution policy is chapter 04 §2.6.
 
 `config_patch`, `template_put` and `profile_put`, introduced in protocol 7
-(current client protocol 13), use the P6
+(current client protocol 14), use the P6
 attachment-free seam, typed allowlisted fields and mandatory if_match etags.
 Prepare/confirm binds the exact target/revision; conflict never auto-merges.
 Publication replies distinguish Saved from published/durability-uncertain
@@ -4659,21 +4659,22 @@ This is in-process chrome, not a persisted/exported field or a JSONL v1 event.
 
 Protocol 12 adds session account choice (§4.4.1), `DeleteSession.abandon_jobs`
 (default `false`) and the `running_jobs` lifecycle refusal (§2.5.2). The client
-protocol number is **13** and must match exactly; the runner transport has its
+protocol number is **14** and must match exactly; the runner transport has its
 own version. These wire additions change neither canonical history nor exported
 transcript rows. The separate JSONL v1 command changes are described in §4.3.
 Protocol 5 introduced explicit placement, bounded creation options, directory
 lifecycle and process-local draft identity.
 
-The protocol 13 schema pin is SHA-256
-`f86d0fd6147b7d067c18a78b9174e801e7e87bc323c74b19a74960173a73030d`:
+The protocol 14 schema pin is SHA-256
+`aac3305a1854ec580a4435ccef73da40216b8bf6be7acca3a70b7f53d0dd11f6`:
 serialize the schema document as compact JSON with sorted object keys and
 remove only its build-specific `binary_id` field. The offline schema contract
 checks this build-independent pin. `plakd wire schema` prints the serving
 contract and binary identity. The schema title remains `plakd wire v2`.
-The [protocol 13 contract](../protocol/13/README.md) describes newest-first
+The [protocol 13 predecessor reference](../protocol/13/README.md) describes newest-first
 history, exact retained replay, keyed root appends and addressed repair.
 These are product projections, not changes to persisted transcript rows.
+The [protocol 14 contract](../protocol/14/README.md) adds attachment loss accounting.
 
 Protocol 7 adds process-local `operator_prepare {action}` and
 `operator_confirm {nonce}` through that same attachment-free seam. Prepare
@@ -4855,7 +4856,7 @@ settings, usage, profiles, MCP and verdict views remain host-owned metadata.
   id; a host of many sessions names none, below) or
   `refused` with `version_mismatch`, `malformed`, `busy` or `unavailable`
   (the session could not be opened, with why), and closes. The version must
-  match exactly; it is 12 (`WIRE_VERSION`), with no negotiation. The session opens before the welcome is sent, so any
+  match the serving endpoint exactly, with no negotiation. The session opens before the welcome is sent, so any
   failure before dispatch, `plakd agent --wire v2` included, is that
   `unavailable` frame and never a JSONL record. Its detail is the failure's
   own text only for an authenticated peer (stdio's parent process, a web
@@ -5444,7 +5445,9 @@ settings, usage, profiles, MCP and verdict views remain host-owned metadata.
   do not count against the separate 4096-item live queue limit.
   A newer snapshot removes queued snapshots and patches of its scope,
   then takes its turn after the surviving observations; output already
-  handed to the writer is not replaced. A droppable event evicts the oldest
+  handed to the writer is not replaced. Neither an attach-time nor a queued
+  baseline consumes an event sequence number. Retained replay patches still
+  consume numbers starting at one. A droppable event evicts the oldest
   droppable one (its
   sequence gap shows the loss) or is itself dropped; a state replaces a
   queued state of its kind, taking a fresh sequence number after what came
@@ -5454,6 +5457,15 @@ settings, usage, profiles, MCP and verdict views remain host-owned metadata.
   non-transcript addressed answer that still finds no room drops the
   attachment, whose queue becomes one `resync_required` and which takes
   and sends nothing more.
+  At each `attachment_status`, `states_replaced`, `events_dropped`,
+  `deltas_evicted` and `patches_skipped` partition the missing numbers
+  through the writer's last committed event. A loss beyond that event
+  becomes reportable when a later event commits; a trailing loss does not
+  yet form a receiver-visible gap. `seq_gaps` counts discontinuities, not
+  individual numbers. A buffered writer may report an earlier committed
+  prefix than the receiver has seen; compare to the first `seq_gaps`
+  discontinuities of that attachment. Queue length and bytes are current
+  producer gauges, not writer commit markers.
   An individually oversized wire patch takes the same repair path. Other
   observations keep their order and the transport stays connected.
   Droppable stream and legacy row loss does not trigger a repair while a
@@ -5825,7 +5837,7 @@ the configured gateway's address.
 
 ### 4.5 The web endpoint
 
-Console operations introduced in protocol 7 (current client protocol 13)
+Console operations introduced in protocol 7 (current client protocol 14)
 have structured host audit evidence: time,
 verified login or socket uid, face, connection/request ID, action and safe
 target, outcome category and applicable revision. This is an ordinary bounded
@@ -6201,7 +6213,7 @@ idle pool entries and MCP connections do not carry. The runner daemon itself
 is not a launcher helper: detached and managed daemons, and the jobs they
 own, do not stop with the host.
 
-Native login, introduced in protocol 7 (current client protocol 13), runs in
+Native login, introduced in protocol 7 (current client protocol 14), runs in
 a dedicated account-service worker, never the
 session intent mailbox or host action loop. Only the owning authenticated
 connection receives its challenge; poll returns sanitized phase, not a replay
@@ -8284,7 +8296,7 @@ compaction calls.
 
 ### 7.2 Usage and allowances
 
-`account_refresh`, introduced in protocol 7 (current client protocol 13), is
+`account_refresh`, introduced in protocol 7 (current client protocol 14), is
 a confirmed, explicit claimed refresh, not
 `accounts_status`/`accounts_usage` or automatic login. The exact account is
 selected throughout; an unaccepted/inactive integration refuses before provider
@@ -8705,7 +8717,7 @@ caller-supplied endpoint, discovered client id, or copied token can promote a
 profile's provenance.
 
 **Login, logout and API keys are explicit operator operations:** the CLI and
-authenticated host console (introduced in protocol 7; current client protocol 13)
+authenticated host console (introduced in protocol 7; current client protocol 14)
 share the account service. Integrator clients consume that wire contract;
 they do not own credential resolution or storage.
 

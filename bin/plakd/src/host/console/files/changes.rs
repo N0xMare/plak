@@ -238,7 +238,7 @@ fn refusal(reason: execution::ChangesRefusal) -> ReadRefusal {
             return ReadRefusal::WorkspaceReadFailed {
                 cause: WorkspaceReadFailure::VcsUnavailable,
                 version: Some(
-                    plakd_wire_types::v13::ChangesRefusal::VcsUnsupportedVersion {
+                    plakd_wire_types::v14::ChangesRefusal::VcsUnsupportedVersion {
                         found,
                         required,
                     },

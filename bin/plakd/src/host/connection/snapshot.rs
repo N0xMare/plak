@@ -103,9 +103,9 @@ pub(super) fn encode(
     for page in pages {
         let line = match projection {
             Some(Projection { generation, token }) => {
-                use plakd_wire_types::v13::{Baseline, HostFrameV13, PageItem, RetainedRevision};
-                let live_rows = super::super::protocol_13::live_lengths(&page.items);
-                encode_line(&HostFrameV13::Snapshot(Baseline {
+                use plakd_wire_types::v14::{Baseline, HostFrameV14, PageItem, RetainedRevision};
+                let live_rows = super::super::protocol_14::live_lengths(&page.items);
+                encode_line(&HostFrameV14::Snapshot(Baseline {
                     attachment,
                     scope: page.scope,
                     revision: RetainedRevision {

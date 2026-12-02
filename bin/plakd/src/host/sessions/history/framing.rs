@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::hosted::runtime::{RootHistoryCapture, RootTranscript};
-use plakd_wire_types::v13::{
-    AnswerV13, Baseline, HostFrameV13, LiveRowLength, PAGE_TARGET_BYTES, PageItem, RetainedRevision,
+use plakd_wire_types::v14::{
+    AnswerV14, Baseline, HostFrameV14, LiveRowLength, PAGE_TARGET_BYTES, PageItem, RetainedRevision,
 };
 use plakous::sessions::feed::FeedSeq;
 use plakous_host_protocol::views::transcript::{
@@ -52,7 +52,7 @@ pub(super) fn baseline(
     mut page: Page,
     target: BaselineTarget,
     live: LiveTail,
-) -> Result<Vec<HostFrameV13>, HistoryError> {
+) -> Result<Vec<HostFrameV14>, HistoryError> {
     let mut seen = HashSet::new();
     let mut calls = HashMap::new();
     for item in &page.items {
@@ -100,7 +100,7 @@ pub(super) fn baseline(
         live.lengths,
         MAX_LINE_BYTES,
         |part, last, items, live_rows| {
-            HostFrameV13::Snapshot(Baseline {
+            HostFrameV14::Snapshot(Baseline {
                 attachment: target.attachment,
                 scope: target.scope.clone(),
                 revision: target.revision.clone(),
@@ -121,12 +121,12 @@ pub(super) fn history(
     page: Page,
     attachment: AttachmentId,
     id: RequestId,
-) -> Result<Vec<HostFrameV13>, HistoryError> {
+) -> Result<Vec<HostFrameV14>, HistoryError> {
     frames(
         page.items,
         BTreeMap::new(),
         MAX_LINE_BYTES,
-        |part, last, items, _| HostFrameV13::HistoryPage {
+        |part, last, items, _| HostFrameV14::HistoryPage {
             attachment,
             id,
             part,
@@ -144,8 +144,8 @@ fn frames(
     rows: impl IntoIterator<Item = TranscriptItem>,
     mut lengths: BTreeMap<RowKey, u64>,
     cap: usize,
-    frame: impl Fn(u32, bool, Vec<PageItem>, Vec<LiveRowLength>) -> HostFrameV13,
-) -> Result<Vec<HostFrameV13>, HistoryError> {
+    frame: impl Fn(u32, bool, Vec<PageItem>, Vec<LiveRowLength>) -> HostFrameV14,
+) -> Result<Vec<HostFrameV14>, HistoryError> {
     // The largest part number, `false`, and the newline bound all envelopes.
     let overhead = encoded_len(&frame(u32::MAX, false, Vec::new(), Vec::new()))? + 1;
     let room = cap
@@ -192,7 +192,7 @@ fn frames(
     Ok(result)
 }
 
-fn part_number(parts: &[HostFrameV13]) -> Result<u32, HistoryError> {
+fn part_number(parts: &[HostFrameV14]) -> Result<u32, HistoryError> {
     u32::try_from(parts.len()).map_err(|_| HistoryError::FrameTooLarge)
 }
 
@@ -228,13 +228,13 @@ pub(super) fn row_slice(
     row: RowKey,
     text: &str,
     offset: u64,
-) -> Result<HostFrameV13, HistoryError> {
+) -> Result<HostFrameV14, HistoryError> {
     let start = usize::try_from(offset).map_err(|_| HistoryError::InvalidOffset)?;
     let remainder = text.get(start..).ok_or(HistoryError::InvalidOffset)?;
     let slice = |end, text, last| {
         answer(
             id,
-            AnswerV13::TranscriptRow {
+            AnswerV14::TranscriptRow {
                 row,
                 offset,
                 end,

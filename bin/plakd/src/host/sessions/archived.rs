@@ -195,7 +195,7 @@ mod tests {
             client_id: None,
             blobs: Vec::new(),
         };
-        let encoded = crate::host::protocol_13::encode(frame, |_| Vec::new())
+        let encoded = crate::host::protocol_14::encode(frame, |_| Vec::new())
             .unwrap()
             .unwrap();
         let json: serde_json::Value = serde_json::from_str(&encoded).unwrap();

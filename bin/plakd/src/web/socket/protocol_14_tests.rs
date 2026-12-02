@@ -1,7 +1,7 @@
 use crate::hosted::host_service::{HostService, Outbound, wire::Face};
 use crate::hosted::runtime::{Sender, test_kit};
 use futures_util::{SinkExt, StreamExt};
-use plakd_wire_types::{PlakExtension, v13};
+use plakd_wire_types::{PlakExtension, v14};
 use plakous_host_protocol::views::PresentationSnapshot;
 use plakous_host_protocol::views::transcript::{TranscriptRow, TranscriptScope};
 use plakous_host_protocol::wire::{self, FramedTranscriptRow, NodeAddress};
@@ -14,7 +14,7 @@ use tokio_tungstenite::{
     tungstenite::protocol::{Message, Role},
 };
 
-use crate::host::protocol_13;
+use crate::host::protocol_14;
 
 type Socket = WebSocketStream<tokio::io::DuplexStream>;
 
@@ -36,7 +36,7 @@ async fn attach(
     service: &HostService<PlakExtension>,
     node: NodeAddress,
 ) -> wire::AttachmentId {
-    let v13::ClientFrame::Draft(v13::ClientFrameV13::Request { id, op }) = transfer(
+    let v14::ClientFrame::Draft(v14::ClientFrameV14::Request { id, op }) = transfer(
         client,
         host,
         &json!({"frame": "request", "id": 1, "op": {"op": "attach", "node": node}}),
@@ -45,7 +45,7 @@ async fn attach(
     else {
         panic!("draft attach request")
     };
-    let v13::Op::Draft(v13::OpV13::Attach {
+    let v14::Op::Draft(v14::OpV14::Attach {
         node,
         retained: None,
     }) = *op
@@ -53,12 +53,12 @@ async fn attach(
         panic!("new attachment")
     };
     let attachment = service.attach_keyed_root(&node, Face::Remote).unwrap();
-    let outcome = v13::Outcome::Ok(Box::new(v13::Answer::Draft(v13::AnswerV13::Attached {
+    let outcome = v14::Outcome::Ok(Box::new(v14::Answer::Draft(v14::AnswerV14::Attached {
         attachment,
-        transcript: v13::AttachTranscript::FirstPage,
+        transcript: v14::AttachTranscript::FirstPage,
     })));
     let received: Value =
-        transfer(host, client, &v13::HostFrameV13::Response { id, outcome }).await;
+        transfer(host, client, &v14::HostFrameV14::Response { id, outcome }).await;
     assert_eq!(
         received,
         json!({
@@ -71,7 +71,7 @@ async fn attach(
 }
 
 #[tokio::test]
-async fn protocol_13_websocket_late_attach_and_addressed_row_repair() {
+async fn protocol_14_websocket_late_attach_and_addressed_row_repair() {
     // Use a duplex transport, not a listener that could select the draft.
     let (client, host) = tokio::io::duplex(4096);
     let mut client = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
@@ -104,11 +104,12 @@ async fn protocol_13_websocket_late_attach_and_addressed_row_repair() {
     relay();
     let [
         Outbound::Event {
+            seq: None,
             observation: SessionObservation::PresentationSnapshot(snapshot),
             ..
         },
         Outbound::Event {
-            seq,
+            seq: Some(seq),
             class,
             observation:
                 SessionObservation::TranscriptStream {
@@ -126,7 +127,7 @@ async fn protocol_13_websocket_late_attach_and_addressed_row_repair() {
     let received: Value = transfer(
         &mut host,
         &mut client,
-        &v13::HostFrameV13::Snapshot(baseline),
+        &v14::HostFrameV14::Snapshot(baseline),
     )
     .await;
     let row = received["items"][0]["key"].clone();
@@ -137,11 +138,11 @@ async fn protocol_13_websocket_late_attach_and_addressed_row_repair() {
     let received: Value = transfer(
         &mut host,
         &mut client,
-        &v13::HostFrameV13::Event {
+        &v14::HostFrameV14::Event {
             attachment,
             seq,
             class,
-            observation: Box::new(protocol_13::append(delta).unwrap()),
+            observation: Box::new(protocol_14::append(delta).unwrap()),
             client_id: None,
             blobs: Vec::new(),
         },
@@ -176,7 +177,7 @@ async fn repair(
     attachment: wire::AttachmentId,
     row: &Value,
 ) -> Value {
-    let v13::ClientFrame::Draft(v13::ClientFrameV13::Request { id, op }) = transfer(
+    let v14::ClientFrame::Draft(v14::ClientFrameV14::Request { id, op }) = transfer(
         client,
         host,
         &json!({
@@ -188,19 +189,19 @@ async fn repair(
     else {
         panic!("draft row read request")
     };
-    let v13::Op::Draft(op) = *op else {
+    let v14::Op::Draft(op) = *op else {
         panic!("draft row read")
     };
-    let outcome = protocol_13::read_live_row(root, attachment, &op).unwrap();
-    transfer(host, client, &v13::HostFrameV13::Response { id, outcome }).await
+    let outcome = protocol_14::read_live_row(root, attachment, &op).unwrap();
+    transfer(host, client, &v14::HostFrameV14::Response { id, outcome }).await
 }
 
-fn first_page(attachment: wire::AttachmentId, snapshot: PresentationSnapshot) -> v13::Baseline {
-    let live_rows = protocol_13::live_lengths(&snapshot.items);
-    v13::Baseline {
+fn first_page(attachment: wire::AttachmentId, snapshot: PresentationSnapshot) -> v14::Baseline {
+    let live_rows = protocol_14::live_lengths(&snapshot.items);
+    v14::Baseline {
         attachment,
         scope: snapshot.scope,
-        revision: v13::RetainedRevision {
+        revision: v14::RetainedRevision {
             host_generation: 1,
             revision: snapshot.revision,
             token: "test-viewport".into(),
@@ -212,7 +213,7 @@ fn first_page(attachment: wire::AttachmentId, snapshot: PresentationSnapshot) ->
             .into_iter()
             .map(|item| {
                 assert_eq!(item.row, TranscriptRow::assistant("Café ☕"));
-                v13::PageItem {
+                v14::PageItem {
                     key: item.key,
                     row: FramedTranscriptRow(item.row),
                     truncated_bytes: None,

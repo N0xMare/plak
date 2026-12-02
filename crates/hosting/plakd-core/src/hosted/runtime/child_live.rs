@@ -552,7 +552,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> Clone for ServeContext<P> {
 
 impl<P: plakous_host_protocol::ProtocolExtension> ServeContext<P> {
     /// Fold the committed feed only through the source's capture checkpoint.
-    /// The bounded live tail is framed separately by protocol 13.
+    /// The bounded live tail is framed separately by protocol 14.
     async fn project(
         &self,
         source: SessionTranscriptSource,

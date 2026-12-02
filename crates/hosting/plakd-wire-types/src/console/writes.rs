@@ -26,11 +26,11 @@ pub enum TemplateChange {
     FastMode {
         value: bool,
     },
-    /// Internal, after decoding the protocol 13 template operation.
+    /// Internal, after decoding the protocol 14 template operation.
     #[serde(skip)]
     #[schemars(skip)]
     ServiceTier {
-        value: Option<crate::v13::ServiceTier>,
+        value: Option<crate::v14::ServiceTier>,
     },
     Composition {
         value: Option<CompositionSelection>,

@@ -425,7 +425,7 @@ fn an_evicted_droppable_event_leaves_a_sequence_gap() {
         .take(id)
         .into_iter()
         .map(|item| match item {
-            Outbound::Event { seq, .. } => seq,
+            Outbound::Event { seq, .. } => seq.unwrap(),
             Outbound::ResyncRequired | Outbound::Moved { .. } => 0,
         })
         .collect();
@@ -598,13 +598,13 @@ fn a_superseding_state_keeps_the_order_of_events() {
         .map(|item| match item {
             Outbound::Event {
                 seq, observation, ..
-            } => (seq, observation),
+            } => (seq.unwrap(), observation),
             Outbound::ResyncRequired | Outbound::Moved { .. } => panic!("dropped"),
         })
         .collect();
     assert_eq!(
         order,
-        [(3, approval("p1")), (4, Observation::SetBusy(false))]
+        [(2, approval("p1")), (3, Observation::SetBusy(false))]
     );
 }
 
@@ -857,7 +857,7 @@ fn every_attach_gets_a_fresh_id_and_a_sequence_from_one() {
         taken
             .into_iter()
             .map(|item| match item {
-                Outbound::Event { seq, .. } => seq,
+                Outbound::Event { seq, .. } => seq.unwrap(),
                 Outbound::ResyncRequired | Outbound::Moved { .. } => panic!("dropped"),
             })
             .collect()

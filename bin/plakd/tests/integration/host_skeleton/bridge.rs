@@ -124,7 +124,7 @@ impl Bridge {
                 .checked_duration_since(Instant::now())
                 .ok_or(mpsc::RecvTimeoutError::Timeout)?;
             let line = self.lines.recv_timeout(remaining)?;
-            if let Some(frame) = crate::protocol_13::decode(&line)
+            if let Some(frame) = crate::protocol_14::decode(&line)
                 .unwrap_or_else(|error| panic!("stdout was not protocol-only: {error}: {line}"))
             {
                 return Ok(frame);

@@ -1,5 +1,5 @@
 use crate::hosted::host_service::KeptActivity;
-use plakd_wire_types::v13::LiveWork;
+use plakd_wire_types::v14::LiveWork;
 
 pub(super) fn live_work(resident: Option<(&KeptActivity, usize)>) -> LiveWork {
     fn bounded(count: usize) -> u32 {

@@ -5,11 +5,11 @@ use plakous_host_protocol::{observation_channel, views::PresentationSnapshot};
 
 #[test]
 fn draft_attach_replays_exactly_and_pages_after_restart_or_prune() {
-    use crate::host::protocol_13::{
+    use crate::host::protocol_14::{
         finish_first_page, finish_replay, prepare_first_page, prepare_replay, status,
     };
     use crate::hosted::host_service::wire::WireConnection;
-    use plakd_wire_types::v13::AttachTranscript;
+    use plakd_wire_types::v14::AttachTranscript;
     use plakous_host_protocol::intent_channel;
     use plakous_host_protocol::wire::NodeAddress;
 
@@ -52,11 +52,11 @@ fn draft_attach_replays_exactly_and_pages_after_restart_or_prune() {
         finish_first_page(wire, &stamp, 1, page).unwrap().unwrap()
     };
     let first = attach(&mut wire, 13, None);
-    let HostFrameV13::Snapshot(baseline) = &first.frames[1] else {
+    let HostFrameV14::Snapshot(baseline) = &first.frames[1] else {
         panic!("expected first page")
     };
     let retained = baseline.revision.clone();
-    let encode = |frames: &[HostFrameV13]| {
+    let encode = |frames: &[HostFrameV14]| {
         frames
             .iter()
             .map(|frame| wire::encode_line(frame).unwrap())
@@ -74,19 +74,19 @@ fn draft_attach_replays_exactly_and_pages_after_restart_or_prune() {
     pump();
     let replay = attach(&mut wire, 13, Some(&retained));
     assert!(
-        matches!(&replay.frames[0], HostFrameV13::Response { outcome: Outcome::Ok(answer), .. }
-        if matches!(answer.as_ref(), Answer::Draft(AnswerV13::Attached {
+        matches!(&replay.frames[0], HostFrameV14::Response { outcome: Outcome::Ok(answer), .. }
+        if matches!(answer.as_ref(), Answer::Draft(AnswerV14::Attached {
             transcript: AttachTranscript::Replay { from, to }, ..
         }) if from == &retained && to.revision > from.revision && to.token == from.token))
     );
     assert!(matches!(
         &replay.frames[1],
-        HostFrameV13::Event { seq: 1, .. }
+        HostFrameV14::Event { seq: 1, .. }
     ));
     assert!(
         replay.frames[1..]
             .iter()
-            .all(|frame| matches!(frame, HostFrameV13::Event { .. }))
+            .all(|frame| matches!(frame, HostFrameV14::Event { .. }))
     );
     // A ready live patch cannot pass the response and frozen replay.
     assert!(sender.send(ContentEvent::UserMessage {
@@ -118,7 +118,7 @@ fn draft_attach_replays_exactly_and_pages_after_restart_or_prune() {
         )
         .unwrap();
     let fallback = attach(&mut wire, 13, Some(&retained));
-    let HostFrameV13::Snapshot(replacement) = &fallback.frames[1] else {
+    let HostFrameV14::Snapshot(replacement) = &fallback.frames[1] else {
         panic!("prune must page")
     };
     assert_ne!(replacement.revision.token, retained.token);
@@ -143,17 +143,17 @@ fn draft_attach_replays_exactly_and_pages_after_restart_or_prune() {
         ),
     );
     let restarted = attach(&mut restarted, 14, Some(&replacement.revision));
-    assert!(matches!(&restarted.frames[1], HostFrameV13::Snapshot(page)
+    assert!(matches!(&restarted.frames[1], HostFrameV14::Snapshot(page)
         if page.revision.host_generation == 14 && page.revision.token != replacement.revision.token));
 }
 
 #[test]
 fn first_page_and_replay_admit_during_an_unbroken_keyed_run() {
-    use crate::host::protocol_13::{
+    use crate::host::protocol_14::{
         finish_first_page, finish_replay, prepare_first_page, prepare_replay, read_live_row,
     };
     use crate::hosted::host_service::wire::WireConnection;
-    use plakd_wire_types::v13::OpV13;
+    use plakd_wire_types::v14::OpV14;
     use plakous_host_protocol::views::transcript::TranscriptStreamDelta;
     use plakous_host_protocol::{SessionObservation, intent_channel, wire::NodeAddress};
 
@@ -200,7 +200,7 @@ fn first_page_and_replay_admit_during_an_unbroken_keyed_run() {
     let first = finish_first_page(&mut wire, &read, 1, page)
         .unwrap()
         .unwrap();
-    let HostFrameV13::Snapshot(baseline) = &first.frames[1] else {
+    let HostFrameV14::Snapshot(baseline) = &first.frames[1] else {
         panic!("expected a first page");
     };
     let [LiveRowLength { row, len }] = baseline.live_rows.as_slice() else {
@@ -223,7 +223,7 @@ fn first_page_and_replay_admit_during_an_unbroken_keyed_run() {
     let slice = read_live_row(
         &root,
         attachment,
-        &OpV13::ReadTranscriptRow {
+        &OpV14::ReadTranscriptRow {
             attachment,
             row: *row,
             offset: *len,
@@ -231,7 +231,7 @@ fn first_page_and_replay_admit_during_an_unbroken_keyed_run() {
     );
     assert!(
         matches!(slice, Some(Outcome::Ok(answer)) if matches!(answer.as_ref(),
-        Answer::Draft(AnswerV13::TranscriptRow { text, offset, last: true, .. })
+        Answer::Draft(AnswerV14::TranscriptRow { text, offset, last: true, .. })
         if *offset == *len && *text == missed + "tail"))
     );
 }
@@ -250,7 +250,7 @@ fn capture_refuses_store_ahead_then_replaces_provisional_rows_without_duplicates
     assert!(sender.send(ContentEvent::AssistantDelta("Café".into())));
     assert!(sender.send(ContentEvent::AssistantDelta("☕".into())));
     let live = attach(&fixture.paths, &fixture.id, 1, target(), Some(&root)).unwrap();
-    let HostFrameV13::Snapshot(baseline) = &live.frames[1] else {
+    let HostFrameV14::Snapshot(baseline) = &live.frames[1] else {
         panic!("no live baseline")
     };
     let provisional = baseline.items[0].key;
@@ -287,7 +287,7 @@ fn capture_refuses_store_ahead_then_replaces_provisional_rows_without_duplicates
         }
     ));
     let settled = attach(&fixture.paths, &fixture.id, 3, target(), Some(&root)).unwrap();
-    let HostFrameV13::Snapshot(baseline) = &settled.frames[1] else {
+    let HostFrameV14::Snapshot(baseline) = &settled.frames[1] else {
         panic!("no settled baseline")
     };
     assert_eq!(baseline.items.len(), 1);
@@ -308,7 +308,7 @@ fn missing_runtime_feed_leaves_saved_history_readable_as_one_page() {
     store.commit(&mut record).unwrap();
     fixture.seed(20, [(1, 0, "old".into()), (20, 0, "new".into())]);
     let saved = attach(&fixture.paths, &fixture.id, 1, target(), None).unwrap();
-    assert!(matches!(&saved.frames[1], HostFrameV13::Snapshot(page)
+    assert!(matches!(&saved.frames[1], HostFrameV14::Snapshot(page)
         if page.items.len() == 2 && page.last && !page.has_older));
     let other = Fixture::new();
     assert_expired(&[read_row(&other.paths, &saved.binding, 2, key(20, 0), 0)]);

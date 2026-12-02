@@ -2,7 +2,7 @@ use plakous_host_protocol::views::PresentationSnapshot;
 
 use super::{
     AttachedHistory, AttachmentId, BaselineTarget, CliResult, HistoryAttachment, HistoryBinding,
-    HostFrameV13, OpV13, PlakPaths, PreparedViewport, RequestId, RequestRefusal, RootTranscript,
+    HostFrameV14, OpV14, PlakPaths, PreparedViewport, RequestId, RequestRefusal, RootTranscript,
     TranscriptRead, ViewportMode, ViewportRevision, ViewportStart, Write, first_page_frames,
     history, prepare_first_page, read_live_row, replay_frames, retained_revision, wire,
     write_frames,
@@ -50,7 +50,7 @@ pub(in crate::host) fn prepare(
                     },
                 },
             )?;
-        let Some(HostFrameV13::Snapshot(first)) = page.frames.get(1) else {
+        let Some(HostFrameV14::Snapshot(first)) = page.frames.get(1) else {
             return Err(wire::RequestRefusal::SessionUnavailable {
                 detail: "transcript history returned no first snapshot".into(),
             });
@@ -143,7 +143,7 @@ impl HistoryBinding for Bound {
                     &self.paths,
                     &self.binding,
                     id,
-                    &plakd_wire_types::v13::HistoryCursor(cursor),
+                    &plakd_wire_types::v14::HistoryCursor(cursor),
                 ),
             ),
             TranscriptRead::Row(row, offset) => {
@@ -151,7 +151,7 @@ impl HistoryBinding for Bound {
                     read_live_row(
                         root,
                         self.attachment,
-                        &OpV13::ReadTranscriptRow {
+                        &OpV14::ReadTranscriptRow {
                             attachment: self.attachment,
                             row,
                             offset,
@@ -159,7 +159,7 @@ impl HistoryBinding for Bound {
                     )
                 });
                 let frame = if let Some(outcome) = live {
-                    HostFrameV13::Response { id, outcome }
+                    HostFrameV14::Response { id, outcome }
                 } else {
                     history::read_row(&self.paths, &self.binding, id, row, offset)
                 };

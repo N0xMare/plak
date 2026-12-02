@@ -89,7 +89,7 @@ fn host_extension_has_private_request_response_and_required_nullable_welcome() {
 
 #[test]
 fn protocol_thirteen_rejects_both_adjacent_versions_without_negotiation() {
-    assert_eq!(WIRE_VERSION, 13);
+    assert_eq!(WIRE_VERSION, 14);
     for proto in [WIRE_VERSION - 1, WIRE_VERSION + 1] {
         let hello = Hello {
             proto,

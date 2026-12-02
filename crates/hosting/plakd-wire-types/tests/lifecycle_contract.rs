@@ -2,13 +2,13 @@
 
 #![allow(clippy::unwrap_used, reason = "contract-owned codec values")]
 
-use plakd_wire_types::{lifecycle::BridgeUnavailableReason, v13::HostFrame};
+use plakd_wire_types::{lifecycle::BridgeUnavailableReason, v14::HostFrame};
 use plakous_host_protocol::wire::{self, HandshakeRefusal, WIRE_VERSION};
 use serde_json::json;
 
 #[test]
 fn lifecycle_is_a_closed_advisory_frame_with_a_bounded_retry_hint() {
-    assert_eq!(WIRE_VERSION, 13);
+    assert_eq!(WIRE_VERSION, 14);
     for phase in ["starting", "draining", "restarting", "stopping", "running"] {
         for reason in ["startup", "paired_upgrade", "cross_key_upgrade", "shutdown"] {
             let value = json!({"frame":"host_lifecycle","host_generation":7,

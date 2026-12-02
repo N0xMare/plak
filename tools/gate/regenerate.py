@@ -92,7 +92,7 @@ def wire() -> None:
         cwd=ROOT,
         text=True,
     )
-    fixture = ROOT / "bin/plakd/tests/fixtures/protocol-13-wire-schema.json"
+    fixture = ROOT / "bin/plakd/tests/fixtures/protocol-14-wire-schema.json"
     updated, count = re.subn(r'(?m)^  "binary_id": "[^"]+",$', '  "binary_id": null,', output)
     if count != 1:
         raise ValueError("expected one serving binary identity")
@@ -106,7 +106,7 @@ def wire() -> None:
     old_pin, new_pin = pin(fixture.read_text()), pin(updated)
     for relative in (
         "bin/plakd/src/wire_schema/tests.rs",
-        "docs/protocol/13/README.md",
+        "docs/protocol/14/README.md",
         "docs/spec/02-plak-product.md",
     ):
         path = ROOT / relative
@@ -115,7 +115,7 @@ def wire() -> None:
             raise ValueError(f"expected one prior wire schema pin in {relative}")
         write_if_changed(path, source.replace(old_pin, new_pin))
     write_if_changed(fixture, updated)
-    print(f"protocol 13 schema: {new_pin}", flush=True)
+    print(f"protocol 14 schema: {new_pin}", flush=True)
 
 
 def prompt_pin_rows(previous: str, rows: list[tuple[str, str]]) -> str:

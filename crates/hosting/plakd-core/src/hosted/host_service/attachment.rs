@@ -3,6 +3,7 @@
 use plakous_host_protocol::observation::Delivery;
 use plakous_host_protocol::views::transcript::TranscriptStreamDelta;
 use plakous_host_protocol::wire::{NodeAddress, RequestRefusal};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -25,6 +26,10 @@ pub struct AttachmentStatus {
     pub deltas_evicted: u64,
     /// Patches not delivered because the attachment needed a new base.
     pub patches_skipped: u64,
+    /// Queued states superseded by a newer state of the same kind.
+    pub states_replaced: u64,
+    /// Droppable observations lost other than text deltas.
+    pub events_dropped: u64,
     /// Complete logical baselines sent by the writer.
     pub baselines_sent: u64,
     /// Discontinuities observed by the writer in delivered sequences.
@@ -35,39 +40,107 @@ pub struct AttachmentStatus {
     pub queue_len: u64,
 }
 
+#[derive(Clone, Copy)]
+enum Loss {
+    Delta,
+    Patch,
+    State,
+    Event,
+}
+
+impl Loss {
+    fn event<P: ProtocolExtension>(event: &SessionObservation<P>) -> Self {
+        if is_delta(event) {
+            Self::Delta
+        } else {
+            Self::Event
+        }
+    }
+}
+
+struct LostRun {
+    last: u64,
+    counts: [u64; 4],
+}
+
+impl LostRun {
+    fn extend(&mut self, next: Self) {
+        self.last = next.last;
+        for (total, added) in self.counts.iter_mut().zip(next.counts) {
+            *total += added;
+        }
+    }
+}
+
+#[derive(Default)]
 pub(super) struct AttachmentMeter {
     values: AttachmentStatus,
     last_periodic: AttachmentStatus,
-    next_periodic: Instant,
+    next_periodic: Option<Instant>,
     seq: u64,
+    // One run per discontinuity still ahead of the committed writer. Adjacent
+    // losses coalesce even when the queue evicted them out of sequence.
+    pending: BTreeMap<u64, LostRun>,
 }
 
 impl AttachmentMeter {
-    fn new(now: Instant, seq: u64) -> Self {
-        Self {
-            values: AttachmentStatus::default(),
-            last_periodic: AttachmentStatus::default(),
-            next_periodic: now + STATUS_INTERVAL,
-            seq,
+    fn lose(&mut self, seq: u64, loss: Loss) {
+        let mut run = LostRun {
+            last: seq,
+            counts: [0; 4],
+        };
+        run.counts[loss as usize] = 1;
+        if let Some(next) = self.pending.remove(&(seq + 1)) {
+            run.extend(next);
+        }
+        if let Some((_, previous)) = self.pending.range_mut(..seq).next_back()
+            && previous.last + 1 == seq
+        {
+            previous.extend(run);
+        } else {
+            self.pending.insert(seq, run);
+        }
+    }
+
+    pub(super) fn commit_unmetered<P: ProtocolExtension>(&mut self, items: &[Pending<P>]) {
+        if self.next_periodic.is_none()
+            && let Some(through) = items.iter().rev().find_map(|item| match item {
+                Pending::Event { seq, .. } => *seq,
+                _ => None,
+            })
+        {
+            self.commit_losses(through);
+        }
+    }
+
+    fn commit_losses(&mut self, through: u64) {
+        while let Some(first) = self
+            .pending
+            .first_entry()
+            .filter(|entry| entry.get().last < through)
+        {
+            let [deltas, patches, states, events] = first.remove().counts;
+            self.values.deltas_evicted += deltas;
+            self.values.patches_skipped += patches;
+            self.values.states_replaced += states;
+            self.values.events_dropped += events;
         }
     }
 
     fn discarded<P: ProtocolExtension>(&mut self, item: &Pending<P>) {
-        if let Pending::Event { observation, .. } = item {
-            match observation {
-                Payload::Patch(_) => self.skip_patch(),
-                Payload::Other(event) if is_delta(event) => self.evict_delta(),
-                _ => {}
-            }
+        if let Pending::Event {
+            observation,
+            seq: Some(seq),
+            ..
+        } = item
+        {
+            let loss = match observation {
+                Payload::Patch(_) => Loss::Patch,
+                Payload::Other(event) => Loss::event(event),
+                Payload::Snapshot(_) => return,
+            };
+            self.lose(*seq, loss);
         }
-    }
-
-    const fn evict_delta(&mut self) {
-        self.values.deltas_evicted = self.values.deltas_evicted.saturating_add(1);
-    }
-
-    const fn skip_patch(&mut self) {
-        self.values.patches_skipped = self.values.patches_skipped.saturating_add(1);
     }
 }
 
@@ -87,14 +160,14 @@ fn is_delta<P: ProtocolExtension>(event: &SessionObservation<P>) -> bool {
 #[derive(Clone, Copy)]
 pub(super) enum SentTranscript {
     Sequence(u64),
-    Baseline(Option<u64>),
+    Baseline,
 }
 
 impl SentTranscript {
     pub(super) const fn sequence(self) -> Option<u64> {
         match self {
-            Self::Sequence(seq) | Self::Baseline(Some(seq)) => Some(seq),
-            Self::Baseline(None) => None,
+            Self::Sequence(seq) => Some(seq),
+            Self::Baseline => None,
         }
     }
 }
@@ -108,7 +181,7 @@ pub(super) struct SentBatch {
 
 impl SentBatch {
     pub(super) fn record(&mut self, sent: SentTranscript) {
-        if matches!(sent, SentTranscript::Baseline(_)) {
+        if matches!(sent, SentTranscript::Baseline) {
             self.baselines = self.baselines.saturating_add(1);
         }
         if let Some(seq) = sent.sequence() {
@@ -185,16 +258,23 @@ impl<P: ProtocolExtension> HostService<P> {
 
     pub(super) fn enable_attachment_status(&self, id: AttachmentId, now: Instant, seq: u64) {
         if let Some(held) = self.lock().attachments.get_mut(&id) {
-            held.meter
-                .get_or_insert_with(|| AttachmentMeter::new(now, seq));
+            let meter = &mut held.meter;
+            if meter.next_periodic.is_none() {
+                meter.next_periodic = Some(now + STATUS_INTERVAL);
+                meter.seq = seq;
+                meter.commit_losses(seq);
+            }
         }
     }
 
     pub(super) fn status_deadline(&self, id: AttachmentId) -> Option<Instant> {
         let state = self.lock();
         let held = state.attachments.get(&id)?;
-        let meter = held.meter.as_ref()?;
-        (held.status_values(meter) != meter.last_periodic).then_some(meter.next_periodic)
+        let meter = &held.meter;
+        if held.status_values() == meter.last_periodic {
+            return None;
+        }
+        meter.next_periodic
     }
 
     pub(super) fn attachment_status(
@@ -205,26 +285,23 @@ impl<P: ProtocolExtension> HostService<P> {
     ) -> Option<AttachmentStatus> {
         let mut state = self.lock();
         let held = state.attachments.get_mut(&id)?;
-        let values = held.status_values(held.meter.as_ref()?);
-        let meter = held.meter.as_mut()?;
+        let values = held.status_values();
+        let meter = &mut held.meter;
+        let deadline = meter.next_periodic?;
         if requested {
             return Some(values);
         }
-        if now < meter.next_periodic || values == meter.last_periodic {
+        if now < deadline || values == meter.last_periodic {
             return None;
         }
         meter.last_periodic = values;
-        meter.next_periodic = now + STATUS_INTERVAL;
+        meter.next_periodic = Some(now + STATUS_INTERVAL);
         Some(values)
     }
 
     pub(super) fn transcript_sent(&self, id: AttachmentId, sent: SentBatch) {
-        if let Some(meter) = self
-            .lock()
-            .attachments
-            .get_mut(&id)
-            .and_then(|held| held.meter.as_mut())
-        {
+        if let Some(held) = self.lock().attachments.get_mut(&id) {
+            let meter = &mut held.meter;
             meter.values.baselines_sent =
                 meter.values.baselines_sent.saturating_add(sent.baselines);
             if let Some((first, last)) = sent.sequences {
@@ -234,6 +311,7 @@ impl<P: ProtocolExtension> HostService<P> {
                     .seq_gaps
                     .saturating_add(leading_gap)
                     .saturating_add(sent.gaps);
+                meter.commit_losses(last);
                 meter.seq = last;
             }
         }
@@ -303,18 +381,16 @@ pub(super) const fn keyed_append_scope<P: ProtocolExtension>(
 }
 
 impl<P: ProtocolExtension> Attachment<P> {
-    fn status_values(&self, meter: &AttachmentMeter) -> AttachmentStatus {
+    fn status_values(&self) -> AttachmentStatus {
         AttachmentStatus {
             bytes_queued: self.queue.bytes() as u64,
             queue_len: self.queue.len() as u64,
-            ..meter.values
+            ..self.meter.values
         }
     }
 
-    pub(super) fn note_patch_skipped(&mut self) {
-        if let Some(meter) = &mut self.meter {
-            meter.skip_patch();
-        }
+    pub(super) fn note_patch_skipped(&mut self, seq: u64) {
+        self.meter.lose(seq, Loss::Patch);
     }
 
     pub(super) fn miss_patch(&mut self, scope: &TranscriptScope) {
@@ -327,8 +403,8 @@ impl<P: ProtocolExtension> Attachment<P> {
     pub(super) fn discard_transcript(&mut self, scope: &TranscriptScope) {
         self.queue.retain(|item| {
             let keep = queued_scope(item) != Some(scope);
-            if !keep && let Some(meter) = &mut self.meter {
-                meter.discarded(item);
+            if !keep {
+                self.meter.discarded(item);
             }
             keep
         });
@@ -405,8 +481,8 @@ impl<P: ProtocolExtension> Attachment<P> {
         }
         let scope = payload_scope(&observation);
         if matches!(&observation, Payload::Patch(patch) if self.fresh.contains(&patch.scope)) {
-            self.note_patch_skipped();
             self.seq += 1;
+            self.note_patch_skipped(self.seq);
             return;
         }
         if let Payload::Snapshot(snapshot) = &observation {
@@ -425,26 +501,29 @@ impl<P: ProtocolExtension> Attachment<P> {
         } else {
             None
         };
-        if let Some(index) = replacement {
-            // A queued state of its kind is superseded: the old one goes,
-            // and the new one takes its turn after what came before it.
-            self.queue.remove(index);
+        if let Some(index) = replacement
+            && let Some(Pending::Event { seq: Some(seq), .. }) = self.queue.remove(index)
+        {
+            self.meter.lose(seq, Loss::State);
         }
-        self.seq += 1;
+        // Baselines already have a multipart ordered wire boundary of their
+        // own. Neither a sent baseline nor a superseded one consumes a number.
+        let seq = (!matches!(observation, Payload::Snapshot(_))).then(|| {
+            self.seq += 1;
+            self.seq
+        });
         let cost = Queue::<P>::charge(encoded);
         if !self.make_room(cost, capacity, !droppable && scope.is_none()) {
             if let Some(scope) = scope {
-                if matches!(observation, Payload::Patch(_)) {
-                    self.note_patch_skipped();
+                if let Some(seq) = seq {
+                    self.note_patch_skipped(seq);
                 }
                 self.miss_patch(scope);
             } else if droppable {
-                if let Payload::Other(lost) = &observation {
-                    if is_delta(lost)
-                        && let Some(meter) = &mut self.meter
-                    {
-                        meter.evict_delta();
-                    }
+                if let Payload::Other(lost) = &observation
+                    && let Some(seq) = seq
+                {
+                    self.meter.lose(seq, Loss::event(lost));
                     self.note_loss(lost);
                 }
             } else {
@@ -473,7 +552,7 @@ impl<P: ProtocolExtension> Attachment<P> {
         self.queue.push(
             Pending::Event {
                 client_id: None,
-                seq: self.seq,
+                seq,
                 class,
                 observation,
             },
@@ -499,15 +578,12 @@ impl<P: ProtocolExtension> Attachment<P> {
             if let Some(index) = oldest {
                 if let Some(Pending::Event {
                     observation: Payload::Other(lost),
+                    seq: Some(seq),
                     ..
                 }) = self.queue.remove(index)
                 {
+                    self.meter.lose(seq, Loss::event(&lost));
                     self.note_loss(&lost);
-                    if is_delta(&lost)
-                        && let Some(meter) = &mut self.meter
-                    {
-                        meter.evict_delta();
-                    }
                 }
             } else if let Some(scope) = may_discard_transcript
                 .then(|| self.queue.iter().find_map(queued_scope).cloned())

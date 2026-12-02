@@ -155,8 +155,8 @@ where
 
     /// Record a complete logical baseline, never individual parts. Buffered
     /// writers commit this mark only once ordered output has drained.
-    pub fn record_baseline_sent(&mut self, id: AttachmentId, seq: Option<u64>) {
-        self.record_sent(id, SentTranscript::Baseline(seq));
+    pub fn record_baseline_sent(&mut self, id: AttachmentId) {
+        self.record_sent(id, SentTranscript::Baseline);
     }
 
     /// Record a successfully written sequenced event, including replay patches.

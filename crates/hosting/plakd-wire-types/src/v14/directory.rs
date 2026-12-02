@@ -169,13 +169,13 @@ pub enum ReconcileSubphase {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum PlacementReason {
-    Draft(PlacementReasonV13),
+    Draft(PlacementReasonV14),
     Shared(SharedPlacementReason),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "reason", rename_all = "snake_case", deny_unknown_fields)]
-pub enum PlacementReasonV13 {
+pub enum PlacementReasonV14 {
     RunnerUnreachable { phase: RunnerPhase, timed_out: bool },
 }
 

@@ -79,7 +79,7 @@ pub use tool_rows::{FramedObservation, FramedTranscriptRow};
 /// switch, the failed-turn usage limit and console custody.
 /// 13 adds retained transcript viewports, typed directory and console facts,
 /// and attachment, blob and host lifecycle outcomes.
-pub const WIRE_VERSION: u32 = 13;
+pub const WIRE_VERSION: u32 = 14;
 
 /// The standalone diagnostic uses a reserved number outside the product's
 /// sequential protocol versions. The neutral clients decode only this dialect.

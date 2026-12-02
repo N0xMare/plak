@@ -50,7 +50,7 @@ fn notices_to_eof(mut reader: BufReader<UnixStream>, generation: u64) -> Vec<Hos
             reason,
             target,
             retry_after_ms,
-        } = match crate::protocol_13::decode(&line).unwrap() {
+        } = match crate::protocol_14::decode(&line).unwrap() {
             Some(frame) => frame,
             None => continue,
         } {
@@ -73,7 +73,7 @@ fn notices_to_eof(mut reader: BufReader<UnixStream>, generation: u64) -> Vec<Hos
 }
 
 #[test]
-fn host_lifecycle_protocol_twelve_gets_only_version_mismatch_even_at_planned_stop() {
+fn host_lifecycle_protocol_thirteen_gets_only_version_mismatch_even_at_planned_stop() {
     let Some(fixture) = fixture() else { return };
     let mut host = start(&fixture);
     let mut stream = UnixStream::connect(&host.socket).unwrap();
@@ -81,7 +81,7 @@ fn host_lifecycle_protocol_twelve_gets_only_version_mismatch_even_at_planned_sto
     stream
         .write_all(
             encode_line(&ClientFrame::<PlakExtension>::Hello(Hello {
-                proto: 12,
+                proto: 13,
                 binary_id: "previous-protocol-test".into(),
                 caps: Vec::new(),
             }))
@@ -94,14 +94,14 @@ fn host_lifecycle_protocol_twelve_gets_only_version_mismatch_even_at_planned_sto
     reader.read_line(&mut line).unwrap();
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&line).unwrap(),
-        json!({"frame":"refused","kind":"version_mismatch","host":WIRE_VERSION,"client":12})
+        json!({"frame":"refused","kind":"version_mismatch","host":WIRE_VERSION,"client":13})
     );
     stop(&mut host);
     let mut remaining = String::new();
     reader.read_to_string(&mut remaining).unwrap();
     assert!(
         remaining.is_empty(),
-        "protocol 12 received new frames: {remaining}"
+        "protocol 13 received new frames: {remaining}"
     );
 }
 

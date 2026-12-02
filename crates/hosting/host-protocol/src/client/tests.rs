@@ -12,7 +12,7 @@ mod slow_link;
 #[test]
 fn neutral_connect_helpers_refuse_product_hellos_locally() {
     let transport = || Transport::new(std::io::empty(), std::io::sink());
-    for proto in [12, crate::wire::WIRE_VERSION] {
+    for proto in [13, crate::wire::WIRE_VERSION] {
         let product = Hello { proto, ..hello() };
         for result in [
             connect::<Core>(transport(), product.clone()),

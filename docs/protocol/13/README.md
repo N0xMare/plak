@@ -1,25 +1,28 @@
-# Client protocol 13
+# Client protocol 13 (predecessor reference)
 
-Use [protocol-13-wire-schema.json](../../../bin/plakd/tests/fixtures/protocol-13-wire-schema.json),
-for the checked-in build-independent contract. It has both frame directions and the
-shared JSON Schema draft 2020-12 definitions. Its `binary_id` is null;
-`plakd wire schema` prints the serving binary's actual identity. For validation,
-select `client_frame` or `host_frame` as the root and keep the document's
-`$defs` in scope. The normalized pin is SHA-256 of compact JSON with all
+This is an unverified predecessor reference. Current tests do not validate
+these artifacts, and the current host serves [protocol 14](../14/README.md).
+
+See [protocol-13-wire-schema.json](../../../bin/plakd/tests/fixtures/protocol-13-wire-schema.json)
+for the archived build-independent schema. It has both frame directions and the
+shared JSON Schema draft 2020-12 definitions. Its `binary_id` is null. On a
+protocol 13 binary, `plakd wire schema` prints the binary's actual identity.
+For validation, select `client_frame` or `host_frame` as the root and keep the
+document's `$defs` in scope. The normalized pin is SHA-256 of compact JSON with all
 object keys sorted, omitting only `binary_id`:
 `f86d0fd6147b7d067c18a78b9174e801e7e87bc323c74b19a74960173a73030d`.
 
 The [client frames](../../../crates/hosting/plakd-wire-types/tests/fixtures/protocol-13-client.jsonl)
 and [host frames](../../../crates/hosting/plakd-wire-types/tests/fixtures/protocol-13-host.jsonl)
-are NDJSON examples, checked by the wire-types tests. They illustrate
-independent scenarios, not a single connection capture.
+are archived NDJSON examples, not checked by the current wire-types tests.
+They illustrate independent scenarios, not a single connection capture.
 
 ## Changes from protocol 12
 
 The rows below follow the decoder's replaced cases, including cases that keep
 their tag but no longer accept a v12 body. Here `?` means optional; null is
-written explicitly. Upgrade the entire codec at once: the host serves only
-protocol 13, and the v12 shapes are not a fallback.
+written explicitly. The upgrade required replacing the entire codec at once:
+protocol 13 hosts did not accept v12 shapes.
 Send `hello.proto: 13` and require `welcome.proto: 13`. The handshake shapes
 are unchanged; a v12 Hello gets `frame: refused`, `kind: version_mismatch`.
 
@@ -218,9 +221,9 @@ topology grants are resolved only at runtime and aren't included. A menu
 that cannot be compiled from the definition is empty with a
 `tool_resolution_unavailable` diagnostic.
 
-The host serves only 13. Use the exact build's schema and pair it with
-matching client artifacts before connecting. A Hello for 12 receives
-`{"frame":"refused","kind":"version_mismatch","host":13,"client":12}` and no
+A protocol 13 host served only 13. Use the exact predecessor build's schema
+and pair it with matching client artifacts before connecting. A Hello for 12
+received `{"frame":"refused","kind":"version_mismatch","host":13,"client":12}` and no
 Welcome. There is no negotiation or fallback.
 
 The directory uses the latest retained assistant prose, or the latest

@@ -580,7 +580,7 @@ mod tests {
     #[test]
     fn explicit_attachment_status_uses_only_bounded_control_output() {
         use crate::hosted::host_service::wire::WireConnection;
-        use plakd_wire_types::v13::{Answer, AnswerV13, HostFrameV13, Outcome};
+        use plakd_wire_types::v14::{Answer, AnswerV14, HostFrameV14, Outcome};
         use plakous_host_protocol::{intent_channel, wire::NodeAddress};
 
         let outbox = Outbox::default();
@@ -591,7 +591,7 @@ mod tests {
         };
         let mut wire =
             WireConnection::<PlakExtension, _>::new(root.clone(), outbox.clone(), actions)
-                .with_attachment_status(super::super::protocol_13::status);
+                .with_attachment_status(super::super::protocol_14::status);
         wire.publisher().publish(
             plakous_host_protocol::SessionObservation::PresentationSnapshot(
                 PresentationSnapshot::empty(1),
@@ -612,17 +612,17 @@ mod tests {
         let (frame, ordered) = outbox.pop().unwrap().unwrap();
         let frame = frame.unwrap();
         assert!(matches!(
-            serde_json::from_slice::<HostFrameV13>(&frame).unwrap(),
-            HostFrameV13::Response { id: 4, outcome: Outcome::Ok(answer) }
-                if matches!(*answer, Answer::Draft(AnswerV13::AttachmentStatusRequested))
+            serde_json::from_slice::<HostFrameV14>(&frame).unwrap(),
+            HostFrameV14::Response { id: 4, outcome: Outcome::Ok(answer) }
+                if matches!(*answer, Answer::Draft(AnswerV14::AttachmentStatusRequested))
         ));
         assert!(!ordered);
         assert!(!outbox.sent(frame.len(), ordered));
         let (frame, ordered) = outbox.pop().unwrap().unwrap();
         let frame = frame.unwrap();
         assert!(
-            matches!(serde_json::from_slice::<HostFrameV13>(&frame).unwrap(),
-            HostFrameV13::AttachmentStatus {
+            matches!(serde_json::from_slice::<HostFrameV14>(&frame).unwrap(),
+            HostFrameV14::AttachmentStatus {
                 attachment, request_id: Some(4), baselines_sent: 1, seq_gaps: 0,
                 bytes_queued: 0, queue_len: 0, ..
             } if attachment == first.attachment)

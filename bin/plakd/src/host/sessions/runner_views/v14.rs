@@ -1,7 +1,7 @@
 #[cfg(test)]
-use plakd_wire_types::v13::{HostFrameV13, RequestRefusal, RequestRefusalV13, RunnerOptions};
-use plakd_wire_types::v13::{
-    PlacementReason, PlacementReasonV13, ReconcileSubphase, RunnerPhase, RunnerStatus,
+use plakd_wire_types::v14::{HostFrameV14, RequestRefusal, RequestRefusalV14, RunnerOptions};
+use plakd_wire_types::v14::{
+    PlacementReason, PlacementReasonV14, ReconcileSubphase, RunnerPhase, RunnerStatus,
 };
 #[cfg(test)]
 use plakous_host_protocol::wire;
@@ -51,7 +51,7 @@ fn placement_reason(
     } = failure
     {
         return Some(PlacementReason::Draft(
-            PlacementReasonV13::RunnerUnreachable {
+            PlacementReasonV14::RunnerUnreachable {
                 phase: phase(failed)?,
                 timed_out,
             },
@@ -81,7 +81,7 @@ fn refusal(runner: &RunnerLabel, failure: PlacementFailure, rows: &[RunnerRow]) 
         ));
     }
     match placement_reason(failure, Some(runner), rows) {
-        Some(reason) => RequestRefusal::Draft(RequestRefusalV13::PlacementRefused {
+        Some(reason) => RequestRefusal::Draft(RequestRefusalV14::PlacementRefused {
             runner: runner.clone(),
             reason: Box::new(reason),
         }),
@@ -142,11 +142,11 @@ fn options_progress(
     runner: RunnerLabel,
     probe: ProbePhase,
     row: Option<RunnerOptions>,
-) -> Option<HostFrameV13> {
+) -> Option<HostFrameV14> {
     if probe == ProbePhase::Reconcile && row.is_none() {
         return None;
     }
-    Some(HostFrameV13::OptionsProgress {
+    Some(HostFrameV14::OptionsProgress {
         request_id,
         runner,
         phase: phase(probe),

@@ -359,7 +359,7 @@ pub enum ReadRefusal {
         cause: WorkspaceReadFailure,
         /// Source evidence for the typed Changes version refusal.
         #[serde(skip)]
-        version: Option<crate::v13::ChangesRefusal>,
+        version: Option<crate::v14::ChangesRefusal>,
     },
     EnvironmentOverride {
         proven_no_effect: bool,

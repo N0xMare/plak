@@ -89,7 +89,7 @@ fn template(console: &Console, id: &str, changes: Vec<TemplateChange>) -> HostRe
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn protocol_thirteen_round_trips_each_named_service_tier_and_standard() -> TestResult {
-    use plakd_wire_types::v13::ServiceTier;
+    use plakd_wire_types::v14::ServiceTier;
 
     let (_root, console) = fixture();
     let id = "worker";

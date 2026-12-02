@@ -35,7 +35,7 @@ impl<P: ProtocolExtension> crate::hosted::host_service::State<P> {
             return;
         };
         if let Some(super::super::Pending::Event {
-            seq,
+            seq: Some(seq),
             client_id: Some(_),
             ..
         }) = held.queue.back()

@@ -1,16 +1,16 @@
-//! Offline protocol 13 example and strict-decoding contracts.
+//! Offline protocol 14 example and strict-decoding contracts.
 
 use plakd_wire_types::PlakExtension;
-use plakd_wire_types::v13::{ClientFrame, HostFrame, SessionPreview};
+use plakd_wire_types::v14::{ClientFrame, HostFrame, SessionPreview};
 use plakous_host_protocol::wire;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-#[path = "protocol_13/schema.rs"]
+#[path = "protocol_14/schema.rs"]
 mod schema;
 
-const CLIENT: &str = include_str!("fixtures/protocol-13-client.jsonl");
-const HOST: &str = include_str!("fixtures/protocol-13-host.jsonl");
+const CLIENT: &str = include_str!("fixtures/protocol-14-client.jsonl");
+const HOST: &str = include_str!("fixtures/protocol-14-host.jsonl");
 
 #[test]
 fn every_example_matches_the_pinned_schema() -> Result<(), Box<dyn std::error::Error>> {
@@ -38,8 +38,8 @@ fn round_trip<T: DeserializeOwned + Serialize>(
 fn examples_round_trip_as_complete_frames() -> Result<(), Box<dyn std::error::Error>> {
     let client = round_trip::<ClientFrame>(CLIENT)?;
     let host = round_trip::<HostFrame>(HOST)?;
-    assert_eq!(client[0]["proto"], 13);
-    assert_eq!(wire::WIRE_VERSION, 13);
+    assert_eq!(client[0]["proto"], 14);
+    assert_eq!(wire::WIRE_VERSION, 14);
 
     let (first, last) = (&host[1], &host[2]);
     assert_eq!(

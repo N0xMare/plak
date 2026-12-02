@@ -83,7 +83,7 @@ pub(super) fn review_rows(host: &Host) -> Vec<SessionRow> {
             binary_id: "review".into(),
             caps: Vec::new(),
         },
-        crate::protocol_13::decode,
+        crate::protocol_14::decode,
     )
     .unwrap();
     send.request_operation(Op::ListSessions {
@@ -108,7 +108,7 @@ pub(super) fn create(host: &Host, fixture: &Fixture) -> Option<String> {
             binary_id: "crash-terminal".into(),
             caps: Vec::new(),
         },
-        crate::protocol_13::decode,
+        crate::protocol_14::decode,
     )
     .ok()?;
     send.request_operation(Op::NewSession {

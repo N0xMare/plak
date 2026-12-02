@@ -6,7 +6,7 @@
 #[cfg(test)]
 mod principal_tests;
 #[cfg(test)]
-mod protocol_13_tests;
+mod protocol_14_tests;
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -372,7 +372,7 @@ async fn admit(
         .buffered_output()
         .with_blob_refusal_output(crate::draft_wire::write_blob_refusal)
         .with_lifecycle_output(crate::draft_wire::write_lifecycle)
-        .with_attachment_status(crate::host::protocol_13::status)
+        .with_attachment_status(crate::host::protocol_14::status)
         .with_snapshot_output(move |attachment, snapshot| {
             snapshots.snapshot_v13(generation, attachment, snapshot)
         }))

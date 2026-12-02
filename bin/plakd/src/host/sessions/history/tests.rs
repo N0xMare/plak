@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use crate::hosted::sessions::SessionRecord;
 use crate::hosted::sessions::projector::{ProductIntents, SessionViews, ViewWrites, run};
-use plakd_wire_types::v13::{LiveRowLength, RetainedRevision};
+use plakd_wire_types::v14::{LiveRowLength, RetainedRevision};
 use plakous::agent::CommandId;
 use plakous::sessions::{
     AgentSessions, CreateSessionOutcome, CreateSessionRequest, OpenedSession, SessionBackend,
@@ -70,7 +70,7 @@ fn a_baseline_captured_before_notice_settlement_keeps_its_provisional_key_only()
         };
         let page = first_with_live(&history, &turns, &live)?;
         let frames = framing::baseline(page, target(), live)?;
-        let [HostFrameV13::Snapshot(baseline)] = frames.as_slice() else {
+        let [HostFrameV14::Snapshot(baseline)] = frames.as_slice() else {
             panic!("one baseline page");
         };
         assert_eq!(
@@ -86,8 +86,8 @@ fn a_baseline_captured_before_notice_settlement_keeps_its_provisional_key_only()
     .unwrap();
 }
 
-fn cursor_of(frames: &[HostFrameV13]) -> HistoryCursor {
-    let HostFrameV13::Snapshot(baseline) = &frames[1] else {
+fn cursor_of(frames: &[HostFrameV14]) -> HistoryCursor {
+    let HostFrameV14::Snapshot(baseline) = &frames[1] else {
         panic!("no baseline")
     };
     baseline.older_cursor.clone().unwrap()
@@ -165,7 +165,7 @@ async fn a_wake_without_a_user_row_starts_a_page_and_cursor_survives_append_and_
         .unwrap();
     let views = apply_feed(&sessions, &mut store, &record, SessionViews::empty()).await;
     let attached = attach(&paths, &record.id, 1, target(), None).unwrap();
-    let HostFrameV13::Snapshot(baseline) = &attached.frames[1] else {
+    let HostFrameV14::Snapshot(baseline) = &attached.frames[1] else {
         panic!("no baseline")
     };
     assert_eq!(baseline.older_rows, 2);
@@ -181,7 +181,7 @@ async fn a_wake_without_a_user_row_starts_a_page_and_cursor_survives_append_and_
     let cursor = cursor_of(&attached.frames);
     let expected = older(&paths, &attached.binding, 2, &cursor);
     assert!(
-        matches!(&expected[1], HostFrameV13::HistoryPage { items, last: true, has_older: false, .. } if items.len() == 2)
+        matches!(&expected[1], HostFrameV14::HistoryPage { items, last: true, has_older: false, .. } if items.len() == 2)
     );
 
     session
@@ -229,10 +229,10 @@ async fn a_wake_without_a_user_row_starts_a_page_and_cursor_survives_append_and_
     assert_expired(&older(&paths, &successor.binding, 2, &rebound_cursor));
 }
 
-fn assert_expired(frames: &[HostFrameV13]) {
+fn assert_expired(frames: &[HostFrameV14]) {
     assert!(
-        matches!(frames, [HostFrameV13::Response { outcome: Outcome::Refused(refusal), .. }]
-        if **refusal == RequestRefusal::Draft(RequestRefusalV13::CursorExpired))
+        matches!(frames, [HostFrameV14::Response { outcome: Outcome::Refused(refusal), .. }]
+        if **refusal == RequestRefusal::Draft(RequestRefusalV14::CursorExpired))
     );
 }
 
@@ -304,7 +304,7 @@ fn baseline_parts_keep_one_turn_order_and_merge_live_rows_by_key() {
     let fixture = Fixture::new();
     assert!(
         matches!(&attach(&fixture.paths, &fixture.id, 1, target(), None).unwrap().frames[1],
-        HostFrameV13::Snapshot(baseline) if baseline.items.is_empty() && baseline.last && !baseline.has_older)
+        HostFrameV14::Snapshot(baseline) if baseline.items.is_empty() && baseline.last && !baseline.has_older)
     );
     let body = "☕".repeat(52_000);
     fixture.seed(
@@ -337,7 +337,7 @@ fn baseline_parts_keep_one_turn_order_and_merge_live_rows_by_key() {
         let parts = framing::baseline(page, target(), live)?;
         assert_eq!(parts.len(), 2);
         for (index, (frame, expected)) in parts.iter().zip([live_key, key(105, 12)]).enumerate() {
-            let HostFrameV13::Snapshot(baseline) = frame else {
+            let HostFrameV14::Snapshot(baseline) = frame else {
                 panic!("wrong frame")
             };
             assert!(baseline.has_older);
@@ -372,7 +372,7 @@ fn an_oversized_encoded_row_keeps_a_scalar_prefix_and_is_readable_by_key() {
     fixture.seed(42, [(42, 99, body.clone())]);
     let attached = attach(&fixture.paths, &fixture.id, 1, target(), None).unwrap();
     assert!(serde_json::to_vec(&attached.frames[1]).unwrap().len() < wire::MAX_LINE_BYTES);
-    let HostFrameV13::Snapshot(part) = &attached.frames[1] else {
+    let HostFrameV14::Snapshot(part) = &attached.frames[1] else {
         panic!("no baseline")
     };
     let item = &part.items[0];
@@ -380,14 +380,14 @@ fn an_oversized_encoded_row_keeps_a_scalar_prefix_and_is_readable_by_key() {
     assert!(body.is_char_boundary(tail));
     assert_eq!(item.truncated_bytes, Some((body.len() - tail) as u64));
     let reply = read_row(&fixture.paths, &attached.binding, 2, row, tail as u64);
-    let HostFrameV13::Response {
+    let HostFrameV14::Response {
         outcome: Outcome::Ok(answer),
         ..
     } = reply
     else {
         panic!("no answer")
     };
-    let Answer::Draft(AnswerV13::TranscriptRow {
+    let Answer::Draft(AnswerV14::TranscriptRow {
         offset, end, text, ..
     }) = *answer
     else {
@@ -398,7 +398,7 @@ fn an_oversized_encoded_row_keeps_a_scalar_prefix_and_is_readable_by_key() {
     assert_ne!(text, "");
     assert!(
         matches!(read_row(&fixture.paths, &attached.binding, 3, row, 1),
-        HostFrameV13::Response { outcome: Outcome::Refused(reason), .. }
+        HostFrameV14::Response { outcome: Outcome::Refused(reason), .. }
           if matches!(reason.as_ref(), RequestRefusal::Shared(reason) if matches!(reason.as_inner(), wire::RequestRefusal::Malformed { .. })))
     );
     assert_expired(&[read_row(
@@ -463,7 +463,7 @@ fn large_history_measurement() {
         older.len()
     );
     assert!(
-        matches!(&parts[0], HostFrameV13::Snapshot(page) if page.items.len() == 8 && page.older_rows == 7_992 && page.older_bytes == 8_183_808)
+        matches!(&parts[0], HostFrameV14::Snapshot(page) if page.items.len() == 8 && page.older_rows == 7_992 && page.older_bytes == 8_183_808)
     );
 }
 

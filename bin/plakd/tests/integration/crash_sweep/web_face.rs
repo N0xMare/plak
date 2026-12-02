@@ -390,7 +390,7 @@ fn connect(socket: &std::path::Path, session: &str) -> Result<Connection, String
         transport,
         hello,
         root,
-        crate::protocol_13::decode,
+        crate::protocol_14::decode,
     )
     .map_err(|error| error.to_string())?;
     if welcome.session.is_some() {

@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use schemars::generate::SchemaSettings;
 use serde_json::Value;
 
-/// The exact protocol 13 JSON Schema document. Each frame root references
+/// The exact protocol 14 JSON Schema document. Each frame root references
 /// the shared definitions under `$defs`. Pass no identity for a portable pin.
 #[must_use]
 pub fn schema(binary_id: Option<&str>) -> Value {

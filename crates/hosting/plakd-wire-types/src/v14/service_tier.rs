@@ -27,13 +27,13 @@ pub enum ServiceTier {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum HostRequest {
-    Draft(HostRequestV13),
+    Draft(HostRequestV14),
     Shared(Box<SharedHostRequest>),
 }
 
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "request", rename_all = "snake_case", deny_unknown_fields)]
-pub enum HostRequestV13 {
+pub enum HostRequestV14 {
     TemplatePut {
         id: String,
         changes: Vec<TemplateChange>,
@@ -42,7 +42,7 @@ pub enum HostRequestV13 {
     },
 }
 
-impl std::fmt::Debug for HostRequestV13 {
+impl std::fmt::Debug for HostRequestV14 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TemplatePut").finish_non_exhaustive()
     }
@@ -51,13 +51,13 @@ impl std::fmt::Debug for HostRequestV13 {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum TemplateChange {
-    Draft(TemplateChangeV13),
+    Draft(TemplateChangeV14),
     Shared(SharedTemplateChange),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "field", rename_all = "snake_case", deny_unknown_fields)]
-pub enum TemplateChangeV13 {
+pub enum TemplateChangeV14 {
     ServiceTier {
         #[serde(deserialize_with = "required")]
         #[schemars(required, schema_with = "nullable::<ServiceTier>")]
@@ -68,13 +68,13 @@ pub enum TemplateChangeV13 {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum SurfaceObservation {
-    Draft(SurfaceObservationV13),
+    Draft(SurfaceObservationV14),
     Shared(Box<SharedSurfaceObservation>),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum SurfaceObservationV13 {
+pub enum SurfaceObservationV14 {
     Profiles(ProfilesView),
     SessionProfile(Box<ProfileRow>),
 }

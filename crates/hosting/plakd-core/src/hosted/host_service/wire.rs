@@ -1438,14 +1438,13 @@ where
                 }
                 Outbound::Event {
                     observation: SessionObservation::PresentationSnapshot(snapshot),
-                    seq,
                     ..
                 } => {
                     self.write_snapshot(attachment, snapshot)?;
                     if self.attachment.is_none() {
                         break;
                     }
-                    self.record_baseline_sent(attachment, Some(seq));
+                    self.record_baseline_sent(attachment);
                 }
                 Outbound::Event {
                     seq,
@@ -1453,6 +1452,7 @@ where
                     observation,
                     client_id,
                 } => {
+                    let seq = seq.ok_or_else(|| CliFailure::new("unnumbered queued event"))?;
                     let mut observation = shown(observation);
                     self.decorate_runners(&mut observation);
                     let taken = take_observation_images(&mut observation, &format!("e{seq}"));
@@ -1569,7 +1569,7 @@ where
                 Ok(None) => Ok(()),
                 Err(WireError::TooLarge) => {
                     skipped = true;
-                    self.service.lose_wire_patch(attachment, &patch.scope);
+                    self.service.lose_wire_patch(attachment, seq, &patch.scope);
                     Ok(())
                 }
                 Err(error) => Err(CliFailure::new(error.to_string())),

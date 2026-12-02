@@ -29,7 +29,7 @@ spec.loader.exec_module(host_client)
 
 class FirstPageTests(unittest.TestCase):
     def test_backpressure_retries_and_assembles_the_keyed_page(self):
-        fixture = ROOT / "crates/hosting/plakd-wire-types/tests/fixtures/protocol-13-host.jsonl"
+        fixture = ROOT / "crates/hosting/plakd-wire-types/tests/fixtures/protocol-14-host.jsonl"
         attached, first, last, *_ = map(json.loads, fixture.read_text().splitlines())
         anchor = (1 << 64) - 1
         last["items"][0]["key"]["anchor"] = anchor

@@ -82,25 +82,25 @@ fn decode_lifecycle_response(
     Option<plakous_host_protocol::wire::HostFrame<PlakExtension>>,
     plakous_host_protocol::wire::WireError,
 > {
-    use plakd_wire_types::v13::{self, HostFrameV13};
+    use plakd_wire_types::v14::{self, HostFrameV14};
     use plakous_host_protocol::wire::{self, HostFrame, Outcome};
-    Ok(match wire::decode_line::<v13::HostFrame>(line)? {
-        v13::HostFrame::Shared(frame) => Some(frame.into_inner()),
-        v13::HostFrame::Draft(frame) => match *frame {
-            HostFrameV13::Response { id, outcome } => match outcome {
-                v13::Outcome::Ok(answer) => match *answer {
-                    v13::Answer::Shared(answer) => Some(HostFrame::Response {
+    Ok(match wire::decode_line::<v14::HostFrame>(line)? {
+        v14::HostFrame::Shared(frame) => Some(frame.into_inner()),
+        v14::HostFrame::Draft(frame) => match *frame {
+            HostFrameV14::Response { id, outcome } => match outcome {
+                v14::Outcome::Ok(answer) => match *answer {
+                    v14::Answer::Shared(answer) => Some(HostFrame::Response {
                         id,
                         outcome: Outcome::Ok(answer.into_inner()),
                     }),
-                    v13::Answer::Draft(_) => None,
+                    v14::Answer::Draft(_) => None,
                 },
-                v13::Outcome::Refused(reason) => match *reason {
-                    v13::RequestRefusal::Shared(reason) => Some(HostFrame::Response {
+                v14::Outcome::Refused(reason) => match *reason {
+                    v14::RequestRefusal::Shared(reason) => Some(HostFrame::Response {
                         id,
                         outcome: Outcome::Refused(reason.into_inner()),
                     }),
-                    v13::RequestRefusal::Draft(reason) => Some(HostFrame::Response {
+                    v14::RequestRefusal::Draft(reason) => Some(HostFrame::Response {
                         id,
                         outcome: Outcome::Refused(draft_refusal(reason)),
                     }),
@@ -112,22 +112,22 @@ fn decode_lifecycle_response(
 }
 
 fn draft_refusal(
-    reason: plakd_wire_types::v13::RequestRefusalV13,
+    reason: plakd_wire_types::v14::RequestRefusalV14,
 ) -> plakous_host_protocol::wire::RequestRefusal {
-    use plakd_wire_types::v13::{
-        PlacementReason, PlacementReasonV13, ReconcileSubphase, RequestRefusalV13, RunnerPhase,
+    use plakd_wire_types::v14::{
+        PlacementReason, PlacementReasonV14, ReconcileSubphase, RequestRefusalV14, RunnerPhase,
     };
     use plakous_host_protocol::wire::{self, RequestRefusal};
     match reason {
-        RequestRefusalV13::CursorExpired => RequestRefusal::Unsupported {
+        RequestRefusalV14::CursorExpired => RequestRefusal::Unsupported {
             detail: "the transcript is outside the current attachment".into(),
         },
-        RequestRefusalV13::PlacementRefused { runner, reason } => {
+        RequestRefusalV14::PlacementRefused { runner, reason } => {
             RequestRefusal::PlacementRefused {
                 runner,
                 reason: Box::new(match *reason {
                     PlacementReason::Shared(reason) => reason.into_inner(),
-                    PlacementReason::Draft(PlacementReasonV13::RunnerUnreachable {
+                    PlacementReason::Draft(PlacementReasonV14::RunnerUnreachable {
                         phase,
                         timed_out,
                     }) => wire::PlacementReason::RunnerUnreachable {

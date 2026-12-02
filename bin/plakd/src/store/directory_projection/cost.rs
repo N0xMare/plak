@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use plakd_wire_types::v13::{Cost, TreeCost};
+use plakd_wire_types::v14::{Cost, TreeCost};
 use plakous::model::{BranchId, SessionId};
 use plakous::sessions::SessionLocator;
 use rusqlite::{Connection, OpenFlags};

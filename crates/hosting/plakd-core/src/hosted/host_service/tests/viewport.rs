@@ -35,7 +35,7 @@ fn viewport_catchup_freezes_before_new_publications_and_eviction() {
     );
     service.observe(root_patch(3));
     assert!(
-        matches!(&service.take(replay.attachment)[..], [Outbound::Event { seq: 3, observation, .. }]
+        matches!(&service.take(replay.attachment)[..], [Outbound::Event { seq: Some(3), observation, .. }]
         if *observation == root_patch(3))
     );
     service.detach(replay.attachment).unwrap();
@@ -269,7 +269,7 @@ fn attachment_meter_counts_queue_loss_and_wire_gaps_without_idle_reports() {
     assert_eq!(status(0, true), Some(AttachmentStatus::default()));
     assert_eq!(service.status_deadline(id), None);
     let mut initial = SentBatch::default();
-    initial.record(SentTranscript::Baseline(Some(1)));
+    initial.record(SentTranscript::Baseline);
     service.transcript_sent(id, initial);
     service.observe(Observation::AssistantDelta("queued".into()));
     service.observe(Observation::SetBusy(true));
@@ -284,14 +284,14 @@ fn attachment_meter_counts_queue_loss_and_wire_gaps_without_idle_reports() {
             queued.patches_skipped,
             queued.baselines_sent
         ),
-        (1, 3, 1)
+        (0, 0, 1)
     );
     assert_eq!(queued.queue_len, 1);
     assert!(queued.bytes_queued > 0);
     assert_eq!(status(9, false), None);
     let mut batch = SentBatch::default();
     for event in service.take(id) {
-        if let Outbound::Event { seq, .. } = event {
+        if let Outbound::Event { seq: Some(seq), .. } = event {
             batch.record(SentTranscript::Sequence(seq));
         }
     }
@@ -303,12 +303,30 @@ fn attachment_meter_counts_queue_loss_and_wire_gaps_without_idle_reports() {
             bytes_queued: 0,
             queue_len: 0,
             seq_gaps: 1,
+            deltas_evicted: 1,
             ..queued
         }
     );
     assert_eq!(status(10, true), Some(drained));
     assert_eq!(status(20, false), None);
     assert_eq!(service.status_deadline(id), None);
+    service.observe(Observation::SetBusy(false));
+    let mut batch = SentBatch::default();
+    for event in service.take(id) {
+        if let Outbound::Event { seq: Some(seq), .. } = event {
+            batch.record(SentTranscript::Sequence(seq));
+        }
+    }
+    service.transcript_sent(id, batch);
+    let committed = status(21, true).unwrap();
+    assert_eq!(
+        (
+            committed.seq_gaps,
+            committed.deltas_evicted,
+            committed.patches_skipped
+        ),
+        (2, 1, 3)
+    );
     let isolated = service.attachment_status(other, at(20), true).unwrap();
     assert_eq!(
         (

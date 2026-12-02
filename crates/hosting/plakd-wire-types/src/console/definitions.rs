@@ -95,7 +95,7 @@ pub struct TemplateBody {
     pub tools: Vec<String>,
     #[serde(skip)]
     #[schemars(skip)]
-    pub resolved_tools: Option<Vec<crate::v13::ResolvedTool>>,
+    pub resolved_tools: Option<Vec<crate::v14::ResolvedTool>>,
     pub spawns: Vec<String>,
     pub may_adopt: bool,
     pub delegation: Delegation,

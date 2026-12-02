@@ -427,7 +427,7 @@ async fn connection(
         .buffered_output()
         .with_blob_refusal_output(crate::draft_wire::write_blob_refusal)
         .with_lifecycle_output(crate::draft_wire::write_lifecycle)
-        .with_attachment_status(super::protocol_13::status)
+        .with_attachment_status(super::protocol_14::status)
         .with_snapshot_output(move |attachment, snapshot| {
             snapshots.snapshot_v13(generation, attachment, snapshot)
         });

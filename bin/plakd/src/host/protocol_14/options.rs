@@ -1,8 +1,8 @@
-use plakd_wire_types::v13;
+use plakd_wire_types::v14;
 use plakous_host_protocol::{views, wire};
 
-pub(super) fn phase(p: wire::RunnerPhase) -> Option<v13::RunnerPhase> {
-    use v13::{ReconcileSubphase as S, RunnerPhase as R};
+pub(super) fn phase(p: wire::RunnerPhase) -> Option<v14::RunnerPhase> {
+    use v14::{ReconcileSubphase as S, RunnerPhase as R};
     use wire::RunnerPhase as P;
     Some(match p {
         P::Ssh => R::Ssh,
@@ -33,15 +33,15 @@ pub(super) fn phase(p: wire::RunnerPhase) -> Option<v13::RunnerPhase> {
     })
 }
 
-fn placement(reason: wire::PlacementReason) -> Option<v13::PlacementReason> {
+fn placement(reason: wire::PlacementReason) -> Option<v14::PlacementReason> {
     if let wire::PlacementReason::RunnerUnreachable {
         phase: failed,
         timed_out,
     } = reason
     {
-        return Some(v13::PlacementReason::Draft(
-            v13::PlacementReasonV13::RunnerUnreachable {
-                phase: phase(failed).unwrap_or(v13::RunnerPhase::Reconcile { subphase: None }),
+        return Some(v14::PlacementReason::Draft(
+            v14::PlacementReasonV14::RunnerUnreachable {
+                phase: phase(failed).unwrap_or(v14::RunnerPhase::Reconcile { subphase: None }),
                 timed_out,
             },
         ));
@@ -49,37 +49,37 @@ fn placement(reason: wire::PlacementReason) -> Option<v13::PlacementReason> {
     reason.try_into().ok()
 }
 
-pub(super) fn refusal(reason: wire::RequestRefusal) -> v13::RequestRefusal {
+pub(super) fn refusal(reason: wire::RequestRefusal) -> v14::RequestRefusal {
     match reason.try_into() {
         Ok(shared) => shared,
         Err(wire::RequestRefusal::PlacementRefused { runner, reason }) => {
             match placement(*reason) {
                 Some(reason) => {
-                    v13::RequestRefusal::Draft(v13::RequestRefusalV13::PlacementRefused {
+                    v14::RequestRefusal::Draft(v14::RequestRefusalV14::PlacementRefused {
                         runner,
                         reason: Box::new(reason),
                     })
                 }
-                None => v13::RequestRefusal::session_unavailable(format!(
+                None => v14::RequestRefusal::session_unavailable(format!(
                     "runner {}: reconciliation unavailable",
                     runner.name
                 )),
             }
         }
-        Err(_) => v13::RequestRefusal::session_unavailable("session unavailable".into()),
+        Err(_) => v14::RequestRefusal::session_unavailable("session unavailable".into()),
     }
 }
 
-pub(super) fn runner(row: wire::RunnerOptions) -> v13::RunnerOptions {
-    v13::RunnerOptions {
+pub(super) fn runner(row: wire::RunnerOptions) -> v14::RunnerOptions {
+    v14::RunnerOptions {
         runner: row.runner,
         aliases: row.aliases,
         status: match row.status {
-            wire::RunnerStatus::Ready => v13::RunnerStatus::Ready,
-            wire::RunnerStatus::Unknown => v13::RunnerStatus::Unknown,
+            wire::RunnerStatus::Ready => v14::RunnerStatus::Ready,
+            wire::RunnerStatus::Unknown => v14::RunnerStatus::Unknown,
             wire::RunnerStatus::Blocked { reason } => placement(reason)
-                .map_or(v13::RunnerStatus::Unknown, |reason| {
-                    v13::RunnerStatus::Blocked { reason }
+                .map_or(v14::RunnerStatus::Unknown, |reason| {
+                    v14::RunnerStatus::Blocked { reason }
                 }),
         },
         checked_at: row.checked_at,
@@ -92,8 +92,8 @@ pub(super) fn runner(row: wire::RunnerOptions) -> v13::RunnerOptions {
     }
 }
 
-pub(super) fn options(value: wire::SessionOptions) -> v13::SessionOptions {
-    v13::SessionOptions {
+pub(super) fn options(value: wire::SessionOptions) -> v14::SessionOptions {
+    v14::SessionOptions {
         runners: value.runners.into_iter().map(runner).collect(),
         models: value.models,
         profiles: profiles(value.profiles),
@@ -104,13 +104,13 @@ pub(super) fn options(value: wire::SessionOptions) -> v13::SessionOptions {
                 profiles: choices,
                 templates,
                 models,
-            } => Some(v13::WorkspaceOptions::Valid {
+            } => Some(v14::WorkspaceOptions::Valid {
                 canonical_path,
                 profiles: profiles(choices),
                 templates: templates.into_iter().map(template).collect(),
                 models,
             }),
-            wire::WorkspaceOptions::Refused { refusal } => Some(v13::WorkspaceOptions::Refused {
+            wire::WorkspaceOptions::Refused { refusal } => Some(v14::WorkspaceOptions::Refused {
                 refusal: placement(refusal)?,
             }),
         }),
@@ -136,42 +136,42 @@ fn a_broad_reconcile_workspace_refusal_retains_the_timeout_fact() {
     });
     assert!(matches!(
         result.workspace,
-        Some(v13::WorkspaceOptions::Refused {
-            refusal: v13::PlacementReason::Draft(v13::PlacementReasonV13::RunnerUnreachable {
-                phase: v13::RunnerPhase::Reconcile { subphase: None },
+        Some(v14::WorkspaceOptions::Refused {
+            refusal: v14::PlacementReason::Draft(v14::PlacementReasonV14::RunnerUnreachable {
+                phase: v14::RunnerPhase::Reconcile { subphase: None },
                 timed_out: true,
             }),
         })
     ));
 }
 
-pub(super) fn tier(tier: Option<&str>) -> Option<v13::ServiceTier> {
+pub(super) fn tier(tier: Option<&str>) -> Option<v14::ServiceTier> {
     match tier {
-        Some("fast" | "priority") => Some(v13::ServiceTier::Fast),
-        Some("ultrafast") => Some(v13::ServiceTier::Ultrafast),
+        Some("fast" | "priority") => Some(v14::ServiceTier::Fast),
+        Some("ultrafast") => Some(v14::ServiceTier::Ultrafast),
         _ => None,
     }
 }
 
-pub(super) fn template(mut row: views::TemplateRow) -> v13::TemplateRow {
+pub(super) fn template(mut row: views::TemplateRow) -> v14::TemplateRow {
     let readiness = row
         .unready_reason
         .take()
-        .map_or(v13::TemplateReadiness::Ready, |reason| {
-            v13::TemplateReadiness::NotReady { reason }
+        .map_or(v14::TemplateReadiness::Ready, |reason| {
+            v14::TemplateReadiness::NotReady { reason }
         });
     template_with_readiness(row, readiness)
 }
 
-pub(super) fn definition_template(row: views::TemplateRow) -> v13::TemplateRow {
-    template_with_readiness(row, v13::TemplateReadiness::NotEvaluated)
+pub(super) fn definition_template(row: views::TemplateRow) -> v14::TemplateRow {
+    template_with_readiness(row, v14::TemplateReadiness::NotEvaluated)
 }
 
 fn template_with_readiness(
     row: views::TemplateRow,
-    readiness: v13::TemplateReadiness,
-) -> v13::TemplateRow {
-    v13::TemplateRow {
+    readiness: v14::TemplateReadiness,
+) -> v14::TemplateRow {
+    v14::TemplateRow {
         name: row.name,
         account: row.account,
         model: row.model,
@@ -182,17 +182,17 @@ fn template_with_readiness(
     }
 }
 
-pub(super) fn profiles(view: views::ProfilesView) -> v13::ProfilesView {
-    v13::ProfilesView {
+pub(super) fn profiles(view: views::ProfilesView) -> v14::ProfilesView {
+    v14::ProfilesView {
         rows: view.rows.into_iter().map(profile).collect(),
         current: view.current,
         diagnostics: view.diagnostics,
     }
 }
 
-pub(super) fn profile(row: views::ProfileRow) -> v13::ProfileRow {
-    fn role(row: views::ProfileRole) -> v13::ProfileRole {
-        v13::ProfileRole {
+pub(super) fn profile(row: views::ProfileRow) -> v14::ProfileRow {
+    fn role(row: views::ProfileRole) -> v14::ProfileRole {
+        v14::ProfileRole {
             label: row.label,
             template: row.template,
             account: row.account,
@@ -202,9 +202,9 @@ pub(super) fn profile(row: views::ProfileRow) -> v13::ProfileRow {
             depth: row.depth,
         }
     }
-    use v13::ProfileDifference as D;
+    use v14::ProfileDifference as D;
     use views::ProfileDifference as S;
-    v13::ProfileRow {
+    v14::ProfileRow {
         id: row.id,
         differences: row
             .differences

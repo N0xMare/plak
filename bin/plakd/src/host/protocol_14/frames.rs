@@ -1,16 +1,16 @@
 use crate::hosted::host_service::wire::{ClientInput, TranscriptRead, ViewportRevision};
-use plakd_wire_types::{PlakExtension, SurfaceObservation, console, v13};
+use plakd_wire_types::{PlakExtension, SurfaceObservation, console, v14};
 use plakous_host_protocol::{SessionObservation, wire};
 use wire::{ClientFrame, HostFrame, Op, WireError};
 
 pub(in crate::host) fn decode(line: &str) -> Result<ClientInput<PlakExtension>, WireError> {
-    let (id, op) = match wire::decode_line::<v13::ClientFrame>(line)? {
-        v13::ClientFrame::Shared(frame) => return Ok(ClientInput::Frame(frame.into_inner(), None)),
-        v13::ClientFrame::Draft(v13::ClientFrameV13::Request { id, op }) => (id, *op),
+    let (id, op) = match wire::decode_line::<v14::ClientFrame>(line)? {
+        v14::ClientFrame::Shared(frame) => return Ok(ClientInput::Frame(frame.into_inner(), None)),
+        v14::ClientFrame::Draft(v14::ClientFrameV14::Request { id, op }) => (id, *op),
     };
     let op = match op {
-        v13::Op::Shared(op) => op.into_inner(),
-        v13::Op::Draft(v13::OpV13::Attach { node, retained }) => {
+        v14::Op::Shared(op) => op.into_inner(),
+        v14::Op::Draft(v14::OpV14::Attach { node, retained }) => {
             let retained = retained.and_then(|r| {
                 let token = uuid::Uuid::parse_str(&r.token).ok()?;
                 (token.to_string() == r.token).then_some(ViewportRevision {
@@ -27,10 +27,10 @@ pub(in crate::host) fn decode(line: &str) -> Result<ClientInput<PlakExtension>, 
                 retained,
             ));
         }
-        v13::Op::Draft(v13::OpV13::Host { request }) => Op::Host {
+        v14::Op::Draft(v14::OpV14::Host { request }) => Op::Host {
             request: match *request {
-                v13::HostRequest::Shared(request) => request.into_inner(),
-                v13::HostRequest::Draft(v13::HostRequestV13::TemplatePut {
+                v14::HostRequest::Shared(request) => request.into_inner(),
+                v14::HostRequest::Draft(v14::HostRequestV14::TemplatePut {
                     id,
                     changes,
                     if_match,
@@ -40,8 +40,8 @@ pub(in crate::host) fn decode(line: &str) -> Result<ClientInput<PlakExtension>, 
                     changes: changes
                         .into_iter()
                         .map(|change| match change {
-                            v13::TemplateChange::Shared(change) => change.into_inner(),
-                            v13::TemplateChange::Draft(v13::TemplateChangeV13::ServiceTier {
+                            v14::TemplateChange::Shared(change) => change.into_inner(),
+                            v14::TemplateChange::Draft(v14::TemplateChangeV14::ServiceTier {
                                 value,
                             }) => console::TemplateChange::ServiceTier { value },
                         })
@@ -51,14 +51,14 @@ pub(in crate::host) fn decode(line: &str) -> Result<ClientInput<PlakExtension>, 
                 },
             },
         },
-        v13::Op::Draft(v13::OpV13::OlderHistory { attachment, cursor }) => {
+        v14::Op::Draft(v14::OpV14::OlderHistory { attachment, cursor }) => {
             return Ok(ClientInput::Transcript(
                 id,
                 attachment,
                 TranscriptRead::Older(cursor.0),
             ));
         }
-        v13::Op::Draft(v13::OpV13::ReadTranscriptRow {
+        v14::Op::Draft(v14::OpV14::ReadTranscriptRow {
             attachment,
             row,
             offset,
@@ -69,7 +69,7 @@ pub(in crate::host) fn decode(line: &str) -> Result<ClientInput<PlakExtension>, 
                 TranscriptRead::Row(row, offset),
             ));
         }
-        v13::Op::Draft(v13::OpV13::AttachmentStatus { attachment }) => {
+        v14::Op::Draft(v14::OpV14::AttachmentStatus { attachment }) => {
             return Ok(ClientInput::Transcript(
                 id,
                 attachment,
@@ -82,37 +82,37 @@ pub(in crate::host) fn decode(line: &str) -> Result<ClientInput<PlakExtension>, 
 
 pub(in crate::host) fn encode(
     frame: HostFrame<PlakExtension>,
-    directory: impl FnOnce(Vec<wire::SessionRow>) -> Vec<v13::SessionRow>,
+    directory: impl FnOnce(Vec<wire::SessionRow>) -> Vec<v14::SessionRow>,
 ) -> Result<Option<String>, WireError> {
-    use v13::HostFrameV13 as F;
+    use v14::HostFrameV14 as F;
     let frame = match frame {
         HostFrame::Response { id, outcome } => F::Response {
             id,
             outcome: match outcome {
                 wire::Outcome::Refused(reason) => {
-                    v13::Outcome::Refused(Box::new(super::options::refusal(reason)))
+                    v14::Outcome::Refused(Box::new(super::options::refusal(reason)))
                 }
                 wire::Outcome::Ok(wire::Answer::Host { response }) => {
                     return wire::encode_line(&host_response(id, response)?).map(Some);
                 }
-                wire::Outcome::Ok(answer) => v13::Outcome::Ok(Box::new(match answer {
+                wire::Outcome::Ok(answer) => v14::Outcome::Ok(Box::new(match answer {
                     wire::Answer::Attached { attachment } => {
-                        v13::Answer::Draft(v13::AnswerV13::Attached {
+                        v14::Answer::Draft(v14::AnswerV14::Attached {
                             attachment,
-                            transcript: v13::AttachTranscript::FirstPage,
+                            transcript: v14::AttachTranscript::FirstPage,
                         })
                     }
                     wire::Answer::Sessions { rows } => {
-                        v13::Answer::Draft(v13::AnswerV13::Sessions {
+                        v14::Answer::Draft(v14::AnswerV14::Sessions {
                             rows: directory(rows),
                         })
                     }
                     wire::Answer::Options { options } => {
-                        v13::Answer::Draft(v13::AnswerV13::Options {
+                        v14::Answer::Draft(v14::AnswerV14::Options {
                             options: Box::new(super::options::options(*options)),
                         })
                     }
-                    shared => v13::Answer::unchanged(shared).ok_or_else(invalid)?,
+                    shared => v14::Answer::unchanged(shared).ok_or_else(invalid)?,
                 })),
             },
         },
@@ -157,7 +157,7 @@ pub(in crate::host) fn encode(
             }
         }
         shared => {
-            return wire::encode_line(&v13::HostFrame::unchanged(shared).ok_or_else(invalid)?)
+            return wire::encode_line(&v14::HostFrame::unchanged(shared).ok_or_else(invalid)?)
                 .map(Some);
         }
     };
@@ -165,15 +165,15 @@ pub(in crate::host) fn encode(
 }
 
 fn invalid() -> WireError {
-    WireError::Malformed("frame has no protocol 13 projection".into())
+    WireError::Malformed("frame has no protocol 14 projection".into())
 }
 
 fn host_response(
     id: wire::RequestId,
     response: console::HostResponse,
-) -> Result<v13::HostFrame, WireError> {
+) -> Result<v14::HostFrame, WireError> {
     use console::HostResponse as R;
-    use v13::HostResponseV13 as D;
+    use v14::HostResponseV14 as D;
     let response = match response {
         r @ R::AccountsUsage { .. } => {
             return crate::draft_wire::accounts_usage(id, r).ok_or_else(invalid);
@@ -185,7 +185,7 @@ fn host_response(
                 },
         } => return crate::draft_wire::changes_refusal(id, r).ok_or_else(invalid),
         R::Refused { reason } => D::Refused {
-            reason: v13::ReadRefusal::Shared(reason),
+            reason: v14::ReadRefusal::Shared(reason),
         },
         R::ProfilesList {
             etag,
@@ -200,7 +200,7 @@ fn host_response(
             page,
             rows: rows
                 .into_iter()
-                .map(|row| v13::ProfileSummary {
+                .map(|row| v14::ProfileSummary {
                     id: row.id,
                     kind: row.kind,
                     summary: super::options::profile(row.summary),
@@ -208,7 +208,7 @@ fn host_response(
                 .collect(),
         },
         R::ProfilesGet { profile } => D::ProfilesGet {
-            profile: Box::new(v13::ProfileDefinition {
+            profile: Box::new(v14::ProfileDefinition {
                 id: profile.id,
                 kind: profile.kind,
                 etag: profile.etag,
@@ -228,7 +228,7 @@ fn host_response(
             page,
             rows: rows
                 .into_iter()
-                .map(|row| v13::TemplateSummary {
+                .map(|row| v14::TemplateSummary {
                     id: row.id,
                     source: row.source,
                     summary: super::options::definition_template(row.summary),
@@ -246,12 +246,12 @@ fn host_response(
                 });
             }
             D::TemplatesGet {
-                template: Box::new(v13::TemplateDefinition {
+                template: Box::new(v14::TemplateDefinition {
                     id: template.id,
                     source: template.source,
                     etag: template.etag,
                     diagnostics,
-                    body: v13::TemplateBody {
+                    body: v14::TemplateBody {
                         account: body.account,
                         model: body.model,
                         effort: body.effort,
@@ -277,17 +277,17 @@ fn host_response(
         shared => {
             return Ok(response_frame(
                 id,
-                v13::HostResponse::unchanged(shared).ok_or_else(invalid)?,
+                v14::HostResponse::unchanged(shared).ok_or_else(invalid)?,
             ));
         }
     };
-    Ok(response_frame(id, v13::HostResponse::Draft(response)))
+    Ok(response_frame(id, v14::HostResponse::Draft(response)))
 }
 
-fn response_frame(id: wire::RequestId, response: v13::HostResponse) -> v13::HostFrame {
-    v13::HostFrame::Draft(Box::new(v13::HostFrameV13::Response {
+fn response_frame(id: wire::RequestId, response: v14::HostResponse) -> v14::HostFrame {
+    v14::HostFrame::Draft(Box::new(v14::HostFrameV14::Response {
         id,
-        outcome: v13::Outcome::Ok(Box::new(v13::Answer::Draft(v13::AnswerV13::Host {
+        outcome: v14::Outcome::Ok(Box::new(v14::Answer::Draft(v14::AnswerV14::Host {
             response: Box::new(response),
         }))),
     }))
@@ -297,11 +297,11 @@ pub(in crate::host) fn observes(observation: &SessionObservation<PlakExtension>)
     !observation.is_unkeyed_text_preview()
 }
 
-fn event(observation: SessionObservation<PlakExtension>) -> Option<v13::Observation> {
+fn event(observation: SessionObservation<PlakExtension>) -> Option<v14::Observation> {
     use SessionObservation as O;
     use plakous_host_protocol::views::transcript::TranscriptStreamDelta as D;
-    use v13::ObservationV13 as V;
-    Some(v13::Observation::Draft(match observation {
+    use v14::ObservationV14 as V;
+    Some(v14::Observation::Draft(match observation {
         O::TranscriptStream {
             scope,
             delta: D::Tool(tool),
@@ -315,14 +315,14 @@ fn event(observation: SessionObservation<PlakExtension>) -> Option<v13::Observat
             V::TemplateReadiness(rows.into_iter().map(super::options::template).collect())
         }
         O::Extension(ext) => V::Extension(match ext {
-            SurfaceObservation::Profiles(view) => v13::SurfaceObservation::Draft(
-                v13::SurfaceObservationV13::Profiles(super::options::profiles(view)),
+            SurfaceObservation::Profiles(view) => v14::SurfaceObservation::Draft(
+                v14::SurfaceObservationV14::Profiles(super::options::profiles(view)),
             ),
-            SurfaceObservation::SessionProfile(row) => v13::SurfaceObservation::Draft(
-                v13::SurfaceObservationV13::SessionProfile(Box::new(super::options::profile(row))),
+            SurfaceObservation::SessionProfile(row) => v14::SurfaceObservation::Draft(
+                v14::SurfaceObservationV14::SessionProfile(Box::new(super::options::profile(row))),
             ),
-            shared => v13::SurfaceObservation::unchanged(shared)?,
+            shared => v14::SurfaceObservation::unchanged(shared)?,
         }),
-        shared => return v13::Observation::unchanged(shared),
+        shared => return v14::Observation::unchanged(shared),
     }))
 }

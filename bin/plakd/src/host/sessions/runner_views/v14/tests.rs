@@ -46,7 +46,7 @@ fn reconciliation_transitions_share_the_typed_phase_across_client_projections() 
         let rows = [runner_row(ProbeStatus::Blocked(failure.clone()))];
         let runner = super::super::label("runner-id", &rows);
         let expected =
-            PlacementReason::Draft(PlacementReasonV13::RunnerUnreachable { phase, timed_out });
+            PlacementReason::Draft(PlacementReasonV14::RunnerUnreachable { phase, timed_out });
         let blocked = RunnerStatus::Blocked {
             reason: expected.clone(),
         };
@@ -54,7 +54,7 @@ fn reconciliation_transitions_share_the_typed_phase_across_client_projections() 
         assert_eq!(status(&runner.runner_id, &rows), blocked);
         assert_eq!(
             options_progress(1, runner.clone(), probe, None),
-            Some(HostFrameV13::OptionsProgress {
+            Some(HostFrameV14::OptionsProgress {
                 request_id: 1,
                 runner: runner.clone(),
                 phase: Some(phase),
@@ -68,7 +68,7 @@ fn reconciliation_transitions_share_the_typed_phase_across_client_projections() 
         assert_eq!(picker.aliases, ["alias"]);
         assert_eq!(
             refusal(&runner, failure, &rows),
-            RequestRefusal::Draft(RequestRefusalV13::PlacementRefused {
+            RequestRefusal::Draft(RequestRefusalV14::PlacementRefused {
                 runner,
                 reason: Box::new(expected),
             })
@@ -105,7 +105,7 @@ fn broad_markers_do_not_invent_a_subphase_and_ready_clears_the_failure() {
             ProbePhase::Reconcile,
             Some(picker.clone())
         ),
-        Some(HostFrameV13::OptionsProgress {
+        Some(HostFrameV14::OptionsProgress {
             request_id: 1,
             runner: runner.clone(),
             phase: None,
@@ -114,7 +114,7 @@ fn broad_markers_do_not_invent_a_subphase_and_ready_clears_the_failure() {
     );
     assert!(matches!(
         options_progress(1, runner, ProbePhase::Queued, None),
-        Some(HostFrameV13::OptionsProgress {
+        Some(HostFrameV14::OptionsProgress {
             phase: None,
             row: None,
             ..

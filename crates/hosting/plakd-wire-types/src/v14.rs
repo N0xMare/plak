@@ -1,4 +1,4 @@
-//! Protocol 13 client frames and their product DTOs.
+//! Protocol 14 client frames and their product DTOs.
 
 use plakous_host_protocol::observation::ObservationClass;
 use plakous_host_protocol::views::transcript::{RowKey, TranscriptScope};
@@ -34,26 +34,26 @@ pub const ATTACHMENT_STATUS_INTERVAL_SECONDS: u64 = 10;
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum ClientFrame {
-    Draft(ClientFrameV13),
+    Draft(ClientFrameV14),
     Shared(Box<SharedClientFrame>),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "frame", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ClientFrameV13 {
+pub enum ClientFrameV14 {
     Request { id: RequestId, op: Box<Op> },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum Op {
-    Draft(OpV13),
+    Draft(OpV14),
     Shared(Box<SharedOp>),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
-pub enum OpV13 {
+pub enum OpV14 {
     Host {
         request: Box<HostRequest>,
     },
@@ -81,13 +81,13 @@ pub enum OpV13 {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum HostFrame {
-    Draft(Box<HostFrameV13>),
+    Draft(Box<HostFrameV14>),
     Shared(Box<SharedHostFrame>),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "frame", rename_all = "snake_case", deny_unknown_fields)]
-pub enum HostFrameV13 {
+pub enum HostFrameV14 {
     Response {
         id: RequestId,
         outcome: Outcome,
@@ -120,6 +120,8 @@ pub enum HostFrameV13 {
         attachment: AttachmentId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<RequestId>,
+        states_replaced: u64,
+        events_dropped: u64,
         deltas_evicted: u64,
         patches_skipped: u64,
         baselines_sent: u64,
@@ -214,13 +216,13 @@ pub enum Outcome {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum Answer {
-    Draft(AnswerV13),
+    Draft(AnswerV14),
     Shared(Box<SharedAnswer>),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "answer", rename_all = "snake_case", deny_unknown_fields)]
-pub enum AnswerV13 {
+pub enum AnswerV14 {
     Attached {
         attachment: AttachmentId,
         transcript: AttachTranscript,
@@ -248,13 +250,13 @@ pub enum AnswerV13 {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum RequestRefusal {
-    Draft(RequestRefusalV13),
+    Draft(RequestRefusalV14),
     Shared(SharedRefusal),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "refusal", rename_all = "snake_case", deny_unknown_fields)]
-pub enum RequestRefusalV13 {
+pub enum RequestRefusalV14 {
     /// Prune, line-head rebind, or a cursor outside the attachment's scope.
     CursorExpired,
     PlacementRefused {
@@ -266,7 +268,7 @@ pub enum RequestRefusalV13 {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum Observation {
-    Draft(ObservationV13),
+    Draft(ObservationV14),
     Shared(Box<SharedObservation>),
 }
 
@@ -277,7 +279,7 @@ pub enum Observation {
     rename_all = "snake_case",
     deny_unknown_fields
 )]
-pub enum ObservationV13 {
+pub enum ObservationV14 {
     Extension(SurfaceObservation),
     TemplateReadiness(Vec<TemplateRow>),
     TranscriptStream(TranscriptStream),

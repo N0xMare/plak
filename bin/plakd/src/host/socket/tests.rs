@@ -619,18 +619,18 @@ fn an_admitted_connection_is_welcomed_to_the_directory_and_a_stop_ends_the_host(
 }
 
 fn assert_stopping(reader: &mut BufReader<std::os::unix::net::UnixStream>) {
-    use plakd_wire_types::v13::{HostFrameV13, HostLifecyclePhase, HostLifecycleReason};
+    use plakd_wire_types::v14::{HostFrameV14, HostLifecyclePhase, HostLifecycleReason};
 
     let mut line = String::new();
     reader.read_line(&mut line).unwrap();
-    let plakd_wire_types::v13::HostFrame::Draft(frame) =
+    let plakd_wire_types::v14::HostFrame::Draft(frame) =
         plakous_host_protocol::wire::decode_line(&line).unwrap()
     else {
-        panic!("expected a protocol 13 lifecycle frame");
+        panic!("expected a protocol 14 lifecycle frame");
     };
     assert!(matches!(
         *frame,
-        HostFrameV13::HostLifecycle {
+        HostFrameV14::HostLifecycle {
             host_generation: 7,
             phase: HostLifecyclePhase::Stopping,
             reason: HostLifecycleReason::Shutdown,

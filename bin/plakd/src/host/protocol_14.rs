@@ -1,4 +1,4 @@
-//! Protocol 13 projection at the host's framed boundary.
+//! Protocol 14 projection at the host's framed boundary.
 
 use std::io::Write;
 
@@ -10,9 +10,9 @@ use crate::hosted::host_service::wire::{
 #[cfg(test)]
 use crate::hosted::host_service::wire::{ViewportRead, WireConnection};
 use crate::hosted::runtime::{LiveRowReadError, RootTranscript};
-use plakd_wire_types::v13::{
-    Answer, AnswerV13, AttachTranscript, HostFrameV13, LiveRowLength, Observation, ObservationV13,
-    OpV13, Outcome, RequestRefusal, RequestRefusalV13, RetainedRevision, TranscriptStream,
+use plakd_wire_types::v14::{
+    Answer, AnswerV14, AttachTranscript, HostFrameV14, LiveRowLength, Observation, ObservationV14,
+    OpV14, Outcome, RequestRefusal, RequestRefusalV14, RetainedRevision, TranscriptStream,
 };
 use plakous_host_protocol::observation::ObservationClass;
 use plakous_host_protocol::views::transcript::{
@@ -32,10 +32,10 @@ pub(super) use frames::{decode, encode, observes};
 pub(super) use viewport::prepare;
 
 pub(super) fn encode_transcript_scope_expired(id: RequestId) -> Result<String, wire::WireError> {
-    wire::encode_line(&HostFrameV13::Response {
+    wire::encode_line(&HostFrameV14::Response {
         id,
         outcome: Outcome::Refused(Box::new(RequestRefusal::Draft(
-            RequestRefusalV13::CursorExpired,
+            RequestRefusalV14::CursorExpired,
         ))),
     })
 }
@@ -87,7 +87,7 @@ pub(crate) fn finish_replay(
     }))
 }
 
-fn replay_frames(id: RequestId, replay: ViewportStart) -> Vec<HostFrameV13> {
+fn replay_frames(id: RequestId, replay: ViewportStart) -> Vec<HostFrameV14> {
     let from = retained_revision(&replay.revision);
     let mut to = from.clone();
     if let Some(last) = replay.patches.last() {
@@ -95,7 +95,7 @@ fn replay_frames(id: RequestId, replay: ViewportStart) -> Vec<HostFrameV13> {
     }
     let mut frames = vec![history::answer(
         id,
-        AnswerV13::Attached {
+        AnswerV14::Attached {
             attachment: replay.attachment,
             transcript: AttachTranscript::Replay { from, to },
         },
@@ -140,7 +140,7 @@ pub(crate) fn finish_first_page(
     id: RequestId,
     page: AttachedHistory,
 ) -> Result<Option<AttachedHistory>, RequestRefusal> {
-    let Some(HostFrameV13::Snapshot(first)) = page.frames.get(1) else {
+    let Some(HostFrameV14::Snapshot(first)) = page.frames.get(1) else {
         return Err(wire_refusal(wire::RequestRefusal::Backpressure));
     };
     let Some(start) = connection
@@ -160,13 +160,13 @@ fn first_page_frames(
     page.binding.bind(start.attachment);
     page.frames[0] = history::answer(
         id,
-        AnswerV13::Attached {
+        AnswerV14::Attached {
             attachment: start.attachment,
             transcript: AttachTranscript::FirstPage,
         },
     );
     for frame in &mut page.frames[1..] {
-        if let HostFrameV13::Snapshot(part) = frame {
+        if let HostFrameV14::Snapshot(part) = frame {
             part.attachment = start.attachment;
             part.revision = retained_revision(&start.revision);
         }
@@ -182,12 +182,12 @@ fn retained_revision(revision: &ViewportRevision) -> RetainedRevision {
     }
 }
 
-fn patches(start: ViewportStart) -> impl Iterator<Item = HostFrameV13> {
+fn patches(start: ViewportStart) -> impl Iterator<Item = HostFrameV14> {
     start
         .patches
         .into_iter()
         .enumerate()
-        .map(move |(index, patch)| HostFrameV13::Event {
+        .map(move |(index, patch)| HostFrameV14::Event {
             attachment: start.attachment,
             seq: index as u64 + 1,
             class: ObservationClass::Addressed,
@@ -213,12 +213,14 @@ pub(crate) fn status(
     if let Some(id) = request_id {
         write_frames(
             out,
-            [history::answer(id, AnswerV13::AttachmentStatusRequested)],
+            [history::answer(id, AnswerV14::AttachmentStatusRequested)],
         )?;
     }
-    let frame = HostFrameV13::AttachmentStatus {
+    let frame = HostFrameV14::AttachmentStatus {
         attachment,
         request_id,
+        states_replaced: status.states_replaced,
+        events_dropped: status.events_dropped,
         deltas_evicted: status.deltas_evicted,
         patches_skipped: status.patches_skipped,
         baselines_sent: status.baselines_sent,
@@ -231,7 +233,7 @@ pub(crate) fn status(
 
 fn write_frames(
     out: &mut dyn Write,
-    frames: impl IntoIterator<Item = HostFrameV13>,
+    frames: impl IntoIterator<Item = HostFrameV14>,
 ) -> CliResult<()> {
     for frame in frames {
         let line = wire::encode_line(&frame).map_err(|error| CliFailure::new(error.to_string()))?;
@@ -261,7 +263,7 @@ pub(crate) fn append(delta: TranscriptStreamDelta) -> Option<Observation> {
     else {
         return None;
     };
-    Some(Observation::Draft(ObservationV13::TranscriptStream(
+    Some(Observation::Draft(ObservationV14::TranscriptStream(
         TranscriptStream {
             row,
             offset,
@@ -274,9 +276,9 @@ pub(crate) fn append(delta: TranscriptStreamDelta) -> Option<Observation> {
 pub(crate) fn read_live_row(
     root: &RootTranscript,
     owner: AttachmentId,
-    op: &OpV13,
+    op: &OpV14,
 ) -> Option<Outcome> {
-    let OpV13::ReadTranscriptRow {
+    let OpV14::ReadTranscriptRow {
         attachment,
         row,
         offset,
@@ -292,7 +294,7 @@ pub(crate) fn read_live_row(
     }
     match root.read(row, offset) {
         Ok(slice) => Some(Outcome::Ok(Box::new(Answer::Draft(
-            AnswerV13::TranscriptRow {
+            AnswerV14::TranscriptRow {
                 row,
                 offset: slice.offset,
                 end: slice.end,
@@ -301,7 +303,7 @@ pub(crate) fn read_live_row(
             },
         )))),
         Err(LiveRowReadError::RowGone) => Some(Outcome::Refused(Box::new(RequestRefusal::Draft(
-            RequestRefusalV13::CursorExpired,
+            RequestRefusalV14::CursorExpired,
         )))),
         Err(LiveRowReadError::InvalidOffset) => refused(wire::RequestRefusal::Malformed {
             detail: "invalid transcript row byte offset".into(),

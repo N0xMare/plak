@@ -1,10 +1,10 @@
-use plakd_wire_types::{console, v13};
+use plakd_wire_types::{console, v14};
 use plakous_host_protocol::views::presentation as source;
 use plakous_host_protocol::wire::RequestId;
 
 /// Projects the authorized console page without repeating the provider read.
 #[must_use]
-pub fn accounts_usage(id: RequestId, response: console::HostResponse) -> Option<v13::HostFrame> {
+pub fn accounts_usage(id: RequestId, response: console::HostResponse) -> Option<v14::HostFrame> {
     let console::HostResponse::AccountsUsage {
         as_of,
         window,
@@ -18,7 +18,7 @@ pub fn accounts_usage(id: RequestId, response: console::HostResponse) -> Option<
     else {
         return None;
     };
-    let response = v13::HostResponseV13::AccountsUsage {
+    let response = v14::HostResponseV14::AccountsUsage {
         as_of,
         window,
         from,
@@ -36,10 +36,10 @@ pub fn accounts_usage(id: RequestId, response: console::HostResponse) -> Option<
                     unavailable,
                     remedies,
                 } = row.allowance;
-                v13::AccountUsage {
+                v14::AccountUsage {
                     account_id: row.account_id,
                     recorded: row.recorded,
-                    allowance: v13::Allowance {
+                    allowance: v14::Allowance {
                         observed_at,
                         stale_age_ms,
                         unavailable,
@@ -55,20 +55,20 @@ pub fn accounts_usage(id: RequestId, response: console::HostResponse) -> Option<
 
 /// Projects the usage limits observation, using the same amounts as the console.
 #[must_use]
-pub fn usage_limits(view: source::UsageLimitsView) -> v13::ObservationV13 {
-    v13::ObservationV13::UsageLimits(Box::new(v13::UsageLimitsView {
+pub fn usage_limits(view: source::UsageLimitsView) -> v14::ObservationV14 {
+    v14::ObservationV14::UsageLimits(Box::new(v14::UsageLimitsView {
         verticals: view.verticals.into_iter().map(vertical).collect(),
         session: view.session,
         stale_age_seconds: view.stale_age_seconds,
     }))
 }
 
-fn vertical(view: source::VerticalUsageView) -> v13::VerticalUsageView {
+fn vertical(view: source::VerticalUsageView) -> v14::VerticalUsageView {
     let (state, balances) = match view.money.unwrap_or(Ok(source::UsageMoneyView::default())) {
         Ok(source::UsageMoneyView { balances, meters }) => (
             match view.state {
                 source::VerticalUsageState::Ready { meters: readings } => {
-                    v13::VerticalUsageState::Ready {
+                    v14::VerticalUsageState::Ready {
                         meters: readings
                             .into_iter()
                             .enumerate()
@@ -81,21 +81,21 @@ fn vertical(view: source::VerticalUsageView) -> v13::VerticalUsageView {
                             .collect(),
                     }
                 }
-                source::VerticalUsageState::NotConnected => v13::VerticalUsageState::NotConnected,
+                source::VerticalUsageState::NotConnected => v14::VerticalUsageState::NotConnected,
                 source::VerticalUsageState::Unavailable { reason } => {
-                    v13::VerticalUsageState::Unavailable { reason }
+                    v14::VerticalUsageState::Unavailable { reason }
                 }
             },
             balances.iter().map(money).collect(),
         ),
         Err(source::UsageMoneyOverflow) => (
-            v13::VerticalUsageState::Unavailable {
+            v14::VerticalUsageState::Unavailable {
                 reason: "provider amount exceeds the supported range".to_owned(),
             },
             Vec::new(),
         ),
     };
-    v13::VerticalUsageView {
+    v14::VerticalUsageView {
         repair: view.repair,
         vertical: view.vertical,
         account_email: view.account_email,
@@ -106,27 +106,27 @@ fn vertical(view: source::VerticalUsageView) -> v13::VerticalUsageView {
     }
 }
 
-fn meter(view: source::UsageMeterView, amounts: &[source::UsageMoney]) -> v13::UsageMeterView {
+fn meter(view: source::UsageMeterView, amounts: &[source::UsageMoney]) -> v14::UsageMeterView {
     let reading = match view.reading {
         source::UsageMeterReading::Percent {
             floored_percent,
             exact_percent,
             percent_left,
-        } => v13::UsageMeterReading::Percent {
+        } => v14::UsageMeterReading::Percent {
             floored_percent,
             exact_percent,
             percent_left,
         },
         source::UsageMeterReading::Amounts { .. } if !amounts.is_empty() => {
-            v13::UsageMeterReading::Amounts {
+            v14::UsageMeterReading::Amounts {
                 entries: amounts.iter().map(money).collect(),
             }
         }
         source::UsageMeterReading::Amounts { .. } | source::UsageMeterReading::Unreported => {
-            v13::UsageMeterReading::Unreported
+            v14::UsageMeterReading::Unreported
         }
     };
-    v13::UsageMeterView {
+    v14::UsageMeterView {
         label: view.label,
         group: view.group,
         reading,
@@ -134,8 +134,8 @@ fn meter(view: source::UsageMeterView, amounts: &[source::UsageMoney]) -> v13::U
     }
 }
 
-fn money(amount: &source::UsageMoney) -> v13::Money {
-    v13::Money {
+fn money(amount: &source::UsageMoney) -> v14::Money {
+    v14::Money {
         currency: amount.currency.to_owned(),
         remaining_micros: amount.remaining_micros,
         used_micros: amount.used_micros,

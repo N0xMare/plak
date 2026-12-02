@@ -1,12 +1,12 @@
-//! Protocol 13 history requests and bounded page framing.
+//! Protocol 14 history requests and bounded page framing.
 //! Call the handlers off the async reactor (for example, via `spawn_blocking`):
 //! SQLite snapshots, rendering, and frame sizing are synchronous.
 
 use crate::hosted::runtime::RootTranscript;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use plakd_wire_types::v13::{
-    Answer, AnswerV13, AttachTranscript, HistoryCursor, HostFrameV13, Outcome, PAGE_TARGET_BYTES,
-    RequestRefusal, RequestRefusalV13,
+use plakd_wire_types::v14::{
+    Answer, AnswerV14, AttachTranscript, HistoryCursor, HostFrameV14, Outcome, PAGE_TARGET_BYTES,
+    RequestRefusal, RequestRefusalV14,
 };
 use plakous_host_protocol::views::transcript::{RowKey, TranscriptItem};
 use plakous_host_protocol::wire::{self, AttachmentId, RequestId};
@@ -75,7 +75,7 @@ pub(crate) fn replay_binding(
 
 pub(crate) struct AttachedHistory {
     pub(crate) binding: HistoryAttachment,
-    pub(crate) frames: Vec<HostFrameV13>,
+    pub(crate) frames: Vec<HostFrameV14>,
 }
 
 /// The caller has already resolved an authorized attachment to a product
@@ -123,7 +123,7 @@ pub(crate) fn attach(
     let frames = prepend(
         answer(
             id,
-            AnswerV13::Attached {
+            AnswerV14::Attached {
                 attachment,
                 transcript: AttachTranscript::FirstPage,
             },
@@ -146,7 +146,7 @@ pub(crate) fn older(
     binding: &HistoryAttachment,
     id: RequestId,
     cursor: &HistoryCursor,
-) -> Vec<HostFrameV13> {
+) -> Vec<HostFrameV14> {
     let page = binding
         .reader
         .read(paths, |history| {
@@ -169,7 +169,7 @@ pub(crate) fn older(
         })
         .and_then(|page| framing::history(page, binding.attachment, id));
     match page {
-        Ok(parts) => prepend(answer(id, AnswerV13::HistoryStarted), parts),
+        Ok(parts) => prepend(answer(id, AnswerV14::HistoryStarted), parts),
         Err(error) => vec![bound_refusal(id, error)],
     }
 }
@@ -179,7 +179,7 @@ pub(crate) fn repair(
     binding: &HistoryAttachment,
     target: BaselineTarget,
     root: &RootTranscript,
-) -> Option<Vec<HostFrameV13>> {
+) -> Option<Vec<HostFrameV14>> {
     let capture = root.capture(binding.line.session())?;
     if capture.revision != target.revision.revision {
         return None;
@@ -206,7 +206,7 @@ pub(crate) fn read_row(
     id: RequestId,
     row: RowKey,
     offset: u64,
-) -> HostFrameV13 {
+) -> HostFrameV14 {
     let answer = binding
         .reader
         .read(paths, |history| {
@@ -226,20 +226,20 @@ pub(crate) fn read_row(
     answer.unwrap_or_else(|error| bound_refusal(id, error))
 }
 
-fn bound_refusal(id: RequestId, error: HistoryError) -> HostFrameV13 {
+fn bound_refusal(id: RequestId, error: HistoryError) -> HostFrameV14 {
     let error = if error == HistoryError::UnknownSession {
         HistoryError::CursorExpired
     } else {
         error
     };
-    HostFrameV13::Response {
+    HostFrameV14::Response {
         id,
         outcome: Outcome::Refused(Box::new(refusal(error))),
     }
 }
 
 fn refusal(error: HistoryError) -> RequestRefusal {
-    let expired = RequestRefusal::Draft(RequestRefusalV13::CursorExpired);
+    let expired = RequestRefusal::Draft(RequestRefusalV14::CursorExpired);
     let reason = match error {
         HistoryError::CursorExpired | HistoryError::UnknownRow => return expired,
         HistoryError::UnknownSession => wire::RequestRefusal::UnknownSession,
@@ -257,7 +257,7 @@ fn refusal(error: HistoryError) -> RequestRefusal {
     RequestRefusal::try_from(reason).unwrap_or(expired)
 }
 
-fn prepend(frame: HostFrameV13, parts: Vec<HostFrameV13>) -> Vec<HostFrameV13> {
+fn prepend(frame: HostFrameV14, parts: Vec<HostFrameV14>) -> Vec<HostFrameV14> {
     std::iter::once(frame).chain(parts).collect()
 }
 
@@ -342,8 +342,8 @@ fn decode_cursor(cursor: &HistoryCursor) -> Result<(Line, Prune, u64, u64), Hist
     serde_json::from_slice(&bytes).map_err(|_| HistoryError::CursorExpired)
 }
 
-pub(crate) fn answer(id: RequestId, answer: AnswerV13) -> HostFrameV13 {
-    HostFrameV13::Response {
+pub(crate) fn answer(id: RequestId, answer: AnswerV14) -> HostFrameV14 {
+    HostFrameV14::Response {
         id,
         outcome: Outcome::Ok(Box::new(Answer::Draft(answer))),
     }

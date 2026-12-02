@@ -89,7 +89,7 @@ fn heavy_history_measurement() {
     );
 }
 
-fn wire_bytes(frames: &[HostFrameV13]) -> usize {
+fn wire_bytes(frames: &[HostFrameV14]) -> usize {
     frames
         .iter()
         .map(|frame| serde_json::to_vec(frame).unwrap().len() + 1)

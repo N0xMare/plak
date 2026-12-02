@@ -162,7 +162,7 @@ where
                     self.unlink();
                     connection.history =
                         Some((attachment, page.write(&mut connection.stdout, id, start)?));
-                    connection.record_baseline_sent(attachment, None);
+                    connection.record_baseline_sent(attachment);
                 }
                 Some(outcome) => self.write(&HostFrame::Response { id, outcome })?,
                 None => unreachable!("stored attach is answered synchronously"),

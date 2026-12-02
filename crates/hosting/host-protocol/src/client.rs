@@ -469,7 +469,7 @@ impl<P: ProtocolExtension> Drop for Inner<P> {
 
 /// Connects to a neutral endpoint: says `hello`, takes the welcome and
 /// attaches the session's root, then follows the host on a thread of its
-/// own. This helper is not a product protocol 13 decoder.
+/// own. This helper is not a product protocol 14 decoder.
 ///
 /// # Errors
 ///

@@ -123,7 +123,7 @@ pub(super) fn wait_idle(client: &mut Client, session: &str) {
 }
 
 fn attach_history(host: &Host, node: &NodeAddress, answer: &str) -> String {
-    use plakd_wire_types::v13;
+    use plakd_wire_types::v14;
 
     let mut client = Client::connect(host);
     let attachment = client.attach(1, node);
@@ -131,26 +131,26 @@ fn attach_history(host: &Host, node: &NodeAddress, answer: &str) -> String {
     let mut id = 1;
     loop {
         let line = client.read_wire_line();
-        let v13::HostFrame::Draft(frame) = decode_line(line.trim_end()).unwrap() else {
+        let v14::HostFrame::Draft(frame) = decode_line(line.trim_end()).unwrap() else {
             continue;
         };
         let (page, last, older) = match *frame {
-            v13::HostFrameV13::Snapshot(page) if page.attachment == attachment => {
+            v14::HostFrameV14::Snapshot(page) if page.attachment == attachment => {
                 (page.items, page.last, page.older_cursor)
             }
-            v13::HostFrameV13::HistoryPage {
+            v14::HostFrameV14::HistoryPage {
                 id: request,
                 items,
                 last,
                 older_cursor,
                 ..
             } if request == id => (items, last, older_cursor),
-            v13::HostFrameV13::Response {
+            v14::HostFrameV14::Response {
                 id: request,
                 outcome,
             } if request == id => {
-                assert!(matches!(outcome, v13::Outcome::Ok(value)
-                    if matches!(*value, v13::Answer::Draft(v13::AnswerV13::HistoryStarted))));
+                assert!(matches!(outcome, v14::Outcome::Ok(value)
+                    if matches!(*value, v14::Answer::Draft(v14::AnswerV14::HistoryStarted))));
                 continue;
             }
             _ => continue,
@@ -163,9 +163,9 @@ fn attach_history(host: &Host, node: &NodeAddress, answer: &str) -> String {
                 return history;
             };
             id += 1;
-            let request = v13::ClientFrameV13::Request {
+            let request = v14::ClientFrameV14::Request {
                 id,
-                op: Box::new(v13::Op::Draft(v13::OpV13::OlderHistory {
+                op: Box::new(v14::Op::Draft(v14::OpV14::OlderHistory {
                     attachment,
                     cursor,
                 })),

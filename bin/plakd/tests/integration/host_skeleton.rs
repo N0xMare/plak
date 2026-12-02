@@ -453,11 +453,7 @@ impl Client {
     fn try_read_frame(&mut self) -> std::io::Result<HostFrame<PlakExtension>> {
         loop {
             let line = self.try_read_wire_line()?;
-            let frame = if self.protocol == WIRE_VERSION {
-                crate::protocol_13::decode(line.trim_end())
-            } else {
-                decode_line(line.trim_end()).map(Some)
-            };
+            let frame = crate::protocol_14::decode_for(line.trim_end(), self.protocol);
             if let Some(frame) = frame.unwrap_or_else(|error| panic!("{error}: {line}")) {
                 return Ok(frame);
             }
@@ -690,7 +686,7 @@ const REQUEST: &str = "00000000-0000-4000-8000-0000000000a1";
 
 #[test]
 fn prompt_refusals_fail_strict_callers_and_report_errors_to_retry_callers() {
-    use plakd_wire_types::v13::{HostFrameV13, Observation, ObservationV13, TranscriptStream};
+    use plakd_wire_types::v14::{HostFrameV14, Observation, ObservationV14, TranscriptStream};
 
     for (before_response, strict) in [(false, false), (true, false), (false, true), (true, true)] {
         let (stream, mut peer) = UnixStream::pair().unwrap();
@@ -717,7 +713,7 @@ fn prompt_refusals_fail_strict_callers_and_report_errors_to_retry_callers() {
             id: 42,
             outcome: Outcome::Ok(Answer::Accepted { duplicate: false }),
         };
-        let stale_answer = Observation::Draft(ObservationV13::TranscriptStream(TranscriptStream {
+        let stale_answer = Observation::Draft(ObservationV14::TranscriptStream(TranscriptStream {
             row: plakous_host_protocol::views::transcript::RowKey::new(
                 1,
                 plakous_host_protocol::views::transcript::Lane::Runtime,
@@ -728,7 +724,7 @@ fn prompt_refusals_fail_strict_callers_and_report_errors_to_retry_callers() {
             text: "no answer will arrive".into(),
         }));
         peer.write_all(
-            encode_line(&HostFrameV13::Event {
+            encode_line(&HostFrameV14::Event {
                 client_id: None,
                 attachment: 7,
                 seq: 1,

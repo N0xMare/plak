@@ -255,7 +255,10 @@ overrides live in the authority registry and scripted parser, never
 substitute test windows for production semantics. Paired-machine
 suspend, awake time and loss require independent acceptance.
 
-Protocol fixtures pin exact closed frames and schema. Draft acceptance
+Protocol fixtures pin exact closed frames and schema. A served wire bump
+regenerates the normalized current pin with `just regenerate wire`, checks
+both directions' examples against it, and tests the previous Hello's typed
+refusal. Draft acceptance
 is distinct from pending, effect, delivery and outcome unknown; generation
 loss never authorizes auto-resubmit. Read-only workspace/placement
 queries grant no authority.

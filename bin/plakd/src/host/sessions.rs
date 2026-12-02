@@ -32,7 +32,7 @@ use crate::surface_protocol::PlakExtension;
 
 mod archived;
 mod directory;
-mod directory_work_v13;
+mod directory_work;
 pub(crate) mod history;
 mod lifecycle;
 mod options;
@@ -437,13 +437,13 @@ const fn environment_of(held_elsewhere: bool) -> SessionEnvironment {
 
 impl HostSessions<PlakExtension> for ProductSessions {
     fn wire_version(&self) -> u32 {
-        plakd_wire_types::v13::WIRE_VERSION
+        plakd_wire_types::v14::WIRE_VERSION
     }
 
     fn observation_filter(
         &self,
     ) -> Option<crate::hosted::host_service::wire::ObservationFilter<PlakExtension>> {
-        Some(super::protocol_13::observes)
+        Some(super::protocol_14::observes)
     }
 
     fn directory_projection(
@@ -463,7 +463,7 @@ impl HostSessions<PlakExtension> for ProductSessions {
         crate::hosted::host_service::wire::ClientInput<PlakExtension>,
         plakous_host_protocol::wire::WireError,
     > {
-        super::protocol_13::decode(line)
+        super::protocol_14::decode(line)
     }
 
     fn encode_frame(
@@ -471,7 +471,7 @@ impl HostSessions<PlakExtension> for ProductSessions {
         host: &crate::hosted::host_service::wire::SessionHost<PlakExtension>,
         frame: &plakous_host_protocol::wire::HostFrame<PlakExtension>,
     ) -> Result<Option<String>, plakous_host_protocol::wire::WireError> {
-        super::protocol_13::encode(frame.clone(), |rows| {
+        super::protocol_14::encode(frame.clone(), |rows| {
             self.directory
                 .project_served(&rows, &self.services.runners().rows(), host)
         })
@@ -481,7 +481,7 @@ impl HostSessions<PlakExtension> for ProductSessions {
         &self,
         id: plakous_host_protocol::wire::RequestId,
     ) -> Result<Option<String>, plakous_host_protocol::wire::WireError> {
-        super::protocol_13::encode_transcript_scope_expired(id).map(Some)
+        super::protocol_14::encode_transcript_scope_expired(id).map(Some)
     }
 
     fn prepare_viewport(
@@ -498,7 +498,7 @@ impl HostSessions<PlakExtension> for ProductSessions {
                 .map_err(|failure| RequestRefusal::SessionUnavailable {
                     detail: failure.message().to_owned(),
                 })?;
-        super::protocol_13::prepare(paths, session, generation, root, retained).map(Some)
+        super::protocol_14::prepare(paths, session, generation, root, retained).map(Some)
     }
 
     fn state_key(&self) -> String {
@@ -948,7 +948,7 @@ impl HostSessions<PlakExtension> for ProductSessions {
 
 struct DirectoryProjection {
     product: Arc<ProductSessions>,
-    sent: BTreeMap<String, plakd_wire_types::v13::SessionRow>,
+    sent: BTreeMap<String, plakd_wire_types::v14::SessionRow>,
 }
 
 impl crate::hosted::host_service::wire::DirectoryProjection<PlakExtension> for DirectoryProjection {
@@ -986,7 +986,7 @@ impl crate::hosted::host_service::wire::DirectoryProjection<PlakExtension> for D
             return Ok(None);
         }
         let line = plakous_host_protocol::wire::encode_line(
-            &plakd_wire_types::v13::HostFrameV13::Directory {
+            &plakd_wire_types::v14::HostFrameV14::Directory {
                 attachment,
                 seq,
                 snapshot,

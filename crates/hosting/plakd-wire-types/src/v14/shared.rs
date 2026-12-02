@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::{PlakExtension, SurfaceObservation, console};
 
 // Use the same set of tags in the decoder and schema. No unchecked constructor
-// is exposed: each constructor admits only the cases shared by protocol 13.
+// is exposed: each constructor admits only the cases shared by protocol 14.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(transparent)]
 pub struct Shared<T>(T);
@@ -49,7 +49,7 @@ impl<'de, T: Cases + DeserializeOwned> Deserialize<'de> for Shared<T> {
         };
         if T::replaced(tag) {
             return Err(serde::de::Error::custom(
-                "not an unchanged protocol-13 case",
+                "not an unchanged protocol-14 case",
             ));
         }
         serde_json::from_value(value)

@@ -1,6 +1,6 @@
 use super::*;
 use crate::web_endpoint::upgrade_at;
-use plakd_wire_types::v13;
+use plakd_wire_types::v14;
 use plakous_host_protocol::SessionObservation;
 use plakous_host_protocol::observation::TurnPhase;
 use plakous_host_protocol::views::transcript::{TranscriptRow, TranscriptStreamDelta};
@@ -131,20 +131,20 @@ impl Browser {
         let mut rows = Vec::new();
         let mut cursor = None;
         loop {
-            let v13::HostFrame::Draft(frame) = next_until(
+            let v14::HostFrame::Draft(frame) = next_until(
                 &mut self.socket,
                 until,
                 || {},
-                |text| Some(decode_line::<v13::HostFrame>(text).unwrap()),
+                |text| Some(decode_line::<v14::HostFrame>(text).unwrap()),
             )
             .unwrap() else {
                 continue;
             };
             let (page, last, older) = match *frame {
-                v13::HostFrameV13::Snapshot(page) if page.attachment == attachment => {
+                v14::HostFrameV14::Snapshot(page) if page.attachment == attachment => {
                     (page.items, page.last, page.older_cursor)
                 }
-                v13::HostFrameV13::HistoryPage {
+                v14::HostFrameV14::HistoryPage {
                     attachment: owner,
                     id,
                     items,
@@ -152,9 +152,9 @@ impl Browser {
                     older_cursor,
                     ..
                 } if owner == attachment && id == self.sequence => (items, last, older_cursor),
-                v13::HostFrameV13::Response { id, outcome } if id == self.sequence => {
-                    assert!(matches!(outcome, v13::Outcome::Ok(answer)
-                        if matches!(*answer, v13::Answer::Draft(v13::AnswerV13::HistoryStarted))));
+                v14::HostFrameV14::Response { id, outcome } if id == self.sequence => {
+                    assert!(matches!(outcome, v14::Outcome::Ok(answer)
+                        if matches!(*answer, v14::Answer::Draft(v14::AnswerV14::HistoryStarted))));
                     continue;
                 }
                 _ => continue,
@@ -180,9 +180,9 @@ impl Browser {
                 );
                 cursor = Some(older.clone());
                 self.sequence += 1;
-                let line = encode_line(&v13::ClientFrameV13::Request {
+                let line = encode_line(&v14::ClientFrameV14::Request {
                     id: self.sequence,
-                    op: Box::new(v13::Op::Draft(v13::OpV13::OlderHistory {
+                    op: Box::new(v14::Op::Draft(v14::OpV14::OlderHistory {
                         attachment,
                         cursor: older,
                     })),
@@ -245,11 +245,7 @@ fn next(socket: &mut WebSocket<UnixStream>, protocol: u32) -> Option<HostFrame<P
 }
 
 fn decode(text: &str, protocol: u32) -> Option<HostFrame<PlakExtension>> {
-    if protocol == WIRE_VERSION {
-        crate::protocol_13::decode(text).unwrap()
-    } else {
-        Some(decode_line(text).unwrap())
-    }
+    crate::protocol_14::decode_for(text, protocol).unwrap()
 }
 
 fn next_until<T>(

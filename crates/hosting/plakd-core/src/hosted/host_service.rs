@@ -138,16 +138,15 @@ pub(crate) const LOCAL_ATTACHMENT: &str = "local-attachment:";
 pub type Outbound<P> = QueueItem<SessionObservation<P>>;
 type Pending<P> = QueueItem<Payload<P>>;
 
-/// One sequenced queue entry or an attachment boundary.
+/// One queued observation or an attachment boundary.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum QueueItem<T> {
-    /// One observation, with the attachment's sequence number (from one;
-    /// a gap means a droppable event was dropped) and its class.
+    /// One observation, with its class and sequence number when numbered.
     Event {
         /// Process-local wire origin, never part of the shared observation.
         client_id: Option<plakous_host_protocol::wire::ClientDraftId>,
-        /// The attachment's sequence number.
-        seq: u64,
+        /// The attachment's sequence number (from one); baselines are unnumbered.
+        seq: Option<u64>,
         /// The observation's class.
         class: ObservationClass,
         /// The observation.
@@ -211,7 +210,7 @@ struct Attachment<P: ProtocolExtension> {
     node: Option<String>,
     queue: Queue<P>,
     seq: u64,
-    meter: Option<attachment::AttachmentMeter>,
+    meter: attachment::AttachmentMeter,
     /// The transcripts this attachment holds; a face of a service with no
     /// session mailbox holds every one, since its intents pass through no
     /// service.
@@ -1073,7 +1072,7 @@ impl<P: ProtocolExtension> HostService<P> {
             node: None,
             queue: Queue::default(),
             seq: viewport_prefix.unwrap_or_default() as u64,
-            meter: None,
+            meter: attachment::AttachmentMeter::default(),
             scopes,
             gapped: BTreeSet::new(),
             fresh: BTreeSet::new(),
@@ -1255,9 +1254,9 @@ impl<P: ProtocolExtension> HostService<P> {
             .is_some_and(|held| !held.queue.is_empty())
     }
 
-    fn lose_wire_patch(&self, attachment: AttachmentId, scope: &TranscriptScope) {
+    fn lose_wire_patch(&self, attachment: AttachmentId, seq: u64, scope: &TranscriptScope) {
         if let Some(held) = self.lock().attachments.get_mut(&attachment) {
-            held.note_patch_skipped();
+            held.note_patch_skipped(seq);
             held.miss_patch(scope);
         }
         self.repair_gaps();
@@ -1279,6 +1278,7 @@ impl<P: ProtocolExtension> HostService<P> {
             return Vec::new();
         }
         let taken = held.queue.take(limit);
+        held.meter.commit_unmetered(&taken);
         let removed = if held.dropped && held.queue.is_empty() {
             state.remove(attachment, mailbox.as_ref())
         } else {

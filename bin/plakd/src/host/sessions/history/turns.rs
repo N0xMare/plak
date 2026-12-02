@@ -1,6 +1,6 @@
 use std::{num::NonZeroUsize, path::Path};
 
-use plakd_wire_types::v13::PAGE_TARGET_BYTES;
+use plakd_wire_types::v14::PAGE_TARGET_BYTES;
 use plakous::model::SessionId;
 use plakous::sessions::feed::{
     FeedCommandKind, FeedCursor, FeedFact, FeedPage, FeedPageRequest, FeedRecord, FeedSeq,

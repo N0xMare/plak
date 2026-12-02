@@ -18,13 +18,13 @@ use super::{ProfileDefinition, ProfileSummary, TemplateDefinition, TemplateSumma
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum HostResponse {
-    Draft(HostResponseV13),
+    Draft(HostResponseV14),
     Shared(Box<SharedHostResponse>),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "response", rename_all = "snake_case", deny_unknown_fields)]
-pub enum HostResponseV13 {
+pub enum HostResponseV14 {
     ProfilesList {
         etag: String,
         #[serde(deserialize_with = "required")]

@@ -170,7 +170,7 @@ where
         write(&mut self.stdout.inner)?;
         self.viewport_prefix = None;
         if baseline {
-            self.record_baseline_sent(attachment, None);
+            self.record_baseline_sent(attachment);
         }
         for seq in 1..=patches as u64 {
             self.record_event_sent(attachment, seq);

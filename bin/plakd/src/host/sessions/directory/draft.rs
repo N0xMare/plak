@@ -1,4 +1,4 @@
-//! Protocol 13 directory projection from cached product and resident facts.
+//! Protocol 14 directory projection from cached product and resident facts.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
@@ -6,7 +6,7 @@ use std::sync::{Mutex, PoisonError};
 use crate::hosted::host_service::wire::{DirectorySlot, SessionHost};
 use crate::hosted::runtime::operator_attention::AttentionReason as RuntimeReason;
 use crate::hosted::runtime::{ResumeAfterLoss, RootStanding};
-use plakd_wire_types::v13;
+use plakd_wire_types::v14;
 use plakous_host_protocol::wire::{SessionActivity, SessionEnvironment};
 #[cfg(test)]
 use tokio::sync::watch;
@@ -23,7 +23,7 @@ use super::{Directory, Summary, runner_views};
 
 pub(super) struct Source {
     pub(super) costs: Costs,
-    pub(super) previews: BTreeMap<String, Option<v13::SessionPreview>>,
+    pub(super) previews: BTreeMap<String, Option<v14::SessionPreview>>,
     successor_lookup_reported: bool,
 }
 
@@ -36,11 +36,11 @@ pub(super) struct Context<'a> {
 
 #[derive(Clone, Eq, PartialEq)]
 pub(super) struct Facts {
-    preview: Option<v13::SessionPreview>,
+    preview: Option<v14::SessionPreview>,
     pub(super) superseded_by: Option<String>,
-    cost_root: v13::Cost,
-    cost_tree: v13::TreeCost,
-    differences: Vec<v13::ProfileDifference>,
+    cost_root: v14::Cost,
+    cost_tree: v14::TreeCost,
+    differences: Vec<v14::ProfileDifference>,
     attention: Candidates,
     actionable: bool,
     root: Member,
@@ -97,7 +97,7 @@ impl Source {
         meta: &DirectoryMetadata,
         activity: &DirectoryActivity,
         context: Context<'_>,
-        differences: Vec<v13::ProfileDifference>,
+        differences: Vec<v14::ProfileDifference>,
     ) -> Facts {
         let Context {
             tree,
@@ -181,8 +181,8 @@ impl Kind {
         }
     }
 
-    fn wire(self, since: u64) -> v13::AttentionReason {
-        use v13::AttentionReason as A;
+    fn wire(self, since: u64) -> v14::AttentionReason {
+        use v14::AttentionReason as A;
         match self {
             Self::ApprovalNeeded => A::ApprovalNeeded { since },
             Self::CredentialWait => A::CredentialWait { since },
@@ -219,7 +219,7 @@ fn publish_attention(
     previous: &mut BTreeMap<Kind, u64>,
     facts: Candidates,
     now: impl Fn() -> u64,
-) -> Vec<v13::AttentionReason> {
+) -> Vec<v14::AttentionReason> {
     let next = facts
         .0
         .into_iter()
@@ -244,7 +244,7 @@ impl Directory {
         rows: &[plakous_host_protocol::wire::SessionRow],
         runners: &[runner_views::RunnerRow],
         host: &SessionHost<PlakExtension>,
-    ) -> Vec<v13::SessionRow> {
+    ) -> Vec<v14::SessionRow> {
         let slots = host.directory_slots();
         let mut stamps = self
             .draft_attention
@@ -275,7 +275,7 @@ impl Directory {
         include_archived: bool,
         runners: &[runner_views::RunnerRow],
         host: &SessionHost<PlakExtension>,
-    ) -> Vec<v13::SessionRow> {
+    ) -> Vec<v14::SessionRow> {
         self.project_draft_rows(
             workspace,
             runner,
@@ -292,7 +292,7 @@ impl Directory {
         include_archived: bool,
         runners: &[runner_views::RunnerRow],
         slots: &BTreeMap<String, DirectorySlot>,
-    ) -> Vec<v13::SessionRow> {
+    ) -> Vec<v14::SessionRow> {
         let mut stamps = self
             .draft_attention
             .0
@@ -312,7 +312,7 @@ impl Directory {
 struct Watch {
     product: watch::Receiver<u64>,
     slots: watch::Receiver<u64>,
-    previous: Option<Vec<v13::SessionRow>>,
+    previous: Option<Vec<v14::SessionRow>>,
 }
 
 #[cfg(test)]
@@ -327,8 +327,8 @@ impl Watch {
 
     fn refresh(
         &mut self,
-        list: impl FnOnce() -> Vec<v13::SessionRow>,
-    ) -> Option<Vec<v13::SessionRow>> {
+        list: impl FnOnce() -> Vec<v14::SessionRow>,
+    ) -> Option<Vec<v14::SessionRow>> {
         let dirty = self.product.has_changed().unwrap_or(false)
             || self.slots.has_changed().unwrap_or(false);
         if !dirty && self.previous.is_some() {
@@ -350,14 +350,14 @@ fn draft_row(
     runners: &[runner_views::RunnerRow],
     slot: Option<&DirectorySlot>,
     previous: &mut BTreeMap<Kind, u64>,
-) -> Option<v13::SessionRow> {
+) -> Option<v14::SessionRow> {
     let draft = summary.draft.as_ref()?;
     let row = &summary.row;
     let id = &row.runner.runner_id;
-    let status = runner_views::v13::status(id, runners);
+    let status = runner_views::v14::status(id, runners);
     let mut facts = draft.attention.clone();
     if draft.actionable {
-        if matches!(status, v13::RunnerStatus::Blocked { .. }) {
+        if matches!(status, v14::RunnerStatus::Blocked { .. }) {
             let since = runners
                 .iter()
                 .find(|runner| runner.runner.runner_id == *id)
@@ -399,7 +399,7 @@ fn draft_row(
             }
         }
     }
-    Some(v13::SessionRow {
+    Some(v14::SessionRow {
         session: row.session.clone(),
         node: row.node.clone(),
         title: row.title.clone(),
@@ -419,7 +419,7 @@ fn draft_row(
         updated_at: row.updated_at,
         residency: slot.map_or(row.residency, |slot| slot.residency),
         activity,
-        live_work: super::super::directory_work_v13::live_work(
+        live_work: super::super::directory_work::live_work(
             resident.map(|(kept, _)| (kept, kept.running_children)),
         ),
         environment,
@@ -427,21 +427,21 @@ fn draft_row(
     })
 }
 
-pub(super) fn service_tier(tier: Option<&str>) -> Option<v13::ServiceTier> {
+pub(super) fn service_tier(tier: Option<&str>) -> Option<v14::ServiceTier> {
     match tier {
-        Some("fast" | "priority") => Some(v13::ServiceTier::Fast),
-        Some("ultrafast") => Some(v13::ServiceTier::Ultrafast),
+        Some("fast" | "priority") => Some(v14::ServiceTier::Fast),
+        Some("ultrafast") => Some(v14::ServiceTier::Ultrafast),
         _ => None,
     }
 }
 
 pub(super) fn differences(
     legacy: &[plakous_host_protocol::views::ProfileDifference],
-    session_tier: Option<v13::ServiceTier>,
+    session_tier: Option<v14::ServiceTier>,
     tier_differs: bool,
-) -> Vec<v13::ProfileDifference> {
+) -> Vec<v14::ProfileDifference> {
     use plakous_host_protocol::views::ProfileDifference as Old;
-    use v13::ProfileDifference as New;
+    use v14::ProfileDifference as New;
     let mut differences = legacy
         .iter()
         .filter_map(|difference| match difference {
@@ -471,7 +471,7 @@ pub(super) fn differences(
     differences
 }
 
-pub(super) fn preview(raw: String) -> Option<v13::SessionPreview> {
+pub(super) fn preview(raw: String) -> Option<v14::SessionPreview> {
     let redacted = crate::hosted::sessions::redact_directory_text(&raw);
     let mut plain = String::new();
     let mut rest: &str = &redacted;
@@ -511,10 +511,10 @@ pub(super) fn preview(raw: String) -> Option<v13::SessionPreview> {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    let cut = text.floor_char_boundary(v13::SESSION_PREVIEW_BYTES.min(text.len()));
+    let cut = text.floor_char_boundary(v14::SESSION_PREVIEW_BYTES.min(text.len()));
     let text = text[..cut].trim_end();
     (!text.is_empty())
-        .then(|| v13::SessionPreview::try_from(text.to_owned()).ok())
+        .then(|| v14::SessionPreview::try_from(text.to_owned()).ok())
         .flatten()
 }
 

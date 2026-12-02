@@ -10,7 +10,7 @@ use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
-use plakd_wire_types::v13::{self, HostFrameV13 as Frame};
+use plakd_wire_types::v14::{self, HostFrameV14 as Frame};
 use plakous_host_protocol::wire::{
     Answer, ClientDraftId, ClientFrame, Hello, HostFrame, MAX_LINE_BYTES, NodeAddress, Op,
     RequestId, decode_line, encode_line,
@@ -68,29 +68,29 @@ impl Client {
             submitted: false,
         };
         client.send(&ClientFrame::Hello(Hello {
-            proto: v13::WIRE_VERSION,
+            proto: v14::WIRE_VERSION,
             binary_id: crate::build_identity::binary_id().to_owned(),
             caps: Vec::new(),
         }))?;
         match client.next()? {
-            v13::HostFrame::Shared(frame) => match frame.into_inner() {
+            v14::HostFrame::Shared(frame) => match frame.into_inner() {
                 HostFrame::Welcome(_) => Ok(client),
                 HostFrame::Refused(refusal) => Err(CliFailure::new(format!(
                     "host wake: the host refused the connection: {refusal:?}"
                 ))),
                 _ => Err(CliFailure::new("host wake: the host did not welcome")),
             },
-            v13::HostFrame::Draft(_) => Err(CliFailure::new("host wake: the host did not welcome")),
+            v14::HostFrame::Draft(_) => Err(CliFailure::new("host wake: the host did not welcome")),
         }
     }
 
     fn wake(&mut self, node: NodeAddress, text: &str) -> CliResult<()> {
         let attachment = match self.request(1, Op::Attach { node })? {
-            v13::Outcome::Ok(answer) => match *answer {
-                v13::Answer::Draft(v13::AnswerV13::Attached { attachment, .. }) => attachment,
+            v14::Outcome::Ok(answer) => match *answer {
+                v14::Answer::Draft(v14::AnswerV14::Attached { attachment, .. }) => attachment,
                 other => return Err(refused("attach", &other)),
             },
-            v13::Outcome::Refused(reason) => return Err(refused("attach", &reason)),
+            v14::Outcome::Refused(reason) => return Err(refused("attach", &reason)),
         };
         let draft_id = ClientDraftId::new();
         match self.request(
@@ -102,19 +102,19 @@ impl Client {
                 blobs: Vec::new(),
             },
         )? {
-            v13::Outcome::Ok(answer) => match *answer {
-                v13::Answer::Shared(shared) => {
+            v14::Outcome::Ok(answer) => match *answer {
+                v14::Answer::Shared(shared) => {
                     let answer = shared.into_inner();
                     if !matches!(answer, Answer::Accepted { .. }) {
                         return Err(refused("submit", &answer));
                     }
                 }
-                v13::Answer::Draft(other) => return Err(refused("submit", &other)),
+                v14::Answer::Draft(other) => return Err(refused("submit", &other)),
             },
-            v13::Outcome::Refused(reason) => return Err(refused("submit", &reason)),
+            v14::Outcome::Refused(reason) => return Err(refused("submit", &reason)),
         }
         loop {
-            if let v13::HostFrame::Draft(frame) = self.next()?
+            if let v14::HostFrame::Draft(frame) = self.next()?
                 && let Frame::Event {
                     attachment: observed,
                     observation,
@@ -123,7 +123,7 @@ impl Client {
                 } = *frame
                 && observed == attachment
                 && observed_id == draft_id
-                && let v13::Observation::Shared(observation) = *observation
+                && let v14::Observation::Shared(observation) = *observation
             {
                 match observation.into_inner().0 {
                     SessionObservation::DraftAccepted(_) => return Ok(()),
@@ -138,12 +138,12 @@ impl Client {
         }
     }
 
-    fn request(&mut self, id: RequestId, op: Op<PlakExtension>) -> CliResult<v13::Outcome> {
+    fn request(&mut self, id: RequestId, op: Op<PlakExtension>) -> CliResult<v14::Outcome> {
         let submits = matches!(&op, Op::Intent { .. });
         self.send(&ClientFrame::Request { id, op })?;
         self.submitted |= submits;
         loop {
-            if let v13::HostFrame::Draft(frame) = self.next()?
+            if let v14::HostFrame::Draft(frame) = self.next()?
                 && let Frame::Response {
                     id: answered,
                     outcome,
@@ -181,7 +181,7 @@ impl Client {
             .ok_or_else(|| connection_lost(self.submitted))
     }
 
-    fn next(&mut self) -> CliResult<v13::HostFrame> {
+    fn next(&mut self) -> CliResult<v14::HostFrame> {
         let mut line = Vec::new();
         let lost = || connection_lost(self.submitted);
         loop {
@@ -241,7 +241,7 @@ mod tests {
             if replies >= 1 {
                 let welcome = HostFrame::Welcome(Welcome::<PlakExtension> {
                     extension: None,
-                    proto: v13::WIRE_VERSION,
+                    proto: v14::WIRE_VERSION,
                     binary_id: "fixture".into(),
                     host_generation: 1,
                     state_key: String::new(),
@@ -252,12 +252,12 @@ mod tests {
                     .unwrap();
             }
             if replies >= 2 {
-                let attached = v13::HostFrame::Draft(Box::new(Frame::Response {
+                let attached = v14::HostFrame::Draft(Box::new(Frame::Response {
                     id: 1,
-                    outcome: v13::Outcome::Ok(Box::new(v13::Answer::Draft(
-                        v13::AnswerV13::Attached {
+                    outcome: v14::Outcome::Ok(Box::new(v14::Answer::Draft(
+                        v14::AnswerV14::Attached {
                             attachment: 1,
-                            transcript: v13::AttachTranscript::FirstPage,
+                            transcript: v14::AttachTranscript::FirstPage,
                         },
                     ))),
                 }));

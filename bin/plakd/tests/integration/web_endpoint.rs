@@ -474,21 +474,21 @@ fn a_tailnet_client_attaches_prompts_and_reads_the_answer() {
 }
 
 #[test]
-fn the_web_socket_answers_a_protocol_twelve_hello_with_only_the_typed_refusal() {
+fn the_web_socket_answers_a_protocol_thirteen_hello_with_only_the_typed_refusal() {
     let fixture = Fixture::new(&json!({"version":1,"steps":[]}));
     let mut web = start(&fixture);
     let mut client = upgrade(&web, &cookie(&web));
     send(
         &mut client,
         &ClientFrame::Hello(Hello {
-            proto: 12,
+            proto: 13,
             binary_id: "previous-protocol-test".into(),
             caps: Vec::new(),
         }),
     );
     assert_eq!(
         next_frame(&mut client),
-        json!({"frame":"refused","kind":"version_mismatch","host":13,"client":12}),
+        json!({"frame":"refused","kind":"version_mismatch","host":14,"client":13}),
     );
     assert!(matches!(client.read(), Ok(Message::Close(_))));
     interrupt_and_wait(&mut web);

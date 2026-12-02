@@ -1,19 +1,39 @@
 //! Adapter for durability assertions that inspect the neutral test vocabulary.
-//! Only the exact served decoder is used before projecting that vocabulary.
+//! Project current frames and skip the predecessor's unused status reports.
 
-use plakd_wire_types::{PlakExtension, v13};
+use plakd_wire_types::{PlakExtension, v14};
 use plakous_host_protocol::{SessionObservation, views::transcript::TranscriptStreamDelta, wire};
 use serde_json::{Value, json};
+
+pub(crate) fn decode_for(
+    line: &str,
+    protocol: u32,
+) -> Result<Option<wire::HostFrame<PlakExtension>>, wire::WireError> {
+    if protocol == wire::WIRE_VERSION {
+        return decode(line);
+    }
+    if protocol == 13 {
+        // The pinned predecessor's other frames use the same vocabulary.
+        // This adapter does not project status or need to invent loss counters.
+        if serde_json::from_str::<Value>(line)
+            .is_ok_and(|frame| frame["frame"] == "attachment_status")
+        {
+            return Ok(None);
+        }
+        return decode(line);
+    }
+    wire::decode_line(line).map(Some)
+}
 
 pub(crate) fn decode(
     line: &str,
 ) -> Result<Option<wire::HostFrame<PlakExtension>>, wire::WireError> {
-    use v13::HostFrameV13 as F;
-    let frame = wire::decode_line::<v13::HostFrame>(line)?;
+    use v14::HostFrameV14 as F;
+    let frame = wire::decode_line::<v14::HostFrame>(line)?;
     let to_value = |frame: &F| serde_json::to_value(frame).map_err(|error| invalid(&error));
     Ok(Some(match frame {
-        v13::HostFrame::Shared(frame) => frame.into_inner(),
-        v13::HostFrame::Draft(frame) => {
+        v14::HostFrame::Shared(frame) => frame.into_inner(),
+        v14::HostFrame::Draft(frame) => {
             match *frame {
                 F::Snapshot(page) => wire::HostFrame::Snapshot(wire::SnapshotPage {
                     attachment: page.attachment,
@@ -42,27 +62,27 @@ pub(crate) fn decode(
                     blobs,
                 } => {
                     let observation = match *observation {
-                    v13::Observation::Shared(observation) => observation.into_inner().0,
-                    v13::Observation::Draft(observation) => match observation {
-                        v13::ObservationV13::Extension(v13::SurfaceObservation::Shared(event)) =>
+                    v14::Observation::Shared(observation) => observation.into_inner().0,
+                    v14::Observation::Draft(observation) => match observation {
+                        v14::ObservationV14::Extension(v14::SurfaceObservation::Shared(event)) =>
                             SessionObservation::Extension(event.into_inner()),
-                        v13::ObservationV13::Extension(v13::SurfaceObservation::Draft(event)) => {
+                        v14::ObservationV14::Extension(v14::SurfaceObservation::Draft(event)) => {
                             use plakd_wire_types::SurfaceObservation as S;
                             SessionObservation::Extension(match event {
-                                v13::SurfaceObservationV13::Profiles(view) => S::Profiles(
+                                v14::SurfaceObservationV14::Profiles(view) => S::Profiles(
                                     plakous_host_protocol::views::ProfilesView {
                                         rows: view.rows.into_iter().map(profile_row).collect::<Result<_, _>>()?,
                                         current: view.current,
                                         diagnostics: view.diagnostics,
                                     }
                                 ),
-                                v13::SurfaceObservationV13::SessionProfile(row) =>
+                                v14::SurfaceObservationV14::SessionProfile(row) =>
                                     S::SessionProfile(profile_row(*row)?),
                             })
                         }
-                        v13::ObservationV13::TranscriptToolStream { scope, tool } =>
+                        v14::ObservationV14::TranscriptToolStream { scope, tool } =>
                             SessionObservation::TranscriptStream { scope, delta: TranscriptStreamDelta::Tool(Box::new((*tool).into())) },
-                        v13::ObservationV13::TranscriptStream(stream) =>
+                        v14::ObservationV14::TranscriptStream(stream) =>
                             SessionObservation::TranscriptStream {
                                 scope: plakous_host_protocol::views::transcript::TranscriptScope::Root,
                                 delta: TranscriptStreamDelta::Keyed {
@@ -290,7 +310,7 @@ fn profile(row: &mut Value) {
 }
 
 fn profile_row(
-    row: v13::ProfileRow,
+    row: v14::ProfileRow,
 ) -> Result<plakous_host_protocol::views::ProfileRow, wire::WireError> {
     let mut value = serde_json::to_value(row).map_err(|error| invalid(&error))?;
     profile(&mut value);

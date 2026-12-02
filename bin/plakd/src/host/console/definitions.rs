@@ -401,8 +401,8 @@ impl super::Console {
 fn resolved_tools(
     config: &ProductConfig,
     template: &AgentTemplate,
-) -> Result<Vec<plakd_wire_types::v13::ResolvedTool>, ()> {
-    use plakd_wire_types::v13::{MAX_RESOLVED_TEMPLATE_TOOLS, ResolvedTool, ToolOrigin};
+) -> Result<Vec<plakd_wire_types::v14::ResolvedTool>, ()> {
+    use plakd_wire_types::v14::{MAX_RESOLVED_TEMPLATE_TOOLS, ResolvedTool, ToolOrigin};
     let account = template.account.parse().map_err(|_| ())?;
     let tools = crate::hosted::agent::template_tools(
         &account,

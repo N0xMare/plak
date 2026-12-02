@@ -68,7 +68,7 @@ fn successor_views(workflows: &[&str]) {
 #[test]
 fn draft_differences_preserve_the_exact_named_session_tier() {
     use plakous_host_protocol::views::ProfileDifference as Old;
-    use v13::{ProfileDifference as New, ServiceTier};
+    use v14::{ProfileDifference as New, ServiceTier};
 
     let fast = service_tier(Some("fast"));
     assert_eq!(fast, Some(ServiceTier::Fast));
@@ -121,7 +121,7 @@ fn publication_and_list_project_the_same_draft_row_and_clear_live_attention() {
     );
     assert_eq!(listener.refresh(|| vec![read(&slots)]), None);
     assert!(before.preview.is_none());
-    assert_eq!(before.cost_root, v13::Cost::Unknown);
+    assert_eq!(before.cost_root, v14::Cost::Unknown);
     let empty = SessionViews::empty();
     let mut current = empty.clone();
     current.rows.insert(
@@ -168,18 +168,18 @@ fn publication_and_list_project_the_same_draft_row_and_clear_live_attention() {
     assert!(
         listed
             .attention
-            .contains(&v13::AttentionReason::ApprovalNeeded { since: 3 })
+            .contains(&v14::AttentionReason::ApprovalNeeded { since: 3 })
     );
     assert!(
         listed
             .attention
-            .contains(&v13::AttentionReason::CredentialWait { since: 5 })
+            .contains(&v14::AttentionReason::CredentialWait { since: 5 })
     );
     assert!(
         listed
             .attention
             .iter()
-            .any(|reason| matches!(reason, v13::AttentionReason::ContextCapacity { .. }))
+            .any(|reason| matches!(reason, v14::AttentionReason::ContextCapacity { .. }))
     );
     slots.clear();
     observed.send_replace(1);
@@ -189,9 +189,9 @@ fn publication_and_list_project_the_same_draft_row_and_clear_live_attention() {
     );
     assert!(!read(&slots).attention.iter().any(|reason| matches!(
         reason,
-        v13::AttentionReason::ApprovalNeeded { .. }
-            | v13::AttentionReason::CredentialWait { .. }
-            | v13::AttentionReason::ContextCapacity { .. }
+        v14::AttentionReason::ApprovalNeeded { .. }
+            | v14::AttentionReason::CredentialWait { .. }
+            | v14::AttentionReason::ContextCapacity { .. }
     )));
 }
 
@@ -223,12 +223,12 @@ fn categories_are_deduplicated_and_keep_only_current_occurrences() {
     assert_eq!(
         first,
         vec![
-            v13::AttentionReason::RecoveryRequired { since: 9 },
-            v13::AttentionReason::UsageLimit {
+            v14::AttentionReason::RecoveryRequired { since: 9 },
+            v14::AttentionReason::UsageLimit {
                 account: "openai/work".into(),
                 since: 4
             },
-            v13::AttentionReason::InterruptedByUpgrade { since: 9 },
+            v14::AttentionReason::InterruptedByUpgrade { since: 9 },
         ]
     );
     assert_eq!(
@@ -237,10 +237,10 @@ fn categories_are_deduplicated_and_keep_only_current_occurrences() {
     );
     assert_eq!(
         publish_attention(&mut previous, Candidates::default(), || 12),
-        Vec::<v13::AttentionReason>::new()
+        Vec::<v14::AttentionReason>::new()
     );
     assert_eq!(
         publish_attention(&mut previous, active, || 17)[0],
-        v13::AttentionReason::RecoveryRequired { since: 17 }
+        v14::AttentionReason::RecoveryRequired { since: 17 }
     );
 }

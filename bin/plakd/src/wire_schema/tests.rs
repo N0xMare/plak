@@ -1,21 +1,21 @@
-use plakd_wire_types::v13;
+use plakd_wire_types::v14;
 use serde_json::Value;
 
 use super::*;
 
 #[test]
-fn protocol_thirteen_schema_has_an_exact_build_independent_pin() {
+fn protocol_fourteen_schema_has_an_exact_build_independent_pin() {
     let document = schema(None);
     let output = serde_json::to_string_pretty(&document).unwrap() + "\n";
     assert!(
         output.as_bytes()
-            == include_bytes!("../../tests/fixtures/protocol-13-wire-schema.json").as_slice(),
+            == include_bytes!("../../tests/fixtures/protocol-14-wire-schema.json").as_slice(),
         "the served schema differs from the reviewed artifact",
     );
-    assert_eq!(document["wire_version"], v13::WIRE_VERSION);
+    assert_eq!(document["wire_version"], v14::WIRE_VERSION);
     assert_eq!(
         pin().unwrap(),
-        "f86d0fd6147b7d067c18a78b9174e801e7e87bc323c74b19a74960173a73030d",
+        "aac3305a1854ec580a4435ccef73da40216b8bf6be7acca3a70b7f53d0dd11f6",
     );
 }
 
@@ -39,7 +39,7 @@ fn refs<'a>(value: &'a Value, found: &mut Vec<&'a str>) {
 #[test]
 fn the_schema_is_versioned_and_self_contained() {
     let document = document();
-    assert_eq!(document["wire_version"], Value::from(v13::WIRE_VERSION));
+    assert_eq!(document["wire_version"], Value::from(v14::WIRE_VERSION));
     assert_eq!(document["binary_id"], crate::build_identity::binary_id());
     assert_self_contained(&document);
     let text = document.to_string();
@@ -81,6 +81,8 @@ fn the_served_schema_does_not_advertise_replaced_cases() {
         "transcript_stream",
         "live_rows",
         "attachment_status",
+        "states_replaced",
+        "events_dropped",
         "interrupted_by_upgrade",
         "remaining_micros",
         "blob_refused",

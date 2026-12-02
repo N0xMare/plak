@@ -280,7 +280,7 @@ impl KeyedRoot {
             self.trace.join("\n")
         );
         if frame["frame"] == "snapshot" || frame["observation"]["kind"] == "transcript_patch" {
-            match crate::protocol_13::decode(&frame.to_string()).unwrap() {
+            match crate::protocol_14::decode(&frame.to_string()).unwrap() {
                 Some(HostFrame::Snapshot(page)) => {
                     if let Some(snapshot) = self.pages.push(page).unwrap() {
                         self.transcript.replace(snapshot).unwrap();

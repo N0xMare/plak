@@ -628,7 +628,7 @@ fn the_hello_wait_ends_at_its_deadline_or_a_stop() {
 fn the_neutral_diagnostic_refuses_product_protocols_before_attach() {
     use plakous_host_protocol::Core;
     use plakous_host_protocol::wire::Hello;
-    for proto in [12, 13] {
+    for proto in [13, 14] {
         let (sender, lines) = lines(1);
         sender
             .send(Ok(encode_line(&ClientFrame::<Core>::Hello(Hello {
