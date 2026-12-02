@@ -2314,9 +2314,9 @@ these fixed meter styles.
 Every table cell passes one sanitizer before printing: newlines and carriage
 returns become U+21B5, tabs become spaces, control characters and
 bidirectional overrides become the replacement character, and the cell
-truncates at 512 characters with `...`. That applies in both modes, because
-the threat is terminal injection from model-authored or workspace-authored
-text, not display width.
+truncates at 512 characters with an ellipsis (U+2026). This applies in
+both modes: model-authored or workspace-authored text can inject terminal
+controls regardless of display width.
 
 The CLI output faces apply the multi-line form of the same rule to free text:
 newlines and tabs survive, `\r\n` becomes `\n`, and every other control
@@ -3129,8 +3129,8 @@ facts. Hosted terminal-boundary decisions match those enums. Bounded external di
 plakd renders Status and visible Notice observations before the neutral JSONL
 envelope projection; host-protocol does not format these product-owned cases.
 JSONL v1 keeps its phase/detail spellings, queue length, correlation and absent
-detail behavior. In particular direct `steering\u2026` and queued `steering...`
-remain distinct; `note` is a notice projection, not a thirteenth host phase.
+detail behavior. Direct steering ends in an ellipsis (U+2026); queued steering
+ends in three periods. A `note` is a notice projection, not a host phase.
 
 `background` is an edge-triggered action, not a persistent mode. It neither
 steers nor cancels: only top-level promotable commands already running when the
