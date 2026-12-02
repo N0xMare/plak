@@ -1,0 +1,564 @@
+//! Offline preparation for the product-generation cut. This command stages a
+//! candidate for qualification; it does not make it startable under state/.
+
+use std::collections::BTreeMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read as _, Write as _};
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
+use std::path::Path;
+
+use plakous::sessions::{SessionBackend, SessionPersistenceShape};
+use rusqlite::{Connection, OpenFlags};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
+
+use crate::shipping_artifact as artifact;
+use crate::{CliFailure, CliResult, ProcessOutcome};
+
+pub(crate) const SOURCE_KEY: &str = "r28.e39.p39.t11";
+const SOURCE_REVISION: &str = "8bd12e06e718aa247b4f6dbe13a036fee4984723";
+const FILES: [&str; 3] = ["runtime.sqlite3", "product.sqlite3", "subagents.sqlite3"];
+const COHORTS: [Legacy; 2] = [
+    Legacy {
+        file: FILES[1],
+        identity: "product_schema",
+        version: 41,
+        fingerprint: "b59a938e5cda4be7e625516b35ea24836a552240ae58ec648a472f7c197badfd",
+        ordered_shape: "f19068fa649af39024105e075c3960cffd33327892f6544089440c7ae39408c2",
+    },
+    Legacy {
+        file: FILES[2],
+        identity: "subagents_schema",
+        version: 13,
+        fingerprint: "f77974d618b3edfc3952e6a497fab6ab504a10c2214297c8bdb160e5101f952e",
+        ordered_shape: "45d807333d6351a1778b8daefc1d5e6c70f9e7607cd9da3b73afe0ddf6280ba0",
+    },
+];
+
+#[derive(Clone, Copy)]
+struct Legacy {
+    file: &'static str,
+    identity: &'static str,
+    version: i64,
+    fingerprint: &'static str,
+    ordered_shape: &'static str,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Backup {
+    version: u32,
+    state_key: String,
+    files: Vec<Image>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Image {
+    name: String,
+    bytes: u64,
+    sha256: String,
+}
+
+#[derive(Serialize)]
+struct Receipt<'a> {
+    version: u32,
+    source_key: &'static str,
+    source_revision: &'static str,
+    source_artifact: &'a str,
+    source_manifest: &'a str,
+    destination_key: String,
+    destination_fingerprint: &'static str,
+    runtime: &'a Image,
+    product: Image,
+    authorities: BTreeMap<String, Authority>,
+}
+
+#[derive(Debug, Eq, PartialEq, Serialize)]
+struct Authority {
+    rows: u64,
+    sha256: String,
+}
+
+pub(crate) fn stage(
+    paths: &crate::home::paths::PlakPaths,
+    backup: &Path,
+    source_artifact: &Path,
+    expected_manifest: &str,
+    into: &Path,
+    out: &mut dyn io::Write,
+) -> CliResult<ProcessOutcome> {
+    paths.ensure_private_state_home().map_err(CliFailure::new)?;
+    let _host =
+        crate::host_lock::HostLock::take_home_only(paths, crate::build_identity::binary_id())?;
+    let _writers = crate::writers::admission(paths, true)?;
+    crate::home::state::with_cut_source(paths, SOURCE_KEY, || {
+        let report = prepare(paths, backup, source_artifact, expected_manifest, into)?;
+        out.write_all(&report).map_err(io_error)?;
+        Ok(ProcessOutcome::Success)
+    })
+}
+
+fn prepare(
+    paths: &crate::home::paths::PlakPaths,
+    backup: &Path,
+    source_artifact: &Path,
+    expected_manifest: &str,
+    into: &Path,
+) -> CliResult<Vec<u8>> {
+    let build = artifact::Manifest::parse(&artifact::read(
+        &source_artifact.join("manifest.json"),
+        artifact::LIMIT,
+    )?)?;
+    if build.revision != SOURCE_REVISION || build.build_info.state_key != SOURCE_KEY {
+        return Err(refuse("wrong source artifact or state key"));
+    }
+    build.files["plakd"].verify(&source_artifact.join("plakd"))?;
+
+    private_directory(backup)?;
+    let manifest = artifact::read(&backup.join("manifest.json"), artifact::LIMIT)?;
+    if artifact::hex_digest(&Sha256::digest(&manifest)) != expected_manifest {
+        return Err(refuse(
+            "stopped backup manifest does not match its approved digest",
+        ));
+    }
+    let manifest: Backup =
+        serde_json::from_slice(&manifest).map_err(|_| refuse("invalid stopped backup manifest"))?;
+    if manifest.version != 1
+        || manifest.state_key != SOURCE_KEY
+        || manifest.files.len() != FILES.len()
+        || !FILES
+            .iter()
+            .all(|name| manifest.files.iter().any(|image| image.name == *name))
+        || manifest
+            .files
+            .iter()
+            .any(|image| image.bytes == 0 || !artifact::hex(&image.sha256, 64))
+    {
+        return Err(refuse("wrong or incomplete stopped backup cohort"));
+    }
+    let members = fs::read_dir(backup)
+        .map_err(io_error)?
+        .map(|entry| entry.map(|entry| entry.file_name()))
+        .collect::<io::Result<Vec<_>>>()
+        .map_err(io_error)?;
+    if members.len() != FILES.len() + 1
+        || members
+            .iter()
+            .any(|name| name != "manifest.json" && !FILES.iter().any(|file| name == *file))
+    {
+        return Err(refuse(
+            "stopped backup contains unexpected entries or SQLite sidecars",
+        ));
+    }
+    let name = into
+        .file_name()
+        .ok_or_else(|| refuse("missing staging destination name"))?;
+    let parent = into
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    private_directory(parent)?;
+    let parent = parent.canonicalize().map_err(io_error)?;
+    if parent.starts_with(paths.state_root().canonicalize().map_err(io_error)?) {
+        return Err(refuse("the candidate must be staged outside of state/"));
+    }
+    let directory = File::open(&parent).map_err(io_error)?;
+    let space = rustix::fs::fstatvfs(&directory)
+        .map_err(io::Error::from)
+        .map_err(io_error)?;
+    let required = manifest
+        .files
+        .iter()
+        .map(|file| file.bytes)
+        .fold(0_u64, u64::saturating_add)
+        .saturating_mul(3);
+    if space.f_bavail.saturating_mul(space.f_frsize) < required {
+        return Err(refuse(
+            "insufficient space for sealed inputs, validation copy and candidate",
+        ));
+    }
+    let scratch = private_temp(&parent)?;
+    let candidate = private_temp(&parent)?;
+    let mut runtime_image = None;
+    for file in &manifest.files {
+        let destination = if file.name == FILES[0] {
+            runtime_image = Some(file);
+            candidate.path().join(&file.name)
+        } else {
+            scratch.path().join(&file.name)
+        };
+        copy_image(&backup.join(&file.name), &destination, file)?;
+    }
+    let runtime = candidate.path().join(FILES[0]);
+    let runtime_image = runtime_image.ok_or_else(|| refuse("runtime image missing"))?;
+    let validation = scratch.path().join(FILES[0]);
+    copy_image(&runtime, &validation, runtime_image)?;
+    if !matches!(
+        SessionBackend::classify_sqlite(&validation)
+            .map_err(|_| refuse("runtime image cannot be classified"))?,
+        SessionPersistenceShape::Current
+    ) {
+        return Err(refuse(
+            "runtime image requires a different schema or stopped bootstrap",
+        ));
+    }
+    drop(
+        SessionBackend::sqlite(&validation)
+            .map_err(|_| refuse("runtime image failed exact SQLite re-admission"))?,
+    );
+    let product = candidate.path().join(FILES[1]);
+    let authorities = transform(scratch.path(), &product)?;
+    let mut sealed_product = File::open(&product).map_err(io_error)?;
+    sealed_product.sync_all().map_err(io_error)?;
+    let (product_bytes, product_sha256) =
+        artifact::hash_reader(&mut sealed_product, u64::MAX, &mut io::sink())?;
+    let receipt = Receipt {
+        version: 1,
+        source_key: SOURCE_KEY,
+        source_revision: SOURCE_REVISION,
+        source_artifact: &build.snapshot_id,
+        source_manifest: expected_manifest,
+        destination_key: crate::home::state::state_key(),
+        destination_fingerprint: crate::orchestration::store::schema::SCHEMA.base_fingerprint,
+        runtime: runtime_image,
+        product: Image {
+            name: FILES[1].to_owned(),
+            bytes: product_bytes,
+            sha256: product_sha256,
+        },
+        authorities,
+    };
+    let bytes = artifact::canonical(&receipt)?;
+    let mut receipt_file = create(&candidate.path().join("transfer.json"))?;
+    receipt_file
+        .write_all(&bytes)
+        .and_then(|()| receipt_file.sync_all())
+        .map_err(io_error)?;
+    File::open(candidate.path())
+        .and_then(|file| file.sync_all())
+        .map_err(io_error)?;
+    publish(&directory, &candidate, name)?;
+    Ok(bytes)
+}
+
+fn publish(
+    directory: &File,
+    candidate: &tempfile::TempDir,
+    name: &std::ffi::OsStr,
+) -> CliResult<()> {
+    publish_with(directory, candidate, name, |_| {})
+}
+
+fn publish_with(
+    directory: &File,
+    candidate: &tempfile::TempDir,
+    name: &std::ffi::OsStr,
+    boundary: impl Fn(bool),
+) -> CliResult<()> {
+    let stage_name = candidate
+        .path()
+        .file_name()
+        .ok_or_else(|| refuse("missing staging name"))?;
+    boundary(false);
+    rustix::fs::renameat_with(
+        directory,
+        stage_name,
+        directory,
+        name,
+        rustix::fs::RenameFlags::NOREPLACE,
+    )
+    .map_err(io::Error::from)
+    .map_err(io_error)?;
+    boundary(true);
+    directory.sync_all().map_err(io_error)
+}
+
+fn transform(source: &Path, product: &Path) -> CliResult<BTreeMap<String, Authority>> {
+    use crate::orchestration::store::schema::SCHEMA;
+    create(product)?;
+    let mut destination = SCHEMA
+        .open_writer(product, |_| Ok(()))
+        .map_err(|error| refuse(error.to_string()))?;
+    let tx = destination.transaction().map_err(sql)?;
+    let mut authorities = BTreeMap::new();
+    for cohort in COHORTS {
+        let source = Connection::open_with_flags(
+            source.join(cohort.file),
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .map_err(sql)?;
+        let shape = inspect(&source, cohort)?;
+        if cohort.identity == "subagents_schema" {
+            let unsettled: bool = source
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM agent_tree_custody WHERE released=0)",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(sql)?;
+            if unsettled {
+                return Err(refuse("source tree custody is unreleased"));
+            }
+        }
+        // Destination DDL order puts referenced tables before dependents.
+        for (table, _) in SCHEMA.objects {
+            if *table == cohort.identity
+                || !shape
+                    .get(*table)
+                    .is_some_and(|ddl| ddl.starts_with("CREATE TABLE "))
+            {
+                continue;
+            }
+            let before = transfer_table(&source, Some(&tx), table)?;
+            if transfer_table(&tx, None, table)? != before {
+                return Err(refuse(format!("authority digest mismatch for {table}")));
+            }
+            authorities.insert((*table).to_owned(), before);
+        }
+    }
+    check_integrity(&tx)?;
+    tx.commit().map_err(sql)?;
+    SCHEMA
+        .require_current(&destination)
+        .map_err(|error| refuse(error.to_string()))?;
+    destination
+        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+        .map_err(sql)?;
+    destination.close().map_err(|(_, error)| sql(error))?;
+    Ok(authorities)
+}
+
+fn inspect(source: &Connection, cohort: Legacy) -> CliResult<BTreeMap<String, String>> {
+    let version: i64 = source
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(sql)?;
+    if version != cohort.version {
+        return Err(refuse(format!("wrong revision for {}", cohort.file)));
+    }
+    let mut statement = source.prepare("SELECT name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND sql IS NOT NULL ORDER BY name").map_err(sql)?;
+    let shape = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(sql)?
+        .collect::<rusqlite::Result<BTreeMap<_, _>>>()
+        .map_err(sql)?;
+    let mut digest = Sha256::new();
+    for (name, ddl) in &shape {
+        frame(&mut digest, name.as_bytes());
+        frame(&mut digest, ddl.as_bytes());
+    }
+    if artifact::hex_digest(&digest.finalize()) != cohort.ordered_shape {
+        return Err(refuse(format!("wrong DDL fingerprint for {}", cohort.file)));
+    }
+    let fingerprint: String = source
+        .query_row(
+            &format!(
+                "SELECT fingerprint FROM {} WHERE singleton=1",
+                cohort.identity
+            ),
+            [],
+            |row| row.get(0),
+        )
+        .map_err(sql)?;
+    if fingerprint != cohort.fingerprint {
+        return Err(refuse(format!(
+            "wrong recorded fingerprint for {}",
+            cohort.file
+        )));
+    }
+    check_integrity(source)?;
+    Ok(shape)
+}
+
+fn check_integrity(database: &Connection) -> CliResult<()> {
+    let integrity: String = database
+        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+        .map_err(sql)?;
+    let foreign_key_failure = database
+        .prepare("PRAGMA foreign_key_check")
+        .map_err(sql)?
+        .exists([])
+        .map_err(sql)?;
+    if integrity != "ok" || foreign_key_failure {
+        return Err(refuse(
+            "authority database failed SQLite integrity or foreign-key checks",
+        ));
+    }
+    Ok(())
+}
+
+fn transfer_table(
+    source: &Connection,
+    destination: Option<&Connection>,
+    table: &str,
+) -> CliResult<Authority> {
+    use rusqlite::types::ValueRef;
+    let mut info = source
+        .prepare("SELECT name, pk FROM pragma_table_info(?1) ORDER BY cid")
+        .map_err(sql)?;
+    let columns = info
+        .query_map([table], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })
+        .map_err(sql)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(sql)?;
+    let quoted = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+    let names = columns
+        .iter()
+        .map(|(name, _)| quoted(name))
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut primary = columns.iter().filter(|(_, pk)| *pk > 0).collect::<Vec<_>>();
+    primary.sort_unstable_by_key(|(_, pk)| *pk);
+    // The column suffix canonically breaks ties for nullable key columns.
+    let keys = primary
+        .iter()
+        .map(|(name, _)| quoted(name))
+        .collect::<Vec<_>>()
+        .join(",");
+    let table = quoted(table);
+    let order = if keys.is_empty() {
+        names.clone()
+    } else {
+        format!("{keys},{names}")
+    };
+    let mut query = source
+        .prepare(&format!("SELECT {names} FROM {table} ORDER BY {order}"))
+        .map_err(sql)?;
+    let mut rows = query.query([]).map_err(sql)?;
+    let mut insert = destination
+        .map(|dest| {
+            let placeholders = vec!["?"; columns.len()].join(",");
+            dest.prepare(&format!(
+                "INSERT INTO {table}({names}) VALUES({placeholders})"
+            ))
+        })
+        .transpose()
+        .map_err(sql)?;
+    let mut digest = Sha256::new();
+    frame(&mut digest, table.as_bytes());
+    frame(&mut digest, names.as_bytes());
+    let mut count = 0;
+    while let Some(row) = rows.next().map_err(sql)? {
+        let values = (0..columns.len())
+            .map(|index| row.get_ref(index))
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(sql)?;
+        for value in &values {
+            match value {
+                ValueRef::Null => digest.update([0]),
+                ValueRef::Integer(n) => {
+                    digest.update([1]);
+                    frame(&mut digest, &n.to_be_bytes());
+                }
+                ValueRef::Real(n) => {
+                    digest.update([2]);
+                    frame(&mut digest, &n.to_bits().to_be_bytes());
+                }
+                ValueRef::Text(bytes) => {
+                    digest.update([3]);
+                    frame(&mut digest, bytes);
+                }
+                ValueRef::Blob(bytes) => {
+                    digest.update([4]);
+                    frame(&mut digest, bytes);
+                }
+            }
+        }
+        if let Some(insert) = &mut insert {
+            insert
+                .execute(rusqlite::params_from_iter(
+                    values
+                        .into_iter()
+                        .map(rusqlite::types::ToSqlOutput::Borrowed),
+                ))
+                .map_err(sql)?;
+        }
+        count += 1;
+    }
+    Ok(Authority {
+        rows: count,
+        sha256: artifact::hex_digest(&digest.finalize()),
+    })
+}
+
+fn frame(digest: &mut Sha256, bytes: &[u8]) {
+    digest.update((bytes.len() as u64).to_be_bytes());
+    digest.update(bytes);
+}
+
+fn copy_image(source: &Path, target: &Path, image: &Image) -> CliResult<()> {
+    let mut source = artifact::open(source)?;
+    let metadata = source.metadata().map_err(io_error)?;
+    if metadata.uid() != rustix::process::geteuid().as_raw()
+        || metadata.mode() & 0o077 != 0
+        || metadata.len() != image.bytes
+    {
+        return Err(refuse(
+            "sealed input is not a private owned image of the expected size",
+        ));
+    }
+    let mut target = create(target)?;
+    let (bytes, hash) = artifact::hash_reader(
+        (&mut source).take(image.bytes.saturating_add(1)),
+        image.bytes,
+        &mut target,
+    )?;
+    if bytes != image.bytes || hash != image.sha256 {
+        return Err(refuse(
+            "sealed input is incomplete or its digest does not match",
+        ));
+    }
+    target.sync_all().map_err(io_error)
+}
+
+fn private_directory(path: &Path) -> CliResult<()> {
+    let metadata = fs::symlink_metadata(path).map_err(io_error)?;
+    if !metadata.is_dir()
+        || metadata.uid() != rustix::process::geteuid().as_raw()
+        || metadata.mode() & 0o077 != 0
+    {
+        return Err(refuse("expected a private owned directory"));
+    }
+    Ok(())
+}
+
+fn create(path: &Path) -> CliResult<File> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(io_error)
+}
+
+fn private_temp(parent: &Path) -> CliResult<tempfile::TempDir> {
+    tempfile::Builder::new()
+        .prefix(".plak-cut-")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(parent)
+        .map_err(io_error)
+}
+
+fn refuse(detail: impl std::fmt::Display) -> CliFailure {
+    CliFailure::new(format!("offline_cut_refused: {detail}"))
+}
+
+fn io_error(error: io::Error) -> CliFailure {
+    refuse(error)
+}
+
+fn sql(_error: rusqlite::Error) -> CliFailure {
+    refuse("authority database operation failed")
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "offline cut fixtures"
+)]
+mod tests;

@@ -825,10 +825,8 @@ impl TelemetryStore {
         TelemetryStore::require_attached_schema(&connection)?;
         let product_attached = attach_readonly(&connection, "product", &paths.product_database())?;
         attach_readonly(&connection, "runtime", &paths.runtime_database())?;
-        let subagents_attached =
-            attach_readonly(&connection, "subagents", &paths.subagents_database())?;
         if product_attached {
-            create_session_models_view(&connection, subagents_attached)?;
+            create_session_models_view(&connection)?;
         }
         let mut statement = connection
             .prepare(sql)
@@ -1026,18 +1024,7 @@ fn attach_readonly(
 /// a TEMP view built after ATTACH.
 pub const SESSION_MODELS_VIEW: &str = "v_session_models";
 
-fn create_session_models_view(
-    connection: &Connection,
-    subagents_attached: bool,
-) -> Result<(), TelemetryStoreOpenError> {
-    let children = if subagents_attached {
-        "UNION SELECT substr(session_locator, 1, instr(session_locator, '/') - 1),
-                    tuple_id, account, effort, NULL, 'child', template
-             FROM subagents.agent_nodes
-             WHERE session_locator IS NOT NULL AND instr(session_locator, '/') > 1"
-    } else {
-        ""
-    };
+fn create_session_models_view(connection: &Connection) -> Result<(), TelemetryStoreOpenError> {
     connection
         .execute_batch(&format!(
             "CREATE TEMP VIEW {SESSION_MODELS_VIEW} AS
@@ -1046,7 +1033,11 @@ fn create_session_models_view(
                     NULL AS template
              FROM product.sessions
              WHERE locator IS NOT NULL AND instr(locator, '/') > 1
-             {children}"
+             UNION SELECT substr(session_locator, 1, instr(session_locator, '/') - 1),
+                    tuple_id, account, effort, NULL, 'child', template
+             FROM product.agent_nodes
+             WHERE parent_agent_id IS NOT NULL
+               AND session_locator IS NOT NULL AND instr(session_locator, '/') > 1"
         ))
         .map_err(|error| TelemetryStoreOpenError::unavailable(error.to_string()))
 }

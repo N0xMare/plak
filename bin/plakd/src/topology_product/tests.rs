@@ -218,7 +218,7 @@ fn read_only_tree_inspection_walks_rebind_lineage_and_keeps_child_rows() {
 fn read_only_tree_inspection_refuses_cyclic_lineage() {
     let (_tmp, paths) = crate::home::paths::PlakPaths::isolated_test_home();
     paths.ensure_layout().unwrap();
-    let _tree_store = SqliteTreeStore::open(&paths.subagents_database()).unwrap();
+    let _tree_store = SqliteTreeStore::open(&paths.product_database()).unwrap();
     let mut product = crate::store::ProductStore::open(&paths).unwrap();
     let mut first = crate::store::sessions::SessionRecord::new(paths.home().to_path_buf());
     let mut second = crate::store::sessions::SessionRecord::new(paths.home().to_path_buf());
@@ -591,7 +591,7 @@ fn a_store_that_cannot_be_read_names_itself_and_not_live_descendants() {
     paths.ensure_layout().unwrap();
     // A directory where the tree's store file belongs: `open` fails, and
     // the operator must not be told the tree still has live descendants.
-    std::fs::create_dir_all(paths.subagents_database()).unwrap();
+    std::fs::create_dir_all(paths.product_database()).unwrap();
     let next = roster_config("review", "scout", "codex", "gpt-5.6-luna");
     let Err(RosterApplyError::Refused(RosterApplyRefusal::StoreUnavailable(message))) =
         apply_roster(&paths, None, &next).block_here()

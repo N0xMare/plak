@@ -1139,7 +1139,7 @@ fn canonical_launch_aliases_protect_overlapping_artifacts() {
     let mut record = crate::store::sessions::SessionRecord::new(paths.home().to_path_buf());
     crate::store::sessions::save_session(&paths, &mut record).unwrap();
     fs::create_dir(repo.path().join("nested")).unwrap();
-    let db = rusqlite::Connection::open(paths.subagents_database()).unwrap();
+    let db = rusqlite::Connection::open(paths.product_database()).unwrap();
     db.execute_batch("PRAGMA user_version=3; CREATE TABLE agent_trees(tree_id TEXT,launch_checkout TEXT); CREATE TABLE agent_workspaces(tree_id TEXT,path TEXT,mode TEXT); CREATE TABLE agent_candidates(tree_id TEXT,candidate_id TEXT,adopted_by TEXT);").unwrap();
     db.execute(
         "INSERT INTO agent_trees VALUES(?1,?2)",
@@ -1238,8 +1238,8 @@ fn current_schema_tree_allows_prune_and_doctor_inventory() {
     let (_home, paths, repo, old, copy) = fixture();
     let mut record = crate::store::sessions::SessionRecord::new(repo.path().to_path_buf());
     crate::store::sessions::save_session(&paths, &mut record).unwrap();
-    drop(crate::orchestration::store::SqliteTreeStore::open(&paths.subagents_database()).unwrap());
-    let db = rusqlite::Connection::open(paths.subagents_database()).unwrap();
+    drop(crate::orchestration::store::SqliteTreeStore::open(&paths.product_database()).unwrap());
+    let db = rusqlite::Connection::open(paths.product_database()).unwrap();
     db.execute(
         "INSERT INTO agent_trees VALUES(?1,'root',1,1,'live','single_lease','tuple',?2,'{}',0,NULL)",
         rusqlite::params![record.id, repo.path().display().to_string()],
@@ -1272,7 +1272,7 @@ fn current_tree_without_a_product_row_is_never_selected() {
     let (_home, paths, _repo, old, copy) = fixture();
     let mut record = crate::store::sessions::SessionRecord::new(paths.home().to_path_buf());
     crate::store::sessions::save_session(&paths, &mut record).unwrap();
-    fs::rename(old.join("subagents.sqlite3"), paths.subagents_database()).unwrap();
+    fs::rename(old.join("subagents.sqlite3"), paths.product_database()).unwrap();
     assert_eq!(prune_legacy(&paths).unwrap(), 1);
     assert!(copy.exists());
     assert!(!old.exists());
@@ -1282,7 +1282,7 @@ fn current_tree_without_a_product_row_is_never_selected() {
 fn current_tree_without_product_database_fails_closed() {
     let (_home, paths, _repo, old, copy) = fixture();
     fs::create_dir_all(paths.state_dir()).unwrap();
-    fs::rename(old.join("subagents.sqlite3"), paths.subagents_database()).unwrap();
+    fs::rename(old.join("subagents.sqlite3"), paths.product_database()).unwrap();
     let result = prune_legacy(&paths);
     assert!(
         result.is_err(),
@@ -1695,7 +1695,7 @@ fn noncanonical_home_current_sessions_protect_overlapping_physical_artifacts() {
     let paths = PlakPaths::explicit(original.home().join("nested/.."));
     let mut record = crate::store::sessions::SessionRecord::new(paths.home().to_path_buf());
     crate::store::sessions::save_session(&paths, &mut record).unwrap();
-    let database = rusqlite::Connection::open(paths.subagents_database()).unwrap();
+    let database = rusqlite::Connection::open(paths.product_database()).unwrap();
     database.execute_batch("PRAGMA user_version=3; CREATE TABLE agent_trees(tree_id TEXT,launch_checkout TEXT); CREATE TABLE agent_workspaces(tree_id TEXT,path TEXT,mode TEXT); CREATE TABLE agent_candidates(tree_id TEXT,candidate_id TEXT,adopted_by TEXT);").unwrap();
     let launch = copy.parent().unwrap().parent().unwrap().parent().unwrap();
     database

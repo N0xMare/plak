@@ -174,6 +174,8 @@ impl ProductStore {
         submission: &Submission,
     ) -> Result<(), RecordStoreError> {
         self.durability(true)?;
+        let gate = self.gate.clone();
+        let _write = gate.lock()?;
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -194,6 +196,8 @@ impl ProductStore {
     ) -> Result<(), RecordStoreError> {
         self.durability(true)?;
         let (reason, selection) = encode_workflow_kind(&request.kind);
+        let gate = self.gate.clone();
+        let _write = gate.lock()?;
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -241,6 +245,8 @@ impl ProductStore {
                 .into());
         }
         self.durability(true)?;
+        let gate = self.gate.clone();
+        let _write = gate.lock()?;
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -313,6 +319,8 @@ impl ProductStore {
         operation_id: &str,
     ) -> Result<(), RecordStoreError> {
         self.durability(true)?;
+        let gate = self.gate.clone();
+        let _write = gate.lock()?;
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -360,6 +368,8 @@ impl ProductStore {
         session: &mut crate::hosted::sessions::SessionRecord,
     ) -> Result<Vec<TranscriptRow>, RecordStoreError> {
         self.durability(true)?;
+        let gate = self.gate.clone();
+        let _write = gate.lock()?;
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -714,6 +724,8 @@ impl ProductStore {
     /// projector run rebuilds them from the feed.
     pub fn delete_views(&mut self, session_id: &str) -> Result<(), RecordStoreError> {
         self.durability(false)?;
+        let gate = self.gate.clone();
+        let _write = gate.lock()?;
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)

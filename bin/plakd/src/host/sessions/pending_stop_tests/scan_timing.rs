@@ -39,7 +39,7 @@ fn seed_tree(
 }
 
 fn add_ledgers(paths: &crate::home::paths::PlakPaths, ids: &[String]) {
-    let mut connection = rusqlite::Connection::open(paths.subagents_database()).unwrap();
+    let mut connection = rusqlite::Connection::open(paths.product_database()).unwrap();
     let transaction = connection.transaction().unwrap();
     {
         let mut messages = transaction.prepare("INSERT INTO agent_messages(tree_id,message_id,from_agent,to_agent,body,purpose,priority,disposition,durable) VALUES (?1,?2,'root','c1',?3,'coordinate','deferred','queued','terminal')").unwrap();
@@ -98,7 +98,7 @@ fn startup_candidate_scan_timing() {
         ids.push(record.id);
     }
     add_ledgers(&paths, &ids);
-    let bytes = std::fs::metadata(paths.subagents_database()).unwrap().len();
+    let bytes = std::fs::metadata(paths.product_database()).unwrap().len();
     let sessions = ProductSessions::new(&services, None, None).unwrap();
     eprintln!("scan timing: trees=200 handoffs=4 messages=32000 operations=16000 db_bytes={bytes}");
     for round in 1..=5 {

@@ -54,7 +54,7 @@ impl<'a> RoundGates<'a> {
         fixture.write_script(&script);
         let head: plakous::sessions::SessionLocator = summary::read(fixture).head.parse().unwrap();
         let tree = Connection::open_with_flags(
-            summary::paths(fixture).subagents_database(),
+            summary::paths(fixture).product_database(),
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
         .unwrap();

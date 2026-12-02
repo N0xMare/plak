@@ -151,7 +151,7 @@ fn a_cli_trace_receipt_unblocks_serving_host_retirement() {
         String::from_utf8_lossy(&recorded.stderr)
     );
 
-    let store = SqliteTreeStore::open(&paths.subagents_database()).unwrap();
+    let store = SqliteTreeStore::open(&paths.product_database()).unwrap();
     let deadline = Instant::now() + WAIT;
     loop {
         let tree = store.load(&node.tree_id).unwrap().unwrap();

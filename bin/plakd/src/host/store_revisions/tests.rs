@@ -9,7 +9,7 @@ fn rehearsal_revises_private_copies_without_migrating_the_live_store() {
     let home = tempfile::tempdir().unwrap();
     let paths = PlakPaths::explicit(home.path().to_path_buf());
     paths.ensure_layout().unwrap();
-    let [(current, live), _] = databases(&paths);
+    let [(current, live)] = databases(&paths);
     let Some((_, revisions)) = current.revisions.split_last() else {
         // A new store generation has no same-key predecessor revision.
         return;
@@ -60,11 +60,11 @@ fn rehearsal_refuses_when_its_time_budget_is_exhausted() {
 }
 
 #[test]
-fn rehearsal_applies_one_byte_budget_across_both_stores() {
+fn rehearsal_refuses_an_underfunded_copy() {
     let (_home, paths) = budget_fixture();
     let product_bytes = std::fs::metadata(paths.product_database()).unwrap().len();
     assert!(product_bytes > 0);
-    assert_bound(&paths, REHEARSAL_TIME, product_bytes, "byte bound");
+    assert_bound(&paths, REHEARSAL_TIME, product_bytes - 1, "byte bound");
 }
 
 fn bound(time: Duration, bytes: u64, reason: &str) {

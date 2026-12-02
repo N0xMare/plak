@@ -134,7 +134,7 @@ pub(crate) fn abort_child_retirement(
 ) -> CliResult<()> {
     use crate::orchestration::tree::TreeStore as _;
 
-    if !paths.subagents_database().is_file() {
+    if !paths.product_database().is_file() {
         return Err(CliFailure::new("no persisted agent tree store"));
     }
     paths.ensure_private_state_home().map_err(CliFailure::new)?;

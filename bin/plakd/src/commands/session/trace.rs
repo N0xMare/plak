@@ -306,7 +306,7 @@ pub(crate) fn list_traces(
 ) -> CliResult<()> {
     let roots = ProductStore::trace_roots(paths)?;
     let allow_absent = roots.is_empty();
-    if !SqliteTreeStore::inspect_store(&paths.subagents_database())
+    if !SqliteTreeStore::inspect_store(&paths.product_database())
         .map_err(|error| CliFailure::new(format!("trace inventory tree store: {error}")))?
         && !allow_absent
     {

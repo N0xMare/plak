@@ -155,7 +155,7 @@ async fn fixture_projects_root_and_children_without_writes_or_content()
     )
     .map_err(|error| error.message)?;
     crate::store::tree::save_tree(&paths, &mut tree).map_err(|error| error.message())?;
-    let database = rusqlite::Connection::open(paths.subagents_database())?;
+    let database = rusqlite::Connection::open(paths.product_database())?;
     database.execute(
         "UPDATE agent_nodes SET path=?1 WHERE agent_id=?2",
         rusqlite::params![
@@ -254,7 +254,7 @@ async fn fixture_projects_root_and_children_without_writes_or_content()
     session.release().await?;
     let before_product = std::fs::read(paths.product_database())?;
     let before_runtime = std::fs::read(paths.runtime_database())?;
-    let before_tree = std::fs::read(paths.subagents_database())?;
+    let before_tree = std::fs::read(paths.product_database())?;
     let mut output = Vec::new();
     rehearse(&paths, &record.id, &mut output).map_err(|error| error.message().to_owned())?;
     let text = String::from_utf8(output)?;
@@ -264,7 +264,7 @@ async fn fixture_projects_root_and_children_without_writes_or_content()
     assert!(!text.contains("synthetic-private"));
     assert_eq!(before_product, std::fs::read(paths.product_database())?);
     assert_eq!(before_runtime, std::fs::read(paths.runtime_database())?);
-    assert_eq!(before_tree, std::fs::read(paths.subagents_database())?);
+    assert_eq!(before_tree, std::fs::read(paths.product_database())?);
     let followed = record.plakous_locator.unwrap();
     let (dry, projects, laws) = dry_run(&paths, followed, None, &ProductIntents::default())
         .map_err(|error| error.message().to_owned())?;

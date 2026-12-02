@@ -309,7 +309,7 @@ const fn owes_open(standing: RootStanding, continue_losses: bool) -> bool {
 /// Read the same bounded continuation authority the parent-tree open consumes;
 /// inspecting it never takes custody or admits a child turn.
 fn child_handoff_owed(paths: &crate::home::paths::PlakPaths, tree_id: &str) -> CliResult<bool> {
-    let observed = SqliteTreeStore::inspect(&paths.subagents_database(), tree_id)
+    let observed = SqliteTreeStore::inspect(&paths.product_database(), tree_id)
         .map_err(|error| CliFailure::new(error.message()))?;
     let TreeInspection::Tree(persisted) = observed else {
         return Ok(false);
@@ -1281,7 +1281,7 @@ mod tests {
         let opens = crate::store::open_counts::get(&paths.product_database());
         #[cfg(feature = "test-support")]
         let loads =
-            crate::orchestration::store::test_support::tree_load_count(&paths.subagents_database());
+            crate::orchestration::store::test_support::tree_load_count(&paths.product_database());
         for include_archived in [false, true] {
             for _ in 0..3 {
                 let rows = sessions.rows(None, None, include_archived).unwrap();
@@ -1295,7 +1295,7 @@ mod tests {
         );
         #[cfg(feature = "test-support")]
         assert_eq!(
-            crate::orchestration::store::test_support::tree_load_count(&paths.subagents_database()),
+            crate::orchestration::store::test_support::tree_load_count(&paths.product_database()),
             loads
         );
     }
@@ -1345,7 +1345,7 @@ mod tests {
                 assert!(store.load_intents(&broken.id).is_err());
                 database
             } else {
-                let database = rusqlite::Connection::open(paths.subagents_database()).unwrap();
+                let database = rusqlite::Connection::open(paths.product_database()).unwrap();
                 database.execute(
                     "INSERT INTO agent_tree_custody(tree_id,fence,host_id,host_instance,host_name,claimed_at,renewed_at,released) VALUES(?1,1,'h','not an instance','m',0,0,0)",
                     [&broken.node.tree_id],

@@ -193,7 +193,7 @@ impl ChildReopenInspection {
 pub(crate) fn inspect(paths: &PlakPaths, tree_id: &str) -> Result<ChildReopenInspection, String> {
     use rehearsal::{ChildBindingInspectionError, EvaluatorArtifactFault};
 
-    let nodes = SqliteTreeStore::inspect_reopen_children(&paths.subagents_database(), tree_id)
+    let nodes = SqliteTreeStore::inspect_reopen_children(&paths.product_database(), tree_id)
         .map_err(|error| error.message().to_owned())?;
     let mut locators = Vec::with_capacity(nodes.len());
     let mut report = ChildReopenInspection::default();

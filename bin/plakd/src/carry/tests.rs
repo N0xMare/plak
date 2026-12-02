@@ -195,7 +195,7 @@ fn a_document_past_the_transcript_bound_is_refused() {
 #[test]
 fn an_old_epoch_session_refuses_exact_reopen_and_imports() {
     let previous = "r28.e38.p38.t11";
-    assert_eq!(crate::home::state::state_key(), "r28.e39.p39.t11");
+    assert_eq!(crate::home::state::state_key(), "r28.e39.p40");
     let root = tempfile::tempdir().unwrap();
     let paths = PlakPaths::explicit(root.path().join("home")).for_workspace(root.path());
     paths.ensure_layout().unwrap();

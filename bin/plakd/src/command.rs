@@ -89,6 +89,17 @@ impl Command {
             },
             Self::CarryProbe { path } => Self::CarryProbe { path: at(path) },
             Self::StoreRehearse { into } => Self::StoreRehearse { into: at(into) },
+            Self::StoreStageCut {
+                backup,
+                source_artifact,
+                manifest_sha256,
+                into,
+            } => Self::StoreStageCut {
+                backup: at(backup),
+                source_artifact: at(source_artifact),
+                manifest_sha256,
+                into: at(into),
+            },
             Self::SessionCheckReopen {
                 session,
                 store_probe,
@@ -215,6 +226,12 @@ pub(crate) enum Command {
     /// `plakd store rehearse --into <dir>`: read-only copies of the product and
     /// tree stores at this build's revisions, for the binding and reopen probes.
     StoreRehearse {
+        into: PathBuf,
+    },
+    StoreStageCut {
+        backup: PathBuf,
+        source_artifact: PathBuf,
+        manifest_sha256: String,
         into: PathBuf,
     },
     Gateway(GatewayCommand),
@@ -579,7 +596,9 @@ impl Command {
             Self::Fork { .. } => "fork",
             Self::Compact { .. } => "compact",
             Self::Doctor { .. } => "doctor",
-            Self::StoreBackup { .. } | Self::StoreRehearse { .. } => "store",
+            Self::StoreBackup { .. } | Self::StoreRehearse { .. } | Self::StoreStageCut { .. } => {
+                "store"
+            }
             Self::Gateway(_) => "gateway",
             Self::StatusAll | Self::StatusJson | Self::AuthStatus(_) => "status",
             Self::AccountsList | Self::AccountsRemove { .. } => "accounts",
@@ -708,6 +727,7 @@ pub(crate) fn command_is_read_only(command: &Command) -> bool {
             | Command::SessionCheckBinding { .. }
             | Command::SessionCheckReopen { .. }
             | Command::StoreRehearse { .. }
+            | Command::StoreStageCut { .. }
             | Command::SessionLog { .. }
     )
 }

@@ -24,6 +24,8 @@ impl ProductStore {
         #[cfg(feature = "test-support")]
         let _settle = super::SettleCommitTrace;
         self.durability(true)?;
+        let gate = self.gate.clone();
+        let _write = gate.lock()?;
         let ended = acknowledgement.ended_at.map(to_i64).transpose()?;
         // `ended_at IS ?` matches NULL to NULL, which a PRIMARY KEY does not
         // (SQLite treats those NULLs as distinct). One statement is atomic.
@@ -79,6 +81,8 @@ impl ProductStore {
         #[cfg(feature = "test-support")]
         let _settle = super::SettleCommitTrace;
         self.durability(true)?;
+        let gate = self.gate.clone();
+        let _write = gate.lock()?;
         self.connection
             .execute(
                 "DELETE FROM agent_acknowledgements WHERE tree_id=?1",

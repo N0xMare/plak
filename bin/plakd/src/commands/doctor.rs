@@ -37,10 +37,6 @@ pub(crate) fn run_doctor(
     let selected = loaded.unwrap_or_else(|_| product_config::ProductConfig::default_product());
     let product_database =
         product_doctor::inspect_state_database(&paths.product_database(), store::SCHEMA_VERSION);
-    let subagents_database = product_doctor::inspect_state_database(
-        &paths.subagents_database(),
-        crate::orchestration::store::SCHEMA_VERSION,
-    );
     let runtime_database = product_doctor::inspect_runtime_database(&paths.runtime_database());
     let runtime_store = match services.runtime_store_bounds() {
         Ok(bounds) => {
@@ -162,7 +158,6 @@ pub(crate) fn run_doctor(
         paths: doctor_paths,
         config,
         product_database,
-        subagents_database,
         runtime_database,
         runtime_store,
         retention_failure_at_ns: telemetry_store::TelemetryStore::unresolved_retention_failure(

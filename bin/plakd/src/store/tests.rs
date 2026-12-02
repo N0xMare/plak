@@ -74,10 +74,7 @@ fn doctor_reports_corrupt_pages_and_store_open_returns_an_error() {
     let product = product_sqlite_path(&paths).unwrap();
     let tree = root.path().join("subagents.sqlite3");
     drop(SubagentsDatabase::open(&tree).unwrap());
-    for (path, version) in [
-        (&product, SCHEMA_VERSION),
-        (&tree, crate::orchestration::store::SCHEMA_VERSION),
-    ] {
+    for (path, version) in [(&product, SCHEMA_VERSION), (&tree, SCHEMA_VERSION)] {
         let mut bytes = std::fs::read(path).unwrap();
         // Damage the sqlite_schema b-tree, leaving the database header intact.
         bytes[100] = 0xff;

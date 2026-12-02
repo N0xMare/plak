@@ -378,10 +378,7 @@ pub(super) fn unowned_worktrees(paths: &PlakPaths) -> (Vec<PathBuf>, bool) {
                 Err(error) => incomplete |= error.kind() != std::io::ErrorKind::NotFound,
             }
         } else if metadata.is_file() {
-            if path
-                .file_name()
-                .is_some_and(|name| name == "subagents.sqlite3")
-            {
+            if tree_inventory_file(&path) {
                 let artifacts = rusqlite::Connection::open_with_flags(
                     &path,
                     rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -445,13 +442,6 @@ pub(super) fn sessions(
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.to_string()),
         }
-        if paths
-            .subagents_database()
-            .try_exists()
-            .map_err(|error| error.to_string())?
-        {
-            return Err("current subagents database requires the product database under the same maintenance locks; nothing removed".to_owned());
-        }
         return Ok(BTreeSet::new());
     };
     let mut statement = database
@@ -470,12 +460,17 @@ pub(super) fn sessions(
         .collect())
 }
 
+fn tree_inventory_file(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name == "subagents.sqlite3" || name == "product.sqlite3")
+}
+
 fn tree_artifacts(database: &rusqlite::Connection) -> Result<Vec<(String, Artifacts)>, String> {
-    let version = database
-        .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+    let version: i64 = database
+        .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(|error| error.to_string())?;
-    if !(1..=crate::orchestration::store::SCHEMA_VERSION).contains(&version) {
-        return Err(format!("unsupported tree schema {version}"));
+    if !(1..=13).contains(&version) && version != crate::store::SCHEMA_VERSION {
+        return Err(format!("unsupported tree inventory schema {version}"));
     }
     let mut statement = database
         .prepare("SELECT tree_id, launch_checkout FROM agent_trees")
@@ -632,22 +627,22 @@ pub(super) fn inventory(
     #[cfg(test)]
     tests::before_inventory();
     if paths
-        .subagents_database()
+        .product_database()
         .try_exists()
         .map_err(|error| error.to_string())?
         && !databases
             .iter()
-            .any(|(path, _)| same_file(path, &paths.subagents_database()))
+            .any(|(path, _)| same_file(path, &paths.product_database()))
     {
-        return Err("current subagents database identity cannot be proved under maintenance locks; nothing removed".to_owned());
+        return Err("current product database identity cannot be proved under maintenance locks; nothing removed".to_owned());
     }
     let mut selected = BTreeMap::new();
     let mut protected = BTreeMap::new();
     let mut carried = BTreeMap::new();
-    for (path, database) in databases.iter().filter(|(path, _)| {
-        path.file_name()
-            .is_some_and(|name| name == "subagents.sqlite3")
-    }) {
+    for (path, database) in databases
+        .iter()
+        .filter(|(path, _)| tree_inventory_file(path))
+    {
         if let Err(error) = fs::canonicalize(path) {
             add(
                 &mut selected,
@@ -663,7 +658,21 @@ pub(super) fn inventory(
             );
             continue;
         }
-        let current = same_file(path, &paths.subagents_database());
+        let current = same_file(path, &paths.product_database());
+        if path
+            .file_name()
+            .is_some_and(|name| name == "product.sqlite3")
+            && !current
+        {
+            let has_tree: bool = database.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='agent_trees')",
+                [],
+                |row| row.get(0),
+            ).map_err(|error| error.to_string())?;
+            if !has_tree {
+                continue;
+            }
+        }
         let result = tree_artifacts(database);
         if let Ok(artifacts) = &result {
             for (tree, artifact) in artifacts {
@@ -794,7 +803,7 @@ pub(super) fn inventory(
 /// inventory while its current session still exists.
 pub(crate) fn remember_deleted_tree(paths: &PlakPaths, tree_id: &str) -> Result<(), String> {
     let observed =
-        crate::orchestration::store::SqliteTreeStore::inspect(&paths.subagents_database(), tree_id)
+        crate::orchestration::store::SqliteTreeStore::inspect(&paths.product_database(), tree_id)
             .map_err(|error| error.message().to_owned())?;
     let crate::orchestration::store::TreeInspection::Tree(tree) = observed else {
         return Ok(());

@@ -592,7 +592,7 @@ fn a_nested_spawn_roster_round_trips_at_current_tree_revision() {
     use crate::product_config::{AgentTemplate, ProductConfig};
     use plakous_host_protocol::topology::{TemplateName, WorkingSet, WriterMode};
 
-    assert_eq!(crate::orchestration::store::SCHEMA_VERSION, 13);
+    assert_eq!(crate::orchestration::store::SCHEMA_VERSION, 40);
     let name = |name: &str| TemplateName::parse(name).unwrap();
     let card = |spawns: Vec<TemplateName>| AgentTemplate {
         account: "codex".to_owned(),
@@ -880,7 +880,7 @@ fn a_home_without_a_readable_host_id_opens_no_tree_store() {
     let refused = open_tree_store(&paths).map(|_| ()).unwrap_err();
     assert!(refused.contains("host id"), "{refused}");
     assert!(refused.contains("fix or remove"), "{refused}");
-    assert!(!paths.subagents_database().exists());
+    assert!(!paths.product_database().exists());
 }
 
 /// A process whose custody identity was already fixed as the unbound

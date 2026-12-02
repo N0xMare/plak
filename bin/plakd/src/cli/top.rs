@@ -357,6 +357,20 @@ impl TopCommand {
             Self::Store {
                 action: Some(super::StoreAction::Rehearse { into }),
             } => Ok(Command::StoreRehearse { into }),
+            Self::Store {
+                action:
+                    Some(super::StoreAction::StageCut {
+                        backup,
+                        source_artifact,
+                        manifest_sha256,
+                        into,
+                    }),
+            } => Ok(Command::StoreStageCut {
+                backup,
+                source_artifact,
+                manifest_sha256,
+                into,
+            }),
             Self::State { action: None } => Ok(Command::CommandHelp {
                 command: "state".to_owned(),
             }),

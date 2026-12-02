@@ -120,7 +120,7 @@ fn an_idle_parent_continues_its_handed_off_child_at_startup_without_an_attach() 
     // No connection or attach has been made to the replacement host.
     wait_child_calls(&fixture, 2);
     let paths = plakd::home::paths::PlakPaths::explicit(fixture.home());
-    let store = SqliteTreeStore::open(&paths.subagents_database()).unwrap();
+    let store = SqliteTreeStore::open(&paths.product_database()).unwrap();
     let tree = ProductAgentTree::reopen(store.load(&node.tree_id).unwrap().unwrap());
     assert_eq!(
         tree.commands()

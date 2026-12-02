@@ -60,7 +60,7 @@ impl Directory {
             tree,
             store: ProductStore::open(paths).map_err(|error| CliFailure::new(error.to_string()))?,
             product_probe: ProductDirectoryProbe::open(paths).map_err(CliFailure::new)?,
-            tree_probe: TreeDirectoryProbe::open(&paths.subagents_database())
+            tree_probe: TreeDirectoryProbe::open(&paths.product_database())
                 .map_err(|error| CliFailure::new(error.message()))?,
             files: files::Inputs::new(paths),
             metadata: BTreeMap::new(),
@@ -803,7 +803,7 @@ fn diagnostic(omitted: &mut BTreeSet<String>, id: &str, reason: &str) {
 }
 
 fn inspect_tree(paths: &PlakPaths, tree: &str) -> Result<Option<Box<TreeFacts>>, ()> {
-    match SqliteTreeStore::inspect(&paths.subagents_database(), tree).map_err(|_| ())? {
+    match SqliteTreeStore::inspect(&paths.product_database(), tree).map_err(|_| ())? {
         TreeInspection::Tree(rows) => Ok(Some(Box::new(TreeFacts::of(rows.rows())))),
         TreeInspection::StoreAbsent | TreeInspection::TreeAbsent => Ok(None),
     }

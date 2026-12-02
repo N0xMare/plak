@@ -2,7 +2,6 @@
 //!
 //! ## Querying telemetry
 //!
-//! `subagents.sqlite3` holds the agent tree (schema v2).
 //! Schema-versioned telemetry files hold disposable analytics. Use
 //! `plakd telemetry sql "<query>"` for read-only SQL with `product` and `runtime`
 //! ATTACH aliases over `product.sqlite3` and `runtime.sqlite3`.
@@ -378,7 +377,7 @@ impl PlakPaths {
         self.home.join("state")
     }
 
-    /// This build's durable state: the runtime, product and tree databases and
+    /// This build's durable state: the runtime and product databases and
     /// the session event logs, under a directory named by their formats
     /// ([`crate::home::state::state_key`]).
     #[must_use]
@@ -424,15 +423,6 @@ impl PlakPaths {
     #[must_use]
     pub fn product_database(&self) -> PathBuf {
         self.store_directory().join("product.sqlite3")
-    }
-
-    /// The agent tree's own authority. A separate file from
-    /// `product.sqlite3` because it carries its own schema version and
-    /// keeps its own file: no transaction ever spanned session rows and tree
-    /// rows, so nothing was gained by sharing one.
-    #[must_use]
-    pub fn subagents_database(&self) -> PathBuf {
-        self.store_directory().join("subagents.sqlite3")
     }
 
     fn store_directory(&self) -> PathBuf {

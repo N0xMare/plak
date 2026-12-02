@@ -2,7 +2,7 @@
 //!
 //! Every database and session log this build writes lives under
 //! `state/<key>/`, where the key names the runtime schema, the runtime format
-//! cut, the product generation and the agent-tree generation. A build that reads a
+//! cut and the product generation. A build that reads a
 //! different format never opens another build's files as session authority:
 //! it starts fresh in its own directory and names the others once. Explicit
 //! legacy pruning uses schema-blind lock probes; no other generation is migrated, moved
@@ -24,18 +24,17 @@ use crate::home::paths::PlakPaths;
 /// The runtime store's holder-claim files (`runtime.sqlite3-holders/`) have
 /// no version of their own in the key: builds of different holder formats are
 /// kept apart only by this key, so a holder-format change must ship with a
-/// bump of one of these four components.
+/// bump of one of these components.
 #[must_use]
 pub fn state_key() -> String {
     if let Some(key) = crate::test_hooks::upgrade_state_key() {
         return key;
     }
     format!(
-        "r{}.e{}.p{}.t{}",
+        "r{}.e{}.p{}",
         plakous::sessions::RUNTIME_STORE_SCHEMA_VERSION,
         plakous::sessions::RUNTIME_FORMAT_CUT,
         crate::store::GENERATION,
-        crate::orchestration::store::GENERATION,
     )
 }
 
@@ -54,6 +53,7 @@ fn ensure_usable_state_with_notice(
     reported: &Once,
 ) -> Result<(), String> {
     paths.ensure_private_state_home()?;
+    refuse_unqualified_cut(paths)?;
     crate::store::revisions::refuse_incompatible(paths)?;
     paths.ensure_layout()?;
     report_other_state_once(paths, notice, reported);
@@ -64,6 +64,25 @@ fn ensure_usable_state_with_notice(
             "{} was created by an incompatible plakd build: {error}",
             paths.runtime_database().display()
         ));
+    }
+    Ok(())
+}
+
+/// A stopped backup can be prepared while the old key is present, but
+/// ordinary serving must not silently replace that state with a fresh home.
+pub(crate) fn refuse_unqualified_cut(paths: &PlakPaths) -> Result<(), String> {
+    if state_key() != crate::store_cut::SOURCE_KEY
+        && paths
+            .state_root()
+            .join(crate::store_cut::SOURCE_KEY)
+            .try_exists()
+            .map_err(|error| error.to_string())?
+        && !paths
+            .product_database()
+            .try_exists()
+            .map_err(|error| error.to_string())?
+    {
+        return Err("offline_cut_required: generation-39 state requires a qualified offline transfer; refusing to start a fresh product store".to_owned());
     }
     Ok(())
 }
@@ -779,6 +798,26 @@ fn probe_legacy_locks(
     probe_state_locks(path, holders, databases, None)
 }
 
+/// Keep schema-blind SQLite and runtime holder proofs until the offline
+/// staging operation finishes. The caller also holds the home writer fence.
+pub(crate) fn with_cut_source<T>(
+    paths: &PlakPaths,
+    key: &str,
+    stage: impl FnOnce() -> crate::CliResult<T>,
+) -> crate::CliResult<T> {
+    let mut holders = Vec::new();
+    let mut databases = Vec::new();
+    probe_legacy_locks(&paths.state_root().join(key), &mut holders, &mut databases)
+        .map_err(crate::CliFailure::new)?;
+    match fs::symlink_metadata(paths.state_dir()) {
+        Ok(_) => probe_legacy_locks(&paths.state_dir(), &mut holders, &mut databases)
+            .map_err(crate::CliFailure::new)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(crate::CliFailure::new(error.to_string())),
+    }
+    stage()
+}
+
 /// Probes legacy state (`current_job_outputs: None`) or the current state
 /// directory, whose live job output files are neither locked nor removed and
 /// may vanish under a retention sweep, so their root is not walked.
@@ -856,6 +895,32 @@ fn probe_state_locks(
             }
         }
     }
+    if legacy
+        && path
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|name| name == "custody-hosts")
+        && path
+            .extension()
+            .is_some_and(|extension| extension == "lock")
+    {
+        use rustix::fs::{Mode, OFlags};
+        let file = fs::File::from(
+            rustix::fs::open(
+                path,
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(|error| error.to_string())?,
+        );
+        let holder = PruneHolder::acquire(path, file)?;
+        let live = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
+        let opened = holder.0.metadata().map_err(|error| error.to_string())?;
+        if !live.is_file() || (live.dev(), live.ino()) != (opened.dev(), opened.ino()) {
+            return Err("legacy custody holder lock identity changed".to_owned());
+        }
+        holders.push(holder);
+    }
     if path
         .extension()
         .is_some_and(|extension| extension == "sqlite3")
@@ -869,7 +934,7 @@ fn probe_state_locks(
         }
         let connection = rusqlite::Connection::open_with_flags(
             path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
         .map_err(|error| {
             format!(

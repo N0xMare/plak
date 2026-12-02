@@ -114,7 +114,7 @@ fn inspect_tree(paths: &PlakPaths, id: &str) -> CliResult<TreeInspection> {
         if !seen.insert(candidate.clone()) {
             return Err(CliFailure::new("rehearsal refused: tree_lineage_integrity"));
         }
-        let tree = SqliteTreeStore::inspect(&paths.subagents_database(), &candidate)
+        let tree = SqliteTreeStore::inspect(&paths.product_database(), &candidate)
             .map_err(|_| CliFailure::new("rehearsal refused: tree_unavailable"))?;
         if !matches!(tree, TreeInspection::TreeAbsent) {
             return Ok(tree);

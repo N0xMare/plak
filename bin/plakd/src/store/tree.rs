@@ -1,10 +1,4 @@
-//! The product's adapter onto the agent tree's own store.
-//!
-//! The tree's rows live in
-//! `subagents.sqlite3`, with their own schema version and their own DDL
-//! fingerprint, and the tree store owns the file and the
-//! codecs. What is left here is the product opening it by `PlakPaths`, and the
-//! `String`-typed convenience the CLI flows read.
+//! Product-side tree port, over the shared product database.
 
 use std::sync::Arc;
 
@@ -71,14 +65,15 @@ pub(crate) fn bind_custody_host(paths: &PlakPaths) -> Result<(), String> {
 /// The custody host id a take uses when nothing bound one.
 const UNBOUND_HOST_ID: &str = "local";
 
-/// The tree store for this home, opened on its own file.
+/// The tree port into this home's product database.
 pub fn open_tree_store(paths: &PlakPaths) -> Result<SqliteTreeStore, String> {
     if paths.probing_stores() {
         return Err("the rehearsal tree store is read-only".to_owned());
     }
+    crate::home::state::refuse_unqualified_cut(paths)?;
     paths.ensure_layout()?;
     bind_custody_host(paths)?;
-    let store = SqliteTreeStore::open(&paths.subagents_database())
+    let store = SqliteTreeStore::open(&paths.product_database())
         .map_err(|error| error.message().to_owned())?;
     let paths = paths.clone();
     Ok(store.with_commit_notice(move |id, change| {
@@ -123,7 +118,7 @@ pub fn save_tree(paths: &PlakPaths, tree: &mut ProductAgentTree) -> Result<(), T
     Ok(())
 }
 
-/// Plak's tree store: `subagents.sqlite3` under one product home.
+/// Plak's tree store under one product home.
 ///
 /// The product side of `agent::TreeStoreFactory`; the roots hold the port and
 /// never learn where the file is.
@@ -143,7 +138,7 @@ impl crate::hosted::agent::TreeStoreFactory for ProductTreeStoreFactory {
     }
 
     fn inspect(&self, tree_id: &str) -> CliResult<Option<PersistedTree>> {
-        let tree = SqliteTreeStore::inspect(&self.paths.subagents_database(), tree_id)
+        let tree = SqliteTreeStore::inspect(&self.paths.product_database(), tree_id)
             .map_err(|error| CliFailure::new(error.message().to_owned()))?;
         Ok(match tree {
             TreeInspection::Tree(rows) => Some(*rows),

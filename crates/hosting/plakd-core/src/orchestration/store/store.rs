@@ -1,4 +1,4 @@
-//! [`SqliteTreeStore`]: the `TreeStore` port over `subagents.sqlite3`.
+//! [`SqliteTreeStore`]: the tree port over the product database.
 //!
 //! One connection, held for the life of the runtime that owns it, rather than
 //! reopened per save. Every publish is one `Immediate` transaction and a
@@ -33,6 +33,7 @@ pub struct SqliteTreeStore {
     notice: Option<CommitNotice>,
     /// The database file, canonical when it resolves: the custody scope.
     path: std::path::PathBuf,
+    gate: super::writer::WriterGate,
 }
 
 type CommitNotice = Box<dyn Fn(&str, TreeChange<'_>) + Send + Sync>;
@@ -154,6 +155,13 @@ impl SqliteTreeStore {
 
     /// Opens `database`, creating and versioning it when it is new.
     pub fn open(database: &Path) -> Result<Self, OpenError> {
+        let parent = database
+            .parent()
+            .ok_or_else(|| OpenError::unavailable("product database directory is missing"))?;
+        std::fs::create_dir_all(parent)
+            .map_err(|_| OpenError::unavailable("product database directory is unavailable"))?;
+        let gate = super::writer::WriterGate::for_path(database).map_err(OpenError::unavailable)?;
+        let _admission = gate.lock().map_err(OpenError::unavailable)?;
         let mut writers = WRITERS
             .lock()
             .map_err(|_| OpenError::unavailable_text("tree store writer registry is poisoned"))?;
@@ -187,6 +195,7 @@ impl SqliteTreeStore {
             .map_err(|_| OpenError::unavailable_text("tree store path is unavailable"))?;
         Ok(Self {
             path,
+            gate: gate.clone(),
             notice: None,
             storage_waiting: std::sync::atomic::AtomicBool::new(false),
             writer,
@@ -273,6 +282,7 @@ impl SqliteTreeStore {
         &self,
         work: impl FnOnce(&mut Writer) -> Result<T, TreeStoreError>,
     ) -> Result<T, TreeStoreError> {
+        let _gate = self.gate.lock().map_err(TreeStoreError::unavailable)?;
         let mut writer = self
             .writer
             .lock()
@@ -392,8 +402,8 @@ impl TreeStore for SqliteTreeStore {
                 .map_err(|error| {
                     sqlite_unavailable("could not probe agent tree storage", &error)
                 })?;
-            tx.execute_batch("UPDATE subagents_schema SET fingerprint=fingerprint || 'x' WHERE singleton=1;
-                UPDATE subagents_schema SET fingerprint=substr(fingerprint,1,length(fingerprint)-1) WHERE singleton=1;")
+            tx.execute_batch("UPDATE product_schema SET fingerprint=fingerprint || 'x' WHERE singleton=1;
+                UPDATE product_schema SET fingerprint=substr(fingerprint,1,length(fingerprint)-1) WHERE singleton=1;")
                 .map_err(|error| sqlite_unavailable("could not probe agent tree storage", &error))?;
             tx.commit().map_err(|error| sqlite_unavailable("could not probe agent tree storage", &error))?;
             Ok(())

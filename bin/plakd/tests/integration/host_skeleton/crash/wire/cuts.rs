@@ -160,7 +160,7 @@ fn stop_recovered(
         use plakd::test_hooks::contracts::orchestration::tree::TreeStore as _;
         let paths = plakd::home::paths::PlakPaths::explicit(fixture.home());
         let store = plakd::test_hooks::contracts::orchestration::store::SqliteTreeStore::open(
-            &paths.subagents_database(),
+            &paths.product_database(),
         )
         .unwrap();
         let tree = store.load(&row.node.tree_id).unwrap().unwrap();

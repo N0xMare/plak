@@ -1554,7 +1554,7 @@ fn unpair_refuses_a_finished_child_job_when_its_root_is_elsewhere() -> TestResul
     )
     .checked()?;
     std::fs::write(pin_dir.join("runner.toml"), "hosts = []\n").checked()?;
-    rusqlite::Connection::open(f.paths.subagents_database())
+    rusqlite::Connection::open(f.paths.product_database())
         .checked()?
         .execute(
             "UPDATE agent_nodes SET runner_id='runner-1' WHERE tree_id=?1 AND agent_id=?2",
@@ -1612,7 +1612,7 @@ fn unpair_abandon_jobs_continues_with_an_unreadable_child_locator() -> TestResul
     )
     .checked()?;
     std::fs::write(pin_dir.join("runner.toml"), "hosts = []\n").checked()?;
-    rusqlite::Connection::open(f.paths.subagents_database())
+    rusqlite::Connection::open(f.paths.product_database())
         .checked()?
         .execute(
             "UPDATE agent_nodes SET runner_id='runner-1' WHERE tree_id=?1 AND agent_id=?2",

@@ -35,7 +35,7 @@ fn pre_stop_probes_read_the_live_stores_and_the_wake_verb_reaches_the_host() {
     let paths = plakd::home::paths::PlakPaths::explicit(fixture.home());
     let before = (
         revision(&paths.product_database()),
-        revision(&paths.subagents_database()),
+        revision(&paths.product_database()),
     );
 
     let rehearsal = fixture.home().join(".rehearsal");
@@ -83,7 +83,7 @@ fn pre_stop_probes_read_the_live_stores_and_the_wake_verb_reaches_the_host() {
         before,
         (
             revision(&paths.product_database()),
-            revision(&paths.subagents_database()),
+            revision(&paths.product_database()),
         ),
         "the probes changed a live store revision"
     );
@@ -168,7 +168,7 @@ fn pending_revision_is_rehearsed_and_both_probes_read_the_revised_copies() {
     };
     let paths = plakd::home::paths::PlakPaths::explicit(fixture.home());
     let product = revision(&paths.product_database());
-    let tree = revision(&paths.subagents_database());
+    let tree = revision(&paths.product_database());
     let into = fixture.home().join(".pending-rehearsal");
     let report = candidate(&["store", "rehearse", "--into", into.to_str().unwrap()]);
     assert_eq!(report["revisions_pending"], json!(true));
@@ -202,6 +202,6 @@ fn pending_revision_is_rehearsed_and_both_probes_read_the_revised_copies() {
         "the reopen probe did not read the revised copies"
     );
     assert_eq!(revision(&paths.product_database()), product);
-    assert_eq!(revision(&paths.subagents_database()), tree);
+    assert_eq!(revision(&paths.product_database()), tree);
     stop(&mut host);
 }

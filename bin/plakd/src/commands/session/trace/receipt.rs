@@ -30,7 +30,7 @@ pub(crate) fn record_receipt(paths: &PlakPaths, record: TraceReceiptRecord) -> C
     let TreeInspection::Tree(tree) = selected_tree(paths, &root)? else {
         return Err(CliFailure::new("unknown child: no persisted tree"));
     };
-    let store = SqliteTreeStore::open(&paths.subagents_database())
+    let store = SqliteTreeStore::open(&paths.product_database())
         .map_err(|error| CliFailure::new(error.message()))?;
     store.record_child_archive_receipt(&tree.rows().tree_id, child, &receipt, |current| {
         let current = settled_child(current, child)

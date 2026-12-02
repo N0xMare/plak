@@ -179,7 +179,7 @@ fn session(fixture: &Fixture) -> String {
 
 fn tree(fixture: &Fixture, session: &str) -> Option<PersistedTree> {
     match plakd::test_hooks::contracts::orchestration::store::SqliteTreeStore::inspect(
-        &summary::paths(fixture).subagents_database(),
+        &summary::paths(fixture).product_database(),
         session,
     ) {
         Ok(plakd::test_hooks::contracts::orchestration::store::TreeInspection::Tree(tree)) => {

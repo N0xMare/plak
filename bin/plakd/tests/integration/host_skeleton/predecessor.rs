@@ -288,7 +288,7 @@ fn verify_resumed_root(
 
 fn assert_child_continued_once(fixture: &Fixture, node: &NodeAddress) {
     let paths = PlakPaths::explicit(fixture.home());
-    let store = SqliteTreeStore::open(&paths.subagents_database()).unwrap();
+    let store = SqliteTreeStore::open(&paths.product_database()).unwrap();
     let tree = ProductAgentTree::reopen(store.load(&node.tree_id).unwrap().unwrap());
     assert_eq!(
         tree.commands()

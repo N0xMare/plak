@@ -505,12 +505,12 @@ pub(super) fn read(fixture: &Fixture) -> Summary {
 }
 
 fn read_tree_nodes(paths: &PlakPaths) -> Vec<Value> {
-    if !paths.subagents_database().is_file() {
+    if !paths.product_database().is_file() {
         return Vec::new();
     }
-    assert_refresh_intents(&open(&paths.subagents_database()));
+    assert_refresh_intents(&open(&paths.product_database()));
     rows(
-        &open(&paths.subagents_database()),
+        &open(&paths.product_database()),
         "SELECT json_object('tree',tree_id,'agent',agent_id,'status',status,'locator',session_locator,'active',active_turn) FROM agent_nodes ORDER BY tree_id,agent_id",
     )
 }
@@ -580,7 +580,7 @@ pub(super) fn database_bytes(fixture: &Fixture) -> BTreeMap<PathBuf, Vec<u8>> {
     for database in [
         paths.runtime_database(),
         paths.product_database(),
-        paths.subagents_database(),
+        paths.product_database(),
     ] {
         for path in [
             database.clone(),

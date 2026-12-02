@@ -71,6 +71,7 @@ mod session_attention;
 mod shipping_artifact;
 mod snapshot_install;
 mod store_backup;
+mod store_cut;
 pub(crate) mod surface_protocol;
 /// Terminal-only application adapters.
 pub(crate) mod terminal_application;
@@ -442,6 +443,22 @@ fn run(arguments: impl IntoIterator<Item = OsString>) -> CliResult<ProcessOutcom
     if let Command::StoreRehearse { into } = &command {
         return host::rehearse_stores(&services, into, &mut io::stdout().lock());
     }
+    if let Command::StoreStageCut {
+        backup,
+        source_artifact,
+        manifest_sha256,
+        into,
+    } = &command
+    {
+        return store_cut::stage(
+            services.paths()?,
+            backup,
+            source_artifact,
+            manifest_sha256,
+            into,
+            &mut io::stdout().lock(),
+        );
+    }
     if let Command::HostInstall(install) = &command {
         return commands::host_install::run(install, services.paths(), &mut io::stdout().lock());
     }
@@ -666,7 +683,8 @@ fn run(arguments: impl IntoIterator<Item = OsString>) -> CliResult<ProcessOutcom
         Command::BuildInfo
         | Command::WriteBinaryManifest { .. }
         | Command::SessionCheckReopen { .. }
-        | Command::StoreRehearse { .. } => Err(CliFailure::new("internal command dispatch error")),
+        | Command::StoreRehearse { .. }
+        | Command::StoreStageCut { .. } => Err(CliFailure::new("internal command dispatch error")),
         Command::StateKey => {
             writeln!(stdout, "{}", home::state::state_key())
                 .map_err(|_| CliFailure::new("stdout failed"))?;
@@ -1244,6 +1262,7 @@ fn execute_command<Backend: AccountOps>(
         | Command::SessionCheckBinding { .. }
         | Command::SessionCheckReopen { .. }
         | Command::StoreRehearse { .. }
+        | Command::StoreStageCut { .. }
         | Command::SessionTraceReceipt(_)
         | Command::Snapshot(_)
         | Command::Help

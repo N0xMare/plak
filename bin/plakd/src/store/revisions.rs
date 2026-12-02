@@ -1,16 +1,13 @@
-//! Host admission and detached qualification for the two revisioned stores.
+//! Host admission and detached qualification for the revisioned product store.
 
 use std::path::{Path, PathBuf};
 
 use crate::home::paths::PlakPaths;
-use crate::orchestration::store::{
-    admission::{AdmissionError, Schema},
-    database,
-};
+use crate::orchestration::store::admission::{AdmissionError, Schema};
 
 use crate::{CliFailure, CliResult};
 
-pub(crate) const STORE_STEMS: [&str; 2] = ["product", "subagents"];
+pub(crate) const STORE_STEMS: [&str; 1] = ["product"];
 
 pub(crate) fn runtime_backup_name(name: &str) -> bool {
     matches!(
@@ -45,11 +42,8 @@ pub(crate) fn backup_count(paths: &PlakPaths) -> usize {
         .count()
 }
 
-pub(crate) fn databases(paths: &PlakPaths) -> [(Schema, PathBuf); 2] {
-    [
-        (super::schema::schema(), paths.product_database()),
-        (database::schema(), paths.subagents_database()),
-    ]
+pub(crate) fn databases(paths: &PlakPaths) -> [(Schema, PathBuf); 1] {
+    [(super::schema::schema(), paths.product_database())]
 }
 
 /// Fence only foreign revisions before touching any store. Ordinary opens
@@ -68,8 +62,7 @@ pub(crate) mod host {
     use super::{AdmissionError, CliFailure, CliResult, PlakPaths, databases};
     use crate::orchestration::store::admission::Status;
 
-    /// Classify both stores before touching either. An older build must refuse
-    /// the whole home even when only the tree or only the product has advanced.
+    /// Classify the product file before opening a writer.
     pub(crate) fn pending(paths: &PlakPaths) -> CliResult<bool> {
         let mut pending = false;
         for (schema, path) in databases(paths) {

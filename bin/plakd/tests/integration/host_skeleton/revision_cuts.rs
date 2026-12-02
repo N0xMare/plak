@@ -203,7 +203,7 @@ fn version(path: &Path) -> i64 {
 fn versions(paths: &plakd::home::paths::PlakPaths) -> [i64; 2] {
     [
         version(&paths.product_database()),
-        version(&paths.subagents_database()),
+        version(&paths.product_database()),
     ]
 }
 

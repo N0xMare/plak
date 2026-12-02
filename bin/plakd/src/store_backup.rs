@@ -1,4 +1,4 @@
-//! Online backup of the three current SQLite authorities, without taking a write lock.
+//! Coordinated backup of the runtime and product databases.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -161,18 +161,17 @@ pub(crate) fn stopped(
     execute(paths, directory, budget, true, out)
 }
 
-fn sources(paths: &PlakPaths) -> [(&'static str, PathBuf); 3] {
+fn sources(paths: &PlakPaths) -> [(&'static str, PathBuf); 2] {
     [
         ("runtime.sqlite3", paths.runtime_database()),
         ("product.sqlite3", paths.product_database()),
-        ("subagents.sqlite3", paths.subagents_database()),
     ]
 }
 
 fn publish(
     paths: &PlakPaths,
     directory: &Path,
-    sources: &[(&'static str, PathBuf); 3],
+    sources: &[(&'static str, PathBuf)],
     budget: Duration,
     stopped: bool,
 ) -> BackupResult<Vec<u8>> {
@@ -407,19 +406,14 @@ fn check_copies(paths: &PlakPaths, path: &Path, stopped: bool) -> BackupResult<(
         )
     };
     let product = open("product.sqlite3").map_err(source_sql)?;
-    let tree = open("subagents.sqlite3").map_err(source_sql)?;
     if !stopped {
         crate::store::ProductStore::admit_read_only(&product).map_err(Refusal::source)?;
-        crate::orchestration::store::database::schema()
-            .require_current(&tree)
-            .map_err(Refusal::source)?;
     }
     quick_check(
         "runtime.sqlite3",
         &open("runtime.sqlite3").map_err(source_sql)?,
     )?;
     quick_check("product.sqlite3", &product)?;
-    quick_check("subagents.sqlite3", &tree)?;
     Ok(())
 }
 
@@ -785,7 +779,7 @@ mod tests {
     #[test]
     fn backup_retries_mixed_snapshot_and_keeps_a_common_cut_while_writers_advance() {
         let dir = tempfile::tempdir().unwrap();
-        let names = ["runtime.sqlite3", "product.sqlite3", "subagents.sqlite3"];
+        let names = ["runtime.sqlite3", "product.sqlite3"];
         let paths = names.map(|name| dir.path().join(name));
         let writers = paths.each_ref().map(|path| writer(path));
         let pairs = names
@@ -836,7 +830,7 @@ mod tests {
         let _runtime = plakous::sessions::SessionBackend::sqlite(paths.runtime_database()).unwrap();
         let _product = crate::store::ProductStore::open(&paths).unwrap();
         let _tree = crate::orchestration::store::database::SubagentsDatabase::open(
-            &paths.subagents_database(),
+            &paths.product_database(),
         )
         .unwrap();
         let alias = root.path().join("alias");
@@ -847,8 +841,8 @@ mod tests {
         run(&paths, &target, &mut out).unwrap();
         assert_eq!(fs::read(target.join("manifest.json")).unwrap(), out);
         let manifest: serde_json::Value = serde_json::from_slice(&out).unwrap();
-        assert_eq!(manifest["files"].as_array().unwrap().len(), 3);
-        assert_eq!(fs::read_dir(&target).unwrap().count(), 4);
+        assert_eq!(manifest["files"].as_array().unwrap().len(), 2);
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 3);
         assert_eq!(target.metadata().unwrap().mode() & 0o077, 0);
         for row in manifest["files"].as_array().unwrap() {
             let file = target.join(row["name"].as_str().unwrap());

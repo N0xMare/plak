@@ -42,20 +42,18 @@ pub(crate) const OFFLINE_MIGRATION_REQUIRED: &str = "host_upgrade_offline_migrat
 
 pub(crate) fn state_key_valid(value: &str) -> bool {
     let mut parts = value.split('.');
-    for prefix in ['r', 'e', 'p', 't'] {
-        if parts
-            .next()
-            .and_then(|part| part.strip_prefix(prefix))
-            .is_none_or(|number| {
-                number.is_empty()
-                    || !number.bytes().all(|byte| byte.is_ascii_digit())
-                    || number.parse::<u32>().is_err()
-            })
-        {
-            return false;
-        }
-    }
-    parts.next().is_none()
+    let valid = |part: &str, prefix: char| {
+        part.strip_prefix(prefix).is_some_and(|number| {
+            !number.is_empty()
+                && number.bytes().all(|byte| byte.is_ascii_digit())
+                && number.parse::<u32>().is_ok()
+        })
+    };
+    ['r', 'e', 'p']
+        .into_iter()
+        .all(|prefix| parts.next().is_some_and(|part| valid(part, prefix)))
+        && parts.next().is_none_or(|part| valid(part, 't'))
+        && parts.next().is_none()
 }
 
 /// The installed build a reload of `session_id` would start, and this

@@ -1709,7 +1709,7 @@ fn corrupt_tree_store_never_counts_as_an_absent_tree() {
     assert!(first.status.success(), "{}", first.stderr);
     let session = first.session_id();
     write_private(
-        &plakd::home::paths::PlakPaths::explicit(fixture.home().clone()).subagents_database(),
+        &plakd::home::paths::PlakPaths::explicit(fixture.home().clone()).product_database(),
         "not a tree database",
     );
 

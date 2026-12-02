@@ -26,7 +26,6 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use crate::orchestration::store::admission::{Revision, Schema};
 use plakous::agent::ReasoningEffort;
 use plakous_offline_crash_harness::protocol::CrashBoundary;
 use plakous_offline_crash_harness::script::ScriptPlan;
@@ -78,28 +77,6 @@ pub(crate) fn upgrade_state_key() -> Option<String> {
     std::env::var("PLAK_TEST_STATE_KEY")
         .ok()
         .filter(|key| crate::carry::state_key_valid(key))
-}
-
-static STORE_REVISION_FIXTURE: AtomicBool = AtomicBool::new(false);
-const FIXTURE_INDEX: &str = "CREATE INDEX product_revision_fixture ON product_schema(fingerprint)";
-
-pub(crate) fn product_store_schema(base: Schema) -> Schema {
-    static REVISIONS: std::sync::OnceLock<Box<[Revision]>> = std::sync::OnceLock::new();
-    if !STORE_REVISION_FIXTURE.load(Ordering::Relaxed) {
-        return base;
-    }
-    let revisions = REVISIONS.get_or_init(|| {
-        base.revisions
-            .iter()
-            .map(|revision| Revision { ..*revision })
-            .chain(std::iter::once(Revision {
-                sql: FIXTURE_INDEX,
-                objects: &[("product_revision_fixture", FIXTURE_INDEX)],
-                fingerprint: "2a438e8ec4944f49600aabe542fafbe7b6e6cda8afa6d5c0eb6cd981e3c41dcd",
-            }))
-            .collect()
-    });
-    Schema { revisions, ..base }
 }
 
 /// Model a candidate's incompatible executable revision, never a stored verdict.
@@ -313,7 +290,6 @@ fn install_identity_hash_delay() {
 pub(crate) fn install() -> Result<(), String> {
     if hook_environment("PLAK_TEST_STORE_REVISION_IMAGE").is_some_and(|image| running_image(&image))
     {
-        STORE_REVISION_FIXTURE.store(true, Ordering::Relaxed);
         crate::orchestration::store::test_support::enable_store_revision_fixture();
     }
     client_fixtures::install_pending_gate()?;

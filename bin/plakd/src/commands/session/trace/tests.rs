@@ -313,7 +313,7 @@ fn trace_receipt_cli_refuses_mismatches_and_never_replaces_an_attestation() {
         record_receipt(&paths, record)
     };
     let digest = "a".repeat(64);
-    let store = SqliteTreeStore::open(&paths.subagents_database()).unwrap();
+    let store = SqliteTreeStore::open(&paths.product_database()).unwrap();
     let attempt = &tree.attempt(&child).unwrap().attempt_id;
     let lookup = || {
         store
@@ -495,11 +495,11 @@ fn inventory_distinguishes_an_empty_home_from_a_removed_tree_store() {
     list_traces(&paths, None, &mut stdout, &mut Vec::new()).unwrap();
     assert_eq!(stdout.as_slice(), b"[]\n");
     assert!(!paths.runtime_database().exists());
-    assert!(!paths.subagents_database().exists());
+    assert!(!paths.product_database().exists());
 
     let repo = crate::orchestration::tree::vcs_fixtures::git_repo();
     populate_inventory(&paths, repo.path());
-    let database = paths.subagents_database();
+    let database = paths.product_database();
     fs::rename(&database, database.with_extension("removed")).unwrap();
 
     assert_inventory_fails_without_json(&paths, "trace inventory tree store is missing");

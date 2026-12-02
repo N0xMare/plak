@@ -18,7 +18,7 @@ fn tree_answer_script() -> Value {
 
 /// `(tree_id, released)` of every custody record in the fixture's tree store.
 fn custody_records(fixture: &Fixture) -> Vec<(String, i64)> {
-    let database = PlakPaths::explicit(fixture.home()).subagents_database();
+    let database = PlakPaths::explicit(fixture.home()).product_database();
     let connection =
         rusqlite::Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .unwrap();

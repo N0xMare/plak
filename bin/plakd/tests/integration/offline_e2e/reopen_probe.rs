@@ -6,7 +6,7 @@ fn tree_version(fixture: &Fixture, session: &str) -> (i64, i64) {
     let paths = plakd::home::paths::PlakPaths::explicit(fixture.home());
     let record = plakd::store::ProductStore::inspect_session_read_only(&paths, session).unwrap();
     let database = rusqlite::Connection::open_with_flags(
-        paths.subagents_database(),
+        paths.product_database(),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();

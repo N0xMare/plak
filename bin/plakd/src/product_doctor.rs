@@ -43,7 +43,6 @@ pub enum CheckKind {
     RuntimeDatabase,
     RuntimeStore,
     RuntimeAudit,
-    SubagentsDatabase,
     TelemetryDatabase,
     SecretsDirectory,
     SessionsDirectory,
@@ -71,7 +70,6 @@ impl CheckKind {
             Self::HomeFreeSpace => "home_free_space",
             Self::Config => "config",
             Self::ProductDatabase => "product_db",
-            Self::SubagentsDatabase => "subagents_db",
             Self::RuntimeDatabase => "runtime_db",
             Self::RuntimeStore => "runtime_store",
             Self::RuntimeAudit => "runtime_audit",
@@ -222,7 +220,6 @@ pub struct DoctorPaths {
     pub config: PathBuf,
     pub product_database: PathBuf,
     pub runtime_database: PathBuf,
-    pub subagents_database: PathBuf,
     pub telemetry_database: PathBuf,
     pub secrets_directory: PathBuf,
     pub sessions_directory: PathBuf,
@@ -235,7 +232,6 @@ impl DoctorPaths {
             config: paths.config_file(),
             product_database: paths.product_database(),
             runtime_database: paths.runtime_database(),
-            subagents_database: paths.subagents_database(),
             telemetry_database: paths.telemetry_database(),
             secrets_directory: paths.secrets_dir(),
             sessions_directory: paths.sessions_dir(),
@@ -274,7 +270,6 @@ pub struct DoctorInputs {
     /// When the latest automatic history prune failed, with no successful one
     /// since (unix nanoseconds), from telemetry.
     pub retention_failure_at_ns: Option<i64>,
-    pub subagents_database: DatabaseStatus,
     pub telemetry: TelemetryHealth,
     pub working_directory: Result<PathBuf, String>,
     pub terminals: TerminalFacts,
@@ -993,11 +988,6 @@ pub fn diagnose(input: DoctorInputs) -> DoctorReport {
         &input.paths.runtime_database,
         input.runtime_store,
         input.retention_failure_at_ns,
-    ));
-    checks.push(database_check(
-        CheckKind::SubagentsDatabase,
-        &input.paths.subagents_database,
-        input.subagents_database,
     ));
     checks.push(telemetry_check(
         CheckKind::TelemetryDatabase,

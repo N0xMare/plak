@@ -106,7 +106,7 @@ pub(super) fn idle_turns(fixture: &Fixture, session: &str, expected: u64) {
 
 pub(super) fn submitted_result(fixture: &Fixture, node: &NodeAddress) {
     let paths = plakd::home::paths::PlakPaths::explicit(fixture.home());
-    let trees = SqliteTreeStore::open(&paths.subagents_database()).unwrap();
+    let trees = SqliteTreeStore::open(&paths.product_database()).unwrap();
     let deadline = Instant::now() + WAIT;
     loop {
         let tree = ProductAgentTree::reopen(trees.load(&node.tree_id).unwrap().unwrap());
@@ -170,7 +170,7 @@ fn a_child_result_wakes_the_idle_root_before_and_after_a_busy_handoff() {
         submitted_result(&fixture, &node);
         idle_turns(&fixture, &session, before + 1);
         let paths = plakd::home::paths::PlakPaths::explicit(fixture.home());
-        let trees = SqliteTreeStore::open(&paths.subagents_database()).unwrap();
+        let trees = SqliteTreeStore::open(&paths.product_database()).unwrap();
         let tree = ProductAgentTree::reopen(trees.load(&node.tree_id).unwrap().unwrap());
         assert_eq!(
             tree.messages()

@@ -730,7 +730,7 @@ fn unpair(
         .into_iter()
         .collect();
     let child_trees = crate::orchestration::store::SqliteTreeStore::tree_ids_with_children_on(
-        &paths.subagents_database(),
+        &paths.product_database(),
         &pin.runner_id,
     )
     .map_err(|error| CliFailure::new(error.message()))?;

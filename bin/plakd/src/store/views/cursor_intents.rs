@@ -16,6 +16,8 @@ impl ProductStore {
         pause: Option<HostPauseCause>,
     ) -> Result<(), RecordStoreError> {
         self.durability(true)?;
+        let gate = self.gate.clone();
+        let _write = gate.lock()?;
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -52,6 +54,8 @@ impl ProductStore {
             RootLossIntent::Continuation(_) => ROOT_CONTINUATION,
         };
         self.durability(true)?;
+        let gate = self.gate.clone();
+        let _write = gate.lock()?;
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)

@@ -28,7 +28,7 @@ pub(super) fn inspect(paths: &PlakPaths) -> CliResult<Dispositions> {
         }
     }
     let nodes = crate::orchestration::store::SqliteTreeStore::inspect_node_locators(
-        &paths.subagents_database(),
+        &paths.product_database(),
     )
     .map_err(|error| CliFailure::new(error.message()))?;
     let mut children_closed = HashMap::new();

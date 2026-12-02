@@ -25,7 +25,7 @@ pub(super) fn write_status(paths: &PlakPaths, out: &mut dyn Write) -> io::Result
     let mut printed = false;
     let mut unreadable = 0;
     for root in roots {
-        let work = match SqliteTreeStore::inspect(&paths.subagents_database(), &root.tree) {
+        let work = match SqliteTreeStore::inspect(&paths.product_database(), &root.tree) {
             Ok(TreeInspection::Tree(tree)) => PendingTreeWork::read(tree.rows(), policy),
             Ok(TreeInspection::StoreAbsent | TreeInspection::TreeAbsent) => {
                 PendingTreeWork::default()

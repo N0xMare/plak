@@ -17,7 +17,7 @@ fn paired_child_continuation_does_not_report_an_operator_hold() {
     let (_daemon, path, runner) = runner::remote_fixture(&fixture);
     let (mut host, session, node) = start_idle_parent_on(&fixture, Some((&path, &runner)));
     let paths = plakd::home::paths::PlakPaths::explicit(fixture.home());
-    let read = || match SqliteTreeStore::inspect(&paths.subagents_database(), &node.tree_id) {
+    let read = || match SqliteTreeStore::inspect(&paths.product_database(), &node.tree_id) {
         Ok(TreeInspection::Tree(tree)) => tree,
         other => panic!("inspect child tree: {other:?}"),
     };

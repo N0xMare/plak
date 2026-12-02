@@ -127,6 +127,8 @@ impl ProductStore {
         verify: &dyn Fn() -> Result<(), LifecycleError>,
     ) -> Result<Option<String>, LifecycleError> {
         self.durability(true).map_err(CliFailure::new)?;
+        let gate = self.gate.clone();
+        let _write = gate.lock().map_err(CliFailure::new)?;
         let transaction = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)

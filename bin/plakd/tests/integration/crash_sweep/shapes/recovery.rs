@@ -442,7 +442,7 @@ pub(super) fn assert_custody(fixture: &Fixture, outcome: &AgentOutcome, _: &summ
 
 /// `(tree_id, fence, released)` of the fixture's one custody row.
 pub(in super::super) fn holder(fixture: &Fixture) -> (String, i64, i64) {
-    let database = summary::paths(fixture).subagents_database();
+    let database = summary::paths(fixture).product_database();
     let connection =
         rusqlite::Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .unwrap();

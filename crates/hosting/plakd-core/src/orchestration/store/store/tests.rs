@@ -39,7 +39,7 @@ fn commit_trace_frameless_tree_child() -> Result<(), Box<dyn std::error::Error>>
     let no_op = |database: &SubagentsDatabase| {
         database
             .connection
-            .execute_batch("BEGIN IMMEDIATE; SELECT singleton FROM subagents_schema; COMMIT;")
+            .execute_batch("BEGIN IMMEDIATE; SELECT singleton FROM product_schema; COMMIT;")
             .map_err(|error| TreeStoreError::unavailable(error.to_string()))
     };
     store
@@ -54,7 +54,7 @@ fn commit_trace_frameless_tree_child() -> Result<(), Box<dyn std::error::Error>>
             writer
                 .database
                 .connection
-                .execute("UPDATE subagents_schema SET instance_id=instance_id", [])
+                .execute("UPDATE product_schema SET instance_id=instance_id", [])
                 .map(|_| ())
                 .map_err(|error| TreeStoreError::unavailable(error.to_string()))
         })
@@ -133,7 +133,7 @@ fn inspection_distinguishes_missing_store_and_tree_without_creating_state() {
             database
                 .connection
                 .query_row(
-                    "SELECT (SELECT count(*) FROM agent_trees), fingerprint FROM subagents_schema WHERE singleton=1",
+                    "SELECT (SELECT count(*) FROM agent_trees), fingerprint FROM product_schema WHERE singleton=1",
                     [],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
@@ -149,7 +149,7 @@ fn inspection_distinguishes_missing_store_and_tree_without_creating_state() {
             database
                 .connection
                 .query_row(
-                    "SELECT (SELECT count(*) FROM agent_trees), fingerprint FROM subagents_schema WHERE singleton=1",
+                    "SELECT (SELECT count(*) FROM agent_trees), fingerprint FROM product_schema WHERE singleton=1",
                     [],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )

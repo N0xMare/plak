@@ -36,7 +36,7 @@ fn a_continuing_root_receives_a_child_notice_before_it_idles() {
             }),
         "the quiet process must yield for Notice, not finish or time out"
     );
-    let trees = SqliteTreeStore::open(&paths.subagents_database()).unwrap();
+    let trees = SqliteTreeStore::open(&paths.product_database()).unwrap();
     let deadline = Instant::now() + WAIT;
     loop {
         let tree = ProductAgentTree::reopen(trees.load(&node.tree_id).unwrap().unwrap());

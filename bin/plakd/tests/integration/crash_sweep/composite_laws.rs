@@ -358,7 +358,7 @@ fn composite_source_deleted_import_obeys_all_three_sqlite_laws() {
     let readers = [
         paths.runtime_database(),
         paths.product_database(),
-        paths.subagents_database(),
+        paths.product_database(),
     ]
     .map(|path| {
         let reader =

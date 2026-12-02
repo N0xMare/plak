@@ -1284,7 +1284,7 @@ fn custody_pid(fixture: &Fixture, tree: &str) -> Option<u32> {
     use plakd::test_hooks::contracts::orchestration::tree::TreeCustody as _;
     let paths = plakd::home::paths::PlakPaths::explicit(fixture.home());
     let store = plakd::test_hooks::contracts::orchestration::store::SqliteTreeStore::open(
-        &paths.subagents_database(),
+        &paths.product_database(),
     )
     .unwrap();
     store
@@ -2158,7 +2158,7 @@ fn a_broken_tree_row_degrades_the_directory_but_does_not_admit_an_open() {
     };
     assert_ne!(healthy, node);
     client.rows_until(3, |rows| rows.len() == 2);
-    rusqlite::Connection::open(paths.subagents_database())
+    rusqlite::Connection::open(paths.product_database())
         .unwrap()
         .execute(
             "INSERT INTO agent_tree_custody(tree_id,fence,host_id,host_instance,host_name,claimed_at,renewed_at,released) VALUES(?1,1,'h','not an instance','m',0,0,0)",

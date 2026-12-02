@@ -114,7 +114,7 @@ fn wait_decision(fixture: &Fixture, session: &str, reason: &str) {
 
 fn wait_for_result(fixture: &Fixture, node: &NodeAddress) {
     let paths = plakd::home::paths::PlakPaths::explicit(fixture.home());
-    let trees = SqliteTreeStore::open(&paths.subagents_database()).unwrap();
+    let trees = SqliteTreeStore::open(&paths.product_database()).unwrap();
     let deadline = Instant::now() + WAIT;
     loop {
         let tree = ProductAgentTree::reopen(trees.load(&node.tree_id).unwrap().unwrap());

@@ -54,8 +54,6 @@ fn input(temp: &TempDir) -> DoctorInputs {
         paths: DoctorPaths::under(home),
         config: ConfigStatus::Parsed,
         product_database: DatabaseStatus::Available,
-
-        subagents_database: DatabaseStatus::Available,
         runtime_database: DatabaseStatus::Available,
         runtime_store: RuntimeStoreStatus::Missing,
         retention_failure_at_ns: None,
@@ -446,14 +444,10 @@ fn state_database_corruption_is_an_error_with_a_remedy() {
     assert!(matches!(status, DatabaseStatus::Corrupt(_)));
     assert_eq!(fs::read(&path).unwrap(), before);
     assert!(SubagentsDatabase::open(&path).is_ok());
-    for kind in [CheckKind::ProductDatabase, CheckKind::SubagentsDatabase] {
+    for kind in [CheckKind::ProductDatabase] {
         let fixture = TempDir::new().unwrap();
         let mut inputs = input(&fixture);
-        if kind == CheckKind::ProductDatabase {
-            inputs.product_database = status.clone();
-        } else {
-            inputs.subagents_database = status.clone();
-        }
+        inputs.product_database = status.clone();
         let report = diagnose(inputs);
         let check = report
             .checks

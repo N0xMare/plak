@@ -105,7 +105,7 @@ fn recorded_tree(
     use plakd::test_hooks::contracts::orchestration::store::{SqliteTreeStore, TreeInspection};
     let paths = plakd::home::paths::PlakPaths::explicit(pair.host.home());
     let TreeInspection::Tree(stored) =
-        SqliteTreeStore::inspect(&paths.subagents_database(), &node.tree_id).unwrap()
+        SqliteTreeStore::inspect(&paths.product_database(), &node.tree_id).unwrap()
     else {
         panic!("expected an existing, published tree");
     };

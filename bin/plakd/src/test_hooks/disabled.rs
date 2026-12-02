@@ -45,12 +45,6 @@ pub(crate) mod soak_stamp {
     }
 }
 
-pub(crate) const fn product_store_schema(
-    base: crate::orchestration::store::admission::Schema,
-) -> crate::orchestration::store::admission::Schema {
-    base
-}
-
 #[allow(
     clippy::unnecessary_wraps,
     reason = "same seam when test hooks are disabled"

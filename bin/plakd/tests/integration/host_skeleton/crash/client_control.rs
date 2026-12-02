@@ -201,7 +201,7 @@ pub(super) fn wait_stopped_tree(fixture: &Fixture, host: &Host, session: &str, c
             .node;
         let paths = plakd::home::paths::PlakPaths::explicit(fixture.home());
         let store = plakd::test_hooks::contracts::orchestration::store::SqliteTreeStore::open(
-            &paths.subagents_database(),
+            &paths.product_database(),
         )
         .unwrap();
         loop {

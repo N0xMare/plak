@@ -1,4 +1,4 @@
-//! Repository-only tree schema fixture, selected by the product test harness.
+//! Repository-only product schema fixture, selected by the test harness.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -12,7 +12,7 @@ pub use crate::orchestration::store::admission::test_registry::check_revision_pa
 use crate::orchestration::store::admission::{Revision, Schema};
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
-const DDL: &str = "CREATE INDEX subagents_revision_fixture ON subagents_schema(fingerprint)";
+const DDL: &str = "CREATE INDEX product_revision_fixture ON product_schema(fingerprint)";
 
 static TREE_LOADS: LazyLock<Mutex<BTreeMap<PathBuf, usize>>> = LazyLock::new(Mutex::default);
 
@@ -44,15 +44,11 @@ pub fn enable_store_revision_fixture() {
 pub(super) fn schema(base: Schema) -> Schema {
     if ENABLED.load(Ordering::Relaxed) {
         Schema {
-            revisions: &[
-                crate::orchestration::store::database::RETIREMENT_REVISION,
-                crate::orchestration::store::database::ARCHIVE_RECEIPTS_REVISION,
-                Revision {
-                    sql: DDL,
-                    objects: &[("subagents_revision_fixture", DDL)],
-                    fingerprint: "59d240239d55af633899945893b6dc7ef4f3e0c0f2f117a44eaae5341c388201",
-                },
-            ],
+            revisions: &[Revision {
+                sql: DDL,
+                objects: &[("product_revision_fixture", DDL)],
+                fingerprint: "c92e8c3908a9d513dc5984af86fad5254979f77f19de168af9ca1382cf2d7d27",
+            }],
             ..base
         }
     } else {

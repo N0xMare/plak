@@ -587,7 +587,7 @@ pub(crate) fn running_job_labels(
     // Unpair enumerates the exact tree IDs with placements on that runner;
     // a successor with no own tree need not read its predecessor again.
     let inspection = if runner_id.is_some() {
-        SqliteTreeStore::inspect(&paths.subagents_database(), &record.id)
+        SqliteTreeStore::inspect(&paths.product_database(), &record.id)
             .map(|tree| (record.id.clone(), tree))
             .map_err(|error| CliFailure::new(error.message()))
     } else {

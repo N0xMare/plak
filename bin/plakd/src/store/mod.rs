@@ -17,10 +17,11 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension as _, Transaction, param
 use std::os::unix::fs::MetadataExt as _;
 
 use crate::home::paths::PlakPaths;
+#[cfg(test)]
+use crate::orchestration::store::schema::SCHEMA;
 use crate::product_config::ProductCompositionSelection;
 #[cfg(test)]
 use crate::product_config::ProductTargetSelection;
-use schema::SCHEMA;
 #[cfg(test)]
 use schema::SCHEMA_OBJECTS;
 use sessions::{
@@ -38,8 +39,8 @@ pub(crate) struct BindingRecordDisposition {
     pub(crate) superseded: bool,
 }
 
-pub(crate) const GENERATION: i64 = 39;
-pub(crate) const SCHEMA_VERSION: i64 = SCHEMA.version();
+pub(crate) use crate::orchestration::store::SCHEMA_VERSION;
+pub(crate) use crate::orchestration::store::schema::GENERATION;
 const MAX_LIST_SESSIONS_SQL: i64 = 500;
 const MAX_LIST_PROMPTS_SQL: i64 = 500;
 const MAX_LIST_PROMPT_BYTES: usize = 1024 * 1024;
@@ -178,6 +179,7 @@ impl From<AdmissionError> for ProductStoreOpenError {
 #[derive(Debug)]
 pub struct ProductStore {
     connection: Connection,
+    gate: crate::orchestration::store::writer::WriterGate,
     paths: PlakPaths,
     #[cfg(unix)]
     file_identity: (u64, u64),
@@ -237,6 +239,8 @@ impl ProductStore {
         self.durability(true)?;
         // Dirty a real page and restore its value atomically. An optimized
         // no-op UPDATE would not establish that writes can commit.
+        let gate = self.gate.clone();
+        let _write = gate.lock()?;
         let tx = self
             .connection
             .transaction()
@@ -382,12 +386,17 @@ impl ProductStore {
                 "the rehearsal product store is read-only",
             ));
         }
+        crate::home::state::refuse_unqualified_cut(paths)
+            .map_err(ProductStoreOpenError::unavailable)?;
         paths
             .ensure_layout()
             .map_err(ProductStoreOpenError::unavailable)?;
         let database = product_sqlite_path(paths)?;
         #[cfg(feature = "test-support")]
         let _settle = SettleCommitTrace;
+        let gate = crate::orchestration::store::writer::WriterGate::for_path(&database)
+            .map_err(ProductStoreOpenError::unavailable)?;
+        let _admission = gate.lock().map_err(ProductStoreOpenError::unavailable)?;
         let mut verified_submissions = views::VerifiedSubmissions::default();
         let connection = schema::schema().open_writer(&database, |connection| {
             #[cfg(feature = "test-support")]
@@ -403,6 +412,7 @@ impl ProductStore {
         })?;
         Ok(Self {
             connection,
+            gate: gate.clone(),
             paths: paths.clone(),
             #[cfg(unix)]
             file_identity: {
@@ -488,6 +498,8 @@ impl ProductStore {
         let _settle = SettleCommitTrace;
         let expected = session.store_revision;
         self.durability(true)?;
+        let gate = self.gate.clone();
+        let _write = gate.lock()?;
         let transaction = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -869,6 +881,8 @@ impl ProductStore {
         #[cfg(feature = "test-support")]
         let _settle = SettleCommitTrace;
         self.durability(true)?;
+        let gate = self.gate.clone();
+        let _write = gate.lock()?;
         let transaction = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)

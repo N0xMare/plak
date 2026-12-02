@@ -63,7 +63,7 @@ fn child_handoff_selects_only_the_current_unarchived_head_without_root_intents()
     // The prefilter deliberately leaves command facts to the canonical tree
     // check: a later accepted turn invalidates automatic handoff continuation.
     product.set_archived(&successor.id, false).unwrap();
-    let connection = rusqlite::Connection::open(paths.subagents_database()).unwrap();
+    let connection = rusqlite::Connection::open(paths.product_database()).unwrap();
     connection.execute(
         "INSERT INTO agent_commands(tree_id,command_id,recipient_agent_id,attempt_id,kind,canonical_text,message_ids,withdrawn,fact,turn_id,accepted_seq) VALUES (?1,'later-turn',?2,?3,'resume','continue','[]',0,'accepted','00000000-0000-0000-0000-000000000002',1000000)",
         rusqlite::params![record.node.tree_id, child, tree.node(&child).unwrap().attempt_id.as_ref().unwrap().as_str()],

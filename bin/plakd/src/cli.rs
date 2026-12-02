@@ -961,6 +961,18 @@ enum StoreAction {
         #[arg(long)]
         into: std::path::PathBuf,
     },
+    /// Stage a verified offline generation-cut candidate outside native state.
+    #[command(hide = true)]
+    StageCut {
+        #[arg(long)]
+        backup: std::path::PathBuf,
+        #[arg(long)]
+        source_artifact: std::path::PathBuf,
+        #[arg(long)]
+        manifest_sha256: String,
+        #[arg(long)]
+        into: std::path::PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]

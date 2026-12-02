@@ -31,7 +31,7 @@ pub(crate) fn inspect_session_tree(
                 "topology session lineage contains a cycle",
             ));
         }
-        let observed = SqliteTreeStore::inspect(&paths.subagents_database(), &candidate)
+        let observed = SqliteTreeStore::inspect(&paths.product_database(), &candidate)
             .map_err(|error| crate::hosted::CliFailure::new(error.message()))?;
         match observed {
             TreeInspection::Tree(_) | TreeInspection::StoreAbsent => {

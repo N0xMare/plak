@@ -55,6 +55,15 @@ impl HostLock {
         paths: &crate::product_paths::PlakPaths,
         binary: &str,
     ) -> CliResult<(Self, Self)> {
+        let home = Self::take_home_only(paths, binary)?;
+        let state = Self::take(&paths.host_lock(), binary)?;
+        Ok((home, state))
+    }
+
+    pub(crate) fn take_home_only(
+        paths: &crate::product_paths::PlakPaths,
+        binary: &str,
+    ) -> CliResult<Self> {
         use crate::wire_transport::hosts;
         crate::commands::runner::private_directory(&paths.home().join("host"))?;
         let home = Self::take(&hosts::home_lock(paths), binary);
@@ -62,9 +71,7 @@ impl HostLock {
         if !live.is_empty() {
             return Err(hosts::conflict(&live));
         }
-        let home = home?;
-        let state = Self::take(&paths.host_lock(), binary)?;
-        Ok((home, state))
+        home
     }
 
     /// Takes the lock at `path`, naming this process and `binary` as its

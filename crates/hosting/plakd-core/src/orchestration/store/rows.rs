@@ -1,10 +1,8 @@
 //! The twelve tree-row codecs.
 //!
 //! A whole tree in, a whole tree out, or single keyed rows for a row-level
-//! save, over one `rusqlite` transaction the caller hands in. It owns no
-//! connection and no file: which database these rows live in is the
-//! caller's, which is what lets the tables move from `product.sqlite3` to
-//! their own `subagents.sqlite3` without the codec changing a byte.
+//! save, over one `rusqlite` transaction the caller hands in. The codecs
+//! own no connection or file.
 
 mod codec;
 

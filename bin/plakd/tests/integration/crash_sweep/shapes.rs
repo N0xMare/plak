@@ -920,7 +920,7 @@ fn assert_tree_refresh(fixture: &Fixture, outcome: &AgentOutcome, state: &summar
         .unwrap();
     let plakd::test_hooks::contracts::orchestration::store::TreeInspection::Tree(tree) =
         plakd::test_hooks::contracts::orchestration::store::SqliteTreeStore::inspect(
-            &summary::paths(fixture).subagents_database(),
+            &summary::paths(fixture).product_database(),
             id,
         )
         .unwrap()
@@ -958,7 +958,7 @@ fn assert_tree_revert(fixture: &Fixture, outcome: &AgentOutcome, state: &summary
         .unwrap();
     let plakd::test_hooks::contracts::orchestration::store::TreeInspection::Tree(tree) =
         plakd::test_hooks::contracts::orchestration::store::SqliteTreeStore::inspect(
-            &summary::paths(fixture).subagents_database(),
+            &summary::paths(fixture).product_database(),
             id,
         )
         .unwrap()
@@ -996,7 +996,7 @@ fn assert_tree_conflict_accept(
         .unwrap();
     let plakd::test_hooks::contracts::orchestration::store::TreeInspection::Tree(tree) =
         plakd::test_hooks::contracts::orchestration::store::SqliteTreeStore::inspect(
-            &summary::paths(fixture).subagents_database(),
+            &summary::paths(fixture).product_database(),
             id,
         )
         .unwrap()
@@ -1065,7 +1065,7 @@ fn assert_tree_conflict_resolver(
         .unwrap();
     let plakd::test_hooks::contracts::orchestration::store::TreeInspection::Tree(tree) =
         plakd::test_hooks::contracts::orchestration::store::SqliteTreeStore::inspect(
-            &summary::paths(fixture).subagents_database(),
+            &summary::paths(fixture).product_database(),
             id,
         )
         .unwrap()
@@ -1109,7 +1109,7 @@ fn assert_tree_child_submit_adopt(
         .unwrap();
     let plakd::test_hooks::contracts::orchestration::store::TreeInspection::Tree(tree) =
         plakd::test_hooks::contracts::orchestration::store::SqliteTreeStore::inspect(
-            &summary::paths(fixture).subagents_database(),
+            &summary::paths(fixture).product_database(),
             id,
         )
         .unwrap()

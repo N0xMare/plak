@@ -54,7 +54,7 @@ fn a_running_root_turn_retires_its_committed_wait_receipts() {
             {"stream": [{"text": STILL_WORKING}, {"stall": 60_000}]}
         ]
     }));
-    let database = PlakPaths::explicit(fixture.home()).subagents_database();
+    let database = PlakPaths::explicit(fixture.home()).product_database();
     let mut agent = AgentProcess::start(&fixture, &[]);
     agent.wait_for("ready", |record| record["kind"] == "ready");
     agent.send(&prompt_frame("delegate, wait, then keep working"));

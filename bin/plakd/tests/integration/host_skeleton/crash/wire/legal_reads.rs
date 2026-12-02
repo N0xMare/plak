@@ -45,7 +45,7 @@ fn snapshot(fixture: &Fixture) -> Vec<(String, Vec<String>)> {
     })
     .collect();
     let tree = rusqlite::Connection::open_with_flags(
-        paths.subagents_database(),
+        paths.product_database(),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();

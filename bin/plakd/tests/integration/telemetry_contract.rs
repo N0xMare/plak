@@ -30,7 +30,7 @@ fn private_home(home: &std::path::Path) {
 /// sessions carry a `SessionLocator` string in `sessions.locator`; spawned
 /// children carry theirs in `agent_nodes.session_locator`. Node ids are not
 /// plakous agent ids.
-fn seed_minimal_product_provenance(database: &std::path::Path, subagents: &std::path::Path) {
+fn seed_minimal_product_provenance(database: &std::path::Path) {
     let connection = Connection::open(database).expect("open product db");
     connection
         .execute_batch(
@@ -48,12 +48,12 @@ fn seed_minimal_product_provenance(database: &std::path::Path, subagents: &std::
             ",
         )
         .expect("seed product provenance");
-    let connection = Connection::open(subagents).expect("open subagents db");
     connection
         .execute_batch(
             "CREATE TABLE agent_nodes (
               tree_id TEXT NOT NULL,
               agent_id TEXT NOT NULL,
+              parent_agent_id TEXT,
               tuple_id TEXT NOT NULL,
               account TEXT NOT NULL,
               effort TEXT,
@@ -62,10 +62,10 @@ fn seed_minimal_product_provenance(database: &std::path::Path, subagents: &std::
               PRIMARY KEY(tree_id, agent_id)
             );
             INSERT INTO agent_nodes VALUES (
-              'node-root','node-root','gpt-test','openai','low',NULL,NULL
+              'node-root','node-root',NULL,'gpt-test','openai','low',NULL,NULL
             );
             INSERT INTO agent_nodes VALUES (
-              'node-root','node-child','gpt-child','openai',NULL,'sess-2/br/ckpt','reviewer'
+              'node-root','node-child','node-root','gpt-child','openai',NULL,'sess-2/br/ckpt','reviewer'
             );",
         )
         .expect("seed product provenance");
@@ -85,7 +85,7 @@ fn telemetry_sql_with_product_attach() {
             [],
         )
         .expect("seed turn");
-    seed_minimal_product_provenance(&paths.product_database(), &paths.subagents_database());
+    seed_minimal_product_provenance(&paths.product_database());
     for sql in [
         "SELECT * FROM v_session_models",
         "SELECT s.tuple_id, s.effort, s.composition, SUM(t.cached_input_tokens) FROM v_turn_costs t JOIN v_session_models s ON s.session_id = t.session_id GROUP BY s.tuple_id, s.effort, s.composition",
@@ -165,7 +165,7 @@ fn every_recommended_view_runs_against_a_fresh_schema() {
     let (_guard, paths) = PlakPaths::isolated_test_home();
     paths.ensure_layout().expect("layout");
     drop(TelemetryStore::open(&paths).expect("open telemetry"));
-    seed_minimal_product_provenance(&paths.product_database(), &paths.subagents_database());
+    seed_minimal_product_provenance(&paths.product_database());
     private_home(paths.home());
     let output = Command::new(plak_bin())
         .env("PLAK_HOME", paths.home())
