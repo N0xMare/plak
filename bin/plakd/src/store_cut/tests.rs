@@ -304,7 +304,7 @@ async fn held_spawn_genesis_requires_each_tree_and_runtime_fence() {
                 .unwrap_err()
                 .message()
                 .contains("held_child_nodes=1")
-        )
+        );
     };
     for (change, undo) in [
         (
@@ -477,7 +477,7 @@ async fn held_spawn_genesis_refuses_a_seed_or_retirement_without_a_turn() {
                     .unwrap_err()
                     .message()
                     .contains("held_child_nodes=1")
-            )
+            );
         };
         if seeded {
             blocks();
