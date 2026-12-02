@@ -217,7 +217,7 @@ or receipt preparation. Refusal backs off without consuming mail,
 preparing a receipt or suppressing the wake. Existing work continues. The model gets no paths or
 instruction to delete or retry. Warnings and refusals stay live; volume
 chrome reads "storage warning - plakd doctor" or "storage low - new turns
-refused." Continuation outranks volume, and refusal outranks logical fill.
+refused". Continuation outranks volume, and refusal outranks logical fill.
 Space values are in bin/plakd/src/storage_space.rs.
 
 Every five seconds read the open backend's fill relative to ordinary
