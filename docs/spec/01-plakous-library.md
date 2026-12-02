@@ -212,9 +212,10 @@ reclaim. New root admission retains its receipt, prunes the predecessor's
 settled operations and installs its higher operation before testing capacity,
 in the same commit. Every successor, including cold rebuilds, preserves or
 advances the actual operation and command watermarks.
-The quiescent thresholds and command bound are in
-`crates/core/agent/src/runtime/operation_record.rs:479` and
-`crates/core/agent/src/runtime/driver/commands.rs:357`.
+The ledger high-water mark and command retention window are in
+`crates/core/agent/src/runtime/operation_record.rs:473` and
+`crates/core/agent/src/runtime/operation_record.rs:476`, respectively.
+The command bound is in `crates/core/agent/src/runtime/driver/commands.rs:357`.
 
 Live ledger retirement runs only in the fenced semantic finalization commit,
 not nested settlement or standalone pruning. Count operations only. With no
@@ -2482,9 +2483,11 @@ enrollment; it changes no API-key or OpenRouter limits. API and subscription
 enrollment are independent. Native transcript observations are not complete
 wire evidence without headers and frames.
 
-Reject disabled thinking or forced choice before dispatch when the enrolled
-Claude row forbids it. Admission is not qualification of forced choice,
-multi-turn replay or provider-hosted tools. Only Claude OAuth enables display
+When the enrolled Claude row forbids disabled thinking or forced `tool_choice`,
+request preparation refuses it before dispatch
+(`crates/providers/plakous-providers/src/anthropic/request.rs:367`).
+Admission is not qualification of forced choice, multi-turn replay or
+provider-hosted tools. Only Claude OAuth enables display
 updates with its required beta for enabled/adaptive thinking; disabled thinking
 and the API-key and OpenRouter routes omit display. Semantic compaction keeps
 source reasoning policy; display does not change canonical reasoning or
@@ -5694,7 +5697,8 @@ under the v3 tool-definition identity. The exact recipe is in
 Before validation the driver normalizes whole nonnegative numeric `cell_id`
 to a string; the presented schema and description remain byte-identical and
 still declare a string. Only the driver knows the active cell and substitutes
-it for `none`, `null` or `all` (ignoring case and surrounding space).
+it before validation for `none`, `null` or `all` (ignoring case and surrounding
+space).
 The sentinels reinterpret accepted nonempty strings without widening the
 contract; other strings are literal.
 The identity-bearing schema still decides; absent and JSON null IDs are
@@ -5843,7 +5847,8 @@ serialized session storage, not old VM jobs. Model instructions continue to say
 unawaited promises are discarded: internal settlement is not observable callback
 output. An acknowledgement for no pending request is a per-result refusal, not
 loss, telemetry, agent event or a new record. `TelemetrySink` carries only
-lifecycle, never content; the worker crate links neither `tracing` nor `log`.
+lifecycle, never content. The driver crate links neither `tracing` nor `log`,
+so a refusal has no telemetry path.
 Only inability to settle a genuine request can cause loss; the driver keeps the
 committed child outcome and never replays it.
 
@@ -5931,10 +5936,13 @@ is no independent per-cell, external-wait or lifetime clock; ordinary
 operation deadlines and model-round caps still bind. Cancel and shutdown
 use the joined ladder; unreaped generation is Lost and never replays.
 `PythonPtcLimitsV1` (revision `plakous.python-ptc-limits.v2`) states only
-enforced bounds. The descriptor is in
-`crates/plakous/src/composition/cell/presentation.rs:218`; worker allocator,
-recursion and diagnostics belong to the Python worker, and bootstrap bounds
-to `crates/plakous/src/composition/cell/render_py.rs`.
+enforced bounds, with values in
+`crates/plakous/src/composition/cell/presentation/python.rs:66`.
+The Python worker sets the 656 MiB allocator backstop in
+`crates/runtimes/py-worker/src/main.rs:23`, the recursion limit of 1000 in
+`crates/runtimes/py-worker/src/cell.rs:203` and the 32 KiB traceback bound in
+`crates/runtimes/py-worker/src/cell.rs:27`. Bootstrap bounds are in
+`crates/plakous/src/composition/cell/render_py.rs`.
 
 ### 9.5 Cell lifetime and the `CompositionChild` record
 
@@ -5943,6 +5951,8 @@ workers still owned by the process (chapter 02 Section 4.6).
 
 Native `wait`, `wait_js` and `wait_py` default to 10 seconds and clamp whole
 nonnegative `yield_time_ms` to 600,000 ms before validation.
+The driver applies this clamp at one shared boundary for every local wait.
+Presented schemas declare the clamp; execute budgets are unchanged.
 Wait deadline is the clamped window plus five seconds, not the model
 operation deadline. Suspend through nested execution and delivery, then
 re-arm at quiescence; steer settlement re-arms the model-operation timeout
@@ -6693,10 +6703,11 @@ reserve neither subtracts output twice nor proves native fit.
 Apply the observation reserve after that room, so the native fold can start
 while its request still admits.
 
-Occupancy, capacity-pressure and segment-pressure fences skip the last committed
-successor until new work changes it; unchanged history does not buy another
-threshold-triggered paid fold. Provider overflow keeps its single recovery even
-on that successor; a new capacity-forced attempt is not blocked by an occupancy
+Occupancy, capacity-pressure and segment-pressure fences skip the last
+committed successor until a new committed tool group or user intent makes a
+new source; unchanged history does not buy another threshold-triggered paid
+fold. Provider overflow keeps its single recovery even on that successor;
+a new capacity-forced attempt is not blocked by an occupancy
 landing refusal. Capacity-withheld output forces a legal post-tool fence when
 enabled, even below trigger and after clipping makes the round fit. The ladder
 tries its portable/offline options before failure and never reruns tools.
@@ -6747,10 +6758,13 @@ at the planner's source offset. Receipt validation honors a recorded prior
 pre-omission digest but still checks the exact successor and tail count.
 Decode retains rather than recalculates the digest.
 
+Native provenance carries strategy revision 2
+(`crates/core/agent/src/manifest/context_state.rs:101`). It encodes inline
+within the 4 MiB checkpoint context-state bound
+(`crates/core/agent/src/manifest/context_state/codec.rs:203`, using
+`MAX_RUNTIME_CONTEXT_STATE_BYTES` in `crates/core/agent/src/manifest.rs:114`).
 The inclusive prepared-record byte bound lives in
-`crates/core/model/src/model/recovery.rs:27`; the checkpoint context-state
-bound is in `crates/core/agent/src/manifest.rs:114`. The full request anchor is
-stored
+`crates/core/model/src/model/recovery.rs:27`. The full request anchor is stored
 once; prepared calls and continuation frames reference its digest. Prepared
 calls store no wire items or payloads, only their list digest; live measurement
 still uses the full list. Decode checks the recorded token-projection identity
@@ -7633,7 +7647,7 @@ build, loss accounting and no status-retry decline notice; Messages keeps
 hosted-effect accounting and projector-emitted completion.
 
 Chapter 04 Section 5 owns public diagnostic redaction. The closed credential
-patterns live in `crates/core/model/src/redaction.rs:26`. Preserve failure
+patterns live in `crates/core/model/src/redaction.rs:27`. Preserve failure
 prose and labels; redact recognized headers, Bearer values and known secret
 prefixes. Credential-name assignments require a colon or equals and a value
 matching the bound and quoting rules in `crates/core/model/src/redaction.rs:57`;
