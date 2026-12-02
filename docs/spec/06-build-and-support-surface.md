@@ -67,7 +67,7 @@ support or musl evidence.
 
 Tools' wire fixtures may use the runner protocol through a dev-only edge
 without defaults or features. The native engine consumes Tools, not the reverse.
-Agent fixtures may use harness tool implementations through a dev-only facade
+Agent fixtures may use facade pack implementations through a dev-only facade
 edge without defaults or features; the normal dependency still points from the
 facade to the agent.
 
@@ -400,11 +400,12 @@ minor and two preceding CLI minors; on a bump update pins/guide and test
 the extremes. The opt-in compatibility lane covers all three, including a
 checkout written with the previous library minor's CLI.
 
-The facade owns the MCP client and the native file, process, and web packs. MCP uses the
-service-process seam for stdio and the shared HTTP stack for Streamable HTTP. The independent scripted server uses `rmcp` and
-`sse-stream` only in the test graph. Local fetch
-has bounded optional HTML conversion; host web uses upgraded HTTP, not
-another TLS/client stack. Schema derives reflect the exact built protocol.
+The facade owns the MCP client and the native file, process, and web packs.
+MCP uses the service-process seam for stdio and the shared HTTP stack for
+Streamable HTTP. The independent scripted server uses `rmcp` and `sse-stream`
+only in the test graph. Local fetch has bounded optional HTML conversion;
+host web uses upgraded HTTP, not another TLS/client stack. Schema derives
+reflect the exact built protocol.
 
 ### 7.1 Rules
 

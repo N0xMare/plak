@@ -70,7 +70,7 @@ full = [
 # Model Context Protocol client: the server pool, frozen listings and the MCP
 # tool pack. Configuration, secrets and views stay with the embedding product.
 mcp = [
-    "dep:base64", "dep:http", "dep:tracing", "dep:zeroize",
+    "dep:base64", "dep:http", "dep:tracing", "dep:url", "dep:zeroize",
     "plakous-providers/auth-refresh", "serde_json/raw_value",
     "dep:tokio", "tokio/io-util", "tokio/macros", "tokio/net", "tokio/rt", "tokio/sync", "tokio/time",
 ]

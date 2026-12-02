@@ -27,9 +27,9 @@ chapter.
 
 Except for the product-owned `plakd-core` and `plakd-wire-types`, every
 other `crates/**` package is a Plakous library in one of two positions.
-**Below the facade** — `plakous-providers`, the engines,
-and the harness packs — composed behind the facade. Direct package
-nameability does not confer a support promise. **Above the facade**,
+**Below the facade** — `plakous-providers` and the engines — composed
+behind the facade. Direct package nameability does not confer a support
+promise. **Above the facade**,
 `plakous-host-protocol` owns the neutral wire protocol and is never re-exported
 by the facade. The facade is the only L0 complete-workflow surface.
 

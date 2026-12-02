@@ -35,11 +35,11 @@ import live  # noqa: E402
 import crash_triage  # noqa: E402
 from live import HARNESS, MODEL, PASS, ScenarioFailure  # noqa: E402
 
-# Product read_file page (`READ_RESPONSE_BYTES` in tool-files). One full page
-# is 64k tokens at the bytes/4 observation measure.
+# Product read_file page (`READ_RESPONSE_BYTES` in the facade file pack). One
+# full page is 64k tokens at the bytes/4 observation measure.
 READ_PAGE_BYTES = 262_144
 PAGE_TOKENS = READ_PAGE_BYTES // 4
-# Per-call content caps below a full page: tool-files cuts a read exposed as
+# Per-call content caps below a full page: the file pack cuts a read exposed as
 # pi `read` at 50 KiB, and one Codex `exec_command` result keeps only its head
 # and tail past 40,000 bytes. `read_file` and `Read` return a full page.
 PI_READ_CALL_BYTES = 50 * 1024

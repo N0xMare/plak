@@ -112,7 +112,7 @@ impl FakeServer {
     #[must_use]
     #[allow(
         dead_code,
-        reason = "only the binary logs calls; plakous-mcp compiles this file in process"
+        reason = "only the binary logs calls; the facade MCP tests compile this file in process"
     )]
     pub fn with_call_log(mut self, path: std::path::PathBuf) -> Self {
         self.call_log = Some(path);
@@ -124,7 +124,7 @@ impl FakeServer {
     #[must_use]
     #[allow(
         dead_code,
-        reason = "only the binary logs listings; plakous-mcp compiles this file in process"
+        reason = "only the binary logs listings; the facade MCP tests compile this file in process"
     )]
     pub fn with_list_log(mut self, path: std::path::PathBuf) -> Self {
         self.list_log = Some(path);

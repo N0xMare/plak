@@ -684,7 +684,7 @@ fn announce_omitted_tools<P: plakous_host_protocol::ProtocolExtension>(
         let TranscriptRow::Notice(notice) = row else {
             continue;
         };
-        // `plakous-mcp` listing writes `mcp tool <server>/<tool>: ...; omitted`.
+        // `plakous::mcp` listing writes `mcp tool <server>/<tool>: ...; omitted`.
         if !(notice.text.starts_with("mcp tool ") && notice.text.ends_with("; omitted")) {
             continue;
         }

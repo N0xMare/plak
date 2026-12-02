@@ -120,7 +120,7 @@ RESPONSIBILITY_RULES: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ("plakous-providers", "src/xai/"),
         ),
     ),
-    # The harness layer: model-visible instruction text and its assembler.
+    # Facade prompts: model-visible instruction text and its assembler.
     # Not "runtime" -- nothing here dispatches; it is the text a turn carries.
     ("prompts", (("plakous", "src/prompt_impl/"),)),
     # Composition presentations: the outer cell tools and their nested catalogs.

@@ -12,7 +12,6 @@ use plakous_providers::auth::oauth_orchestrator::{
     BrowserLoopbackHooks, BuildRequestFailure, ClaimedRevokeHooks, LoopbackConnectionEvent,
     bind_loopback_listener, run_browser_loopback_session, run_claimed_revoke,
 };
-use plakous_providers::auth::oauth_url as url;
 use plakous_providers::auth::oauth_workflow::{
     AuthorizationServerMetadata, BearerChallenge, CallbackQueryPolicy, DevicePollSchedule,
     OAuthCallbackOutcome, OAuthWorkflowError, ResourceAuthorizeRequest,
