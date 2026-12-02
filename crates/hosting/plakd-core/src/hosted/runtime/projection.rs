@@ -984,6 +984,7 @@ pub(in crate::hosted::runtime) fn running_pass_outcome(
     }
 }
 
+pub(super) mod child;
 pub(super) mod live;
 pub(super) mod presentation;
 pub(super) mod transcript;

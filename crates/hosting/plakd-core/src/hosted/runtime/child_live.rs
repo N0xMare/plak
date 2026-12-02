@@ -102,6 +102,7 @@ pub(super) struct ChildObservers {
     reads: ReadPermit,
     /// The host's job registry, for an agent view's process subjects.
     jobs: Option<Arc<crate::hosted::jobs::JobRegistry>>,
+    records: Option<Arc<dyn crate::hosted::session_store::SessionRecordStore>>,
     published: BTreeMap<String, ChildProgress>,
     pub(super) progress_ready: Arc<tokio::sync::Notify>,
 }
@@ -292,6 +293,13 @@ impl ChildObservers {
     }
 
     /// The job registry an agent view reads process subjects against.
+    pub(super) fn set_session_records(
+        &mut self,
+        records: Arc<dyn crate::hosted::session_store::SessionRecordStore>,
+    ) {
+        self.records = Some(records);
+    }
+
     pub(super) fn set_jobs(&mut self, jobs: Arc<crate::hosted::jobs::JobRegistry>) {
         self.jobs = Some(jobs);
     }
@@ -321,10 +329,13 @@ impl ChildObservers {
         events: &Sender<P>,
     ) {
         let locator = runtime
-            .read(|tree| crate::hosted::call_detail::child_locator(tree, agent_id))
+            .read(|tree| {
+                crate::hosted::call_detail::child_locator(tree, agent_id)
+                    .map(|locator| (tree.tree_id.clone(), locator))
+            })
             .unwrap_or_else(|_| Err("the agent tree is unavailable".to_owned()));
-        let (locator, sessions) = match (locator, sessions) {
-            (Ok(locator), Some(sessions)) => (locator, sessions),
+        let (tree_id, locator, sessions) = match (locator, sessions) {
+            (Ok((tree_id, locator)), Some(sessions)) => (tree_id, locator, sessions),
             (Err(note), _) => {
                 self.close_agent_view();
                 send_agent_transcript(events, agent_id, Err(note));
@@ -366,6 +377,7 @@ impl ChildObservers {
                 node_presents_task_tools(tree, agent_id)
             })
             .unwrap_or(false);
+        self.tree_id = Some(tree_id);
         self.start_agent_view(
             tasks, task_tools, session_id, agent_id, locator, sessions, live, events,
         );
@@ -392,7 +404,17 @@ impl ChildObservers {
         events: &Sender<P>,
     ) {
         self.close_agent_view();
+        let selected = self
+            .records
+            .as_ref()
+            .zip(self.tree_id.as_ref())
+            .map(|(store, tree)| super::projection::child::SelectedChild {
+                tree: tree.clone(),
+                node: agent_id.to_owned(),
+                store: Arc::clone(store),
+            });
         let context = ServeContext {
+            selected,
             agent_id: agent_id.to_owned(),
             locator,
             sessions,
@@ -493,6 +515,7 @@ pub(super) fn send_agent_transcript<P: plakous_host_protocol::ProtocolExtension>
 
 /// What one serve of an agent view reads from and sends through.
 struct ServeContext<P: plakous_host_protocol::ProtocolExtension> {
+    selected: Option<super::projection::child::SelectedChild>,
     agent_id: String,
     locator: SessionLocator,
     sessions: Arc<AgentSessions>,
@@ -512,6 +535,7 @@ struct ServeContext<P: plakous_host_protocol::ProtocolExtension> {
 impl<P: plakous_host_protocol::ProtocolExtension> Clone for ServeContext<P> {
     fn clone(&self) -> Self {
         Self {
+            selected: self.selected.clone(),
             agent_id: self.agent_id.clone(),
             locator: self.locator,
             sessions: Arc::clone(&self.sessions),
@@ -527,25 +551,26 @@ impl<P: plakous_host_protocol::ProtocolExtension> Clone for ServeContext<P> {
 }
 
 impl<P: plakous_host_protocol::ProtocolExtension> ServeContext<P> {
-    /// Projects `source` to rows on the blocking pool, one projection per
-    /// face at a time. The permit moves into the projection, so a serve
-    /// aborted mid-read still holds it until the work ends.
+    /// Fold the committed feed only through the source's capture checkpoint.
+    /// The bounded live tail is framed separately by protocol 13.
     async fn project(
         &self,
         source: SessionTranscriptSource,
     ) -> Result<Vec<TranscriptItem>, String> {
-        let permit = Arc::clone(&self.reads)
-            .acquire_owned()
+        let _permit = self
+            .reads
+            .acquire()
             .await
             .map_err(|_| "transcript unavailable: the host is closing".to_owned())?;
         let processes = self.jobs.as_ref().map_or_default(|jobs| jobs.snapshot());
-        let task_tools = self.task_tools;
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            super::agent_transcript::items_from_source(&source, &processes, task_tools)
-        })
+        super::projection::child::project(
+            &self.sessions,
+            &source,
+            self.selected.as_ref(),
+            &processes,
+            self.task_tools,
+        )
         .await
-        .map_err(|_| "transcript unavailable: the read did not finish".to_owned())
     }
 
     /// The node's committed rows from its bound session in the store.

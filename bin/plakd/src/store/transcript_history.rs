@@ -104,34 +104,43 @@ pub(crate) fn read<T>(
 
 impl<'a> History<'a> {
     fn open(connection: &'a Connection, session: &str) -> Result<Self, HistoryError> {
-        let Some((instance, tree, agent, locator, applied, lineage, retained_from, truncated)) =
-            connection
-                .query_row(
-                    "SELECT ps.instance_id,s.node_tree_id,s.node_agent_id,
-                       CASE WHEN v.session_id IS NULL THEN s.locator ELSE v.head_locator END,
+        let Some((
+            instance,
+            tree,
+            agent,
+            locator,
+            applied,
+            lineage,
+            retained_from,
+            truncated,
+            role,
+        )) = connection
+            .query_row(
+                "SELECT ps.instance_id,s.tree_id,s.agent_id,s.locator,
                        p.applied_seq,json_extract(v.state,'$.lineage'),
                        json_extract(v.state,'$.retained_from'),
-                       coalesce(json_extract(v.state,'$.truncated'),0)
-                     FROM sessions s CROSS JOIN product_schema ps
+                       coalesce(json_extract(v.state,'$.truncated'),0),s.role
+                     FROM product_conversations s CROSS JOIN product_schema ps
                      LEFT JOIN session_views v ON v.session_id=s.id
                      LEFT JOIN projector_cursors p ON p.session_id=s.id
                      WHERE s.id=?1",
-                    [session],
-                    |r| {
-                        Ok((
-                            r.get(0)?,
-                            r.get::<_, String>(1)?,
-                            r.get::<_, String>(2)?,
-                            r.get::<_, Option<String>>(3)?,
-                            r.get::<_, Option<i64>>(4)?.map(from_i64).transpose()?,
-                            r.get::<_, Option<String>>(5)?,
-                            r.get::<_, Option<i64>>(6)?.map(from_i64).transpose()?,
-                            r.get::<_, bool>(7)?,
-                        ))
-                    },
-                )
-                .optional()
-                .map_err(unavailable)?
+                [session],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                        r.get::<_, Option<i64>>(4)?.map(from_i64).transpose()?,
+                        r.get::<_, Option<String>>(5)?,
+                        r.get::<_, Option<i64>>(6)?.map(from_i64).transpose()?,
+                        r.get::<_, bool>(7)?,
+                        r.get::<_, String>(8)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(unavailable)?
         else {
             return Err(HistoryError::UnknownSession);
         };
@@ -139,17 +148,21 @@ impl<'a> History<'a> {
             .map(|value| value.parse())
             .transpose()
             .map_err(unavailable)?;
-        let head: Option<String> = connection
-            .query_row(
-                "SELECT CASE count(*) WHEN 1 THEN min(id) END FROM (
+        let head: Option<String> = if role == "child" {
+            Some(session.to_owned())
+        } else {
+            connection
+                .query_row(
+                    "SELECT CASE count(*) WHEN 1 THEN min(id) END FROM (
                    SELECT s.id FROM sessions s WHERE s.node_tree_id=?1 AND s.node_agent_id=?2
                    AND NOT EXISTS (SELECT 1 FROM sessions successor
                       WHERE successor.source_session_id=s.id AND successor.node_tree_id=?1
                         AND successor.node_agent_id=?2) LIMIT 2)",
-                (tree, agent),
-                |r| r.get(0),
-            )
-            .map_err(unavailable)?;
+                    (tree, agent),
+                    |r| r.get(0),
+                )
+                .map_err(unavailable)?
+        };
         let floor = if truncated {
             connection
                 .query_row(

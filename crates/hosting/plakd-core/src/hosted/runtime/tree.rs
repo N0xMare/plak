@@ -1012,6 +1012,7 @@ pub(super) async fn dispatch_topology_navigator<P: plakous_host_protocol::Protoc
     if let Some(runtime) = push.runtime(rows, session) {
         push.child_live
             .set_jobs(std::sync::Arc::clone(roots.job_registry()));
+        push.child_live.set_session_records(roots.session_records());
         push.child_live
             .action(
                 roots.session_tasks(),

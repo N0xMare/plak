@@ -52,6 +52,54 @@ fn projection_refusal(error: rusqlite::Error) -> Result<ProjectionCommit, Record
 }
 
 impl ProductStore {
+    pub(super) fn load_child_projection(
+        &mut self,
+        tree: &str,
+        node: &str,
+        locator: SessionLocator,
+    ) -> Result<(String, SessionViews), String> {
+        let snapshot = self
+            .connection
+            .unchecked_transaction()
+            .map_err(unavailable)?;
+        let id: String = snapshot.query_row(
+            "SELECT c.id FROM node_session_heads h JOIN child_conversations c ON c.id=h.child_id
+             WHERE h.tree_id=?1 AND h.agent_id=?2 AND c.runtime_session=?3 AND c.runtime_branch=?4",
+            params![tree, node, locator.session_id().to_string(), locator.branch_id().to_string()],
+            |row| row.get(0),
+        ).map_err(unavailable)?;
+        let views = views_of(&snapshot, &id)?.unwrap_or_else(SessionViews::empty);
+        Ok((id, views))
+    }
+
+    pub(super) fn commit_child_projection(
+        &mut self,
+        id: &str,
+        locator: SessionLocator,
+        writes: &ViewWrites,
+        state: &SessionViewState,
+    ) -> Result<ProjectionCommit, RecordStoreError> {
+        self.durability(false)?;
+        let gate = self.gate.clone();
+        let _write = gate.lock()?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|error| super::write_error(error, "could not start product projection"))?;
+        let selected: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM node_session_heads h JOIN child_conversations c ON c.id=h.child_id
+             WHERE h.child_id=?1 AND c.runtime_session=?2 AND c.runtime_branch=?3)",
+            params![id, locator.session_id().to_string(), locator.branch_id().to_string()],
+            |row| row.get(0),
+        ).map_err(|error| super::write_error(error, "could not verify selected child conversation"))?;
+        if !selected || commit_views(&tx, id, writes, state)?.is_none() {
+            return Ok(ProjectionCommit::CursorMoved);
+        }
+        tx.commit()
+            .map_err(|error| super::write_error(error, "could not publish child projection"))?;
+        Ok(ProjectionCommit::Applied)
+    }
+
     pub fn load_inherited_submissions(&mut self, id: &str) -> Result<Vec<Submission>, String> {
         let tx = self
             .connection
@@ -569,6 +617,8 @@ impl ProductStore {
         #[cfg(test)]
         self.capacity_fault()?;
         self.durability(false)?;
+        let gate = self.gate.clone();
+        let _write = gate.lock()?;
         let tx = match self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -785,7 +835,7 @@ fn commit_views(
     let counters = views.counters;
     let recorded: Option<String> = tx
         .query_row(
-            "SELECT locator FROM sessions WHERE id=?1",
+            "SELECT locator FROM sessions WHERE id=?1 UNION ALL SELECT locator FROM child_conversations WHERE id=?1",
             [session_id],
             |row| row.get(0),
         )

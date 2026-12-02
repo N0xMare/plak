@@ -1556,6 +1556,7 @@ async fn a_failed_read_keeps_the_last_good_rows_and_stale_serves_send_nothing() 
     let sender: Sender = Sender::over(wire);
     let gate = Arc::new(ViewGate::default());
     let context = ServeContext {
+        selected: None,
         agent_id: "c1".to_owned(),
         locator: attached.locator(),
         sessions: Arc::clone(&sessions),

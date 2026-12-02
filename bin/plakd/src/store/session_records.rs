@@ -352,6 +352,46 @@ impl SessionRecordStore for SqliteSessionStore {
         self.with_store(|store| store.load_views(id))
     }
 
+    fn load_child_projection(
+        &self,
+        tree: &str,
+        node: &str,
+        locator: plakous::sessions::SessionLocator,
+    ) -> Result<Option<(String, SessionViews)>, String> {
+        self.with_store(|store| store.load_child_projection(tree, node, locator).map(Some))
+    }
+
+    fn child_transcript_at(
+        &self,
+        id: &str,
+        locator: plakous::sessions::SessionLocator,
+        applied: plakous::sessions::feed::FeedSeq,
+    ) -> Result<Option<Vec<plakous_host_protocol::views::transcript::TranscriptItem>>, String> {
+        use super::transcript_history::HistoryReader;
+
+        HistoryReader::open(&self.paths, id)
+            .and_then(|reader| {
+                reader.read(&self.paths, |history| {
+                    if history.locator == Some(locator) && history.applied == applied {
+                        history.items(0, None).map(Some)
+                    } else {
+                        Ok(None)
+                    }
+                })
+            })
+            .map_err(|error| format!("could not read the selected child viewport: {error:?}"))
+    }
+
+    fn commit_child_projection(
+        &self,
+        id: &str,
+        locator: plakous::sessions::SessionLocator,
+        writes: &ViewWrites,
+        state: &crate::hosted::sessions::projector::SessionViewState,
+    ) -> Result<ProjectionCommit, crate::hosted::session_store::RecordStoreError> {
+        self.with_write(|store| store.commit_child_projection(id, locator, writes, state))
+    }
+
     fn load_projected_root_turn_count(&self, id: &str) -> Result<Option<u64>, String> {
         self.with_store(|store| store.load_projected_root_turn_count(id))
     }

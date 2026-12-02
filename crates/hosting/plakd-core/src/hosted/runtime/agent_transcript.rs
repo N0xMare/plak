@@ -35,7 +35,7 @@ pub(super) fn rows_from_items(
 /// `max_rows` and `max_bytes`, behind one `Truncated` row when anything older
 /// was dropped here or by the read. The marker takes a row and its bytes only
 /// when something is dropped: rows that exactly fit are all kept.
-fn bound_items(
+pub(super) fn bound_items(
     rows: Vec<TranscriptItem>,
     mut truncated: bool,
     max_rows: usize,

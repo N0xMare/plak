@@ -12,6 +12,10 @@ pub const SCHEMA_OBJECTS: &[(&str, &str)] = &[
         "CREATE TABLE product_schema(singleton INTEGER PRIMARY KEY CHECK(singleton=1),instance_id TEXT NOT NULL UNIQUE,fingerprint TEXT NOT NULL)",
     ),
     (
+        "conversation_ids",
+        "CREATE TABLE conversation_ids(id TEXT PRIMARY KEY,role TEXT NOT NULL CHECK(role IN('root','child')))",
+    ),
+    (
         "sessions",
         "CREATE TABLE sessions(id TEXT PRIMARY KEY,revision INTEGER NOT NULL CHECK(revision>0),create_operation_id TEXT NOT NULL UNIQUE,workspace_root TEXT NOT NULL,workspace_identity TEXT NOT NULL,created_at INTEGER NOT NULL CHECK(created_at>=0),updated_at INTEGER NOT NULL CHECK(updated_at>=0),account TEXT,model TEXT,effort TEXT,title TEXT,source_session_id TEXT,source_operation_id TEXT,locator TEXT, composition TEXT NOT NULL DEFAULT 'plakous-default' CHECK(composition IN('direct','plakous-default','native-ptc','js-ptc','py-ptc','py-sdk')), target_selection TEXT NOT NULL DEFAULT '\"native\"', frozen_tools TEXT CHECK(frozen_tools IS NULL OR json_valid(frozen_tools)), carry_intent TEXT CHECK(carry_intent IS NULL OR (json_valid(carry_intent) AND locator IS NULL)), node_tree_id TEXT NOT NULL CHECK(length(node_tree_id) BETWEEN 1 AND 128), node_agent_id TEXT NOT NULL CHECK(length(node_agent_id) BETWEEN 1 AND 128), root_profile TEXT CHECK(root_profile IS NULL OR json_valid(root_profile)), runner_display TEXT CHECK(runner_display IS NULL OR json_valid(runner_display)), title_override TEXT, archived INTEGER NOT NULL CHECK(archived IN (0,1)), account_choices TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(account_choices) AND json_type(account_choices)='object'))",
     ),
@@ -73,27 +77,27 @@ pub const SCHEMA_OBJECTS: &[(&str, &str)] = &[
     ),
     (
         "projector_cursors",
-        "CREATE TABLE projector_cursors(session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,runtime_session_id TEXT NOT NULL,applied_seq INTEGER NOT NULL CHECK(applied_seq>=0))",
+        "CREATE TABLE projector_cursors(session_id TEXT PRIMARY KEY REFERENCES conversation_ids(id) ON DELETE CASCADE,runtime_session_id TEXT NOT NULL,applied_seq INTEGER NOT NULL CHECK(applied_seq>=0))",
     ),
     (
         "session_views",
-        "CREATE TABLE session_views(session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,head_locator TEXT,root_turn_count INTEGER NOT NULL CHECK(root_turn_count>=0),tool_call_count INTEGER NOT NULL CHECK(tool_call_count>=0),compaction_count INTEGER NOT NULL CHECK(compaction_count>=0),state TEXT NOT NULL CHECK(json_valid(state) AND json_type(state,'$.calls') IS NULL AND json_type(state,'$.open_turns') IS NULL AND json_type(state,'$.processes') IS NULL))",
+        "CREATE TABLE session_views(session_id TEXT PRIMARY KEY REFERENCES conversation_ids(id) ON DELETE CASCADE,head_locator TEXT,root_turn_count INTEGER NOT NULL CHECK(root_turn_count>=0),tool_call_count INTEGER NOT NULL CHECK(tool_call_count>=0),compaction_count INTEGER NOT NULL CHECK(compaction_count>=0),state TEXT NOT NULL CHECK(json_valid(state) AND json_type(state,'$.calls') IS NULL AND json_type(state,'$.open_turns') IS NULL AND json_type(state,'$.processes') IS NULL))",
     ),
     (
         "session_call_views",
-        "CREATE TABLE session_call_views(session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,call_id TEXT NOT NULL,value TEXT NOT NULL CHECK(json_valid(value)),PRIMARY KEY(session_id,call_id))",
+        "CREATE TABLE session_call_views(session_id TEXT NOT NULL REFERENCES conversation_ids(id) ON DELETE CASCADE,call_id TEXT NOT NULL,value TEXT NOT NULL CHECK(json_valid(value)),PRIMARY KEY(session_id,call_id))",
     ),
     (
         "session_open_turn_views",
-        "CREATE TABLE session_open_turn_views(session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,turn_id TEXT NOT NULL,value TEXT NOT NULL CHECK(json_valid(value)),PRIMARY KEY(session_id,turn_id))",
+        "CREATE TABLE session_open_turn_views(session_id TEXT NOT NULL REFERENCES conversation_ids(id) ON DELETE CASCADE,turn_id TEXT NOT NULL,value TEXT NOT NULL CHECK(json_valid(value)),PRIMARY KEY(session_id,turn_id))",
     ),
     (
         "session_process_views",
-        "CREATE TABLE session_process_views(session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,process_id INTEGER NOT NULL CHECK(process_id>=0),value TEXT NOT NULL CHECK(json_valid(value)),PRIMARY KEY(session_id,process_id))",
+        "CREATE TABLE session_process_views(session_id TEXT NOT NULL REFERENCES conversation_ids(id) ON DELETE CASCADE,process_id INTEGER NOT NULL CHECK(process_id>=0),value TEXT NOT NULL CHECK(json_valid(value)),PRIMARY KEY(session_id,process_id))",
     ),
     (
         "transcript_rows",
-        "CREATE TABLE transcript_rows(session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,anchor INTEGER NOT NULL CHECK(anchor>=0),lane INTEGER NOT NULL CHECK(lane=0),ordinal INTEGER NOT NULL CHECK(ordinal>=0),row TEXT NOT NULL CHECK(json_valid(row) AND json_type(row,'$.kind')='text'),call_id TEXT,PRIMARY KEY(session_id,anchor,lane,ordinal))",
+        "CREATE TABLE transcript_rows(session_id TEXT NOT NULL REFERENCES conversation_ids(id) ON DELETE CASCADE,anchor INTEGER NOT NULL CHECK(anchor>=0),lane INTEGER NOT NULL CHECK(lane=0),ordinal INTEGER NOT NULL CHECK(ordinal>=0),row TEXT NOT NULL CHECK(json_valid(row) AND json_type(row,'$.kind')='text'),call_id TEXT,PRIMARY KEY(session_id,anchor,lane,ordinal))",
     ),
     (
         "transcript_rows_call",
@@ -169,15 +173,23 @@ pub const SCHEMA_OBJECTS: &[(&str, &str)] = &[
     ),
     (
         "product_conversations",
-        "CREATE VIEW product_conversations AS SELECT s.id,s.node_tree_id AS tree_id,s.node_agent_id AS agent_id,'root' AS role,COALESCE(v.head_locator,s.locator) AS locator,s.account,s.model,s.effort,s.composition,NULL AS template FROM sessions s LEFT JOIN session_views v ON v.session_id=s.id UNION ALL SELECT c.id,c.tree_id,c.agent_id,'child',c.locator,n.account,n.tuple_id,n.effort,n.parent_composition,n.template FROM child_conversations c JOIN node_session_heads h ON h.child_id=c.id JOIN agent_nodes n ON n.tree_id=c.tree_id AND n.agent_id=c.agent_id",
+        "CREATE VIEW product_conversations AS SELECT s.id,s.node_tree_id AS tree_id,s.node_agent_id AS agent_id,'root' AS role,CASE WHEN v.session_id IS NULL THEN s.locator ELSE v.head_locator END AS locator,s.account,s.model,s.effort,s.composition,NULL AS template FROM sessions s LEFT JOIN session_views v ON v.session_id=s.id UNION ALL SELECT c.id,c.tree_id,c.agent_id,'child',COALESCE(v.head_locator,c.locator),n.account,n.tuple_id,n.effort,n.parent_composition,n.template FROM child_conversations c JOIN node_session_heads h ON h.child_id=c.id JOIN agent_nodes n ON n.tree_id=c.tree_id AND n.agent_id=c.agent_id LEFT JOIN session_views v ON v.session_id=c.id",
     ),
     (
-        "child_product_identity_guard",
-        "CREATE TRIGGER child_product_identity_guard BEFORE INSERT ON child_conversations WHEN EXISTS(SELECT 1 FROM sessions WHERE id=NEW.id) BEGIN SELECT RAISE(ABORT,'product identity collision'); END",
+        "root_conversation_identity_insert",
+        "CREATE TRIGGER root_conversation_identity_insert AFTER INSERT ON sessions BEGIN INSERT INTO conversation_ids VALUES(NEW.id,'root'); END",
     ),
     (
-        "root_product_identity_guard",
-        "CREATE TRIGGER root_product_identity_guard BEFORE INSERT ON sessions WHEN EXISTS(SELECT 1 FROM child_conversations WHERE id=NEW.id) BEGIN SELECT RAISE(ABORT,'product identity collision'); END",
+        "root_conversation_identity_delete",
+        "CREATE TRIGGER root_conversation_identity_delete AFTER DELETE ON sessions BEGIN DELETE FROM conversation_ids WHERE id=OLD.id; END",
+    ),
+    (
+        "child_conversation_identity_insert",
+        "CREATE TRIGGER child_conversation_identity_insert AFTER INSERT ON child_conversations BEGIN INSERT INTO conversation_ids VALUES(NEW.id,'child'); END",
+    ),
+    (
+        "child_conversation_identity_delete",
+        "CREATE TRIGGER child_conversation_identity_delete AFTER DELETE ON child_conversations BEGIN DELETE FROM conversation_ids WHERE id=OLD.id; END",
     ),
     (
         "agent_tree_epochs",
@@ -208,7 +220,7 @@ pub const SCHEMA: Schema = Schema {
     archive: "product.sqlite3 and runtime.sqlite3 together",
     generation: GENERATION,
     objects: SCHEMA_OBJECTS,
-    base_fingerprint: "7253656258e61025231aa7784af552669de348d63d003119c4387f876a49730b",
+    base_fingerprint: "32fba8b7a3167067c21b98499bb42a7debb63c28ab47fdb0d7b1c0512118b35f",
     revisions: &[],
 };
 

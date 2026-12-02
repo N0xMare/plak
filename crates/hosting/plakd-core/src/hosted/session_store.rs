@@ -322,6 +322,40 @@ pub trait SessionRecordStore: Send + Sync {
     /// A message when the store cannot be read or a row is invalid.
     fn load_views(&self, id: &str) -> Result<Option<SessionViews>, String>;
 
+    /// The same saved view, scoped through a selected child binding instead
+    /// of a root product ID. Memory-only hosts have no durable projection.
+    fn load_child_projection(
+        &self,
+        _tree: &str,
+        _node: &str,
+        _locator: plakous::sessions::SessionLocator,
+    ) -> Result<Option<(String, SessionViews)>, String> {
+        Ok(None)
+    }
+
+    /// Read a child viewport only if the indexed snapshot covers exactly
+    /// the captured head and applied frontier. No child ID is a root address.
+    fn child_transcript_at(
+        &self,
+        _id: &str,
+        _locator: plakous::sessions::SessionLocator,
+        _applied: plakous::sessions::feed::FeedSeq,
+    ) -> Result<Option<Vec<plakous_host_protocol::views::transcript::TranscriptItem>>, String> {
+        Ok(None)
+    }
+
+    /// Publish a child page under both its selected binding and cursor CAS.
+    /// This never grants a lease or settles root queue or workflow intents.
+    fn commit_child_projection(
+        &self,
+        _id: &str,
+        _locator: plakous::sessions::SessionLocator,
+        _writes: &ViewWrites,
+        _state: &crate::hosted::sessions::projector::SessionViewState,
+    ) -> Result<ProjectionCommit, RecordStoreError> {
+        Ok(ProjectionCommit::CursorMoved)
+    }
+
     /// The root-turn count from the session's committed projector state.
     /// No projector cursor means no count. This does not load detailed views
     /// or authorize work.

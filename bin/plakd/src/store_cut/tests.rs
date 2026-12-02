@@ -30,19 +30,21 @@ fn legacy(source: &Path, cohort: Legacy) -> Connection {
                 "child_conversations"
                     | "node_session_heads"
                     | "product_conversations"
-                    | "child_product_identity_guard"
-                    | "root_product_identity_guard"
+                    | "conversation_ids"
+                    | "root_conversation_identity_insert"
+                    | "root_conversation_identity_delete"
+                    | "child_conversation_identity_insert"
+                    | "child_conversation_identity_delete"
             )
         {
             continue;
         }
-        connection
-            .execute_batch(if *name == "agent_nodes" {
-                LEGACY_NODE
-            } else {
-                ddl
-            })
-            .unwrap();
+        let ddl = if *name == "agent_nodes" {
+            LEGACY_NODE.to_owned()
+        } else {
+            ddl.replace("REFERENCES conversation_ids(id)", "REFERENCES sessions(id)")
+        };
+        connection.execute_batch(&ddl).unwrap();
         if *name == "agent_nodes" {
             connection.execute_batch(LEGACY_LINE_INDEX).unwrap();
         }
