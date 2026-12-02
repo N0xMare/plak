@@ -114,6 +114,10 @@ fn a_never_created_spawn_unmints_its_copy_instead_of_sealing_it() {
         .agent_id;
     tree.settle_for_test();
     let workspace_id = tree.node(&id).unwrap().workspace_id.clone();
+    assert_eq!(
+        tree.workspace(&workspace_id).unwrap().owner_agent_id,
+        "root"
+    );
     tree.record_host_retirement(
         &id,
         "startup Creating: child session could not be created (Revalidation)".into(),
@@ -145,6 +149,50 @@ fn a_never_created_spawn_unmints_its_copy_instead_of_sealing_it() {
         tree.attempt(&id).unwrap().failure.as_ref().unwrap().kind,
         super::SPAWN_REFUSED
     );
+}
+
+#[test]
+fn never_created_children_leave_inherited_forks_and_snapshots_in_place() {
+    for (tier, mode) in [
+        (Tier::Mutate, WorkspaceMode::Fork),
+        (Tier::Execute, WorkspaceMode::Snapshot),
+    ] {
+        let (_root, vcs, mut tree) = fake_tree();
+        tree.pin_max_depth_for_test(2);
+        let mut binding = RosterBinding::leaf("test-account", "selected-tuple");
+        binding.max_tier = Tier::Mutate;
+        binding.spawns = vec![TemplateName::parse("review").unwrap()];
+        tree.pin_template("implement", binding);
+        let mut request = mint_req();
+        request.tier = tier;
+        let parent = tree.spawn_agent("root", &request, None).unwrap();
+        let child = tree
+            .spawn_agent(&parent.agent_id, &spawn_req(), None)
+            .unwrap();
+        assert_eq!(parent.workspace.mode, mode);
+        assert_eq!(child.workspace.id, parent.workspace.id);
+        tree.record_host_retirement(&child.agent_id, "create refused".into())
+            .unwrap();
+        tree.fold_due(&child.agent_id).unwrap();
+        tree.recover_host_decision(
+            &child.agent_id,
+            &child.attempt_id,
+            RecoveryResolution::NeverCreated {
+                message: "construction refused".into(),
+            },
+        )
+        .unwrap();
+        tree.settle_for_test();
+        assert_eq!(
+            tree.node(&child.agent_id).unwrap().status,
+            NodeStatus::Failed
+        );
+        assert_eq!(
+            tree.workspace(&parent.workspace.id).unwrap().status,
+            WorkspaceStatus::Active
+        );
+        assert!(vcs.calls_of(FakeOp::Unmint).is_empty());
+    }
 }
 
 #[test]

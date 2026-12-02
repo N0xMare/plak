@@ -664,17 +664,23 @@ impl ProductAgentTree {
         )
     }
 
+    /// Finds the copy minted for this child, not a copy the child inherited.
+    pub(crate) fn spawn_minted_workspace(&self, agent_id: &str) -> Option<&WorkspaceRecord> {
+        let node = self.nodes.get(agent_id)?;
+        let row = self.workspaces.get(&node.workspace_id)?;
+        (row.mode != WorkspaceMode::Inherit
+            && row.workspace_id.strip_prefix("ws-") == Some(agent_id))
+        .then_some(row)
+    }
+
     /// Queues removal of the copy a spawn minted when the spawn never
     /// produced a session: nothing ran in it, so there is nothing to seal.
     pub(super) fn unmint_unstarted_copy(&mut self, agent_id: &str) {
         let workspace_id = self
-            .nodes
-            .get(agent_id)
-            .map(|node| node.workspace_id.clone());
+            .spawn_minted_workspace(agent_id)
+            .map(|row| row.workspace_id.clone());
         if let Some(workspace_id) = workspace_id
             && let Some(row) = self.workspaces.get_mut(&workspace_id)
-            && row.owner_agent_id == agent_id
-            && row.mode != WorkspaceMode::Inherit
         {
             row.status = WorkspaceStatus::Discarding;
             let path = row.path.clone();

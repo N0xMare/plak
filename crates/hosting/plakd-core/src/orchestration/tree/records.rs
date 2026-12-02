@@ -327,8 +327,8 @@ pub struct WorkspaceRecord {
     pub input_candidate_id: Option<CandidateId>,
     /// Durable id; `ws-<agent>` for a minted copy.
     pub workspace_id: String,
-    /// The node this copy was minted for. Other nodes may share it by
-    /// inheriting, but only the owner may seal or discard it.
+    /// The workspace owner for management and adoption. A spawn's copy starts
+    /// owned by the spawning caller; its `ws-<agent>` id names the assignee.
     pub owner_agent_id: String,
     /// Where the checkout is on disk.
     pub path: PathBuf,
@@ -337,9 +337,8 @@ pub struct WorkspaceRecord {
     /// The row's own in-flight status; a node status never carries it, so a
     /// row is adopting or adopted without moving the node.
     pub status: WorkspaceStatus,
-    /// The commit the copy was minted from. A minted copy
-    /// always carries one; `inherit` rows — the launch checkout, and any node
-    /// sharing its caller's checkout — never do, because nothing was minted.
+    /// The commit the copy was minted from. A minted copy always carries one;
+    /// a child inheriting that copy shares the same row and base.
     pub base_commit: Option<String>,
     /// The tree hash at that base, so divergence is asked by content.
     pub base_content: Option<String>,

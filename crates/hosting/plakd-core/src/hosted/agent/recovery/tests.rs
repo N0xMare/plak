@@ -1251,6 +1251,10 @@ impl Fixture {
     }
 
     fn with_failure_kind(tree_id: &str, failure_kind: ModelErrorKind) -> Self {
+        Self::with_runner(tree_id, failure_kind, None)
+    }
+
+    fn with_runner(tree_id: &str, failure_kind: ModelErrorKind, runner_id: Option<&str>) -> Self {
         let root = tempfile::tempdir().unwrap();
         let evidence = root.path().join("evidence.jsonl");
         let workspace = root.path().to_path_buf();
@@ -1270,7 +1274,7 @@ impl Fixture {
         ));
         let state_roots = binding.with_roots(state_roots);
         let vcs = Arc::new(crate::hosted::occupancy_vcs::fake::FakeVcs::new());
-        let tree = ProductAgentTree::bootstrap_root_for_test_with(
+        let mut tree = ProductAgentTree::bootstrap_root_for_test_with(
             vcs.clone(),
             tree_id,
             "root",
@@ -1280,6 +1284,16 @@ impl Fixture {
             WriterMode::SingleLease,
         )
         .unwrap();
+        if let Some(runner_id) = runner_id {
+            tree.place_genesis_root(crate::orchestration::tree::NodePlacement {
+                runner_id: Some(runner_id.into()),
+                workspace: Some(crate::orchestration::tree::NodeWorkspace {
+                    root: root.path().to_path_buf(),
+                    cwd: root.path().to_path_buf(),
+                }),
+            })
+            .unwrap();
+        }
         let store = Arc::new(SwitchableStore::default());
         let runtime = crate::hosted::topology_runtime::insert_root_with(
             tree_id,
@@ -2467,17 +2481,12 @@ async fn a_startup_whose_create_never_produced_a_session_settles_failed_and_clos
 async fn close_settles_a_legacy_runner_read_failure_without_replaying_create() {
     let fixture = Fixture::new("close-runner-create-refused");
     let id = fixture.spawn();
-    let legacy_failure = concat!(
-        "startup Creating: child session could not be created (Internal): ",
-        "runner fixture did not answer the job read: the runner is unavailable: ",
-        "the runner did not answer the owner transfer"
-    );
     fixture
         .runtime
         .mutate_then_emit(false, {
             let id = id.clone();
             move |tree| {
-                tree.record_host_retirement(&id, legacy_failure.into())
+                tree.record_host_retirement(&id, LEGACY_RUNNER_READ_FAILURE.into())
                     .and_then(|()| tree.fold_due(&id).map(|_| ()))
                     .map_err(|error| error.message)
             }
@@ -2516,6 +2525,83 @@ async fn close_settles_a_legacy_runner_read_failure_without_replaying_create() {
             .unwrap(),
         None
     );
+    assert_eq!(fixture.dispatches(), 0);
+}
+
+const LEGACY_RUNNER_READ_FAILURE: &str = concat!(
+    "startup Creating: child session could not be created (Internal): ",
+    "runner fixture did not answer the job read: the runner is unavailable: ",
+    "the runner did not answer the owner transfer"
+);
+
+#[tokio::test]
+async fn recovery_waits_for_the_runner_before_unminting_the_childs_own_copy() {
+    use crate::hosted::occupancy_vcs::fake::FakeOp;
+    use crate::orchestration::protocol::WorkspaceStatus;
+
+    let fixture = Fixture::with_runner(
+        "recover-runner-copy",
+        ModelErrorKind::OutcomeUnknown,
+        Some("runner"),
+    );
+    let (id, workspace, path) = fixture
+        .runtime
+        .mutate_then_emit(false, |tree| {
+            let child = tree
+                .spawn_agent(
+                    "root",
+                    &SpawnAgentRequest::test_named("implement", Tier::Mutate, "implement", "work")
+                        .with_fork(),
+                    None,
+                )
+                .map_err(|error| error.message)?;
+            let node = tree.node(&child.agent_id).unwrap();
+            assert_eq!(node.placement.runner_id.as_deref(), Some("runner"));
+            let path = node.path.clone();
+            assert_eq!(
+                tree.workspace(&child.workspace.id).unwrap().owner_agent_id,
+                "root"
+            );
+            tree.record_host_retirement(&child.agent_id, LEGACY_RUNNER_READ_FAILURE.into())
+                .and_then(|()| tree.fold_due(&child.agent_id).map(|_| ()))
+                .map_err(|error| error.message)?;
+            Ok((child.agent_id, child.workspace.id, path))
+        })
+        .await
+        .unwrap();
+    fixture.vcs.set_placement_ready(path.clone(), false);
+    let (succeeded, refusal) = fixture.recover_agent(&id).await;
+    assert!(!succeeded, "{refusal}");
+    assert!(
+        refusal
+            .to_string()
+            .contains("child copy placement is unavailable; cleanup is deferred"),
+        "{refusal}"
+    );
+    assert_eq!(fixture.status(&id), NodeStatus::RecoveryRequired);
+    assert_eq!(
+        fixture
+            .runtime
+            .read(|tree| tree.workspace(&workspace).unwrap().status)
+            .unwrap(),
+        WorkspaceStatus::Active
+    );
+    assert!(fixture.vcs.calls_of(FakeOp::Unmint).is_empty());
+
+    fixture.vcs.set_placement_ready(path, true);
+    let (succeeded, receipt) = fixture.recover_agent(&id).await;
+    assert!(succeeded, "{receipt}");
+    assert_eq!(fixture.status(&id), NodeStatus::Failed);
+    assert_eq!(fixture.failure_kind(&id).as_deref(), Some("spawn_refused"));
+    assert_eq!(
+        fixture
+            .runtime
+            .read(|tree| tree.workspace(&workspace).unwrap().status)
+            .unwrap(),
+        WorkspaceStatus::Discarded
+    );
+    assert_eq!(fixture.vcs.calls_of(FakeOp::Unmint).len(), 1);
+    assert!(fixture.vcs.calls_of(FakeOp::Seal).is_empty());
     assert_eq!(fixture.dispatches(), 0);
 }
 

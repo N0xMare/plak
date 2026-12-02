@@ -815,20 +815,12 @@ async fn settle_uncreated_spawn(
     agent_id: &str,
     expected: Option<&AttemptId>,
 ) -> Result<Option<RecoverAgentOutput>, TopologyError> {
-    let Some((attempt, inherited)) = runtime.read(|tree| {
+    let Some(attempt) = runtime.read(|tree| {
         let attempt = tree.spawn_absence_candidate(agent_id)?;
         if expected.is_some_and(|id| *id != attempt.attempt_id) {
             return None;
         }
-        let inherited = tree
-            .node(agent_id)
-            .ok()
-            .and_then(|node| tree.workspace(&node.workspace_id))
-            .is_some_and(|row| {
-                row.owner_agent_id != agent_id
-                    || row.mode == crate::orchestration::protocol::WorkspaceMode::Inherit
-            });
-        Some((attempt.attempt_id.clone(), inherited))
+        Some(attempt.attempt_id.clone())
     })?
     else {
         return Ok(None);
@@ -840,11 +832,6 @@ async fn settle_uncreated_spawn(
     {
         return Ok(None);
     }
-    if !inherited && !crate::hosted::agent::placement::ready(runtime.driver(), agent_id) {
-        return Err(session_refusal(
-            "child copy placement is unavailable; cleanup is deferred",
-        ));
-    }
     let id = agent_id.to_owned();
     let fenced = attempt.clone();
     let recorded = runtime
@@ -855,6 +842,12 @@ async fn settle_uncreated_spawn(
             else {
                 return Err(owner_live());
             };
+            if tree.spawn_minted_workspace(&id).is_some() && !tree.placement_ready(&id) {
+                return Err(TopologyError::new(
+                    TopologyErrorCode::RecoverySessionUnavailable,
+                    "child copy placement is unavailable; cleanup is deferred",
+                ));
+            }
             let message = current.failure.as_ref().map_or_else(
                 || "child session creation was refused".to_owned(),
                 |failure| failure.message.clone(),

@@ -476,8 +476,12 @@ session locator, line, or child binding, and the sealed runtime has no
 session, create receipt or tombstone at its deterministic spawn identity.
 9p may leave such a child recovery-required even after close. Do not start
 another turn to clear it. After promotion, recover the owning root with the
-candidate; child recovery records `spawn_refused` without retrying the spawn.
-A copy minted for the child still needs its original placement for cleanup.
+candidate only once you have decided to proceed: reopening the root for
+recovery advances runtime history, after which rollback refuses even with
+`--discard-candidate`. Child recovery records `spawn_refused` without retrying
+the spawn. It leaves inherited workspaces untouched. If the child has its own
+minted copy, recovery waits for that copy's original placement to be ready
+before settling the refusal and removing the copy.
 If the create actually committed a runtime session before reporting the
 runner failure, this exception does not apply: recover it with the runner
 available before attempting the cut. All other settlement checks still apply.
