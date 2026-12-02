@@ -1459,17 +1459,16 @@ def validate_product_update_hook_sources(
             path for index in range(len(tokens)) if tokens[index : index + len(trace)] == trace
         )
     errors: list[str] = []
-    expected_updates = ["src/store/views/submissions.rs"] if package == "plakd" else []
-    if update_hooks != expected_updates:
+    expected_hooks = ["src/orchestration/store/writer.rs"] if package == "plakd-core" else []
+    if update_hooks != expected_hooks:
         errors.append(
-            f"{package}: one update hook belongs to the submission index, found {update_hooks!r}"
+            f"{package}: only the shared product writer owns the submission update hook, "
+            f"found {update_hooks!r}"
         )
-    expected_trace = [
-        "src/store/mod.rs" if package == "plakd" else "src/orchestration/store/database.rs"
-    ]
-    if trace_hooks != expected_trace:
+    if trace_hooks != expected_hooks:
         errors.append(
-            f"{package}: only the tree and product store openers may install the trace, found {trace_hooks!r}"
+            f"{package}: only the shared product writer may install the product trace, "
+            f"found {trace_hooks!r}"
         )
     return errors
 
