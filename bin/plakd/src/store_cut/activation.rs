@@ -197,11 +197,16 @@ pub(crate) fn protects_entry(paths: &PlakPaths, entry: &Path) -> bool {
 /// Opening a writable store may itself change the image, even without a turn.
 pub(crate) fn mark_writer(paths: &PlakPaths) -> CliResult<()> {
     let cut = Cut::at(paths);
-    if present(&cut.root)?
-        && !present(&cut.record(USED))?
-        && admits_native(paths).map_err(CliFailure::new)?
-    {
-        record(&cut.record(USED), b"native writer admitted\n")?;
+    if !present(&cut.root)? {
+        return Ok(());
+    }
+    let marker = cut.record(USED);
+    if present(&marker)? {
+        // Another writer may have published the marker but not synced its
+        // parent yet. No writer may pass that window on visibility alone.
+        sync_dir(&cut.root)?;
+    } else if admits_native(paths).map_err(CliFailure::new)? {
+        record(&marker, b"native writer admitted\n")?;
     }
     Ok(())
 }
@@ -326,6 +331,9 @@ fn promote_with(
             || boundary("promotion-receipt"),
         )?;
         boundary("promotion-complete");
+    } else {
+        // A retry can see a receipt left visible before its directory sync.
+        sync_dir(&cut.root)?;
     }
     status(paths, out)
 }
@@ -352,6 +360,7 @@ fn rollback_with(
     let cut = Cut::at(paths);
     let phase = cut.status()?;
     if phase == Phase::RolledBack {
+        sync_dir(&cut.root)?;
         return status(paths, out);
     }
     if !matches!(
