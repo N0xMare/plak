@@ -173,8 +173,7 @@ pub fn host_welcome<P: ProtocolExtension>(
 /// the session opened is `unavailable`, never a JSONL record. An
 /// `unavailable` refusal carries the failure's own text only to an
 /// authenticated peer (stdio's parent process, a web client past its
-/// gate); before authentication its detail is
-/// [`UNAVAILABLE_UNAUTHENTICATED`].
+/// gate).
 ///
 /// # Errors
 ///

@@ -95,7 +95,7 @@ impl std::error::Error for ImageFileError {
 /// # Errors
 ///
 /// Returns [`ImageFileError::File`] naming the file when it cannot be
-/// read, is not a file, exceeds [`MAX_SOURCE_BYTES`], or is not an image
+/// read, is not a file, exceeds [`plakous_image::MAX_SOURCE_BYTES`], or is not an image
 /// within reach of the bounds.
 pub fn read_image(path: &Path) -> Result<DraftImage, ImageFileError> {
     normalize::read_image(path)

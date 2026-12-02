@@ -27,7 +27,7 @@ pub enum ReopenVerdict {
     /// The open cannot be verified without an effect a verification never
     /// takes (listing MCP servers whose tools were never frozen), or the head
     /// holds unsettled work its owner settles first
-    /// ([`REOPEN_UNSETTLED_WORK`]), with the reason.
+    /// (`"unsettled_work"`), with the reason.
     Unknown(String),
 }
 
