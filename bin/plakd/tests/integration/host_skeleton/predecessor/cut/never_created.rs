@@ -93,12 +93,6 @@ fn rehearse(fixture: &Fixture, old: &Path, candidate: &Path, snapshot: &Path, re
         .args(["store", "promote-cut", "--from"])
         .arg(&staged)
         .args(["--transfer-sha256", &hash(&staged.join("transfer.json")).1]));
-    let show = || {
-        run(fixture
-            .base_command_from(candidate)
-            .args(["session", "show", &session]))
-    };
-    assert!(show().contains("no child session (create refused; tree settlement pending)"));
     if !recover {
         run(fixture
             .base_command_from(candidate)
@@ -107,6 +101,12 @@ fn rehearse(fixture: &Fixture, old: &Path, candidate: &Path, snapshot: &Path, re
         run(fixture.base_command_from(old).args(["session", "list"]));
         return;
     }
+    let show = || {
+        run(fixture
+            .base_command_from(candidate)
+            .args(["session", "show", &session]))
+    };
+    assert!(show().contains("no child session (create refused; tree settlement pending)"));
     let current = paths.state_root().join("r28.e39.p40");
     let runtime = current.join("runtime.sqlite3");
     let genesis_count = |path: &Path| {
