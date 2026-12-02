@@ -1032,7 +1032,7 @@ struct RebindIntent<'a> {
     operation: &'a str,
     workflow_kind: sessions::SessionWorkflowKind,
     started: Instant,
-    succession: Option<&'a succession::Succession>,
+    succession: Option<&'a Succession>,
 }
 
 async fn publish_rebind_intent<P: plakous_host_protocol::ProtocolExtension>(

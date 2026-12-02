@@ -338,7 +338,7 @@ impl SessionRecordStore for SqliteSessionStore {
         session: &mut SessionRecord,
         request: &crate::hosted::sessions::projector::WorkflowRequest,
         tree_id: &str,
-        snapshot: &crate::hosted::orchestration::OrchestrationSnapshot,
+        snapshot: &crate::orchestration::epoch::OrchestrationSnapshot,
         live: Option<(
             &crate::orchestration::tree::ProductAgentTree,
             &crate::orchestration::tree::CustodyClaim,
