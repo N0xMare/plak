@@ -22,6 +22,8 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 mod browser;
+#[cfg(target_os = "linux")]
+mod cut;
 mod source;
 use browser::Browser;
 

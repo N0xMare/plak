@@ -1,3 +1,4 @@
+use std::io::{BufRead as _, BufReader};
 use std::os::unix::fs::DirBuilderExt as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::process::{Child, Command, Stdio};
@@ -664,7 +665,7 @@ fn pinned_predecessor_backup_reopens_through_the_cut_and_rollback() {
         .find_map(|line| line.strip_prefix("resume with: plakd run --session "))
         .unwrap();
     // All one-shot processes have returned. The synthetic topology and
-    // portable import can leave custody recorded; release it with 9o.
+    // portable import can leave custody recorded; release it with the predecessor.
     let source_trees = rusqlite::Connection::open(cut.source.join(FILES[2])).unwrap();
     let held: Vec<String> = source_trees
         .prepare("SELECT tree_id FROM agent_tree_custody WHERE released=0 ORDER BY tree_id")
@@ -795,7 +796,9 @@ fn pinned_predecessor_backup_reopens_through_the_cut_and_rollback() {
             .any(|text| text.contains("synthetic child reply"))
     );
     assert_eq!(before, after);
-    rollback(&paths, false, &mut io::sink()).unwrap();
+    start_and_stop_candidate(&paths, root.path());
+    assert!(cut.record(USED).exists());
+    rollback(&paths, true, &mut io::sink()).unwrap();
     let intent: Intent = read_json(&cut.record(INTENT)).unwrap();
     check_image(&cut.source, &intent.source_sha256).unwrap();
     eprintln!(
@@ -805,7 +808,7 @@ fn pinned_predecessor_backup_reopens_through_the_cut_and_rollback() {
     );
 }
 
-// Model a retained prefix in 9o's synthetic home without generating 64 MiB
+// Model a retained prefix in the predecessor's synthetic home without generating 64 MiB
 // of feed. Keep the authentic suffix, checkpoint objects and receipts.
 fn trim_fixture_child_feed(runtime: &Path, locator: plakous::sessions::SessionLocator) {
     let mut database = rusqlite::Connection::open(runtime).unwrap();
@@ -841,6 +844,60 @@ fn trim_fixture_child_feed(runtime: &Path, locator: plakous::sessions::SessionLo
 }
 
 struct Gateway(Child);
+
+fn start_and_stop_candidate(paths: &PlakPaths, root: &Path) {
+    let binary = std::env::var_os("PLAK_TEST_BINARY").expect("install profile requires candidate");
+    // Use the same private gateway, without provider credentials or an
+    // offline provider injection in the candidate environment.
+    let mut host = Gateway(
+        Command::new(binary)
+            .arg("host")
+            .env_clear()
+            .env("HOME", root.join("fake-home"))
+            .env("XDG_STATE_HOME", root.join("xdg"))
+            .env("PLAK_HOME", paths.home())
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .current_dir(root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let stderr = host.0.stderr.take().unwrap();
+    let (send, lines) = std::sync::mpsc::channel();
+    let drain = std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            eprintln!("candidate: {line}");
+            let _ = send.send(line);
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let line = lines
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect(
+                "candidate host should complete startup with the private uncredentialed gateway",
+            );
+        if line.starts_with("plakd host: startup complete") {
+            break;
+        }
+        assert!(!line.starts_with("plakd host: startup failed"), "{line}");
+    }
+    std::os::unix::net::UnixStream::connect(paths.host_socket()).unwrap();
+    let pid = rustix::process::Pid::from_raw(i32::try_from(host.0.id()).unwrap()).unwrap();
+    rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(exit) = host.0.try_wait().unwrap() {
+            assert!(exit.success(), "{exit}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "candidate did not stop");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drain.join().unwrap();
+}
 
 impl Drop for Gateway {
     fn drop(&mut self) {

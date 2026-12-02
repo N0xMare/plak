@@ -446,10 +446,36 @@ against the original home and review what it proposes to remove.
 
 For the exact cut on Linux:
 
-Stop the predecessor host and standalone writers and settle held branches.
-Use the approved predecessor executable to run
-`plakd store backup <backup-directory> --stopped`. Keep the backup
-separate from the native state directory. Run
+1. Stop sending new work and disable anything that can auto-start the host.
+   While the predecessor is still serving, let root turns and children finish,
+   or stop them through the host controls. Wait for their results and seals to
+   settle. Resolve pending workspace adoption or discard and profile switches,
+   and finish or explicitly stop retained runner jobs. Wait for terminal
+   outcomes; disconnecting a client does not stop its work.
+2. Stop the predecessor with `systemctl --user stop plakd-host.service` or send
+   SIGTERM to the foreground host and wait for it to exit successfully. Close
+   standalone writers as well. A clean stop after settlement releases the
+   live branch leases and tree custody. A planned stop with work in flight
+   can hand that work off instead of settling it. A crash, escalated stop or
+   incomplete release can leave leases, turns or seals behind even with no
+   process running.
+3. With everything stopped, use the approved predecessor executable to run
+   `plakd store backup <backup-directory> --stopped`. Keep this backup separate
+   from native state. A nightly or live backup is not a substitute. Staging
+   checks the actual stopped source and refuses unreleased leases, unsettled
+   turns or seals, pending effects, or held tree custody. If staging refuses,
+   keep the predecessor in place. Reopen it with the predecessor build,
+   recover affected sessions in their original placement (use
+   `plakd session recover <full-root-id>` for a recoverable held root), and let
+   the host recover, finish or explicitly stop children. Wait out any orphan
+   lease before retrying the open that can recover and release it. Do not edit
+   SQLite or forcibly release live custody. Repeat the clean stop and take
+   a new stopped backup before retrying staging.
+
+Use the pinned predecessor's approved, unchanged artifact directory for
+`--source-artifact`: a release directory with `manifest.json` or an installed
+maintainer snapshot with `deploy-manifest.json`. Do not rename the manifest or
+substitute a locally rebuilt binary. Run
 `sha256sum "<backup-directory>/manifest.json"` and use the first column as
 the backup manifest digest. With the candidate executable,
 run `plakd store stage-cut --backup <backup-directory> --source-artifact
@@ -474,6 +500,17 @@ file; do not prune or manually relink either state directory. Do not run
 predecessor-build maintenance commands (including prune, backup and doctor)
 after promotion. They do not understand the new authority and may touch SQLite
 sidecars even if they cannot start the old host.
+
+For a rehearsal in a disposable copy, the candidate host needs a reachable
+gateway but not provider credentials to start. Use the copy's private
+`PLAK_HOME` and a short absolute Unix socket path in a private scratch
+directory. Set `socket = "/absolute/private/g.sock"` in that copy's
+`gateway.toml` and `address = "unix:/absolute/private/g.sock"` under
+`[gateway]` in its `config.toml`. Start `plakd gateway serve` with that home,
+wait for the socket, then start the candidate `plakd host` with the same
+home and wait for startup completion. Keep credentials out of the copy;
+do not submit prompts or enable anything that dispatches work. A writable
+host start still counts as candidate write admission for rollback.
 
 If interrupted, inspect `plakd store cut-status`; repeat the interrupted
 command to finish its receipt. In `promotion_prepared`, use
