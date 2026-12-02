@@ -192,6 +192,50 @@ fn a_live_predecessor_reservation_counts_as_pending_until_its_effect_settles() {
     check().unwrap();
 }
 
+#[test]
+fn a_runner_read_refusal_with_a_hidden_runtime_session_still_blocks_the_cut() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = root.path().join(FILES[0]);
+    drop(SessionBackend::sqlite(&runtime).unwrap());
+    drop(legacy(root.path(), COHORTS[0]));
+    let tree = legacy(root.path(), COHORTS[1]);
+    tree.execute_batch(
+        "INSERT INTO agent_trees VALUES ('tree','root',1,1,'live','single_lease','tuple','/work','{}',0,NULL);
+         INSERT INTO agent_nodes(tree_id,agent_id,parent_agent_id,depth,description,prompt,
+             output_schema_json,schema_digest,tuple_id,account,status,workspace_id,tier,path,
+             active_turn,epoch_no,attempt_id,fold_order)
+         VALUES ('tree','c1','root',1,'brief','','{}','schema','tuple','account',
+             'recovery_required','workspace','read_only','/work',0,0,'c1-a1',1);
+         INSERT INTO agent_attempts(tree_id,attempt_id,agent_id,status,turn_token,submit_harness_nudge,
+             started_at,ended_at,elapsed_ms,turns,tool_calls,input_tokens,output_tokens,
+             output_schema_json,schema_digest,applied_terminal_read_seqs,failure_kind,failure_message)
+         VALUES ('tree','c1-a1','c1','recovery_required',1,0,1,2,0,0,0,0,0,'{}','schema','[]',
+             'session_retirement','startup Creating: child session could not be created (Internal): runner test did not answer the job read: owner transfer failed');",
+    ).unwrap();
+    let check = || {
+        settled::require_settled_source(
+            &runtime,
+            &root.path().join(FILES[1]),
+            &root.path().join(FILES[2]),
+        )
+    };
+    check().unwrap();
+    let operation = crate::hosted::agent::children::spawn_child_operation_id("tree", "c1").unwrap();
+    let genesis = plakous::sessions::AgentSessions::genesis_locator_for(&operation).unwrap();
+    let db = Connection::open(&runtime).unwrap();
+    db.execute(
+        "INSERT INTO sessions VALUES(?1,?2,zeroblob(8),zeroblob(8),0,1,0,1,1,0)",
+        (
+            genesis.session_id().to_string(),
+            genesis.branch_id().to_string(),
+        ),
+    )
+    .unwrap();
+    let error = check().unwrap_err();
+    assert_eq!(error.exit_code(), 5);
+    assert!(error.message().contains("held_child_nodes=1"));
+}
+
 pub(super) fn legacy(source: &Path, cohort: Legacy) -> Connection {
     let connection = Connection::open(source.join(cohort.file)).unwrap();
     connection.execute_batch(&format!(

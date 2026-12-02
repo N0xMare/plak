@@ -447,9 +447,10 @@ against the original home and review what it proposes to remove.
 For the exact cut on Linux:
 
 1. Stop sending new work and disable anything that can auto-start the host.
-   While the predecessor is still serving, let root turns and children finish,
-   or stop them through the host controls. Wait for their results and seals to
-   settle. Resolve pending workspace adoption or discard and profile switches,
+   While 9p is still serving in the original workspace and runner placement,
+   verify that the root is idle and no agents are running. Let running turns
+   finish or stop them through the host controls, then wait for their results
+   and seals to settle. Resolve pending workspace adoption or discard and profile switches,
    and finish or explicitly stop retained runner jobs. Wait for terminal
    outcomes; disconnecting a client does not stop its work.
 2. Stop the predecessor with `systemctl --user stop plakd-host.service` or send
@@ -468,6 +469,18 @@ For the exact cut on Linux:
    20 affected records per class. UUIDs and canonical child selectors such
    as `c1` are shown directly; other keys are shown as short SHA-256
    fingerprints.
+
+Staging can carry a recovery-required child from the legacy runner job-read
+failure during spawn creation if its original attempt has no recorded turn,
+session locator, line, or child binding, and the sealed runtime has no
+session, create receipt or tombstone at its deterministic spawn identity.
+9p may leave such a child recovery-required even after close. Do not start
+another turn to clear it. After promotion, recover the owning root with the
+candidate; child recovery records `spawn_refused` without retrying the spawn.
+A copy minted for the child still needs its original placement for cleanup.
+If the create actually committed a runtime session before reporting the
+runner failure, this exception does not apply: recover it with the runner
+available before attempting the cut. All other settlement checks still apply.
 
 If staging refuses, keep the predecessor in place. Diagnose the reported
 IDs with the predecessor build and in the original workspace and runner

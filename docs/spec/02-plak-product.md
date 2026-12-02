@@ -638,6 +638,13 @@ verifies the plakd image digest and any manifest binary ID; the deployment
 manifest requires the binary ID. Vacant leases and custody do not settle
 submitted work, pending effects or a handed-off continuation; staging refuses
 those until the predecessor settles them and a fresh stopped backup is taken.
+The one held-child exception carries an original, folded recovery-required
+attempt with the legacy runner job-read create refusal, no live or recorded
+turn, no locator, line or child binding, and no session, create receipt or
+deletion tombstone at its deterministic spawn identity in the sealed runtime.
+Transfer the tree evidence unchanged; candidate recovery records the
+pre-create refusal without recreating a session. This leaves the sealed image
+and every other settlement check unchanged.
 It carries the sealed runtime image
 byte for byte, verifies exact runtime admission on disposable copies, and
 transforms schema-bound product and tree rows into a new, private product

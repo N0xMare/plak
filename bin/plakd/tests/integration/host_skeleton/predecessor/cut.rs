@@ -4,6 +4,8 @@ use sha2::{Digest as _, Sha256};
 use std::io::Read as _;
 use std::os::unix::fs::symlink as snapshot_link;
 
+mod never_created;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum StopCase {
     Settled,
