@@ -632,8 +632,13 @@ transfer, not portable session import. The source stays intact and vacant.
 its manifest, admitted source build, and the final source contents while
 holding the writer and custody fences. The source build must match the
 repository predecessor pin and the predecessor state key. Staging accepts
-one canonical release or maintainer deployment manifest and verifies the
-plakd image digest and binary ID. It carries the sealed runtime image
+one canonical release or maintainer deployment manifest in a private owned
+directory. A maintainer directory is named by its snapshot ID. Staging
+verifies the plakd image digest and any manifest binary ID; the deployment
+manifest requires the binary ID. Vacant leases and custody do not settle
+submitted work, pending effects or a handed-off continuation; staging refuses
+those until the predecessor settles them and a fresh stopped backup is taken.
+It carries the sealed runtime image
 byte for byte, verifies exact runtime admission on disposable copies, and
 transforms schema-bound product and tree rows into a new, private product
 instance. It copies verified retained job outputs, event logs and deleted

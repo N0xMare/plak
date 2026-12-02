@@ -8,17 +8,20 @@ const LEGACY_LINE_INDEX: &str =
 
 #[test]
 fn installed_maintainer_predecessor_requires_exact_canonical_build_and_image() {
-    let root = tempfile::tempdir().unwrap();
-    let binary = root.path().join("plakd");
+    let parent = tempfile::tempdir().unwrap();
+    let binary = parent.path().join("plakd");
     fs::write(&binary, b"fixture executable").unwrap();
     let files: BTreeMap<_, _> = artifact::NAMES
         .into_iter()
         .map(|name| (name.to_owned(), artifact::FileFacts::read(&binary).unwrap()))
         .collect();
     let id = artifact::snapshot_id(&files);
-    let manifest = root
-        .path()
-        .join(crate::snapshot_install::maintainer::MANIFEST);
+    let root = parent.path().join(&id);
+    fs::create_dir(&root).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    let target = root.join("plakd");
+    fs::rename(binary, &target).unwrap();
+    let manifest = root.join(crate::snapshot_install::maintainer::MANIFEST);
     let facts = serde_json::json!({
         "snapshot_schema": 1, "platform": "x86_64-unknown-linux-gnu",
         "snapshot_id": id, "glibc": [2, 34, 0], "files": files,
@@ -36,11 +39,35 @@ fn installed_maintainer_predecessor_requires_exact_canonical_build_and_image() {
     let canonical = artifact::canonical(&facts).unwrap();
     let refuse_manifest = |bytes: &[u8], reason: &str| {
         fs::write(&manifest, bytes).unwrap();
-        let error = source_artifact_id(root.path()).unwrap_err();
+        let error = source_artifact_id(&root).unwrap_err();
+        assert!(
+            error.message().starts_with("offline_cut_refused:"),
+            "{error}"
+        );
         assert!(error.message().contains(reason), "{error}");
     };
     fs::write(&manifest, &canonical).unwrap();
-    assert_eq!(source_artifact_id(root.path()).unwrap(), id);
+    assert_eq!(source_artifact_id(&root).unwrap(), id);
+    let linked = parent.path().join("linked");
+    std::os::unix::fs::symlink(&root, &linked).unwrap();
+    assert!(
+        source_artifact_id(&linked.join(""))
+            .unwrap_err()
+            .message()
+            .contains("private owned directory")
+    );
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+    refuse_manifest(&canonical, "private owned directory");
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    let renamed = parent.path().join("renamed");
+    fs::rename(&root, &renamed).unwrap();
+    assert!(
+        source_artifact_id(&renamed)
+            .unwrap_err()
+            .message()
+            .contains("directory name differs")
+    );
+    fs::rename(renamed, &root).unwrap();
     refuse_manifest(&canonical[..canonical.len() - 1], "noncanonical");
     for (key, value, reason) in [
         (
@@ -68,21 +95,91 @@ fn installed_maintainer_predecessor_requires_exact_canonical_build_and_image() {
         changed["build_info"][key] = value;
         refuse_manifest(&artifact::canonical(&changed).unwrap(), reason);
     }
-    fs::write(&manifest, canonical).unwrap();
-    fs::write(&binary, b"changed executable").unwrap();
-    assert!(
-        source_artifact_id(root.path())
-            .unwrap_err()
-            .message()
-            .contains("artifact digest mismatch")
+    fs::write(&target, b"changed executable").unwrap();
+    refuse_manifest(&canonical, "artifact digest mismatch");
+    fs::write(&target, b"short").unwrap();
+    refuse_manifest(&canonical, "artifact length mismatch");
+    fs::remove_file(&target).unwrap();
+    fs::create_dir(&target).unwrap();
+    refuse_manifest(&canonical, "artifact input is not regular");
+    fs::write(root.join("manifest.json"), b"ambiguous").unwrap();
+    refuse_manifest(&canonical, "exactly one supported manifest");
+}
+
+#[test]
+fn release_predecessor_can_omit_binary_id_but_must_match_the_image_digest() {
+    let root = tempfile::tempdir().unwrap();
+    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let binary = root.path().join("plakd");
+    fs::write(&binary, b"release fixture").unwrap();
+    let files: BTreeMap<_, _> = artifact::NAMES
+        .into_iter()
+        .map(|name| (name.to_owned(), artifact::FileFacts::read(&binary).unwrap()))
+        .collect();
+    let id = artifact::snapshot_id(&files);
+    let facts = serde_json::json!({
+        "schema": 1, "revision": SOURCE_REVISION, "platform": "x86_64-unknown-linux-musl",
+        "flavor": "release", "product_version": "0.0.4", "lock_sha256": "a".repeat(64),
+        "toolchain": {
+            "cargo": {"release": "1.100.0", "commit_hash": "b".repeat(9)},
+            "rustc": {"release": "1.100.0", "commit_hash": "c".repeat(40),
+                      "host": "x86_64-unknown-linux-gnu", "llvm_version": "22.1.0"}
+        },
+        "snapshot_id": id, "files": files,
+        "build_info": {
+            "export": {"read": [12,13], "write": 13},
+            "flavor": "release", "gateway": {"served": [2], "spoken": [2]},
+            "omitted_features": [], "product_version": "0.0.4",
+            "revision": SOURCE_REVISION, "state_key": SOURCE_KEY, "test_hooks": false,
+            "runner": {"protocol": 2, "retention": {"served": [2], "spoken": [2]}},
+            "wire": {"number": 13, "schema_pin": "d".repeat(64)}
+        }
+    });
+    fs::write(
+        root.path().join("manifest.json"),
+        artifact::canonical(&facts).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(source_artifact_id(root.path()).unwrap(), id);
+    fs::write(binary, b"another fixture").unwrap();
+    assert_eq!(
+        source_artifact_id(root.path()).unwrap_err().message(),
+        "offline_cut_refused: artifact digest mismatch"
     );
-    fs::write(root.path().join("manifest.json"), b"ambiguous").unwrap();
-    assert!(
-        source_artifact_id(root.path())
-            .unwrap_err()
-            .message()
-            .contains("exactly one supported manifest")
-    );
+}
+
+#[test]
+fn a_live_predecessor_reservation_counts_as_pending_until_its_effect_settles() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = root.path().join(FILES[0]);
+    drop(SessionBackend::sqlite(&runtime).unwrap());
+    drop(legacy(root.path(), COHORTS[0]));
+    let tree = legacy(root.path(), COHORTS[1]);
+    tree.execute_batch(
+        "INSERT INTO agent_trees VALUES
+           ('tree','root',1,1,'live','single_lease','fixture','/fixture','{}',0,NULL);
+         INSERT INTO agent_workspaces (
+           tree_id,workspace_id,owner_agent_id,path,mode,status,base_commit,base_content,generation,conflict_paths
+         ) VALUES ('tree','work','root','/fixture','inherit','adopting','base','base',0,'[]');
+         INSERT INTO agent_commands VALUES ('tree','owed','root',NULL,'resume','fixture','[]',0,NULL,NULL,NULL);",
+    ).unwrap();
+    let check = || {
+        settled::require_settled_source(
+            &runtime,
+            &root.path().join(FILES[1]),
+            &root.path().join(FILES[2]),
+        )
+    };
+    let error = check().unwrap_err();
+    assert_eq!(error.exit_code(), 5);
+    assert!(error.message().contains("pending_workspace_effects=1"));
+    assert!(error.message().contains("unsettled_agent_commands=1"));
+    tree.execute_batch(
+        "UPDATE agent_workspaces SET status='active';
+         UPDATE agent_commands SET withdrawn=1;",
+    )
+    .unwrap();
+    check().unwrap();
 }
 
 pub(super) fn legacy(source: &Path, cohort: Legacy) -> Connection {

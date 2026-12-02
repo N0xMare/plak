@@ -463,18 +463,23 @@ For the exact cut on Linux:
    `plakd store backup <backup-directory> --stopped`. Keep this backup separate
    from native state. A nightly or live backup is not a substitute. Staging
    checks the actual stopped source and refuses unreleased leases, unsettled
-   turns or seals, pending effects, or held tree custody. If staging refuses,
+   turns or seals, handed-off continuations, unsettled submissions, pending
+   effects, or held tree custody. If staging refuses,
    keep the predecessor in place. Reopen it with the predecessor build,
    recover affected sessions in their original placement (use
    `plakd session recover <full-root-id>` for a recoverable held root), and let
-   the host recover, finish or explicitly stop children. Wait out any orphan
-   lease before retrying the open that can recover and release it. Do not edit
+   the host recover, finish or explicitly stop children. If an orphan session
+   lease blocks reopening, wait out its 30-second lease from the last renewal
+   before retrying the open that can recover and release it. Do not edit
    SQLite or forcibly release live custody. Repeat the clean stop and take
    a new stopped backup before retrying staging.
 
-Use the pinned predecessor's approved, unchanged artifact directory for
+Use the pinned predecessor's approved, unchanged, private artifact directory
+owned by the operator (not a symlink) for
 `--source-artifact`: a release directory with `manifest.json` or an installed
-maintainer snapshot with `deploy-manifest.json`. Do not rename the manifest or
+maintainer snapshot with `deploy-manifest.json`. Compare the deploy manifest's
+`snapshot_id` to the final directory name in the installed snapshot path;
+they must match. Do not rename the manifest or
 substitute a locally rebuilt binary. Run
 `sha256sum "<backup-directory>/manifest.json"` and use the first column as
 the backup manifest digest. With the candidate executable,
@@ -501,12 +506,14 @@ predecessor-build maintenance commands (including prune, backup and doctor)
 after promotion. They do not understand the new authority and may touch SQLite
 sidecars even if they cannot start the old host.
 
-For a rehearsal in a disposable copy, the candidate host needs a reachable
-gateway but not provider credentials to start. Use the copy's private
+Use a fresh settled stopped backup for a rehearsal in a disposable copy, too.
+The candidate host needs a reachable gateway but not provider credentials
+to start. Use the copy's private
 `PLAK_HOME` and a short absolute Unix socket path in a private scratch
 directory. Set `socket = "/absolute/private/g.sock"` in that copy's
-`gateway.toml` and `address = "unix:/absolute/private/g.sock"` under
-`[gateway]` in its `config.toml`. Start `plakd gateway serve` with that home,
+`gateway.toml`. Replace any existing `[gateway]` settings in the copy's
+`config.toml` with `address = "unix:/absolute/private/g.sock"`; do not add a
+second table or retain the production address. Start `plakd gateway serve` with that home,
 wait for the socket, then start the candidate `plakd host` with the same
 home and wait for startup completion. Keep credentials out of the copy;
 do not submit prompts or enable anything that dispatches work. A writable

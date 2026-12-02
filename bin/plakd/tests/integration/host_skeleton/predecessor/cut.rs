@@ -1,30 +1,56 @@
 use super::*;
 use rusqlite::{Connection, OpenFlags};
+use sha2::{Digest as _, Sha256};
+use std::io::Read as _;
+use std::os::unix::fs::symlink as snapshot_link;
 
 #[test]
-fn pinned_predecessor_planned_stop_leaves_a_settled_cut_after_work_finishes() {
+fn pinned_predecessor_planned_stop_distinguishes_handoff_from_settled_cut() {
     let directory = std::env::var_os("PLAK_INSTALL_PREDECESSOR")
         .expect("prepare the pinned predecessor with tools/gate/build_predecessor.py");
     let old = PathBuf::from(directory).join("plakd");
-    let (fixture, _) = root_wake::child_fixture(false).expect("short fixture socket paths");
+    let candidate = PathBuf::from(
+        std::env::var_os("PLAK_TEST_BINARY").expect("install profile requires the candidate build"),
+    );
+    let (fixture, script) = root_wake::child_fixture(false).expect("short fixture socket paths");
     let info = probe(&fixture, &old);
     assert_eq!(info["state_key"], "r28.e39.p39.t11");
+    let artifact = tempfile::tempdir_in(old.parent().unwrap().parent().unwrap()).unwrap();
+    let snapshot = maintainer_layout(artifact.path(), old.parent().unwrap(), info);
+    stopped_cut(&fixture, &old, &candidate, &snapshot, false);
+
+    let (fixture, _) = root_wake::child_fixture(false).expect("short fixture socket paths");
+    let mut script = script;
+    script["product_child_script"] = json!(fixture.root.join("child.json"));
+    script["steps"][1]["stream"] = json!([
+        {"text": PREFIX}, {"gate": {"file": fixture.root.join("unreleased-root")}}
+    ]);
+    fixture.write_script(&script);
+    stopped_cut(&fixture, &old, &candidate, &snapshot, true);
+}
+
+fn stopped_cut(fixture: &Fixture, old: &Path, candidate: &Path, snapshot: &Path, handoff: bool) {
     let socket = fixture.gateway_socket();
     write_private(
         &fixture.home().join("gateway.toml"),
         &format!("socket = {:?}\n", socket.to_str().unwrap()),
     );
-    let _gateway = start_gateway(&fixture, &old);
-    let mut host = await_serving_predecessor(spawn_host(fixture.base_command_from(&old).args([
+    let _gateway = start_gateway(fixture, old);
+    let mut host = await_serving_predecessor(spawn_host(fixture.base_command_from(old).args([
         "host",
         "--idle-release",
         "600",
     ])))
     .unwrap();
-    let mut client = Client::connect_at_version(&host.socket, source_wire_version(&fixture, &old));
+    let mut client = Client::connect_at_version(&host.socket, source_wire_version(fixture, old));
     let (session, node) = create_root(&mut client, &fixture.workspace());
     let attachment = client.attach(2, &node);
-    client.prompt(3, attachment, "settle the cut fixture", ANSWER);
+    client.prompt(
+        3,
+        attachment,
+        "exercise the cut",
+        if handoff { PREFIX } else { ANSWER },
+    );
 
     let paths = PlakPaths::explicit(fixture.home());
     let live = paths.state_root().join("r28.e39.p39.t11");
@@ -33,11 +59,13 @@ fn pinned_predecessor_planned_stop_leaves_a_settled_cut_after_work_finishes() {
         leases >= 2 && unsettled > 0 && custody > 0
     });
     let active = blockers(&live);
-    std::fs::write(fixture.root.join("release-child"), []).unwrap();
-    source::idle_locator(&read_only(&live.join("product.sqlite3")), &session, 2);
-    eventually("predecessor child did not settle", || {
-        blockers(&live).1 == 0
-    });
+    if !handoff {
+        std::fs::write(fixture.root.join("release-child"), []).unwrap();
+        source::idle_locator(&read_only(&live.join("product.sqlite3")), &session, 2);
+        eventually("predecessor child did not settle", || {
+            blockers(&live).1 == 0
+        });
+    }
     assert!(blockers(&live).0 > 0, "the host must release a real lease");
     drop(client);
     stop(&mut host);
@@ -45,18 +73,146 @@ fn pinned_predecessor_planned_stop_leaves_a_settled_cut_after_work_finishes() {
     assert_eq!(
         stopped,
         (0, 0, 0, 0),
-        "predecessor did not settle after stop"
+        "fixture must distinguish handoff debt from process occupancy"
     );
 
     let backup = fixture.root.join("stopped-cut-backup");
     run(fixture
-        .base_command_from(&old)
+        .base_command_from(old)
         .args(["store", "backup", "--stopped"])
         .arg(&backup));
-    assert_eq!(blockers(&backup), stopped);
     eprintln!(
-        "predecessor cut blockers (leases, active/sealing nodes, pending effects, custody): live {active:?}; stopped {stopped:?}; backup {stopped:?}"
+        "predecessor occupancy (leases, active/sealing nodes, pending effects, custody): live {active:?}; stopped {stopped:?}; handoff={handoff}"
     );
+    let digest = hash(&backup.join("manifest.json")).1;
+    let staged = fixture.root.join("staged");
+    let stage = fixture
+        .base_command_from(candidate)
+        .args(["store", "stage-cut", "--backup"])
+        .arg(&backup)
+        .arg("--source-artifact")
+        .arg(snapshot)
+        .args(["--manifest-sha256", digest.as_str(), "--into"])
+        .arg(&staged)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&stage.stderr);
+    if handoff {
+        assert_eq!(stage.status.code(), Some(5), "{stderr}");
+        assert!(
+            stderr.contains("offline_cut_refused: unsettled source"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("root_continuations=1"), "{stderr}");
+        assert!(stderr.contains("held_child_nodes=1"), "{stderr}");
+        assert!(stderr.contains("fresh stopped backup"), "{stderr}");
+        assert!(!staged.exists());
+        assert!(live.is_dir());
+        eprintln!("{stderr}");
+        return;
+    }
+    assert!(stage.status.success(), "{stderr}");
+    let transfer = staged.join("transfer.json");
+    let receipt: Value = serde_json::from_slice(&std::fs::read(&transfer).unwrap()).unwrap();
+    assert_eq!(
+        receipt["source_artifact"],
+        snapshot.file_name().unwrap().to_str().unwrap()
+    );
+    assert_eq!(
+        hash(&backup.join("runtime.sqlite3")),
+        hash(&staged.join("runtime.sqlite3"))
+    );
+    let files = ["runtime.sqlite3", "product.sqlite3", "subagents.sqlite3"];
+    let source = files.map(|name| hash(&live.join(name)));
+    run(fixture
+        .base_command_from(candidate)
+        .args(["store", "promote-cut", "--from"])
+        .arg(&staged)
+        .args(["--transfer-sha256", &hash(&transfer).1]));
+    let status: Value = serde_json::from_str(&run(fixture
+        .base_command_from(candidate)
+        .args(["store", "cut-status"])))
+    .unwrap();
+    assert_eq!(status["candidate_write_admitted"], false);
+    run(fixture
+        .base_command_from(candidate)
+        .args(["store", "rollback-cut"]));
+    assert_eq!(files.map(|name| hash(&live.join(name))), source);
+    assert_eq!(blockers(&backup), stopped);
+    run(fixture.base_command_from(old).args(["session", "list"]));
+    eprintln!(
+        "settled 9p backup admitted through maintainer artifact layout; rollback without discard restored all source images"
+    );
+}
+
+fn hash(path: &Path) -> (u64, String) {
+    let mut image = std::fs::File::open(path).unwrap();
+    let mut digest = Sha256::new();
+    let mut buffer = vec![0; 64 * 1024];
+    let mut length = 0;
+    loop {
+        let read = image.read(&mut buffer).unwrap();
+        if read == 0 {
+            break;
+        }
+        length += u64::try_from(read).unwrap();
+        digest.update(&buffer[..read]);
+    }
+    (length, hex(&digest.finalize()))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    bytes
+        .iter()
+        .flat_map(|byte| {
+            [
+                char::from(DIGITS[usize::from(byte >> 4)]),
+                char::from(DIGITS[usize::from(byte & 15)]),
+            ]
+        })
+        .collect()
+}
+
+fn maintainer_layout(parent: &Path, pinned: &Path, mut info: Value) -> PathBuf {
+    // The gate's 9p image is test-enabled. Give its measured bytes the
+    // deployment manifest layout; the real no-hook 9p artifact is separate
+    // from the install test inputs.
+    assert_eq!(info["test_hooks"], true);
+    info["flavor"] = json!("maintainer release");
+    info["test_hooks"] = json!(false);
+    let mut key = Sha256::new();
+    let mut files = serde_json::Map::new();
+    for name in ["plakd", "plakous-js-host", "plakous-py-host"] {
+        let (length, sha256) = hash(&pinned.join(name));
+        key.update(format!("{name} {sha256}\n"));
+        files.insert(
+            name.into(),
+            json!({"length": length, "sha256": sha256, "display_id": &sha256[..12]}),
+        );
+    }
+    assert_eq!(info["binary_id"], files["plakd"]["display_id"]);
+    let snapshot_id = hex(&key.finalize());
+    let directory = parent.join(&snapshot_id);
+    std::fs::create_dir(&directory).unwrap();
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::hard_link(pinned.join("plakd"), directory.join("plakd")).unwrap();
+    for name in ["plakous-js-host", "plakous-py-host"] {
+        snapshot_link(pinned.join(name), directory.join(name)).unwrap();
+    }
+    let (platform, glibc) = if cfg!(target_env = "gnu") {
+        ("x86_64-unknown-linux-gnu", json!([2, 34, 0]))
+    } else {
+        ("x86_64-unknown-linux-musl", Value::Null)
+    };
+    let mut manifest = json!({"snapshot_schema": 1, "platform": platform,
+        "snapshot_id": snapshot_id, "files": files, "build_info": info, "glibc": glibc});
+    manifest.sort_all_objects();
+    write_private(
+        &directory.join("deploy-manifest.json"),
+        &format!("{manifest}\n"),
+    );
+    directory
 }
 
 fn blockers(directory: &Path) -> (i64, i64, i64, i64) {

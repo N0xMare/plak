@@ -20,6 +20,7 @@ mod artifacts;
 mod evidence;
 mod history;
 mod identities;
+mod settled;
 
 pub(crate) const SOURCE_KEY: &str = "r28.e39.p39.t11";
 const SOURCE_REVISION: &str = include_str!("../install-predecessor").trim_ascii();
@@ -141,6 +142,8 @@ fn prepare(
 fn source_artifact_id(root: &Path) -> CliResult<String> {
     use crate::snapshot_install::maintainer;
 
+    let root = root.components().collect::<std::path::PathBuf>();
+    private_directory(&root)?;
     let release = root.join("manifest.json");
     let deployed = root.join(maintainer::MANIFEST);
     let exists = |path: &Path| match fs::symlink_metadata(path) {
@@ -148,14 +151,19 @@ fn source_artifact_id(root: &Path) -> CliResult<String> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(io_error(error)),
     };
-    let (id, info, files) = match (exists(&release)?, exists(&deployed)?) {
+    let read = |path: &Path| {
+        artifact::read(path, artifact::LIMIT).map_err(|error| refuse(error.message()))
+    };
+    let (id, info, files, installed) = match (exists(&release)?, exists(&deployed)?) {
         (true, false) => {
-            let build = artifact::Manifest::parse(&artifact::read(&release, artifact::LIMIT)?)?;
-            (build.snapshot_id, build.build_info, build.files)
+            let build = artifact::Manifest::parse(&read(&release)?)
+                .map_err(|error| refuse(error.message()))?;
+            (build.snapshot_id, build.build_info, build.files, false)
         }
         (false, true) => {
-            let build = maintainer::Manifest::parse(&artifact::read(&deployed, artifact::LIMIT)?)?;
-            (build.snapshot_id, build.build_info, build.files)
+            let build = maintainer::Manifest::parse(&read(&deployed)?)
+                .map_err(|error| refuse(error.message()))?;
+            (build.snapshot_id, build.build_info, build.files, true)
         }
         _ => {
             return Err(refuse(
@@ -166,11 +174,22 @@ fn source_artifact_id(root: &Path) -> CliResult<String> {
     if info.revision != SOURCE_REVISION || info.state_key != SOURCE_KEY {
         return Err(refuse("wrong source artifact revision or state key"));
     }
+    if installed && root.file_name().and_then(std::ffi::OsStr::to_str) != Some(id.as_str()) {
+        return Err(refuse(
+            "maintainer snapshot directory name differs from snapshot_id",
+        ));
+    }
     let plakd = &files["plakd"];
-    if info.binary_id.as_deref() != Some(plakd.display_id.as_str()) {
+    if info
+        .binary_id
+        .as_deref()
+        .map_or(installed, |binary_id| binary_id != plakd.display_id)
+    {
         return Err(refuse("source artifact binary id differs"));
     }
-    plakd.verify(&root.join("plakd"))?;
+    plakd
+        .verify(&root.join("plakd"))
+        .map_err(|error| refuse(error.message()))?;
     Ok(id)
 }
 
@@ -274,7 +293,11 @@ fn prepare_qualified(
     let sealed_runtime = scratch.path().join(FILES[0]);
     let source_probe = scratch.path().join("validation.sqlite3");
     qualify_runtime(&sealed_runtime, &source_probe, runtime_image)?;
-    require_settled_source(&sealed_runtime, &scratch.path().join(FILES[2]))?;
+    settled::require_settled_source(
+        &sealed_runtime,
+        &scratch.path().join(FILES[1]),
+        &scratch.path().join(FILES[2]),
+    )?;
     artifacts::verify_owners(&original, &sealed_runtime, &scratch.path().join(FILES[1]))?;
     if artifacts::copy(&original, candidate.path())? != artifact_inventory {
         return Err(refuse("stopped artifacts changed during transfer"));
@@ -348,55 +371,6 @@ fn qualify_final_cut(source: &Connection, sealed: &Path, name: &str) -> CliResul
         )));
     }
     Ok(at_cut)
-}
-
-fn require_settled_source(runtime: &Path, tree: &Path) -> CliResult<()> {
-    let read = |path| {
-        Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )
-        .map_err(sql)
-    };
-    let runtime = read(runtime)?;
-    let tree = read(tree)?;
-    inspect(&tree, COHORTS[1])?;
-    let checks = [
-        (
-            &runtime,
-            "SELECT EXISTS(SELECT 1 FROM branches WHERE active_owner IS NOT NULL)",
-            "source has an unreleased runtime branch lease",
-        ),
-        (
-            &runtime,
-            "SELECT EXISTS(SELECT 1 FROM runtime_move_lines)",
-            "source has a retained runtime move fence",
-        ),
-        (
-            &tree,
-            "SELECT EXISTS(SELECT 1 FROM agent_nodes WHERE active_turn<>0 OR status='sealing')",
-            "source has an unsettled agent turn or seal",
-        ),
-        (
-            &tree,
-            "SELECT EXISTS(SELECT 1 FROM agent_workspaces WHERE status IN('adopting','discarding'))",
-            "source has an unsettled workspace effect",
-        ),
-        (
-            &tree,
-            "SELECT EXISTS(SELECT 1 FROM agent_operations WHERE tool_name='epoch_pending')",
-            "source has an unsettled profile switch",
-        ),
-    ];
-    for (database, query, refusal) in checks {
-        if database
-            .query_row(query, [], |row| row.get::<_, bool>(0))
-            .map_err(sql)?
-        {
-            return Err(refuse(refusal));
-        }
-    }
-    Ok(())
 }
 
 fn source_cut(source: &Connection) -> CliResult<CutImage> {
