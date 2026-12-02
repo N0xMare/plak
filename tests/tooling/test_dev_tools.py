@@ -232,6 +232,7 @@ if sys.argv[1:] != ["target", "add", "wasm32-unknown-unknown"]:
                 ["install", "--locked", "--root", prefix, "--version", "0.9.100", "cargo-nextest"],
                 ["install", "--locked", "--root", prefix, "--version", "0.19.0", "cargo-deny"],
                 ["install", "--locked", "--root", prefix, "--version", "0.17.3", "ruff"],
+                ["tools/gate/check_public_api.py", "--install", prefix],
                 ["tools/gate/check_public_compile.py", "--fetch"],
                 ["tools/dev/jj-tools.py", "install", prefix],
                 ["target", "add", "wasm32-unknown-unknown"],

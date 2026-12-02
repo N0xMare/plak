@@ -702,7 +702,14 @@ class PublicCompileGateTests(unittest.TestCase):
             sorted(label for labels, _ in batches for label in labels),
             sorted(label for label, _ in pins),
         )
-        self.assertEqual(len(batches), len(pins) - 6)
+        self.assertEqual(len(batches), len(pins) - 7)
+        self.assertIn(
+            (
+                ('positive-example-build-mcp-tools', 'positive-example-run-mcp-tools'),
+                compile_gate.example_command('run', 'mcp_tools', 'mcp'),
+            ),
+            batches,
+        )
         for labels, command in batches:
             if len(labels) > 1:
                 self.assertEqual(command[1], 'run')

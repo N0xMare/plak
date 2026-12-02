@@ -91,11 +91,12 @@ class DevCheckWorkerTests(unittest.TestCase):
                 for checker in (
                     'check_workspace.py',
                     'check_features.py',
+                    'check_public_api.py',
                     'check_public_compile.py',
                 ):
                     expected = (
                         'contracts' in groups
-                        if checker == 'check_public_compile.py'
+                        if checker in ('check_public_api.py', 'check_public_compile.py')
                         else tier != ('--install',)
                     )
                     self.assertEqual(
@@ -662,6 +663,7 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
                 'check_workspace.py',
                 'mac_sensitive.py',
                 'check_features.py',
+                'check_public_api.py',
                 'check_public_compile.py',
                 'run_tooling_tests.py',
             ],
