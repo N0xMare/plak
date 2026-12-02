@@ -388,14 +388,14 @@ os.execv(real, [real, *sys.argv[1:]])
         )
 
     def test_builds_and_rustdoc_keep_the_compiler_wrapper(self):
-        self.env['RUSTC_WRAPPER'] = 'sccache'
+        self.env['RUSTC_WRAPPER'] = 'custom-compiler-cache'
         result, calls, _ = self.run_gate('--steps', 'builds,rustdoc')
         self.assertEqual(result.returncode, 0, result.stderr)
         builds = [call for call in calls if call['args'][0] == 'build']
         self.assertEqual(len(builds), len(BUILDS))
-        self.assertTrue(all(call['rustc_wrapper'] == 'sccache' for call in builds))
+        self.assertTrue(all(call['rustc_wrapper'] == 'custom-compiler-cache' for call in builds))
         rustdoc = next(call for call in calls if call['args'][0] == 'doc')
-        self.assertEqual(rustdoc['rustc_wrapper'], 'sccache')
+        self.assertEqual(rustdoc['rustc_wrapper'], 'custom-compiler-cache')
 
     def assert_nextest_home_is_isolated(self, calls):
         lanes = [c for c in calls if c['args'][:2] in (['nextest', 'run'], ['nextest', 'list'])]

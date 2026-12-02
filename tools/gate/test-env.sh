@@ -39,12 +39,44 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# A shared compiler-cache server must outlive the scratch directory below.
-# Also cover a wrapper set only in Cargo config when sccache is on PATH.
-wrapper="${RUSTC_WRAPPER-${CARGO_BUILD_RUSTC_WRAPPER-sccache}}"
-if [[ "${wrapper##*/}" == sccache ]] && command -v -- "$wrapper" >/dev/null; then
-  # --start-server also fails when another client has already started it.
-  TMPDIR=/tmp "$wrapper" --start-server >/dev/null 2>&1 || true
+# Route every cache invocation through the same environment, including
+# daemon auto-start after an idle timeout. Explicit Cargo wrapper overrides
+# win; otherwise check Cargo's config search before falling back to PATH.
+if [[ -n "${RUSTC_WRAPPER+x}" || -n "${CARGO_BUILD_RUSTC_WRAPPER+x}" ]]; then
+  wrapper="${RUSTC_WRAPPER-${CARGO_BUILD_RUSTC_WRAPPER}}"
+else
+  wrapper="$(python3 - <<'PY_CONFIG'
+import os
+import tomllib
+from pathlib import Path
+
+cwd = Path.cwd()
+cargo_home = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo")
+for directory in (*(path / ".cargo" for path in (cwd, *cwd.parents)), cargo_home):
+    for name in ("config", "config.toml"):
+        path = directory / name
+        if not path.is_file():
+            continue
+        with path.open("rb") as source:
+            wrapper = tomllib.load(source).get("build", {}).get("rustc-wrapper")
+        if isinstance(wrapper, str):
+            if "/" in wrapper:
+                wrapper = str(directory.parent / wrapper)
+            print(wrapper)
+            raise SystemExit
+        break
+print("sccache")
+PY_CONFIG
+)"
+fi
+sccache=''
+if [[ "${wrapper##*/}" == sccache ]]; then
+  sccache="$(command -v -- "$wrapper" || true)"
+  if [[ -n "$sccache" ]]; then
+    [[ "$sccache" == /* ]] || sccache="$PWD/$sccache"
+    export PLAK_GATE_SCCACHE="$sccache"
+    export RUSTC_WRAPPER="$here/sccache-wrapper.sh"
+  fi
 fi
 
 # bash, not a direct exec: callers copy the selector without its executable bit.
@@ -81,7 +113,7 @@ if [[ ${#cmd[@]} -gt 0 ]]; then
 fi
 if [[ "$mode" == json ]]; then
   python3 -c 'import json, os, sys; print(json.dumps({k: os.environ[k] for k in sys.argv[1:]}))' \
-    TMPDIR PLAK_HOME GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM ${jj_dir:+PATH}
+    TMPDIR PLAK_HOME GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM ${jj_dir:+PATH} ${sccache:+RUSTC_WRAPPER PLAK_GATE_SCCACHE}
   exit 0
 fi
 printf 'unset %s\n' "${leaked[*]}"
@@ -89,4 +121,7 @@ printf 'TMPDIR=%q\nPLAK_HOME=%q\nGIT_CONFIG_GLOBAL=%q\nGIT_CONFIG_NOSYSTEM=%q\n'
   "$TMPDIR" "$PLAK_HOME" "$GIT_CONFIG_GLOBAL" "$GIT_CONFIG_NOSYSTEM"
 if [[ -n "$jj_dir" ]]; then
   printf 'export PATH=%q\n' "$PATH"
+fi
+if [[ -n "$sccache" ]]; then
+  printf 'export RUSTC_WRAPPER=%q PLAK_GATE_SCCACHE=%q\n' "$RUSTC_WRAPPER" "$PLAK_GATE_SCCACHE"
 fi

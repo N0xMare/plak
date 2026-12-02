@@ -1484,12 +1484,19 @@ PRODUCT_MODULE_EDGES = {
 def validate_facade_prompt_imports(sources: dict[str, str]) -> list[str]:
     """Instruction assembly must not depend on a compiler or tool pack."""
     errors = []
+    inventory, _ = _rust_module_inventory(sources, {"src/lib.rs"})
     for path, source in sorted(sources.items()):
         if not path.startswith("src/prompt_impl/"):
             continue
         tokens = rust_tokens(source)
+        inline = _inline_modules(tokens)
+        file_module = tuple(Path(path.removeprefix("src/")).with_suffix("").parts)
+        if file_module[-1] == "mod":
+            file_module = file_module[:-1]
         imports = {
-            parts[1] for _, parts in _rooted_paths(tokens) if parts[0] == "crate" and len(parts) > 1
+            next(iter(_resolve_rooted_path((*module, *inline[index]), parts)), "<crate root>")
+            for module in inventory.get(path, {file_module})
+            for index, parts in _rooted_paths(tokens)
         }
         forbidden = sorted(imports & {"composition", "local_composition", "packs", "mcp", "tools"})
         if forbidden:

@@ -10,7 +10,12 @@ documentation = "https://docs.rs/plakd-core"
 readme = "README.md"
 keywords = ["agent", "orchestration", "workspace", "sessions"]
 categories = ["development-tools"]
-exclude.workspace = true
+exclude = [
+    "/tests/",
+    "/benches/",
+    "/fixtures/",
+    "/src/hosted/agent/fixtures/codex-reference-catalog.json",
+]
 
 [package.metadata.plakous]
 layer = "host"

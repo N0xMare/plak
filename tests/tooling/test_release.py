@@ -96,6 +96,7 @@ def fake_metadata(base: pathlib.Path) -> dict:
             "MIT AND Apache-2.0",
             {
                 "LICENSE": "facade MIT",
+                "NOTICE": "Grok Build 1.0.46; Copyright (c) 2025 Mario Zechner",
                 "vendor/codex-prompt/LICENSE": "prompt Apache",
                 "vendor/codex-prompt/NOTICE": "prompt notice",
                 "vendor/codex-prompt/PROVENANCE.md": "prompt provenance",
@@ -237,6 +238,7 @@ class ReleaseTarballTests(unittest.TestCase):
                         f"{stem}/licenses/left-1.0.0/LICENSE-MIT",
                         f"{stem}/licenses/plakous-1.0.0",
                         f"{stem}/licenses/plakous-1.0.0/LICENSE",
+                        f"{stem}/licenses/plakous-1.0.0/NOTICE",
                         f"{stem}/licenses/plakous-1.0.0/vendor",
                         f"{stem}/licenses/plakous-1.0.0/vendor/codex-prompt",
                         f"{stem}/licenses/plakous-1.0.0/vendor/codex-prompt/LICENSE",
@@ -260,6 +262,7 @@ class ReleaseTarballTests(unittest.TestCase):
             facade = f"{stem}/licenses/plakous-1.0.0"
             for name, expected in {
                 "LICENSE": b"facade MIT",
+                "NOTICE": b"Grok Build 1.0.46; Copyright (c) 2025 Mario Zechner",
                 "vendor/codex-prompt/LICENSE": b"prompt Apache",
                 "vendor/codex-prompt/NOTICE": b"prompt notice",
                 "vendor/codex-prompt/PROVENANCE.md": b"prompt provenance",
@@ -443,6 +446,32 @@ def _jj_or_gix(name: str) -> bool:
 
 class ReleaseClosureTests(unittest.TestCase):
     """The git-only release closure matches `cargo tree` and omits jj and gix."""
+
+    def test_package_lists_keep_apache_excerpts_out_of_mit_only_core(self) -> None:
+        def files(package):
+            return set(
+                subprocess.check_output(
+                    [
+                        "cargo",
+                        "package",
+                        "--list",
+                        "--locked",
+                        "--offline",
+                        "--allow-dirty",
+                        "-p",
+                        package,
+                    ],
+                    cwd=ROOT,
+                    text=True,
+                ).splitlines()
+            )
+
+        core = files("plakd-core")
+        self.assertNotIn("src/hosted/agent/fixtures/codex-reference-catalog.json", core)
+        facade = files("plakous")
+        self.assertTrue(
+            {"NOTICE", "vendor/codex-prompt/LICENSE", "vendor/codex-prompt/NOTICE"} <= facade
+        )
 
     def test_both_targets_match_cargo_tree_without_jj_or_gix(self) -> None:
         for triple in (DARWIN, LINUX):

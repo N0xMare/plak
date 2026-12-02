@@ -126,10 +126,8 @@ Live tests are opt-in and may incur provider usage; see
 
 Project-authored code is licensed under the [MIT License](LICENSE). The
 published `plakous` facade package is licensed `MIT AND Apache-2.0` because
-it includes Apache-2.0 excerpts. Source and release distributions retain the
-excerpts' license and attribution.
-
-Third-party material keeps its upstream license:
+it includes Apache-2.0 excerpts. Third-party notices are in
+[`crates/plakous/NOTICE`](crates/plakous/NOTICE) and the release inventory.
 
 - OpenAI Codex prompt and code-mode protocol material (Apache-2.0) carries
   its upstream license and attribution.

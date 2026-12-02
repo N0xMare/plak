@@ -77,9 +77,9 @@ pub(crate) fn selected_harness_profile(
     .map(Some)
 }
 
-/// The one place `PLAK_PROMPT_VARIANT` is read. The prompts crate takes the
-/// variant as an argument everywhere, so the environment is consulted here,
-/// at the product layer, and never under construction (spec 01 §2.1).
+/// The one place `PLAK_PROMPT_VARIANT` is read. The facade prompt module takes
+/// the variant as an argument, so only the product consults the environment,
+/// never the construction path (spec 01 §2.1).
 pub(crate) fn product_prompt_variant() -> plakous::prompts::bases::PromptVariant {
     plakous::prompts::bases::PromptVariant::from_env()
 }
@@ -148,7 +148,7 @@ pub(crate) fn product_target_identity_profile(
         | CompositionSelection::NativePtc => profile_id,
     };
     // The environment block states the effort the profile asked for, the way
-    // Codex states it in its turn context. The label is the prompts crate's
+    // Codex states it in its turn context. The label is the prompt module's
     // word, not this crate's.
     let selected_effort = profile
         .preferred_reasoning_effort()

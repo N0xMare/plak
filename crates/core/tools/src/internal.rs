@@ -815,7 +815,7 @@ pub fn tool_context(
 }
 
 // ---------------------------------------------------------------------------
-// Projection construction for the composition crates.
+// Projection construction for the facade's composition module.
 // ---------------------------------------------------------------------------
 //
 // A composition presents one or two outer tools and runs the pack tools inside

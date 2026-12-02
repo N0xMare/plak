@@ -3,9 +3,9 @@
 //!
 //! Tool descriptions are the model-visible protocol — the digest test below
 //! asserts the text quotes the protocol's own constants — so the canonical
-//! strings belong to the tree rather than to a prompt costume. A prompts crate
-//! that wants to re-voice a description constructs its own table and owns its
-//! own pins; nothing here is edited from outside.
+//! strings belong to the tree. A shared prompt module that re-voices a
+//! description constructs its own table and owns its own pins; nothing here
+//! is edited from outside.
 
 pub mod errors;
 

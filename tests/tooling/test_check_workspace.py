@@ -47,6 +47,7 @@ class CheckWorkspacePolicyTests(unittest.TestCase):
             for kind, defaults, requested in (
                 ("dev", False, features),
                 ("dev", False, (*features, "extra")),
+                *((("dev", False, features[:-1]),) if features else ()),
                 ("dev", True, features),
                 (None, False, features),
                 ("build", False, features),
@@ -304,6 +305,15 @@ class CheckWorkspacePolicyTests(unittest.TestCase):
         )
         self.assertEqual(len(errors), 1)
         self.assertIn("['composition', 'mcp', 'packs', 'tools']", errors[0])
+        errors = checker.validate_facade_prompt_imports(
+            {
+                "src/prompt_impl/mod.rs": "mod nested { use super::super::packs; }",
+                "src/prompt_impl/plan.rs": "use super::{identity, super::tools};",
+            }
+        )
+        self.assertEqual(len(errors), 2)
+        self.assertIn("['packs']", errors[0])
+        self.assertIn("['tools']", errors[1])
 
     def test_product_session_authority_and_home_discovery_guards(self) -> None:
         bad_auth = checker.validate_product_session_authority_sources(

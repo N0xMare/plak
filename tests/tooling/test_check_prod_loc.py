@@ -53,6 +53,17 @@ class ResponsibilityReportTests(unittest.TestCase):
             )
         )
 
+    def test_nested_src_tests_directory_is_not_counted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            crate = Path(directory)
+            suite = crate / "src/composition/tests/integration"
+            suite.mkdir(parents=True)
+            (suite / "listing.rs").write_text("fn only_for_tests() {}\n", encoding="utf-8")
+            (suite.parent.parent / "compile.rs").write_text(
+                "pub fn compile() {}\n", encoding="utf-8"
+            )
+            self.assertEqual(LOC.crate_prod_loc(crate), (1, 1))
+
     def test_every_production_source_is_classified_once_and_reconciled(self):
         report = LOC.report(self.workspace)
         responsibilities = report["responsibility_report"]

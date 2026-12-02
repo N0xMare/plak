@@ -44,6 +44,7 @@ WORKSPACE_INPUTS = {
     ".config/nextest.toml",
     ".config/nextest-install.toml",
     "tools/gate/test-env.sh",
+    "tools/gate/sccache-wrapper.sh",
     "tools/gate/test-processes.py",
     "tools/gate/test-tmpdir.sh",
     "tools/gate/dev-tools.pins",

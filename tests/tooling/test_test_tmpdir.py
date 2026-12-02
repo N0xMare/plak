@@ -194,21 +194,34 @@ class TestTmpdirSelectorTests(unittest.TestCase):
         bin_dir.mkdir()
         wrapper = bin_dir / "sccache"
         start_log = self.base / "sccache-start"
-        wrapper.write_text('#!/bin/sh\nprintf "%s\\n" "$TMPDIR" "$@" >"$START_LOG"\nexit 1\n')
+        wrapper.write_text(
+            '#!/bin/sh\nprintf "%s\\n" "$TMPDIR" "${OPENAI_API_KEY-unset}" '
+            '"${PLAK_TEST_SESSION_LEASE_SECONDS-unset}" "$@" >"$START_LOG"\n'
+        )
         wrapper.chmod(0o700)
         scratch = self.base / "gate-scratch"
+        path_without_sccache = os.pathsep.join(
+            path
+            for path in self.env["PATH"].split(os.pathsep)
+            if not shutil.which("sccache", path=path)
+        )
+        cargo_home = self.base / "cargo-home"
+        cargo_home.mkdir()
+        (cargo_home / "config.toml").write_text(
+            f'[build]\nrustc-wrapper = {json.dumps(str(wrapper))}\n'
+        )
         env = dict(
             self.env,
-            PATH=f"{bin_dir}{os.pathsep}{self.env['PATH']}",
+            CARGO_HOME=str(self.base / "unconfigured-cargo-home"),
             PLAK_TEST_TMPDIR=str(scratch),
-            TMPDIR=str(scratch),
             START_LOG=str(start_log),
         )
         for key in ("RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"):
             env.pop(key, None)
         for override in (
             {"RUSTC_WRAPPER": str(wrapper)},
-            {"CARGO_BUILD_RUSTC_WRAPPER": str(wrapper)},
+            {"CARGO_BUILD_RUSTC_WRAPPER": str(wrapper), "PATH": path_without_sccache},
+            {"CARGO_HOME": str(cargo_home), "PATH": path_without_sccache},
             {},
             {"RUSTC_WRAPPER": ""},
         ):
@@ -216,17 +229,38 @@ class TestTmpdirSelectorTests(unittest.TestCase):
                 start_log.unlink(missing_ok=True)
                 result = subprocess.run(
                     ["bash", str(script), "--json"],
-                    env=env | override,
+                    env=env | {"PATH": f"{bin_dir}{os.pathsep}{path_without_sccache}"} | override,
+                    cwd=self.base,
                     capture_output=True,
                     text=True,
                     timeout=20,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(Path(json.loads(result.stdout)["TMPDIR"]), scratch.resolve())
+                values = json.loads(result.stdout)
+                self.assertEqual(Path(values["TMPDIR"]), scratch.resolve())
+                self.assertFalse(start_log.exists())
                 if override == {"RUSTC_WRAPPER": ""}:
-                    self.assertFalse(start_log.exists())
-                else:
-                    self.assertEqual(start_log.read_text().splitlines(), ["/tmp", "--start-server"])
+                    self.assertNotIn("PLAK_GATE_SCCACHE", values)
+                    continue
+                self.assertEqual(Path(values["PLAK_GATE_SCCACHE"]), wrapper)
+                # Even after scratch is deleted, a new cache client starts
+                # with the stable environment, not its test caller's.
+                shutil.rmtree(scratch)
+                subprocess.run(
+                    [values["RUSTC_WRAPPER"], "rustc", "--version"],
+                    env=env
+                    | values
+                    | {
+                        "OPENAI_API_KEY": "test-key",
+                        "PLAK_TEST_SESSION_LEASE_SECONDS": "10",
+                    },
+                    check=True,
+                    timeout=20,
+                )
+                self.assertEqual(
+                    start_log.read_text().splitlines(),
+                    ["/tmp", "unset", "unset", "rustc", "--version"],
+                )
 
     def test_test_env_falls_back_to_the_newest_installed_pinned_jj(self):
         gate = self.checkout / "tools/gate"
