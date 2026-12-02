@@ -265,6 +265,7 @@ pub struct SessionHost<P: ProtocolExtension> {
     generation: u64,
     release_wait: Duration,
     viewport_capture_wait: Duration,
+    viewport_warnings: Mutex<BTreeMap<String, Instant>>,
     #[cfg(test)]
     viewport_waiting: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     /// How long `release_session` waits for an open or a release already
@@ -337,6 +338,7 @@ where
             generation,
             release_wait: RELEASE_WAIT,
             viewport_capture_wait: attach::VIEWPORT_CAPTURE_WAIT,
+            viewport_warnings: Mutex::default(),
             #[cfg(test)]
             viewport_waiting: Mutex::default(),
             release_join: RELEASE_JOIN,

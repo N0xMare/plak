@@ -2618,9 +2618,14 @@ defines attachment loss accounting. Neither changes the persisted transcript.
   viewport cut up to the readiness bound (`attach::VIEWPORT_CAPTURE_WAIT`).
   On buffered transports it waits for publication off the frame-handling path
   and cancels the wait when the connection leaves or a release is requested.
-  An attach whose prepared viewport is invalidated has one recapture. If no
-  coherent cut arrives within the bound or the recapture cannot be installed,
-  it answers `session_unavailable`.
+  If a page is available but no root baseline has been observed, preparation
+  requests one through the shared root repair. A page invalidated by a
+  transcript reset while waiting for publication is discarded and captured
+  again within the readiness bound. Once prepared, a viewport that cannot be
+  installed has one fresh preparation. If no coherent cut arrives within the
+  bound or the recaptured viewport cannot be installed, the attach answers
+  `session_unavailable`. The host logs the reason without transcript content,
+  at most once per session per warning interval (`attach::VIEWPORT_WARN_INTERVAL`).
   If a dormant open needs a new resident driver and the host is at its
   resident limit, the open is refused with `session_unavailable`; it is
   not queued to wait for a resident driver to release.

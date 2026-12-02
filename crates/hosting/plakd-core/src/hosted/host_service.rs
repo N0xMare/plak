@@ -978,30 +978,20 @@ impl<P: ProtocolExtension> HostService<P> {
         let Some(mailbox) = self.mailbox() else {
             return Err(RequestRefusal::Disconnected);
         };
-        let (id, asked) = {
-            let mut state = self.lock();
-            let now = std::time::Instant::now();
-            let (id, mut attachment, asked) =
-                self.admission(&mut state, Some(mailbox), face, keyed_root, None);
-            if asked.is_some() {
-                attachment.await_baseline(&TranscriptScope::Root, now);
-            }
-            if attachment.dropped {
-                return Err(RequestRefusal::Backpressure);
-            }
-            state.insert_counted(id, attachment)?;
-            let asked = asked.filter(|_| ask).and_then(|sender| {
-                state
-                    .reserve_repair(&TranscriptScope::Root, now)
-                    .map(|deadline| (sender, deadline))
-            });
-            (id, asked)
-        };
-        if let Some((sender, deadline)) = asked
-            && let Err(error) = sender.request_root_attachment_repair()
+        let mut state = self.lock();
+        let now = std::time::Instant::now();
+        let (id, mut attachment, asked) =
+            self.admission(&mut state, Some(mailbox), face, keyed_root, None);
+        if asked.is_some() {
+            attachment.await_baseline(&TranscriptScope::Root, now);
+        }
+        if attachment.dropped {
+            return Err(RequestRefusal::Backpressure);
+        }
+        state.insert_counted(id, attachment)?;
+        if let Some(sender) = asked.filter(|_| ask)
+            && let Err(error) = state.request_root_repair(&sender, now)
         {
-            let mut state = self.lock();
-            state.cancel_repair(&TranscriptScope::Root, deadline);
             state.remove_counted(id);
             return Err(refusal_of(&error));
         }

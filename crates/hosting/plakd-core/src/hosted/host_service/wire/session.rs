@@ -244,8 +244,10 @@ impl<P: ProtocolExtension> WireSession<P> {
         served::lock(&self.served).viewport_read(node, generation)
     }
 
-    pub(super) fn request_root_attachment_repair(&self) -> bool {
-        self.actions.request_root_attachment_repair().is_ok()
+    pub(super) fn request_root_attachment_repair(&self) -> Option<std::time::Instant> {
+        served::lock(&self.served)
+            .service()
+            .request_root_attachment_repair()
     }
 
     #[cfg(test)]

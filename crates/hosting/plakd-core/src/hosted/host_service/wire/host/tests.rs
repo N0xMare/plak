@@ -156,7 +156,7 @@ struct ViewportGate {
     release: std::sync::mpsc::Receiver<()>,
 }
 
-struct TestViewport(u64);
+struct TestViewport(ViewportMode);
 
 impl PreparedViewport for TestViewport {
     fn fence(&self) -> Arc<str> {
@@ -164,7 +164,10 @@ impl PreparedViewport for TestViewport {
     }
 
     fn mode(&self) -> ViewportMode {
-        ViewportMode::Page(self.0)
+        match &self.0 {
+            ViewportMode::Page(revision) => ViewportMode::Page(*revision),
+            ViewportMode::Replay(retained) => ViewportMode::Replay(retained.clone()),
+        }
     }
 
     fn write(
@@ -590,7 +593,7 @@ impl HostSessions<Core> for Fake {
         session: &str,
         _: u64,
         root: Option<&crate::hosted::runtime::RootTranscript>,
-        _: Option<&ViewportRevision>,
+        retained: Option<&ViewportRevision>,
     ) -> Result<Option<Box<dyn PreparedViewport>>, RequestRefusal> {
         let gate = self.0.viewport_gate.lock().unwrap().take();
         if let Some(gate) = gate {
@@ -600,8 +603,15 @@ impl HostSessions<Core> for Fake {
             return Err(RequestRefusal::Backpressure);
         }
         if let Some(root) = root {
+            if let Some(retained) = retained {
+                return Ok(Some(Box::new(TestViewport(ViewportMode::Replay(
+                    retained.clone(),
+                )))));
+            }
             let capture = root.capture(session).ok_or(RequestRefusal::Backpressure)?;
-            return Ok(Some(Box::new(TestViewport(capture.revision))));
+            return Ok(Some(Box::new(TestViewport(ViewportMode::Page(
+                capture.revision,
+            )))));
         }
         Ok(None)
     }
@@ -1293,7 +1303,21 @@ async fn idle_root_reattaches_after_the_observation_pump_loses_transcript_conten
     drop(viewer);
 
     let mut reconnect = connect();
-    request(&mut reconnect, 1, Op::Attach { node: node("s1") });
+    // A stale replay already spends the install retry. The fallback must
+    // recapture in preparation when the repair invalidates its first page.
+    reconnect
+        .start_attach(
+            1,
+            node("s1"),
+            "",
+            true,
+            Some(ViewportRevision {
+                host_generation: host.generation,
+                revision: 1,
+                token: uuid::Uuid::nil(),
+            }),
+        )
+        .unwrap();
     let outcome = viewport_attach_outcome(&mut reconnect, &out).await;
     assert!(
         matches!(outcome, Outcome::Ok(Answer::Attached { .. })),

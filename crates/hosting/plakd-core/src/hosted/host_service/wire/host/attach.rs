@@ -13,14 +13,8 @@ use super::{
 };
 
 const MAX_QUEUED_ATTACHES: usize = 4;
+const VIEWPORT_WARN_INTERVAL: Duration = Duration::from_secs(60);
 pub(super) const VIEWPORT_CAPTURE_WAIT: Duration = Duration::from_secs(10);
-
-fn viewport_unavailable(reason: &'static str) -> RequestRefusal {
-    tracing::warn!(target: "plak.attach", reason, "root transcript viewport unavailable");
-    RequestRefusal::SessionUnavailable {
-        detail: "the session's transcript did not reach a coherent viewport".into(),
-    }
-}
 
 fn released_during_attach() -> RequestRefusal {
     RequestRefusal::SessionUnavailable {
@@ -82,6 +76,31 @@ where
     HostFrame<P>: Serialize,
     ClientFrame<P>: DeserializeOwned,
 {
+    fn viewport_unavailable(&self, id: String, reason: &'static str) -> RequestRefusal {
+        let should_warn = {
+            let mut warnings = self
+                .viewport_warnings
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let now = Instant::now();
+            warnings.retain(|_, until| now < *until);
+            if let std::collections::btree_map::Entry::Vacant(entry) = warnings.entry(id.clone()) {
+                entry.insert(now + VIEWPORT_WARN_INTERVAL);
+                true
+            } else {
+                false
+            }
+        };
+        if should_warn {
+            tracing::warn!(
+                target: "plak.attach", session = %id, reason, "root transcript viewport unavailable"
+            );
+        }
+        RequestRefusal::SessionUnavailable {
+            detail: "the session's transcript did not reach a coherent viewport".into(),
+        }
+    }
+
     fn prepare_attach(
         &self,
         node: &NodeAddress,
@@ -208,10 +227,11 @@ where
         let deadline = Instant::now() + self.viewport_capture_wait;
         let mut session_changes = session.changes();
         let Some(mut root_changes) = root.changes() else {
-            return Target::Refused(viewport_unavailable("root has no publication signal"));
+            return Target::Refused(
+                self.viewport_unavailable(session.session_id(), "root has no publication signal"),
+            );
         };
         let mut captured = None;
-        let mut repair_requested = false;
         let mut wait_reason = "viewport capture deadline expired";
         loop {
             // Sample both before the capture, so a publication during the
@@ -233,8 +253,11 @@ where
                 return Target::Refused(RequestRefusal::Disconnected);
             }
             if Instant::now() >= deadline {
-                return Target::Refused(viewport_unavailable(wait_reason));
+                return Target::Refused(
+                    self.viewport_unavailable(session.session_id(), wait_reason),
+                );
             }
+            let mut wake_at = deadline;
             let observed = session.viewport_read(node, self.generation);
             // A reset while waiting can acknowledge a newer revision but
             // cannot supply a patch chain from the invalidated capture.
@@ -243,7 +266,9 @@ where
             {
                 captured = None;
             }
-            if let Some((_, _, revision)) = &captured {
+            if observed.is_none() {
+                wait_reason = "deadline expired before the root opening published its binding";
+            } else if let Some((_, _, revision)) = &captured {
                 if observed.as_ref().is_some_and(|tip| tip.has_seen(*revision)) {
                     return Target::Resident(
                         resident,
@@ -254,8 +279,8 @@ where
                     // The pump lost its root baseline, but the producer
                     // still has a page. An idle driver may not publish again
                     // unless asked, just as for an unpaged attach.
-                    if !repair_requested {
-                        repair_requested = session.request_root_attachment_repair();
+                    if let Some(retry_at) = session.request_root_attachment_repair() {
+                        wake_at = wake_at.min(retry_at);
                     }
                     wait_reason = "deadline expired with no observed root baseline";
                 } else {
@@ -283,16 +308,14 @@ where
                     Err(RequestRefusal::Backpressure) => {}
                     Err(refusal) => return Target::Refused(refusal),
                 }
-                wait_reason = "deadline expired before a root page could be captured";
-            } else {
-                wait_reason = "deadline expired before the root binding became ready";
+                wait_reason = "deadline expired without a capturable root page";
             }
             if let Some(wait) = &mut wait {
                 let waiting = async {
                     tokio::select! {
                         biased;
                         () = wait.reply.closed() => Err(RequestRefusal::Disconnected),
-                        () = tokio::time::sleep_until(deadline.into()) => Ok(()),
+                        () = tokio::time::sleep_until(wake_at.into()) => Ok(()),
                         _ = session_changes.changed() => Ok(()),
                         _ = root_changes.changed() => Ok(()),
                     }
@@ -570,10 +593,11 @@ where
                     if let Some(link) = self.node.as_mut().filter(|link| {
                         Arc::ptr_eq(&held.0, &link.session) && link.releases == held.2
                     }) {
-                        return Self::write_viewport(link, id, &stamp, page, retry);
+                        return Self::write_viewport(&self.host, link, id, &stamp, page, retry);
                     }
                     let mut link = self.resident_link(held);
-                    let result = Self::write_viewport(&mut link, id, &stamp, page, retry)?;
+                    let result =
+                        Self::write_viewport(&self.host, &mut link, id, &stamp, page, retry)?;
                     if matches!(result, Some(Forwarded::Reading(true))) {
                         self.unlink();
                         self.node = Some(link);
@@ -588,6 +612,7 @@ where
     }
 
     fn write_viewport(
+        host: &SessionHost<P>,
         link: &mut NodeLink<P, W>,
         id: RequestId,
         stamp: &ViewportRead,
@@ -616,7 +641,8 @@ where
             }
             Ok(None) if retry => Ok(None),
             Ok(None) => Ok(Some(Forwarded::Answered(Outcome::Refused(
-                viewport_unavailable(
+                host.viewport_unavailable(
+                    link.session.session_id(),
                     "recaptured viewport could not be installed at the live fence",
                 ),
             )))),

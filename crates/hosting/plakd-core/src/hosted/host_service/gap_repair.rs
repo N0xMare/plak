@@ -44,18 +44,32 @@ impl<P: ProtocolExtension> State<P> {
         attachment: AttachmentId,
         sender: &IntentSender<P>,
     ) -> Result<(), IntentSendError<P>> {
-        let scope = TranscriptScope::Root;
         let now = Instant::now();
-        if let Some(deadline) = self.reserve_repair(&scope, now)
-            && let Err(error) = sender.request_root_attachment_repair()
-        {
+        self.request_root_repair(sender, now)?;
+        if let Some(held) = self.attachments.get_mut(&attachment) {
+            held.await_baseline(&TranscriptScope::Root, now);
+        }
+        Ok(())
+    }
+
+    #[allow(
+        clippy::result_large_err,
+        reason = "intent refusals hand back the unsent action"
+    )]
+    pub(super) fn request_root_repair(
+        &mut self,
+        sender: &IntentSender<P>,
+        now: Instant,
+    ) -> Result<Instant, IntentSendError<P>> {
+        let scope = TranscriptScope::Root;
+        let Some(deadline) = self.reserve_repair(&scope, now) else {
+            return Ok(self.resync_wait[&scope]);
+        };
+        if let Err(error) = sender.request_root_attachment_repair() {
             self.cancel_repair(&scope, deadline);
             return Err(error);
         }
-        if let Some(held) = self.attachments.get_mut(&attachment) {
-            held.await_baseline(&scope, now);
-        }
-        Ok(())
+        Ok(deadline)
     }
 
     pub(super) fn reserve_repair(
@@ -98,6 +112,16 @@ impl<P: ProtocolExtension> State<P> {
 }
 
 impl<P: ProtocolExtension> HostService<P> {
+    pub(super) fn request_root_attachment_repair(&self) -> Option<Instant> {
+        let sender = self.mailbox()?;
+        let now = Instant::now();
+        Some(
+            self.lock()
+                .request_root_repair(&sender, now)
+                .unwrap_or(now + REPAIR_RETRY),
+        )
+    }
+
     pub(super) fn repair_gaps(&self) {
         self.repair_gaps_at(Instant::now());
     }

@@ -317,6 +317,33 @@ fn an_attach_without_a_baseline_asks_for_one() {
     assert!(delivery.is_root_attachment_repair());
 }
 
+#[test]
+fn paged_and_unpaged_root_attaches_share_the_baseline_request() {
+    let (service, intents) = service(16);
+    let retry_at = service.request_root_attachment_repair().unwrap();
+    assert!(intents.try_recv().unwrap().is_root_attachment_repair());
+    let attachment = service.attach(&root(), Face::Remote).unwrap();
+    service
+        .intent(
+            attachment,
+            SessionIntent::ResyncTranscript {
+                scope: TranscriptScope::Root,
+            },
+        )
+        .unwrap();
+    assert_eq!(service.request_root_attachment_repair(), Some(retry_at));
+    assert!(
+        intents.try_recv().is_err(),
+        "the request is still outstanding"
+    );
+
+    service.observe(Observation::PresentationSnapshot(
+        PresentationSnapshot::empty(1),
+    ));
+    service.request_root_attachment_repair().unwrap();
+    assert!(intents.try_recv().unwrap().is_root_attachment_repair());
+}
+
 /// Answers go to the attachment whose intent the session answers, broadcast
 /// goes to all, and an agent transcript only to the attachments that opened
 /// it.
