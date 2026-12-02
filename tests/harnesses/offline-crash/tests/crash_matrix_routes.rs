@@ -1986,6 +1986,11 @@ fn parallel_effect_claims_publish_as_one_crash_fence() -> TestResult {
     let trace = pilot.root.path().join("commit-trace.jsonl");
     CrashChild::spawn_with_trace(&pilot, Mode::Run, Cut::None, Some((&trace, None)))?
         .wait_success(Instant::now() + CHILD_DEADLINE)?;
+    match read_reply(&pilot.command.reply)? {
+        Some(ChildReply::Finished { .. }) => {}
+        Some(ChildReply::Failed { message }) => return Err(message.into()),
+        _ => return Err("parallel-effect pilot did not finish".into()),
+    }
     let (pilot_evidence, _) = pilot.evidence()?;
     assert_no_duplicate_dispatch(&pilot_evidence)?;
     assert_eq!(

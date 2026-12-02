@@ -912,6 +912,7 @@ pub fn parallel_effect_registration(
         "1.0.0",
         "Record one offline effect on a named resource.",
         ToolInputContract::structured(json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
             "type": "object",
             "properties": {"resource": {"type": "integer", "minimum": 1, "maximum": 16}},
             "required": ["resource"],
