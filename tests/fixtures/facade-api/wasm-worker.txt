@@ -1767,6 +1767,22 @@ impl core::marker::Unpin for plakous::sessions::SessionWorkflowUnavailable
 impl core::marker::UnsafeUnpin for plakous::sessions::SessionWorkflowUnavailable
 impl core::panic::unwind_safe::RefUnwindSafe for plakous::sessions::SessionWorkflowUnavailable
 impl core::panic::unwind_safe::UnwindSafe for plakous::sessions::SessionWorkflowUnavailable
+pub enum plakous::sessions::SpawnGenesis
+pub plakous::sessions::SpawnGenesis::Absent
+pub plakous::sessions::SpawnGenesis::Other
+pub plakous::sessions::SpawnGenesis::Unstarted
+pub plakous::sessions::SpawnGenesis::Unstarted::revision: u64
+impl core::clone::Clone for plakous::sessions::SpawnGenesis
+pub fn plakous::sessions::SpawnGenesis::clone(&self) -> Self
+impl core::clone::TrivialClone for plakous::sessions::SpawnGenesis
+impl core::cmp::Eq for plakous::sessions::SpawnGenesis
+pub fn plakous::sessions::SpawnGenesis::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for plakous::sessions::SpawnGenesis
+pub fn plakous::sessions::SpawnGenesis::eq(&self, &Self) -> bool
+impl core::fmt::Debug for plakous::sessions::SpawnGenesis
+pub fn plakous::sessions::SpawnGenesis::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for plakous::sessions::SpawnGenesis
+impl core::marker::StructuralPartialEq for plakous::sessions::SpawnGenesis
 pub struct plakous::sessions::AbandonCodeCellRequest
 impl plakous::sessions::AbandonCodeCellRequest
 pub const fn plakous::sessions::AbandonCodeCellRequest::new(plakous::sessions::SessionOperationId, plakous::sessions::SessionLocator) -> Self
