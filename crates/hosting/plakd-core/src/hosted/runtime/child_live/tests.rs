@@ -61,7 +61,10 @@ async fn real_finished_cells_restore_nested_rows_and_failure_tally_from_the_ledg
     use plakous_offline_crash_harness::{BoundaryController, protocol::CrashBoundary};
     use std::sync::atomic::AtomicU64;
     for javascript in [false, true] {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = std::env::var_os("PLAK_TEST_TMPDIR")
+            .filter(|path| !path.is_empty())
+            .map_or_else(tempfile::tempdir, tempfile::tempdir_in)
+            .unwrap();
         let sessions = AgentSessions::new(
             SessionBackend::sqlite(directory.path().join("runtime.sqlite")).unwrap(),
         )
@@ -149,6 +152,10 @@ async fn real_finished_cells_restore_nested_rows_and_failure_tally_from_the_ledg
         turn.result().await.unwrap();
         let source = sessions.transcript_source(session.locator()).await.unwrap();
         crate::hosted::runtime::agent_transcript::assert_full_and_narrow_source_keys(&source);
+        let committed =
+            super::super::projection::child::project(&sessions, &source, None, &[], false)
+                .await
+                .unwrap();
         let rows = crate::hosted::runtime::agent_transcript::rows_from_source(&source, &[], false);
         let tools = rows
             .iter()
@@ -169,6 +176,16 @@ async fn real_finished_cells_restore_nested_rows_and_failure_tally_from_the_ledg
         );
         for tool in tools {
             let observed = live.get(&tool.call_id).unwrap();
+            let projected = committed
+                .iter()
+                .filter_map(|item| item.row.as_tool())
+                .find(|projected| projected.call_id == tool.call_id)
+                .unwrap_or_else(|| {
+                    panic!("shared projector did not reconstruct {}", tool.label());
+                });
+            assert_eq!(projected.parent_call_id, tool.parent_call_id);
+            assert_eq!(projected.cell_id, tool.cell_id);
+            assert_eq!(projected.state, tool.state);
             assert_eq!(tool.label(), observed.0);
             assert_eq!(tool.parent_call_id, observed.1);
             assert_eq!(tool.cell_id, observed.2);

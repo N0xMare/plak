@@ -6,9 +6,10 @@ use crate::hosted::runtime::events::{
     ProcessContext, StartedToolText, completed_tool_summary, live_tool_subject,
     reasoning_visibility_admits, settled_process_wait_subject, started_tool_text,
 };
-use crate::hosted::sessions::projector::{ReadActor, TranscriptPart, TranscriptRead};
+use crate::hosted::sessions::projector::{
+    ReadActor, TranscriptPart, TranscriptRead, transcript_cell_id,
+};
 use crate::hosted::sessions::{ToolItem, TranscriptRow};
-use plakous::agent::{ToolCallerClass, ToolCallerLineageView};
 use plakous::model::Actor;
 use plakous::sessions::SessionLocator;
 use plakous_host_protocol::views::ProcessView;
@@ -137,7 +138,7 @@ pub(in crate::hosted::runtime) fn canonical_items(
                     tool.parent_call_id = composition_owner
                         .clone()
                         .or_else(|| lineage.parent_call_id().map(|parent| parent.to_string()));
-                    tool.cell_id = row_cell_id(lineage);
+                    tool.cell_id = transcript_cell_id(lineage);
                     rows.push(TranscriptRow::Tool(tool));
                 }
                 TranscriptPart::Result {
@@ -153,7 +154,7 @@ pub(in crate::hosted::runtime) fn canonical_items(
                     let Some(TranscriptRow::Tool(tool)) = rows.get_mut(call.row) else {
                         continue;
                     };
-                    tool.cell_id = row_cell_id(lineage).or_else(|| tool.cell_id.take());
+                    tool.cell_id = transcript_cell_id(lineage).or_else(|| tool.cell_id.take());
                     if tool.parent_call_id.is_none() {
                         tool.parent_call_id =
                             lineage.parent_call_id().map(|parent| parent.to_string());
@@ -258,18 +259,6 @@ impl KeyedRows {
     fn get_mut(&mut self, index: usize) -> Option<&mut TranscriptRow> {
         self.items.get_mut(index).map(|item| &mut item.row)
     }
-}
-
-// A cell id without a parent denotes a marker/yield to the renderer, not an
-// ordinary nested call whose owning receipt is unavailable.
-fn row_cell_id(lineage: &ToolCallerLineageView) -> Option<String> {
-    if lineage.parent_call_id().is_none()
-        && (lineage.nested_ordinal().is_some()
-            || lineage.class() == ToolCallerClass::ProviderProgrammatic)
-    {
-        return None;
-    }
-    lineage.cell_id().map(str::to_owned)
 }
 
 /// A call row waiting for its result, and what its process facts need.

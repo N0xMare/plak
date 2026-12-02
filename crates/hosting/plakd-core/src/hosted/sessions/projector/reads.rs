@@ -14,7 +14,7 @@ use plakous::sessions::feed::{
 use plakous::sessions::{AgentSessions, AgentSessionsError, SessionTranscriptItem};
 
 mod transcript;
-pub(crate) use transcript::{TranscriptPart, TranscriptRead, transcript_tail};
+pub(crate) use transcript::{TranscriptPart, TranscriptRead, transcript_cell_id, transcript_tail};
 
 /// What a call read names.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]

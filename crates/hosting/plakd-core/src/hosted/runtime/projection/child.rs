@@ -1,5 +1,6 @@
 //! Child projection uses the product feed reducer, without root intents.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use plakous::sessions::feed::{FeedCursor, FeedLocator, FeedPage, FeedPageRequest, FeedSeq};
@@ -10,7 +11,8 @@ use plakous_host_protocol::views::transcript::{Lane, RowKey, TranscriptItem};
 
 use crate::hosted::session_store::SessionRecordStore;
 use crate::hosted::sessions::projector::{
-    self, ProductIntents, ProjectionCommit, SessionViews, ViewWrites,
+    self, ProductIntents, ProjectionCommit, SessionViews, TranscriptPart, ViewWrites,
+    transcript_cell_id, transcript_tail,
 };
 
 /// A durably bound node to resolve before writing any rows.
@@ -58,6 +60,10 @@ pub(in crate::hosted::runtime) async fn project(
             return Ok(rows(before));
         }
         let views = fold(sessions, source, before.clone(), processes, task_tools).await?;
+        let source = source.clone();
+        let views = tokio::task::spawn_blocking(move || seed_composition_facts(&source, views))
+            .await
+            .map_err(|_| "could not seed exact child composition facts".to_owned())?;
         if let (Some(selected), Some((id, _))) = (selected, saved) {
             let store = Arc::clone(&selected.store);
             let writes = ViewWrites::between(&before, &views);
@@ -79,6 +85,135 @@ pub(in crate::hosted::runtime) async fn project(
         return Ok(rows(views));
     }
     Err("selected child projection changed during capture".into())
+}
+
+#[derive(Default)]
+struct CompositionFact<'a> {
+    parent: Option<String>,
+    cell: Option<String>,
+    arguments: Option<&'a str>,
+    nested_result: Option<(bool, &'a str)>,
+}
+
+// The exact canonical tail exposes marker/continuation ownership and
+// bounded nested results missing from feed operations. Supply those inputs
+// to rows already folded by the feed; this never creates a second row.
+fn seed_composition_facts(
+    source: &SessionTranscriptSource,
+    mut views: SessionViews,
+) -> SessionViews {
+    use crate::hosted::runtime::events::compose_counts_subject;
+    use crate::hosted::runtime::settle_tool_row;
+    use crate::hosted::sessions::TranscriptRow;
+    use plakous_host_protocol::views::presentation::{ActivityKind, ActivityState};
+    if !views
+        .rows
+        .values()
+        .any(|row| matches!(row, TranscriptRow::Tool(_)))
+    {
+        return views;
+    }
+    let tail = source.tail(
+        super::super::agent_transcript::MAX_AGENT_TRANSCRIPT_ITEMS,
+        MAX_PRESENTATION_BYTES,
+    );
+    let mut facts: HashMap<String, CompositionFact<'_>> = HashMap::new();
+    for part in transcript_tail(&tail)
+        .into_iter()
+        .flat_map(|item| item.parts)
+    {
+        let (id, lineage, owner, arguments, result) = match part {
+            TranscriptPart::Call {
+                call_id,
+                lineage,
+                composition_owner,
+                observation,
+                ..
+            } => (
+                call_id,
+                lineage,
+                composition_owner,
+                Some(observation.arguments_preview()),
+                None,
+            ),
+            TranscriptPart::Result {
+                call_id,
+                lineage,
+                succeeded,
+                preview,
+                ..
+            } => (
+                call_id,
+                lineage,
+                None,
+                None,
+                lineage
+                    .nested_ordinal()
+                    .is_some()
+                    .then_some((succeeded, preview)),
+            ),
+            _ => continue,
+        };
+        let fact = facts.entry(id).or_default();
+        if let Some(owner) = owner.or_else(|| lineage.parent_call_id().map(|id| id.to_string())) {
+            fact.parent = Some(owner);
+        }
+        if let Some(observed) = transcript_cell_id(lineage) {
+            fact.cell = Some(observed);
+        }
+        if arguments.is_some() {
+            fact.arguments = arguments;
+        }
+        if result.is_some() {
+            fact.nested_result = result;
+        }
+    }
+    let mut counts: HashMap<String, (usize, usize)> = HashMap::new();
+    for row in views.rows.values_mut() {
+        let TranscriptRow::Tool(tool) = row else {
+            continue;
+        };
+        if let Some(fact) = facts.remove(&tool.call_id) {
+            if fact.parent.is_some() {
+                tool.parent_call_id = fact.parent;
+            }
+            if fact.cell.is_some() {
+                tool.cell_id = fact.cell;
+            }
+            if let Some((succeeded, preview)) = fact.nested_result {
+                // Rebuild from the exact argument observation so applying
+                // this seed at a later head cannot append the result twice.
+                tool.detail = crate::hosted::activity::tool_detail_text_for(
+                    &tool.name,
+                    tool.exposed_name.as_deref(),
+                    fact.arguments,
+                    None,
+                );
+                settle_tool_row(tool, succeeded, preview, None);
+            }
+        }
+        if let Some(parent) = &tool.parent_call_id {
+            let (total, failed) = counts.entry(parent.clone()).or_default();
+            *total += 1;
+            *failed += usize::from(matches!(
+                tool.activity_state(),
+                ActivityState::Failed { .. }
+            ));
+        }
+    }
+    for row in views.rows.values_mut() {
+        if let TranscriptRow::Tool(tool) = row
+            && tool.kind == ActivityKind::Compose
+            && let Some((total, failed)) = counts.get(&tool.call_id)
+        {
+            tool.subject = Some(compose_counts_subject(
+                *total,
+                *failed,
+                views.state.truncated,
+            ));
+        }
+    }
+    views
 }
 
 async fn indexed(

@@ -37,7 +37,7 @@ pub use reads::{
     ReadRequest, ReadValue, ResultRead, TerminalRead, load_reads, load_reads_sqlite, plan_reads,
     read_item, record_checkpoint,
 };
-pub(crate) use reads::{TranscriptPart, TranscriptRead, transcript_tail};
+pub(crate) use reads::{TranscriptPart, TranscriptRead, transcript_cell_id, transcript_tail};
 pub use views::{
     Anchored, CallView, Counters, Delivery, DirectoryAttention, Lane, LastRootOutcome,
     LastRootTurn, LineageStep, OpenTurn, PauseCause, ProcessTrack, RowKey, SessionViewState,

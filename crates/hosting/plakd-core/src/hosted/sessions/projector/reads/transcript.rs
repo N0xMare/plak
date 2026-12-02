@@ -1,6 +1,6 @@
 //! The one canonical-history part reader for root projection and child views.
 
-use plakous::agent::{ToolCallObservation, ToolCallerLineageView};
+use plakous::agent::{ToolCallObservation, ToolCallerClass, ToolCallerLineageView};
 use plakous::model::{Actor, CallId, ReasoningVisibility};
 use plakous::sessions::{SessionTranscriptItem, SessionTranscriptPart, SessionTranscriptTail};
 
@@ -65,6 +65,18 @@ pub(crate) fn transcript_tail(tail: &SessionTranscriptTail) -> Vec<TranscriptRea
         .iter()
         .map(|item| transcript_item(item, |id| tail.composition_owner(id)))
         .collect()
+}
+
+/// A parentless cell id identifies a marker, not a nested call whose owning
+/// receipt is unavailable.
+pub(crate) fn transcript_cell_id(lineage: &ToolCallerLineageView) -> Option<String> {
+    if lineage.parent_call_id().is_none()
+        && (lineage.nested_ordinal().is_some()
+            || lineage.class() == ToolCallerClass::ProviderProgrammatic)
+    {
+        return None;
+    }
+    lineage.cell_id().map(str::to_owned)
 }
 
 fn transcript_part<'a>(
