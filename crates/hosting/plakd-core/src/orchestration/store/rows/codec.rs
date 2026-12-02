@@ -219,14 +219,19 @@ impl Row for NodeRecord {
             ],
         );
         if matches!(result, Ok(1)) {
-            super::super::conversations::write_node_head(
+            use crate::orchestration::store::conversations::{NodeHeadError, write_node_head};
+            match write_node_head(
                 tx,
                 tree_id,
                 &node.agent_id,
                 node.parent_agent_id.is_some(),
                 node.session_locator.as_deref(),
                 node.line_id.as_ref().map(NodeLineId::as_str),
-            )?;
+            ) {
+                Ok(()) => {}
+                Err(NodeHeadError::Sqlite(error)) => return Ok(Err(error)),
+                Err(NodeHeadError::Invalid(detail)) => return Err(detail.to_owned()),
+            }
         }
         Ok(result)
     }

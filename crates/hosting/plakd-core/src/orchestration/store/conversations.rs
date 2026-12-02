@@ -4,6 +4,28 @@ use plakous::sessions::SessionLocator;
 use rusqlite::{OptionalExtension as _, Transaction, params};
 use sha2::{Digest as _, Sha256};
 
+#[doc(hidden)]
+#[derive(Debug)]
+pub enum NodeHeadError {
+    Invalid(&'static str),
+    Sqlite(rusqlite::Error),
+}
+
+impl From<rusqlite::Error> for NodeHeadError {
+    fn from(error: rusqlite::Error) -> Self {
+        Self::Sqlite(error)
+    }
+}
+
+impl std::fmt::Display for NodeHeadError {
+    fn fmt(&self, output: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        output.write_str(match self {
+            Self::Invalid(detail) => detail,
+            Self::Sqlite(_) => "could not write product conversation binding",
+        })
+    }
+}
+
 /// Writes a selected node head and retains the preceding child segment. A
 /// checkpoint advance is not a new conversation. The root's topology head
 /// is a separate frontier from the immutable root record's create binding.
@@ -17,19 +39,18 @@ pub fn write_node_head(
     child: bool,
     locator: Option<&str>,
     line: Option<&str>,
-) -> Result<(), String> {
+) -> Result<(), NodeHeadError> {
     if locator.is_none() && line.is_none() {
         tx.execute(
             "DELETE FROM node_session_heads WHERE tree_id=?1 AND agent_id=?2",
             (tree, agent),
-        )
-        .map_err(write_error)?;
+        )?;
         return Ok(());
     }
     let child_id = if let Some(locator) = locator.filter(|_| child) {
         let parsed: SessionLocator = locator
             .parse()
-            .map_err(|_| "child conversation locator is invalid".to_owned())?;
+            .map_err(|_| NodeHeadError::Invalid("child conversation locator is invalid"))?;
         Some(write_child(tx, tree, agent, parsed, line)?)
     } else {
         None
@@ -42,8 +63,7 @@ pub fn write_node_head(
          WHERE line_id IS NOT excluded.line_id OR root_locator IS NOT excluded.root_locator
             OR child_id IS NOT excluded.child_id",
         params![tree, agent, line, root_locator, child_id],
-    )
-    .map_err(write_error)?;
+    )?;
     Ok(())
 }
 
@@ -53,7 +73,7 @@ fn write_child(
     agent: &str,
     locator: SessionLocator,
     line: Option<&str>,
-) -> Result<String, String> {
+) -> Result<String, NodeHeadError> {
     let session = locator.session_id().to_string();
     let branch = locator.branch_id().to_string();
     let id = child_id(tree, agent, &session, &branch);
@@ -64,8 +84,7 @@ fn write_child(
             (tree, agent),
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
-        .optional()
-        .map_err(write_error)?;
+        .optional()?;
     let locator = locator.to_string();
     if previous
         .as_ref()
@@ -86,10 +105,11 @@ fn write_child(
              WHERE tree_id=excluded.tree_id AND agent_id=excluded.agent_id
                AND runtime_session=excluded.runtime_session AND runtime_branch=excluded.runtime_branch",
             params![id, tree, agent, session, branch, locator, line, predecessor],
-        )
-        .map_err(write_error)?;
+        )?;
     if changed != 1 {
-        return Err("child conversation identity conflicts with retained history".into());
+        return Err(NodeHeadError::Invalid(
+            "child conversation identity conflicts with retained history",
+        ));
     }
     Ok(id)
 }
@@ -106,11 +126,4 @@ fn child_id(tree: &str, agent: &str, session: &str, branch: &str) -> String {
     uuid::Builder::from_custom_bytes(bytes)
         .into_uuid()
         .to_string()
-}
-
-fn write_error(error: rusqlite::Error) -> String {
-    error.sqlite_error_code().map_or_else(
-        || "could not write product conversation binding".to_owned(),
-        |code| format!("could not write product conversation binding ({code:?})"),
-    )
 }
