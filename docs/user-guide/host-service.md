@@ -434,6 +434,18 @@ session import does not preserve the exact tree or runtime identities needed
 for that cut. Keep the source key and stopped backup intact and do not start a
 fresh candidate in place of a qualified transfer.
 
+On macOS, the new build reports `offline_cut_required` for a home with
+`r28.e39.p39.t11`. Stay on the predecessor if you need exact tree and
+runtime identities. Otherwise, follow the portable export steps above with
+the predecessor, then set `PLAK_HOME` to a separate, private home for the new
+build and import there. The exported conversation carries over, but the
+imports have new identities and do not carry tree topology or jobs. Verify
+that the imported sessions reopen and keep the exports. Only then, when you
+no longer need the old state, run the new build's `plakd state prune-legacy`
+against the original home and review what it proposes to remove.
+
+For the exact cut on Linux:
+
 Stop the predecessor host and standalone writers and settle held branches.
 Use the approved predecessor executable to run
 `plakd store backup <backup-directory> --stopped`. Keep the backup

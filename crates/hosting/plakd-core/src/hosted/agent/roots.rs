@@ -18,7 +18,7 @@ use recorded_sidecar::RecordedSidecar;
 mod subscription_custody;
 
 /// Where a hosted session's agent tree is persisted: the product opens its
-/// store (`subagents.sqlite3` writer) and the roots hold the port,
+/// store (sharing the `product.sqlite3` writer) and the roots hold the port,
 /// caching one opening per process.
 ///
 /// The twin of [`TelemetrySinkFactory`], and for the same reason: the roots

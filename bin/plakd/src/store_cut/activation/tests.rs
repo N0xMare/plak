@@ -144,6 +144,41 @@ fn zero_length_native_sidecars_do_not_require_discard() {
 }
 
 #[test]
+fn committed_product_wal_requires_explicit_discard_even_without_write_admission() {
+    use rusqlite::config::DbConfig;
+
+    let root = sandbox();
+    let (paths, staged, approved) = fixture(root.path());
+    let cut = Cut::at(&paths);
+    promote(&paths, &staged, &approved, &mut io::sink()).unwrap();
+    let product = cut.native.join(FILES[1]);
+    let before = fs::read(&product).unwrap();
+    let database = rusqlite::Connection::open(&product).unwrap();
+    database
+        .set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+        .unwrap();
+    database
+        .execute_batch("CREATE TABLE committed_product_write (value TEXT);")
+        .unwrap();
+    drop(database);
+    assert_eq!(fs::read(&product).unwrap(), before);
+    assert!(
+        fs::metadata(cut.native.join("product.sqlite3-wal"))
+            .unwrap()
+            .len()
+            > 0
+    );
+    assert!(!cut.record(USED).exists());
+
+    let error = rollback(&paths, false, &mut io::sink()).unwrap_err();
+    assert!(error.message().contains("changed bytes"));
+    assert!(!cut.record(INVERSE).exists());
+    assert!(cut.status().unwrap() == Phase::Promoted);
+    rollback(&paths, true, &mut io::sink()).unwrap();
+    assert!(cut.status().unwrap() == Phase::RolledBack);
+}
+
+#[test]
 fn discard_refuses_changed_runtime_history() {
     // Change each signal independently. The second synthetic edit leaves
     // the feed tail alone, so receipt evidence is what prevents discard.
@@ -290,9 +325,7 @@ fn cut_interruptions_are_resumable_at_every_publication_boundary() {
 
 #[test]
 fn pinned_predecessor_cannot_start_or_create_state_after_promotion() {
-    let Some(old) = pinned_predecessor() else {
-        return;
-    };
+    let old = pinned_predecessor();
     let root = sandbox();
     let (paths, staged, approved) = fixture(root.path());
     let cut = Cut::at(&paths);
@@ -402,9 +435,10 @@ fn pinned_predecessor_cannot_start_or_create_state_after_promotion() {
     rollback(&paths, false, &mut io::sink()).unwrap();
 }
 
-fn pinned_predecessor() -> Option<PathBuf> {
-    std::env::var_os("PLAK_INSTALL_PREDECESSOR")
-        .map(|directory| PathBuf::from(directory).join("plakd"))
+fn pinned_predecessor() -> PathBuf {
+    let directory = std::env::var_os("PLAK_INSTALL_PREDECESSOR")
+        .expect("prepare the pinned predecessor with tools/gate/build_predecessor.py");
+    PathBuf::from(directory).join("plakd")
 }
 
 fn inventory_names(path: &Path) -> Vec<PathBuf> {
@@ -425,9 +459,7 @@ fn inventory_names(path: &Path) -> Vec<PathBuf> {
 
 #[test]
 fn pinned_predecessor_backup_reopens_through_the_cut_and_rollback() {
-    let Some(binary) = pinned_predecessor() else {
-        return;
-    };
+    let binary = pinned_predecessor();
     let root = sandbox();
     let paths = PlakPaths::explicit(root.path().join("home"));
     fs::DirBuilder::new()

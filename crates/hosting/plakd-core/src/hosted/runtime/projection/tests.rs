@@ -40,6 +40,87 @@ mod stored_only_tests;
 mod wake_origin;
 
 #[test]
+fn child_projection_serves_the_exact_fold_when_the_store_is_busy_or_full() {
+    use crate::hosted::error::StoreRefusal;
+    use crate::hosted::runtime::fault_store::{FaultStore, StoreCall, StoreFaults};
+    use crate::hosted::sessions::SessionRecord;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct ChildWriteRefusal {
+        kind: StoreRefusal,
+        attempts: AtomicUsize,
+    }
+    impl StoreFaults for ChildWriteRefusal {
+        fn child_projection(&self) -> Option<(String, SessionViews)> {
+            Some(("child-session".into(), SessionViews::empty()))
+        }
+
+        fn before(&self, _: StoreCall, _: Option<&SessionRecord>) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn refusal(&self, call: StoreCall) -> Option<StoreRefusal> {
+            assert!(call == StoreCall::CommitChildProjection);
+            self.attempts.fetch_add(1, Ordering::Relaxed);
+            Some(self.kind)
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let (mut config, _) = fresh_injected_attached_host(root.path());
+    let store = Arc::new(MemoryStore::new());
+    let id = config.session.id.clone();
+    config.store = store.clone();
+    let prompt = "retained child prompt";
+    run_prompts(config, &[prompt]);
+    let locator = store.load(&id).unwrap().plakous_locator.unwrap();
+    let (fresh, _) = fresh_injected_attached_host(root.path());
+    let sessions = fresh.state_roots.runtime_sessions().unwrap();
+    plakous::application::ApplicationExecutor::new()
+        .unwrap()
+        .block_on(async {
+            let source = sessions.transcript_source(locator).await.unwrap();
+            let expected = super::child::project(&sessions, &source, None, &[], false)
+                .await
+                .unwrap();
+            assert!(expected.iter().any(
+                |item| matches!(&item.row, TranscriptRow::User { text, .. } if text == prompt)
+            ));
+            for kind in [
+                StoreRefusal::Busy,
+                StoreRefusal::StorageFull,
+                StoreRefusal::Unavailable,
+            ] {
+                let fault = Arc::new(FaultStore::new(
+                    store.clone(),
+                    ChildWriteRefusal {
+                        kind,
+                        attempts: AtomicUsize::new(0),
+                    },
+                ));
+                let selected = super::child::SelectedChild {
+                    tree: "tree".into(),
+                    node: "child".into(),
+                    store: fault.clone(),
+                };
+                let projected =
+                    super::child::project(&sessions, &source, Some(&selected), &[], false).await;
+                if kind == StoreRefusal::Unavailable {
+                    assert!(
+                        projected
+                            .unwrap_err()
+                            .contains("injected store write refusal")
+                    );
+                } else {
+                    assert_eq!(projected.unwrap(), expected, "{kind:?}");
+                }
+                assert_eq!(fault.faults.attempts.load(Ordering::Relaxed), 1);
+            }
+        })
+        .unwrap();
+}
+
+#[test]
 fn an_intent_written_during_the_feed_read_is_joined_to_that_page() {
     let root = tempfile::tempdir().unwrap();
     let (mut config, _) = fresh_injected_attached_host(root.path());

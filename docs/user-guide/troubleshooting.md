@@ -739,6 +739,10 @@ reports `offline_cut_required` until explicitly migrated.
 authority; use `plakd store cut-status` and the stopped migration procedure.
 `offline_cut_atomic_exchange_unavailable` means the cut needs Linux and an
 atomic-exchange filesystem; do not substitute a manual move.
+On macOS, keep using the predecessor or use the
+[portable migration procedure](host-service.md#offline-migration-at-a-format-cut)
+to import into a separate home before pruning the old state. Portable
+imports do not preserve exact tree or runtime identities.
 For unrelated keys, a build names state it will not open as session
 authority. Nothing is automatically moved, upgraded or deleted.
 Your `config.toml`, templates, logs,

@@ -7,10 +7,9 @@
 //! revision, so two handles of one tree cannot overwrite each other — and
 //! `load` hands back raw rows
 //! that [`ProductAgentTree::reopen`] applies the reopen law to, so the law
-//! lives in the tree, not in SQL. The SQLite implementation lives beside the
-//! product store today and becomes the tree store with
-//! its own `subagents.sqlite3` at the crate cut; [`MemoryTreeStore`] is the
-//! in-process implementation the conformance suite runs alongside it.
+//! lives in the tree, not in SQL. The SQLite implementation shares the
+//! product database and writer; [`MemoryTreeStore`] is the in-process
+//! implementation the conformance suite runs alongside it.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;

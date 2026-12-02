@@ -455,7 +455,7 @@ fn pin_product_child_roster(
 /// per selection and shared: a fresh tree per runtime would give each role its
 /// own root, and a child spawned through one would be invisible to the next.
 ///
-/// `durable_tree` publishes through the product `subagents.sqlite3`. The
+/// `durable_tree` publishes through `product.sqlite3`. The
 /// in-memory store is what a canvas test needs and nothing else: `plakd session
 /// show` opens the sqlite file, so a child left only in memory is a quiet
 /// absence after the process exits.

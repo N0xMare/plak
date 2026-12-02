@@ -21,6 +21,7 @@ pub(crate) enum StoreCall {
     SubmissionOwner,
     LoadInheritedSubmissions,
     LoadViews,
+    CommitChildProjection,
     LoadProjectedRootTurnCount,
     LoadQueueCommands,
     CommitProjectionViews,
@@ -39,6 +40,10 @@ pub(crate) trait StoreFaults: Send + Sync {
     }
 
     fn before(&self, call: StoreCall, session: Option<&SessionRecord>) -> Result<(), String>;
+
+    fn child_projection(&self) -> Option<(String, sessions::projector::SessionViews)> {
+        None
+    }
 
     /// A transient refusal for the calls whose port error carries one.
     fn refusal(&self, _call: StoreCall) -> Option<crate::hosted::error::StoreRefusal> {
@@ -278,6 +283,32 @@ impl<F: StoreFaults + 'static> SessionRecordStore for FaultStore<F> {
     fn load_views(&self, id: &str) -> Result<Option<sessions::projector::SessionViews>, String> {
         self.faults.before(StoreCall::LoadViews, None)?;
         self.inner.load_views(id)
+    }
+
+    fn load_child_projection(
+        &self,
+        tree: &str,
+        node: &str,
+        locator: plakous::sessions::SessionLocator,
+    ) -> Result<Option<(String, sessions::projector::SessionViews)>, String> {
+        match self.faults.child_projection() {
+            Some(child) => Ok(Some(child)),
+            None => self.inner.load_child_projection(tree, node, locator),
+        }
+    }
+
+    fn commit_child_projection(
+        &self,
+        id: &str,
+        locator: plakous::sessions::SessionLocator,
+        writes: &sessions::projector::ViewWrites,
+        views: &sessions::projector::SessionViewState,
+    ) -> Result<sessions::projector::ProjectionCommit, crate::hosted::session_store::RecordStoreError>
+    {
+        self.faults
+            .before_write(StoreCall::CommitChildProjection, None)?;
+        self.inner
+            .commit_child_projection(id, locator, writes, views)
     }
 
     fn load_projected_root_turn_count(&self, id: &str) -> Result<Option<u64>, String> {

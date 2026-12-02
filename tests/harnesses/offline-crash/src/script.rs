@@ -215,7 +215,7 @@ pub struct ScriptPlan {
     /// registry, so a parent can own a process while a child turn is live.
     #[serde(default)]
     pub tree_process_tools: bool,
-    /// Publish the scripted tree through the product `subagents.sqlite3`
+    /// Publish the scripted tree through `product.sqlite3`
     /// instead of the in-memory store.
     ///
     /// `plakd session show` reads that file. A child that exists only in the
