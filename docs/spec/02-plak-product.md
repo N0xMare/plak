@@ -1230,7 +1230,7 @@ overstated and ownership must be verified before manual removal.
 
 `plakd tree release --force <tree-id>` is the agent tree custody break-glass
 (chapter 03 §14). It reads the tree's custody record in the current state's
-`subagents.sqlite3`: none, or an already released one, prints that there is
+`product.sqlite3`: none, or an already released one, prints that there is
 nothing to release and exits 0. A holder proven to be running on this machine
 (this process, or one whose `custody-hosts` lock is held) is refused with the
 typed `tree_hosted_elsewhere (<binary id>)` refusal and exit 7: quitting it is
@@ -1472,9 +1472,10 @@ Export publication is atomic and
 refuses an existing destination. A directory sync failure after publication
 is a warning, not an export refusal.
 
-The export document is the sole cross-build carrier. A build imports its own
-version and the immediately previous version; any document change bumps the
-version, and the previous reader survives for exactly one bump. This build
+Outside the declared offline image transfer, the export document is the
+sole cross-build session carrier. A build imports its own version and the
+immediately previous version; any document change bumps the version, and
+the previous reader survives for exactly one bump. This build
 writes **version 14** and imports **14 and 13**, never older documents.
 Both versions require a closed `kind`: `portable_session` or reserved
 `host_upgrade`. Import accepts only `portable_session` before creating any
@@ -2970,7 +2971,8 @@ version. There is no top-level prompt positional or terminal resume command.
 | `agent [--account\|--provider <id>] [--account <kind>=<ref>]... [--model <id>] [--effort <level>] [--composition <sel>] [--protocol <wire>] [--session <uuid>]` | the long-lived JSONL host client |
 | `config show\|set <key> <value> [--scope user\|project]\|edit\|init\|trust\|untrust` | product configuration |
 | `doctor [--json] [--audit-runtime]` | local health diagnosis (§7.3), gateway status and advisory compiled provider review warnings (§8.6); opt in to a full read-only runtime audit |
-| `store backup <dir> [--stopped] [--budget-secs <secs>]` | read-only snapshot of the three current stores and a SHA-256 manifest (§2.5); retry `store_backup_busy` (exit 8), investigate `store_backup_destination` or `store_backup_source` (exit 1) |
+| `store backup <dir> [--stopped] [--budget-secs <secs>]` | read-only snapshot of the current product and runtime stores and a SHA-256 manifest (§2.5); retry `store_backup_busy` (exit 8), investigate `store_backup_destination` or `store_backup_source` (exit 1) |
+| `store stage-cut`, `store promote-cut`, `store cut-status`, `store rollback-cut` | qualify, activate, inspect or roll back the declared offline transfer (§2.5.1) |
 | `gateway init [--tcp <ip:port>]` | writes `<home>/gateway.toml` and creates `<home>/gateway/`; does not open the credential store. The file names no key directory |
 | `gateway serve` | foreground service; exclusive holder lock, then listeners |
 | `gateway install [--dry-run]`, `gateway uninstall` | user service definition; install also seeds an absent dedicated command link; does not start or stop the service |
