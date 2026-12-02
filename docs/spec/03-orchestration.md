@@ -471,10 +471,10 @@ commits its acknowledgements; retained read previews remain available.
 An await that consumes mail or delivers a new settlement saves one receipt
 under its call id, with exact output, prior mail snapshots and new delivery
 marks before returning. These marks become final only when the caller's
-branch proves commitment. All presentations use the same kind. Same-turn replay
-reuses it; pure timeout, snapshot or other wake without consumption does
-not save one. Use the terminal fact, not the failure kind, to tell whether
-the exchange closed: completed, cancelled, driver-closed failures and
+branch proves commitment. All presentations use the same kind. Same-turn
+replay reuses it; pure timeout, snapshot or other wake without consumption
+does not save one. Use the terminal fact, not the failure kind, to tell
+whether the exchange closed: completed, cancelled, driver-closed failures and
 context-capacity stops all count as closed. Apply only the caller's feed:
 - A committed `HistoryAppended` call id retires the receipt regardless of
   later compaction. A closed-exchange terminal retires remaining receipts
@@ -853,10 +853,10 @@ reservation is not a visible admitted node. Seal similarly reserves under
 lock, dispatches unlocked then publishes the result. Seal the minted copy
 when its attempt ends, not at submission. This includes the final turn
 ending, close of a running child, quota block, refusal and fail-closed
-session materialization; partial work does not require a submission. A pending transient
-continuation or a bare interrupt does not seal. Close seals only after the
-turn unbinds; a cancelling waiter seals only if already closed. The terminal
-seal replaces any earlier seal of that attempt.
+session materialization; partial work does not require a submission. A
+pending transient continuation or a bare interrupt does not seal. Close seals
+only after the turn unbinds; a cancelling waiter seals only if already
+closed. The terminal seal replaces any earlier seal of that attempt.
 
 Unavailable placement defers an owed, not-yet-dispatched seal including
 unpaid recovery and failed turns. Keep its exact reservation and sealing
@@ -1026,9 +1026,9 @@ using ordinary VCS tools; the host has no commit or pull-request tool. Use a
 fenced reservation and unlocked landing, then publish the outcome. Ambiguous
 adoption opens under recovery hold, not retry. Keep adopter, evidence, and
 exact before/after provenance after copy removal until candidate collection;
-no merged-at commit on refusal. `list_agents` and `plakd session show` expose the
-adopted merged-at commit and its before identity. A process warning is part
-of the stored receipt.
+no merged-at commit on refusal. `list_agents` and `plakd session show` expose
+the adopted merged-at commit and its before identity. A process warning is
+part of the stored receipt.
 
 ### 7.1 Base identity and expectations
 
@@ -1064,10 +1064,10 @@ markers (even on a spent resolver). Remaining markers refuse
 Merge resolution against the original target, preserving later edits.
 
 Pinning a conflict leaves the source directly adoptable until an acceptance
-succeeds. Acceptance marks source and conflict aliases adopted via the accepted
-resolution. Advance the matching source base to original work, never the
-marker snapshot; advance the resolver's own matching base to its work. Hold
-both copies during landing. Any acceptance supersedes alternative
+succeeds. Acceptance marks source and conflict aliases adopted via the
+accepted resolution. Advance the matching source base to original work, never
+the marker snapshot; advance the resolver's own matching base to its work.
+Hold both copies during landing. Any acceptance supersedes alternative
 conflicts/resolvers, including late seals; refuse resolving or landing them
 again and name the accepting id. Superseded is not adopted. Keep source
 acceptance and conflict records while an input copy still needs them;
@@ -1759,18 +1759,18 @@ command stays for recovery. Child Start projects through its command
 acceptance and a waiter through its terminal; later committed records do not
 extend either prefix. If retirement is publishing a release page, the waiter
 first joins that retirement within its deadline so those observations do not
-race. Before wake, project tail and settle older unresolved commands. If a mail
-delivery's reopen or tail projection finds an accepted turn with no
+race. Before wake, project tail and settle older unresolved commands. If a
+mail delivery's reopen or tail projection finds an accepted turn with no
 terminal, cancel it and mark the child for recovery, then fail closed with
-the mail unread for the continuation or next wake.
-Duplicate projects to the tail first. Retained acceptance stands; if it
-is absent, positive feed retention proves consumption and a zero retained
-boundary is an integrity refusal. Reclaimed also proves consumption. A
-consumed command adds neither inference, a turn binding, usage nor a nudge.
-Retention markers for all unresolved commands survive cursor catch-up, views
-deletion and crash; retry exact marked ids before fresh wake. Settlement
-clears only that command's marker and acknowledges only its batch. A consumed
-wake id is skipped, not counted as a spent turn.
+the mail unread for the continuation or next wake. Duplicate projects to the
+tail first. Retained acceptance stands; if it is absent, positive feed
+retention proves consumption and a zero retained boundary is an integrity
+refusal. Reclaimed also proves consumption. A consumed command adds neither
+inference, a turn binding, usage nor a nudge. Retention markers for all
+unresolved commands survive cursor catch-up, views deletion and crash; retry
+exact marked ids before fresh wake. Settlement clears only that command's
+marker and acknowledges only its batch. A consumed wake id is skipped, not
+counted as a spent turn.
 
 ### 14.2 Settling `recovery_required`
 
