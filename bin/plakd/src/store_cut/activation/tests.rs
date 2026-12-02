@@ -388,6 +388,51 @@ fn pinned_predecessor_backup_reopens_through_the_cut_and_rollback() {
         .unwrap();
     drop(old);
     run(&["session", "archive", &id, "--yes"]);
+    fs::write(
+        &script,
+        artifact::canonical(&serde_json::json!({
+            "version": 1, "process_tools": true,
+            "steps": [
+                {"output": {"tool": {"name": "process_session_start", "arguments": {
+                    "command": "printf 'cut retained output\\n'; read input",
+                    "workdir": ".", "login": false, "tty": false, "keep_stdin_open": true,
+                    "yield_time_ms": 250, "max_output_bytes": 8192
+                }}}, "finish": "tool_calls"},
+                {"output": {"tool": {"name": "process_session_terminate", "arguments": {
+                    "session_id": "$session_id"
+                }}}, "finish": "tool_calls"},
+                {"output": {"text": "synthetic job settled"}}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let job_result = run(&[
+        "run",
+        "--account",
+        "codex",
+        "--model",
+        "offline-loopback-v1",
+        "--timeout",
+        "15",
+        "--",
+        "synthetic job prompt",
+    ]);
+    assert!(
+        std::str::from_utf8(&job_result)
+            .unwrap()
+            .contains("synthetic job settled")
+    );
+    let jobs = cut.source.join("jobs");
+    let outputs = inventory_names(&jobs)
+        .into_iter()
+        .filter(|entry| entry.extension().is_some_and(|ext| ext == "log"))
+        .collect::<Vec<_>>();
+    assert_eq!(outputs.len(), 1);
+    let output = outputs[0].strip_prefix(&jobs).unwrap();
+    let output_path = Path::new("jobs").join(output);
+    let output_bytes = fs::read(cut.source.join(&output_path)).unwrap();
+    assert_eq!(output_bytes, b"cut retained output\n");
     let child_script = root.path().join("child.json");
     record(
         &child_script,
@@ -435,9 +480,34 @@ fn pinned_predecessor_backup_reopens_through_the_cut_and_rollback() {
         )
         .unwrap();
     drop(tree);
-    // The one-shot process above has returned. Its test topology leaves
-    // custody noted; use the actual predecessor's explicit recovery path.
-    run(&["tree", "release", &tree_id, "--force"]);
+    let mut paused: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/session-export-v13.json"
+    ))
+    .unwrap();
+    paused["workspace_root"] = serde_json::json!(root.path());
+    paused["queue"] = serde_json::json!(["paused cut input one", "paused cut input two"]);
+    let paused_export = root.path().join("paused.json");
+    record(&paused_export, &artifact::canonical(&paused).unwrap()).unwrap();
+    let imported = run(&["session", "import", paused_export.to_str().unwrap()]);
+    let imported = std::str::from_utf8(&imported)
+        .unwrap()
+        .lines()
+        .find_map(|line| line.strip_prefix("resume with: plakd run --session "))
+        .unwrap();
+    // All one-shot processes have returned. The synthetic topology and
+    // portable import can leave custody recorded; release it with 9o.
+    let source_trees = rusqlite::Connection::open(cut.source.join(FILES[2])).unwrap();
+    let held: Vec<String> = source_trees
+        .prepare("SELECT tree_id FROM agent_tree_custody WHERE released=0 ORDER BY tree_id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    drop(source_trees);
+    for held in held {
+        run(&["tree", "release", &held, "--force"]);
+    }
     let backup = root.path().join("backup");
     run(&["store", "backup", backup.to_str().unwrap(), "--stopped"]);
     let manifest = fs::read(backup.join("manifest.json")).unwrap();
@@ -463,13 +533,24 @@ fn pinned_predecessor_backup_reopens_through_the_cut_and_rollback() {
         .unwrap()
     };
     let receipt: serde_json::Value = serde_json::from_slice(&transfer).unwrap();
-    assert_eq!(receipt["runtime_heads_rehearsed"], sessions);
+    assert_eq!(receipt["runtime_heads_rehearsed"], sessions + 2);
+    assert_eq!(receipt["artifact_inventory"]["jobs"]["files"], 1);
+    assert!(
+        receipt["candidate_inventory"]["effects"]["local_checkouts"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
     let image = fs::read(backup.join(FILES[0])).unwrap();
     assert_eq!(fs::read(staged.join(FILES[0])).unwrap(), image);
     let transfer_digest = artifact::hex_digest(&Sha256::digest(&transfer));
     promote(&paths, &staged, &transfer_digest, &mut io::sink()).unwrap();
     assert!(admits_native(&paths).unwrap());
     assert_eq!(fs::read(cut.native.join(FILES[0])).unwrap(), image);
+    assert_eq!(
+        fs::read(cut.native.join(&output_path)).unwrap(),
+        output_bytes
+    );
     let database = rusqlite::Connection::open_with_flags(
         format!("file:{}?immutable=1", cut.native.join(FILES[1]).display()),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
@@ -482,7 +563,15 @@ fn pinned_predecessor_backup_reopens_through_the_cut_and_rollback() {
             Ok((row.get(0)?, row.get(1)?))
         })
         .unwrap();
-    assert_eq!(roots, (sessions + 1, 1));
+    assert_eq!(roots, (sessions + 3, 1));
+    let queue: Vec<String> = database
+        .prepare("SELECT text FROM queue_items WHERE session_id=?1 ORDER BY position")
+        .unwrap()
+        .query_map([imported], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(queue, ["paused cut input one", "paused cut input two"]);
     let prompts: i64 = database.query_row(
         "SELECT count(*) FROM transcript_rows WHERE json_extract(row,'$.text') LIKE 'synthetic cut prompt %'",
         [], |row| row.get(0),
@@ -525,8 +614,9 @@ fn pinned_predecessor_backup_reopens_through_the_cut_and_rollback() {
     let intent: Intent = read_json(&cut.record(INTENT)).unwrap();
     check_image(&cut.source, &intent.source_sha256).unwrap();
     eprintln!(
-        "predecessor cut: {} roots, one archived, one retained child, {sessions} exact leases, unchanged runtime and rollback images",
-        sessions + 1
+        "predecessor cut: {} roots, one archived, one paused, one retained child and job output, {} exact leases, unchanged runtime and rollback images",
+        sessions + 3,
+        sessions + 2,
     );
 }
 
