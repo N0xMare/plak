@@ -30,7 +30,7 @@ fn child_handoff_selects_only_the_current_unarchived_head_without_root_intents()
         .spawn_agent("root", &SpawnAgentRequest::test_review(), None)
         .unwrap()
         .agent_id;
-    tree.bind_session_locator(&child, "locator").unwrap();
+    tree.bind_session_locator(&child, "00000000-0000-0000-0000-000000000001/00000000-0000-0000-0000-000000000002/00000000-0000-0000-0000-000000000003").unwrap();
     tree.set_active_turn(&child, true).unwrap();
     tree.bind_attempt_turn(&child, "00000000-0000-0000-0000-000000000001")
         .unwrap();

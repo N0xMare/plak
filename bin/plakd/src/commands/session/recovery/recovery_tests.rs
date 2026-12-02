@@ -129,13 +129,23 @@ fn child_inspection_continues_past_bad_first_locator_and_returns_incomplete() {
             None,
         )
         .unwrap();
-    tree.bind_session_locator(&first.agent_id, "invalid locator")
+    let first_locator = "00000000-0000-0000-0000-000000000011/\
+                         00000000-0000-0000-0000-000000000012/\
+                         00000000-0000-0000-0000-000000000013";
+    tree.bind_session_locator(&first.agent_id, first_locator)
         .unwrap();
     let valid = "00000000-0000-0000-0000-000000000001/\
                      00000000-0000-0000-0000-000000000002/\
                      00000000-0000-0000-0000-000000000003";
     tree.bind_session_locator(&second.agent_id, valid).unwrap();
     crate::store::tree::save_tree(&paths, &mut tree).unwrap();
+    rusqlite::Connection::open(paths.product_database())
+        .unwrap()
+        .execute(
+            "UPDATE child_conversations SET locator='invalid locator' WHERE agent_id=?1",
+            [&first.agent_id],
+        )
+        .unwrap();
 
     let mut output = Vec::new();
     let mut calls = Vec::new();

@@ -537,7 +537,9 @@ fn snapshot(tree: &ProductAgentTree) -> Value {
     let path = tmp.path().join("snapshot.sqlite3");
     write_frame(&path, tree);
     let db = rusqlite::Connection::open(path).unwrap();
-    let tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'agent_%' ORDER BY name")
+    let tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND
+        ((name LIKE 'agent_%' AND name <> 'agent_acknowledgements')
+            OR name IN ('child_conversations','conversation_ids','node_session_heads')) ORDER BY name")
         .unwrap().query_map([], |row| row.get::<_, String>(0)).unwrap()
         .collect::<Result<Vec<_>, _>>().unwrap();
     assert_eq!(
@@ -558,7 +560,10 @@ fn snapshot(tree: &ProductAgentTree) -> Value {
             "agent_tree_epochs",
             "agent_tree_runner_ancestors",
             "agent_trees",
-            "agent_workspaces"
+            "agent_workspaces",
+            "child_conversations",
+            "conversation_ids",
+            "node_session_heads",
         ]
     );
     let mut result = serde_json::Map::new();

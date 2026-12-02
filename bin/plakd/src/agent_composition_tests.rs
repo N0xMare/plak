@@ -457,7 +457,7 @@ fn cancelled_running_child_skips_detach_from_finalize() {
         let spawned = tree
             .spawn_agent("root", &SpawnAgentRequest::test_review(), None)
             .expect("spawn");
-        tree.bind_session_locator(&spawned.agent_id, "sess/child")
+        tree.bind_session_locator(&spawned.agent_id, "00000000-0000-0000-0000-000000000001/00000000-0000-0000-0000-000000000002/00000000-0000-0000-0000-000000000003")
             .expect("bind");
         spawned.agent_id
     };
@@ -531,7 +531,7 @@ async fn child_seal_persists_after_the_root_released_the_hub() {
                 None,
             )
             .expect("spawn");
-        tree.bind_session_locator(&spawned.agent_id, "sess/child")
+        tree.bind_session_locator(&spawned.agent_id, "00000000-0000-0000-0000-000000000001/00000000-0000-0000-0000-000000000002/00000000-0000-0000-0000-000000000003")
             .expect("bind");
         tree.set_active_turn(&spawned.agent_id, true)
             .expect("active");

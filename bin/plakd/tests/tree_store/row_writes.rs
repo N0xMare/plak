@@ -262,7 +262,9 @@ impl Model {
                 ][(seed % 3) as usize];
                 node.active_turn = seed.is_multiple_of(2);
                 node.fold_order = (!seed.is_multiple_of(3)).then_some(u64::from(seed % 7));
-                node.session_locator = seed.is_multiple_of(4).then(|| text("locator", seed));
+                node.session_locator = seed.is_multiple_of(4).then(|| {
+                    format!("00000000-0000-0000-0000-{:012x}/00000000-0000-0000-0000-000000000001/00000000-0000-0000-0000-{seed:012x}", slot)
+                });
                 node.line_id = seed.is_multiple_of(2).then(|| line_id(slot));
                 node.placement = if seed.is_multiple_of(3) {
                     NodePlacement {

@@ -1139,25 +1139,37 @@ fn canonical_launch_aliases_protect_overlapping_artifacts() {
     let mut record = crate::store::sessions::SessionRecord::new(paths.home().to_path_buf());
     crate::store::sessions::save_session(&paths, &mut record).unwrap();
     fs::create_dir(repo.path().join("nested")).unwrap();
-    let db = rusqlite::Connection::open(paths.product_database()).unwrap();
-    db.execute_batch("PRAGMA user_version=3; CREATE TABLE agent_trees(tree_id TEXT,launch_checkout TEXT); CREATE TABLE agent_workspaces(tree_id TEXT,path TEXT,mode TEXT); CREATE TABLE agent_candidates(tree_id TEXT,candidate_id TEXT,adopted_by TEXT);").unwrap();
-    db.execute(
-        "INSERT INTO agent_trees VALUES(?1,?2)",
-        rusqlite::params![
-            record.id,
-            repo.path().join("nested/..").display().to_string()
-        ],
-    )
-    .unwrap();
-    db.execute(
-        "INSERT INTO agent_workspaces VALUES(?1,?2,'fork')",
-        rusqlite::params![record.id, copy.join(".").display().to_string()],
-    )
-    .unwrap();
-    drop(db);
+    current_fork(
+        &paths,
+        &record.id,
+        &repo.path().join("nested/.."),
+        &copy.join("."),
+    );
     assert_eq!(prune_legacy(&paths).unwrap(), 2);
     assert!(copy.exists());
     assert!(!old.exists());
+}
+
+fn current_fork(paths: &PlakPaths, tree: &str, launch: &Path, copy: &Path) {
+    drop(crate::orchestration::store::SqliteTreeStore::open(&paths.product_database()).unwrap());
+    let db = rusqlite::Connection::open(paths.product_database()).unwrap();
+    db.execute(
+        "INSERT INTO agent_trees VALUES(?1,'root',1,1,'live','single_lease','tuple',?2,'{}',0,NULL)",
+        rusqlite::params![tree, launch.display().to_string()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO agent_workspaces(tree_id,workspace_id,owner_agent_id,path,mode,status,generation,conflict_paths)
+         VALUES(?1,'workspace','c1',?2,'fork','active',0,'[]')",
+        rusqlite::params![tree, copy.display().to_string()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO agent_nodes(tree_id,agent_id,parent_agent_id,depth,description,prompt,output_schema_json,schema_digest,tuple_id,account,status,workspace_id,tier,path,branch,active_turn,epoch_no)
+         VALUES(?1,'c1','root',1,'worker','task','{}','digest','tuple','account','running','workspace','mutate',?2,'plak/old-c1',0,0)",
+        rusqlite::params![tree, copy.display().to_string()],
+    )
+    .unwrap();
 }
 
 #[test]
@@ -1269,10 +1281,10 @@ fn current_schema_tree_allows_prune_and_doctor_inventory() {
 
 #[test]
 fn current_tree_without_a_product_row_is_never_selected() {
-    let (_home, paths, _repo, old, copy) = fixture();
-    let mut record = crate::store::sessions::SessionRecord::new(paths.home().to_path_buf());
-    crate::store::sessions::save_session(&paths, &mut record).unwrap();
-    fs::rename(old.join("subagents.sqlite3"), paths.product_database()).unwrap();
+    let (_home, paths, repo, old, copy) = fixture();
+    paths.ensure_layout().unwrap();
+    current_fork(&paths, "old", repo.path(), &copy);
+    fs::remove_file(old.join("subagents.sqlite3")).unwrap();
     assert_eq!(prune_legacy(&paths).unwrap(), 1);
     assert!(copy.exists());
     assert!(!old.exists());
@@ -1695,22 +1707,8 @@ fn noncanonical_home_current_sessions_protect_overlapping_physical_artifacts() {
     let paths = PlakPaths::explicit(original.home().join("nested/.."));
     let mut record = crate::store::sessions::SessionRecord::new(paths.home().to_path_buf());
     crate::store::sessions::save_session(&paths, &mut record).unwrap();
-    let database = rusqlite::Connection::open(paths.product_database()).unwrap();
-    database.execute_batch("PRAGMA user_version=3; CREATE TABLE agent_trees(tree_id TEXT,launch_checkout TEXT); CREATE TABLE agent_workspaces(tree_id TEXT,path TEXT,mode TEXT); CREATE TABLE agent_candidates(tree_id TEXT,candidate_id TEXT,adopted_by TEXT);").unwrap();
     let launch = copy.parent().unwrap().parent().unwrap().parent().unwrap();
-    database
-        .execute(
-            "INSERT INTO agent_trees VALUES(?1,?2)",
-            rusqlite::params![record.id, launch.display().to_string()],
-        )
-        .unwrap();
-    database
-        .execute(
-            "INSERT INTO agent_workspaces VALUES(?1,?2,'fork')",
-            rusqlite::params![record.id, copy.display().to_string()],
-        )
-        .unwrap();
-    drop(database);
+    current_fork(&paths, &record.id, launch, &copy);
     let holders = paths.state_dir().join("runtime.sqlite3-holders");
     fs::create_dir_all(&holders).unwrap();
     let holder = fs::File::create(holders.join("session")).unwrap();

@@ -187,14 +187,8 @@ fn legacy_cleanup_holds_current_fences_through_dotdot_home() {
     let (_home, paths, old) = fixture();
     let mut record = crate::store::sessions::SessionRecord::new(paths.home().to_path_buf());
     crate::store::sessions::save_session(&paths, &mut record).unwrap();
-    rusqlite::Connection::open(paths.product_database())
-        .unwrap()
-        .execute_batch(
-            "PRAGMA user_version=3; CREATE TABLE agent_trees(tree_id TEXT, launch_checkout TEXT);",
-        )
-        .unwrap();
     CHECK_CURRENT_FENCES.with(|fences| {
-        *fences.borrow_mut() = vec![paths.product_database(), paths.product_database()];
+        *fences.borrow_mut() = vec![paths.product_database()];
     });
     fs::create_dir(paths.home().join("alias")).unwrap();
     let paths = PlakPaths::explicit(paths.home().join("alias/.."));
@@ -673,11 +667,7 @@ fn current_idle_wal_connections_do_not_block_legacy_pruning() {
         let record = crate::store::sessions::SessionRecord::new(paths.home().to_path_buf());
         crate::store::sessions::save_session(&paths, &mut record.clone()).unwrap();
         let mut connections = Vec::new();
-        for path in [
-            paths.runtime_database(),
-            paths.product_database(),
-            paths.product_database(),
-        ] {
+        for path in [paths.runtime_database(), paths.product_database()] {
             let database = rusqlite::Connection::open(path).unwrap();
             database
                 .execute_batch(
@@ -691,7 +681,6 @@ fn current_idle_wal_connections_do_not_block_legacy_pruning() {
             }
             connections.push(database);
         }
-        connections[2].execute_batch("PRAGMA user_version=3; CREATE TABLE agent_trees(tree_id TEXT,launch_checkout TEXT); CREATE TABLE agent_workspaces(tree_id TEXT,path TEXT,mode TEXT); CREATE TABLE agent_candidates(tree_id TEXT,candidate_id TEXT,adopted_by TEXT);").unwrap();
         let inventory =
             confirm_prune_legacy(&paths, true, false, &mut &b""[..], &mut Vec::new()).unwrap();
         assert_eq!(prune_confirmed(&paths, &inventory).unwrap(), 1);

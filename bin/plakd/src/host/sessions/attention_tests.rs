@@ -42,7 +42,7 @@ fn parked_child_mail_after_loss(hold: bool) {
         .spawn_agent("root", &SpawnAgentRequest::test_review(), None)
         .unwrap()
         .agent_id;
-    tree.bind_session_locator(&child, "locator").unwrap();
+    tree.bind_session_locator(&child, "00000000-0000-0000-0000-000000000001/00000000-0000-0000-0000-000000000002/00000000-0000-0000-0000-000000000003").unwrap();
     tree.bind_attempt_turn(&child, "00000000-0000-4000-8000-000000000001")
         .unwrap();
     tree.release_attempt_turn(&child).unwrap();
