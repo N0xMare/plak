@@ -1373,9 +1373,10 @@ Every backend publishes one read-only ordered session feed of accepted
 authority mutations. Consumers derive durable state from records and named
 checkpoints, not live events, transcripts or own writes. The store never
 consults, calls or waits for consumers inside a commit; memory retains its
-feed for its lifetime. Publication cache serves leased branches only; release
-and shutdown evict, and pruning evicts possibly removed ancestors before
-dispatch without dropping head, parent or explicitly retained checkpoints.
+feed for its lifetime. Leased branches serve their recent publications from
+cache and others from the store. Release and shutdown evict; pruning evicts
+possibly removed ancestors before dispatch without dropping head, parent or
+explicitly retained checkpoints.
 
 Terminal batches preserve request order, validate each independently and
 memoize distinct exact checkpoints and fallback heads once per batch,
@@ -1436,7 +1437,8 @@ records and branches it sources, advancing cursor across other records.
 Each create starts a new cursor. Oversized records refuse before commit.
 Store retains a contiguous suffix, trims oldest records after publication
 in bounded batches to seven eighths of the exceeded bound, and does not trim
-because of checkpoint pruning. Both backends use the same feed bounds.
+because of checkpoint pruning. Both backends use the same feed bounds. Feed
+rows do not count against aggregate runtime retention limits (Section 5.2).
 Below retained-from minus one, return current heads and BehindRetention;
 reseed from canonical head and resume at tail. Reseeding proves nothing
 below retention. Resolve outstanding requests with an exact-id retry, not
