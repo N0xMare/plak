@@ -142,7 +142,8 @@ fn runtime_admission_does_not_change_the_sealed_image() {
 #[tokio::test]
 async fn a_valid_sqlite_image_with_a_corrupt_runtime_receipt_is_refused() {
     use plakous::sessions::{
-        AgentSessions, CreateSessionOutcome, CreateSessionRequest, SessionOperationId,
+        AgentSessions, CreateSessionOutcome, CreateSessionRequest, OpenSessionOutcome,
+        OpenSessionRequest, SessionOperationId,
     };
     use plakous_offline_crash_harness::{
         BoundaryController, protocol::CrashBoundary, text_runtime_binding,
@@ -152,28 +153,30 @@ async fn a_valid_sqlite_image_with_a_corrupt_runtime_receipt_is_refused() {
     let runtime = root.path().join(FILES[0]);
     create(&runtime).unwrap();
     let sessions = AgentSessions::new(SessionBackend::sqlite(&runtime).unwrap()).unwrap();
-    let binding = text_runtime_binding(
-        root.path(),
-        BoundaryController::quiet_from_evidence_path(
-            CrashBoundary::None,
-            root.path().join("evidence"),
+    let binding = || {
+        text_runtime_binding(
+            root.path(),
+            BoundaryController::quiet_from_evidence_path(
+                CrashBoundary::None,
+                root.path().join("evidence"),
+            )
+            .unwrap(),
+            "synthetic",
+            "synthetic",
         )
-        .unwrap(),
-        "synthetic",
-        "synthetic",
-    )
-    .unwrap();
+        .unwrap()
+    };
     let CreateSessionOutcome::Created { session, .. } = sessions
         .create(CreateSessionRequest::new(
             SessionOperationId::new("cut-audit-fixture").unwrap(),
-            binding,
+            binding(),
         ))
         .await
         .unwrap()
     else {
         panic!("expected a fresh session");
     };
-    session.release().await.unwrap();
+    let locator = session.release().await.unwrap();
     drop(sessions);
     let source_probe = root.path().join("source-reopen.sqlite3");
     let candidate_probe = root.path().join("candidate-reopen.sqlite3");
@@ -181,14 +184,27 @@ async fn a_valid_sqlite_image_with_a_corrupt_runtime_receipt_is_refused() {
     for path in [&source_probe, &candidate_probe] {
         create(path).unwrap().write_all(&sealed).unwrap();
     }
-    assert_eq!(
-        tokio::task::spawn_blocking(move || {
-            identities::compare_live_heads(&source_probe, &candidate_probe, 1).unwrap()
-        })
-        .await
-        .unwrap(),
-        1
-    );
+    let compare = {
+        let source_probe = source_probe.clone();
+        let candidate_probe = candidate_probe.clone();
+        move || identities::compare_live_heads(&source_probe, &candidate_probe, 1).unwrap()
+    };
+    assert_eq!(tokio::task::spawn_blocking(compare).await.unwrap(), 1);
+    for probe in [&source_probe, &candidate_probe] {
+        let sessions = AgentSessions::new(SessionBackend::sqlite(probe).unwrap()).unwrap();
+        let OpenSessionOutcome::Opened { session, .. } = sessions
+            .open(OpenSessionRequest::new(
+                SessionOperationId::new("cut-open-fixture").unwrap(),
+                locator,
+                binding(),
+            ))
+            .await
+            .unwrap()
+        else {
+            panic!("expected a quiescent reopen");
+        };
+        assert_eq!(session.release().await.unwrap(), locator);
+    }
     assert_eq!(fs::read(&runtime).unwrap(), sealed);
     let db = Connection::open(&runtime).unwrap();
     assert_eq!(

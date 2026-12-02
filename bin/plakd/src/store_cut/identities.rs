@@ -86,16 +86,46 @@ pub(super) fn compare_live_heads(
 }
 
 async fn probe_live_heads(path: &Path) -> CliResult<Vec<HeadProbe>> {
-    let presentations =
-        rehearsal::inspect_selected_binding_presentations_sqlite(path, |_, archived, selected| {
-            !archived && selected
-        })
-        .map_err(|error| {
-            refuse(format!(
-                "runtime binding census refused ({:?})",
-                error.kind()
-            ))
-        })?;
+    let live: Vec<_> =
+        rehearsal::inspect_selected_binding_presentations_sqlite(path, |_, _, _| false)
+            .map_err(|error| {
+                refuse(format!(
+                    "runtime binding census refused ({:?})",
+                    error.kind()
+                ))
+            })?
+            .into_iter()
+            .filter(|head| !head.archived && head.line_head)
+            .map(|head| head.locator)
+            .collect();
+    // Stream decoded bindings: a large home may retain many different
+    // frozen registries. Keep only the typed disposition and exact locator.
+    let mut compatible = BTreeSet::new();
+    let mut refusal = None;
+    rehearsal::inspect_child_bindings_sqlite(path, &live, |locator, frozen| match frozen {
+        Ok(frozen) => match crate::hosted::agent::check_frozen_child_binding(&frozen) {
+            Ok(None) => {
+                if let Some(locator) = locator {
+                    compatible.insert(locator.to_string());
+                }
+            }
+            Ok(Some(_)) => refusal = Some("runtime probe found a changed frozen binding"),
+            Err(_) => refusal = Some("runtime probe could not check its frozen binding"),
+        },
+        Err(_) => refusal = Some("runtime probe found an invalid evaluator or frozen binding"),
+    })
+    .map_err(|error| {
+        refuse(format!(
+            "runtime frozen binding read refused ({:?})",
+            error.kind()
+        ))
+    })?;
+    if let Some(refusal) = refusal {
+        return Err(refuse(refusal));
+    }
+    if compatible.len() != live.len() {
+        return Err(refuse("runtime probe omitted a live head's frozen binding"));
+    }
     let backend = SessionBackend::sqlite(path).map_err(|error| {
         refuse(format!(
             "runtime probe admission refused ({:?})",
@@ -105,19 +135,13 @@ async fn probe_live_heads(path: &Path) -> CliResult<Vec<HeadProbe>> {
     let sessions = AgentSessions::new(backend)
         .map_err(|error| refuse(format!("runtime probe refused ({:?})", error.kind())))?;
     let mut probes = Vec::new();
-    for head in presentations {
-        if head.archived || !head.line_head {
-            continue;
+    for locator in live {
+        if !compatible.remove(&locator.to_string()) {
+            return Err(refuse(
+                "runtime binding inspection returned a different head",
+            ));
         }
-        head.presentation
-            .ok_or_else(|| refuse("runtime probe omitted a live head's frozen binding"))?
-            .map_err(|error| {
-                refuse(format!(
-                    "runtime frozen binding refused ({:?})",
-                    error.kind()
-                ))
-            })?;
-        let inspection = rehearsal::inspect_sqlite(path, head.locator).map_err(|error| {
+        let inspection = rehearsal::inspect_sqlite(path, locator).map_err(|error| {
             refuse(format!(
                 "runtime exact reopen inspection refused ({:?})",
                 error.kind()
@@ -130,7 +154,7 @@ async fn probe_live_heads(path: &Path) -> CliResult<Vec<HeadProbe>> {
             return Err(refuse("runtime probe found a held or invalid live head"));
         }
         let line = sessions
-            .line_head_of(head.locator)
+            .line_head_of(locator)
             .await
             .map_err(|error| refuse(format!("runtime probe line refused ({:?})", error.kind())))?
             .line();
@@ -154,7 +178,7 @@ async fn probe_live_heads(path: &Path) -> CliResult<Vec<HeadProbe>> {
                 error.kind()
             ))
         })?;
-        if probe.locator != head.locator || probe.line != line {
+        if probe.locator != locator || probe.line != line {
             return Err(refuse("runtime probe acquired a different locator or line"));
         }
         probes.push(probe);
