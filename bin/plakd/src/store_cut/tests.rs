@@ -6,6 +6,85 @@ const LEGACY_NODE: &str = "CREATE TABLE agent_nodes(tree_id TEXT NOT NULL,agent_
 const LEGACY_LINE_INDEX: &str =
     "CREATE UNIQUE INDEX agent_nodes_line ON agent_nodes(line_id) WHERE line_id IS NOT NULL";
 
+#[test]
+fn installed_maintainer_predecessor_requires_exact_canonical_build_and_image() {
+    let root = tempfile::tempdir().unwrap();
+    let binary = root.path().join("plakd");
+    fs::write(&binary, b"fixture executable").unwrap();
+    let files: BTreeMap<_, _> = artifact::NAMES
+        .into_iter()
+        .map(|name| (name.to_owned(), artifact::FileFacts::read(&binary).unwrap()))
+        .collect();
+    let id = artifact::snapshot_id(&files);
+    let manifest = root
+        .path()
+        .join(crate::snapshot_install::maintainer::MANIFEST);
+    let facts = serde_json::json!({
+        "snapshot_schema": 1, "platform": "x86_64-unknown-linux-gnu",
+        "snapshot_id": id, "glibc": [2, 34, 0], "files": files,
+        "build_info": {
+            "binary_id": files["plakd"].display_id,
+            "export": {"read": [12, 13], "write": 13},
+            "flavor": "maintainer release",
+            "gateway": {"served": [2], "spoken": [2]},
+            "omitted_features": [], "product_version": "0.0.4",
+            "revision": SOURCE_REVISION, "state_key": SOURCE_KEY, "test_hooks": false,
+            "runner": {"protocol": 2, "retention": {"served": [2], "spoken": [2]}},
+            "wire": {"number": 13, "schema_pin": "a".repeat(64)}
+        }
+    });
+    let canonical = artifact::canonical(&facts).unwrap();
+    let refuse_manifest = |bytes: &[u8], reason: &str| {
+        fs::write(&manifest, bytes).unwrap();
+        let error = source_artifact_id(root.path()).unwrap_err();
+        assert!(error.message().contains(reason), "{error}");
+    };
+    fs::write(&manifest, &canonical).unwrap();
+    assert_eq!(source_artifact_id(root.path()).unwrap(), id);
+    refuse_manifest(&canonical[..canonical.len() - 1], "noncanonical");
+    for (key, value, reason) in [
+        (
+            "revision",
+            serde_json::json!("0".repeat(40)),
+            "revision or state key",
+        ),
+        (
+            "state_key",
+            serde_json::json!("r28.e39.p40"),
+            "revision or state key",
+        ),
+        (
+            "binary_id",
+            serde_json::json!("0".repeat(12)),
+            "binary id differs",
+        ),
+        (
+            "test_hooks",
+            serde_json::json!(true),
+            "maintainer snapshot build",
+        ),
+    ] {
+        let mut changed = facts.clone();
+        changed["build_info"][key] = value;
+        refuse_manifest(&artifact::canonical(&changed).unwrap(), reason);
+    }
+    fs::write(&manifest, canonical).unwrap();
+    fs::write(&binary, b"changed executable").unwrap();
+    assert!(
+        source_artifact_id(root.path())
+            .unwrap_err()
+            .message()
+            .contains("artifact digest mismatch")
+    );
+    fs::write(root.path().join("manifest.json"), b"ambiguous").unwrap();
+    assert!(
+        source_artifact_id(root.path())
+            .unwrap_err()
+            .message()
+            .contains("exactly one supported manifest")
+    );
+}
+
 pub(super) fn legacy(source: &Path, cohort: Legacy) -> Connection {
     let connection = Connection::open(source.join(cohort.file)).unwrap();
     connection.execute_batch(&format!(

@@ -344,7 +344,7 @@ fn sorted_positive(values: &[u32]) -> bool {
         && values.windows(2).all(|pair| pair[0] < pair[1])
 }
 
-fn version(value: &str) -> bool {
+pub(crate) fn version(value: &str) -> bool {
     let base = value.split(['-', '+']).next().unwrap_or_default();
     base.split('.').count() == 3
         && base

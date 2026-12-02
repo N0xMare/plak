@@ -22,7 +22,7 @@ mod history;
 mod identities;
 
 pub(crate) const SOURCE_KEY: &str = "r28.e39.p39.t11";
-const SOURCE_REVISION: &str = "38466be7a114b9caf2f8acf4d5e73c91367bdd62";
+const SOURCE_REVISION: &str = include_str!("../install-predecessor").trim_ascii();
 const FILES: [&str; 3] = ["runtime.sqlite3", "product.sqlite3", "subagents.sqlite3"];
 const COHORTS: [Legacy; 2] = [
     Legacy {
@@ -134,22 +134,44 @@ fn prepare(
     into: &Path,
     sources: &[(std::path::PathBuf, Connection)],
 ) -> CliResult<Vec<u8>> {
-    let build = artifact::Manifest::parse(&artifact::read(
-        &source_artifact.join("manifest.json"),
-        artifact::LIMIT,
-    )?)?;
-    if build.revision != SOURCE_REVISION || build.build_info.state_key != SOURCE_KEY {
-        return Err(refuse("wrong source artifact or state key"));
+    let snapshot = source_artifact_id(source_artifact)?;
+    prepare_qualified(paths, backup, &snapshot, expected_manifest, into, sources)
+}
+
+fn source_artifact_id(root: &Path) -> CliResult<String> {
+    use crate::snapshot_install::maintainer;
+
+    let release = root.join("manifest.json");
+    let deployed = root.join(maintainer::MANIFEST);
+    let exists = |path: &Path| match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(io_error(error)),
+    };
+    let (id, info, files) = match (exists(&release)?, exists(&deployed)?) {
+        (true, false) => {
+            let build = artifact::Manifest::parse(&artifact::read(&release, artifact::LIMIT)?)?;
+            (build.snapshot_id, build.build_info, build.files)
+        }
+        (false, true) => {
+            let build = maintainer::Manifest::parse(&artifact::read(&deployed, artifact::LIMIT)?)?;
+            (build.snapshot_id, build.build_info, build.files)
+        }
+        _ => {
+            return Err(refuse(
+                "source artifact must have exactly one supported manifest",
+            ));
+        }
+    };
+    if info.revision != SOURCE_REVISION || info.state_key != SOURCE_KEY {
+        return Err(refuse("wrong source artifact revision or state key"));
     }
-    build.files["plakd"].verify(&source_artifact.join("plakd"))?;
-    prepare_qualified(
-        paths,
-        backup,
-        &build.snapshot_id,
-        expected_manifest,
-        into,
-        sources,
-    )
+    let plakd = &files["plakd"];
+    if info.binary_id.as_deref() != Some(plakd.display_id.as_str()) {
+        return Err(refuse("source artifact binary id differs"));
+    }
+    plakd.verify(&root.join("plakd"))?;
+    Ok(id)
 }
 
 fn prepare_qualified(

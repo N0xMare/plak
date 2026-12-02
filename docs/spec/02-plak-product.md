@@ -630,7 +630,10 @@ The cut from `r28.e39.p39.t11` to `r28.e39.p40` uses stopped-store image
 transfer, not portable session import. The source stays intact and vacant.
 `plakd store stage-cut` verifies a stopped, synced backup against
 its manifest, admitted source build, and the final source contents while
-holding the writer and custody fences. It carries the sealed runtime image
+holding the writer and custody fences. The source build must match the
+repository predecessor pin and the predecessor state key. Staging accepts
+one canonical release or maintainer deployment manifest and verifies the
+plakd image digest and binary ID. It carries the sealed runtime image
 byte for byte, verifies exact runtime admission on disposable copies, and
 transforms schema-bound product and tree rows into a new, private product
 instance. It copies verified retained job outputs, event logs and deleted

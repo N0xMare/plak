@@ -35,7 +35,7 @@ OPTIONS:
                            (default: 600; override with PLAK_STORE_BACKUP_BUDGET_SECS)
   --from <directory>       Qualified staged transfer directory
   --backup <directory>     Stopped predecessor backup for staging
-  --source-artifact <directory>  Approved predecessor snapshot
+  --source-artifact <directory>  Pinned predecessor release or maintainer snapshot
   --manifest-sha256 <digest>  Approved SHA-256 of the backup manifest
   --transfer-sha256 <digest>  Approved SHA-256 of transfer.json
   --discard-candidate      Abandon candidate authority only if work did not dispatch

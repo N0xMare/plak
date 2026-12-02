@@ -26,13 +26,24 @@ pub(crate) struct Manifest {
 }
 
 impl Manifest {
+    pub(crate) fn parse(bytes: &[u8]) -> CliResult<Self> {
+        let manifest: Self = serde_json::from_slice(bytes)
+            .map_err(|_| fail("invalid maintainer snapshot manifest"))?;
+        check(
+            shipping::canonical(&manifest)? == bytes,
+            "noncanonical maintainer snapshot manifest",
+        )?;
+        manifest.validate()?;
+        Ok(manifest)
+    }
+
     pub(super) fn from_build(
         path: &Path,
         files: &BTreeMap<String, FileFacts>,
         id: &str,
     ) -> CliResult<Option<Vec<u8>>> {
         let build_info = current()?;
-        if !build_is_deployable(&build_info) {
+        if !build_is_deployable(&build_info) || build_info.product_version != plakous::VERSION {
             return Ok(None);
         }
         let platform = native()?;
@@ -77,7 +88,7 @@ fn build_is_deployable(build: &BuildInfo) -> bool {
     build.flavor == "maintainer release"
         && !build.test_hooks
         && build.omitted_features.is_empty()
-        && build.product_version == plakous::VERSION
+        && shipping::version(&build.product_version)
         && shipping::revision(&build.revision)
 }
 
