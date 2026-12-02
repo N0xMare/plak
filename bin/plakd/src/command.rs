@@ -11,6 +11,10 @@ pub(crate) enum CutCommand {
     Rollback {
         discard_candidate: bool,
     },
+    Abort,
+    Retire {
+        yes: bool,
+    },
     Status,
 }
 

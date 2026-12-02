@@ -455,7 +455,7 @@ enum TopCommand {
         #[arg(long)]
         audit_runtime: bool,
     },
-    /// Back up the current runtime, product and agent-tree stores.
+    /// Back up the current runtime and product stores.
     Store {
         #[command(subcommand)]
         action: Option<StoreAction>,
@@ -955,14 +955,13 @@ enum StoreAction {
         #[arg(long, value_name = "SECONDS")]
         budget_secs: Option<u64>,
     },
-    /// Copy the product and tree stores into a new private directory and
+    /// Copy the product store into a new private directory and
     /// apply this build's pending revisions there; the live stores are only read.
     Rehearse {
         #[arg(long)]
         into: std::path::PathBuf,
     },
     /// Stage a verified offline generation-cut candidate outside native state.
-    #[command(hide = true)]
     StageCut {
         #[arg(long)]
         backup: std::path::PathBuf,
@@ -984,6 +983,13 @@ enum StoreAction {
     RollbackCut {
         #[arg(long)]
         discard_candidate: bool,
+    },
+    /// Close a prepared promotion before the state-key exchange.
+    AbortCut,
+    /// Permanently remove the retained predecessor after promotion.
+    RetireCut {
+        #[arg(long)]
+        yes: bool,
     },
     /// Show the durable activation or rollback state.
     CutStatus,

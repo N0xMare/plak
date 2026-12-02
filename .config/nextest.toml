@@ -361,7 +361,7 @@ not (
   | test(gateway::durability::)
   | test(subscriptions::custody::tests::durability::))
 | ((test(host_skeleton::restart::))
-| (test(host_skeleton::predecessor::))
+| (test(host_skeleton::predecessor::) | test(store_cut::activation::tests::pinned_predecessor_))
 | (test(crash_sweep::durability_ledger_retirement_closed_cells)
 | test(crash_sweep::durability_ledger_retirement_live_child_process)
 | test(crash_sweep::durability_ledger_retirement_yielded_cell)
@@ -698,7 +698,7 @@ slow-timeout = { period = "240s", terminate-after = 2 }
 # BEGIN generated install (tools/gate/nextest_layout.py)
 default-filter = '''
 (test(host_skeleton::restart::))
-| (test(host_skeleton::predecessor::))
+| (test(host_skeleton::predecessor::) | test(store_cut::activation::tests::pinned_predecessor_))
 | (test(crash_sweep::durability_ledger_retirement_closed_cells)
 | test(crash_sweep::durability_ledger_retirement_live_child_process)
 | test(crash_sweep::durability_ledger_retirement_yielded_cell)

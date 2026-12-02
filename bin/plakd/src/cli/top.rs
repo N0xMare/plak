@@ -389,6 +389,14 @@ impl TopCommand {
             Self::Store {
                 action: Some(super::StoreAction::CutStatus),
             } => Ok(Command::StoreCut(crate::command::CutCommand::Status)),
+            Self::Store {
+                action: Some(super::StoreAction::AbortCut),
+            } => Ok(Command::StoreCut(crate::command::CutCommand::Abort)),
+            Self::Store {
+                action: Some(super::StoreAction::RetireCut { yes }),
+            } => Ok(Command::StoreCut(crate::command::CutCommand::Retire {
+                yes,
+            })),
             Self::State { action: None } => Ok(Command::CommandHelp {
                 command: "state".to_owned(),
             }),

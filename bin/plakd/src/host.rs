@@ -41,7 +41,7 @@ mod scan_tests;
 pub(crate) const AVAILABLE: bool = true;
 
 /// `plakd store rehearse --into <dir>`: read-only copies of this home's
-/// product and tree stores at this build's revisions (spec 02 §4.6).
+/// product store at this build's revision (spec 02 §4.6).
 pub(crate) fn rehearse_stores(
     services: &Services,
     into: &std::path::Path,
@@ -139,7 +139,7 @@ pub(crate) fn abort_child_retirement(
     }
     paths.ensure_private_state_home().map_err(CliFailure::new)?;
     let _host = lock::HostLock::take_home(paths, crate::build_identity::binary_id())?;
-    let _writers = crate::writers::admission(paths, true)?;
+    let _writers = crate::writers::exclusive_writer(paths)?;
     crate::store::revisions::refuse_incompatible(paths).map_err(CliFailure::new)?;
     let store = crate::store::tree::open_tree_store(paths).map_err(CliFailure::new)?;
     let mut tree = store

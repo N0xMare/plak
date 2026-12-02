@@ -4,7 +4,8 @@
 //! `state/<key>/`, where the key names the runtime schema, the runtime format
 //! cut and the product generation. A build that reads a
 //! different format never opens another build's files as session authority:
-//! it starts fresh in its own directory and names the others once. Explicit
+//! the declared cut requires offline activation; otherwise it starts fresh in
+//! its own directory and names the others once. Explicit
 //! legacy pruning uses schema-blind lock probes; no other generation is migrated, moved
 //! or deleted automatically.
 
@@ -951,7 +952,7 @@ fn probe_state_locks(
         if !legacy
             && !path
                 .file_name()
-                .is_some_and(|name| name == "product.sqlite3" || name == "subagents.sqlite3")
+                .is_some_and(|name| name == "product.sqlite3")
         {
             return Ok(());
         }

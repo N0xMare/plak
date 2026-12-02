@@ -23,6 +23,11 @@ const PROMOTED: &str = "promotion-receipt.json";
 const INVERSE: &str = "rollback-intent.json";
 const RESTORED: &str = "rollback-receipt.json";
 const USED: &str = "candidate-write-admitted";
+const ABORT: &str = "abort-intent.json";
+const ABORTED: &str = "abort-receipt.json";
+const RETIRE: &str = "retire-intent.json";
+const RETIRED: &str = "retire-receipt.json";
+const ABORTED_CANDIDATE: &str = "aborted-candidate";
 
 struct Cut {
     root: PathBuf,
@@ -57,6 +62,7 @@ impl Cut {
                 &intent.envelope_sha256,
                 &intent.source_sha256,
                 &intent.candidate_sha256,
+                &intent.runtime_history_sha256,
             ]
             .into_iter()
             .any(|digest| !artifact::hex(digest, 64))
@@ -86,6 +92,61 @@ impl Cut {
             {
                 return Err(refuse("rollback receipt does not match its intent"));
             }
+        }
+        let transition = |decision: &str, receipt: &str| -> CliResult<(bool, bool)> {
+            let decided = present(&self.record(decision))?;
+            let complete = present(&self.record(receipt))?;
+            let expected = artifact::canonical(&intent)?;
+            for name in [decision, receipt] {
+                if present(&self.record(name))?
+                    && artifact::read(&self.record(name), artifact::LIMIT)? != expected
+                {
+                    return Err(refuse(
+                        "cut transition record does not match promotion intent",
+                    ));
+                }
+            }
+            if complete && !decided {
+                return Err(refuse("cut transition receipt has no intent"));
+            }
+            Ok((decided, complete))
+        };
+        let (abort, aborted) = transition(ABORT, ABORTED)?;
+        let (retire, retired) = transition(RETIRE, RETIRED)?;
+        if abort || retire {
+            if abort
+                && !retire
+                && !promoted
+                && !rollback
+                && !restored
+                && !fenced
+                && backup
+                && self.source.is_dir()
+                && (!has_candidate || !aborted && !present(&self.record(ABORTED_CANDIDATE))?)
+            {
+                return Ok(if aborted {
+                    Phase::Aborted
+                } else {
+                    Phase::AbortPrepared
+                });
+            }
+            if retire
+                && !abort
+                && promoted
+                && !rollback
+                && !restored
+                && fenced
+                && !backup
+                && has_candidate
+                && !(retired && present(&self.retained)?)
+            {
+                return Ok(if retired {
+                    Phase::Retired
+                } else {
+                    Phase::RetirePrepared
+                });
+            }
+            return Err(refuse("cut transition and state entries disagree"));
         }
         match (fenced, backup, has_candidate, promoted, rollback, restored) {
             (false, true, _, false, false, false) if self.source.is_dir() => {
@@ -121,6 +182,10 @@ enum Phase {
     RollbackPrepared,
     RollbackExchanged,
     RolledBack,
+    AbortPrepared,
+    Aborted,
+    RetirePrepared,
+    Retired,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -130,6 +195,7 @@ struct Intent {
     envelope_sha256: String,
     source_sha256: String,
     candidate_sha256: String,
+    runtime_history_sha256: String,
 }
 
 #[derive(Deserialize)]
@@ -158,6 +224,7 @@ pub(crate) fn status(paths: &PlakPaths, out: &mut dyn io::Write) -> CliResult<Pr
     out.write_all(&artifact::canonical(&serde_json::json!({
         "phase": phase,
         "candidate_write_admitted": present(&cut.record(USED))?,
+        "private_scratch": scratch_names(paths)?,
     }))?)
     .map_err(io_error)?;
     Ok(ProcessOutcome::Success)
@@ -167,7 +234,10 @@ pub(crate) fn status(paths: &PlakPaths, out: &mut dyn io::Write) -> CliResult<Pr
 pub(crate) fn admits_native(paths: &PlakPaths) -> Result<bool, String> {
     let cut = Cut::at(paths);
     let check = || -> CliResult<bool> {
-        if cut.status()? != Phase::Promoted {
+        if !matches!(
+            cut.status()?,
+            Phase::Promoted | Phase::RetirePrepared | Phase::Retired
+        ) {
             return Ok(false);
         }
         let intent: Intent = read_json(&cut.record(INTENT))?;
@@ -234,7 +304,7 @@ fn promote_with(
     let _writers = crate::writers::admission(paths, true)?;
     let cut = Cut::at(paths);
     let phase = cut.status()?;
-    if phase == Phase::NotPromoted {
+    if matches!(phase, Phase::NotPromoted | Phase::Aborted) {
         if present(&cut.native)? {
             return Err(refuse("native destination already exists"));
         }
@@ -257,19 +327,22 @@ fn promote_with(
         {
             return Err(refuse("candidate and state keys must be on one filesystem"));
         }
-        crate::home::state::with_cut_source(paths, SOURCE_KEY, |sources| {
-            for name in FILES {
-                let original = cut.source.join(name);
-                let db = sources
-                    .iter()
-                    .find_map(|(path, db)| (path == &original).then_some(db))
-                    .ok_or_else(|| refuse("locked source cohort is incomplete"))?;
-                if envelope.source_cut.get(name) != Some(&super::source_cut(db)?) {
-                    return Err(refuse("stopped source changed after staging"));
+        probe_exchange(&paths.state_root())?;
+        super::artifacts::validate_source_entries(&cut.source)?;
+        let runtime_history_sha256 =
+            crate::home::state::with_cut_source(paths, SOURCE_KEY, |sources| {
+                for name in FILES {
+                    let original = cut.source.join(name);
+                    let db = sources
+                        .iter()
+                        .find_map(|(path, db)| (path == &original).then_some(db))
+                        .ok_or_else(|| refuse("locked source cohort is incomplete"))?;
+                    if envelope.source_cut.get(name) != Some(&super::source_cut(db)?) {
+                        return Err(refuse("stopped source changed after staging"));
+                    }
                 }
-            }
-            Ok(())
-        })?;
+                runtime_history(locked_database(sources, &cut.source.join(FILES[0]))?)
+            })?;
         let inventory = super::artifacts::inventory(&cut.source)?;
         if serde_json::to_value(inventory).map_err(|_| refuse("cannot encode stopped artifacts"))?
             != envelope.artifact_inventory
@@ -281,6 +354,7 @@ fn promote_with(
             envelope_sha256: approval.to_owned(),
             source_sha256: image_digest(&cut.source, true)?,
             candidate_sha256: image_digest(staged, true)?,
+            runtime_history_sha256,
         };
         let tmp = super::private_temp(paths.home())?;
         record_with(
@@ -289,6 +363,12 @@ fn promote_with(
             || boundary("promotion-intent"),
         )?;
         record(&tmp.path().join(SOURCE_KEY), STUB)?;
+        if phase == Phase::Aborted {
+            let archived = paths
+                .home()
+                .join(format!("store-cut-aborted.{}", uuid::Uuid::new_v4()));
+            rename(&cut.root, &archived, false)?;
+        }
         rename(tmp.path(), &cut.root, false)?;
         boundary("promotion-prepared");
     } else if !matches!(
@@ -296,7 +376,7 @@ fn promote_with(
         Phase::PromotionPrepared | Phase::PromotionExchanged | Phase::Promoted
     ) {
         return Err(refuse(
-            "this cut has a rollback decision; promotion is closed",
+            "this cut has a closing decision; promotion is closed",
         ));
     }
     let intent: Intent = read_json(&cut.record(INTENT))?;
@@ -371,32 +451,43 @@ fn rollback_with(
     }
     let intent: Intent = read_json(&cut.record(INTENT))?;
     let rollback = if phase == Phase::Promoted {
-        if !discard_candidate
-            && (present(&cut.record(USED))?
-                || check_image(&cut.native, &intent.candidate_sha256).is_err())
-        {
-            return Err(refuse(
-                "candidate has write admission or changed bytes; use --discard-candidate to abandon that authority",
-            ));
-        }
-        check_image(&cut.retained, &intent.source_sha256)?;
-        let rollback = Rollback {
+        Rollback {
             version: 1,
             discard_candidate,
-        };
-        record_with(
-            &cut.record(INVERSE),
-            &artifact::canonical(&rollback)?,
-            || boundary("rollback-intent"),
-        )?;
-        boundary("rollback-prepared");
-        rollback
+        }
     } else {
         read_json(&cut.record(INVERSE))?
     };
     if phase != Phase::RollbackExchanged {
         check_image(&cut.retained, &intent.source_sha256)?;
-        crate::home::state::with_cut_source(paths, SOURCE_KEY, |_| {
+        if !rollback.discard_candidate
+            && (present(&cut.record(USED))?
+                || candidate_digest(&cut.native, false, true)? != intent.candidate_sha256)
+        {
+            return Err(refuse(
+                "candidate has write admission or changed bytes; only a candidate without new work can be discarded",
+            ));
+        }
+        crate::home::state::with_cut_source(paths, SOURCE_KEY, |sources| {
+            let runtime = locked_database(sources, &cut.native.join(FILES[0]))?;
+            if runtime_history(runtime)? != intent.runtime_history_sha256 {
+                return Err(refuse(
+                    "candidate runtime has different commit receipts or feed history; fix forward",
+                ));
+            }
+            if !rollback.discard_candidate
+                && candidate_digest(&cut.native, false, true)? != intent.candidate_sha256
+            {
+                return Err(refuse("candidate changed during the stopped check"));
+            }
+            if phase == Phase::Promoted {
+                record_with(
+                    &cut.record(INVERSE),
+                    &artifact::canonical(&rollback)?,
+                    || boundary("rollback-intent"),
+                )?;
+                boundary("rollback-prepared");
+            }
             rename(&cut.source, &cut.retained, true)
         })?;
         boundary("rollback-exchanged");
@@ -410,6 +501,136 @@ fn rollback_with(
         || boundary("rollback-receipt"),
     )?;
     boundary("rollback-complete");
+    status(paths, out)
+}
+
+fn locked_database<'a>(
+    sources: &'a [(PathBuf, rusqlite::Connection)],
+    path: &Path,
+) -> CliResult<&'a rusqlite::Connection> {
+    sources
+        .iter()
+        .find_map(|(name, db)| (name == path).then_some(db))
+        .ok_or_else(|| refuse("locked runtime image is missing"))
+}
+
+// Compare the transfer's exact keyed evidence, not counts: deleting a
+// session or pruning an older receipt must not mask a newer commit.
+fn runtime_history(db: &rusqlite::Connection) -> CliResult<String> {
+    let mut digest = Sha256::new();
+    for query in [
+        "SELECT session_id, CAST(feed_tail AS BLOB) FROM sessions ORDER BY session_id",
+        "SELECT checkpoint_id, receipt_integrity FROM commit_receipts ORDER BY checkpoint_id",
+        "SELECT session_id, receipt_integrity FROM delete_tombstones ORDER BY session_id",
+    ] {
+        frame(&mut digest, query.as_bytes());
+        let mut stmt = db.prepare(query).map_err(super::sql)?;
+        let mut rows = stmt.query([]).map_err(super::sql)?;
+        while let Some(row) = rows.next().map_err(super::sql)? {
+            for column in 0..2 {
+                let value = row.get_ref(column).map_err(super::sql)?;
+                frame(
+                    &mut digest,
+                    value
+                        .as_bytes()
+                        .map_err(|_| refuse("invalid runtime history evidence"))?,
+                );
+            }
+        }
+    }
+    Ok(artifact::hex_digest(&digest.finalize()))
+}
+
+pub(crate) fn abort(paths: &PlakPaths, out: &mut dyn io::Write) -> CliResult<ProcessOutcome> {
+    abort_with(paths, out, |_| {})
+}
+
+fn abort_with(
+    paths: &PlakPaths,
+    out: &mut dyn io::Write,
+    boundary: impl Fn(&str),
+) -> CliResult<ProcessOutcome> {
+    require_platform()?;
+    paths.ensure_private_state_home().map_err(CliFailure::new)?;
+    let _host =
+        crate::host_lock::HostLock::take_home_only(paths, crate::build_identity::binary_id())?;
+    let _writers = crate::writers::admission(paths, true)?;
+    let cut = Cut::at(paths);
+    let phase = cut.status()?;
+    if phase == Phase::Aborted {
+        sync_dir(&cut.root)?;
+        return status(paths, out);
+    }
+    if !matches!(phase, Phase::PromotionPrepared | Phase::AbortPrepared) {
+        return Err(refuse("no prepared, unexchanged promotion to abort"));
+    }
+    // The original directory remains the authority even if a predecessor
+    // writer has since reopened it. Do not read, lock, or modify its stores.
+    state_directory(&cut.source)?;
+    let intent: Intent = read_json(&cut.record(INTENT))?;
+    let bytes = artifact::canonical(&intent)?;
+    if present(&cut.native)? {
+        read_envelope(&cut.native, &intent.envelope_sha256)?;
+    }
+    record(&cut.record(ABORT), &bytes)?;
+    boundary("abort-prepared");
+    if present(&cut.native)? {
+        rename(&cut.native, &cut.record(ABORTED_CANDIDATE), false)?;
+        boundary("abort-moved");
+    }
+    sync_dir(&paths.state_root())?;
+    sync_dir(&cut.root)?;
+    record(&cut.record(ABORTED), &bytes)?;
+    status(paths, out)
+}
+
+pub(crate) fn retire(
+    paths: &PlakPaths,
+    confirmed: bool,
+    out: &mut dyn io::Write,
+) -> CliResult<ProcessOutcome> {
+    retire_with(paths, confirmed, out, |_| {})
+}
+
+fn retire_with(
+    paths: &PlakPaths,
+    confirmed: bool,
+    out: &mut dyn io::Write,
+    boundary: impl Fn(&str),
+) -> CliResult<ProcessOutcome> {
+    require_platform()?;
+    if !confirmed {
+        return Err(refuse(
+            "retiring the predecessor permanently requires --yes",
+        ));
+    }
+    paths.ensure_private_state_home().map_err(CliFailure::new)?;
+    let _host =
+        crate::host_lock::HostLock::take_home_only(paths, crate::build_identity::binary_id())?;
+    let _writers = crate::writers::admission(paths, true)?;
+    let cut = Cut::at(paths);
+    let phase = cut.status()?;
+    if phase == Phase::Retired {
+        sync_dir(&cut.root)?;
+        return status(paths, out);
+    }
+    if !matches!(phase, Phase::Promoted | Phase::RetirePrepared) {
+        return Err(refuse("only a promoted predecessor image can be retired"));
+    }
+    let intent: Intent = read_json(&cut.record(INTENT))?;
+    if phase == Phase::Promoted {
+        check_image(&cut.retained, &intent.source_sha256)?;
+    }
+    let bytes = artifact::canonical(&intent)?;
+    record(&cut.record(RETIRE), &bytes)?;
+    boundary("retire-prepared");
+    if present(&cut.retained)? {
+        state_directory(&cut.retained)?;
+        fs::remove_dir_all(&cut.retained).map_err(io_error)?;
+        boundary("retire-removed");
+    }
+    sync_dir(&cut.root)?;
+    record(&cut.record(RETIRED), &bytes)?;
     status(paths, out)
 }
 
@@ -553,13 +774,14 @@ fn rename(from: &Path, to: &Path, exchange: bool) -> CliResult<()> {
     )
     .map_err(|error| {
         if exchange
-            && matches!(
-                error,
-                rustix::io::Errno::NOSYS
-                    | rustix::io::Errno::INVAL
-                    | rustix::io::Errno::OPNOTSUPP
-                    | rustix::io::Errno::XDEV
-            )
+            && [
+                rustix::io::Errno::NOSYS,
+                rustix::io::Errno::INVAL,
+                rustix::io::Errno::XDEV,
+                rustix::io::Errno::OPNOTSUPP,
+                rustix::io::Errno::NOTSUP,
+            ]
+            .contains(&error)
         {
             unsupported_exchange()
         } else {
@@ -576,12 +798,47 @@ fn parent_leaf(path: &Path) -> CliResult<(&Path, &OsStr)> {
         .ok_or_else(|| refuse("invalid cut path"))
 }
 
-fn require_platform() -> CliResult<()> {
-    if cfg!(any(target_os = "linux", target_os = "macos")) {
+pub(super) fn require_platform() -> CliResult<()> {
+    if cfg!(target_os = "linux") {
         Ok(())
     } else {
         Err(unsupported_exchange())
     }
+}
+
+fn probe_exchange(state: &Path) -> CliResult<()> {
+    let scratch = super::private_temp(state)?;
+    let directory = scratch.path().join("directory");
+    let file = scratch.path().join("file");
+    fs::create_dir(&directory).map_err(io_error)?;
+    record(&file, STUB)?;
+    rename(&directory, &file, true)?;
+    scratch.close().map_err(io_error)?;
+    sync_dir(state)
+}
+
+fn scratch_names(paths: &PlakPaths) -> CliResult<Vec<String>> {
+    let mut names = Vec::new();
+    for parent in [paths.home().to_path_buf(), paths.state_root()] {
+        let entries = match fs::read_dir(parent) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(io_error(error)),
+        };
+        for entry in entries {
+            let entry = entry.map_err(io_error)?;
+            if entry
+                .file_name()
+                .as_encoded_bytes()
+                .starts_with(b".plak-cut-")
+                && entry.file_type().map_err(io_error)?.is_dir()
+            {
+                names.push(entry.path().display().to_string());
+            }
+        }
+    }
+    names.sort();
+    Ok(names)
 }
 
 fn unsupported_exchange() -> CliFailure {
@@ -605,9 +862,13 @@ fn check_image(path: &Path, expected: &str) -> CliResult<()> {
 }
 
 fn image_digest(path: &Path, sync: bool) -> CliResult<String> {
+    candidate_digest(path, sync, false)
+}
+
+fn candidate_digest(path: &Path, sync: bool, ignore_empty_sidecars: bool) -> CliResult<String> {
     state_directory(path)?;
     let mut hash = Sha256::new();
-    hash_entry(path, &mut hash, sync)?;
+    hash_entry(path, &mut hash, sync, ignore_empty_sidecars)?;
     Ok(artifact::hex_digest(&hash.finalize()))
 }
 
@@ -622,7 +883,12 @@ fn state_directory(path: &Path) -> CliResult<()> {
     Ok(())
 }
 
-fn hash_entry(path: &Path, hash: &mut Sha256, sync: bool) -> CliResult<()> {
+fn hash_entry(
+    path: &Path,
+    hash: &mut Sha256,
+    sync: bool,
+    ignore_empty_sidecars: bool,
+) -> CliResult<()> {
     let meta = fs::symlink_metadata(path).map_err(io_error)?;
     if meta.uid() != rustix::process::geteuid().as_raw() || meta.mode() & 0o022 != 0 {
         return Err(refuse("state image contains an unsafe owner or mode"));
@@ -635,8 +901,11 @@ fn hash_entry(path: &Path, hash: &mut Sha256, sync: bool) -> CliResult<()> {
             .map_err(io_error)?;
         entries.sort_unstable_by_key(fs::DirEntry::file_name);
         for entry in entries {
+            if ignore_empty_sidecars && empty_sidecar(&entry.path())? {
+                continue;
+            }
             frame(hash, entry.file_name().as_encoded_bytes());
-            hash_entry(&entry.path(), hash, sync)?;
+            hash_entry(&entry.path(), hash, sync, false)?;
         }
         frame(hash, &[]);
         if sync {
@@ -656,4 +925,25 @@ fn hash_entry(path: &Path, hash: &mut Sha256, sync: bool) -> CliResult<()> {
         return Err(refuse("state image contains a non-file entry"));
     }
     Ok(())
+}
+
+fn empty_sidecar(path: &Path) -> CliResult<bool> {
+    let Some(name) = path.file_name().and_then(OsStr::to_str) else {
+        return Ok(false);
+    };
+    if !matches!(
+        name,
+        "runtime.sqlite3-wal"
+            | "runtime.sqlite3-shm"
+            | "product.sqlite3-wal"
+            | "product.sqlite3-shm"
+    ) {
+        return Ok(false);
+    }
+    let meta = fs::symlink_metadata(path).map_err(io_error)?;
+    Ok(meta.is_file()
+        && meta.len() == 0
+        && meta.nlink() == 1
+        && meta.uid() == rustix::process::geteuid().as_raw()
+        && meta.mode() & 0o022 == 0)
 }

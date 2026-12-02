@@ -37,7 +37,7 @@ pub(super) fn upgrade_stopped(
         return Ok(());
     }
     // Exclude pre-existing embedded writers before taking either SQLite lock.
-    let _admission = crate::writers::admission(paths, true)?;
+    let _admission = crate::writers::exclusive_writer(paths)?;
     let databases = databases(paths);
     let locks = databases
         .iter()
@@ -74,7 +74,7 @@ pub(super) struct Rehearsal {
 const REHEARSAL_TIME: Duration = Duration::from_secs(120);
 const REHEARSAL_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 
-/// Copies the product and tree stores into `into/stores` and applies this
+/// Copies the product store into `into/stores` and applies this
 /// build's pending revisions there; rehearses a pending runtime bootstrap on
 /// a copy too. The live stores are only read. The directory must not exist
 /// and must sit directly under the product home, where `--store-probe` reads.

@@ -473,6 +473,8 @@ fn run(arguments: impl IntoIterator<Item = OsString>) -> CliResult<ProcessOutcom
                 activation::rollback(paths, *discard_candidate, &mut out)
             }
             CutCommand::Status => activation::status(paths, &mut out),
+            CutCommand::Abort => activation::abort(paths, &mut out),
+            CutCommand::Retire { yes } => activation::retire(paths, *yes, &mut out),
         };
     }
     if let Command::HostInstall(install) = &command {

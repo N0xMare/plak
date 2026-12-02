@@ -106,6 +106,7 @@ pub(crate) fn stage(
     into: &Path,
     out: &mut dyn io::Write,
 ) -> CliResult<ProcessOutcome> {
+    activation::require_platform()?;
     paths.ensure_private_state_home().map_err(CliFailure::new)?;
     let _host =
         crate::host_lock::HostLock::take_home_only(paths, crate::build_identity::binary_id())?;

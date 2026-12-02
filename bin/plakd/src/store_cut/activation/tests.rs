@@ -67,7 +67,7 @@ fn rollback_rejects_write_admission_unless_discard_is_explicit() {
     promote(&paths, &staged, &approved, &mut io::sink()).unwrap();
     let intent: Intent = read_json(&cut.record(INTENT)).unwrap();
     assert!(admits_native(&paths).unwrap());
-    mark_writer(&paths).unwrap();
+    drop(crate::writers::exclusive_writer(&paths).unwrap());
     assert!(rollback(&paths, false, &mut io::sink()).is_err());
     rollback(&paths, true, &mut io::sink()).unwrap();
     check_image(&cut.source, &intent.source_sha256).unwrap();
@@ -99,9 +99,76 @@ fn promotion_cannot_exchange_a_source_reopened_after_candidate_publication() {
     );
     assert!(cut.status().unwrap() == Phase::PromotionPrepared);
     assert!(!admits_native(&paths).unwrap());
+    abort(&paths, &mut io::sink()).unwrap();
     drop(writer);
+    assert!(cut.source.is_dir());
+    assert!(!cut.native.exists());
+    assert!(cut.record(ABORTED_CANDIDATE).is_dir());
+    assert!(cut.status().unwrap() == Phase::Aborted);
+}
+
+#[test]
+fn abort_preserves_a_source_changed_after_preparation() {
+    let root = sandbox();
+    let (paths, staged, approved) = fixture(root.path());
+    let cut = Cut::at(&paths);
+    let path = cut.source.join("sessions");
+    let result = promote_with(&paths, &staged, &approved, &mut io::sink(), |at| {
+        if at == "candidate-published" {
+            fs::create_dir(&path).unwrap();
+        }
+    });
+    assert!(
+        result
+            .unwrap_err()
+            .message()
+            .contains("state image differs")
+    );
+    assert!(cut.status().unwrap() == Phase::PromotionPrepared);
+    abort(&paths, &mut io::sink()).unwrap();
+    assert!(path.is_dir());
+    assert!(!admits_native(&paths).unwrap());
+}
+
+#[test]
+fn zero_length_native_sidecars_do_not_require_discard() {
+    let root = sandbox();
+    let (paths, staged, approved) = fixture(root.path());
+    let cut = Cut::at(&paths);
     promote(&paths, &staged, &approved, &mut io::sink()).unwrap();
-    assert!(admits_native(&paths).unwrap());
+    for name in ["product.sqlite3-wal", "product.sqlite3-shm"] {
+        record(&cut.native.join(name), b"").unwrap();
+    }
+    rollback(&paths, false, &mut io::sink()).unwrap();
+    assert!(cut.status().unwrap() == Phase::RolledBack);
+}
+
+#[test]
+fn discard_refuses_changed_runtime_history() {
+    // Change each signal independently. The second synthetic edit leaves
+    // the feed tail alone, so receipt evidence is what prevents discard.
+    for change in [
+        "INSERT INTO sessions VALUES(
+             '00000000-0000-0000-0000-000000000001',
+             '00000000-0000-0000-0000-000000000002',
+             zeroblob(8),zeroblob(8),0,1,0,1,1,0)",
+        "PRAGMA foreign_keys=OFF;
+         INSERT INTO commit_receipts VALUES(
+             'checkpoint','session','branch','owner',zeroblob(8),zeroblob(56),0,
+             zeroblob(8),zeroblob(8),'parent',zeroblob(8),zeroblob(32),1)",
+    ] {
+        let root = sandbox();
+        let (paths, staged, approved) = fixture(root.path());
+        let cut = Cut::at(&paths);
+        promote(&paths, &staged, &approved, &mut io::sink()).unwrap();
+        let database = rusqlite::Connection::open(cut.native.join(FILES[0])).unwrap();
+        database.execute_batch(change).unwrap();
+        drop(database);
+        let error = rollback(&paths, true, &mut io::sink()).unwrap_err();
+        assert!(error.message().contains("fix forward"));
+        assert!(cut.status().unwrap() == Phase::Promoted);
+        assert!(!cut.record(INVERSE).exists());
+    }
 }
 
 #[test]
@@ -124,7 +191,11 @@ fn cut_interruptions_are_resumable_at_every_publication_boundary() {
                 .unwrap();
             }
         };
-        if at.starts_with("rollback") {
+        if at.starts_with("abort") {
+            abort_with(&paths, &mut io::sink(), boundary).unwrap();
+        } else if at.starts_with("retire") {
+            retire_with(&paths, true, &mut io::sink(), boundary).unwrap();
+        } else if at.starts_with("rollback") {
             rollback_with(&paths, false, &mut io::sink(), boundary).unwrap();
         } else {
             promote_with(
@@ -150,13 +221,30 @@ fn cut_interruptions_are_resumable_at_every_publication_boundary() {
         "rollback-exchanged",
         "rollback-receipt",
         "rollback-complete",
+        "abort-prepared",
+        "abort-moved",
+        "retire-prepared",
+        "retire-removed",
     ] {
         let root = sandbox();
         let (paths, staged, approved) = fixture(root.path());
         let cut = Cut::at(&paths);
         let inverse = at.starts_with("rollback");
-        if inverse {
+        let retiring = at.starts_with("retire");
+        let aborting = at.starts_with("abort");
+        if inverse || retiring {
             promote(&paths, &staged, &approved, &mut io::sink()).unwrap();
+        } else if aborting {
+            // Refuse just before exchange, leaving the staged candidate in
+            // the native path and the original directory untouched.
+            assert!(
+                promote_with(&paths, &staged, &approved, &mut io::sink(), |at| {
+                    if at == "candidate-published" {
+                        fs::create_dir(cut.source.join("sessions")).unwrap();
+                    }
+                })
+                .is_err()
+            );
         }
         let exit = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", FILTER])
@@ -166,6 +254,26 @@ fn cut_interruptions_are_resumable_at_every_publication_boundary() {
             .status()
             .unwrap();
         assert_eq!(exit.signal(), Some(9), "{at}");
+        if aborting {
+            assert!(!admits_native(&paths).unwrap());
+            abort(&paths, &mut io::sink()).unwrap();
+            assert!(cut.status().unwrap() == Phase::Aborted);
+            assert!(cut.source.is_dir());
+            assert!(cut.record(ABORTED_CANDIDATE).is_dir());
+            continue;
+        }
+        if retiring {
+            assert!(admits_native(&paths).unwrap());
+            assert!(rollback(&paths, true, &mut io::sink()).is_err());
+            if at == "retire-prepared" {
+                fs::remove_file(cut.retained.join(FILES[0])).unwrap();
+            }
+            retire(&paths, true, &mut io::sink()).unwrap();
+            assert!(cut.status().unwrap() == Phase::Retired);
+            assert!(admits_native(&paths).unwrap());
+            assert!(!cut.retained.exists());
+            continue;
+        }
         assert_ne!(cut.source.is_dir(), cut.retained.is_dir(), "{at}");
         if inverse {
             rollback(&paths, false, &mut io::sink()).unwrap();
@@ -181,11 +289,13 @@ fn cut_interruptions_are_resumable_at_every_publication_boundary() {
 }
 
 #[test]
-#[ignore = "requires the pinned install-predecessor executable"]
 fn pinned_predecessor_cannot_start_or_create_state_after_promotion() {
-    let old = PathBuf::from(std::env::var_os("PLAK_CUT_PREDECESSOR").unwrap());
+    let Some(old) = pinned_predecessor() else {
+        return;
+    };
     let root = sandbox();
     let (paths, staged, approved) = fixture(root.path());
+    let cut = Cut::at(&paths);
     let command = || {
         let mut command = Command::new(&old);
         command
@@ -268,7 +378,33 @@ fn pinned_predecessor_cannot_start_or_create_state_after_promotion() {
         assert_eq!(inventory_names(root.path()), names);
         eprintln!("predecessor {args:?} refused without changing state: {stderr}");
     }
+    let before = candidate_digest(&cut.native, false, true).unwrap();
+    let backup = root.path().join("predecessor-backup");
+    for args in [
+        &["state", "prune-legacy", "--yes"][..],
+        &["store", "backup", backup.to_str().unwrap(), "--stopped"][..],
+        &["doctor"][..],
+    ] {
+        let output = run(args);
+        assert!(!output.status.success(), "{args:?}");
+        assert_eq!(
+            candidate_digest(&cut.native, false, true).unwrap(),
+            before,
+            "{args:?} changed candidate"
+        );
+        assert!(is_stub(&cut.source).unwrap(), "{args:?} removed the fence");
+        assert!(!backup.exists());
+        eprintln!(
+            "predecessor {args:?} left durable candidate state unchanged ({})",
+            output.status
+        );
+    }
     rollback(&paths, false, &mut io::sink()).unwrap();
+}
+
+fn pinned_predecessor() -> Option<PathBuf> {
+    std::env::var_os("PLAK_INSTALL_PREDECESSOR")
+        .map(|directory| PathBuf::from(directory).join("plakd"))
 }
 
 fn inventory_names(path: &Path) -> Vec<PathBuf> {
@@ -288,9 +424,10 @@ fn inventory_names(path: &Path) -> Vec<PathBuf> {
 }
 
 #[test]
-#[ignore = "requires the pinned install-predecessor executable"]
 fn pinned_predecessor_backup_reopens_through_the_cut_and_rollback() {
-    let binary = PathBuf::from(std::env::var_os("PLAK_CUT_PREDECESSOR").unwrap());
+    let Some(binary) = pinned_predecessor() else {
+        return;
+    };
     let root = sandbox();
     let paths = PlakPaths::explicit(root.path().join("home"));
     fs::DirBuilder::new()
@@ -509,6 +646,16 @@ fn pinned_predecessor_backup_reopens_through_the_cut_and_rollback() {
         run(&["tree", "release", &held, "--force"]);
     }
     trim_fixture_child_feed(&cut.source.join(FILES[0]), locator.parse().unwrap());
+    let inventory = Path::new("deleted-artifacts/00000000-0000-0000-0000-000000000099.json");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(cut.source.join("deleted-artifacts"))
+        .unwrap();
+    let inventory_bytes = artifact::canonical(&serde_json::json!({
+        "launch": root.path(), "worktrees": [], "references": [],
+    }))
+    .unwrap();
+    record(&cut.source.join(inventory), &inventory_bytes).unwrap();
     let backup = root.path().join("backup");
     run(&["store", "backup", backup.to_str().unwrap(), "--stopped"]);
     let manifest = fs::read(backup.join("manifest.json")).unwrap();
@@ -534,6 +681,7 @@ fn pinned_predecessor_backup_reopens_through_the_cut_and_rollback() {
         .unwrap()
     };
     let receipt: serde_json::Value = serde_json::from_slice(&transfer).unwrap();
+    assert_eq!(fs::read(staged.join(inventory)).unwrap(), inventory_bytes);
     assert_eq!(receipt["runtime_heads_rehearsed"], sessions + 2);
     assert_eq!(receipt["artifact_inventory"]["jobs"]["files"], 1);
     assert!(
@@ -547,6 +695,10 @@ fn pinned_predecessor_backup_reopens_through_the_cut_and_rollback() {
     let transfer_digest = artifact::hex_digest(&Sha256::digest(&transfer));
     promote(&paths, &staged, &transfer_digest, &mut io::sink()).unwrap();
     assert!(admits_native(&paths).unwrap());
+    assert_eq!(
+        fs::read(cut.native.join(inventory)).unwrap(),
+        inventory_bytes
+    );
     assert_eq!(fs::read(cut.native.join(FILES[0])).unwrap(), image);
     assert_eq!(
         fs::read(cut.native.join(&output_path)).unwrap(),
