@@ -39,6 +39,14 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# A shared compiler-cache server must outlive the scratch directory below.
+# Also cover a wrapper set only in Cargo config when sccache is on PATH.
+wrapper="${RUSTC_WRAPPER-${CARGO_BUILD_RUSTC_WRAPPER-sccache}}"
+if [[ "${wrapper##*/}" == sccache ]] && command -v -- "$wrapper" >/dev/null; then
+  # --start-server also fails when another client has already started it.
+  TMPDIR=/tmp "$wrapper" --start-server >/dev/null 2>&1 || true
+fi
+
 # bash, not a direct exec: callers copy the selector without its executable bit.
 if [[ ${#fresh[@]} -gt 0 && -f "$here/test-processes.py" ]]; then
   # Check before --fresh erases the homes and lock files needed for diagnosis.

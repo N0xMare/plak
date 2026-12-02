@@ -188,6 +188,46 @@ class TestTmpdirSelectorTests(unittest.TestCase):
         self.assertEqual(gitconfig.read_text(), "")
         self.assertEqual(values["GIT_CONFIG_NOSYSTEM"], "1")
 
+    def test_test_env_starts_sccache_outside_gate_scratch(self):
+        script = ROOT / "tools/gate/test-env.sh"
+        bin_dir = self.base / "fake-bin"
+        bin_dir.mkdir()
+        wrapper = bin_dir / "sccache"
+        start_log = self.base / "sccache-start"
+        wrapper.write_text('#!/bin/sh\nprintf "%s\\n" "$TMPDIR" "$@" >"$START_LOG"\nexit 1\n')
+        wrapper.chmod(0o700)
+        scratch = self.base / "gate-scratch"
+        env = dict(
+            self.env,
+            PATH=f"{bin_dir}{os.pathsep}{self.env['PATH']}",
+            PLAK_TEST_TMPDIR=str(scratch),
+            TMPDIR=str(scratch),
+            START_LOG=str(start_log),
+        )
+        for key in ("RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"):
+            env.pop(key, None)
+        for override in (
+            {"RUSTC_WRAPPER": str(wrapper)},
+            {"CARGO_BUILD_RUSTC_WRAPPER": str(wrapper)},
+            {},
+            {"RUSTC_WRAPPER": ""},
+        ):
+            with self.subTest(override=override):
+                start_log.unlink(missing_ok=True)
+                result = subprocess.run(
+                    ["bash", str(script), "--json"],
+                    env=env | override,
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(Path(json.loads(result.stdout)["TMPDIR"]), scratch.resolve())
+                if override == {"RUSTC_WRAPPER": ""}:
+                    self.assertFalse(start_log.exists())
+                else:
+                    self.assertEqual(start_log.read_text().splitlines(), ["/tmp", "--start-server"])
+
     def test_test_env_falls_back_to_the_newest_installed_pinned_jj(self):
         gate = self.checkout / "tools/gate"
         for name in ("test-env.sh", "dev-tools-prefix.sh"):
