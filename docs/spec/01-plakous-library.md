@@ -1495,2654 +1495,1288 @@ committed records.
 
 ## 6. Providers, protocol families, and admission
 
-`plakous_providers::families::responses` owns the Responses wire kernel and its shared dialect hosts.
+The published-internal `plakous-providers` crate owns the family kernels,
+dialects, transport and auth. Its `auth::api_key` module owns the single
+zeroizing, non-`Clone`, non-Serde key type and the facade's grant and source
+primitives. No supported API exposes raw key text. Each API-key route owns its
+origin, authority and bearer formatting. Non-secret generation selection
+precedes reservation; bearer resolution requires that generation's exact
+grant and the concrete integration request, not a later metadata lookup.
+Generation and bearer resolution have no default implementation. Sources report
+redaction-safe errors in the provider's error vocabulary. The shared key
+constructor rejects empty, oversized or control-byte text; xAI enforces its
+tighter ASCII-graphic bound at product load and dispatch. The source modules
+own hash domains and bounds. Anthropic OAuth renewal retains its separate
+opaque key-container identity only with the original key and after the
+renewal fence.
 
-`plakous_providers::auth::api_key` owns the single zeroizing, non-`Clone`, non-Serde
-`ApiKey`, `ApiKeyGenerationGrant<A>`, `ApiKeySource<R, A>` and
-`StaticApiKeySource<A>`. The supported facade exposes them through `api_key`.
-The four API-key integrations retain their own origin and source-owned authority
-type. A source returns non-secret generation metadata before reservation; bearer
-resolution takes the integration's concrete request and the exact admitted
-grant. Metadata-only selection cannot substitute for a physical request proof.
-OpenRouter Chat, Messages and Responses each retain the model's admitted
-generation through dispatch; a later metadata lookup cannot replace it before
-bearer resolution.
-Hosted API credential ports receive a validated product `AccountRef` for
-every source construction and catalog lookup. Runtime-only `ApiTarget` owns
-that reference alongside the provider/wire; persisted `TargetSelection` keeps
-its encoding and validates the recorded account before constructing the target.
-The platform runtime never reconstructs a default account from a provider.
-Named product slots scope source authority without changing upstream identity,
-prompt/profile behavior, or the default source's bytes.
-Native slot inventory reads only validated local directory names, never bearer
-payloads or ambient credentials. Upstream-account comparison reads an authenticated
-digest from the exact selected Ready slot; missing, busy or unreadable evidence
-is unknown. This operation does not refresh or contact a provider. It is separate
-from source authority, so sibling slots may share an upstream account without
-sharing a dispatch authority or writer lock.
-There are no default source methods, cross-route fallback or branded secret
-wrappers. Key construction rejects empty, over-64-KiB or control-byte text;
-xAI product key loading applies its 16-KiB ASCII-graphic bound before granting
-a generation; the dispatch fence checks that bound as well.
-Raw text access is absent from the supported API-key facade; integrations read
-it through the unsupported, doc-hidden `plakous_providers::auth::api_key::ExposeApiKey`
-trait. Bearer formatting and execution-authority
-derivation stay integration-private. Source failures use
-redaction-safe `ApiKeyError` variants, translated to each provider's error type.
-The existing three generation-hash domains and every hosted listing-cache key
-are unchanged. Anthropic's opaque key-container identity is separate from the
-generation fingerprint; renewal retains container identity only when supplied
-the original key, after the integration's OAuth renewal fence.
+Hosted sources and catalog lookups take a validated product `AccountRef`.
+The runtime `ApiTarget` retains it; construction validates the persisted
+selection rather than inferring a default account from the provider. Named
+slots scope source and writer authority, not upstream identity, prompt
+behavior or the default source. Inventory reads validated directory names,
+not secrets or ambient credentials. Upstream-account comparison reads the
+exact Ready slot's authenticated digest without refresh or network I/O.
+Missing, busy or unreadable evidence is unknown; equal digests do not merge
+slot authority.
 
-`plakous_providers::exchange::catalog` owns bounded catalog GET/body/status handling,
-ordered safe-id and duplicate checks, effort-ladder lookup and exact-id
-classification traversal. Integrations supply their exact
-origin, authentication headers, schema, punctuation policy, row checks and
-reviewed family rules. Unsafe ids are skipped for OpenAI and xAI but fail the
-Anthropic listing. Row bounds precede filtering; duplicate checks precede
-provider-specific row validation. Reviewed-table loading, schema and family
-admission belong to each provider, including the Anthropic admission timestamp
-and OpenAI manifest. Hosted listing-cache policy is specified in spec 02 Section 2.3.
+The shared `plakous_providers::exchange::catalog` checks bounds before
+filtering and duplicates before provider-specific validation. Unsafe ids
+fail Anthropic listings and are skipped by OpenAI and xAI. Integrations own
+exact route headers, schema, safe punctuation, reviewed-table loading and
+family admission, including the Anthropic timestamp and OpenAI manifest.
+For the hosted listing cache, see chapter 02 Section 2.3.
 
 ### 6.1 Three kernels, thin dialects
 
-Plakous has one neutral runtime and three wire-family kernels:
+One neutral runtime uses three kernels in `plakous_providers::families`.
+Responses owns request construction, projection, continuation and attempt hooks.
+Messages owns block order, adjacency, thinking, signatures, caching and
+compaction. Chat Completions owns bounded messages and tools, choice and
+usage lifecycle, configured exact reasoning replay and SSE `[DONE]`.
 
-- **Responses** -- OpenAI Responses-shaped routes: shared request construction,
-  streaming projector, continuation, and Responses-specific attempt hooks.
-- **Messages** -- Anthropic Messages semantics: its own ordering, tool-result
-  adjacency, thinking and signature handling, cache prefixes, and compaction
-  behavior.
-- **Chat Completions** -- bounded messages and tools, choice lifecycle, finish
-  and usage, exact configured reasoning replay, and SSE `[DONE]` semantics.
+Chat tolerates additive fields in known chunk, choice and usage envelopes;
+recognized provider and cost fields obey the dialect. A choice requires a
+delta or finish reason, never choice-level content such as `message` or
+`text`. Deltas and function calls stay closed. Messages tolerates additions
+in known event, message, usage, text, thinking, signature and refusal shapes;
+terminal deltas, tool starts and input deltas, caller, container and recognized
+authority shapes stay closed. Unknown semantic actions cannot stand in for
+known ones; known fields obey types, bounds, ordering and accounting.
+Tolerance applies to external DTOs only, not owned wire formats, exact replay
+or canonical codecs. Unknown variants are safely retained or typed refusals,
+never capability evidence.
 
-Chat ignores additive fields on known chunk and choice envelopes and usage
-objects; selected provider and cost fields still obey the configured dialect.
-A choice requires a delta or a finish reason. Known content fields, including
-`message` and `text`, cannot appear on the choice itself, even with a delta or
-a finish reason present. Chat deltas and function-call objects remain closed
-because they carry model output and tool intent. Messages ignores additive fields on known event and
-message envelopes, usage and known text, thinking, signature and refusal
-objects. Its terminal delta, tool start and input delta, caller, container,
-and recognized route-specific authority shapes stay closed. Neither handles an
-unknown event, delta type, tool owner, or finish reason as a known semantic
-action. Known fields still obey their types, bounds, accounting and ordering.
-This tolerance is only at external provider response DTOs: Plakous-owned
-wire formats, exact replay artifacts and persisted canonical codecs do not
-inherit it.
+A dialect owns origins, paths, headers, auth, catalog, pins, evidence and
+bounded wire variations. It MUST NOT duplicate a stream machine, history,
+attempt loop, tool or agent runtime, or bypass an attempt fence. A new
+provider on an existing kernel adds tables and small hooks; a new family
+requires a spec change. Each integration preserves at most one active
+bounded family artifact. It retains ordered content without reclassification,
+exact tool correlation and required adjacency, requested and actual model
+and response identities, stop details, usage, cache and continuation facts,
+errors, retry advice, retention and cancellation uncertainty.
 
-A dialect owns origins, paths, headers, authentication mode, catalog policy,
-pin tables, capability evidence, and bounded wire deltas. It MUST NOT own a
-second stream state machine, history stack, attempt loop, tool
-runtime, attempt-fencing bypass, or agent runtime. A new commercial name inside
-an existing family is tables and small hooks; a genuinely new wire family
-requires a change to this chapter.
+Messages terminal refusal revokes all provisional output, including closed
+text, reasoning and client proposals. Canonical output is empty with finish
+`Refusal`; usage, response and plan identity and metadata survive. Optional
+category and explanation are stripped of controls, redacted (chapter 04
+Section 5) and publicly bounded; absent or null values add nothing. Observations
+are not history or replay; only a committed refusal emits typed `ModelRefusal`,
+including after recovery, without changing durability. No refused tool runs,
+no result is fabricated, and earlier history and admitted input survive.
 
-Each integration preserves at most one active manifest family artifact holding
-the bounded opaque continuation, replay, reasoning, cache, and protocol state
-needed to continue faithfully. Each also preserves, as applicable: ordered
-text, reasoning, tool, media, citation, refusal, and unknown content without
-reclassification; exact tool-call and result correlation and protocol-mandated
-adjacency; requested and actual model identity, response identity, stop
-details, usage, cache facts, and continuation material; and provider errors,
-retry hints, storage and retention facts, and cancellation uncertainty.
+With closed client input, even cut input, Messages `max_tokens` likewise revokes
+output without parsing it and seals empty `Length` with detail
+`stop_reason=max_tokens`. Without client input it keeps the ordinary Length path.
+Chat `length` with a tool slot likewise revokes without parsing or projecting;
+`tool_calls` without a slot and other finishes with a slot are invalid. For the
+output-limit retry and Responses unfinished calls, see Section 6.7.
+Messages context-window overflow fails before finish mapping, not as Length:
+without possible hosted effects Anthropic and OpenRouter classify
+`context_overflow` as `ContextLimit` for one `OverflowFold` (Section 5.5).
+No provisional content commits and closed client input is dropped unparsed.
 
-The hosted private completion projection retains the neutral finish reason through
-normal and recovered publication. A committed refusal emits a typed `ModelRefusal`
-observation;
-this does not add assistant content or change canonical history or durability.
+With possible hosted effects, Messages refusal, client-input revocation and
+context overflow require reconciliation, not retry. A programmatic tool is
+hosted from block start and deferred until the stop reason, not flushed by a
+delta without one, `max_tokens` or overflow, even if input closed. Other
+applicable stops require complete JSON object input; complete programmatic
+calls flush under `tool_use`.
 
-Messages `stop_reason: refusal` is a terminal provider refusal, including
-empty content and a stream that already closed text, reasoning, or client-tool
-proposal blocks. The entire provisional response is discarded at that terminal:
-canonical output is empty, finish reason is `Refusal`, and usage, response
-identity, request-plan identity, and provider metadata are retained. Optional
-provider refusal category and explanation enter the existing neutral finish
-detail only after control-character removal, credential redaction (the shared
-display redactor of chapter 04 Section 5), and the
-2,048-byte public diagnostic bound. Missing or null fields add no explanation. Stream
-observations remain provisional; they are not assistant history or replay
-material. No refused proposal executes and no tool result is fabricated.
-The user's admitted input and all earlier committed history remain intact.
+The neutral assembler validates identity, metadata, plan, usage and order
+before empty Refusal or Length can revoke a block. Only local or MCP
+`Requested` calls are revocable, even if canonically closed; open non-tool
+blocks, pending or settled calls, streamed results and possible hosted effects
+cannot be discarded. Messages requires physical block stop and bounded
+retention of client input before deciding how to parse it. Under a complete
+tool-use stop without possible hosted effects, malformed syntax may remain
+an unparsed Requested proposal; Chat admits a closed identified function
+proposal similarly. Only Requested client proposals under a tool-call terminal
+may carry unparsed input. Admission returns correlated `InvalidArguments`
+before execution. Chat and Responses replay this only with the correlated
+terminal failure, never a success or update. Responses custom tools receive
+raw text; functions receive an object wrapping the text, as for historical
+UTF-8 custom input on a function-only target. Messages uses historical
+input-object lowering. Replay never executes the call again. Invalid framing, ambiguous Chat
+JSON, non-object values and incomplete hosted or programmatic inputs refuse.
 
-Messages `stop_reason: max_tokens` is the documented output-limit stop, and the
-service may end it inside a client `tool_use` block, with its input cut
-anywhere. When that stop arrives after any closed client-tool input, complete
-or not, the entire provisional response is revoked exactly as for refusal: no
-client input is parsed, canonical output is empty, finish reason is `Length`
-with detail `stop_reason=max_tokens`, and usage, response identity,
-request-plan identity, and provider metadata are retained. The driver
-classifies that empty Length as typed `OutputLimit` (Section 5.5): it discards the
-response, retries once with the output-limit note, and a second consecutive
-output limit fails the turn. No revoked proposal is offered for execution,
-recorded as a call, or replayed. An output-limit stop without client input
-keeps its output and takes the ordinary Length path. An output-limit stop that
-would revoke client input after possible hosted effects is an unsupported
-terminal requiring reconciliation, as for refusal.
+A refusal block under a different stop reason or inconsistent stop detail is
+invalid. A non-refusal tool/stop mismatch reports only the fixed stop and
+client/provider counts. Refusal cannot authorize fallback, retry or dispatch.
+A committed client-only refusal is quiescent and allows exact reopen or a new
+explicit turn, without discarded content or a guarantee the provider accepts
+unchanged context. Replay ignores stop reasons. Context contracts and
+prepared records bind projection semantics; the family implementations own their
+projection identities.
 
-Messages `stop_reason: model_context_window_exceeded` is a context overflow,
-not an output limit. The stream fails before a terminal response is sealed:
-there is no empty `Length` and nothing from the provisional response is
-committed. With no hosted effect, Anthropic and OpenRouter mark the failure
-`context_overflow` and classify `ModelErrorKind::ContextLimit`, so the driver
-takes one `OverflowFold` (Section 5.5). Closed client-tool input is dropped unparsed.
-After possible hosted effects the same stop is an unsupported terminal
-requiring reconciliation, not `ContextLimit`. Reject the stop before finish
-mapping; it never produces a `Length` terminal. Replay ignores stop reasons.
+Messages item replay binds stable descriptor semantics and exact account,
+requested and reported model, selected and effective configuration, API
+version and betas. Compatible signed/redacted thinking and order survive
+byte-exact through observation refresh; plan validation and dispatch still
+require fresh descriptor bindings.
 
-A programmatic `tool_use` (a customer tool invoked by a provider-hosted
-caller) stays deferred until the terminal reason is known, and it is a hosted
-effect from the moment its block starts. `max_tokens` does not flush it,
-whether or not its JSON closed. The cut is the reconciliation terminal in
-every case: an unsupported terminal, not an `OutputLimit`, and the driver does
-not retry it. A context-window stop after that mark is the same reconciliation
-terminal, not `ContextLimit`. A `message_delta` that has not yet carried a
-stop reason does not flush the deferred call. Any other stop still requires
-complete JSON object input; a cut input fails as invalid JSON. A complete
-programmatic call under `tool_use` still flushes.
+Messages collects start and delta citations in arrival order without changing
+text. Native document offsets are source, not answer, coordinates. Bound
+opaque native JSON, including encrypted citation material, substitutes for
+semantic text exactly once. With an incompatible binding, valid cited text
+lowers portably with one content-free diagnostic; malformed payloads, target
+mismatch, duplicate targets and incompatible opaque-only content refuse.
+The Messages artifact codec pins the native tag; an older decoder refuses it
+rather than silently stripping citations. See chapter 02 Section 2.5.1 for
+export carry.
 
-Chat Completions `finish_reason: length` with any tool-call slot is revoked the
-same way as a Messages `max_tokens` client tool: no slot is parsed or
-projected, and the terminal is an empty `Length`. `tool_calls` without a slot
-and any other finish with a slot remain invalid. Responses already reports an
-unfinished function call at `max_output_tokens` as a definite output-limit
-failure (Section 6.5), with the same consequence.
+Unfamiliar informational blocks and deltas consume normal wire, event, block
+and byte budgets. A content-free diagnostic counts skipped blocks, excluding
+names and payloads. Wire indexes stay contiguous; canonical indexes exclude
+skips. If all content is skipped, a count-only opaque `Omit` marker satisfies
+nonempty success without becoming text or being sent upstream. The Messages
+stream kernel owns the syntactic protected-block test: signed/encrypted
+markers, including nested keys, preserve complete native JSON; they do not
+prove unmarked semantics optional. Unknown deltas on protected blocks,
+unknown tool semantics or caller/container/result references, unresolved hosted
+predecessors, and signature, citation or input deltas on skipped blocks refuse.
+Excluded fallback, multimodal, structured and unadmitted server-tool content
+also refuses. Informational skips do not revoke client calls or bypass tool,
+signature or lineage checks; standalone citations without a text block refuse.
 
-The neutral response assembler permits an empty `Refusal` or `Length` terminal
-to revoke provisional output after validating normal identity, metadata, plan,
-usage, and output ordering. Unfinished local requested-tool input may be
-revoked without JSON interpretation; other open canonical blocks remain
-invalid. Messages still requires physical `content_block_stop` before terminal
-metadata. It retains closed client input under the existing byte/event bounds
-until the terminal reason is known, and parses it only under a terminal that
-neither refuses, overflows the context window, nor stops at an output limit.
-Under a complete tool-use terminal with no possible hosted effects,
-Messages can retain syntactically malformed JSON as an unparsed local or MCP
-proposal; Chat does the same for a closed, identified function call under
-`tool_calls`. The neutral assembler admits only `Requested` client proposals
-with unparsed input under a tool-call terminal. Tool admission rejects them
-as `InvalidArguments` before execution and returns a correlated tool failure
-to the model. Chat only lowers such a requested call into a historical input
-object when paired with its terminal failure, never a success or update.
-Responses likewise requires the correlated failure. On a custom-tool rebind
-it sends the raw input text; for a function it wraps the text in a JSON
-object, as it does when lowering a historical UTF-8 custom call onto a
-function-only target. This is historical input, not a new invocation.
-Messages uses its historical input-object projection. Invalid framing,
-ambiguous Chat JSON, non-object values, and incomplete programmatic or
-provider-hosted input still fail closed.
-Only local and MCP tool calls still in `Requested` are revocable, including
-completed canonical blocks. `Pending`, `Completed`, and `Failed` calls retain
-possible effects and cannot be discarded. Possible provider-hosted effects or streamed tool results cannot be discarded
-through this rule. Messages refusal after possible hosted effects remains an
-unsupported terminal requiring the existing reconciliation path.
+Messages has only signed thinking and opaque redacted thinking as reasoning
+replay. Claude OAuth and Anthropic API use the same exact-replay constructor:
+unsigned, empty-signature, incompatible or unrepresentable reasoning never
+flattens to text. OpenRouter Messages instead strips incompatible opaque
+thinking with a bounded diagnostic and projects nonreplayable visible reasoning
+as text without a missing-signature diagnostic. Drops are diagnosed subject
+to the disabled-thinking exception below.
 
-A refusal block under another stop reason and inconsistent stop details remain
-invalid. A non-refusal terminal tool mismatch (`tool_use` without a client
-proposal, or client proposals under `end_turn`, `stop_sequence` or
-`pause_turn`) reports only the fixed stop reason and client/provider proposal
-counts. Refusal does not authorize fallback, retry,
-or another model dispatch. A committed client-only refusal is quiescent and can
-be reopened or accept a new explicit turn; no discarded content is replayed.
-The canonical projection identities are `messages.projection.v3` for Claude
-OAuth and `openrouter-messages-canonical-v2` for OpenRouter Messages. Their
-context contracts and prepared records bind these semantics; wire, accounting,
-authentication, and persistence codecs keep their existing revisions. The
-output-limit revocation, the context-window failure, and the programmatic
-reconciliation cut keep these identities and the Chat projection identities:
-they only reject terminals or admit an empty Length that is never committed;
-replay ignores stop reasons.
+Maintained Anthropic routes refuse incompatible signed or redacted thinking
+unless a runtime-proven completed prefix covers a well-formed item. Quiescent
+committed history includes cancelled turns ending in tool results. Active
+roots close only history before `RecentIntent`; steering, round notes and
+assistant continuations never move it. Preparation binds proof to final
+projection, including tool-body elision, and rejects a mismatched proof.
+Compaction preparation and measurement use the same authority.
 
-This local admission guarantee does not promise that the service will accept
-unchanged context. Anthropic's streaming-refusal guidance calls for resetting or
-rephrasing the triggering context; a new session preserves the old session for
-audit without replaying its refused turn.
+Within that prefix, omit incompatible or missing replay (including after
+carry) with a typed content-free historical diagnostic, once per compatibility
+identity per request, without changing canonical history or authorizing replay.
+Identity binds source/target compatibility or missing-replay reason and target,
+not signatures, content, timing or history growth. Same-binding replay stays
+native; malformed or unproven incompatible signed replay still refuses even
+with thinking disabled. Disabled thinking suppresses both historical diagnostics;
+outside the prefix unsigned reasoning retains the live diagnostic. The
+diagnostic identity is transient. API replay accounts include key generation.
 
-Messages-family signed or redacted thinking and ordered blocks are retained
-byte-for-byte while replay is valid, including resume after refreshed capability
-observation timestamps. Item replay schema 4 binds the descriptor's stable
-semantic identity plus exact account, requested/reported model, selected/effective
-configuration, API version and beta set. Freshness-sensitive descriptor bindings
-remain mandatory for plan validation and dispatch; a stable replay binding never
-admits an old plan.
+Cancelled batches store calls as separate assistant items followed by their
+results. Messages and Chat fold only consecutive calls; intervening thinking,
+text, reasoning or server output before unfinished results refuses.
 
-Messages accepts text citations both on `content_block_start` and through
-`citations_delta`, in arrival order, without changing answer text. Canonical
-citations associate source metadata with that text. Native document character,
-page and content-block offsets locate the source, not the generated answer, so
-they do not become canonical answer ranges. A bound opaque companion retains
-the native cited-text block, including citation JSON and `encrypted_index`.
-Compatible replay substitutes it for its semantic text exactly once. A valid
-cited-text companion with an incompatible model, account, configuration, API
-version or beta binding is omitted: its canonical text lowers normally and one
-content-free diagnostic reports stripped native citation replay. Malformed
-payloads, mismatched target text, duplicate targets and incompatible opaque-only
-blocks without a portable text projection still refuse rather than fabricate data.
+A signature protects the input prefix, not just target configuration. Every
+Messages route and exact-model replay such as Chat `reasoning_details` retains
+native reasoning byte-exact on unchanged prefixes. After the first changed
+content in a summary, placeholder, image retirement or other prefix rewrite,
+remove all invalidated replay-bearing reasoning, including signed, omitted and
+redacted thinking. Never keep a later invalidated block, substitute prose, or
+let a later artifact resurrect it. Preserve other history and tool correlations.
+Appending results or a prompt does not invalidate an unchanged prefix; thinking
+stays complete with its calls and new reasoning on rewritten history may replay.
+This is not a provider retry or a promise that a target accepts the omission.
 
-Unfamiliar informational blocks and their informational deltas are consumed
-under the existing wire, event, block-count and byte limits. One content-free
-diagnostic counts skipped blocks; neither type names nor payloads enter it.
-Wire indexes remain contiguous while canonical indexes exclude skipped content.
-If all content is skipped, canonical output contains only an opaque skipped-block
-count with `Omit` fallback. This content-free marker satisfies the nonempty
-successful-output invariant; it is never sent to the provider or presented as
-answer text.
-Complete unfamiliar signed or encrypted blocks retain exact native JSON as bound
-opaque replay. This is a conservative syntactic heuristic: `signature`,
-`encrypted_content`, `encrypted_index` or `data` keys at any nesting depth, or
-`signed`, `encrypted`, `redacted` or `thinking` in the block type, mark protected
-content. Unmarked unfamiliar blocks take the counted informational-skip path;
-this is not evidence that every future semantic is replay-optional. Deliberately
-excluded fallback, multimodal, structured-output and unadmitted server-tool
-content refuses rather than taking that path.
-Unrecognized deltas on protected blocks refuse: their final native
-shape cannot be reconstructed safely. An unfamiliar block with tool semantics,
-a caller/container/tool-result reference, or an unresolved hosted-tool predecessor
-also refuses: skipping it could lose effects, correlation or continuation state.
-A signature, citation or tool-input delta on a skipped block refuses rather than
-lose required replay data. Informational blocks around ordinary direct client
-tool calls do not revoke those calls. Tool admission, signed-thinking validation
-and hosted-result lineage remain mandatory; standalone citation events without
-a text-block association remain unsupported.
+A manual-thinking continuation that lost its initial thinking refuses with
+`ProtectedHistory` when its latest user message still contains a tool result.
+Steering in that message does not close it; only a later user message without a
+tool result does. Adaptive thinking has no such constraint. Mid-turn manual
+thinking folds end the turn. Recompiling system content, instructions or tools
+while keeping signed reasoning can still invalidate it at the API-key Anthropic
+or OpenRouter provider; there is no blanket rebind refusal or local certificate
+of prefix compatibility. Claude OAuth can report server-side drops (Section 7.2).
 
-Sealed Messages artifacts add a distinct `native` block variant; the HTTP request
-serializer unwraps it into native JSON. Existing variants, artifact revisions
-and sealed digests are unchanged. An older decoder refuses that unfamiliar
-persisted tag as an invalid artifact envelope, rather than treating native cited
-text as uncited text. Exports v14 and v13 carry the opaque replay vocabulary
-(chapter 02 Section 2.5.1).
+Responses has no predecessor replay decoder. Only an exact active artifact
+authorizes continuation or encrypted reasoning within its covered canonical
+prefix, across results, later turns and reopen; execution appends results
+without rewriting Requested calls. Binding includes the stable prefix reuse
+identity, excluding `tool_choice`. Native compaction can additionally remove
+exactly its workflow trigger to reproduce that prefix, after target, expiry
+and coverage checks. Other prefix changes, changed projection, missing or
+expired artifact prepare fresh with complete context, not aggregate authority
+from item envelopes. Dialect, route, account, model/family, adapter, semantics
+and revisions, tool plan or storage mismatch refuses before prefix comparison
+and names the axis. Exact reopen reproduces the stable prefix or names the
+incompatible fields. In-session refinements are wrap-up choice (Section 3.3)
+and the native trigger. Native fit probes use the dispatch basis; harness
+summary, portable retry and offline successor probes attach no artifact.
+Rebind clears it. Observed full-prefix drift, including choice, emits field
+names (Section 11.2); a producer before reopen is unnamed.
 
-**On this wire reasoning has exactly two forms, and text is not one of them.** A
-thinking block is replayed with its signature or not at all, and a redacted block
-is replayed opaque or not at all. **Under exact thinking replay, reasoning that
-cannot take one of those two forms is dropped, never flattened into assistant
-text** -- whether it arrived without a signature, carried one bound to another
-protocol or configuration, carried an empty one, or has a visibility this wire
-has no native form for. **Claude OAuth and the maintained Anthropic API route both require exact
-thinking replay**, and both build their request translator through one
-constructor so the requirement cannot be dropped from one of them. **OpenRouter
-Messages does not**: like any route that has not adopted exact replay, it still
-strips incompatible opaque thinking under its portable projection policy, with a
-bounded model diagnostic, and still flattens reasoning it cannot replay into
-text. Under either policy a dropped block is diagnosed. The maintained Anthropic
-routes refuse incompatible signed or redacted thinking during preparation unless
-an exact runtime-proven completed-history prefix covers the item. A quiescent
-checkpoint proves its committed history closed, including a cancelled turn ending
-in tool results. During an active root, only history before its `RecentIntent`
-segment is closed; steering, the turn's own round notes and assistant
-continuations never establish that boundary. Context preparation binds this proof to the final selected request
-projection, including tool-body elision, and Messages rejects a mismatched proof.
+There is no replay floor within coverage. The exact producing account binding
+and version, model, family and dialect govern historical items, appended
+output and hosted lineage. Accountless envelopes never gain replay authority.
+Export carries scope (chapter 02 Section 2.5.1); fork and validated import
+cannot widen it. Section 10.2 owns the offline replay invalidation rule.
 
-For a well-formed thinking envelope in that proven completed-history prefix,
-an incompatible binding is an explicit historical projection transition, not
-a new current-turn replay failure. The maintained Anthropic routes omit the
-block and emit a typed, content-free historical projection diagnostic. Its identity binds
-source and target replay-compatibility facts, excluding signatures, thinking
-text, request timing and the growing history. Same-binding replay remains
-native; malformed or unfinished incompatible replay remains a preparation
-error. The transition classification never changes canonical history or grants
-permission to replay incompatible material. The diagnostic identity is transient
-diagnostic metadata and does not change serialized diagnostic or history
-encodings.
+Responses replay item and byte append limits bound one new response, not
+accumulated history. Reuse still validates the complete authorized prefix
+using actual canonical coordinates and borrowed payloads. Stateless sends
+that prefix; stored continuation sends only its uncovered suffix. Growth
+alone never drops a replay tail or forces fresh preparation. Append, artifact
+codec, integrity, binding and structure limits still apply; fresh preparation,
+compaction and OpenRouter Chat have no aggregate historical replay cutoff.
+Ordinary history and context bounds apply, and admission counts encrypted
+content in the full wire body under the inference and gateway ceiling
+(Section 13.2).
 
-Reasoning without replay in the same proven completed-history prefix (including
-history seeded after carry stripped replay) is also a historical projection on
-the exact-replay routes: omit it without changing wire bytes and emit one typed,
-content-free diagnostic per compatibility identity per request. Its identity binds
-the missing-replay reason and target replay-compatibility facts, never thinking
-text, signatures, timing or the growing history.
-Unsigned reasoning outside that prefix retains the live missing-replay diagnostic.
-When native thinking is disabled, neither historical case emits a projection
-diagnostic. This never bypasses replay validation: malformed or unproven
-incompatible signed replay still refuses preparation, regardless of that policy.
-The lenient OpenRouter Messages projection remains unchanged: unsigned visible
-reasoning takes its portable text path without a missing-signature diagnostic.
+Fresh Responses lowering preserves Requested calls and protected correlation.
+Empty known text or refusal parts alone retain exact native replay with
+unbound `Omit`; unknown content still needs compatible replay. An historical
+assistant refusal, protected opaque-only item or hosted call without exact
+replay fails as `ProtectedHistory`, not a projection warning or refusal
+flattened into text. This is shared by all Responses dialects.
 
-A cancelled provider batch records each tool call as its own assistant item,
-with the tool results after all of them. Messages and Chat Completions fold
-such a run into one assistant message. Only further tool calls fold: thinking,
-text, reasoning or server-tool output in front of unfinished tool results
-refuses the request, because Messages requires thinking to lead the assistant
-message and neither wire has a place for prose inside an open batch.
-Without a proof, replay stays exact. A freshly admitted rebind may therefore omit
-incompatible historical thinking while preserving canonical history and all
-ordinary text and tool exchanges. No signature is sent under a different binding,
-and no omitted reasoning becomes text. The API replay account includes the
-API-key generation, so a newly configured key cannot reuse the old signature even
-without aggregate replay metadata. Compaction preparation and successor
-measurement use the same closed-history authority.
-
-Thinking signatures bind the content before each block, not just its target
-configuration. Semantic cuts and offline prefix rewrites (tool placeholders and
-image retirement) therefore omit replay-bearing reasoning after the first
-changed content, including signed, omitted and redacted thinking. The omission
-is canonical, never a text fallback, so later artifacts cannot resurrect it.
-All Messages routes, including OpenRouter, use that same neutral history
-transformation. An unchanged prefix retains native reasoning byte-exact;
-appending tool results or a new prompt does not invalidate it, and reasoning
-produced on a compacted history remains replayable. Never omit an intermediate
-thinking block while keeping later invalidated thinking. Within an unchanged
-tool-use turn, thinking accompanies its tool calls complete and unmodified.
-After an intentional prefix rewrite the invalid thinking suffix is removed
-with all other content and tool correlations preserved; this follows the
-provider's prefix-mismatch remediation, not a retry or server-side drop policy.
-The rule is neutral across replay scopes. Exact-model envelopes, including
-OpenRouter Chat `reasoning_details` (`chat.reasoning_detail`), stay byte-exact
-on an unchanged prefix and are omitted only after the first changed content.
-A semantic summary is changed content in front of the retained tail, so the
-tail alone is not an unchanged prefix and its replay-bearing reasoning is
-omitted. OpenRouter preserving-reasoning requires that consecutive
-`reasoning_details` be passed unmodified, and Gemini's stateless
-thought-signature contract requires thought blocks resent exactly as received.
-Both bind the content those blocks were produced against. Resending them after
-a prefix rewrite would present a signature for content that is no longer
-there, so omission is the remediation; there is no special case that keeps
-invalidated `reasoning_details`. Gemini is not a reviewed catalog row.
-Whether a Gemini-class model behind OpenRouter Chat rejects that omitted tail
-is outside this rule.
-Manual thinking's final-assistant constraint still applies: a continuation
-whose assistant turn lost its initial thinking, and whose latest user message
-still contains a tool result, refuses preparation with typed
-`ProtectedHistory`, rather than sending an invalid manual request. Steering
-text merged into that tool-result message does not close the loop. Only a
-later user message that contains no tool result does. Adaptive thinking has
-no requirement that each assistant message begin with thinking.
-
-Known limitation: an explicit recompile-for-target that changes system content,
-instructions or tools while retaining signed reasoning can still invalidate
-thinking on API-key Anthropic and OpenRouter Messages. This history-rewrite
-fix does not refuse profile switches or rebinds; Claude OAuth already drops
-mismatched thinking server-side. A later release must add a transient
-prefix-binding proof at lowering, rather than a persisted-format change or
-a blanket rebind refusal. A mid-turn fold on manual thinking ends the turn.
-
-No predecessor replay decoder is retained. Responses-family continuation and encrypted reasoning
-are used only under exact binding. An unchanged binding and canonical item prefix
-retain the manifest family artifact across completed tool exchanges, follow-up
-root turns and reopen. Executing a local or MCP tool appends its result; it does
-not rewrite the model's stored call or invalidate the covered prefix. A genuinely
-different request projection, a stable request prefix outside the refinements
-below, an expired
-artifact or a missing artifact prepares fresh rather than acquiring aggregate
-replay authority from item envelopes: the artifact is dropped and the complete
-current context is sent. The binding holds the stable prefix's reuse identity,
-which leaves `tool_choice` out: a round that changes only tool selection keeps
-bound replay. The workflow-only native compaction trigger is the one other
-prefix refinement that keeps bound replay: removing exactly that option must
-reproduce the artifact's stable prefix (`matches_replay_prefix`), after all
-target, expiry and canonical-coverage checks. Every other prefix field
-difference prepares fresh. A different dialect, route, account, model, model family, adapter, semantic
-model, semantic revisions, tool plan or storage mode is an authority mismatch
-that still refuses preparation and names its axis; it is checked before the
-stable prefix, so it is never downgraded to a fresh request. Within one driver the stable prefix is fixed at construction, and a
-reopen must reproduce it exactly (a mismatch is an incompatible session whose
-diagnostic names the differing fields), so the in-session changes are the
-operation-budget wrap-up's `tool_choice` (Section 3.3), which keeps bound replay, and
-the native compaction dispatch's own prefix, which differs only by that
-workflow-only trigger and carries the validated active artifact.
-Harness-summary, portable-retry and offline-successor probe prefixes never
-attach the artifact; native fit probes use the same replay basis as native
-dispatch. A rebind clears the artifact. When the driver observed the round that produced the active
-artifact, a round whose full stable prefix differs, `tool_choice` included,
-emits `ModelArtifactPrefixDrift` telemetry naming the fields (Section 11.2); the
-artifact binding holds only the reuse digest, so a producer from before a
-reopen is unnamed.
-There is no artifact replay floor: an artifact authorizes every compatible
-historical envelope in its covered prefix. The exact binding, the stable-prefix
-reuse identity with its closed native-trigger refinement and fresh preparation
-on every other prefix difference are the guards;
-the offline compaction rules of Section 10.2 keep a pass from re-admitting replay a
-later artifact would resurrect.
-For Responses, compatibility requires the envelope's exact producing account,
-model, family and dialect. The canonical replay scope and its digest include the
-full account-binding digest, including its version; an accountless envelope
-never acquires Responses replay authority. This check applies to historical
-prefixes as well as newly appended output and hosted-program lineage. Export
-v14 and v13 preserve the scope. Ordinary forks and validated imports cannot widen it.
-The Responses limits of 4,096 replay items and 3 MiB replay payload apply to
-one newly appended response, not the accumulated canonical history. An exact
-active artifact remains reusable beyond either historical total, including
-more than 4,096 canonical items. Stateless lowering sends the complete authorized
-prefix, including historical encrypted reasoning; provider-stored lowering
-keeps its validated continuation and sends only the uncovered suffix. History
-growth alone neither prepares fresh nor drops a replay tail: fresh lowering
-omits unbound reasoning and cannot represent every protected opaque item.
-Validation traverses the existing request and borrows replay payloads; its
-coordinate tables are constrained by actual canonical positions, not a fixed
-session-length ceiling. Per-response append, artifact codec, integrity, exact
-binding and structural limits remain enforced. Fresh preparation, compaction
-preparation and OpenRouter Chat likewise do not apply these aggregate historical
-item or replay-byte cutoffs; canonical history bounds, their per-item/response
-limits and ordinary context admission still apply.
-Long stateless requests remain bounded by context admission: byte estimators
-count `encrypted_content` as part of the request, not as free replay. The
-complete prepared wire body and the standard inference transport (including
-the default credential gateway) have the same 32,000,000-byte ceiling (Section 13.2).
-Fresh Responses lowering preserves local and MCP calls in their stored
-`Requested` state, with the ordinary protected call/result correlation checks.
-Tool execution appends results without changing that stored state. A projected
-assistant message containing only empty known text or refusal parts retains exact
-native replay but uses `Omit` when unbound; a blank placeholder does not block a
-follow-up. Retained unknown message content still requires compatible replay,
-even when no portable block is present. Historical assistant refusals,
-opaque-only replay-required items, and provider-hosted calls without exact
-replay fail as typed `ProtectedHistory`, not a generic projection diagnostic;
-assistant refusals are not converted to ordinary output text. This lowering
-is shared by Codex, OpenAI Platform, SuperGrok, xAI Platform and OpenRouter
-Responses.
-Known limits: prefix-drift telemetry is not persisted, so after a reopen the
-round that produced the active artifact stays unnamed; and opaque-only
-replay-required items have no fresh lowering, so a request that must drop
-their artifact fails as `ProtectedHistory` instead of sending them without
-replay.
-Unknown wire variants never crash a stream:
-they are retained safely or rejected as a typed unsupported feature, and never
-create a capability claim.
-
-The runtime owns opaque branch cache affinity. Exact retry and resume retain
-it; fork and rebind rotate it at their defined fences. Compaction, paid or
-free, preserves affinity and its epoch.
-Dialects lower that identity per their route: Codex OAuth
-`prompt_cache_key` and the identical Plak-owned `session-id` request header,
-SuperGrok `x-grok-conv-id`, Anthropic Messages (OAuth and API key)
-`cache_control` (last tool, last product system, last message, `ttl: 1h`), and
-OpenRouter `session_id` on every wire. Chat and Responses omit
-`prompt_cache_key` and top-level `cache_control`; Messages uses breakpoints.
-Cached-token usage is observational and is never subtracted from admission.
-Anthropic API-key capability profiles advertise native `Caching`, so required
-caching is admitted through the production resolver and executor as well as
-emitted on the wire; the API-key route forwards any non-empty dialect
-`anthropic-beta` header and omits the header when none is declared.
+The runtime owns branch cache affinity. Exact retry and resume keep it;
+fork and rebind rotate it at their fences, and compaction preserves its epoch.
+Provider request modules own headers, fields and breakpoint values. Codex
+binds the same key in its session header and body; SuperGrok and OpenRouter
+lower the affinity into their protocol fields. Anthropic uses Messages
+breakpoints, not Chat/Responses top-level cache fields. API-key Anthropic
+advertises native caching for admission and sends nonempty dialect beta
+headers only. Cached tokens are observational, never subtracted from admission.
 
 ### 6.2 Capabilities and catalogs
 
-Capabilities are route-, model-, revision-, and evidence-scoped constraints.
-Parser tolerance, a catalog name, or a shared wire shape does not prove
-support. Unsupported required behavior fails before dispatch. Routes never
-silently fall back across provider, account, retention, or billing boundaries.
+Capabilities bind route, model, revision and evidence. Parser tolerance, a name
+or a shared wire grants no capability; required unsupported behavior fails
+before dispatch. Dynamic catalogs attest only known exact-route facts and MUST
+NOT mint a model, capability, policy, capacity, replay, storage contract or
+qualification. Unknown or ambiguous claimed semantics fail closed until admitted
+by the owning pinned integration.
 
-Dynamic catalogs are evidence, not extension APIs. They may attest exact known
-facts on the authenticated route, but MUST NOT mint an unknown model,
-capability, policy mode, capacity guarantee, replay or storage contract, or
-qualification. Unknown or ambiguous rows and fields fail closed until an owning
-revision-pinned integration admits their semantics.
+Validation yields a `ValidatedRequestPlan` over normalized request identity,
+committed-history identity, working limits, descriptor binding, decisions and
+mode. The request digest uses RFC 8785 safe-integer normalization, including
+`NativeOptions`, and binds all stable prefix fields, segment kinds, complete
+item encodings including media and replay, and metadata. Committed identity
+and limits cover what the view leaves out. Validation does not reserialize
+request or history. Preparation and response record the plan digest; recovery
+re-derives it. The model codec owns its revision.
 
-**Request plans.** Validating a request against a descriptor yields a
-`ValidatedRequestPlan`: the capability decisions and a plan digest
-(`RequestPlan` revision 4) over the request identity, the committed-history
-identity, the working-projection limits, the descriptor binding digest, the
-decisions and the validation mode. The request identity is a digest of
-JCS-normalized canonical JSON (RFC 8785; whole numbers in the safe-integer
-range are spelled as integers), so the plan digest binds the request in that
-normalized form. It commits to the stable prefix identity (every prefix
-field), the conversation view identity (every segment's kind and every item's
-complete canonical encoding, inline media bytes and replay envelopes
-included) and the request metadata. `NativeOptions` values take that number
-spelling when constructed or decoded (`1.0` is held as `1`, `1e2` as `100`),
-so options that compare unequal never share an identity. The
-committed-history identity and the working limits add which segments are
-committed and the working bounds, the two parts of the request's encoding the
-view identity leaves out. Plan validation therefore never re-serializes the
-request or its history. The plan digest is recorded in prepared-call and
-response records and re-derived on recovery, so it is part of runtime
-checkpoint format epoch 39.
+The bounded read-only retry in `plakous_providers::exchange::lookup` is shared
+by foreground binding (run, agent, new-session/attach and explicit binding).
+Background native refresh and in-session Codex/Grok receipt renewal use
+one physical attempt; Claude's pinned catalog has no network lookup. Child
+native resolution uses one authenticated row for model, tool mode and tier,
+not a separate catalog probe or an enrollment-based grant. All lineages
+validate named tier on the fresh row; Claude and Grok offer none.
 
-**Read-only model lookup exchanges.** The shared bounded GET retry in
-`plakous_providers::exchange` applies where the operator is waiting on a bind: `plakd run`,
-`plakd agent`, hosted new-session/attach and an explicit model binding request.
-No provider owns a second retry copy. Native host background catalog refresh uses
-one physical attempt. Native child binding has no separate catalog probe: its
-provider resolution obtains fresh exact-route catalog evidence once and uses
-that same row to validate the selected model, native tool mode and named
-processing tier. Enrollment chooses a presentation candidate, never admission
-authority; missing or contradictory authenticated facts fail closed (Section 7).
-Named processing tiers are validated against the fresh row for every lineage,
-including root binding, attach and re-resolution: Codex may advertise tiers;
-xAI and Claude rows advertise none.
-Child binding uses `resolve_spawned_child_provider` with a caller-owned
-`std::time::Instant` deadline; the generic `resolve_turn_scoped_provider`
-retains its deadline-free signature and does not select the child retry policy.
-Each child resolution operation uses one physical catalog attempt. A transient
-lookup failure, classified by the shared GET policy below, permits one more
-whole resolution operation after 500-750 ms jittered backoff (or the provider's
-longer `Retry-After`). The failed operation must finish and release its
-compatibility flock, lifecycle lock and Ready lease **before** that wait.
-Both operations and backoff nest inside the caller's 120-second startup wait
-for creation, Start acknowledgement and registration (chapter 03 Section 2.1), never
-restart it. Resolution uses the earlier of its own bound and the caller's
-deadline, reserving ten seconds for startup completion. A retry is allowed only
-when its delay is at most 15 seconds and the remaining startup budget covers
-that delay, one full 30-second catalog attempt and the ten-second margin.
-Otherwise the lookup cause returns immediately without sleeping or redispatching.
-A successful catalog-backed native
-child bind therefore needs one catalog GET, or two if the first fails transiently.
-OpenRouter discovery and API-key child binding retain
-bounded retries: those paths hold no subscription compatibility flock,
-lifecycle lock or Ready lease. In-session Codex and Grok receipt renewals also remain
-single-attempt, including on transient failures: an attached session does not
-hold its compatibility flock, Codex lifecycle lock or Ready credential lease
-through a catalog retry window.
-Single-attempt paths classify transient transport/status failures as
-`ModelLookup` with N=1, preserving a redaction-safe cause rather than a raw
-response or typed transport failure. Their diagnostic uses singular `attempt`;
-classification does not add a retry to background refresh or receipt renewal.
-The lookup inventory is:
+Child resolution takes the caller's absolute startup deadline; generic
+resolution does not select that policy. A transient failure permits one whole
+resolution retry at the code-owned jitter or longer provider delay, after
+releasing compatibility and lifecycle locks and the Ready lease. It uses the
+earlier startup or operation bound and leaves startup completion margin
+(chapter 03 Section 2.1). Retry only if delay fits its own cap and remaining
+budget covers delay, a full lookup and margin; otherwise return the cause
+without sleep or dispatch. OpenRouter discovery and API-key child binding
+retain bounded GET retries without those locks. Exact catalog endpoints
+are provider-owned; hosted cache policy is in chapter 02 Section 2.3.
 
-| Route | Lookup before binding | Existing cache/credential behavior |
-| --- | --- | --- |
-| Codex subscription | `GET /backend-api/codex/models?client_version=0.169.0` on `chatgpt.com` | Authenticated catalog evidence lasts 6 h; the existing credential refresh path is separate |
-| Grok subscription | `GET /v1/models` on `cli-chat-proxy.grok.com` | Authenticated catalog evidence lasts the access-token window (6 h); renewal/refresh remains separate |
-| Claude subscription | Pinned enrolled catalog, no network model lookup | Credential/profile GETs are not model catalogs and do not enter this retry policy |
-| OpenRouter | `GET /api/v1/models`, then the exact model's `/api/v1/models/{author}/{slug}/endpoints` on `openrouter.ai` | Both discovery GETs use the policy; binding uses the successful exact evidence |
-| Anthropic API key | `GET /v1/models`, including each bounded pagination page, on `api.anthropic.com` | Existing per-key 6 h product list cache, stale-cache/bundled-table behavior and 5-minute failed-fetch suppression remain unchanged |
-| OpenAI API key | `GET /v1/models` on `api.openai.com` | Same product list-cache policy |
-| xAI API key | `GET /v1/models` on `api.x.ai` | Same product list-cache policy |
+Catalog retries are separate from credential and inference retries. The
+lookup policy owns transient status/I/O classes, attempt ceilings, jitter,
+time and budget bounds. Retry DNS/connect errors, even post-send timeouts,
+interrupted bodies and the selected transient statuses within that policy.
+Use parsed `Retry-After` as a minimum only when enough budget remains for
+another attempt; otherwise stop without sleep or send. The parser shared with inference
+accepts unsigned seconds or HTTP dates, clamps past dates to zero and ignores
+malformed or overflowing values. Pages, GETs and sleeps share the caller's
+absolute deadline; attempts also obey transport phase and per-attempt bounds.
+There is no additional operation cap at the exchange layer. Never change URL,
+headers or credentials; only a successful exchange can attest admission.
 
-Credential refresh and inference retry are distinct policies, not catalog
-retries. A lookup retries
-DNS/connect I/O failures, timeouts even after send, interrupted body reads
-(including transport EOF/framing failures), HTTP 429, 500, 502, 503 and 504.
-It makes at most three physical attempts, with 500-750 ms then 2000-2250 ms
-jittered backoff. `Retry-After` (seconds or HTTP date) is a minimum delay;
-if the wait cannot leave at least `min(attempt_timeout, 5 seconds)` for the
-next attempt, the lookup returns the exhausted 429/provider cause immediately,
-without sleeping or sending again. Each catalog/discovery operation shares the
-caller's absolute deadline across its GETs, pages, retries and backoffs. Every
-physical attempt is bounded by 30 seconds or the remaining operation budget,
-whichever is shorter, as well as the transport phase deadlines. There is no
-independent 60-second cap, and advancing a page or endpoint never renews the
-caller's budget. Both lookup and inference use the same `Retry-After` parser:
-unsigned delta-seconds or an HTTP date, with past dates yielding zero delay,
-malformed/overflowing values ignored, and policy-specific wait bounds applied
-after parsing. No attempt changes the exact URL, headers or
-credentials, and none falls back to a different route. Only the successful
-exchange's body and headers can become admission evidence.
+Each physical subscription GET authorizes a fresh Catalog permit immediately
+before dispatch, including retries. Only trusted NotStarted refunds; possible
+send charges its turn/session catalog allowance, not inference or its reserve.
+Catalog-only accounting permits only catalog requests and uses non-refunded
+local authorization counts to validate attempts without changing persistence.
 
-Every physical subscription catalog GET, including each retry, acquires and
-authorizes a fresh `SubscriptionRequestClass::Catalog` permit immediately
-before transport dispatch. A permit is never reused. Only trusted transport
-`NotStarted` proof refunds its charged count; incomplete/possibly sent GETs
-remain charged even though replay is safe. Turn and session scopes therefore
-charge every possibly sent physical GET to their existing catalog allowances,
-not to inference or its retry reserve. The catalog-only classified operation
-allows three catalog requests, zero inference and zero inference retries;
-its accounting validator accepts one to three attempts and their unsent refunds.
-A process-local, non-refunded authorization counter validates physical attempt
-accounting; it changes no persisted encoding.
+The native operation bound includes lock, credential, lookup and cleanup.
+Foreground authority can be held only within it; single-attempt operations
+never sleep holding it. Rebind grants each native stage a longer coordination
+bound, not a new budget on a stalled GET. An outer timeout reports
+`ModelLookup` with operation-deadline cause and charged dispatch count (possibly
+zero), not provider timeout. An initially exhausted inner budget returns plain
+transport failure. Single attempts classify transient failures as ModelLookup
+with a singular attempt diagnostic and safe cause. Child and rebind errors
+retain the full lookup cause and attempt count, and child admission preserves
+other native subscription causes too.
 
-Native catalog-only and scoped-provider binding operations have a 120-second
-outer bound, including compatibility lock acquisition, credential setup,
-lookup and cleanup. Foreground retrying paths may hold their compatibility flock,
-Codex lifecycle lock and Ready lease for at most that operation bound; the
-physical catalog phase shares its caller-supplied absolute deadline. Single-attempt paths
-keep the original 30-second exchange deadline and never sleep while retaining
-that operation's authority; child resolution backoff occurs outside the operation.
-Explicit rebind allows 150 seconds per native catalog/resolution stage, leaving
-margin above the inner bound for host-side coordination. A stalled GET may
-consume the entire supplied catalog budget; retry never extends that budget.
+401/403 belong to credential handling. Other 4xx, absent models, malformed or
+oversized data, invalid media types and evidence fail immediately. Parsing and
+admission are outside the transport retry. CLI/attach progress and diagnostic
+logs record each retry with attempt number and redacted cause; exhaustion
+reports actual attempts. Only lookup clients attach catalog observation, not
+OAuth, token, profile or usage clients.
 
-An outer 120-second cut reports `ModelLookup` with cause `operation deadline`
-and the number of **charged dispatches** (unsent refunds excluded, possibly
-zero), never a provider timeout claim. It is a harness outcome in live scoring.
-An already-zero lookup budget still returns its plain transport failure, not
-exhausted-retry evidence. Child admission and provider-resolution errors retain
-every `NativeSubscriptionError`'s redaction-safe cause, not just lookup errors;
-exhausted child lookups retain the physical attempt count across both operations.
-Both rebind stages also retain the full lookup attempt count and cause.
+An API-key listing on the exact origin with the same key attests only
+published facts. OpenAI listing metadata supplies no capacity or effort.
+Reviewed family rules and a reviewed row, not a name pattern, decide how a model
+is driven. An unenrolled id refuses with its classification reason. Bundled provider tables own pricing thresholds and hosted features.
+Hosted effort eligibility uses the selected Ready row, not id substrings.
 
-401/403 stay with the existing credential/refresh path, without a lookup retry.
-Other 4xx, absent models, malformed/oversized catalogs, invalid media types and
-invalid admission evidence fail immediately with their existing errors. Parsing
-and evidence validation happen after transport retry, not inside it. CLI and
-attached-client status report each retry as `retrying model lookup (2/3): <cause>` (then
-`3/3`), and diagnostic logs record the same attempt and redacted cause. A
-transient failure that exhausts either bound reports `model lookup failed after
-N attempts: <cause>`; N counts only attempts actually run. No persisted encoding
-or admission identity changes. Catalog progress/capture observation is attached
-only to model lookup clients; OAuth, token, profile and usage clients do not
-inherit the catalog observer.
-
-An API-key provider's own model list (`GET /v1/models` on the exact route
-origin, with the same key) is such a catalog. It attests that a model id
-exists and only the facts that endpoint actually publishes. OpenAI exposes
-identity and ownership/availability metadata, not input/output limits or effort
-levels; those remain bundled reviewed facts. Other providers may publish
-input windows, output limits, effort levels, thinking types and lifecycle.
-It never decides whether
-or how a model is driven: a crate-reviewed family rule maps the id to an
-existing capability profile, and pricing thresholds and hosted-feature support
-come only from the provider module's bundled reviewed table. A listed id with no
-family rule or no reviewed row is refused with its reason, never admitted on a
-pattern match alone.
-
-Hosted effort eligibility reads the selected Ready-catalog row. It does not
-guess whether effort is required from substrings in a model identifier.
-
-`Capability::ImageInput` is a per-model catalog fact for inline user images.
-It is set only where provider evidence says the model accepts images: every
-Anthropic Platform and Claude subscription row (Anthropic vision support
-covers all current Claude models), every reviewed OpenAI Platform row (GPT-5
-and later accept text and image input), a Codex catalog row whose
-`input_modalities` lists `image` (Standard and Responses Lite rows alike; the
-official client sends the same user `input_image` on both wires), and an
-OpenRouter Chat or Messages target whose authenticated `/api/v1/models` row
-lists `image` in `architecture.input_modalities` (a row without the field has
-no image input; the flag is part of the catalog snapshot identity), every
-usable xAI Platform row (each lists `image` in `GET /v1/language-models`
-`input_modalities`) and every admitted SuperGrok coding row (live-qualified on
-the subscription proxy). OpenRouter Responses targets carry no such fact until
-per-model evidence is reviewed, so image prompts there are refused at
-admission. Lowering: Responses sends inline bytes as a `data:` URL
-`input_image` for user and tool-result images (the OpenAI Platform, Codex,
-Codex Lite, xAI Platform and SuperGrok request policies admit user
-`input_image`; OpenRouter Responses does not). The SuperGrok context upper
-bound counts each user and tool-result `input_image` at the conservative per-image token bound
-instead of its data-URL bytes. Messages sends `{type: "image", source: {type: "base64",
-media_type, data}}` user blocks and the same blocks inside `tool_result`
-content for direct-lineage tool images. Chat sends user `image_url` parts with
-`data:` URLs; Chat tool messages stay text, and a round's tool-result images
-follow its tool messages as one synthetic `user` message whose parts are
-`image from tool call <id>:` then the image, derived deterministically during
-lowering and never stored as a turn.
+Inline user image admission requires per-model `ImageInput` evidence. The
+provider catalogs own enrolled rows and modality facts, including Codex
+Standard/Lite and OpenRouter Chat/Messages; OpenRouter Responses refuses user
+images without reviewed evidence. Responses uses data-URL `input_image` for
+admitted user and tool-result images. Messages uses base64 image blocks,
+including direct-lineage tool results. Chat uses data-URL user parts; tool
+messages remain text, followed by one deterministic synthetic user message for
+that round's images labeled with call ids, never stored as a turn. See Section
+6.8 for visual accounting, including SuperGrok tool-result images.
 
 ### 6.3 URL/API profiles
 
-The credential authority selects one immutable exact URL/API profile, and
-compatible bearer material or wire grammar cannot change it.
+Credential authority selects one immutable exact URL/API profile; compatible
+bearer material or wire shape cannot change it. Subscription and API-key
+routes never cross origins, credentials, accounts or billing routes and never
+fall back to one another. Catalog, inference, receipts, cache, continuation,
+usage and retries remain profile-isolated. Provider modules own the exact
+origins, paths, endpoint tables and method/header policies.
 
-The provider integration owns the profile table, including each exact origin,
-catalog path and inference endpoint.
+Custom Chat (`openai-compat`) is stateless, with no bundled catalog or discovery.
+The caller supplies the exact model, window and output reservation within it.
+Bind the exact endpoint and optional injected bearer before preparation; do
+not discover credentials, redirect or fall back across URL, credential or
+protocol. HTTP is restricted to the numeric loopback origins in Section 13.1;
+LAN requires HTTPS. Opt-in visible reasoning and strict function annotations
+do not imply opaque replay or a provider effort contract.
 
-Codex OAuth never reaches OpenAI Platform. OAuth subscription and API-key
-Platform credentials never cross origins or fall back to one another, and
-catalog, inference, receipts, cache, continuation, usage, and retry state stay
-profile-isolated.
+Codex binds the reviewed reference revision and authenticated enrolled row,
+with bundled and server-delivered rows distinguished. Subscription windows do
+not establish API limits; a catalog comparison is not a native capture or
+live qualification. Review dates are advisory (Section 7.2). Hidden test
+support alone exposes the shared consent, catalog, token and side-request
+clock; production uses system time.
 
-The `openai-compat` capability exposes a stateless Custom Chat dialect,
-without a bundled catalog or discovery. The caller chooses the exact model
-literal, declares its context window, and reserves output within that window.
-The endpoint and optional caller-injected bearer are bound together before
-preparation; there is no credential lookup, redirect, or fallback to a different
-URL, credential, or protocol. Plain HTTP is available only on the two numeric
-loopback origins in Section 13.1; LAN endpoints require HTTPS. The dialect may project
-visible reasoning and emit strict function annotations when explicitly enabled;
-neither setting implies opaque replay or a provider reasoning-effort contract.
+Codex identifies truthfully as Plak. Ordinary inference and remote compaction
+bind `session-id` equal to `prompt_cache_key` at dispatch and refuse missing,
+non-string or header-invalid keys; only remote compaction sends its capability
+header. Authenticated `use_responses_lite` selects the bound wire mode for both.
+Instructions are a prepended developer item, not a top-level string. Its
+domain-separated UUIDv8 binds affinity and instruction text; the Lite tools
+item similarly binds affinity and serialized tools. Retries and reopen retain
+ids and do not rewrite server history ids. The Responses request host owns
+item id prefixes, revision and wire fields. Standard keeps top-level tools;
+Lite adds its developer tools item before instructions, omits functions if
+there are no client tools, omits top-level tools and sets its pinned
+nonparallel, reasoning and verbosity controls and exact dispatch header.
+Object field order is not semantic. No incremental declarations, TTL
+override, unrelated catalog extensions, audio retention, background
+installation, fallback or paid compaction retries are adopted. Unknown terminal errors are conservative; in-band
+`response.failed` error headers do not supply retry delay. Call and result
+identities persist. The OpenAI manifest and fixtures check API tool-mode
+enrollment against reviewed reference, authenticated or explicit API-only
+evidence, not OAuth facts alone. A reference pin move rotates Codex binding
+and needs a format cut (chapter 00, Persisted versions).
 
-Codex OAuth binds its reviewed reference-client revision and authenticated
-catalog. The catalog distinguishes bundled rows from exact enrolled
-server-delivered rows. Subscription windows do not establish API limits;
-catalog admission does not qualify inference. The compatibility review
-deadline is advisory; a re-review with no contract change does not invalidate
-acceptance (Section 7.2).
+A sampling `content_filter` incomplete is typed `ContentFilteredIncomplete`.
+Commit one user-role guidance instruction with turn-derived id and the
+durable retry-spent decision before retrying once (Section 5.5). Its wake-style
+history lowers on every family. The facade prompt supplies the default;
+only a nonblank catalog override within the provider's UTF-8 byte bound
+is admitted and binds the row.
+A second filter is terminal Policy. Possible hosted effects suppress retry
+and require reconciliation; a hosted Length never redispatches, retaining
+visible text or failing empty output. Record duplicate inference/billing
+risk and honor delay advice interruptibly if present. Accepted HTTP 200
+Responses heads supply none for this failure. Compaction neither writes
+guidance nor retries. Recovery retains the note without doubling it or
+redispatching an ordinary root. The opt-in catalog capture in
+`tests/live/README.md` exports only allowlisted typed model facts and the
+command/client pin, never account, credential, receipt or access-window data.
 
-The reference-client version does not imply a borrowed client identity.
-Plak uses its truthful originator and user agent. Only remote compaction
-sends its capability header. Ordinary inference and remote compaction send
-`session-id` equal to `prompt_cache_key`, bound to physical dispatch. Refuse a
-missing, non-string or header-invalid key.
+Direct OpenAI uses the maintained Platform Responses host. Construction
+requires an explicit reviewed effort before credential refresh; named
+`none` is not omission, and Codex-only ultra is not an API effort. It admits
+reviewed local function/custom tools, not hosted programmatic tools.
+Stateless execution sends `store=false` and requests encrypted reasoning
+when enabled. Key generation binds account and authority, invalidates an
+immutable model before dispatch and blocks cross-key replay even on
+same-label rebind. Production fixes the official origin; a loopback fixture
+does not acquire production authority. Platform OpenAI, xAI and OpenRouter
+Responses share an API-key skeleton without choosing bearer or origin:
+each dialect binds its slot, revisions and exact request.
 
-Only the hidden `test-support` feature exposes the unsupported Codex manager
-and `NativeSubscriptions` test clocks. Consent, catalog, side requests and
-token time checks share that clock. Production uses system time.
+**API working window unit.** OpenAI, Anthropic and xAI API keys compare
+provider input tokens, using the input price threshold when available or the
+full input window under full-window selection. Their streams must report
+the exact admitted model to anchor a completed round with positive input.
+Hard admission and overflow headroom use A (reported input plus that round's
+output), one token per UTF-8 wire byte added since it, and 16 per added item,
+with Section 6.8's complete-wire minimum, visual bounds and margin. Occupancy
+and gauges instead use `ceil(delta_bytes / 4)` plus the same per-item charge;
+using the hard byte rate there would compact prematurely. First requests,
+imports and rebinds may use the whole-wire bound or the non-guaranteed
+bytes/4 fallback. Unanchored estimates never schedule occupancy compaction.
 
-A catalog source comparison is not a native exchange capture or live
-qualification.
-Authenticated catalog
-`use_responses_lite` evidence selects the request mode and binds its identity.
-No Codex request carries a top-level `instructions` string: instructions travel
-as a developer message prepended to the input, identified as `msg_` plus a
-hyphenated RFC 9562 v8 UUID derived from the first 16 SHA-256 digest bytes of
-the session's cache affinity and instruction text (with the existing domain
-preimage). The Lite `additional_tools` item uses `at_` plus the same UUID shape,
-derived from its existing tools-domain preimage, affinity and serialized tools.
-UUID version and variant bits are set by `uuid::Builder::from_custom_bytes`.
-Retries and reopened sessions keep the same item identity. Bare-hex
-client-minted item ids select a degraded backend path; server-issued history
-ids are unchanged. Responses request-policy execution revision is **11**.
-Ordinary requests keep top-level `tools`. Lite requests additionally prepend a
-developer `additional_tools` item
-(client tools under `functions`, omitted when there are no client tools) before
-that message, omit top-level `tools`, set `parallel_tool_calls=false`, use
-`reasoning.context=all_turns` and low text verbosity, and bind the exact
-`x-openai-internal-codex-responses-lite: true` header to physical dispatch.
-Plak serializes the request body with sorted keys rather than the reference
-client's routing-first field order; field order carries no semantics.
-The reference client's opt-in incremental tool declarations are not adopted.
-The 0.169.0 source also adds optional `prompt_cache_options.ttl`, additional
-catalog Apps/plugin wording and a web-search-provider preference. These do not
-change the enrolled wire: Plak requests no TTL override, ignores unrelated
-catalog extensions, and retains its own tool descriptions. New upstream terminal
-codes (`inference_hook_denied`, `budget_reached`, access-program and audio
-refusals) remain terminal under Plak's conservative unknown-error policy;
-`content_policy_violation` already maps to Policy. Plak does not copy native
-compaction retries, fallback models, background installation or audio retention:
-paid compaction remains single-dispatch and uses the admitted Standard/Lite
-Responses grammar. This is a source review, not evidence that a private backend
-accepts the updated pin.
-Retry advice the reference client reads from a `response.failed` event's
-`error.headers` is not read; that failure keeps the ordinary jittered backoff.
-Tool calls and results retain their call identities on subsequent turns.
-Remote compaction uses the same selected mode. Platform API requests retain
-their separate policy; OAuth catalog facts do not establish API model facts.
-The tool mode an OpenAI API session runs under comes from the product's
-reviewed API model table, which a test holds to reference and authenticated
-catalog fixtures: their client version is the pinned constant, every row the
-table marks `CodeModeOnly` is an enrolled API row, and every enrolled API row
-is either in the reference fixture, in sanitized authenticated evidence from
-that client version, or on an explicit reviewed API-only Direct list.
-Moving the reference-client pin rotates the Codex OAuth binding identity and
-requires a runtime format epoch cut. Chapter 00 owns the current product
-state key and the cross-key carrier rules.
+The OpenAI, Anthropic and xAI `api_models.rs` and adjacent `api_models.json`
+files in `plakous-providers` own exact IDs, efforts, limits, schemas, reviewed
+sources and classification. Listings have no dial-origin parameter and are
+observable without exposing secrets. Cache replay rechecks the same bounds,
+ids and duplicates as a fetched list. OpenAI lists ids only; its working
+window uses the published price threshold, otherwise the smaller reviewed
+Codex window if present, otherwise documented maximum input. Its reviewed
+table refuses unknown efforts or hosted features; listed but unenrolled text
+models need review, and noncoding ids are not coding models. Its facts digest
+binds id, profile, effort ladder and output only. Empty caller-admitted fact
+bytes preserve semantic evidence. Cache keys use fingerprints, not credentials,
+for the same explicit credential reference as model construction.
 
-On a sampling request, a Responses `response.incomplete` with reason
-`content_filter` is a typed `ContentFilteredIncomplete` retry condition. Before
-retrying once, the host durably appends one user-role `Instruction` fragment
-to canonical history, inside `<content_filter_guidance>` markers. Its entry
-identity is derived from the admitted turn. The failed attempt's recorded
-`TurnBudgets::content_filter_retry_spent` is the retry-budget authority (Section 5.5);
-the guidance commits with that decision. The guidance uses the same
-host-authored history shape as wake instructions, so
-retained or seeded history lowers on every protocol family. The failure's
-retryability still records possible duplicate inference or billing; a possible
-provider-hosted effect suppresses the guided retry and requires reconciliation.
-Likewise, a Length aggregate carrying provider-hosted ToolCall/ToolResult blocks
-is never re-dispatched: keep visible final text, or fail empty output with
-OutputLimit (Section 5.5).
-When the model error carries retry-delay advice, the host waits before retrying,
-with cancellation and shutdown still active. The Responses hosts attach none to
-this error: it arrives on an accepted HTTP 200 stream, whose head `Retry-After`
-is not read, so the guided retry dispatches without a delay. The facade's
-prompt module carries the reference-client guidance verbatim. A catalog
-`model_messages.content_filter_guidance` overrides it only when nonblank and
-at most 512 UTF-8 bytes; the accepted value binds catalog row identity.
-A second filter in the same turn is terminal `Policy`, displayed as
-`stream disconnected before completion: Incomplete response returned, reason: content_filter`.
-Compaction never records this guidance and never retries a filtered request:
-paid compaction remains single-dispatch. Other providers retain their existing
-incomplete-response behavior. Crash recovery retains the canonical fragment
-without duplicating it or automatically redispatching an ordinary root turn.
+Anthropic bounds pagination and requires the next cursor to be the last id.
+Malformed consumed facts, timestamps, ids, duplicates or off-ladder efforts
+fail the whole list; unknown fields are ignored. Live window, output and effort
+can narrow but not raise reviewed facts, and an unexpected adaptive claim or
+lifecycle needs review. Retirement uses the real clock, including fallback;
+deprecation warns. A usable reviewed adaptive row, named effort and row-bounded
+output are required; a family pattern alone never admits. Caller facts bind
+semantic evidence; provider digest binds only id, family, ladder and output.
+The key fingerprint can check a candidate key, so it stays owner-only
+(chapter 04 Section 3.2). Explicit effort always lowers; API enrollment does
+not confer subscription enrollment.
 
-The opt-in ignored catalog capture documented in `tests/live/README.md` uses
-Plak's own credential loading and outputs only allowlisted typed model facts,
-with the exact client version and capture command. No account ids, emails,
-credentials, ETags, receipts or per-user access-window values enter its fixture.
+Reviewed Fable preserved-thinking checks are provider constraints, not
+certified by local exact binding. A server prefix rejection is permanent 400;
+no retry, header removal or model fallback. System and tools are frozen but
+history changes still need replay qualification. Apply Section 6.1's exact
+thinking rule on model or account changes. This client-tools profile does not
+enroll computer toolsets, advisors, fast mode, per-message effort or fallback;
+catalog hosted facts grant no hosted tools. Fable 5.2 requires 30-day retention unless Anthropic expressly authorizes
+otherwise; this route claims no zero retention.
 
-Direct OpenAI API-key execution uses the shared Responses host through the
-maintained Platform model. Its closed GPT-5.6 and GPT-6 model tables admit documented
-reasoning efforts and local function and custom tools. Production configuration requires
-an explicit `none`, `low`, `medium`, `high`, `xhigh`, or `max` effort. `none` is a
-named level (wire `none`); an omitted effort is still rejected before credential
-refresh, because omission does not prove reasoning is disabled. `ultra` is
-Codex-client-only and is not an API effort. The production route does not
-admit provider-hosted programmatic tools. The caller supplies an explicit
-non-guaranteed input envelope in provider input tokens (see "API working
-window unit" below); its whole-wire upper bound is complete lowered Responses
-wire bytes (`responses-wire-bytes-openai-platform-v1`, measurement
-`openai-platform-complete-wire-bytes`). Stateless execution sends `store=false`, asks
-for encrypted reasoning when reasoning is enabled, and retains exact managed
-family replay locally. An API-key generation change invalidates the immutable
-model before subsequent dispatch and changes the effective configuration on
-reconstruction. The same key fingerprint also binds runtime account and
-credential authority, so item-level encrypted replay cannot cross keys through
-an explicit session rebind that retains an account label. It never triggers OAuth
-or account fallback.
-The production constructor fixes the official origin. Explicit loopback test
-transport uses that same executor and credential-origin authority without
-turning fixture authority into production authority.
+API review deadlines warn and inform publication (chapters 02 and 06), never
+fence construction, preparation or revalidation. Built-in facts do not expire;
+a date-only review changes no profile, wire or encoding. xAI keeps encrypted
+reasoning for exact replay and omits optional safety identifiers and moderation
+guidelines.
 
-OpenAI Platform, xAI Platform and OpenRouter Responses use the same API-key
-preparation and dispatch skeleton. It neither reads a bearer nor selects an
-origin; each dialect binds its own credential slot, destination, revisions
-and physical request identity.
-A route never falls back to another origin or credential slot.
+xAI refuses pagination, unknown lifecycle and malformed read time or limit.
+Live context/threshold can only narrow; live efforts intersect the reviewed
+ladder, and an above-review claim needs review. Unknown bundled effort fails
+the table. Output reserve is configured but capped at half the shared context;
+full input is context minus reserve, and working input also clamps to the
+price threshold. Reject an effort off the exact ladder, input plus output
+above context or output above reserve before reading credentials. Unreviewed
+nonreasoning, multi-agent and no-effort models cannot self-enroll; image and
+video models are not coding models. The request id remains the catalog id
+under the custom-envelope profile. Its facts digest binds id, effort ladder
+and output only; empty caller fact bytes leave evidence unchanged.
 
-**API working window unit.** On the three API-key routes (OpenAI, Anthropic,
-xAI) the context envelope maximum is the session's window in **provider
-input tokens**. Use the input price threshold when one is available, or the full input
-window under full-window selection. The catalog rules below supply the
-working window when no threshold is published. The whole-wire byte upper bound is
-the conservative ceiling of Section 6.8, not the comparison unit after
-anchoring. Each route requires the stream's reported model to equal the admitted
-id (Messages `message_start.model`, Responses `ExactRequest`), so every
-completed round with positive input usage anchors: from then on **hard
-admission** and overflow headroom compare `A` (the provider-reported input plus
-that round's output) plus one token per UTF-8 wire byte of items added since,
-plus 16 per item, against the token window, while **scheduled compaction
-occupancy** and context gauges estimate the uncovered byte delta at
-`ceil(bytes / 4)` (`estimated_occupied_tokens`, ~4 UTF-8 bytes per token) plus
-16 per item. Using 1 byte/token for hard admission prevents over-admission,
-while using `bytes/4` for scheduled compaction prevents roughly 4x premature
-paid compaction after large tool outputs. Only the unanchored portion is bytes:
-the first request after creation, import or rebind is admitted by the
-whole-wire byte bound or, when that exceeds the window, by the non-guaranteed
-`bytes/4` estimate (Section 6.8); an unanchored estimate never fires the occupancy
-trigger.
+The opt-in networked `tools/dev/api_model_census.py` (`just live census`) is
+not a gate. Its diff and regenerate flow report changes in reviewed facts;
+writing alone neither marks a new id usable nor promotes an otherwise
+eligible row without explicit promotion. The API-key facade admits embedder
+xAI sources with non-secret selectors, authority labels and provider-bound
+grants, never raw bearer access or key-bound execution-authority derivation.
 
-**OpenAI API-key model catalog.** `plakous::openai` lists model ids with one
-bounded authenticated `GET /v1/models` on `https://api.openai.com` (the same
-API key, `Authorization: Bearer`, at most 2048 rows and 4 MiB). The listing
-parser admits ids only, ignoring ownership, creation and shutdown
-metadata. Windows, output bounds, efforts and hosted-feature
-flags come from the bundled reviewed table (`api_models.json`, revision
-`openai.api-models.2026-11-17.v1`), checked against the model pages and, where
-a page states no price threshold, the Codex catalog's per-model
-`context_window`. The working window is the documented input price threshold
-(272,000 where the page states the 2x price step), else that Codex window when
-it is below the documented maximum input (so `gpt-daybreak-red-latest` stays
-at its documented 272,000 maximum input rather than the Codex 372,000 window),
-else the full maximum input. The output bound is the documented maximum output
-(128,000 on the reviewed GPT-5.x and GPT-6 profiles). Classification
-(`openai_api_models`) admits `gpt-6-luna`, `gpt-6-sol`, `gpt-5.6-luna`,
-`gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-6.2-sol` and `gpt-6.2-astra`. The first
-five admit `none` through `max`; the 6.2 rows admit only `low, medium, high,
-xhigh, max`, never `none` or `ultra`. Their exact manifest tuples use family
-`gpt-6.2` and profile `openai.platform.gpt-6.2.2026-11-17.r1`. Existing rows retain
-their 2026-11-15 fact provenance; the new review does not rotate their
-unchanged binding contracts.
-The 2026-11-17 official Sol and Astra model pages and compare page establish
-1,050,000 total context, 922,000 maximum input, 128,000 maximum output,
-text/image input, text output, streaming, structured output and Responses
-function tools. Both pages reject `none`; the named ladder is corroborated by
-the sanitized authenticated catalog. The documented input price step gives a
-272,000 working input window for both API rows. Chat Completions is available
-upstream, but tool calling requires Responses (official latest-model guide);
-this route remains Responses only. Sources:
-`https://developers.openai.com/api/docs/models/gpt-6.2-sol`,
-`https://developers.openai.com/api/docs/models/gpt-6.2-astra`,
-`https://developers.openai.com/api/docs/models/compare?model=gpt-6.2-sol&model=gpt-6.2-astra`,
-`https://developers.openai.com/api/docs/guides/latest-model`.
-Other text Responses ids are
-`NeedsReview`. The 2026-11-15 review records `gpt-6.1-terra` with 922,000
-maximum input, 128,000 output, a 272,000 price threshold and `none` through
-`max`, but does not enroll a coding/tool-mode profile for this visual reasoning,
-computer-use and writing model. `gpt-6-cyber` records the same input/output and
-price threshold but no effort ladder: its model page states none. It remains
-`NeedsReview` because approved Daybreak Red access, project setup and an
-`access_programs.cyber` request contract are not implemented. The newly documented
-`gpt-6-rosalind` also remains `NeedsReview`: it is a specialized life-sciences
-model requiring Rosalind Research approval, not an enrolled coding profile.
-`gpt-6-astra` and `gpt-6.1-sol` remain outside the seven reviewed coding profiles.
-The Models endpoint publishes identity and ownership/availability metadata, not
-capability evidence; no authenticated listing was captured for this review.
-Ids containing the reviewed non-coding markers (`tts`,
-`whisper`, `dall-e`, `dalle`, `embedding`, `moderation`, `realtime`, `sora`,
-`audio`, `transcri`, `image`) are `NotCodingModel`. Duplicate safe ids fail
-the listing; unsafe ids are skipped. The caller appends
-an opaque admitted-facts binding to provider semantic evidence schema
-`openai-platform-semantic-evidence-v2` (revision 1). Empty admitted-fact bytes
-leave the previous evidence bytes unchanged. `openai_api_key_fingerprint` is a
-16-hex-digit prefix of the key generation digest, for cache keying, never a
-credential. It and `list_openai_api_models` take the caller's credential
-reference, the one the platform model builder resolves the key under. A table
-row naming an effort or hosted feature the crate does not know fails the
-table rather than being dropped. The cache file is mode `0600` in a directory
-created `0700`, written via a unique temporary name.
-Rows read back from the cache pass the same id checks as a fetched page
-(safe token, no duplicates, row bound). The parsed live page carries ids only;
-ownership, creation or shutdown metadata cannot raise a reviewed limit; an id outside
-the table stays `NeedsReview` or `NotCodingModel`. The provider facts digest
-binds the id, profile, effort ladder and output limit only; price thresholds,
-windows and hosted-feature flags are not in it. The listing function has no
-dial-origin parameter; an installed exchange observer sees its request.
-
-**Anthropic API-key model catalog.** `plakous::anthropic` lists models with
-bounded authenticated `GET /v1/models` requests on `https://api.anthropic.com`
-(`x-api-key`, `anthropic-version: 2023-06-01`, `limit=1000`, `after_id`
-pagination, at most 8 pages, 2048 rows, 4 MiB per page and 20 seconds for the
-whole listing). The next cursor must be the page's last id. Malformed JSON,
-unsafe or repeated ids, efforts off the ladder and malformed read fields --
-including a `deprecated_at` or `retires_at` that is not RFC 3339 -- fail the
-whole listing (`accept_anthropic_listed_models`, which a cached list also
-passes); unknown fields are ignored. The listing function has no dial-origin
-parameter; an installed exchange observer sees its requests (empty bodies, the
-key header sensitive). The bundled reviewed table supplies window, output,
-effort, adaptive thinking, lifecycle, price threshold and hosted-feature
-facts. Recording a hosted feature does not enable it. Classification
-(`anthropic_api_models`) combines a listing with the table and the family
-rules: a live fact may lower the table's (a smaller window or output limit,
-fewer efforts) but never raise it -- a live window, output limit, effort or
-adaptive-thinking claim above the reviewed row is `NeedsReview`, as is any
-`lifecycle` other than `active`, `deprecated` or `retired`; Claude 5.x (`opus`,
-`sonnet`, `haiku`, `fable` lines) and Opus/Sonnet 4.6 and later are admitted
-under the stable adaptive client-tools profile (`claude-5-<line>` /
-`claude-4-<line>` families, output at most 128,000); Claude 4.5 needs manual
-thinking budgets, which this route has not reviewed, and is `NeedsReview`; an
-id outside the table, without adaptive thinking or effort levels, or with limits
-above the family's is `NeedsReview`; a past `retires_at` or `lifecycle:
-retired` is `Retired`, and `deprecated` warns. Classification uses the real
-clock, including for the bundled fallback. The API-key model requires a
-`Usable` model, an effort on its published ladder and an output bound at most
-the model's own `max_tokens`; the config-level reviewed admission
-(`AnthropicPlatformModelConfig`) admits an adaptive id only when it is a usable
-bundled-table row, never on a family-pattern match alone, under that row's
-output limit. The caller appends an opaque admitted-facts binding to the
-provider semantic evidence, so those facts are identity-bearing; the provider
-facts digest (`anthropic.api-model-facts.v2`) binds the id, family, effort
-ladder and output limit only. `anthropic_api_key_fingerprint` is the first 16 hex digits of a
-domain-separated SHA-256 of the key, for keying a cache: not a credential, but
-a candidate key can be checked against it, so it stays in owner-only files.
-
-The API always sends the caller's explicit effort. An API review deadline
-does not calendar-refuse. A verification-gated line or future id without
-a usable reviewed row is `NeedsReview`, even if the key lists it. API
-enrollment does not confer subscription enrollment.
-
-Fable 5.2 enforces preserved-thinking prefix checks for every account. Existing
-exact account/model/configuration replay checks remain mandatory; they are not
-a local certificate of the provider's prefix check. A prefix rejection is a
-permanent HTTP 400, with no retry, header removal or model fallback. Frozen
-construction keeps system/tools stable; history edits and compaction still
-need the provider's prefix rules and live replay qualification. A model/account
-switch strips incompatible opaque thinking rather than using broader
-provider allowances. Computer toolsets, advisors, fast mode, per-message
-effort and provider fallback are not enrolled. Catalog hosted-feature
-facts do not enable hosted tools in the client-tools profile.
-Fable 5.2 requires 30-day provider retention unless Anthropic expressly
-authorizes otherwise; this route makes no zero-retention claim.
-
-The API review deadline is advisory. Construction, preparation and runtime
-revalidation do not refuse on that calendar, including before the review
-date. Built-in facts do not expire. A date-only review changes no profile,
-request or encoding. The review deadline drives only local warnings and the publish
-floor (chapters 02 and 06). Grok 4.7 Fast is subscription-only. xAI preserves encrypted
-reasoning for exact replay; it
-does not send optional safety identifiers or moderation guidelines.
-
-**xAI API-key model catalog.** `plakous::xai` lists models with one bounded
-authenticated `GET /v1/models` on `https://api.x.ai` (the same API key,
-`Authorization: Bearer`, at most 2048 rows and 4 MiB). A second page
-(`has_more` or a cursor), an unknown `lifecycle`, or an unparseable `created`
-or limit fails the listing. The reviewed table supplies the context,
-price threshold and effort ladder; an unknown effort fails the table.
-Input and output share that context. Reserve the configured provider
-output ceiling, capped at half the context. Full input is context less
-the reserve, and working input is the smaller of full input and the
-price threshold. The reviewed table owns the coding ids and effort
-ladders. A
-live `context_length`, threshold or effort above the reviewed row is
-`NeedsReview` and is not adopted; a lower one narrows the row (the smaller
-context and threshold, and the live efforts that are also reviewed when the
-live row publishes any). The platform request policy admits `none`, `low`,
-`medium`, `high` and `xhigh` on the wire as `reasoning.effort`; the
-construction check admits exactly the row's ladder, and refuses an input
-envelope plus output bound above the reviewed context or an output bound
-above the reserve, before any credential is read. Non-reasoning and multi-agent variants, and `grok-build-0.1` (no
-effort parameter), are `NeedsReview`. Image and video ids are
-`NotCodingModel`. The requested model id is the catalog id; the profile id
-stays the shared custom-envelope policy. The caller appends opaque
-admitted-fact bytes to the existing provider semantic evidence (revision 1).
-Empty bytes leave the previous evidence unchanged. The context envelope is
-the token window of "API working window unit" above; its whole-wire upper
-bound is complete lowered wire bytes (`responses-wire-bytes-xai-platform-v1`,
-measurement `xai-platform-complete-wire-bytes`). `xai_api_key_fingerprint` is
-a 16-hex-digit prefix of the key generation digest. The provider facts digest
-binds the id, effort ladder and output limit only. The listing function has no
-dial-origin parameter; an installed exchange observer sees its request.
-
-A maintainer census (`tools/dev/api_model_census.py`, `just live census`; opt-in,
-networked, not a gate) regenerates these bundled tables from each provider's
-model list and docs. It reports new, removed and changed windows, limits,
-efforts, thresholds, features and lifecycle. `--write` does not mark a model
-usable: a new id stays needs-review, and an id the family rules would admit is
-not added unless the maintainer passes `--promote`.
-
-The xAI facade exposes caller-owned API-key selectors, keys, and grants so an
-embedder can implement its credential source. Constructing
-`XaiPlatformApiKeyAuthority` supplies non-secret account/generation labels;
-`ApiKey::generation_grant` binds the supplied key to that authority and the xAI
-provider tag. Neither operation exposes raw bearer
-material or lets callers derive the provider's key-bound execution authority:
-key-generation binding, grant execution-authority derivation, and bearer
-extraction remain provider-private operations.
-
-A physical HTTP/2 exchange retains its request sender and executor-owned
-connection work through response-body consumption. Receiving the response head
-is not exchange completion; neither is a healthy HTTP/2 dispatcher exit while
-accepted streams remain active, including graceful GOAWAY. EOF, explicit close,
-cancellation, deadlines and body limits retain the existing owned cleanup; keeping the sender alive does
-not permit another request or retry.
+An HTTP/2 sender and owned connection work live through body consumption.
+Neither head nor graceful dispatcher exit completes a still-active stream.
+EOF, close, cancellation, deadlines and limits retain cleanup; retaining the
+sender grants no other request or retry.
 
 ### 6.4 Processing tier
 
-Processing tier is an independent identity-bearing dimension: `Standard` or one
-exact provider-named id. `Standard` never means "use a discovered provider
-default." Codex OAuth admits only catalog-advertised `priority` and `ultrafast`
-as named tiers and lowers the selected id exactly as top-level Responses
-`service_tier`; Standard omits the field. A non-transient HTTP client refusal on a named tier is terminal. Credential
-renewal and the existing transient HTTP and in-band retry rules still apply,
-and no attempt substitutes a different tier. Unknown catalog tier ids are ignored without hiding the
-model or offering those tiers; an advertised unknown default becomes no
-default. Duplicate known tiers, malformed known-tier metadata and defaults
-absent from the advertised tiers still reject the row. Every other policy
-must explicitly lower or reject a named tier. Codex OAuth offers `low` through `max`, intersected with each catalog row.
-Ultra is withheld from offered efforts; an ultra catalog default becomes no
-default without dropping the model row. Explicit binding still refuses it. Pro
-reasoning and Ultra orchestration are not Codex OAuth effort values.
+Processing tier is independent, identity-bearing Standard or an exact
+provider id. Standard never selects a discovered default; Codex omits
+`service_tier` for Standard and otherwise sends the exact reviewed and
+advertised id. Unknown tiers are ignored, including unknown defaults. A
+duplicate known tier, malformed known metadata or default absent from
+advertised tiers refuses the row. Every other policy must lower or reject
+a named tier explicitly. A nontransient client refusal is terminal; ordinary
+renewal and transient retries never substitute tiers. The Codex config and
+catalog own the reviewed tiers and effort ladder. Ultra is neither offered
+nor accepted and an ultra default is omitted without dropping the row.
+Pro reasoning and Ultra orchestration are not effort values.
 
 ### 6.5 OpenRouter
 
-The facade client can list catalog model identifiers with one bounded,
-authenticated `GET /api/v1/models`, using the same exact route and credential
-generation checks as exact discovery. Listing rejects malformed or duplicate
-identifiers and preserves catalog order; it carries no capability, endpoint,
-admission, or qualification evidence.
+OpenRouter uses thin Chat, Responses and Messages dialects over one canonical
+coding registry. Resolve `auto` once to Chat before Plakous; the exact chosen
+wire is reconstructive, never a fallback list. Wire/API profile, endpoint,
+fallback, retention and reasoning/replay are identity-bearing. Strict routing
+is not supported; an explicit gateway-managed alternative is a separate
+Custom configuration and claims the actual endpoint only with terminal
+evidence. User-selected tuples are experimental Custom, not static support.
 
-Catalog listing returns bounded opaque strings, including provider aliases such as
-`~vendor/latest`; a listing entry is not an admitted `ModelId`. Exact model
-discovery and execution continue to enforce their own literal and evidence rules.
-Exact discovery reads `GET /api/v1/models` first and asks for the model's
-endpoints only when that catalog lists the literal exactly once; a literal the
-catalog does not list is the typed `AbsentModel` answer, which Plak reports as
-a usage refusal naming the `openrouter` account and catalog.
+Bounded authenticated listing preserves order, rejects malformed or duplicate
+ids and conveys no endpoint, qualification or capability authority. It may
+return opaque aliases that are not admitted ids. Exact discovery fetches the
+endpoint list only after the literal appears exactly once in the model list.
+Absence is typed `AbsentModel`; the usage refusal identifies account and catalog.
+The discovery module owns endpoint URLs.
 
-OpenRouter is one first-class dynamic provider with thin Chat, Responses, and
-Messages dialects over the existing kernels. A consumer exposes
-`auto|chat|responses|messages` and resolves `auto` once to `chat` before
-calling Plakous; explicit values select the exact family dialect. The resolved
-family is reconstructive, never a fallback list, and cross-protocol fallback is
-forbidden. Each wire pins its exact URL/API profile and projects one canonical
-OpenRouter coding registry.
+Validate all endpoint rows before coalescing routing tags. Repeat tags merge
+only with equal provider identity, parameters, limits, choices and implicit
+caching; telemetry can differ. Omit a conflicting tag without losing other
+candidates; ambiguity fails only if none remains. Duplicate JSON keys,
+unsafe tags and malformed or missing consumed fields fail discovery. Ignore
+unknown fields without hashing them. Sorting gives order-independent snapshot
+identity. The domain-separated snapshot binds the complete normalized set and
+model facts to the route for freshness, not target semantic identity. Admission
+instead binds exact model, wire, dialect revision, context, reasoning and only
+wire-used model parameters: tools, output, reasoning, choice for
+Responses/Messages and stop for Chat/Messages.
 
-Wire, endpoint, fallback, retention, and reasoning/replay dimensions are
-identity-bearing. Strict routing is not supported; an explicit
-gateway-managed alternative is a separate `Custom` configuration and claims no
-actual endpoint without terminal evidence. Every user-selected tuple is
-`Custom`/experimental; dynamic rows never become a static catalog, constants,
-or support.
+Use the attested effort ladder; when absent, use the normalized budget ladder
+only with attested max-token support. Chat and Responses lower reasoning
+effort, Messages adaptive thinking and output effort. Responses emits
+`max_output_tokens` for a derived or chosen bound.
 
-Exact discovery validates every endpoint row before coalescing repeated routing
-tags. Repeated tags coalesce when their parsed provider identity, supported
-parameters, token limits, tool-choice modes, and implicit-caching capability
-agree. Observational telemetry may differ. A tag listed more than once whose
-rows disagree on any of those facts is ambiguous: that tag is left out of the
-candidate set and every other endpoint is kept. Discovery fails only when no
-candidate remains. Duplicate JSON keys, unsafe tags, and malformed or missing
-fields that admission reads still fail the whole discovery. Unknown fields at
-any level are additive upstream growth and are ignored: they carry no authority
-and do not enter the semantic digest. The admitted set is sorted by tag, and
-omission depends only on disagreement among a tag's rows, so row order does not
-change the set or its snapshot identity.
+Admission covers all eligible endpoints for both reasoning-on-wire and
+reasoning-omitted requests. It binds availability, minimum prompt, completion
+and context guarantees without filling unknown guarantees, wire-used parameter
+and choice tuples, implicit caching and reasoning behavior. Eligibility
+requires every emitted parameter. Messages requires explicit automatic choice
+and does not demote other choices. Chat admits only canonical Auto or None
+and uses upstream automatic choice with tools, never requiring explicit
+choice support. It proves both tool-bearing and tool-omitting rounds,
+including final answers and compaction; both require output control and
+reasoning when emitted. Compaction inherits coding admission and Chat omits
+tools and choice. Product requests disable middle-out context compression.
+Unattested stream shapes require fixtures, not inference.
 
-Discovery has two domain-separated identities. The catalog snapshot identity
-binds the full normalized candidate set and model facts to the discovery route;
-it validates the contents and freshness of current authenticated evidence and
-never enters a target or provider semantic binding. The admission identity
-binds the literal model, selected wire/API profile and dialect revision, model
-context window and reasoning facts, and the model parameters that wire uses:
-`tools`, `max_tokens`, `reasoning`, explicit `tool_choice` for Responses and
-Messages, and `stop` for Chat and Messages. Unused parameters carry no authority.
+Provider-owned admission and input/output derivation are shared by hosted
+checks, which own diagnostics only. The admission identity binds the
+default, ceiling, half-window cap, proof floor, input rungs and safe result
+or absence of proof; it excludes endpoint names, counts, price and telemetry.
+Every projected fact change rotates it even within a rung; equal projections
+preserve it. Full authenticated candidates and snapshot are still rechecked
+at construction and dispatch; route, account, credential and configuration
+stay separately exact.
 
-A selected reasoning effort is admitted when the model's `reasoning.supported_efforts`
-names it, or, when the model enumerates none but attests `supports_max_tokens`,
-for OpenRouter's normalized `low`, `medium` and `high`, which the gateway maps
-onto a share of the reasoning budget. All three wires carry reasoning: Chat and
-Responses as `reasoning.effort`, Messages as adaptive `thinking` with
-`output_config.effort`. Responses emits the route-derived output bound as
-`max_output_tokens`, as it emits a chosen one.
+Derive output from the lowest attested eligible completion budget across the
+applicable rounds, not a fixed product value. Apply the per-turn cap, then the
+half-window cap, then raise to the proof floor even when it exceeds half.
+An endpoint below that floor still refuses. Without a completion attestation
+use the wire default, never the plain-output default when even one eligible
+endpoint attests reasoning, including when controls are omitted. Input plus
+reserve cannot exceed the window. Lower window-minus-reserve by every known
+prompt guarantee and context-minus-reserve; there is no hidden input or cost cap.
+OpenRouter `discovery.rs` owns the numeric rungs, defaults and revision.
+An old admission identity refuses exact reopen; use a new session, including
+export/import as new, rather than silently changing the contract.
 
-For both reasoning-on-wire and reasoning-omitted requests, the admission
-projection covers every eligible endpoint, not a selected provider: availability,
-the minimum prompt/completion/context guarantees (an unknown guarantee stays
-unknown), a set of per-endpoint tuples binding wire-used parameters to explicit
-tool-choice modes where the wire uses them, implicit-caching and reasoning
-behaviour. Eligibility requires the complete emitted parameter predicate;
-Messages additionally requires explicit automatic choice. Chat covers both
-`tools` + `max_tokens` rounds and tool-omitting `None` rounds (including compaction
-and final answers) requiring only `max_tokens`; each also requires `reasoning`
-when it is on the wire. Chat configurations admit only canonical `Auto`/`None`,
-so explicit tool-choice parameters and mode flags carry no Chat authority.
-The same projection binds each derivation's default output, ceiling, half-window
-cap, proof floor, rung table and result, the input ceiling and the maximum safe
-projected input (or absence of proof). Hosted output and input derivation uses
-that same provider-owned calculation, not a second copy of its policy.
-Hosted availability checks use provider-owned `gateway_admits` with the facade's
-`OPENROUTER_*_PROTOCOL_ID` constants; hosted code owns rejection diagnostics only.
-Endpoint tags/provider names, cardinality, telemetry and pricing do not enter
-admission identity. Equal admission envelopes preserve identity even when the
-snapshot changes; any projected fact change rotates it, including an in-rung
-change to a minimum guarantee. Route, account, credential and selected/effective
-configuration authority remain exact and separately bound. Full candidates are
-retained in authenticated evidence and its snapshot is rechecked on construction
-and dispatch; this is not permission to reuse stale evidence.
-Endpoint `supports_tool_choice` modes and model `reasoning` enumeration are
-attested inputs to the wire-specific admission projection. Chat coding turns
-omit canonical `Auto` on the wire and use OpenRouter's [documented automatic
-choice default](https://openrouter.ai/docs/guides/features/tool-calling) when `tools` is present.
-Chat admission therefore requires `tools` and the other emitted parameters, not explicit `tool_choice` support.
-Messages still requires explicit `auto` support; required, none, and specific
-choices are never downgraded to automatic choice. Compaction inherits coding
-admission and Chat compaction omits both tools and choice.
-OpenRouter `context-compression` (middle-out truncation) is not a compaction facet and is disabled on product requests.
-Stream shape that no document attests is fixtured in the kernel, never
-inferred.
+For incomplete Responses and the neutral output-limit retry, see Section 6.7.
+Reopen preserves a session's created output bound and spelling, including
+each child's own locator value. The plan binding, tool target, stable prefix
+and full admission envelope must still agree; no re-signing, projected drift
+or endpoint-proof relaxation. Only otherwise admissible construction may
+observe `session.output_bound_rederived` with created and attested figures.
+A new session or newly spawned child takes the current bound.
 
-**A route's output bound is derived from what its endpoints attest, never from a
-product constant.** The gateway may route to any eligible endpoint, so the bound
-is the smallest completion budget any of them proves it can deliver. That figure
-is then held by three limits, applied in order: it is capped at the product's
-per-turn output ceiling, then capped at half the discovered window because
-output is reserved out of the same window the input ceiling is drawn from, and
-then **raised, last, to the budget a route must prove** before Plak drives it at
-all. The proof floor wins: a window smaller than twice that floor reserves the
-floor rather than half the window, and an endpoint attesting less than the floor
-is refused exactly as before. The capacity rule stays exact: the admitted
-input ceiling plus the reserved output never exceeds the window. The Chat output
-derivation and hosted input proof include every tool-omitting endpoint as well
-as every tool-bearing endpoint. When no eligible endpoint attests a completion
-bound the route falls back to a documented default
-that depends on the wire, and a wire carrying reasoning never falls back to the
-plain-output figure, including when an eligible OpenRouter endpoint lists `reasoning`
-even if the request omits reasoning controls: a reasoning model spends output on thinking before it can
-answer, and a budget sized for a visible answer alone is spent before it reaches
-one.
+Initial Chat HTTP 401 before acceptance is Authentication with explicit
+operator action, not retry or credential change. In-band 401 on an accepted
+stream or possible hosted effects do not acquire that disposition.
 
-OpenRouter's projected input ceiling is the discovered context window minus the
-reserved output bound, lowered by both every eligible endpoint's prompt guarantee
-and its context window minus that output reservation whenever each is reported. There is no hidden
-fixed input or cost cap. The admission identity uses `wire-admission-v3` to bind
-this derivation. Sessions pinned to the previous admission identity refuse exact
-reopen with typed Revalidation; create a new session (or export/import as a new
-session) rather than silently adopting a different admission contract.
+The Chat kernel owns indexed calls, correlated tool results, exact per-response
+reasoning spelling including DeepSeek and SSE comments that dispatch no
+events. Synthetic protocol witnesses do not qualify a live model or endpoint.
+Only discovery expiry fences this documented API; compiled review dates warn
+and inform packaging, not credentials. Only test builds inject the clock
+shared by discovery, construction, retrieval and revalidation; supported
+builds use system time.
 
-The provider-neutral Length classification and retry law is in Section 5.5. It applies
-to OpenRouter as to every other route.
-
-A Responses terminal with `status: incomplete` and
-`incomplete_details.reason: max_output_tokens` is accepted as a length finish
-only when its sole unfinished item is the final text message allowed by the
-route's partial-text policy. An unfinished function call never becomes
-canonical output and cannot dispatch. The joined operation instead reports a
-definite output-limit failure after cleanup; the driver discards the response,
-adds a harness note, and retries once so the model can split the call. The note
-names the prepared wire output maximum when the provider recorded one, and
-otherwise the request's product output bound. On Claude OAuth that wire maximum
-is the Messages `max_tokens` (64000 for Sonnet 5, Opus 5 and Fable 5.1; 128000
-for the 5.5 rows), not the 128000 product ceiling. Any other incomplete reason fails as an incomplete response,
-and a second consecutive output-limit failure fails the turn.
-
-**A session keeps the output bound it was created under; only a new session gets
-a moved one.** The derived figure follows the provider's catalog and so moves
-between runs, and it is identity-bearing: it reaches the provider configuration
-identity, and from there the persisted harness plan's model binding, the tool
-projection's provider target, the stable request prefix and the reopen admission
-evidence, each of which compares that identity exactly. None of those can be re-signed on reopen, and the request prefix has
-to satisfy the persisted projection and the live adapter at once, so there is no
-figure but the created one under which the session opens at all. A reopen is
-therefore compiled with the created bound, spelling included.
-
-Keeping the created bound never authorizes catalog admission drift. Reopen
-still compares the complete wire-specific admission identity; any projected
-change, including a changed derived bound, refuses before inference. Only an
-otherwise admissible construction may report `session.output_bound_rederived`,
-carrying the created and attested figures; that observation cannot re-sign an
-identity or relax the endpoint proofs. An equal endpoint admission envelope
-keeps the created bound and resumes exactly.
-
-The rule is the session's, not the root's: a reopened child session is compiled
-with the bound **it** was created under, read from its own locator. A child
-carries the same persisted plan, tool projection target, request prefix and
-admission evidence as a root, compared against the same identity, so a child
-reopens only with an equal admission envelope, preserving its own created
-figure. Keeping that figure does not authorize a changed envelope. A newly
-spawned child is a new session and takes the figure its route attests now.
-
-An initial OpenRouter Chat HTTP 401 is an authentication rejection before model
-acceptance ([documented](https://openrouter.ai/docs/api/reference/errors-and-debugging)).
-It fails the turn with Authentication and preserves the session for explicit
-operator action; Plak does not retry or change credentials automatically. A 401
-carried inside an accepted HTTP 200 stream, or evidence of possible hosted
-effects, does not acquire that pre-acceptance disposition.
-
-The OpenRouter Chat dialect uses the reviewed request, stream, reasoning,
-tool-call and error grammar. SSE processing comments do not dispatch data
-events. DeepSeek
-models use this same dynamic Chat route: indexed streamed function calls and
-correlated `role: tool` results, with `reasoning` or `reasoning_content` bound
-per response. The offline DeepSeek round trip is a synthetic protocol witness,
-not live qualification of a model or serving endpoint. OpenRouter is a
-documented public API, so
-the review-due date never refuses the route: an authority's validity is the
-discovery evidence's expiry alone, and the built-in dialect facts carry no
-expiry. The test-only `test-clock` feature permits a route clock shared by
-discovery, target construction, side retrieval and runtime revalidation.
-Offline fixtures use an instant after the review and test construction and
-revalidation long past the review-due date. Supported builds always use the
-system clock for credential time checks.
-
-Compiled review-due metadata is available for local product warnings
-and maintainer packaging checks (chapters 02 and 06); it confers no credential
-or route authority.
-
-Chat lowering refuses a function name exposed twice. One canonical tool may be
-exposed under several names (pi's `edit` and `write` over the patch tool); such
-a canonical name maps to no single exposure, so a specific tool choice cannot
-name it. History replay never maps a canonical name to an exposure: every
-canonical tool call records the exposed name the model called (Section 8.2), and
-lowering replays that exact name as the function when the current request
-exposes it, and as inert history otherwise.
+Duplicate exposed function names refuse. A canonical tool with several
+exposures cannot be named as a specific choice by its canonical name.
+Replay the exact historical exposed name (Section 8.2) when exposed now;
+otherwise lower it as inert history, never remap it.
 
 ### 6.6 Integration class and context evidence
 
-Every resolved model carries one non-coercible `IntegrationClass`: `Standard`
-or `Custom`. Context admission carries one non-coercible evidence class:
+A model has non-coercible Standard or Custom implementation class, independent
+of its context evidence. Registration matches implementation and descriptor
+class; decoding grants no maintained registration. Only `ReleaseVerified`
+claims capacity: its versioned certificate binds descriptor, family/dialect,
+route/authority, effective model, adapter/lowering and projection/accounting
+revisions and shared or separate capacity algebra. `ReferenceClientEnvelope`
+is a pinned authenticated provider-exact operating envelope with machine-readable
+non-guarantee; never report it as a hard provider limit. A release-verified-only
+caller MUST reject weaker evidence before dispatch.
 
-| Evidence class | Meaning |
-| --- | --- |
-| `ReleaseVerified` | A versioned capacity certificate bound to the model descriptor, family/dialect, exact route and authority class, effective model, adapter/lowering revision, projection/accounting revision, and shared-or-separate capacity algebra. Only this class may state a capacity guarantee |
-| `ReferenceClientEnvelope` | Reproduces one pinned, authenticated, provider-exact operating envelope. It MUST expose a machine-readable non-guarantee disposition, MUST NOT be reported as a provider hard limit, and a release-verified-only caller MUST reject it before dispatch |
-| `CustomEnvelope` | Caller-declared input envelope, permitted on maintained `Standard` and caller-supplied `Custom` implementations under `AnyBounded`; never a provider capacity guarantee |
-
-Catalog and model names and compatible wire shapes are not evidence. A
-`Custom` implementation cannot carry `ReleaseVerified` or
-`ReferenceClientEnvelope` evidence. A maintained `Standard` implementation may
-accept `CustomEnvelope`: implementation ownership and capacity provenance are
-independent. Registration still requires matching descriptor and implementation
-classes; deserializing a descriptor never grants maintained registration.
-
-Provider preparation preserves a typed `ContextAdmissionDenied`, including
-its complete status, across the adapter boundary. It MUST NOT flatten a
-capacity denial into `InvalidConfiguration`: inspection, terminal projection,
-and compaction recovery consume the typed capacity evidence.
-
-Dialects may additionally allowlist response-head evidence with an exact
-parser, unit, route/authority/model binding, generation or etag, freshness, and
-conflict law. **A response head can authorize only later requests under the
-identical scope, never the request that produced it.**
-
-A `CustomEnvelope` declaration binds an explicit nonzero input maximum,
-immutable configuration and provenance identity, declaration revision, exact
-authority and configuration scope, and a matching complete-projection
-`CustomEnvelopeUpperBound`. It supplies no output reservation or provider
-guarantee, cannot satisfy `ReleaseVerifiedRequired`, and grants no cache,
-artifact, continuation, recovery, qualification, or neighboring-model
-authority. A maintained implementation may independently hold validated family
-artifact and replay authority while using this weaker input envelope; caller
-implementations still cannot publish managed family artifacts.
+Standard can use `CustomEnvelope` under AnyBounded and independently retain
+validated artifact authority. Custom can only use CustomEnvelope and cannot
+publish managed artifacts. A declaration binds nonzero input maximum,
+configuration, provenance and revision, exact authority scope and a matching
+complete-projection upper bound. It grants no output reservation, guarantee,
+cache, artifact, continuation, recovery, qualification or neighbor authority.
+Names and wire compatibility prove none of these. Preserve complete typed
+`ContextAdmissionDenied` across preparation, never flatten it into configuration
+failure. Allowlisted response-head evidence needs exact parsing, units, route,
+authority/model binding, generation or etag, freshness and conflict policy.
+It authorizes only later requests under the identical scope.
 
 ### 6.7 Enrolled subscription envelopes
 
-The Codex OAuth subscription profile enrolls as `ReferenceClientEnvelope` with
-`CapacityRule::ProviderReservedInput { maximum_projected_input }`. Its
-complete prepared input is evaluated against the authenticated exact-scope effective input envelope used by the pinned reference profile (Section 6.8), and its count
-binds the same catalog receipt and reference revision. The contract has no
-output reservation and rejects any prepared output limit: Plakous invents no
-output maximum and claims no shared-window or provider hard-cap guarantee.
-Missing or drifted route, account, catalog, effective model, envelope,
-measurement, plan, or semantic revision fails before dispatch.
+Codex and Grok use receipt-bound `ReferenceClientEnvelope` with
+`ProviderReservedInput` and no output reservation. Codex refuses any
+prepared output limit, claims no combined-window or provider hard cap and
+fails before dispatch on missing or drifted scope, envelope, counter, plan or
+semantics. Its effective auto-compact trigger uses the catalog's window at
+the enrolled percentage, clamped by the explicit auto-compact limit.
+Claude OAuth uses its full reported input window, independent of the smaller
+of configured output and the enrollment's wire default. Anthropic API uses
+the caller's explicit input maximum unchanged; the caller must size it for
+the service contract. No local subtraction of those separate-axis output
+bounds. Shared-window algebra alone subtracts exact wire-enforced output.
+Count previous response output once in A, not as a new reserve.
 
-Codex installs the catalog's effective auto-compact limit as its token trigger:
-90 % of the resolved window, clamped by the explicit catalog auto-compact limit.
-The input-only envelope does not subtract an output reservation.
+Grok offers only exact reviewed literals with matching authenticated catalog
+rows, using the account's reported `contextWindow` unchanged. Missing or zero
+means no offer/open. The xAI `native_auth.rs` enrollment and `context.rs` own compact
+percentages and reference, effort, model and capacity facts; descriptor,
+receipt and context contract bind them. A trigger is not a send cap; a
+successor must meet Section 10.2's reduction and selection rules below it.
+Unreviewed fallback establishes no fixed trigger. Aliases, public pages,
+synthetic tests and other routes grant no capacity or admission. Enrolled ids
+are not aliases or tiers. Refuse unenrolled or contradictory ids; an attested same-served id binds the actual
+model but does not become selectable. The descriptor carries an enrolled
+same-served list only when it is nonempty. Enrollment changes no auth authority
+and discovery is not live qualification.
 
-Claude OAuth uses its full reported input window (`ProviderReservedInput`,
-100 %). Its wire `max_tokens` is the smaller of the configured output bound
-and the model enrollment's request default (Section 7.2); this route's admission does
-not subtract it. The Anthropic API route uses the caller's explicit **input** maximum
-unchanged; its constructor does not reduce that maximum by `max_tokens` either.
-The caller must choose an input envelope appropriate to its service contract.
-Neither route presents `1M - 128k` as its local arithmetic. Shared-window rules
-alone subtract the exact wire-enforced requested output maximum; separate input
-and output rules check their two axes independently. A previous response's
-output is counted once in A, never again as a fresh output reservation.
+Codex and OpenAI Platform send function `strict: false` explicitly to
+preserve optional schema fields. Validate canonical arguments before dispatch;
+structured response schemas retain their separate strict policy. Codex
+reports the actual stream model without changing the request slug; Platform
+requires ExactRequest.
 
-Grok subscription admits only reviewed literals whose exact authenticated
-catalog rows agree with them. The xAI enrollment table owns effort,
-catalog and capacity evidence, reference revision, served-model ids and
-compact percentages. The receipt, context contract and descriptor bind
-the enrolled facts.
-
-The window is the account's authenticated catalog `contextWindow`, without
-a local cap or increase. Bind it as a `ReferenceClientEnvelope` with
-`ProviderReservedInput` and equal reported context window. A missing or
-zero window means no offer and no open. Aliases, public pages, synthetic
-tests and other routes cannot establish admission.
-
-An enrolled compact percentage triggers compaction; it is not a send cap.
-The successor must land below the trigger with the reduction and
-selection rules in Section 10.2. The
-unreviewed Build fallback does not establish a fixed trigger or admission.
-
-Separately enrolled literals are not aliases or processing tiers. Refuse
-a catalog id/model disagreement or an unenrolled id. An enrolled
-same-served id binds the descriptor and is reported as the actual model,
-but that declaration does not make the id selectable (Section 10.3).
-Enrollment changes no OAuth client, credential, origin or authentication
-authority. Discovery is not live inference qualification.
-
-OpenAI Platform and Codex OAuth function definitions explicitly send
-`strict: false`, preserving the registered schemas' optional fields and input
-semantics. Omitting this field is not equivalent: Responses may normalize
-optional parameters into a strict schema. Canonical argument validation remains
-mandatory before any tool dispatch. Structured response formats independently
-retain their strict JSON-schema policy.
-
-Codex OAuth stream and canonical `response.model` is provider-reported; the
-catalog `exact_id` stays the request slug, and OpenAI Platform stays
-`ExactRequest`.
+Responses incomplete at the output maximum is Length only for an otherwise
+allowed sole final unfinished text item. An unfinished function call never
+commits or executes: after cleanup it is a definite output limit. Section 5.5
+owns the neutral rule: discard, append a split-call note and retry once; a
+second consecutive output limit fails. The note uses the prepared wire maximum
+when available (Claude OAuth's enrolled Messages limit, not its product
+ceiling), otherwise the product bound. Other Responses incomplete reasons
+fail, subject to the guided sampling rule in Section 6.3.
 
 ### 6.8 Measurement and projection
 
-Context projection is a pure deterministic function of the canonical branch,
-resolved model, immutable plan, runtime policy, and bounded token evidence for
-one fully prepared family projection. Token identity includes the descriptor
-and contract, effective model, tokenizer/estimator and lowering revisions,
-stable prefix, ordered segments, continuation and replay, and every
-token-affecting wire fact. Attempt and time changes do not alter it. The
-planner performs no live capability lookup and contains no provider-name
-branch.
+Projection is deterministic from canonical branch, model, immutable plan,
+runtime policy and bounded evidence for the full lowered input, including
+system, tools, framing, replay and images. Its token identity binds descriptor,
+contract, effective model, estimator/lowering revisions, prefix, ordered
+segments and all token-affecting wire facts; time and attempt do not change it.
+The neutral planner has no live lookup or provider-name branches.
 
-Measurement covers the **full lowered input**, including system text, tools,
-framing, replay and images. A completed, non-errored response with positive
-provider-reported input usage (output may be zero) establishes a same-binding anchor:
-`A = normalized input + response output`. Messages normalization already adds
-uncached input, cache reads and cache writes; Responses and Chat report their
-prompt totals with cached input included. Cache breakdown counters are not
-added again. Anchors bind the served route/endpoint, model id and stable runtime
-binding, usage counts, and digests of each normalized lowered input item,
-excluding zero-token cache-control annotations; wire key order and opaque tool data remain bound.
+A successful round with positive input (output may be zero) anchors under
+the same binding: A is normalized input plus output. Messages sums uncached
+input, reads and writes; Chat and Responses already include cached input.
+Do not add breakdown counters again. The anchor binds served route/endpoint,
+model, runtime binding, usage and exact normalized item digests, excluding
+zero-token cache annotations. Wire order and opaque tool data remain bound.
 
-Items present in the anchored request are covered by A, with multiplicity.
-New or changed items cost their UTF-8 wire bytes plus 16 tokens per item; removing
-an item gives no credit. Changed dynamic system text therefore costs its entire
-new item, rather than invalidating a byte-prefix assumption. The immediately
-preceding response's lowered output items are covered by its reported output,
-not charged again as new input; the first subsequent preparation seals their
-exact digests. The conservative local check is
-`min(A + new-item bytes/image tokens + 16 * new items, whole-wire byte/image upper bound) + margin`,
-where `margin = max(ceil(ceiling/100), min(2048, ceiling/10))`
-against the input ceiling, with a requested output reservation subtracted **only**
-on shared-window routes. Credible anchored measurement makes this local
-admission decision authoritative. For scheduled compaction occupancy and context
-gauges (not hard admission or overflow headroom), the uncovered text delta is
-estimated at `ceil(new-item bytes / 4)` (`estimated_occupied_tokens`) so large
-unanchored tool outputs do not trigger paid compaction four times too early.
+A covers items with multiplicity; removals give no credit. Charge the full
+UTF-8 wire bytes of every new or changed item plus 16 per item. The prior
+response's output items are covered by its output; the next preparation
+seals their digests. Check the tighter of A plus uncovered bytes/visual tokens
+and item charges, or the complete byte/image bound, then add
+`max(ceil(ceiling/100), min(2048, ceiling/10))`. Compare against input ceiling
+with output reserved only for shared windows. Credible anchored measurement
+decides admission. Scheduled occupancy and gauges instead estimate uncovered
+text at ceil(bytes / 4), with the same per-item charge; hard admission and
+headroom keep the one-byte rate.
 
-For a `ReferenceClientEnvelope` contract, its matching, receipt-bound
-`ReferenceClientEnvelopeUpperBound` measurement is also a candidate complete-input
-bound. The enrolled counter may itself use bytes/4; unlike the unanchored
-bytes/4 permission below, this count is certificate- and receipt-bound.
-The local check takes the tighter of that count (plus the dialect's
-explicit visual-token bounds) and the whole-wire byte/image bound before applying
-the same anchor minimum and margin. The reviewed complete-input counter is
-admission evidence alongside the byte and item-delta bounds. This is the reference client's
-operating envelope, not a provider hard-limit claim; it cannot satisfy
-`ReleaseVerifiedRequired`. Unknown image bounds, foreign receipts, routes,
-accounts, models and stale evidence are still refused by the existing admission
-checks. Other measurement classes use the byte/item-delta policy.
+A matching reference-envelope upper bound competes with the whole-wire bound
+before anchor minimum and margin; add enrolled visual costs to the reference
+count. Its own bytes/4 counter may be receipt-bound, unlike the unanchored
+fallback. Refuse unknown image bounds, foreign scope or stale evidence.
+Other evidence uses the ordinary byte/item policy. Without an anchor on
+create, import, rebind or resume, use a fitting conservative complete bound.
+If it exceeds the window but complete bytes/4 fits, send under an explicit
+non-guarantee with typed provider-overflow backstop. Neither weak measure
+satisfies ReleaseVerifiedRequired. If even the estimate exceeds the ceiling,
+compact before send.
 
-Without an anchor (first request, import, model switch/rebind or unanchored
-resume), a fitting conservative byte bound is used when available. If it
-exceeds the envelope but a whole-input bytes/4 estimate still fits, Plakous sends
-and lets the current provider decide. This is explicitly a **non-guaranteed**
-disposition, cannot satisfy `ReleaseVerifiedRequired`, and retains the typed
-provider-overflow backstop. If even that estimate exceeds the ceiling, compaction
-runs before send. An unanchored request that plausibly fits is not forced into a
-paid compaction merely because its byte upper bound is large.
+Never count image or base64 payload bytes as image tokens. Dialects supply a
+documented dimension bound or per-image ceiling, without parsing image bytes.
+Claude uses a conservative high-resolution ceiling while model tier is unknown;
+other maintained routes use the shared conservative default when no tighter
+bound is enrolled. Estimates do not change wire bytes or claim usage. Custom
+dialects must supply a bound or fail with `ImageBoundUnavailable`. Digests bind exact payload; meter attribution also
+replaces image transport bytes with visual allowance in the owning messages.
 
-Image payload/base64 bytes **never** become image token counts. The dialect
-supplies a documented dimension bound, or its documented per-image maximum when
-dimensions are unavailable. Claude Messages (API key and subscription) uses
-Anthropic's documented rule: an image costs
-`ceil(width / 28) * ceil(height / 28)` visual tokens after it is resized to
-the model's resolution tier, the standard tier with a 1568 px long edge and at
-most 1568 tokens, the high-resolution tier (Claude 4.7 and later) with a
-2576 px long edge and at most 4784 tokens. No enrolled fact records a model's
-tier, so every Claude route meters the high-resolution maximum, **4784 tokens
-per image**. This is harness accounting only; the wire bytes do not change.
-Codex, OpenAI Platform, xAI subscription/API and all three OpenRouter dialects
-use the named conservative default of **8192 tokens per image** where no tighter
-documented bound is enrolled. This is a conservative harness default, **not a
-provider-reported figure**. Dimensions are not parsed from image bytes. A custom
-dialect must supply an explicit bound or receives `ImageBoundUnavailable`. Item digests still
-bind the exact transmitted image payload. Per-part meter estimates also remove
-image transport bytes and attribute the enrolled image allowance to messages,
-so neither admission nor presentation turns base64 into tokens.
+Tool-pack prompt eligibility tests required and excluded exposures against
+the entire callable surface, including nested tools. Host completion policy
+is supplied above the facade.
 
-Tool-pack prompt contributions may require a presented tool set and exclude
-another set (`Earned::PresentedWithout`); eligibility is evaluated against
-the whole callable surface, including nested tools. Host-specific completion
-policy is supplied above the facade, not inferred by the single-agent driver.
-
-The prompt compiler produces one immutable stable request prefix plus a
-segmented model-visible history projection. Stable instructions, tool schemas,
-output controls, and family cache inputs carry a complete revisioned identity
-and are shared across rounds. Recent history, steering, complete tool groups,
-reasoning and replay groups, and compaction outputs remain distinct shareable
-segments. Encoders borrow or share these artifacts; normal rounds MUST NOT
-deep-clone the plan, stable prefix, or complete retained history.
-
-For `ReleaseVerified` shared or separate algebra, the planner reserves output
-only from a maximum enforced by the inspected wire request or an exact-scope
-certified provider hard cap. A caller preference, descriptor hint, default, or
-unemitted request maximum is not authority. Checked capacity arithmetic fails
-closed when evidence or an authoritative reservation is absent.
+The compiler produces one immutable revisioned stable prefix (instructions,
+schemas, output controls and cache inputs) and distinct shareable recent
+history, steering, tool, reasoning/replay and compaction segments. Normal
+rounds MUST NOT deep-clone plan, prefix or complete history.
+ReleaseVerified shared or separate arithmetic reserves only a maximum
+enforced by inspected wire or exact-scope certified provider hard cap.
+Preferences, descriptor hints, defaults and unemitted limits are not
+authority. Missing evidence or reservation fails closed.
 
 ## 7. Authentication, admission, and revalidation
 
 ### 7.1 Credentials
 
-`SubscriptionPaths::for_named_account` and `NativeSubscriptions::for_named_account`
-select one validated local subscription name without I/O. The selected facade
-refuses operations on another vertical. `create_account_for_login` alone creates
-a missing named directory and retains its captured directory identity through
-pending authority. Dropping an abandoned creating attempt cleans up only its
-unchanged empty slot under compatibility; a pre-existing directory, later receipt,
-credential publication or replacement directory is never removed by it.
-`remove_signed_out_account` uses that same lock and path authority, refuses
-credentials or busy writers, and refuses bare defaults. Every non-Revoked
-record, including refresh-required, quarantined, retired, newer or foreign
-credentials, refuses with `AccountSignedIn` and remains untouched. A known
-Revoked tombstone is removable. Abandoned-creator cleanup preserves a published
-record even when neither consent nor a recovery marker changed.
-Local Codex login binds only the compiled callback-port pool. An occupied
-pool returns typed `LoopbackBusy`, exposed by the facade as `AccountBusy`; it
-never falls back to an unpinned listener or a different login mode. Other
-binding failures retain their existing classification.
+Named subscription selection validates the local name without I/O and refuses
+another vertical. Only login creation creates a missing directory, retaining
+its identity through pending authority. Abandonment removes only that
+unchanged empty directory under the compatibility lock; never a pre-existing
+directory, replacement, later receipt or published record, even if consent
+and recovery markers did not move. Signed-out removal uses the same lock and
+path authority, refuses default slots and busy writers, and returns
+`AccountSignedIn` on every non-Revoked record, including unusable or foreign
+versions. A known Revoked tombstone is removable. Codex local login binds
+only its pinned loopback pool; exhaustion is `LoopbackBusy` (`AccountBusy`
+through the facade), not an unpinned listener or another login mode. Other
+bind failures keep their normal classification.
 
-Codex online credential-manager constructors, including clock/test variants,
-and the offline local-admin constructor take an explicit `CredentialSlotId`.
-Default callers pass `primary`; named callers derive `named-<name>`. Claude and
-Grok facade entries use the selected token for online and offline maintenance.
-Foreign-slot records refuse before use. Claude/Grok managers accept an explicit
-credential-source scope; the facade sets the full named reference only for named
-slots. That scope never changes provider-defined upstream account or replay
-identity. Credential-authority digests do not include the store path. Codex
-hashes the compatibility profile id and the slot id (`primary` or
-`named-<name>`). SuperGrok hashes the compatibility profile id, the slot id
-and, for a named source only, the account scope (`grok/<name>`). The same
-login served from two paths therefore binds the same session; a different
-slot, or a different SuperGrok account scope, binds a different digest. The
-provider account inside a Codex slot stays the separate account binding.
-Claude already binds the validated account UUID with the source scope and is
-unchanged.
+Online and offline subscription managers take the explicit selected slot.
+Foreign slots refuse before use. Named Claude/Grok scopes do not change
+upstream account or replay identity. Credential digests exclude store paths:
+Codex binds profile and slot; Grok also binds named source scope where
+present; Claude binds validated account UUID and scope. Codex provider account
+binding is separate. Direct and current gateway custody bind equal bytes.
 
-Credentials are secret values owned by credential managers. Public values,
-logs, snapshots, errors, events, and debug output contain only redacted
-identities or references. Credentials bind to an exact origin, route, account,
-audience or scope, integration profile, and generation, and are never forwarded
-across an unapproved redirect, proxy, endpoint, provider, or billing route.
+Credentials are manager-owned secrets, never public records, events, logs,
+snapshots, errors or debug material. They bind exact origin, route/API
+profile, account, audience or scope and generation. Never forward across an
+unapproved redirect, proxy, endpoint, provider or billing route. Section 6.3
+owns profile isolation; Section 7.2 owns consent. PinnedCompatibility for
+Codex and Grok is observed compatibility, not authorization or endorsement.
 
-The credential authority also binds the immutable URL/API profile used for
-catalog and inference. The built-in subscription routes use immutable
-revision-pinned provider-owned profiles. Codex and SuperGrok expose
-`PinnedCompatibility` provenance: observed compatibility, not provider
-authorization or endorsement. Compiled provider reviews carry advisory due
-dates. These dates confer no authority over a credential or admission (Section 7.2).
+Local custody is default. The `plakous_providers::auth::custody` and
+`transport` modules separate holders from routes. A route prepares and uses
+one transport client. Custody supplies each exact credential header value
+(`CredentialField`), not route code formatting raw secret text; API-key
+sources lower their own bearer or raw field. Local custody is byte-identical
+to direct use. See Section 7.5 for the unsupported gateway seam, including
+continuity of an exact session under a change of custody.
 
-Credential custody is the seam between a route and whoever holds its
-credential (`plakous_providers::auth::custody`). A route prepares its request and sends
-it through one `plakous_providers::transport::Client`; every credential header value it
-inserts (an authorization bearer, an API-key header, a Codex account id or a
-SuperGrok subject) is a `CredentialField` supplied by the credential's
-custodian, never a value the provider code formats from secret material
-itself. API-key sources supply it through `ApiKeySource::credential_field`,
-which by default lowers the source's own key in the route's form (`Bearer`
-or raw). Under local custody a field is the exact header value, so local
-custody's request bytes are those of direct credential use. A
-`CredentialCustodian` reports an account's non-secret `AccountFacts`
-(status, generation, access expiry, selection-epoch, account-binding and
-credential-authority digests, profile and consent, key source and
-fingerprint, provider-keyed wire identity), runs the single writer's refresh
-(`IfDue`, `AfterRejection` bound to the rejected fence and selection, or
-`Operator`) and hands out the fields of one request only while the
-credential still holds the request's `ExpectedFence` (account-binding digest
-and exact generation): a non-Ready credential refuses `NotReady`, another
-account `AccountChanged` and another generation `FenceMoved`. The
-selection-epoch digest is one-way; a route that binds the raw epoch
-(SuperGrok) receives the epoch itself as wire identity (Section 7.5). Debug output
-of facts names wire-identity keys, never their values. Custody location
-(machine, path, gateway address) is never a fact and never enters a
-binding. `LocalKeyCustodian` holds API keys from an application key store:
-a key's account binding is a digest of its slot and its generation the
-leading eight bytes of its generation fingerprint, so replacing a key moves
-the fence without changing the account.
+`CredentialCustodian` reports non-secret status, generation, expiry,
+selection, binding, profile/consent, key-source and provider-keyed wire
+facts. Debug displays wire-identity keys only. Custody location never binds.
+A one-way selection digest is not the raw SuperGrok wire epoch (Section
+7.5). The single writer handles IfDue, rejected-fence/selection-bound
+AfterRejection and Operator refresh. Fields authorize one request only at
+its exact account-binding and generation fence; a non-Ready account, changed
+account or moved generation refuses distinctly. `LocalKeyCustodian` binds the
+slot and derives generation from the key fingerprint; replacing a key moves
+the fence, not the account. The auth source owns the encoding.
 
 ### 7.2 The three OAuth verticals
 
-Subscription contract drift is a typed `CompatibilityDrift`, not ordinary
-catalog absence or authority to adapt a pin. Codex compares every exact enrolled
-row's optional minimum client version with the compiled reference and refuses
-unknown visibility/tool-mode/wire-field types or loss of text, local tools or
-named reasoning. The existing admitted Standard/Lite wire modes and Direct or
-CodeModeOnly enrollment alternatives remain unchanged. Only the affected model
-is refused when other enrolled rows remain admissible; the live picker shows
-its reason. With no admissible enrolled row and at least one drift, the whole
-route refuses and clears its prior resolver snapshot. Exact selection returns
-the typed reason and the remedy to install a newer build, never a fallback.
-Capacity windows, effort lists, service tiers, unenrolled model additions or
-removals and unknown extra fields remain provider authority, not drift.
-Observations and picker refusals are in-memory only and never enter the local
-catalog snapshot, offline doctor/status, credentials, or exported documents.
+Codex enrolled catalog contract drift is typed `CompatibilityDrift`, not
+absence or permission to adapt. Compare minimum client version and consumed
+visibility, tool mode and wire fields; losing text, local tools or named
+reasoning refuses the affected Standard/Lite or Direct/CodeModeOnly row.
+If none survives and any drifted, refuse the route and clear its resolver
+snapshot. Picker and exact selection give the safe reason and newer-build
+remedy, never fallback. Ordinary windows, efforts, tiers, extra fields and
+unenrolled row changes are not drift. Refusals remain transient, not stored
+in catalogs, offline status, credentials or exports.
 
-At login, Grok fetches only the pinned OIDC discovery URL and compares issuer,
-authorization/token/device/revocation/UserInfo/JWKS endpoints exactly. Every
-pinned requested scope must occur in `scopes_supported` when that field is
-present. A mismatch refuses before token/device dispatch; a discovered URL is
-never used. Grok does not refuse a token response on its granted `scope`, at
-login or refresh: no such acceptance gate is evidenced by the pinned native
-reference. Claude login requires only `user:inference`, matching Claude Code
-2.1.325's inference-scope membership check, not equality with Plak's six requested
-or five refresh scopes (an intentional subset of the native full-product scopes). Reordered grants and supersets are accepted. This is
-reference-client evidence, not a live-login claim; refresh does not recheck
-login grant scopes. Codex checks JWKS on login and refresh, ignoring keys for
-other algorithms in a mixed set and refusing drift only when no RS256 key
-remains. These refusals
-retain typed endpoint/scope/signing reasons through the facade, with the newer
-build remedy rather than a re-login loop. Existing valid logins are not made
-dependent on fresh discovery; there is no discovery polling or persisted drift.
+Grok checks pinned OIDC discovery endpoints and issuer exactly; if supported
+scopes are present they must include all pinned requested scopes. Drift
+refuses before token/device dispatch, and discovery values never become
+destinations. Grok does not gate on granted scope at login or refresh.
+Claude login requires inference-scope membership, accepting reordered
+grants and supersets, not equality; refresh does not recheck login scopes.
+Codex JWKS at login/refresh ignores other algorithms and refuses drift
+when no RS256 key remains. Keep typed safe reasons and newer-build remedy;
+valid logins do not depend on discovery polling or persisted drift.
 
-Inference and catalog version rejection is classified only from reviewed response
-shapes. Grok's HTTP 426 JSON `error` must match ``Your Grok CLI version (<version>)
-is outdated. Please update to version <version> or later via `grok update` or
-the installation documentation.`` (reported verbatim in
-`kittors/CliRelay` issue 1123 and `AuuCoder/NovaApi` issue 1). It is a permanent
-invalid-configuration `VersionGate`, with the install-newer-build remedy; the advertised
-version is never installed or sent. Other statuses or messages keep their
-existing classification. No Codex inference-time version gate is proven, so
-none is classified.
+Only reviewed wire shapes classify version refusal. Grok requires the pinned
+HTTP 426 outdated-CLI JSON error; Claude requires HTTP 400
+`invalid_request_error` with the pinned unexpected-beta wording and a quoted
+beta actually sent. Do not match a documentation suffix, guess the reason
+a beta was refused, send the advertised version, remove betas or retry.
+No reviewed Codex version gate exists. The provider-native auth/HTTP modules
+own the matchers; the Messages error carries a typed flag, not a parsed
+diagnostic. Corresponding subscription search, fetch and image side requests
+use the same matchers against their own sent headers, retaining status and
+returning a final safe newer-build rejection without claimed refresh. API-key
+Anthropic and xAI do not classify these subscription shapes.
 
-Claude's `UnknownBeta` requires HTTP 400, `error.type=invalid_request_error`,
-the stable ``Unexpected value(s) ... for the `anthropic-beta` header`` wording,
-and a backtick-quoted beta value actually sent by that frozen request. The
-documentation URL suffix is not matched. This shape is documented by Anthropic's
-`anthropics/skills`, `skills/claude-api/shared/error-codes.md`; applying the API
-shape to the subscription route is inferred from their shared `/v1/messages`
-endpoint, not live-probed evidence. It can mean an unknown beta or one not
-enabled for that organization; the client does not guess which. This is a
-permanent invalid-configuration refusal with the newer-build remedy, never a retry with
-betas removed. Unsent values, other 400s and attestation errors retain the
-existing error path. The shared Messages failure carries a neutral typed
-contract-refusal flag; it does not parse diagnostic strings to recover it.
+Only Codex subscription classifies the reviewed 401 authentication-error
+wrapper of upstream 503 concurrent overload. It is pre-acceptance and spends
+503 retry budget honoring Retry-After (Section 13.1), not refresh, quarantine
+or a login remedy. Exhaustion is Unavailable; retry telemetry names 503 and
+final context retains 401. Codex hosted search and image use the same opt-in
+matcher and side budget, including image requests that do not retry other
+503s. Other 401 bodies, absent/unparseable bodies and other routes keep their
+credential-rejection rules; other side 401s retain one claimed refresh.
 
-Hosted side requests on these routes carry the same client-version header and
-beta values, so their transports classify the same two shapes: SuperGrok web
-search, X search and image requests the Grok 426 sentence, Claude OAuth web
-search and page fetch the 400 naming a beta that side request sent. A match is
-a final `Rejected` side-request failure that keeps the HTTP status and replaces
-the provider text with the newer-build remedy (`CompatibilityDrift` message for
-`Grok` or `Claude`), so the advertised update command never reaches the model.
-It is not retried and runs no claimed refresh. The xAI and Anthropic API routes
-classify neither shape.
+The shared auth module owns bounded zeroizing body pulls, media-type and
+content-free JWT error handling, usage-credential refusal, evidence encoding
+and shared native-auth primitives. Callers supply bounds, deadlines and error
+policy; provider-owned comparisons and refresh details stay with the dialect. Integrations own pins, header multiplicity,
+requests, signed identity, bindings, payloads, drift and error projections.
+Shared JWKS single flight holds one async mutex over fetch, bounding wait and
+fetch by login deadline. The OpenAI and xAI provider-local verification and
+dispatch modules retain private decoded identity and execution facts.
+Embedders needing custom JWT algorithms or signing MUST install their
+`jsonwebtoken` CryptoProvider before first verification. Otherwise lazy
+verification-only ring supplies RS256/ES256; later installation and feature
+defaults cannot replace it.
 
-Under account load the Codex subscription backend answers some inference
-requests with HTTP 401, `error.type=authentication_error` and
-`error.message` ``authentication failed (status=503): {"error":"Too many
-concurrent requests"}``: its upstream authentication service refused with a
-transient 503; the credential was not rejected. This is observed provider
-behavior in sanitized wire captures, not documented behavior. On the Codex
-subscription route only, a 401 whose parsed error has that type and a message
-that starts with `authentication failed (status=503)` and contains
-`Too many concurrent requests` is the `WrappedOverload` HTTP status class. It
-is refused before acceptance and is retried under the turn policy
-(Section 13.1) as that 503, honoring `Retry-After`. It never runs the 401 credential
-refresh, gives a re-login remedy, or quarantines the credential. Its retry
-records `HttpStatus { status: 503 }` with the detail
-`HTTP 401 wrapping upstream HTTP 503`. An exhausted budget ends the turn
-`Unavailable`, retaining the provider's HTTP 401 status in its context. Codex
-hosted web-search and image side requests opt in on their transport and
-classify that body with the same matcher. A match is retried under the
-side-request turn budget as that 503, honoring `Retry-After`, and does not
-call the side request's claimed refresh; an exhausted budget is unavailable
-and still records HTTP 401. Image side requests retry this refusal even
-though they retry no other HTTP 503, because the peer refused before
-acceptance. Every other side-request 401 keeps the single claimed refresh.
-Every other 401 body, a missing or unparseable body, and every other route (the
-OpenAI API-key route, xAI and OpenRouter) keep the credential-rejection path.
+The facade's `SubscriptionState` owns consent, recovery markers, quarantine,
+compatibility locking and offline catalog I/O; the catalog codec is pure.
+Clear recovery evidence binds the stored receipt generation. A superseded
+or withdrawn receipt changes compatibility state, not login quarantine.
+New explicit acceptance mints a generation and moves only a cleared marker
+bound to the replaced receipt with matching epoch and no sticky quarantine,
+under the same lock. Armed, ambiguous or mismatched recovery stays
+fail-closed. Status on missing storage is signed out without creation;
+otherwise it takes the exclusive compatibility lock, can wait behind online
+refresh, latches marker/epoch mismatch and re-pins a cleared marker after
+legitimate refresh. Login, clear and consent rebind publish both records as
+a pair. Layout is explicit and facade construction performs no I/O.
 
-`plakous_providers::auth` owns provider-neutral authentication scaffolding: bounded,
-zeroizing response-body pulls, media-type recognition, unvalidated audience
-and subject claim shapes (in the claimed-HTTP orchestrator module, not the
-facade's re-exported workflow helpers), and content-free JWT failure
-classification (the internal `jwt` feature). Callers supply byte bounds and
-deadline/error policy.
-The shared native-auth primitives own usage-credential refusal and semantic-evidence
-serialization. Provider adapters retain plain acceptance-field comparisons,
-refresh-detail copying and their exact semantic projections; the shared layer
-does not choose pins or failure reasons.
-Provider modules own header multiplicity, request construction, signed-claim
-validation, account binding, payload encoding, drift checks and consent
-pins. Shared auth scaffolding does not grant that authority. Shared scaffolding preserves the provider's wire,
-stored credentials and compiled identities.
+Consent binds profile id, source and secondary source revisions, notice,
+provenance and kill-switch revision. It is current only for a matching,
+non-withdrawn tuple accepted no later than the clock. Recorded review dates
+are informational and never fence login, refresh, admission or dispatch;
+credential, flow and authenticated evidence expiry still apply. Each
+vertical's tests bind its canonical OAuth pin fingerprint to profile, notice
+and kill switch. Changing a fingerprinted OAuth fact requires a new profile
+id, notice and kill-switch revision, fresh consent and replacement login.
+Changing notice or risk wording alone requires new acceptance and marker
+rebind, not new login. Changing inference wire facts alone changes
+adapter/reference revisions, not consent. Date-only review changes neither.
 
-JWT identity verification uses a process-wide `jsonwebtoken` provider. An
-embedder needing its own algorithms or signing MUST call that provider's
-`CryptoProvider::install_default` before the first Plakous identity verification.
-Otherwise Plakous lazily installs its verification-only ring provider (RS256
-and ES256); later installation cannot replace it, and `jsonwebtoken` crate-feature
-defaults are not honored once it is installed. Selecting crate features alone
-is not an explicit provider installation. A provider installed before the first
-verification remains authoritative for the process.
+The OpenAI and xAI `oauth_pins.rs` and Anthropic `oauth.rs` modules own
+origins, client ids, scopes, redirects and grant details. All three use authorization code with PKCE S256, truthful
+Plak subscription identification and HTTP/1.1. Codex uses the pinned local
+callback pool, verifies RS256 identity against JWKS and cross-checks UserInfo;
+Grok adds OIDC nonce and always paste-completes, including locally. Both can
+revoke remotely. Claude always paste-completes, never binds a listener, and
+logout only retires locally. Codex catalog expiry is independent of access expiry; Codex/Grok renew only as in Section 7.4. Claude token exchange
+distinguishes non-2xx, oversized token body and body transport failure,
+without retaining bodies. Grok is stateless, sends named effort and exact
+encrypted replay, and uses truthful interactive identity, with no cloud
+conversation/workspace scopes even on refresh. The pinned released artifact,
+not a mirror or synthetic exchange, establishes reference identity; synthetic
+capture does not qualify subscription or paid traffic. For private storage
+and crash-safe claims see chapter 04 Sections 3.2 and 3.3; ambient cookies,
+copied tokens and unrelated identity confer no authority.
 
-The facade's private `SubscriptionState` owns compatibility consent, login
-recovery markers, their locks and quarantine, and offline catalog persistence. Login and model
-workflows call named state operations; the catalog codec performs no I/O.
-A cleared login-recovery marker binds the login to the consent generation of
-the acceptance receipt it was made under. A receipt that is no longer current
-(a changed contract revision or a withdrawn profile) is reported as compatibility state
-only: the login is still judged against the stored receipt's generation and
-is not quarantined. Explicitly accepting the current notice mints a new
-generation and, under the same compatibility lock, moves a cleared marker
-bound to exactly the replaced receipt (with a matching epoch and no
-process-local quarantine) onto it, so the login stays usable. An armed,
-mismatched or ambiguous marker is never moved and stays fail-closed.
+Claude OAuth uses pinned Messages attribution, system framing and body
+attestation; its inference costume does not change OAuth client, slot,
+exchange, consent or require login. Inference-only scopes do not adopt
+native plugin or privacy-consent grants. A reviewed row's selection does not
+prove plan eligibility, included usage or live acceptance; Fable requires
+explicit selection, with no model migration, credit prompt or fallback.
 
-Consent binds the profile's contract revision: the tuple of profile id, source
-revision, secondary source revision, notice revision, provenance and kill-switch
-revision. The receipt (schema 2) still records the review and review-due dates the
-operator was shown, but they are informational and are not compared; an
-acceptance is current when the profile is not withdrawn, the tuple matches and
-the acceptance time is not after the clock. Compiled review dates are advisory
-and do not fence login, refresh, catalog admission, or dispatch. Credential,
-login flow and authenticated catalog evidence still enforce their own expiry. Each provider applies the same law to
-the acceptance it is handed. Because no review date forces a new acceptance,
-each vertical's pin tests hash a canonical encoding of its consent-bearing
-OAuth facts (the shared OAuth pin table, or Claude's client id, origins, paths,
-scopes, redirect and authorize query; for Codex also its `originator` and
-authorize-URL pairs; for Grok its authorize-URL pairs) and pin that digest
-together with the profile id, notice and kill-switch revisions, so an edit to
-those facts fails until the revisions are bumped. What a pin change requires
-follows from that:
+Attribution uses the direct opening prompt entry UUID in `cc_prompt_id`
+and human `cc_turn_origin`,
+fixed across rounds, steers and notes except the intra-turn cut (Section
+10.6). A host wake carries neither even after a user steer. Root human
+`cc_prompt_index` and `cc_turn_index` are one-based history positions: prompts
+count human submissions and turns also count wakes. They survive retries
+and resume; wakes and spawned children omit indices. Prior request
+attribution (`cc_prev_req`) requires runtime-proven native request identity.
+Diagnostics send the same response's native `previous_message_id` or null,
+including after reopen, without another persisted counter or history field.
 
-- A change to any fingerprinted OAuth fact (client id, scopes, origins,
-  endpoint paths, callback, redirect and loopback ports, authorize-URL query
-  pairs, the Codex `originator`) is a new profile id (the new contract pin date, or `r<N+1>`
-  on the same date) with new notice and kill-switch revisions. The stored login
-  was written under another profile, so it needs a new login, which replaces
-  it, and the notice is accepted again (chapter 04 Section 3.3).
-- A notice wording or risk-statement change is a new notice revision: the
-  operator accepts again, and the login is rebound as above without a new
-  login.
-- An inference wire fact (the Codex reference client version and catalog
-  contract, the Claude costume and betas, the Grok client version) changes
-  adapter or reference revisions only, never consent.
-- A review that changes only the dates does not ask the operator to reaccept:
-  the profile id, notice revision and acceptance receipt stay current.
+Body metadata and the session header carry the same persisted logical
+SessionId UUID; the request header carries a distinct dispatch UUID. Resume,
+descriptor refresh, compaction and cache-affinity rotation keep session
+identity, and a new-session fork does not. It is neither descriptor authority
+nor cache affinity. Without explicit session context Claude OAuth lowering
+fails before dispatch; offline successor probes keep source session identity
+without attaching the old artifact. These fields do not alter API-key or
+OpenRouter semantics.
 
-`NativeSubscriptions::status` reports a provider without storage as signed out
-without creating anything. Once the layout exists it takes the provider's
-exclusive compatibility lock, the same lock model resolution holds across its
-online refresh, so a status read can wait behind that exchange. The wait is
-intended: the status gate is not a pure read. A marker/epoch disagreement
-latches the sticky process-local recovery quarantine, and a cleared marker is
-re-pinned durably after a legitimate refresh. Both files are rewritten as a
-pair by login, clear and consent rebind, so an unlocked read could observe one
-half of that pair and latch a quarantine that no durable state justifies.
-`SubscriptionPaths` remains the explicit public layout input, and facade
-construction performs no filesystem or network I/O. Credential generations
-and secrets remain owned by the separate auth credential store.
+Claude OAuth binds a finite reviewed subscription admission from observation,
+not the compiled review date; it is not caller-authored. Retry revalidates
+admission and selected authority before the permit, then credential
+materialization checks again before dispatch and abandons an unauthorized
+permit. Anthropic API instead binds nonexpiring reviewed API admission and
+refuses subscription evidence. The Anthropic config, request, CCH and
+OAuth identity modules own the enrollment, headers, ID grammar and
+attestation details. Attestation hashes final attributed serialized bytes
+with native routing exclusions, without reserialization; it overwrites only
+the billing placeholder and leaves an unattributed body unchanged. The
+context reference is independent: costume refresh cannot move it, and
+cutover needs reviewed cross-platform envelope evidence. Binary identity
+alone does not capture wire behavior. Adapter and lowering revisions bind
+capability, prepared output and projection scope. Cross-key transfer uses
+export/import, not exact reopen (chapter 00, Persisted versions).
 
-Subscription authentication uses the shared auth workflow with dialect-owned
-pins and intentional protocol differences. Login and refresh use private
-storage, cross-process locking, reload-under-lock, atomic rotation,
-stale-writer rejection, and explicit ambiguous-refresh recovery. Ambient
-cookies, copied refreshable tokens, or unrelated application identity never
-become Plakous authority.
+Claude wire beta order, allowed thinking/effort/choice and output default
+come from each row; effort does not change betas. Wire output is the
+smaller of row default and configured bound, not the descriptor ceiling
+or semantic-fold bound (Section 10.2). Enabled and adaptive thinking
+alone get the keep-all context edit; it does not rewrite canonical thinking
+or change response edit parsing. The curated output-profile helper uses
+its fallback for unknown ids, which still cannot be selected without
+enrollment; it changes no API-key or OpenRouter limits. API and subscription
+enrollment are independent. Native transcript observations are not complete
+wire evidence without headers and frames.
 
-OpenAI and xAI keep signed-token/JWKS validation and request dispatch in
-private provider-local modules. Verification owns its decoded identity and key
-shapes; dispatch owns the execution facts and response-head guard; login,
-refresh and catalog modules own the login flows, the claimed refresh/revoke
-hooks and the catalog shapes. Credential managers retain selected-account state
-and claimed refresh/revoke orchestration.
-The established provider exports remain the entry points. Both share one
-implementation, in the shared auth module, of the JWKS single flight (one async mutex
-held across the key-set fetch; a login bounds both the wait behind another
-fetch and each fetch round by its flow deadline), the login selection epoch,
-the loopback callback result page and the flow-deadline helpers; the providers
-supply only pins, key shapes and error mapping.
+The enrolled Claude row governs rejection of disabled thinking or forced
+choice. Admission is not qualification of forced choice, multi-turn replay
+or provider-hosted tools. Only Claude OAuth enables display updates with
+its required beta for enabled/adaptive thinking; disabled thinking and the
+API-key and OpenRouter routes omit display. Semantic compaction keeps
+source reasoning policy; display does not change canonical reasoning or
+signature validation.
 
-| Vertical | Grant | Pins |
-| --- | --- | --- |
-| Codex (ChatGPT) | Authorization code + PKCE S256 against `https://auth.openai.com`, client id `app_EMoamEEZ73f0CkXaXp7hrann`, scopes `openid profile email offline_access api.connectors.read api.connectors.invoke` | Loopback on the first free of ports 1455 and 1457, redirect `http://localhost:<port>/auth/callback`. Token exchange verifies the RS256 `id_token` against JWKS and cross-checks `sub` against `/oauth/userinfo`. Remote revoke exists. Authenticated catalog evidence lasts 6 h from its observation, independent of the access token; runtime authority is separately bounded by the access expiry less the 5-minute refresh skew, and a running model renews its receipt inside the catalog window (Section 7.4). Each login stores a random login selection epoch in the private credential payload that refresh preserves |
-| SuperGrok (xAI) | Authorization code + PKCE S256 + OIDC nonce against `https://auth.x.ai`, client id `b1a00492-073a-47ea-816f-4c329264a828`, scopes `openid profile email offline_access grok-cli:access api:access` | Paste-completed in both local and remote modes; no loopback socket is ever bound. Remote revoke exists. Authenticated catalog evidence lasts 6 h. Every revalidation (each model operation's preparation and dispatch check, compaction, the next turn) refreshes the access token when it is inside the 5-minute lead, and a running model renews its receipt after any refresh of the shared store (Section 7.4). A still-current catalog receipt is not a session-ending event |
-| Claude (Max) | Authorization code + PKCE S256 at `https://claude.com/cai/oauth/authorize`, client id `9d1c250a-e61b-44d9-88ed-5944d1962f5e`, redirect `https://platform.claude.com/oauth/code/callback` | Always paste-completed; no loopback listener at all. **No remote revoke exists**; logout retires the local credential only |
+The Claude Messages stream parser owns closed OAuth input-transformation
+notices and estimated-token types. The exact thinking-dropped prefix-mismatch notice
+reports a provider action, not a canonical rewrite or certified usage.
+Reject unrecognized notices, bad types, paths or extra fields in the closed
+shape; diagnose bad estimate shape by static category only. API-key
+Anthropic rejects known OAuth-only context and transformation fields; OpenRouter
+inherits none of the Claude extensions. Section 6.1 governs additive fields.
 
-Every subscription request identifies truthfully as Plak (`originator=plak`,
-never a borrowed CLI identity) and is pinned to HTTP/1.1.
+Claude OAuth and Anthropic API accept advisory message diagnostics. Only a
+well-formed `cache_miss_reason` object with string type and optional bounded
+non-negative integer input-token count emits `PromptCacheDiagnosis`, before
+response start. The dialect owns the closed reason enum; unknown strings
+are only Other, never retained verbatim. Ignore sibling keys, null, absent
+or malformed diagnostics without failing the turn. Driver telemetry records
+this on ordinary and compaction streams without publishing it to the
+turn, canonical history, replay or usage. It is not a usage-view counter.
 
-Claude's login token exchange distinguishes a provider's non-2xx rejection
-(`LoginTokenExchange`) from a response that exceeds the bounded token-body
-limit (`InvalidTokenResponse`). Body transport failures preserve their network
-classification. These paths use the shared `AuthBodyError` directly, not a
-usage-only alias, and never retain response bodies in diagnostics.
+Reconstruct optional attribution from durable provider operation evidence by
+exact latest assistant EntryId, never text or ledger recency. Match response
+plan to prepared call and its selected/effective configuration, account
+and credential authority. Stable semantics may survive refreshed observation
+times and generations; the current plan still needs fresh exact authority.
+Omit missing, ambiguous, imported or foreign provenance. No canonical conversation field or second persistence authority is added.
 
-SuperGrok uses its pinned reference version and exact route endpoints.
-Inference is stateless, with encrypted reasoning and explicit named effort.
-It uses truthful Plak identification and interactive mode, not a borrowed
-native identity. OAuth stays within the admitted inference-route scopes, fixed redirect and truthful
-referrer:
-no cloud conversation or workspace scopes, including on refresh. Reference
-review alone changes neither consent nor credential authority.
+Claude OAuth classifies permanent `QuotaExceeded` only from reviewed 429
+claim headers. The Fable-specific rule requires the exact enrolled model and
+one overage-included claim. The general rule requires one rejected status,
+one recognized subscription-window claim and no allowed credit overage.
+Render a reset only for one future decimal Unix timestamp, in UTC. The
+Claude HTTP code owns windows, header literals and notice wording. Unknown
+or duplicate headers, ineligible claims, bare rate-limit bodies and API-key
+routes stay generic RateLimited, subject to ordinary acceptance/effect
+guards. Do not retry a classified subscription quota.
 
-Claude OAuth Messages applies the pinned native-compatible inference
-attribution, system framing and body attestation. Inference costume
-evidence is not a context certificate and does not change the consent
-contract.
+Claude account UUID comes from the grant or exact authenticated profile
+request and is persisted privately. It binds separate account and credential
+domains; credential authority is not token, grant lineage, device or
+selection. Resolution under a Ready lease hydrates missing UUID via
+generation CAS, never invents one, overwrites a concurrent writer or asks
+the user to delete credentials. Missing/invalid identity fails before
+inference. Refresh preserves omitted UUID and quarantines conflict. Same
+account re-login changes generation, not binding; revalidation rejects
+rollback and uses the maximum of resolution observation floor and check
+time. Recheck identity at materialization; announce a same-account renewal
+on dispatch. Full conversation replay stays exact route/account/model;
+new grants cannot retag signatures or hosted artifacts. Prior IDs and cache
+billing diagnose only, not authorize dispatch or guarantee a cache hit.
+Grok still checks its separate catalog/selection fence.
 
-The released artifact, not a source mirror, establishes the reference
-identity. Synthetic captures do not qualify subscription or paid traffic.
-
-The [official model configuration guide](https://code.claude.com/docs/en/model-config)
-describes Fable 5.2 selection on Pro, Max, Ultra, Team and Enterprise plans;
-organization settings may defer or prevent selection. Fable is never a native
-account-type default, and depending on plan/seat tier it may require usage
-credits instead of included subscription limits. Plak keeps Sonnet 5 as its
-default, requires explicit Fable selection and does not implement native
-model-alias migration, credit-consent prompts or automatic model fallback.
-Bundled picker/runtime evidence is not evidence that every account can use a
-model or that usage is included in its plan; service acceptance is unqualified.
-
-The native full-product login additionally requests `user:plugins` and
-`user:privacy_consents:write`; refresh adds plugins and preserves already
-granted optional project/privacy scopes. Plak implements none of those
-surfaces and keeps its six authorize/five refresh inference-route scopes.
-The native inference gate still checks only `user:inference` membership and
-supports an inference-only login. Client id, authorize/token endpoints,
-manual redirect, PKCE and refresh JSON remain unchanged. This intentional
-bounded scope subset is separate from the inference costume; its consent
-fingerprint, profile id, notice, kill switch and source revision do not move.
-
-The inference costume revision does not alter the OAuth client,
-credential slot, token exchange, or compatibility acceptance/source revision
-and must not require a fresh login or consent. Billing attribution carries the
-entry UUID of the direct user prompt that opened the turn (Section 10.6), fixed across
-its rounds, steers and notes except after the intra-turn cut that section
-names, as Plak's logical `cc_prompt_id`,
-`cc_turn_origin=human` for a rooted direct customer prompt. When the newest
-root-turn intent has `Instruction` provenance, its derived `TurnOrigin` is
-`HostWake` and both fields are omitted, even after a `UserInput` steer; no
-non-human origin spelling is documented in the reviewed native reference.
-It carries `cc_prev_req` only from a runtime-proven prior provider response. These are truthful local prompt and
-provider-issued request identifiers, not invented native session identifiers.
-A rooted direct customer prompt also carries `cc_prompt_index=<p>; cc_turn_index=<t>;`
-after `cc_turn_origin`, the root turn's 1-based session position: `t` counts
-every root turn (prompts and host wakes) through the current one, `p` only the
-turns a person submitted. The 2.1.325 captures (three human turns, one with two
-tool rounds, one answered after a 529 retry, then `--continue` and a fourth)
-show 1, 2, 3 and 4: the position is fixed per turn, unchanged across tool
-continuations and retries, and continues across resume. Plakous derives it from
-canonical history (Section 10.6), never from a separate counter; a wake turn and a
-spawned child carry no indices, like no `cc_turn_origin`, because no non-human
-or child spelling was captured. Every Claude OAuth request also sends
-`diagnostics` `{"previous_message_id": <id>}`: the provider message id of the
-same runtime-proven prior response `cc_prev_req` names (the `tool_use` response
-on a continuation, unchanged on a retry, the last response before a reopen),
-or `null` when no prior response is proven or its id is not a native `msg_`
-id. No new state is persisted for it: the operation ledger already retains the
-latest completed provider response, whose recorded response carries the
-`message_start` id.
-OAuth `metadata.user_id.session_id` and the HTTP `x-claude-code-session-id`
-header carry the same runtime-owned persisted logical `SessionId` UUID supplied
-through preparation context. The HTTP `x-client-request-id` carries the distinct
-per-dispatch attempt UUID. Resume restores the logical session UUID;
-descriptor refresh, compaction, and cache-affinity rotation within that session
-retain it. A fork that creates a new logical session carries the new session UUID.
-It is neither descriptor authority nor the branch cache-affinity identity.
-Low-level OAuth lowering without explicit session context fails deterministically
-before dispatch; it never invents a session identity. Offline placeholder
-successor measurements retain the source session affinity for this purpose,
-without attaching the source response's family artifact to changed history.
-API-key Anthropic and OpenRouter semantics are unchanged.
-An enrolled Claude OAuth target carries its pinned source revision and review
-time as reviewed subscription admission through preparation and every physical
-dispatch. It is not a caller-authored target. Retry revalidation checks the
-reviewed admission and current selected credential authority before reserving
-its inference permit. Its authenticated reference evidence has a finite lifetime from
-observation, independent of the compiled review date. The selected credential authority is checked
-after the reservation and before dispatch, when credential material is
-available; a failed check abandons that permit without authorizing it.
-An Anthropic API-key target instead carries reviewed API admission: its
-revision and review time and no expiry, so its facts never refuse on the
-calendar, and an API-key model refuses a subscription admission.
-The native request-ID grammar is `req_` plus 1-36 ASCII alphanumeric, underscore,
-or hyphen characters. The version suffix selects UTF-16 units 4, 7, and 20 from
-the first user text, matching the pinned native JavaScript implementation; body
-attestation runs after all attribution fields are present. Its xxHash64 input is
-the serialized byte stream with native exclusions: string values following the
-literal `"model":"`, and complete `max_tokens`, `fallbacks`, and
-`fallback_credit_token` fields matched in native compact JSON form. Whole-field
-exclusions consume the following comma when present, otherwise an immediately
-preceding comma within the current scan range. The fallback-array scan respects
-nested arrays and quoted strings. Retained bytes are never reserialized, and all
-excluded fields remain unchanged on the wire; only the five billing-placeholder
-bytes are overwritten. Bodies without billing attribution remain untouched.
-The refreshed header omits `mid-conversation-system-2026-04-07`;
-`tool-provenance-2026-10-26` follows the optional per-turn/tool flags, then
-`thinking-token-count-2026-05-13` starts the unchanged tail.
-The 2.1.325 costume is reviewed against native interactive request captures
-(mock origin, synthetic OAuth): user agent `claude-cli/2.1.325 (external, cli)`,
-Stainless package `0.128.0`, runtime `v26.12.1`, and billing `cc_version=2.1.325.<suffix>`
-(`hello` is `f16`, empty first text `ff3`); the `cch` attestation algorithm is
-reviewed against the native artifact and synthetic request captures. A fresh
-Fable 5.2 raw request matches independent xxHash 0.8.3 with the existing seed
-and model/maximum-output exclusions; retained historical routing-exclusion
-vectors remain unchanged. The
-`anthropic-beta` header and the Messages `max_tokens` value come from that
-model's enrollment row, not from one shared list. Every enrolled row, including both Fable 5.1 and 5.2, has its own 2.1.325
-capture; Fable 5.2 was captured at both low and max effort. Header
-order is: Sonnet 5 sends the 14-beta baseline and `max_tokens`
-64000; Opus 5 adds `mid-conversation-tool-changes-2026-07-01` after
-`prompt-caching-scope-2026-01-05` and before `thinking-token-count-2026-05-13` and sends 64000; Sonnet 5.5 and Opus 5.5
-add that beta and `per-turn-control-2026-07-01` (16 betas) and send 128000;
-Haiku 5.5 sends those same 16 with `claude-code-20250219` fifth and sends
-128000. Fable 5.1 sets both flags and a 64000 request default; Fable 5.2 uses
-128000. Both take the non-Haiku 16-beta header. Effort does
-not change the header. The 128000 figure remains the output ceiling: the
-descriptor maximum and the product output bound. It is not the
-semantic-compaction bound. Compaction asks for the minimum of the turn's
-configured bound and 16384 tokens (a manual thinking budget plus 8192 when
-that budget is set). The
-request value is the minimum of the configured bound and the row's request
-default, so a smaller configured bound is not raised. A Claude OAuth
-request sends `context_management`
-`{"edits":[{"type":"clear_thinking_20251015","keep":"all"}]}` only when
-thinking is enabled or adaptive (`thinking.type` is not `disabled`). Disabled
-reasoning, which Sonnet 5, Opus 5 and Fable 5.1 admit, sends none.
-Fable 5.2 requires adaptive thinking and refuses disabled thinking before dispatch. That edit is
-request-only; it does not rewrite canonical thinking or the response
-`applied_edits` parser. These request-lowering semantics are bound by
-`anthropic.claude.oauth.lowering.2026-10-09.v12` (adapter revision
-`anthropic.claude.oauth.2026-11-15.v10`) and the
-prepared wire/context projection by `messages.projection.v3`. The native
-context reference pins still identify Claude Code 2.1.284 executables. The
-context reference is deliberately decoupled from the costume: a costume
-refresh does not move it, and it moves only in a separate cutover that records
-reviewed cross-platform context-envelope evidence for the new version. The macOS arm64
-identity comes from the installed native binary; Linux x86_64 and arm64
-identities come from the same official manifest.
-Those binary identities do not by themselves establish captured wire behavior.
-Accounting, authentication, and projection revisions do not change. The adapter
-revision is part of every Claude OAuth capability note and the lowering
-revision of the prepared output limit, projection and context scope, so both
-feed every Claude OAuth binding. A session bound to a different runtime format
-epoch does not reopen; cross-build session transfer uses export and import
-(Section 5.4).
-
-The native 2.1.284 registry is authority for the OAuth `claude-opus-5-5`
-capacity: 1,000,000 context tokens and 128,000 output tokens, with adaptive
-thinking and low/medium/high/xhigh/max effort. Direct Anthropic API enrollment
-is independent: the same slug uses the Platform adaptive-client-tools profile
-with the API catalog row's effort ladder and output bound (128,000). The
-reviewed native Claude output-profile lookup is nameable through the curated
-`plakous::anthropic::claude_max_output_tokens` facade entry for hosted product
-selection; unknown model ids retain the provider helper's smaller fallback.
-Native product selection still rejects ids without an enrolled presentation.
-The lookup does not alter direct Anthropic API or OpenRouter request bounds.
-Native interactive transcript observations establish served model and tool behavior;
-debug logs lacking request headers or SSE frames are not complete wire evidence.
-
-`claude-sonnet-5-5` is enrolled on Claude OAuth with low-max adaptive effort.
-The pinned 2.1.284 native interactive request captures at low, medium and max
-show the exact model id, 128,000-token output request, adaptive thinking with
-updates, and the beta/header costume. The native catalog supplies the
-1,000,000-token context limit; authenticated interactive turns at those efforts
-reached the response stream. The native
-registry supplies the intervening high/xhigh settings. Disabled thinking and
-forced `tool_choice` (`any` or a named tool) fail before dispatch. Multi-turn
-thinking replay and a Sonnet 5.5 native PTC profile remain unqualified. Sonnet
-5 remains the Claude OAuth default.
-
-`claude-haiku-5-5` is enrolled on Claude OAuth; on the Anthropic API-key
-route it is admitted by the reviewed table and family rules (Section 6.3). Its family
-is `claude-5-haiku`. It uses the shared enrollment
-window: 1,000,000 context tokens and 128,000 output tokens, with adaptive
-thinking and low/medium/high/xhigh/max effort. Picker order places it after
-the Sonnet rows. The 2.1.325 low capture (synthetic OAuth, no provider acceptance) shows the exact model id, a
-128,000-token output request, adaptive thinking with updates, and
-`output_config.effort`. Its enrollment row supplies the Haiku beta header
-(`claude-code-20250219` fifth, including `per-turn-control-2026-07-01` and
-`mid-conversation-tool-changes-2026-07-01`) and the 128000 request default.
-The OAuth `context_management` edit is on this request because Haiku admits
-only adaptive thinking. User agent,
-Stainless headers, `diagnostics` and the turn indices stay the pinned costume.
-Disabled thinking fails before dispatch. Forced `tool_choice` stays admitted
-and is unqualified: Claude Code demotes forced tool choice to auto while
-thinking is active. Live acceptance, multi-turn thinking replay, and a
-Haiku native PTC profile are unqualified.
-
-The native interactive Opus 5.5 wire observation also admits three
-Claude OAuth stream extensions: `message_start.diagnostics` (null or the
-cache-miss object below), `message_start.input_transformations=[]`, and
-`thinking_delta.estimated_tokens` as null or an unsigned integer, a
-nonsemantic hint.
-Claude OAuth also admits `message_start.message.input_transformations` as an
-array of exact `{type, path, reason}` notifications, with type
-`thinking_dropped`, reason `prefix_binding_mismatch`, and a bounded decimal
-`messages.<index>.content.<index>` path (one to six digits per index). The pinned
-2.1.284 native Sonnet 5.5 low route reports this after an earlier input prefix
-changes while signed thinking is retained; the native next request retains the
-original thinking and signature. Plak likewise treats it as a server-side input
-notification, not a command to rewrite canonical history. Empty arrays remain
-admitted. Other transformation types/reasons, shapes, paths and extra fields
-remain rejected, as do other non-null token-estimate shapes. These fields do not
-authorize context changes or contribute certified token usage. A refused
-token-estimate shape is named as a static category (number, string, boolean,
-array, or object), never by its raw value. API-key Anthropic admits the same
-`message.diagnostics` object as Claude OAuth, but rejects the known OAuth-only
-context and input transformation fields. Additive metadata on known stream
-objects follows the family rule in Section 6.1.
-`message.diagnostics` is null or a bounded advisory object on both routes.
-It is non-semantic, content-free telemetry and never fails a turn.
-`cache_miss_reason` is absent, null, or an object. A present, well-formed
-`cache_miss_reason` has a string `type` and, when that key is present, a
-non-negative integer `cache_missed_input_tokens`. The known types are
-`model_changed`, `system_changed`, `tools_changed`, `messages_changed`,
-`previous_message_not_found`, and `unavailable`; any other string, including
-an empty one, is the closed class `other` and the raw spelling is not
-retained. Unknown keys inside `diagnostics` and inside `cache_miss_reason`
-are ignored, because both are non-semantic cache telemetry: native Claude
-Code reads only `type` and `cache_missed_input_tokens`. A present, well-formed
-`cache_miss_reason` emits `ModelEvent::PromptCacheDiagnosis` before the
-response start. The missed-token count is optional: omitting
-`cache_missed_input_tokens` still emits the event with no count. A malformed
-`diagnostics` or `cache_miss_reason` -- a non-object, an absent or non-string
-`type`, or a negative, non-integer, or oversized
-`cache_missed_input_tokens` -- records nothing and does not fail the turn.
-Every other unknown `message_start` field still fails closed. The driver
-records `PromptCacheDiagnosis` on turn model rounds and on compaction
-provider streams, and does not publish the event, so it never enters
-canonical history, replay, usage, or the turn. Null diagnostics, a null or
-absent `cache_miss_reason`, and an object with only ignored sibling keys
-record nothing. The missed-token count is not a usage-view counter.
-OpenRouter inherits none of these extensions.
-
-Only Claude OAuth selects `thinking.display: "updates"` for enabled or adaptive
-thinking, with the required `thinking-display-updates-2026-08-18` beta. Disabled
-reasoning never carries `display`. Semantic compaction preserves source
-reasoning policy. Opus 5.5, Sonnet 5.5, and Haiku 5.5 reject disabled
-reasoning before dispatch; API-key Anthropic and OpenRouter omit the field. The native display mode returns brief
-progress updates while omitting the remaining thinking text. Canonical reasoning
-representation and signature replay validation remain unchanged.
-
-The optional neutral preparation metadata is reconstructed from durable Provider
-operation evidence by exact latest assistant `EntryId`, never text equality or
-ledger recency. The response plan must match its prepared-call record, and that
-record must match the current selected/effective configuration, account, and
-credential authority. The sealed effective-configuration identity binds stable
-descriptor semantics; capability/context observation timestamps may refresh
-without dropping attribution. The current plan must still match the exact fresh
-descriptor authority. Missing, ambiguous, imported, or foreign
-provenance is omitted. Credential refresh generation alone does not change the
-account/credential-authority lineage. No canonical conversation wire field or
-second persistence authority is introduced. Token login stays truthful Plak. Codex, Grok, and Platform
-identity are unchanged by that costume.
-
-For `claude-fable-5-1` over OAuth, HTTP 429 with exactly one
-`anthropic-ratelimit-unified-representative-claim: seven_day_overage_included`
-header reports "You've reached your Fable limit." as typed quota exhaustion
-(`QuotaExceeded`, permanent, never retried by the protocol owner).
-A generic 429, an unknown or duplicated claim, another model, or an API-key
-route does not establish this model-specific quota. Acceptance, retry-safety,
-and provider-hosted-effect safeguards remain unchanged.
-
-Any Claude OAuth model's HTTP 429 is the account's subscription usage limit,
-also typed `QuotaExceeded` (permanent, never retried by the protocol owner),
-when its `anthropic-ratelimit-unified-*` response headers attest it the way
-the reviewed native client (Claude Code 2.1.311) classifies a refused request: exactly one `-status:
-rejected`, exactly one `-representative-claim` naming a subscription window,
-and no `-overage-status` of `allowed` or `allowed_warning` (usage credits still
-admitting the account). The recognized windows and their names are that
-client's own: `five_hour` (session limit), `seven_day` (weekly limit), `seven_day_opus`
-(Opus limit) and `seven_day_sonnet` (Sonnet limit). Exactly one `-reset` of
-decimal Unix seconds in the future is the reset time, rendered as an HTTP date
-in UTC; otherwise the notice says the limit resets without naming a time. The
-notice is `You've hit your Claude <limit>; try again after <reset>, or switch
-to another Claude account.` The `overage` claim (a usage-credit limit),
-`seven_day_overage_included` outside the Fable rule above, any other window
-claim, an unknown or duplicated header, a status other than `rejected`, and every API-key route
-stay a generic `RateLimited` 429, as does the bare `rate_limit_error` body,
-which names no limit.
-
-Claude OAuth `metadata.user_id.account_uuid` is the authenticated provider's
-canonical account UUID from the token grant's `account.uuid` or the exact
-`GET /api/oauth/profile` endpoint. It is retained in the existing private
-credential payload. Both the session's account binding and credential-authority
-binding use this validated UUID, in separate Claude OAuth domains: the latter
-names the fixed OAuth route/client authority for that account, not a token,
-refresh-token lineage, device identity, or login selection. The private store
-retains its grant-lineage fence for credential CAS. A same-account re-login
-advances credential generation without changing session identity; live authority
-rejects generation rollback and retains its resolution-time admission observation
-floor. Revalidation checks use the maximum of that floor and the caller's time,
-so an older concurrent clock sample does not turn call ordering into authority.
-The next dispatch emits `Claude login renewed; continuing on the same account`.
-Model resolution refreshes through the existing credential manager and hydrates missing
-UUID metadata under a Ready lease, then persists it using generation CAS. A stale
-writer cannot replace a concurrent login or refresh. Missing or invalid profile
-identity fails before inference; it never becomes a digest, an invented UUID,
-or a prerequisite to delete credentials and log in again. Refresh preserves an
-omitted UUID and quarantines a conflicting UUID. Prepared model identity is
-checked again during revalidation and credential materialization.
-
-Claude Messages carries the full conversation, not grant-owned server-side
-continuation state. Thinking signatures and hosted artifacts remain scoped to
-the exact route, provider account and model; a new grant neither retags them nor
-weakens replay validation. Prior message ids and prompt-cache billing facts are
-diagnostic observations, not dispatch authority or a cache guarantee. They may
-name a prior response on the same account after re-login; the provider may miss
-its cache without changing the request's semantic input. SuperGrok's durable
-account identity already names its selected provider account and its credential
-authority names the local exact credential slot, not a grant lineage. Its
-separate live catalog/login-selection fence remains in force.
-
-`metadata.user_id.device_id` is an independent 32-byte random installation
-identity encoded as 64 lowercase hex characters. Plak persists its own value
-using the existing private subscription metadata owner, outside provider and
-credential slots. Direct embedders explicitly supply a validated
-`ClaudeClientDeviceId`; they own its generation and persistence across accounts
-and sessions. Neither identity is derived from credentials or copied from
-another application's installation. Lowering requires explicit typed account
-and device identity in addition to the runtime session UUID.
-
-API keys are a separate class with no OAuth flow: `openrouter`, `openai`,
-`xai`, `anthropic`. Resolution order is environment variable first, then the
-private file store; while the environment variable is set, the file store is
-neither written nor cleared. A key supplies only a fingerprint (`sha256:...`) or
-the name of the environment variable that won, and there is no revocation call.
+Claude requires explicit typed account, device and session identity. The
+device id is independently random, installation-scoped and persisted outside
+credential slots; never derive it from secrets or borrow another app's.
+Embedders supply and persist it. For product API-key precedence, private
+files, reporting and clearing, see chapter 02 Section 8 and chapter 04
+Section 3.1. API keys have no OAuth grant or revoke call.
 
 ### 7.3 Refresh, generations, and quarantine
 
-Local native custody makes up to three attempts at a moving snapshot.
-Exhausting those attempts reports retryable `Busy` (`AccountBusy` at the facade),
-not unsafe storage. Field delivery under an inactive profile is `NotReady`
-even when the stored record is Ready. Before acting on a rejection, custody
-waits asynchronously up to 30 seconds for a peer's claimed refresh to settle.
-If it is still refreshing, custody returns the current facts without claiming.
-A different login selection for the same account returns `FenceMoved`
-with current facts; the rejection does not authorize a claim on the new login.
+Local custody bounds moving snapshot retries; exhaustion is retryable Busy,
+not unsafe storage. Inactive profiles refuse Ready fields. AfterRejection
+waits asynchronously within the claimed-refresh bound; if still refreshing
+return current facts, and a changed login returns FenceMoved without
+claiming the replacement.
 
-Refresh and remote revoke share one claimed HTTP ladder. A request-build
-failure either restores a definitely unstarted claim or, when the payload or
-binding is already corrupt (`LeaveQuarantined`), drops the claim and leaves
-the durable `RefreshOutcomeUnknown` quarantine. A dispatch-admission failure
-restores only a definitely unstarted claim. Post-start validation, including
-a revoke response the dialect refuses, and a profile recheck quarantine the
-claim. The terminal commits either the replacement Ready record or the revoke
-tombstone, never both. Observations name the durable disposition, including
-after reopening. The refresh-only retryable-failure policy below does not
-apply to revoke.
+Refresh and remote revoke use one claimed HTTP ladder. A build failure
+restores a definitely unstarted claim unless corruption requires durable
+Unknown. Admission failure restores only definitely unstarted claims.
+Post-start validation or profile recheck quarantines; terminal commit is
+one replacement Ready or revoke tombstone, never both. Telemetry reflects
+the durable outcome, including reopen; refresh-only retry does not apply
+to revoke. See chapter 04 Section 3.3 for claim-before-send, monotonicity,
+quarantine and stale-writer rules.
 
-Refresh is serialized by an in-process single-flight plus a per-slot
-cross-process lock with monotonic generations. The async ladder attempts both
-the execution and record locks without waiting on their holders. Contention
-from a writer, in-flight claim, reader or Ready lease leaves the record
-unchanged. Refresh and remote revoke both back off asynchronously for up to 30
-seconds before reporting retryable account busy. If the exact fence moves,
-refresh asks the dialect again whether the current credential needs a refresh.
-Revoke re-reads the fence once within the same backoff and claims the same
-account's exact current generation, including a same-account re-login in that
-window. If the re-read names a different account, revoke refuses without
-retrying; a second fence move reports retryable account busy. Neither case
-dispatches revoke. MCP revocation preflight is pinned to the captured login
-and endpoint: its fence move reports contention immediately so the caller can
-rerun preflight.
-Claude's local-only revoke follows the same one-re-read rule for its generation
-compare-and-swap, without an HTTP claim.
-Claimed HTTP store reads, restoration and terminal writes run on blocking
-workers with the same pinned directory authority. If an unstarted claim is
-abandoned during acquisition or pre-dispatch verification on a worker, the
-worker pool attempts one exact, nonwaiting restoration. Contention, failed
-authority checks, runtime shutdown or process loss can still leave Unknown
-without dispatch. A store step already running may finish its exact local
-transition after the waiter drops, but cannot start HTTP on its behalf. The
-claim's usual Unknown quarantine rules still apply. Before any refresh network call
-the credential slot records `RefreshOutcomeUnknown`; an ambiguous refresh
-leaves that state and blocks inference. Clock allowance is per vertical: xAI
-uses 60 seconds of leeway when validating and re-minting tokens, Codex refreshes
-an access token 300 seconds before its stored expiry, and Claude refreshes 120
-seconds before.
+In-process single flight and per-slot process locks serialize writes.
+The ladder tries execution and record locks without waiting on holders;
+writer, claim, reader or lease contention leaves state unchanged and
+backs off within the operation bound. On a moved fence refresh rechecks
+whether the current credential needs refresh. Revoke rereads once for
+the same account (including re-login); another account or second move
+never dispatches, with the latter retryably busy. Claude local CAS follows
+the same rule without HTTP. MCP preflight stays pinned to captured login
+and endpoint and reports movement immediately.
 
-Codex and Claude stay fail-closed in that quarantine: `begin_refresh` rejects
-`Unknown`, and recovery requires an explicit new login. xAI SuperGrok is
-deliberately different: a retryable `Unknown` is a **new claimed generation** of
-the already-stored refresh token, not an in-place replay of the ambiguous POST.
-Transport failure, HTTP 429 or 5xx, a 2xx that fails local validation, and a
-task abort after the POST started all restore `Ready`; HTTP 4xx,
-`invalid_grant`, and `AccountChanged` stay terminal `Unknown` and require a new
-login. Every xAI restore, after a retryable failure or an abort, targets only
-the exact `Unknown` fence its own claim wrote; a peer that reclaimed the record
-in between keeps it. An aborted refresh restores nothing if it was dropped
-before claiming; the abort restore never
-waits, and on store contention it leaves `Unknown` for the next refresh to
-reclaim.
+Pinned store steps run on blocking workers; abandon before dispatch allows
+one exact nonwaiting restore. Contention, lost authority or runtime/process
+loss can leave Unknown without dispatch. A running local transition can
+finish after the waiter drops, never start HTTP for it. Provider modules
+own token clock and expiry skew. Codex and Claude Unknown require explicit
+login. Grok's retryable Unknown can be reclaimed only as a new generation
+of the stored token, never replaying the ambiguous POST in place. Transport,
+429/5xx, failed validation of 2xx and post-start abort can restore Ready
+only at the exact claimed fence; other 4xx, invalid_grant and AccountChanged
+stay Unknown. Before-claim abort restores nothing; abort restoration never
+waits and leaves a contended Unknown for subsequent reclaim.
 
-A subscription usage read is observational and is bounded by its caller's
-timeout, which may drop it at any point. A usage read never starts a refresh
-for an expired token: an expired access token is reported as
-`RefreshRequired` without network I/O or a claim; the next inference turn, or
-an explicit refresh, refreshes it. When the usage endpoint itself rejects a
-locally fresh access token (HTTP 401 or 403, any account), the facade runs one
-forced claimed refresh through the same single-flight ladder model dispatch
-uses, as its own task so a dropped caller cannot strand the claim mid-exchange,
-and then reads exactly once more. A failed grant reports the credential's
-resulting state (`RefreshRequired`, `Quarantined`, `LoginRequired`, ...), or
-`Unauthorized` when the credential stays `Ready`; the refresh failure itself is
-in telemetry. Model dispatch keeps its one-refresh-then-fail rule. The
-operator's `refresh_now` forces one grant regardless of expiry and reports the
-new access-token expiry; it never reports success without a grant.
-`access_token_expired` reports whether a `Ready` credential's stored access
-token has expired, from local state only (no provider network I/O, no claim);
-the offline status stays `Ready` for such a token, and the call fails closed
-like the offline status for a missing, non-`Ready` or unreadable record;
-`access_token_expires_within` asks the same of a window ahead of now, for a
-caller that must never renew. A usage read that finds a durable `Unknown`
-record while a refresh claim still owns the execution lock, in this or another
-process, or whose record changes under the probe, reports retryable `Busy`
-rather than quarantine; the probe neither waits nor writes.
+Usage observes within the caller's cancellable timeout. An expired access
+token reports RefreshRequired with no network or claim. Only a legacy usage
+GET's 401/403 on a locally fresh credential triggers one forced single-flight
+refresh task and one reread; a dropped waiter does not strand the claim.
+Report resulting credential state on grant failure, or Unauthorized if
+still Ready; retain refresh cause in telemetry. Model dispatch keeps one
+refresh then fail. Operator refresh forces one grant and reports new
+expiry, never success without the grant. Offline expiry and lead-window
+probes use Ready state only, never claim or contact the provider; expiry
+does not by itself change offline Ready. Missing, non-Ready or unreadable
+records fail closed. A moving or owned Unknown usage snapshot reports
+Busy without wait or write.
 
-`subscription_usage_read_only` is the console-only observational variant: it
-never logs in, refreshes a token or retries a rejection with a grant. Console
-reads coalesce per exact account and can reuse an observation for 30 s only
-after rechecking its current Ready credential, consent and credential
-generations. The caller supplies a concurrency-permit future; it is awaited
-only after a cache miss and retained through a real GET. Legacy usage
-reads register their in-flight GET and publish only after the same exact fence
-recheck; they never consume this cache. Bounded observation registries refuse
-console misses on exhaustion without changing legacy reads. An absent native
-namespace stays absent. `account_observation_revision` returns only an opaque
-local generation digest, not admission authority; bounded named enumeration
-returns sorted names, the raw scan count and a truncation flag.
+Console read-only usage never logs in, refreshes or retries with a grant.
+Per-exact-account coalescing and bounded cache require a fresh Ready consent
+and generation recheck. Acquire the caller's permit only on a miss and
+hold through the GET. Legacy reads register the GET and recheck the same
+fence before publishing, but do not use that cache. Registry exhaustion
+refuses console misses only. Missing namespaces remain absent; revision is
+an opaque local generation digest, never admission; bounded named enumeration
+supplies sorted names, scan count and truncation.
 
-The hosted OpenRouter read has a cancellable async form with caller-owned
-deadline. Its optional observation scope covers both legacy session probes
-and console reads. Publication requires the full generation attested by the
-actual dispatch and a matching current account/source fence, not the shortened
-display fingerprint. Observer failure cannot change the legacy provider result.
-
-Refresh emits a `CredentialRefresh` telemetry observation labelled `codex`,
-`xai`, or `claude`. A failure carries a closed, content-free sub-reason
-(`CredentialRefreshFailureReason`: `token_shape`, `response_too_large`,
-`expires_in`, `access_token_expired`, `missing_refresh_token`,
-`id_token_header`, `id_token_unknown_kid`, `id_token_signing_key`,
-`id_token_signature`, `id_token_iss`, `id_token_aud`, `id_token_exp`,
-`id_token_iat`, `id_token_nbf`, `id_token_azp`, `id_token_sub`,
-`id_token_claims`, `subject_mismatch`, `selection_changed`, `retired_format`,
-`stored_credential`, `provider_rejected`) plus the response's `expires_in` and
-the returned ID token's `iat` age and `exp` distance from now in seconds (read
-unverified, for diagnostics only). Identity checks report only matched or not
-matched; no token, subject, or account id is carried.
+Hosted OpenRouter usage supports cancellation and caller deadlines. Its
+optional scope covers legacy and console reads, requiring the actual
+attempt's full generation and current exact account/source fence, not a
+display fingerprint. Observer failure does not change the legacy result.
+Credential refresh telemetry carries a closed reason and unverified token
+timing only for diagnosis; identity is matched or not, never secret or id
+material. The credential types own the label and reason inventory.
 
 ### 7.4 Admission and revalidation
 
-Plakous owns admission and revalidation. Admission binds
-content-free evidence to the exact provider, route, account, credential
-generation, model, dialect and adapter profile, integration profile, catalog
-window, harness plan, complete selected and effective provider-configuration
-identities, and evidence expiry.
+Admission binds content-free exact route, account, credential generation,
+model, dialect, adapter/integration profiles, catalog window, plan, selected
+and effective configuration and expiry. It MUST NOT authorize a changed
+effort, summary/include, replay, continuation, cache, tools, output, storage,
+retention, model, route or revision. Each physical attempt has fresh
+credential-free runtime authority sealed with stable effective identity.
+Raw provider freshness grants no authority. Refresh may move generation,
+observation time and expiry only, not semantics. Semantic change fails closed until explicit construction or
+rebind. OpenRouter requires equal wire admission and fresh authenticated
+snapshot with exact route/account/credential evidence at reopen and dispatch
+(Section 6.5), without fallback or defaults.
 
-Admission for one exact configuration MUST NOT admit a different effort,
-summary or include policy, replay, continuation or cache policy, tool set,
-output policy, storage or retention policy, model, route, or owning policy
-revision. No evidence is reused across any such change.
+Before ordinary subscription work and again at the physical fence, check
+account, generation, enabled profile, exact catalog facts, plan, age and
+revocation. Refuse missing, stale, mismatched, disabled or unverifiable
+authority before credential materialization or dispatch. Report only safe
+failure categories. A subscription never falls back to an API key, another
+subscription or another account.
 
-Credential generation, evidence timestamps, and expiry belong to a fresh
-credential-free `RuntimeModelAuthority` minted for each physical model attempt,
-sealed with the stable effective identity into one typed
-`ConfiguredRuntimeAuthority`. Raw provider freshness alone grants no admission
-or dispatch. Revalidation may refresh only those facts without rotating
-semantic identity; any changed semantic binding rotates the effective identity
-and fails the attached branch closed until explicit construction or rebind.
+Inside the admitted catalog window, a running Codex or Grok model can renew
+its receipt after its own or another writer's credential refresh, without
+mutating its descriptor. A stale receipt (also Codex Unavailable on moved
+generation) renews only during pre-dispatch revalidation. One shared renewal
+claims refresh when due, then fetches fresh exact-route evidence. A changed
+login fails before GET. Keep account, selection, authority, route/access,
+semantic binding and monotonic generation; Codex also checks the whole
+admitted row including capacity, efforts, tool mode, Lite, enum fingerprint
+and filter guidance. Mismatch is ForeignAuthority and installs nothing.
+Observe at the earlier of catalog start and earliest waiting check, at
+whole seconds; receipt renewal cannot extend the admitted window.
+Renewal charges one Catalog permit and one AuthRefresh only if claimed.
+Outside that window spend nothing and report Stale pending fresh resolution.
+A move between preparation and dispatch refuses unsent; never retarget or
+replay the prepared call.
 
-OpenRouter snapshot renewal is similarly not semantic rebinding: a fresh full
-catalog may differ only where its selected-wire admission projection remains
-equal (Section 6.5). Reopen and physical dispatch validate the current authenticated
-snapshot, route/account/credential bindings and expiry as well as admission;
-missing, malformed, stale or expired evidence still fails closed. A changed
-admission identity refuses before inference, without catalog-driven defaults or
-fallback.
+The neutral runtime sees a host `ModelReresolver` and window end, not a
+provider. The host installs it for windowed Codex/Grok roots and children,
+not Claude, API-key or OpenRouter. At or after the window it runs between
+operations: each model round, before tool-group admission or turn-fence
+compaction, never with a prepared call outstanding or mid-stream.
+It resolves the exact selected configuration with due claimed refresh
+and authenticated catalog on the same turn-scoped inference gate. Require
+unchanged account, login selection, authority, origin/route/access, native
+tool mode, filter guidance, selected and effective identities, whole Codex
+row and monotonic generation. Changed binding refuses. Recompile as for
+construction; runtime rechecks authority and swaps model/config only when
+valid. Refusal ends the turn with `ExternalBindingUnavailable` and the
+exact login/rebind remedy, unsent without fallback or replay. The live error
+preserves typed neutral sources so the host need not parse diagnostics.
 
-Before every ordinary subscription run, and again at the physical request
-fence, Plakous revalidates the current account and generation, the enabled
-exact integration profile, route/model/catalog facts, plan binding, evidence
-age, and revocation state. Missing, stale, mismatched, disabled, or
-unverifiable evidence fails before credential materialization or network
-dispatch. A refused runtime-authority production reports only its redaction-safe
-error category (such as stale versus unavailable), never credential or account
-material.
+Emit content-free ModelReresolved acceptance telemetry. The swap changes
+no history or durable binding; exact reopen works even with a parked
+effect barrier, server pause or tool batch. Rebuild its plan only from the
+operation's recorded prepared call and descriptor observation, not the
+current or checkpoint descriptor. Check recorded request, root, attempt,
+plan and exact stable account, authority, route/models/adapter,
+configuration and decisions; reproduce the digest. Foreign frames refuse.
+The plan commits or continues that response, never dispatches under a
+different observation.
 
-A running SuperGrok or Codex OAuth model survives a credential refresh on its
-own exact route, whether its own revalidation claimed the refresh or another process or child
-refreshed the shared store. Its admitted descriptor is immutable; the
-credential/catalog receipt behind it is renewed, never mutated, and only
-inside revalidation, so only before dispatch. When revalidation finds the
-receipt stale (Codex also reports `Unavailable` when the stored generation
-moved) while the admitted catalog window (6 h) is still open, the model
-runs the claimed single-flight refresh for its exact account, login selection
-epoch and credential authority, fetches a fresh authenticated catalog through
-the same exact resolution as model resolution, and installs a new receipt only
-if the account, selection epoch, credential authority, route identity (origin,
-route kind, access mode) and the semantic descriptor binding are unchanged and
-the generation has not decreased; Codex also requires the whole admitted
-catalog row (capacity facts, effort set, tool mode, Responses Lite, catalog
-enum fingerprint, content-filter guidance) to be unchanged. The refresh and the catalog fetch are both
-bound to that selection, so a changed login fails before any catalog request.
-Any change refuses with `ForeignAuthority` and installs nothing; there is no
-fallback. Concurrent revalidations of one model share one renewal. Because the
-callers read their check time before the refresh and catalog round trip, the
-renewed receipt claims observation at the catalog request start or the earliest
-waiting check time, whichever is earlier (whole seconds); its 6 h expiry runs
-from that stamp, so renewal never extends a window. A renewal spends one
-`Catalog` permit, plus one `AuthRefresh` permit when it claims the refresh,
-from the resolved provider's turn-scoped gate (16 and 8 per gate). Outside the
-admitted window it spends nothing. A prepared call stays bound to
-the receipt and generation it was prepared with: if the generation moves
-between preparation and the dispatch check, the dispatch check fails closed
-with no dispatch and no replay. Past the admitted catalog window the
-descriptor's own context evidence has expired, so revalidation reports `Stale`
-and only a fresh resolution (a new descriptor) can continue.
+Call `accepted` only after the swap. Concurrent callers share one in-flight
+resolution; only acceptance makes it current, and refusal or compile failure
+does not cache it. Children can share one claimed refresh, not catalog cost.
+Charge Catalog and claimed AuthRefresh to the identifiable root (sole live
+root or current inference scope), otherwise the shared gate. No between-turn
+re-resolution for status or explicit compaction; paid dispatch validates its
+own window, and the next turn re-resolves before dispatch. The host can do
+the separate quiescent prompt-boundary resolution below.
 
-The agent runtime owns that continuation and stays provider-neutral: L0 sees
-only a host-supplied `ModelReresolver` and the end of the admitted window,
-installed with `AgentBuilder::model_reresolver`, never a provider, route or
-credential. A host installs one only for a model resolved against windowed
-evidence (SuperGrok and Codex OAuth, whose turn-scoped `ResolvedProvider`
-reports `admitted_until`); Claude OAuth, API-key and OpenRouter routes install
-none and behave exactly as without it, and inside the window an installed
-reresolver costs nothing. The boundary is between model operations: at the top
-of every model round (so at attempt start, follow-up, wake, and between rounds)
-and before a tool group's admission or a turn-fence compaction, never with a
-prepared call outstanding and never mid-stream. There a driver whose clock is
-at or past the window's end asks the reresolver for a fresh resolution.
-Plakous (`ResolvedProvider::reresolve`) resolves the same selected
-configuration through the same exact path as model resolution (claimed refresh
-when due, authenticated catalog at the exact route), charged to the same
-turn-scoped gate as a renewal (one `Catalog` permit, plus one `AuthRefresh`
-permit when it claims the refresh), so the fresh model shares the turn's live
-inference root. It returns the fresh resolution only when the account, login
-selection epoch, credential authority, route fingerprint (origin, route kind,
-access mode; Codex: the whole admitted catalog row), native tool mode,
-content-filter guidance, and the selected and effective configuration
-identities (which carry the semantic descriptor binding) are unchanged and the
-credential generation has not decreased; otherwise it refuses
-`ReresolutionBindingChanged`. The host recompiles its session configuration
-from the fresh resolution as construction did; the runtime rechecks the
-selected and effective identities, account, credential authority, generation
-and the fresh authority itself, then swaps the model and its compiled
-configuration and continues with the fresh window. Any refusal or failure ends
-the turn with `ExternalBindingUnavailable` and the host's remedy (`plakd login
-codex` or `plakd login grok` for an unusable credential, an explicit rebind for a
-changed login or model) before any inference; there is no fallback and no
-replay. A prepared call is never re-targeted: a window that closes between
-preparation and the dispatch fence refuses that dispatch. Each attempt emits a
-content-free `ModelReresolved { accepted }` observation (Section 11.2). The swap
-touches neither canonical history nor the durable binding: the checkpoint keeps
-the provider configuration and admission evidence it carried, as an ordinary
-reopen does, so the session reopens exactly afterwards. That includes a turn
-parked in a continuation frame (an effect-decision barrier, a provider server
-pause or tool batch) after a swap or after a reopen on a fresh observation: the
-frame's plan digest binds the descriptor observation that produced it, so its
-plan is rebuilt from the provider operation's recorded prepared call (its plan
-digest, request, root, attempt and the descriptor binding its authority evidence
-carries), never recomputed from the checkpoint's or the reopening runtime's
-descriptor. Those are checked only through what does not age: the selected and
-effective configuration identities (which carry the semantic descriptor
-binding), account, credential authority, the descriptor's route, models and
-adapter, and the capability decisions, which must reproduce the recorded plan
-digest. A frame from another model, account, route, plan or operation is still
-refused, and the rebuilt plan only commits or continues that response; it never
-authorizes a dispatch under another observation. The runtime calls
-`ModelReresolver::accepted` after each swap, and only then. The Plak host
-installs a reresolver for roots and spawned children alike; each is
-single-flight: concurrent callers past one window share one resolution, a
-resolution becomes the shared current one only once a runtime accepted it, and
-a caller past the same window after a refused or uncompilable resolution
-resolves afresh instead of receiving it again. Concurrent children sharing one
-credential store share at most one claimed refresh while each child's catalog
-fetch is charged to its own turn. A re-resolution's `Catalog`
-and `AuthRefresh` permits are charged to the turn's root when that root is the
-gate's only live root (or the request runs inside its inference scope); with
-two live roots, such as a turn beside a compaction workflow, no root is
-determinable and the gate's shared allowance pays, as for any refresh without
-a determinable root. Re-resolution runs only inside a turn: an explicit
-`/compact` and the context-status reads between turns use the current
-resolution and do not re-resolve (a paid fold past the window fails as its own
-dispatch revalidation reports); the next turn re-resolves before its first
-dispatch.
-Between turns the host may still re-resolve a root at a quiescent prompt
-boundary (below).
+Every successful login mints a random non-secret selection epoch in the
+private payload using the shared auth encoding; refresh preserves it even
+across generations. A same-account new login changes it. Bind the digest,
+not raw epoch, to admission and renewal; neither epoch nor generation joins
+durable configuration/authority. Missing Codex epoch is login-required in
+status and usage without I/O to the provider, never synthesized or remotely
+revoked. The retired Grok payload version refuses offline status and usage
+without conversion or provider I/O; local logout can retire it. Unsent
+refresh/revoke claims encountering those unusable formats restore rather than
+quarantine. Provider codecs own version and epoch encoding.
 
-`ModelReresolutionError` may retain a neutral typed refusal
-(`BindingChanged`, `CredentialUnavailable { account }`, or
-`ResolutionFailed { account }`). The live `AgentError` preserves that source
-through its re-resolution conversion, so a host can choose a semantic remedy
-without searching the diagnostic. These live error facts contain no provider
-vocabulary or product command grammar and do not change canonical encodings.
+Codex 401 forces one claim only for the rejected account, selection and
+generation under the refresh flight. It cannot touch a new login or rotate
+an already renewed generation, and the rejected call is not redispatched
+on a moved generation. Renewal and 401 refresh tasks finish within their
+claim deadline even if a waiter drops; teardown can still leave Unknown.
+Claude refreshes before resolution and dispatch and accepts same-identity
+generation without receipt renewal.
 
-The login selection epoch is a random, non-secret value stored inside the
-private credential payload: 32 random bytes, base64url without padding
-(43 characters), the one encoding every subscription vertical mints and
-accepts. Every successful login mints a new one; refresh
-carries it unchanged, so a refreshed generation keeps the selection and any new
-login, even of the same account, changes it. Admission and renewal bind a
-one-way digest of it, never the raw value. It is credential evidence, not a
-session binding: selected and effective configuration identities and the
-durable provider authority binding exclude it and the credential generation, so
-renewal and re-resolution rotate no binding. A stored Codex login without a
-selection epoch is refused as login-required (remedy
-`plakd login codex`) and never synthesized: `plakd status` and the usage read
-report it as login-required without network I/O, a refresh claim that finds a
-payload it cannot parse restores it (nothing was sent) rather than quarantining
-it, and this build does not attempt a remote revoke of it. A stored SuperGrok
-payload of version 2 (whose selection epoch was 64 hex digits) is retired: the
-current payload is version 3, and a version-2 record is refused as a retired
-credential format (remedy `plakd logout grok`, then `plakd login grok`)
-and never converted. Credential-free offline status refuses it the same way
-(it never reads as Ready), the usage read reports it as login-required without
-network I/O, offline local logout retires it, and a refresh or revoke claim that finds it restores it (nothing
-was sent) rather than quarantining it. Codex's 401 recovery
-forces one claimed refresh bound to the rejected receipt's account and login
-selection, and only while the store, read under the refresh flight, still holds
-the rejected generation, so it never claims, rotates or quarantines a newer
-login and never rotates a concurrent same-login rotation again; the rejected
-request is not re-dispatched on the moved generation, and the next model
-operation renews. A renewal's claimed refresh and the 401 recovery's both run
-as their own task: a caller dropped mid-exchange (a compaction timeout, Esc or
-a dispatch deadline, a driver shutdown or abort) does not abandon the started
-claim, which completes or fails within its 30 s refresh deadline and records
-its outcome. A process or runtime teardown mid-exchange still leaves the claim
-quarantined, as any started claim that cannot finish does. Claude OAuth refreshes
-before resolution and before each dispatch and accepts a same-identity
-refreshed generation without a receipt. The Plak host may resolve a stale or
-foreign Codex or xAI receipt once before exact session open, or at a quiescent
-prompt boundary, only when selected and effective model identities,
-account, credential authority and login selection are unchanged and credential
-generation has not decreased. Separately, credential parking permits the native
-model port to adopt a new login selection for the same account after validating
-fresh catalog/model semantics and monotonic generation/observation floors. It
-does not reclassify that login as a refresh or upgrade a Working attempt.
-This does not retry a refused canonical open or substitute a different session
-head. **A subscription
-route never falls back to an API-key route, another subscription, or another
-account.**
+The host may resolve a stale or foreign Codex or Grok receipt once before exact open
+or at a quiescent prompt boundary, with unchanged selected/effective model,
+account, authority and login selection and monotonic generation. Credential
+parking separately allows adopting a new same-account selection only after
+fresh exact catalog/semantic checks and monotonic observation/generation;
+it cannot turn re-login into refresh or upgrade a Working attempt.
+Neither path retries a refused canonical open nor substitutes a head.
 
 ### 7.5 The credential gateway protocol
 
-`plakous_providers::gateway::protocol` is the portable, I/O-free vocabulary between a
-Plakous caller and a credential gateway: the process that holds credentials,
-injects them into one upstream exchange at a time and reports how far that
-exchange got. Local custody (Section 7.1-Section 7.4) is the default; a route reaches a
-gateway only through the custody seam below. It is the third cross-build exception (chapter 00): a gateway
-serves its own protocol version and the immediately previous one, a caller
-speaks the same two, and any change to an endpoint, encoding or binding fact
-bumps the version. The gateway serves v2 and v1. Each version's JSON and
-binary encodings are pinned by golden files in the crate.
+The portable, I/O-free `plakous_providers::gateway::protocol` owns the
+credential gateway wire. Local custody is default. Caller and gateway speak
+current and immediately previous versions; changes to endpoint, encoding or
+binding facts bump the version. Code and golden files pin both encodings.
+Use a fresh HTTP/1.1 connection per gateway exchange and negotiate the
+highest common version once.
+The protocol owns endpoint, key/header, scope and frame values. Caller
+scopes restrict operation and account shapes independent of provider and
+keys restrict arriving networks. Secret admin input/output is zeroized
+and never printed; enable, caller management and drain are local admin only.
 
-The carrier is HTTP/1.1, one exchange per connection use. Endpoints are
-`GET /versions` (served versions and the gateway instance id) and, under
-`/v<N>/`, `relay`, `facts`, `refresh` and `admin`. A caller key
-(`plakgw1.<id>.<secret>`, 32 random bytes) travels in `plak-gateway-key`.
-Scopes are `relay:<accounts>` (facts, refresh-on-demand, relay, listing,
-status and allowance reads) and `admin:<accounts>`, where `<accounts>` is `*`,
-`<kind>/*` or one exact `<kind>[/<name>]`; accounts are shapes only and name
-no provider. A key also carries the source networks it may arrive from.
+A relay sends length-prefixed strict JSON metadata and unchanged body bytes, with
+operation/attempt, account, binding and generation fence, method, absolute
+URL, limits/deadline and ordered headers. Custodied entries retain
+their position; no caller framing, hop-by-hop, proxy, gateway-reserved or
+plain custodied names. Read the whole request before relay validation or
+dial. A typed non-200 gateway refusal precedes every upstream byte. Upstream
+statuses, including 408 and redirects, are framed responses, not refusals.
+A successful relay response is HTTP 200 and carries Head, ordered nonempty bounded Data,
+optional Trailers and End with completion, measured failure, cancellation or
+gateway failure. Reject wrong order, sequence/offset gaps, overflow and bytes
+after End. There is no keepalive frame; relay silence is upstream silence.
 
-A relay request is a `u32` big-endian envelope length, a strict JSON
-envelope and the upstream body bytes unchanged. The envelope names the
-operation id, physical attempt, account, the expected fence (account binding
-digest and exact credential generation), method, absolute `https` URL,
-caller limits and optional hard deadline, and the upstream header list in
-exact order. Credential fields appear in that list as custodied entries
-(`[name, null]`) that the custodian fills at their own position; the caller
-may not send framing, hop-by-hop, proxy or `plak-gateway-*` fields, or a
-plain field with a custodied name. The gateway reads the whole request
-before validating or dialing upstream.
+Connection-cap overflow rejects Busy after the request head without
+authentication, admission or dial; half-close and bounded drain consume
+no relay capacity. Body-read timeout emits marked HTTP 408 Busy, unsent:
+older callers read retryable Busy; current callers read NotStarted deadline.
+An unmarked 408 proves nothing; malformed bodies still get typed envelope
+refusal.
 
-A gateway refusal is a non-200 status with `plak-gateway-error: <code>` and
-`{"gateway_error": {"code": ...}}`; it is always decided before any upstream
-byte. An upstream status is never a refusal: after validation the gateway
-answers `200` with frames, each a type byte, a `u32` big-endian length and a
-payload: `Head` (upstream status and headers), `Data` (`seq` dense from 0,
-the upstream body `offset`, at least one byte, at most 1 MiB, one frame per
-event for an event stream), `Trailers` and `End` (`complete`,
-`upstream_failed` with the measured phase, transmission fact, kind and timeout
-flag, `cancelled`, or `gateway_failed`). The decoder refuses any other order,
-a sequence or offset gap, an oversized response and bytes after `End`. There
-is no keepalive frame, so relay silence is upstream silence.
+Facts include bounded provider-keyed wire identities and exact account,
+credential and selection facts (Section 7.1), never custody location.
+Protocol v1 derives Codex and Grok credential authority from slot/record
+paths; v2 uses profile/slot and Grok source scope. Grok authority ID,
+both providers' authority bindings and selection digests follow the version
+in facts, refresh and fence-moved replies. A wrong selection digest, including
+the other version's, returns that version's current facts without claiming
+refresh. Both views share the store and writer lock; other encodings do
+not change. Current Codex and Grok require v2, never v1 authority.
 
-After parsing the request head, connection-cap overflow returns the typed
-`busy` refusal without authenticating, admitting or dispatching the call.
-It half-closes the connection and briefly drains a bounded amount of bytes
-already in flight. The whole rejection has a short deadline and consumes no
-relay admission capacity. On a request-body read timeout the gateway sends
-HTTP 408 carrying the existing `busy` refusal header and body, then closes.
-Older callers recognize that refusal as retryable and unsent. Current callers
-recognize the marked 408 as a deadline failure with transmission
-`NotStarted`. An unmarked 408 is not proof of non-dispatch, and an upstream
-408 remains a framed response. A malformed body still receives the terminal
-typed envelope refusal.
+`transport::Client::execute` remains the sole send point. Relay retains its
+limits, policy and behavior identity over Unix, TCP or in-memory carrier.
+Gateway facts and refresh are fresh per call; credential placeholders bind
+the account and fence. Direct placeholder or a relay without one refuses
+unsent. The provider-blind server checks version, then delegates caller
+authentication, authorization and field injection; performs exactly one
+upstream exchange without retry or redirect; strips hop-by-hop response
+fields and sends each SSE event at its boundary, splitting only at the frame
+limit (other bodies stream chunkwise). Narrow gateway phase/body limits
+by caller bounds. Drop of the relay or its response cancels upstream.
 
-Account facts are the non-secret view of one custodied credential: status,
-generation, access expiry, login selection epoch digest, account binding and
-credential authority digests, presentation-only email and plan, profile and
-consent, key source and fingerprint, and bounded provider-keyed wire
-identity values a caller lowers into request bodies. Custody location is
-never sent. Under v1, the gateway derives Codex credential authority from
-the exact slot path and the SuperGrok authority id from the normalized record
-path, slot and source scope. Under v2, it uses profile and slot for Codex and
-profile, slot and source scope for SuperGrok. SuperGrok's
-`grok_authority_id`, both providers' credential-authority bindings and their
-selection digests follow the version, including in refresh replies and
-`fence_moved` facts. A refresh after rejection interprets the request's
-selection digest under the same version. A supplied Codex or SuperGrok
-digest that disagrees with the settled login of the same account returns
-`fence_moved` with that version's facts and does not claim a refresh, including
-when the supplied digest belongs to the other protocol version. Both views
-use the same store and refresh lock. No other facts or relay encodings change. Current Codex and
-SuperGrok host routes require v2 authority; they never bind to v1 facts.
-Admin calls cover listing, status, key set and clear, logout,
-forced refresh, removal, login start, complete, poll and cancel, allowance
-reads, disable and, for the local administrator only, enable, caller
-management and drain; operation-level refusals are typed, and secret
-inputs (keys, pastes, authorize URLs, user codes, issued caller keys) are
-zeroized and never printed.
+For ordinary preparation and final pre-dispatch checks, wait only on the
+same gateway/account with bounded exponential backoff: proven unsent refused
+dial or absent socket on facts or refresh, or Busy for read-only facts or
+version discovery, including drain and capacity.
+Failed write, missing reply or ambiguous send cannot retry. Auth and policy
+refusals stop immediately; missing native credentials can park (Section
+5.4). Between attempts release shared slot and per-session gate, reacquiring
+before the same acquisition resumes. Cancel, shutdown or lease loss interrupts.
+Exhaustion is Unavailable at Preparation without dispatch. Do not rerun
+the whole check, change route or wait on inference relays, after dispatch,
+or during paid compaction.
 
-The relay client is a `plakous_providers::transport::Client` made with `with_relay` over a
-`RelayClient` (a Unix socket, a TCP address or an in-memory duplex, the
-caller key, and the highest common version negotiated once from
-`GET /versions`). It keeps
-the client's limits, policy and behavior identity, so `Client::execute`
-remains the only send point and no protocol kernel changes. A custodied
-credential field (`CredentialField::custodied`) is a reserved placeholder
-header value at the field's exact position that names the account and the
-fence; the relay sends it as `[name, null]` and every other entry unchanged
-and in order. A direct exchange refuses any request carrying a placeholder,
-unsent (`Internal`, cause `custodied_placeholder`), so a placeholder never
-reaches a provider; a relayed request without one is refused unsent as well.
-`GatewayCustodian` answers facts and refresh through the gateway's calls
-(the operator refresh through the admin `Refresh`), fetched fresh on every
-call, and hands out placeholders for the kind's credential headers.
+FenceMoved returns current facts. An unsent FenceMoved can reprepare the same request at most twice within
+one logical attempt only on unchanged account and increasing generation.
+Otherwise refuse unsent; changed binding is AccountChanged.
 
-For an ordinary turn's request preparation and final pre-dispatch authority
-check, the caller can wait on the same gateway and account within a bounded
-window, with exponential backoff. It retries a
-facts or refresh call on a typed dial failure proving the connection was
-refused or the socket was absent before sending any bytes. It also backs off
-on a typed `busy` reply to a read-only facts call (including version
-discovery), which covers both drain and capacity. A failed write, missing
-response or other ambiguous outcome does not authorize retry. Authorization
-and policy refusals stop preparation immediately; a missing or logged-out
-native credential still parks as described in Section 5.4.
+LocalCustody matches logical origin, method, path, query rule, exact
+custodied names and credential fence against provider-owned upstream pins.
+Template slugs cannot decode separators or dot segments; the pin matcher
+owns its closed spelling and escapes. Token, device, JWKS, UserInfo and
+discovery are never relayable; the only profile row is the read-only Claude
+subscription profile. The exact Custom Chat endpoint has a separate pin with
+the loopback exception in chapter 04 Section 3.4. Reuse upstream sockets only
+for marked inference rows
+(Section 13.1). In-process custody also serves the same-user Unix peer.
+Repository-only dial overrides preserve logical checks and are absent from
+production. Upstream and gateway-hop fault plans apply to their own hops
+(chapter 05 Section 2.8). A custodian may hold the exact Ready lease through
+the response head, fencing refresh/replacement/logout. A cut token cancels
+upstream and ends cancelled, audited as Cut.
 
-Between attempts the caller releases any shared request slot and per-session
-dispatch gate it holds. It must reacquire them before resuming the same
-acquisition. Cancellation, shutdown and loss of the runtime lease interrupt
-the wait; exhausting the window reports model `Unavailable` at `Preparation`
-without dispatch. The caller does not rerun the whole authority check, change
-route or relax exact-URL authorization. It does not wait on inference relays,
-after dispatch of the request, or for paid compaction. The gateway still makes
-exactly one upstream exchange per relay and never retries it: the caller is
-waiting to obtain authority, not replaying an upstream exchange.
+Gateway same-account login replacement checks the captured slot under lock:
+Codex/Grok exact store account binding, Claude validated stored/granted UUID
+rather than grant lineage. Missing UUID cannot prove replacement; mismatch
+refuses before write, with CAS protecting the record checked. Subscription
+custody opens each named/default slot through the normal consent, profile and
+newer-build checks. Current authority bytes match direct custody regardless
+of store path. Claude supplies account UUID and device id, and Grok supplies
+subject, raw selection epoch and authority id because digests cannot
+reconstruct wire identity. The protocol owns exact wire-identity names.
+Overflow of an identity value or count fails Internal, never omits the field.
 
-A `fence_moved` refusal names the credential's current facts. When the
-account binding is unchanged and the generation grew, the relay prepares the
-same request again inside the same logical attempt with the moved fence, at
-most twice (`MAX_FENCE_REPREPARATIONS`), each one proven unsent; otherwise
-it is refused unsent. A changed binding is `account_changed`.
+Non-Ready, non-refreshing facts come from offline status; fields refuse
+NotReady. If state moved between facts and Ready lease, judge settled state
+once more and return moved facts for reprepare, or Busy if still unleasable.
+IfDue waits within the claim bound and refreshes only at the exact current
+fence when due by the custodian's clock. AfterRejection claims at most one
+grant for the rejected generation/account/selection after any in-flight grant,
+never for a new login. Operator forces one grant. Return status after
+failure. Facts do not supply email or plan; allowance owns presentation.
 
-The relay server core (`plakous_providers::transport::relay_server`, provider-blind) reads
-each request whole before it validates anything or dials upstream, checks
-the path version (an unserved one is `version_unsupported` with the served
-list), lets the caller's `GatewayService` authenticate, authorize and
-inject, fills each custodied entry at its position, makes exactly one
-upstream exchange (no retry, no redirect: a 3xx is relayed as a `Head`) and
-streams it back: one data frame per server-sent event, split only above the
-frame bound and sent at each event boundary, other bodies chunk for chunk,
-and no keepalive frames. Hop-by-hop response fields are not relayed. The
-upstream exchange's head, idle and body bounds are the gateway client's,
-narrowed by the caller's; `plakous::gateway::server::http1_upstream` carries
-streaming-inference bounds, so a caller's own bounds always govern.
-After authorization and injection, explicitly marked inference pin rows may
-use the gateway's upstream pool (Section 13.1); other relays open a fresh connection.
-Dropping the relay connection or its response cancels the upstream
-exchange. `plakous::gateway::server::LocalCustody` supplies injection from
-each kind's local custodian and its provider's exact upstream pin table:
-the request must match a row on origin, method, path and query rule, its
-custodied names must equal that row's credential headers, and the
-credential must hold the request's fence. Provider modules own the exact
-upstream pin tables. A templated path segment admits only the slug the send sites
-emit (ASCII letters, digits, `-`, `_`, `.` and the `%3A` escape), never `.`
-or `..` and no other escape, so no segment decodes to a separator or a dot
-segment. Token, device, JWKS, userinfo and OAuth discovery endpoints are
-never rows; the only profile row is the Claude subscription's
-`GET https://api.anthropic.com/api/oauth/profile` with no query.
-`InProcessGateway` serves local custody to the process's own host
-(and a same-user Unix socket peer) over an in-memory duplex. A repository-only
-dial override (`plakous-providers/fault-injection`, absent from product builds) maps
-a pinned origin to a loopback fixture
-while every check still runs on the logical URL; the gateway's upstream
-client keeps its own transport fault plan, so upstream faults apply to the
-in-process gateway's upstream hop, and the relaying client applies only its
-plan's gateway-hop rules, to its own relay requests (chapter 05 Section 2.8).
+RouteTransport relays every exchange under gateway custody. Custodied key
+sources never yield keys; they use the exact gateway fingerprint and
+placeholder. Anthropic's provider-key binding is the same digest as direct
+custody, supplied as bounded wire identity. Before synchronous source reads,
+await preparation once per physical attempt, including generation reads for
+construction/listing; gateway facts are not cached across attempts, local
+sources do nothing and there is no blocking bridge. Injection rechecks fence.
 
-A custodian may keep what it read the fields from held until the request's
-response head (`CredentialFields::holding`, carried by the server's
-`Injection`): a subscription custodian holds the store's exact Ready lease,
-so refresh, replacement and logout of that record wait for the upstream head
-exactly as under direct dispatch. A gateway may also hand the server a
-cancellation token (`Injection::cut_by`, `plakous::gateway::server::CancellationToken`):
-when it is cancelled the relay drops its upstream exchange and ends with
-`End{cancelled}` (audited as `RelayOutcome::Cut`), the kill switch's
-`--cut`.
+Remote subscription managers never open, create or lock the local store.
+Facts supply exact consent/profile, account and authority unchanged, so an
+equal direct session can reopen. Preflight, catalog, revalidation and renewal
+use facts per attempt; synchronous checks use that attempt's facts. Verify
+Grok subject, raw selection and authority against their digests before use;
+its bearer and subject header come from custody. It fetches before each
+runtime check/renewal and again for dispatch-time refresh. Exact credential
+headers are inserted in the same order as direct for catalog, inference,
+side and usage. Dispatch IfDue also waits on a live claim, 401 requests
+AfterRejection for the rejected generation/selection and forced refresh uses
+Operator. Gateway never resends; route policy governs redispatch.
 
-`PendingNativeLogin::keep_signed_in_account` holds a login to the provider
-account the slot's record named when the login began: Codex and SuperGrok
-compare the private store's account binding (account id, subject) under the
-store lock (`LoginReplacement::SameAccount`); Claude, whose store binding is
-the grant lineage, compares the stored and granted account UUIDs, and a
-record that names none cannot prove it. A different account fails with
-`NativeSubscriptionError::AccountReplacementRefused` before anything is
-written; the login fence's CAS keeps the comparison the record written
-over. `plakous::gateway::server::SubscriptionCustodian`
-is local custody of one subscription kind's logins (Codex, Claude,
-SuperGrok) under a store, the default account and its named accounts: each
-call opens the login as the library's own operations do, so consent,
-profile windows and newer-build refusals apply unchanged. Its facts' account
-and credential-authority digests are the exact bytes the kind's route binds
-a session to (Codex hashes the profile id and slot id, not the store path, so
-a gateway and a direct route bind the same bytes wherever the store file
-lives), its selection digest names the
-login selection (Codex's route digest; for Claude the login grant, for
-SuperGrok the selection epoch), and Claude's account UUID and client device
-id travel as `claude_account_uuid` and `claude_device_id` wire identity.
-SuperGrok's raw login selection epoch, account subject (the `x-userid`
-value) and route credential-authority id are non-secret identity facts and
-travel as `grok_selection_epoch`, `grok_subject` and `grok_authority_id`:
-its route binds the raw epoch and authority id, which the one-way digests
-cannot reproduce. The authority id (`grok_authority_id`) is the digest over
-the profile id, slot id and account scope, not the store path, so a gateway
-and a direct route report the same bytes for the same login wherever the
-store file lives.
-A login that is neither Ready nor mid-refresh (quarantined, revoked,
-refresh-required, login-required) is reported from its offline status
-alone, and its fields refuse `NotReady` (`credential_not_ready`). A fields
-read whose record moves between its facts read and its Ready lease (a
-refresh committing in between) judges the settled record once more, so a
-`fence_moved` refusal names the current facts and the relay re-prepares;
-a record still unleasable then is `busy`. Wire identity a caller binds to
-is never dropped from facts: a value or count over its wire bound is
-`internal`.
-Refresh is the single writer's: `IfDue` waits (at most 30 s) for a claimed
-refresh in flight to settle, then refreshes only while the caller's fence
-is current and the custodian's own clock says it is due;
-`AfterRejection` waits for any claimed refresh in flight to settle, then
-claims one grant only while the store still holds the rejected generation of
-the same account and selection (so concurrent rejections of one generation
-yield one grant, and another login is never refreshed); `Operator` forces
-one grant. A failed refresh shows in the reported status. Facts carry
-neither email nor plan: status never showed them, and the allowance read
-reports them.
-
-On the calling side, `plakous::custody::Custody` names who holds route
-credentials: local (the default, byte-identical) or a `GatewayCustody`
-(`GatewayCustody::connect(endpoint, caller_key, credential_headers)`). Each
-route builds its own client as before and passes it through
-`plakous_providers::transport::RouteTransport`, which relays every exchange under gateway
-custody. A key the gateway holds is a `CustodiedKeySource`: its generation
-grant carries the fingerprint the gateway reports (the local key's exact
-fingerprint, so a session admits and binds the same generation), its field
-is a custodied placeholder, and it never yields the key. A route that binds
-a digest of the key's bytes reads it through `ApiKeySource::key_binding`
-(`plakous_providers::auth::api_key::provider_key_binding`): the Anthropic Platform's
-`anthropic.platform.credential.v1` model-binding digest, which
-`LocalKeyCustodian` reports as the non-secret wire identity `key_binding`,
-so an Anthropic Platform route over a custodied key binds the bytes a local
-key binds and takes its raw `x-api-key` field from `credential_field`. Because
-`ApiKeySource` reads are synchronous, routes await the provided
-`ApiKeySource::prepare` before each physical attempt (and constructions and
-listings before they read a generation): a custodied source fetches the
-gateway's facts there, once per attempt, with no cache across attempts and
-no blocking bridge; a local source does nothing. The gateway checks the
-fence again at injection either way.
-
-Subscription logins follow the same seam. `GatewayCustody::custody()`
-carries the remote custodian with the relayed transport
-(`Custody::custodian`), and `NativeSubscriptions::with_custody` puts a
-facade's Codex, Claude and SuperGrok logins under it: the account is
-`<kind>` or `<kind>/<name>` (kinds `codex`, `claude` and `grok`, the name
-of `for_named_account`). Status and consent come from the gateway's facts
-(consent is current only for this build's exact profile id and notice
-revision), and the managers open in a facts-backed mode
-(`CodexSubscriptionCredentialManager::custodied`,
-`ClaudeNativeAuthManager::custodied`, `XaiNativeAuthManager::custodied`)
-that never opens, creates or locks the store. Their preflight, catalog, revalidation and receipt-renewal reads
-answer from facts fetched per physical attempt (synchronous checks use the
-attempt's facts); the account and credential-authority digests are taken
-from the facts unchanged, so a session bound under direct custody reopens
-with an equal binding, and Claude's request identity comes from its wire
-identity. A SuperGrok receipt binds the account `grok_subject`, the
-selection epoch `grok_selection_epoch` and the authority `grok_authority_id`,
-each checked against the facts' account, authority and selection digests
-before use; its grant holds the custodian's `authorization` field, and its
-catalog and billing reads carry the custodian's `x-userid` field. Because
-the SuperGrok route's runtime checks are synchronous, the model reads the
-custodian's facts and fields once before each runtime revalidation and
-renewal observation, and the dispatch-time refresh reads them again. Each credential header is the custodian's field for the
-attempt's fence, inserted at the same header position, so catalog,
-inference, side-request and usage GETs relay as pinned rows byte for byte
-as they would be sent directly. Refresh is the custodian's single writer:
-the dispatch-time refresh is `IfDue` (asked too while the facts show a
-claimed refresh in flight, so the dispatch waits once for it to settle), a
-provider 401 asks `AfterRejection`
-for the rejected generation and selection, the operator's forced refresh is
-`Operator`, and nothing is resent by the gateway; whether the route
-re-dispatches stays the route's existing rule. The usage read relays the
-pinned usage GET. Claude's optional account-profile GET relays concurrently
-with the same credential fence and a shorter timeout. Its reply can enrich a
-successful usage observation, but a failed or slow profile read does not erase
-the meters. The legacy read, after an `Unauthorized` usage
-reply, asks `AfterRejection` once and reads again. Store operations (login,
-logout, revoke, consent, named-account listing and removal, and the upstream
-account fingerprint) refuse `NativeSubscriptionError::GatewayCustody`;
-they belong to the gateway. A caller with an explicit host-owned catalog cache
-can read and publish non-secret snapshots for the exact slot and account
-binding; it never opens the gateway's subscription store for them (chapter 02
-Section 4.7). A cached read requires Ready and current consent. A successful live
-listing can return models without publishing if those checks do not hold
-after discovery or the account binding or login selection moved. A routine
-credential generation change does not invalidate publication. The facade
-returns a typed publication-skipped reason if it cannot confirm the update,
-including a snapshot write failure; it does not print a warning or turn
-successful discovery into an error.
+Usage relays its pinned GET. Claude can concurrently read profile with a
+shorter deadline under the same fence; failure does not erase meters.
+Legacy Unauthorized usage asks AfterRejection once then rereads. Login,
+logout, revoke, consent, slot inventory/removal and upstream-account
+fingerprinting are gateway-owned and refuse through the remote facade.
+For host-owned non-secret catalog cache under gateway custody, see chapter
+02 Section 4.7: reads require Ready and current consent, and publication also
+requires unchanged account/selection, not unchanged credential generation.
+Unconfirmed publication, including write failure, is typed and does not
+invalidate or warn on successful discovery.
 
 ## 8. Tools and effects
 
