@@ -69,12 +69,26 @@ pub(in crate::hosted::runtime) async fn project(
             let writes = ViewWrites::between(&before, &views);
             let state = views.state.clone();
             let destination = id.clone();
-            let outcome = tokio::task::spawn_blocking(move || {
+            let outcome = match tokio::task::spawn_blocking(move || {
                 store.commit_child_projection(&destination, locator, &writes, &state)
             })
             .await
             .map_err(|_| "could not commit child projection".to_owned())?
-            .map_err(|error| error.to_string())?;
+            {
+                Ok(outcome) => outcome,
+                Err(error)
+                    if matches!(
+                        error.refusal(),
+                        Some(
+                            crate::hosted::error::StoreRefusal::Busy
+                                | crate::hosted::error::StoreRefusal::StorageFull
+                        )
+                    ) =>
+                {
+                    return Ok(rows(views));
+                }
+                Err(error) => return Err(error.to_string()),
+            };
             if outcome == ProjectionCommit::Applied
                 && let Some(items) = indexed(selected, id, locator, views.cursor).await?
             {
