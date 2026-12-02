@@ -1221,9 +1221,8 @@ pub(crate) fn openrouter_facade_is_custom_bounded_and_redacted()
 
     use plakous::model::IntegrationClass;
     use plakous::openrouter::{
-        ApiKey, OpenRouterAuthError, OpenRouterChatClient, OpenRouterCredentialBinding,
-        OpenRouterCredentialRequest, OpenRouterKeyGeneration, OpenRouterKeySource,
-        StaticOpenRouterKeySource,
+        ApiKey, OpenRouterChatClient, OpenRouterCredentialBinding, OpenRouterCredentialRequest,
+        OpenRouterKeyGeneration,
     };
 
     const SECRET: &str = "facade-openrouter-secret-that-must-not-appear";
