@@ -151,11 +151,15 @@ fn rehearse(fixture: &Fixture, old: &Path, candidate: &Path, snapshot: &Path, ca
     };
     let before = genesis_count(&runtime);
     let mut host =
-        await_serving_predecessor(spawn_host(fixture.base_command_from(candidate).arg("host")))
-            .unwrap();
+        await_serving_host(spawn_host(fixture.base_command_from(candidate).arg("host"))).unwrap();
     let mut client = Client::connect(&host);
     client.attach(4, &node);
-    eventually("candidate did not settle the unbound spawn", || {
+    let timeout = if accepted.is_some() {
+        "candidate did not settle the unstarted genesis"
+    } else {
+        "candidate did not settle the sessionless spawn"
+    };
+    eventually(timeout, || {
         read_only(&current.join("product.sqlite3"))
             .query_row(
                 "SELECT n.status,a.status,a.failure_kind,a.turn_id,
