@@ -641,7 +641,8 @@ Reject missing/extra padding, tail bits, alternate alphabet, whitespace and
 arrays. Segment re-encoding equality additionally rejects JSON escapes.
 Codecs and limits live in `crates/core/agent/src/manifest.rs` and
 `crates/core/agent/src/checkpoint_bundle.rs`. Component budgets limit resources,
-not encoding or integrity identities. Compaction over budget
+not encoding or integrity identities, and do not guarantee that every
+model-valid request fits. Compaction over budget
 before dispatch refuses; post-dispatch response encoding failure preserves
 the unresolved fence, never redispatches or becomes ordinary refusal.
 
@@ -918,7 +919,8 @@ Exact schema, relational indexes and object accounting belong to
 `crates/plakous/src/sessions/store/sqlite/`. Writer open checks shape and
 accounting; full verification checks object content, receipts, reachability
 and line generations. Verification inside the writer transaction
-(`open_verified`) is test-only; product audit uses a read-only snapshot.
+(`open_verified`) holds the writer lock during readiness and is test-only;
+product audit uses a read-only snapshot.
 
 Deferred GC uses bounded atomic steps (limits in
 `crates/plakous/src/sessions/store/sqlite.rs:1193`): drop referenced candidates,
@@ -1730,8 +1732,9 @@ a tool result does. Adaptive thinking has no such constraint. Mid-turn manual
 thinking folds end the turn. Recompiling system content, instructions or tools
 while keeping signed reasoning can still invalidate it at the API-key
 Anthropic or OpenRouter provider; there is no blanket rebind refusal or local
-certificate of prefix compatibility. Claude OAuth can report server-side drops
-(Section 7.2).
+certificate of prefix compatibility. Any such proof belongs to transient
+lowering, not persisted encoding or a blanket rebind refusal. Claude OAuth
+can report server-side drops (Section 7.2).
 
 Responses has no predecessor replay decoder. Only an exact active artifact
 authorizes continuation or encrypted reasoning within its covered canonical
@@ -2248,8 +2251,9 @@ compact before send.
 
 Never count image or base64 payload bytes as image tokens. Dialects supply a
 documented dimension bound or per-image ceiling, without parsing image bytes.
-Claude uses its conservative high-resolution ceiling while model tier is
-unknown (`crates/providers/plakous-providers/src/anthropic/model.rs:6`).
+Claude meters resized images in 28-by-28 tiles, rounded up on each axis.
+If the tier is unknown, use the conservative high-resolution ceiling
+(`crates/providers/plakous-providers/src/anthropic/model.rs:2`).
 Other maintained routes use the shared ceiling
 (`crates/core/model/src/context.rs:31`) absent a tighter enrolled bound.
 Estimates do not change wire bytes or claim usage.
@@ -5566,7 +5570,7 @@ projection identity and does not change nested JSON or other tools.
 
 Page and line bounds, the clipping marker and `clipped_lines` live in
 `crates/plakous/src/packs/files/read.rs:44` and
-`crates/plakous/src/packs/files/read.rs:251`. A complete page in any
+`crates/plakous/src/packs/files/read.rs:248`. A complete page in any
 presentation fits the observation bound with metadata, notes, double JSON
 escaping and cat-n prefixes (Section 10.3). Clipped
 lines and lossy decoding are marked; invalid UTF-8 is replaced, but a partial
@@ -5791,7 +5795,8 @@ client does not link an interpreter. Only the JavaScript worker crate links
 rquickjs.
 
 The worker checks generated callback payloads before copying or decoding them.
-Event-queue saturation is terminal `HostLost` with a resource-limit
+Event-queue saturation (`crates/runtimes/js-runtime/src/embedded.rs:178`)
+is terminal `HostLost` with a resource-limit
 diagnostic, observable even during a blocked
 response or notification acknowledgement. Cancellation and stop have
 independent atomic control and never block on queue sends.
@@ -6743,7 +6748,9 @@ pre-omission digest but still checks the exact successor and tail count.
 Decode retains rather than recalculates the digest.
 
 The inclusive prepared-record byte bound lives in
-`crates/core/model/src/model/recovery.rs:27`. The full request anchor is stored
+`crates/core/model/src/model/recovery.rs:27`; the checkpoint context-state
+bound is in `crates/core/agent/src/manifest.rs:114`. The full request anchor is
+stored
 once; prepared calls and continuation frames reference its digest. Prepared
 calls store no wire items or payloads, only their list digest; live measurement
 still uses the full list. Decode checks the recorded token-projection identity
@@ -7441,7 +7448,7 @@ allowed; retained strings are bounded. Preserve structured facts after JSON
 redaction and clipping; malformed JSON falls back to truncated text. Projection
 bounds and exact preview mechanics live in
 `crates/plakous/src/sessions/transcript.rs`; per-effect decoding bounds live in
-`crates/core/agent/src/facade_support.rs`.
+`crates/core/agent/src/facade_support.rs:534`.
 
 `last_operator_input_unix_ms` scans the attached checkpoint in memory, newest
 first, for committed User/UserInput text with a UUIDv7 timestamp. Skip exact
@@ -7525,7 +7532,8 @@ support. Its internal endpoint, lifecycle/commit authority, graph,
 codecs, ledgers, recovery, tool scheduling and supervision, store
 commands/leases/receipts/schema and job attribution/promotion/consumption
 are not public contracts. Neither are runtime-only tool authorization,
-effect, timer or task values, the store trait, CAS, backend errors or rows,
+effect, timer or task values, `plakous_tools::internal` construction and
+preview seams, the store trait, CAS, backend errors or rows,
 or facade bridges that return them, even if marked `pub`.
 Official sibling use of internal modules,
 hidden runner ports and service selection (Sections 8.4 and 8.5), or
@@ -8129,11 +8137,20 @@ write/head phase; consumed HTTP/2 frames can precede physical transmission.
 Every streaming inference route, including compaction, has a fresh dispatch
 deadline for preparation, revalidation, refresh, connect, write and head, not
 retry waits or an active body. Only a real caller hard deadline caps all three.
-Provider modules own operation timeouts; they cannot exceed that caller
-deadline. See the Anthropic API and OAuth defaults in
+Code owns the operation timeouts, which cannot exceed that caller deadline.
+Native Responses uses `crates/plakous/src/subscriptions/responses_budget.rs:3`.
+OpenRouter uses
+`crates/providers/plakous-providers/src/openrouter/execution.rs:40` and
+`crates/providers/plakous-providers/src/openrouter/messages.rs:66`.
+Anthropic API and OAuth use
 `crates/providers/plakous-providers/src/anthropic/model.rs:37` and
-`crates/providers/plakous-providers/src/anthropic/oauth_model.rs:92`. The driver
-supplies its model-operation start bound, not a paid-compaction body cutoff.
+`crates/providers/plakous-providers/src/anthropic/oauth_model.rs:92`.
+OpenAI and xAI defaults are in
+`crates/providers/plakous-providers/src/openai/model.rs:72`,
+`crates/providers/plakous-providers/src/xai/model.rs:416` and
+`crates/providers/plakous-providers/src/xai/platform_model.rs:47`.
+The driver supplies its model-operation start bound, not a paid-compaction
+body cutoff.
 Transport idle refreshes on every received frame, including comments. Responses
 also times semantic silence only after visible text, refusal or local-tool
 output
@@ -8171,7 +8188,10 @@ carry one exchange per connection at a time and reset progress per
 exchange. Cancellation, deadlines, streaming limits and injection remain
 exchange-local. Park only a fully written request and cleanly drained
 body: after protocol terminal require bounded EOF with no extra data
-(`crates/providers/plakous-providers/src/transport/native/response.rs:15`).
+(`crates/providers/plakous-providers/src/transport/native/response.rs:15`
+for direct transport and
+`crates/providers/plakous-providers/src/transport/relay_server.rs:60`
+for the relay).
 Readiness wait is at most one second, cut short by cancellation or body
 deadline (`crates/providers/plakous-providers/src/transport/native.rs:63`).
 Failure,
