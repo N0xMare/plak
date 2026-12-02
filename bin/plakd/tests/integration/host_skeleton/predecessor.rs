@@ -1,6 +1,6 @@
 //! The restart-upgrade path from a literal production predecessor, without
 //! test overrides: planned stop of the predecessor, stopped backup, start of
-//! the candidate on the same stores.
+//! the candidate on the same stores, or refusal at an offline format cut.
 
 use super::*;
 use crate::gateway_process::GatewayProcess;
@@ -68,9 +68,10 @@ fn production_predecessor_restart_upgrade_preserves_live_work() {
             .unwrap();
         assert!(!refusal.status.success(), "{refusal:?}");
         assert!(
-            String::from_utf8_lossy(&refusal.stderr).contains("state key"),
+            String::from_utf8_lossy(&refusal.stderr).contains("offline_cut_required"),
             "{refusal:?}"
         );
+        assert!(!PlakPaths::explicit(fixture.home()).state_dir().exists());
         Client::connect_at_version(&source.socket, source_wire_version(&fixture, &old));
         stop(&mut source);
         return;
@@ -238,10 +239,11 @@ fn verify_predecessor_fork(fixture: &Fixture, client: &mut Client, root: &Root) 
 }
 
 fn assert_private_backup(directory: &Path) {
-    for name in ["product.sqlite3", "subagents.sqlite3", "runtime.sqlite3"] {
+    for name in ["product.sqlite3", "runtime.sqlite3"] {
         let meta = std::fs::symlink_metadata(directory.join(name)).unwrap();
         assert!(meta.is_file() && meta.permissions().mode() & 0o777 == 0o600);
     }
+    assert!(!directory.join("subagents.sqlite3").exists());
 }
 
 /// The candidate's binary id, as `plakd version` names it.
