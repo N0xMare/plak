@@ -1029,15 +1029,9 @@ fn create_session_models_view(connection: &Connection) -> Result<(), TelemetrySt
         .execute_batch(&format!(
             "CREATE TEMP VIEW {SESSION_MODELS_VIEW} AS
              SELECT substr(locator, 1, instr(locator, '/') - 1) AS session_id,
-                    model AS tuple_id, account, effort, composition, 'root' AS origin,
-                    NULL AS template
-             FROM product.sessions
-             WHERE locator IS NOT NULL AND instr(locator, '/') > 1
-             UNION SELECT substr(session_locator, 1, instr(session_locator, '/') - 1),
-                    tuple_id, account, effort, NULL, 'child', template
-             FROM product.agent_nodes
-             WHERE parent_agent_id IS NOT NULL
-               AND session_locator IS NOT NULL AND instr(session_locator, '/') > 1"
+                    model AS tuple_id, account, effort, composition, role AS origin, template
+             FROM product.product_conversations
+             WHERE locator IS NOT NULL AND instr(locator, '/') > 1"
         ))
         .map_err(|error| TelemetryStoreOpenError::unavailable(error.to_string()))
 }

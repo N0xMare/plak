@@ -144,9 +144,11 @@ impl SubagentsDatabase {
         Self::inspect_rows(database, Vec::new(), |tx| {
             let mut rows = tx
                 .prepare(
-                    "SELECT tree_id,session_locator,
-                CASE WHEN parent_agent_id IS NOT NULL THEN status='closed' END
-                FROM agent_nodes WHERE session_locator IS NOT NULL ORDER BY tree_id,agent_id",
+                    "SELECT n.tree_id,COALESCE(h.root_locator,c.locator),
+                CASE WHEN n.parent_agent_id IS NOT NULL THEN n.status='closed' END
+                FROM agent_nodes n JOIN node_session_heads h USING(tree_id,agent_id)
+                LEFT JOIN child_conversations c ON c.id=h.child_id
+                WHERE h.root_locator IS NOT NULL OR c.locator IS NOT NULL ORDER BY n.tree_id,n.agent_id",
                 )
                 .map_err(|_| OpenError::unavailable("could not inspect node bindings"))?;
             rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))

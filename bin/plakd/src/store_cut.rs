@@ -321,8 +321,9 @@ fn transform(source: &Path, product: &Path) -> CliResult<BTreeMap<String, Author
             {
                 continue;
             }
-            let before = transfer_table(&source, Some(&tx), table)?;
-            if transfer_table(&tx, None, table)? != before {
+            let columns = table_columns(&source, table)?;
+            let before = transfer_table(&source, Some(&tx), table, &columns, false)?;
+            if transfer_table(&tx, None, table, &columns, *table == "agent_nodes")? != before {
                 return Err(refuse(format!("authority digest mismatch for {table}")));
             }
             authorities.insert((*table).to_owned(), before);
@@ -406,22 +407,28 @@ fn check_integrity(database: &Connection) -> CliResult<()> {
     Ok(())
 }
 
-fn transfer_table(
-    source: &Connection,
-    destination: Option<&Connection>,
-    table: &str,
-) -> CliResult<Authority> {
-    use rusqlite::types::ValueRef;
+fn table_columns(source: &Connection, table: &str) -> CliResult<Vec<(String, i64)>> {
     let mut info = source
         .prepare("SELECT name, pk FROM pragma_table_info(?1) ORDER BY cid")
         .map_err(sql)?;
-    let columns = info
-        .query_map([table], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-        })
-        .map_err(sql)?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(sql)?;
+    info.query_map([table], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+    })
+    .map_err(sql)?
+    .collect::<rusqlite::Result<_>>()
+    .map_err(sql)
+}
+
+fn transfer_table(
+    source: &Connection,
+    destination: Option<&rusqlite::Transaction<'_>>,
+    table: &str,
+    columns: &[(String, i64)],
+    reconstructed: bool,
+) -> CliResult<Authority> {
+    use rusqlite::types::ValueRef;
+
+    let nodes = table == "agent_nodes";
     let quoted = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
     let names = columns
         .iter()
@@ -442,13 +449,31 @@ fn transfer_table(
     } else {
         format!("{keys},{names}")
     };
+    let from = if reconstructed {
+        "(SELECT n.*,h.line_id,COALESCE(h.root_locator,c.locator) AS session_locator
+          FROM agent_nodes n LEFT JOIN node_session_heads h USING(tree_id,agent_id)
+          LEFT JOIN child_conversations c ON c.id=h.child_id)"
+    } else {
+        &table
+    };
     let mut query = source
-        .prepare(&format!("SELECT {names} FROM {table} ORDER BY {order}"))
+        .prepare(&format!("SELECT {names} FROM {from} ORDER BY {order}"))
         .map_err(sql)?;
     let mut rows = query.query([]).map_err(sql)?;
+    let main_columns: Vec<_> = columns
+        .iter()
+        .enumerate()
+        .filter(|(_, (name, _))| !nodes || !matches!(name.as_str(), "line_id" | "session_locator"))
+        .map(|(index, (name, _))| (index, quoted(name)))
+        .collect();
     let mut insert = destination
         .map(|dest| {
-            let placeholders = vec!["?"; columns.len()].join(",");
+            let names = main_columns
+                .iter()
+                .map(|(_, name)| name.as_str())
+                .collect::<Vec<_>>()
+                .join(",");
+            let placeholders = vec!["?"; main_columns.len()].join(",");
             dest.prepare(&format!(
                 "INSERT INTO {table}({names}) VALUES({placeholders})"
             ))
@@ -487,12 +512,29 @@ fn transfer_table(
         }
         if let Some(insert) = &mut insert {
             insert
-                .execute(rusqlite::params_from_iter(
-                    values
-                        .into_iter()
-                        .map(rusqlite::types::ToSqlOutput::Borrowed),
-                ))
+                .execute(rusqlite::params_from_iter(main_columns.iter().map(
+                    |(index, _)| rusqlite::types::ToSqlOutput::Borrowed(values[*index]),
+                )))
                 .map_err(sql)?;
+        }
+        if let Some(tx) = destination.filter(|_| nodes) {
+            let node_value = |column: &str| -> CliResult<Option<String>> {
+                let index = columns
+                    .iter()
+                    .position(|(name, _)| name == column)
+                    .ok_or_else(|| refuse("source node binding column is missing"))?;
+                row.get(index).map_err(sql)
+            };
+            crate::orchestration::store::conversations::write_node_head(
+                tx,
+                &node_value("tree_id")?.ok_or_else(|| refuse("source tree identity is missing"))?,
+                &node_value("agent_id")?
+                    .ok_or_else(|| refuse("source node identity is missing"))?,
+                node_value("parent_agent_id")?.is_some(),
+                node_value("session_locator")?.as_deref(),
+                node_value("line_id")?.as_deref(),
+            )
+            .map_err(refuse)?;
         }
         count += 1;
     }

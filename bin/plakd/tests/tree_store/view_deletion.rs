@@ -2371,8 +2371,9 @@ fn delete_views(database: &std::path::Path) {
     connection
         .execute_batch(
             "UPDATE agent_nodes SET fold_order=NULL;
-             UPDATE agent_nodes SET status='running',active_turn=0,session_locator=NULL
+             UPDATE agent_nodes SET status='running',active_turn=0
                  WHERE parent_agent_id IS NOT NULL;
+             DELETE FROM node_session_heads WHERE child_id IS NOT NULL;
              UPDATE agent_nodes SET attempt_id=(SELECT attempt_id FROM agent_attempts
                  WHERE agent_attempts.tree_id=agent_nodes.tree_id
                  AND agent_attempts.agent_id=agent_nodes.agent_id AND retry_of IS NULL),

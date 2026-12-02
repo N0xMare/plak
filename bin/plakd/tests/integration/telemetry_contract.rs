@@ -26,47 +26,15 @@ fn private_home(home: &std::path::Path) {
     }
 }
 
-/// Mirrors the product schema shape the provenance view depends on: root
-/// sessions carry a `SessionLocator` string in `sessions.locator`; spawned
-/// children carry theirs in `agent_nodes.session_locator`. Node ids are not
-/// plakous agent ids.
+/// Minimal projection supplied by the admitted product database.
 fn seed_minimal_product_provenance(database: &std::path::Path) {
     let connection = Connection::open(database).expect("open product db");
     connection
         .execute_batch(
-            "CREATE TABLE sessions (
-              id TEXT PRIMARY KEY,
-              account TEXT,
-              model TEXT,
-              effort TEXT,
-              locator TEXT,
-              composition TEXT NOT NULL DEFAULT 'plakous-default'
-            );
-            INSERT INTO sessions VALUES (
-              'node-root','openai','gpt-test','low','sess-1/br/ckpt','direct'
-            );
-            ",
-        )
-        .expect("seed product provenance");
-    connection
-        .execute_batch(
-            "CREATE TABLE agent_nodes (
-              tree_id TEXT NOT NULL,
-              agent_id TEXT NOT NULL,
-              parent_agent_id TEXT,
-              tuple_id TEXT NOT NULL,
-              account TEXT NOT NULL,
-              effort TEXT,
-              session_locator TEXT,
-              template TEXT,
-              PRIMARY KEY(tree_id, agent_id)
-            );
-            INSERT INTO agent_nodes VALUES (
-              'node-root','node-root',NULL,'gpt-test','openai','low',NULL,NULL
-            );
-            INSERT INTO agent_nodes VALUES (
-              'node-root','node-child','node-root','gpt-child','openai',NULL,'sess-2/br/ckpt','reviewer'
-            );",
+            "CREATE VIEW product_conversations AS
+                SELECT 'sess-1/br/ckpt' AS locator,'gpt-test' AS model,'openai' AS account,
+                       'low' AS effort,'direct' AS composition,'root' AS role,NULL AS template
+                UNION ALL SELECT 'sess-2/br/ckpt','gpt-child','openai',NULL,NULL,'child','reviewer';",
         )
         .expect("seed product provenance");
 }

@@ -113,7 +113,7 @@ pub const SCHEMA_OBJECTS: &[(&str, &str)] = &[
     ),
     (
         "agent_nodes",
-        "CREATE TABLE agent_nodes(tree_id TEXT NOT NULL,agent_id TEXT NOT NULL,parent_agent_id TEXT,depth INTEGER NOT NULL CHECK(depth>=0 AND depth<=4),description TEXT NOT NULL,prompt TEXT NOT NULL,output_schema_json TEXT NOT NULL,schema_digest TEXT NOT NULL,template TEXT,tuple_id TEXT NOT NULL,account TEXT NOT NULL,effort TEXT,status TEXT NOT NULL CHECK(status IN('pending','running','paused','sealing','completed','interrupted','failed','closed','recovery_required')),workspace_id TEXT NOT NULL,tier TEXT NOT NULL CHECK(tier IN('read_only','execute','mutate')),attempt_id TEXT,session_locator TEXT,path TEXT NOT NULL,branch TEXT,active_turn INTEGER NOT NULL CHECK(active_turn IN(0,1)),fold_order INTEGER CHECK(fold_order>=0),line_id TEXT CHECK(line_id IS NULL OR length(line_id)=36),epoch_no INTEGER NOT NULL CHECK(epoch_no>=0),runner_id TEXT CHECK(runner_id IS NULL OR length(runner_id)>0),workspace_root TEXT,workspace_cwd TEXT,parent_composition TEXT,CHECK((workspace_root IS NULL)=(workspace_cwd IS NULL)),PRIMARY KEY(tree_id,agent_id),FOREIGN KEY(tree_id) REFERENCES agent_trees(tree_id))",
+        "CREATE TABLE agent_nodes(tree_id TEXT NOT NULL,agent_id TEXT NOT NULL,parent_agent_id TEXT,depth INTEGER NOT NULL CHECK(depth>=0 AND depth<=4),description TEXT NOT NULL,prompt TEXT NOT NULL,output_schema_json TEXT NOT NULL,schema_digest TEXT NOT NULL,template TEXT,tuple_id TEXT NOT NULL,account TEXT NOT NULL,effort TEXT,status TEXT NOT NULL CHECK(status IN('pending','running','paused','sealing','completed','interrupted','failed','closed','recovery_required')),workspace_id TEXT NOT NULL,tier TEXT NOT NULL CHECK(tier IN('read_only','execute','mutate')),attempt_id TEXT,path TEXT NOT NULL,branch TEXT,active_turn INTEGER NOT NULL CHECK(active_turn IN(0,1)),fold_order INTEGER CHECK(fold_order>=0),epoch_no INTEGER NOT NULL CHECK(epoch_no>=0),runner_id TEXT CHECK(runner_id IS NULL OR length(runner_id)>0),workspace_root TEXT,workspace_cwd TEXT,parent_composition TEXT,CHECK((workspace_root IS NULL)=(workspace_cwd IS NULL)),PRIMARY KEY(tree_id,agent_id),FOREIGN KEY(tree_id) REFERENCES agent_trees(tree_id))",
     ),
     (
         "agent_grants",
@@ -160,8 +160,24 @@ pub const SCHEMA_OBJECTS: &[(&str, &str)] = &[
         "CREATE INDEX agent_nodes_tree ON agent_nodes(tree_id,parent_agent_id,agent_id)",
     ),
     (
-        "agent_nodes_line",
-        "CREATE UNIQUE INDEX agent_nodes_line ON agent_nodes(line_id) WHERE line_id IS NOT NULL",
+        "child_conversations",
+        "CREATE TABLE child_conversations(id TEXT PRIMARY KEY,tree_id TEXT NOT NULL REFERENCES agent_trees(tree_id) ON DELETE CASCADE,agent_id TEXT NOT NULL,runtime_session TEXT NOT NULL,runtime_branch TEXT NOT NULL,locator TEXT NOT NULL,line_id TEXT CHECK(line_id IS NULL OR length(line_id)=36),predecessor_id TEXT REFERENCES child_conversations(id) DEFERRABLE INITIALLY DEFERRED,UNIQUE(tree_id,agent_id,runtime_session,runtime_branch),UNIQUE(tree_id,agent_id,id))",
+    ),
+    (
+        "node_session_heads",
+        "CREATE TABLE node_session_heads(tree_id TEXT NOT NULL,agent_id TEXT NOT NULL,line_id TEXT UNIQUE CHECK(line_id IS NULL OR length(line_id)=36),root_locator TEXT,child_id TEXT,CHECK(root_locator IS NULL OR child_id IS NULL),CHECK(root_locator IS NOT NULL OR child_id IS NOT NULL OR line_id IS NOT NULL),PRIMARY KEY(tree_id,agent_id),FOREIGN KEY(tree_id,agent_id) REFERENCES agent_nodes(tree_id,agent_id) ON DELETE CASCADE,FOREIGN KEY(tree_id,agent_id,child_id) REFERENCES child_conversations(tree_id,agent_id,id))",
+    ),
+    (
+        "product_conversations",
+        "CREATE VIEW product_conversations AS SELECT s.id,s.node_tree_id AS tree_id,s.node_agent_id AS agent_id,'root' AS role,COALESCE(v.head_locator,s.locator) AS locator,s.account,s.model,s.effort,s.composition,NULL AS template FROM sessions s LEFT JOIN session_views v ON v.session_id=s.id UNION ALL SELECT c.id,c.tree_id,c.agent_id,'child',c.locator,n.account,n.tuple_id,n.effort,n.parent_composition,n.template FROM child_conversations c JOIN node_session_heads h ON h.child_id=c.id JOIN agent_nodes n ON n.tree_id=c.tree_id AND n.agent_id=c.agent_id",
+    ),
+    (
+        "child_product_identity_guard",
+        "CREATE TRIGGER child_product_identity_guard BEFORE INSERT ON child_conversations WHEN EXISTS(SELECT 1 FROM sessions WHERE id=NEW.id) BEGIN SELECT RAISE(ABORT,'product identity collision'); END",
+    ),
+    (
+        "root_product_identity_guard",
+        "CREATE TRIGGER root_product_identity_guard BEFORE INSERT ON sessions WHEN EXISTS(SELECT 1 FROM child_conversations WHERE id=NEW.id) BEGIN SELECT RAISE(ABORT,'product identity collision'); END",
     ),
     (
         "agent_tree_epochs",
@@ -192,7 +208,7 @@ pub const SCHEMA: Schema = Schema {
     archive: "product.sqlite3 and runtime.sqlite3 together",
     generation: GENERATION,
     objects: SCHEMA_OBJECTS,
-    base_fingerprint: "dba568077b51c9e55d0181324c2125faac57251e5b54fb0891c5cb953f34cc32",
+    base_fingerprint: "7253656258e61025231aa7784af552669de348d63d003119c4387f876a49730b",
     revisions: &[],
 };
 

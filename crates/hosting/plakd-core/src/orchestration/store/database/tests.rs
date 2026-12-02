@@ -9,7 +9,7 @@ fn the_tree_schema_fingerprint_is_pinned() {
         (GENERATION, SCHEMA.base_fingerprint),
         (
             40,
-            "dba568077b51c9e55d0181324c2125faac57251e5b54fb0891c5cb953f34cc32"
+            "7253656258e61025231aa7784af552669de348d63d003119c4387f876a49730b"
         )
     );
 }

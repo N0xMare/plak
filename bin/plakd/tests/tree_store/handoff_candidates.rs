@@ -26,7 +26,7 @@ fn parked(root: &Path, id: &str) -> (ProductAgentTree, String) {
         .spawn_agent("root", &SpawnAgentRequest::test_review(), None)
         .unwrap()
         .agent_id;
-    tree.bind_session_locator(&child, "locator").unwrap();
+    tree.bind_session_locator(&child, "11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222/33333333-3333-4333-8333-333333333333").unwrap();
     tree.set_active_turn(&child, true).unwrap();
     tree.bind_attempt_turn(&child, "00000000-0000-0000-0000-000000000001")
         .unwrap();

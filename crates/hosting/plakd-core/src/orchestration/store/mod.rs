@@ -4,6 +4,7 @@
 //! independent of session revisions and runtime branch leases.
 
 pub mod admission;
+pub mod conversations;
 mod custody;
 pub mod database;
 mod directory;

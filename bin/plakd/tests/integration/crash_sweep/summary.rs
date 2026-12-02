@@ -511,7 +511,7 @@ fn read_tree_nodes(paths: &PlakPaths) -> Vec<Value> {
     assert_refresh_intents(&open(&paths.product_database()));
     rows(
         &open(&paths.product_database()),
-        "SELECT json_object('tree',tree_id,'agent',agent_id,'status',status,'locator',session_locator,'active',active_turn) FROM agent_nodes ORDER BY tree_id,agent_id",
+        "SELECT json_object('tree',n.tree_id,'agent',n.agent_id,'status',n.status,'locator',COALESCE(h.root_locator,c.locator),'active',n.active_turn) FROM agent_nodes n LEFT JOIN node_session_heads h USING(tree_id,agent_id) LEFT JOIN child_conversations c ON c.id=h.child_id ORDER BY n.tree_id,n.agent_id",
     )
 }
 

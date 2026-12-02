@@ -377,7 +377,7 @@ fn load_nodes(tx: &Transaction<'_>, tree_id: &str) -> Result<BTreeMap<String, No
     let mut nodes = BTreeMap::new();
     let mut node_statement = tx
         .prepare(
-            "SELECT agent_id, parent_agent_id, depth, description, prompt, output_schema_json, schema_digest, template, tuple_id, account, effort, status, workspace_id, tier, attempt_id, session_locator, path, branch, active_turn, fold_order, line_id, epoch_no, runner_id, workspace_root, workspace_cwd, parent_composition FROM agent_nodes WHERE tree_id=?1",
+            "SELECT n.agent_id, parent_agent_id, depth, description, prompt, output_schema_json, schema_digest, template, tuple_id, account, effort, status, workspace_id, tier, attempt_id, COALESCE(h.root_locator,c.locator), path, branch, active_turn, fold_order, h.line_id, epoch_no, runner_id, workspace_root, workspace_cwd, parent_composition FROM agent_nodes n LEFT JOIN node_session_heads h USING(tree_id,agent_id) LEFT JOIN child_conversations c ON c.id=h.child_id WHERE n.tree_id=?1",
         )
         .map_err(|_| "could not query agent nodes".to_owned())?;
     let node_rows = node_statement

@@ -287,7 +287,7 @@ fn todays_tree_writes_the_schema_ten_defaults() {
     assert_eq!(header, (0, None));
     let defaults: i64 = connection
         .query_row(
-            "SELECT COUNT(*) FROM agent_nodes WHERE tree_id=?1 AND line_id IS NULL AND epoch_no=0 AND runner_id IS NULL AND workspace_root IS NULL AND workspace_cwd IS NULL AND parent_composition IS NULL",
+            "SELECT COUNT(*) FROM agent_nodes n LEFT JOIN node_session_heads h USING(tree_id,agent_id) WHERE n.tree_id=?1 AND h.line_id IS NULL AND epoch_no=0 AND runner_id IS NULL AND workspace_root IS NULL AND workspace_cwd IS NULL AND parent_composition IS NULL",
             [TREE],
             |row| row.get(0),
         )

@@ -2,6 +2,10 @@ use super::*;
 
 use crate::orchestration::store::schema::SCHEMA_OBJECTS;
 
+const LEGACY_NODE: &str = "CREATE TABLE agent_nodes(tree_id TEXT NOT NULL,agent_id TEXT NOT NULL,parent_agent_id TEXT,depth INTEGER NOT NULL CHECK(depth>=0 AND depth<=4),description TEXT NOT NULL,prompt TEXT NOT NULL,output_schema_json TEXT NOT NULL,schema_digest TEXT NOT NULL,template TEXT,tuple_id TEXT NOT NULL,account TEXT NOT NULL,effort TEXT,status TEXT NOT NULL CHECK(status IN('pending','running','paused','sealing','completed','interrupted','failed','closed','recovery_required')),workspace_id TEXT NOT NULL,tier TEXT NOT NULL CHECK(tier IN('read_only','execute','mutate')),attempt_id TEXT,session_locator TEXT,path TEXT NOT NULL,branch TEXT,active_turn INTEGER NOT NULL CHECK(active_turn IN(0,1)),fold_order INTEGER CHECK(fold_order>=0),line_id TEXT CHECK(line_id IS NULL OR length(line_id)=36),epoch_no INTEGER NOT NULL CHECK(epoch_no>=0),runner_id TEXT CHECK(runner_id IS NULL OR length(runner_id)>0),workspace_root TEXT,workspace_cwd TEXT,parent_composition TEXT,CHECK((workspace_root IS NULL)=(workspace_cwd IS NULL)),PRIMARY KEY(tree_id,agent_id),FOREIGN KEY(tree_id) REFERENCES agent_trees(tree_id))";
+const LEGACY_LINE_INDEX: &str =
+    "CREATE UNIQUE INDEX agent_nodes_line ON agent_nodes(line_id) WHERE line_id IS NOT NULL";
+
 fn legacy(source: &Path, cohort: Legacy) -> Connection {
     let connection = Connection::open(source.join(cohort.file)).unwrap();
     connection.execute_batch(&format!(
@@ -19,8 +23,28 @@ fn legacy(source: &Path, cohort: Legacy) -> Connection {
         .unwrap();
     for (name, ddl) in SCHEMA_OBJECTS {
         let tree = name.starts_with("agent_") && *name != "agent_acknowledgements";
-        if *name != "product_schema" && tree == (cohort.file == FILES[2]) {
-            connection.execute_batch(ddl).unwrap();
+        if *name == "product_schema"
+            || tree != (cohort.file == FILES[2])
+            || matches!(
+                *name,
+                "child_conversations"
+                    | "node_session_heads"
+                    | "product_conversations"
+                    | "child_product_identity_guard"
+                    | "root_product_identity_guard"
+            )
+        {
+            continue;
+        }
+        connection
+            .execute_batch(if *name == "agent_nodes" {
+                LEGACY_NODE
+            } else {
+                ddl
+            })
+            .unwrap();
+        if *name == "agent_nodes" {
+            connection.execute_batch(LEGACY_LINE_INDEX).unwrap();
         }
     }
     connection
@@ -53,6 +77,10 @@ fn a_scaled_sealed_product_fixture_preserves_rows_and_refuses_shape_drift() {
              CASE d WHEN 0 THEN NULL WHEN 1 THEN 'root' ELSE 'c'||(d-1) END,
              d,'description','prompt','{}','schema','tuple','account','paused','workspace','read_only','/work',0,0
          FROM agent_trees CROSS JOIN depths;
+         UPDATE agent_nodes SET
+             session_locator='11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222/33333333-3333-4333-8333-333333333333',
+             line_id='44444444-4444-4444-8444-444444444444'
+         WHERE tree_id='tree-1' AND agent_id='c4';
          INSERT INTO agent_tree_custody
          SELECT tree_id,5,'fixture','fixture',NULL,'fixture',1,2,1 FROM agent_trees;",
     ).unwrap();
@@ -65,6 +93,20 @@ fn a_scaled_sealed_product_fixture_preserves_rows_and_refuses_shape_drift() {
         assert_eq!(authorities[table].rows, 1024);
     }
     assert_eq!(authorities["agent_nodes"].rows, 5120);
+    let merged = Connection::open(&transferred).unwrap();
+    let selected: (String, String) = merged.query_row(
+        "SELECT c.role,h.line_id FROM product_conversations c JOIN node_session_heads h ON h.child_id=c.id
+         WHERE c.tree_id='tree-1' AND c.agent_id='c4'",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).unwrap();
+    assert_eq!(
+        selected,
+        (
+            "child".into(),
+            "44444444-4444-4444-8444-444444444444".into()
+        )
+    );
     assert!(
         crate::orchestration::store::schema::SCHEMA
             .inspect(&transferred)

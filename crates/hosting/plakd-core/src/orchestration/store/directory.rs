@@ -33,9 +33,9 @@ impl SqliteTreeStore {
         SubagentsDatabase::inspect_rows(database, Vec::new(), |tx| {
             let mut statement = tx
                 .prepare(
-                    "SELECT session_locator FROM agent_nodes WHERE tree_id=?1
-                     AND parent_agent_id IS NOT NULL AND status<>'closed'
-                     AND session_locator IS NOT NULL ORDER BY agent_id",
+                    "SELECT c.locator FROM node_session_heads h JOIN child_conversations c ON c.id=h.child_id
+                     JOIN agent_nodes n ON n.tree_id=h.tree_id AND n.agent_id=h.agent_id
+                     WHERE h.tree_id=?1 AND n.status<>'closed' ORDER BY h.agent_id",
                 )
                 .map_err(unavailable)?;
             statement

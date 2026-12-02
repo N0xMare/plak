@@ -160,12 +160,10 @@ impl Row for NodeRecord {
             "workspace_id",
             "tier",
             "attempt_id",
-            "session_locator",
             "path",
             "branch",
             "active_turn",
             "fold_order",
-            "line_id",
             "epoch_no",
             "runner_id",
             "workspace_root",
@@ -182,7 +180,7 @@ impl Row for NodeRecord {
         _: &Self::Key,
     ) -> Result<rusqlite::Result<usize>, String> {
         let node = self;
-        Ok(tx.execute(
+        let result = tx.execute(
             sql,
             params![
                 tree_id,
@@ -201,12 +199,10 @@ impl Row for NodeRecord {
                 node.workspace_id,
                 agent_tree_enum_text(node.tier)?,
                 node.attempt_id.as_ref().map(AttemptId::as_str),
-                node.session_locator,
                 node.path.to_string_lossy().as_ref(),
                 node.branch,
                 i64::from(node.active_turn),
                 node.fold_order.map(to_i64).transpose()?,
-                node.line_id.as_ref().map(NodeLineId::as_str),
                 to_i64(node.epoch_no)?,
                 node.placement.runner_id,
                 node.placement
@@ -221,7 +217,18 @@ impl Row for NodeRecord {
                     .map(agent_tree_enum_text)
                     .transpose()?,
             ],
-        ))
+        );
+        if matches!(result, Ok(1)) {
+            super::super::conversations::write_node_head(
+                tx,
+                tree_id,
+                &node.agent_id,
+                node.parent_agent_id.is_some(),
+                node.session_locator.as_deref(),
+                node.line_id.as_ref().map(NodeLineId::as_str),
+            )?;
+        }
+        Ok(result)
     }
 
     /// Every persisted column; `abandoned_turn` describes one reopen and is

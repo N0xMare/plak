@@ -47,7 +47,7 @@ pub(super) fn schema(base: Schema) -> Schema {
             revisions: &[Revision {
                 sql: DDL,
                 objects: &[("product_revision_fixture", DDL)],
-                fingerprint: "c92e8c3908a9d513dc5984af86fad5254979f77f19de168af9ca1382cf2d7d27",
+                fingerprint: "7dff485b6ccf52a3fc7af31742668d913a9ecac5ca39a1b248c59426a855e687",
             }],
             ..base
         }
