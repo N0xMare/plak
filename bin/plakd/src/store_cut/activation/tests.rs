@@ -508,6 +508,7 @@ fn pinned_predecessor_backup_reopens_through_the_cut_and_rollback() {
     for held in held {
         run(&["tree", "release", &held, "--force"]);
     }
+    trim_fixture_child_feed(&cut.source.join(FILES[0]), locator.parse().unwrap());
     let backup = root.path().join("backup");
     run(&["store", "backup", backup.to_str().unwrap(), "--stopped"]);
     let manifest = fs::read(backup.join("manifest.json")).unwrap();
@@ -614,10 +615,45 @@ fn pinned_predecessor_backup_reopens_through_the_cut_and_rollback() {
     let intent: Intent = read_json(&cut.record(INTENT)).unwrap();
     check_image(&cut.source, &intent.source_sha256).unwrap();
     eprintln!(
-        "predecessor cut: {} roots, one archived, one paused, one retained child and job output, {} exact leases, unchanged runtime and rollback images",
+        "predecessor cut: {} roots, one archived, one paused, one child with a trimmed fixture feed, retained job output, {} exact leases, unchanged runtime and rollback images",
         sessions + 3,
         sessions + 2,
     );
+}
+
+// Model a retained prefix in 9o's synthetic home without generating 64 MiB
+// of feed. Keep the authentic suffix, checkpoint objects and receipts.
+fn trim_fixture_child_feed(runtime: &Path, locator: plakous::sessions::SessionLocator) {
+    let mut database = rusqlite::Connection::open(runtime).unwrap();
+    let tx = database.transaction().unwrap();
+    let session = locator.session_id().to_string();
+    let (first, tail): (i64, i64) = tx
+        .query_row(
+            "SELECT feed_retained_from,feed_tail FROM sessions WHERE session_id=?1",
+            [&session],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    let floor = tail - 1;
+    assert!(floor > first);
+    let removed = tx
+        .execute(
+            "DELETE FROM session_feed WHERE session_id=?1 AND seq<?2",
+            (&session, floor),
+        )
+        .unwrap();
+    assert_eq!(i64::try_from(removed).unwrap(), floor - first);
+    assert_eq!(
+        tx.execute(
+            "UPDATE sessions SET feed_retained_from=?2,
+             feed_bytes=(SELECT sum(length(record)) FROM session_feed WHERE session_id=?1)
+             WHERE session_id=?1",
+            (&session, floor),
+        )
+        .unwrap(),
+        1,
+    );
+    tx.commit().unwrap();
 }
 
 struct Gateway(Child);
