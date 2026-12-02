@@ -38,7 +38,7 @@
 #![cfg(unix)]
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
@@ -1184,7 +1184,7 @@ fn assert_unique_dispatch_with_effect_limit(
     effect_limit: usize,
 ) -> TestResult {
     let mut provider_rounds = BTreeMap::<u64, usize>::new();
-    let mut effects = BTreeSet::new();
+    let mut effects = std::collections::BTreeSet::new();
     for record in records {
         match record.kind {
             EvidenceKind::ProviderDispatched => {
