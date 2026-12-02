@@ -18,7 +18,8 @@ CLI writes text or JSON; `plakd agent` writes only JSONL. Neither requires a
 terminal. All faces use one runtime and store. Machine transports dispatch
 before standard-stream locking. Bare `plakd` prints help and exits zero
 without opening the home. Continue sessions by explicit session selection
-or wire operation, not an implicit or alternate resume grammar.
+or wire operation. The legacy resume verb, resume flags and placement-only
+launch paths are not alternate entry points.
 
 Version and global help identify the package and executable consistently;
 the build label distinguishes release/debug and maintainer builds.
@@ -64,8 +65,8 @@ policy, product and telemetry stores, CLI, and wire handlers.
 
 One hosted node actor owns an attachment, its intents, its feed projector
 (section 2.6), and canonical release regardless of face. It runs workflows inline,
-draining incoming intents while awaiting them. Idle control (urgent first)
-takes precedence over observation ticks. Root and child roles use the same
+draining incoming intents while awaiting them. Idle control takes precedence over observation ticks, with urgent
+control ahead of all queued work. Root and child roles use the same
 driver with different ports (chapter 03 section 16). One drive owns each turn's
 events and result. It selects the result, urgent wakes, events and ordinary
 wakes in that order; after the result it applies already delivered events
@@ -115,7 +116,8 @@ A separate sealed construction port serves all lifecycle paths in production
 and offline tests. Child binder registrations, including reopen artifacts,
 belong to the parent's immutable construction scope. No global test
 selector, fallback route or second runtime is used; lifecycle observations
-are not authoritative.
+are not authoritative. A test feature does not select a construction path or
+change its durable operations.
 
 See the crate boundary above and the external client boundary in section 5.
 
@@ -123,7 +125,7 @@ The product extension receives immutable session, phase, catalog and queue
 facts, never a mutable session or canonical driver. It publishes bounded
 observations. Usage follows the hosted projection; idle attached one-shot
 still dispatches the extension but suppresses settings and overlay
-observations. Raw-config opening is idle-only. A settings save returns a
+observations; usage publishes first. Raw-config opening is idle-only. A settings save returns a
 durable construction fact; the hosted loop applies it. The product shell
 in `bin/plakd/src/shell/` supplies configuration, catalog and publishing
 ports; detach does not introduce a separate loop.
@@ -131,8 +133,9 @@ ports; detach does not introduce a separate loop.
 ## 2. Homes and files
 
 See chapter 01 section 8.4 for exact-build native attachment and job retention.
-Only promoted jobs carry across planned runner replacement; the source
-ends unpromoted work and retains only fixed controls for its own jobs.
+The candidate alone becomes the native peer. Only promoted jobs carry across
+planned replacement; the source ends unpromoted work, keeps its own
+allocations and exposes only fixed retention controls.
 Reinstall or downgrade does not promote an old drainer; finish, consume or
 disown its jobs on a compatible build. Connection-bound services and
 terminals rebuild or close under their own rules.
@@ -156,7 +159,10 @@ runner state from the durable `state/<key>/` cohort (section 2.5).
 That directory contains `runtime.sqlite3`, the merged `product.sqlite3`,
 and per-session logs, jobs and maintenance ownership inventories. Only the
 current key opens as authority. See `bin/plakd/src/home/` for product layout
-and section 4.6 for the control socket.
+and section 4.6 for the control socket. On a runner machine, `<home>/runner/`
+is its private runner home, not the host's `<home>/host/runner/`.
+Only the host uses the latter's exact-build daemons; stdio runner
+connect never selects them.
 
 See chapter 07 section 1 for project overlay and template precedence.
 
@@ -191,19 +197,21 @@ warns without refusing; a healthy sample clears the warning. Warn below
 5 GiB; below 512 MiB refuse new root turns and spawns with a typed low-space
 cause. Refuse before PromptStarted, refresh, compaction, inference or
 continuation resets; retain queued prompts with drain paused and return
-unqueued drafts. Retry or a new request rechecks. Child wakes back off
+unqueued drafts. The spawn refusal is path-free and does not instruct
+the model to delete files or retry. The probe reserves no disk space. Retry or a new request rechecks. Child wakes back off
 without consuming mail, suppressing a wake, or preparing its receipt.
-Existing turns, jobs, retirement and stores continue. Capacity feedback
-is live-only, path-free where shown to the model, and does not enter
-transcripts or exports. A pending continuation outranks volume chrome.
+Existing turns, jobs, retirement and stores continue. Warning levels
+are chrome only; refusals use the live operator-settings notice scope.
+No location or warning row enters the transcript, export or model. A pending continuation outranks volume chrome.
 
 Logical runtime-store headroom is separate (chapter 01 section 5.2). The host reads
 the open backend's last usage snapshot, without reopening files, every
 five seconds. Warn at the first crossing of each configured threshold
-since the last dip below it, and refresh idle chrome when the shown fill
-changes or clears. Fill is relative to the ordinary admission threshold,
+since the last dip below it. Publish the in-process fill from the first
+threshold, republishing session facts when it changes or clears. Fill is relative to the ordinary admission threshold,
 not the cap. Volume refusal outranks logical-fill chrome. Name the store
-and bound and explain GC, session deletion and legacy-only pruning; child
+and binding bound with both admission thresholds. Give the remedies in
+order: GC, deletion, then pruning only for other builds; child
 work stops one reserve before root work (chapter 03 section 10.1). Thresholds and
 rendering live in `crates/hosting/plakd-core/src/hosted/storage_pressure.rs`.
 
@@ -239,7 +247,10 @@ effect records (chapter 03 section 14) and contains feed-derived views. Tree
 custody and branch ownership are distinct. No transaction spans both
 files: catch projection up, resubmit under the original identity or
 withdraw only as section 2.6 permits. Discard and withdrawal are revision-checked;
-withdrawal's notice commits with it.
+withdrawal's notice commits with it. Operator notices use record commits.
+For a prepared root batch, the product writer commits tree batch, queue
+and submission together under the custody fence and session CAS. A
+failure publishes neither side. Runtime dispatch follows durable commit.
 
 The product composition root shares one lazy `SessionRecordStore` across
 commands, roots, workers and shell fallback. Session and tree authority
@@ -401,11 +412,14 @@ recorded head refuses with the actual projector or store failure, not lease
 contention or recovery-required. Retrying a deterministic projector error is
 not a recovery remedy; the reported failure must be repaired.
 
-Telemetry is disposable; see section 7.1 for the content-free writer and retention.
+Telemetry is disposable; see section 7.1 for writer, schema and retention.
+A mismatched current file refuses reads and writes before WAL setup;
+older-file reports do not displace the current-file remedy.
 
 ### 2.3 Credentials
 
-See chapter 04 sections 3.1-3.2 for credential paths and safe opens. Gateway
+See chapter 04 sections 3.1-3.2 for credential paths and safe opens. A relative
+`XDG_STATE_HOME` refuses, not resolves against cwd. Gateway
 `state_root`, if supplied, must equal the resolved XDG root byte for byte,
 without canonicalization; dry-run and serve refuse before locking or creating
 state. API keys are home-scoped; the gateway cannot redirect their shelf.
@@ -447,8 +461,8 @@ reasoning effort, and uses Pi's direct tools. Its optional bearer is held by
 the gateway under the exact configured URL (chapters 04 and 07).
 
 One route-owned enrollment table supplies presentation, coding selection,
-composition, the Ready catalog and admission. A typed model name is not
-proof of membership. Refusal names the model, account, catalog and
+composition, the Ready catalog and admission. Before attach, check the
+new binding's exact account and model; a plausible ID proves no membership. Refusal names the model, account, catalog and
 listing command. OpenRouter uses authenticated discovery, Compatible Chat
 uses the configured literal and declared envelope, and other accounts
 without enrollment refuse. Unenrolled native Codex live rows are
@@ -540,7 +554,11 @@ lease-free catch-up. Log wildcard MCP omissions as well as publishing
 their live settings notices. Exact record names, fields and local
 resource samples live in the hosted `session_log` module.
 
-Abandonment records its claim, cause and operation ids. In-place recovery
+Abandonment records its claim, cause and operation ids. A loss before
+durable request/effect preparation is `nothing_started`: no pending
+work ran and the admitted prompt is not retried. Loss inside a prepared
+native or local composition cell is `running_tool`/`process_lost`,
+including nested work, which never reruns. In-place recovery
 logs its trigger and outcome, including takeover. Follow chapter 01 section 5.5
 for closure: a loss before any new preparation is not replayed, even for
 a displayed but unprepared call or a nested cell. Do not claim that no
@@ -551,16 +569,17 @@ notice. Live processes and promoted jobs can leave an unknown outcome.
 Never rerun work or invent a final answer. These narrative claims are
 not new durable terminal kinds.
 
-Sequence allocation and append share an exclusive advisory log lock;
-catch up peer appends before writing, never reuse a sequence and refuse
-a truncated attached log. Publish a derived count index after unlocking.
+Sequence allocation and append share an exclusive advisory log lock.
+Catch up peer appends before writing or flushing; never reuse a sequence
+and refuse a truncated attached log. Compute the derived count index under
+lock and publish it after unlocking.
 Validate cached length and last sequence on each read; late writes or
 obsolete indexes only cost a rebuild.
 
 ### 2.5 Versioned state
 
-`status` and `doctor` report recorded headroom without scanning retained
-rows; `status --json` reports only local storage and does not call the
+`status` reports recorded headroom on stderr without changing the
+credential table; doctor also reports it. Probes do not scan retained rows; `status --json` reports only local storage and does not call the
 gateway. Periodic host warnings compare fill to the cap, not the ordinary
 admission threshold. Cadence and thresholds live in
 `bin/plakd/src/runtime_headroom.rs`.
@@ -706,7 +725,10 @@ artifacts and carried ownership before any deletion; a difference requires
 confirmation again and exposes only the component name. Hold legacy
 locks through artifact and database deletion, release them before final
 sidecar cleanup, and keep the current writer fence through cleanup.
-Probe legacy databases without last-close checkpoint cleanup. Check and
+Legacy lock probes open read-write only for locks and disable last-close
+checkpoint cleanup even on refusal. Unlock holder files explicitly even
+if duplicates retain the description. Distinguish busy from a lock error;
+both refuse. Check and
 remove owned SQLite sidecars with their database; disappearance is safe,
 reappearance must not touch a replacement database's sidecars. Other
 inspection or removal errors refuse. Apply the same safety checks to
@@ -725,19 +747,22 @@ retained ownership must remain covered before any removal.
 Retain unknown, unadopted, unreachable, dirty, linked, unregistered and jj
 artifacts. Check all untracked and matching ignored files; exempt only
 exact mint-owned regular metadata paths with valid bodies, not a prefix.
-Git's final worktree removal is never forced. Retain missing or moved
+An ignored directory is exempt only if every member passes the same
+validation. Git's final worktree removal is never forced. Retain missing or moved
 launches. Explicit `--forget-missing-launches` only forgets inventory for
-ENOENT with an existing parent directory, never deletes repo artifacts,
+ENOENT with an existing immediate parent directory, never deletes repo artifacts,
 and does not forget shared or potentially unmounted inventory. Report
 retention reasons without content; independently safe groups still go.
 Keep only ownership-bearing legacy entries and tombstones for retained
 groups (with required DB sidecars/holders). Report removed artifacts,
-forgotten ownership and retained inventory separately. Partial success,
+forgotten ownership and retained inventory separately. Count forgotten
+ownership only after removing its actual inventory. Partial success,
 including nothing removable, exits zero.
 
 References remain by default. Only explicit `--prune-orphaned-references`
-selects safe, same-user regular references, under the same current writer
-fence and cross-workspace protected id set. Import commits its row before
+selects safe, same-user regular references whose parent is owned and
+not linked. Neither file nor parent is group/other-writable. The same current writer
+fence protects current and carried ids across workspaces. Import commits its row before
 publishing its reference. No configuration, credentials, logs, carry
 documents or current state are removed. Maintenance schema and layout
 inventories live in `bin/plakd/src/home/state.rs` and the state command.
@@ -827,86 +852,49 @@ refuses unavailable filesystem exchange, as `offline_cut_atomic_exchange_unavail
 See section 8.2 for exact account admission, including unknown and mismatched
 bindings, named API credentials and unbound shells.
 
-Installed-build inspection remains a host product service. The reload probe
-reports the destination state key, accepted export versions and configuration
-verdict for the session workspace. Exact-reopen and carry-capacity probes
-perform bounded inspection without creating a session or dispatching inference.
-A known different key points to offline migration without probing the
-session's history. A timed-out probe does not trigger another probe. Host
-restart upgrades are specified in section 4.6, not delegated to a client.
+Installed-build probes belong to the host product. Reload reports
+state key, accepted export versions and workspace config verdict.
+Reopen and carry-capacity inspection are bounded and create no session
+or inference. A changed key points to offline migration without
+probing history; timeout does not trigger a second probe. Host restart
+follows section 4.6, not client authority.
 
-Import discovers the nearest project root from the document's workspace and
-validates its effective configuration before creating any successor; the
-workspace directory itself is not necessarily a project root, and the product
-home is never an overlay. A failure after commit names the successor:
-`session <new> was carried forward from <old>; fix the error and run: plakd run --session <new>`.
-Export publication is atomic and
-refuses an existing destination. A directory sync failure after publication
-is a warning, not an export refusal.
+Outside the image cut, portable export is the sole cross-build carrier.
+Write v14; read v14 and v13 only. A format change bumps the version,
+retaining the previous reader for one bump. Both versions require a
+closed kind; only `portable_session` imports, not reserved `host_upgrade`.
+This is neutral conversation, not canonical bytes, digests, checkpoints
+or native database migration. Version 14 alone admits the exact
+Codex Ultrafast selection. Notice remedies are optional, closed and
+typed: refuse unknown codes, fields, accounts or invalid target IDs.
+Do not infer a remedy from text or shell fragments; preserve the text.
 
-Outside the declared offline image transfer, the export document is the
-sole cross-build session carrier. A build imports its own version and the
-immediately previous version; any document change bumps the version, and
-the previous reader survives for exactly one bump. This build
-writes **version 14** and imports **14 and 13**, never older documents.
-Both versions require a closed `kind`: `portable_session` or reserved
-`host_upgrade`. Import accepts only `portable_session` before creating any
-state. Version 12 has no kind.
-Canonical format epochs are not export versions: the carrier uses a neutral
-conversation encoding, not canonical segment bytes, digests, checkpoints, or
-runtime serde representations.
+Export records source ID/key, verified or unavailable producer identity,
+workspace, saved runner, profile, title, binding, history and named
+state. Runner identity and display name come from its record (local
+is explicit). Profile comes from the tree epoch or frozen virtual-root
+profile; never current config. Missing required profile is integrity
+failure. Both versions require valid runner/profile fields; refusal
+names the version, field and JSON path. Do not accept empty, long or
+whitespace runner identities or invalid/duplicate profile templates.
+A remote placement requires its exact saved paired ID and fresh
+canonical-workspace validation before any destination record, runtime
+or intent. An alias change cannot retarget it or fall back to local.
+Carry dedup is runner/workspace-scoped, includes archived rows and has
+no directory limit. A standalone remote import needs exclusive home
+runner custody and keeps its executor through the command; use the
+running host or stop it on refusal. Local import starts no daemon.
 
-Notice transcript rows carry the optional semantic `remedy`. Its closed code
-and typed targets are part of the document: unknown codes, fields, accounts and
-invalid target UUIDs refuse the document before import. Missing remedies retain
-their text verbatim; importing never infers an action from words or command
-fragments.
-
-Both admitted versions require two fields beside `workspace_root`. `runner` is
-`{"name", "runner_id"}`, the runner the session's root ran on, taken from the
-record's runner display copy; the host's own local runner is explicitly
-`{"name": "local", "runner_id": "local"}`. `profile` is
-`{"root_template", "working_set"}`, the session's profile: its tree's current
-epoch when the tree has rows, otherwise the virtual-tree root profile its
-record keeps. Export never reads the live configuration; a session without tree
-rows whose record names no root profile is refused as an integrity error, since
-this build writes one with every such record. Both fields are required in
-versions 13 and 14. A document with the wrong version's shape
-refuses before import, naming the field, the version and its JSON path
-(``version 14 requires `runner` at $.runner``), as does a runner name or identity
-that is empty, too long or contains whitespace (`$.runner`), and a profile
-naming an invalid template or listing one twice (`$.profile`). A nonlocal
-placement imports only when its saved runner id is configured,
-paired and freshly validated at its canonical workspace before any destination
-record, runtime or carry intent commits. Refusal never imports it onto local.
-The saved id is authority; a changed alias does not retarget the import.
-Duplicate-carry lookup is scoped by `(runner_id, workspace)` and includes
-archived records without a directory limit. A standalone remote import takes
-exclusive home runner custody and retains its executor through the CLI face's
-lifetime. A running host refuses it before any bind with
-`import_through_running_host` (exit 2): stop the host, or import through an
-attached client. Local import remains direct and starts no daemon.
-The portable format carries neither backend descriptors, job authority nor
-frozen tool selections. Version 14 admits the exact Codex Ultrafast target;
-version 13 does not. Portable import does not migrate native databases.
-
-`plakd session export <id> [--out <path>]` writes one JSON document with
-`"format": "plak-session-export", "version": 14` and prints its path. The
-exclusive 0600 file never overwrites an existing path. Without `--out`, it is
-`~/.plak/carry/<id>.<uuid>.json` in a private 0700 directory. Source session,
-state key and producer build provenance (verified binary id, or explicitly
-unavailable), workspace, runner, profile, title and selected binding accompany
-the history.
-When the stored projector cursor already equals the canonical feed tail,
-export inspects that projection and history without opening a writable runtime,
-so even SQLite maintenance cannot change the settled source's store bytes.
-Otherwise the common lease-free projector first catches the views up to the
-feed tail; any required writes remain derived product-view writes, not attach.
-The binding carries `py-sdk` like every other explicit selection. `named_state`
-is a key-ordered JSON map of committed session-owned values (01 section 9.8); import
-validates it and seeds it atomically with history. The v13 importer uses the
-same history decoder and preserves named state. Version 12 and older are refused
-with `this build imports versions 13 and 14`; older state is left untouched.
+Import validates the document's workspace project, never overlaying
+the home, before successor creation. Post-commit failure names the
+existing successor and exact resume remedy. Export writes one private
+file, using the private carry directory by default; publication is
+atomic and never overwrites. A directory sync failure after publish
+warns. A current cursor needs no writable open. Otherwise catch up
+lease-free before inspecting export; writes are derived views only.
+Both versions seed validated named state with history, atomically;
+older formats are refused without changing their stores.
+The document grammar is in `bin/plakd/src/carry/document.rs`.
 
 Neutral history keeps replay account/model, ordered semantic groups,
 messages, actor/origin, presentation subjects and content blocks.
@@ -917,141 +905,86 @@ export and import; byte/data sources round trip without a blob store or
 a network fetch. Replay is explicitly scoped; derive its digest and
 never accept it as imported authority.
 
-Export reads `AgentSessions::export_history_sqlite`; import rebuilds through
-public content constructors, `HistorySegment::new`, `CanonicalHistory::new`,
-and `PortableSessionHistory::new`, then seeds the existing
-`CreateSessionRequest::with_history` path (chapter 01 section 5.10). Original
-model-visible contents, roles, grouping, tool correlations, image bytes and
-summarized turn counts survive. Presentation subjects survive unchanged for read-only host presentation;
-typed transcript rows still carry independently.
-An imported session is created at genesis under the importing build's
-configuration, not attached to the source runtime. Frozen tool selections are
-not exported: import binds the destination's tools rather than carrying the
-source's MCP authority. The document carries its composition.
-The document's replay account/model are declared, not authenticated. Ordinary
-`session import <file>` strips all provider-opaque replay by default, including
-reasoning envelopes, native compaction ciphertext and opaque result parts; only
-portable visible text and declared semantic fallback remain. Binding equality
-alone does not authorize external replay. Retained opaque replay requires an
-identical account/model and destination offline dialect validation. Historical
-tools, children and workflows never execute during import.
+Carry preserves model-visible content, roles, grouping, correlations,
+image bytes, summarized counts and read-only subjects. The facade
+validates neutral content and creates a genesis in the destination
+configuration (chapter 01 section 5.10). Freeze destination tools and
+MCP placement, not source contracts or authority; keep the selected
+composition. An external replay account/model is declared, not
+authenticated. Ordinary import strips all provider-opaque replay,
+including reasoning, compaction ciphertext and opaque result parts,
+retaining only portable text and semantic fallback. Retention needs
+identical account/model plus offline dialect validation; equality alone
+is insufficient. Import never runs historical tools, children or workflows.
 
-A document is bounded to 256 MiB before parsing, its encoded neutral history
-to 128 MiB and 100,000 messages/groups. Runtime constructors enforce per-content
-bounds (including the 16 MiB media-source bound and the existing
-3,932,160-byte user-image bound), UUID validity and complete
-canonical-history invariants. Groups and messages are bounded while parsing
-with a shared 100,000-message budget; each message has at most 4096 blocks
-and each tool result at most 1024 parts. One cumulative budget allows at most
-100,000 blocks and result parts across the entire history, not per group.
-Raw history size is checked once
-before content decoding. Unknown fields/tags, another format/version,
-invalid contents and oversized payloads refuse before seed creation. History is
-never excerpted or silently truncated to fit export. Export makes no inference
-request.
+Bound raw document before parsing and neutral history before decoding.
+Share message/group and cumulative block/result budgets across the
+document, with per-content bounds. Validate UUIDs and all canonical
+invariants at construction. Unknown fields/tags/versions, invalid
+content or excess size refuse before seeding. Export neither excerpts
+history to fit nor dispatches inference. Exact budgets and fields live
+in `bin/plakd/src/carry/history/` and its document module.
 
-Destination usage, continuation and prompt caches start empty. At first prompt
-preflight the destination route measures its new history. Scheduled compaction
-runs for an over-window seed and, without requiring an old usage anchor, for
-an unmeasured seed at or above its compaction trigger. The existing single-paid-
-dispatch ladder and offline placeholder/replay-omission rung apply. A source or
-protected tail that cannot admit even through that ladder returns the ordinary
-typed capacity refusal; import does not discard arbitrary user/assistant text
-to force a smaller route to fit. Reload reports `N messages, ~T tokens; the
-first request rebuilds the prompt cache`; the token count is an estimate, not
-billing or admission authority.
+Destination usage, continuation and prompt caches start empty. First
+prompt preflight measures the seed. Schedule compaction for an
+over-window seed or an unmeasured seed at the trigger, without an old
+usage anchor. Use single-paid-dispatch and offline fallback; if the
+protected history cannot fit, refuse capacity rather than dropping
+arbitrary prose (chapter 01 section 10). Estimated size is not billing
+or admission. Import warns on stderr using the actual seed route and
+reported/admitted windows. Unknown capacity skips the warning
+comparison, not import. Inspect carry with a temporary private export
+that is deleted after a bounded probe; credential/catalog resolution
+is permitted, but tool-plan compilation, MCP, runtime creation and
+inference are not.
 
-Before carrying, `session import` resolves the destination route and warns on
-stderr when the estimated history exceeds its admitted input ceiling. The
-warning names the route, admitted input window and reported total window, and
-says the first prompt will refuse unless history compacts. Installed-build
-capacity inspection uses a transient private export through hidden
-`version --carry-probe <file>`, removed after inspection. The probe can resolve
-credentials, catalogs and provider configuration, but stops before the tool plan
-and never starts MCP servers, creates a runtime session or dispatches inference.
-Import reuses the actual seed binding for its advisory warning. An unavailable
-capacity contract is reported as `destination window unknown`, skips the
-comparison and does not block import or the probe.
+Normalize, redact and bound transcript independently (section 2.6).
+Import writes rows as anchor-zero lane-one intents in the product
+record transaction; creation derives no rows, and projection/rebuild
+keeps the imported rows ordered before the new feed. Carry prompt
+history and queued text, paused, with no submissions or queued images.
+Reference-only child, candidate, workspace and workflow facts authorize
+no execution. Pending work lists only unresolved facts, including a
+closed child's unresolved workspace; settled work uses a separate count,
+not a synthetic obligation. Named state is the explicit exception to
+not carrying runtime/effect, usage or telemetry state. Compacted-away
+content cannot return. The source and its workspaces stay unchanged.
 
-Typed transcript rows remain independently bounded to 10,000 rows/16 MiB and
-use the live normalization, redaction and re-bounding rules (section 2.6 and chapter 04 section 5). Import
-stores their keyed imported-transcript intents atomically with the product
-record at anchor 0, lane 1 (section 2.6); it writes no view rows. The new runtime's
-seeded `Created` record derives no transcript rows. Ordinary projection and
-rebuild retain the imported rows and derive later rows from the new feed.
-Composer history and queued prompt texts carry; queue items remain paused,
-never already-submitted commands. Queued image attachments do not carry.
+After lease-free projection, export refuses a missing runtime, missing
+submission/workflow fact, live or sealing child, unreadable tree, Working
+head, stale record or background job without durable terminal evidence.
+Finished, closed, recovery-required and interrupted children are inert.
+Resume/prompt the source to deliver outstanding process notices; release
+alone is not terminal evidence. A refusal writes no more than views.
 
-Children, candidates, workspaces and workflow ledger are reference-only facts
-in the document, not executable journals or live topology. Only genuinely
-unresolved rows belong in `pending_work`; settled rows are the optional typed
-`source_resolved_count`, never a pseudo obligation of that name (which import
-refuses). Closed children's dirty/adopted workspaces remain unresolved reference
-facts when appropriate. Live process ownership, store/feed/event state, usage,
-telemetry, provider continuation and other model/tool-owned runtime state do
-not carry. Session-owned named state is the explicit carried exception.
-Earlier compaction has already replaced superseded history; carry cannot recover
-what that compaction removed. Old stores, source children and workspaces remain
-untouched.
+Import creates and reports a new product ID, runtime genesis, source
+provenance and resume remedy. It makes its own virtual tree and line;
+tree walks stop at carry provenance. A same-store binding repair or
+persisted orchestration carry instead advances the source line in its
+create transaction, preserving job rows and notices. It holds the
+source lease from read through create, so open/lease-only or unfinished
+work refuses. The old head becomes read-only; write the successor
+intent before create and settle it after loss (section 2.6). Working
+reopen of the old head follows the successor.
 
-Export first catches the product projector up to the feed tail without opening
-a runtime or taking its lease. It then refuses with the cause named when the
-session has no runtime, an unresolved command/workflow submission lacks a fact,
-a child is live or sealing, tree inspection fails, the head is Working, the
-record is stale, or a background process lacks durable terminal evidence.
-Nothing beyond projector catch-up is written on refusal. Finished, Closed,
-RecoveryRequired and Interrupted children are inert source facts, not resumed
-children. Process notices must be delivered by resuming and prompting the source
-before it can export; lease release alone is not terminal evidence.
+A fork/rebind starts another line, keeps settled job numbers and
+notices and refuses running jobs before durable work. A profile
+switch advances the same line and transfers running processes and
+all job rows at publication (section 4.4). Duplicate import names
+the existing successor. List, show and opening notice identify its
+source; publication deduplicates the anchored notice and drops it
+when its anchor is no longer provable. Ordinary import leaves the file.
 
-`plakd session import <path>` creates a new id, seeds its new runtime, links it
-to the source id/key and prints the provenance, carry summary and resume line.
-Lineage uses `plak:carry-forward:` and stops tree walks at the boundary. The new
-session starts a new tree: a virtual tree of one with no tree rows until it
-spawns, whose record keeps the profile its genesis froze. An import starts
-a new agent line (chapter 01 section 5.1) whose provenance names the source key and
-id. The same-state carries,
-the binding-repair carry and settlement of persisted orchestration carries,
-instead continue the source's line: the new runtime session becomes the line's
-next head in its create transaction, takes the source head's process rows and
-pending notices, and the source's runtime branch becomes read-only history. The
-carry holds the source head's lease from reading its rows to that transaction,
-so it is refused while the source is open in any plakd or held lease-only, and
-while its head has an unfinished turn (chapter 01 section 5.10). Its successor's
-record is written ahead of the runtime create and settled after a crash
-(section 2.6), and an open of the superseded source resumes the successor. A profile fork and a binding rebind instead start a new agent line, as a fork does
-(chapter 01 section 5.7): the successor keeps the job numbers and the rows, with their
-pending notices, of jobs that already exited, so a notice the source still owed
-reaches the successor too; running processes are never carried (a transition
-with running processes is refused before durable work, section 4.4), and the source
-keeps its line. A profile switch (Switch now, section 4.4) is not refused for running
-processes: it advances the source's own line, so its head-advancing rebind
-hands the running processes and every job row to the successor in the
-publishing transaction. Importing the same source session/key into the same
-workspace twice refuses and names its existing successor. `session list`,
-`session show` and the host opening note name the link. Opening notes follow the
-same pre-open transcript anchoring rules as ordinary resume notes: no duplicates
-on republication, and permanent removal when the anchor is no longer provable.
-The export file remains in place for ordinary import.
+Versions 13 and 14 have no separate archive or restart checkpoint.
+Legacy reference files are only deletion/pruning inventory, never
+import authority or a resumable/searchable archive.
 
-Versions 14 and 13 carry full conversation rather than a separate archive;
-neither has a restart checkpoint or archive import arm. There is no
-`session reference` command or search/tail archive reader. Old retained
-reference files are never read or used as import authority;
-session deletion cleans them up, and `state prune-legacy
---prune-orphaned-references` still explicitly removes orphaned files.
-
-Exact-reopen inspection asks the destination's hidden
-`version --reopen-probe <id>` (or, for a host restart, `session check-reopen
-<id>`) for `opens`, `binding_changed`, `refused` or
-`unknown`. It verifies the exact recorded head and construction inputs without
-acquiring session authority, registering a driver, publishing recovery or
-reattaching children. Tree tools compile over a detached in-memory copy; MCP
-tools rebuild from frozen records without starting a server. Unsettled work,
-unfrozen MCP tools or credentials needing refresh can produce `unknown`.
-Inspection writes no session, tree or credential state and never renews a
-credential. It is evidence for an operator's restart decision, not permission for
-a client to execute a new runtime or replay an effect.
+Destination exact-reopen inspection checks head and construction
+without authority, recovery or child attach; tree compilation is
+detached and MCP uses frozen data without starting servers. Unsettled
+work, unfrozen MCP or refresh need can yield unknown. It writes no
+state and never renews credentials. The verdict is restart evidence,
+not permission for execution or replay.
 
 **Offline portable migration outside the generation-40 image cut.** Settle
 selected roots, children, submitted work and jobs; stop all source writers.
@@ -1493,117 +1426,67 @@ restored paused queue, and only then may resubmit the exact command on
 operator resume. Recovery feeds, opens the projected head, and feeds
 again; no stale-locator adoption or separate terminal writer.
 
-Root admission and send-now submit these intents directly; they write no
-delivery acknowledgement or product-committed receipt.
-A reopened steer uses
-`TurnCommand::Steer` with its stored target, even when a different turn is now
-active; it can never become a new root or attach to that different turn.
+Root admission and send-now submit the intent, never a separate product
+delivery receipt. A reopened steer uses its exact stored target; it never
+becomes a root or moves to a later turn.
 
-Quit and release write no stop-handoff marker or locator-only publication.
-When the host handles `Quit` or an action-channel disconnect during a root
-turn, it starts the root's promoted-job stop before settling cancellation if
-no planned handoff is armed, the host is not attached as a one-shot, and
-`Agent::retains_background_jobs()` returns false. Joined and escalated
-release use that stop's result before recording job terminals and releasing
-the lease.
-After the final projector pass, the host releases the runtime lease. A pass
-that exceeds the interactive bound leaves projection debt for the next open;
-that open derives the head from the feed and lets the runtime close it.
-For a published record, a release receipt (including a released locator on a
-cleanup failure) is followed by one lease-free pass through the common
-projector entry, bounded at 400 ms outside quit. Quit projection stages
-(terminal publication, final product and tree projection, and the post-release
-pass) share the absolute one-second quit deadline rather than stacking fresh
-bounds. For escalated quit without a job keeper, the pre-release projector
-yields at 450 ms. The remaining time reserves up to 400 ms shared by non-root
-job stop waits and canonical stop/terminal recording, then 150 ms for lease
-release. The earlier cutoff also applies to an attached one-shot; when its
-required final projection cannot finish, it still reports a projection
-failure. A release that returns after the quit deadline starts no post-release
-pass. It applies the release record and any
-abandonment or job terminals committed during release. A timed-out pass is
-logged as benign projection debt: it does not change the release result or
-the CLI or one-shot exit status, and the next plain open applies the remaining
-records. A typed refusal (a store or integrity error) is a shutdown cleanup
-failure; it never masks a canonical release failure.
-Terminal usage applied during the post-release pass is drained to the session
-log only; the closed presentation receives no events or session-ledger update.
+Quit and release write no handoff marker or locator-only commit. On a
+busy quit or control disconnect, start the root's promoted-job stop before
+cancel settlement only without planned handoff, attached one-shot or
+background-job keeper. Joined and escalated release use that result before
+recording terminals/releasing the lease. After the final pass, release
+even if interactive catch-up times out; the next open applies debt and
+uses the runtime closure. For a published record, a release receipt,
+including failure with a released locator, gets one lease-free pass for
+release/abandonment/job terminals. The normal pass is bounded; quit's
+terminal, final product/tree and post-release stages share one second,
+not renewed deadlines. Escalated quit without a keeper cuts the
+pre-release pass early for non-root stops and lease release. One-shot
+still reports required projection failure. No post-release pass starts
+past the quit deadline. A post-release timeout leaves debt and preserves
+the exit outcome; typed refusal is cleanup failure and never masks
+canonical release failure. New terminal usage goes only to the log.
 
-The readers that do not first write a projection are session list and the
-session directory (first prompt, transcript suffix and counters), session show/log
-and child show/log (stored presentation plus read-only canonical head/history
-inspection), doctor, session deletion/dependency checks, and telemetry/usage
-queries (already-emitted numbers, not recovery authority). None treats the
-view's `released` bit as lease authority. Reload rehearsal first dry-runs the
-projector without writing, then inspects the resulting head; export and gc run
-the common lease-free projector before using a head. Open, live fork, rebind,
-clear, and queue actions project before their semantic decisions. Fork,
-rebind, Switch now, clear and compact take their exact source from that
-pass: the head the projected views name on the record's branch must be the
-attached head, and the live record is bound to it. The live record's own head
-is refreshed only by a terminal publication that finished inside its bound,
-so after a timed-out pass it can lag the attached head while the session is
-idle. That copy is never source-check evidence. The
-post-release pass is still required: release can commit terminals after the
-pre-release pass, and there may be no later reader or open to apply them.
-Context-capacity terminals are rendered from their runtime facts by that same
-projector; reopen has no capacity-publication replay or capacity transcript
-write.
+List/directory, show/log, doctor, deletion checks and usage/telemetry
+read without first writing a view. The projected release bit does not
+prove lease ownership. Rehearsal projects in memory; export and GC
+catch up lease-free. Open, fork, rebind, Switch now, clear, compact and
+queue decisions use fresh projection. A workflow's exact projected
+source must match the attached head, never an idle record copy that is
+a turn behind after settlement debt. Context-capacity terminals also
+come from the feed and get no special reopen publication.
 
-Switching sessions keeps only a bounded, tracked release of the old attachment;
-release never binds a product locator, completes a workflow or saves a source
-record. A switch back waits up to five seconds for that attachment's release,
-then loads the source, projects its feed and opens its projected head. A release
-still running refuses the switch and remains tracked for retry. A reported
-release failure or panic authorizes no product repair: the runtime's next open
-and the ordinary projector handle the source. Host exit joins outstanding
-releases under one twenty-second deadline.
+A switch tracks the old attachment's bounded release; it saves no source
+record and writes no binding or workflow completion. A switch back
+waits for release, then projects and opens its head; a still-running
+release refuses and stays tracked. Failure or panic permits ordinary
+runtime reopen, not product repair. Host exit joins remaining releases
+under one deadline. Exact time allocations live in the hosted runtime.
 
-Rebind submits one immutable `workflow_requests` row before canonical dispatch;
-it has no product workflow journal or receipt reconciliation. `Branched` joined
-with that operation's request materializes the successor record, selection,
-copied notices and import intents in the source cursor-CAS transaction. The
-same transaction seeds the successor views and cursor from the source projection
-at the branch sequence, with the branch record applied on the target lineage.
-A source rebuilt behind retention or carrying an intent-only compaction pause
-uses the ordinary successor rebuild instead. A seed projection refusal also
-falls back to that rebuild without refusing source publication. An existing
-successor cursor is never overwritten by seeding. Clear joins owned by source intents
-are not inherited. Seeded views equal a rebuild from empty over that lineage;
-later source records never enter the seed. Deleting successor views still permits the ordinary feed
-rebuild. Fork preparation reports `preparing fork: N/M` between catch-up
-pages, where N is the applied feed sequence and M is the observed feed tail.
-The successor's product id is the UUID-shaped first 128 bits of the length-prefixed SHA-256
-digest of `plak:successor` and the immutable workflow operation id (the same
-derivation as fork). Its creation
-timestamp is the branch publication's `committed_at_ms`. A replay never rewinds
-an already projected successor, and a refused page publishes no successor.
-The successor's prompt shelf copies the source's shelf at publication time;
-a late publication may carry prompts entered on the source after the branch.
-A permanent create-identity claim with no session record means that a previously
-materialized successor was deleted: source replay settles the request but never
-resurrects that successor. This rule is identical in SQLite and memory.
+Write the immutable rebind request before dispatch. Join its branch
+fact to the request in the source cursor transaction; publish successor
+binding, copied notices and imported intents atomically. Seed exact
+target views at the branch sequence unless retention loss, an intent-only
+compaction pause or seed refusal requires ordinary rebuild. Do not
+overwrite an existing successor cursor or inherit source clear joins.
+Seed and rebuild agree on that lineage; no later source fact enters
+the seed. Fork preparation reports progress by applied sequence and
+observed tail between pages. Derive successor identity from the immutable
+workflow ID and take branch commit time. Copy prompt history at
+publication, which may be later than branch commit. A refused page
+publishes nothing. If the create identity remains but the record was
+deleted, settle source replay without resurrecting it, in either backend.
 
-A `new` request (a new-session operation, called a clear below) writes its empty successor record and derived product and
-runtime genesis identities in the same revision-CAS transaction as the source
-intent, before runtime create. Clear copies no conversation or notices. The
-successor projector joins its `SessionCreated` fact to the source clear request
-in the same target-view transaction. Before withdrawing source requests, its
-projector also follows clear successors read-only: a committed creation settles
-clear even if the host crashed before switching. Rebuilding either session's
-views repeats the same join, without creating another runtime. Every source
-view commit recomputes clear joins from stored target creation facts in its
-transaction, so a same-cursor source applier cannot erase a target settlement.
-A projector pass with no new records commits nothing, except when an already
-projected clear target's creation fact repairs a missing or different source
-settlement. An already-joined clear and an uncreated clear reservation cause no
-idle view commit.
-On a no-fact withdrawal, a pass that proved no runtime session exists permits
-removing the empty, view-less successor reservation in the same transaction as
-the request and its one notice. A nonempty successor or one with views refuses
-withdrawal. Permanent identity bindings are retained.
-A missing reservation is already deleted: the source pass skips its join, and
-withdrawal still removes the request and records its one notice without it.
+A clear reserves the empty successor and derived identities with its
+request before runtime creation, copying no conversation or notices.
+Join the successor's creation in its target-view transaction and also
+check it read-only before withdrawing source requests. Rebuild repeats
+the join without creation. Recompute it on each source commit; a
+same-cursor writer cannot erase target settlement. No empty-feed commit
+without a missing or changed committed clear join. Withdrawal requires
+proof of no runtime; remove an empty view-less reservation, request
+and its one notice atomically. An already missing reservation is fine;
+a nonempty or projected reservation refuses. Retain all identity claims.
 
 **Row provenance.** Every persisted `TranscriptRow` field (section 2.6) has exactly one
 source: (a) a feed fact, including the record header's `committed_at_ms`; (b) a
@@ -1717,114 +1600,63 @@ the task. After-ack/interactive terminal/release waits are bounded at
 400 ms, or by the shared quit deadline. A lost task fails its waiter
 immediately; debt does not publish stale rows.
 
-When root admission proceeds with after-ack debt, it can refresh only its
-root-turn count from the committed projector cursor and state read
-together for that session. With no cursor it keeps the held count; an
-unreadable cursor or missing or invalid state under a cursor fails the read
-before the candidate is saved. This read does not load transcript or keyed
-views, settle debt, advance a cursor, or replace the record revision check.
+When after-ack debt permits a direct admission, refresh only the root
+count from a committed cursor/state pair. With no cursor keep the
+held count; invalid or missing state under an existing cursor refuses
+before save. This does not advance projection, read full views or replace
+revision CAS. Run a root on event and result wakes, intents and live
+tree/job/readiness publishers. Arm coalescing deadlines only for pending
+assistant output, limited progress or unsettled notices, with earlier
+response-boundary flushes. Do not poll an unchanged child or quiescent
+session's durable rows. Reconcile tree notices only for a changed or
+unsettled revision, not text or progress updates. Unwritten notices or
+refused projection retry on a one-shot deadline; open Usage watch,
+cancellation and quit have their own bounds. Between turns follow feed
+notifications, not idle observation polls. Short checks serve pending
+work; quiescent checks reuse the bound tree identity.
 
-An admitted root turn waits on runtime events and the authoritative result,
-operator intents, and changes from the tree and other live publishers. When
-assistant text is buffered, the host flushes it on the 20 ms coalescing
-deadline or sooner at a response boundary. Rate-limited child progress and
-unsettled tree notices can also arm a one-shot publication deadline. Neither
-clock runs without pending output. A root waiting on unchanged children does
-not poll the store; child results, mail and notices wake the owner on publication.
-An account-readiness reply also wakes the owner without waiting for another
-intent or runtime event. A failed notice-intent write or live projector feed
-arms a 250 ms retry while the failure remains unresolved.
-Tree notices and child milestones are reconciled on a new revision (or
-when retrying a revision whose notices did not settle), not on text deltas
-or progress-only changes. Cancellation and quit retain their own bounded
-settlement deadlines. An explicitly open Usage watch refreshes at its
-own freshness deadline.
+Take normalized, bounded committed views and counters directly from the
+live task, publishing a patch or a snapshot after a gap. Do not reload a
+record or transcript for terminal publication. A narrow queue/locator read
+checks consumption and branch guards. One-shot waits for final projection
+and fails on refusal. Reopen step 2 projects inline. Incomplete passes
+log typed debt; before the session record exists they change nothing.
+Capacity and output-length warnings each have a single authoritative
+row, including at catch-up; a live warning writes no separate notice.
+Name the prepared output limit when known.
 
-Between turns, a caught-up live projector follows acknowledged feed changes,
-not the idle observation clock. The idle actor wakes for intents, notices,
-job and tree changes, projection and residency changes, and release and
-maintenance deadlines. It keeps the short observation window for pending work
-and uses a one-second window for quiescent checks. These checks reuse the bound
-tree identity and do not read a quiescent session's durable rows. A refused
-read or projection and queued work still get their normal retry paths.
+Streamed previews never persist. Committed rows, including sealed
+reasoning and tool elapsed time, replace provisional rows by identity
+without duplication. Hosted calls with no local lifecycle follow the
+same route. Refresh views/counters before idle. A composition tally
+counts distinct retained child call rows, not droppable observations,
+and marks partial when retention could have removed one.
 
-Terminal publication takes the settled views and counters directly from
-the live task and emits the canonical settlement update (a patch, or a snapshot
-on a gap); it does not reload the session record or transcript for that update.
-It normalizes and bounds those rows exactly as a stored transcript load does.
-A narrow read restores the stored queue intents and recorded locator before
-applying the cached views' consumption and branch-head guards.
-The one-shot face waits for it to complete and fails the command when it is
-refused (section 4). An open's step 2 and an in-process recovery's reopen run their
-pass inline. A refused or unfinished pass is projection debt, recorded as a
-`projector.deferred` session event with the store's or read's reason; the
-cursor CAS keeps it safe and the next pass or open applies it. Passes before
-the product first stores the session refuse on its missing row and change
-nothing.
-A visible Length terminal derives one truncation-warning row from `TurnTerminal`
-and its exact `feed_terminal` receipt, including catch-up after a quiescent
-reopen. Live and recovered publication may show the same warning immediately,
-but do not persist it as a separate operator notice; the canonical projector
-owns its single saved row. The warning names the prepared wire limit when known.
+**Rebuild from empty.** View and cursor deletion is safe. Start at the
+retained floor. With feed from sequence 1 and all required checkpoints,
+rebuild equals incremental exactly, including sealed reasoning. A
+successor applies its recursive source lineage and source notices
+strictly below the branch fact, then that fact and its own records.
+Import starts from its anchored transcript intent. A pruned checkpoint
+read falls back by entry identity at the current head; a missing item
+yields an earlier-output-not-retained marker. The Working checkpoint
+window in chapter 01 section 4 preserves exact reads within that window.
 
-The live path has no shortcut: a terminal shown live is the projector's row,
-streamed previews are observation until the projector replaces them.
-Finished tool observations are replaced by the committed tool row, including
-its commit-stamped elapsed time. Call identity keys replacement rather than
-appending duplicate tool rows on repeated settlement.
-Provider-hosted calls follow the same row
-publication path despite having no local tool lifecycle observations. Before
-the host advertises idle it refreshes its transcript and counters from the
-committed views, so hosted calls count live as they do after rebuild.
-A settled composition row's tally counts distinct retained child-call rows
-with its parent identity, not droppable tool observations. It marks the tally
-partial when transcript retention may have removed children.
+Behind retention, seed the followed branch's own current head and
+bounded canonical tail with a leading truncation row, not a sibling.
+Reset counters, start before the retained floor and rebuild from
+there. Suppress every row-producing replay at or below the seed's
+tail sequence so retained activity cannot precede or replace the seed;
+still derive bookkeeping, counts and unapplied terminal usage.
+After the frontier use normal derivation. Retained branch facts recover
+lineage back to its oldest surviving ancestor, even without creation.
 
-**Rebuild from empty.** Deleting every view row and the cursor of a session is
-always safe. The next projector run applies the feed from
-`feed_retained_from`; when the session's records start at sequence 1 and no
-checkpoint they name was pruned, the result equals the incremental views
-exactly. A successor's rebuild follows its branch lineage: it applies its
-source branch's records below the `Branched` sequence (recursively, for a
-source that is itself a successor) together with the source session's notices
-anchored below it, then the `Branched` record, then its own. A session created
-by import starts from its imported transcript intent. A read whose checkpoint
-was pruned falls back to the current head by entry identity; items a compaction
-has since removed derive one `earlier output not retained` marker row instead.
-A Working-head prune leaves the head and the 64 checkpoints before it (spec 01 section 4), so a reader
-that lags by no more than 64 commits inside a turn, including across an in-turn
-compaction, still projects exactly. A reader that lags further reads the head
-and shows `earlier output not retained`, as it does across idle retention.
-When the feed is behind retention, the projector seeds the head locator from
-the followed branch's current head, never an arbitrary sibling head, restarts
-the counters from zero, derives the transcript from that branch's canonical
-history tail under the transcript bounds, with a
-truncation marker as its first row, and resumes immediately before the
-retained window. The normal records path then applies that window and emits
-its unapplied terminal usage facts.
-The view records the history seed's tail sequence until replay reaches it:
-every row-producing derivation at or below that sequence is suppressed,
-including tool, terminal, compaction and process rows, not only prose.
-The retained window cannot place activity before or evict the seeded tail.
-Retained facts still derive call and process bookkeeping, counters and terminal
-usage normally. Later records resume ordinary row derivation.
-After view deletion, retained `Branched` records reconstruct the followed
-branch's lineage back to its oldest retained ancestor; a pruned creation record
-does not discard that lineage or select another branch. Each successor's
-canonical prose seed and replay frontier belong to its own head.
-For a created or cleared session whose `SessionCreated` was pruned, the
-retained runtime session proves creation only when its identity equals the
-genesis identity derived from the immutable create operation. The projector
-restores that creation join, so a committed clear remains settled even when
-its source request's anchor is still retained.
-Submissions and workflow requests carry the applied cursor at their first
-durable write (schema 36's immutable `anchor` columns). Once that anchor is
-below `feed_retained_from`, their join settles them as consumed, both on an
-incremental pass and after view deletion. No withdrawal notice, command row
-or counter is derived, and a historical clear's successor is never treated as
-an unadmitted reservation or deleted. New intents anchored in the retained
-window keep the ordinary pending rules.
-Operator notices are intents and survive any rebuild at their anchors.
+If creation is pruned, prove it only by the retained runtime identity
+derived from the immutable create operation; that also settles clear.
+An absent fact for a submission or workflow anchored before the retained
+floor is consumed silently, never a command/counter, withdrawal notice
+or deleted successor. Otherwise use normal pending rules. Anchored
+operator notices survive every rebuild.
 
 **Ordering product rows against runtime rows.** Every transcript row carries an
 immutable `RowKey` (anchor, lane, ordinal), and the transcript is ordered by it.
@@ -2009,22 +1841,16 @@ never a recovery fence and never needs an exact reopen.
 
 ### 3.1 Grammar
 
-`plakd runner connect --stdio --binary <id>` selects an already installed
-immutable image before runner runtime or product-home setup. The ID is exactly
-twelve lowercase hexadecimal SHA-256 digits, not a source revision or state
-key. Search both installed maintainer/release roots (06 section 6.1), only 64-hex
-snapshot directories, owned non-shared-writable install paths, regular executable
-images and matching safe install manifests. Verify the actual image hash too;
-an absent, unsafe or mismatched image refuses with an install-and-retry remedy
-before starting a daemon. Multiple safe cohorts of the same image select newest
-snapshot-directory modification time, breaking ties by path. Staging directories
-and links are not candidates. The selector execs the immutable executable's
-ordinary `runner connect --stdio` without forwarding `--binary`, preserving
-stdio and the caller environment. Its hello/bind keeps that image's exact
-protocol/revision/flavor, pairing and endpoint admission. It never downloads,
-updates links, rewrites config, adopts another daemon's jobs or relaxes versions.
-Without `--binary`, behavior is unchanged; missing selections never fall back to
-the current command. This adds no retention endpoint or cross-build exception.
+`runner connect --stdio --binary` selects a safe installed immutable
+image by its exact executable digest prefix, before home or daemon setup.
+It searches admitted installer snapshots only. Verify the safe manifest
+and actual hash, refusing absence or mismatch with an install remedy;
+no fallback, download, link rewrite or daemon/job adoption. For matching
+safe cohorts, prefer newest snapshot directory and break ties by path.
+Exec that image's ordinary stdio command with the caller environment
+and streams, excluding the selector. Its exact triple, pairing and bind
+still apply. The installer layout and digest grammar are owned by
+`bin/plakd/src/build_identity.rs` and the runner connect command.
 
 Hidden machine forms `version --reload-probe` and `version --export-version`
 report respectively a JSON reload verdict for the current workspace and the
@@ -2075,48 +1901,28 @@ and holder liveness are separately observed, not a cross-store atomic
 snapshot. An adoption's target snapshot is not a Git commit authored on
 the user's branch.
 
-`session show` and `session log` resolve `<id>` like every session command:
-the full id, or an unambiguous prefix of at least four characters among the
-cwd workspace's sessions; `show` lists those ids from the same read-only
-snapshot it inspects, never a writable store.
+Show and log resolve full IDs or unique workspace prefixes of at least
+four characters, using the same read-only inspection snapshot. An exact
+`.cN` suffix selects only that persisted child; canonical decimal has
+no leading zeroes. Only show, log and trace accept child addresses.
+An unknown node or bad locator refuses without runtime open or mutation.
 
-`session show <id>.cN` selects only the child id `cN` in that root product
-session's persisted tree and displays its node/attempt status, recorded locator
-and canonical recovery state. `N` is a non-negative integer in the tree's
-canonical decimal spelling (no leading zeroes). This address is read-only and
-accepted only by `show`, `log` and `trace`, never `delete` or a session mutation.
-An unknown child fails without opening or changing a runtime.
-
-`session log <id>.cN` reads the child's canonical conversation through its
-node's `session_locator` using the same read-only SQLite inspection path as
-`show`, not the root product JSONL narrative. It reads the head the child's
-feed names after an in-memory projector pass, as `show` does. Missing or invalid locators fail; there is
-no root-log fallback or synthetic child event log. Committed history is paged
-through `AgentSessions::inspect_history_page_sqlite` for both quiescent and
-Working heads. A Working log begins with its exact head, recovery phase and
-the note that items after the last commit are not shown. With `--json` this
-header is a `history_snapshot` record (`head`, `status`, `recovery_phase`,
-`note`); it does not count against `--tail`. Each ordinary item projects the
-committed entry id, the actor as `kind`, display text and tool-call/result
-counts, without provider replay envelopes or tool payloads. A committed
-compaction segment projects `kind` `compaction` instead of its actor. When
-this checkpoint's compaction provenance names that segment, the display text
-is `compacted N earlier segments (<pass>)`: `N` is the provenance
-selected-segment count, and `<pass>` is `semantic summary`, `placeholder
-pass`, `native compaction`, or `replay omission`. When provenance does not
-name the segment, the text is `compacted earlier segments`, with no count and
-no pass. The summary ciphertext and provider replay envelope are not
-projected. `--kind` filters this projected kind before `--tail` selects
-trailing records, so `--kind compaction` selects those segments and `--kind
-assistant` does not; `--json` emits these projections as JSONL. Root `show`
-and `log` without `.cN` retain their existing behavior. Child reads, like
-root `show`,
-route before state admission, telemetry and file-diagnostic setup.
+Child log pages committed canonical history through the projected
+head, without falling back to root JSONL or synthetic child events.
+A Working head supplies its exact head and recovery phase, noting
+uncommitted items are absent; its header does not count against tail.
+Items show identity, projected kind, display text and tool counts,
+not replay or payloads. Compaction has its own kind, and shows pass
+and count only with exact segment provenance. Apply kind filter
+before tail; JSON emits these same rows as JSONL. Child reads precede
+state admission, telemetry and diagnostics.
 
 Parsing effort does not admit it. Codex intersects with the row's ladder
 and withholds the orchestration-only `ultra` option, including as a
 default, without dropping the row. Composition is in section 6.5. Only OpenRouter
 accepts a protocol override; resolve `auto` to Chat at parse time.
+An incompatible API pack's non-tool binding changes need the declared
+format cut in section 2.3, not an in-place exact reopen.
 
 There is no `plakd auth`, no `plakd config path`, no `plakd telemetry views`, and
 no `plakd update`. `auth` is not a hidden alias: it parses as an unknown
@@ -2154,37 +1960,22 @@ feature and are absent from an ordinary build (chapter 06 section 4.1). They are
 hidden product verbs. `plakd fork <session>` forks on the session's exact
 binding; there is no maintainer verb that rebinds a session.
 
-Maintainer `plakd session rehearse` and `just dev reload-rehearsal` run what an open
-would run, read-only: the runtime's one recovery predicate over each exact head
-(chapter 01 section 5.5) and this product's projector over the feed records after the
-stored cursor (read through `inspect_feed_sqlite` and the
-`inspect_feed_*_sqlite` content reads), applied in memory to the stored views and
-keyed intents. Without views it projects from empty, following the same
-construction binding and exact projected-head selection as open. Children use
-the same pure projector on their own exact branches. Retention loss uses the
-same bounded canonical-history tail and retention rebuild as the live projector. They report the runtime closure the open would commit, how many
-records the projection is behind, and whether the in-memory views validate
-(presentation bounds, one terminal row per admitted root turn, no submission
-both accepted and pending). The product side never refuses: a projection behind
-the feed is reported as `projects:<n>` and passes. Invalid views or a head the
-verdict refuses fail the rehearsal; the report contains only classifications and
-counts, never stored transcript content. Running children with an active turn
-in the captured tree are classified `busy: active_turn`, not as broken recovery.
-An active hint on a non-running child does not bypass its recovery inspection.
-For same-key rehearsal, `--wait-idle` retries that busy classification against
-fresh backups until its timeout; any simultaneous integrity/config refusal
-still fails immediately. Projection and runtime-inspection steps name only the
-validated child id and step class. A subprocess inspection timeout retains
-those progress lines and reports `inspection_timeout`, not a staging failure.
-An unadmitted workflow is a pending
-intent, not a compaction-specific recovery path. They acquire no lease, write no state and
-dispatch no inference. This is offline classification, not credentialed
-runtime reconstruction.
+Maintainer rehearsal applies the runtime recovery predicate and product
+projector to each exact root and child head, without any lease, state
+writes, credentials or inference. Inspect the branch feed in memory
+rather than stop markers or delivery receipts. Without views, rebuild
+with ordinary retained-history rules. Report closure, lag and view
+validity (bounds, one terminal row, no accepted-and-pending submission),
+not content. Projection lag alone passes; invalid views or a refused
+head fails. Unrelated product commands do not gate inspection.
 
-The root head is read from the ordered feed's changes on its branch (or the
-current branch heads on a behind-retention read), never authorized by a stop
-marker or a product delivery receipt. An unrelated product command id cannot
-prevent inspection of that head.
+For child recovery inspection, only an active turn on a running child
+classifies as busy. Same-key
+`--wait-idle` retries that classification against fresh backups within
+its bound; integrity/config refusal still fails immediately. Name
+only child ID and step class; a timeout retains this progress and
+reports inspection timeout, not staging failure. An unadmitted workflow
+remains an intent, not special compaction recovery.
 
 `plakd version --carry-probe <file>` is a hidden machine form: it validates a
 v14/v13 export and reports the destination route, optional total/admitted input
@@ -2201,7 +1992,8 @@ flag on its page; bare command groups print help except when complete or
 when required arguments must be refused, as the grammar specifies.
 Global help warns that agents have full coding tools with no default
 approval gate and that worker isolation is not a process sandbox
-(chapter 04 section 2.3). Printed command remedies must parse.
+(chapter 04 section 2.3). A coordination decision can still require an explicit approval.
+Printed command remedies must parse and must not merely print help.
 
 ### 3.3 Exit codes
 
@@ -2518,533 +2310,278 @@ queued work stays paused after every one-shot; it is never drained by that call.
 
 ### 4.2 Resume and tree resume
 
-`--session <uuid>` resumes an exact session under its **recorded** binding, and
-therefore refuses `--account`, `--model`, `--effort`, `--composition`, and
-`--protocol` in the same invocation. A binding difference is not a request to
-rebind; it is the recorded truth of the session being resumed.
+An exact `--session` rejects binding overrides. Record loading does not
+write. Validate each intent before changing revision, identities or
+bodies; a corrected refusal can retry its revision. Eviction never
+unbinds an identity from its content. At most one submission lacks a
+feed fact; acceptance settles when projected, so another same-turn
+send-now need not wait for turn end.
 
-Loading a record never writes it: the intents and views load as stored, and the
-host projects queue drain as paused whenever the loaded queue is non-empty
-(below). Every intent write validates before changing revisions, reserving
-identities or compacting bodies, so a refused write leaves the stored intents
-and identity claims unchanged and a corrected request can retry with the same
-revision. The identity registry binds each create, queue, submission, command
-and workflow identity to its content digest permanently; receipt and view
-eviction can never permit a changed replay under a used identity.
+**Reopen is projection, exact open, projection, then settlement.**
+A switch back first joins tracked release without a source-finalization
+write. All faces follow these steps, including after host loss:
 
-A session holds at most one command submission without a feed fact. A root
-start or send-now steer the runtime accepted is settled the moment the
-projector applies its `CommandAccepted`, not at turn end, so the next send-now
-in the same turn is admitted; only a submission with no fact yet refuses another.
+0. Apply the feed to its tail without a lease to name the exact branch
+   head, including unseen prior commits.
+1. Read that head's construction and open it under a fresh lease.
+   Runtime recovery commits its closures to the feed (chapter 01
+   section 5.5). A stale head repeats step 0 once; a second stale
+   refusal is contention, not recovery-required.
+2. Apply the feed through the post-open observed tail by the live
+   projector's page transactions. Crash checks require this before any
+   harness catch-up; that pass must be idempotent.
+3. Settle unrecorded intents by section 2.6 rule 3. An ordinary command
+   stays pending until the operator drains its exact ID and bytes.
+   Discard an unrecorded host wake and withdraw an unadmitted workflow
+   in the same revision CAS as its single anchored notice and remedy.
+   Never resubmit a workflow automatically. A refused pass leaves
+   them intact. Runtime owns admitted workflows. Discarded identities
+   and below-retention intents author no notice or successor deletion.
 
-**Reopen is projection, runtime open, projection, then resubmission.** Opening
-a session, in any face and after any crash, runs these steps and nothing else:
+Drive a restored pending decision on the original turn only after
+surface attach and before another prompt, including on launch, switch
+and recovery. The early bounded receiver preserves the event; JSONL
+sends hello before approval and accepts the newly offered opaque handle,
+interrupt and quit. This is neither abandonment nor effect replay.
 
-An in-process switch back first joins any tracked release of that session's
-old attachment (section 2.6). It performs no source-finalization reconciliation.
+The host prepares a tree-batch intent before product submission, even
+without a live tree. A compound write publishes both together (section 2.2). Apply acknowledgements and withheld-mail returns from the same
+feed before selecting another batch. Product delivery does not settle
+tree mail. After a successful feed pass and wake discard, the sole
+product-to-tree join keeps pending user IDs and withdraws other
+unrecorded batches with mail unread. A refused pass cannot authorize
+withdrawal. Commit submission/removal and queue changes with the
+record CAS; an unrecorded session-wide refusal also writes its pause
+cause, not a rejected command view.
 
-0. The projector applies the feed to its tail, without a lease (a product write
-   only). The head view now names the branch's current head, whatever a
-   previous owner committed and this product never saw.
-1. The host reads the construction facts of exactly that head (chapter 01 section 12)
-   and the runtime opens it under a fresh lease, closing what its previous
-   owner left under chapter 01 section 5.5. Every closure it commits (a turn finished
-   from its recorded decision, an abandonment, a workflow compaction's
-   settlement) appends its feed record. If the open is refused as stale because
-   another owner committed between steps 0 and 1, the host repeats step 0 once
-   and retries; a second stale answer is a lease-contention refusal (another
-   process is using the session), never a recovery-required one.
-2. The projector applies the records step 1 committed, through the tail
-   observed after it, in pages, one product transaction per page. This is the
-   same code that runs live (section 2.6).
-   Converged-state crash checks assert this tail cursor before any harness
-   projector pass; that final pass must be idempotent, not repair an exact reopen
-   that failed to project.
-3. Intents without a fact are resubmitted or withdrawn by kind (section 2.6 rule 3):
-   a command submission stays pending behind the paused queue and is submitted
-   again, with its exact stored bytes and command id, when its item next drains
-   or is sent now; a host-wake submission is discarded; a workflow request is
-   withdrawn with one notice. The runtime answers a repeated command identity
-   with its recorded outcome, so nothing runs twice. Host-wake cleanup reads the
-   delivery view after a successful projector pass, never a separate runtime
-   command-reconciliation API. A refused pass leaves the submission intact;
-   it does not authorize discarding the wake or withdrawing its tree batch.
+A product view can be behind but is never a contradictory head oracle.
+Startup refuses only stale-head projection debt or the runtime's typed
+integrity, compatibility, revalidation, storage or ownership causes.
+Recovery-required is exit 5. A Reclaimed command is consumed with one
+already-ran/result-not-retained notice, no rerun, new count or drain
+pause. Classify rejection before acknowledgement disposition: Duplicate
+Reclaimed consumes, other duplicate refusal rejects, and only accepted
+acknowledgement admits. A definite rejection keeps its queued item;
+item-specific rejections may continue the drain, session-wide ones stop.
 
-   A request already discarded after a definite live no-commit answer (section 2.6
-   rule 4) is absent; its terminalized binding authors no reopen notice.
-   Requests and submissions anchored below the retained window are already
-   consumed by the join, even after a view rebuild; step 3 never withdraws
-   them or a historical clear's successor and authors no notice for them.
+**Terminal rows.** One projector derives a terminal row from its
+committed fact and named checkpoint, with the same result on live and
+open-time closure. Completion joins nonempty final text with blank
+lines except already newline-ended text. One recovery notice names
+accepted-but-unapplied steering; applied steering gets none. Abandonment
+has one claim/cause line and, if applicable, one unapplied steering
+clause, retaining the canonical statement; CompactionNotApplied says
+whether earlier completed rounds remain. Truthful facts take precedence
+over byte-identical notes. A plain Failed or Cancelled terminal does not
+grow a steering clause. Failed, Refused and RecoveryRequired use their
+committed error; RecoveryRequired with an abandonment report uses the
+recovery line instead. Capacity commits its error, pause and head
+together. No other path writes a terminal row.
 
-   Withdrawal deletes the unadmitted request and inserts its anchored notice
-   in one durable, revision-CAS'd transaction. Admitted requests remain for the
-   runtime to settle; an unsuccessful projector pass never authorizes
-   withdrawal. The notice names the operation that did not start and its explicit retry
-   remedy. It MUST NOT automatically resubmit that workflow.
+A fenced turn's abandonment is in its closing record, so projection
+lag cannot lose the claim or recovery line. In-place recovery logs
+abandonment before applying the closure; that log can repeat after
+crash. Ordinary open logs after projection and may lose the observation
+in that interval. TurnUsage, Recovered and their log observations emit
+only for newly applied facts, subject to section 7.1. The transcript
+is a projection, not an exactly-once telemetry outbox.
 
-A turn restored at a pending decision is driven only after surface attachment,
-through the same `TurnDrive` as live work, with its original identity and result.
-Its early bounded receiver retains the restored decision event. Launch,
-in-process session switch and in-place recovery all drive a restored turn
-before another prompt. JSONL emits `hello` before the approval,
-and remains responsive to `resolve_approval`, interrupt and quit. JSONL clients
-answer the newly offered opaque handle under section 4.3.1. A restored decision is not
-an abandonment or a replay of the provider request or tool effect.
+In-place recovery reopens a replacement attachment, eagerly at idle
+unless Quit is already deferred. Answer incoming intents after reopen.
+Report the actual newly projected terminal. Failure releases the
+replacement and leaves unapplied facts for retry. Jobs without terminal
+evidence recover with unknown outcome. A restored queue is paused
+until explicit resume or exact send-now; its items have no invented
+JSONL origin.
 
-The tree projector applies root batch acknowledgements and withheld-mail returns
-from the same feed before another batch is selected. Product delivery bookkeeping
-does not acknowledge or return tree mail. A submission write or unrecorded
-withdrawal commits with its queue changes under the product record's revision CAS.
-An unrecorded session-wide refusal writes its host pause cause in that same
-transaction. It creates no rejected command view; the item remains queued and
-the local drain is paused until the operator resumes it.
-Root batch intents are written before the product submission even when the tree
-has no live runtime in this process.
-After the open-time feed pass and host-wake discard, `RootBatchJoin` keeps the
-pending user command ids and withdraws every other unrecorded root batch, leaving
-its mail unread. A refused feed pass defers that join: stale views must not
-withdraw a batch whose acceptance has not yet been applied.
+Emit a content-free `queue.persist_failed` log when a queue intent write
+fails, including detached/attached, idle/busy, delivery and one-shot
+post-turn pause paths. The action and failure classes are closed, with
+unknown errors reduced to store failure; the revision is the attempted
+CAS, not its successor. Emit none for successful saves, rejected stale
+actions or projector/non-queue writes. Do not log paths, payloads or raw
+causes. Republish the unchanged queue and return any unsaved draft.
+Diagnostics do not change settlement or retry. The event schema is in
+the hosted queue intent diagnostics.
 
-No step compares a stored locator with the runtime head or refuses because
-product and runtime disagree: the product never disagrees with the runtime, it
-is only behind it.
-Startup refuses for stale-head projection debt (section 2.5), or runtime reasons (a head the runtime cannot close,
-which exists only as typed integrity; an incompatible build; a revalidation
-failure; storage; lease contention), with the runtime's typed refusal and exit 5
-for recovery-required.
+A definite admission refusal reports prompt not admitted, not completed
+or recovery-pending. There is no canonical prompt row or new turn
+count. Retained input stays queued without a duplicate DraftRejected;
+return a draft only before queue acceptance. A recorded rejection
+marks the exact item in the view for edit or explicit submission.
+Continue a live pass only past a classified item-specific rejection;
+capacity, storage/integrity or unclassified failure stops the pass.
 
-An exact queued command whose runtime answer is `Reclaimed` is consumed, not
-rejected: it already ran, but the projector fell behind the feed's retention and
-its result has left the retained window. The product removes that queue item and
-appends `queued prompt already ran; its result is no longer kept` as an operator
-notice. It neither reruns the prompt nor pauses a live drain. Consumed
-submissions do not increment the root-turn counter. A rejection is classified
-before acknowledgement disposition: a `Duplicate` carrying `Reclaimed` is
-consumed, a duplicate carrying another rejection is rejected, and only
-`CommandAck::is_accepted()` admits. Every definite rejection retains the item;
-item-specific settled rejections may let live drain continue, while
-session-wide refusals stop its pass.
+A definite unrecorded backpressure, queue-full or storage refusal
+removes only the submission written for that attempt, atomically with
+queue consequences, not a prior submission or permanent identity
+binding. The item stays pending; an item-local refusal does not pause
+the queue. Shutdown, ledger exhaustion or a lost acknowledgement
+leaves the intent pending while reopen projects any fact. Ledger
+exhaustion is a definite Session error to convenience API callers.
+If removal cannot commit, keep the exact identity for later
+deduplication. Logical reserve is not physical disk space; render the
+appropriate GC, delete or free-space remedy.
 
-**Terminal rows are projection rules.** The projector derives a root turn's rows
-from its `TurnTerminal` fact and the checkpoint it names, once, whichever
-process applies it:
+Drain and pause follow section 2.6. Nonempty restored queues pause;
+a pause holds work waiting at that time. When queue and unadmitted
+workflow work are empty, a fresh prompt or follow-up starts a live
+batch at idle. The newest anchored pause cause, including a host-only
+refusal, supplies the restored notice.
 
-- `Completed` publishes the assistant row from the committed final response;
-  nonempty text blocks are joined by a blank line unless the preceding text ends
-  with a newline, exactly as the live preview joins them. When the fact says
-  accepted steering was settled unapplied, one recovery notice saying queued
-  steering was not applied or retried is derived with it. Already-applied
-  steering derives no notice.
-- An abandonment (`Cancelled` with a claim) derives the single operator recovery
-  line for its claim and cause; when queued steering was settled unapplied, the
-  line appends "; queued steering was not applied and is not retried" once, and
-  the canonical note keeps the capitalized sentence. A `CompactionNotApplied`
-  line states whether earlier completed rounds remain. Truthfulness takes precedence
-  over byte-identical notices.
-- `Failed`, `Refused` and `RecoveryRequired` derive their ordinary rows, the
-  error text rendered from the terminal record `feed_terminal` reads. A
-  `RecoveryRequired` terminal carrying an abandonment report derives the
-  recovery line instead of the pending-recovery notice. A
-  context-capacity failure derives its capacity error row and a pause cause in
-  the same transaction as its head (section 2.6). A recorded `Failed` or `Cancelled`
-  terminal that settled queued steering unapplied derives no steering clause.
+One Plakous scheduling verdict governs scheduled compaction, sendability
+and at most one follow-on (chapter 01 section 10.3). The host qualifies
+and remeasures the exact prompt with the chosen child-mail batch first.
+Already fitting work needs no fold; a pass that does not change the
+head cannot follow on. If a fresh mail batch still cannot fit, send
+a fitting bare prompt and leave mail unread with one note, even when
+compaction is disabled. Replay never drops or reselects the batch; an
+oversize replay stays queued and paused. Disabled oversize work parks.
 
-Because each row is a function of one record, a terminal row appears exactly
-once, is never written by a process that did not apply its record, and cannot
-be missing while its head is projected. A turn finished at open from its
-recorded decision (chapter 01 section 5.5) derives exactly the rows its live terminal
-would have. Every turn's usage, live or recovered, is emitted once: the process
-whose projector transaction applies the turn's `TurnTerminal` writes the turn's
-`turns` telemetry row from the fact's usage after that transaction commits, and
-no other path writes it (section 7.2). The recovered turn's `Recovered` observation
-and its session-log `turn.abandoned` record are emitted the same way; a process
-that applies nothing new emits nothing. A crash after the
-transaction and before the emission loses the observation; projection is not an
-exactly-once telemetry outbox.
+An uncompacted scheduled result leaves any unsent prompt queued with
+drain paused and gives the exact outcome and retry remedy. A fitting
+prompt can still send without another payment. NoEligibleRange pays
+nothing, changes nothing and never follows on: a fitting prompt
+sends with the no-range notice; a non-fitting draft returns with the
+shorter-prompt remedy, no child mail or paid-retry advice. A host wake
+returns no draft and suppresses auto-continue until a user prompt.
+Definite failure never follows on: a fitting prompt sends with a
+separate prompt-sent notice, without a duplicate workflow outcome.
+An explicit retry is new paid work.
 
-A fenced turn's abandonment claim is durable: the closure that abandons a root
-whose `RecoveryRequired` terminal already committed records the claim in that
-terminal record, and the projector derives the turn's single recovery line from
-it when it applies the closing record (section 2.6), whichever process does. A crash
-after the closure commits and before its projection therefore loses neither the
-line nor the claim: the next open applies the record and reports both. The
-in-process recovery that closes the turn writes its session-log
-`turn.abandoned` record before its projector applies the closure, so that
-record is at least once: a crash between the two writes it again at the next
-open. An open writes it after its projection, from the runtime's report or
-from the closure its projector applied, and a crash between them loses it as
-above. The transcript carries one line either way, because the line is a
-projection of the record, not of the log.
+After a semantic cut keep recent content and tool correlation but not
+native reasoning made stale by the cut. Append-only progress keeps
+valid reasoning, including new reasoning after the cut (chapter 01
+sections 6.1 and 10.1).
+Compaction is a workflow intent, settled only by the runtime feed.
+A synchronous NotNeeded, NoEligibleRange or Unavailable, or proven
+pre-admission Busy/StaleLocator, has no fact. After a tail pass the
+host may discard only that request and permanently terminalize its
+identity, with no notice. If it crashes first, open withdraws once
+with the did-not-start remedy. Unknown outcomes stay pending. Failed
+projection/discard logs and defers without suppressing a committed
+outcome. A recorded refusal or admitted compaction never takes the
+discard path. Runtime closes admitted work, never redispatching it
+(chapter 01 sections 5.5 and 10.5).
 
-In-process recovery (eager at idle, or the next action or a recovery operation after a
-failed reopen) is the same reopen against a
-replacement attachment. The eager reopen is skipped while a quit is already
-deferred (the next open recovers the turn), and what the operator sends while
-it runs, an interrupt or a quit included, is answered after it. When the projector applied a terminal during it,
-recovery reports that saved result, not "left nothing outstanding". A failed
-reopen releases the replacement owner and leaves the cursor where it was for
-retry. Jobs on the reopened head follow the ordinary open rule: one live at the
-crash reopens as `outcome_unknown` and its notice carries the unknown-outcome
-warning.
+Abandoned unsent or uncertain summaries leave conversation unchanged
+and yield one no-redispatch line, distinguishing proved unsent from
+possible billing. Apply a completed recorded summary and settle
+Compacted. The notice is not a new answer. Resuming a paused queue
+recomputes scheduled or capacity work; no abandoned/unadmitted
+result parks for another compact. Live and reopen use the same
+settlement path for counters, rows and queue remeasurement.
 
-Restored queues are **paused**. A resume never silently drains work the
-operator queued in a previous process; the drain is resumed explicitly, or one
-exact item is sent now. JSONL exposes `resume_queue` for this explicit drain
-control; restored entries keep their durable identities and do not gain an
-invented originating JSONL prompt id.
+A fenced root recovers in place, never by clearing. When idle, release
+and run ordinary exact reopen; do not replay or invent a host pause
+intent. Retained lease-loss evidence can record an owner-lost interrupt
+after recovery (chapter 03 section 14.1); other fences keep the normal
+operator pause. A crash before closure leaves it for the next opener;
+after closure the claim remains in the feed. Projection debt alone
+does not fence. If eager reopen fails, the next action requiring a
+session retries first, refuses with the cause and returns any draft
+on failure. Explicit recover retries at once. One-shot exits 5 and
+recovers on the next exact open. Restored topology is live and follows
+chapter 03 section 14.1. Republish the paused queue with its exact
+resume control; a newly typed prompt still runs. Only explicit resume
+or the matching admitted lease-loss continuation clears its pause.
 
-**Queue persistence diagnostics.** The detached shell and attached host's idle
-and busy control paths, root-start and send-now delivery, and post-turn drain
-pause emit `queue.persist_failed` to the session event log when a queue intent
-write fails. The covered actions are admission, drop, delete, edit, move,
-explicit drain resume, post-turn drain pause (including one-shot), the send-now
-submission write, and root delivery's result-bearing enqueue and submission
-write. Projector transactions are not queue writes.
-Its `action` is respectively `admission`, `drop`, `delete`, `edit`, `move`,
-`resume_drain`, `pause_drain`, `send_now`, or `root_delivery`;
-`attempted_store_revision` is the CAS token supplied to the failed save, not an
-invented next revision. `failure_class` is
-an exact-message allowlist projection: `concurrent_change`, `revision_exhausted`,
-`identity_conflict`, `queue_identity_conflict`, `store_busy`, `delivery_in_flight`
-(another submission has no feed fact yet),
-`durability_failure`, `transcript_rejection`, or `validation_failure` for the
-store's known refusals;
-all other failures are `store_failure`. No raw error, prompt, queue text,
-backend path, or other private contents enter this event. The event log is
-best-effort observational evidence, never recovery authority. Successful saves,
-stale/refused actions, and non-queue writes do not emit this event. The host
-still republishes the unchanged authoritative queue and rejects an unsaved
-prompt draft on admission failure. Delivery and one-shot failures retain their
-existing errors and disposition; diagnostics introduce no retry or queue
-recovery behavior.
+Before prompt admission on attached xAI OAuth, refresh a stale
+catalog/credential receipt under the exact recorded tuple. Require
+unchanged selected/effective configuration, account, credential
+authority and login epoch, without rollback of generation. Detach
+and exactly reopen the same session with fresh model authority, keeping
+tree and queue, before measure, fold or admit. Failure pauses drain
+and sends nothing. This is not rebind, publishes no branch/epoch and
+cannot replay paid work.
 
-A definite admission rejection says `prompt was not admitted` and publishes
-terminal status detail `prompt not admitted`, never `turn complete`. It sends
-no recovery-pending note and does not set the host recovery fence. Retained
-queue text is the only carrier: the host sends a `prompt remains queued` note,
-not `DraftRejected`, so clients do not receive a duplicate input draft.
-A recorded rejection (`CommandRejected`) marks the item rejected in the view,
-for editing or explicit new submission. Queue snapshots and JSONL rows expose `rejected` rather than pending. Later drainable items may continue
-past a settled item-specific rejection, but session-wide storage pressure,
-physical storage exhaustion or corruption stops that live drain pass.
-Unrecorded definite refusals (ingress `Backpressure`, root `QueueFull`, storage
-pressure) never reach the feed. They remove the submission written for that
-attempt and its identity bindings atomically, leaving the pending item available
-for resume or a later live batch; they do not pause the queue. Only a submission
-written for that dispatch attempt is removed, never one written earlier. A
-queued outcome that cannot be classified stops the pass rather than repeatedly
-selecting the same item. No root-turn count or canonical user transcript entry
-is derived for a refusal. `Shutdown` (gated or closed actor), typed ledger
-exhaustion and a lost acknowledgement leave the submission in place with no
-fact: the host reopens the runtime, the projector applies whatever the runtime
-recorded, and an unrecorded submission is submitted again under its own
-identity when it next drains. For convenience API callers, ledger exhaustion is
-a definite `Session` error, not `OutcomeUnknown`. If removing a refused
-submission cannot be saved, it stays and is resubmitted under its own identity;
-the runtime refuses or accepts it exactly once.
-A pre-queue refusal restores the draft through `DraftRejected`.
-Physical disk exhaustion is distinguished from logical storage pressure and
-names `plakd session gc --all`, `plakd session delete <id>`, or freeing disk
-space; the logical reserve cannot guarantee writes on a full disk.
-
-Drain state is process-local; no paused flag is stored. A process starts with
-drain paused when the queue is non-empty. A pause holds the prompts that were
-waiting when it began; the projector pauses a live drain when it applies a
-pause cause (a context-capacity stop, a recovery-required terminal, a
-session-wide rejection, a scheduled pass that did not compact), the host pauses
-it for a cause no fact carries (an unrecorded session-wide refusal, a failed
-wake preflight) and writes a `pause_cause` intent, and the newest cause by
-anchor is an intent-backed view, shown in the restored note. Once the
-queue is empty and no workflow request lacks a fact, nothing is paused: a prompt
-or follow-up the operator types in this process starts a live batch and drains
-when the root is idle.
-
-The host decides whether a prompt needs a scheduled pass, whether a fitting
-remeasure is sendable, and whether a committed pass follows on (at most once)
-from Plakous's one scheduling verdict on the projected measure (chapter 01
-section 10.3); it keeps no scheduling predicate of its own. With compaction disabled,
-a prompt whose measure overflows parks with the disabled note.
-A scheduled pass qualifies, folds and remeasures on the exact command the host
-would admit: the prompt with its child-mail batch (chapter 03 section 8). A pass
-whose command already fits below the trigger reports `already fits`, and a pass
-that left the head unchanged never follows on. When no pass this prompt may pay
-for makes room for a freshly selected batch, the send-or-park decision below is
-made on the bare prompt instead: a bare prompt that fits is sent without the
-batch, with one note that the mail stays unread for the next prompt, so a prompt
-that fits is never parked behind its own mail. The same holds with compaction
-disabled. A replayed delivery's batch is bound to its command and cannot be
-dropped; if that command does not fit it stays queued with drain paused. A
-resubmitted command carries its stored bytes, never a reselected batch.
-
-When scheduled compaction ends without a compacted checkpoint, its prompt
-remains queued and automatic drain pauses. The diagnostic names the terminal
-outcome and the explicit retry control or a new-session operation. A pass that found nothing to
-compact (`NoEligibleRange`) paid nothing and changed nothing and never follows
-on; the session log records it as `compact.finished` outcome `no_eligible_range`. A
-prompt that fits is sent as is, with one note that nothing could be compacted.
-One that does not fit is withheld by its turn and the draft is restored with the
-resend-shorter remedy as its one note, as for any over-window prompt; the
-paid-retry guidance never applies, and it carries no child mail (chapter 03
-section 8). A host wake withheld or refused at the window is not a draft: nothing is
-returned as an input draft, and auto-continue pauses until the next prompt
-(section 4.4, chapter 03 section 8). A scheduled pass that fails definitively never follows on: a prompt that
-fits is sent, and the feed's single outcome line is followed by the product's
-prompt-sent notice, so no resume pays for the same refused fold; one that does
-not fit stays queued as above. A
-retry is a new paid operation.
-
-A committed semantic compact retains ordinary recent-tail content and tool
-correlations but omits native reasoning whose earlier content the cut changed
-(chapter 01 section 6.1, section 10.1). The next turn must not replay stale thinking signatures;
-append-only turns keep valid reasoning, including reasoning produced after a cut.
-
-A compact request is an intent keyed by its workflow operation id. Its
-completion is the `WorkflowSettled` fact the runtime commits, so the product
-never classifies a compaction itself. A definite synchronous `NotNeeded` or
-`NoEligibleRange` or `Unavailable` answer, or an endpoint-proven `Busy` or
-`StaleLocator` pre-admission refusal, has no runtime fact (Plakous section 5.11).
-After projecting to the tail, the live host removes only
-that unadmitted request under the session revision CAS, terminalizing its
-identity binding as `discarded`. It writes no crash/retry notice and leaves no
-pending request to block the next prompt or compact. An admitted or recorded
-refusal is never removed by this path. If the host dies before removal commits, reopen finds the
-request without a fact and withdraws it with the single did-not-start notice
-below; it does not redispatch it. `OutcomeUnknown` can conceal an admitted operation
-whose reply was lost, so its request remains pending. A refused projection or
-discard is logged and deferred; it never suppresses the terminal outcome row,
-save or completion log. An admitted compaction is never
-redispatched: the runtime closes it in place (Plakous section 5.5, section 10.5) when its
-owner opens, including a compaction admitted before a crash and one admitted
-after the turn's answer was committed. A summary the ledger proves unsent or
-leaves uncertain settles `Abandoned`, and the projector derives exactly one
-visible notice from that fact: compaction was not applied and will not be
-dispatched again; the conversation history is unchanged. A summary the fact
-records as proven unsent says "its summary was not sent"; otherwise the notice
-says it "may have been billed". A completed summary the ledger already holds is
-applied by the runtime from that record and settles `Compacted`. The notice
-does not imply that a manual compact produced a new answer. A request with
-`WorkflowAdmitted` and no settlement is the runtime's to close; a request with
-neither fact was never admitted and is withdrawn at open with one notice,
-a compaction-not-started notice with an explicit compact remedy, so no summary is first
-dispatched without a new operator action. A Scheduled or CapacityRecovery pass
-is recomputed when the paused queue is resumed. An abandoned or withdrawn
-request leaves no parked compact result for a later manual, scheduled or
-capacity-recovery compact: that action is a new operation. `Compacted` and
-`Failed` settlements derive the compaction count, the transcript rows and, for
-Scheduled and CapacityRecovery requests, the queue-drain remeasurement through
-the same projection path live and on reopen.
-
-**No fenced session ends in a new-session operation.** When a turn ends recovery-required, or an
-attached open finds the head still recovery-required, the root **recovers in
-place eagerly**: as soon as the host is idle, with no action needed, it releases
-the stopped attachment and runs the reopen above (the runtime closes what it
-can, the projector derives what that open committed -- one operator line, a
-`Recovered` observation, a `turn.abandoned` record -- and unadmitted workflow
-requests are withdrawn). Nothing is replayed and the fence itself writes no
-host pause intent. A retained terminal that proves durable lease loss can
-record an owner-lost interrupt after recovery, under chapter 03 section 14.1; other
-fences leave the ordinary operator pause in place. A host that dies before the reopen
-leaves the same unfinished turn for the next open to close. One that dies after
-the reopen's closure commits leaves the claim in the turn's terminal record,
-and the next open derives the line from it (section 4.2). Projection debt
-alone is not a fence: the next action applies it first. If the eager reopen
-fails -- offline, a quarantined credential -- the host says so, and the next
-action that needs the session -- a prompt, a follow-up, a compact operation, a fork operation, a
-model, account or effort change, a queue action, a tool invocation -- first
-**recovers in place** the same way and then performs the action; if that
-reopen fails too, the action is refused with the reason, the draft is handed
-back, and the next action tries again. A recovery operation retries at once. A one-shot
-`plakd run` does not reopen in place: it exits 5 and the next `run --session`
-recovers at open. Children and the agent tree keep their own recovery (chapter
-03 section 14.1). The shared hosted exact-reopen helpers also serve children
-(chapter 03 section 14.1); it runs at startup and on `run --session` after a
-crash. A queue paused by the fence stays paused until it is resumed (or the
-matching lease-loss continuation is admitted): what was
-queued was written behind a turn whose outcome nobody saw. The recovery
-republishes the queue and its attach-style note names the exact resume control
-(Tab then `r`, or JSONL `resume_queue`); a prompt typed now still runs at once.
-
-Before admitting a prompt on an attached xAI OAuth session, the host checks the
-retained model authority. If its exact catalog/credential receipt has gone
-stale, it resolves the recorded selection afresh and requires the same selected
-and effective configuration, account, credential authority and login-selection
-epoch with no generation rollback. Only then does it detach and exact-reopen the
-same session with the fresh model, retaining the topology owner and queue;
-context query, scheduled compaction and turn admission follow the reopen.
-Failure pauses queue drain and refuses this prompt without dispatch. This is
-not a model rebind, does not publish a branch or tree epoch, and cannot replay
-an admitted paid turn.
-
-A fork or model change whose source the runtime reports as recovery-required
-publishes no branch and commits nothing, so it has no feed fact. That answer is
-definite: the host withdraws the request with one operator notice saying the
-operation did not complete and how to retry it. A crash before the withdrawal
-leaves the request without a fact, and the next open withdraws it the same way;
-a fork, rebind or clear is never resubmitted without a new operator action. A
-target product session exists only once a `Branched` record names it (section 2.6), so
-no unused target is ever left behind.
-
-A restored topology is not paused: it reopens live, and chapter 03 section 14.1 (the
-reopen law) owns what happens to the children the lost process left.
+A fork/model change facing a recovery fence publishes no branch or
+runtime fact. Withdraw with one retry notice; a crash before withdrawal
+leaves open to do so once. No automatic replay. Only the branch fact
+materializes the successor (the distinct clear reservation is section 2.6).
 
 ### 4.3 The JSONL host
 
-Agent transcript intents (`OpenAgentTranscript`, `CloseAgentTranscript`;
-chapter 03 section 16), scoped presentation snapshots, keyed `TranscriptPatch`
-observations and `ResyncTranscript` intents are in-process only. JSONL v1 does
-not project them into root assistant/tool/usage lines or introduce an event or
-command kind. `schema_v` stays 1.
-The existing `tree` row gains optional `live_progress` with `turn_id`, `activity`,
-`tool_calls`, `last_activity_unix_ms`, `input_tokens`, `output_tokens`,
-`reasoning_tokens`, `cached_input_tokens`, and `cache_write_tokens`. It is absent
-after terminal observation; durable tree revision and root command correlation
-retain their existing meanings. A parked child's row (chapter 03 section 5.2) also
-carries optional `waiting_on`, the flat ids it waits on (`["p3", "c2"]`: its
-own running processes, then its children that are still live work). It is
-present exactly while the child is parked, and
-`[]` is the explicit parked marker when nothing is named yet; it is absent
-otherwise, including while a wake is being admitted. A non-root row also
-carries optional `dormancy`, an object of only the true facts among `parked`,
-`conversation_retired`, `workspace_reclaimed` and `closed`
-(`{"conversation_retired":true,"workspace_reclaimed":true}`). It is omitted
-when none apply, including on the root. An `interrupted` row carries optional
-`cause` when its interrupt recorded one: `operator` (the operator's
-interrupt of the node), `parent` (a parent's `interrupt_agent`), `cascade`
-(the root's interrupt reaching it), `stopped` (an embedded run's exit),
-`owner_lost` or `handoff` (chapter 03 section 14.1), and a row carries optional `continuation`
-(`held`, `pending` or `running`) while its continuation after a lost host
-stands (chapter 03 section 14.1). The facts are the tree's own park,
-retirement, reclamation and closed status; a missing session locator is not
-retirement and a missing directory is not reclamation. The closed JSONL
-event-kind vocabulary is unchanged.
+`plakd agent` is a closed JSONL v1 projection of the shared hosted session,
+not a separate control plane. It speaks stdio without a transport
+subcommand. Agent transcript open/close, keyed snapshots and patches, and
+scope resync have no JSONL command or event. Topology is the tree's own
+observation (chapter 03 section 16), never inferred from a missing
+locator or directory. Request the initial snapshot only with topology
+enabled; an explicit command without a hub reports unavailability.
 
-JSONL attachment requests an initial tree snapshot only when topology is
-enabled for the host. A single-agent prompt does not issue an implicit
-navigator command. Explicit tree commands still report an unavailable hub.
+A node's optional live progress ends at its terminal observation and
+does not alter durable revision or root command correlation. Only a parked
+child has `waiting_on`, listing its running processes before live children;
+an empty list still means parked, and the field is absent during wake
+admission. Only non-root nodes show true dormancy facts, omitting an empty
+object. Interrupt causes and held, pending or running continuations reflect
+the recorded tree facts (chapter 03 sections 5.2 and 14.1). The exact DTO is
+in `crates/hosting/host-protocol/src/jsonl.rs`; the event set stays closed.
 
-`plakd agent` is a long-lived stdio face of the hosted session. It
-is a **closed projection** of the same user actions and host events, not a
-second control plane, and it owns no session or tree authority of its own.
-Stdio is the only pipe; there is no `plakd agent stdio` subcommand.
-
-**Session boundary.** In the underlying host observation stream, a session
-switch's `binding` precedes the target's
-snapshots, including its `session_info`, prompt-history and queue observations.
-Consumers retire source-session state at that binding. `clear_view` clears
-transcript presentation only: it does not reset the binding or discard target
-state already published. This contract also holds for the not-ready shell.
-The chrome observations `binding`, `prompt_history`, `session_info` and
-`clear_view` have no JSONL v1 line; queue snapshots retain their existing wire
-projection. JSONL v1 encodings and event kinds are unchanged.
+A switch publishes the target binding before its session facts, history
+and queue. Consumers retire source state at that binding. Clear-view
+resets transcript only, including in the not-ready shell. These chrome
+observations have no JSONL line; queue snapshots still do.
 
 The neutral JSONL envelope, projection and topology DTOs are owned by
 `crates/hosting/host-protocol/`; see chapter 03 section 16 for topology.
 Product transport behavior is in `bin/plakd/src/agent_jsonl/`.
 
-**Call detail.** `SessionIntent::RequestCallDetail { call_id, agent_id, session_id }`
-asks the host for one tool call's full input and result of the product session
-the surface has attached. The host answers with at most one
-`SessionObservation::CallDetail { call_id, agent_id, session_id, outcome }`
-whose `session_id` is the attached session it resolved against. The outcome is
-either `Detail { input, output, input_truncated, output_truncated, source,
-sources }` or `Unavailable { reason }`. `sources` holds the `{ title, url }`
-links the host parsed from the output's trailing `Sources:` block (section 5.4 Item
-detail), empty for any other output.
+**Call detail.** The in-process request names the attached session and
+call, optionally a non-root node in that session's tree. The host resolves
+the locator on the loop, then reads asynchronously in idle or busy
+phases. It resolves a same-session, same-branch head move once and returns
+bounded redacted input/output with separate truncation flags (chapter 01
+section 12). Trailing Sources links are parsed from the output only.
 
-Without an `agent_id` the attached session answers. The host reads its
-committed canonical history through `AgentSessions::call_detail` (spec 01 section 12),
-following a head that moved on the same session and branch once, and reports
-`source = canonical` with the facade's redacted text, at most 256 KiB per side,
-each side flagged when it is incomplete. When the call is no longer there
-(compacted, pruned, not carried, or not yet committed) or the read fails, the
-session's own retained transcript tool row for that call id answers with
-`source = preview`: a finished row's subject as input and its result preview as
-output, a running row's argument preview as input, each side redacted again and
-clipped to 8 KiB, and both always flagged incomplete. A call id that is not a
-canonical call identity (for example a host-minted compact row id) is never
-looked up in canonical history; only the session's own row can answer it. A
-call in neither store, such as another session's or a child's call, is
-`Unavailable`.
+For a root lookup, missing, not-yet-committed or unreadable canonical
+detail can fall back only to that session's retained row. Host-minted
+noncanonical call IDs use only this fallback. A finished row supplies
+its subject and result preview; a running row supplies its argument
+preview. Both sides are redacted, clipped and always marked incomplete.
+An eligible child shares the canonical read rules but has no preview
+fallback. The root as explicit child, unknown or unbound child, missing
+tree or missing attached canonical session yields unavailability, not
+detail from a different row.
 
-With an `agent_id` the request names a non-root node of the attached session's
-agent tree (shared by its rebind lineage; a fork has a tree of its own). The host resolves that node's
-bound session locator from the tree and reads that child session's committed
-canonical history with the same bounds, redaction and head-following; there is
-no preview fallback, so a call absent there is `Unavailable` even when the
-attached session holds a row with that id. The tree root (the attached
-session), an unknown node, a node without a bound or parseable session
-locator, and a host with no attached tree are all refused with `Unavailable`.
-A host with no attached canonical session refuses every request.
-
-The target (locator and retained row) is resolved on the host loop; the read
-then runs as a spawned task that posts the observation, in idle and busy
-phases alike, so neither the idle loop nor a running turn waits on a
-checkpoint load. Reads run one at a time per process. At most 32 reads wait
-behind the one in progress; a further request is answered at once with
-`Unavailable { reason: "busy" }`. A request for a session, call and agent that
-already has a read in flight or waiting is not started and gets no answer of
-its own. A request whose `session_id` is not the attached session is not read
-and gets no answer. A read still waiting when that session stops being
-attached is dropped without an answer. The exchange is in-process only (no
-JSONL v1 kind) and is an ordinary observation: saturation may drop the one
-answer. At most one answer arrives per request; the surface asks again when
-it is missing.
+A process performs one read at a time; a full bounded wait queue answers
+busy immediately. A duplicate in-flight/queued tuple or a request naming
+a different session gets no read or answer. A waiting read is dropped on
+detach. There is at most one answer, addressed to the resolved session;
+it may be dropped on observation saturation, so the requester can ask
+again. This exchange has no JSONL kind. The DTOs and clipping bounds live
+in `crates/hosting/host-protocol/src/intent.rs` and the hosted
+`call_detail` module.
 
 
 
-**Framing.** One JSON object per line in both directions. Every line carries
-`v`, and every line the client sends MUST carry `v` equal to the presentation
-schema major, which is `1`. Every outbound object carries `v`, `kind`, and `id`
-alongside its own fields; key order is not part of the protocol (objects
-serialize with keys in alphabetical order). The presentation major is independent of the product
-SQLite schema and of Plakous.
+**Framing.** Both directions use one object per line. The inbound `v`
+MUST equal 1; refusal names missing or wrong version. Every outbound
+line carries `v`, `kind` and `id`; key order has no meaning. The major
+is independent of store and library versions. Ignore additive fields on
+known kinds. Unknown or removed inbound kinds produce a typed diagnostic
+without closing the connection. Clients can ignore unknown outbound kinds.
 
-**Compatibility within v1.** Unknown additive fields on a known kind are
-ignored, and an unknown inbound `kind` is a typed diagnostic that leaves the
-connection up. A removed kind is answered like any unknown kind. That is
-what lets the protocol add fields and event kinds inside v1: a client that
-ignores what it does not know is unaffected. A missing `v` and a wrong `v`
-are both refused with a named message.
+**Correlation.** Each answer echoes its command, not the last read input.
+The host opens an answer window with a boundary receipt; `error` and
+note-form status belong to that window. Quit answers with its own bye;
+manual compact always answers with the outcome. A tree snapshot has an
+ID only when requested. An explicit tool call carries its invocation ID
+through a provenance receipt pairing that ID and the call UUID.
 
-**Correlation.** A command's `id` is echoed on the events it caused. Turn-scoped
-events -- `status`, `busy`, `assistant`, `assistant_done`, `model_refusal`, `tool`, `queue`,
-`turn`, `turn_lifecycle`, `reasoning`, `approval`, `approval_resolved`, `steer_ack`,
-`model_request_queued`, `credential_wait` -- carry the
-proven originating prompt's id, and otherwise omit it. Operator `invoke_tool`
-observations instead carry the originating invocation's command id, bound to
-the host-generated call UUID by an explicit in-process provenance receipt;
-intervening commands cannot take ownership of that call. Command
-answers -- `error`, and the note form of `status` -- carry only the
-command id, and only the id of the command the host is handling: the driver
-tags each action it sends with its command id, the host announces the start of
-each queued action with an in-process boundary receipt that echoes it, and
-answers until the next boundary belong to that command. Commands piped back to
-back are therefore answered under their own ids, never under whichever command
-stdin read last; `quit` answers with its own `bye`. A manual `compact` always
-answers with a note naming its outcome (compacted, not needed, `nothing in this
-conversation can be compacted yet`, or failed). A tree snapshot carries an id **only when it was asked for**: an
-unsolicited topology revision omits it rather than attributing itself to
-whatever command happened to be open.
-
-The active prompt id is bound by host admission/delivery observations, never by
-arrival of a queued follow-up or steer command. It remains attached through the
-terminal `busy:false` event. Live queued command ids are retained against their
-queue UUID and revision and restored when that exact item is delivered;
-rejected, edited, removed, cleared, or session-switched origins are retired. Before a queued
-turn's originating delivery is observed, turn-scoped events omit an unproven
-id rather than borrowing the latest command's id. Restored queue entries with
-no live command origin likewise cannot acquire an invented originating id.
-`PromptAdmitted` and `PromptStarted` are in-process presentation provenance,
-not L0 or durable command identity. They are independent of coalesced queue and
-busy snapshots. An unread queue or busy snapshot may be superseded by its next
-value even when a receipt or tool observation lies between the two; intermediate
-snapshot counts are not a delivery contract. If the bounded observation mailbox loses any correlation
-receipt (including an invocation, rejection, or session boundary), it reports
-a correlation reset before delivering more buffered observations. That attachment then omits
-inferred prompt ids for its remaining lifetime: old buffered receipts cannot
-claim a new command with identical text. Explicit command diagnostics retain their own
-ids. Self-identifying invocation receipts can establish exact call ownership
-after a gap; a fresh attachment starts with clean prompt provenance.
+Turn-scoped events carry only the proven originating prompt ID. Bind at
+admission/delivery rather than arrival of a queued follow-up or steer;
+keep the ID through terminal busy-false. Hold a live queued origin by
+item and revision, retiring it on rejection, edit, removal, clear or
+switch. Restored or not-yet-proven origins get no invented ID. Admission
+receipts are presentation evidence independent of queue/busy snapshots,
+which may coalesce across intervening tool or receipt observations. A
+lost correlation receipt resets provenance before buffered observations;
+omit inferred prompt IDs for the rest of that attachment. Self-identifying
+invocation receipts and direct diagnostics retain exact IDs; a fresh
+attachment starts clean. Event classification lives in
+`bin/plakd/src/agent_jsonl/`.
 
 #### 4.3.1 Commands
 
@@ -3230,61 +2767,34 @@ lossy rather than complete:
 
 #### 4.3.3 Handshake and shutdown
 
-Nothing is written before `hello`. Events produced while the session is still
-opening are buffered and flushed immediately after it. `hello` and `ready` are
-written together, both carrying the elapsed time from process start, so a
-client can measure a real open rather than a generic message.
+Hello is first. The opening buffer flushes after it; hello and ready
+are written together with elapsed startup times. Ready is attachment,
+not universal durability evidence. JSONL saves its session record before
+opening/emitting ready; its canonical conversation begins at admission.
+Other faces may attach before product publication. An event log alone
+proves neither publication nor a turn. OpenRouter hello retains the
+recorded effort or its omission. Successful attach opens the navigator
+once; tree state does not gate handshake.
 
-JSONL `ready` records runtime attachment. `plakd agent` saves its product session
-record before opening the host and emitting `hello`/`ready`, so an idle JSONL
-session can be reopened even if killed before its first prompt. Its canonical
-Plakous conversation is initialized at first turn admission.
+Quit, EOF, signals, detach and transport/control failure attempt joined
+cleanup. Busy cleanup interrupts then quits. SIGINT while busy reports
+interruption and exits 4; idle SIGINT quits normally. SIGTERM/SIGHUP keep
+their own announcement/deadline. Control admission, draining and join
+share a single shutdown deadline; on failed admission drop the sender
+and still join. Preserve primary and cleanup failures. Blocked OS stdin
+does not extend the deadline. A working transport writes bye last after
+attempting join; failed output ends writes. Worker/child/release failure
+determines failure, not an ordinary command diagnostic.
 
-The shared telemetry event `session.ready` is not a general durability claim:
-other entry paths, including a fresh `plakd run`, can attach before publishing
-their product session record. A kill in that interval may leave an events file
-without a resumable product session. `session.created` records first turn
-admission; an events file alone proves neither product publication nor an
-admitted conversation.
-
-For OpenRouter, `hello.effort` reflects the canonical session selection: an
-explicit effort is retained, including on reopen, and omitted effort stays
-omitted. Attach-time fallback values do not override that persisted selection.
-
-On a successful attach the driver opens the topology navigator, once; no tree
-state gates the handshake.
-
-Shutdown is a `quit` command, stdin EOF, `SIGINT`, the host detaching, or a
-transport or control failure. `SIGINT` (Ctrl-C) interrupts a running turn,
-writes `error` naming the interruption, and exits 4, like `plakd run`; idle, it
-is an ordinary quit (exit 0). `SIGTERM` and `SIGHUP` keep their own
-announcement and deadline. Every exit from the driver attempts joined worker cleanup;
-a busy session is interrupted first, then quit. Control admission, draining and
-join share one absolute 30-second shutdown deadline. Failed control admission
-drops the sender and still attempts the join. Primary and cleanup failures are
-both retained. A reader blocked in OS stdin owns no host state and does not
-extend this deadline.
-
-`bye` is the last line on a working output transport, written after worker join
-is attempted. Output failure stops further writes. A terminal host failure,
-including child shutdown or root release, returns a failing process outcome;
-an ordinary command diagnostic does not change a successfully completed worker
-into a terminal failure.
-
-Raw input frames are bounded at 1 MiB including an optional CR and newline,
-before string or JSON allocation. Overflow immediately disconnects without
-trying to drain an unterminated stream, and runs the same bounded cleanup.
-This bound includes ignored additive fields, ids and tool arguments. Decoded
-ids are separately limited to 256 UTF-8 bytes; diagnostics do not reflect an
-oversized id and unknown kinds are abbreviated. The decoded prompt bound stays
-64 KiB independently of JSON escaping. Startup input stays in the 32-frame
-bounded reader channel until hello, with at most one additional reader frame;
-there is no unbounded pre-handshake input queue. EOF with a final bounded frame
-processes that frame normally; malformed JSON remains a recoverable diagnostic.
-
-Diagnostic spans and the telemetry rows for this surface are content-free: a
-command records its `kind` and the session id and the admitted-to-completed
-latency, and nothing else. Prompt text never reaches a span.
+Enforce the raw cap before allocation, including CR/newline and every
+field. Disconnect on overflow without draining and run bounded cleanup.
+Bound decoded IDs separately, never reflect an oversized ID, abbreviate
+unknown kinds, and apply the prompt byte cap independently of escaping.
+Only the bounded reader channel and one pending frame buffer pre-hello
+input. Process a final bounded frame at EOF; malformed JSON is recoverable.
+The transport owns exact capacities and deadlines
+(`bin/plakd/src/agent_jsonl/`). Spans record command kind, session ID and
+admitted-to-completed latency, never content.
 
 ### 4.4 Wire v2
 
@@ -3357,159 +2867,105 @@ absence or auto-start permission.
 These are neutral transport handshake reasons; product lifecycle phase, reason
 and target DTOs remain in `plakd-wire-types` beneath the generic host envelope.
 
-`SessionRow.created_at` is required Unix seconds from the durable product
-session, not attach or projection time.
+Required `SessionRow.created_at` is durable creation time in Unix
+seconds, not a sentinel or modification time. Attach, turn and reopen
+do not change it. Host protocol owns the neutral directory type.
 
-Protocol 10 also requires `ValidationIssue {field, code, detail}` in console
-`validation_failed` refusals. `detail` is short safe operator guidance, at most
-512 UTF-8 bytes, never supplied values or raw parser/resolver errors. Codes add
-`empty`, `unknown_template` and `type_mismatch`. Profile fields identify
-`body.root`, `body.working_set` or an indexed `body.working_set[n]`; a different
-profile invalidated by a write is identified under `profiles.<id>`. Config
-semantic type refusals name the dotted setting key. Empty named-profile
-working sets and missing templates fail before publication. Raw malformed
-JSON or wrong JSON types that cannot decode as a client frame remain protocol
-errors; no decode-refusal hook or permissive decoding is added. The protocol
-match is exact, with no negotiation or format/export migration.
+A console validation refusal carries field, code and bounded guidance,
+never a supplied value or raw parser/resolver error. Identify root or
+working-set field and index, another affected profile by ID, and a
+config type mismatch by dotted key. Empty named working sets and
+missing templates refuse before publication. Undecodable frames remain
+protocol errors; there is no permissive decode hook or migration.
 
-Protocol 9 adds attachment-free `terminal_open`, `terminal_list`,
-`terminal_attach`, `terminal_resize`, `terminal_close`, `terminal_detach`,
-`terminal_input`, `terminal_credit_batch` and `terminal_release_session` through
-`Op::Host`. Every envelope has its original request id and exactly one response.
-DTOs belong to `plakd-wire-types`; the generic protocol owns only the independent
-`terminal_stream {terminal,stream,seq,event}` envelope and the associated
-`ProtocolExtension::HostStreamEvent`. Stream sequences start at zero, never enter
-attachment sequence numbers, snapshots, agent observations, jobs or accounting.
-Native receivers expose a separately bounded stream queue.
+Terminal operations are attachment-free product requests, with the
+original request ID and exactly one response. Terminal streams use
+a separate bounded queue and sequence from zero, independent of
+attachment snapshots, jobs, accounting and agent observation.
 
-Open selects an existing resident session, recorded node, client terminal id and
-validated dimensions, never an arbitrary command, environment or workspace. Open
-and attach effects consume fresh P7 consent for the exact typed action and authenticated
-principal/connection/generation. A duplicate open can recover only a known same-id,
-same-digest receipt without another grant; that path cannot spawn. Proven-no-effect
-admission refusals preserve the grant, while ambiguous dispatch consumes it and
-reports `operation_outcome_unknown`. Attach includes an instance-qualified cursor and
-explicit takeover flag. Without takeover, a second controller is `terminal_busy`.
-Confirmed takeover revokes only that principal's previous controller. Old-generation
-ids return `terminal_lost`; runner link loss sends `suspended` while preserving the
-host connection. A changed instance is loss, never a replacement shell or permission
-to signal remembered PIDs. Unproven cleanup remains `termination_unknown` in rows;
-release refuses while proof is missing. Release waits at most 4 s for its closes,
-less than the runner's cleanup bound (chapter 04 section 2.9), so its
-`termination_unknown` refusal is not a cleanup result: while `terminal_list`
-still shows a row `closing`, cleanup is still resolving; retry the release
-with fresh consent. Host stop likewise waits 4 s and logs unresolved pins; the
-runner continues cleanup without the host. Close can explicitly acknowledge lost
-survivors without claiming death. `terminal_release_session` closes the caller's
-own terminals before an ordinary `release_session`; it neither kills another
-principal's terminal nor stops an agent as a side effect.
+Open selects a resident session, its recorded node, client terminal
+ID and validated dimensions, never arbitrary workspace, command or
+environment. Open/attach consume exact action consent bound to
+principal, connection and generation. Same-ID/same-digest replay
+recovers only a recorded receipt, never a shell. Proven-no-effect
+refusal preserves the grant; ambiguous dispatch consumes it and reports
+unknown outcome. Attach uses an instance-qualified cursor; a second
+controller needs explicit takeover, which revokes only that principal's
+old controller. Old-generation or changed-instance terminals are lost;
+runner loss suspends without disconnecting the host. Never signal a
+remembered PID or claim unproved death. Unproved cleanup pins the row
+and refuses release. Release/stop waits less than runner cleanup
+(chapter 04 section 2.9); a closing row can still settle after refusal.
+The operator may acknowledge unknown survivors without claiming exit.
+Release-session closes the caller's terminals before ordinary release,
+never another principal's terminal or an agent as a side effect.
 
-Terminal input/output uses strict RFC 4648 `{offset,bytes_b64}`, at most 16 KiB
-decoded per chunk. Queue acceptance is not execution/completion proof. Ambiguous
-input is never replayed; a proven-no-effect rate or backpressure refusal may be
-rescheduled on the same live stream. Duplicate/gap offsets never write again.
-Each direction has at most 64 KiB outstanding decoded bytes. Output grants are
-`terminal_credit_batch {grants:[{stream,bytes}]}`, at most four distinct streams
-owned by this principal and connection; validate the entire batch before any
-grant. Credit cannot exceed output actually sent and not acknowledged. A slow
-viewer exhausts its credit, not a growing host spool. A runner ring gap sends
-`output_gap {oldest}`; reset the emulator before replay, never show discontinuous
-bytes as a continuous screen. Exit status and unresolved survivor identities are
-separate terminal events. Idle warnings originate from the runner's awake input
-clock, once within the last minute before policy closure, not a host wall timer.
-Lists show pinned entries and at most eight completed receipts without discarding
-their replay fences. Raw bytes are redacted from Debug and audit output.
+Input/output carry exact offsets and strict base64. Acceptance does
+not prove execution; ambiguous input never replays, but a
+proven-no-effect rate/backpressure refusal can retry on the same live
+stream. Duplicate or gapped offsets never write again. Bound outstanding
+decoded bytes per direction. Validate an entire distinct-stream credit
+batch before applying any grant; its principal and connection must own
+the streams. Credit cannot exceed sent unacknowledged bytes, and a
+slow viewer exhausts credit rather than filling a spool. Runner-ring
+gaps reset the emulator before replay. Exit and unknown survivors
+are distinct. Idle warnings use the runner's awake input clock, not
+the host clock. Completed receipts may leave the listing without
+dropping replay fences. Debug and audit never include terminal bytes.
 
-The shared connection scheduler is private browser client work, not a public
-library helper: adaptive 50-100 ms input, the 12-message/s request queue,
-32-action queue and batched-credit client algorithm live with that client.
-Public code owns enforcement, advertised welcome limits, DTO/schema fixtures and
-a minimal test-only client contract. That contract drives four streaming
-terminals, typing and tree expansion through one connection, then proves an
-unscheduled overrun receives `rate_limited` without detaching other traffic.
+Round-robin credited streams after responses, transcript and directory.
+Blocked output advances no sequence or byte count. A stream starts
+after its attach answer; coalesce adjacent bytes without crossing a
+reset. Exit or Suspended is deliverable and ends the stream. Close
+admission before draining queued output; later input/credit has no
+effect. Disconnect releases controllers, not the shell; reattach with
+fresh consent, without retrying lost input. Hidden browser tabs detach.
+The browser owns its private scheduler. The host advertises and
+enforces face-effective capability, quotas and byte limits. Exact
+fields/limits live in `plakd-wire-types`, the host terminal console and
+`bin/plakd/src/terminal_registry/`. Rate refusal does not detach other
+traffic.
 
-The host round-robins credited terminals, after response, transcript and directory
-traffic. Output is limited to 256 KiB/s per stream and 512 KiB/s per principal
-across runners; input is 64 KiB/s per stream. Blocked output does not advance seq
-or byte accounting, and another eligible terminal can progress. Stream output
-becomes visible only after its attach response is written. Queues are bounded by
-64 KiB decoded bytes, not the number of small data frames; adjacent bytes coalesce
-without crossing an output-gap reset. Terminal Exit/Suspended always marks the
-stream ended and remains deliverable. The pump closes command admission before
-waiting for queued output to drain, refusing later input and credit with no effect.
-Disconnect drops input
-and resize controllers, not the shell; hidden tabs explicitly detach. The same
-principal may reattach after fresh confirmation, without lost-input retries.
-`console.terminal` advertises face-effective availability; `console.terminal_limits`
-provides fixed byte, quota, lifetime and client scheduling bounds (chapter 07).
+Files and Changes are attachment-free observations, not tool effects.
+Resolve the saved root or recorded node at its runner without opening,
+waking or recreating work. Unknown/retired workspaces are unavailable;
+an unavailable runner keeps its typed refusal, never falls back to local.
+Use BuildRead rather than a runtime journal.
 
-Protocol 8 adds attachment-free product requests `files_list {target,path}`,
-`files_read {target,path,cursor?,max_bytes?}`, literal-only
-`files_search {target,path,literal,match_case?}`, `changes_status {target}` and
-`changes_diff {target,entry}`. A target is `{session,node?}`; absent node means
-the saved root. Resolution reads session/tree records only, never opens a
-session, wakes an agent, creates an attachment or reclaims/recreates a child
-workspace. Unknown or retired workspaces answer product `workspace_unavailable`;
-unavailable saved runners keep the placement refusal, never a local fallback.
-Reads use BuildRead, not a tool effect or runtime journal entry.
+Account status may carry a settled refresh outcome, UTC time and
+content-free class for its exact account. Later pending refresh cannot
+erase it; missing attribution stays unknown. A named slot never
+borrows a sibling/default outcome. This is display, not authority.
 
-Protocol-8 `accounts_status` also carries nullable `last_refresh` per exact
-account: settled outcome (`completed`, `restored`, `outcome_unknown` or
-`quarantined`), UTC observation time and a content-free failure class. A later
-in-flight refresh does not erase a settled outcome. Missing/unattributed
-history stays unknown; named accounts never borrow a default's or sibling's
-outcome. These retained observations are display facts, not current credential
-or recovery authority; no secret or raw provider diagnostic is returned.
+File reads return exact bytes. Continuations bind principal, generation,
+target, runner instance, path and full-file digest; changed content
+refuses. Reserve capacity before I/O, consume the cursor after success,
+and never resume by offset alone. Depth-one lists respect ignore rules.
+Literal search is bounded separately by walk, input and output. Requested
+paths must be UTF-8; skip and count non-UTF-8 result names. Distinguish
+incomplete and empty, fold ASCII only for case-insensitive matching,
+and require case-sensitive matching for non-ASCII literals. Bound the
+whole execution including workspace resolution; cancellation drops I/O.
 
-File content is `{revision,size,offset,bytes_b64,next}` with exact raw bytes.
-Opaque continuations bind principal, host generation, target, runner instance,
-path and whole-file digest. There is no offset-only continuation; changed
-content refuses rather than splicing versions. Pages cap at 256 KiB and whole
-files at 16 MiB (`file_too_large`). Lists use depth-one repository queries,
-with ignore rules, at most 1,000 entries, 10,000 traversed entries and 256 KiB.
-Literal search accepts at most 1 KiB and independently bounds 1,000 files,
-10,000 entries, 1 MiB/file, 16 MiB input, 200 matches, 2 KiB/match and 256 KiB
-output. Skipped counts and stop reasons distinguish incomplete from empty.
-Non-UTF-8 result names are skipped and counted, not a failure of the listing
-or search; requested paths must still be UTF-8. Cursors are consumed only
-after a successful read, and continuation capacity is reserved before I/O.
-Case-insensitive queries use ASCII folding; non-ASCII literals require
-case-sensitive matching.
-The execution-side deadline is 2 s including saved-workspace resolution and
-remote construction probes; cancellation drops pending I/O.
+Shared principal request/byte and process concurrency limits refuse
+before dispatch. A page reserves full hash work, not just returned bytes.
+File and search concurrency use separate limits. The host advertises
+enforcement and the face-effective files capability; the home-only web
+switch does not gate verified same-user sockets.
 
-All workspace inspection shares principal-scoped request and returned-byte
-budgets: 10 requests/s, burst 20; 4 MiB/s, burst 8 MiB; at most 16 in flight
-across the serving process. Two file reads may run per principal. Even tiny
-pages reserve 16 MiB of hash work against 32 MiB/s, burst 64 MiB; no cache
-assumption reduces it. Search admits one in flight and six starts per rolling
-minute. Work is refused before dispatch. These limits are advertised as
-`console.workspace_limits`; `files_read` is an independent effective welcome
-capability. Home-only `web.files_read` gates web inspection only; verified
-same-user sockets are trusted by default.
-
-Changes compares work tree against HEAD, reporting index state and opaque
-entry tokens, not caller-selected paths, revisions, options or argv. Tokens
-bind principal/target, runner instance, repository identity, observed HEAD,
-index and worktree contents and status revision; they expire after 60 s or
-changed inputs. One result of at most 2,000 entries is retained per target
-and principal, at most four per principal, and none survives restart. The
-process retains at most 64 results, including pending new-target reservations;
-a full pool refuses before executor dispatch. Omitted-root and explicit-root
-targets resolve to the same result slot before admission. One
-Changes request runs per principal, sharing file budgets, with a 5 s execution
-deadline and 256 KiB client-output limit. The retained snapshot may hold the
-full 2,000 entries even when the response truncates; internal identity bytes
-do not consume the client-response limit. Untracked files open through Files, never
-`diff --no-index`; binary patches expose bounded numstat only. Non-colocated
-repositories using jj answer `vcs_unsupported`; colocated ones say git view.
-For host-local Changes, a known Git version mismatch is the protocol 13
-product refusal `vcs_unsupported_version {found, required}`. For Changes on
-a paired runner, a Git version mismatch is `workspace_read_failed` with
-`cause: "vcs_unavailable"` and no version fields. Runner protocol 9 has no
-compatible field to carry those versions; the host does not substitute its
-own Git version.
-The fixed execution policy is chapter 04 section 2.6.
+Changes compares worktree against HEAD and carries index state and
+opaque entry tokens, never caller-selected path, revision, option or
+argv. Tokens bind principal, target, runner instance, repository, HEAD,
+index, worktree and retained revision; expiry or changed inputs refuse.
+An implicit root and explicit root share one bounded result slot.
+Reserve admission before executor dispatch; results do not survive
+restart. The retained set may exceed the returned page; identity bytes
+are not response bytes. Untracked files use Files, not no-index diff;
+binary changes report bounded counts. Noncolocated jj refuses; colocated
+jj reports a Git view. A local Git version mismatch reports found and
+required; a paired one reports VCS unavailable without version fields.
+Do not substitute the host Git version. See chapter 04 section 2.6 for
+execution policy and `bin/plakd/src/host/console/` for exact limits.
 
 `config_patch`, `template_put` and `profile_put`, introduced in protocol 7
 (current client protocol 14), use the P6
@@ -4872,21 +4328,13 @@ are closed or retired. These trees use existing store records, so an older
 build would not be rejected by store admission and could route a child to
 its root's runner instead of the child's saved placement.
 
-**Restart upgrades.** A host upgrade is a planned stop of the serving build
-followed by a start of the new build on the same stores and the same state
-key. Nothing crosses between the two processes except the stores, the home
-and the daemon-owned jobs: there is no in-process handoff, upgrade control
-socket, coordinator protocol, inherited listener or upgrade verdict. A
-cold start, a crash restart and an upgrade use the same startup path. The old
-`upgrade-checkpoint-verdict` file is ignored; leave it for diagnosis with the
-original builds or remove it after the new host has started successfully.
-A changed state key is not a restart upgrade; it is the offline migration of
-section 2.5.1, and operator tooling refuses it before stopping anything.
-
-Before the stop, while the source keeps serving, the operator qualifies the
-candidate with plain read-only verbs of the candidate image. They open the
-stores for inspection only, take no custody or runtime lease, start no
-runner or evaluator, resolve no credential and dispatch no model request:
+**Restart upgrades.** The source stops and the candidate starts normally
+on the same key and stores. Only the home, stores and daemon-held jobs
+cross this boundary, not listeners, in-process authority or an upgrade
+verdict. Ignore obsolete verdict files. A changed key requires offline
+migration (section 2.5.1); operator tooling refuses before stopping.
+Qualify while the source serves, using the candidate's inspection verbs,
+without runtime/runner ownership, credential resolution or inference.
 
 - `plakd doctor --json` and `plakd gateway check --json` (section 7.3, section 4.7) report
   the candidate's configuration, store and gateway verdicts as one object.
@@ -4895,168 +4343,99 @@ runner or evaluator, resolve no credential and dispatch no model request:
   pending revisions there. It rehearses a pending runtime change on its
   own copy. Bound total work, remove partial copies on failure, and write
   no live store. Report pending revisions/bootstrap and the probe path.
-- `plakd session check-binding --gating [--store-probe <stores>]` (section 4.5)
-  reports the candidate's verdict for every gating head.
-- `plakd session check-reopen <id> [--store-probe <stores>]
-  [--runner-command <runner>=<path>]...` reports the
-  candidate's exact-reopen verdict for one root and every open child branch
-  of its tree, under the reopen-probe rules of section 2.5.1. On a paired placement
-  it connects read-only to an already running candidate daemon and refuses
-  if none answers. Before the stop, start the candidate's exact-triple
-  daemon on the runner machine with the candidate executable (`plakd runner
-  serve`, or `plakd runner connect --stdio`, which starts it), under the
-  runner's existing product home and beside the incumbent daemon, without
-  moving the runner's dedicated link. `--runner-command` dials the given
-  absolute path on the named configured runner instead of its configured
-  command, so the probe reaches that daemon while the link still names the
-  incumbent; the runner's identity, machine and roots must still match its
-  pairing. Leave the source
-  daemon running for its existing connections and retained jobs. Without a source
-  baseline every build-attributable child fault refuses; a missing,
-  unreadable or byte-mismatched evaluator artifact under a matching
-  contract is reported as pre-existing and does not refuse.
+- The candidate's `session check-binding --gating` and the independent
+  source audit qualify live binding changes (section 4.5). If revisions
+  are pending, point both candidate binding and reopen probes at the
+  rehearsed product copy. A live probe does not apply pending revisions.
+- `session check-reopen` verifies the root and every open child (section
+  2.5.1). For a paired placement it connects read-only to an already
+  running exact candidate daemon beside the incumbent, under the same
+  runner home. The explicit probe command path leaves the runner link
+  unchanged and cannot change the pairing identity, machine or roots.
+  No answering daemon means refusal. Without a source baseline a
+  build-attributable child fault refuses; missing, unreadable or
+  byte-mismatched evaluator artifacts under a matching contract are
+  pre-existing, not build-attributable.
 
-`--store-probe` points both probes at rehearsed copies when the candidate
-needs a store revision; an exact-reopen probe of a live store does not
-rehearse a pending revision. The candidate never borrows the source's
-verdict: the operator compares the candidate's gating rows with the
-source's own `check-binding --all` audit, and a row the source verified
-that the candidate no longer can is a refusal. A typed `unsettled_work`
-verdict is not a refusal for a root whose tree has an identified
-interrupted child and no admitted root turn. The operator records, with each
-root's verdict or deferral, a cheap stamp of that root's tree (its session
-heads, their branch revisions and the tree revision) and its placement.
-Every stamp must be unchanged immediately before the stop. Only a root
-whose stamp changed or has no verdict is probed again before the stop,
-unless its runner is deferred. The planned stop writes handoff records,
-so a stamp is never compared after the stop and nothing is probed while
-the host is down.
+A typed unsettled-work root is not a refusal when an identified child
+is interrupted and no root turn is admitted. Record each root verdict
+or deferral with heads, branch revisions, tree revision and placement.
+Immediately before stop, reprobe only changed or unstamped roots unless
+their runner is deferred. Do not probe or compare stamps after stop;
+handoff writes invalidate them.
 
-The stop is the unit's planned SIGTERM (`systemctl --user stop` or
-`restart`, `launchctl kill SIGTERM`), bounded as **Stopping** describes:
-every resident session is released as a planned handoff and the process
-exits within 50 seconds. The host is never force-killed for an upgrade.
-Children of a handed-off tree are recorded handed off; children whose
-owner was lost continue under `[host] resume_after_loss`, which `plakd
-host` treats as `continue` when unset, so a restart is safe with live
-children and needs no per-child consent. Admitted root turns are a hard stop guard for operator tooling, not
-a host refusal.
+The service stops through planned SIGTERM, never by force. Admitted
+root turns gate operator tooling, not host stop. Residents and their
+children use planned handoff; lost owners follow the configured loss
+policy (unset means continue here). No individual child consent is
+required for a handoff. The stopping bound below applies.
 
-Between the stop and the start the operator proves writer vacancy: the
-home-wide and per-key host locks are free, the standalone writer lock
-`run/upgrade-admission.lock` is held exclusively, and no process holds a
-store file open for writing. `plakd store backup <dir> --stopped` holds both
-host locks and the writer lock while taking one synced, bounded SQLite
-snapshot of each authoritative database, including committed WAL contents
-(section 2.5). The stopped backup is the recovery authority for a cut whose
-candidate will apply a stopped-store revision or the runtime bootstrap.
-A non-migrating restart (the same state key, no pending revision and no
-pending bootstrap, as the candidate's `store rehearse` reports) may omit it:
-its candidate leaves the store revisions as the source wrote them, so the
-recovery is to relink and restart the source on the unchanged stores, under
-the rule below. Writer vacancy is still proved before the start. Omitting the
-stopped backup leaves protection against logical damage within the same
-schema to the home's scheduled store backup. Then the stable host link moves to the candidate and the unit starts.
+Before starting the candidate, prove both host locks free, exclusive
+standalone writer admission and no writable store users. Stopped backup
+holds both host locks and writer admission, taking bounded synced copies
+including committed WAL. Backup is required before a product revision
+or runtime bootstrap. A same-key no-revision/no-bootstrap restart may
+omit it, but still proves vacancy and relies on scheduled backup for
+logical damage. Then move the stable host link and start the unit.
 
-The candidate starts as any host does: stopped-store revisions under the
-writer lock with their synced pre-revision copies (section 2.5), the runtime
-bootstrap, exact reopen of each session as it opens, ordinary recovery and
-the start scan. It does not compare its stores with a pre-stop baseline.
-Before the candidate process has been started, a failure restores the
-source links and starts the source build. Once the candidate may have
-opened the stores, including a start that failed or never answered Welcome,
-recovery is fix-forward: repair the cause and start the candidate or another
-build that supports the committed revisions. After a non-migrating restart,
-relinking and restarting the source is also a recovery, but only when all of
-these hold, each checked at recovery time:
+Start the candidate through ordinary stopped revisions, exact opens,
+recovery and start scan, not a startup comparison with baseline data.
+Before starting it, failure can restore the source links and restart.
+Once it may have opened the stores, including failed start or absent
+Welcome, fix forward with a build supporting every committed revision.
+Returning to the source after a non-migrating restart is allowed only
+when these predicates hold at recovery time:
 
-- The state key is the same and no revision or bootstrap was applied: each
-  store's `user_version` equals its pre-stop value, and no new
-  `*.pre-revision-*`, `runtime.pre-codec-bootstrap*` or pre-admission
-  revision copy has appeared in the state directory.
-- The client wire is unchanged, or its clients have been moved back.
-- Every advanced runner link is moved back to its source snapshot.
-  A paired daemon binds only its exact version, so a source left with runner
-  links on the candidate reaches no paired runner.
-- Roots whose runner line the candidate has already taken over are left to
-  the candidate, under the reverse-restart limits below; never clear a fence
-  or a runner store to cure one. When the candidate swept lines with live
-  promoted jobs, prefer fix-forward. Operator tooling records each paired
-  runner's job inventory when it requests the stop so this can be judged.
+- The state key and each SQLite revision match; no new pre-revision,
+  pre-bootstrap or pre-admission copy exists.
+- Clients speak the restored wire version and advanced runner links
+  have been restored to the exact source snapshot.
+- A runner line taken over by the candidate stays with that candidate.
+  Never clear fences or roll back runner stores. Record paired job
+  inventory at stop; prefer fix-forward after moving live job authority.
 
-Restoring the stopped backup is
-manual disaster recovery: stop every user of the home, restore both
-stores from one backup set, then start the source build. Writes after the
-backup are lost and restoring one store alone does not roll back the
-others. No host restores a backup by itself.
+Restoring both stores from the same stopped backup is manual disaster
+recovery only, with every user stopped. The source then starts from the
+backup and loses later writes. Neither a one-store restore nor automatic
+host recovery rolls back the cohort.
 
-Connections end at the stop; clients reconnect to the successor, which
-answers Welcome under a new generation. No ambiguously accepted submission
-is replayed. `plakd host wake --session <id> --text <text>` submits one
-prompt to a session through the running host as an ordinary client with a
-fresh submission id, for example to tell a waiting operator session the
-rollout finished. It never starts a host; a lost answer is reported as
-unknown and is not resent. An operator agent can therefore request a restart
-and end its turn: the tooling waits, without a fixed delay, until no admitted
-root turn remains (the requester's own included), runs the restart, and once
-a host serves sends the outcome (committed, refused or held, with the reason)
-to the requesting session at most once.
+Clients reconnect to a new generation. Unknown submissions are not
+replayed. `plakd host wake` submits one fresh ID to an already running
+host and never resends a lost answer. Operator rollout can wait until
+no admitted root turn remains, including the requester's, then send
+the classified result once to the requesting session after service.
 
-A changed local-runner protocol still needs its jobs settled first: the
-candidate's startup reports older-protocol jobs `OutcomeUnknown` (see
-**Local process daemon**). A changed revision or flavor of the same runner
-protocol carries running and terminal promoted jobs through retention v1
-(chapter 01 section 8.4). The old daemon keeps each process and its output and exit
-state without moving, pausing or restarting it. After the start the
-candidate uses its own native daemon for new commands. Its recovery sweep
-discovers the old line's original daemon instance and allocation identities
-through retention, takes the line's head lease, and transfers only control
-of the recorded allocations. The native job port uses the original endpoint
-for output, wait, stop, write and acknowledgement. The line terminal table
-and driver ledger govern consumption; a restart or repeated watch/snapshot
-does not duplicate a result or resend a process start or an ambiguous write.
-Confirmed original-daemon loss yields typed `outcome_unknown` for
-allocations without exact terminal evidence; a transient link failure does
-not assert that an original exited. The old daemon exits on its own when its
-retention obligations and idle grace end. Skip-upgrades beyond the
-candidate's current and immediately previous retention versions are not
-supported with live jobs: settle them using a compatible build or restart
-through compatible intermediate builds.
+Settle old-protocol local jobs before upgrading; their later inspection
+reports unknown outcome. Same-protocol revision/flavor changes carry
+promoted running and terminal jobs under chapter 01 section 8.4's
+retention protocol. The candidate runs new work on its native daemon;
+sweeping takes each recorded head lease and controls only allocations
+identified at their original endpoint. Jobs do not move or restart.
+The durable consumption and runner ledgers prevent duplicate results,
+starts and ambiguous writes. Only confirmed original-daemon loss without
+terminal evidence yields unknown outcome; transient loss is not an exit.
+The original daemon leaves after obligations and idle grace end. With
+live jobs, do not skip beyond the compatible retention versions.
 
-A reverse restart to an older same-key build preserves stores and session
-history but not process authority. A root whose original native runner line
-was transferred through retention cannot reopen or wake on a build that uses
-that original namespace, including a return from exact-triple home-local
-runner directories to the earlier protocol-keyed layout. The original line's
-retention-only fence survives daemon restart and an empty job inventory.
-Restart again to the retained compatible exact-triple build with its matching
-sidecars and runner links on the same home, then reconnect to the affected
-root. Keep the original and successor runner stores intact; do not clear the
-fence or substitute an older copy of either store.
+A reverse same-key restart does not reverse process authority. A root
+transferred through retention cannot reopen or wake in the original
+runner namespace, including a former protocol-keyed local layout. The
+fence survives empty inventories and daemon restart. Return to the
+compatible exact-triple build, sidecars and links; preserve both stores.
 
-A paired runner's candidate daemon starts beside the incumbent's before the
-candidate is qualified, and the runner's dedicated link advances to the
-candidate's snapshot immediately before the host stop: from then on the source
-opens no new connection to that runner. The source's existing connection
-keeps talking to the incumbent daemon, which keeps its jobs; the candidate's
-start dials the advanced link and finds its daemon already running. Operator
-tooling checks each advanced link with the candidate's `plakd runner ps
-<name>`, since the incumbent can no longer bind it, and that the candidate
-qualifies the runner with its installed command, exact revision, flavor,
-protocol and pinned identity and roots. A Mac runner can be deferred when the cut
-does not deploy its binary (chapter 06 section 8). Its absence does not fail verification,
-and its placements remain unavailable until a matching build qualifies and deploys.
+Start and qualify each paired candidate daemon beside its incumbent.
+Advance and verify dedicated runner links immediately before host stop.
+From that point the source opens no new connections; existing transports
+and jobs remain with the incumbent. The installed candidate command
+must prove its exact triple, pinned runner identity and roots. An
+undeployed Mac runner may be deferred under chapter 06 section 8; its
+placements remain unavailable until qualified and deployed.
 
-On every host stop the host closes its MCP pool and stops spawning
-source-owned SSH transports, runner launcher helpers, evaluator sidecars and
-Changes helpers. It tries to stop and reap the children it owns, including
-idle local stdio MCP servers, within one shared cleanup bound. It logs
-incomplete cleanup and continues shutdown, without waiting on unrelated
-children. A successor opens fresh transports and leases MCP servers as it
-opens sessions, following chapter 01 section 8.5 and the frozen session bindings;
-idle pool entries and MCP connections do not carry. The runner daemon itself
-is not a launcher helper: detached and managed daemons, and the jobs they
-own, do not stop with the host.
+Shutdown closes the MCP pool and bars new source-owned helpers. Stop/reap
+owned SSH, launch, evaluator, Changes and stdio MCP helpers within one
+cleanup budget, logging incomplete cleanup without waiting on unrelated
+children. A successor opens fresh transport/pool entries under frozen
+bindings. Independent daemons are not helpers and keep their jobs.
 
 Native login, introduced in protocol 7 (current client protocol 14), runs in
 a dedicated account-service worker, never the
@@ -5077,97 +4456,62 @@ directory (section 4.4).
 
 The service refreshes native catalogs at startup without requiring a client.
 
-`plakd host connect --stdio [--auto-start]` is the public byte bridge for independent clients.
-It resolves the home and inspects all live state keys before connecting;
-another key or multiple keys is a refusal, not a silently selected service.
-Without explicit `--auto-start` it does not start a host. It never falls back
-to embedded execution. Its stdout is
-protocol-only, with diagnostics on stderr. The client originates one Hello;
-the bridge checks it before discovery and forwards it unchanged on success.
-It does not perform another handshake. Hello is bounded by the protocol line
-cap and deadline; afterwards each direction uses one 8 KiB copy buffer and flushes forwarded
-bytes promptly. Input EOF closes the socket's write half and detaches that
-client, not its host or session. A broken link is not automatically reconnected
-and no ambiguous input is replayed.
+**Discovery and auto-start.** The stdio bridge checks the client's one
+bounded Hello before discovery, then forwards it unchanged; it never
+handshakes twice or falls back to embedded execution. Inspect all live
+keys: a different key or multiple keys refuses. Stdout carries only
+protocol bytes and stderr carries diagnostics. Flush promptly in both
+directions. Input EOF closes only that client's write half; do not
+reconnect or replay ambiguous input.
 
-Only proven absence and explicit local `--auto-start` permit an unmanaged
-start. SSH-session markers refuse such a start; the remote client does not
-supply the flag. An installed `plakd-host.service` or legacy `plak-host.service`
-instead yields `start_refused` and the unit-start remedy, never an unmanaged
-sibling, including a managed restart window. This fail-closed presence check
-does not inspect the unit's home or provide a compatibility startup path.
-Concurrent bridge, direct and unit starts
-use the same home guard; ordinary discovery has a ten-second deadline, while
-explicit startup allows thirty seconds for log-lock contention and readiness.
-A log-lock loser returns a distinct private acknowledgement: the bridge repeats
-discovery/start rather than mistaking the log holder for a serving host.
-The starter clears the environment and applies the
-[auto-start allowlist in chapter 07 section 1](07-config-reference.md#1-files-and-discovery).
-It detaches from the caller's session and process group, uses the public home
-as cwd, and redirects stdin/stdout to null and stderr through a reaping supervisor to a
-private `host/auto-start.log`, capped at 1 MiB. Before its launching helper
-returns, the serving child must have claimed the home or exited after losing
-the claim. A pending loser cannot silently become a new host after the winner
-has already stopped. This private startup acknowledgement is not a wire
-handshake. The detached service has no
-implicit startup workspace: only recorded recent workspaces seed discovery,
-and every explicit workspace still validates outside the protected home.
-It does not treat the public home as a model workspace or broaden admission.
+Only proven absence and explicit local auto-start permit an unmanaged
+host. SSH and any current or legacy installed service entry refuse,
+even in a managed restart gap and without inspecting the unit's home.
+All starts share the home guard. Startup allows a longer bound than
+ordinary discovery. A starter that loses the log lock retries discovery
+rather than assuming service. The detached starter uses chapter 07
+section 1's environment, the public home as cwd, null stdin/stdout and a
+private bounded stderr log supervised by a reaper. The launcher waits
+until the child claims the home or exits; a losing child cannot start
+late after the winner exits. This receipt is not a Hello. The service
+uses only admitted recent or explicit workspaces, never the home itself.
 
-An auto-started service exits after five minutes with no connections,
-resident/opening/releasing sessions, startup continuations, pending stops or
-handoffs. Activity resets the whole interval; uncertainty prevents idle exit.
-An unserved durable continuation still blocks idle exit after a failed startup
-open; an empty resident table does not settle its handoff debt.
-Each second checks only in-memory blockers. An uncapped targeted durable check
-runs off the accept loop every thirty seconds and before an otherwise-expiring
-clock can exit. Only runners with recorded stop debt block exit while unavailable
-or not Ready; an ordinary offline placement does not. A session whose turn is
-waiting on an unavailable placement (spec 01 section 8.4) stays resident, as any
-running turn does, and so blocks idle exit through the in-memory resident
-check; it is never idle-released or evicted. An idle session on that placement
-alone blocks nothing. Blocking reasons are
-content-free and logged once per change. The startup scan uses the same uncapped
-continuation candidates as idle eligibility, including records older than the
-newest 256 directory rows. Failed opens retry only when explicitly classified
-as transient before execution admission: an interrupted runner inspection or
-a busy/unavailable line-identity read. The delay doubles from one second to a
-30-second cap, with unbounded attempts while eligible; runner changes wake the
-scan early. Inspection send failures and lost or unanswered line-list reads are
-retryable; explicit runner refusals are not. Every attempt rechecks
-Stop, archive/deletion and current loss policy. Unclassified, ownership,
-protocol and recovery-required failures stop automatic attempts. Eligibility
-read failures also stop rather than guessing permission to continue; failures
-remain reported. Retries reuse the same session slot and never replay prompt
-or tool-effect inputs. The embedded daemon guard still checks every recorded
-root and child line; its five-second timeout covers only runner communication,
-not checkpoint/storage work. A closed inspection connection is not proof of
-no running work. Uncertain runner-stop settlement is fail-safe, not
-proof of idleness. On expiry
-the host unlinks its socket before draining the nonblocking listen backlog.
-Any queued connection cancels exit, resets idle, and is served after rebind
-under the still-held home lock; otherwise discovery sees the held lock and retries.
-An already-absent socket still drains its backlog. If retirement or rebind fails,
-the service stops rather than retaining the home lock without a discovery socket.
-It never evicts sessions to become idle. A foreground or unit-managed host
-persists. SIGHUP remains planned handoff, not a client reload signal.
+An unmanaged auto-start host exits only after a full idle interval with
+no connections, resident/opening/releasing sessions, startup continuations,
+pending Stops or handoffs. Activity resets the interval; uncertain
+eligibility prevents exit. The scan and idle check use the same uncapped
+durable candidates, including beyond the directory limit. Check durable
+debt off the accept loop and before expiration. An unserved continuation
+or a runner with unresolved stop debt blocks exit; ordinary unavailable
+placement does not. A turn waiting for placement remains resident.
+Log content-free blocker changes; never evict to become idle. Foreground
+and managed hosts do not idle-exit.
 
-A terminal connected to a host whose welcome binary id differs from the
-locally installed binary id shows a persistent, non-blocking notice naming
-both builds. Its remedy is to restart the host unit, or send SIGTERM for
-planned handoff and start it again. The ids are read-only build facts; the terminal never
-restarts the host. Its installed-build probe runs off the UI thread, without
-delaying the first frame. A result belongs only to its connection; reconnecting
-never inherits an old connection's notice or pending result. Matching builds
-show no notice. An unavailable identity does not establish a mismatch:
-a welcome with binary id `unknown` shows no build notice. A source-checkout
-host without a manifest or cached identity may report `unknown` while its
-background hash is pending; welcome never waits for that hash.
+Retry startup opens only on explicitly transient pre-admission runner
+inspection or unavailable/busy line-identity errors, not explicit runner
+refusal, ownership, protocol, recovery or unreadable eligibility. Retry
+with capped backoff while eligible, waking early on runner change.
+Recheck stops, archival/deletion and current loss policy on every attempt.
+Reuse the slot, not prompt or effect inputs. A closed inspection socket
+or uncertain stop does not prove idleness. Embedded inspection covers
+all root/child lines; its timeout covers communication, not storage.
 
-All control and optional web endpoints must bind before runner probes may start
-the home-local daemon. An endpoint startup refusal leaves no new daemon behind
-and never stops an already-existing daemon or its jobs. Runner readiness still
-settles asynchronously after endpoint binding, before local admission.
+On idle expiration unlink the socket while holding the home lock, then
+drain its backlog even if already absent. Queued clients cancel exit,
+reset the interval and are served after rebind. Without a queued client,
+discovery retries under the held lock. Retirement or rebind failure
+ends service rather than keeping the lock without discovery.
+
+A serving terminal displays a connection-local, nonblocking build mismatch
+with a planned restart remedy when both known identities differ; neither
+reconnect nor matching/unknown identity carries a mismatch. Neither a
+probe nor background executable hashing delays the first frame or
+Welcome. No client automatically restarts the host.
+
+Bind all endpoints before starting a home-local runner probe. Bind
+failure starts no daemon and stops no incumbent daemon or job. Local
+admission waits for readiness, which settles asynchronously. The exact
+startup, socket and retry bounds are in `bin/plakd/src/host/`.
 
 - **One per home.** Direct, unit-managed and starter-created hosts take the
   exclusive `host/host.lock` before startup and hold it through shutdown.
@@ -5355,144 +4699,92 @@ settles asynchronously after endpoint binding, before local admission.
   `plakd host: continuation scan complete` after this pass. A child without a
   recorded handoff does not itself cause an eager open; a crashed host's turn
   whose loss no open has recorded yet is still found only at the next open.
-Standalone remote import composes the same runner registry and recovery probes on
-a process-owned executor. It retains exclusive home runner custody through the
-operation and its admitted probes; serving hosts retain shared custody across their
-state keys. A live host therefore causes a typed import-through-the-running-host
-refusal before any standalone bind, rather than an implicit second client or a new
-import RPC. Another standalone operation is a typed home-busy refusal. The kernel
-lock at `runners/runtime-owner.lock`, not a stale socket or PID string, owns this
-exclusion. Standalone local placement remains direct and starts no local daemon.
+Standalone remote import holds exclusive home runner custody through
+its admitted probes; hosts share custody across keys. The kernel lock,
+not socket/PID text, decides vacancy. A live host refuses before bind;
+another standalone owner returns home-busy. Standalone local import
+starts no daemon (section 2.5.1).
 
-Remote runner and home-local daemon readiness capture the client's connection
-revision before the bind/reconciliation pass and its line re-adoption.
-Publication checks that revision and live connectivity
-under the registry entries write lock, without waiting for the link watcher.
-Loss after the final cleanup answer or a changed revision blocks the row and
-keeps services unavailable. Needed connections retry through the existing
-coalesced 1/2/5/15-second backoff; a fresh completed bind barrier must precede
-Ready and effect admission. A stale pass invalidated by new stop debt still
-refuses; failures block that runner, not the host. The same fence applies
-to cached home-local daemon refreshes; direct local placement without a daemon
-keeps its separate readiness path.
+**Runner readiness.** Capture the connection revision before bind,
+reconciliation and line re-adoption. Publish Ready only under the
+registry write lock after checking the same revision, live connectivity
+and no intervening stop debt, without waiting for a watcher. A failed
+pass blocks that runner, not the host. A needed connection retries with
+coalesced backoff and must pass a fresh bind barrier before effects.
+Cached local-daemon refresh follows the same fence; direct local
+placement has its own readiness.
 
-- **Local process daemon.** After binding its control socket, its independently owned local probe
-  dials the home-local runner of this exact triple, binds journaled to
-  `host/runner/<triple>/calls/<state key>`, and
-  selects `LocalDaemonBackend` through its services for every root and child.
-  It retries connect, start and connect under one 10 s bound, including an EOF
-  before Hello and a starter losing to an idle daemon's final socket/lock
-  cleanup (daemon lock acquisition retries probes for up to 250 ms).
-  It then sweeps the runner's lines known to its runtime store,
-  under each head's lease, transferring owners and recording ended jobs;
-  recovers the journal after those transfers; and finishes recorded stops
-  before marking the local row ready. Until then local sessions defer, while
-  other ready placements and non-runtime product reads remain available. A live
-  embedded holder refuses the head lease and is
-  skipped. Other state keys' lines are never transferred or stopped.
-  Protocol 3 transfers first stop unpromoted processes and log diagnostic
-  reports only; their unanswered tool calls follow existing recovery on the
-  next full open. Promoted jobs survive. Older protocol directories are inspected only: their
-  jobs are reported `OutcomeUnknown`, never transferred or re-adopted; the
-  existing full-open missing-job recovery owns their durable outcomes. An
-  obsolete daemon that exits before its inspection Hello is already gone,
-  not a reason to refuse the new host's start.
-  Under a user service it starts the daemon through `systemd-run --user`
-  in its own collected unit; without a reachable user manager, or outside
-  a service, it starts detached in its own process group. The daemon's
-  environment never supplies a later host's process context.
-  Each dial decides that launch policy once. Only a free socket lock permits
-  a start; a managed dial requests the unit at most once, and unit-exists,
-  timeout or other ambiguous manager answers never authorize a detached
-  fallback. Only a proven unreachable manager does. The host joins a
-  short-lived launcher, which starts an independent waiter that joins the
-  detached daemon even after host replacement. Neither launch uses a shell
-  or changes the daemon's inherited interrupt and quit dispositions. A
-  failed detached start can be retried after a bounded window if the socket
-  lock is still free. A closed daemon link is redialed under the same bound,
-  reconnecting the existing client and repeating sweep, recovery, recorded stops
-  and settled-foreground cleanup before readiness. Failures block that runner row,
-  not the host. A prompt whose full reopen races this process's own lease-only
-  readoption waits up to two seconds behind it instead of rejecting the draft
-  as foreign-held. A timeout identifies this host's reconciliation and asks for
-  a short retry; this scheduling timeout is not classified as a held store
-  lease. Other instances still receive the ordinary fenced lease refusal.
-  Dormant stops and stop-only retries participate in the same local gate;
-  a sweep skipped for a failed local open requests one fresh pass after its
-  last permit drops, even if it failed before acquiring its lease. A successful
-  overlapping open suppresses the retry to avoid blocking runner readiness
-  over the turn that just opened. Local gate contention also makes a dormant
-  stop explicitly retryable, without recording cancellation first.
-  Needed connections retry with 1, 2, 5 and then 15 second backoff;
-  idle remote picker rows do not keep an SSH connection alive. Recorded stop debt
-  skipped under a live holder retains the required connection and one coalesced
-  delayed retry on that same backoff and then a steady 15-second cadence. The
-  retry is stop-only and never closes Ready or effect admission: it attempts the
-  skipped line's lease, revalidates the stop against its current head and any later
-  accepted submission under that lease, then stops and persists terminals there.
-  A held line re-arms without a runner-wide sweep. Release needs no new command,
-  picker read, reconnect or restart; a settled pass clears the stop debt and resets
-  the delay. The serving host still requires its local daemon connection, so idle
-  local admission retains daemon monitoring and redial.
-  A refused owner
-  floors file remains unavailable until the operator repairs its cause.
-  Inspection, sweep and recorded-stop failures are structured `plak.runner`
-  diagnostics scoped to their protocol, line or session. The next item still
-  runs; live child stops collect failures after attempting every child.
-  Every daemon-backed agent release other than an explicit stop transfers its
-  jobs, including held children materialized after host loss. Embedded agents
-  remain direct and stop their jobs on exit.
-  This lifetime includes paired native runner placements, not only the
-  home-local daemon: a quiescent root's promoted jobs survive graceful host
-  restart and same-key handoff, including replacement by a compatible changed
-  runner triple (section 2.5). Neither host-registry cleanup nor agent cleanup may
-  turn that handoff into a `SessionExit` job stop. Explicit session stops remain
-  terminal. An embedded open checks the live holder first, preserving
-  `tree_hosted_elsewhere`, then inspects the live current-protocol home-local
-  daemons (including a pre-transfer original)
-  before opening the canonical session. It resolves the root and every node's
-  recorded session locator to its current head line, without opening any of
-  them. Live work on any of those lines, including a held child's line after
-  host loss, refuses with typed
-  `local_runner_processes`: "this session's processes run in the local runner;
-  start `plakd host`, or see them with `plakd runner ps`". It changes no job
-  outcome and stops nothing. A live runtime holder's name takes precedence
-  over that process refusal; process-free opens retain canonical lease expiry.
-  An unparseable recorded child locator or an unresolvable root or child head
-  refuses with `local_runner_inspection` (exit 7), naming the node and locator.
-  Its remedy is to open it through `plakd host` (start `plakd host`, then attach),
-  or inspect daemon jobs with `plakd runner ps`. `plakd session delete` (with
-  `--abandon-children` when needed) is only a destructive last resort.
-  A live lease holder's name takes precedence over this inspection refusal. It
-  never skips the child or opens the canonical session on incomplete inspection.
-  When no daemon answers, the open proceeds.
-- **Tool environment.** It captures the login shell's `PATH` once at start,
-  bounded at 5 s however the shell's startup files behave, as `plakd runner
-  serve` does when `runner.toml` sets no `path` (the shell runs in a process
-  group of its own, killed once it answered or the deadline passed), falling back to its own `PATH` and then `/usr/bin:/bin`, with its
-  own `HOME`; the start line names the source but never the directories.
-  Every process start carries that captured `PATH` and `HOME`, with the
-  session's cwd, required prefix identity and discovery ceiling; two hosts
-  using the same daemon keep their own captured environments. No other
-  variable or delegated secret value crosses the process wire. Files and
-  version control remain direct and the binding descriptor remains `local`.
-- **Stopping.** `SIGTERM`, `SIGHUP` or `SIGINT` stops it: it stops accepting,
-  ends its connections as leaving clients, removes its socket, refuses every
-  open and create from then on (`session_unavailable`, the host is stopping;
-  an open already running finishes, and is handed off with the rest), then
-  releases every resident session as a planned handoff, all at once, each
-  joined within 45 s, leaving daemon-held jobs running (a session's work in flight is recorded handed off,
-  and its next open continues it once by itself), and releases the lock.
-  The stop is bounded: the process exits within 50 s of the signal however
-  its work stands, under systemd's `TimeoutStopSec` or launchd's
-  `ExitTimeOut`; a session not released by then is left to the crash law
-  (`owner_lost`). On macOS 27.2.1, a GUI LaunchAgent set to 90 s reports
-  `exit timeout = 60`: launchd caps it at 60 s. The single host deadline
-  across platforms leaves ten seconds before that cap and reserves five
-  seconds of the host budget after session joins. It prints
-  `plakd host: serving on <socket> (host <host id>, instance <instance>);
-  gateway: <configured address>; tools get <source>` once
-  it accepts, before its startup inventories complete.
+**Local process daemon.** After endpoint bind, connect/start/reconnect
+to the exact home-local triple under one time budget, including EOF
+before Hello or an idle-cleanup race. The state-key journal and daemon
+serve every root and child. Sweep only lines known to this runtime store
+under their exact head leases, skipping live embedded holds and other
+keys. Re-adopt and record ended jobs, replay the call journal, finish
+recorded Stops and settled foreground cleanup before Ready; other
+ready placements and non-runtime reads can proceed. Transfer stops
+unpromoted processes with diagnostic-only reporting and preserves
+promoted jobs. Older protocols are inspection only; missing outcomes
+settle on full open, never by re-adoption. An obsolete daemon gone
+before Hello does not block host start.
+
+Launch under a free daemon socket lock. A service uses a separate
+collected user unit; otherwise start in a detached process group.
+One managed attempt per dial does not fall back on ambiguous unit,
+timeout or other manager answers; only proven unreachable manager
+permits fallback. Neither path invokes a shell or changes inherited
+interrupt/quit dispositions. The launcher is joined and an independent
+waiter reaps detached daemons after replacement. A failed detached
+start retries only under the same bounded free-lock law. Reconnection
+reuses the client but reruns reconciliation before readiness.
+
+A local open racing this process's lease-only sweep waits a bounded
+time for its permit; expiry asks for retry rather than reporting a
+foreign holder. Other instances still get the lease refusal. Dormant
+Stops and stop-only retries share this gate; contention refuses before
+recording cancellation. A skipped sweep requests one fresh pass after
+the last failed open releases the gate, including failures before
+lease acquisition; a successful overlapping open suppresses retry.
+
+An idle remote picker keeps no SSH link. Unsettled recorded Stops keep
+needed links and one delayed retry. That retry does not close Ready:
+under the skipped line's lease revalidate the stop against its current
+head and later accepted submissions, then stop and record terminals.
+A still-held line re-arms without sweeping other lines. Settlement
+clears debt and retry delay without a new prompt, reconnect or picker
+read. Always monitor the required home-local daemon. A refused owner
+floors file remains unavailable until repaired. Log scoped failures,
+continue other inventory items, and attempt all child Stops before
+returning failures.
+
+Daemon-backed release other than explicit Stop transfers jobs, including
+held children materialized after loss and paired placements. Graceful
+same-key replacement preserves promoted jobs on compatible triples;
+never turn handoff into a SessionExit stop. Embedded direct exit stops
+its jobs. An embedded open checks live holders first, then inspects
+every recorded root and child head line on live current-protocol
+local daemons, including pre-transfer originals. It opens no sessions
+or stops jobs to inspect. Live processes, including a held child's,
+refuse with the daemon remedy; invalid locator or unknown head
+refuses with the inspection remedy, never partial inspection. If no
+daemon answers under the normal absence proof, canonical lease
+admission applies. Timing and refusal details live in the host runner
+reconciliation and standalone admission code.
+**Tool environment.** At startup capture login-shell PATH with a bounded
+isolated group probe and cleanup. The runner does the same when its
+`runner.toml` has no path. Fall back to the current PATH then the system
+default; log only the source. A start carries that host's PATH/HOME,
+workspace cwd, required prefix identity and discovery ceiling, not the
+daemon environment or delegated secret values. File and VCS operations
+remain direct and the binding remains local.
+
+**Stopping.** SIGTERM, SIGHUP or SIGINT closes admission and connections
+and removes the socket. Finish an already-started open. Release all
+residents concurrently as planned handoffs within 45 seconds, writing
+continuation evidence while leaving daemon jobs running. Release the
+host lock. The process exits within 50 seconds of the signal; an
+unreleased session follows owner-loss recovery. The ready listener's
+start diagnostic precedes the startup inventories. SIGUSR1 is instead
+UI-only reload as in section 4.5.
 
 `SIGUSR1` reloads UI assets only (section 4.5). It deliberately differs from
 `SIGHUP`, which remains a planned handoff. With `--ui`, use `systemctl
@@ -5692,7 +4984,8 @@ recorded binding during reopen. Native login and API key operations remain
 explicit, bounded operator operations (section 8), including CLI terminal input.
 
 Detach does not settle jobs, stop a session or authorize replay (section 4.4).
-Queue, recovery and lifecycle intents keep their typed identity fences;
+Template readiness is computed by the host, not by a client during
+rendering. Queue, recovery and lifecycle intents keep their typed identity fences;
 an unknown reply never authorizes a new submission identity.
 Build inspection and upgrade are host product services (sections 2.5.1, 4.6).
 Admit images as explicit CLI files or wire input, never clipboard state.
@@ -5704,7 +4997,12 @@ When enabled, the same-user channel carries reload announcements from
 the session service to the requesting face (chapter 04 section 4.6). The
 session service tracks refusals even when detached. Unchanged notices
 and configuration inputs use metadata checks between full reloads;
-never cache an I/O failure. A client reload is not a host upgrade.
+never cache an I/O failure. The host offers the request until the
+requesting face accepts its exact ID. On session switch, settle offered,
+accepted-but-unsettled and waiting requests for the source as not taken,
+withdraw its announcement and never carry its requests to the target.
+Log an outcome write failure and drop the request. A client reload
+does not upgrade the host.
 
 ### 5.2 Continuation
 
@@ -5713,18 +5011,36 @@ recorded continuation and pause rules (section 4.2), not an inferred replay.
 
 ### 5.3 Quit escalation
 
-Quit uses the joined cancellation and release rules in sections 2.6, 4.4.
-The CLI's exhausted-join result is in section 3.3.
+Quit uses the joined release rules of sections 2.6 and 4.4.
+
+1. Interrupt requests the running turn's cooperative cancellation.
+2. Busy Quit bounds settlement of an accepted cancel; it issues no second
+   cancel. If interruption was refused before acceptance, Quit requests it.
+3. Quit escalates a stuck cancel to abandonment without a fabricated
+   terminal. Planned handoff uses the host's cancel bound. The exhausted
+   CLI join result is in section 3.3.
 
 ### 5.4 Transcript and live presentation
 
-See sections 2.2, 2.6 for persisted rows, provenance, settled outcomes and
-keyed repair. Tool details are readable text; a group is a run of tool
+Sections 2.2 and 2.6 own persisted rows, provenance, settled outcomes
+and keyed repair. The opening face starts an elapsed clock at SessionOpening;
+a blocked opener does not publish progress. Only actual model dispatch
+starts the model waiting clock, not busy, tool or compaction changes. Tool details are readable text; a group is a run of tool
 items inside a root turn, with closing rows defined by
 `crates/hosting/host-protocol/src/views/transcript.rs`. Restore the idle
-clock from the last stored entry that carries one. Live reannouncement
-does not write a second notice. The projector owns terminal error
-rows and the active compaction presentation is live.
+clock from the last committed prompt or steer timestamp; absent stays
+unknown and the observation is not persisted or projected to JSONL.
+Live reannouncement writes no second notice. Only the projector persists
+terminal errors. Show running activity on the composition and nested
+tool row while in flight. While a compaction is active, publish busy
+and Compacting together; publish idle and clear busy on every exit.
+
+Tool detail presents readable output, not an Arguments/Result envelope.
+Wait detail shows the requested timeout, wake reason and targets.
+Retry and clipped notices belong inside a group. Diagnostics go only
+to the log. Conversation and lifecycle notices persist as sourced
+rows; settings, approval and clipping feedback are live only. The exact
+notice scope classifier lives in the host protocol's transcript types.
 
 ### 5.5 Session facts and readiness
 
@@ -5733,14 +5049,23 @@ root turns; the projection describes the bound kernel, not a client
 inference. Root binding identity is account, model, effort, extra,
 composition and protocol; root template is a name. Evaluated template
 readiness and protocol rules are in section 4.4. Credential rechecks republish
-provider rows; a stored unusable credential is not Ready. Lost-owner
-attention follows chapter 03 section 14.1.
+provider rows. A stored unusable credential, including one awaiting
+consent, is expired; an absent one is not logged in and an unreadable
+one is unavailable. Refresh outcome unknown is quarantine, not expiry.
+After loss, publish one attention notice naming the held root first,
+then held children and their work; omit automatic handoffs and publish
+no notice when nothing is held (chapter 03 section 14.1).
 
 ### 5.6 Context presentation
 
-See sections 7.2, 9 for occupancy, exact usage, envelope attribution and
-admission bounds. The operator view separates compaction status from
-user input; a fence-driven compaction is not an operator prompt.
+The context breakdown estimates UTF-8 bytes divided by four. The
+envelope row is the unattributed prepared-body remainder, not a new
+charge. A separate typed descriptor states the admission envelope;
+displayed occupancy is not the route admission bound (sections 7.2
+and 9). Show automatic fence compaction while it runs, give each
+settlement class distinct operator text, and never present it as a
+typed prompt. An overflow-driven start discards only the uncommitted
+tail; other compaction keeps settled output.
 
 ## 6. What the model sees
 
@@ -6426,131 +5751,55 @@ rows are separate from `turns` usage. A missing completed response or a
 response without cost leaves `cost_micros` null and `cost_status=unknown`;
 compaction cost is never inferred from a turn row.
 
-A turn's usage is emitted exactly once, as its `turns` row, by the process
-whose projector transaction applied the turn's `TurnTerminal` (section 2.6, section 4.2),
-from the fact's usage, after that transaction commits. That one emitter covers
-live terminals and every recovery closure (a turn finished from its recorded
-decision, an abandonment, whose usage is the exact ledger sum, chapter 01
-section 5.5), so no product suppression of a recovered terminal is needed and nothing
-is counted twice. Projected `turns` usage comes only from terminal facts;
-per-attempt `model_attempts` rows are diagnostics and never summed into those
-totals.
-Only terminals on the product session's own branch segment emit usage.
-Inherited source terminals rebuild a fork or rebind successor's views without
-usage telemetry, ledger updates, `TurnUsage` observations or
-`turn.usage` log lines, including when the successor is first opened later.
-Child terminals use the same keyed `TurnUsage` carrier after the tree
-projector's winning save, including release and recovery saves (chapter 03
-section 14.3). Root facts applied by the tree projector do not emit a second usage
-observation. A failed tree save discards its process-local usage buffer; a
-retried projection starts from the committed cursor. A rebuild upserts the
-same child turn keys and cannot increase usage totals.
+The winning projector commit emits exact `TurnTerminal` usage once,
+after commit, for the product session's own branch segment. Reopen and
+recovery use the same path. Inherited terminals rebuild views without
+emitting logs, observations, telemetry or ledger increments. Children
+emit after their winning tree save; root facts there emit nothing.
+A losing cursor CAS or failed tree save emits nothing. Rebuild upserts
+the same keys and does not increase totals; behind-retention catch-up
+applies retained terminals without reconstructing usage from history or
+deleting telemetry. Model attempts and live `TurnFinished` diagnostics
+are never sources of durable usage, cost or commit time.
 
-`TurnFinished` observations write only live timings, status and operation
-counts, never usage or cost. The projector alone writes the `turns` usage,
-cost and terminal commit timestamp, keyed by turn id. A losing cursor CAS
-emits nothing. Open and reopen emit when they apply a new terminal, including
-a recovery closure, but do not replay one already below the applied cursor.
-Deleting views re-derives identical usage and upserts the same telemetry key;
-row counts and usage totals stay unchanged. A behind-retention rebuild resumes
-at `retained_from - 1` and applies the retained window through the normal
-records path, including unapplied terminals. It neither invents usage from
-history nor deletes existing telemetry usage rows.
-When the projector inserts a turn without live diagnostics, `run_id` and
-`agent_id` are empty strings, meaning unknown diagnostic identity, not an
-invented correlation. A later live observation fills them in only when empty;
-neither a projector upsert nor later diagnostics overwrite known identities.
-The required store usage port carries all terminals from one winning commit
-as a batch, and every store wrapper forwards it. Without an attached writer,
-a lease-free pass opens telemetry once and writes that batch atomically.
+All store wrappers forward each winning commit's batch, including
+after-ack, duplicate and open catch-up. A lease-free pass without a
+writer opens telemetry once to write that batch atomically. Missing
+live identity stays unknown; a later observation fills only empty
+diagnostic IDs. The attached runtime emits ledger, TurnUsage and log
+once per newly applied turn. Live usage follows lifecycle/result and
+assistant completion and precedes idle; join the projector so a
+background winner cannot publish it late.
 
-Every in-process projector entry uses the host's store wrapper, including
-after-ack, duplicate-command and open catch-up passes. Newly applied terminals
-update the process's session ledger, terminal `TurnUsage` observation and
-`turn.usage` log once per turn id, only for the currently attached runtime
-session. During a live drive, presentation waits for terminal publication and
-the terminal projector pass: it follows lifecycle/result observations and
-`assistant_done`, and precedes idle. The background projector is joined at
-that boundary so a winning background pass cannot publish usage late.
+The product sink records content-free observed and declined model
+retries, including children. Never store provider prose or request
+content in those rows. Decline records the failed generation and
+proposed attempt, not discarded output or sent work. Record semantic
+stall counts and gaps cumulatively per logical attempt. Job rows
+record classified promotion, wait, committed notice delivery and
+preemption. Context previews and terminal reads are not delivery.
+Join route by session, not copied event data. A run bound records
+its class rather than stopped-job text. Host wakes retain their own
+origin for all routes and after steering, not human attribution.
+Exact columns and enum values are in `bin/plakd/src/telemetry_store/`
+and `bin/plakd/src/telemetry_sink/`. These rows are best effort and
+not recovery authority.
 
-`model_retries` contains one content-free row per observed retry in every runtime,
-including children, emitted by the product sink's `observe_model_retry` hook
-(not by hosted event projection): timestamp,
-session, branch, agent and turn ids; next/max physical attempts; cause kind and
-transport phase; discarded streamed assistant-text and reasoning byte counts;
-completed items discarded; broken-attempt elapsed milliseconds before backoff;
-and `cost_only`/`server_effect` replay class. Neither content nor provider error
-prose enters the row. The cause column is unconstrained SQL `TEXT`, populated
-by `ModelRetryCause::kind()`: its closed spelling set is `http_status`, `connect`,
-`record_rejected_in_transit`, `transport_after_send`, and `stream_interrupted`.
-The new string value requires no column of its own. The disposable store is
-schema 22. Request host, route and body size are log fields, not SQL columns.
-The bounded writer has the same best-effort drop behavior
-as other analytics; these rows are not recovery authority. `v_replay_loss` is
-the canned view printed by `plakd telemetry status --views`, including declined
-retries. Schema **14** adds the nullable `declined_reason` column with the
-closed set `deadline`, `budget`, `advice_beyond_budget`, `server_effect`,
-`retry_disabled`, and `workflow` in an unconstrained `TEXT` column. On a declined `ModelRetry`, delay is zero and
-`output_discarded=false`; these are event facts, not `model_retries` columns.
-A declined row's byte/item counts describe the failed generation, not discarded
-output; its next physical number is proposed, not dispatched. `model_attempts`
-also records `last_semantic_event_at`, `keepalive_count`, and
-`max_semantic_gap_ms`, the largest gap observed while the semantic stall bound
-was active; count and maximum gap are cumulative per logical attempt.
-The schema also records the content-free endpoint `refusal_reason` on
-compactions and the admitted `origin` (`user_prompt` or `host_wake`) on
-every route's `turns` row. It follows
-the per-schema file and mismatched-schema fail-closed rules; no migration is added.
+A terminal provider status/code produces a bounded failure log and
+independent telemetry event joined by attempt ID. An absent status/code
+stays null. Use the operator-safe diagnostic, never the raw body or
+nested upstream error. Redact secrets, account/email identifiers and
+format characters, then cap to one line. Redaction cannot guarantee
+absence of arbitrary echoed content. Do not recover withheld provider
+prose from a raw response.
 
-`job_events` records only closed classifications and numeric values: promotions
-by neutral operation (`start`, `poll`, `write_wait`, `await`), top-level versus
-nested dispatch, foreground hint source (`default`, `model_hint`, `background`)
-and selected hint milliseconds before early preemption; post-promotion process
-waits and child waits through the same neutral adapter carrier; committed notice counts by delivery point
-(`boundary`, `admission`, or `idle_wake`); and preemptions (`promoted`,
-`superseded`, or `wait_yielded`). Route provenance is joined through the session
-id, just as for usage, never copied into the event. Context previews and explicit
-terminal reads are not notice deliveries. A full writer queue may drop these
-observations, and no row is recovery authority. `product_events` records
-`run_bound_exit` with a closed `timeout` or `max_turns` status, not the operator
-message or stopped-job text. Host job wakes retain `host_wake` origin on every
-admitting route, including non-interactive run continuations; they never acquire
-human billing attribution after steering.
-
-A terminal model failure that carries a provider status or code emits a
-`plak.model` diagnostic log event and a `product_events` row of kind
-`model_attempt_failed`. Its existing `status` text column holds a JSON object
-with `attempt_id`, `http_status`, `provider_code` (or provider type, when
-available), and `excerpt`. Absent numeric status or code is null. The excerpt
-comes from the operator-facing diagnostic, which can include provider-supplied
-error text and may echo request content. It is not a copy of the raw exchange
-or the underlying error source. The product applies best-effort redaction for
-credentials, email addresses and labelled account identifiers, removes Unicode
-format characters, and keeps at most 300 UTF-8 bytes on one line. Redaction
-cannot guarantee that arbitrary echoed content is absent. An adapter that
-withholds provider prose (such as Anthropic) keeps its safe diagnostic and
-carries the validated type when available. OpenRouter's nested raw upstream body
-is not a diagnostic. The row joins to
-`model_attempts` by attempt id and does not change that table. The log is
-queued independently of the SQLite writer.
-
-**Commands.** `plakd telemetry status` prints the path, schema version, size on
-disk (the main database plus `-wal` and `-shm` if they exist), the configured
-retention, the writer's write-error, drop, and WAL-checkpoint-busy counts, and a
-row count per table; `--views` appends the recommended read-only SQL, which is
-the whole content of the retired `telemetry views` verb. `plakd telemetry sql`
-opens the store **read-only and symlink-refusing**, attaches `product.sqlite3`
-as `product` and `runtime.sqlite3` as `runtime`, both read-only, and builds the
-provenance view as a TEMP view after the attach -- a persistent view cannot
-reference an attached schema. A file that is not there is skipped rather than
-failing the query. The product store may contain prompt text;
-SQL is an operator inspection surface, not a content-free export. The provenance
-view selects locator, model/account/effort/composition, and, for a spawned
-child, its frozen `template` name (null on a root row). Blob columns
-render as a byte count, never as content. `--views` also prints the
-measurement queries: repeated reads per session (by digest, never by path),
-program mix per model and template, occupancy at compaction, wait outcomes,
-and the first-attempt footprint with its idle gap.
+Telemetry status reports schema, allocation, retention and writer
+condition. SQL opens without symlinks and attaches product/runtime
+read-only when present. Provenance is a temporary view joining the
+current locator and recorded selection, with frozen child template
+or null for root. Operator SQL can expose stored prompt text and is
+not a content-free export. Blob columns show length only; suggested
+views use digests, not paths. Code owns the SQL and column inventory.
 
 Prune whole sessions, oldest activity first; age-expired sessions first.
 Credential refresh rows are age-only. Hold an in-flight row only while
@@ -6710,47 +5959,26 @@ the provider groups render as an indented sub-block under the group name, so
 two windows can never be read as one. Balances close a block without a bar:
 they are amounts, not allowances.
 
-An account line appears only when the authenticated endpoint reported one, as
-an e-mail with a plan, an e-mail alone, or a plan alone; a vertical that
-reported neither shows no account line. OpenRouter instead uses the selected
-key's environment-variable name or `sha256:` fingerprint (chapter 04 section 3.1),
-plus free tier only when reported; provider key labels, including masked key
-prefixes or suffixes, are never displayed. The plan is never spliced into the
-block header, which is the vertical's own name.
+Show a subscription account line only for authenticated reported email
+or plan. Keep the vertical as header. For OpenRouter show key source
+or short fingerprint and only attested free tier, never a provider key
+label or masked key portion (chapter 04 section 3.1).
 
-The session ledger reports input and cached input, output and reasoning, model
-calls, host-measured turn wall time, and cost. Its label is
-`Session usage (since opened; resets on host restart):`. This is a
-process-local observation, not a persisted or lifetime total: a root ledger
-starts empty each time its hosted runtime opens, including exact reopen after
-a host restart. A client detach/reconnect to that same running runtime does
-not reset it. Only newly projected terminal usage, including recovery closures
-applied in this runtime, contributes; already-applied terminals are not replayed
-to restore a prior total. Child node ledgers likewise count turns projected in
-the current process, not a stored lifetime. Durable per-turn terminal usage and
-the telemetry `turns` rows (section 7.1) are not erased by reopening; telemetry remains
-disposable and subject to retention. The displayed session total is not a query
-over those historical rows. It does not list per-child
-attempts; those stay on the Agents list. Wall time is deliberately
-labelled as host-measured, because it includes local tool execution and any
-approval wait rather than being a provider-reported API duration.
+The session ledger counts new terminal projections since opening the
+runtime, including recovery closures. Reopen starts empty; a client
+reconnect to the same runtime does not reset it. Never replay already
+applied terminals or sum historical telemetry. Child ledgers are also
+process-local; per-child attempts stay in the tree. The ledger shows
+input, cached input, output, reasoning, model calls, cost and
+host-measured wall time including local tools and approvals.
 
-An idle read reuses a held projection younger than 60 seconds rather than
-re-querying every provider, and a rate-limited or Busy vertical **keeps its
-last Ready meters** rather than replacing a true observation with a lock-miss
-or rate-limit sentence. A projection that is only Busy is not treated as
-fresh: the next idle open retries, because a lock miss is contention, not a
-stable observation. A read during a turn is served with its age stated and does not re-query,
-without claiming a new provider read.
-
-`plakd usage --account <id>` narrows both the network read and output to that
-vertical; it accepts `codex`, `grok`, `claude`, `openrouter`, and `supergrok`,
-with that alias selecting the SuperGrok vertical. Unprobed
-accounts are not described as disconnected.
-`plakd usage --session <uuid>` opens that exact
-session and reports its descriptor-bound context status -- the only variant that
-attaches a runtime. Without a session there is no turn ledger, and the command
-says so rather than showing an invented one.
+Reuse a fresh idle projection. Busy or rate-limited default rows keep
+prior Ready meters; a Busy-only read does not establish freshness.
+Named account exceptions are in section 8.2. Busy-turn reads show held
+data and its age rather than re-querying. The account filter narrows
+both provider reads and output; an unprobed account is not disconnected.
+Only session-filtered usage opens a runtime, on the exact recorded
+descriptor; without it there is no turn ledger.
 
 ### 7.3 `plakd doctor`
 
@@ -6808,52 +6036,22 @@ templates warn and refuse the affected spawn rather than config load.
 The row inventory and closed result codes live in
 `bin/plakd/src/product_doctor.rs`.
 
-Each row prints a check name, a severity of `OK`, `WARNING`, or `ERROR`, a
-detail that leads with a closed result token -- `available`, `missing`,
-`unavailable`, `unsafe type`, `permissions`, `valid`, `invalid`, `unreadable`,
-`incompatible`, `corrupt`, `terminal`, `not a terminal`, and the provider- and
-template-specific words -- and a remedy, or `--` where none applies. Every remedy
-is a command or an action the operator can actually take, and the composition
-row names the two environment variables that locate the out-of-process engines:
-`PLAK_JS_HOST` for the JavaScript sidecar and `PLAK_PY_HOST` for the Python
-worker (each else a sibling `plakous-js-host` or `plakous-py-host` of the
-running binary). A composition host that the selected composition *requires* is
-an error; one that merely might be used is a warning.
+Report a check name, severity, closed result and actionable remedy when
+applicable. A missing required evaluator is an error; an optional one
+warns. The configured sidecar path or sibling lookup follows chapter
+06 section 6.1. Terminal checks neither read nor write the streams.
 
-The terminal checks are always `OK` and always say they were observed without
-reading or writing the stream, because a diagnostic that consumed a keystroke
-would be worse than no diagnostic.
-
-**One check is not offline.** The OpenRouter catalog probe performs discovery
-GETs -- never inference -- and only when a key resolves, the default account is
-OpenRouter, and a model is set; otherwise it short-circuits locally. Everything
-else, the root-template and spawnable-template readiness checks included, is computed from the
-persisted catalog and the offline credential posture. The help text says so,
-and so does this chapter, because "doctor is offline" would otherwise be a
-claim the code does not keep.
-
-Doctor also lists non-current `state/` entries with their retained file sizes,
-without opening foreign databases or following links. Vanished entries contribute
-zero bytes; unreadable entries produce `size unavailable: <error>` warning rows
-and count as warnings, never blocking the remaining report. Removal is explicit
-through `plakd state prune-legacy [--yes] [--forget-missing-launches] [--prune-orphaned-references]`, never automatic (section 2.5).
-
-The OAuth rows read the same offline credential classification as `plakd status`
-and model runs, so doctor never calls a record they refuse healthy. RESULT is
-`signed_out`, `ready`, `acceptance_required`, `refresh_required`,
-`refresh_outcome_unknown`, `revoked`, `retired_format`, `profile_changed`,
-`written_by_newer_build`, `profile_inactive`, `unsupported`, or `unreadable`
-when the read itself fails; a record a run would refuse is a failure, and FIX is
-that classification's remedy. DETAIL keeps the record's raw status, generation
-and age and the last refresh telemetry.
-
-Doctor also prints the compiled-review warnings described in section 8.6, regardless
-of configured accounts. These local warnings count in its summary and do not
-change credential classification or independently create a blocking failure.
-
-The report ends with a count of passes, warnings, and failures, and a pointer
-to `plakd status` for provider credentials -- doctor is not the credential
-authority. Warnings alone exit 0; one or more failures exit 5.
+Only configured OpenRouter model discovery can contact a provider, and
+only with a resolved key. It never dispatches inference. All other
+readiness checks use saved catalogs and offline posture, including root
+and spawn templates. Runner SSH configuration inspection never connects.
+Legacy path inspection follows section 2.5; unreadable sizes warn
+without blocking the remainder. Never auto-remove legacy state.
+OAuth rows match status and run classification, with generation, age
+and the refresh observation when available. Review-date warnings do
+not change credential readiness or block on their own (section 8.6).
+Report pass, warning and failure counts and refer to status for
+credentials. Warnings alone exit zero; failures exit 5.
 
 ## 8. Onboarding and credentials
 
@@ -6953,132 +6151,75 @@ own validation and credential writes.
 
 ### 8.3 Local and remote
 
-Confirmed host login always uses Remote mode: Codex device code, Grok/Claude
-masked paste. `account_login_start` binds exact notice revision and explicit
-newer-build replacement consent. The host acknowledges that exact notice,
-retains the opaque pending token and records machine provenance on success
-(best-effort warning on failure). It never invokes a terminal confirmation
-helper. Challenge URLs/codes are private request responses, never observations,
-snapshots or resync data. Paste is bounded at 16 KiB including whitespace.
-Consent reports the stored credential's actual newer-build classification,
-separately from the requested replacement flag. A challenge warns when opening
-the flow retired an unusable record whose remote grant may remain active.
-Completed progress carries a required nullable `warning` for a same-upstream
-sibling: its provider limits are shared, not additional allowance.
-Malformed or state-mismatched paste is a typed no-effect refusal and retains
-the pending token and input channel for a corrected submission. Local key-store,
-account admission and logout notice refusals are likewise distinct from unknown
-outcomes after a potentially effectful write or exchange starts.
-One native-account attempt is pending host-wide, at most three accounts total
-and two per principal, three starts/minute/principal, at most 15 minutes or the
-provider expiry. Poll is at most once/second. Grants and attempts bind principal,
-connection and generation. Device-login unavailable has no loopback fallback;
-use host CLI with explicit port 1455 forwarding instead, never copied tokens.
-Login admission releases the principal's mutation single-flight permit once the
-attempt is recorded; a pending login does not block another admitted login or
-an unrelated credential/config mutation. Refused admission preserves its grant
-and does not charge a mutation or start quota.
+Confirmed host login uses Remote mode. The start binds exact notice
+revision, replacement consent, principal, connection and generation.
+Acknowledge the exact notice, report the actual stored classification
+separately from requested consent, and never run terminal confirmation.
+Keep the opaque token. A private request response carries the challenge,
+never a snapshot or resync. Warn if a retired local record may retain a
+remote grant. Completed progress can warn of a sibling sharing upstream
+limits. Machine provenance is best effort (chapter 04 section 3.1).
+Malformed/state-mismatched paste is a no-effect refusal and preserves
+the pending token and channel. Distinguish pre-effect key, account and
+logout refusals from ambiguous writes/exchanges.
 
-Host login replaces the selected native account for every build/home of this
-user on that machine. Other machines use independent login families. Cross-
-process races settle through the existing credential-store generation CAS.
+Enforce attempt, principal, expiry, poll and start quotas; an attempt
+belongs to its connection and account. Recording it releases mutation
+single-flight admission, so unrelated allowed mutations can proceed.
+Refused admission keeps consent and charges no quota. Login on this
+machine updates the exact slot shared by its builds/homes; other
+machines use independent login families. The store generation CAS
+settles races. Chapter 04 section 3.6 owns credential input and
+callback safety; the host account service owns exact limits.
 
-Nothing here is a hosted service, so *local* and *remote* describe only where
-the browser is relative to this machine.
+Local CLI opens a browser. Only Codex uses loopback, choosing the
+first free pinned redirect; Claude and Grok still require paste.
+SSH refuses local login instead of switching. Remote opens no browser
+or listener: Codex displays a device code and waits without terminal
+input, while Claude and Grok paste from the authorize page. There is
+no Codex paste or separate device flag. A device challenge tells the
+operator to continue only for a login they started here. Waiting,
+cancellation or expiry writes neither credential nor recovery marker
+before exchange. Unavailable device authorization gives a local or
+explicitly forwarded loopback remedy, never automatic fallback or
+copied credentials.
 
-- **Local** (`plakd login <account>`) asks the platform to open the authorize
-  URL here. A loopback callback can only be received when a browser on this
-  machine can reach localhost, which is what local buys.
-- **Remote** (`plakd login <account> --remote`) binds no socket and opens no
-  browser. For Codex it is the provider's device-code flow: the CLI shows the
-  verification URL, a one-time code, the code's lifetime and the rule
-  "continue only if you started this login in plakd; if someone gave you this
-  code, cancel", then waits for approval without reading the terminal; Ctrl-C
-  cancels. SuperGrok and Claude carry the authorize URL to another machine and
-  paste the code their page displays back. There is no pasted-callback path
-  for Codex and no separate `--device` flag.
+All flows use exact registered PKCE/redirect and state validation
+(chapter 04 section 3.6), including nonce where issued. Claude accepts
+its bound code/state, callback URL (including admitted legacy host),
+code query or bare code forms. The paste prompt allows copying the
+authorize URL again; an empty line cancels. Bound the raw line
+including whitespace and terminator in zeroizing storage before
+trimming. Keep cooked editing/signals but no echo. Restore terminal
+modes and flags on every exit including unwind; discard pending
+input before echo on refusal or cancellation.
 
-The CLI **refuses** a local login when it detects an SSH session rather than
-silently switching modes, and tells the operator to re-run with `--remote`.
-
-A Codex device code lasts 15 minutes. Waiting for approval writes nothing
-locally: no credential and no login-recovery marker exist until the approved
-code is exchanged, so Ctrl-C or expiry while waiting leaves the account as it
-was. An expired code fails with "the device code expired before it was
-approved; run `plakd login codex --remote` for a new code". When the provider
-answers the device-code request with 404, login fails with "device-code login
-is not available for this account/server" and names the remedies: run
-`plakd login codex` on a machine with a browser, or forward port 1455
-(`ssh -L 1455:localhost:1455 <host>`) and run `plakd login codex` there.
-
-**Only one vertical has a loopback flow at all.** Codex binds the first free of
-its two pinned loopback ports and completes by itself with nothing pasted;
-Claude and SuperGrok are paste-completed *even locally*, because neither
-provider's page calls back to localhost. That is why the host's waiting event
-carries a flag that really means "this attempt needs a paste".
-
-Every vertical is authorization-code with PKCE (S256); the Codex device flow
-exchanges its code with the PKCE verifier the provider issued (chapter 04 section 3.6). Callback input validates
-the exact redirect origin, port, path, and query grammar and compares state in
-constant time; a nonce is validated where the provider issues one. Claude
-accepts any of the four shapes its page can produce -- `code#state`, the
-complete callback URL including the legacy host, a bare `code=` query string,
-or a bare code -- and validates the shape and the state binding whichever
-arrives. At a paste prompt, `c` re-copies the authorize URL and an empty line
-cancels. Pasted input disables `ECHO` and `ECHONL` while preserving cooked
-editing (`ICANON`) and signal handling (`ISIG`). The raw line, including
-whitespace and its terminator, is bounded before trimming and held in zeroizing
-storage through completion. Success, refusal, Ctrl-C, and unwinding restore
-terminal modes and file flags; refusal and cancellation flush pending terminal
-input before restoring echo. Both copy commands use the terminal UI effect
-port, so offline workflow tests never launch a clipboard process.
-
-**MCP server logins** use the same local and remote split through the same
-terminal effects. `plakd mcp login <id>` opens the authorize URL here and
-completes on its loopback callback at `http://127.0.0.1:<port>/callback`
-(the table's `oauth_callback_port`, else an ephemeral port), with nothing
-pasted; it reminds at 30 s and times out at 120 s. `--remote` binds
-nothing. When the authorization server
-advertises device authorization it shows the verification URL, the user code,
-its lifetime and the same anti-phishing rule and waits for approval;
-otherwise, or when the server refuses the device request before showing a
-code, it prints the authorize URL and takes the full callback URL pasted back
-from the browser that could not load it. An SSH session refuses a local login
-with the hint to re-run with `--remote`. Before anything is written the
-command prints the authorization server it is about to use and the scope it
-requests. A login replaces the server's previous login only once the new one
-is stored; a failed or cancelled login leaves the old one as it was.
+MCP uses the same explicit Local/Remote split. Local opens the
+configured loopback callback without paste and refuses over SSH.
+Remote binds nothing: use advertised device authorization, else
+accept the full pasted callback, including device refusal before a
+code was shown. Show the authorization server and requested scope
+before writing. A failed or cancelled login does not replace the
+old record; commit replacement only after successful storage.
 
 ### 8.4 Refresh, quarantine, and recovery
 
-Before any refresh network call, plakd writes an outcome-unknown marker to the
-credential slot, so a crash mid-refresh is a **quarantine** rather than a
-silently reused token. Quarantine is a safety property, not a fault.
+Before dispatch a refresh claims the slot with an outcome-unknown
+marker. Codex and Claude quarantine an unknown result; only login
+clears that condition. SuperGrok can restore readiness for retryable
+transport, 429/5xx, invalid success or aborted-after-send outcomes,
+and the next refresh is a new claim, never replay of the ambiguous
+POST. Other 4xx, invalid grant or changed account remain unknown
+and require login. Freshness margin and claims follow chapter 01
+section 7.3 and chapter 04 section 3.3.
 
-Codex and Claude stay fail-closed there and require a fresh `plakd login`.
-SuperGrok is different, and deliberately so: a retryable unknown outcome is
-treated as a **new claimed generation** of the already-stored refresh token
-rather than a replay of the ambiguous POST. Transport failures, HTTP 429 and
-5xx, a 2xx that fails local validation, and an abort after the POST started all
-restore the credential to ready; HTTP 4xx, `invalid_grant`, and an account
-change stay terminally unknown and need a login. Access tokens on that vertical
-are short, so the case is common enough that diagnosing it matters. SuperGrok
-also refreshes 300 s before expiry (native `grok` parity), and an HTTP 401 on an
-inference dispatch forces one claimed refresh and exactly one re-dispatch of the
-same operation before the authentication failure is surfaced.
-
-That 401 rule is not xAI-only. Codex opts into the same shared Responses hook,
-and Claude has the equivalent hook at its own Messages attempt host: a 401 head
-forces one claimed refresh and re-dispatches the same logical operation once
-with the renewed grant, within the kernels' shared turn retry budget of four
-physical requests (Plakous spec 01 section 13.1). It stays fail-closed in every
-direction -- a refresh that is itself rejected ends the attempt not ready on the
-provider's own 401, a second 401 is surfaced as-is, and the retry is refused
-whenever the facts show provider acceptance or a possible hosted effect.
-Nothing about the credential quarantine rules above changes: only the
-*scheduling* of a refresh does. This automatic retry is scoped to ordinary root
-turns. Session workflows, including native compaction, surface their first 401
-without invoking the refresh hook or issuing a second request.
+On a 401 head in an ordinary root turn, each native route can claim
+one refresh and retry the same logical operation exactly once within
+the shared retry budget (chapter 01 section 13.1). A rejected refresh
+surfaces the original 401 and not-ready state; a second 401 surfaces
+as received. No retry after acceptance or possible hosted effect.
+This changes scheduling, not quarantine. Workflows including native
+compaction return their first 401 without this hook or a second send.
 
 Every other automatic replay of a turn's model request follows the turn retry
 policy (Plakous spec 01 section 13.1): refused or unsent requests, cost-only requests
