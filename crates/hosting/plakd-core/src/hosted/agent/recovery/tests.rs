@@ -2553,7 +2553,7 @@ async fn close_tombstones_unstarted_spawn_and_resumes_interrupted_retirement() {
         };
         let locator = session.release().await.unwrap();
         assert_eq!(
-            AgentSessions::inspect_spawn_genesis_sqlite(&fixture.database(), &operation).unwrap(),
+            sessions.inspect_spawn_genesis(&operation).await.unwrap(),
             SpawnGenesis::Unstarted { revision: 0 }
         );
         fixture
@@ -2602,6 +2602,119 @@ async fn close_tombstones_unstarted_spawn_and_resumes_interrupted_retirement() {
             [locator.session_id().to_string()], |row| row.get::<_, bool>(0),
         ).unwrap();
         assert!(tombstoned, "{cut}");
+    }
+}
+
+#[tokio::test]
+async fn close_and_recovery_refuse_non_genesis_evidence_without_settling() {
+    for case in ["started", "leased", "archived"] {
+        let fixture = Fixture::new(&format!("refuse-unstarted-{case}"));
+        let id = fixture.spawn();
+        let operation = spawn_child_operation_id(&fixture.tree_id, &id).unwrap();
+        let sessions = fixture.sessions();
+        let CreateSessionOutcome::Created { session, .. } = sessions
+            .create(CreateSessionRequest::new(
+                operation.clone(),
+                fixture.binding(),
+            ))
+            .await
+            .unwrap()
+        else {
+            panic!("expected an accepted create");
+        };
+        let held = match case {
+            "leased" => Some(session),
+            "started" => {
+                session
+                    .agent()
+                    .prompt("start work")
+                    .await
+                    .unwrap()
+                    .result()
+                    .await
+                    .unwrap();
+                session.release().await.unwrap();
+                None
+            }
+            _ => {
+                let locator = session.release().await.unwrap();
+                sessions.archive(locator).await.unwrap();
+                None
+            }
+        };
+        fixture
+            .runtime
+            .mutate_then_emit(false, {
+                let id = id.clone();
+                move |tree| {
+                    tree.record_host_retirement(&id, LEGACY_RUNNER_READ_FAILURE.into())
+                        .and_then(|()| tree.fold_due(&id).map(|_| ()))
+                        .map_err(|error| error.message)
+                }
+            })
+            .await
+            .unwrap();
+
+        let locator = AgentSessions::genesis_locator_for(&operation).unwrap();
+        let db = rusqlite::Connection::open(fixture.database()).unwrap();
+        let counts = || {
+            db.query_row(
+                "SELECT archived,feed_tail,
+                        (SELECT count(*) FROM archive_receipts WHERE session_id=?1),
+                        (SELECT count(*) FROM delete_tombstones WHERE session_id=?1),
+                        (SELECT count(*) FROM create_receipts WHERE session_id=?1)
+                 FROM sessions WHERE session_id=?1",
+                [locator.session_id().to_string()],
+                |row| {
+                    Ok((
+                        row.get::<_, bool>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, i64>(4)?,
+                    ))
+                },
+            )
+            .unwrap()
+        };
+        let before = counts();
+        let revision = tree_revision(&fixture);
+        let dispatches = fixture.dispatches();
+        let assert_unmodified = || {
+            assert_eq!(tree_revision(&fixture), revision, "{case}");
+            assert_eq!(fixture.status(&id), NodeStatus::RecoveryRequired, "{case}");
+            assert_eq!(
+                fixture.failure_kind(&id).as_deref(),
+                Some("session_retirement"),
+                "{case}"
+            );
+            assert!(fixture.locator(&id).is_none(), "{case}");
+            assert_eq!(counts(), before, "{case}");
+            assert_eq!(fixture.dispatches(), dispatches, "{case}");
+        };
+        let (recovered, refusal) = fixture.recover_agent(&id).await;
+        assert!(!recovered, "{case}: {refusal}");
+        assert!(
+            refusal
+                .to_string()
+                .contains("does not prove an unstarted create"),
+            "{case}: {refusal}"
+        );
+        assert_unmodified();
+        let (closed, refusal) = fixture
+            .invoke("close_agent", json!({ "agent_id": id }))
+            .await;
+        assert!(!closed, "{case}: {refusal}");
+        assert!(
+            refusal
+                .to_string()
+                .contains("does not prove an unstarted create"),
+            "{case}: {refusal}"
+        );
+        assert_unmodified();
+        if let Some(session) = held {
+            session.release().await.unwrap();
+        }
     }
 }
 

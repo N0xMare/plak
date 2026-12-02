@@ -487,8 +487,12 @@ runtime binding. It leaves inherited workspaces untouched. If the child has
 its own minted copy, recovery waits for that copy's original placement to
 be ready before settling the refusal and removing the copy.
 If the retained runtime shows work or cannot prove that the child never
-started, this exception does not apply. All other settlement checks still
-apply.
+started, this exception does not apply. Keep 9p in place and preserve the
+stopped backup. Do not edit either SQLite database. Escalate with the cut
+refusal's blocker counts and safe identifiers.
+For this legacy failure, 9p recovery can refuse create replay with
+`Revalidation`, and 9p `close_agent` can leave the child unchanged.
+All other settlement checks still apply.
 
 If staging refuses, keep the predecessor in place. Diagnose the reported
 IDs with the predecessor build and in the original workspace and runner
