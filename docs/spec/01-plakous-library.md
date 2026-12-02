@@ -1291,7 +1291,8 @@ Exact rebind keeps presentation, environment and instruction sources
 byte-identical. Recompiling target re-reads all caller-compiled inputs,
 including instruction sources. Both preserve canonical tool authority,
 caller instructions, workspace environment and effect policy; a forbidden
-source change names instruction files and the recompiling option.
+source change names instruction files and the recompiling option. Chapter 03,
+Section 5.3 owns child follow-up eligibility for a recompiling rebind.
 
 ### 5.8 Branch authority
 
@@ -1386,8 +1387,9 @@ empty request; preserve order/duplicates and return false for absent or
 incomplete pairs, with no rendering or execution.
 
 The header binds session, sequence, branch, commit timestamp and change;
-wall time is observational only. Change kinds and fact fields are defined
-in the feed vocabulary and codec. Created includes seeded genesis; Branched
+wall time is observational only. Change kinds, fact fields and feed bounds
+are defined in `crates/core/agent/src/feed.rs`; its `wire.rs` owns the codec.
+Created includes seeded genesis; Branched
 publishes the target and source identity; bulk release records once per
 released lease; archive names the initial branch and covers all branches.
 No-op prune and exact release replay append nothing.
@@ -1434,7 +1436,7 @@ records and branches it sources, advancing cursor across other records.
 Each create starts a new cursor. Oversized records refuse before commit.
 Store retains a contiguous suffix, trims oldest records after publication
 in bounded batches to seven eighths of the exceeded bound, and does not trim
-because of checkpoint pruning. Limits live in the feed implementation.
+because of checkpoint pruning. Both backends use the same feed bounds.
 Below retained-from minus one, return current heads and BehindRetention;
 reseed from canonical head and resume at tail. Reseeding proves nothing
 below retention. Resolve outstanding requests with an exact-id retry, not
@@ -1455,8 +1457,9 @@ content is invalid. Pruned requests may use the authenticated current head
 by entry, call/operation or terminal identity, never guess a removed result.
 The leased publication cache and cold store have identical answers.
 
-- Items return bounded ordinal ranges byte-identical to live presentation.
-  Check supplied boundary identities. Split large ranges at one checkpoint,
+- Items return at most 4,096 items byte-identical to live presentation.
+  Check supplied boundary identities. Split larger ranges at one checkpoint
+  and check ordinal continuity,
   with first identity only on the first chunk and last only on the last.
   Without first identity refuse fallback as NotRetained.
 - Call reads return committed call, full result and job terminal, or steer
