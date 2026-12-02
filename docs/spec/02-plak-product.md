@@ -164,25 +164,28 @@ The home separates configuration, secrets, caches, host sockets, and
 runner state from the durable `state/<key>/` cohort (section 2.5).
 That directory contains `runtime.sqlite3`, the merged `product.sqlite3`,
 and per-session logs, jobs and maintenance ownership inventories. Only the
-current key opens as authority. See `bin/plakd/src/home/` for product layout
-and section 4.6 for the control socket. On a runner machine, `<home>/runner/`
-is its private runner home, not the host's `<home>/host/runner/`.
-Only the host uses the latter's exact-build daemons; stdio runner
-connect never selects them.
-Runner home creation is idempotent across concurrent first launches;
-each store initializes transactionally. Close an existing runner home
-to 0700 and refuse an unreadable runner owner floor. Layout and modes
-are defined in bin/plakd/src/commands/runner/home.rs; old references
-are cleanup inventory only (section 2.5).
+current key opens as authority. Concurrent first launches need no lock:
+home and state directory creation is idempotent, and each SQLite store
+initializes inside its own transaction. See `bin/plakd/src/home/` for the
+product layout, section 4.6 for the control socket and section 2.5 for
+legacy reference cleanup.
+
+On a runner machine, `<home>/runner/` is private and distinct from the host's
+`<home>/host/runner/`. Only the host uses the latter's exact-build daemons;
+stdio runner connect never selects them. Close an existing runner home
+to 0700 and refuse startup if its owner floor is unreadable. See
+`bin/plakd/src/commands/runner/home.rs` for runner layout and modes.
 
 See chapter 07 section 1 for project overlay and template precedence.
 
 State-using starts check every home ancestor and reject symlinks and
 non-directories except the platform's approved system links. An existing
-nonempty home must be owned by the effective uid and mode 0700; writers
-refuse rather than repair it, and doctor reports an error with the path
-and `chmod 700 <path>` remedy. Set 0700 on creation or on an owned empty directory,
-never on an existing nonempty home. Create secrets/ at 0700. Subscription
+nonempty home must be owned by the effective uid and mode 0700. Writers
+refuse rather than repair it, naming the path and `chmod 700 <path>`;
+doctor reports the same as an error. Read-only inspection reports the
+problem and remedy too. Set 0700 on creation or on an owned empty
+directory, never on an existing nonempty home. Create `secrets/` at 0700.
+Subscription
 OAuth state is outside the home, unlike MCP OAuth (section 2.3); the tree's
 workspaces belong to the launch checkout (chapter 03).
 
@@ -233,9 +236,10 @@ deadline, yielding without store locks, until authoritative commit or
 operator cancellation/shutdown. Only committed writes install queue state
 or clear a store pause; new paid work waits on all affected colocated
 stores, retrying the retained or a minimal authoritative write. Never
-change command identities or replay effects to repair views. One
-coalesced live notice per attachment identifies volume, space, work and
-retry independently of blocked writers; location never enters history,
+change command identities or replay effects to repair views. Sample the
+live storage notice every five seconds independently of blocked writers
+and coalesce it per attachment until the state changes. It identifies
+volume, space, retained work and retry; location never enters history,
 export or session log. Interrupted writes keep queue identities and the
 loop available, not a generic host failure. Cancel
 or quit leaves recovery-required if recording fails, never fabricates
@@ -286,8 +290,8 @@ paths, even across principals. Only confirmed close of one's own
 terminals precedes ordinary release. Ambiguous close is unknown.
 Enforce per-session, principal and host quotas; an identical lookup does
 not spend a new attempt. Rolling quota exhaustion is proven-no-effect
-terminal_backpressure; round retry_after_ms up to the remaining window.
-Other backpressure may report unknown timing.
+`terminal_backpressure` and preserves consent. Round `retry_after_ms` up to
+the remaining window. Other backpressure may report unknown timing.
 Compact completed receipts into fences; saturation refuses only new
 opens in that namespace, never inventory, bind or agent work.
 
@@ -489,10 +493,9 @@ obsolete indexes only cost a rebuild.
 
 ### 2.5 Versioned state
 
-Bare status reports headroom alongside all verticals. Status --json
-reports local store headroom only without contacting the gateway.
-Neither probes nor periodic host
-advice scan retained rows. Section 2.2 owns interactive fill; the shell's
+Bare `status` adds store headroom without changing the credential table.
+`status --json` reports only local store headroom and does not contact the
+gateway. Neither probes nor periodic host advice scan retained rows. Section 2.2 owns interactive fill; the shell's
 periodic diagnostic uses the cap (`bin/plakd/src/runtime_headroom.rs`).
 
 Backup pins one read-only snapshot of both databases or retries/refuses.
@@ -757,12 +760,13 @@ usage anchor. Use single-paid-dispatch and offline fallback; if the
 protected history cannot fit, refuse capacity rather than dropping
 arbitrary prose (chapter 01 section 10). Reload reports message count
 and estimated tokens, and that the first request rebuilds the prompt cache.
-The estimate is not billing or admission. Import warns using the actual
-seed route and reported/admitted windows; over-window history refuses the
-first prompt unless compacted. Unknown capacity skips the warning
-that is deleted after a bounded probe; credential/catalog resolution
-is permitted, but tool-plan compilation, MCP, runtime creation and
-inference are not.
+The estimate is not billing or admission. Before carrying, import warns on
+stderr using the actual seed route and reported/admitted windows; over-window
+history refuses the first prompt unless compacted. Unknown capacity skips
+the comparison, not import. Inspect carry with a temporary private export
+that is deleted after a bounded probe. The probe may resolve credentials
+and catalog, but it does not compile a tool plan, start MCP, create a
+runtime or dispatch inference.
 
 Normalize, redact and bound transcript independently (section 2.6).
 Import writes rows as anchor-zero lane-one intents in the product
@@ -1425,9 +1429,10 @@ its detached process in its own process group with cleared environment
 (PATH, HOME, PLAK_HOME) and separate build-local stderr log
 (bin/plakd/src/commands/runner.rs:511). Serve accepts only absolute
 parent-free paths under admitted roots or copies, outside the home.
-Home-local startup needs no runner.toml, never recreates a deleted home,
-and binds only its own host ID within that protocol version. It exits on
-idle or socket removal/replacement and reconciles before sessions open.
+Home-local startup needs no `runner.toml`, never recreates a deleted home,
+and binds only its own host ID within that protocol version.
+`runner serve --local` exits after 300 s idle or upon socket removal or
+replacement; it reconciles before sessions open.
 Pairing requires known build identity and proves bind over strict SSH
 before saving the pin. Remote inspection shows only its host's lines
 without job bodies; local inspection counts held/orphaned jobs or
@@ -1480,8 +1485,8 @@ A Working head supplies an uncounted header showing that uncommitted
 items are absent; JSONL history_snapshot carries head, status,
 recovery_phase and note. Items show identity, kind, display text and tool
 counts, not replay or payloads. Only exact segment provenance gives a
-compaction pass and count; child history wording and pass labels are in
-bin/plakd/src/commands/session/read_only.rs:182. Apply kind filter
+compaction pass and count. The two compaction forms are rendered by
+`crates/plakous/src/sessions/read.rs:92`. Apply kind filter
 before tail; JSON emits these same rows as JSONL. Child reads precede
 state admission, telemetry and diagnostics.
 
@@ -2295,9 +2300,12 @@ terminal_busy unless explicit takeover revokes that principal's old
 controller. Changed generation/instance is lost; runner loss suspends
 without disconnecting. Unproved cleanup pins and refuses release.
 Release waits less than runner cleanup (chapter 04 section 2.9); a
-termination_unknown is not proof of cleanup. Retry closing with fresh
+`termination_unknown` is not proof of cleanup. Retry closing with fresh
 consent. Host stop bounds its wait and logs unresolved pins; runner
-cleanup can continue. Do not
+cleanup can continue. The four-second bounds are set in
+`bin/plakd/src/host/console/terminals/requests.rs:313` and
+`bin/plakd/src/terminal_registry/lifecycle.rs:40`. Do not signal remembered
+PIDs or claim death without proof. Close only the caller's terminals
 before ordinary release; never affect other principals or agents.
 Acknowledgment of unknown survivors does not claim exit.
 
@@ -2317,8 +2325,10 @@ ending. Close admission before drain; late input/credit does nothing.
 Disconnect/hidden browser detaches controller, not shell. Reattach with
 fresh consent, without lost-input retry. Scheduling is client-private.
 The host enforces and advertises face limits and capabilities; rate
-refusal leaves other traffic alone, even when multiplexing terminals,
-typing and tree expansion. Registry and terminal console own the limits.
+refusal returns `rate_limited` without detaching other traffic (the
+test-only client contract is in
+`bin/plakd/src/host/console/terminals/tests/rate_wire.rs:241`). The registry
+and terminal console own the limits.
 
 Files/Changes observe a saved root or node at its runner via BuildRead
 without opening, waking, recreating or journaling. Unknown or retired
@@ -2377,9 +2387,9 @@ content-free diagnostic and leaves non-web directory available;
 malformed config refuses web startup. Typed allowlisted writes require
 exact if-match revision; conflict never merges. Distinguish saved
 from published-with-uncertain-durability (chapter 07 sections 1, 3
-and 5). Validation gives field, code and short guidance bounded by
-plakd-wire-types, not supplied values or raw parser/resolver errors.
-Identify root/working-set index,
+and 5). Validation gives field, code and guidance of at most 512 UTF-8
+bytes, not supplied values or raw parser/resolver errors. Identify
+root/working-set index,
 affected profile ID and dotted config key. Empty working sets and
 missing templates refuse before publication. Console writes change no
 persisted version, export encoding, binding input or runner protocol.
@@ -2419,8 +2429,8 @@ need no permit. Exhaustion yields per-account deadline diagnostics
 without erasing measured subtotals. Usage keeps accepted as-of,
 half-open recorded coverage and decimal counters versus null unknowns.
 Usage cursors bind principal, filter, window, host generation and
-source revision. TTL or credential/key changes expire them, not
-telemetry writes.
+source revision. The cursor TTL (`bin/plakd/src/host/console/limits.rs:12`)
+or credential/key changes expire them, not telemetry writes.
 No SQLite transaction spans pages. Console may share exact fenced
 native allowance and, under local custody, legacy result/in-flight
 read; never the reverse. Native identity comes from that read or is
@@ -3601,8 +3611,10 @@ uncertain stop/closed inspection is not idle proof.
 
 Socket replacement/removal requires held host lock (chapter 04
 section 4.7). Verify owner and peer uid. Socket is a remote face and
-Welcome names no session. Close excess pending handshakes unanswered;
-bound output and
+Welcome names no session. Close excess pending handshakes unanswered
+and retry failed accepts after a backoff. See
+`bin/plakd/src/host/socket.rs:41` for the pending limit and
+`bin/plakd/src/host/socket.rs:47` for the backoff. Bound output and
 check no-progress and hard total deadlines. Snapshots pace separately
 (section 4.4). Another peer never waits for a stalled writer.
 Diagnostics give size/time/frame class, not contents. Check stop
@@ -4700,8 +4712,10 @@ a compatibility try-lock for at most 100 ms. Release before provider I/O, hold
 exact Ready lease, then recheck generations under same bounded lock.
 Forced mutation keeps compatibility guard. Local writer/refresh
 contention is Busy, never quarantine or provider staleness; it does not
-identify a holder and advises retry because nothing was sent. Hosted
-read retries it; siblings' network I/O is not contention. Native
+identify a holder and advises retry because nothing was sent. The exact
+wording is `USAGE_BUSY_REASON` in
+`crates/hosting/plakd-core/src/hosted/subscription_usage.rs:67`.
+Hosted read retries it; siblings' network I/O is not contention. Native
 providers have concurrent five-second deadlines including lock retry;
 the batch waits at most those same five seconds. A timed-out vertical
 does not hide completed siblings. OpenRouter is on demand. Only a
@@ -4808,8 +4822,9 @@ readiness checks use saved catalogs and offline posture, including root
 and spawn templates. Runner SSH configuration inspection never connects.
 Size legacy paths without opening foreign databases or following links.
 Budget exhaustion reports unavailable size without warning; unreadable
-sizes warn without blocking the rest. Never remove automatically; use
-explicit state prune-legacy and the review rules in section 2.5.
+sizes warn without blocking the rest. Never remove automatically. Use
+`plakd state prune-legacy [--yes] [--forget-missing-launches] [--prune-orphaned-references]`
+and the review rules in section 2.5.
 OAuth rows match status and run classification, with generation, age
 and the refresh observation when available. Review-date warnings do
 not change credential readiness or block on their own (section 8.6).
@@ -4947,7 +4962,8 @@ input, while Claude and Grok paste from the authorize page. There is
 no Codex paste or separate device flag. A device challenge tells the
 operator to continue only for a login they started here. Waiting,
 cancellation or expiry writes neither credential nor recovery marker
-before exchange. Expiry requires a new code from plakd login codex --remote.
+before exchange. Expiry requires a new code from `plakd login codex --remote`;
+the error wording is in `bin/plakd/src/commands/support.rs:561`.
 Unavailable device authorization gives a local or
 explicitly forwarded loopback remedy, never automatic fallback or
 copied credentials.
@@ -5086,25 +5102,24 @@ prints the same two facts for one account on one line.
 
 Recorded refresh outcomes follow section 7.2's named-sibling attribution limitation.
 
-An OAuth account whose offline read fails is still a row, under Setup needed.
-Its PROFILE is `--` and its CREDENTIAL names the state and the repair from the
-same classification as other native-subscription failures: `Unsafe storage  /  ...`
-with the path and the mode repair the
-store inspection names, and that classification's repair text otherwise. When
-that unsafe-storage repair would exceed the 512-character cell cap, the cell is
-`Unsafe storage - run plakd status <account> for the fix` instead of a path cut
-mid-remedy; `plakd status <account>` prints the repair in full. A
-credential this build can read but not use stays a normal row; login-required
-(an earlier build's Codex login, or a payload this build cannot parse) reads
-`Login required - plakd login <account>`. A Grok or Claude record written under
-another compatibility profile, or by an older build whose format reads as one,
-reads `Profile changed - run plakd login <account>` with its compatibility
-acceptance read on its own, and `plakd status <account>` prints
-`credential=profile-changed` and exits 0; `plakd login <account>` replaces it and
-says so. A record a newer build wrote reads
-`Written by a newer plakd build - use that build, or plakd login <account> to
-replace it`, and `plakd status <account>` prints `credential=written-by-newer-build`. The other OAuth accounts and the
-API-key rows are printed either way, and one API-key read that fails is an
+An OAuth account whose offline read fails remains under Setup needed,
+with no profile verdict. Its credential cell uses the same failure
+classification and repair as other native-subscription errors. Unsafe
+storage shows the path and mode repair unless it would exceed the cell
+cap, in which case the table directs the operator to
+`plakd status <account>` for the full remedy. The exact cell strings are
+in `bin/plakd/src/commands/support.rs:657`.
+
+A readable but unusable credential still has a normal row. Login
+required includes a retired Codex login or an unreadable payload.
+A Grok or Claude record under another compatibility profile, including
+an older format read as a profile change, keeps its own compatibility
+acceptance. See `bin/plakd/src/commands/support.rs:350` for the labels and
+repairs for these states and for records from newer builds.
+`plakd status <account>` reports `credential=profile-changed` and exits 0,
+and a new login replaces the record and says so. For a newer-build record,
+`plakd status <account>` reports `credential=written-by-newer-build`. The other OAuth accounts and
+API-key rows still print, and one API-key read that fails is an
 `Unreadable` cell rather than an aborted table. The command stays offline and
 exits 0. `plakd status <account>` still exits 3 when that one account cannot be
 read, with the repair on stderr.
