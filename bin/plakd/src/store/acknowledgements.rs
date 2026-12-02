@@ -23,13 +23,13 @@ impl ProductStore {
     ) -> Result<(), RecordStoreError> {
         #[cfg(feature = "test-support")]
         let _settle = super::SettleCommitTrace;
-        self.durability(true)?;
-        let gate = self.gate.clone();
-        let _write = gate.lock()?;
+        let writer = self.connection.clone();
+        let mut connection = writer.lock()?;
+        connection.durability(true)?;
         let ended = acknowledgement.ended_at.map(to_i64).transpose()?;
         // `ended_at IS ?` matches NULL to NULL, which a PRIMARY KEY does not
         // (SQLite treats those NULLs as distinct). One statement is atomic.
-        self.connection
+        connection
             .execute(
                 "INSERT INTO agent_acknowledgements(tree_id,agent_id,attempt_id,attention,ended_at,acknowledged_at) \
                  SELECT ?1,?2,?3,?4,?5,?6 WHERE NOT EXISTS (\
@@ -53,8 +53,9 @@ impl ProductStore {
         &mut self,
         tree_id: &str,
     ) -> Result<Vec<AgentAcknowledgement>, String> {
-        let mut statement = self
-            .connection
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
+        let mut statement = connection
             .prepare(
                 "SELECT agent_id,attempt_id,attention,ended_at FROM agent_acknowledgements \
                  WHERE tree_id=?1 ORDER BY agent_id,attempt_id,attention,ended_at",
@@ -80,10 +81,10 @@ impl ProductStore {
     pub fn delete_agent_acknowledgements(&mut self, tree_id: &str) -> Result<(), RecordStoreError> {
         #[cfg(feature = "test-support")]
         let _settle = super::SettleCommitTrace;
-        self.durability(true)?;
-        let gate = self.gate.clone();
-        let _write = gate.lock()?;
-        self.connection
+        let writer = self.connection.clone();
+        let mut connection = writer.lock()?;
+        connection.durability(true)?;
+        connection
             .execute(
                 "DELETE FROM agent_acknowledgements WHERE tree_id=?1",
                 [tree_id],

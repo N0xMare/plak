@@ -15,11 +15,10 @@ impl ProductStore {
         suppress_wake: bool,
         pause: Option<HostPauseCause>,
     ) -> Result<(), RecordStoreError> {
-        self.durability(true)?;
-        let gate = self.gate.clone();
-        let _write = gate.lock()?;
-        let tx = self
-            .connection
+        let writer = self.connection.clone();
+        let mut connection = writer.lock()?;
+        connection.durability(true)?;
+        let tx = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|error| write_error(error, "could not start host intent write".to_owned()))?;
         let (anchor, ordinal) = cursor_slot(&tx, session_id)?;
@@ -36,6 +35,7 @@ impl ProductStore {
         tx.commit()
             .map_err(|error| write_error(error, "could not commit host intents".to_owned()))?;
         if suppress_wake || pause.is_some() {
+            drop(connection);
             self.session_changed(session_id);
         }
         Ok(())
@@ -53,11 +53,10 @@ impl ProductStore {
             RootLossIntent::Interrupt(_) => ROOT_INTERRUPT,
             RootLossIntent::Continuation(_) => ROOT_CONTINUATION,
         };
-        self.durability(true)?;
-        let gate = self.gate.clone();
-        let _write = gate.lock()?;
-        let tx = self
-            .connection
+        let writer = self.connection.clone();
+        let mut connection = writer.lock()?;
+        connection.durability(true)?;
+        let tx = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|error| write_error(error, "could not start host intent write".to_owned()))?;
         let (anchor, ordinal) = cursor_slot(&tx, session_id)?;
@@ -68,6 +67,7 @@ impl ProductStore {
         .map_err(|error| write_error(error, format!("could not record the {kind} intent")))?;
         tx.commit()
             .map_err(|error| write_error(error, "could not commit host intents".to_owned()))?;
+        drop(connection);
         self.session_changed(session_id);
         Ok(())
     }

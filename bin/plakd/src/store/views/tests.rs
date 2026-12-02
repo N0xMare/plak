@@ -85,7 +85,7 @@ fn queue_command_join_does_not_decode_transcript_rows() {
         )
         .unwrap();
     let expected = store.load_queue_commands(&id).unwrap();
-    store.connection.execute("INSERT INTO transcript_rows(session_id,anchor,lane,ordinal,row) VALUES(?1,1,0,0,'{\"kind\":\"invalid\"}')", [&id]).unwrap();
+    store.connection.lock().unwrap().execute("INSERT INTO transcript_rows(session_id,anchor,lane,ordinal,row) VALUES(?1,1,0,0,'{\"kind\":\"invalid\"}')", [&id]).unwrap();
     assert!(store.load_views(&id).is_err());
     assert_eq!(store.load_queue_commands(&id).unwrap(), expected);
 }
@@ -126,6 +126,8 @@ fn runner_probe_reads_stop_and_placement_without_decoding_history() {
         .unwrap();
     store
         .connection
+        .lock()
+        .unwrap()
         .authorizer(Some(|ctx: AuthContext<'_>| {
             if matches!(
                 ctx.action,
@@ -165,6 +167,8 @@ fn measure_runner_probe_read_on_large_store() {
     assert!(!ids.is_empty(), "expected a populated synthetic store");
     let rows: i64 = store
         .connection
+        .lock()
+        .unwrap()
         .query_row("SELECT count(*) FROM transcript_rows", [], |row| row.get(0))
         .unwrap();
     let bytes = std::fs::metadata(paths.product_database()).unwrap().len();
@@ -212,12 +216,14 @@ fn projected_root_count_uses_the_committed_header_without_loading_details() {
     // authority. The persisted projector state is.
     store
         .connection
+        .lock()
+        .unwrap()
         .execute(
             "UPDATE session_views SET root_turn_count=99 WHERE session_id=?1",
             [&id],
         )
         .unwrap();
-    store.connection.execute(
+    store.connection.lock().unwrap().execute(
         "INSERT INTO transcript_rows(session_id,anchor,lane,ordinal,row) VALUES(?1,1,0,0,'{\"kind\":\"invalid\"}')",
         [&id],
     ).unwrap();
@@ -229,6 +235,8 @@ fn projected_root_count_uses_the_committed_header_without_loading_details() {
 
     store
         .connection
+        .lock()
+        .unwrap()
         .execute(
             "UPDATE session_views SET state='null' WHERE session_id=?1",
             [&id],
@@ -240,6 +248,8 @@ fn projected_root_count_uses_the_committed_header_without_loading_details() {
     );
     store
         .connection
+        .lock()
+        .unwrap()
         .execute("DELETE FROM session_views WHERE session_id=?1", [&id])
         .unwrap();
     assert_eq!(
@@ -271,7 +281,7 @@ fn inherited_submissions_do_not_hydrate_ancestor_transcripts_or_other_intents() 
         .unwrap();
     // Valid SQLite rows with invalid presentation/workflow encodings would
     // fail a full record load. An ancestry read does not need either.
-    store.connection.execute("INSERT INTO transcript_rows(session_id,anchor,lane,ordinal,row) VALUES(?1,1,0,0,'{\"kind\":\"invalid\"}')", [&id]).unwrap();
+    store.connection.lock().unwrap().execute("INSERT INTO transcript_rows(session_id,anchor,lane,ordinal,row) VALUES(?1,1,0,0,'{\"kind\":\"invalid\"}')", [&id]).unwrap();
     assert!(store.load(&id).is_err());
     assert_eq!(
         store.load_inherited_submissions(&child.id).unwrap(),
@@ -279,9 +289,11 @@ fn inherited_submissions_do_not_hydrate_ancestor_transcripts_or_other_intents() 
     );
     store
         .connection
+        .lock()
+        .unwrap()
         .execute("DELETE FROM transcript_rows WHERE session_id=?1", [&id])
         .unwrap();
-    store.connection.execute("INSERT INTO workflow_requests(session_id,operation_id,source_locator,kind,anchor) VALUES(?1,'unrelated','invalid','fork',0)", [&id]).unwrap();
+    store.connection.lock().unwrap().execute("INSERT INTO workflow_requests(session_id,operation_id,source_locator,kind,anchor) VALUES(?1,'unrelated','invalid','fork',0)", [&id]).unwrap();
     assert!(store.load(&id).is_err());
     assert_eq!(
         store.load_inherited_submissions(&child.id).unwrap(),
@@ -297,10 +309,12 @@ fn a_cross_connection_writer_moves_the_projection_cursor_without_store_failure()
     let mut other = ProductStore::open(&paths).unwrap();
     store
         .connection
+        .lock()
+        .unwrap()
         .busy_timeout(std::time::Duration::ZERO)
         .unwrap();
-    let tx = other
-        .connection
+    let mut external = Connection::open(paths.product_database()).unwrap();
+    let tx = external
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .unwrap();
     let views = views_at(1, &[(1, TranscriptRow::user("once"))]);
@@ -467,7 +481,7 @@ fn clear_intent_and_genesis_successor_are_one_atomic_cas_write() {
         kind: SessionWorkflowKind::New,
     };
     let target_id = request.successor_product_id();
-    store.connection.execute_batch(&format!(
+    store.connection.lock().unwrap().execute_batch(&format!(
         "CREATE TEMP TRIGGER refuse_clear BEFORE INSERT ON sessions WHEN NEW.id='{target_id}' BEGIN SELECT RAISE(ABORT, 'cut'); END;"
     )).unwrap();
     let revision = source.store_revision;
@@ -485,6 +499,8 @@ fn clear_intent_and_genesis_successor_are_one_atomic_cas_write() {
     assert!(store.load(&target_id).is_err());
     store
         .connection
+        .lock()
+        .unwrap()
         .execute_batch("DROP TRIGGER refuse_clear")
         .unwrap();
     store
@@ -532,7 +548,7 @@ fn clear_withdrawal_rolls_back_reservation_deletion_and_keeps_identity_bindings(
     store
         .commit_projection_views(&id, &ViewWrites::between(&empty, &empty), &empty.state)
         .unwrap();
-    store.connection.execute_batch("CREATE TEMP TRIGGER refuse_clear_notice BEFORE INSERT ON operator_notices BEGIN SELECT RAISE(ABORT, 'cut'); END;").unwrap();
+    store.connection.lock().unwrap().execute_batch("CREATE TEMP TRIGGER refuse_clear_notice BEFORE INSERT ON operator_notices BEGIN SELECT RAISE(ABORT, 'cut'); END;").unwrap();
     let revision = source.store_revision;
     assert!(store.withdraw_unadmitted_workflows(&mut source).is_err());
     assert_eq!(source.store_revision, revision);
@@ -548,6 +564,8 @@ fn clear_withdrawal_rolls_back_reservation_deletion_and_keeps_identity_bindings(
     );
     store
         .connection
+        .lock()
+        .unwrap()
         .execute_batch("DROP TRIGGER refuse_clear_notice")
         .unwrap();
     assert_eq!(
@@ -558,7 +576,7 @@ fn clear_withdrawal_rolls_back_reservation_deletion_and_keeps_identity_bindings(
         1
     );
     assert!(store.load(&target.id).is_err());
-    let bound: bool = store.connection.query_row(
+    let bound: bool = store.connection.lock().unwrap().query_row(
         "SELECT EXISTS(SELECT 1 FROM identity_bindings WHERE identity=?1 AND owner_session_id=?2)",
         params![target.create_operation_id, target.id], |row| row.get(0),
     ).unwrap();
@@ -590,7 +608,7 @@ fn clear_creation_join_is_atomic_rebuildable_and_survives_same_cursor_writers() 
     views.state.created_operation_id = Some(target.create_operation_id.clone());
     views.state.runtime_session_id = target.plakous_locator.map(SessionLocator::session_id);
     let writes = ViewWrites::between(&SessionViews::empty(), &views);
-    store.connection.execute_batch(&format!(
+    store.connection.lock().unwrap().execute_batch(&format!(
         "CREATE TEMP TRIGGER refuse_clear_join BEFORE INSERT ON session_views WHEN NEW.session_id='{id}' BEGIN SELECT RAISE(ABORT, 'cut'); END;"
     )).unwrap();
     assert!(
@@ -602,6 +620,8 @@ fn clear_creation_join_is_atomic_rebuildable_and_survives_same_cursor_writers() 
     assert!(store.load_views(&id).unwrap().is_none());
     store
         .connection
+        .lock()
+        .unwrap()
         .execute_batch("DROP TRIGGER refuse_clear_join")
         .unwrap();
     store
@@ -662,7 +682,7 @@ fn fork_successor_publication_is_atomic_idempotent_and_copies_only_prefix_notice
         .unwrap();
     for anchor in [2, 5, 6] {
         insert_notice(
-            &store.connection,
+            &store.connection.lock().unwrap(),
             &id,
             &OperatorNotice {
                 notice_id: format!("notice-{anchor}"),
@@ -690,7 +710,7 @@ fn fork_successor_publication_is_atomic_idempotent_and_copies_only_prefix_notice
         seed: Some(target_views.clone()),
     });
     let target_id = request.successor_product_id();
-    store.connection.execute_batch(&format!(
+    store.connection.lock().unwrap().execute_batch(&format!(
         "CREATE TEMP TRIGGER refuse_successor BEFORE INSERT ON sessions WHEN NEW.id='{target_id}' BEGIN SELECT RAISE(ABORT, 'cut'); END;"
     )).unwrap();
     assert!(
@@ -702,9 +722,11 @@ fn fork_successor_publication_is_atomic_idempotent_and_copies_only_prefix_notice
     assert!(store.load(&target_id).is_err());
     store
         .connection
+        .lock()
+        .unwrap()
         .execute_batch("DROP TRIGGER refuse_successor")
         .unwrap();
-    store.connection.execute_batch(&format!(
+    store.connection.lock().unwrap().execute_batch(&format!(
         "CREATE TEMP TRIGGER refuse_seed BEFORE INSERT ON session_views WHEN NEW.session_id='{target_id}' BEGIN SELECT RAISE(ABORT, 'seed cut'); END;"
     )).unwrap();
     assert!(
@@ -716,6 +738,8 @@ fn fork_successor_publication_is_atomic_idempotent_and_copies_only_prefix_notice
     assert!(store.load(&target_id).is_err());
     store
         .connection
+        .lock()
+        .unwrap()
         .execute_batch("DROP TRIGGER refuse_seed")
         .unwrap();
     assert_eq!(
@@ -787,7 +811,7 @@ fn successor_publication_skips_an_existing_target_cursor_even_at_zero() {
     let target_id = request.successor_product_id();
     // Model a target cursor already installed by another projection path.
     let state = serde_json::to_string(&SessionViews::empty().state).unwrap();
-    store.connection.execute_batch(&format!(
+    store.connection.lock().unwrap().execute_batch(&format!(
         "CREATE TEMP TRIGGER existing_cursor AFTER INSERT ON sessions WHEN NEW.id='{target_id}' BEGIN INSERT INTO projector_cursors(session_id,runtime_session_id,applied_seq) VALUES(NEW.id,'',0); INSERT INTO session_views(session_id,head_locator,root_turn_count,tool_call_count,compaction_count,state) VALUES(NEW.id,NULL,0,0,0,'{state}'); END;"
     )).unwrap();
     let source_views = views_at(5, &[]);
@@ -814,6 +838,8 @@ fn successor_publication_skips_an_existing_target_cursor_even_at_zero() {
     );
     let cursor: i64 = store
         .connection
+        .lock()
+        .unwrap()
         .query_row(
             "SELECT applied_seq FROM projector_cursors WHERE session_id=?1",
             [&target_id],
@@ -855,7 +881,7 @@ fn long_session_projection_write_measurement() {
         .unwrap();
     let start = std::time::Instant::now();
     let mut state_bytes = 0;
-    let before = store.connection.total_changes();
+    let before = store.connection.lock().unwrap().total_changes();
     for _ in 0..100 {
         let from = views.clone();
         views.cursor = FeedSeq::new(views.cursor.get() + 1);
@@ -865,6 +891,8 @@ fn long_session_projection_write_measurement() {
             .unwrap();
         state_bytes = store
             .connection
+            .lock()
+            .unwrap()
             .query_row(
                 "SELECT length(state) FROM session_views WHERE session_id=?1",
                 [&session],
@@ -875,7 +903,7 @@ fn long_session_projection_write_measurement() {
     eprintln!(
         "L5_MEASUREMENT calls=2000 commits=100 elapsed_us={} rows_changed={} state_bytes={state_bytes}",
         start.elapsed().as_micros(),
-        store.connection.total_changes() - before
+        store.connection.lock().unwrap().total_changes() - before
     );
 }
 
@@ -943,19 +971,19 @@ fn keyed_views_round_trip_change_only_touched_keys_and_rebuild_under_cas() {
         .cancel_requested = true;
     second.state.processes.remove(&0);
     second.state.processes.get_mut(&1).unwrap().reported = true;
-    let before = store.connection.total_changes();
+    let before = store.connection.lock().unwrap().total_changes();
     store
         .commit_projection_views(&session, &writes(&first, &second), &second.state)
         .unwrap();
-    assert_eq!(store.connection.total_changes() - before, 8);
-    let before = store.connection.total_changes();
+    assert_eq!(store.connection.lock().unwrap().total_changes() - before, 8);
+    let before = store.connection.lock().unwrap().total_changes();
     assert_eq!(
         store
             .commit_projection_views(&session, &writes(&first, &second), &second.state)
             .unwrap(),
         ProjectionCommit::CursorMoved
     );
-    assert_eq!(store.connection.total_changes(), before);
+    assert_eq!(store.connection.lock().unwrap().total_changes(), before);
     drop(store);
     let mut store = ProductStore::open(&paths).unwrap();
     assert_eq!(store.load_views(&session).unwrap(), Some(second.clone()));
@@ -968,6 +996,8 @@ fn keyed_views_round_trip_change_only_touched_keys_and_rebuild_under_cas() {
         assert_eq!(
             store
                 .connection
+                .lock()
+                .unwrap()
                 .query_row(
                     &format!("SELECT count(*) FROM {table} WHERE session_id=?1"),
                     [&session],
@@ -992,7 +1022,7 @@ fn a_failed_keyed_write_rolls_back_the_cursor_and_all_views() {
     store
         .commit_projection_views(&session, &writes(&empty, &first), &first.state)
         .unwrap();
-    store.connection.execute_batch("CREATE TEMP TRIGGER fail_process_update BEFORE UPDATE ON session_process_views BEGIN SELECT RAISE(ABORT,'fixture'); END").unwrap();
+    store.connection.lock().unwrap().execute_batch("CREATE TEMP TRIGGER fail_process_update BEFORE UPDATE ON session_process_views BEGIN SELECT RAISE(ABORT,'fixture'); END").unwrap();
     let mut second = first.clone();
     second.cursor = FeedSeq::new(2);
     second.state.calls.get_mut("call-1").unwrap().settled = true;
@@ -1020,7 +1050,7 @@ fn keyed_views_are_session_scoped_and_cascade_on_session_deletion() {
     }
     // Schema 31 rejects the obsolete JSON shape even through raw SQL.
     for field in ["calls", "open_turns", "processes"] {
-        assert!(store.connection.execute(
+        assert!(store.connection.lock().unwrap().execute(
             "UPDATE session_views SET state=json_set(state,?2,json('{}')) WHERE session_id=?1",
             params![first, format!("$.{field}")],
         ).is_err());
@@ -1037,6 +1067,8 @@ fn keyed_views_are_session_scoped_and_cascade_on_session_deletion() {
         assert_eq!(
             store
                 .connection
+                .lock()
+                .unwrap()
                 .query_row(
                     &format!("SELECT count(*) FROM {table} WHERE session_id=?1"),
                     [&first],
@@ -1070,6 +1102,8 @@ fn warm_projection_and_queue_join_do_not_reread_verified_submission_bodies() {
 
     store
         .connection
+        .lock()
+        .unwrap()
         .authorizer(Some(|ctx: AuthContext<'_>| {
             if matches!(
                 ctx.action,
@@ -1099,30 +1133,44 @@ fn warm_projection_and_queue_join_do_not_reread_verified_submission_bodies() {
     assert_eq!(store.load_queue_commands(&id).unwrap(), expected);
     store
         .connection
+        .lock()
+        .unwrap()
         .authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
         .unwrap();
 
     let tamper = "UPDATE submissions SET canonical_command='changed' WHERE session_id=?1";
     let peer = ProductStore::open(&PlakPaths::explicit(root.path().join("p"))).unwrap();
     {
-        let tx = peer.connection.unchecked_transaction().unwrap();
+        let connection = peer.connection.lock().unwrap();
+        let tx = connection.unchecked_transaction().unwrap();
         tx.execute(tamper, [&id]).unwrap();
         tx.rollback().unwrap();
     }
     assert_eq!(store.load_queue_commands(&id).unwrap(), expected);
-    peer.connection.execute(tamper, [&id]).unwrap();
+    peer.connection
+        .lock()
+        .unwrap()
+        .execute(tamper, [&id])
+        .unwrap();
     assert_eq!(
         store.load_queue_commands(&id).unwrap_err(),
         "submission contradicts its permanent identity binding"
     );
     peer.connection
+        .lock()
+        .unwrap()
         .execute(
             "UPDATE submissions SET canonical_command='exact prompt' WHERE session_id=?1",
             [&id],
         )
         .unwrap();
     assert_eq!(store.load_queue_commands(&id).unwrap(), expected);
-    store.connection.execute(tamper, [&id]).unwrap();
+    store
+        .connection
+        .lock()
+        .unwrap()
+        .execute(tamper, [&id])
+        .unwrap();
     assert_eq!(
         store.load_queue_commands(&id).unwrap_err(),
         "submission contradicts its permanent identity binding"
@@ -1134,15 +1182,16 @@ fn local_submission_rollback_invalidates_the_warm_body() {
     let root = tempdir().unwrap();
     let (mut store, id) = store_with_session(root.path());
     let expected = seed_submission(&mut store, &id, "root");
-    let reads = submission_body_reads(&mut store.connection);
+    let reads = submission_body_reads(&mut store.connection.lock().unwrap());
     assert_eq!(
         store.load_intents(&id).unwrap().submissions.as_slice(),
         std::slice::from_ref(&expected)
     );
-    let versions = sqlite_versions(&store.connection);
+    let versions = sqlite_versions(&store.connection.lock().unwrap());
     reads.store(0, std::sync::atomic::Ordering::Relaxed);
     {
-        let tx = store.connection.transaction().unwrap();
+        let mut connection = store.connection.lock().unwrap();
+        let tx = connection.transaction().unwrap();
         tx.execute(
             "UPDATE submissions SET canonical_command='rolled back' WHERE session_id=?1",
             [&id],
@@ -1150,7 +1199,7 @@ fn local_submission_rollback_invalidates_the_warm_body() {
         .unwrap();
         tx.rollback().unwrap();
     }
-    assert_eq!(sqlite_versions(&store.connection), versions);
+    assert_eq!(sqlite_versions(&store.connection.lock().unwrap()), versions);
     assert_eq!(store.load_intents(&id).unwrap().submissions, [expected]);
     assert_eq!(reads.load(std::sync::atomic::Ordering::Relaxed), 1);
 }
@@ -1166,13 +1215,13 @@ fn a_submission_read_in_a_write_transaction_cannot_seed_the_index() {
         store.load_intents(&id).unwrap().submissions.as_slice(),
         std::slice::from_ref(&expected)
     );
-    let reads = submission_body_reads(&mut store.connection);
+    let reads = submission_body_reads(&mut store.connection.lock().unwrap());
     let provisional = Submission {
         canonical_command: "uncommitted".into(),
         ..expected.clone()
     };
-    let tx = store
-        .connection
+    let mut connection = store.connection.lock().unwrap();
+    let tx = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .unwrap();
     tx.execute(
@@ -1193,6 +1242,7 @@ fn a_submission_read_in_a_write_transaction_cannot_seed_the_index() {
     assert_eq!(read, [(id.clone(), provisional)]);
     assert_eq!(reads.swap(0, Ordering::Relaxed), 1);
     tx.rollback().unwrap();
+    drop(connection);
 
     assert_eq!(store.load_intents(&id).unwrap().submissions, [expected]);
     assert_eq!(reads.load(Ordering::Relaxed), 1);
@@ -1207,13 +1257,18 @@ fn local_ddl_invalidates_the_index_without_submission_updates() {
         store.load_intents(&id).unwrap().submissions.as_slice(),
         std::slice::from_ref(&expected)
     );
-    let reads = submission_body_reads(&mut store.connection);
-    let (data, schema) = sqlite_versions(&store.connection);
+    let reads = submission_body_reads(&mut store.connection.lock().unwrap());
+    let (data, schema) = sqlite_versions(&store.connection.lock().unwrap());
     store
         .connection
+        .lock()
+        .unwrap()
         .execute_batch("CREATE TABLE schema_change (entry INTEGER)")
         .unwrap();
-    assert_eq!(sqlite_versions(&store.connection), (data, schema + 1));
+    assert_eq!(
+        sqlite_versions(&store.connection.lock().unwrap()),
+        (data, schema + 1)
+    );
     assert_eq!(store.load_intents(&id).unwrap().submissions, [expected]);
     assert_eq!(reads.load(std::sync::atomic::Ordering::Relaxed), 1);
 }
@@ -1228,6 +1283,8 @@ fn vacuum_schema_cookie_invalidates_renumbered_rowids() {
     // unindexed copy with holes so VACUUM really reuses the first row's key.
     store
         .connection
+        .lock()
+        .unwrap()
         .execute_batch(
             "CREATE TABLE unindexed AS SELECT * FROM submissions ORDER BY rowid;
          UPDATE unindexed SET rowid=-rowid;
@@ -1239,6 +1296,8 @@ fn vacuum_schema_cookie_invalidates_renumbered_rowids() {
     let rowid = |store: &ProductStore, command: &str| {
         store
             .connection
+            .lock()
+            .unwrap()
             .query_row(
                 "SELECT rowid FROM submissions WHERE command_id=?1",
                 [command],
@@ -1252,9 +1311,17 @@ fn vacuum_schema_cookie_invalidates_renumbered_rowids() {
         store.load_intents(&id).unwrap().submissions,
         [first.clone(), second.clone()]
     );
-    let (data, schema) = sqlite_versions(&store.connection);
-    store.connection.execute_batch("VACUUM").unwrap();
-    assert_eq!(sqlite_versions(&store.connection), (data, schema + 1));
+    let (data, schema) = sqlite_versions(&store.connection.lock().unwrap());
+    store
+        .connection
+        .lock()
+        .unwrap()
+        .execute_batch("VACUUM")
+        .unwrap();
+    assert_eq!(
+        sqlite_versions(&store.connection.lock().unwrap()),
+        (data, schema + 1)
+    );
     assert_eq!(rowid(&store, "second"), 2);
     assert_eq!(
         store.load_intents(&id).unwrap().submissions,
@@ -1345,7 +1412,7 @@ fn intents_round_trip_by_session() {
     store.write_workflow_request(&session, &request).unwrap();
     store.write_workflow_request(&session, &request).unwrap();
     write_import_intents(
-        &store.connection,
+        &store.connection.lock().unwrap(),
         &session,
         &[TranscriptRow::user("carried")],
     )
@@ -1356,7 +1423,7 @@ fn intents_round_trip_by_session() {
         ordinal: 0,
         row: TranscriptRow::warning(NoticeScope::Queue, "compaction did not start"),
     };
-    insert_notice(&store.connection, &session, &notice).unwrap();
+    insert_notice(&store.connection.lock().unwrap(), &session, &notice).unwrap();
     store
         .write_wake_suppression(
             &session,
@@ -1495,6 +1562,7 @@ fn only_the_projector_commit_writes_view_tables() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let own = manifest.join("src/store/views.rs");
     let own_tests = manifest.join("src/store/views/tests.rs");
+    let offline_source_fixture = manifest.join("src/store_cut/tests.rs");
     let mut offenders = Vec::new();
     let mut stack = vec![
         manifest.join("src"),
@@ -1510,6 +1578,7 @@ fn only_the_projector_commit_writes_view_tables() {
         if path.extension().is_none_or(|extension| extension != "rs")
             || path.canonicalize().unwrap() == own.canonicalize().unwrap()
             || path == own_tests
+            || path == offline_source_fixture
         {
             continue;
         }
@@ -1676,7 +1745,7 @@ fn root_interrupt_and_continuation_intents_round_trip_and_refuse_malformed_rows(
         ),
     ] {
         store
-            .connection
+            .connection.lock().unwrap()
             .execute(
                 "INSERT INTO host_intents(session_id,kind,anchor,ordinal,value) VALUES(?1,?2,9,0,?3)",
                 params![session, kind, value],
@@ -1685,6 +1754,8 @@ fn root_interrupt_and_continuation_intents_round_trip_and_refuse_malformed_rows(
         assert!(store.load_intents(&session).is_err(), "{kind} {value}");
         store
             .connection
+            .lock()
+            .unwrap()
             .execute("DELETE FROM host_intents WHERE anchor=9", [])
             .unwrap();
     }
@@ -1692,8 +1763,8 @@ fn root_interrupt_and_continuation_intents_round_trip_and_refuse_malformed_rows(
 }
 
 fn host_intent_kinds(store: &ProductStore, session: &str) -> Vec<String> {
-    let mut statement = store
-        .connection
+    let connection = store.connection.lock().unwrap();
+    let mut statement = connection
         .prepare("SELECT kind FROM host_intents WHERE session_id=?1 ORDER BY kind")
         .unwrap();
     statement
@@ -1754,6 +1825,8 @@ fn a_switch_request_round_trips_and_a_corrupt_selection_refuses_the_load() {
     );
     store
         .connection
+        .lock()
+        .unwrap()
         .execute(
             "UPDATE workflow_requests SET selection=json_set(selection,'$.roster_digest',?1)",
             ["0".repeat(64)],
@@ -1859,7 +1932,7 @@ fn a_directory_rows_locator_is_its_views_head_once_projected() {
     store.commit(&mut record).unwrap();
     assert_eq!(store.directory(None).unwrap()[0].locator, Some(locator(1)));
     store
-        .connection
+        .connection.lock().unwrap()
         .execute(
             "INSERT INTO session_views(session_id,head_locator,root_turn_count,tool_call_count,compaction_count,state) VALUES(?1,?2,0,0,0,'{}')",
             (&record.id, locator(2).to_string()),

@@ -296,8 +296,8 @@ impl SessionRecordStore for SqliteSessionStore {
     fn pending_switch_tree(&self, workflow: &str) -> Result<Option<String>, RecordStoreError> {
         let key = crate::orchestration::tree::ProductAgentTree::pending_epoch_key(workflow);
         self.with_store(|store| {
-            let mut statement = store
-                .connection
+            let connection = store.connection.lock()?;
+            let mut statement = connection
                 .prepare("SELECT tree_id FROM agent_operations WHERE operation_id=?1 LIMIT 2")
                 .map_err(|error| {
                     super::write_error(error, "could not locate pending switch epoch")

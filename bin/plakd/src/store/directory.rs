@@ -111,7 +111,9 @@ impl ProductStore {
     /// Recovery candidates are not bounded by the presentation directory.
     #[allow(dead_code, reason = "only the optional host scans recovery candidates")]
     pub(crate) fn continuation_candidates(&self) -> Result<Vec<String>, String> {
-        self.connection
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
+        connection
             .prepare("SELECT s.id FROM sessions s WHERE s.archived=0 AND EXISTS(SELECT 1 FROM host_intents i WHERE i.session_id=s.id AND i.kind='interrupt_cause') ORDER BY s.updated_at DESC,s.id ASC")
             .and_then(|mut statement| statement.query_map([], |row| row.get(0))?.collect())
             .map_err(|error| error.to_string())
@@ -125,8 +127,9 @@ impl ProductStore {
     )]
     pub(crate) fn idle_debt(&mut self) -> Result<(bool, Vec<String>), String> {
         let candidates = self.continuation_candidates()?;
-        let transaction = self
-            .connection
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
+        let transaction = connection
             .unchecked_transaction()
             .map_err(|e| e.to_string())?;
         let mut continuing = false;
@@ -176,7 +179,9 @@ impl ProductStore {
         reason = "the optional hosting product reads exact session identities"
     )]
     pub(crate) fn session_exists(&self, session: &str) -> Result<bool, String> {
-        self.connection
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
+        connection
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1)",
                 [session],
@@ -196,10 +201,11 @@ impl ProductStore {
         source_id: &str,
         source_key: &str,
     ) -> Result<Option<sessions::SessionRecord>, String> {
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
         let (identity, nonlocal) = workspace_filter(Some(workspace), Some(runner_id))?;
         let operation = format!("{}{source_key}", sessions::CARRY_FORWARD_OPERATION_PREFIX);
-        let transaction = self
-            .connection
+        let transaction = connection
             .unchecked_transaction()
             .map_err(|_| "could not start carry lookup".to_owned())?;
         let id = transaction
@@ -232,7 +238,9 @@ impl ProductStore {
         runner_id: &str,
         mut admitted: impl FnMut(&str) -> bool,
     ) -> Result<Vec<(String, u64)>, String> {
-        let mut statement = self.connection.prepare(
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
+        let mut statement = connection.prepare(
             "SELECT workspace_root,MAX(updated_at) AS newest FROM sessions WHERE COALESCE(json_extract(runner_display,'$.runner_id'),'local')=?1 GROUP BY workspace_root COLLATE BINARY ORDER BY newest DESC,workspace_root ASC",
         ).map_err(|_|"could not query recent workspaces".to_owned())?;
         statement
@@ -255,7 +263,9 @@ impl ProductStore {
     )]
     /// Every record's identity for startup recovery, without the face's row limit.
     pub(crate) fn session_ids(&self) -> Result<Vec<String>, String> {
-        self.connection
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
+        connection
             .prepare("SELECT id FROM sessions ORDER BY id")
             .and_then(|mut statement| statement.query_map([], |row| row.get(0))?.collect())
             .map_err(|error| format!("the session identities could not be read: {error}"))
@@ -264,7 +274,9 @@ impl ProductStore {
     /// IDs of roots on this paired runner, or with unreadable placement
     /// evidence. The rest of the record need not decode for this prefilter.
     pub(crate) fn root_ids_on_runner(&self, runner_id: &str) -> Result<Vec<String>, String> {
-        self.connection
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
+        connection
             .prepare(
                 "SELECT id FROM sessions WHERE CASE
                     WHEN runner_display IS NULL THEN 0
@@ -311,10 +323,11 @@ impl ProductStore {
         runner_id: Option<&str>,
         include_archived: bool,
     ) -> Result<Vec<DirectoryEntry>, String> {
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
         let (identity, nonlocal) = workspace_filter(workspace, runner_id)?;
         let sql = directory_sql(identity.is_some(), nonlocal);
-        let mut statement = self
-            .connection
+        let mut statement = connection
             .prepare(&sql)
             .map_err(|_| "could not query the session directory".to_owned())?;
         let rows = statement
@@ -352,7 +365,9 @@ impl ProductStore {
     ///
     /// The read failed.
     pub fn head_of_tree(&mut self, tree_id: &str) -> Result<Option<String>, String> {
-        head_of_tree_on(&self.connection, tree_id)
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
+        head_of_tree_on(&connection, tree_id)
     }
 
     /// The record at the head of `tree_id`'s root line: the root node (named
@@ -365,8 +380,9 @@ impl ProductStore {
         &mut self,
         tree_id: &str,
     ) -> Result<Option<sessions::SessionRecord>, String> {
-        let ids = self
-            .connection
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
+        let ids = connection
             .prepare(ROOT_LINE_HEAD_SQL)
             .and_then(|mut statement| {
                 statement
@@ -374,6 +390,7 @@ impl ProductStore {
                     .collect::<Result<Vec<_>, _>>()
             })
             .map_err(|_| "could not read the root line of a tree".to_owned())?;
+        drop(connection);
         // Two heads would make the session's choice ambiguous: fail closed.
         match ids.as_slice() {
             [] => Ok(None),
@@ -503,6 +520,8 @@ mod tests {
         let query = format!("EXPLAIN QUERY PLAN {}", directory_sql(true, false));
         let plan = store
             .connection
+            .lock()
+            .unwrap()
             .prepare(&query)
             .unwrap()
             .query_map(("/workspace", 256, false, "local"), |row| {
@@ -624,8 +643,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let paths = crate::home::paths::PlakPaths::explicit(root.path().join("home"));
         let store = ProductStore::open(&paths).unwrap();
-        let mut plan = store
-            .connection
+        let connection = store.connection.lock().unwrap();
+        let mut plan = connection
             .prepare(&format!("EXPLAIN QUERY PLAN {ROOT_LINE_HEAD_SQL}"))
             .unwrap();
         let steps = plan
@@ -649,8 +668,8 @@ mod tests {
         alias: &Path,
     ) {
         let operation = format!("{}{key}", sessions::CARRY_FORWARD_OPERATION_PREFIX);
-        let mut plan = store
-            .connection
+        let connection = store.connection.lock().unwrap();
+        let mut plan = connection
             .prepare(&format!("EXPLAIN QUERY PLAN {CARRIED_FORWARD_SQL}"))
             .unwrap();
         let steps = plan

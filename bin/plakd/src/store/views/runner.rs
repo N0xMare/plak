@@ -23,9 +23,11 @@ pub(crate) struct RunnerPlacementRow {
 impl ProductStore {
     /// Occupancy and pin recovery need neither queues nor presentation rows.
     pub(crate) fn runner_placement_rows(&self) -> Result<Vec<RunnerPlacementRow>, String> {
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
         #[cfg(test)]
         runner_read_threads::record(self.paths.product_database());
-        self.connection
+        connection
             .prepare(
                 "SELECT node_tree_id,runner_display,workspace_root,updated_at,
                         EXISTS(SELECT 1 FROM host_intents i WHERE i.session_id=s.id
@@ -50,12 +52,11 @@ impl ProductStore {
 
     /// Read stop evidence and its projected binding in the same snapshot.
     pub(crate) fn runner_stop_rows(&self) -> Result<Vec<RunnerStopRow>, String> {
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
         #[cfg(test)]
         runner_read_threads::record(self.paths.product_database());
-        let tx = self
-            .connection
-            .unchecked_transaction()
-            .map_err(unavailable)?;
+        let tx = connection.unchecked_transaction().map_err(unavailable)?;
         let mut sessions = tx
             .prepare("SELECT id,node_tree_id FROM sessions ORDER BY id")
             .map_err(unavailable)?;

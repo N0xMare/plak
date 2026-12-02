@@ -12,7 +12,7 @@ fn range_matches_the_keyed_store_and_counts_unescaped_body_bytes() {
     store.commit(&mut record).unwrap();
     let insert = |key: RowKey, row: &TranscriptRow| {
         let value = serde_json::to_string(row).unwrap();
-        store.connection.execute(
+        store.connection.lock().unwrap().execute(
                 "INSERT INTO operator_notices(session_id,anchor,ordinal,row,notice_id) VALUES(?1,?2,?3,?4,?3)",
                 (&record.id, i64::try_from(key.anchor).unwrap(), key.ordinal, value),
         ).unwrap();

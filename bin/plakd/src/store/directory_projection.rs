@@ -156,7 +156,9 @@ const PREVIEW_TEXT: &str = "SELECT json_extract(row,'$.text') FROM transcript_ro
 impl ProductStore {
     #[cfg(feature = "web")]
     pub(crate) fn has_binding_successor(&self, id: &str) -> Result<bool, String> {
-        self.connection
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
+        connection
             .query_row(
                 "SELECT EXISTS(
                     SELECT 1 FROM sessions source
@@ -177,10 +179,9 @@ impl ProductStore {
     /// Two bounded index seeks, in one snapshot. Do not join the operator
     /// notice lane, which may contain arbitrary prose but is not a prompt.
     pub(crate) fn directory_preview(&self, id: &str) -> Result<Option<String>, String> {
-        let tx = self
-            .connection
-            .unchecked_transaction()
-            .map_err(unavailable)?;
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
+        let tx = connection.unchecked_transaction().map_err(unavailable)?;
         let mut query = tx.prepare(PREVIEW_TEXT).map_err(unavailable)?;
         for kind in ["assistant", "user"] {
             if let Some(text) = query
@@ -195,7 +196,9 @@ impl ProductStore {
     }
 
     pub(crate) fn directory_metadata(&self, id: &str) -> Result<Option<DirectoryMetadata>, String> {
-        self.connection
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
+        connection
             .prepare(&format!(
                 "SELECT s.workspace_root,s.workspace_identity,COALESCE(s.title_override,s.title),
                         s.node_tree_id,s.node_agent_id,s.runner_display,s.archived,s.created_at,s.updated_at,
@@ -233,7 +236,9 @@ impl ProductStore {
     }
 
     pub(crate) fn archive_flag(&self, id: &str) -> Result<bool, String> {
-        self.connection
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
+        connection
             .query_row("SELECT archived FROM sessions WHERE id=?1", [id], |row| {
                 row.get(0)
             })
@@ -247,10 +252,9 @@ impl ProductStore {
         id: &str,
         policy: ResumeAfterLoss,
     ) -> Result<DirectoryActivity, String> {
-        let tx = self
-            .connection
-            .unchecked_transaction()
-            .map_err(unavailable)?;
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
+        let tx = connection.unchecked_transaction().map_err(unavailable)?;
         let mut intents = ProductIntents::default();
         read_host_intents(
             &tx,
@@ -338,6 +342,8 @@ fn preview_seeks_the_speaker_index_without_sorting_the_transcript() {
     let store = ProductStore::open(&paths).unwrap();
     let plan: String = store
         .connection
+        .lock()
+        .unwrap()
         .query_row(
             &format!("EXPLAIN QUERY PLAN {PREVIEW_TEXT}"),
             ["example", "assistant"],
@@ -392,7 +398,7 @@ fn revalidation_detects_queue_only_writes_and_non_last_intent_deletion() {
     let mut record = super::sessions::SessionRecord::new(paths.home().to_owned());
     store.commit(&mut record).unwrap();
     let mut probe = ProductDirectoryProbe::open(&paths).unwrap();
-    let connection = &store.connection;
+    let connection = &store.connection.lock().unwrap();
     connection
         .execute(
             "INSERT INTO queue_items(session_id,item_id,revision,position,text,submitted_at)

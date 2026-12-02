@@ -45,24 +45,14 @@ impl SubmissionIndex {
 }
 
 impl VerifiedSubmissions {
-    // Owns the product connection's only update hook. The opener skips this
-    // when the crash-sweep tracer owns that hook; then no rowid index exists.
-    pub(in crate::store) fn track_updates(
-        &mut self,
-        connection: &mut Connection,
-    ) -> rusqlite::Result<()> {
-        let index = SubmissionIndex::default();
-        let changed = Arc::clone(&index.changed);
-        connection.update_hook(Some(move |_, database: &str, table: &str, rowid| {
-            if database == "main" && table == "submissions" {
-                changed
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(rowid);
-            }
-        }))?;
-        self.index = Some(index);
-        Ok(())
+    pub(in crate::store) fn with_watcher(changed: Option<Arc<Mutex<BTreeSet<i64>>>>) -> Self {
+        Self {
+            fields: HashMap::new(),
+            index: changed.map(|changed| SubmissionIndex {
+                changed,
+                ..SubmissionIndex::default()
+            }),
+        }
     }
 
     fn fields(&self, owner: &str, command: &str) -> Option<&Submission> {

@@ -7,6 +7,27 @@ use std::time::Duration;
 use tempfile::tempdir;
 
 #[test]
+fn session_and_tree_ports_share_one_native_connection() {
+    use crate::orchestration::store::SqliteTreeStore;
+    use crate::orchestration::tree::TreeStore as _;
+
+    let root = tempdir().unwrap();
+    let paths = PlakPaths::explicit(root.path().join("home"));
+    let product = ProductStore::open(&paths).unwrap();
+    let tree = SqliteTreeStore::open(&paths.product_database()).unwrap();
+    product
+        .connection
+        .lock()
+        .unwrap()
+        .execute_batch(
+            "CREATE TEMP TABLE agent_trees(tree_id TEXT PRIMARY KEY);
+             INSERT INTO temp.agent_trees VALUES('connection-local');",
+        )
+        .unwrap();
+    assert!(tree.exists("connection-local").unwrap());
+}
+
+#[test]
 fn binding_liveness_inspection_reports_archival_and_same_node_successors_without_mutation() {
     let root = tempdir().unwrap();
     let paths = PlakPaths::explicit(root.path().join("home"));
@@ -301,7 +322,12 @@ fn a_held_product_writer_refuses_without_partial_binding_and_retries_after_relea
     let transaction = writer
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .unwrap();
-    store.connection.busy_timeout(Duration::ZERO).unwrap();
+    store
+        .connection
+        .lock()
+        .unwrap()
+        .busy_timeout(Duration::ZERO)
+        .unwrap();
     let mut session = SessionRecord::new(root.path().join("workspace"));
     assert_eq!(
         store.commit(&mut session).map_err(String::from),
@@ -335,7 +361,12 @@ fn a_held_product_writer_refuses_a_submission_as_typed_busy() {
     let transaction = writer
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .unwrap();
-    store.connection.busy_timeout(Duration::ZERO).unwrap();
+    store
+        .connection
+        .lock()
+        .unwrap()
+        .busy_timeout(Duration::ZERO)
+        .unwrap();
     let before = session.clone();
     let refused = store.commit_submission(&mut session, &request).unwrap_err();
     assert_eq!(refused.refusal(), Some(StoreRefusal::Busy));
@@ -377,6 +408,8 @@ fn result_mail_and_root_submission_share_one_commit() {
 
     store
         .connection
+        .lock()
+        .unwrap()
         .execute_batch(
             "CREATE TEMP TRIGGER refuse_submission BEFORE INSERT ON submissions
          BEGIN SELECT RAISE(ABORT,'injected submission refusal'); END;",
@@ -411,6 +444,8 @@ fn result_mail_and_root_submission_share_one_commit() {
 
     store
         .connection
+        .lock()
+        .unwrap()
         .execute_batch("DROP TRIGGER refuse_submission")
         .unwrap();
     store
@@ -520,6 +555,8 @@ fn failed_switch_settlement_keeps_the_old_head_and_pending_epoch() {
     });
     store
         .connection
+        .lock()
+        .unwrap()
         .execute_batch(
             "CREATE TEMP TRIGGER refuse_epoch BEFORE INSERT ON agent_tree_epochs
          BEGIN SELECT RAISE(ABORT,'injected epoch refusal'); END;",
@@ -546,6 +583,8 @@ fn failed_switch_settlement_keeps_the_old_head_and_pending_epoch() {
 
     store
         .connection
+        .lock()
+        .unwrap()
         .execute_batch("DROP TRIGGER refuse_epoch")
         .unwrap();
     assert_eq!(
@@ -589,10 +628,14 @@ fn read_only_session_inspection_sees_live_wal_without_creating_or_writing_state(
     assert!(wal.metadata().unwrap().len() > 0);
     let before_version: i64 = store
         .connection
+        .lock()
+        .unwrap()
         .query_row("PRAGMA schema_version", [], |row| row.get(0))
         .unwrap();
     let before_fingerprint: String = store
         .connection
+        .lock()
+        .unwrap()
         .query_row(
             "SELECT fingerprint FROM product_schema WHERE singleton=1",
             [],
@@ -611,6 +654,8 @@ fn read_only_session_inspection_sees_live_wal_without_creating_or_writing_state(
     assert_eq!(
         store
             .connection
+            .lock()
+            .unwrap()
             .query_row("PRAGMA schema_version", [], |row| row.get::<_, i64>(0))
             .unwrap(),
         before_version
@@ -618,6 +663,8 @@ fn read_only_session_inspection_sees_live_wal_without_creating_or_writing_state(
     assert_eq!(
         store
             .connection
+            .lock()
+            .unwrap()
             .query_row(
                 "SELECT fingerprint FROM product_schema WHERE singleton=1",
                 [],
@@ -685,8 +732,8 @@ fn exact_schema_wal_and_cas() {
     assert_eq!(
         (GENERATION, SCHEMA.base_fingerprint),
         (
-            39,
-            "9c64f5a3da9370dfab12e9acd4cd6568bbf2ac4814e165141ef1dc930173fe50"
+            40,
+            "32fba8b7a3167067c21b98499bb42a7debb63c28ab47fdb0d7b1c0512118b35f"
         )
     );
     let root = tempdir().unwrap();
@@ -805,7 +852,7 @@ fn a_record_writes_todays_node_profile_and_runner_and_refuses_malformed_ones() {
     store.commit(&mut session).unwrap();
     let stored = |store: &ProductStore, id: &str| {
         store
-            .connection
+            .connection.lock().unwrap()
             .query_row(
                 "SELECT node_tree_id,node_agent_id,root_profile,runner_display FROM sessions WHERE id=?1",
                 [id],
@@ -882,10 +929,17 @@ fn a_record_writes_todays_node_profile_and_runner_and_refuses_malformed_ones() {
     ] {
         let mut scratch = SessionRecord::new(workspace.clone());
         store.commit(&mut scratch).unwrap();
-        store.connection.execute(corrupt, [&scratch.id]).unwrap();
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(corrupt, [&scratch.id])
+            .unwrap();
         assert!(store.load(&scratch.id).is_err(), "{corrupt}");
         store
             .connection
+            .lock()
+            .unwrap()
             .execute("DELETE FROM sessions WHERE id=?1", [&scratch.id])
             .unwrap();
     }
@@ -1028,7 +1082,7 @@ fn prompt_history_append_and_front_prune_touch_constant_rows() {
         session.record_prompt(format!("prompt-{index}"));
     }
     store.commit(&mut session).unwrap();
-    store.connection.execute_batch(
+    store.connection.lock().unwrap().execute_batch(
         "CREATE TEMP TABLE prompt_work(inserted INTEGER NOT NULL,deleted INTEGER NOT NULL);
              INSERT INTO prompt_work VALUES(0,0);
              CREATE TEMP TRIGGER count_prompt_insert AFTER INSERT ON prompt_history BEGIN UPDATE prompt_work SET inserted=inserted+1; END;
@@ -1039,6 +1093,8 @@ fn prompt_history_append_and_front_prune_touch_constant_rows() {
     assert_eq!(
         store
             .connection
+            .lock()
+            .unwrap()
             .query_row("SELECT inserted,deleted FROM prompt_work", [], |row| {
                 Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
             })
@@ -1157,28 +1213,9 @@ fn unknown_schema_is_refused() {
 }
 
 #[test]
-fn ultrafast_target_requires_the_new_product_revision() {
+fn ultrafast_target_round_trips_in_the_merged_store() {
     let root = tempdir().unwrap();
     let paths = PlakPaths::explicit(root.path().join("p"));
-    paths.ensure_layout().unwrap();
-    let path = paths.product_database();
-    let old = crate::orchestration::store::admission::Schema {
-        revisions: &[],
-        ..SCHEMA
-    };
-    drop(old.open_writer(&path, |_| Ok(())).unwrap());
-    assert!(matches!(
-        SCHEMA.inspect(&path).unwrap(),
-        crate::orchestration::store::admission::Status::Pending(39)
-    ));
-    SCHEMA
-        .lock_upgrade(&path)
-        .unwrap()
-        .unwrap()
-        .backup()
-        .unwrap()
-        .commit(|_, _| {})
-        .unwrap();
     let mut store = ProductStore::open(&paths).unwrap();
     let mut session = SessionRecord::new(root.path().join("workspace"));
     session.account = Some("codex".into());
@@ -1189,7 +1226,6 @@ fn ultrafast_target_requires_the_new_product_revision() {
         store.load(&session.id).unwrap().target_selection,
         session.target_selection
     );
-    assert!(old.check_revision(&path).is_err());
 }
 
 #[test]
@@ -1328,15 +1364,16 @@ fn symlinked_product_database_is_refused_without_touching_target() {
 fn global_registry_terminal_domain_and_exact_transition_are_closed() {
     let root = tempdir().unwrap();
     let paths = PlakPaths::explicit(root.path().join("p"));
-    let mut store = ProductStore::open(&paths).unwrap();
+    let store = ProductStore::open(&paths).unwrap();
     for (kind, state) in [
         ("create", "rejected"),
         ("delivery", "terminal_no_change"),
         ("workflow", "rejected"),
     ] {
-        assert!(store.connection.execute("INSERT INTO identity_bindings(identity,kind,owner_session_id,binding_digest,terminal_disposition) VALUES(?1,?2,'owner','digest',?3)",params![format!("bad:{kind}"),kind,state]).is_err());
+        assert!(store.connection.lock().unwrap().execute("INSERT INTO identity_bindings(identity,kind,owner_session_id,binding_digest,terminal_disposition) VALUES(?1,?2,'owner','digest',?3)",params![format!("bad:{kind}"),kind,state]).is_err());
     }
-    let tx = store.connection.transaction().unwrap();
+    let mut connection = store.connection.lock().unwrap();
+    let tx = connection.transaction().unwrap();
     bind_identity(&tx, "delivery", "operation", "owner", "digest", None, None).unwrap();
     bind_identity(
         &tx,
@@ -1359,12 +1396,11 @@ fn global_registry_terminal_domain_and_exact_transition_are_closed() {
     )
     .unwrap();
     tx.commit().unwrap();
-    let tx = store.connection.transaction().unwrap();
+    let tx = connection.transaction().unwrap();
     assert!(bind_identity(&tx, "delivery", "operation", "owner", "digest", None, None).is_err());
     drop(tx);
     assert_eq!(
-        store
-            .connection
+        connection
             .query_row(
                 "SELECT terminal_disposition FROM identity_bindings WHERE identity='operation'",
                 [],
@@ -1397,6 +1433,8 @@ fn unrecorded_refusal_releases_submission_but_preserves_exact_retry_binding() {
         assert_eq!(session.pending_queue, vec![item.clone()]);
         let bindings: i64 = store
             .connection
+            .lock()
+            .unwrap()
             .query_row(
                 "SELECT COUNT(*) FROM identity_bindings WHERE identity=?1",
                 [request.binding_identity()],
@@ -1463,7 +1501,7 @@ fn reading_settled_submissions_does_not_change_the_next_commit_writes() {
         &request.command_id,
         Delivery::Accepted,
     );
-    store.connection.execute_batch("CREATE TEMP TABLE submission_writes(command_id TEXT NOT NULL); CREATE TEMP TRIGGER observe_submission_update AFTER UPDATE ON submissions BEGIN INSERT INTO submission_writes VALUES(NEW.command_id); END;").unwrap();
+    store.connection.lock().unwrap().execute_batch("CREATE TEMP TABLE submission_writes(command_id TEXT NOT NULL); CREATE TEMP TRIGGER observe_submission_update AFTER UPDATE ON submissions BEGIN INSERT INTO submission_writes VALUES(NEW.command_id); END;").unwrap();
     assert_eq!(
         store.load(&session.id).unwrap().pending_queue,
         [] as [QueueItem; 0]
@@ -1475,6 +1513,8 @@ fn reading_settled_submissions_does_not_change_the_next_commit_writes() {
     store.commit(&mut session).unwrap();
     let writes: i64 = store
         .connection
+        .lock()
+        .unwrap()
         .query_row("SELECT COUNT(*) FROM submission_writes", [], |row| {
             row.get(0)
         })
@@ -1541,7 +1581,8 @@ fn lifetime_submission_4097_removes_detail_but_preserves_exact_retry_binding() {
     let mut store = ProductStore::open(&paths).unwrap();
     let mut session = SessionRecord::new(root.path().to_path_buf());
     let first = append_settled_submission(&mut store, &mut session, 0);
-    let tx = store.connection.transaction().unwrap();
+    let mut connection = store.connection.lock().unwrap();
+    let tx = connection.transaction().unwrap();
     for index in 1..4096 {
         let request = submission(
             &QueueItem::new(format!("prompt-{index}")),
@@ -1559,13 +1600,18 @@ fn lifetime_submission_4097_removes_detail_but_preserves_exact_retry_binding() {
         .unwrap();
     }
     tx.commit().unwrap();
+    drop(connection);
     append_settled_submission(&mut store, &mut session, 4096);
     let detail: i64 = store
         .connection
+        .lock()
+        .unwrap()
         .query_row("SELECT COUNT(*) FROM submissions", [], |row| row.get(0))
         .unwrap();
     let bindings: i64 = store
         .connection
+        .lock()
+        .unwrap()
         .query_row(
             "SELECT COUNT(*) FROM identity_bindings WHERE kind='command'",
             [],
@@ -1599,7 +1645,7 @@ fn submission_withdrawal_failure_rolls_back_registry_and_parent() {
     store.commit_submission(&mut session, &request).unwrap();
     let before = store.load(&session.id).unwrap();
     let revision = session.store_revision;
-    store.connection.execute_batch("CREATE TEMP TRIGGER fail_submission_withdrawal BEFORE DELETE ON submissions BEGIN SELECT RAISE(ABORT,'cut'); END;").unwrap();
+    store.connection.lock().unwrap().execute_batch("CREATE TEMP TRIGGER fail_submission_withdrawal BEFORE DELETE ON submissions BEGIN SELECT RAISE(ABORT,'cut'); END;").unwrap();
     session.pending_queue.clear();
     assert!(
         store
@@ -1614,6 +1660,8 @@ fn submission_withdrawal_failure_rolls_back_registry_and_parent() {
     );
     let disposition: Option<String> = store
         .connection
+        .lock()
+        .unwrap()
         .query_row(
             "SELECT terminal_disposition FROM identity_bindings WHERE identity=?1",
             [&item.id],
@@ -1679,6 +1727,8 @@ fn user_queue_delete_seals_tombstone_and_forbids_resurrection() {
     assert_eq!(
         store
             .connection
+            .lock()
+            .unwrap()
             .query_row(
                 "SELECT terminal_disposition FROM identity_bindings WHERE identity=?1",
                 [&item.id],
@@ -1713,6 +1763,8 @@ fn accepted_submission_consumes_only_its_revision_before_queue_cleanup() {
     );
     let retained: i64 = store
         .connection
+        .lock()
+        .unwrap()
         .query_row(
             "SELECT COUNT(*) FROM queue_items WHERE session_id=?1",
             [&session.id],
@@ -1750,6 +1802,8 @@ fn projected_queue_reads_do_not_suppress_the_consuming_intent_write() {
     store.commit(&mut session).unwrap();
     let remaining: i64 = store
         .connection
+        .lock()
+        .unwrap()
         .query_row(
             "SELECT COUNT(*) FROM queue_items WHERE session_id=?1",
             [&session.id],
@@ -1820,6 +1874,8 @@ fn queued_attachments_round_trip_survive_edit_and_leave_with_their_item() {
     let attachments = |store: &ProductStore| -> i64 {
         store
             .connection
+            .lock()
+            .unwrap()
             .query_row("SELECT COUNT(*) FROM queue_attachments", [], |row| {
                 row.get(0)
             })
@@ -1844,6 +1900,8 @@ fn snapshot_load_rejects_submission_registry_detail_contradiction() {
     store.commit_submission(&mut session, &request).unwrap();
     store
         .connection
+        .lock()
+        .unwrap()
         .execute(
             "UPDATE identity_bindings SET binding_digest='contradiction' WHERE identity=?1",
             [request.binding_identity()],
@@ -1875,7 +1933,7 @@ fn bound_submission(
 /// Writes a submission row without its identity binding.
 fn insert_out_of_band(store: &ProductStore, session_id: &str, request: &Submission) {
     store
-        .connection
+        .connection.lock().unwrap()
         .execute(
             "INSERT INTO submissions(session_id,command_id,kind,queue_item_id,queue_revision,target_turn_id,canonical_command,submitted_at_ms,anchor) VALUES(?1,?2,?3,?4,?5,NULL,?6,?7,0)",
             params![
@@ -1894,6 +1952,8 @@ fn insert_out_of_band(store: &ProductStore, session_id: &str, request: &Submissi
 fn contradict_binding(store: &ProductStore, request: &Submission) {
     store
         .connection
+        .lock()
+        .unwrap()
         .execute(
             "UPDATE identity_bindings SET binding_digest='contradiction' WHERE identity=?1",
             [request.binding_identity()],
@@ -1911,6 +1971,8 @@ fn a_submission_is_verified_once_per_store_and_tampering_is_still_refused() {
     let (paths, mut store, session, request) = bound_submission(root.path(), "verified");
     store
         .connection
+        .lock()
+        .unwrap()
         .execute(
             "UPDATE submissions SET canonical_command='tampered' WHERE command_id=?1",
             [&request.command_id],
@@ -1920,6 +1982,8 @@ fn a_submission_is_verified_once_per_store_and_tampering_is_still_refused() {
     assert!(store.load(&session.id).is_err());
     store
         .connection
+        .lock()
+        .unwrap()
         .execute(
             "UPDATE submissions SET canonical_command=?2 WHERE command_id=?1",
             params![request.command_id, request.canonical_command],
@@ -1950,7 +2014,7 @@ fn a_rolled_back_submission_is_not_remembered() {
     store.commit(&mut session).unwrap();
     let request = submission(&item, "rolled-back");
     store
-        .connection
+        .connection.lock().unwrap()
         .execute_batch("CREATE TEMP TRIGGER fail_pause BEFORE INSERT ON host_intents BEGIN SELECT RAISE(ABORT,'cut'); END;")
         .unwrap();
     let cause = crate::hosted::sessions::projector::HostPauseCause::UnrecordedRefusal {
@@ -1963,10 +2027,14 @@ fn a_rolled_back_submission_is_not_remembered() {
     );
     store
         .connection
+        .lock()
+        .unwrap()
         .execute_batch("DROP TRIGGER fail_pause;")
         .unwrap();
     let bindings: i64 = store
         .connection
+        .lock()
+        .unwrap()
         .query_row(
             "SELECT COUNT(*) FROM identity_bindings WHERE identity=?1",
             [request.binding_identity()],
@@ -1999,7 +2067,7 @@ fn deleting_a_session_forgets_its_verified_submissions() {
     let root = tempdir().unwrap();
     let (_paths, mut store, session, request) = bound_submission(root.path(), "deleted");
     store
-        .connection
+        .connection.lock().unwrap()
         .execute_batch(&format!(
             "CREATE TEMP TABLE saved_session AS SELECT * FROM sessions WHERE id='{0}';
                  CREATE TEMP TABLE saved_submissions AS SELECT * FROM submissions WHERE session_id='{0}';",
@@ -2012,6 +2080,8 @@ fn deleting_a_session_forgets_its_verified_submissions() {
     contradict_binding(&store, &request);
     store
         .connection
+        .lock()
+        .unwrap()
         .execute_batch(
             "INSERT INTO sessions SELECT * FROM saved_session;
                  INSERT INTO submissions SELECT * FROM saved_submissions;",
@@ -2028,6 +2098,8 @@ fn every_intent_commit_restores_full_durability() {
     let synchronous = |store: &ProductStore| -> i64 {
         store
             .connection
+            .lock()
+            .unwrap()
             .query_row("PRAGMA synchronous", [], |row| row.get(0))
             .unwrap()
     };
@@ -2178,6 +2250,8 @@ fn deletion_dependents_are_continuations_and_runtime_sharers_and_deletion_is_exa
     assert!(store.load(&unrelated.id).is_err());
     let orphaned: i64 = store
         .connection
+        .lock()
+        .unwrap()
         .query_row(
             "SELECT count(*) FROM operator_notices WHERE session_id = ?1",
             [&unrelated.id],

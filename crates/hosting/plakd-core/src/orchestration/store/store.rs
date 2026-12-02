@@ -33,7 +33,7 @@ pub struct SqliteTreeStore {
     notice: Option<CommitNotice>,
     /// The database file, canonical when it resolves: the custody scope.
     path: std::path::PathBuf,
-    gate: super::writer::WriterGate,
+    connection: super::writer::SharedWriter,
 }
 
 type CommitNotice = Box<dyn Fn(&str, TreeChange<'_>) + Send + Sync>;
@@ -48,9 +48,8 @@ pub enum TreeChange<'a> {
     Custody,
 }
 
-/// The connection and, per tree, the image of its last acknowledged save.
+/// Per-tree images of the last acknowledged save.
 struct Writer {
-    database: SubagentsDatabase,
     images: BTreeMap<String, TreeImage>,
 }
 
@@ -123,9 +122,8 @@ impl SqliteTreeStore {
     ///
     /// The store cannot be read or a returned tree identity is invalid.
     pub fn handoff_candidate_tree_ids(&self) -> Result<Vec<String>, TreeStoreError> {
-        self.with_database(|database| {
-            let mut statement = database
-                .connection
+        self.with_database(|connection| {
+            let mut statement = connection
                 .prepare(
                     "SELECT DISTINCT n.tree_id
                  FROM agent_nodes n
@@ -160,32 +158,22 @@ impl SqliteTreeStore {
             .ok_or_else(|| OpenError::unavailable("product database directory is missing"))?;
         std::fs::create_dir_all(parent)
             .map_err(|_| OpenError::unavailable("product database directory is unavailable"))?;
-        let gate = super::writer::WriterGate::for_path(database).map_err(OpenError::unavailable)?;
-        let _admission = gate.lock().map_err(OpenError::unavailable)?;
+        #[cfg(feature = "test-support")]
+        let _trace = plakous::sessions::test_support::commit_trace::tree_port();
+        #[cfg(feature = "test-support")]
+        let _settle = plakous::sessions::test_support::commit_trace::SettleGuard;
+        let connection = super::writer::SharedWriter::open(database)?;
         let mut writers = WRITERS
             .lock()
             .map_err(|_| OpenError::unavailable_text("tree store writer registry is poisoned"))?;
         writers.retain(|_, writer| writer.strong_count() > 0);
-        let key = std::fs::symlink_metadata(database)
-            .ok()
-            .filter(std::fs::Metadata::is_file)
-            .map(|metadata| (metadata.dev(), metadata.ino()));
-        let existing = key.and_then(|key| writers.get(&key).and_then(Weak::upgrade));
-        let writer = if let Some(writer) = existing {
-            writer
-                .lock()
-                .map_err(|_| OpenError::unavailable_text("tree store lock is poisoned"))?
-                .database
-                .readmit()?;
+        let metadata = std::fs::metadata(database)
+            .map_err(|_| OpenError::unavailable_text("tree store file identity is unavailable"))?;
+        let key = (metadata.dev(), metadata.ino());
+        let writer = if let Some(writer) = writers.get(&key).and_then(Weak::upgrade) {
             writer
         } else {
-            let database_connection = SubagentsDatabase::open(database)?;
-            let metadata = std::fs::metadata(database).map_err(|_| {
-                OpenError::unavailable_text("tree store file identity is unavailable")
-            })?;
-            let key = (metadata.dev(), metadata.ino());
             let writer = Arc::new(Mutex::new(Writer {
-                database: database_connection,
                 images: BTreeMap::new(),
             }));
             writers.insert(key, Arc::downgrade(&writer));
@@ -195,7 +183,7 @@ impl SqliteTreeStore {
             .map_err(|_| OpenError::unavailable_text("tree store path is unavailable"))?;
         Ok(Self {
             path,
-            gate: gate.clone(),
+            connection,
             notice: None,
             storage_waiting: std::sync::atomic::AtomicBool::new(false),
             writer,
@@ -236,11 +224,9 @@ impl SqliteTreeStore {
         expected_revision: u64,
         claim: &CustodyClaim,
     ) -> Result<(), TreeStoreError> {
-        self.with_writer(|writer| {
+        self.with_writer(|writer, connection| {
             writer.images.remove(tree_id);
-            let tx = writer
-                .database
-                .connection
+            let tx = connection
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                 .map_err(|error| sqlite_unavailable("could not begin agent tree delete", &error))?;
             crate::orchestration::store::custody::prove_in(&tx, tree_id, claim)?;
@@ -267,29 +253,43 @@ impl SqliteTreeStore {
         &self,
         work: impl FnOnce(&mut rusqlite::Connection) -> Result<T, E>,
     ) -> Result<T, E> {
-        self.with_writer(|writer| Ok(work(&mut writer.database.connection)))
+        self.with_writer(|_, connection| Ok(work(connection)))
             .unwrap_or_else(|error| Err(error.into()))
     }
 
     fn with_database<T>(
         &self,
-        work: impl FnOnce(&SubagentsDatabase) -> Result<T, TreeStoreError>,
+        work: impl FnOnce(&rusqlite::Connection) -> Result<T, TreeStoreError>,
     ) -> Result<T, TreeStoreError> {
-        self.with_writer(|writer| work(&writer.database))
+        let connection = self
+            .connection
+            .lock()
+            .map_err(TreeStoreError::unavailable)?;
+        #[cfg(feature = "test-support")]
+        let _settle = plakous::sessions::test_support::commit_trace::SettleGuard;
+        work(&connection)
     }
 
     fn with_writer<T>(
         &self,
-        work: impl FnOnce(&mut Writer) -> Result<T, TreeStoreError>,
+        work: impl FnOnce(&mut Writer, &mut rusqlite::Connection) -> Result<T, TreeStoreError>,
     ) -> Result<T, TreeStoreError> {
-        let _gate = self.gate.lock().map_err(TreeStoreError::unavailable)?;
+        let mut connection = self
+            .connection
+            .lock()
+            .map_err(TreeStoreError::unavailable)?;
+        connection
+            .durability(true)
+            .map_err(TreeStoreError::unavailable)?;
         let mut writer = self
             .writer
             .lock()
             .map_err(|_| TreeStoreError::unavailable("tree store lock is poisoned"))?;
         #[cfg(feature = "test-support")]
+        let _trace = plakous::sessions::test_support::commit_trace::tree_port();
+        #[cfg(feature = "test-support")]
         let _settle = plakous::sessions::test_support::commit_trace::SettleGuard;
-        work(&mut writer)
+        work(&mut writer, &mut connection)
     }
 }
 
@@ -299,14 +299,13 @@ impl Writer {
     /// ambiguous save the next one rebuilds its baseline from current rows.
     fn save(
         &mut self,
+        connection: &mut rusqlite::Connection,
         tree: &ProductAgentTree,
         claim: &CustodyClaim,
     ) -> Result<(), TreeStoreError> {
         let tree_id = tree.tree_id.as_str();
         let image = self.images.remove(tree_id);
-        let tx = self
-            .database
-            .connection
+        let tx = connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|error| sqlite_unavailable("could not begin agent tree save", &error))?;
         let image = write_tree_in(&tx, tree, claim, image)?;
@@ -392,8 +391,8 @@ impl TreeStore for SqliteTreeStore {
         head: &str,
         revision: u64,
     ) -> Result<Option<crate::orchestration::tree::ChildArchiveReceipt>, TreeStoreError> {
-        self.with_database(|db| {
-            archive_receipts::read(&db.connection, tree_id, child, attempt, head, revision)
+        self.with_database(|connection| {
+            archive_receipts::read(connection, tree_id, child, attempt, head, revision)
         })
     }
 
@@ -407,8 +406,8 @@ impl TreeStore for SqliteTreeStore {
     }
 
     fn recover_storage(&self) -> Result<(), TreeStoreError> {
-        self.with_writer(|writer| {
-            let tx = writer.database.connection.transaction()
+        self.with_writer(|_, connection| {
+            let tx = connection.transaction()
                 .map_err(|error| {
                     sqlite_unavailable("could not probe agent tree storage", &error)
                 })?;
@@ -429,9 +428,8 @@ impl TreeStore for SqliteTreeStore {
     }
 
     fn exists(&self, tree_id: &str) -> Result<bool, TreeStoreError> {
-        self.with_database(|database| {
-            let found = database
-                .connection
+        self.with_database(|connection| {
+            let found = connection
                 .query_row(
                     "SELECT 1 FROM agent_trees WHERE tree_id=?1",
                     [tree_id],
@@ -446,9 +444,8 @@ impl TreeStore for SqliteTreeStore {
     }
 
     fn ids(&self) -> Result<Vec<String>, TreeStoreError> {
-        self.with_database(|database| {
-            let mut statement = database
-                .connection
+        self.with_database(|connection| {
+            let mut statement = connection
                 .prepare("SELECT tree_id FROM agent_trees ORDER BY tree_id ASC")
                 .map_err(|_| TreeStoreError::unavailable("could not query agent trees"))?;
             let rows = statement
@@ -467,7 +464,7 @@ impl TreeStore for SqliteTreeStore {
         tree: &ProductAgentTree,
         claim: &CustodyClaim,
     ) -> Result<Revision, TreeStoreError> {
-        let result = self.with_writer(|writer| writer.save(tree, claim));
+        let result = self.with_writer(|writer, connection| writer.save(connection, tree, claim));
         if result.is_ok() {
             self.storage_waiting
                 .store(false, std::sync::atomic::Ordering::Release);
@@ -483,11 +480,9 @@ impl TreeStore for SqliteTreeStore {
 
     fn load(&self, tree_id: &str) -> Result<Option<PersistedTree>, TreeStoreError> {
         crate::orchestration::store::test_support::record_tree_load(&self.path);
-        self.with_writer(|writer| {
+        self.with_writer(|writer, connection| {
             writer.images.remove(tree_id);
-            let tx = writer
-                .database
-                .connection
+            let tx = connection
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                 .map_err(|_| TreeStoreError::unavailable("could not start agent tree read"))?;
             let tree = load_agent_tree(&tx, tree_id).map_err(TreeStoreError::corrupt)?;

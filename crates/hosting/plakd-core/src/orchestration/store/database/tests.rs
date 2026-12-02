@@ -34,13 +34,15 @@ fn the_product_file_has_one_identity_and_both_authority_families() {
 fn a_fresh_tree_database_is_versioned_and_reopens() {
     let root = tempfile::tempdir().unwrap();
     let database = root.path().join("product.sqlite3");
-    let store = SubagentsDatabase::open(&database).unwrap();
-    let version: i64 = store
-        .connection
-        .query_row("PRAGMA user_version", [], |row| row.get(0))
-        .unwrap();
+    SubagentsDatabase::open(&database).unwrap();
+    let version: i64 = rusqlite::Connection::open_with_flags(
+        &database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap()
+    .query_row("PRAGMA user_version", [], |row| row.get(0))
+    .unwrap();
     assert_eq!(version, SCHEMA_VERSION);
-    drop(store);
     SubagentsDatabase::open(&database).expect("a current file reopens");
 }
 

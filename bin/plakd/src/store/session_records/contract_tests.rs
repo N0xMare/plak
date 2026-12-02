@@ -1519,6 +1519,8 @@ fn sqlite_recovery_projection_never_updates_the_stored_row() {
             .with_store(|database| {
                 database
                     .connection
+                    .lock()
+                    .unwrap()
                     .query_row(
                         "SELECT revision FROM sessions WHERE id=?1",
                         [&session.id],

@@ -20,15 +20,19 @@ use super::{
 impl ProductStore {
     /// Every intent of one session the projector reads.
     pub fn load_intents(&mut self, session_id: &str) -> Result<ProductIntents, String> {
-        intents_of(&self.connection, &mut self.verified_submissions, session_id)
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
+        intents_of(&connection, &mut self.verified_submissions, session_id)
     }
 
     pub(crate) fn load_intents_without_notices(
         &mut self,
         session_id: &str,
     ) -> Result<ProductIntents, String> {
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
         read_intents(
-            &self.connection,
+            &connection,
             &mut self.verified_submissions,
             session_id,
             false,
@@ -36,7 +40,9 @@ impl ProductStore {
     }
 
     pub(crate) fn load_notice_ids(&self, session_id: &str) -> Result<HashSet<String>, String> {
-        self.connection
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
+        connection
             .prepare("SELECT notice_id FROM operator_notices WHERE session_id=?1")
             .map_err(unavailable)?
             .query_map([session_id], |row| row.get(0))
@@ -50,14 +56,15 @@ impl ProductStore {
         session_id: &str,
         notice_ids: &[String],
     ) -> Result<Vec<(String, RowKey)>, String> {
-        operator_notice_keys(&self.connection, session_id, notice_ids).map_err(unavailable)
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
+        operator_notice_keys(&connection, session_id, notice_ids).map_err(unavailable)
     }
 
     pub(crate) fn load_wake_controls(&self, session_id: &str) -> Result<WakeControls, String> {
-        let tx = self
-            .connection
-            .unchecked_transaction()
-            .map_err(unavailable)?;
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
+        let tx = connection.unchecked_transaction().map_err(unavailable)?;
         let mut views = SessionViews::empty();
         if let Some((_, state)) = view_cursor_and_state(&tx, session_id)? {
             views.state = state;
@@ -94,10 +101,9 @@ impl ProductStore {
         session_id: &str,
         policy: ResumeAfterLoss,
     ) -> Result<Option<AttentionReason>, String> {
-        let tx = self
-            .connection
-            .unchecked_transaction()
-            .map_err(unavailable)?;
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
+        let tx = connection.unchecked_transaction().map_err(unavailable)?;
         attention_facts_on(
             &tx,
             &mut self.verified_submissions,

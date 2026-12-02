@@ -99,10 +99,9 @@ impl From<AdmissionError> for OpenError {
     }
 }
 
-/// One connection to the tree's database, held for the life of the runtime
-/// that owns it.
+/// Read-only tree rows and exact product admission.
 pub struct SubagentsDatabase {
-    pub(crate) connection: Connection,
+    _connection: super::writer::SharedWriter,
 }
 
 impl SubagentsDatabase {
@@ -241,23 +240,9 @@ impl SubagentsDatabase {
     /// refusing it when it belongs to any other cohort.
     pub fn open(database: &Path) -> Result<Self, OpenError> {
         let database = resolved_path(database)?;
-        let connection = schema().open_writer(&database, |connection| {
-            let _ = connection;
-            #[cfg(feature = "test-support")]
-            plakous::sessions::test_support::commit_trace::install(connection, "tree").map_err(
-                |_| AdmissionError::Unavailable("could not install commit trace".into()),
-            )?;
-            Ok(())
-        })?;
-        Ok(Self { connection })
-    }
-
-    pub(crate) fn readmit(&self) -> Result<(), OpenError> {
-        let snapshot = self
-            .connection
-            .unchecked_transaction()
-            .map_err(|_| OpenError::unavailable("tree admission snapshot could not start"))?;
-        schema().require_current(&snapshot).map_err(Into::into)
+        Ok(Self {
+            _connection: super::writer::SharedWriter::open(&database)?,
+        })
     }
 }
 

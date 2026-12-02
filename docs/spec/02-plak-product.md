@@ -520,7 +520,8 @@ compression, not classification by prose or a change to recovery authority.
 
 `runtime.sqlite3` and `product.sqlite3` form the authoritative cohort.
 Runtime recovery authority stays in Plakous. Product intent and
-external-effect authority share a product file and writer discipline; tree
+external-effect authority share a product file and one writable SQLite
+connection per physical file in a process; tree
 custody and runtime branch ownership still prove different things. Product
 views of runtime facts come from its feed, not the other way around. No
 transaction spans both databases. A crash between stores is never a

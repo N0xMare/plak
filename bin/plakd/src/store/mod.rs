@@ -178,8 +178,7 @@ impl From<AdmissionError> for ProductStoreOpenError {
 
 #[derive(Debug)]
 pub struct ProductStore {
-    connection: Connection,
-    gate: crate::orchestration::store::writer::WriterGate,
+    connection: crate::orchestration::store::writer::SharedWriter,
     paths: PlakPaths,
     #[cfg(unix)]
     file_identity: (u64, u64),
@@ -187,9 +186,6 @@ pub struct ProductStore {
     /// commit rewrites only what moved. A record this handle never saw is
     /// synced in full.
     baselines: HashMap<String, (u64, StoreBaseline)>,
-    /// Whether the connection commits under `synchronous=FULL`. Projection-only
-    /// commits relax it to `NORMAL`; every other commit restores it first.
-    synchronous_full: bool,
     /// The submissions this handle verified against their identity bindings.
     verified_submissions: views::VerifiedSubmissions,
     #[cfg(test)]
@@ -236,13 +232,12 @@ impl ProductStore {
     fn recover_storage(&mut self) -> Result<(), RecordStoreError> {
         #[cfg(test)]
         self.capacity_fault()?;
-        self.durability(true)?;
         // Dirty a real page and restore its value atomically. An optimized
         // no-op UPDATE would not establish that writes can commit.
-        let gate = self.gate.clone();
-        let _write = gate.lock()?;
-        let tx = self
-            .connection
+        let writer = self.connection.clone();
+        let mut connection = writer.lock()?;
+        connection.durability(true)?;
+        let tx = connection
             .transaction()
             .map_err(|error| write_error(error, "could not probe product storage"))?;
         tx.execute_batch("UPDATE product_schema SET fingerprint=fingerprint || 'x' WHERE singleton=1;
@@ -394,25 +389,11 @@ impl ProductStore {
         let database = product_sqlite_path(paths)?;
         #[cfg(feature = "test-support")]
         let _settle = SettleCommitTrace;
-        let gate = crate::orchestration::store::writer::WriterGate::for_path(&database)
-            .map_err(ProductStoreOpenError::unavailable)?;
-        let _admission = gate.lock().map_err(ProductStoreOpenError::unavailable)?;
-        let mut verified_submissions = views::VerifiedSubmissions::default();
-        let connection = schema::schema().open_writer(&database, |connection| {
-            #[cfg(feature = "test-support")]
-            if plakous_offline_crash_harness::commit_trace::install(connection, "product")
-                .map_err(|_| AdmissionError::Unavailable("could not install commit trace".into()))?
-            {
-                // SQLite allows one update hook; commit tracing keeps it.
-                return Ok(());
-            }
-            verified_submissions.track_updates(connection).map_err(|_| {
-                AdmissionError::Unavailable("could not track submission changes".into())
-            })
-        })?;
+        let connection = crate::orchestration::store::writer::SharedWriter::open(&database)?;
+        let verified_submissions =
+            views::VerifiedSubmissions::with_watcher(connection.watch_submissions());
         Ok(Self {
             connection,
-            gate: gate.clone(),
             paths: paths.clone(),
             #[cfg(unix)]
             file_identity: {
@@ -424,7 +405,6 @@ impl ProductStore {
                 (metadata.dev(), metadata.ino())
             },
             baselines: HashMap::new(),
-            synchronous_full: true,
             verified_submissions,
             #[cfg(test)]
             capacity_fault: None,
@@ -444,24 +424,6 @@ impl ProductStore {
             session.id.clone(),
             (session.store_revision, StoreBaseline::of(session)),
         );
-    }
-
-    /// Set the fsync discipline for the next commit on this connection.
-    ///
-    /// In WAL mode a `NORMAL` commit is ordered but not synced; the next `FULL`
-    /// commit syncs the log up to itself, so a projection commit is never
-    /// durable later than an authority commit that follows it. Losing only the
-    /// newest projection rows on power loss is the accepted cost (spec 02 §2.2).
-    fn durability(&mut self, full: bool) -> Result<(), String> {
-        if self.synchronous_full == full {
-            return Ok(());
-        }
-        let level = if full { "FULL" } else { "NORMAL" };
-        self.connection
-            .execute_batch(&format!("PRAGMA synchronous = {level};"))
-            .map_err(|_| "could not configure product store durability".to_owned())?;
-        self.synchronous_full = full;
-        Ok(())
     }
 
     pub fn commit(&mut self, session: &mut SessionRecord) -> Result<(), RecordStoreError> {
@@ -517,11 +479,10 @@ impl ProductStore {
         #[cfg(feature = "test-support")]
         let _settle = SettleCommitTrace;
         let expected = session.store_revision;
-        self.durability(true)?;
-        let gate = self.gate.clone();
-        let _write = gate.lock()?;
-        let transaction = self
-            .connection
+        let writer = self.connection.clone();
+        let mut connection = writer.lock()?;
+        connection.durability(true)?;
+        let transaction = connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(write_refusal)?;
         if submission.is_some() && session.archived {
@@ -587,7 +548,7 @@ impl ProductStore {
         session.transcript.mark_committed();
         self.remember(session);
         session.queue_commands = queue_commands;
-        drop(_write);
+        drop(connection);
         self.session_changed(&session.id);
         Ok(())
     }
@@ -611,8 +572,9 @@ impl ProductStore {
         &mut self,
         id: &str,
     ) -> Result<crate::hosted::session_store::SessionQueueHead, String> {
-        let transaction = self
-            .connection
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
+        let transaction = connection
             .unchecked_transaction()
             .map_err(|_| "could not start product store read".to_owned())?;
         let locator: Option<String> = transaction
@@ -641,10 +603,11 @@ impl ProductStore {
     }
 
     pub fn load(&mut self, id: &str) -> Result<SessionRecord, String> {
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
         #[cfg(feature = "test-support")]
         let _settle = SettleCommitTrace;
-        let transaction = self
-            .connection
+        let transaction = connection
             .unchecked_transaction()
             .map_err(|_| "could not start product store read".to_owned())?;
         let session = load_record(&transaction, &mut self.verified_submissions, id)?;
@@ -660,7 +623,9 @@ impl ProductStore {
     }
 
     pub(crate) fn load_tree_source(&self, id: &str) -> Result<Option<String>, String> {
-        self.connection
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
+        connection
             .query_row(
                 "SELECT node_tree_id,node_agent_id,source_session_id,source_operation_id FROM sessions WHERE id=?1",
                 [id],
@@ -696,7 +661,9 @@ impl ProductStore {
         &self,
         id: &str,
     ) -> Result<crate::telemetry_store::recorded_usage::TurnAttribution, String> {
-        self.connection
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
+        connection
             .query_row(
                 "SELECT account, locator FROM sessions WHERE id=?1",
                 [id],
@@ -836,8 +803,9 @@ impl ProductStore {
         id: &str,
         runtime_session: plakous::model::SessionId,
     ) -> Result<Vec<String>, String> {
-        let transaction = self
-            .connection
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
+        let transaction = connection
             .unchecked_transaction()
             .map_err(|_| "could not start product dependency read".to_owned())?;
         let mut statement = transaction
@@ -878,8 +846,9 @@ impl ProductStore {
     /// Every product session in this home, across workspaces, with its
     /// recorded runtime locator.
     pub fn session_locators(&mut self) -> Result<Vec<(String, Option<SessionLocator>)>, String> {
-        let transaction = self
-            .connection
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
+        let transaction = connection
             .unchecked_transaction()
             .map_err(|_| "could not start product session read".to_owned())?;
         let mut statement = transaction
@@ -909,11 +878,10 @@ impl ProductStore {
     pub fn delete_session(&mut self, id: &str, expected_revision: u64) -> Result<(), String> {
         #[cfg(feature = "test-support")]
         let _settle = SettleCommitTrace;
-        self.durability(true)?;
-        let gate = self.gate.clone();
-        let _write = gate.lock()?;
-        let transaction = self
-            .connection
+        let writer = self.connection.clone();
+        let mut connection = writer.lock()?;
+        connection.durability(true)?;
+        let transaction = connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|error| String::from(write_refusal(error)))?;
         let deleted = transaction
@@ -936,6 +904,7 @@ impl ProductStore {
         lifecycle::crash_cut("delete_after_commit");
         self.baselines.remove(id);
         self.verified_submissions.forget_session(id);
+        drop(connection);
         self.session_changed(id);
         Ok(())
     }
@@ -962,13 +931,14 @@ impl ProductStore {
         workspace: &Path,
         include_archived: bool,
     ) -> Result<(Vec<SessionRecord>, usize), String> {
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
         #[cfg(feature = "test-support")]
         let _settle = SettleCommitTrace;
         let identity = sessions::workspace_identity(workspace)
             .to_string_lossy()
             .into_owned();
-        let transaction = self
-            .connection
+        let transaction = connection
             .unchecked_transaction()
             .map_err(|_| "could not start product listing read".to_owned())?;
         let mut query_count = 0usize;

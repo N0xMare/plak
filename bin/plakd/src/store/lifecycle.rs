@@ -48,8 +48,9 @@ pub(super) fn admit_work(
 
 impl ProductStore {
     pub(super) fn load_admission_archived(&self, id: &str) -> Result<bool, String> {
-        let tx = self
-            .connection
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
+        let tx = connection
             .unchecked_transaction()
             .map_err(|_| "could not start product store read".to_owned())?;
         let (archived, operation): (bool, String) = tx
@@ -84,7 +85,9 @@ impl ProductStore {
         &self,
         id: &str,
     ) -> Result<(Option<String>, bool), LifecycleError> {
-        self.connection
+        let writer = self.connection.clone();
+        let connection = writer.lock().map_err(CliFailure::new)?;
+        connection
             .query_row(
                 "SELECT title_override,archived FROM sessions WHERE id=?1",
                 [id],
@@ -126,11 +129,10 @@ impl ProductStore {
         guard_work: bool,
         verify: &dyn Fn() -> Result<(), LifecycleError>,
     ) -> Result<Option<String>, LifecycleError> {
-        self.durability(true).map_err(CliFailure::new)?;
-        let gate = self.gate.clone();
-        let _write = gate.lock().map_err(CliFailure::new)?;
-        let transaction = self
-            .connection
+        let writer = self.connection.clone();
+        let mut connection = writer.lock().map_err(CliFailure::new)?;
+        connection.durability(true).map_err(CliFailure::new)?;
+        let transaction = connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|error| CliFailure::new(error.to_string()))?;
         let revision: Option<i64> = transaction
@@ -177,6 +179,7 @@ impl ProductStore {
             .map_err(|error| CliFailure::new(error.to_string()))?;
         #[cfg(test)]
         crash_cut("metadata_after_commit");
+        drop(connection);
         self.session_changed(id);
         Ok(title)
     }
@@ -229,7 +232,7 @@ mod tests {
         record.record_notice(TranscriptRow::info(NoticeScope::Session, "notice"));
         store.commit(&mut record).unwrap();
         store
-            .connection
+            .connection.lock().unwrap()
             .execute(
                 r#"UPDATE operator_notices SET row='{"kind":"invalid_fixture"}' WHERE session_id=?1"#,
                 [&record.id],
@@ -237,12 +240,17 @@ mod tests {
             .unwrap();
         store
             .connection
+            .lock()
+            .unwrap()
             .execute(
                 "UPDATE prompt_history SET prompt=CAST(x'FF' AS TEXT) WHERE session_id=?1",
                 [&record.id],
             )
             .unwrap();
-        assert!(super::super::load_prompt_history(&store.connection, &record.id).is_err());
+        assert!(
+            super::super::load_prompt_history(&store.connection.lock().unwrap(), &record.id)
+                .is_err()
+        );
         store.baselines.clear();
         assert!(
             store.load(&record.id).is_err(),
@@ -252,9 +260,11 @@ mod tests {
         assert!(store.baselines.is_empty());
         store.set_archived(&record.id, true).unwrap();
         assert!(store.load_admission_archived(&record.id).unwrap());
-        assert!(admit_work(&store.connection, &record.id).is_err());
+        assert!(admit_work(&store.connection.lock().unwrap(), &record.id).is_err());
         store
             .connection
+            .lock()
+            .unwrap()
             .execute(
                 "UPDATE identity_bindings SET binding_digest='contradiction' WHERE identity=?1",
                 [&record.pending_queue[0].id],
@@ -392,9 +402,9 @@ mod tests {
         let loaded = store.load(&record.id).unwrap();
         assert_eq!(loaded.title_override.as_deref(), Some("chosen"));
         assert!(loaded.archived);
-        assert!(admit_work(&store.connection, &record.id).is_err());
+        assert!(admit_work(&store.connection.lock().unwrap(), &record.id).is_err());
         store.set_archived(&record.id, false).unwrap();
-        admit_work(&store.connection, &record.id).unwrap();
+        admit_work(&store.connection.lock().unwrap(), &record.id).unwrap();
     }
 
     #[test]

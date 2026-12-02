@@ -36,24 +36,21 @@ fn commit_trace_frameless_tree_child() -> Result<(), Box<dyn std::error::Error>>
     };
     let path = std::path::PathBuf::from(root).join("tree.sqlite3");
     let store = SqliteTreeStore::open(&path)?;
-    let no_op = |database: &SubagentsDatabase| {
-        database
-            .connection
+    let no_op = |connection: &rusqlite::Connection| {
+        connection
             .execute_batch("BEGIN IMMEDIATE; SELECT singleton FROM product_schema; COMMIT;")
             .map_err(|error| TreeStoreError::unavailable(error.to_string()))
     };
     store
-        .with_writer(|writer| no_op(&writer.database))
+        .with_writer(|_, connection| no_op(connection))
         .map_err(|error| std::io::Error::other(error.detail))?;
     store
         .with_database(no_op)
         .map_err(|error| std::io::Error::other(error.detail))?;
     std::thread::spawn(move || -> Result<(), OpenError> {
         let peer = SqliteTreeStore::open(&path)?;
-        peer.with_writer(|writer| {
-            writer
-                .database
-                .connection
+        peer.with_writer(|_, connection| {
+            connection
                 .execute("UPDATE product_schema SET instance_id=instance_id", [])
                 .map(|_| ())
                 .map_err(|error| TreeStoreError::unavailable(error.to_string()))
@@ -131,7 +128,6 @@ fn inspection_distinguishes_missing_store_and_tree_without_creating_state() {
     let before: (i64, String) = store
         .with_database(|database| {
             database
-                .connection
                 .query_row(
                     "SELECT (SELECT count(*) FROM agent_trees), fingerprint FROM product_schema WHERE singleton=1",
                     [],
@@ -147,7 +143,6 @@ fn inspection_distinguishes_missing_store_and_tree_without_creating_state() {
     let after: (i64, String) = store
         .with_database(|database| {
             database
-                .connection
                 .query_row(
                     "SELECT (SELECT count(*) FROM agent_trees), fingerprint FROM product_schema WHERE singleton=1",
                     [],
@@ -304,11 +299,9 @@ mod images {
         } = fixture();
         let custody = crate::orchestration::tree::acquire_custody(&store, &tree.tree_id).unwrap();
         store
-            .writer
+            .connection
             .lock()
             .unwrap()
-            .database
-            .connection
             .commit_hook(Some(|| true))
             .unwrap();
         tree.revision += 1;
@@ -319,11 +312,9 @@ mod images {
         );
         assert_eq!(images(&store), 0);
         store
-            .writer
+            .connection
             .lock()
             .unwrap()
-            .database
-            .connection
             .commit_hook(None::<fn() -> bool>)
             .unwrap();
         let revision = store.save_in_custody(&tree).unwrap();

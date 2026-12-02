@@ -34,6 +34,7 @@ static CONNECTION_ID: AtomicU64 = AtomicU64::new(1);
 
 thread_local! {
     static LABEL: Cell<&'static str> = const { Cell::new("unlabelled") };
+    static TREE_PORT: Cell<bool> = const { Cell::new(false) };
     static CLASSES: RefCell<(Vec<String>, u64)> = const { RefCell::new((Vec::new(), 0)) };
     // SQLite runs commit and WAL callbacks synchronously on the caller's thread.
     static PENDING: RefCell<Option<Pending>> = const { RefCell::new(None) };
@@ -56,6 +57,28 @@ impl Drop for LabelGuard {
 pub fn label(name: &'static str) -> LabelGuard {
     LabelGuard {
         previous: LABEL.replace(name),
+        _thread: PhantomData,
+    }
+}
+
+/// Keeps legacy tree-operation targets meaningful when a tree operation uses
+/// the same physical product writer as session and projection operations.
+#[must_use]
+pub struct TreePortGuard {
+    previous: bool,
+    _thread: PhantomData<Rc<()>>,
+}
+
+impl Drop for TreePortGuard {
+    fn drop(&mut self) {
+        TREE_PORT.set(self.previous);
+    }
+}
+
+/// Labels the synchronous tree writer scope, not the physical connection.
+pub fn tree_port() -> TreePortGuard {
+    TreePortGuard {
+        previous: TREE_PORT.replace(true),
         _thread: PhantomData,
     }
 }
@@ -129,6 +152,7 @@ struct Context {
 
 struct Pending {
     context: Arc<Context>,
+    store: &'static str,
     label: &'static str,
     classes: (Vec<String>, u64),
 }
@@ -231,6 +255,11 @@ pub fn install(connection: &mut Connection, store: &'static str) -> rusqlite::Re
         PENDING.with(|pending| {
             *pending.borrow_mut() = Some(Pending {
                 context: commits.clone(),
+                store: if commits.store == "product" && TREE_PORT.get() {
+                    "tree"
+                } else {
+                    commits.store
+                },
                 label: LABEL.get(),
                 classes: CLASSES.with(|classes| classes.borrow().clone()),
             });
@@ -304,9 +333,10 @@ fn committed(wal: &mut Wal, pages: i32) {
         .with(|pending| pending.borrow_mut().take())
         .unwrap_or_else(|| diverged("WAL callback without commit owner"));
     let context = pending.context;
+    let store = pending.store;
     let tables = std::mem::take(&mut *lock(&context.tables));
-    let indexed = (context.store != "runtime" || !matches!(pending.label, "renew" | "revive"))
-        && !projector_only(context.store, &tables);
+    let indexed = (store != "runtime" || !matches!(pending.label, "renew" | "revive"))
+        && !projector_only(store, &tables);
     {
         let mut gate = lock(&context.trace.gate);
         if gate.owner != Some(context.id) {
@@ -315,17 +345,17 @@ fn committed(wal: &mut Wal, pages: i32) {
         if indexed {
             gate.ordinal += 1;
         }
-        let store_index = gate.store_indices.entry(context.store).or_default();
+        let store_index = gate.store_indices.entry(store).or_default();
         *store_index += 1;
         let store_index = *store_index;
-        let store_ordinal = gate.store_ordinals.entry(context.store).or_default();
+        let store_ordinal = gate.store_ordinals.entry(store).or_default();
         if indexed {
             *store_ordinal += 1;
         }
         let store_ordinal = *store_ordinal;
         let line = serde_json::json!({
             "ordinal": gate.ordinal,
-            "store": context.store,
+            "store": store,
             "store_index": store_index,
             "store_ordinal": store_ordinal,
             "label": pending.label,
@@ -340,7 +370,7 @@ fn committed(wal: &mut Wal, pages: i32) {
         {
             diverged("could not fsync trace line");
         }
-        if indexed && gate.kill == Some((context.store, store_ordinal)) {
+        if indexed && gate.kill == Some((store, store_ordinal)) {
             if raise(Signal::SIGKILL).is_err() {
                 diverged("could not raise SIGKILL");
             }

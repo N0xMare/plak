@@ -58,10 +58,9 @@ impl ProductStore {
         node: &str,
         locator: SessionLocator,
     ) -> Result<(String, SessionViews), String> {
-        let snapshot = self
-            .connection
-            .unchecked_transaction()
-            .map_err(unavailable)?;
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
+        let snapshot = connection.unchecked_transaction().map_err(unavailable)?;
         let id: String = snapshot.query_row(
             "SELECT c.id FROM node_session_heads h JOIN child_conversations c ON c.id=h.child_id
              WHERE h.tree_id=?1 AND h.agent_id=?2 AND c.runtime_session=?3 AND c.runtime_branch=?4",
@@ -79,11 +78,10 @@ impl ProductStore {
         writes: &ViewWrites,
         state: &SessionViewState,
     ) -> Result<ProjectionCommit, RecordStoreError> {
-        self.durability(false)?;
-        let gate = self.gate.clone();
-        let _write = gate.lock()?;
-        let tx = self
-            .connection
+        let writer = self.connection.clone();
+        let mut connection = writer.lock()?;
+        connection.durability(false)?;
+        let tx = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|error| super::write_error(error, "could not start product projection"))?;
         let selected: bool = tx.query_row(
@@ -101,10 +99,9 @@ impl ProductStore {
     }
 
     pub fn load_inherited_submissions(&mut self, id: &str) -> Result<Vec<Submission>, String> {
-        let tx = self
-            .connection
-            .unchecked_transaction()
-            .map_err(unavailable)?;
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
+        let tx = connection.unchecked_transaction().map_err(unavailable)?;
         let submissions = inherited_submissions_of(&tx, &mut self.verified_submissions, id)?;
         tx.commit().map_err(unavailable)?;
         Ok(submissions)
@@ -221,17 +218,17 @@ impl ProductStore {
         session_id: &str,
         submission: &Submission,
     ) -> Result<(), RecordStoreError> {
-        self.durability(true)?;
-        let gate = self.gate.clone();
-        let _write = gate.lock()?;
-        let tx = self
-            .connection
+        let writer = self.connection.clone();
+        let mut connection = writer.lock()?;
+        connection.durability(true)?;
+        let tx = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|error| super::write_error(error, "product store write failed"))?;
         super::lifecycle::admit_work(&tx, session_id)?;
         insert_submission(&tx, &mut self.verified_submissions, session_id, submission)?;
         tx.commit()
             .map_err(|error| super::write_error(error, "product store write failed"))?;
+        drop(connection);
         self.session_changed(session_id);
         Ok(())
     }
@@ -242,12 +239,11 @@ impl ProductStore {
         session_id: &str,
         request: &WorkflowRequest,
     ) -> Result<(), RecordStoreError> {
-        self.durability(true)?;
         let (reason, selection) = encode_workflow_kind(&request.kind);
-        let gate = self.gate.clone();
-        let _write = gate.lock()?;
-        let tx = self
-            .connection
+        let writer = self.connection.clone();
+        let mut connection = writer.lock()?;
+        connection.durability(true)?;
+        let tx = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|error| super::write_error(error, "product store write failed"))?;
         super::lifecycle::admit_work(&tx, session_id)?;
@@ -265,6 +261,7 @@ impl ProductStore {
             .map_err(|error| super::write_error(error, "product store write failed"))?;
         tx.commit()
             .map_err(|error| super::write_error(error, "product store write failed"))?;
+        drop(connection);
         if changed == 0 {
             let existing = self.load_intents(session_id)?;
             if existing.workflow_request(&request.operation_id) != Some(request) {
@@ -304,11 +301,10 @@ impl ProductStore {
                 .to_owned()
                 .into());
         }
-        self.durability(true)?;
-        let gate = self.gate.clone();
-        let write = gate.lock()?;
-        let tx = self
-            .connection
+        let writer = self.connection.clone();
+        let mut connection = writer.lock()?;
+        connection.durability(true)?;
+        let tx = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|error| super::write_error(error, "product store write failed"))?;
         super::lifecycle::admit_work(&tx, &session.id)?;
@@ -367,7 +363,7 @@ impl ProductStore {
         }
         tx.commit()
             .map_err(|error| super::write_error(error, "product store write failed"))?;
-        drop(write);
+        drop(connection);
         session.store_revision = next;
         session.touch();
         self.session_changed(&session.id);
@@ -390,11 +386,10 @@ impl ProductStore {
         session: &mut crate::hosted::sessions::SessionRecord,
         operation_id: &str,
     ) -> Result<(), RecordStoreError> {
-        self.durability(true)?;
-        let gate = self.gate.clone();
-        let _write = gate.lock()?;
-        let tx = self
-            .connection
+        let writer = self.connection.clone();
+        let mut connection = writer.lock()?;
+        connection.durability(true)?;
+        let tx = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|error| super::write_error(error, "product store write failed"))?;
         let views = views_of(&tx, &session.id)?
@@ -430,6 +425,7 @@ impl ProductStore {
             .map_err(|error| super::write_error(error, "product store write failed"))?;
         session.store_revision = next;
         session.touch();
+        drop(connection);
         self.session_changed(&session.id);
         Ok(())
     }
@@ -439,11 +435,10 @@ impl ProductStore {
         &mut self,
         session: &mut crate::hosted::sessions::SessionRecord,
     ) -> Result<Vec<TranscriptRow>, RecordStoreError> {
-        self.durability(true)?;
-        let gate = self.gate.clone();
-        let _write = gate.lock()?;
-        let tx = self
-            .connection
+        let writer = self.connection.clone();
+        let mut connection = writer.lock()?;
+        connection.durability(true)?;
+        let tx = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|error| super::write_error(error, "product store write failed"))?;
         let views = views_of(&tx, &session.id)?
@@ -499,6 +494,7 @@ impl ProductStore {
             .map_err(|error| super::write_error(error, "product store write failed"))?;
         session.store_revision = next;
         session.touch();
+        drop(connection);
         self.session_changed(&session.id);
         for id in removed {
             self.session_changed(&id);
@@ -579,20 +575,25 @@ impl ProductStore {
         ordinal: u32,
         value: String,
     ) -> Result<(), RecordStoreError> {
-        self.durability(true)?;
-        self.connection
+        let writer = self.connection.clone();
+        let mut connection = writer.lock()?;
+        connection.durability(true)?;
+        connection
             .execute(
                 "INSERT INTO host_intents(session_id,kind,anchor,ordinal,value) VALUES(?1,?2,?3,?4,?5)",
                 params![session_id, kind, to_i64(anchor)?, ordinal, value],
             )
             .map_err(|error| super::write_error(error, format!("could not record the {kind} intent")))?;
+        drop(connection);
         self.session_changed(session_id);
         Ok(())
     }
 
     pub(crate) fn submission_owner(&mut self, command_id: &str) -> Result<Option<String>, String> {
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
         let submissions = load_submissions_where(
-            &self.connection,
+            &connection,
             &mut self.verified_submissions,
             "command_id=?1",
             command_id,
@@ -603,14 +604,18 @@ impl ProductStore {
     /// The stored views of one session, or `None` before its first projector
     /// transaction (or after the views were deleted for a rebuild).
     pub fn load_views(&mut self, session_id: &str) -> Result<Option<SessionViews>, String> {
-        views_of(&self.connection, session_id)
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
+        views_of(&connection, session_id)
     }
 
     pub(super) fn load_projected_root_turn_count(
         &self,
         session_id: &str,
     ) -> Result<Option<u64>, String> {
-        Ok(view_cursor_and_state(&self.connection, session_id)?
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
+        Ok(view_cursor_and_state(&connection, session_id)?
             .map(|(_, state)| state.counters.root_turns))
     }
 
@@ -620,10 +625,9 @@ impl ProductStore {
         &mut self,
         session_id: &str,
     ) -> Result<crate::hosted::sessions::QueueCommands, String> {
-        let transaction = self
-            .connection
-            .unchecked_transaction()
-            .map_err(unavailable)?;
+        let writer = self.connection.clone();
+        let connection = writer.lock()?;
+        let transaction = connection.unchecked_transaction().map_err(unavailable)?;
         let commands = queue_commands_of(&transaction, &mut self.verified_submissions, session_id)?;
         transaction.commit().map_err(unavailable)?;
         Ok(commands)
@@ -654,13 +658,10 @@ impl ProductStore {
     ) -> Result<ProjectionCommit, RecordStoreError> {
         #[cfg(test)]
         self.capacity_fault()?;
-        self.durability(tree.is_some())?;
-        let gate = self.gate.clone();
-        let write = gate.lock()?;
-        let tx = match self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-        {
+        let writer = self.connection.clone();
+        let mut connection = writer.lock()?;
+        connection.durability(tree.is_some())?;
+        let tx = match connection.transaction_with_behavior(TransactionBehavior::Immediate) {
             Ok(tx) => tx,
             Err(error) => return projection_refusal(error),
         };
@@ -816,7 +817,7 @@ impl ProductStore {
                 .map_err(super::tree::record_store_error)?;
         }
         let committed = tx.commit();
-        drop(write);
+        drop(connection);
         match committed {
             Ok(()) => {
                 if directory_changed {
@@ -841,11 +842,10 @@ impl ProductStore {
     /// Deletes one session's views and cursor: always safe, the next
     /// projector run rebuilds them from the feed.
     pub fn delete_views(&mut self, session_id: &str) -> Result<(), RecordStoreError> {
-        self.durability(false)?;
-        let gate = self.gate.clone();
-        let _write = gate.lock()?;
-        let tx = self
-            .connection
+        let writer = self.connection.clone();
+        let mut connection = writer.lock()?;
+        connection.durability(false)?;
+        let tx = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|error| super::write_error(error, "product store write failed"))?;
         for table in [
@@ -864,6 +864,7 @@ impl ProductStore {
         }
         tx.commit()
             .map_err(|error| super::write_error(error, "product store write failed"))?;
+        drop(connection);
         self.session_changed(session_id);
         Ok(())
     }
