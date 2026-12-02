@@ -68,8 +68,8 @@ fn ensure_usable_state_with_notice(
     Ok(())
 }
 
-/// A stopped backup can be prepared while the old key is present, but
-/// ordinary serving must not silently replace that state with a fresh home.
+/// Staging is not activation, whether the candidate directory or just its
+/// database files were copied into place.
 pub(crate) fn refuse_unqualified_cut(paths: &PlakPaths) -> Result<(), String> {
     if paths
         .state_dir()
@@ -85,12 +85,8 @@ pub(crate) fn refuse_unqualified_cut(paths: &PlakPaths) -> Result<(), String> {
             .join(crate::store_cut::SOURCE_KEY)
             .try_exists()
             .map_err(|error| error.to_string())?
-        && !paths
-            .product_database()
-            .try_exists()
-            .map_err(|error| error.to_string())?
     {
-        return Err("offline_cut_required: generation-39 state requires a qualified offline transfer; refusing to start a fresh product store".to_owned());
+        return Err("offline_cut_required: generation-39 state requires explicit offline activation; refusing ordinary store startup".to_owned());
     }
     Ok(())
 }

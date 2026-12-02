@@ -156,6 +156,18 @@ fn source_custody_holder_prevents_staging() {
 }
 
 #[test]
+fn copying_candidate_files_into_state_does_not_activate_them() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = crate::home::paths::PlakPaths::explicit(root.path().to_owned());
+    let source = paths.state_root().join(SOURCE_KEY);
+    fs::create_dir_all(&source).unwrap();
+    fs::create_dir_all(paths.state_dir()).unwrap();
+    create(&paths.product_database()).unwrap();
+    let refusal = crate::home::state::refuse_unqualified_cut(&paths).unwrap_err();
+    assert!(refusal.starts_with("offline_cut_required:"));
+}
+
+#[test]
 fn a_valid_backup_with_a_stale_value_is_not_the_final_source_cut() {
     let root = tempfile::tempdir().unwrap();
     let source = Connection::open(root.path().join("source.sqlite3")).unwrap();
