@@ -242,6 +242,25 @@ failure to represent the result does not mean the tool had no effect.
 A mutating tool whose returned output violates its declared contract likewise
 requires recovery; a read-only contract mismatch remains an ordinary tool error.
 
+## `workspace identity mismatch`
+
+The runner refuses a process request if its workspace root or working
+directory differs from the canonical directory bound to that session line.
+The message names the mismatched fields without printing either path. Check
+the session's saved runner placement and where both directories resolve on
+that runner.
+
+The binding lasts for the lifetime of the runner daemon. If the refusal
+persists, correct the placement or restore the original directory mapping.
+If the saved placement is correct but the daemon holds the wrong binding,
+let running jobs finish or stop them deliberately, then restart the runner
+daemon. Restarting only the host or starting another attempt on the same
+line does not clear the binding.
+
+To deploy the fix for incorrect bindings created during recovery, restart
+the runner daemon on the fixed build. Upgrading the host alone does not
+replace the code or clear bindings in an already-running runner daemon.
+
 ## `session store is full`
 
 This is a retained-state limit across the runtime database, not a context-token

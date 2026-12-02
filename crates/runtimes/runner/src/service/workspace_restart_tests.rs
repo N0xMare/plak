@@ -21,7 +21,7 @@ async fn owner_loss_reopens_process_line_in_its_workspace() {
     let scope =
         ExecutionEnvironmentScope::Run("00000000-0000-0000-0000-000000000001".parse().unwrap());
     let version = VersionTriple::current("workspace-restart", "test");
-    let daemon = |boot| daemon(&runner_root, scope, version.clone(), boot);
+    let daemon = |boot| daemon(&runner_root, scope, version.clone(), boot, true);
     let bind = |instance: &str| Bind {
         host_id: "host".into(),
         host_instance: instance.into(),
@@ -140,13 +140,137 @@ async fn owner_loss_reopens_process_line_in_its_workspace() {
     restarted.shutdown().await;
 }
 
+#[tokio::test]
+async fn workspace_observations_validate_an_existing_line() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let checkout = root.join("checkout");
+    std::fs::create_dir(&checkout).unwrap();
+    let service = observation_runner(&root, true);
+    snapshot(&service, envelope(&checkout, &checkout))
+        .await
+        .unwrap();
+
+    // Both roots could serve this working directory, but only one owns the line.
+    let wrong = envelope(&root, &checkout);
+    assert_workspace_refusal(snapshot(&service, wrong.clone()).await, "workspace root");
+    assert_workspace_refusal(
+        service.watch_jobs("host", 0, "line", &wrong).await,
+        "workspace root",
+    );
+    snapshot(&service, envelope(&checkout, &checkout))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn workspace_observations_cannot_bind_a_cold_line_to_a_mismatch() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let checkout = root.join("checkout");
+    std::fs::create_dir(&checkout).unwrap();
+    let alias = root.join("alias");
+    std::os::unix::fs::symlink(&checkout, &alias).unwrap();
+
+    let factory = observation_runner(&root, true);
+    assert_workspace_refusal(
+        snapshot(&factory, envelope(&alias, &checkout)).await,
+        "workspace root",
+    );
+    assert_eq!(factory.lines(Some("host")).await, Vec::new());
+    snapshot(&factory, envelope(&checkout, &checkout))
+        .await
+        .unwrap();
+
+    let default_only = observation_runner(&root, false);
+    assert_workspace_refusal(
+        snapshot(&default_only, envelope(&checkout, &checkout)).await,
+        "workspace root and working directory",
+    );
+    assert_eq!(default_only.lines(Some("host")).await, Vec::new());
+    snapshot(&default_only, envelope(&root, &root))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn workspace_free_watch_refuses_on_cold_and_bound_lines() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let service = observation_runner(&root, true);
+    assert_eq!(
+        service.watch_jobs("host", 0, "line", &json!({})).await,
+        Err(ServeFailure::Unsupported)
+    );
+    assert_eq!(service.lines(Some("host")).await, Vec::new());
+    snapshot(&service, envelope(&root, &root)).await.unwrap();
+    assert_eq!(
+        service.watch_jobs("host", 0, "line", &json!({})).await,
+        Err(ServeFailure::Unsupported)
+    );
+}
+
+fn observation_runner(root: &Path, with_factory: bool) -> RunnerService {
+    daemon(
+        root,
+        ExecutionEnvironmentScope::Run("00000000-0000-0000-0000-000000000001".parse().unwrap()),
+        VersionTriple::current("workspace-observations", "test"),
+        "boot",
+        with_factory,
+    )
+}
+
+fn envelope(root: &Path, cwd: &Path) -> Value {
+    json!({"root": root, "cwd": cwd, "request": {}})
+}
+
+async fn snapshot(service: &RunnerService, payload: Value) -> Result<Value, ServeFailure> {
+    service
+        .sessions(
+            "host",
+            "line",
+            RunnerVerb::JobsSnapshot,
+            payload,
+            OperationContext::new(CancellationToken::new()),
+        )
+        .await
+}
+
+fn assert_workspace_refusal(result: Result<Value, ServeFailure>, field: &str) {
+    let Err(ServeFailure::Backend {
+        error,
+        proven_no_effect,
+    }) = result
+    else {
+        panic!("expected a workspace mismatch, got {result:?}");
+    };
+    assert!(proven_no_effect);
+    assert_eq!(error["kind"], "workspace_policy");
+    assert_eq!(
+        error["message"],
+        format!(
+            "workspace identity mismatch: expected the runner's canonical {field}, but the request presented a different {field}; check the session's runner placement and workspace"
+        )
+    );
+}
+
 fn daemon(
     root: &Path,
     scope: ExecutionEnvironmentScope,
     version: VersionTriple,
     boot: &str,
+    with_factory: bool,
 ) -> RunnerService {
-    let admitted = root.to_path_buf();
+    let workspaces = with_factory.then(|| {
+        let admitted = root.to_path_buf();
+        let factory: Arc<WorkspaceFactory> = Arc::new(move |root, cwd| {
+            if !root.starts_with(&admitted) {
+                return Err(plakous_tools::internal::runner::workspace_refusal());
+            }
+            ExecutionEnvironment::host(scope, root, cwd, ExecutionEnvironmentConfig::default())
+        });
+        factory
+    });
     RunnerService::with_options(
         ExecutionEnvironment::host(scope, root, ".", ExecutionEnvironmentConfig::default())
             .unwrap(),
@@ -157,12 +281,7 @@ fn daemon(
             binary_id: None,
         },
         RunnerOptions {
-            workspaces: Some(Arc::new(move |root, cwd| {
-                if !root.starts_with(&admitted) {
-                    return Err(plakous_tools::internal::runner::workspace_refusal());
-                }
-                ExecutionEnvironment::host(scope, root, cwd, ExecutionEnvironmentConfig::default())
-            })),
+            workspaces,
             ..RunnerOptions::default()
         },
     )
