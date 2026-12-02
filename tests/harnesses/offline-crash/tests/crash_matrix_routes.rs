@@ -38,7 +38,7 @@
 #![cfg(unix)]
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
@@ -1176,23 +1176,35 @@ struct Cell {
 }
 
 fn assert_no_duplicate_dispatch(records: &[EvidenceRecord]) -> TestResult {
+    assert_unique_dispatch_with_effect_limit(records, 2)
+}
+
+fn assert_unique_dispatch_with_effect_limit(
+    records: &[EvidenceRecord],
+    effect_limit: usize,
+) -> TestResult {
     let mut provider_rounds = BTreeMap::<u64, usize>::new();
-    let mut effects = 0_usize;
+    let mut effects = BTreeSet::new();
     for record in records {
         match record.kind {
             EvidenceKind::ProviderDispatched => {
                 let round = record.round.ok_or("provider dispatch lacked a round")?;
                 *provider_rounds.entry(round).or_default() += 1;
             }
-            EvidenceKind::EffectDispatched => effects = effects.saturating_add(1),
+            EvidenceKind::EffectDispatched => {
+                let call = record
+                    .operation_id
+                    .as_deref()
+                    .ok_or("effect dispatch lacked a call identity")?;
+                if !effects.insert(call) || effects.len() > effect_limit {
+                    return Err("physical effect evidence contains a blind redispatch".into());
+                }
+            }
             _ => {}
         }
     }
     if provider_rounds.values().any(|count| *count > 1) {
         return Err("physical provider evidence contains a blind redispatch".into());
-    }
-    if effects > 2 {
-        return Err("physical effect evidence contains a blind redispatch".into());
     }
     Ok(())
 }
@@ -1992,7 +2004,7 @@ fn parallel_effect_claims_publish_as_one_crash_fence() -> TestResult {
         _ => return Err("parallel-effect pilot did not finish".into()),
     }
     let (pilot_evidence, _) = pilot.evidence()?;
-    assert_no_duplicate_dispatch(&pilot_evidence)?;
+    assert_unique_dispatch_with_effect_limit(&pilot_evidence, 3)?;
     assert_eq!(
         pilot_evidence
             .iter()
