@@ -34,7 +34,7 @@ impl ProductAgentTree {
     /// parent's own; the local runner has no id). An `inherit` child shares
     /// its parent's checkout, so another runner is `runner_mismatch`. A
     /// `fork` or `snapshot` copy on another runner is carried there from the
-    /// parent's live state (chapter 03 §14); it is
+    /// parent's live state (chapter 03 §16); it is
     /// `cross_runner_copy_unavailable` when the tree's port reaches no such
     /// runner, the parent is on the local runner, or the spawn names
     /// candidate inputs.
