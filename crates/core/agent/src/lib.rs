@@ -277,9 +277,9 @@ pub mod internal {
         LineContinuation, LineOrigin, LineRecord, LineStep, LineTerminalsReceipt, LoadedBranch,
         MAX_LINE_PROVENANCE_BYTES, Page, PruneBranch, PruneReceipt, RecordLineJobTerminals,
         RecoverFork, SessionHead, SessionQuery, SessionRef, SessionRevision, SessionStore,
-        SessionStoreCapacity, SessionStoreError, SessionSummary, SessionWorkflowId, StoreAdmission,
-        StoreBoundUsage, StoreCapacityBound, StoreFuture, StoreIntegrityReason, StoreInvalidReason,
-        StoreReclaimMode, StoreReclaimReport, StoreUsage, StoredCheckpoint,
+        SessionStoreCapacity, SessionStoreError, SessionSummary, SessionWorkflowId, SpawnGenesis,
+        StoreAdmission, StoreBoundUsage, StoreCapacityBound, StoreFuture, StoreIntegrityReason,
+        StoreInvalidReason, StoreReclaimMode, StoreReclaimReport, StoreUsage, StoredCheckpoint,
     };
     pub use crate::telemetry::{
         ChildProcessKind, CompactionMeasurement, CompactionRefusalReason, CredentialAccountLabel,

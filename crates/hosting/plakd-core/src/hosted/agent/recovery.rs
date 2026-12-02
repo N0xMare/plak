@@ -133,23 +133,19 @@ impl ChildSessionPort for ParentSessionPort {
         Box::pin(async move {
             let operation = spawn_child_operation_id(spawn_parent_tree_id(&self.parent), agent_id)
                 .map_err(|reason| session_refusal(&reason))?;
-            let roots = self.parent.state_roots();
-            let _sessions = roots
+            self.parent
+                .state_roots()
                 .child_runtime_sessions()
-                .map_err(|_| session_refusal("plak runtime service is unavailable"))?;
-            let path = roots.runtime_database().to_owned();
-            tokio::task::spawn_blocking(move || {
-                AgentSessions::inspect_spawn_genesis_sqlite(&path, &operation)
-            })
-            .await
-            .map_err(|_| session_refusal("cannot inspect the spawn genesis"))?
-            .map_err(|error| {
-                reopen_refusal(ChildReopenError::from_sessions(
-                    "the spawn's accepted create could not be inspected",
-                    &error,
-                ))
-                .into()
-            })
+                .map_err(|_| session_refusal("plak runtime service is unavailable"))?
+                .inspect_spawn_genesis(&operation)
+                .await
+                .map_err(|error| {
+                    reopen_refusal(ChildReopenError::from_sessions(
+                        "the spawn's accepted create could not be inspected",
+                        &error,
+                    ))
+                    .into()
+                })
         })
     }
 

@@ -5,8 +5,8 @@
 //! operation-ledger, family-artifact, event, transcript, or presentation state.
 
 mod store;
-pub use store::SessionStore;
 pub use store::StoreFuture;
+pub use store::{SessionStore, SpawnGenesis};
 mod lease;
 pub use lease::AcquireBranch;
 pub use lease::BranchLease;

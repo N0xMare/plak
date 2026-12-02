@@ -20,8 +20,41 @@ pub enum SpawnGenesis {
     Other,
 }
 
+impl SpawnGenesis {
+    fn from_store(evidence: plakous_agent::internal::SpawnGenesis) -> Self {
+        match evidence {
+            plakous_agent::internal::SpawnGenesis::Absent => Self::Absent,
+            plakous_agent::internal::SpawnGenesis::Unstarted(revision) => Self::Unstarted {
+                revision: revision.get(),
+            },
+            plakous_agent::internal::SpawnGenesis::Other => Self::Other,
+        }
+    }
+}
+
 impl AgentSessions {
-    /// Inspects a deterministic spawn without constructing its runtime.
+    /// Inspects a deterministic spawn through the serving session store.
+    ///
+    /// # Errors
+    /// Refuses inaccessible or corrupt evidence.
+    #[doc(hidden)]
+    pub async fn inspect_spawn_genesis(
+        &self,
+        operation: &super::SessionOperationId,
+    ) -> Result<SpawnGenesis, AgentSessionsError> {
+        let genesis = Self::genesis_locator_for(operation)?;
+        self.store
+            .inspect_spawn_genesis(
+                genesis.session_ref(),
+                genesis.checkpoint_id(),
+                operation.as_str().to_owned(),
+            )
+            .await
+            .map(SpawnGenesis::from_store)
+            .map_err(store_error)
+    }
+
+    /// Inspects a deterministic spawn in an offline migration image.
     ///
     /// # Errors
     /// Refuses inaccessible or corrupt evidence.
@@ -38,6 +71,7 @@ impl AgentSessions {
             genesis.checkpoint_id(),
             operation.as_str(),
         )
+        .map(SpawnGenesis::from_store)
         .map_err(store_error)
     }
 

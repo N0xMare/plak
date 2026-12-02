@@ -4034,6 +4034,7 @@ pub async fn plakous::sessions::AgentSessions::archived_sessions(&self) -> core:
 pub async fn plakous::sessions::AgentSessions::child_retirement_revision(&self, plakous::sessions::SessionLocator) -> core::result::Result<u64, plakous::sessions::AgentSessionsError>
 pub async fn plakous::sessions::AgentSessions::delete(&self, plakous_model::identity::SessionId, u64) -> core::result::Result<plakous::sessions::DeleteSessionReport, plakous::sessions::AgentSessionsError>
 pub async fn plakous::sessions::AgentSessions::delete_archived(&self, plakous_model::identity::SessionId) -> core::result::Result<core::option::Option<plakous::sessions::DeleteSessionReport>, plakous::sessions::AgentSessionsError>
+pub async fn plakous::sessions::AgentSessions::inspect_spawn_genesis(&self, &plakous::sessions::SessionOperationId) -> core::result::Result<plakous::sessions::SpawnGenesis, plakous::sessions::AgentSessionsError>
 pub fn plakous::sessions::AgentSessions::inspect_spawn_genesis_sqlite(&std::path::Path, &plakous::sessions::SessionOperationId) -> core::result::Result<plakous::sessions::SpawnGenesis, plakous::sessions::AgentSessionsError>
 pub async fn plakous::sessions::AgentSessions::passive_checkpoint(&self) -> core::result::Result<(), plakous::sessions::AgentSessionsError>
 pub async fn plakous::sessions::AgentSessions::prune_history(&self, plakous::sessions::SessionLocator) -> core::result::Result<plakous::sessions::PruneHistoryOutcome, plakous::sessions::AgentSessionsError>
@@ -10412,6 +10413,28 @@ impl core::marker::Unpin for plakous_agent::internal::SessionStoreError
 impl core::marker::UnsafeUnpin for plakous_agent::internal::SessionStoreError
 impl core::panic::unwind_safe::RefUnwindSafe for plakous_agent::internal::SessionStoreError
 impl core::panic::unwind_safe::UnwindSafe for plakous_agent::internal::SessionStoreError
+pub enum plakous_agent::internal::SpawnGenesis
+pub plakous_agent::internal::SpawnGenesis::Absent
+pub plakous_agent::internal::SpawnGenesis::Other
+pub plakous_agent::internal::SpawnGenesis::Unstarted(plakous_agent::internal::SessionRevision)
+impl core::clone::Clone for plakous_agent::internal::SpawnGenesis
+pub fn plakous_agent::internal::SpawnGenesis::clone(&self) -> Self
+impl core::clone::TrivialClone for plakous_agent::internal::SpawnGenesis
+impl core::cmp::Eq for plakous_agent::internal::SpawnGenesis
+pub fn plakous_agent::internal::SpawnGenesis::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for plakous_agent::internal::SpawnGenesis
+pub fn plakous_agent::internal::SpawnGenesis::eq(&self, &Self) -> bool
+impl core::fmt::Debug for plakous_agent::internal::SpawnGenesis
+pub fn plakous_agent::internal::SpawnGenesis::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for plakous_agent::internal::SpawnGenesis
+impl core::marker::StructuralPartialEq for plakous_agent::internal::SpawnGenesis
+impl core::marker::Freeze for plakous_agent::internal::SpawnGenesis
+impl core::marker::Send for plakous_agent::internal::SpawnGenesis
+impl core::marker::Sync for plakous_agent::internal::SpawnGenesis
+impl core::marker::Unpin for plakous_agent::internal::SpawnGenesis
+impl core::marker::UnsafeUnpin for plakous_agent::internal::SpawnGenesis
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_agent::internal::SpawnGenesis
+impl core::panic::unwind_safe::UnwindSafe for plakous_agent::internal::SpawnGenesis
 #[non_exhaustive] pub enum plakous_agent::internal::StateError
 pub plakous_agent::internal::StateError::Address(plakous_agent::internal::CheckpointBundleError)
 pub plakous_agent::internal::StateError::ForeignCell
@@ -16440,6 +16463,7 @@ pub fn plakous_agent::internal::SessionStore::delete(&self, plakous_agent::inter
 pub fn plakous_agent::internal::SessionStore::feed_tail(&self, plakous_model::identity::SessionId) -> plakous_agent::internal::StoreFuture<'_, plakous_agent::internal::FeedTail>
 pub fn plakous_agent::internal::SessionStore::flush(&self) -> plakous_agent::internal::StoreFuture<'_, plakous_agent::internal::DurabilityReport>
 pub fn plakous_agent::internal::SessionStore::fork(&self, plakous_agent::internal::ForkBranch) -> plakous_agent::internal::StoreFuture<'_, plakous_agent::internal::ForkReceipt>
+pub fn plakous_agent::internal::SessionStore::inspect_spawn_genesis(&self, plakous_agent::internal::SessionRef, plakous_model::identity::CheckpointId, alloc::string::String) -> plakous_agent::internal::StoreFuture<'_, plakous_agent::internal::SpawnGenesis>
 pub fn plakous_agent::internal::SessionStore::lease_now(&self) -> core::result::Result<plakous_agent::internal::LeaseInstant, plakous_agent::internal::SessionStoreError>
 pub fn plakous_agent::internal::SessionStore::line_job_terminals(&self, plakous_model::identity::LineId) -> plakous_agent::internal::StoreFuture<'_, alloc::vec::Vec<plakous_agent::internal::LineJobTerminal>>
 pub fn plakous_agent::internal::SessionStore::list(&self, plakous_agent::internal::SessionQuery) -> plakous_agent::internal::StoreFuture<'_, plakous_agent::internal::Page<plakous_agent::internal::SessionSummary>>

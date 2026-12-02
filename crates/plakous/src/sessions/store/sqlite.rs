@@ -1499,6 +1499,19 @@ impl SessionStore for SqliteSessionStore {
             Ok(head.revision())
         })
     }
+    fn inspect_spawn_genesis(
+        &self,
+        session: SessionRef,
+        checkpoint: CheckpointId,
+        operation: String,
+    ) -> StoreFuture<'_, plakous_agent::internal::SpawnGenesis> {
+        self.dispatch_read("spawn_genesis", move |b| {
+            b.require_open()?;
+            let tx = b.connection.transaction().map_err(map_sqlite)?;
+            require_bound_domain(&tx, b.domain)?;
+            spawn_genesis::inspect(&tx, session, checkpoint, &operation)
+        })
+    }
     fn delete(&self, r: DeleteSession) -> StoreFuture<'_, DeleteReceipt> {
         self.dispatch("delete", move |b| {
             #[cfg(feature = "test-support")]

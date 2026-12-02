@@ -15,6 +15,17 @@ use plakous_model::LineId;
 pub type StoreFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, SessionStoreError>> + Send + 'a>>;
 
+/// Evidence at the exact address of a deterministic create.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SpawnGenesis {
+    /// No retained authority at this address.
+    Absent,
+    /// The accepted create never admitted work.
+    Unstarted(SessionRevision),
+    /// Retained authority does not prove an unstarted create.
+    Other,
+}
+
 /// Semantic checkpoint store used by the one private runtime owner.
 ///
 /// Dropped futures leave a mutation wholly absent or atomically accepted under
@@ -229,6 +240,17 @@ pub trait SessionStore: Send + Sync + 'static {
         _checkpoint: CheckpointId,
     ) -> StoreFuture<'_, SessionRevision> {
         Box::pin(async { Err(SessionStoreError::Conflict) })
+    }
+
+    /// Proves an exact create is absent or unstarted from one store snapshot.
+    /// Backends without this proof must not report absence.
+    fn inspect_spawn_genesis(
+        &self,
+        _session: SessionRef,
+        _checkpoint: CheckpointId,
+        _operation: String,
+    ) -> StoreFuture<'_, SpawnGenesis> {
+        Box::pin(async { Ok(SpawnGenesis::Other) })
     }
 
     /// Deletes only one exact archived revision and retains its tombstone.

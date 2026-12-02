@@ -409,6 +409,16 @@ impl SessionStore for NotifyingStore {
         self.inner.probe_child_retirement(session, checkpoint)
     }
 
+    fn inspect_spawn_genesis(
+        &self,
+        session: SessionRef,
+        checkpoint: CheckpointId,
+        operation: String,
+    ) -> StoreFuture<'_, plakous_agent::internal::SpawnGenesis> {
+        self.inner
+            .inspect_spawn_genesis(session, checkpoint, operation)
+    }
+
     fn delete(&self, request: DeleteSession) -> StoreFuture<'_, DeleteReceipt> {
         let session = request.session_id();
         Box::pin(async move {
