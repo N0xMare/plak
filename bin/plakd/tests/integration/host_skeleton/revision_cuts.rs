@@ -113,7 +113,7 @@ fn crash(cut: &str, expected: i64) {
     assert_eq!(version(&paths.product_database()), expected);
     let product_backup = paths
         .state_dir()
-        .join(format!("product.pre-revision-{}.sqlite3", BASE));
+        .join(format!("product.pre-revision-{BASE}.sqlite3"));
     assert_eq!(version(&product_backup), BASE);
     if expected == BASE {
         stop(&mut start(&fixture));
