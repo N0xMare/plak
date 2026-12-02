@@ -733,11 +733,15 @@ automatically.
 
 Each plakd build keeps its state in `~/.plak/state/<format key>/`, where the
 key names the database schemas and runtime format it reads, for example
-`r28.e39.p40`. When you run a build whose formats differ from the last one,
-it starts fresh in its own directory and prints this notice once, naming the
-state root it will not open as session authority. Size accounting is best-effort
-and cannot fail a command. Nothing was moved, upgraded or deleted: the old
-build can still use its own directory. Your `config.toml`, templates, logs,
+`r28.e39.p40`. For the declared generation-40 cut, a predecessor home
+reports `offline_cut_required` until explicitly migrated.
+`offline_cut_not_activated` means a staged transfer is not yet native
+authority; use `plakd store cut-status` and the stopped migration procedure.
+`offline_cut_atomic_exchange_unavailable` means the cut needs Linux and an
+atomic-exchange filesystem; do not substitute a manual move.
+For unrelated keys, a build names state it will not open as session
+authority. Nothing is automatically moved, upgraded or deleted.
+Your `config.toml`, templates, logs,
 telemetry and OAuth credentials live outside `state/` and are shared.
 
 Inspect paths with `plakd doctor` and use `plakd state prune-legacy` only when you

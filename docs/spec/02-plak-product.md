@@ -1425,12 +1425,15 @@ its manifest, admitted source build, and the final source contents while
 holding the writer and custody fences. It carries the sealed runtime image
 byte for byte, verifies exact runtime admission on disposable copies, and
 transforms schema-bound product and tree rows into a new, private product
-instance. It copies verified retained job outputs and event logs, but not
-live job registrations or derived log indexes. Those files do not confer
+instance. It copies verified retained job outputs, event logs and deleted
+artifact inventories, but not live job registrations or derived log indexes.
+Staging refuses unrecognized entries in the source key. These files do not confer
 execution authority. A candidate is not authority merely because
 staging completed, or because someone copied it into the native state path.
-Cross-key activation requires exclusive source and destination ownership
-and equivalence evidence. With both writer fences held, explicit promotion
+Cross-key activation requires exclusive source and destination ownership,
+equivalence evidence and Linux atomic exchange. Before publishing the
+intent or candidate, promotion probes exchange on the state filesystem.
+With both writer fences held, explicit promotion
 verifies the approved transfer digest and rechecks the stopped source.
 It puts the candidate under its native key without enabling startup, then
 atomically exchanges the predecessor key directory with a regular-file
@@ -1438,15 +1441,32 @@ refusal stub. The original directory stays intact in private rollback
 custody. There is no two-rename fallback. Native startup requires both the
 stub and a synced promotion receipt. A durable intent and the two namespace
 entries give status and safe retry after interruption; status does not
-advance publication.
+advance publication. Before the exchange, explicit abort leaves the
+predecessor directory untouched, moves any unexchanged candidate out of
+native state and receipts the decision. After promotion, confirmed retirement
+deletes only the retained predecessor and receipts that decision. The stub
+and journal continue to authorize native startup; rollback is closed as
+soon as retirement is recorded.
 
 Explicit rollback uses the inverse exchange and verifies the restored source
-image's digest. The candidate remains fenced and is not silently deleted.
+post-lock-probe image's digest: SQLite lock inspection may leave sidecars
+before sealing. The candidate remains fenced and is not silently deleted.
 Once the candidate has been admitted to a writable open, or its image has
 changed, rollback refuses unless the operator explicitly discards candidate
-authority. A discard is not reverse migration: candidate work cannot be
-merged back. Rollback records that decision and the verified source digest
+authority. Owned, empty SQLite WAL and SHM sidecars alone are not a change.
+Rollback compares the stopped candidate's runtime commit receipts and feed
+history to the transfer and refuses divergence even with discard. Fix
+forward after dispatch. The runtime comparison cannot prove that an
+external VCS, runner or workspace effect did not run; do not discard if
+one may have run. A discard is not reverse migration. Rollback records
+that decision and the verified source digest
 in a synced receipt. Use the source build only after rollback completes.
+Do not run predecessor maintenance after promotion.
+
+Ordinary startup reports `offline_cut_required` for an untransferred
+predecessor and `offline_cut_not_activated` for a staged but inactive
+candidate. Mutating cut commands refuse unsupported platforms, and promotion
+refuses unavailable filesystem exchange, as `offline_cut_atomic_exchange_unavailable`.
 
 Import and exact resume admit the recorded account through the same closed
 vocabulary as fresh selection (§8.2). An unknown account returns typed `unknown_account` before
@@ -2972,7 +2992,7 @@ version. There is no top-level prompt positional or terminal resume command.
 | `config show\|set <key> <value> [--scope user\|project]\|edit\|init\|trust\|untrust` | product configuration |
 | `doctor [--json] [--audit-runtime]` | local health diagnosis (§7.3), gateway status and advisory compiled provider review warnings (§8.6); opt in to a full read-only runtime audit |
 | `store backup <dir> [--stopped] [--budget-secs <secs>]` | read-only snapshot of the current product and runtime stores and a SHA-256 manifest (§2.5); retry `store_backup_busy` (exit 8), investigate `store_backup_destination` or `store_backup_source` (exit 1) |
-| `store stage-cut`, `store promote-cut`, `store cut-status`, `store rollback-cut` | qualify, activate, inspect or roll back the declared offline transfer (§2.5.1) |
+| `store stage-cut`, `store promote-cut`, `store cut-status`, `store abort-cut`, `store rollback-cut`, `store retire-cut` | qualify, activate, inspect, abort, roll back or retire the declared offline transfer (§2.5.1) |
 | `gateway init [--tcp <ip:port>]` | writes `<home>/gateway.toml` and creates `<home>/gateway/`; does not open the credential store. The file names no key directory |
 | `gateway serve` | foreground service; exclusive holder lock, then listeners |
 | `gateway install [--dry-run]`, `gateway uninstall` | user service definition; install also seeds an absent dedicated command link; does not start or stop the service |
@@ -5467,6 +5487,9 @@ settings, usage, profiles, MCP and verdict views remain host-owned metadata.
   `IntentStarted` whose correlation is the requester's prefixed `answer:`
   and closed by the window it interrupted, and everything in it but a
   transcript observation is the child's, kept for no later attach.
+  A child transcript read may refresh its saved projection. If the
+  projection write is refused as busy or full, the read serves the exact
+  read-only fold instead of failing; it does not advance the saved cursor.
   Everything else in a child's window, addressed answers and error rows
   included, is the root attachments'. `prompt` and `follow_up` are deferred tree mail from the
   operator to the node and `steer` urgent tree mail (the

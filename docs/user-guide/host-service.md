@@ -327,7 +327,7 @@ a cap can block new work before the cap is full because settlement and
 recovery have reserved headroom. If a hand edit exhausts that reserve,
 doctor and host startup tell you which cap to raise.
 
-`plakd store backup <dir>` saves the runtime, product and agent-tree SQLite
+`plakd store backup <dir>` saves the runtime and product SQLite
 stores at a shared point in time. It does not stop the host, but can fail if
 writes prevent a stable snapshot or the copy exceeds its budget. Exit 8
 (`store_backup_busy`) can be retried; exit 1 for
@@ -429,7 +429,7 @@ account references in templates to provider kinds (for example,
 `account = "codex/work"` becomes `account = "codex"`). Upgrade the gateway
 before importing Codex or SuperGrok sessions, and use clients that match the
 destination build's exact wire version.
-The generation-40 product cut from `r28.e39.p39.t11` is separate. Portable
+The Linux-only generation-40 product cut from `r28.e39.p39.t11` is separate. Portable
 session import does not preserve the exact tree or runtime identities needed
 for that cut. Keep the source key and stopped backup intact and do not start a
 fresh candidate in place of a qualified transfer.
@@ -437,34 +437,59 @@ fresh candidate in place of a qualified transfer.
 Stop the predecessor host and standalone writers and settle held branches.
 Use the approved predecessor executable to run
 `plakd store backup <backup-directory> --stopped`. Keep the backup
-separate from the native state directory. With the candidate executable,
+separate from the native state directory. Run
+`sha256sum "<backup-directory>/manifest.json"` and use the first column as
+the backup manifest digest. With the candidate executable,
 run `plakd store stage-cut --backup <backup-directory> --source-artifact
 <source-snapshot-directory> --manifest-sha256 <backup-manifest-digest>
 --into <staged-directory>`. Stage outside `state/` on the same filesystem.
-Keep the source stopped until promotion. Record the approved SHA-256 of
-the staged `transfer.json`. The staged directory also carries
-verified retained job output and session event logs, not live jobs,
+Keep the source stopped until promotion. Run
+`sha256sum "<staged-directory>/transfer.json"` and supply the approved first
+column to `--transfer-sha256`. The staged directory also carries
+verified retained job output, session event logs and deleted artifact
+inventories, not live jobs,
 credentials, workspaces, or derived log indexes.
 The files keep their paths relative to the state key. Historical text
 that contains an old absolute output path is not rewritten.
 
-On a supported atomic-exchange filesystem, run
+On Linux with an atomic-exchange filesystem, run
 `plakd store promote-cut --from <staged-directory> --transfer-sha256 <digest>`.
 This does not change the installed executable or start a host. The old key
 becomes a refusal file, and its entire directory is retained under
 `store-cut/` in the product home. Start only the candidate build after
 `plakd store cut-status` reports `promoted`. Keep the journal and refusal
-file; do not prune or manually relink either state directory.
+file; do not prune or manually relink either state directory. Do not run
+predecessor-build maintenance commands (including prune, backup and doctor)
+after promotion. They do not understand the new authority and may touch SQLite
+sidecars even if they cannot start the old host.
 
-If interrupted, inspect `plakd store cut-status`; repeat the same promotion
-or rollback command to finish its receipt. To go back, stop the candidate
+If interrupted, inspect `plakd store cut-status`; repeat the interrupted
+command to finish its receipt. In `promotion_prepared`, use
+`plakd store abort-cut` to leave the source in place. Any published but
+unexchanged candidate is preserved under `store-cut/aborted-candidate`.
+A later promotion with a freshly qualified transfer archives the abort journal.
+Status reports leftover private scratch under the product home and state
+root. Also inspect the chosen staging parent for `.plak-cut-*` leftovers.
+Do not remove scratch until no cut command is running.
+
+To go back, stop the candidate
 and run `plakd store rollback-cut`. Only restart the predecessor after the
 status is `rolled_back`. Use `cut-status` rather than opening SQLite files
 directly: even a read-only SQLite open can create sidecars. If the candidate
-has been admitted for writing or
-its bytes changed, the command refuses without `--discard-candidate`. Use
-that flag only if you intend to abandon all candidate authority; this does
-not transfer candidate work back to the predecessor.
+has been admitted for writing or its bytes changed, the command refuses
+without `--discard-candidate`. Owned, zero-length WAL or SHM sidecars alone
+do not count as changes. Rollback refuses even with discard if runtime
+commit receipts or feed history differ from the transfer. Fix forward
+after work has dispatched. The comparison cannot rule out external VCS,
+runner, or workspace effects: do not discard if any may have occurred.
+Rollback restores the predecessor directory as sealed after SQLite lock
+inspection, which may have left sidecars.
+
+When rollback is no longer needed, stop the candidate and run
+`plakd store retire-cut --yes` to permanently remove the retained predecessor
+image. Rollback is closed once the retirement intent is recorded. The stub,
+journal and receipts remain; restart the candidate after status shows
+`retired`.
 If startup reports `host_upgrade_legacy_receipt_pending`, inspect the old
 coordinated upgrade using its original builds. This host refuses pending
 upgrades and acknowledged upgrades with abandoned mappings. Do not delete
