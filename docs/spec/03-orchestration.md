@@ -63,9 +63,11 @@ orchestration settings; project overrides warn and project writes refuse
 (chapter 07).
 
 Creation can freeze write-once root template/working-set names and the
-selected tuple without freezing bodies. Genesis resolves those saved names in
-that session's own trusted workspace configuration, never another session's
-roster or mutable global profile; missing names refuse. Unspecified names
+selected tuple without freezing bodies. The shared roster source receives
+each session's saved root profile with its root binding. The roster, root
+tools and genesis resolve those names through that session's trusted
+workspace selection configuration, never another session's roster or a
+mutable global profile; missing names refuse. Unspecified names
 select the home-default path and fill the profile once. Remote paths never
 cause host-side project discovery. Embedded NewSession selects the home
 default without a payload. A new API or native root acquires its reserved
@@ -109,21 +111,26 @@ runtime publication. The new root compiles against a detached copy with that
 epoch appended. Its feed fact publishes the product successor, root head and
 append and removes the pending record in one custody-fenced transaction
 (section 14.3). A tuple-only Switch moves the root binding as a line-head
-view, even with live descendants; a quiescent rebind that installs an epoch
-but keeps the roster never rereads home templates.
+view, even with live descendants. A quiescent model rebind that appends on
+the same tree keeps its working set, cards, bounds, tool tables, account
+roster and root template, and changes only the root's account, model and
+effort. It never rereads the home roster.
 
 Profile Fork now opens a separate tree seeded by the requested profile,
 leaves the source's checkpoint, epoch and children untouched, and refuses
 live descendants. Only explicit Set as default changes the home default.
-Plain fork and fork-then-compact seed a separate tree before the runtime
-fork, using the source's current epoch bytes as genesis and recording the
-precise source node, line, branch and epoch. No other nodes, mail,
+Before a plain fork or fork-then-compact dispatches the runtime fork, save
+the seed through the tree store. Key it by the fork's session id and name its
+root agent the same. Use the source's current epoch bytes as genesis and
+record the exact source node, line, branch and epoch. No other nodes, mail,
 candidates, operations, workspaces or epochs travel. Compile on the detached
 seed; attach then takes custody. Job inheritance follows chapter 01 section
 5.6. Refuse a live descendant or spawn mid-mint; a treeless source leaves
-genesis to attach. Definite noncommit removes the seed by revision CAS under
-custody. On open, withdraw an unsettled fork request (chapter 02 section
-2.6), then remove only an unpublished root-only fork seed or its custody-only
+genesis to attach. If the runtime build fails, the fork is interrupted
+before dispatch, or the runtime refuses it outright, remove the seed by
+revision CAS. Seed save and deletion each take custody. On open, withdraw an
+unsettled fork request (chapter 02 section 2.6), then remove only an
+unpublished root-only fork seed or its custody-only
 reservation, never a seed with a product record. Follow a predecessor's tree
 only while the product record still refers to its node; a record that owns a
 new root resolves its own tree.
@@ -132,10 +139,12 @@ Freeze the set of admitted card accounts and the subset barred from native
 PTC. Both sets enter the epoch digest; changing either needs a successor
 epoch. If there are no named child references, the sets and digest bytes are
 unchanged. Product binding and binder-less JSONL use the same membership
-checks; per-model admission stays at the product boundary. Named membership,
-when present, keeps the full reference; classify by kind without admitting
-sibling names or falling back. A root-only account change does not widen the
-roster. A child controller provides only its declared bind, mail,
+checks; per-model admission stays at the product boundary. The tree checks
+frozen membership only: it classifies by kind and keeps the full named
+reference. It never parses provider names, admits unenrolled siblings or
+falls back. A root-only account change moves only the line binding, not
+the card roster or epoch; the root receives its own exact runtime admission.
+A child controller provides only its declared bind, mail,
 cancellation and recovery services; an undeclared service grants none.
 
 ## 2. Tiers and workspaces
@@ -206,8 +215,9 @@ own turn, report the remedy on refusal before inference, and never fail over.
 This check also applies when a Start, followup or mail wake occurs after the
 admitted window, or the running attempt crosses that window.
 
-Keep typed advice, exact account/credential-gate or source session identity
-and any semantic remedy across startup, reopen, delivery, rollback and
+Tree pause and rebind refusals stay typed across the host boundary. Keep
+typed advice, exact account/credential-gate or source session identity and
+any semantic remedy across startup, reopen, delivery, rollback and
 recovery. Render operator guidance at the shell, not in model-facing results.
 Code alone or message substrings are not a classifier. Deletion provenance
 derives from the durable abandonment kind. Delegation widens no grant,
@@ -463,7 +473,9 @@ under its call id, with exact output, prior mail snapshots and new delivery
 marks before returning. These marks become final only when the caller's
 branch proves commitment. All presentations use the same kind. Same-turn replay
 reuses it; pure timeout, snapshot or other wake without consumption does
-not save one. Apply only the caller's feed:
+not save one. Use the terminal fact, not the failure kind, to tell whether
+the exchange closed: completed, cancelled, driver-closed failures and
+context-capacity stops all count as closed. Apply only the caller's feed:
 - A committed `HistoryAppended` call id retires the receipt regardless of
   later compaction. A closed-exchange terminal retires remaining receipts
   for that turn (including nested waits and submit-harness rounds).
@@ -693,7 +705,8 @@ account, model, template or credential authority refuses with the cause and
 new-spawn remedy, not location change alone for native OAuth. Keep the frozen
 account reference. Only when account, model and adapter profile still match
 may an explicit followup recompile changed provider configuration or
-presentation at a quiescent checkpoint (chapter 01 section 5.7). Run caller,
+presentation at a quiescent checkpoint (chapter 01 section 5.7). Refusal of
+that transition is also `followup_binding_changed`. Run caller,
 grant, mailbox and capacity checks first; do not move jobs or fail over.
 Commit locator/head and create lineage in the successful send, or
 independently advance the locator if the rebind committed but send refused. A
@@ -837,9 +850,10 @@ reclamation.
 
 Reserve mint under lock, perform VCS unlocked, then commit or abort; a mint
 reservation is not a visible admitted node. Seal similarly reserves under
-lock, dispatches unlocked then publishes the result. Seal on attempt
-termination, not submission: even without a submission, after quota/refusal
-or after close, a minted copy can produce partial work. A pending transient
+lock, dispatches unlocked then publishes the result. Seal the minted copy
+when its attempt ends, not at submission. This includes the final turn
+ending, close of a running child, quota block, refusal and fail-closed
+session materialization; partial work does not require a submission. A pending transient
 continuation or a bare interrupt does not seal. Close seals only after the
 turn unbinds; a cancelling waiter seals only if already closed. The terminal
 seal replaces any earlier seal of that attempt.
@@ -1012,8 +1026,9 @@ using ordinary VCS tools; the host has no commit or pull-request tool. Use a
 fenced reservation and unlocked landing, then publish the outcome. Ambiguous
 adoption opens under recovery hold, not retry. Keep adopter, evidence, and
 exact before/after provenance after copy removal until candidate collection;
-no merged-at commit on refusal. A process warning is part of the stored
-receipt.
+no merged-at commit on refusal. `list_agents` and `plakd session show` expose the
+adopted merged-at commit and its before identity. A process warning is part
+of the stored receipt.
 
 ### 7.1 Base identity and expectations
 
@@ -1038,14 +1053,18 @@ establish that the target moved.
 Only textual contents/add-add conflicts pin a separate conflict candidate
 over the original target snapshot, leaving files/index/HEAD untouched.
 Reserve its ordinal/ownership before unlocked publication. Mixed or
-nontextual conflict is only a refusal. Record source, target, paths and
+nontextual conflict is only a refusal. For a pinned conflict, the refusal
+names the new candidate and both remedies: spawn a fork resolver with it as
+input, or adopt it with `accept_conflicts`. Record source, target, paths and
 producer lineage; a second conflict while accepting a resolution does not
 mint another conflict. Landing a marker candidate requires explicit
 acceptance; check a resolver's recorded paths for remaining opening/closing
-markers (even on a spent resolver) and refuse unless explicitly accepted.
+markers (even on a spent resolver). Remaining markers refuse
+`merge_conflict` and name those paths unless explicitly accepted.
 Merge resolution against the original target, preserving later edits.
 
-Acceptance marks source and conflict aliases adopted via the accepted
+Pinning a conflict leaves the source directly adoptable until an acceptance
+succeeds. Acceptance marks source and conflict aliases adopted via the accepted
 resolution. Advance the matching source base to original work, never the
 marker snapshot; advance the resolver's own matching base to its work. Hold
 both copies during landing. Any acceptance supersedes alternative
@@ -1134,7 +1153,8 @@ host-authored Instruction to continue, not a user transcript row; a
 content-free system note identifies triggers. Driver inserts/consumes notices
 at admission. JSONL stays explicit-prompt; run-until-idle does not depend on
 interactive auto-continue. Waking roots and parked children may end turns
-with live descendants; explicit-prompt roots must wait to learn results.
+with live descendants. JSONL roots and interactive roots with auto-continue
+disabled must use `wait_agent` to learn results before ending their turn.
 Round capacity resets on a new turn only; no wake merely because the prior
 turn exhausted rounds.
 
@@ -1154,17 +1174,21 @@ suppression or retain it in memory if save refused. Busy/unavailable context
 or feed reads, and external writer busy on delivery submission, retry without
 consuming, pausing or writing delivery. Retry after 1, 2, 4, 8 and 16
 seconds. The sixth consecutive refusal writes one warning naming the failure
-class; then retry every minute until the store answers. Do not log session
-content. Each wake retry prepares at most one delivery. In-process rivals
-wait on the shared writer (section 14). Integrity/ownership/compatibility
-refusal pauses. Non-live trees do not reload on idle ticks.
+class; then retry every minute until the store answers. Log every wake
+refusal at WARN under `plak.wake` with its typed store refusal class, such
+as `busy` or `unavailable`, or `refused` for a permanent refusal. Never log
+session content. Each wake retry prepares at most one delivery. In-process
+rivals wait on the shared writer (section 14). Integrity, ownership and
+compatibility refusals pause. Non-live trees do not reload on idle ticks.
 
 Root and child use one hosted command ledger. Before dispatch, commit exact
 command identity, bytes and selected mail. Root batch and product submission
-commit together under custody; child intent has no product queue item. Switch
-also records workflow and pending epoch together. Root send-now keeps the
-exact target turn and kind. Rebuilt admissions must match pending intent
-exactly; consumed or definite nonadmitted refusal retires it, while
+commit together under custody; child intent has no product queue item. A
+profile Switch on an existing tree commits its workflow and frozen pending
+epoch together before runtime publication. Root send-now keeps the
+exact target turn and kind. A rebuilt admission must match the joined pending
+submission field for field; mismatch is an integrity refusal, not a new
+write. Consumed or definite nonadmitted refusal retires the intent, while
 uncertainty retains it. Preserve typed refusals. Standalone tree publications
 may park until written or interrupted; compound root capacity refusal rolls
 back both records and pauses the queue with input/mail intact, not host exit
@@ -1181,9 +1205,11 @@ canonical bytes. A root prompt that fits only without mail, or is known
 oversized, carries none; an oversized wake pauses. Exact retries keep
 bytes/batch. Feed acceptance acknowledges, rejection releases, missing fact
 stays unresolved except positive retention proof (section 14.1). A
-withheld-before-dispatch terminal returns its batch and just the delivery
-marks it made, once with a receipt; next accepted admission retires older
-return receipts. At most one return receipt remains in the operation ledger.
+withheld-before-dispatch terminal returns its batch and just its own delivery
+marks to unread once. The projector applies the terminal and records the
+`returned_admission` receipt keyed by command id in the same tree
+transaction. The next accepted admission retires older return receipts. At
+most one return receipt remains in the operation ledger.
 Context-window wake terminals pause until next user prompt (including
 run-until-idle followed by interactive open); never restore the wake to the
 composer or duplicate the pause line. Unrecorded queue-capacity refusal
@@ -1207,15 +1233,19 @@ refuse at capacity, never evict unresolved work.
 Joined cancellation is recognized as either a cancelled terminal or cancelled
 error. A root interrupt cascades to running/parked descendants, does not
 close or spend their attempts, signals asynchronously and reports how many
-are interrupting. Release failure is a retirement fault. This path does not
-start a nested executor. Explicit headless exit stops jobs and joins releases
-under shutdown's shorter bound; expiration reports cleanup failure without
-aborting its owners or closing reusable admission. An interrupted child keeps
-its attempt without a seal, result or failure. Release advances its locator.
+are interrupting. Run cascade retirement on the existing async executor
+without joining release on the requesting path. Only a synchronous
+application edge drives release with its application executor. Release
+failure is a retirement fault. Explicit headless exit stops jobs and joins
+releases under shutdown's shorter bound; expiration reports cleanup failure
+without aborting its owners or closing reusable admission. An interrupted
+child keeps its attempt without a seal, result or failure. Release advances
+its locator.
 
-Anchor each interrupt to exact attempt and whether owner/park made it
-effective. Replay must not infer effectiveness from live state or change
-another node. Close likewise anchors recovery holds/refusal, current seal and
+Record each target's anchored interrupt intent before it takes effect.
+Anchor it to the exact attempt and whether owner/park made it effective.
+Replay must not infer effectiveness from live state or change another node.
+Close likewise anchors recovery holds/refusal, current seal and
 whether live release defers it, and its stamp, per target even without a tool
 id. Replaying a pending seal derives sealing, not redispatch.
 
@@ -1250,8 +1280,9 @@ candidates. Unresolved session recovery remains recovery-required: ordinary
 close or followup cannot clear it. Only a remaining inspected VCS hold or
 terminal recovery refusal can close directly (sections 4.5a, 14.2). Closing
 the last child leaves live idle delegation. Only stop-all stops delegation
-for the current root turn; the next explicit prompt restores it after pending
-spawns/active descendants retire. Recovery holds need not run to lift the
+for the current root turn; spawns refuse `grant_denied` while the tree is
+terminal. The next explicit prompt restores delegation after pending spawns
+and active descendants retire. Recovery holds need not run to lift the
 stop. Keep roster, epochs and rows.
 
 ## 10. Capacity, quota, and usage
@@ -1272,6 +1303,8 @@ epoch finalize as defense in depth and advertise effective node/child
 ceilings.
 
 Product-home low storage (chapter 02 section 2.2) is not running capacity.
+`storage_low` carries no running set; interrupting children, deleting
+files or model-side retries do not remedy it.
 Subordinate child admission leaves the root its own last reserved band under
 each shared runtime-store bound: children stop at the limit minus two reserve
 bands, each rounded up (chapter 01 section 5.2). Probe before template
@@ -1514,8 +1547,9 @@ limits before materialization.
 
 ### 14.1 Reopen
 
-Restart is release and recovery, not reversible step pause. Old paused
-admission reads live; do not write it or emit reserved step-held refusal. Use
+Restart is release and recovery, not reversible step pause. Stored
+`restored_paused` and `interrupted` tree admissions read as live; do not
+write them again or emit the reserved step-held refusal. Use
 the exact saved session's evaluator/bounds, not current installation or
 parent artifacts; fresh binds clear inherited reopen pins. Root lease-free
 projection precedes exact open and repeats once on stale head (chapter 02
@@ -1685,7 +1719,9 @@ fresh lines without old child, job, journal or workspace-effect authority.
 handoff) with exact interrupt. Anchor operator root cancel before dispatch;
 retry a refused record once and report a nondurable cancel if still refused.
 First root interrupt for that turn prevents later loss/handoff supersession.
-Idle root interrupt alone does not end a hold. A whole-session Stop
+An operator interrupt of an idle root records no root interrupt and keeps
+the held continuation. Only Resume, a new accepted prompt or a whole-session
+Stop ends it. A whole-session Stop
 suppresses wakes first; interrupt running/held/unstarted-startup children,
 excluding children already ending after rejected wake. Do not replace an
 applicable stopped child with handoff/cascade absent a later admitted/bound
@@ -1723,9 +1759,13 @@ command stays for recovery. Child Start projects through its command
 acceptance and a waiter through its terminal; later committed records do not
 extend either prefix. If retirement is publishing a release page, the waiter
 first joins that retirement within its deadline so those observations do not
-race. Before wake, project tail and settle older unresolved commands.
-Duplicate reads tail: retained acceptance stands, absence proves consumed
-only with positive feed retention; Reclaimed also proves consumption. A
+race. Before wake, project tail and settle older unresolved commands. If a mail
+delivery's reopen or tail projection finds an accepted turn with no
+terminal, cancel it and mark the child for recovery, then fail closed with
+the mail unread for the continuation or next wake.
+Duplicate projects to the tail first. Retained acceptance stands; if it
+is absent, positive feed retention proves consumption and a zero retained
+boundary is an integrity refusal. Reclaimed also proves consumption. A
 consumed command adds neither inference, a turn binding, usage nor a nudge.
 Retention markers for all unresolved commands survive cursor catch-up, views
 deletion and crash; retry exact marked ids before fresh wake. Settlement
@@ -1746,6 +1786,8 @@ interrupted attempt without owner-loss cause. A subsequent fresh followup
 requires `acknowledge_recovery`; ordinary mail does not start it.
 Unproved/lease fences, restored/actually abandoned turns and canonical
 failures do not grant submitted success. Apply section 14.1 to lost turns.
+A recovery settlement that fails the attempt leaves the node idle;
+followup and close then work as for any failed attempt.
 Abandonment evidence already proves successful reopen; otherwise require a
 quiescent exact head. Probe or release failure is distinct from open failure;
 project evidence even on failed release, retaining unresolved retirement.
@@ -1769,11 +1811,14 @@ admitted create. Inspect exact accepted creation before compiling;
 authenticate immutable genesis and use its saved evaluator, job/output bounds
 and identities. A moved-past-genesis create is not reconstructed. Only proven
 absence permits new binding with current inputs, as ordinary new work, not
-recovery reserve. If definitive nonstorage/nonlease refusal and exact lookup
-still finds no session, settle as spawn_refused and unmint, not seal; it is
-listable/waitable, closable, not re-taskable. Storage or held lease is
-retryable and does not settle. Refused open may advance the canonical
-locator; it does not publish a separate tree locator view.
+recovery reserve. After a binding refusal or a definitive create refusal
+other than storage or a held lease, repeat the exact accepted-create lookup.
+If it still finds no session, settle as `spawn_refused` and unmint, not
+seal. Binding refusals include transient account-readiness and catalog
+failures. The child is listable, waitable and closable, but not re-taskable.
+Storage and lease refusals on create are retryable and do not settle.
+Refused open may advance the canonical locator; it does not publish a
+separate tree locator view.
 
 Committed abandonment/closure feed settles recovery; quiescent verified head
 without the exact terminal interrupts with no claim that nothing was
@@ -1789,7 +1834,10 @@ Reopen does not retry ambiguous seals/adopts/removals. Interrupted conflict
 pin without a row may be replaced by an explicit new adopt using the
 unrecorded ordinal or removed by orphan maintenance. Once session debt
 settles, remaining workspace ambiguity still holds the node, surfaced as
-workspace recovery; inspect then close. A failed seal itself reports
+workspace recovery; inspect before closing. Any failed retry of an
+interrupted adoption keeps the `adopting` row and recovery hold. The
+operator inspects the target before closing; the copy and its provenance
+pins remain until tree deletion. A failed seal itself reports
 unavailable with inspect/close, not interrupted VCS or success. A closed
 copy's removal may retry through section 4.8.
 
@@ -1836,7 +1884,10 @@ and payload inventories. In particular:
   settlement and abandonment decisions.
 - The exact child create association is an external-effect record, never a
   mutable locator; movement within the line is a feed-derived view. Node
-  status, current attempt/schema, turn binding/active flag, outcome, timing,
+  status derives from the current attempt, interrupt and close intents, and
+  seal and workspace records. A child stays `pending` until its session's
+  `Created` record. Current attempt/schema, turn binding/active flag,
+  outcome, timing,
   usage, candidate association, mail disposition after acceptance, command
   facts, continuation and nudge counts, and cursors are views of the
   respective inputs. Retirement release derives from the session feed.
@@ -1853,14 +1904,20 @@ and payload inventories. In particular:
   rule (chapter 00), not permissive parsing.
 
 Live startup, turn, retirement and wait claims are not views or fold
-evidence. Publish intent before deriving consequences, publish fenced
-consequences before dispatching effects unlocked, then publish effect results
-before dependent work. Refused first save changes no view; refused
+evidence. Interrupt and close consult live ownership first; the projected
+active-turn view is their fallback after restart. Run-until-idle also
+observes live ownership: an idle view never ends a run while a child owner
+still holds live work. Publish intent before deriving consequences. Publish
+fenced consequences before dispatching effects unlocked, then publish effect
+results before dependent work. Refused first save changes no view; refused
 consequence restores acknowledged inputs/views, cursor, usage and effects,
 preserving ownership changes made before the boundary. Bind startup, register
 turn waiters and unpark on reopen under the tree lock before taking that
 rollback snapshot. Tool consequence refusal stores a failure receipt on that
-restored tree. A seal or adoption cannot dispatch without acknowledgement.
+restored tree. Workspace generation changes stay row-local in folds.
+Shared Read/Grep generation counters derive from those rows only after an
+acknowledged save, never from a scratch or refused fold. A seal or adoption
+cannot dispatch without acknowledgement.
 Effect ownership is exact to the attempt and dispatch; a completed or
 empty/failed seal consumes it. The result-effect fence outlives envelope
 pruning and even a capacity-refused push. Replaying an outcome never
@@ -1888,7 +1945,8 @@ ordinary receipts have no anchor or order. New views start at zero, deleted
 views are unstarted. Install a record's position privately before deriving
 its facts and effects; apply its anchored intents before next record. Lift
 pending seal views after each intent; same-anchor batching cannot change
-outcomes. Decisions join exact attempt including historical ones; only
+outcomes. A settled seal never changes an earlier Finalize or cancellation
+join. Decisions join exact attempt including historical ones; only
 current attempt changes the node/reserves effects. Scope materialization
 failures by bind generation and only clear the named failure; unresolved
 release/close/adoption or VCS debt survives. Seal faults/stamps come from
@@ -1904,14 +1962,20 @@ intent for the same agent. A first cascade with any deleted descendant
 refuses without partial effects, including below stopped nodes; rebuild
 descendants first, and fold newly eligible ancestors in that save. A semantic
 consequence refusal leaves no partial consequence but records the refusal and
-advances position; malformed immutable data is integrity failure. A repeated
-close of a closed row does not capture another intent. View deletion does not
+advances position; malformed immutable data is integrity failure. Resume
+propagates a fold integrity refusal. Restore, workspace-fault settlement
+and seal-completion wrappers that return no result log an integrity error
+with the agent and refusal. A repeated close of a closed row does not
+capture another intent. View deletion does not
 authorize live joins; only authoritative-feed or sessionless rebuild starts
 them. Rebuild solely from the preserved child allocation, never create, even
-behind restoration-only pause. Ordinary recovery remains fenced until resume.
+behind a restoration-only pause. Lifting that pause does not apply intents.
+Ordinary recovery remains fenced until resume. Once replay settles all work,
+lift a restoration-only pause as on a quiescent reopen.
 Startup folds eligible existing intents before installing a runtime, rechecks
 the occupant and dispatches only acknowledged reservations after install.
-Failure retains any already installed runtime and recorded debt.
+A startup fold or save error refuses installation as `TreeRuntimeError`
+and retains any already installed runtime and recorded debt.
 
 **Feed law.** One pure per-session fold reads exact records, durable inputs
 and bounded checkpoint evidence. Bind child allocation before advancing only
@@ -1924,7 +1988,9 @@ must be contiguous. On refold/contiguity refusal reread outside locks from
 start or exact retained seed to the initial tail and retry once, not a
 truncated page. Bounded root prefix passes defer instead (section 4.4). A
 second refusal fails closed. The fold must not hold the live-map lock across
-evidence I/O.
+evidence I/O. A facade read batch shares checkpoint and pruned-fallback
+head loads, loading each branch head at most once per read, plus once for a
+`BehindRetention` seed.
 
 Behind retention, preserve unresolved command markers, apply intents strictly
 below the boundary first and seed exact checkpoint/locator and any ordinary
@@ -2012,7 +2078,9 @@ actor; a queued follow-up retains its receiver until taken. Terminal/result
 closes the read model; a dropped driver returns its source with a gap for
 reattachment, or closes if unavailable. An observation attachment failure
 never rejects admitted work: reattach atomically, recover pending decisions
-missing from the tail, and close at once on a terminal snapshot. A source gap
+missing from the tail, and close at once on a terminal snapshot. A live
+source's observation failure retires neither the child nor its presentation
+capability. A source gap
 marks incomplete coverage; bounded-backoff reattach preserves cursor, not a
 second projection. Do not infer loss from branch-wide sequence on a
 turn-filtered stream. Throwaway release handles have no reducer.
@@ -2046,7 +2114,9 @@ row mapper preserves model-presented tool labels, canonical
 activity/subjects, permitted reasoning, image metadata, composition and full
 bounded delivered-mail details. Suppressed reasoning does not split prose.
 Await subjects come from committed result observation, not clipped preview;
-process subjects use the session's own context.
+process subjects use the session's own context. Stored first-line mail
+notices keep their text until the projection is rebuilt; their persisted row
+format does not change.
 
 Keys use canonical position, lane and fragment ordinal (chapter 01 section
 12), never tail index or local event sequence. Keep whole canonical groups
@@ -2076,18 +2146,21 @@ slot. Generic observation sender cannot publish keyed snapshot/patch
 directly. Presentation never backpressures admission or terminal outcome.
 
 **Mutation ownership.** All production mutation uses driver/hub FIFO, owned
-blocking closures; reads do not queue. Capacity-refused tree publication
-parks the exact candidate and pending effects asynchronously, not holding
+blocking closures; reads do not queue. Ordinary guarded access uses the live
+tree without cloning. Only a capacity-refused save detaches the candidate
+it retains, parking it and pending effects asynchronously without holding
 tree mutex or worker, retrying only fenced save until success or exact
 owner/tree/host cancellation. One retained mutation per owner; no outage
 deadline, no VCS/model/tool replay. Foreign revision, ambiguous backend or
 corruption fails closed. Cancellation or shutdown while the store is still
 full returns `recovery_storage_unavailable`, not preventive `storage_low`.
 Colocated paid starts and parked wake leases wait on an authoritative save,
-not an inferred success. Guarded callbacks that may publish work on detached
-state. Publish revision only on ack. Dropping a queued caller cannot abort a
-running closure; abandonable undelivered results undo their process-local
-claim exactly once, even through runtime teardown where possible. Owed claim
+not an inferred success. The live capacity observation is process-local and
+never replaces the tree revision CAS or a child lease. Guarded callbacks
+that may publish work on detached state. Publish revision only on ack. A
+dropped queued caller cannot abort a running closure. Abandonable undelivered
+results undo their process-local claim exactly once, even through runtime
+teardown where possible. Owed claim
 releases and effect completion do not give up their writer position. Log
 undeliverable release work, not a fabricated rollback.
 
@@ -2102,7 +2175,10 @@ executor exits. At process exit a between-call drop leaves recovery, not
 cancellation proof for blocking work. Empty drain does not publish.
 Unacknowledged initial dispatch requeues only unrun reservations; partial
 stage publication leaves its durable records, not a blind requeue. Publish
-acknowledged results before dependent work.
+acknowledged results before dependent work. A caller holding effects across
+other awaits hands them to a release owner on early return or abort. One
+release owner runs dormant reclamation's job stop and gated dispatch; a
+refused job stop abandons that dispatch to recovery.
 
 **Runner effects.** Publish one exact stage per runner VCS effect before
 dispatch; its bounded kind-specific codec binds node, inputs, class and
@@ -2154,7 +2230,9 @@ only its reservation or transferred turn.
 Tracked retirement joins exact cancellation, release and locator publication
 independent of callers. Concurrent joins share outcome; pending is not
 not-live. A joiner deadline never clears ownership or completes the receipt.
-Only the release owner publishes its deadline evidence. The explicit joiner's
+Only the release owner publishes its deadline evidence. Joiner deadline
+expiry is a typed refusal, distinct from the owner-confirmed failures
+reported through bounded cancel and batch cancel. The explicit joiner's
 bound is cancel settle plus session release (five plus sixty seconds). Owner
 records slow release and later actual result; late success still publishes.
 Release bound covers in-flight store operation and shutdown commit. Contained
