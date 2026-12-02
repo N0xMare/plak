@@ -12,6 +12,7 @@ from unittest.mock import patch
 from tests.tooling.test_crash_sweep import ROOT, SWEEP
 
 EVIDENCE = SWEEP.evidence
+PRODUCT_SCHEMA = "crates/hosting/plakd-core/src/orchestration/store/schema.rs"
 SWEEP_FILES = (
     SWEEP.DRIVER,
     Path(SWEEP.shards.__file__),
@@ -34,6 +35,7 @@ FORMAT_FILES = (
     "crates/core/model/src/history.rs",
     "crates/core/tools/src/policy.rs",
     "crates/hosting/plakd-core/src/orchestration/store/database.rs",
+    PRODUCT_SCHEMA,
     "crates/plakous/src/sessions.rs",
     "crates/plakous/src/sessions/store/sqlite.rs",
     "crates/plakous/src/sessions/store/sqlite/schema.rs",
@@ -216,8 +218,7 @@ class EvidenceTests(GitFixture):
         self.write()
         before = EVIDENCE.formats(self.root, self.base)
         for key, name in (
-            ("product", "bin/plakd/src/store/schema.rs"),
-            ("tree", "crates/hosting/plakd-core/src/orchestration/store/database.rs"),
+            ("product", PRODUCT_SCHEMA),
             ("runtime", "crates/plakous/src/sessions/store/sqlite/schema.rs"),
         ):
             with self.subTest(schema=key):
@@ -269,7 +270,7 @@ class EvidenceTests(GitFixture):
 
     def test_additive_product_revision_is_detected_with_the_same_state_key(self):
         self.write()
-        path = self.root / "bin/plakd/src/store/schema.rs"
+        path = self.root / PRODUCT_SCHEMA
         path.write_text(
             path.read_text().replace(
                 "    revisions: &[",
@@ -285,7 +286,7 @@ class EvidenceTests(GitFixture):
         self.assert_refused()
 
     def test_named_revision_binds_the_referenced_sql(self):
-        path = self.root / "bin/plakd/src/store/schema.rs"
+        path = self.root / PRODUCT_SCHEMA
         source = path.read_text()
         path.write_text(
             'const ADDED_INDEX: &str = "CREATE INDEX added ON sessions(id)";\n'
