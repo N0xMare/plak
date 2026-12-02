@@ -447,9 +447,16 @@ fn verify_candidate(path: &Path, approval: &str) -> CliResult<Envelope> {
     let envelope = read_envelope(path, approval)?;
     for member in fs::read_dir(path).map_err(io_error)? {
         let member = member.map_err(io_error)?;
-        if !["transfer.json", FILES[0], FILES[1], "jobs", "sessions"]
-            .iter()
-            .any(|name| member.file_name() == *name)
+        if ![
+            "transfer.json",
+            FILES[0],
+            FILES[1],
+            "jobs",
+            "sessions",
+            "deleted-artifacts",
+        ]
+        .iter()
+        .any(|name| member.file_name() == *name)
         {
             return Err(refuse("candidate has unexpected members"));
         }

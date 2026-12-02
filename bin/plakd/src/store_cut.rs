@@ -110,6 +110,7 @@ pub(crate) fn stage(
     let _host =
         crate::host_lock::HostLock::take_home_only(paths, crate::build_identity::binary_id())?;
     let _writers = crate::writers::admission(paths, true)?;
+    artifacts::validate_source_entries(&paths.state_root().join(SOURCE_KEY))?;
     crate::home::state::with_cut_source(paths, SOURCE_KEY, |sources| {
         let report = prepare(
             paths,

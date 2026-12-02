@@ -16,9 +16,42 @@ use super::{CliResult, artifact, frame, io_error, refuse, sql};
 pub(super) struct Inventory {
     jobs: Summary,
     session_logs: Summary,
+    deleted_artifacts: Summary,
+}
+
+pub(super) fn validate_source_entries(original: &Path) -> CliResult<()> {
+    for path in directory(original, 0o022)? {
+        let entry = name(&path)?;
+        let directory = [
+            "jobs",
+            "sessions",
+            "deleted-artifacts",
+            "custody-hosts",
+            "runtime.sqlite3-holders",
+        ]
+        .contains(&entry);
+        let file = entry == "host.lock"
+            || super::FILES.iter().any(|db| {
+                entry == *db
+                    || entry
+                        .strip_prefix(db)
+                        .is_some_and(|suffix| ["-wal", "-shm", "-journal"].contains(&suffix))
+            });
+        let metadata = fs::symlink_metadata(&path).map_err(io_error)?;
+        if !(directory && metadata.is_dir() || file && metadata.is_file())
+            || metadata.uid() != rustix::process::geteuid().as_raw()
+            || metadata.mode() & 0o022 != 0
+        {
+            return Err(refuse(
+                "unrecognized or unsafe entry in the source state key",
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn inventory(original: &Path) -> CliResult<Inventory> {
+    validate_source_entries(original)?;
     collect(original, None, 0o022)
 }
 
@@ -28,7 +61,7 @@ pub(super) fn verify_candidate(candidate: &Path) -> CliResult<Inventory> {
 
 pub(super) fn copy(original: &Path, candidate: &Path) -> CliResult<Inventory> {
     let inventory = collect(original, Some(candidate), 0o022)?;
-    for directory in [candidate.join("jobs"), candidate.join("sessions")] {
+    for directory in ["jobs", "sessions", "deleted-artifacts"].map(|name| candidate.join(name)) {
         if directory.is_dir() {
             fs::File::open(directory)
                 .and_then(|file| file.sync_all())
@@ -40,7 +73,10 @@ pub(super) fn copy(original: &Path, candidate: &Path) -> CliResult<Inventory> {
 
 impl Inventory {
     pub(super) fn bytes(&self) -> u64 {
-        self.jobs.bytes.saturating_add(self.session_logs.bytes)
+        self.jobs
+            .bytes
+            .saturating_add(self.session_logs.bytes)
+            .saturating_add(self.deleted_artifacts.bytes)
     }
 }
 
@@ -83,9 +119,29 @@ fn collect(original: &Path, candidate: Option<&Path>, forbidden_mode: u32) -> Cl
             return Err(refuse("unknown session log file layout"));
         }
     }
+    let mut deleted_artifacts = InventoryBuilder::default();
+    for entry in directory(&original.join("deleted-artifacts"), forbidden_mode)? {
+        let file = name(&entry)?;
+        if !file
+            .strip_suffix(".json")
+            .is_some_and(canonical::<uuid::Uuid>)
+        {
+            return Err(refuse("invalid deleted-artifact inventory name"));
+        }
+        // Decode the same inventory format consumed by doctor and prune.
+        if !crate::home::state_artifacts::valid_deleted_artifact(&artifact::read(
+            &entry,
+            artifact::LIMIT,
+        )?) {
+            return Err(refuse("invalid deleted-artifact inventory"));
+        }
+        let dest = candidate.map(|root| root.join("deleted-artifacts").join(file));
+        deleted_artifacts.add(&entry, file, dest.as_deref(), forbidden_mode)?;
+    }
     Ok(Inventory {
         jobs: jobs.finish(),
         session_logs: session_logs.finish(),
+        deleted_artifacts: deleted_artifacts.finish(),
     })
 }
 
@@ -295,6 +351,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let output = root.path().join("jobs").join(ID);
         let logs = root.path().join("sessions");
+        let tombstones = root.path().join("deleted-artifacts");
         let private_dir = || {
             let mut builder = fs::DirBuilder::new();
             builder.recursive(true).mode(0o700);
@@ -302,6 +359,10 @@ mod tests {
         };
         private_dir().create(&output).unwrap();
         private_dir().create(&logs).unwrap();
+        private_dir().create(&tombstones).unwrap();
+        let tombstone = tombstones.join(format!("{ID}.json"));
+        let bytes = br#"{"launch":"/synthetic","worktrees":[],"references":[]}"#;
+        fs::write(&tombstone, bytes).unwrap();
         let output = output.join(format!("{ID}-p2-a1a1a1a1a1a1a1a1.log"));
         let log = logs.join(format!("{ID}.events.jsonl"));
         for path in [&output, &log] {
@@ -312,12 +373,27 @@ mod tests {
         }
         let before = inventory(root.path()).unwrap();
         assert_eq!((before.jobs.files, before.session_logs.files), (1, 1));
+        assert_eq!(before.deleted_artifacts.files, 1);
         let index = logs.join(format!("{ID}.events.count.json"));
         fs::write(index, b"derived index").unwrap();
         assert_eq!(inventory(root.path()).unwrap(), before);
         let candidate = tempfile::tempdir().unwrap();
         assert_eq!(copy(root.path(), candidate.path()).unwrap(), before);
         assert_eq!(inventory(candidate.path()).unwrap(), before);
+        assert_eq!(
+            fs::read(
+                candidate
+                    .path()
+                    .join("deleted-artifacts")
+                    .join(tombstone.file_name().unwrap())
+            )
+            .unwrap(),
+            bytes
+        );
+        let unexpected = root.path().join("unrecognized");
+        fs::write(&unexpected, b"do not silently drop").unwrap();
+        assert!(inventory(root.path()).is_err());
+        fs::remove_file(unexpected).unwrap();
         assert_eq!(
             fs::read_dir(candidate.path().join("sessions"))
                 .unwrap()
