@@ -578,7 +578,8 @@ or rewrites the whole view, except a rebuild, which writes it from empty. An
 operator notice is an intent write (§2.6), and its row is inserted at its key by
 the same transaction.
 
-Projector transactions run under `synchronous=NORMAL`; every intent write runs
+Projection-only transactions run under `synchronous=NORMAL`; every intent
+write and any projection transaction that settles tree authority runs
 under `synchronous=FULL` and restores it first. Because the store runs WAL, the
 next `FULL` commit syncs every earlier frame. A projector transaction lost to
 power loss is a cursor behind the feed, applied again on the next open; it can

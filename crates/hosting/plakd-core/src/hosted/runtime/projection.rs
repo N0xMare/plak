@@ -11,7 +11,7 @@ use plakous::sessions::AgentSessions;
 use plakous::sessions::feed::{FeedCursor, FeedLocator, FeedPage, FeedPageRequest, FeedSeq};
 
 use crate::hosted::error::ReadFailure;
-use crate::hosted::session_store::SessionRecordStore;
+use crate::hosted::session_store::{ProjectedSwitch, SessionRecordStore};
 use crate::hosted::sessions::SessionRecord;
 use crate::hosted::sessions::projector::{
     LineageStep, ProjectionCommit, ReadItem, SessionViews, ViewWrites, read_item,
@@ -529,15 +529,29 @@ async fn project_to_tail_controlled(
         }
         next.consume_before_retention(&intents);
         let observations = terminal_usages;
-        let (outcome, next) = blocking(store, product_id, move |store, id| {
-            let outcome = store.commit_projection_views(id, &writes, &next.state)?;
-            if outcome == ProjectionCommit::Applied {
-                store.emit_projected_turn_usages(id, &observations);
-                store.emit_projected_abandonments(&abandonments);
-            }
-            Ok((outcome, next))
-        })
-        .await?;
+        let switch = pending_switch(store, product_id, &intents, &writes).await?;
+        let (outcome, next) = if let Some(switch) = switch {
+            publish_switch(
+                store,
+                product_id,
+                writes,
+                next,
+                switch,
+                observations,
+                abandonments,
+            )
+            .await?
+        } else {
+            blocking(store, product_id, move |store, id| {
+                let outcome = store.commit_projection_views(id, &writes, &next.state)?;
+                if outcome == ProjectionCommit::Applied {
+                    store.emit_projected_turn_usages(id, &observations);
+                    store.emit_projected_abandonments(&abandonments);
+                }
+                Ok((outcome, next))
+            })
+            .await?
+        };
         match outcome {
             ProjectionCommit::Applied => views = next,
             ProjectionCommit::CursorMoved => {
@@ -552,6 +566,127 @@ async fn project_to_tail_controlled(
         changed,
         tail_intents: None,
     })
+}
+
+async fn pending_switch(
+    store: &Arc<dyn SessionRecordStore>,
+    id: &str,
+    intents: &crate::hosted::sessions::projector::ProductIntents,
+    writes: &ViewWrites,
+) -> Result<Option<ProjectedSwitch>, ReadFailure> {
+    let mut switch = None;
+    for successor in &writes.successors {
+        let Some(request) = successor
+            .operation_id
+            .as_deref()
+            .and_then(|id| intents.workflow_request(id))
+        else {
+            continue;
+        };
+        let crate::hosted::sessions::SessionWorkflowKind::Switch(selection) = &request.kind else {
+            continue;
+        };
+        let operation_id = request.operation_id.clone();
+        let workflow = operation_id.clone();
+        let Some(tree_id) = blocking(store, id, move |store, _| {
+            store
+                .pending_switch_tree(&workflow)
+                .map_err(ReadFailure::from)
+        })
+        .await?
+        else {
+            continue;
+        };
+        if switch.is_some() {
+            return Err("a product page would settle multiple pending tree switches".into());
+        }
+        switch = Some(ProjectedSwitch {
+            tree_id,
+            operation_id,
+            successor_id: request.successor_product_id(),
+            roster_digest: selection.roster_digest.clone(),
+            source: request.source_locator,
+            target: plakous::sessions::SessionLocator::new(
+                successor.target.session_id,
+                successor.target.branch_id,
+                successor.target.checkpoint_id,
+            ),
+        });
+    }
+    Ok(switch)
+}
+
+enum SwitchCommitError {
+    Moved,
+    Refused(ReadFailure),
+}
+
+impl From<crate::orchestration::protocol::TopologyError> for SwitchCommitError {
+    fn from(error: crate::orchestration::protocol::TopologyError) -> Self {
+        Self::Refused(error.message.into())
+    }
+}
+
+async fn publish_switch(
+    store: &Arc<dyn SessionRecordStore>,
+    id: &str,
+    writes: ViewWrites,
+    next: SessionViews,
+    switch: ProjectedSwitch,
+    observations: Vec<crate::hosted::sessions::projector::ProjectedTurnUsage>,
+    abandonments: Vec<crate::hosted::sessions::projector::ProjectedAbandonment>,
+) -> Result<(ProjectionCommit, SessionViews), ReadFailure> {
+    let Some(runtime) = crate::hosted::topology_runtime::lookup(&switch.tree_id) else {
+        return blocking(store, id, move |store, id| {
+            let result = store.project_switch(id, &writes, &next.state, &switch, None)?;
+            if result == ProjectionCommit::Applied {
+                store.emit_projected_turn_usages(id, &observations);
+                store.emit_projected_abandonments(&abandonments);
+            }
+            Ok((result, next))
+        })
+        .await;
+    };
+    let scope = id.to_owned();
+    let records = store.clone();
+    let change = switch.clone();
+    let expected = writes.expected_cursor;
+    let view_state = next.state.clone();
+    let published = runtime
+        .driver()
+        .publish_product(
+            move |tree| change.apply(tree),
+            move |tree, claim| match records.project_switch(
+                &scope,
+                &writes,
+                &view_state,
+                &switch,
+                Some((tree, claim)),
+            ) {
+                Ok(ProjectionCommit::Applied) => {
+                    records.emit_projected_turn_usages(&scope, &observations);
+                    records.emit_projected_abandonments(&abandonments);
+                    Ok(())
+                }
+                Ok(ProjectionCommit::CursorMoved) => Err(SwitchCommitError::Moved),
+                Err(error) => Err(SwitchCommitError::Refused(error.into())),
+            },
+        )
+        .await;
+    match published {
+        Ok(()) => Ok((ProjectionCommit::Applied, next)),
+        Err(SwitchCommitError::Moved) => Ok((ProjectionCommit::CursorMoved, next)),
+        Err(SwitchCommitError::Refused(error)) => {
+            if load_views(store, id)
+                .await
+                .is_ok_and(|views| views.cursor != expected)
+            {
+                Ok((ProjectionCommit::CursorMoved, next))
+            } else {
+                Err(error)
+            }
+        }
+    }
 }
 
 async fn load_views(

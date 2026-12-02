@@ -3,8 +3,8 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use crate::hosted::session_store::RecordStoreError;
 use crate::hosted::session_store::SessionRecordStore;
+use crate::hosted::session_store::{ProjectedSwitch, RecordStoreError};
 use crate::hosted::sessions::SessionRecord;
 use crate::hosted::sessions::projector::{
     ProductIntents, ProjectedAbandonment, ProjectedTurnUsage, ProjectionCommit, SessionViews,
@@ -104,6 +104,24 @@ impl SessionRecordStore for PresentingStore {
 
     fn compound_tree_store(&self) -> Option<Arc<dyn SessionRecordStore>> {
         self.inner.compound_tree_store()
+    }
+
+    fn pending_switch_tree(&self, workflow: &str) -> Result<Option<String>, RecordStoreError> {
+        self.inner.pending_switch_tree(workflow)
+    }
+
+    fn project_switch(
+        &self,
+        id: &str,
+        writes: &ViewWrites,
+        views: &crate::hosted::sessions::projector::SessionViewState,
+        switch: &ProjectedSwitch,
+        live: Option<(
+            &crate::orchestration::tree::ProductAgentTree,
+            &crate::orchestration::tree::CustodyClaim,
+        )>,
+    ) -> Result<ProjectionCommit, RecordStoreError> {
+        self.inner.project_switch(id, writes, views, switch, live)
     }
 
     fn submit_workflow_with_epoch(

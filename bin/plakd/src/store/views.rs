@@ -638,11 +638,25 @@ impl ProductStore {
         writes: &ViewWrites,
         views: &SessionViewState,
     ) -> Result<ProjectionCommit, RecordStoreError> {
+        self.commit_projection(session_id, writes, views, None)
+    }
+
+    pub(super) fn commit_projection(
+        &mut self,
+        session_id: &str,
+        writes: &ViewWrites,
+        views: &SessionViewState,
+        tree: Option<(
+            &crate::hosted::session_store::ProjectedSwitch,
+            &crate::orchestration::tree::ProductAgentTree,
+            &crate::orchestration::tree::CustodyClaim,
+        )>,
+    ) -> Result<ProjectionCommit, RecordStoreError> {
         #[cfg(test)]
         self.capacity_fault()?;
-        self.durability(false)?;
+        self.durability(tree.is_some())?;
         let gate = self.gate.clone();
-        let _write = gate.lock()?;
+        let write = gate.lock()?;
         let tx = match self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -780,13 +794,43 @@ impl ProductStore {
                 }
             }
         }
-        match tx.commit() {
+        if let Some((switch, tree, claim)) = tree {
+            let matches: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1 AND source_session_id=?2
+                 AND source_operation_id=?3 AND locator=?4 AND node_tree_id=?5)",
+                    (
+                        &switch.successor_id,
+                        session_id,
+                        &switch.operation_id,
+                        switch.target.to_string(),
+                        &switch.tree_id,
+                    ),
+                    |row| row.get(0),
+                )
+                .map_err(|error| super::write_error(error, "could not verify projected switch"))?;
+            if !matches || tree.tree_id != switch.tree_id {
+                return Err("projected switch is missing its exact product successor".into());
+            }
+            crate::orchestration::store::store::save_tree_in_product_transaction(&tx, tree, claim)
+                .map_err(super::tree::record_store_error)?;
+        }
+        let committed = tx.commit();
+        drop(write);
+        match committed {
             Ok(()) => {
                 if directory_changed {
                     self.session_changed(session_id);
                 }
                 for id in changed {
                     self.session_changed(&id);
+                }
+                if let Some((_, tree, _)) = tree {
+                    super::directory_notice::tree(
+                        &self.paths,
+                        &tree.tree_id,
+                        crate::orchestration::store::TreeChange::Saved(tree),
+                    );
                 }
                 Ok(ProjectionCommit::Applied)
             }

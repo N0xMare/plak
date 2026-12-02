@@ -289,11 +289,12 @@ it on that epoch's card, so its epoch is released only when retention removes
 the row (§6.7). The refusal says so and points at a new session; it never asks
 the operator to close agents. A profile's **Switch now** (chapter 02 §5.5)
 appends the profile's epoch to the session's own tree, with live descendants:
-before the runtime publication of the switch's successor the tree records the
-epoch's exact bytes as an `epoch_pending` row, the successor's root compiles
+before runtime publication the product commits the workflow and the tree's
+exact `epoch_pending` bytes together. The successor's root compiles
 its spawn menu, cards and briefing against those bytes appended to a detached
-copy of the tree, and once the successor is published the live tree appends
-exactly those bytes and removes the row (§14.3). A switch whose profile differs
+copy of the tree. The successor's feed fact commits the product successor,
+selected root head, append, and pending-row removal in one transaction under
+tree custody (§14.3). A switch whose profile differs
 from the current epoch only in the root's account, model and effort appends
 nothing: the tree's root binding (the root node's account, tuple and effort)
 is a view of the line head and moves alone, also with live descendants. A
@@ -4971,7 +4972,7 @@ tree asked for, what it derived from its sessions' change feeds (chapter 01
 | Root and child continuation decisions | intent | `agent_operations` of kind `continuation`, keyed `plak:continuation:<agent>:<attempt or root>:<cause>:<host generation>:<round>:<turn or command>:<anchor id>`, so root decisions in different turns and decisions after another host loss never collide; with cause `transient`, `owner_lost` or `handoff`, a one-based 32-bit round, the anchoring stopped turn or unfacted command, the decision stamp, and a decision: `new_turn` (its command id and the unfacted commands it replaces), `resubmit` (the one unfacted command) or `withdrawn` (at least one command); none today, where child transient decisions remain `child_finalization` `Resume` intents and root decisions are process-local |
 | Terminal recovery refusals | intent | kind `terminal_refusal`, keyed `plak:terminal_refusal:<agent>:<attempt>`, with the refusal and its observation stamp; none today, where they remain process-local |
 | VCS stages | external-effect record | kind `vcs_stage`, written before the stage runs: the stage (`mint`, `seal`, `adopt`, `unmint`, `refresh`, `base_snapshot`, `bundle_create`, `relay`, `bundle_apply`), its class (`reproducible`, `verifiable`, `ambiguous`), the node it serves, and exactly the inputs its kind takes (below), plus for exactly the verifiable class the expected `refs/` reference and commit; written for each VCS effect of a port on a runner (below), none for an in-process port |
-| Pending epoch | intent | kind `epoch_pending`, with the epoch number it installs as (from 1), the workflow whose published settlement validates it, and the successor snapshot's exact JSON bytes and digest; the bytes must decode to a snapshot whose digest matches. Keyed `plak:epoch_pending:<workflow>`, at most one per tree, written by a profile switch after its product `Switch` intent and before its runtime publication (chapter 02 §5.5). Publish or validate: once the publication lands, the append from these bytes and the row's removal are one tree revision, taken in process right after the product projection and, after a crash, by the successor's open before its tools compile; a request withdrawn without its fact withdraws the row, and the line head's open withdraws any row left pending by a switch that never published onto it |
+| Pending epoch | intent | kind `epoch_pending`, with the epoch number it installs as (from 1), the workflow whose published settlement validates it, and the successor snapshot's exact JSON bytes and digest; the bytes must decode to a snapshot whose digest matches. Keyed `plak:epoch_pending:<workflow>`, at most one per tree, committed with its product `Switch` intent before runtime publication (chapter 02 §5.5). The successor's feed fact commits the append and row removal with its successor record and selected root head. Open must recover any remaining published switch before its tools compile; the line head's open withdraws rows for switches that never published onto it |
 
 Each of the last five payloads is decoded only through its own codec, which
 also requires the row's request digest to match its canonical request and a

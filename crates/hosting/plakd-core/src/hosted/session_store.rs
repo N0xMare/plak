@@ -64,6 +64,38 @@ pub enum StorageAdmission {
     Refused(String),
 }
 
+/// A feed-backed switch whose prepared epoch is still in the product file.
+#[derive(Clone)]
+pub struct ProjectedSwitch {
+    /// The tree that prepared the epoch.
+    pub tree_id: String,
+    /// The permanent workflow identity.
+    pub operation_id: String,
+    /// The successor product identity.
+    pub successor_id: String,
+    /// The frozen roster digest carried by the request.
+    pub roster_digest: String,
+    /// The switch's exact source checkpoint.
+    pub source: plakous::sessions::SessionLocator,
+    /// The runtime's published successor checkpoint.
+    pub target: plakous::sessions::SessionLocator,
+}
+
+impl ProjectedSwitch {
+    /// Apply the fact to the tree candidate before compound publication.
+    pub fn apply(
+        &self,
+        tree: &mut crate::orchestration::tree::ProductAgentTree,
+    ) -> Result<(), crate::orchestration::protocol::TopologyError> {
+        tree.install_projected_epoch(
+            &self.operation_id,
+            &self.roster_digest,
+            self.source,
+            self.target,
+        )
+    }
+}
+
 /// Durable product session records with compare-and-swap commits.
 pub trait SessionRecordStore: Send + Sync {
     /// A runtime owner reached its initial live attachment. This is a
@@ -238,6 +270,26 @@ pub trait SessionRecordStore: Send + Sync {
         )>,
     ) -> Result<(), RecordStoreError> {
         Err("record store does not support compound workflow publication".into())
+    }
+
+    /// The tree that durably prepared this workflow, if any.
+    fn pending_switch_tree(&self, _workflow: &str) -> Result<Option<String>, RecordStoreError> {
+        Ok(None)
+    }
+
+    /// Commit the successor and its prepared tree state under a single CAS.
+    fn project_switch(
+        &self,
+        _id: &str,
+        _writes: &ViewWrites,
+        _views: &crate::hosted::sessions::projector::SessionViewState,
+        _switch: &ProjectedSwitch,
+        _live: Option<(
+            &crate::orchestration::tree::ProductAgentTree,
+            &crate::orchestration::tree::CustodyClaim,
+        )>,
+    ) -> Result<ProjectionCommit, RecordStoreError> {
+        Err("record store does not support compound switch settlement".into())
     }
 
     /// Removes only this request after a definite synchronous answer without

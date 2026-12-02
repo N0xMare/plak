@@ -433,6 +433,146 @@ fn result_mail_and_root_submission_share_one_commit() {
 }
 
 #[test]
+fn failed_switch_settlement_keeps_the_old_head_and_pending_epoch() {
+    use crate::hosted::session_store::ProjectedSwitch;
+    use crate::hosted::sessions::projector::{Successor, WorkflowRequest};
+    use crate::hosted::sessions::{
+        RebindSelection, RootProfile, SessionWorkflowKind, SwitchSelection,
+    };
+    use crate::orchestration::epoch::{OrchestrationSnapshot, RosterInput};
+    use crate::orchestration::tree::{TreeStore as _, acquire_custody, release_custody_hold};
+    use plakous::sessions::feed::{FeedBranchTransition, FeedLocator, FeedSeq};
+
+    let root = tempdir().unwrap();
+    let paths = PlakPaths::explicit(root.path().join("home"));
+    let workspace = root.path().join("workspace");
+    let mut source = SessionRecord::new(workspace.clone());
+    let prior = locator(2, 3);
+    let target = locator(4, 5);
+    source.bind_plakous_locator(prior).unwrap();
+    let mut store = ProductStore::open(&paths).unwrap();
+    store.commit(&mut source).unwrap();
+    let mut tree = crate::orchestration::hub::test_support::bootstrap(&source.id, workspace);
+    tree.bind_session_locator(&tree.root_agent_id.clone(), prior.to_string())
+        .unwrap();
+    tree::save_tree(&paths, &mut tree).unwrap();
+    let trees = tree::open_tree_store(&paths).unwrap();
+    let hold = acquire_custody(trees.custody_port(), &tree.tree_id).unwrap();
+    let snapshot = OrchestrationSnapshot::freeze(RosterInput::unpinned("target"));
+    let request = WorkflowRequest {
+        operation_id: "plak:switch:atomic".to_owned(),
+        source_locator: prior,
+        kind: SessionWorkflowKind::Switch(Box::new(SwitchSelection {
+            rebind: RebindSelection {
+                provider: "xai".into(),
+                account: "grok".into(),
+                model: "target".into(),
+                effort: None,
+                composition: crate::hosted::binding::CompositionSelection::FollowCatalog,
+                target_selection: crate::hosted::binding::TargetSelection::Native,
+                protocol: "responses".into(),
+                route: "xai:oauth:responses".into(),
+                requested_model: "target".into(),
+                selected_configuration: "selected-config".into(),
+                effective_configuration: "effective-config".into(),
+                account_binding: "account-binding".into(),
+                own_tree: None,
+                account_choices: None,
+            },
+            profile: "switch-target".into(),
+            root: RootProfile::default(),
+            roster_digest: snapshot.digest.clone(),
+            pending_snapshot: None,
+        })),
+    };
+    tree.record_epoch_pending(&request.operation_id, &snapshot)
+        .unwrap();
+    store
+        .commit_workflow(&mut source, &request, Some((&tree, hold.claim())))
+        .unwrap();
+    let mut candidate = crate::orchestration::tree::ProductAgentTree::reopen(
+        trees.load(&tree.tree_id).unwrap().unwrap(),
+    );
+    let switch = ProjectedSwitch {
+        tree_id: tree.tree_id.clone(),
+        operation_id: request.operation_id.clone(),
+        successor_id: request.successor_product_id(),
+        roster_digest: snapshot.digest,
+        source: prior,
+        target,
+    };
+    switch.apply(&mut candidate).unwrap();
+    let empty = SessionViews::empty();
+    let mut next = empty.clone();
+    next.cursor = FeedSeq::new(1);
+    let mut writes = ViewWrites::between(&empty, &next);
+    writes.successors.push(Successor {
+        operation_id: Some(request.operation_id),
+        transition: FeedBranchTransition::Rebind,
+        target: FeedLocator {
+            session_id: target.session_id(),
+            branch_id: target.branch_id(),
+            checkpoint_id: target.checkpoint_id(),
+        },
+        published_seq: next.cursor,
+        created_at_unix: 50,
+        seed: None,
+    });
+    store
+        .connection
+        .execute_batch(
+            "CREATE TEMP TRIGGER refuse_epoch BEFORE INSERT ON agent_tree_epochs
+         BEGIN SELECT RAISE(ABORT,'injected epoch refusal'); END;",
+        )
+        .unwrap();
+    assert!(
+        store
+            .commit_projection(
+                &source.id,
+                &writes,
+                &next.state,
+                Some((&switch, &candidate, hold.claim()))
+            )
+            .is_err()
+    );
+    assert!(store.load(&switch.successor_id).is_err());
+    assert_eq!(store.load_views(&source.id).unwrap(), None);
+    let before = trees.load(&tree.tree_id).unwrap().unwrap();
+    assert_eq!(before.rows().epoch_pending().unwrap().len(), 1);
+    assert_eq!(
+        before.rows().nodes()[&tree.root_agent_id].session_locator,
+        Some(prior.to_string())
+    );
+
+    store
+        .connection
+        .execute_batch("DROP TRIGGER refuse_epoch")
+        .unwrap();
+    assert_eq!(
+        store
+            .commit_projection(
+                &source.id,
+                &writes,
+                &next.state,
+                Some((&switch, &candidate, hold.claim()))
+            )
+            .unwrap(),
+        crate::hosted::sessions::projector::ProjectionCommit::Applied
+    );
+    assert_eq!(
+        store.load(&switch.successor_id).unwrap().plakous_locator,
+        Some(target)
+    );
+    let after = trees.load(&tree.tree_id).unwrap().unwrap();
+    assert!(after.rows().epoch_pending().unwrap().is_empty());
+    assert_eq!(
+        after.rows().nodes()[&tree.root_agent_id].session_locator,
+        Some(target.to_string())
+    );
+    release_custody_hold(trees.custody_port(), hold).unwrap();
+}
+
+#[test]
 fn read_only_session_inspection_sees_live_wal_without_creating_or_writing_state() {
     let root = tempdir().unwrap();
     let paths = PlakPaths::explicit(root.path().join("home"));

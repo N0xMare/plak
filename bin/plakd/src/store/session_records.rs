@@ -12,8 +12,8 @@ use crate::hosted::sessions::projector::{
 
 #[cfg(any(test, feature = "test-support"))]
 pub use crate::hosted::session_store::MemoryStore;
-use crate::hosted::session_store::RecordStoreError;
 pub use crate::hosted::session_store::SessionRecordStore;
+use crate::hosted::session_store::{ProjectedSwitch, RecordStoreError};
 
 use crate::home::paths::PlakPaths;
 use crate::store::sessions::SessionRecord;
@@ -291,6 +291,57 @@ impl SessionRecordStore for SqliteSessionStore {
 
     fn compound_tree_store(&self) -> Option<Arc<dyn SessionRecordStore>> {
         Some(Arc::new(self.clone()))
+    }
+
+    fn pending_switch_tree(&self, workflow: &str) -> Result<Option<String>, RecordStoreError> {
+        let key = crate::orchestration::tree::ProductAgentTree::pending_epoch_key(workflow);
+        self.with_store(|store| {
+            let mut statement = store
+                .connection
+                .prepare("SELECT tree_id FROM agent_operations WHERE operation_id=?1 LIMIT 2")
+                .map_err(|error| {
+                    super::write_error(error, "could not locate pending switch epoch")
+                })?;
+            let mut rows = statement.query([&key]).map_err(|error| {
+                super::write_error(error, "could not locate pending switch epoch")
+            })?;
+            let read_error =
+                |error| super::write_error(error, "could not read pending switch epoch");
+            let first = rows
+                .next()
+                .map_err(read_error)?
+                .map(|row| row.get(0))
+                .transpose()
+                .map_err(read_error)?;
+            if rows.next().map_err(read_error)?.is_some() {
+                return Err("pending switch epoch names more than one tree".into());
+            }
+            Ok(first)
+        })
+    }
+
+    fn project_switch(
+        &self,
+        id: &str,
+        writes: &ViewWrites,
+        views: &crate::hosted::sessions::projector::SessionViewState,
+        switch: &ProjectedSwitch,
+        live: Option<(
+            &crate::orchestration::tree::ProductAgentTree,
+            &crate::orchestration::tree::CustodyClaim,
+        )>,
+    ) -> Result<ProjectionCommit, RecordStoreError> {
+        if let Some((tree, claim)) = live {
+            return self.with_store(|store| {
+                store.commit_projection(id, writes, views, Some((switch, tree, claim)))
+            });
+        }
+        self.with_stored_tree(&switch.tree_id, |mut tree, claim| {
+            switch.apply(&mut tree).map_err(|error| error.message)?;
+            self.with_store(|store| {
+                store.commit_projection(id, writes, views, Some((switch, &tree, claim)))
+            })
+        })
     }
 
     fn save_root_batch(

@@ -19,6 +19,11 @@ fn operation_id(workflow_id: &str) -> String {
 }
 
 impl ProductAgentTree {
+    #[doc(hidden)]
+    pub fn pending_epoch_key(workflow_id: &str) -> String {
+        operation_id(workflow_id)
+    }
+
     /// Moves the tree's view of the root binding to what the line head now
     /// runs (a rebind that keeps the roster). No epoch changes, so live
     /// descendants and the admission state are untouched.
@@ -127,6 +132,49 @@ impl ProductAgentTree {
         let installed = self.append_epoch(pending.snapshot()?)?;
         self.operations.remove(&key);
         Ok(Some(installed))
+    }
+
+    /// Settle a projected switch and move the selected topology binding.
+    /// A different branch may not claim or rewind this tree's root.
+    pub fn install_projected_epoch(
+        &mut self,
+        workflow: &str,
+        digest: &str,
+        source: plakous::sessions::SessionLocator,
+        target: plakous::sessions::SessionLocator,
+    ) -> Result<(), TopologyError> {
+        let refusal = || {
+            TopologyError::new(
+                TopologyErrorCode::OperationRecoveryRequired,
+                "projected switch no longer matches the tree's epoch and root binding",
+            )
+        };
+        let pending = self
+            .epoch_pending()?
+            .into_iter()
+            .next()
+            .ok_or_else(refusal)?;
+        if pending.workflow_id != workflow || pending.digest != digest {
+            return Err(refusal());
+        }
+        if let Some(current) = self
+            .nodes
+            .get(&self.root_agent_id)
+            .ok_or_else(refusal)?
+            .session_locator
+            .as_deref()
+        {
+            let current: plakous::sessions::SessionLocator =
+                current.parse().map_err(|_| refusal())?;
+            if current != target
+                && (current.session_id() != source.session_id()
+                    || current.branch_id() != source.branch_id())
+            {
+                return Err(refusal());
+            }
+        }
+        self.settle_epoch_pending(workflow)?;
+        self.advance_session_locator(&self.root_agent_id.clone(), target.to_string())
     }
 
     /// Removes `workflow_id`'s pending epoch, whose publication is known not
