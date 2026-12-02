@@ -36,7 +36,12 @@ impl Inventory {
     }
 }
 
-pub(super) fn qualify(runtime_path: &Path, product: &Path, tree: &Path) -> CliResult<Inventory> {
+pub(super) fn qualify(
+    runtime_path: &Path,
+    product: &Path,
+    tree: &Path,
+    unstarted: BTreeSet<SessionId>,
+) -> CliResult<Inventory> {
     let read = |path| {
         Connection::open_with_flags(
             path,
@@ -60,7 +65,12 @@ pub(super) fn qualify(runtime_path: &Path, product: &Path, tree: &Path) -> CliRe
         &mut executable,
     )?;
     read_nodes(&tree, &runtime, &mut inventory, &mut scope, &mut executable)?;
-    let create = create_provenance(&product)?;
+    let mut create = create_provenance(&product)?;
+    for id in unstarted {
+        if scope.iter().any(|(session, _)| *session == id) || !create.insert(id) {
+            return Err(refuse("unstarted child genesis has another product owner"));
+        }
+    }
     enumerate_runtime(
         &runtime,
         runtime_path,

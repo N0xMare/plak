@@ -1,10 +1,17 @@
 use super::*;
 
 const FAILURE: &str = concat!(
-    "startup Creating: child session could not be created (Internal): ",
+    "child session could not be created (Internal): ",
     "runner fixture did not answer the job read: the runner is unavailable: ",
     "the runner did not answer the owner transfer"
 );
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Case {
+    Rollback,
+    Absent,
+    Accepted,
+}
 
 #[test]
 fn pinned_predecessor_cut_recovers_a_sessionless_runner_refusal() {
@@ -21,12 +28,14 @@ fn pinned_predecessor_cut_recovers_a_sessionless_runner_refusal() {
         old.parent().unwrap(),
         probe(&fixture, &old),
     );
-    rehearse(&fixture, &old, &candidate, &snapshot, false);
+    rehearse(&fixture, &old, &candidate, &snapshot, Case::Rollback);
     let (fixture, _) = root_wake::child_fixture(false).expect("short fixture socket paths");
-    rehearse(&fixture, &old, &candidate, &snapshot, true);
+    rehearse(&fixture, &old, &candidate, &snapshot, Case::Absent);
+    let (fixture, _) = root_wake::child_fixture(false).expect("short fixture socket paths");
+    rehearse(&fixture, &old, &candidate, &snapshot, Case::Accepted);
 }
 
-fn rehearse(fixture: &Fixture, old: &Path, candidate: &Path, snapshot: &Path, recover: bool) {
+fn rehearse(fixture: &Fixture, old: &Path, candidate: &Path, snapshot: &Path, case: Case) {
     // 9p makes a real unbound child and finishes the parent. Replace its
     // definite pre-create refusal with 9p's legacy runner-fault decision.
     let child_script = fixture.root.join("child.json");
@@ -63,6 +72,14 @@ fn rehearse(fixture: &Fixture, old: &Path, candidate: &Path, snapshot: &Path, re
     // The candidate has a usable child binding, so replaying create rather
     // than settling the refusal would really create a new runtime session.
     std::fs::write(child_script, valid_child_script).unwrap();
+    let accepted = (case != Case::Absent).then(|| {
+        accepted_genesis(
+            &live.join("runtime.sqlite3"),
+            &node.tree_id,
+            &child,
+            fixture,
+        )
+    });
 
     let backup = fixture.root.join("stopped-backup");
     run(fixture
@@ -93,11 +110,21 @@ fn rehearse(fixture: &Fixture, old: &Path, candidate: &Path, snapshot: &Path, re
         .args(["store", "promote-cut", "--from"])
         .arg(&staged)
         .args(["--transfer-sha256", &hash(&staged.join("transfer.json")).1]));
-    if !recover {
+    if case == Case::Rollback {
         run(fixture
             .base_command_from(candidate)
             .args(["store", "rollback-cut"]));
         assert_eq!(files.map(|name| hash(&live.join(name))), source);
+        let genesis = accepted.expect("the rollback image carried an accepted create");
+        assert!(
+            read_only(&live.join("runtime.sqlite3"))
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id=?1 AND archived=0)",
+                    [genesis.session_id().to_string()],
+                    |row| row.get::<_, bool>(0)
+                )
+                .unwrap()
+        );
         run(fixture.base_command_from(old).args(["session", "list"]));
         return;
     }
@@ -106,7 +133,13 @@ fn rehearse(fixture: &Fixture, old: &Path, candidate: &Path, snapshot: &Path, re
             .base_command_from(candidate)
             .args(["session", "show", &session]))
     };
-    assert!(show().contains("no child session (create refused; tree settlement pending)"));
+    let before_show = show();
+    if accepted.is_some() {
+        assert!(before_show.contains("(spawn create identity)"));
+        assert!(!before_show.contains("Child inspection incomplete"));
+    } else {
+        assert!(before_show.contains("no child session (create refused; tree settlement pending)"));
+    }
     let current = paths.state_root().join("r28.e39.p40");
     let runtime = current.join("runtime.sqlite3");
     let genesis_count = |path: &Path| {
@@ -153,7 +186,19 @@ fn rehearse(fixture: &Fixture, old: &Path, candidate: &Path, snapshot: &Path, re
     drop(client);
     stop(&mut host);
     assert!(show().contains("no child session (spawn refused)"));
-    assert_eq!(genesis_count(&runtime), before);
+    assert_eq!(
+        genesis_count(&runtime),
+        before - i64::from(accepted.is_some())
+    );
+    if let Some(genesis) = accepted {
+        let session = genesis.session_id().to_string();
+        assert!(read_only(&runtime).query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM sessions WHERE session_id=?1)
+                 AND EXISTS(SELECT 1 FROM delete_tombstones WHERE session_id=?1 AND initial_branch=?2 AND reclaimed_checkpoints=1)",
+            (session, genesis.branch_id().to_string()),
+            |row| row.get::<_, bool>(0),
+        ).unwrap());
+    }
     // Root attach advances runtime lease/feed evidence even though child
     // recovery never created or opened a child session.
     let rollback = fixture
@@ -170,6 +215,52 @@ fn rehearse(fixture: &Fixture, old: &Path, candidate: &Path, snapshot: &Path, re
         live.is_file(),
         "predecessor refusal stub must remain in place"
     );
+}
+
+fn accepted_genesis(
+    path: &Path,
+    tree_id: &str,
+    child: &str,
+    fixture: &Fixture,
+) -> plakous::sessions::SessionLocator {
+    use plakous::sessions::{
+        AgentSessions, CreateSessionOutcome, CreateSessionRequest, SessionBackend,
+        SessionOperationId,
+    };
+    use plakous_offline_crash_harness::{
+        BoundaryController, protocol::CrashBoundary, text_runtime_binding,
+    };
+
+    // The 9p CLI creates the tree and seals the stopped backup, but has no
+    // fixture for losing the reply to child attachment. Build only that
+    // runtime evidence with the unchanged session API, not a SQL rewrite.
+    let operation = SessionOperationId::new(format!("plak:spawn:{tree_id}:{child}")).unwrap();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let sessions = AgentSessions::new(SessionBackend::sqlite(path).unwrap()).unwrap();
+            let controller = BoundaryController::quiet_from_evidence_path(
+                CrashBoundary::None,
+                fixture.root.join("genesis-evidence.jsonl"),
+            )
+            .unwrap();
+            let binding =
+                text_runtime_binding(&fixture.workspace(), controller, "unused", "unused").unwrap();
+            let CreateSessionOutcome::Created { session, .. } = sessions
+                .create(CreateSessionRequest::new(operation.clone(), binding))
+                .await
+                .unwrap()
+            else {
+                panic!("expected an accepted genesis");
+            };
+            assert_eq!(
+                session.release().await.unwrap(),
+                AgentSessions::genesis_locator_for(&operation).unwrap()
+            );
+            AgentSessions::genesis_locator_for(&operation).unwrap()
+        })
 }
 
 fn record_legacy_refusal(path: &Path) -> String {

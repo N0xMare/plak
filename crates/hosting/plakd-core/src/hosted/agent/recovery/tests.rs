@@ -2535,6 +2535,77 @@ const LEGACY_RUNNER_READ_FAILURE: &str = concat!(
 );
 
 #[tokio::test]
+async fn close_tombstones_unstarted_spawn_and_resumes_interrupted_retirement() {
+    for cut in ["before", "archived", "deleted"] {
+        let fixture = Fixture::new(&format!("retire-unstarted-{cut}"));
+        let id = fixture.spawn();
+        let operation = spawn_child_operation_id(&fixture.tree_id, &id).unwrap();
+        let sessions = fixture.sessions();
+        let CreateSessionOutcome::Created { session, .. } = sessions
+            .create(CreateSessionRequest::new(
+                operation.clone(),
+                fixture.binding(),
+            ))
+            .await
+            .unwrap()
+        else {
+            panic!("expected an accepted create");
+        };
+        let locator = session.release().await.unwrap();
+        assert_eq!(
+            AgentSessions::inspect_spawn_genesis_sqlite(&fixture.database(), &operation).unwrap(),
+            SpawnGenesis::Unstarted { revision: 0 }
+        );
+        fixture
+            .runtime
+            .mutate_then_emit(false, {
+                let id = id.clone();
+                move |tree| {
+                    tree.record_host_retirement(
+                        &id,
+                        LEGACY_RUNNER_READ_FAILURE
+                            .strip_prefix("startup Creating: ")
+                            .unwrap()
+                            .into(),
+                    )
+                    .and_then(|()| tree.fold_due(&id).map(|_| ()))
+                    .map_err(|error| error.message)?;
+                    if cut != "before" {
+                        let attempt = tree.attempt(&id).unwrap().attempt_id.clone();
+                        tree.record_unstarted_retirement(&id, &attempt, 0)
+                            .map_err(|error| error.message)?;
+                    }
+                    Ok(())
+                }
+            })
+            .await
+            .unwrap();
+        match cut {
+            "archived" => {
+                sessions.archive(locator).await.unwrap();
+            }
+            "deleted" => {
+                sessions.retire_child_session(locator, 0).await.unwrap();
+            }
+            _ => {}
+        }
+        let (closed, receipt) = fixture.invoke("close_agent", json!({"agent_id": id})).await;
+        assert!(closed, "{cut}: {receipt}");
+        assert_eq!(fixture.status(&id), NodeStatus::Closed);
+        assert_eq!(fixture.failure_kind(&id).as_deref(), Some("spawn_refused"));
+        assert!(fixture.locator(&id).is_none());
+        assert_eq!(fixture.dispatches(), 0);
+        let db = rusqlite::Connection::open(fixture.database()).unwrap();
+        let tombstoned = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM delete_tombstones WHERE session_id=?1 AND reclaimed_checkpoints=1)
+                AND NOT EXISTS(SELECT 1 FROM sessions WHERE session_id=?1)",
+            [locator.session_id().to_string()], |row| row.get::<_, bool>(0),
+        ).unwrap();
+        assert!(tombstoned, "{cut}");
+    }
+}
+
+#[tokio::test]
 async fn recovery_waits_for_the_runner_before_unminting_the_childs_own_copy() {
     use crate::hosted::occupancy_vcs::fake::FakeOp;
     use crate::orchestration::protocol::WorkspaceStatus;

@@ -178,13 +178,15 @@ pub struct AttemptFailure {
 }
 
 /// Selects the legacy runner refusal recorded as debt during child creation.
-/// This is not proof of absence; the deterministic runtime identity must be checked.
+/// This is only a selector; the deterministic runtime identity must be checked.
 #[doc(hidden)]
 #[must_use]
 pub fn is_spawn_runner_read_refusal(kind: &str, message: &str) -> bool {
     kind == "session_retirement"
         && message
-            .strip_prefix("startup Creating: child session could not be created (Internal): ")
+            .strip_prefix("startup Creating: ")
+            .unwrap_or(message)
+            .strip_prefix("child session could not be created (Internal): runner ")
             .is_some_and(|reason| reason.contains(" did not answer the job read:"))
 }
 
@@ -204,6 +206,12 @@ impl AttemptRecord {
             && self.status == AttemptStatus::RecoveryRequired
             && self.retry_of.is_none()
             && self.turn_id.is_none()
+            && self.output_json.is_none()
+            && self.candidate_id.is_none()
+            && self.usage.turns == 0
+            && self.usage.tool_calls == 0
+            && self.usage.input_tokens == 0
+            && self.usage.output_tokens == 0
             && self.failure.as_ref().is_some_and(|failure| {
                 is_spawn_runner_read_refusal(&failure.kind, &failure.message)
             })

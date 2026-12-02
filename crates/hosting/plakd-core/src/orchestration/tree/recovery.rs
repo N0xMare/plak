@@ -10,8 +10,9 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    AttemptFailure, AttemptId, AttemptStatus, NodeStatus, ProductAgentTree, TURN_ABANDONED,
-    TopologyError, TopologyErrorCode, bounded_text, now_unix_millis,
+    AttemptFailure, AttemptId, AttemptStatus, NodeStatus, OperationRecord, ProductAgentTree,
+    TURN_ABANDONED, TopologyError, TopologyErrorCode, bounded_text, canonical_json, digest_text,
+    now_unix_millis,
 };
 use crate::orchestration::protocol::AttemptScopedRequest;
 
@@ -22,10 +23,9 @@ pub const RECOVERED_WITHOUT_TURN: &str = "recovered_without_turn";
 
 pub(super) const RECOVERY_ABANDONED: &str = "recovery_abandoned";
 
-/// Failure kind of a spawn whose child session was never created: the create
-/// was refused before it wrote anything, at the spawn or when recovery
-/// replayed it.
+/// Failure kind of a spawn that never admitted the child's first turn.
 pub(super) const SPAWN_REFUSED: &str = "spawn_refused";
+const UNSTARTED_RETIREMENT: &str = "unstarted_spawn_retirement";
 
 /// What stands between a node and an ordinary failed-idle state.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -77,6 +77,11 @@ pub enum RecoveryResolution {
         /// Why the create was refused.
         message: String,
     },
+    /// Recovery retired the child's accepted create, with no turn ever started.
+    RetiredUnstarted {
+        /// Why startup failed.
+        message: String,
+    },
 }
 
 /// The receipt of one child recovery: the operator's retry, or a `recover_node`.
@@ -110,8 +115,71 @@ impl ProductAgentTree {
             && !self.operations.contains_key(&format!(
                 "{}:{agent_id}",
                 super::projector::CHILD_SESSION_KIND
-            )))
+            ))
+            && !self.conversation_retired(agent_id)
+            && !self.retired_children().contains_key(agent_id)
+            && self.workspace_blocker(agent_id).is_none()
+            && !self.has_faulted_vcs_obligation(agent_id)
+            && !self.operations.values().any(|row| {
+                row.caller_agent_id == agent_id && row.tool_name == super::VcsStageIntent::KIND
+            }))
         .then_some(attempt)
+    }
+
+    fn unstarted_retirement_id(attempt: &AttemptId) -> String {
+        format!("plak:{UNSTARTED_RETIREMENT}:{attempt}")
+    }
+
+    pub(crate) fn unstarted_retirement_revision(
+        &self,
+        attempt: &AttemptId,
+    ) -> Result<Option<u64>, TopologyError> {
+        self.operations
+            .get(&Self::unstarted_retirement_id(attempt))
+            .map(|record| {
+                serde_json::from_str::<u64>(&record.canonical_request).map_err(|_| {
+                    TopologyError::new(
+                        TopologyErrorCode::OperationRecoveryRequired,
+                        "invalid unstarted child retirement intent",
+                    )
+                })
+            })
+            .transpose()
+    }
+
+    pub(crate) fn record_unstarted_retirement(
+        &mut self,
+        agent: &str,
+        attempt: &AttemptId,
+        revision: u64,
+    ) -> Result<(), TopologyError> {
+        let id = Self::unstarted_retirement_id(attempt);
+        let canonical = canonical_json(&revision)?;
+        self.operations.insert(
+            id.clone(),
+            OperationRecord {
+                operation_id: id,
+                caller_agent_id: agent.to_owned(),
+                tool_name: UNSTARTED_RETIREMENT.to_owned(),
+                request_digest: digest_text(&canonical),
+                canonical_request: canonical,
+                fold: None,
+                terminal_code: None,
+                terminal_response: Some("owned lifecycle intent".to_owned()),
+            },
+        );
+        self.bump();
+        Ok(())
+    }
+
+    fn finish_unstarted_retirement(&mut self, attempt: &AttemptId) {
+        if self
+            .operations
+            .remove(&Self::unstarted_retirement_id(attempt))
+            .is_some()
+        {
+            self.bump();
+        }
     }
 
     /// Closes an unresolved child's obligation for explicit session deletion.
@@ -404,8 +472,17 @@ impl ProductAgentTree {
         self.require_expected_attempt(agent_id, Some(expected_attempt_id))?;
         let closed = decision.closed;
         let submitted_retirement = decision.submitted_retirement;
-        let never_created = matches!(decision.resolution, RecoveryResolution::NeverCreated { .. });
+        let unstarted = matches!(
+            decision.resolution,
+            RecoveryResolution::NeverCreated { .. } | RecoveryResolution::RetiredUnstarted { .. }
+        );
         self.apply_host_recovery_attempt(decision);
+        if matches!(
+            decision.resolution,
+            RecoveryResolution::RetiredUnstarted { .. }
+        ) {
+            self.finish_unstarted_retirement(expected_attempt_id);
+        }
         self.terminal_recovery.remove(agent_id);
         let workspace_blocked = self.has_faulted_vcs_obligation(agent_id);
         let seal_pending = self.seal_effect_pending(agent_id);
@@ -426,7 +503,7 @@ impl ProductAgentTree {
         if !workspace_blocked {
             self.fault_reasons.remove(agent_id);
             if reserve_effects {
-                if never_created {
+                if unstarted {
                     self.unmint_unstarted_copy(agent_id);
                 } else {
                     self.begin_seal(agent_id);
@@ -447,7 +524,8 @@ impl ProductAgentTree {
             RecoveryResolution::RecoveredWithoutTurn { message } => {
                 (RECOVERED_WITHOUT_TURN, message)
             }
-            RecoveryResolution::NeverCreated { message } => {
+            RecoveryResolution::NeverCreated { message }
+            | RecoveryResolution::RetiredUnstarted { message } => {
                 (SPAWN_REFUSED, bounded_text(&message, 512))
             }
         };

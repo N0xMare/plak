@@ -472,19 +472,23 @@ For the exact cut on Linux:
 
 Staging can carry a recovery-required child from the legacy runner job-read
 failure during spawn creation if its original attempt has no recorded turn,
-session locator, line, or child binding, and the sealed runtime has no
-session, create receipt or tombstone at its deterministic spawn identity.
+session locator, line, or child binding, and no pending workspace effects or
+retirement. Staging checks the deterministic create in the sealed runtime.
+It admits either no retained session or tombstone, or an exact accepted
+genesis with no turns, items, jobs, leases, additional branches or dependents.
+Only its creation and lease-release records may be in the retained feed.
 9p may leave such a child recovery-required even after close. Do not start
 another turn to clear it. After promotion, recover the owning root with the
 candidate only once you have decided to proceed: reopening the root for
 recovery advances runtime history, after which rollback refuses even with
-`--discard-candidate`. Child recovery records `spawn_refused` without retrying
-the spawn. It leaves inherited workspaces untouched. If the child has its own
-minted copy, recovery waits for that copy's original placement to be ready
-before settling the refusal and removing the copy.
-If the create actually committed a runtime session before reporting the
-runner failure, this exception does not apply: recover it with the runner
-available before attempting the cut. All other settlement checks still apply.
+`--discard-candidate`. Child recovery retires any proven unstarted genesis
+and records `spawn_refused` without retrying the spawn or revalidating its
+runtime binding. It leaves inherited workspaces untouched. If the child has
+its own minted copy, recovery waits for that copy's original placement to
+be ready before settling the refusal and removing the copy.
+If the retained runtime shows work or cannot prove that the child never
+started, this exception does not apply. All other settlement checks still
+apply.
 
 If staging refuses, keep the predecessor in place. Diagnose the reported
 IDs with the predecessor build and in the original workspace and runner

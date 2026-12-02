@@ -531,10 +531,13 @@ expected-attempt argument; ordinary grant/refusals still apply.
 
 For a legacy runner job-read refusal recorded during child creation without a
 bound child or turn, recovery and `close_agent` check the deterministic
-accepted-create identity before settling it. Only proven absence allows a
-`spawn_refused` settlement without retrying creation; an accepted create or
-a failed lookup is not evidence of absence. Cleanup never removes a workspace
-the child only inherited.
+accepted-create identity before settling it. Proven absence or an authenticated
+never-started genesis allows a `spawn_refused` settlement without retrying
+creation. Retirement of a retained genesis is durably fenced before
+archive and delete; a retry finishes the same retirement before settling the
+attempt. Missing or inconclusive evidence does not authorize retirement.
+Cleanup waits for a child-minted copy's placement and never removes a
+workspace the child only inherited.
 
 ### 4.5a The operator's retry of one child's recovery
 

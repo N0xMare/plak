@@ -193,25 +193,11 @@ fn a_live_predecessor_reservation_counts_as_pending_until_its_effect_settles() {
 }
 
 #[test]
-fn a_runner_read_refusal_with_a_hidden_runtime_session_still_blocks_the_cut() {
+fn a_runner_read_refusal_without_a_create_receipt_blocks_the_cut() {
     let root = tempfile::tempdir().unwrap();
     let runtime = root.path().join(FILES[0]);
     drop(SessionBackend::sqlite(&runtime).unwrap());
-    drop(legacy(root.path(), COHORTS[0]));
-    let tree = legacy(root.path(), COHORTS[1]);
-    tree.execute_batch(
-        "INSERT INTO agent_trees VALUES ('tree','root',1,1,'live','single_lease','tuple','/work','{}',0,NULL);
-         INSERT INTO agent_nodes(tree_id,agent_id,parent_agent_id,depth,description,prompt,
-             output_schema_json,schema_digest,tuple_id,account,status,workspace_id,tier,path,
-             active_turn,epoch_no,attempt_id,fold_order)
-         VALUES ('tree','c1','root',1,'brief','','{}','schema','tuple','account',
-             'recovery_required','workspace','read_only','/work',0,0,'c1-a1',1);
-         INSERT INTO agent_attempts(tree_id,attempt_id,agent_id,status,turn_token,submit_harness_nudge,
-             started_at,ended_at,elapsed_ms,turns,tool_calls,input_tokens,output_tokens,
-             output_schema_json,schema_digest,applied_terminal_read_seqs,failure_kind,failure_message)
-         VALUES ('tree','c1-a1','c1','recovery_required',1,0,1,2,0,0,0,0,0,'{}','schema','[]',
-             'session_retirement','startup Creating: child session could not be created (Internal): runner test did not answer the job read: owner transfer failed');",
-    ).unwrap();
+    drop(legacy_runner_read_refusal(root.path()));
     let check = || {
         settled::require_settled_source(
             &runtime,
@@ -231,9 +217,281 @@ fn a_runner_read_refusal_with_a_hidden_runtime_session_still_blocks_the_cut() {
         ),
     )
     .unwrap();
-    let error = check().unwrap_err();
-    assert_eq!(error.exit_code(), 5);
-    assert!(error.message().contains("held_child_nodes=1"));
+    assert!(
+        check()
+            .unwrap_err()
+            .message()
+            .contains("held_child_nodes=1")
+    );
+}
+
+fn legacy_runner_read_refusal(path: &Path) -> Connection {
+    drop(legacy(path, COHORTS[0]));
+    let tree = legacy(path, COHORTS[1]);
+    tree.execute_batch(
+        "INSERT INTO agent_trees VALUES ('tree','root',1,1,'live','single_lease','tuple','/work','{}',0,NULL);
+         INSERT INTO agent_nodes(tree_id,agent_id,parent_agent_id,depth,description,prompt,
+             output_schema_json,schema_digest,tuple_id,account,status,workspace_id,tier,path,
+             active_turn,epoch_no,attempt_id,fold_order)
+         VALUES ('tree','c1','root',1,'brief','','{}','schema','tuple','account',
+             'recovery_required','workspace','read_only','/work',0,0,'c1-a1',1);
+         INSERT INTO agent_attempts(tree_id,attempt_id,agent_id,status,turn_token,submit_harness_nudge,
+             started_at,ended_at,elapsed_ms,turns,tool_calls,input_tokens,output_tokens,
+             output_schema_json,schema_digest,applied_terminal_read_seqs,failure_kind,failure_message)
+         VALUES ('tree','c1-a1','c1','recovery_required',1,0,1,2,0,0,0,0,0,'{}','schema','[]',
+             'session_retirement','child session could not be created (Internal): runner test did not answer the job read: owner transfer failed');",
+    ).unwrap();
+    tree
+}
+
+#[tokio::test]
+async fn held_spawn_genesis_requires_each_tree_and_runtime_fence() {
+    use plakous::sessions::{
+        AgentSessions, CreateSessionOutcome, CreateSessionRequest, OpenSessionOutcome,
+        OpenSessionRequest, SessionOperationId, SpawnGenesis,
+    };
+    use plakous_offline_crash_harness::{
+        BoundaryController, protocol::CrashBoundary, text_runtime_binding,
+    };
+    use std::collections::BTreeSet;
+
+    let root = tempfile::tempdir().unwrap();
+    let runtime = root.path().join(FILES[0]);
+    let backend = AgentSessions::new(SessionBackend::sqlite(&runtime).unwrap()).unwrap();
+    let tree = legacy_runner_read_refusal(root.path());
+    let operation = crate::hosted::agent::children::spawn_child_operation_id("tree", "c1").unwrap();
+    let binding = || {
+        text_runtime_binding(
+            root.path(),
+            BoundaryController::quiet_from_evidence_path(
+                CrashBoundary::None,
+                root.path().join("evidence"),
+            )
+            .unwrap(),
+            "prompt",
+            "answer",
+        )
+        .unwrap()
+    };
+    let CreateSessionOutcome::Created { session, .. } = backend
+        .create(CreateSessionRequest::new(operation.clone(), binding()))
+        .await
+        .unwrap()
+    else {
+        panic!("accepted create");
+    };
+    let check = || {
+        settled::require_settled_source(
+            &runtime,
+            &root.path().join(FILES[1]),
+            &root.path().join(FILES[2]),
+        )
+    };
+    let proof = || AgentSessions::inspect_spawn_genesis_sqlite(&runtime, &operation).unwrap();
+    assert_eq!(proof(), SpawnGenesis::Other, "lease alone");
+    assert!(
+        check()
+            .unwrap_err()
+            .message()
+            .contains("held_child_nodes=1")
+    );
+    let genesis = session.release().await.unwrap();
+    let positive = || assert_eq!(check().unwrap(), BTreeSet::from([genesis.session_id()]));
+    positive();
+    let blocks = || {
+        assert!(
+            check()
+                .unwrap_err()
+                .message()
+                .contains("held_child_nodes=1")
+        )
+    };
+    for (change, undo) in [
+        (
+            "UPDATE agent_nodes SET active_turn=1",
+            "UPDATE agent_nodes SET active_turn=0",
+        ),
+        (
+            "UPDATE agent_nodes SET fold_order=NULL",
+            "UPDATE agent_nodes SET fold_order=1",
+        ),
+        (
+            "UPDATE agent_nodes SET session_locator='recorded'",
+            "UPDATE agent_nodes SET session_locator=NULL",
+        ),
+        (
+            "UPDATE agent_nodes SET line_id='00000000-0000-4000-8000-000000000001'",
+            "UPDATE agent_nodes SET line_id=NULL",
+        ),
+        (
+            "UPDATE agent_attempts SET turn_id='recorded'",
+            "UPDATE agent_attempts SET turn_id=NULL",
+        ),
+        (
+            "UPDATE agent_attempts SET retry_of='old'",
+            "UPDATE agent_attempts SET retry_of=NULL",
+        ),
+        (
+            "UPDATE agent_attempts SET tool_calls=1",
+            "UPDATE agent_attempts SET tool_calls=0",
+        ),
+    ] {
+        tree.execute_batch(change).unwrap();
+        blocks();
+        tree.execute_batch(undo).unwrap();
+        positive();
+    }
+    for (id, kind) in [
+        ("child_session:c1", "child_session"),
+        ("plak:child_retirement:c1", "child_retirement"),
+        ("plak:vcs_stage:fixture", "vcs_stage"),
+        (
+            "plak:unstarted_spawn_retirement:c1-a1",
+            "unstarted_spawn_retirement",
+        ),
+    ] {
+        tree.execute("INSERT INTO agent_operations VALUES ('tree',?1,'c1',?2,'{}','digest',NULL,NULL,NULL,NULL)", (id,kind)).unwrap();
+        blocks();
+        tree.execute("DELETE FROM agent_operations WHERE operation_id=?1", [id])
+            .unwrap();
+        positive();
+    }
+    let db = Connection::open(&runtime).unwrap();
+    db.execute_batch(
+        "CREATE TEMP TABLE duplicate AS SELECT * FROM branches;
+         UPDATE duplicate SET branch_id='00000000-0000-4000-8000-000000000002';
+         INSERT INTO branches SELECT * FROM duplicate;",
+    )
+    .unwrap();
+    assert_eq!(proof(), SpawnGenesis::Other, "extra branch alone");
+    blocks();
+    db.execute_batch("DELETE FROM branches WHERE branch_id='00000000-0000-4000-8000-000000000002'")
+        .unwrap();
+    positive();
+    db.execute_batch("UPDATE sessions SET feed_retained_from=2")
+        .unwrap();
+    assert_eq!(proof(), SpawnGenesis::Other, "pruned feed alone");
+    blocks();
+    db.execute_batch("UPDATE sessions SET feed_retained_from=1")
+        .unwrap();
+    positive();
+    // A completed turn is held even after its lease has been released.
+    let OpenSessionOutcome::Opened { session, .. } = backend
+        .open(OpenSessionRequest::new(
+            SessionOperationId::new("fixture-open").unwrap(),
+            genesis,
+            binding(),
+        ))
+        .await
+        .unwrap()
+    else {
+        panic!("open fixture");
+    };
+    session
+        .agent()
+        .prompt("work")
+        .await
+        .unwrap()
+        .result()
+        .await
+        .unwrap();
+    let head = session.release().await.unwrap();
+    assert_ne!(head, genesis);
+    blocks();
+    let archived = backend.archive(head).await.unwrap();
+    blocks();
+    backend
+        .delete(archived.session_id(), archived.archived_revision())
+        .await
+        .unwrap();
+    assert_eq!(proof(), SpawnGenesis::Other, "tombstone alone");
+    blocks();
+}
+
+#[tokio::test]
+async fn held_spawn_genesis_refuses_a_seed_or_retirement_without_a_turn() {
+    use plakous::model::{
+        Actor, ContentBlock, ConversationItem, EntryId, HistorySegment, HistorySegmentKind,
+        ModelId, Provenance, TextBlock,
+    };
+    use plakous::sessions::{
+        AgentSessions, CreateSessionOutcome, CreateSessionRequest, PortableSessionHistory,
+    };
+    use plakous_offline_crash_harness::{
+        BoundaryController, protocol::CrashBoundary, text_runtime_binding,
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let _tree = legacy_runner_read_refusal(root.path());
+    let operation = crate::hosted::agent::children::spawn_child_operation_id("tree", "c1").unwrap();
+    for seeded in [false, true] {
+        let runtime = root.path().join(if seeded {
+            "seed.sqlite"
+        } else {
+            "retire.sqlite"
+        });
+        let backend = AgentSessions::new(SessionBackend::sqlite(&runtime).unwrap()).unwrap();
+        let binding = text_runtime_binding(
+            root.path(),
+            BoundaryController::quiet_from_evidence_path(
+                CrashBoundary::None,
+                root.path().join("evidence"),
+            )
+            .unwrap(),
+            "prompt",
+            "answer",
+        )
+        .unwrap();
+        let mut request = CreateSessionRequest::new(operation.clone(), binding);
+        if seeded {
+            let item = ConversationItem::new(
+                EntryId::try_from(uuid::Uuid::from_u128(7)).unwrap(),
+                Actor::User,
+                vec![ContentBlock::Text(
+                    TextBlock::new("seeded item", None).unwrap(),
+                )],
+                Provenance::UserInput,
+            )
+            .unwrap();
+            request = request.with_history(PortableSessionHistory::new(
+                vec![HistorySegment::new(HistorySegmentKind::RecentIntent, vec![item]).unwrap()],
+                "00ff".to_owned(),
+                ModelId::new("probe-model").unwrap(),
+            ));
+        }
+        let CreateSessionOutcome::Created { session, .. } = backend.create(request).await.unwrap()
+        else {
+            panic!("accepted create");
+        };
+        let genesis = session.release().await.unwrap();
+        let check = || {
+            settled::require_settled_source(
+                &runtime,
+                &root.path().join(FILES[1]),
+                &root.path().join(FILES[2]),
+            )
+        };
+        let blocks = || {
+            assert!(
+                check()
+                    .unwrap_err()
+                    .message()
+                    .contains("held_child_nodes=1")
+            )
+        };
+        if seeded {
+            blocks();
+        } else {
+            assert!(check().unwrap().contains(&genesis.session_id()));
+            let archived = backend.archive(genesis).await.unwrap();
+            blocks();
+            backend
+                .delete(archived.session_id(), archived.archived_revision())
+                .await
+                .unwrap();
+            blocks();
+        }
+    }
 }
 
 pub(super) fn legacy(source: &Path, cohort: Legacy) -> Connection {

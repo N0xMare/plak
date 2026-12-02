@@ -1,7 +1,14 @@
 //! Qualify pending work from the sealed predecessor cohort, not process vacancy.
 
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
+use plakous::{
+    model::SessionId,
+    sessions::{AgentSessions, SpawnGenesis},
+};
 use rusqlite::{Connection, OpenFlags};
 use sha2::{Digest as _, Sha256};
 
@@ -52,15 +59,23 @@ fn diagnostic_id(label: &str, id: &str) -> String {
     )
 }
 
-fn held_children(tree: &Connection, runtime: &Connection) -> CliResult<Blockers> {
+fn held_children(tree: &Connection, runtime: &Path) -> CliResult<(Blockers, BTreeSet<SessionId>)> {
     let mut query = tree.prepare(
         "SELECT n.tree_id,n.agent_id, CASE WHEN
              n.status='recovery_required' AND n.parent_agent_id IS NOT NULL
              AND n.active_turn=0 AND n.session_locator IS NULL AND n.line_id IS NULL
              AND n.fold_order IS NOT NULL AND n.attempt_id=n.agent_id||'-a1'
              AND a.status='recovery_required' AND a.retry_of IS NULL AND a.turn_id IS NULL
+             AND a.candidate_id IS NULL AND a.turns=0 AND a.tool_calls=0
+             AND a.input_tokens=0 AND a.output_tokens=0
              AND NOT EXISTS(SELECT 1 FROM agent_operations b
-                 WHERE b.tree_id=n.tree_id AND b.operation_id='child_session:'||n.agent_id)
+                 WHERE b.tree_id=n.tree_id AND
+                 (b.operation_id='child_session:'||n.agent_id
+                  OR (b.caller_agent_id=n.agent_id AND b.tool_name IN ('child_retirement','unstarted_spawn_retirement','vcs_fault','vcs_stage','submitted'))))
+             AND NOT EXISTS(SELECT 1 FROM agent_retired_children r
+                 WHERE r.tree_id=n.tree_id AND r.agent_id=n.agent_id)
+             AND NOT EXISTS(SELECT 1 FROM agent_child_archive_receipts r
+                 WHERE r.tree_id=n.tree_id AND r.agent_id=n.agent_id)
          THEN a.failure_kind END, a.failure_message
          FROM agent_nodes n LEFT JOIN agent_attempts a
              ON a.tree_id=n.tree_id AND a.attempt_id=n.attempt_id AND a.agent_id=n.agent_id
@@ -77,14 +92,8 @@ fn held_children(tree: &Connection, runtime: &Connection) -> CliResult<Blockers>
                 ), 'unknown') NOT IN ('operator','parent','cascade','stopped'))
          ORDER BY n.tree_id,n.agent_id",
     ).map_err(sql)?;
-    let mut find_runtime = runtime
-        .prepare(
-            "SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id=?1)
-             OR EXISTS(SELECT 1 FROM create_receipts WHERE session_id=?1)
-             OR EXISTS(SELECT 1 FROM delete_tombstones WHERE session_id=?1)",
-        )
-        .map_err(sql)?;
     let mut blockers = Blockers::default();
+    let mut unstarted = BTreeSet::new();
     let mut rows = query.query([]).map_err(sql)?;
     while let Some(row) = rows.next().map_err(sql)? {
         let tree: String = row.get(0).map_err(sql)?;
@@ -98,22 +107,37 @@ fn held_children(tree: &Connection, runtime: &Connection) -> CliResult<Blockers>
             // tree learns its locator. Check the sealed image at its exact id.
             let operation = crate::hosted::agent::children::spawn_child_operation_id(&tree, &node)
                 .map_err(refuse)?;
-            let genesis = plakous::sessions::AgentSessions::genesis_locator_for(&operation)
-                .map_err(|_| refuse("invalid child create genesis"))?;
-            let exists: bool = find_runtime
-                .query_row([genesis.session_id().to_string()], |row| row.get(0))
-                .map_err(sql)?;
-            if !exists {
-                continue;
+            match AgentSessions::inspect_spawn_genesis_sqlite(runtime, &operation).map_err(
+                |error| {
+                    refuse(format!(
+                        "cannot verify unbound child genesis ({:?})",
+                        error.kind()
+                    ))
+                },
+            )? {
+                SpawnGenesis::Absent => continue,
+                SpawnGenesis::Unstarted { .. } => {
+                    let genesis = AgentSessions::genesis_locator_for(&operation)
+                        .map_err(|_| refuse("invalid child create genesis"))?;
+                    if !unstarted.insert(genesis.session_id()) {
+                        return Err(refuse("unbound children name the same runtime genesis"));
+                    }
+                    continue;
+                }
+                SpawnGenesis::Other => {}
             }
         }
         blockers.count += 1;
         blockers.sample([("tree", Some(tree.as_str())), ("node", Some(node.as_str()))]);
     }
-    Ok(blockers)
+    Ok((blockers, unstarted))
 }
 
-pub(super) fn require_settled_source(runtime: &Path, product: &Path, tree: &Path) -> CliResult<()> {
+pub(super) fn require_settled_source(
+    runtime_path: &Path,
+    product: &Path,
+    tree: &Path,
+) -> CliResult<BTreeSet<SessionId>> {
     let read = |path| {
         Connection::open_with_flags(
             path,
@@ -121,7 +145,7 @@ pub(super) fn require_settled_source(runtime: &Path, product: &Path, tree: &Path
         )
         .map_err(sql)
     };
-    let runtime = read(runtime)?;
+    let runtime = read(runtime_path)?;
     let product = read(product)?;
     let tree = read(tree)?;
     inspect(&product, COHORTS[0])?;
@@ -141,7 +165,7 @@ pub(super) fn require_settled_source(runtime: &Path, product: &Path, tree: &Path
         (&tree, "SELECT tree_id, NULL, NULL FROM agent_tree_custody WHERE released=0", "tree_custody", ["tree", "", ""]),
     ];
     let mut pending = BTreeMap::<_, Blockers>::new();
-    let children = held_children(&tree, &runtime)?;
+    let (children, unstarted) = held_children(&tree, runtime_path)?;
     if children.count != 0 {
         pending.insert("held_child_nodes", children);
     }
@@ -175,7 +199,7 @@ pub(super) fn require_settled_source(runtime: &Path, product: &Path, tree: &Path
     })
     .map_err(refuse)?;
     if pending.is_empty() {
-        return Ok(());
+        return Ok(unstarted);
     }
     let detail = pending
         .into_iter()

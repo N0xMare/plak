@@ -32,7 +32,7 @@ use std::time::Duration;
 use plakous::sessions::feed::FeedTerminalOrigin;
 use plakous::sessions::{
     AgentSessions, CreateSessionOutcome, CreateSessionRequest, SessionOperationId,
-    SessionRecoveryAction, SessionRuntimeBinding,
+    SessionRecoveryAction, SessionRuntimeBinding, SpawnGenesis,
 };
 
 use crate::hosted::agent_tree::{
@@ -84,8 +84,16 @@ type PortFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, PortRefusal>> + S
 /// The session operations recovery needs, so the settlement rules below are
 /// one implementation over the product's real reopen.
 pub(super) trait ChildSessionPort: Send + Sync {
-    fn spawn_create_absent<'a>(&'a self, _agent_id: &'a str) -> PortFuture<'a, bool> {
-        Box::pin(async { Ok(false) })
+    fn spawn_genesis<'a>(&'a self, _agent_id: &'a str) -> PortFuture<'a, SpawnGenesis> {
+        Box::pin(async { Ok(SpawnGenesis::Other) })
+    }
+
+    fn retire_spawn_genesis<'a>(
+        &'a self,
+        _agent_id: &'a str,
+        _revision: u64,
+    ) -> PortFuture<'a, ()> {
+        Box::pin(async { Err(session_refusal("unstarted child retirement is unavailable").into()) })
     }
 
     /// Reopens the child at its head.
@@ -121,22 +129,45 @@ pub(super) struct ParentSessionPort {
 }
 
 impl ChildSessionPort for ParentSessionPort {
-    fn spawn_create_absent<'a>(&'a self, agent_id: &'a str) -> PortFuture<'a, bool> {
+    fn spawn_genesis<'a>(&'a self, agent_id: &'a str) -> PortFuture<'a, SpawnGenesis> {
         Box::pin(async move {
             let operation = spawn_child_operation_id(spawn_parent_tree_id(&self.parent), agent_id)
                 .map_err(|reason| session_refusal(&reason))?;
-            let sessions = self
-                .parent
-                .state_roots()
+            let roots = self.parent.state_roots();
+            let _sessions = roots
                 .child_runtime_sessions()
                 .map_err(|_| session_refusal("plak runtime service is unavailable"))?;
-            sessions
-                .accepted_create(&operation)
+            let path = roots.runtime_database().to_owned();
+            tokio::task::spawn_blocking(move || {
+                AgentSessions::inspect_spawn_genesis_sqlite(&path, &operation)
+            })
+            .await
+            .map_err(|_| session_refusal("cannot inspect the spawn genesis"))?
+            .map_err(|error| {
+                reopen_refusal(ChildReopenError::from_sessions(
+                    "the spawn's accepted create could not be inspected",
+                    &error,
+                ))
+                .into()
+            })
+        })
+    }
+
+    fn retire_spawn_genesis<'a>(&'a self, agent_id: &'a str, revision: u64) -> PortFuture<'a, ()> {
+        Box::pin(async move {
+            let operation = spawn_child_operation_id(spawn_parent_tree_id(&self.parent), agent_id)
+                .map_err(|reason| session_refusal(&reason))?;
+            let locator = AgentSessions::genesis_locator_for(&operation)
+                .map_err(|_| session_refusal("invalid spawn genesis identity"))?;
+            self.parent
+                .state_roots()
+                .child_runtime_sessions()
+                .map_err(|_| session_refusal("plak runtime service is unavailable"))?
+                .retire_child_session(locator, revision)
                 .await
-                .map(|receipt| receipt.is_none())
                 .map_err(|error| {
                     reopen_refusal(ChildReopenError::from_sessions(
-                        "the spawn's accepted create could not be inspected",
+                        "the unstarted child could not be retired",
                         &error,
                     ))
                     .into()
@@ -345,7 +376,7 @@ pub(super) async fn replay_create_with(
 pub(crate) struct ChildRecoveryReport {
     /// Children this run settled without replacing their attempt.
     pub(crate) recovered: Vec<String>,
-    /// The settled children that failed before a session was created.
+    /// Children settled after a spawn failed before admitting a turn.
     spawn_refused: Vec<String>,
     /// Children whose session recovery can be retried.
     pub(crate) refused: Vec<(String, TopologyError)>,
@@ -375,7 +406,7 @@ impl ChildRecoveryReport {
         }
         if !self.spawn_refused.is_empty() {
             parts.push(format!(
-                "settled {} as spawn_refused; no child session was created",
+                "settled {} as spawn_refused; no child session remains",
                 self.spawn_refused.join(", ")
             ));
         }
@@ -825,40 +856,77 @@ async fn settle_uncreated_spawn(
     else {
         return Ok(None);
     };
-    if !port
-        .spawn_create_absent(agent_id)
-        .await
-        .map_err(|refusal| refusal.error)?
-    {
-        return Ok(None);
+    let pending = runtime.read(|tree| tree.unstarted_retirement_revision(&attempt))??;
+    let retirement = if let Some(revision) = pending {
+        Some(revision)
+    } else {
+        match port
+            .spawn_genesis(agent_id)
+            .await
+            .map_err(|refusal| refusal.error)?
+        {
+            SpawnGenesis::Other => {
+                return Err(session_refusal(
+                    "the spawn's retained runtime does not prove an unstarted create",
+                ));
+            }
+            SpawnGenesis::Absent => None,
+            SpawnGenesis::Unstarted { revision } => {
+                let id = agent_id.to_owned();
+                let fenced = attempt.clone();
+                mutate_and_publish(runtime, agent_id, move |tree| {
+                    require_unstarted_cleanup(tree, &id, &fenced)?;
+                    tree.record_unstarted_retirement(&id, &fenced, revision)
+                })
+                .await?;
+                Some(revision)
+            }
+        }
+    };
+    if let Some(revision) = retirement {
+        port.retire_spawn_genesis(agent_id, revision)
+            .await
+            .map_err(|refusal| refusal.error)?;
     }
     let id = agent_id.to_owned();
     let fenced = attempt.clone();
     let recorded = runtime
         .record_then_apply(agent_id, move |tree| {
-            let Some(current) = tree
-                .spawn_absence_candidate(&id)
-                .filter(|current| current.attempt_id == fenced)
-            else {
-                return Err(owner_live());
-            };
-            if tree.spawn_minted_workspace(&id).is_some() && !tree.placement_ready(&id) {
-                return Err(TopologyError::new(
-                    TopologyErrorCode::RecoverySessionUnavailable,
-                    "child copy placement is unavailable; cleanup is deferred",
-                ));
-            }
+            let current = require_unstarted_cleanup(tree, &id, &fenced)?;
             let message = current.failure.as_ref().map_or_else(
                 || "child session creation was refused".to_owned(),
                 |failure| failure.message.clone(),
             );
-            tree.record_host_recovery(&id, &fenced, RecoveryResolution::NeverCreated { message })
+            let resolution = if retirement.is_some() {
+                RecoveryResolution::RetiredUnstarted { message }
+            } else {
+                RecoveryResolution::NeverCreated { message }
+            };
+            tree.record_host_recovery(&id, &fenced, resolution)
         })
         .await
         .map_err(|error| session_refusal(&error))?;
     runtime
         .read(|tree| tree.recover_receipt(agent_id, Some(&attempt), recorded))?
         .map(Some)
+}
+
+fn require_unstarted_cleanup<'a>(
+    tree: &'a crate::hosted::agent_tree::ProductAgentTree,
+    agent_id: &str,
+    attempt: &AttemptId,
+) -> Result<&'a crate::hosted::agent_tree::AttemptRecord, TopologyError> {
+    let current = tree
+        .spawn_absence_candidate(agent_id)
+        .filter(|current| &current.attempt_id == attempt)
+        .ok_or_else(owner_live)?;
+    if tree.spawn_minted_workspace(agent_id).is_some() && !tree.placement_ready(agent_id) {
+        return Err(TopologyError::new(
+            TopologyErrorCode::RecoverySessionUnavailable,
+            "child copy placement is unavailable; cleanup is deferred",
+        ));
+    }
+    Ok(current)
 }
 
 /// [`recover_child`] for a child its caller holds.

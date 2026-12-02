@@ -640,11 +640,15 @@ submitted work, pending effects or a handed-off continuation; staging refuses
 those until the predecessor settles them and a fresh stopped backup is taken.
 The one held-child exception carries an original, folded recovery-required
 attempt with the legacy runner job-read create refusal, no live or recorded
-turn, no locator, line or child binding, and no session, create receipt or
-deletion tombstone at its deterministic spawn identity in the sealed runtime.
-Transfer the tree evidence unchanged; candidate recovery records the
-pre-create refusal without recreating a session. This leaves the sealed image
-and every other settlement check unchanged.
+turn, and no locator, line, child binding, retirement or pending workspace
+effect. The sealed runtime must prove either absence at the deterministic
+spawn identity or an accepted, never-started genesis there. A retained genesis
+must be unleased and unarchived, without other branches, dependents or work;
+its complete feed may contain only creation and lease releases at that
+genesis. A tombstone is not admission evidence. Transfer the evidence
+unchanged and do not treat the genesis as executable. Candidate recovery
+retires it without constructing or replaying a session. All other settlement
+checks still apply.
 It carries the sealed runtime image
 byte for byte, verifies exact runtime admission on disposable copies, and
 transforms schema-bound product and tree rows into a new, private product

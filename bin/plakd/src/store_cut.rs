@@ -293,7 +293,7 @@ fn prepare_qualified(
     let sealed_runtime = scratch.path().join(FILES[0]);
     let source_probe = scratch.path().join("validation.sqlite3");
     qualify_runtime(&sealed_runtime, &source_probe, runtime_image)?;
-    settled::require_settled_source(
+    let unstarted = settled::require_settled_source(
         &sealed_runtime,
         &scratch.path().join(FILES[1]),
         &scratch.path().join(FILES[2]),
@@ -306,6 +306,7 @@ fn prepare_qualified(
         &sealed_runtime,
         &scratch.path().join(FILES[1]),
         &scratch.path().join(FILES[2]),
+        unstarted,
     )?;
     copy_image(&sealed_runtime, &runtime, runtime_image)?;
     let product = candidate.path().join(FILES[1]);
