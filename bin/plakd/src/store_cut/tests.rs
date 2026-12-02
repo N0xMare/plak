@@ -46,6 +46,13 @@ fn a_scaled_sealed_product_fixture_preserves_rows_and_refuses_shape_drift() {
         "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1024)
          INSERT INTO agent_trees
          SELECT 'tree-'||i,'root',1,1,'restored_paused','single_lease','tuple','/work','{}',0,NULL FROM n;
+         WITH RECURSIVE depths(d) AS (VALUES(0) UNION ALL SELECT d+1 FROM depths WHERE d<4)
+         INSERT INTO agent_nodes(tree_id,agent_id,parent_agent_id,depth,description,prompt,output_schema_json,
+             schema_digest,tuple_id,account,status,workspace_id,tier,path,active_turn,epoch_no)
+         SELECT tree_id,CASE d WHEN 0 THEN 'root' ELSE 'c'||d END,
+             CASE d WHEN 0 THEN NULL WHEN 1 THEN 'root' ELSE 'c'||(d-1) END,
+             d,'description','prompt','{}','schema','tuple','account','paused','workspace','read_only','/work',0,0
+         FROM agent_trees CROSS JOIN depths;
          INSERT INTO agent_tree_custody
          SELECT tree_id,5,'fixture','fixture',NULL,'fixture',1,2,1 FROM agent_trees;",
     ).unwrap();
@@ -57,6 +64,7 @@ fn a_scaled_sealed_product_fixture_preserves_rows_and_refuses_shape_drift() {
     for table in ["agent_trees", "agent_tree_custody"] {
         assert_eq!(authorities[table].rows, 1024);
     }
+    assert_eq!(authorities["agent_nodes"].rows, 5120);
     assert!(
         crate::orchestration::store::schema::SCHEMA
             .inspect(&transferred)
@@ -66,6 +74,25 @@ fn a_scaled_sealed_product_fixture_preserves_rows_and_refuses_shape_drift() {
     assert!(inspect(&product, COHORTS[0]).is_ok());
     tree.execute_batch("CREATE TABLE unexpected(x)").unwrap();
     assert!(inspect(&tree, COHORTS[1]).is_err());
+}
+
+#[test]
+fn runtime_admission_does_not_change_the_sealed_image() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = root.path().join(FILES[0]);
+    create(&runtime).unwrap();
+    drop(SessionBackend::sqlite(&runtime).unwrap());
+    let before = fs::read(&runtime).unwrap();
+    let image = Image {
+        name: FILES[0].to_owned(),
+        bytes: before.len() as u64,
+        sha256: artifact::hex_digest(&Sha256::digest(&before)),
+    };
+    let validation = root.path().join("validation.sqlite3");
+    qualify_runtime(&runtime, &validation, &image).unwrap();
+    assert_eq!(fs::read(&runtime).unwrap(), before);
+    fs::write(&runtime, &before[..before.len() / 2]).unwrap();
+    assert!(qualify_runtime(&runtime, &root.path().join("torn.sqlite3"), &image).is_err());
 }
 
 #[test]

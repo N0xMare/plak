@@ -444,20 +444,18 @@ fn state_database_corruption_is_an_error_with_a_remedy() {
     assert!(matches!(status, DatabaseStatus::Corrupt(_)));
     assert_eq!(fs::read(&path).unwrap(), before);
     assert!(SubagentsDatabase::open(&path).is_ok());
-    for kind in [CheckKind::ProductDatabase] {
-        let fixture = TempDir::new().unwrap();
-        let mut inputs = input(&fixture);
-        inputs.product_database = status.clone();
-        let report = diagnose(inputs);
-        let check = report
-            .checks
-            .iter()
-            .find(|check| check.kind == kind)
-            .unwrap();
-        assert_eq!(check.severity, Severity::Error);
-        assert_eq!(check.result, "corrupt");
-        assert!(check.remediation.is_some());
-    }
+    let fixture = TempDir::new().unwrap();
+    let mut inputs = input(&fixture);
+    inputs.product_database = status.clone();
+    let report = diagnose(inputs);
+    let check = report
+        .checks
+        .iter()
+        .find(|check| check.kind == CheckKind::ProductDatabase)
+        .unwrap();
+    assert_eq!(check.severity, Severity::Error);
+    assert_eq!(check.result, "corrupt");
+    assert!(check.remediation.is_some());
 }
 
 #[test]

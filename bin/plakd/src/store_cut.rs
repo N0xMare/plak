@@ -192,21 +192,7 @@ fn prepare(
     }
     let runtime = candidate.path().join(FILES[0]);
     let runtime_image = runtime_image.ok_or_else(|| refuse("runtime image missing"))?;
-    let validation = scratch.path().join(FILES[0]);
-    copy_image(&runtime, &validation, runtime_image)?;
-    if !matches!(
-        SessionBackend::classify_sqlite(&validation)
-            .map_err(|_| refuse("runtime image cannot be classified"))?,
-        SessionPersistenceShape::Current
-    ) {
-        return Err(refuse(
-            "runtime image requires a different schema or stopped bootstrap",
-        ));
-    }
-    drop(
-        SessionBackend::sqlite(&validation)
-            .map_err(|_| refuse("runtime image failed exact SQLite re-admission"))?,
-    );
+    qualify_runtime(&runtime, &scratch.path().join(FILES[0]), runtime_image)?;
     let product = candidate.path().join(FILES[1]);
     let authorities = transform(scratch.path(), &product)?;
     let mut sealed_product = File::open(&product).map_err(io_error)?;
@@ -240,6 +226,24 @@ fn prepare(
         .map_err(io_error)?;
     publish(&directory, &candidate, name)?;
     Ok(bytes)
+}
+
+fn qualify_runtime(runtime: &Path, validation: &Path, image: &Image) -> CliResult<()> {
+    copy_image(runtime, validation, image)?;
+    if !matches!(
+        SessionBackend::classify_sqlite(validation)
+            .map_err(|_| refuse("runtime image cannot be classified"))?,
+        SessionPersistenceShape::Current
+    ) {
+        return Err(refuse(
+            "runtime image requires a different schema or stopped bootstrap",
+        ));
+    }
+    drop(
+        SessionBackend::sqlite(validation)
+            .map_err(|_| refuse("runtime image failed exact SQLite re-admission"))?,
+    );
+    Ok(())
 }
 
 fn publish(
@@ -301,6 +305,13 @@ fn transform(source: &Path, product: &Path) -> CliResult<BTreeMap<String, Author
                 return Err(refuse("source tree custody is unreleased"));
             }
         }
+        let expected_tables = shape
+            .iter()
+            .filter(|(name, ddl)| {
+                name.as_str() != cohort.identity && ddl.starts_with("CREATE TABLE ")
+            })
+            .count();
+        let previous_tables = authorities.len();
         // Destination DDL order puts referenced tables before dependents.
         for (table, _) in SCHEMA.objects {
             if *table == cohort.identity
@@ -315,6 +326,12 @@ fn transform(source: &Path, product: &Path) -> CliResult<BTreeMap<String, Author
                 return Err(refuse(format!("authority digest mismatch for {table}")));
             }
             authorities.insert((*table).to_owned(), before);
+        }
+        if authorities.len() - previous_tables != expected_tables {
+            return Err(refuse(format!(
+                "authority inventory is incomplete for {}",
+                cohort.file
+            )));
         }
     }
     check_integrity(&tx)?;
