@@ -7164,6 +7164,10 @@ route path (no query), and serialized body byte count attached to retry notices
 are ephemeral logging facts, excluded from serialization. Their live strings
 still count against the event window's retained-byte budget.
 
+`ModelArtifactPrefixDrift` reports only differing stable-prefix field names
+relative to the active artifact's observed producer (Section 6.1). The
+product does not persist this observation.
+
 Live token counters belong to the hosted turn projection, not L0 attach state.
 The host folds cumulative provider updates against each dispatch's observed
 base and replaces them with checked terminal usage when observed. These
