@@ -270,7 +270,6 @@ fn publication_doctor_missing_optional_state_is_normal_first_run() {
         "Config",
         "Product db",
         "Runtime db",
-        "Subagents db",
         "Home",
         "Secrets dir",
         "Sessions dir",
@@ -646,7 +645,7 @@ fn session_show_uses_read_only_entry_even_with_diagnostics_enabled() {
     let text = stdout(&output);
     assert!(text.contains(&format!("Session {}", record.id)));
     assert!(text.contains("Events        0"));
-    assert!(text.contains("Tree store absent"));
+    assert!(text.contains("No persisted tree at lineage head"));
     assert!(!home.join("logs/plak.log").exists());
     assert_eq!(
         durable_home_files(home),

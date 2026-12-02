@@ -69,7 +69,7 @@ fn operator_host_memory_pin_keeps_residency_and_reclamation_until_proof() {
     assert_eq!(count.get(), 0);
     assert!(registry.admit_local("local", directory.path()).is_ok());
     assert!(!registry.paths.product_database().exists());
-    assert!(crate::home::state::state_key().contains(".p39."));
+    assert_eq!(crate::home::state::state_key(), "r28.e39.p40");
 }
 
 #[test]
