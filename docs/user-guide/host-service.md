@@ -438,7 +438,9 @@ Stop the predecessor host and standalone writers and settle held branches.
 Use the approved predecessor's stopped backup and keep it separate from
 the native state directory. Stage and verify the transfer with the candidate
 build's private `plakd store stage-cut` procedure. Record the approved
-SHA-256 of the staged `transfer.json`.
+SHA-256 of the staged `transfer.json`. The staged directory also carries
+verified retained job output and session event logs, not live jobs,
+credentials, workspaces, or derived log indexes.
 
 On a supported atomic-exchange filesystem, run
 `plakd store promote-cut --from <staged-directory> --transfer-sha256 <digest>`.

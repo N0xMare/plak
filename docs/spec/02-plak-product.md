@@ -1422,10 +1422,11 @@ uses an offline transfer, not portable session import. The source stays
 intact and vacant. The transfer verifies a stopped, synced backup against
 its manifest, admitted source build, and the final source contents while
 holding the writer and custody fences. It carries the sealed runtime image
-byte for byte, verifies exact runtime admission on a disposable copy, and
+byte for byte, verifies exact runtime admission on disposable copies, and
 transforms schema-bound product and tree rows into a new, private product
-instance. It inventories stopped job outputs and event logs without giving
-them execution authority. A candidate is not authority merely because
+instance. It copies verified retained job outputs and event logs, but not
+live job registrations or derived log indexes. Those files do not confer
+execution authority. A candidate is not authority merely because
 staging completed, or because someone copied it into the native state path.
 Cross-key activation requires exclusive source and destination ownership
 and equivalence evidence. With both writer fences held, explicit promotion

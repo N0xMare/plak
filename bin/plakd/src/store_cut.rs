@@ -17,6 +17,7 @@ use crate::{CliFailure, CliResult, ProcessOutcome};
 
 pub(crate) mod activation;
 mod artifacts;
+mod evidence;
 mod identities;
 
 pub(crate) const SOURCE_KEY: &str = "r28.e39.p39.t11";
@@ -79,6 +80,7 @@ struct Receipt<'a> {
     artifact_inventory: artifacts::Inventory,
     identity_inventory: identities::Inventory,
     candidate_inventory: identities::Candidate,
+    runtime_heads_rehearsed: u64,
     authorities: BTreeMap<String, Authority>,
 }
 
@@ -186,6 +188,8 @@ fn prepare(
         return Err(refuse("the candidate must be staged outside of state/"));
     }
     let directory = File::open(&parent).map_err(io_error)?;
+    let original = paths.state_root().join(SOURCE_KEY);
+    let artifact_inventory = artifacts::inventory(&original)?;
     let space = rustix::fs::fstatvfs(&directory)
         .map_err(io::Error::from)
         .map_err(io_error)?;
@@ -194,7 +198,8 @@ fn prepare(
         .iter()
         .map(|file| file.bytes)
         .fold(0_u64, u64::saturating_add)
-        .saturating_mul(3);
+        .saturating_mul(4)
+        .saturating_add(artifact_inventory.bytes());
     if space.f_bavail.saturating_mul(space.f_frsize) < required {
         return Err(refuse(
             "insufficient space for sealed inputs, validation copy and candidate",
@@ -202,7 +207,6 @@ fn prepare(
     }
     let scratch = private_temp(&parent)?;
     let candidate = private_temp(&parent)?;
-    let original = paths.state_root().join(SOURCE_KEY);
     let mut source_cut = BTreeMap::new();
     let mut runtime_image = None;
     for file in &manifest.files {
@@ -225,13 +229,13 @@ fn prepare(
     let runtime = candidate.path().join(FILES[0]);
     let runtime_image = runtime_image.ok_or_else(|| refuse("runtime image missing"))?;
     let sealed_runtime = scratch.path().join(FILES[0]);
-    qualify_runtime(
-        &sealed_runtime,
-        &scratch.path().join("validation.sqlite3"),
-        runtime_image,
-    )?;
+    let source_probe = scratch.path().join("validation.sqlite3");
+    qualify_runtime(&sealed_runtime, &source_probe, runtime_image)?;
     require_settled_source(&sealed_runtime, &scratch.path().join(FILES[2]))?;
-    let artifact_inventory = artifacts::inventory(&original)?;
+    artifacts::verify_owners(&original, &sealed_runtime, &scratch.path().join(FILES[1]))?;
+    if artifacts::copy(&original, candidate.path())? != artifact_inventory {
+        return Err(refuse("stopped artifacts changed during transfer"));
+    }
     let identity_inventory = identities::qualify(
         &sealed_runtime,
         &scratch.path().join(FILES[1]),
@@ -241,6 +245,13 @@ fn prepare(
     let product = candidate.path().join(FILES[1]);
     let authorities = transform(scratch.path(), &product)?;
     let candidate_inventory = identities::validate_candidate(paths, &product, scratch.path())?;
+    let candidate_probe = scratch.path().join("candidate-validation.sqlite3");
+    copy_image(&runtime, &candidate_probe, runtime_image)?;
+    let runtime_heads_rehearsed = identities::compare_live_heads(
+        &source_probe,
+        &candidate_probe,
+        identity_inventory.eligible_heads(),
+    )?;
     let mut sealed_product = File::open(&product).map_err(io_error)?;
     sealed_product.sync_all().map_err(io_error)?;
     let (product_bytes, product_sha256) =
@@ -263,6 +274,7 @@ fn prepare(
         artifact_inventory,
         identity_inventory,
         candidate_inventory,
+        runtime_heads_rehearsed,
         authorities,
     };
     let bytes = artifact::canonical(&receipt)?;
@@ -389,6 +401,12 @@ fn qualify_runtime(runtime: &Path, validation: &Path, image: &Image) -> CliResul
             "runtime image requires a different schema or stopped bootstrap",
         ));
     }
+    plakous::sessions::rehearsal::audit_runtime_sqlite(validation).map_err(|error| {
+        refuse(format!(
+            "sealed runtime authority audit refused ({:?})",
+            error.kind()
+        ))
+    })?;
     drop(
         SessionBackend::sqlite(validation)
             .map_err(|_| refuse("runtime image failed exact SQLite re-admission"))?,

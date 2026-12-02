@@ -139,6 +139,85 @@ fn runtime_admission_does_not_change_the_sealed_image() {
     assert!(qualify_runtime(&runtime, &root.path().join("torn.sqlite3"), &image).is_err());
 }
 
+#[tokio::test]
+async fn a_valid_sqlite_image_with_a_corrupt_runtime_receipt_is_refused() {
+    use plakous::sessions::{
+        AgentSessions, CreateSessionOutcome, CreateSessionRequest, SessionOperationId,
+    };
+    use plakous_offline_crash_harness::{
+        BoundaryController, protocol::CrashBoundary, text_runtime_binding,
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let runtime = root.path().join(FILES[0]);
+    create(&runtime).unwrap();
+    let sessions = AgentSessions::new(SessionBackend::sqlite(&runtime).unwrap()).unwrap();
+    let binding = text_runtime_binding(
+        root.path(),
+        BoundaryController::quiet_from_evidence_path(
+            CrashBoundary::None,
+            root.path().join("evidence"),
+        )
+        .unwrap(),
+        "synthetic",
+        "synthetic",
+    )
+    .unwrap();
+    let CreateSessionOutcome::Created { session, .. } = sessions
+        .create(CreateSessionRequest::new(
+            SessionOperationId::new("cut-audit-fixture").unwrap(),
+            binding,
+        ))
+        .await
+        .unwrap()
+    else {
+        panic!("expected a fresh session");
+    };
+    session.release().await.unwrap();
+    drop(sessions);
+    let source_probe = root.path().join("source-reopen.sqlite3");
+    let candidate_probe = root.path().join("candidate-reopen.sqlite3");
+    let sealed = fs::read(&runtime).unwrap();
+    for path in [&source_probe, &candidate_probe] {
+        create(path).unwrap().write_all(&sealed).unwrap();
+    }
+    assert_eq!(
+        tokio::task::spawn_blocking(move || {
+            identities::compare_live_heads(&source_probe, &candidate_probe, 1).unwrap()
+        })
+        .await
+        .unwrap(),
+        1
+    );
+    assert_eq!(fs::read(&runtime).unwrap(), sealed);
+    let db = Connection::open(&runtime).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE create_receipts SET receipt_integrity=zeroblob(32)",
+            []
+        )
+        .unwrap(),
+        1
+    );
+    db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+    check_integrity(&db).unwrap();
+    drop(db);
+    let before = fs::read(&runtime).unwrap();
+    let image = Image {
+        name: FILES[0].into(),
+        bytes: before.len() as u64,
+        sha256: artifact::hex_digest(&Sha256::digest(&before)),
+    };
+    let refusal =
+        qualify_runtime(&runtime, &root.path().join("validation.sqlite3"), &image).unwrap_err();
+    assert!(
+        refusal
+            .message()
+            .contains("runtime authority audit refused")
+    );
+    assert_eq!(fs::read(&runtime).unwrap(), before);
+}
+
 #[test]
 fn source_custody_holder_prevents_staging() {
     let root = tempfile::tempdir().unwrap();

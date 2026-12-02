@@ -4,9 +4,10 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use plakous::model::{BranchId, SessionId};
-use plakous::sessions::{AgentSessions, SessionLocator, SessionOperationId};
-use rusqlite::{Connection, OpenFlags};
+use plakous::model::{BranchId, LineId, SessionId};
+use plakous::sessions::rehearsal::{self, OfflineReopenInspection, OfflineReopenOutcome};
+use plakous::sessions::{AgentSessions, SessionBackend, SessionLocator, SessionOperationId};
+use rusqlite::{Connection, OpenFlags, OptionalExtension as _};
 use serde::Serialize;
 
 use super::{COHORTS, CliResult, check_integrity, inspect, io_error, private_temp, refuse, sql};
@@ -25,6 +26,12 @@ pub(super) struct Inventory {
     historical_branches: u64,
     archived_branches: u64,
     deleted_runtime_sessions: u64,
+}
+
+impl Inventory {
+    pub(super) fn eligible_heads(&self) -> u64 {
+        self.current_bound_heads + self.current_provenance_only_heads
+    }
 }
 
 pub(super) fn qualify(runtime_path: &Path, product: &Path, tree: &Path) -> CliResult<Inventory> {
@@ -49,11 +56,118 @@ pub(super) fn qualify(runtime_path: &Path, product: &Path, tree: &Path) -> CliRe
     Ok(inventory)
 }
 
+#[derive(Debug, Eq, PartialEq)]
+struct HeadProbe {
+    locator: SessionLocator,
+    line: LineId,
+    generation: u64,
+    inspection: OfflineReopenInspection,
+}
+
+/// Compare every executable L0 head against the exact reopened lease on two
+/// scratch copies. Neither image starts a driver or admits any effects.
+pub(super) fn compare_live_heads(
+    source_probe: &Path,
+    candidate_probe: &Path,
+    expected: u64,
+) -> CliResult<u64> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(io_error)?;
+    let source = runtime.block_on(probe_live_heads(source_probe))?;
+    let candidate = runtime.block_on(probe_live_heads(candidate_probe))?;
+    if source != candidate || source.len() as u64 != expected {
+        return Err(refuse(
+            "source and candidate runtime reopen evidence differ",
+        ));
+    }
+    Ok(expected)
+}
+
+async fn probe_live_heads(path: &Path) -> CliResult<Vec<HeadProbe>> {
+    let presentations =
+        rehearsal::inspect_selected_binding_presentations_sqlite(path, |_, archived, selected| {
+            !archived && selected
+        })
+        .map_err(|error| {
+            refuse(format!(
+                "runtime binding census refused ({:?})",
+                error.kind()
+            ))
+        })?;
+    let backend = SessionBackend::sqlite(path).map_err(|error| {
+        refuse(format!(
+            "runtime probe admission refused ({:?})",
+            error.kind()
+        ))
+    })?;
+    let sessions = AgentSessions::new(backend)
+        .map_err(|error| refuse(format!("runtime probe refused ({:?})", error.kind())))?;
+    let mut probes = Vec::new();
+    for head in presentations {
+        if head.archived || !head.line_head {
+            continue;
+        }
+        head.presentation
+            .ok_or_else(|| refuse("runtime probe omitted a live head's frozen binding"))?
+            .map_err(|error| {
+                refuse(format!(
+                    "runtime frozen binding refused ({:?})",
+                    error.kind()
+                ))
+            })?;
+        let inspection = rehearsal::inspect_sqlite(path, head.locator).map_err(|error| {
+            refuse(format!(
+                "runtime exact reopen inspection refused ({:?})",
+                error.kind()
+            ))
+        })?;
+        if inspection.outcome != OfflineReopenOutcome::OpensQuiescent
+            || !inspection.evaluator_verified
+            || !inspection.job_config_verified
+        {
+            return Err(refuse("runtime probe found a held or invalid live head"));
+        }
+        let line = sessions
+            .line_head_of(head.locator)
+            .await
+            .map_err(|error| refuse(format!("runtime probe line refused ({:?})", error.kind())))?
+            .line();
+        let operation = SessionOperationId::new(format!("product-cut-probe-{line}"))
+            .map_err(|_| refuse("invalid runtime probe operation identity"))?;
+        let lease = sessions
+            .open_lease_only(&operation, line)
+            .await
+            .map_err(|error| {
+                refuse(format!("runtime probe attach refused ({:?})", error.kind()))
+            })?;
+        let probe = HeadProbe {
+            locator: lease.locator(),
+            line: lease.line(),
+            generation: lease.generation(),
+            inspection,
+        };
+        lease.release().await.map_err(|error| {
+            refuse(format!(
+                "runtime probe release refused ({:?})",
+                error.kind()
+            ))
+        })?;
+        if probe.locator != head.locator || probe.line != line {
+            return Err(refuse("runtime probe acquired a different locator or line"));
+        }
+        probes.push(probe);
+    }
+    Ok(probes)
+}
+
 #[derive(Serialize)]
 pub(super) struct Candidate {
     roots: u64,
     trees: u64,
     tree_nodes: u64,
+    effects: super::evidence::Inventory,
 }
 
 /// Admit a disposable copy through exactly the code the new host reads.
@@ -78,9 +192,11 @@ pub(super) fn validate_candidate(
     )
     .map_err(sql)?;
     let mut roots = 0;
+    let mut effects = super::evidence::Inventory::default();
     for id in ids(&connection, "SELECT id FROM sessions ORDER BY id")? {
-        ProductStore::inspect_session_read_only(&probe, &id)
+        let record = ProductStore::inspect_session_read_only(&probe, &id)
             .map_err(|_| refuse("candidate cannot decode a retained product session"))?;
+        effects.root(paths, &record)?;
         roots += 1;
     }
     let mut trees = 0;
@@ -97,11 +213,13 @@ pub(super) fn validate_candidate(
         }
         trees += 1;
         tree_nodes += tree.rows().nodes().len() as u64;
+        effects.tree(paths, tree.rows())?;
     }
     Ok(Candidate {
         roots,
         trees,
         tree_nodes,
+        effects,
     })
 }
 
@@ -148,21 +266,52 @@ fn read_nodes(
     inventory: &mut Inventory,
     scopes: &mut BTreeSet<Scope>,
 ) -> CliResult<()> {
+    let malformed: bool = tree
+        .query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM agent_nodes n WHERE n.session_locator IS NOT NULL AND (
+                    (n.epoch_no<>0 AND NOT EXISTS(
+                        SELECT 1 FROM agent_tree_epochs e WHERE e.tree_id=n.tree_id AND e.epoch_no=n.epoch_no
+                    )) OR (
+                        n.parent_agent_id IS NOT NULL AND NOT EXISTS(
+                            SELECT 1 FROM agent_nodes p WHERE p.tree_id=n.tree_id AND p.agent_id=n.parent_agent_id
+                        )
+                    ) OR (
+                        n.attempt_id IS NOT NULL AND NOT EXISTS(
+                            SELECT 1 FROM agent_attempts a WHERE a.tree_id=n.tree_id AND a.agent_id=n.agent_id
+                                AND a.attempt_id=n.attempt_id
+                        )
+                    )
+                )
+            )",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(sql)?;
+    if malformed {
+        return Err(refuse(
+            "retained node binding is missing its recorded epoch, parent, or attempt",
+        ));
+    }
     let mut read = tree
         .prepare(
-            "SELECT session_locator FROM agent_nodes WHERE session_locator IS NOT NULL
+            "SELECT session_locator,line_id FROM agent_nodes WHERE session_locator IS NOT NULL
          ORDER BY tree_id,agent_id",
         )
         .map_err(sql)?;
     let mut rows = read.query([]).map_err(sql)?;
     while let Some(row) = rows.next().map_err(sql)? {
         let raw: String = row.get(0).map_err(sql)?;
-        scopes.insert(verify_binding(runtime, &raw)?);
+        let scope = verify_binding(runtime, &raw)?;
+        if let Some(line) = row.get::<_, Option<String>>(1).map_err(sql)? {
+            verify_node_line(runtime, scope, &line)?;
+        }
+        scopes.insert(scope);
         inventory.node_bindings += 1;
     }
     let mut read = tree
         .prepare(
-            "SELECT head,receipt_id,sha256 FROM agent_child_archive_receipts
+            "SELECT head,receipt_id,sha256,runtime_revision FROM agent_child_archive_receipts
          ORDER BY tree_id,agent_id,attempt_id,head,runtime_revision",
         )
         .map_err(sql)?;
@@ -175,10 +324,9 @@ fn read_nodes(
         if !evidence.is_valid() {
             return Err(refuse("retained child archive receipt is invalid"));
         }
-        scopes.insert(verify_binding(
-            runtime,
-            &row.get::<_, String>(0).map_err(sql)?,
-        )?);
+        let scope = verify_binding(runtime, &row.get::<_, String>(0).map_err(sql)?)?;
+        verify_receipt_revision(runtime, scope.0, row.get(3).map_err(sql)?)?;
+        scopes.insert(scope);
         inventory.retained_archive_receipts += 1;
     }
     let mut read = tree
@@ -215,6 +363,54 @@ fn read_nodes(
             }
         }
         inventory.retired_nodes += 1;
+    }
+    Ok(())
+}
+
+fn verify_node_line(runtime: &Connection, scope: Scope, recorded: &str) -> CliResult<()> {
+    let found: Option<String> = runtime
+        .query_row(
+            "SELECT line_id FROM branches WHERE session_id=?1 AND branch_id=?2",
+            (scope.0.to_string(), scope.1.to_string()),
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql)?;
+    if let Some(line) = found
+        && recorded != line
+    {
+        return Err(refuse(
+            "retained node binding names a different runtime line",
+        ));
+    }
+    if uuid::Uuid::parse_str(recorded).is_err() {
+        return Err(refuse("retained node line identity is invalid"));
+    }
+    Ok(())
+}
+
+fn verify_receipt_revision(
+    runtime: &Connection,
+    session: SessionId,
+    revision: i64,
+) -> CliResult<()> {
+    // A retained external archive can predate further settled work. Its
+    // revision must not be newer than the audited L0 session or archive.
+    let ceiling: Vec<u8> = runtime
+        .query_row(
+            "SELECT revision FROM sessions WHERE session_id=?1
+         UNION ALL SELECT archived_revision FROM delete_tombstones WHERE session_id=?1",
+            [session.to_string()],
+            |row| row.get(0),
+        )
+        .map_err(sql)?;
+    let ceiling = <[u8; 8]>::try_from(ceiling)
+        .map(u64::from_be_bytes)
+        .map_err(|_| refuse("retained runtime revision cannot be decoded"))?;
+    if !u64::try_from(revision).is_ok_and(|revision| revision != 0 && revision <= ceiling) {
+        return Err(refuse(
+            "child archive receipt names an impossible runtime revision",
+        ));
     }
     Ok(())
 }

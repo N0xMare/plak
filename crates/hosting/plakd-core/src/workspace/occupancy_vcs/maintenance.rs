@@ -220,6 +220,26 @@ pub fn reference_exists(launch: &Path, reference: &str) -> Result<bool, VcsError
     }
 }
 
+/// Resolve a retained Plak pin without refreshing a checkout or its index.
+pub fn reference_target(launch: &Path, reference: &str) -> Result<Option<String>, VcsError> {
+    if !reference.starts_with("refs/plak/") {
+        return Err(VcsError::mint_unavailable("not a retained Plak pin"));
+    }
+    let output = git_query(launch, &["rev-parse", "--verify", "--quiet", reference])
+        .map_err(|_| VcsError::mint_unavailable("cannot resolve retained pin"))?;
+    if output.status.code() == Some(1) {
+        return Ok(None);
+    }
+    let target = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if !output.status.success()
+        || !matches!(target.len(), 40 | 64)
+        || !target.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(VcsError::mint_unavailable("invalid retained pin target"));
+    }
+    Ok(Some(target))
+}
+
 /// Validates exact registered worktrees and refs; returns whether each copy
 /// has uncommitted changes. No repository mutation occurs here.
 pub fn inspect(

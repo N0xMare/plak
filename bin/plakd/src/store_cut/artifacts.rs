@@ -2,14 +2,15 @@
 
 use std::fs;
 use std::io;
-use std::os::unix::fs::MetadataExt as _;
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
 use std::path::{Path, PathBuf};
 
 use plakous::model::{BranchId, SessionId};
+use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
-use super::{CliResult, artifact, frame, io_error, private_directory, refuse};
+use super::{CliResult, artifact, frame, io_error, private_directory, refuse, sql};
 
 #[derive(Debug, Eq, PartialEq, Serialize)]
 pub(super) struct Inventory {
@@ -18,6 +19,28 @@ pub(super) struct Inventory {
 }
 
 pub(super) fn inventory(original: &Path) -> CliResult<Inventory> {
+    collect(original, None)
+}
+
+pub(super) fn copy(original: &Path, candidate: &Path) -> CliResult<Inventory> {
+    let inventory = collect(original, Some(candidate))?;
+    for directory in [candidate.join("jobs"), candidate.join("sessions")] {
+        if directory.is_dir() {
+            fs::File::open(directory)
+                .and_then(|file| file.sync_all())
+                .map_err(io_error)?;
+        }
+    }
+    Ok(inventory)
+}
+
+impl Inventory {
+    pub(super) fn bytes(&self) -> u64 {
+        self.jobs.bytes.saturating_add(self.session_logs.bytes)
+    }
+}
+
+fn collect(original: &Path, candidate: Option<&Path>) -> CliResult<Inventory> {
     let mut jobs = InventoryBuilder::default();
     for session in directory(&original.join("jobs"))? {
         let session_name = name(&session)?;
@@ -27,10 +50,20 @@ pub(super) fn inventory(original: &Path) -> CliResult<Inventory> {
         private_directory(&session)?;
         for output in directory(&session)? {
             let output_name = name(&output)?;
-            if !job_name(output_name) {
+            if job_branch(output_name).is_none() {
                 return Err(refuse("unknown job output file layout"));
             }
-            jobs.add(&output, &format!("{session_name}/{output_name}"))?;
+            let identity = format!("{session_name}/{output_name}");
+            let dest = candidate.map(|root| root.join("jobs").join(&identity));
+            jobs.add(&output, &identity, dest.as_deref())?;
+        }
+        if let Some(root) = candidate {
+            let copied = root.join("jobs").join(session_name);
+            if copied.is_dir() {
+                fs::File::open(copied)
+                    .and_then(|file| file.sync_all())
+                    .map_err(io_error)?;
+            }
         }
     }
     let mut session_logs = InventoryBuilder::default();
@@ -39,7 +72,8 @@ pub(super) fn inventory(original: &Path) -> CliResult<Inventory> {
         if let Some(id) = file.strip_suffix(".events.jsonl")
             && canonical::<uuid::Uuid>(id)
         {
-            session_logs.add(&log, file)?;
+            let dest = candidate.map(|root| root.join("sessions").join(file));
+            session_logs.add(&log, file, dest.as_deref())?;
         } else if !log_index(file) {
             return Err(refuse("unknown session log file layout"));
         }
@@ -50,6 +84,68 @@ pub(super) fn inventory(original: &Path) -> CliResult<Inventory> {
     })
 }
 
+/// Tie retained auxiliary bytes to the sealed authority. An output from a
+/// deleted branch is historical evidence only; it must not reopen a job.
+pub(super) fn verify_owners(original: &Path, runtime: &Path, product: &Path) -> CliResult<()> {
+    let read = |path| {
+        Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .map_err(sql)
+    };
+    let runtime = read(runtime)?;
+    let product = read(product)?;
+    let mut job = runtime
+        .prepare(
+            "SELECT EXISTS(SELECT 1 FROM branches WHERE session_id=?1 AND branch_id=?2)
+             OR EXISTS(SELECT 1 FROM delete_tombstones WHERE session_id=?1)",
+        )
+        .map_err(sql)?;
+    for session in directory(&original.join("jobs"))? {
+        let session_name = name(&session)?;
+        for output in directory(&session)? {
+            let branch = job_branch(name(&output)?)
+                .ok_or_else(|| refuse("invalid retained job output name"))?;
+            if !job
+                .query_row([session_name, branch], |row| row.get::<_, bool>(0))
+                .map_err(sql)?
+            {
+                return Err(refuse(
+                    "retained job output has no runtime branch or deletion evidence",
+                ));
+            }
+        }
+    }
+    let mut root = product
+        .prepare(
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=?1)
+             OR EXISTS(SELECT 1 FROM identity_bindings WHERE owner_session_id=?1)",
+        )
+        .map_err(sql)?;
+    let mut child = runtime
+        .prepare(
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE session_id=?1)
+             OR EXISTS(SELECT 1 FROM delete_tombstones WHERE session_id=?1)",
+        )
+        .map_err(sql)?;
+    for log in directory(&original.join("sessions"))? {
+        if let Some(id) = name(&log)?.strip_suffix(".events.jsonl")
+            && !root
+                .query_row([id], |row| row.get::<_, bool>(0))
+                .map_err(sql)?
+            && !child
+                .query_row([id], |row| row.get::<_, bool>(0))
+                .map_err(sql)?
+        {
+            return Err(refuse(
+                "retained event log has no session identity evidence",
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 struct InventoryBuilder {
     count: u64,
@@ -58,7 +154,7 @@ struct InventoryBuilder {
 }
 
 impl InventoryBuilder {
-    fn add(&mut self, path: &Path, identity: &str) -> CliResult<()> {
+    fn add(&mut self, path: &Path, identity: &str, destination: Option<&Path>) -> CliResult<()> {
         let mut file = artifact::open(path)?;
         let before = file.metadata().map_err(io_error)?;
         if !before.is_file()
@@ -68,7 +164,22 @@ impl InventoryBuilder {
         {
             return Err(refuse("retained artifact is not a private owned file"));
         }
-        let (bytes, hash) = artifact::hash_reader(&mut file, before.len(), &mut io::sink())?;
+        let (bytes, hash) = if let Some(destination) = destination {
+            let parent = destination
+                .parent()
+                .ok_or_else(|| refuse("artifact parent is missing"))?;
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)
+                .map_err(io_error)?;
+            let mut output = super::create(destination)?;
+            let evidence = artifact::hash_reader(&mut file, before.len(), &mut output)?;
+            output.sync_all().map_err(io_error)?;
+            evidence
+        } else {
+            artifact::hash_reader(&mut file, before.len(), &mut io::sink())?
+        };
         let after = file.metadata().map_err(io_error)?;
         if bytes != before.len()
             || after.len() != before.len()
@@ -128,22 +239,16 @@ fn canonical<T: std::str::FromStr + std::fmt::Display>(text: &str) -> bool {
     text.parse::<T>().is_ok_and(|id| id.to_string() == text)
 }
 
-fn job_name(file: &str) -> bool {
-    let Some((identity, owner)) = file
-        .strip_suffix(".log")
-        .and_then(|name| name.rsplit_once('-'))
-    else {
-        return false;
-    };
-    let Some((branch, number)) = identity.rsplit_once("-p") else {
-        return false;
-    };
-    owner.len() == 16
+fn job_branch(file: &str) -> Option<&str> {
+    let (identity, owner) = file.strip_suffix(".log")?.rsplit_once('-')?;
+    let (branch, number) = identity.rsplit_once("-p")?;
+    (owner.len() == 16
         && owner
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
         && number.parse::<u32>().is_ok_and(|n| n.to_string() == number)
-        && canonical::<BranchId>(branch)
+        && canonical::<BranchId>(branch))
+    .then_some(branch)
 }
 
 fn log_index(file: &str) -> bool {
@@ -161,7 +266,7 @@ fn log_index(file: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use std::io::Write as _;
-    use std::os::unix::fs::{DirBuilderExt as _, symlink};
+    use std::os::unix::fs::symlink;
 
     use super::*;
 
@@ -191,6 +296,15 @@ mod tests {
         let index = logs.join(format!("{ID}.events.count.json"));
         fs::write(index, b"derived index").unwrap();
         assert_eq!(inventory(root.path()).unwrap(), before);
+        let candidate = tempfile::tempdir().unwrap();
+        assert_eq!(copy(root.path(), candidate.path()).unwrap(), before);
+        assert_eq!(inventory(candidate.path()).unwrap(), before);
+        assert_eq!(
+            fs::read_dir(candidate.path().join("sessions"))
+                .unwrap()
+                .count(),
+            1
+        );
         fs::write(&output, b"abcdef").unwrap();
         assert_ne!(inventory(root.path()).unwrap().jobs, before.jobs);
         fs::remove_file(&output).unwrap();

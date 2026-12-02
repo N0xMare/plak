@@ -432,8 +432,22 @@ fn read_envelope(path: &Path, approval: &str) -> CliResult<Envelope> {
 
 fn verify_candidate(path: &Path, approval: &str) -> CliResult<Envelope> {
     let envelope = read_envelope(path, approval)?;
-    if fs::read_dir(path).map_err(io_error)?.count() != 3 {
-        return Err(refuse("candidate has extra files or is incomplete"));
+    for member in fs::read_dir(path).map_err(io_error)? {
+        let member = member.map_err(io_error)?;
+        if !["transfer.json", FILES[0], FILES[1], "jobs", "sessions"]
+            .iter()
+            .any(|name| member.file_name() == *name)
+        {
+            return Err(refuse("candidate has unexpected members"));
+        }
+    }
+    let inventory = super::artifacts::inventory(path)?;
+    if serde_json::to_value(inventory).map_err(|_| refuse("cannot encode candidate artifacts"))?
+        != envelope.artifact_inventory
+    {
+        return Err(refuse(
+            "candidate artifacts do not match the transfer envelope",
+        ));
     }
     for (image, name) in [(&envelope.runtime, FILES[0]), (&envelope.product, FILES[1])] {
         if image.name != name {
