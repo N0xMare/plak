@@ -2,12 +2,10 @@
 //! spec 02 §5.5, spec 03 §1.2): what changes in the tree, and the tree steps
 //! of the switch's write order.
 //!
-//! The order is product intent (1), tree `epoch_pending` (2), runtime
-//! publication (3), product projection (4), tree settlement (5), host
-//! activation (6). Steps 2 and 5 exist only when the tree has rows and the
-//! roster changes; a virtual tree carries the successor epoch's bytes in the
-//! product intent instead, and a roster that is unchanged moves only the
-//! tree's view of the root binding.
+//! Preparation commits the product intent and tree `epoch_pending` together
+//! when the tree has rows and its roster changes. A virtual tree carries the
+//! bytes in the product intent instead. Runtime publication precedes product
+//! projection, tree settlement and host activation.
 
 use std::sync::Arc;
 
@@ -141,8 +139,7 @@ impl Succession {
         )))
     }
 
-    /// Step 2: records the successor epoch's bytes in the tree, after the
-    /// product intent and before the publication.
+    /// Record the pending epoch for ports with no durable compound boundary.
     pub(in crate::hosted::runtime) async fn record<P: plakous_host_protocol::ProtocolExtension>(
         &self,
         config: &HostConfig<P>,

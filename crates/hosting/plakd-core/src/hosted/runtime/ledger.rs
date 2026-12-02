@@ -53,32 +53,15 @@ use crate::hosted::sessions::projector::{Submission, SubmissionKind};
 use crate::hosted::sessions::{QueueItem, ResultMailBatch, SessionRecord};
 use crate::orchestration::protocol::TopologyErrorCode;
 
-/// Records the exact batch a root command carries as a tree intent keyed by
-/// its command id, before the product writes the submission (spec 03
-/// section 8). Writing the same batch again is a no-op, so a resubmission
-/// reuses it. Stored-only trees record the same intent through their rows.
+/// In-memory ports without a product transaction still exercise the ledger.
 async fn record_root_batch(
     rows: &(dyn TopologyRows + Sync),
     command_id: &str,
     command: &str,
     batch: &ResultMailBatch,
 ) -> Result<(), TreeWriteError> {
-    let (command_id, command, recipient, message_ids) = (
-        command_id.to_owned(),
-        command.to_owned(),
-        batch.recipient.clone(),
-        batch.message_ids.clone(),
-    );
-    let record = move |tree: &mut ProductAgentTree| {
-        tree.record_command(crate::hosted::agent_tree::AgentCommand::intent(
-            command_id,
-            recipient,
-            None,
-            crate::hosted::agent_tree::AgentCommandKind::RootBatch,
-            command,
-            message_ids,
-        ))
-    };
+    let command = batch.command(command_id, command);
+    let record = move |tree: &mut ProductAgentTree| tree.record_command(command);
     mutate_root_batch(rows, batch, record).await
 }
 
@@ -120,6 +103,26 @@ async fn mutate_root_batch(
         rows.save_tree(&mut tree)?;
     }
     Ok(())
+}
+
+async fn commit_live_root_batch(
+    runtime: &crate::hosted::topology_runtime::ProductTopologyRuntime,
+    store: Arc<dyn SessionRecordStore>,
+    mut session: SessionRecord,
+    submission: Submission,
+    batch: ResultMailBatch,
+) -> Result<SessionRecord, LedgerError> {
+    let command = batch.command(&submission.command_id, &submission.canonical_command);
+    runtime
+        .driver()
+        .publish_product(
+            move |tree| tree.record_command(command),
+            move |tree, claim| {
+                store.save_root_batch(&mut session, &submission, &batch, Some((tree, claim)))?;
+                Ok(session)
+            },
+        )
+        .await
 }
 
 pub(super) struct RootLedger<'a> {
@@ -273,24 +276,32 @@ impl RootLedger<'_> {
             ));
         }
         let mut candidate = self.session.clone();
-        if let Some(batch) = &batch {
-            record_root_batch(self.rows, intent.command_id, intent.base_text, batch)
-                .await
-                .map_err(LedgerError::from)?;
-        }
         if batch_preparation {
             candidate.touch();
         }
-        let saved = self.store.save_submission(&mut candidate, &submission);
-        if let Err(error) = saved {
-            if error.refusal().is_some()
-                && let Some(batch) = &batch
-            {
-                withdraw_root_batch(self.rows, intent.command_id, batch)
-                    .await
-                    .map_err(LedgerError::from)?;
+        let compound = batch
+            .as_ref()
+            .and_then(|batch| self.store.compound_tree_store().map(|store| (batch, store)));
+        if let Some((batch, store)) = compound {
+            if let Some(runtime) = crate::hosted::topology_runtime::lookup(&batch.tree_id) {
+                candidate =
+                    commit_live_root_batch(&runtime, store, candidate, submission, batch.clone())
+                        .await?;
+            } else {
+                store.save_root_batch(&mut candidate, &submission, batch, None)?;
             }
-            return Err(error.into());
+        } else {
+            if let Some(batch) = &batch {
+                record_root_batch(self.rows, intent.command_id, intent.base_text, batch).await?;
+            }
+            if let Err(error) = self.store.save_submission(&mut candidate, &submission) {
+                if error.refusal().is_some()
+                    && let Some(batch) = &batch
+                {
+                    withdraw_root_batch(self.rows, intent.command_id, batch).await?;
+                }
+                return Err(error.into());
+            }
         }
         *self.session = candidate;
         // The command is recorded: a loss notice it carries is delivered.

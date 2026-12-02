@@ -465,7 +465,7 @@ impl ProductStore {
     }
 
     pub fn commit(&mut self, session: &mut SessionRecord) -> Result<(), RecordStoreError> {
-        self.commit_with_submission(session, None, None, None)
+        self.commit_with_submission(session, None, None, None, None)
     }
 
     pub fn commit_submission(
@@ -473,7 +473,7 @@ impl ProductStore {
         session: &mut SessionRecord,
         submission: &crate::hosted::sessions::projector::Submission,
     ) -> Result<(), RecordStoreError> {
-        self.commit_with_submission(session, Some(submission), None, None)
+        self.commit_with_submission(session, Some(submission), None, None, None)
     }
 
     pub fn discard_submission(
@@ -482,7 +482,23 @@ impl ProductStore {
         command_id: &str,
         pause_cause: Option<crate::hosted::sessions::projector::HostPauseCause>,
     ) -> Result<(), RecordStoreError> {
-        self.commit_with_submission(session, None, Some(command_id), pause_cause)
+        self.commit_with_submission(session, None, Some(command_id), pause_cause, None)
+    }
+
+    pub(super) fn commit_root_batch(
+        &mut self,
+        session: &mut SessionRecord,
+        submission: &crate::hosted::sessions::projector::Submission,
+        tree: &crate::orchestration::tree::ProductAgentTree,
+        claim: &crate::orchestration::tree::CustodyClaim,
+    ) -> Result<(), RecordStoreError> {
+        self.commit_with_submission(session, Some(submission), None, None, Some((tree, claim)))?;
+        directory_notice::tree(
+            &self.paths,
+            &tree.tree_id,
+            crate::orchestration::store::TreeChange::Saved(tree),
+        );
+        Ok(())
     }
 
     fn commit_with_submission(
@@ -491,6 +507,10 @@ impl ProductStore {
         submission: Option<&crate::hosted::sessions::projector::Submission>,
         discarded: Option<&str>,
         pause_cause: Option<crate::hosted::sessions::projector::HostPauseCause>,
+        tree: Option<(
+            &crate::orchestration::tree::ProductAgentTree,
+            &crate::orchestration::tree::CustodyClaim,
+        )>,
     ) -> Result<(), RecordStoreError> {
         #[cfg(test)]
         self.capacity_fault()?;
@@ -519,6 +539,14 @@ impl ProductStore {
                 .filter(|(revision, _)| *revision == expected)
                 .map(|(_, baseline)| baseline),
         )?;
+        if let Some((tree, claim)) = tree {
+            crate::orchestration::store::store::save_tree_in_product_transaction(
+                &transaction,
+                tree,
+                claim,
+            )
+            .map_err(tree::record_store_error)?;
+        }
         if let Some(submission) = submission {
             views::insert_submission(
                 &transaction,
@@ -559,6 +587,7 @@ impl ProductStore {
         session.transcript.mark_committed();
         self.remember(session);
         session.queue_commands = queue_commands;
+        drop(_write);
         self.session_changed(&session.id);
         Ok(())
     }

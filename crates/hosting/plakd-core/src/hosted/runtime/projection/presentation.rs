@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use crate::hosted::session_store::RecordStoreError;
 use crate::hosted::session_store::SessionRecordStore;
 use crate::hosted::sessions::SessionRecord;
 use crate::hosted::sessions::projector::{
@@ -46,7 +47,7 @@ impl SessionRecordStore for PresentingStore {
     fn storage_wait_cancelled(&self) -> bool {
         self.inner.storage_wait_cancelled()
     }
-    fn recover_storage(&self) -> Result<(), crate::hosted::session_store::RecordStoreError> {
+    fn recover_storage(&self) -> Result<(), RecordStoreError> {
         self.inner.recover_storage()
     }
     fn storage_outage_notice(&self) -> String {
@@ -80,10 +81,7 @@ impl SessionRecordStore for PresentingStore {
         self.inner.load_queue_head(id)
     }
 
-    fn save(
-        &self,
-        session: &mut SessionRecord,
-    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
+    fn save(&self, session: &mut SessionRecord) -> Result<(), RecordStoreError> {
         self.inner.save(session)
     }
 
@@ -92,7 +90,7 @@ impl SessionRecordStore for PresentingStore {
         id: &str,
         suppress_wake: bool,
         pause: Option<crate::hosted::sessions::projector::HostPauseCause>,
-    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
+    ) -> Result<(), RecordStoreError> {
         self.inner.write_host_controls(id, suppress_wake, pause)
     }
 
@@ -100,15 +98,47 @@ impl SessionRecordStore for PresentingStore {
         &self,
         session: &mut SessionRecord,
         submission: &Submission,
-    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
+    ) -> Result<(), RecordStoreError> {
         self.inner.save_submission(session, submission)
+    }
+
+    fn compound_tree_store(&self) -> Option<Arc<dyn SessionRecordStore>> {
+        self.inner.compound_tree_store()
+    }
+
+    fn submit_workflow_with_epoch(
+        &self,
+        session: &mut SessionRecord,
+        request: &crate::hosted::sessions::projector::WorkflowRequest,
+        tree_id: &str,
+        snapshot: &crate::hosted::orchestration::OrchestrationSnapshot,
+        live: Option<(
+            &crate::orchestration::tree::ProductAgentTree,
+            &crate::orchestration::tree::CustodyClaim,
+        )>,
+    ) -> Result<(), RecordStoreError> {
+        self.inner
+            .submit_workflow_with_epoch(session, request, tree_id, snapshot, live)
+    }
+
+    fn save_root_batch(
+        &self,
+        session: &mut SessionRecord,
+        submission: &Submission,
+        batch: &crate::hosted::sessions::ResultMailBatch,
+        live: Option<(
+            &crate::orchestration::tree::ProductAgentTree,
+            &crate::orchestration::tree::CustodyClaim,
+        )>,
+    ) -> Result<(), RecordStoreError> {
+        self.inner.save_root_batch(session, submission, batch, live)
     }
 
     fn write_root_loss(
         &self,
         id: &str,
         intent: crate::hosted::sessions::projector::RootLossIntent,
-    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
+    ) -> Result<(), RecordStoreError> {
         self.inner.write_root_loss(id, intent)
     }
 
@@ -117,7 +147,7 @@ impl SessionRecordStore for PresentingStore {
         session: &mut SessionRecord,
         command_id: &str,
         pause_cause: Option<crate::hosted::sessions::projector::HostPauseCause>,
-    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
+    ) -> Result<(), RecordStoreError> {
         self.inner
             .discard_submission(session, command_id, pause_cause)
     }
@@ -126,7 +156,7 @@ impl SessionRecordStore for PresentingStore {
         &self,
         session: &mut SessionRecord,
         request: &crate::hosted::sessions::projector::WorkflowRequest,
-    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
+    ) -> Result<(), RecordStoreError> {
         self.inner.submit_workflow_request(session, request)
     }
 
@@ -134,7 +164,7 @@ impl SessionRecordStore for PresentingStore {
         &self,
         session: &mut SessionRecord,
         operation_id: &str,
-    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
+    ) -> Result<(), RecordStoreError> {
         self.inner
             .discard_unadmitted_workflow(session, operation_id)
     }
@@ -142,10 +172,7 @@ impl SessionRecordStore for PresentingStore {
     fn withdraw_unadmitted_workflows(
         &self,
         session: &mut SessionRecord,
-    ) -> Result<
-        Vec<crate::hosted::sessions::TranscriptRow>,
-        crate::hosted::session_store::RecordStoreError,
-    > {
+    ) -> Result<Vec<crate::hosted::sessions::TranscriptRow>, RecordStoreError> {
         self.inner.withdraw_unadmitted_workflows(session)
     }
 
@@ -212,7 +239,7 @@ impl SessionRecordStore for PresentingStore {
         id: &str,
         writes: &ViewWrites,
         views: &crate::hosted::sessions::projector::SessionViewState,
-    ) -> Result<ProjectionCommit, crate::hosted::session_store::RecordStoreError> {
+    ) -> Result<ProjectionCommit, RecordStoreError> {
         self.inner.commit_projection_views(id, writes, views)
     }
     fn emit_projected_turn_usages(&self, id: &str, terminals: &[ProjectedTurnUsage]) {

@@ -15,6 +15,21 @@ pub struct ResultMailBatch {
     pub message_ids: Vec<String>,
 }
 
+impl ResultMailBatch {
+    /// Exact command intent carried by the root submission.
+    #[must_use]
+    pub fn command(&self, id: &str, text: &str) -> crate::hosted::agent_tree::AgentCommand {
+        crate::hosted::agent_tree::AgentCommand::intent(
+            id.to_owned(),
+            self.recipient.clone(),
+            None,
+            crate::hosted::agent_tree::AgentCommandKind::RootBatch,
+            text.to_owned(),
+            self.message_ids.clone(),
+        )
+    }
+}
+
 /// Reconstruction-complete successor request, journaled before runtime work.
 /// Stored configuration and account evidence bind reconciliation to this exact
 /// selection; current defaults must not silently replace any of them.

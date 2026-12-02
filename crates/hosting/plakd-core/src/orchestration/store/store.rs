@@ -309,49 +309,59 @@ impl Writer {
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|error| sqlite_unavailable("could not begin agent tree save", &error))?;
-        // The custody proof and the write are one transaction: a claim
-        // another take superseded writes nothing.
-        crate::orchestration::store::custody::prove_in(&tx, tree_id, claim)?;
-        // The `Immediate` transaction holds the write lock from here through
-        // the commit, so the version read, the compare and the swap are one
-        // step.
-        let data_version = tx
-            .query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
-            .map_err(|error| {
-                sqlite_unavailable("could not read agent tree data version", &error)
-            })?;
-        let stored = stored_revision(&tx, tree_id)?;
-        fence_revision(stored, tree.stored_revision, tree.revision)?;
-        let image = image
-            .and_then(|mut image| image.validate(data_version, stored, claim).then_some(image));
-        let image = if let Some(image) = image {
-            Some(image)
-        } else {
-            load_agent_tree(&tx, tree_id)
-                .map_err(TreeStoreError::corrupt)?
-                .map(|baseline| TreeImage::of(baseline.rows(), data_version, claim))
-        };
-        let image = if let Some(mut image) = image {
-            let swapped = swap_agent_tree_header(&tx, tree)?;
-            if swapped != 1 {
-                let stored = stored_revision(&tx, tree_id)?;
-                fence_revision(stored, tree.stored_revision, tree.revision)?;
-                // Unreachable: the image describes the persisted tree at
-                // this revision and grant, under the same write transaction.
-                return Err(TreeStoreError::stale(stored.unwrap_or(0), tree.revision));
-            }
-            let delta = image.write_changes(&tx, tree)?;
-            commit(tx)?;
-            delta.fold_into(&mut image);
-            image.acknowledge(tree.revision, data_version);
-            image
-        } else {
-            insert_agent_tree_rows(&tx, tree)?;
-            commit(tx)?;
-            TreeImage::of(tree, data_version, claim)
-        };
+        let image = write_tree_in(&tx, tree, claim, image)?;
+        commit(tx)?;
         self.images.insert(tree.tree_id.clone(), image);
         Ok(())
+    }
+}
+
+/// Write the tree's CAS and row changes as a participant in an already
+/// opened product transaction. The caller must acknowledge and notify only
+/// after that transaction commits.
+#[doc(hidden)]
+pub fn save_tree_in_product_transaction(
+    tx: &rusqlite::Transaction<'_>,
+    tree: &ProductAgentTree,
+    claim: &CustodyClaim,
+) -> Result<(), TreeStoreError> {
+    write_tree_in(tx, tree, claim, None).map(drop)
+}
+
+fn write_tree_in(
+    tx: &rusqlite::Transaction<'_>,
+    tree: &ProductAgentTree,
+    claim: &CustodyClaim,
+    image: Option<TreeImage>,
+) -> Result<TreeImage, TreeStoreError> {
+    let tree_id = tree.tree_id.as_str();
+    crate::orchestration::store::custody::prove_in(tx, tree_id, claim)?;
+    let data_version = tx
+        .query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
+        .map_err(|error| sqlite_unavailable("could not read agent tree data version", &error))?;
+    let stored = stored_revision(tx, tree_id)?;
+    fence_revision(stored, tree.stored_revision, tree.revision)?;
+    let image =
+        image.and_then(|mut image| image.validate(data_version, stored, claim).then_some(image));
+    let image = if let Some(image) = image {
+        Some(image)
+    } else {
+        load_agent_tree(tx, tree_id)
+            .map_err(TreeStoreError::corrupt)?
+            .map(|baseline| TreeImage::of(baseline.rows(), data_version, claim))
+    };
+    if let Some(mut image) = image {
+        if swap_agent_tree_header(tx, tree)? != 1 {
+            let stored = stored_revision(tx, tree_id)?;
+            fence_revision(stored, tree.stored_revision, tree.revision)?;
+            return Err(TreeStoreError::stale(stored.unwrap_or(0), tree.revision));
+        }
+        image.write_changes(tx, tree)?.fold_into(&mut image);
+        image.acknowledge(tree.revision, data_version);
+        Ok(image)
+    } else {
+        insert_agent_tree_rows(tx, tree)?;
+        Ok(TreeImage::of(tree, data_version, claim))
     }
 }
 

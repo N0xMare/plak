@@ -794,15 +794,10 @@ async fn attach_profile_branch<P: plakous_host_protocol::ProtocolExtension>(
             operation,
             workflow_kind,
             started,
+            succession,
         },
     )
     .await?;
-    if let Some(succession) = succession
-        && let Err(error) = succession.record(config, operation).await
-    {
-        abandon_prepared_rebind(config, operation).await?;
-        return Err(error);
-    }
     let source_locator = detach_prepared_rebind(
         watch,
         config,
@@ -1037,6 +1032,7 @@ struct RebindIntent<'a> {
     operation: &'a str,
     workflow_kind: sessions::SessionWorkflowKind,
     started: Instant,
+    succession: Option<&'a succession::Succession>,
 }
 
 async fn publish_rebind_intent<P: plakous_host_protocol::ProtocolExtension>(
@@ -1050,6 +1046,7 @@ async fn publish_rebind_intent<P: plakous_host_protocol::ProtocolExtension>(
         operation,
         workflow_kind,
         started,
+        succession,
     } = intent;
     let attached_locator = opened.locator();
     if config.session.store_revision == 0 {
@@ -1102,17 +1099,60 @@ async fn publish_rebind_intent<P: plakous_host_protocol::ProtocolExtension>(
             "rebind requires a safe boundary with no unresolved workflow request",
         ));
     }
-    config
-        .store
-        .submit_workflow_request(
-            &mut config.session,
-            &sessions::projector::WorkflowRequest {
-                operation_id: operation.to_owned(),
-                source_locator: attached_locator,
-                kind: workflow_kind,
-            },
-        )
-        .map_err(CliFailure::new)?;
+    let request = sessions::projector::WorkflowRequest {
+        operation_id: operation.to_owned(),
+        source_locator: attached_locator,
+        kind: workflow_kind,
+    };
+    if let Some(switch) = succession
+        && let Some(snapshot) = switch.pending_epoch()
+        && let Some(store) = config.store.compound_tree_store()
+    {
+        if let Some(runtime) = crate::hosted::topology_runtime::lookup(&switch.tree_id) {
+            let mut session = config.session.clone();
+            let workflow = request.operation_id.clone();
+            let tree_id = switch.tree_id.clone();
+            let epoch = snapshot.clone();
+            config.session = runtime
+                .driver()
+                .publish_product(
+                    move |tree| tree.record_epoch_pending(&workflow, &epoch).map(drop),
+                    move |tree, claim| {
+                        store.submit_workflow_with_epoch(
+                            &mut session,
+                            &request,
+                            &tree_id,
+                            &snapshot,
+                            Some((tree, claim)),
+                        )?;
+                        Ok::<_, crate::hosted::driver::ledger::LedgerError>(session)
+                    },
+                )
+                .await
+                .map_err(CliFailure::new)?;
+        } else {
+            store
+                .submit_workflow_with_epoch(
+                    &mut config.session,
+                    &request,
+                    &switch.tree_id,
+                    &snapshot,
+                    None,
+                )
+                .map_err(CliFailure::new)?;
+        }
+    } else {
+        config
+            .store
+            .submit_workflow_request(&mut config.session, &request)
+            .map_err(CliFailure::new)?;
+        if let Some(switch) = succession
+            && let Err(error) = switch.record(config, operation).await
+        {
+            abandon_prepared_rebind(config, operation).await?;
+            return Err(error);
+        }
+    }
     observe_phase(
         events,
         HostLifecyclePhase::RebindPublishIntent,

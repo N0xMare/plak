@@ -7,11 +7,12 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use crate::hosted::sessions::projector::{
-    ProductIntents, ProjectionCommit, RowKey, SessionViews, ViewWrites,
+    ProductIntents, ProjectionCommit, RowKey, SessionViews, Submission, ViewWrites,
 };
 
 #[cfg(any(test, feature = "test-support"))]
 pub use crate::hosted::session_store::MemoryStore;
+use crate::hosted::session_store::RecordStoreError;
 pub use crate::hosted::session_store::SessionRecordStore;
 
 use crate::home::paths::PlakPaths;
@@ -108,10 +109,8 @@ impl SqliteSessionStore {
 
     fn with_write<T>(
         &self,
-        mut operation: impl FnMut(
-            &mut crate::store::ProductStore,
-        ) -> Result<T, crate::hosted::session_store::RecordStoreError>,
-    ) -> Result<T, crate::hosted::session_store::RecordStoreError> {
+        mut operation: impl FnMut(&mut crate::store::ProductStore) -> Result<T, RecordStoreError>,
+    ) -> Result<T, RecordStoreError> {
         loop {
             let result = self.with_store(&mut operation);
             if result.is_ok() {
@@ -152,6 +151,36 @@ impl SqliteSessionStore {
             }
         }
     }
+
+    fn with_stored_tree<T>(
+        &self,
+        tree_id: &str,
+        operation: impl FnOnce(
+            crate::orchestration::tree::ProductAgentTree,
+            &crate::orchestration::tree::CustodyClaim,
+        ) -> Result<T, RecordStoreError>,
+    ) -> Result<T, RecordStoreError> {
+        use crate::orchestration::tree::{
+            ProductAgentTree, TreeStore as _, TreeStoreError, acquire_custody, release_custody_hold,
+        };
+
+        let trees = super::tree::open_tree_store(&self.paths)?;
+        let hold = acquire_custody(trees.custody_port(), tree_id)
+            .map_err(TreeStoreError::from)
+            .map_err(super::tree::record_store_error)?;
+        let result = (|| {
+            let tree = trees
+                .load(tree_id)
+                .map_err(super::tree::record_store_error)?
+                .map(ProductAgentTree::reopen)
+                .ok_or_else(|| "compound publication tree is unavailable".to_owned())?;
+            operation(tree, hold.claim())
+        })();
+        if release_custody_hold(trees.custody_port(), hold).is_err() {
+            tracing::warn!("could not release custody after product publication");
+        }
+        result
+    }
 }
 
 impl SessionRecordStore for SqliteSessionStore {
@@ -173,7 +202,7 @@ impl SessionRecordStore for SqliteSessionStore {
         self.storage_interrupt.as_ref().is_some_and(|probe| probe())
     }
 
-    fn recover_storage(&self) -> Result<(), crate::hosted::session_store::RecordStoreError> {
+    fn recover_storage(&self) -> Result<(), RecordStoreError> {
         self.with_store(super::ProductStore::recover_storage)?;
         self.storage_waiting
             .store(false, std::sync::atomic::Ordering::Release);
@@ -214,14 +243,14 @@ impl SessionRecordStore for SqliteSessionStore {
         id: &str,
         suppress_wake: bool,
         pause: Option<crate::hosted::sessions::projector::HostPauseCause>,
-    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
+    ) -> Result<(), RecordStoreError> {
         self.with_write(|store| store.write_host_controls(id, suppress_wake, pause.clone()))
     }
     fn write_root_loss(
         &self,
         id: &str,
         intent: crate::hosted::sessions::projector::RootLossIntent,
-    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
+    ) -> Result<(), RecordStoreError> {
         crate::store::sessions::canonical_product_session_id(id)?;
         self.with_write(|store| store.write_root_loss_at_cursor(id, &intent))
     }
@@ -248,19 +277,43 @@ impl SessionRecordStore for SqliteSessionStore {
         self.with_store(|store| store.load_queue_head(id))
     }
 
-    fn save(
-        &self,
-        session: &mut SessionRecord,
-    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
+    fn save(&self, session: &mut SessionRecord) -> Result<(), RecordStoreError> {
         self.with_write(|store| store.commit(session))
     }
 
     fn save_submission(
         &self,
         session: &mut SessionRecord,
-        submission: &crate::hosted::sessions::projector::Submission,
-    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
+        submission: &Submission,
+    ) -> Result<(), RecordStoreError> {
         self.with_write(|store| store.commit_submission(session, submission))
+    }
+
+    fn compound_tree_store(&self) -> Option<Arc<dyn SessionRecordStore>> {
+        Some(Arc::new(self.clone()))
+    }
+
+    fn save_root_batch(
+        &self,
+        session: &mut SessionRecord,
+        submission: &Submission,
+        batch: &crate::hosted::sessions::ResultMailBatch,
+        live: Option<(
+            &crate::orchestration::tree::ProductAgentTree,
+            &crate::orchestration::tree::CustodyClaim,
+        )>,
+    ) -> Result<(), RecordStoreError> {
+        if let Some((tree, claim)) = live {
+            return self
+                .with_store(|store| store.commit_root_batch(session, submission, tree, claim));
+        }
+        self.with_stored_tree(&batch.tree_id, |mut tree, claim| {
+            tree.record_command(
+                batch.command(&submission.command_id, &submission.canonical_command),
+            )
+            .map_err(|error| error.message)?;
+            self.with_store(|store| store.commit_root_batch(session, submission, &tree, claim))
+        })
     }
 
     fn discard_submission(
@@ -268,7 +321,7 @@ impl SessionRecordStore for SqliteSessionStore {
         session: &mut SessionRecord,
         command_id: &str,
         pause_cause: Option<crate::hosted::sessions::projector::HostPauseCause>,
-    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
+    ) -> Result<(), RecordStoreError> {
         self.with_write(|store| store.discard_submission(session, command_id, pause_cause.clone()))
     }
 
@@ -276,25 +329,43 @@ impl SessionRecordStore for SqliteSessionStore {
         &self,
         session: &mut SessionRecord,
         request: &crate::hosted::sessions::projector::WorkflowRequest,
-    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
+    ) -> Result<(), RecordStoreError> {
         self.with_write(|store| store.submit_workflow_request(session, request))
+    }
+
+    fn submit_workflow_with_epoch(
+        &self,
+        session: &mut SessionRecord,
+        request: &crate::hosted::sessions::projector::WorkflowRequest,
+        tree_id: &str,
+        snapshot: &crate::hosted::orchestration::OrchestrationSnapshot,
+        live: Option<(
+            &crate::orchestration::tree::ProductAgentTree,
+            &crate::orchestration::tree::CustodyClaim,
+        )>,
+    ) -> Result<(), RecordStoreError> {
+        if let Some(tree) = live {
+            return self.with_store(|store| store.commit_workflow(session, request, Some(tree)));
+        }
+        self.with_stored_tree(tree_id, |mut tree, claim| {
+            tree.record_epoch_pending(&request.operation_id, snapshot)
+                .map_err(|error| error.message)?;
+            self.with_store(|store| store.commit_workflow(session, request, Some((&tree, claim))))
+        })
     }
 
     fn discard_unadmitted_workflow(
         &self,
         session: &mut SessionRecord,
         operation_id: &str,
-    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
+    ) -> Result<(), RecordStoreError> {
         self.with_write(|store| store.discard_unadmitted_workflow(session, operation_id))
     }
 
     fn withdraw_unadmitted_workflows(
         &self,
         session: &mut SessionRecord,
-    ) -> Result<
-        Vec<crate::hosted::sessions::TranscriptRow>,
-        crate::hosted::session_store::RecordStoreError,
-    > {
+    ) -> Result<Vec<crate::hosted::sessions::TranscriptRow>, RecordStoreError> {
         self.with_write(|store| store.withdraw_unadmitted_workflows(session))
     }
 
@@ -341,10 +412,7 @@ impl SessionRecordStore for SqliteSessionStore {
         self.with_store(|store| store.submission_owner(command_id))
     }
 
-    fn load_inherited_submissions(
-        &self,
-        id: &str,
-    ) -> Result<Vec<crate::hosted::sessions::projector::Submission>, String> {
+    fn load_inherited_submissions(&self, id: &str) -> Result<Vec<Submission>, String> {
         self.with_store(|store| store.load_inherited_submissions(id))
     }
 
@@ -388,7 +456,7 @@ impl SessionRecordStore for SqliteSessionStore {
         locator: plakous::sessions::SessionLocator,
         writes: &ViewWrites,
         state: &crate::hosted::sessions::projector::SessionViewState,
-    ) -> Result<ProjectionCommit, crate::hosted::session_store::RecordStoreError> {
+    ) -> Result<ProjectionCommit, RecordStoreError> {
         self.with_write(|store| store.commit_child_projection(id, locator, writes, state))
     }
 
@@ -412,7 +480,7 @@ impl SessionRecordStore for SqliteSessionStore {
         id: &str,
         writes: &ViewWrites,
         views: &crate::hosted::sessions::projector::SessionViewState,
-    ) -> Result<ProjectionCommit, crate::hosted::session_store::RecordStoreError> {
+    ) -> Result<ProjectionCommit, RecordStoreError> {
         self.with_write(|store| store.commit_projection_views(id, writes, views))
     }
 }

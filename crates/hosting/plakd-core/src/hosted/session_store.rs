@@ -180,6 +180,27 @@ pub trait SessionRecordStore: Send + Sync {
         submission: &Submission,
     ) -> Result<(), RecordStoreError>;
 
+    /// An owned port for a product transaction executed by the tree's
+    /// release owner. Memory-only ports have no compound durable boundary.
+    fn compound_tree_store(&self) -> Option<std::sync::Arc<dyn SessionRecordStore>> {
+        None
+    }
+
+    /// Commit the root submission and the exact result-mail reservation.
+    /// Live trees supply the prepared rows and the driver's custody proof.
+    fn save_root_batch(
+        &self,
+        _session: &mut SessionRecord,
+        _submission: &Submission,
+        _batch: &crate::hosted::sessions::ResultMailBatch,
+        _live: Option<(
+            &crate::orchestration::tree::ProductAgentTree,
+            &crate::orchestration::tree::CustodyClaim,
+        )>,
+    ) -> Result<(), RecordStoreError> {
+        Err("record store does not support compound tree publication".into())
+    }
+
     /// Removes an unrecorded submission together with the record changes,
     /// under the record's revision CAS, and writes a pause cause when no
     /// runtime fact carries a session-wide refusal.
@@ -203,6 +224,21 @@ pub trait SessionRecordStore: Send + Sync {
         session: &mut SessionRecord,
         request: &crate::hosted::sessions::projector::WorkflowRequest,
     ) -> Result<(), RecordStoreError>;
+
+    /// Commit a switch request with the tree's frozen successor epoch.
+    fn submit_workflow_with_epoch(
+        &self,
+        _session: &mut SessionRecord,
+        _request: &crate::hosted::sessions::projector::WorkflowRequest,
+        _tree_id: &str,
+        _snapshot: &crate::hosted::orchestration::OrchestrationSnapshot,
+        _live: Option<(
+            &crate::orchestration::tree::ProductAgentTree,
+            &crate::orchestration::tree::CustodyClaim,
+        )>,
+    ) -> Result<(), RecordStoreError> {
+        Err("record store does not support compound workflow publication".into())
+    }
 
     /// Removes only this request after a definite synchronous answer without
     /// admission. Call after projecting to the feed tail. The identity binding

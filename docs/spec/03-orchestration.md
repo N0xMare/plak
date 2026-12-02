@@ -2815,8 +2815,8 @@ logged at WARN under target `plak.wake` with its cause class (`busy`,
 `unavailable`, or `refused` for a permanent refusal) and no session content.
 A product store that refuses the wake's delivery submission as busy (another
 connection holds its write lock past the busy timeout; nothing was written)
-is retried the same way: the root batch recorded for that submission is
-withdrawn with its mail unread, and the retry records a fresh one.
+is retried the same way: neither the root batch nor its submission is
+committed, and its mail stays unread.
 Integrity, ownership, compatibility and other product-store refusals keep the
 pause until the next user prompt.
 The host parks the wake and stays attached. Non-live trees are not reloaded
@@ -2921,18 +2921,20 @@ Interrupting a child without completing its attempt produces no result, and
 closed children do not publish completion mail.
 
 Root and child admissions use one hosted write-ahead command ledger port.
-Its role adapters have separate storage authority: a root records its tree
-batch before its product submission; a child records only its tree intent.
+Root admission with result mail commits the tree batch and product submission
+in one product-store transaction under tree custody. Child admission records
+its tree intent without a product queue item. Neither commit dispatches L0
+work; dispatch still follows durable preparation.
+A profile switch with an existing tree likewise commits its workflow request
+and frozen pending epoch together before runtime publication.
 Fresh intents name their command kind and batching rule explicitly. Duplicate
 settlement projects through the role's reader, then applies one rule: settle
 from an acceptance fact, or consume an absent fact only below a positive
 retained feed boundary; a rejected fact is never consumption. Child mail never
 enters the product queue. Product-store refusals and interrupted tree-capacity
-refusals retain their typed classification through preparation and settlement;
-root batch recording and withdrawal reach the host as
-`RecordStoreError::refused(StorageFull)` on an interrupted capacity refusal.
-Attached root and child tree publications park until written or interrupted.
-A stored-only root batch has no attached parking owner: its capacity refusal
+refusals retain their typed classification through preparation and settlement.
+Standalone attached tree publications park until written or interrupted.
+A compound root batch capacity refusal rolls back both changes and
 pauses the queue and retains input and unread mail without ending the host,
 even when no interrupt was requested. The operator may retry after storage
 recovers; no background retry or inference replay is scheduled.
@@ -2943,9 +2945,7 @@ A one-shot run stages each wake queue item on a candidate record and installs
 it only after submission preparation succeeds. A retained storage outage pauses
 its queue and ends the wait without another wake attempt or undurable item.
 Child publication waits belong to the command recipient. A refused root batch
-leaves the queued input and unread mail retryable. Retrying a batch written
-before its product submission reuses the same command identity and bytes
-without adding a second tree command. The hub's guarded mutation preserves
+leaves the queued input and unread mail retryable. The hub's guarded mutation preserves
 queued effects on a refused publication; its typed result reaches the ledger
 without prose conversion. Command identities use these pinned spellings:
 `plak.queue.`, `plak:child-wake:`, `plak:resume-transient:root:`,
@@ -3699,7 +3699,9 @@ operator must not repair it by guessing a new tree locator.
 | Table | Key | Holds |
 | --- | --- | --- |
 | `agent_trees` | `tree_id` | root agent, revision, host generation, admission state, `writer_mode` (`single_lease` only), selected tuple, launch checkout, the frozen orchestration snapshot (epoch 0), INTEGER `current_epoch`, nullable JSON `forked_from` provenance (`node` with source tree, agent, line, branch and the source epoch whose bytes seeded it, or `import` with provenance text) |
-| `agent_nodes` | `(tree_id, agent_id)` | ancestry, depth ≤ 4, brief, template, bind tuple, `NodeStatus`, workspace id, tier, current `attempt_id`, session locator, path, branch, active-turn flag, nullable INTEGER `fold_order` view position, nullable `line_id` (the node's L0 agent line, canonical UUID text, unique across the store: a line maps to one node for life and never moves to another node; a fork or import makes a new line), INTEGER `epoch_no`, nullable `runner_id` (NULL is the local runner), paired nullable `workspace_root` / `workspace_cwd` on that runner (NULL is the node's path), nullable `parent_composition` |
+| `agent_nodes` | `(tree_id, agent_id)` | ancestry, depth ≤ 4, brief, template, bind tuple, `NodeStatus`, workspace id, tier, current `attempt_id`, path, branch, active-turn flag, nullable INTEGER `fold_order` view position, INTEGER `epoch_no`, nullable `runner_id` (NULL is the local runner), paired nullable `workspace_root` / `workspace_cwd` on that runner (NULL is the node's path), nullable `parent_composition` |
+| `node_session_heads` | `(tree_id, agent_id)` | selected child conversation or root topology locator, and the nullable current L0 agent line, unique across current bindings |
+| `child_conversations` | product conversation id | owning tree and node, runtime session and branch, selected checkpoint locator, line, and predecessor conversation; moving the node to a new branch does not delete the previous conversation |
 | `agent_grants` | `(tree_id, agent_id)` | `may_spawn`, `may_adopt`, depth and node and child ceilings, and the visible / peer / managed / interrupt / close id sets |
 | `agent_operations` | `(tree_id, operation_id)` | the canonical request, its digest, the terminal code and response for replay, and paired nullable INTEGER `fold_anchor` / `fold_order` for host fold intents |
 | `agent_messages` | `(tree_id, message_id)` | body, `purpose` (including `followup` and the host-authored `result`), priority, reply link, disposition, durable state |

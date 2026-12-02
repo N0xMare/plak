@@ -350,6 +350,89 @@ fn a_held_product_writer_refuses_a_submission_as_typed_busy() {
 }
 
 #[test]
+fn result_mail_and_root_submission_share_one_commit() {
+    use crate::hosted::sessions::ResultMailBatch;
+    use crate::orchestration::tree::{TreeStore as _, acquire_custody, release_custody_hold};
+
+    let root = tempdir().unwrap();
+    let paths = PlakPaths::explicit(root.path().join("home"));
+    let mut store = ProductStore::open(&paths).unwrap();
+    let workspace = root.path().join("workspace");
+    let mut session = SessionRecord::new(workspace.clone());
+    store.commit(&mut session).unwrap();
+    let item = QueueItem::new("wake");
+    session.pending_queue.push(item.clone());
+    let submission = submission(&item, "compound-command");
+    let mut tree = crate::orchestration::hub::test_support::bootstrap(&session.id, workspace);
+    tree::save_tree(&paths, &mut tree).unwrap();
+    let trees = tree::open_tree_store(&paths).unwrap();
+    let hold = acquire_custody(trees.custody_port(), &tree.tree_id).unwrap();
+    let batch = ResultMailBatch {
+        tree_id: tree.tree_id.clone(),
+        recipient: tree.root_agent_id.clone(),
+        message_ids: Vec::new(),
+    };
+    tree.record_command(batch.command(&submission.command_id, &submission.canonical_command))
+        .unwrap();
+
+    store
+        .connection
+        .execute_batch(
+            "CREATE TEMP TRIGGER refuse_submission BEFORE INSERT ON submissions
+         BEGIN SELECT RAISE(ABORT,'injected submission refusal'); END;",
+        )
+        .unwrap();
+    let before_revision = session.store_revision;
+    assert!(
+        store
+            .commit_root_batch(&mut session, &submission, &tree, hold.claim())
+            .is_err()
+    );
+    assert_eq!(
+        store.load(&session.id).unwrap().store_revision,
+        before_revision
+    );
+    assert!(
+        trees
+            .load(&tree.tree_id)
+            .unwrap()
+            .unwrap()
+            .rows()
+            .command(&submission.command_id)
+            .is_none()
+    );
+    assert!(
+        store
+            .load_intents(&session.id)
+            .unwrap()
+            .submissions
+            .is_empty()
+    );
+
+    store
+        .connection
+        .execute_batch("DROP TRIGGER refuse_submission")
+        .unwrap();
+    store
+        .commit_root_batch(&mut session, &submission, &tree, hold.claim())
+        .unwrap();
+    assert_eq!(
+        store.load_intents(&session.id).unwrap().submissions,
+        std::slice::from_ref(&submission)
+    );
+    assert!(
+        trees
+            .load(&tree.tree_id)
+            .unwrap()
+            .unwrap()
+            .rows()
+            .command(&submission.command_id)
+            .is_some()
+    );
+    release_custody_hold(trees.custody_port(), hold).unwrap();
+}
+
+#[test]
 fn read_only_session_inspection_sees_live_wal_without_creating_or_writing_state() {
     let root = tempdir().unwrap();
     let paths = PlakPaths::explicit(root.path().join("home"));
@@ -1735,7 +1818,7 @@ fn a_rolled_back_submission_is_not_remembered() {
     };
     assert!(
         store
-            .commit_with_submission(&mut session, Some(&request), None, Some(cause))
+            .commit_with_submission(&mut session, Some(&request), None, Some(cause), None)
             .is_err()
     );
     store

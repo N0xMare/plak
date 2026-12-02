@@ -1235,6 +1235,83 @@ impl TreeDriver {
         }
     }
 
+    /// Prepare tree changes and publish them with product authority. Effects
+    /// remain owned even if the submitting task leaves before commit.
+    pub(crate) async fn publish_product<R, E>(
+        &self,
+        work: impl FnOnce(&mut ProductAgentTree) -> Result<(), TopologyError> + Send + 'static,
+        publish: impl FnOnce(
+            &ProductAgentTree,
+            &crate::orchestration::tree::CustodyClaim,
+        ) -> Result<R, E>
+        + Send
+        + 'static,
+    ) -> Result<R, E>
+    where
+        R: Send + 'static,
+        E: From<TopologyError> + Send + 'static,
+    {
+        let owner = self.clone();
+        self.owned(async move {
+            let writer = owner.clone();
+            let result = owner
+                .write(move |tree| {
+                    if tree.revision != tree.stored_revision {
+                        writer.save_guarded(tree).map_err(E::from)?;
+                    }
+                    let value = writer.fold_and_publish_product(tree, work, publish)?;
+                    Ok::<_, E>((value, tree.take_effects()))
+                })
+                .await?;
+            match result {
+                Ok((value, effects)) => {
+                    owner.settle_here(effects).await?;
+                    Ok(Ok(value))
+                }
+                Err(error) => Ok(Err(error)),
+            }
+        })
+        .await
+        .map_err(E::from)?
+    }
+
+    // The callback executes the product transaction, not external effects.
+    fn fold_and_publish_product<R, E: From<TopologyError>>(
+        &self,
+        tree: &mut storage::TreeMutationGuard<'_>,
+        work: impl FnOnce(&mut ProductAgentTree) -> Result<(), TopologyError>,
+        publish: impl FnOnce(
+            &ProductAgentTree,
+            &crate::orchestration::tree::CustodyClaim,
+        ) -> Result<R, E>,
+    ) -> Result<R, E> {
+        if tree.revision != tree.stored_revision {
+            return Err(TopologyError::new(
+                TopologyErrorCode::OperationRecoveryRequired,
+                "product/tree publication requires an acknowledged revision",
+            )
+            .into());
+        }
+        let claim = self.custody.claim().map_err(TopologyError::from)?;
+        let before = (**tree).clone();
+        match Self::fold_work(tree, work)
+            .map_err(E::from)
+            .and_then(|()| publish(tree, &claim))
+        {
+            Ok(value) => {
+                let revision = tree.revision;
+                tree.acknowledge_revision(crate::orchestration::tree::Revision::published(
+                    revision,
+                ));
+                Ok(value)
+            }
+            Err(error) => {
+                **tree = before;
+                Err(error)
+            }
+        }
+    }
+
     fn fold_work<R>(
         tree: &mut ProductAgentTree,
         work: impl FnOnce(&mut ProductAgentTree) -> Result<R, TopologyError>,

@@ -9,6 +9,24 @@ use crate::home::paths::PlakPaths;
 use crate::hosted::runtime::TreeWriteError;
 use crate::hosted::{CliFailure, CliResult};
 
+pub(super) fn record_store_error(
+    error: TreeStoreError,
+) -> crate::hosted::session_store::RecordStoreError {
+    use crate::hosted::error::StoreRefusal;
+    use crate::hosted::session_store::RecordStoreError;
+    use crate::orchestration::tree::TreeStoreErrorKind;
+
+    match error.kind {
+        TreeStoreErrorKind::StorageFull => {
+            RecordStoreError::refused(StoreRefusal::StorageFull, error.detail)
+        }
+        TreeStoreErrorKind::HostedElsewhere(refusal) => {
+            RecordStoreError::refused(StoreRefusal::HostedElsewhere, refusal.to_string())
+        }
+        _ => error.detail.into(),
+    }
+}
+
 /// Names this process's custody host before its first take: the home's
 /// stable host id (`<home>/host-id`, created on first use, the identity
 /// runners pair with), this machine, and this binary's build id when it is

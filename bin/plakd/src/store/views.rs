@@ -284,6 +284,18 @@ impl ProductStore {
         session: &mut crate::hosted::sessions::SessionRecord,
         request: &WorkflowRequest,
     ) -> Result<(), RecordStoreError> {
+        self.commit_workflow(session, request, None)
+    }
+
+    pub(super) fn commit_workflow(
+        &mut self,
+        session: &mut crate::hosted::sessions::SessionRecord,
+        request: &WorkflowRequest,
+        tree: Option<(
+            &crate::orchestration::tree::ProductAgentTree,
+            &crate::orchestration::tree::CustodyClaim,
+        )>,
+    ) -> Result<(), RecordStoreError> {
         plakous::sessions::SessionOperationId::new(&request.operation_id).map_err(|error| {
             super::write_error(error, "workflow operation identity is invalid".to_owned())
         })?;
@@ -294,7 +306,7 @@ impl ProductStore {
         }
         self.durability(true)?;
         let gate = self.gate.clone();
-        let _write = gate.lock()?;
+        let write = gate.lock()?;
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -349,11 +361,23 @@ impl ProductStore {
                 added = Some(target.id);
             }
         }
+        if let Some((tree, claim)) = tree {
+            crate::orchestration::store::store::save_tree_in_product_transaction(&tx, tree, claim)
+                .map_err(super::tree::record_store_error)?;
+        }
         tx.commit()
             .map_err(|error| super::write_error(error, "product store write failed"))?;
+        drop(write);
         session.store_revision = next;
         session.touch();
         self.session_changed(&session.id);
+        if let Some((tree, _)) = tree {
+            super::directory_notice::tree(
+                &self.paths,
+                &tree.tree_id,
+                crate::orchestration::store::TreeChange::Saved(tree),
+            );
+        }
         if let Some(id) = added {
             self.session_changed(&id);
         }
