@@ -4000,9 +4000,9 @@ claimed-refresh and wrapped-overload rules. API ports reuse the session key,
 project and client; subscription ports use the session grant, credential
 preflight where required, and an inference permit through the response head. A
 credential-rejection 401 made no image. Binding requires both a Supported
-route row and a port, connected once through a deferred port. Provider
-modules' image support rows own the enrolled routes; qualification covers
-generation, saving and visual readback.
+route row and a port, connected once through a deferred port. The product's
+image support rows are in `crates/hosting/plakd-core/src/hosted/tool_plan.rs`.
+Qualification covers generation, saving and visual readback.
 
 Three additional canonical capabilities have explicit opt-in registration
 entry points, not default pack registrations or presentation menus:
