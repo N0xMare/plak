@@ -435,10 +435,14 @@ for that cut. Keep the source key and stopped backup intact and do not start a
 fresh candidate in place of a qualified transfer.
 
 Stop the predecessor host and standalone writers and settle held branches.
-Use the approved predecessor's stopped backup and keep it separate from
-the native state directory. Stage and verify the transfer with the candidate
-build's private `plakd store stage-cut` procedure. Record the approved
-SHA-256 of the staged `transfer.json`. The staged directory also carries
+Use the approved predecessor executable to run
+`plakd store backup <backup-directory> --stopped`. Keep the backup
+separate from the native state directory. With the candidate executable,
+run `plakd store stage-cut --backup <backup-directory> --source-artifact
+<source-snapshot-directory> --manifest-sha256 <backup-manifest-digest>
+--into <staged-directory>`. Stage outside `state/` on the same filesystem.
+Keep the source stopped until promotion. Record the approved SHA-256 of
+the staged `transfer.json`. The staged directory also carries
 verified retained job output and session event logs, not live jobs,
 credentials, workspaces, or derived log indexes.
 The files keep their paths relative to the state key. Historical text
