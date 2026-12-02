@@ -361,6 +361,56 @@ fn pinned_predecessor_backup_reopens_through_the_cut_and_rollback() {
         .unwrap();
     drop(old);
     run(&["session", "archive", &id, "--yes"]);
+    let child_script = root.path().join("child.json");
+    record(
+        &child_script,
+        br#"{"version":1,"repeat_last_step":true,"steps":[{"output":{"text":"synthetic child reply"}}]}"#,
+    )
+    .unwrap();
+    fs::write(
+        &script,
+        artifact::canonical(&serde_json::json!({
+            "version": 1, "tree": true, "durable_tree": true,
+            "repeat_last_step": true, "product_child_script": child_script,
+            "steps": [
+                {"output": {"tool": {"name": "spawn_agent", "arguments": {
+                    "template": "review", "tier": "read_only", "description": "synthetic reviewer",
+                    "prompt": "check synthetic history",
+                    "output_schema_json": "{\"type\":\"object\",\"properties\":{\"summary\":{\"type\":\"string\"}},\"required\":[\"summary\"],\"additionalProperties\":false}"
+                }}}, "finish": "tool_calls"},
+                {"output": {"tool": {"name": "wait_agent", "arguments": {
+                    "agent_ids": ["$result.agent_id"]
+                }}}, "finish": "tool_calls"},
+                {"output": {"text": "synthetic tree settled"}}
+            ],
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    run(&[
+        "run",
+        "--account",
+        "codex",
+        "--model",
+        "offline-loopback-v1",
+        "--timeout",
+        "15",
+        "--",
+        "synthetic tree prompt",
+    ]);
+    let tree = rusqlite::Connection::open(cut.source.join(FILES[2])).unwrap();
+    let (tree_id, child, locator): (String, String, String) = tree
+        .query_row(
+            "SELECT tree_id,agent_id,session_locator FROM agent_nodes
+         WHERE parent_agent_id IS NOT NULL AND status='failed'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    drop(tree);
+    // The one-shot process above has returned. Its test topology leaves
+    // custody noted; use the actual predecessor's explicit recovery path.
+    run(&["tree", "release", &tree_id, "--force"]);
     let backup = root.path().join("backup");
     run(&["store", "backup", backup.to_str().unwrap(), "--stopped"]);
     let manifest = fs::read(backup.join("manifest.json")).unwrap();
@@ -386,7 +436,7 @@ fn pinned_predecessor_backup_reopens_through_the_cut_and_rollback() {
         .unwrap()
     };
     let receipt: serde_json::Value = serde_json::from_slice(&transfer).unwrap();
-    assert_eq!(receipt["runtime_heads_rehearsed"], sessions - 1);
+    assert_eq!(receipt["runtime_heads_rehearsed"], sessions);
     let image = fs::read(backup.join(FILES[0])).unwrap();
     assert_eq!(fs::read(staged.join(FILES[0])).unwrap(), image);
     let transfer_digest = artifact::hex_digest(&Sha256::digest(&transfer));
@@ -405,19 +455,51 @@ fn pinned_predecessor_backup_reopens_through_the_cut_and_rollback() {
             Ok((row.get(0)?, row.get(1)?))
         })
         .unwrap();
-    assert_eq!(roots, (sessions, 1));
+    assert_eq!(roots, (sessions + 1, 1));
     let prompts: i64 = database.query_row(
         "SELECT count(*) FROM transcript_rows WHERE json_extract(row,'$.text') LIKE 'synthetic cut prompt %'",
         [], |row| row.get(0),
     ).unwrap();
     assert_eq!(prompts, sessions);
+    let carried_child: String = database
+        .query_row(
+            "SELECT locator FROM child_conversations WHERE tree_id=?1 AND agent_id=?2",
+            (&tree_id, &child),
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(carried_child, locator);
     drop(database);
+    let runtime = root.path().join("child-validation.sqlite3");
+    super::super::create(&runtime)
+        .unwrap()
+        .write_all(&image)
+        .unwrap();
+    let worker = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (before, after) = worker.block_on(async {
+        let sessions = plakous::sessions::AgentSessions::new(
+            plakous::sessions::SessionBackend::sqlite(runtime).unwrap(),
+        )
+        .unwrap();
+        crate::hosted::runtime::test_kit::cut_child_text(&sessions, locator.parse().unwrap())
+            .await
+            .unwrap()
+    });
+    assert!(
+        before
+            .iter()
+            .any(|text| text.contains("synthetic child reply"))
+    );
+    assert_eq!(before, after);
     rollback(&paths, false, &mut io::sink()).unwrap();
     let intent: Intent = read_json(&cut.record(INTENT)).unwrap();
     check_image(&cut.source, &intent.source_sha256).unwrap();
     eprintln!(
-        "predecessor cut: {sessions} roots, one archived, {} exact leases, unchanged runtime and rollback images",
-        sessions - 1
+        "predecessor cut: {} roots, one archived, one retained child, {sessions} exact leases, unchanged runtime and rollback images",
+        sessions + 1
     );
 }
 

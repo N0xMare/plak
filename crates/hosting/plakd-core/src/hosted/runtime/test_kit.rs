@@ -24,6 +24,37 @@ mod tree_runner;
 #[cfg(feature = "test-support")]
 pub use tree_runner::scripted_tree_runner_port;
 
+/// Compare the predecessor's canonical child text with the common projector
+/// at an exact retained locator, without taking a runtime or tree lease.
+pub async fn cut_child_text(
+    sessions: &plakous::sessions::AgentSessions,
+    locator: SessionLocator,
+) -> Result<(Vec<String>, Vec<String>), String> {
+    use plakous_host_protocol::views::transcript::{TranscriptItem, TranscriptRow};
+
+    let source = sessions
+        .transcript_source(locator)
+        .await
+        .map_err(|error| format!("retained child transcript refused ({:?})", error.kind()))?;
+    if source.locator() != locator {
+        return Err("retained child transcript head moved".to_owned());
+    }
+    let text = |items: Vec<TranscriptItem>| {
+        items
+            .into_iter()
+            .filter_map(|item| match item.row {
+                TranscriptRow::User { text, .. }
+                | TranscriptRow::Steer { text, .. }
+                | TranscriptRow::Assistant { text } => Some(text),
+                _ => None,
+            })
+            .collect()
+    };
+    let prior = super::agent_transcript::items_from_source(&source, &[], false);
+    let projected = super::projection::child::project(sessions, &source, None, &[], false).await?;
+    Ok((text(prior), text(projected)))
+}
+
 use super::surface::{ReadinessRead, SurfaceEffect, SurfaceFacts};
 use super::{
     RootBindingDocument, RootBindingDraft, RootBindingEdit, RootBindingSaveError, Sender,
