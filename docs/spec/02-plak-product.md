@@ -2,6 +2,8 @@
 
 plakd is the Plakous host server and operator/batch CLI. External clients
 consume its wire protocol; the repository ships no application client.
+This chapter governs what plakd stores, accepts, presents to models and
+operators, and refuses.
 Attached and detached loops live in `plakd-core`. The product supplies
 configuration, credentials, session-record persistence, shell binding policy
 and presentation through hosted ports. CLI inspection and hosted session
@@ -10,6 +12,8 @@ admission and projection rebuild do not require a client.
 
 Chapter 00 owns layering and persisted versions, chapter 01 the library,
 chapter 03 the agent tree, chapter 04 security, and chapter 07 settings.
+This chapter names only settings keys on which behavior depends, not
+the key table. The [spec README](README.md) defines normative keywords.
 
 ## 1. Product shape
 
@@ -17,9 +21,10 @@ The installed `plakd` package has library and binary targets. The operator
 CLI writes text or JSON; `plakd agent` writes only JSONL. Neither requires a
 terminal. All faces use one runtime and store. Machine transports dispatch
 before standard-stream locking. Bare `plakd` prints help and exits zero
-without opening the home. Continue sessions by explicit session selection
-or wire operation. The legacy resume verb, resume flags and placement-only
-launch paths are not alternate entry points.
+without opening the home. Continue with `run --session`,
+`agent --session` or wire operations. There is no resume verb,
+`--resume`, `--host-resume`, `--import-resume`, `--reload-handoff` or
+placement-only launch.
 
 Version and global help identify the package and executable consistently;
 the build label distinguishes release/debug and maintainer builds.
@@ -74,9 +79,9 @@ before authoring settlement, subject to the root's urgent quit deadline.
 The root port owns control, approvals, cancel settlement and result; the
 child port folds its result and events into the shared observations.
 Queue edits and intent writes share one revision CAS; only the projector
-writes the views. Drive or child retirement failure does not skip release;
-composed failure preserves both drive and release errors. Typed joins, not
-diagnostics, determine hosted worker success.
+writes the views. Drive or owned-child retirement failure is terminal;
+release the parent before returning and preserve release and drive errors.
+Typed joins, not diagnostics, determine hosted worker success.
 
 Release aborts and joins attachment tasks. Tree tasks retain separate
 custody (chapter 03 sections 14, 16), including work owning a child's session or
@@ -125,8 +130,9 @@ The product extension receives immutable session, phase, catalog and queue
 facts, never a mutable session or canonical driver. It publishes bounded
 observations. Usage follows the hosted projection; idle attached one-shot
 still dispatches the extension but suppresses settings and overlay
-observations; usage publishes first. Raw-config opening is idle-only. A settings save returns a
-durable construction fact; the hosted loop applies it. The product shell
+observations; usage publishes first. Raw-config opening is idle-only.
+A settings save returns only the durable root construction fact; the
+hosted loop applies it. The product shell
 in `bin/plakd/src/shell/` supplies configuration, catalog and publishing
 ports; detach does not introduce a separate loop.
 
@@ -163,15 +169,20 @@ and section 4.6 for the control socket. On a runner machine, `<home>/runner/`
 is its private runner home, not the host's `<home>/host/runner/`.
 Only the host uses the latter's exact-build daemons; stdio runner
 connect never selects them.
+Runner home creation is idempotent across concurrent first launches;
+each store initializes transactionally. Close an existing runner home
+to 0700 and refuse an unreadable runner owner floor. Layout and modes
+are defined in bin/plakd/src/commands/runner/home.rs; old references
+are cleanup inventory only (section 2.5).
 
 See chapter 07 section 1 for project overlay and template precedence.
 
 State-using starts check every home ancestor and reject symlinks and
-non-directories except the platform's approved system links. A home that
-already contains data must be owned by the effective uid and mode 0700;
-writers refuse rather than repair it, and read-only inspection reports
-the problem and remedy. Creation may set the mode on an empty directory
-owned by the user. The home secret directory stays private. Subscription
+non-directories except the platform's approved system links. An existing
+nonempty home must be owned by the effective uid and mode 0700; writers
+refuse rather than repair it, and doctor reports an error with the path
+and `chmod 700 <path>` remedy. Set 0700 on creation or on an owned empty directory,
+never on an existing nonempty home. Create secrets/ at 0700. Subscription
 OAuth state is outside the home, unlike MCP OAuth (section 2.3); the tree's
 workspaces belong to the launch checkout (chapter 03).
 
@@ -186,50 +197,56 @@ The product commits prepared tree batches, queue and submissions together
 before dispatch under custody and revision fences. Refusal commits neither.
 Withdrawals atomically remove the intent and record its remedy.
 
-Session and tree writers share one writable connection per physical
-product file per process. The composition root shares a lazy record
-service across commands, roots and workers. Each operation verifies
-file identity and reopens on replacement; failed opens remain retryable.
-The admission probe is separate. Compare persisted intent collections;
-reads and omitted retry bodies cannot affect later writes.
+Session and tree writers share one lazy writable connection per product
+file in the composition root, not a thread-local or path-keyed cache.
+It serializes whole operations, including atomic successor publication.
+Verify file identity each time and reopen on replacement; failed opens
+are retryable. The separate admission probe is a short-lived maintenance
+open before normal use. Compare persisted intents; reads and omitted
+retry bodies cannot affect later writes.
 
 **Storage pressure.** Check user-available space on the home volume or
 nearest existing ancestor, not the workspace. Sample at attach/rebind,
 turn end, child wake and prompt echo/preflight (shared), never by idle
 volume polling. Unreadable warns; healthy clears; the probe reserves
-nothing. The low-space floor refuses root start and child spawn before
-refresh, compaction, prompt start, inference or continuation reset.
-Return only unqueued drafts, pause queued work and recheck on retry.
-A refused child wake backs off without a receipt, suppression or mail
-consumption. Existing work continues. Warnings/refusals are live-only;
-the model receives no paths or delete/retry instruction. Continuation
-outranks volume chrome; volume refusal outranks logical-fill chrome.
-Space values are in `bin/plakd/src/storage_space.rs`.
+nothing. Before refresh, compaction, prompt start, inference or reset,
+low space refuses root start with `StoreRefusal::LowSpace` and spawn with
+`storage_low` (chapter 03 section 10.1). Return only unqueued drafts, pause
+queued work and recheck on retry. Check a child wake before compaction
+or receipt preparation. Refusal backs off without consuming mail,
+preparing a receipt or suppressing the wake. Existing work continues. The model gets no paths or
+instruction to delete or retry. Warnings and refusals stay live; volume
+chrome reads "storage warning - plakd doctor" or "storage low - new turns
+refused." Continuation outranks volume, and refusal outranks logical fill.
+Space values are in bin/plakd/src/storage_space.rs.
 
-Independently poll the open backend's recorded fill relative to ordinary
+Every five seconds read the open backend's fill relative to ordinary
 admission, not the cap. Warn once per upward threshold until it falls
-below, republish fill or its disappearance, and render store path, root
-and child limits and GC/delete/legacy-only remedies in that order.
-Chapter 03 section 10.1 owns the child reserve; hosted
-`storage_pressure.rs` owns cadence and rendering.
+below. Session facts carry fill from the first threshold, in process only;
+republish changes or disappearance. Idle chrome reports "session store
+<n>% full - plakd session gc --all". Name the store, root and child limits
+and GC/delete/legacy-only remedies in that order (chapter 03 section 10.1).
 
 Actual capacity refusal preserves the typed cause and exact pending
-mutation. Retry bounded writes at intervals without total outage deadline,
-yielding without store locks. Only committed writes install queue state
+mutation. Retry bounded writes every five seconds without a total outage
+deadline, yielding without store locks, until authoritative commit or
+operator cancellation/shutdown. Only committed writes install queue state
 or clear a store pause; new paid work waits on all affected colocated
 stores, retrying the retained or a minimal authoritative write. Never
 change command identities or replay effects to repair views. One
 coalesced live notice per attachment identifies volume, space, work and
 retry independently of blocked writers; location never enters history,
-export or session log. Interrupted writes retain queued work; cancel
+export or session log. Interrupted writes keep queue identities and the
+loop available, not a generic host failure. Cancel
 or quit leaves recovery-required if recording fails, never fabricates
 completion or takes over a live owner. Interrupt is per root product
 handle; runtime and tree writes use their attachment shutdown or owning
 child's cancellation, not a global probe. Quit releases despite debt.
 
-CLI cause compression preserves stages, typed sources, distinct
-causes, remedies and nonstring values. Duplicate diagnostic clauses
-do not change exit class.
+Compress CLI cleanup/release and entry reopen/recovery causes without
+losing stage, types, distinct causes, remedies or nonstring values. A
+repeated leaf becomes [same cause]; a later clause with a colliding label
+stays uncompressed. Compression never changes exit class.
 
 **Transcript.** The view merges feed rows with anchored operator and
 import intents. On row/byte overflow delete the oldest down to seven
@@ -240,8 +257,11 @@ window deletes no state and a bad snapshot gives the typed refusal.
 The projector inserts keyed rows, replaces a call at its old key or
 trims, touching changed keys only except on rebuild. Only the projector
 writes views. Session deletion cascades them. Historical projection
-diagnostics are content-free, log-only and may repeat; they do not
-interrupt grouping or authorize replay.
+diagnostics are content-free log events, never notices or rows; they may
+repeat without acknowledgment or deduplication. They do not interrupt
+grouping, authorize replay or change history, encoding or state key.
+Recovery updates the one canonical call row even if the result follows
+a provisional terminal.
 
 Intent and tree-authority commits use full durability; projection-only
 commits may defer sync. A later full WAL commit syncs earlier frames.
@@ -251,20 +271,23 @@ retains no memory changes. Read only ancestry metadata and ancestor
 submissions; read own intents after the page. Revision admission
 precedes new view field decoding (section 2.5). Read-only display does
 not change the cursor. A stale head with refused catch-up fails with the
-actual projection reason; a current head may open. Call tombstones
+actual projection reason; a current head may open. Repair a deterministic
+projection failure rather than retrying it. Call tombstones
 survive truncation until settlement. Section 2.6 owns projection.
 Telemetry is disposable (section 7.1); a mismatched schema refuses
 before WAL setup and older files do not replace its remedy.
 
 **Operator-terminal pins.** Terminal authority is process-local, not
-job, line, history or store authority. Open only at a recorded node of a
+job, line, history or store authority. The home-local runner daemon, not
+the host process, owns local PTYs. Open only at a recorded node of a
 resident session; take a hold without opening an agent. Live, reserved
 and unresolved pins retain residency and block reclamation of related
 paths, even across principals. Only confirmed close of one's own
 terminals precedes ordinary release. Ambiguous close is unknown.
 Enforce per-session, principal and host quotas; an identical lookup does
-not spend a new attempt. A rolling quota refusal preserves consent and
-has a retry time, other backpressure may report unknown timing.
+not spend a new attempt. Rolling quota exhaustion is proven-no-effect
+terminal_backpressure; round retry_after_ms up to the remaining window.
+Other backpressure may report unknown timing.
 Compact completed receipts into fences; saturation refuses only new
 opens in that namespace, never inventory, bind or agent work.
 
@@ -273,9 +296,11 @@ reclaiming; mirror surviving pins and close old namespaces without
 adopting their inputs. Same-instance renewal preserves authority on
 the current revision, including receipt-only namespaces. Reserve quota
 before runner namespace creation/renewal. Serialize per runner and
-principal, not globally; exhausted/closed namespaces do not block
-agent binding. A failed inventory keeps known pins and excludes their
-ancestor/descendant paths, not unrelated workspaces.
+principal, not globally. Exhausted/closed namespaces refuse their own
+operations, not otherwise complete inventory or agent binding. A failed
+inventory refuses admission and excludes paths at, above or below known
+pins until proved cleanup or authenticated loss acknowledgment; it does
+not exclude unrelated workspaces.
 
 A runner restart leaves old known pins lost, not dead. Authenticated
 acknowledgment can remove a pin after instance change, a sufficiently
@@ -294,8 +319,9 @@ starting it. Check pins before deletion's archive fence. Stop/handoff
 ends admission and controllers and joins reachable cleanup concurrently
 under a deadline; surviving pins stay at the runner, with loss explicit.
 SIGKILL relies on expiry and next-bind reconciliation. Controllers use
-authenticated principal, connection and generation; reattach cannot
-replay unknown input. Wire behavior is in section 4.4; exact limits and
+authenticated principal, connection and generation. Disconnect or
+replacement cancels the controller; reattach cannot replay unknown input.
+Wire behavior is in section 4.4; exact limits and
 registry formats are in `bin/plakd/src/terminal_registry/` and the host
 terminal console.
 
@@ -327,10 +353,11 @@ and the prohibition on writes masked by a variable. Only the gateway
 resolves provider credentials (section 4.7), including for children and
 standalone runs. It uses its own environment for key operations; the CLI
 reads key input locally and transmits it, and the bridge cannot forward
-mutations. The host refuses ambient provider key variables. Unavailable
+mutations. The host names and refuses ambient provider key variables. Unavailable
 gateway is a typed refusal, not local credential fallback. OpenRouter
 allowance is read in the gateway; other API-key allowances are unobserved.
-Admin output contains no provider key.
+Admin output contains no provider key. Secret list prints names, never
+values.
 
 Direct API sessions select `openai`, `anthropic`, or `xai-api`. The last name
 resolves the existing `xai` key slot and `XAI_API_KEY`; bare `xai` is
@@ -346,8 +373,9 @@ the gateway under the exact configured URL (chapters 04 and 07).
 One route-owned enrollment table supplies presentation, coding selection,
 composition, the Ready catalog and admission. Before attach, check the
 new binding's exact account and model; a plausible ID proves no membership. Refusal names the model, account, catalog and
-listing command. OpenRouter uses authenticated discovery, Compatible Chat
-uses the configured literal and declared envelope, and other accounts
+listing command. OpenRouter uses authenticated discovery and refuses IDs
+not in that catalog. Compatible Chat uses the configured literal and
+declared envelope; other accounts
 without enrollment refuse. Unenrolled native Codex live rows are
 observational, not executable. Reviewed rows live in
 `crates/hosting/plakd-core/src/hosted/platform/` and provider route code
@@ -461,14 +489,16 @@ obsolete indexes only cost a rebuild.
 
 ### 2.5 Versioned state
 
-Status reports recorded headroom separately from credentials; JSON is
-local and does not contact gateway. Neither probes nor periodic host
+Bare status reports headroom alongside all verticals. Status --json
+reports local store headroom only without contacting the gateway.
+Neither probes nor periodic host
 advice scan retained rows. Section 2.2 owns interactive fill; the shell's
 periodic diagnostic uses the cap (`bin/plakd/src/runtime_headroom.rs`).
 
 Backup pins one read-only snapshot of both databases or retries/refuses.
-Use one budget without source write lock. Readers can delay checkpoints
-but not invalidate durable WAL. Release snapshots before validation;
+Use one budget without a source write lock. Snapshot readers can block
+shutdown WAL truncation, not invalidate durable WAL. Fall back to a
+passive checkpoint; unreclaimed WAL is not failure. Release snapshots before validation;
 durable intermediate states still need recovery. Include only databases,
 not logs, jobs, runner state, telemetry or credentials. Stage private
 self-contained copies outside home/source, including alias checks;
@@ -476,10 +506,11 @@ verify admitted schemas and SQLite quick checks, sync and publish with
 no overwrite. Manifest records key, lengths and SHA-256. Restore both
 offline with matching build and no old sidecars.
 
-Native key is `r28.e39.p40`, from runtime schema, last format cut
-and product generation. Holder-file incompatibility also needs a new
-key. Chapter 00 owns format rules and chapter 01 section 5.2 the
-epoch-38 boundary. Section 4.4.1 owns per-kind account selection.
+Native key `r28.e39.p40` derives from runtime schema, last format cut and
+product generation. A holder-claim format change requires a state-key
+bump: different formats must never share holder files (chapter 01
+section 5.1). Chapter 00 owns version rules and chapter 01 section 5.2
+the epoch-38 boundary. Section 4.4.1 owns per-kind account selection.
 
 Product user_version advances one additive SQL step at a time from
 pinned source to exact validated destination shape/fingerprint. Use
@@ -487,16 +518,19 @@ deterministic backfill from own rows; previous-revision writes must
 remain correct (no app-maintained mirror). Default means old behavior.
 Authority, lineage, history or binding changes need offline generation
 cut. New stores run steps from frozen base; next cut removes them.
-Reads never upgrade: in-range older is pending; below generation or
-above supported refuses before opening writers or claiming runtime.
-Standalone checks range, leaving pending/corruption to ordinary open;
-embedded refusal retains typed face output. Do not ship first actual
+Reads never upgrade: an older in-range revision refuses with "upgrade
+pending"; a revision outside the range refuses before opening writers or
+claiming runtime. Standalone checks range, leaving pending/corruption to
+ordinary open; embedded refusal keeps its typed error and terminal record.
+Do not ship the first actual
 revision until no pre-framework build can use the key.
 
-Only stopped destination host revises under state lock and exclusive
-standalone fence. Verify source revision/fingerprint read-only; acquire
-exclusive SQLite transaction with bounded reader retry. Busy or failed
-synced pre-revision copy refuses before any step. Commit all pending
+Only the destination host may revise, after the source drains and releases
+ownership, under the state lock and exclusive standalone fence. Verify the
+source revision and fingerprint read-only, then take an exclusive SQLite
+transaction with bounded reader retry. Before any step create a synced
+VACUUM INTO copy, product.pre-revision-<source>.sqlite3, beside the store.
+Busy state or failed copy refuses before any step. Commit all pending
 steps and user_version together. Crash before commit leaves source;
 after commit never repeats. Runtime bootstrap/admission copies are
 also synced and validated before publish. Preserve first copy across
@@ -508,7 +542,8 @@ disaster recovery only; restoring one store does not reverse others
 and loses later writes. Startup removes abandoned staging, not
 published/rehearsal copies. Doctor lists retained copies for manual
 cleanup. Encoding-neutral reversal of runtime admission alone drops
-its admission triggers/indexes/counter in one stopped transaction;
+its triggers, indexes and counter in one stopped transaction without
+losing later runtime writes;
 not a codec bootstrap or cohort rollback. Older builds still require
 key/encoding and revision compatibility.
 
@@ -538,17 +573,23 @@ Legacy prune never selects current key, its jobs or live tree.
 Confirm explicit ordered inventory (nonterminal requires --yes),
 including safe same-user paths and sizes. Refuse links, unknown
 schemas, unreadable databases, nonlocal/busy/unprovable holders and
-lock errors. Fence current product/tree writers through cleanup,
-not runtime readers/writers/leases. Only absent current product
-allows empty membership. Read physical ownership in locked inventory,
-not runtime authority or guessed ref names. Release all inspection
+lock errors. Hold BEGIN IMMEDIATE on the current product through cleanup
+with a bounded busy timeout (bin/plakd/src/home/state.rs:980); idle
+WAL connections and runtime leases can
+coexist. An existing current file must be represented by a locked
+connection; a symlink or unreadable file refuses. Only absence allows
+empty membership. Read physical ownership in locked inventory, not
+runtime authority or guessed refs. Legacy schemas 9 and 10 derive
+child outputs from submitted intents; portable export has no tree rows.
+Release all inspection
 locks before confirmation, explicitly for duplicated holder files.
 Rebuild under fresh locks; any delta names component only and
 requires new confirmation. Hold legacy locks through artifact/DB
 removal, release before final sidecars; disable last-close cleanup
 on lock-only writable probes even on refusal. Disappearance is safe,
 but do not touch replacement sidecars. Older flat DBs follow same
-checks; sidecars are not separate rows.
+checks. Sidecars beside a listed DB are not separate rows; standalone
+sidecars are ordinary entries.
 
 Protect current and carried IDs across workspaces, including shared
 refs. Canonicalize from nearest existing ancestor; unresolved launch
@@ -563,7 +604,8 @@ not prefix or partial directory. Never force Git final removal.
 Retain missing/moved launches unless explicitly forgetting ENOENT
 with existing immediate parent. Forget only inventory (never repo
 artifacts), never shared or potentially unmounted ownership. Count
-only after removal. Report removals, retention and forgotten ownership
+only after removal. Unrelated retained inventory does not block forgetting.
+Report removals, retention and forgotten ownership
 separately without content. Keep needed ownership/DB sidecars/holders
 for retained groups, remove independent safe groups; partial success
 including none exits zero. Remove orphan references only by separate
@@ -664,8 +706,9 @@ canonical-workspace validation before any destination record, runtime
 or intent. An alias change cannot retarget it or fall back to local.
 Carry dedup is runner/workspace-scoped, includes archived rows and has
 no directory limit. A standalone remote import needs exclusive home
-runner custody and keeps its executor through the command; use the
-running host or stop it on refusal. Local import starts no daemon.
+runner custody and keeps its executor through the command. A running host
+refuses before bind (import_through_running_host, exit 2); use the attached
+host or stop it. Local import starts no daemon.
 
 Import validates the document's workspace project, never overlaying
 the home, before successor creation. Post-commit failure names the
@@ -712,10 +755,11 @@ prompt preflight measures the seed. Schedule compaction for an
 over-window seed or an unmeasured seed at the trigger, without an old
 usage anchor. Use single-paid-dispatch and offline fallback; if the
 protected history cannot fit, refuse capacity rather than dropping
-arbitrary prose (chapter 01 section 10). Estimated size is not billing
-or admission. Import warns on stderr using the actual seed route and
-reported/admitted windows. Unknown capacity skips the warning
-comparison, not import. Inspect carry with a temporary private export
+arbitrary prose (chapter 01 section 10). Reload reports message count
+and estimated tokens, and that the first request rebuilds the prompt cache.
+The estimate is not billing or admission. Import warns using the actual
+seed route and reported/admitted windows; over-window history refuses the
+first prompt unless compacted. Unknown capacity skips the warning
 that is deleted after a bounded probe; credential/catalog resolution
 is permitted, but tool-plan compilation, MCP, runtime creation and
 inference are not.
@@ -761,18 +805,20 @@ Versions 13 and 14 have no separate archive or restart checkpoint.
 Legacy reference files are only deletion/pruning inventory, never
 import authority or a resumable/searchable archive.
 
-Destination exact-reopen inspection checks head and construction
-without authority, recovery or child attach; tree compilation is
-detached and MCP uses frozen data without starting servers. Unsettled
-work, unfrozen MCP or refresh need can yield unknown. It writes no
-state and never renews credentials. The verdict is restart evidence,
+Destination inspection (version --reopen-probe, or session check-reopen
+for host restart) reports opens, binding_changed, refused or unknown.
+Check exact head and construction without authority, recovery or child
+attach. Compile the tree detached and use frozen MCP data without starting
+servers. Unsettled work, unfrozen MCP or refresh need can yield unknown.
+Write no state and renew no credential. The verdict is restart evidence,
 not permission for execution or replay.
 
 **Offline portable migration outside the generation-40 image cut.** Settle
 selected roots, children, submitted work and jobs; stop all source writers.
 Use the retained source build and sidecars. List each local workspace's
-roots (opt in to archived ones); export there, or use a paired root's full
-id from the source machine without contacting its runner. Prefixes remain
+roots (opt in to archived ones); export there. Record a paired root's full
+ID on the source machine before stop and export there without contacting
+its runner. Prefixes remain
 workspace-scoped. Prepare destination configuration and pairings. Import
 with both hosts stopped; verify successor ids and reconnect. Retain source
 state and exports until verified.
@@ -808,8 +854,9 @@ Unreadable stores, revision/schema or integrity refusals, and output
 failures fail the command. File limits and exact grammar are in
 `bin/plakd/src/commands/session/trace.rs`.
 
-Both operations read the merged product/tree store and the runtime store
-read-only. Neither catches up projectors, takes a lease or starts or
+Both operations use separate read-only snapshots of the merged
+product/tree and runtime stores. Neither catches up projectors, takes a
+lease or starts or
 contacts a host, runner or provider. Capture requires the selected child
 to have a stopped attempt with a settlement time and an exact, retained
 quiescent checkpoint with durable terminal evidence for its jobs. Pending,
@@ -848,7 +895,8 @@ Preserve committed neutral history, tool calls and all retained result
 parts; use the fixed v1 vocabulary independently of future carry versions.
 Keep raw argument strings unless redaction changes a structured value.
 Redact authorization/cookie fields and URI credentials. Preserve inline
-media and HTTPS references without fetching or scanning media. Keep
+media and HTTPS references without fetching. Arbitrary-text redaction is
+best effort; inline media is not scanned. Keep
 reasoning visibility, text, opaque fallback and compaction summaries/counts,
 not provider replay, native binding or replay account/model.
 Name unavailable material; canonical messages have no individual time and
@@ -860,24 +908,30 @@ retirement receipt (chapter 03 section 6.7).
 
 #### 2.5.2 Session lifecycle: rename, archive, delete
 
-Rename sets/clears a home-local title override, never generated title,
-binding or history. Reject empty/oversize/control text without trim;
-busy/archive allowed. Full IDs for rename/archive; workspace prefixes
-also for delete. Route through live host; offline requires proved
-absence, not refusal/uncertainty. Archive is reversible and filtered
-before limits. Allow metadata, inspection and guarded delete only,
-not runtime open, drain, recovery or continuation. Archived root
-attach is saved history, child unknown, Stop no-op. Per-session GC
-needs unarchive; all skips archived. Repeating archive state is no-op.
-Prompt admission checks exact identity, archive and revision before and
-in commit; reuse only exact revision collections or reconcile in write.
+Rename sets or clears a home-local title override, not generated title,
+binding or history. A label has 1-128 Unicode scalars and at most 512 UTF-8
+bytes, with some non-whitespace and no controls; never trim or truncate.
+Rename also works while busy or archived. Use full IDs for rename/archive; delete also accepts
+workspace prefixes. Route through live host; offline requires proved
+absence, not refusal/uncertainty. Archive confirms or requires --yes,
+is reversible, and filters before limits without runtime archival.
+Allow metadata, inspection and guarded deletion only; no open, drain,
+recovery or continuation. Archived root attach reads saved history;
+child is unknown and Stop acknowledges stopped with runner_pending false
+without opening a runtime. Per-session GC needs unarchive; all skips
+archived. Repeating archive state is no-op. Check archive and create/queue
+identity together without loading history, payloads or views. Submission
+rechecks them in its write. Reuse only exact-revision collections or
+reconcile in the write.
 
 Archive refuses busy root, live child/job, continuation/loss hold,
 queue/submission or unknown activity. Hold resident slot, release idle
 owner, hold/renew nonexecuting root/finished-child leases through
-inspection and metadata commit, then recheck durable work in write.
+inspection and metadata commit. Verify holds immediately before commit and
+refuse a lost hold; recheck durable work in the write.
 Offline cannot fence unbound reservations; live host serializes them.
-Unarchive starts no work. Release only the actual target actor, not
+Unarchive starts no work and a no-op unarchive releases no resident actor.
+Release only the actual target actor, not
 an unrelated successor keyed by same slot. Delete refuses busy
 resident and releases idle. Use irreversible archive fence for delete.
 Host can find interrupted creation by immutable operation; offline
@@ -939,7 +993,7 @@ cleanup, not replay creation.
 changing conversation, resume, forks or export (chapter 01 section 4).
 Logical capacity never refuses it; a physically full disk may need
 space first. `--all` covers the home, not just this workspace; unnamed
-child runtime sessions ordinarily prune on their own turns. Skip open,
+child runtime sessions prune on their own turns only. Skip open,
 Working and superseded branches with the typed reason and remedy.
 Project to tail before using the head. An unadmitted workflow can still
 name that checkpoint: skip it until open/recover settles or withdraws it.
@@ -952,7 +1006,7 @@ the latter require explicit delete retry. Then drain the durable object
 queue in bounded crash-safe transactions until empty. Automatic prune and
 ordinary delete only enqueue; exact reclaimed totals come from this drain.
 Skips do not fail GC. Report the binding bound with store path and root
-and child thresholds, and the largest per-session reachable object
+and child thresholds, and the five largest per-session reachable object
 totals. Those totals overlap where objects are shared. Retention
 inspection pages without pinning a read mark across the walk.
 GC touches only its state key; report other keys held by living processes,
@@ -960,11 +1014,12 @@ using their kernel locks rather than stale lock text.
 
 ### 2.6 Intents, views, and the projector
 
-Plakous alone decides what ran (chapter 01 section 5.11). The product
-writes immutable intents before dispatch under the deduplicated command,
+Plakous alone decides what ran (chapter 01 section 5.11). The session
+projection stores intents and feed-derived views; no row is both.
+Write immutable intents before dispatch under the deduplicated command,
 workflow or create identity (or a product-local ID). A result does not
-mutate intent. Only the projector writes feed-derived views; deletion
-of views and cursor permits rebuild. Intent writes and queue edits
+mutate intent. Only the projector writes views; deleting views and cursor
+permits rebuild. Intent writes and queue edits
 share the record CAS. No delivery, terminal, drain or workflow journal
 duplicates the feed. Product and tree join after tail projection only:
 the tree retains batches named by the still-pending root command IDs
@@ -977,18 +1032,22 @@ its node; rebind uses its frozen tree selection, including a fresh
 py-sdk root. Only a shared node walks predecessor topology. Freeze
 root profile at genesis for rowless trees; use persisted epochs when
 rows exist. A carry uses the source profile if it resolves, otherwise
-the bound default. Freeze root tools for the exact template tuple,
-including each MCP server's one placement. The runner copy is display
+the bound default. Freeze root tools once at first runtime create for the
+exact template tuple, including each MCP server's one placement. Copy
+them to successors without rewriting. The runner copy is display
 only. Lifecycle flags and labels are revision-fenced and excluded from
 runtime saves. The immutable construction locator is set once, not the
 applied head. An existing view wins even if its head is absent; without
 views use the construction locator to find genesis.
 
+Read first_prompt from the first user row; never store it separately.
 Write queue revisions, prompt shelf, submissions, workflow requests,
-notices and attention receipts as intents. A workflow binds exact
-source, selection/reason and operation ID; a rowless switch binds the
-frozen roster bytes and digest. Only runtime admission/settlement or
-the derived clear creation completes a workflow. A discarded binding
+notices and attention receipts as intents. Use the published request's
+selection for a successor, otherwise creation selection. A workflow
+binds exact source, selection/reason and operation ID. Decode a rowless
+switch's frozen roster under its bound digest. The runtime owns admitted
+unsettled work; only its settlement or derived clear creation completes
+it. A discarded binding
 remains permanent. The last root view records command, outcome, exact
 plain prompt when known and whether later history committed; successors
 inherit it. Count root acceptance, distinct prepared/result call IDs
@@ -1003,8 +1062,10 @@ and suppression when no feed fact supplies them. Idle interrupt,
 failed/discarded wake, wake cancellation/capacity stop and root quota
 failure suppress a wake. A later accepted user prompt or the exact
 recorded loss/handoff continuation clears suppression only without an
-intervening suppression intent. Record ordered interrupt/continuation
-intents even without tree rows. If a write fails, retain live suppression
+intervening suppression intent. Record ordered interrupt and continuation
+intents at the applied cursor even without tree rows. Closed cause and
+decision vocabularies refuse unknown fields (chapter 03 section 14.1).
+If a write fails, retain live suppression
 and retry the intent before a wake. A transient read refusal backs off;
 shutdown or scheduled-compaction failure instead parks the wake with
 its transcript row. Attach transient storage classification only
@@ -1050,7 +1111,7 @@ Never cache uncommitted bytes.
 After root or steer acknowledgment, wait boundedly for projection. A
 short or refused join creates live debt, not queue flags or a resend.
 Allow one async join even when tools are parked. Refresh on projection
-or submissions changing, retry refusal once on a timer, and discard
+or submissions changing, retry refusal once after 250 ms, and discard
 an in-flight result against changed submissions. Send-now refreshes
 first. Empty pages check pending intents for retention, not notice
 bodies. Clear caught-up debt before settling the turn. Debt blocks
@@ -1060,23 +1121,29 @@ send-now once per debt episode. On stale edit refuse and republish.
 After reopen, project and show the restored paused queue before
 resuming the exact command. Steer never changes turn or becomes root.
 Root/send-now use the submission itself, not a separate receipt.
-When debt allows admission, refresh only root count from committed
-cursor/state; no cursor keeps the held count; invalid or missing
-state at a cursor refuses before CAS. Debt is not a recovery fence.
+In-place recovery releases then projects to tail and opens the projected
+head, never adopting a stale head or writing a separate terminal.
+When debt allows admission, read only root count from committed
+cursor/state. No cursor keeps the held count; invalid or missing state
+at a cursor refuses before CAS. This read loads no other views, advances
+no cursor, settles no debt and retains revision checks. Debt stays live,
+never persisted or a recovery fence.
 
 Quit/release writes no handoff or locator-only record. For busy quit
 or controller loss without planned handoff, one-shot or job keeper,
 start stopping promoted root jobs before cancel settles; join the
 result before terminal recording and release. Bound the final pass;
 terminal, tree/product and lease-free passes share a one-second quit deadline.
-Escalated unkept quit cuts the pre-release pass early to stop non-root
-work and release. Release despite projection timeout. A release
-receipt (even failed with released locator) permits one bounded,
-lease-free release/abandonment/job pass on a published record, never
-after the quit deadline. Timeout leaves debt, not a new exit outcome;
-typed refusal is cleanup failure but never masks canonical release
-failure. One-shot fails on required projection refusal. New terminal
-usage goes to logs only.
+Escalated quit cuts the pre-release pass early without a keeper,
+including an attached one-shot, then stops non-root work and releases.
+The hosted quit driver owns the split
+(`crates/hosting/plakd-core/src/hosted/runtime/host_loop/release.rs:6`). Release despite
+projection timeout. A release receipt (even failure with a released
+locator) requires one bounded, lease-free pass on a published record
+to apply final release, abandonment and job facts; never start it after
+the quit deadline. Timeout leaves debt, not a new exit outcome; typed
+refusal is cleanup failure but never masks canonical release failure.
+One-shot fails on required projection refusal. New usage goes to logs only.
 
 List/show/doctor/usage/delete checks read without writing. A release
 bit is not lease proof. Rehearsal projects in memory; export and GC
@@ -1085,7 +1152,8 @@ queue decisions require fresh projection. The exact workflow source
 must match the attachment, not an idle record copy behind terminal
 debt. Capacity terminals come from the same feed. Switch tracks
 bounded source release without saving source, binding or workflow
-completion. Switching back waits, projects and opens its head; an
+completion. Switching back waits up to five seconds, then projects and
+opens its head. An
 unsettled release refuses and stays tracked. Failure or panic leaves
 ordinary runtime reopen. Host exit joins releases under one deadline.
 
@@ -1094,12 +1162,16 @@ joins the branch fact and publishes binding, notices and imported
 intents together. Seed exact target views at the branch unless
 retention, intent-only compact pause or seed refusal needs rebuild;
 never overwrite an existing cursor, inherit source clear joins or
-take later source work. Derive successor identity from workflow ID
-and time from branch commit. Copy prompt history at publication.
-Fork progress uses applied sequence and observed tail between pages.
-Plain forks inherit plan authority through fork edges; rebind uses its
-own. A refused page publishes nothing. Recorded fork survives target
-refusal without moving source or replaying; reopen successor explicitly.
+take later source work. Derive successor ID and create operation
+deterministically from workflow ID (the encoding is
+crates/hosting/plakd-core/src/hosted/sessions/projector/intents.rs:111);
+use branch commit time. Copy prompt history at publication. Keep the
+successor binding during partial ancestor pages. Live fork and rebind
+project the target before loading its snapshot. Fork progress uses applied
+sequence and observed tail. Plain forks inherit plan authority through
+fork edges; rebind uses its own. Replay never rewinds a projected target.
+A refused page publishes nothing; a recorded fork survives target
+refusal without moving source or replaying. Reopen successor explicitly.
 A deleted target with a retained identity settles without resurrection.
 
 Clear reserves an empty successor and stable identities before create,
@@ -1111,8 +1183,8 @@ proving no runtime, removing request, exact notice and empty view-less
 reservation together. An absent reservation is fine; a nonempty or
 projected one refuses. Keep all identity claims.
 
-**Row provenance.** Persist only fields sourced from a feed record,
-a bounded checkpoint read, a product join or a host-authored notice.
+**Row provenance.** Each persisted field has exactly one source: a feed
+record, a bounded checkpoint read, an intent join or a host-authored notice.
 Specifically: (a) feed including commit stamp, (b) bounded checkpoint
 read, (c) intent join, or (d) anchored host notice in the product lane.
 A live-only field is absent from persistence and every rebuild.
@@ -1175,12 +1247,15 @@ size changes only on rewrite.
 The pure projector sees ordered feed facts, intent snapshot and
 bounded read-only facade checkpoints, not clock, config, environment
 or live events (chapter 01 sections 5.11 and 12). Read page before
-intents; skip applied facts. Commit changed views and cursor atomically
-by CAS, retrying busy/moved cursor without publishing uncommitted data.
-Sibling facts only advance the cursor unless they branch from this
-source. Inherit notices strictly below the branch. Project on feed
-notification, through live outcome sequence, and for open, recovery,
-export and GC. Tree projection stays inline. One coalescing attachment
+intents; skip applied facts. A missing required read refuses the page.
+Projection and view deletion begin an immediate write transaction,
+never upgrade a read snapshot. Commit changed views and cursor by CAS;
+retry busy/moved cursor without publishing uncommitted data. Sibling
+facts only advance the cursor unless branching here. Inherit notices
+strictly below branch. The same projector handles feed notifications,
+open, recovery, export, GC and in-memory rehearsal. Project through a
+live TurnResult or acknowledgement's feed sequence before reporting
+the outcome. Tree projection stays inline. One coalescing attachment
 task keeps committed views across pages and reloads after refusal,
 cursor move or replacement; blocking work stays off async workers.
 Emit only newly settled/changed calls except one retained reconcile
@@ -1213,10 +1288,13 @@ incremental, including sealed reasoning. Recurse through source lineage
 and notices strictly before branch, then branch and target facts.
 Import starts from transcript intent. If a checkpoint pruned, try
 entry identity at head; missing means earlier-output-not-retained.
+Within the Working-head recency window, lagging reads project exactly
+(chapter 01 section 4).
 A behind-retention rebuild seeds only its branch's current head and
 bounded tail, adds leading truncation and restarts counters from the
 floor. Suppress row replay through the seed sequence, not bookkeeping,
-counts or unapplied usage. Retained branch facts recover the oldest
+counts or unapplied usage. Retained activity cannot precede or evict
+the seeded tail. Retained branch facts recover the oldest
 surviving ancestry. Without creation, only the runtime identity derived
 from the create operation proves creation (also for clear). Keep
 anchored notices. Reconcile older fact-less intents as below.
@@ -1234,9 +1312,9 @@ Truncated calls leave tombstones until turn end; late result cannot
 restore or recount them.
 
 The shared presentation schema 3 keeps original keys and a
-scope-local revision. Header and truncation sentinel use reserved
-presentation keys without changing storage; provisional keys are
-attachment-local and never persist. Semantic tool identity retains
+scope-local revision. Header and truncation sentinel use (0, runtime, 0)
+and (0, runtime, 1) without changing storage. Provisional keys start at
+anchor 2^63, are attachment-local and never persist. Semantic tool identity retains
 expansion/detail/timing across replacement. A no-duration provisional
 thinking row streams; the canonical row is sealed and retires its
 clock. Resync preserves remaining clocks and stream indices.
@@ -1255,11 +1333,14 @@ Keep one root and at most one agent baseline per face. Use snapshots
 on attach/switch/clear/overflow/repair; settlement patches can be empty.
 One reducer stages provisional assistant/reasoning appends, tool
 changes and replay deletions; no patch per delta. Flush at relevant
-boundaries using the same state for root and scoped observation.
+boundaries using the same state for root and scoped observation. Scoped
+appends are not JSONL v1 events. Gap repair and resync use the retained
+live baseline, not a stale session snapshot.
 Compose same-scope patches only without crossing an append; merge
 appends without changing location or boundary. Only scoped publisher
-owns keyed frames. Steer applies after prior output at next prepared
-request boundary, before later model output. Root repair does not pay
+owns keyed frames. SteeringApplied alone does not prove commit. Steer
+applies at next prepared request, after prior and before later model output.
+Root repair does not pay
 agent debt; replacing agent scope retires its patches/gap. Refresh
 does not cancel root work. Clients own folds, rendering and selection.
 
@@ -1295,9 +1376,10 @@ presentation code.
    add one. A definite unrecorded command refusal removes submission,
    not item. A definite synchronous no-commit workflow refusal
    (including compaction Unavailable) requires a tail pass proving
-   no fact, then CAS-removes only that request and discards its
-   permanent binding, without a notice. A live fork does not
-   withdraw unresolved work; manual compaction shows its outcome.
+   no fact, then removes only that request and marks its permanent binding
+   discarded under CAS. Even identical replay refuses. No notice is written.
+   A live fork with unresolved work refuses without withdrawing it.
+   Manual compaction shows its outcome.
    Crash before removal takes step 2. OutcomeUnknown stays pending.
    Paid compaction is not resent after admission; only runtime
    closes it.
@@ -1315,11 +1397,13 @@ store's cause without demanding exact reopen.
 image by its exact executable digest prefix, before home or daemon setup.
 It searches admitted installer snapshots only. Verify the safe manifest
 and actual hash, refusing absence or mismatch with an install remedy;
-no fallback, download, link rewrite or daemon/job adoption. For matching
+no fallback, download, link or config rewrite, daemon/job adoption or
+version relaxation. For matching
 safe cohorts, prefer newest snapshot directory and break ties by path.
 Exec that image's ordinary stdio command with the caller environment
 and streams, excluding the selector. Its exact triple, pairing and bind
-still apply. The installer layout and digest grammar are owned by
+still apply. The selector adds no retention endpoint or cross-build
+exception. The installer layout and digest grammar are owned by
 `bin/plakd/src/build_identity.rs` and the runner connect command.
 
 Hidden machine forms `version --reload-probe` and `version --export-version`
@@ -1337,18 +1421,29 @@ busy from source/destination failure (section 2.5).
 
 Runner operations follow chapter 01 section 8.4, chapter 04 section 2.9 and chapter 07
 section 3.7. On the runner machine, stdio connects to the exact daemon or starts
-its detached process with curated environment and a separate log.
-Home-local startup never recreates a deleted home and reconciles before
-local sessions open. Pairing requires known build identity and proves bind
-over strict SSH before saving identity. Inspect a paired runner's own
-host scope without job bodies. Unpair removes only the pairing and refuses
-durable non-terminal jobs on that runner, including children of other
-roots. Runner secrets are local to the runner; placement is explicit.
-MCP setup and OAuth follow chapter 07 section 3.5 and sections 2.3, 8.3. A test uses
-the real bind path and an isolated pool, reports omitted tools and enabled
-resources, stops the server and calls no model. Prompt inspection lists
-arguments or prints the sanitized flattened invocation without a model.
-Removal leaves login state for logout.
+its detached process in its own process group with cleared environment
+(PATH, HOME, PLAK_HOME) and separate build-local stderr log
+(bin/plakd/src/commands/runner.rs:511). Serve accepts only absolute
+parent-free paths under admitted roots or copies, outside the home.
+Home-local startup needs no runner.toml, never recreates a deleted home,
+and binds only its own host ID within that protocol version. It exits on
+idle or socket removal/replacement and reconciles before sessions open.
+Pairing requires known build identity and proves bind over strict SSH
+before saving the pin. Remote inspection shows only its host's lines
+without job bodies; local inspection counts held/orphaned jobs or
+reports no runner. Unpair removes only the pairing and refuses live
+durable jobs, including children of other roots. Runner secrets stay
+on that runner; set reads only a hidden prompt. Placement is explicit.
+MCP setup and OAuth follow chapter 07 section 3.5 and sections 2.3 and
+8.3. Add requires --replace for an existing ID. Test uses the real bind
+path and an isolated pool, reports omitted tools and enabled resources,
+stops the server, and exits nonzero with the cause on refusal. Prompt
+inspection lists arguments or prints a sanitized flattened invocation
+without a model. Remove retains login state. Login refuses non-OAuth
+servers and unions --scope with the replaced grant. Logout revokes where
+offered; otherwise or with --local it retires locally and warns that
+the remote grant may remain. Failed revocation retires nothing and
+names --local.
 
 Unpair inspects root records and child trees whose saved placement can
 involve that runner; an unreadable unrelated session is not a job refusal.
@@ -1356,11 +1451,13 @@ Once any tree has a cross-runner child, the host must not run a build older
 than cross-runner placement support until all such trees are closed or retired
  (section 4.6, chapter 03 section 14).
 
-`session show` runs read-only before state admission and optional
-diagnostics. Inspect the runtime head through an in-memory feed catch-up,
-without lease, lock or work. Distinguish missing locator, recovery required,
-observed local PID and unknown remote owner. Local PID liveness is a hint,
-not holder proof; unavailable inspection is not absence. Retain phase and
+Session show runs read-only before state admission, backend/telemetry
+setup and optional diagnostics. Fold the runtime feed in memory without
+lease, lock or work. Distinguish missing locator, observed live local
+owner, unknown remote owner and recovery required. PID liveness is a
+hint, not proof; a recycled PID reads as live. The exact labels are in
+`bin/plakd/src/commands/session/recovery.rs:108`. Unavailable inspection
+is not absence. Retain recovery phase and
 payload-free operation/action identities. Count an existing log without
 writing its index; unreadable or busy log does not suppress recovery
 inspection. Follow bounded rebind lineage; locate children in tree nodes,
@@ -1379,17 +1476,19 @@ An unknown node or bad locator refuses without runtime open or mutation.
 
 Child log pages committed canonical history through the projected
 head, without falling back to root JSONL or synthetic child events.
-A Working head supplies its exact head and recovery phase, noting
-uncommitted items are absent; its header does not count against tail.
-Items show identity, projected kind, display text and tool counts,
-not replay or payloads. Compaction has its own kind, and shows pass
-and count only with exact segment provenance. Apply kind filter
+A Working head supplies an uncounted header showing that uncommitted
+items are absent; JSONL history_snapshot carries head, status,
+recovery_phase and note. Items show identity, kind, display text and tool
+counts, not replay or payloads. Only exact segment provenance gives a
+compaction pass and count; child history wording and pass labels are in
+bin/plakd/src/commands/session/read_only.rs:182. Apply kind filter
 before tail; JSON emits these same rows as JSONL. Child reads precede
 state admission, telemetry and diagnostics.
 
-Parsing effort does not admit it. Codex intersects with the row's ladder
-and withholds the orchestration-only `ultra` option, including as a
-default, without dropping the row. Composition is in section 6.5. Only OpenRouter
+Parsing effort does not admit it. Codex offers low through max
+intersected with the row ladder and withholds orchestration-only ultra,
+even as a default, without dropping the row. An explicit ultra bind
+refuses. Composition follows section 6.5. Only OpenRouter
 accepts a protocol override; resolve `auto` to Chat at parse time.
 An incompatible API pack's non-tool binding changes need the declared
 format cut in section 2.3, not an in-place exact reopen.
@@ -1433,10 +1532,11 @@ binding; there is no maintainer verb that rebinds a session.
 Maintainer rehearsal applies the runtime recovery predicate and product
 projector to each exact root and child head, without any lease, state
 writes, credentials or inference. Inspect the branch feed in memory
-rather than stop markers or delivery receipts. Without views, rebuild
-with ordinary retained-history rules. Report closure, lag and view
-validity (bounds, one terminal row, no accepted-and-pending submission),
-not content. Projection lag alone passes; invalid views or a refused
+rather than stop markers or receipts. Without views, use open's
+construction binding, head selection and retention rebuild. Report
+closure, lag and valid views (bounds, one terminal row, no accepted
+and pending submission), never content. Lag reports projects:<n> and
+passes; invalid views or a refused
 head fails. Unrelated product commands do not gate inspection.
 
 For child recovery inspection, only an active turn on a running child
@@ -1494,11 +1594,12 @@ are deliberately payload-free -- a fixed sentence naming the class of mistake an
 `plakd help` or `plakd <command> --help` -- so that argv content, which may carry
 a secret, is never echoed.
 
-Native credential failures identify the account, typed cause and repair
-together. Preserve a known network phase; claim unchanged credentials
-only on evidence that no request bytes were sent. Transport refresh
-failure advises retry online, not new login. If a generic missing
-credential would hide the reason, classify the exact slot offline.
+Native failures identify exact account and typed cause, then the repair
+on the same line after a semicolon and space. Preserve known network
+phase; claim unchanged only on proof no bytes were sent. Transport
+refresh failure advises retry online, not new login. If generic missing
+credential hides the reason, inspect that slot offline. The wording
+for a signed-out slot is in bin/plakd/src/commands/support.rs:444.
 Credential, compatibility and unsafe-store failures map to 3; refused
 model/effort/composition resolves to 2; catalog-contract, evidence,
 transport and internal failures map to 1 except login, whose failures
@@ -1651,14 +1752,15 @@ and child Result/Question mail wake turns; promoted jobs and running
 (including parked) children wait without a turn. Leftover groups
 do not wait: promotion after leader exit needs observed live members,
 not scan failure. Stop leftovers unless explicitly disowned; record
-Released before relinquishing authority, not exit or unknown.
-Disowned work is outside all later stop/release/cap control. Host and
-JSONL retain ownership. EOF-bound drains may retain piped writers
-(chapter 01 section 8.5). No extra consecutive-wake cap. A refused,
-failed or interrupted continuation stops without retry.
+Released before relinquishing authority, not exit or unknown. Release
+adds no carried process-row variant or product field. Disowned work is
+outside all later stop/release/cap control; host and JSONL retain ownership.
+EOF-bound drains may hold piped writers (chapter 01 section 8.5). With
+no extra consecutive-wake cap, each admitted continuation may bill.
+A refused, failed or interrupted continuation stops without retry.
 
 Deny every approval, including restored, by ordinary control; never
-wait for input. Name denied tool/noninteractive reason once per
+wait for input. Name the tool and say "run is non-interactive" once per
 approval ID. Restore its turn before accepting a new prompt. No
 bare whitespace prompt; apply JSONL bound. New run needs exact account,
 model and required effort, no invented default. After compatibility
@@ -1667,18 +1769,20 @@ token rotates before catalog GET. Print requested session ID before
 execution (section 3.5).
 
 Whole-run timeout starts before preparation and includes admission,
-turns and idle waits. Preparation timeout admits nothing; a completed
-final answer with no work left is not timeout. Count turn limit at
-admission, including first. Job hard caps are separate. Bounds exit
-6, SIGINT exits 4. Clean up by interrupting turn/children resumably
-and stopping owned jobs after explicit disown. Join all child
-retirement/release within one deadline, preserving failures. Record
-stops on quiescent heads; skip closed ingress and delegate backpressure
-to driver. These do not change exit class, but failed checkpoint
-publication is fatal. Unavailable storage on an automatic wake uses
-the same cleanup and changes completed/truncated status to 4; retain
-no unadmitted wake item. Announce waits once per phase and each
-continuation, naming known waits and bounded cleanup.
+turns and idle waits. Preparation expiry cancels the pending request,
+prints "plakd: run stopped at timeout" and admits nothing. A completed
+final answer without work is not timeout. Count every admission; job
+hard caps are independent. Bounds exit 6, SIGINT exits 4. Interrupt turn
+and children resumably and stop owned jobs with reason "plak exit"
+after requested disown. Before child retirement, record stopped-process
+terminals on quiescent heads as for root. Join retirement/release under
+one deadline, retaining failures; skip closed ingress and delegate
+backpressure to the driver. Failed checkpoint publication is fatal.
+If a wake hits unavailable storage, print "plakd: run stopped at storage
+unavailable", apply that cleanup, map completed/truncated status to 4
+and retain no unadmitted item. Announce waits once per phase and each
+continuation, including known targets: c2 (parked on p1, c4) or c2
+(parked) when only a wake can proceed. Name bounded cleanup work.
 
 Individual turns have no elapsed deadline, including auth/catalog;
 all faces cap model rounds with a tool-free wrap-up (chapter 07
@@ -1688,23 +1792,28 @@ required, committed output truncation or model refusal 5. A live
 tree holder is typed exit 7 even on a later tree write without a hub;
 no writes or routing to holder. JSONL startup recovery-required or
 holder refusal sends one error and one bye, preserving typed cause.
-Next exact use recovers automatically; recover does so without
-prompt and succeeds even if nothing to close. Failed tool counts
+Next exact use recovers automatically; session recover does so without
+a prompt and exits 0, printing the operator line or "nothing to recover".
+Failed tool counts
 do not prove task success.
 
 One-shot waits for exact terminal sequence projection and release;
 observation completion is not authority. Projection/release failure
 is command failure and unapplied facts stay in feed. Only then emit
 authoritative assistant stdout once, including committed interrupt
-partial. Preview is never stdout or durable transcript; diagnostics
+partial. Interactive debt never holds the control loop; queue admission
+waits for the missing command fact, while workflows and quit proceed
+subject to their admission checks. Preview is never stdout or durable transcript; diagnostics
 continue on stderr. Report truncation with output-limit cause.
-Model refusal is terminal but not request fulfillment. Report generic
-refusal and only bounded sanitized provider detail when supplied;
-do not infer category. Drop assistant/thinking previews of refused
-response, even before its call, not earlier responses. JSONL reports
-typed turn-correlated refusal after publication including recovery,
-and remains available. Never auto-retry, fallback, clear or dispatch
-after refusal. Keep queue durable and paused until explicit action.
+Model refusal settles but does not fulfill the request. CLI says "model
+refused the request"; include bounded sanitized provider detail only
+when supplied and never infer a category. Drop that response's assistant/
+thinking previews, including text before its call, not earlier responses.
+JSONL emits the turn-correlated model_refusal after publication, including
+recovery; clients discard that response's provisional output on it.
+JSONL stays available. Never retry, fall back, clear or dispatch
+automatically. Explicit rephrasing or a new conversation may be needed.
+Keep the queue durable and paused until explicit action.
 One-shot always exits with retained queue paused; it never drains it.
 
 ### 4.2 Resume and tree resume
@@ -1717,14 +1826,15 @@ turn end before another same-turn send-now.
 
 **Reopen is projection, exact open, projection, then settlement.**
 First join tracked switch release without a source-finalization write.
-All faces, including after loss:
+All faces follow exactly these steps, including after a crash:
 
 0. Project to observed tail lease-free to name exact branch head.
 1. Open its recorded construction under fresh lease; runtime feed
    owns closure (chapter 01 section 5.5). Repeat step 0 once on stale
    head, then refuse contention, not recovery-required.
-2. Project through post-open tail in normal page transactions before
-   crash-check harness catch-up, which must be idempotent.
+2. Project through post-open tail in normal page transactions. Assert
+   that cursor before idempotent crash-harness catch-up; the harness
+   must not repair a failed reopen projection.
 3. Settle by section 2.6. Refused pass changes nothing. Use projected
    delivery, not another runtime reconciliation API. Keep ordinary
    exact commands until operator drain; never replay workflows/wakes.
@@ -1741,27 +1851,31 @@ both together (section 2.2). Feed applies ack and withheld mail before
 another batch; product delivery is not tree settlement. Reconcile
 only after successful feed and wake discard: retain pending user IDs,
 withdraw other unrecorded batches with mail unread. Remove submission
-and update queue under CAS; an unrecorded session-wide refusal writes
-pause cause, not rejected view. Retain item until explicit resume.
-A stale view never overrides exact head. Refuse stale-head debt or
-typed runtime closure/admission failure. Reclaimed consumes with
-one result-not-retained notice without rerun, count or pause.
-Classify rejection before duplicate disposition; only accepted admits.
-Definite refusal is not completion/recovery; no canonical prompt/count.
-Return DraftRejected only before queue acceptance. Continue only
-classified item-local refusal; storage, integrity, capacity and unknown
+and update queue under CAS. An unrecorded session-wide refusal writes
+pause cause in the same CAS, not a rejected view. Retain item until
+explicit resume. A stale view never overrides the exact head. Refuse
+stale-head debt or typed runtime closure/admission failure. Reclaimed
+consumes without rerun, count or pause and notes "queued prompt already
+ran; its result is no longer kept". Classify rejection before duplicate
+disposition; only accepted admits. Definite refusal says "prompt was not
+admitted", with status "prompt not admitted", not "turn complete" or
+recovery. No canonical prompt/count. Return DraftRejected only before
+queue acceptance; retained input gets a "prompt remains queued" note.
+Continue only past classified item-local refusal; storage, integrity, capacity and unknown
 stop drain. A recorded rejection marks exact item for edit/resubmit.
 Definite unrecorded backpressure, queue-full or storage refusal removes
 only its submission (not item/permanent binding), atomically with
 consequences. Item-local refusal does not pause. Shutdown, exhaustion,
 lost ack or failed removal retains identity for exact reconciliation.
 Ledger exhaustion is a definite Session error to convenience APIs.
-Distinguish logical reserve remedies from physical space.
+For physical exhaustion name GC, deletion or freeing disk; logical
+reserve does not reserve disk blocks or guarantee a write.
 
 **Terminal rows.** Derive from committed fact/checkpoint under
 section 2.6, never live authority. Join nonempty final text with blank
 lines unless already newline-ended. One abandonment claim/cause and
-if applicable one accepted-but-unapplied steering clause, never replay.
+if applicable append "; queued steering was not applied and is not
+retried" once. The canonical note keeps the capitalized sentence.
 Plain Failed/Cancelled get no steer clause. Failed, Refused and
 RecoveryRequired use their committed error unless abandonment report
 replaces recovery-pending. CompactionNotApplied reports whether earlier
@@ -1780,25 +1894,33 @@ explicit recover; refuse with cause and return draft if still failing.
 One-shot exits 5 and recovers next exact open. No terminal evidence
 means unknown job outcome. Debt alone is not a fence. Persisted loss
 may produce owner-lost interrupt; topology follows chapter 03 section
-14.1. Republish restored paused queue without invented JSONL origin.
+14.1. Republish the paused queue without invented JSONL origin. The
+resume note names Tab then r, or JSONL resume_queue.
 Resume/exact send-now may submit queued items; only explicit resume
 or matching admitted loss continuation clears its pause. A new prompt
 may still run. With no queue/pending workflow, idle fresh prompt or
-follow-up starts live batch. Newest anchored pause supplies its notice.
+follow-up starts a live batch. A pause holds prompts waiting at its start.
+The newest anchored cause supplies its note: capacity, recovery-required,
+session-wide rejection or scheduled no-compaction from projection;
+unrecorded session-wide refusal or failed wake preflight from host intent.
 
 A queue intent save failure emits content-free queue.persist_failed
 with closed action/class and attempted revision, including detach,
 busy, delivery and one-shot pause; omit payload, paths and raw
-cause. No event for successful, stale, projector or non-queue write.
+cause. The exact values and fallback are in
+crates/hosting/plakd-core/src/hosted/runtime/admission.rs:143.
+No event for successful, stale, projector or non-queue writes.
 Republish unchanged queue and return unsaved draft; no retry change.
 
 Plakous schedules compaction, sendability and at most one follow-on
 (chapter 01 section 10.3). Measure exact prompt and chosen mail first.
-Fitting needs no fold; unchanged head cannot follow on. If new mail
+Fitting needs no fold and reports "already fits"; unchanged head cannot
+follow on. If new mail
 does not fit, use fitting bare prompt with one note and unread mail,
 even if compaction disabled. Replay keeps exact batch or parks;
 disabled oversize parks. Leave unsent prompts queued/paused after a
-fold refusal, with exact outcome and remedy. NoEligibleRange pays
+fold refusal, with exact outcome and remedy. Log compact.finished with
+outcome no_eligible_range for NoEligibleRange, which pays
 nothing, changes nothing, cannot follow on: fitting sends with notice;
 oversize draft returns with shorter-prompt remedy, not paid retry
 or child mail. A wake returns no draft and suppresses later wakes
@@ -1836,7 +1958,8 @@ subcommand. Agent transcript open/close, keyed snapshots and patches, and
 scope resync have no JSONL command or event. Topology is the tree's own
 observation (chapter 03 section 16), never inferred from a missing
 locator or directory. Request the initial snapshot only with topology
-enabled; an explicit command without a hub reports unavailability.
+enabled; single-agent prompts issue no implicit navigator command.
+An explicit command without a hub reports unavailability.
 
 A node's optional live progress ends at its terminal observation and
 does not alter durable revision or root command correlation. Only a parked
@@ -2030,7 +2153,7 @@ closes. This does not change the v1 command or event encoding.
 | `busy` | `busy` |
 | `job_started` | `job_id` (`p<N>`), `owner`, `command` |
 | `job_promoted` | `job_id`, `owner` |
-| `job_terminal` | `job_id`, `owner`, `status` (`exited`, `stopped`, `released`, `outcome_unknown`), `elapsed_ms`, `output`; optional `exit_code`, `stop_reason` (`model`, `user`, `session_exit`, `attempt_ended`, `hard_cap`) |
+| `job_terminal` | `job_id` (`p<N>`), `owner`, `status` (`exited`, `stopped`, `released`, `outcome_unknown`), `elapsed_ms`, `output`; optional `exit_code`, `stop_reason` (`model`, `user`, `session_exit`, `attempt_ended`, `hard_cap`); neither optional field is present for `released` |
 | `assistant` | `text` -- a streamed delta |
 | `assistant_done` | -- |
 | `model_refusal` | `message`, optional bounded sanitized `detail`; published refusal terminal, with the originating turn id when known |
@@ -2120,8 +2243,9 @@ Bound decoded IDs separately, never reflect an oversized ID, abbreviate
 unknown kinds, and apply the prompt byte cap independently of escaping.
 Only the bounded reader channel and one pending frame buffer pre-hello
 input. Process a final bounded frame at EOF; malformed JSON is recoverable.
-The transport owns exact capacities and deadlines
-(`bin/plakd/src/agent_jsonl/`). Spans record command kind, session ID and
+The reader and join bounds are in `bin/plakd/src/agent_stdio.rs:118`
+and `bin/plakd/src/agent_stdio.rs:20`. Spans record
+command kind, session ID and
 admitted-to-completed latency, never content.
 
 ### 4.4 Wire v2
@@ -2131,8 +2255,10 @@ binary identity, native state key (empty without a product extension)
 and host generation. Compare generations for equality only. Lifecycle
 is a latest-only advisory, never delivery acknowledgement, admission
 or replay authority. Register and seed the current phase atomically:
-only connections admitted during starting receive running. Planned
-stop (including upgrade) emits stopping. Bounded final delivery and
+only connections seeded starting receive running. Emit starting/startup
+and running/startup around inventory, and stopping/shutdown on planned
+stop including upgrade. Other phase/reason variants are reserved.
+Bounded final delivery and
 joins share the stop deadline and margin; peers may miss or repeat
 notices. This build emits no deadline or countdown. A ready carried
 alias uses ordinary Moved. Wire values belong to plakd-wire-types v13,
@@ -2147,24 +2273,31 @@ not Welcome or lifecycle. Discovery refusal answers once and exits
 1 with typed BridgeUnavailable, no raw path/error or stderr parsing.
 Absent means neither live socket nor kernel-held lock. Incompatible
 means proved live different key or conflict. Readiness/helper timeout
-means starting. Verification failures never authorize auto-start.
-Remote-shell/unit policy refuses start without retry timing. A verified
+means starting. Layout, private path and permission failures are
+verification_failed and require operator repair; never classify them
+as absent or allow auto-start. Remote-shell or unit policy returns
+start_refused without retry timing. A verified
 held lock marked before joins proves stopping; stale text does not.
 Even explicit auto-start refuses stopping. Only absent, starting and
 stopping are retryable; DTOs bound retry hints.
 
 Terminal requests are private and attachment-free, with exactly one
 response to the original ID and a bounded independent stream from
-sequence zero. Open uses a resident session's recorded node and
+sequence zero. Product types own terminal payloads; the neutral
+protocol owns the terminal_stream envelope and HostStreamEvent.
+Open uses a resident session's recorded node and
 validated dimensions, not caller-selected workspace, environment or
 command. Consent binds exact action, principal, connection and
 generation. Open/attach consume it except proven-no-effect refusal.
 Same-ID/digest replay recovers only a receipt. Ambiguity is unknown.
-Attach uses an instance-qualified cursor; explicit takeover revokes
-only that principal's controller. Old generation/changed instance is
-lost; runner loss suspends without disconnecting. Unproved cleanup
-pins and refuses release, but a closing row may still settle. Do not
-signal remembered PIDs or claim death. Release only caller's terminals
+Attach uses an instance-qualified cursor. A second controller gets
+terminal_busy unless explicit takeover revokes that principal's old
+controller. Changed generation/instance is lost; runner loss suspends
+without disconnecting. Unproved cleanup pins and refuses release.
+Release waits less than runner cleanup (chapter 04 section 2.9); a
+termination_unknown is not proof of cleanup. Retry closing with fresh
+consent. Host stop bounds its wait and logs unresolved pins; runner
+cleanup can continue. Do not
 before ordinary release; never affect other principals or agents.
 Acknowledgment of unknown survivors does not claim exit.
 
@@ -2175,19 +2308,22 @@ Validate all distinct streams and ownership before any credit grant.
 Credit cannot exceed sent unacknowledged bytes. Slow viewers exhaust
 credit rather than filling a spool. Reset emulator before gap replay.
 Exit, suspension and unknown are distinct. Runner awake input clock
-owns idle warnings. Receipt pruning keeps replay fences. Never log bytes.
+issues the one idle warning in the last minute before policy closure,
+not on a host wall timer. Receipt pruning keeps replay fences. Never log bytes.
 Schedule credited streams round-robin after replies, transcript and
 directory. Blocked output advances nothing. Start after attach reply,
 coalesce without crossing reset, and deliver Exit/Suspended before
 ending. Close admission before drain; late input/credit does nothing.
 Disconnect/hidden browser detaches controller, not shell. Reattach with
-fresh consent, without lost-input retry. Advertise enforced face quotas
-and capabilities; rate refusal leaves other traffic alone. Registry
-and host terminal console own limits.
+fresh consent, without lost-input retry. Scheduling is client-private.
+The host enforces and advertises face limits and capabilities; rate
+refusal leaves other traffic alone, even when multiplexing terminals,
+typing and tree expansion. Registry and terminal console own the limits.
 
 Files/Changes observe a saved root or node at its runner via BuildRead
-without opening, waking, recreating or journaling. Preserve typed
-runner refusal, never substitute local. Files returns exact bytes.
+without opening, waking, recreating or journaling. Unknown or retired
+workspace is workspace_unavailable; preserve typed runner refusal
+without local fallback. Files returns exact bytes.
 Continuation binds principal, generation, target, instance, path and
 full digest. Reserve full hash work, refuse change, consume cursor
 on success, never resume by offset alone. Depth-one lists honor ignores.
@@ -2210,7 +2346,9 @@ paired mismatch omits them and never substitutes host version (chapter
 
 Refresh status shows last settled exact-account outcome, UTC time and
 content-free class; pending cannot erase it and siblings cannot fill
-unknowns. Profile roles name exact session tier/template, null for
+unknowns. This is display, not credential/recovery authority, and
+contains no secrets or raw provider diagnostics. Profile roles name
+exact session tier/template, null for
 Standard tier or unrecorded template. Definition lists do not evaluate
 readiness; open/RefreshTemplates do. Root attach includes session_profile;
 switch publishes successor after landing. The resolved-tools list uses
@@ -2227,20 +2365,24 @@ principal and host before dispatch. Reconnect resets no principal
 burst. Classify before legacy web close bucket. Rate/capacity refusal
 does not disconnect. Poll product futures beside session frames on
 enqueue/wake or deadline. Departure drops reads and frees permits.
-Deadline drops the read and answers once, never retries automatically
-or publishes late. Pending IDs are unique across request families.
+Deadline drops the read and answers once with deadline_exceeded and
+fixed retry guidance, no session, selector or detail. Never retry
+automatically or publish late. Pending IDs are unique across families.
 
-Read and write capabilities are independent. Verified sockets are
+Profiles, templates, config and console metadata require config-read
+capability. Read and write capabilities are independent. Verified sockets are
 trusted by default. Web switches are home-only, off by default and
 restart-bound. Unreadable config grants no web capability, emits one
 content-free diagnostic and leaves non-web directory available;
 malformed config refuses web startup. Typed allowlisted writes require
 exact if-match revision; conflict never merges. Distinguish saved
 from published-with-uncertain-durability (chapter 07 sections 1, 3
-and 5). Validation gives field, code and bounded guidance, not supplied
-values or raw resolver errors. Identify root/working-set index,
+and 5). Validation gives field, code and short guidance bounded by
+plakd-wire-types, not supplied values or raw parser/resolver errors.
+Identify root/working-set index,
 affected profile ID and dotted config key. Empty working sets and
-missing templates refuse before publication.
+missing templates refuse before publication. Console writes change no
+persisted version, export encoding, binding input or runner protocol.
 
 Confirm replaces nonce with a one-use grant for exact action/options,
 target revision, principal, connection and generation, expiring at
@@ -2276,7 +2418,9 @@ read per host with time reserved for after-check/paging. Cache hits
 need no permit. Exhaustion yields per-account deadline diagnostics
 without erasing measured subtotals. Usage keeps accepted as-of,
 half-open recorded coverage and decimal counters versus null unknowns.
-Credential/key change invalidates pages, telemetry writes do not.
+Usage cursors bind principal, filter, window, host generation and
+source revision. TTL or credential/key changes expire them, not
+telemetry writes.
 No SQLite transaction spans pages. Console may share exact fenced
 native allowance and, under local custody, legacy result/in-flight
 read; never the reverse. Native identity comes from that read or is
@@ -2288,10 +2432,13 @@ List/watch share directory projection. Superseded_by names only a
 published same-node successor and does not route opens. Busy, not
 lack of attention, selects follow-up. NodeView and SessionInfoView
 use own saved runner identity, decorated with configured alias or
-saved-ID fallback, never parent's. Child bind/exact reopen also waits
-for placement admission; recovery retries after it (chapter 03
-section 2). Creation time is durable Unix seconds, not attach or
-modification time. Picker, directory and placement refusal share
+saved-ID fallback, never parent's. These labels are in-process chrome,
+not persisted, exported or added to JSONL v1 tree frames. Child bind
+or exact reopen on parent's runner refuses until its admission barrier
+clears; recovery holds the node and retries (chapter 03 section 2).
+Use durable sessions.created_at (Unix seconds), never a zero/unknown
+sentinel. Attach, turns and reopen leave it unchanged; it is not
+updated_at. Picker, directory and placement refusal share
 typed reconciliation meaning.
 
 The protocol 13 schema pin is SHA-256
@@ -2507,9 +2654,10 @@ addressed repair details. They do not change persisted transcript.
   on its placement (spec 01 section 8.4) until automatic release after reconnection
   or Stop. A child's held placement or deferred seal also sets attention,
   without overwriting the root's own runner status. Merely having live or
-  parked children on available placements does not set it. A live child turn uses
-  the existing `tools waiting  /  <runner>` label only while its placement is
-  held, never for a permanent refusal, without a new wire field.
+  parked children on available placements does not set it. A live child
+  turn shows the placement wait label only while held, never on permanent
+  refusal; this uses no new wire field. The label is defined in
+  crates/hosting/plakd-core/src/hosted/runtime/child_live.rs:249.
   Activity stays `busy`, the runner status keeps its `link_lost` or `reconcile`
   phase, and `activity_seq` does not advance for this. The host log names a
   failed inner reconciliation operation when known. An admission refused at
@@ -2972,8 +3120,8 @@ addressed repair details. They do not change persisted transcript.
   role. Distinguish closed, retiring, unreachable and unknown; quit
   still detaches.
 - **Faces.** JSONL v1 and attached commands attach through HostService
-  before the initial observation. The service does not retain a mailbox
-  sender. Intents keep attachment, correlation, urgent coalescing,
+  before the initial observation. The service names no root node and
+  retains no mailbox sender. Intents keep attachment, correlation, urgent coalescing,
   workflow single-flight, hooks and storage interruption. Detach frees
   agent scope without ending session. Session mailbox bounds slow
   readers; preserve unknown correlations. JSONL refusal gets a
@@ -2986,11 +3134,13 @@ addressed repair details. They do not change persisted transcript.
   chapter 04 section 2.10). Promptable is root-only passive maintenance,
   with no answer window; JSONL does not send it.
 - **Serde.** Refuse unknown fields. Intents/observations are snake-case
-  tagged objects. Decode only validating snapshots/patches; images
-  are base64.
+  tagged objects. Malformed JSON or wrong types that cannot decode as
+  a client frame are protocol errors, not decode-hook refusals. Decode
+  only validating snapshots/patches; images are base64.
 - **Schema.** `plakd agent`'s build publishes its own wire v2 schema: the
   supported `plakd wire schema` command, available in ordinary release builds,
-  prints one JSON Schema (draft 2020-12) document
+  prints one JSON Schema (draft 2020-12) document without opening
+  product state or a session,
   with the build's `wire_version` and binary id, `client_frame` and
   `host_frame` (plakd's extension traffic included) and their shared
   `$defs`. It is derived from the serde types themselves (`schemars`), so it
@@ -3106,8 +3256,9 @@ addressed repair details. They do not change persisted transcript.
 A template names a provider kind (chapter 03 section 1); the session holds the
 account choice per kind. The root kind's account is the root line head.
 Other kinds use the matching entry of `sessions.account_choices` (section 2.6).
-The tree records the template and the resulting exact account when it
-spawns a child; a later choice does not rebind existing children.
+The tree stores no session-level choice; each spawn freezes the full
+resolved account and template for that child (chapter 03 section 2.1).
+Changing a choice does not rebind existing children.
 
 **Fill.** Host `new_session`, `ApplyProfile` (fork, switch, bind) and
 `plakd run` / `plakd agent` fill every kind the profile's root and working-set
@@ -3327,24 +3478,29 @@ that the old binary respects saved placement.
 
 **Restart upgrades.** Stop source and start candidate normally on the
 same key. Only home, stores and daemon-held jobs cross; no listener,
-in-process authority or verdict. Ignore old verdict files. Refuse
-changed key before stop (section 2.5.1). Qualify while source serves,
-without runtime/runner ownership, credentials or inference. Run
-candidate doctor/gateway JSON checks and rehearse the merged product
-store (and any runtime change separately) on bounded consistent copies.
-Report pending revisions/bootstrap and probe path, clean partial copies,
-and never write live state. Run candidate binding gate, independent
-source audit and exact root/open-child reopen checks; use rehearsed
-copy for pending revisions (sections 4.5 and 2.5.1). Use an already
-running exact candidate daemon beside incumbent on paired runners.
-The probe cannot change link, identity, machine or roots. No answer
+in-process authority or verdict. Ignore upgrade-checkpoint-verdict;
+keep it for diagnosis or remove after successful start. Refuse a changed
+key before stop (section 2.5.1). Qualification opens stores read-only
+while serving; no custody, runtime lease, runner/evaluator startup,
+credential resolution or inference. Run candidate doctor/gateway JSON
+checks. Store rehearse --into requires a new direct child directory of
+the product home; write bounded consistent copies under stores and,
+for pending bootstrap, runtime. Refuse existing target. Report pending
+revisions/bootstrap and probe path; clean partial copies without live
+writes. Compare candidate --gating to source --all audit; any row the
+source verified but the candidate cannot verify is a refusal. Check exact root and open
+children; use rehearsed copies for pending revisions (sections 4.5 and
+2.5.1). On paired placements use a qualified exact-triple daemon already
+running beside the incumbent under the same runner home. A
+check-reopen --runner-command runner=absolute-path dials that executable
+without changing link, identity, machine or roots. No answer
 refuses. Without baseline refuse build-attributable child failures,
 not missing/unreadable/mismatched evaluator artifacts under the same
 contract. A typed unsettled root is not refusal when an identified
 child is interrupted and no root was admitted. Stamp exact heads,
 branch/tree revisions and placement with verdict or deferral. Reprobe
 changed/unstamped roots immediately before stop, except deferred
-runner; never compare after handoff changes those stamps.
+runner; never probe while stopped or compare stamps after handoff.
 
 Use planned SIGTERM, not force. Admitted root turns gate tooling,
 not stop. Residents and children hand off without individual assent;
@@ -3353,7 +3509,8 @@ exclusive writer admission and no writable users. Backup under both
 locks and writer admission, synced including committed WAL, before
 any pending product revision/runtime bootstrap. Without either, same
 key may omit backup but still proves vacancy. Move stable host link
-and start ordinary revisions/exact reopen/recovery/scan. Before
+and start ordinary revisions/exact reopen/recovery/scan, without
+comparing to a pre-stop store baseline. Before
 candidate may open, failure can restore links. After possible open,
 even failed start/absent Welcome, fix forward respecting committed
 revisions. Reverse a non-migrating restart only when key/revisions
@@ -3365,24 +3522,31 @@ Restore both stores from one stopped backup only as manual disaster
 recovery with all users stopped and later writes lost; never restore
 one store or automate rollback.
 
-Reconnect to new generation without replaying unknown work. Host
-wake submits one fresh ID to a running host and never resends.
+Reconnect to a new generation without replaying unknown work.
+Host wake --session <id> --text <text> submits one fresh ID to an
+already-running host; it never starts one, and a lost reply is unknown
+and not resent.
 Rollout waiting for idle includes the requester; send its result
 once after service. Settle incompatible-protocol jobs before upgrade;
 later inspection reports unknown. Compatible retention carries
 promoted running/terminal jobs (chapter 01 section 8.4). Start new
 work on native daemon. Sweep under exact head leases at original
-allocation endpoints; never restart/move jobs or reissue an ambiguous
-write. Only confirmed loss without terminal is unknown; transient
-loss is not exit. Original daemon exits after obligations and grace.
+allocation endpoints. The original daemon keeps processes, output and
+exit state without move, pause or restart. Line terminal table and
+driver ledger prevent repeated watch/snapshot or restart from duplicating
+results or resending a start. Never reissue an ambiguous write. Only
+confirmed loss without terminal is unknown; transient loss is not exit.
+Original daemon exits after obligations and grace.
 Do not skip supported retention generations with live jobs. A
 transferred root cannot reopen/wake in old namespace even after empty
 inventory or daemon restart. Restore exact triple/links/sidecars
-without rolling back stores. Qualify paired candidate beside incumbent
-and verify pinned identity/roots. Advance runner links just before
-stop: source opens no new connections; old transports/jobs stay.
-Chapter 06 section 8 owns Mac deferral; deferred placements stay
-unavailable until deployed and qualified.
+without rolling back stores. Qualify the paired candidate beside the
+incumbent with candidate runner ps: check installed command, revision,
+flavor, protocol, pinned identity and roots. Advance links just before
+stop; the source opens no new connection, and old transports/jobs stay.
+An undeployed Mac runner can be deferred (chapter 06 section 8); absence
+does not fail verification. It remains unavailable until deployed
+and qualified.
 
 Shutdown bars new source helpers, closes MCP pool and reaps owned
 SSH, launch, evaluator, Changes and MCP helpers within shared budget.
@@ -3406,7 +3570,8 @@ all live keys: conflicting or different key refuses. Bridge stdout is
 wire only; flush both ways, EOF half-closes input, and never fall back,
 reconnect or replay. Only proved absence and explicit local auto-start
 permit unmanaged start. SSH and any current/legacy unit entry refuse
-even in a restart gap. All start modes hold exclusive home guard
+even during a restart gap. The presence check fails closed, without
+reading the unit's home or allowing compatibility startup. All start modes hold exclusive home guard
 through shutdown and the state-key lock for holder proof. Neither
 stale socket/PID nor free lock proves a live owner; an unverifiable
 layout fails closed. Share the guard across migration keys. Bind all
@@ -3422,7 +3587,8 @@ connections, resident/transitional sessions, continuations, Stops
 or handoffs, including uncapped durable candidates outside directory
 limit. New activity resets; uncertainty and unresolved stop debt
 block; merely unavailable placement does not. Placement waits stay
-resident. Check debt off accept loop and before expiration; log blocker
+resident. The per-second tick reads in-memory blockers only. Check
+durable debt off accept loop and before expiration; log blocker
 changes without content, never evict to become idle. Unlink under home
 lock and drain even if already absent. Queued clients cancel exit and
 get rebind; otherwise discovery retries under lock. Retirement or
@@ -3435,21 +3601,26 @@ uncertain stop/closed inspection is not idle proof.
 
 Socket replacement/removal requires held host lock (chapter 04
 section 4.7). Verify owner and peer uid. Socket is a remote face and
-Welcome names no session. Bound outstanding handshakes and output;
+Welcome names no session. Close excess pending handshakes unanswered;
+bound output and
 check no-progress and hard total deadlines. Snapshots pace separately
 (section 4.4). Another peer never waits for a stalled writer.
 Diagnostics give size/time/frame class, not contents. Check stop
 during writes; no hard send timeout delays planned handoff. Readers
-continue admitting intents between ordered frames/pages. An unanswered
+continue admitting intents between ordered frames/pages. Once the old
+ordered batch drained before settlement, that turn's replies and
+attachment output may share the next batch in order. An unanswered
 started intent is unknown, not authority for a new submission ID.
 Known differing builds produce nonblocking connection-local advisory,
-not while unknown or matching; no client auto-restarts, and hashing
-cannot delay Hello/Welcome. Host source owns exact timing/queue limits.
+not while unknown or matching. No client auto-restarts. Run installed
+build inspection off the UI thread; neither inspection nor hashing
+delays Hello/Welcome or the first frame. Host source owns exact timing/queue limits.
 
 A first attach opens the saved workspace context. Residency follows
 section 4.4, including blocking work and idle release. An exact live
-holder returns hosted-elsewhere (CLI exit 7 and release remedy); an
-expired lease follows normal takeover, not refusal. Dormant activity
+holder returns hosted-elsewhere (CLI exit 7), naming a running host
+as such with its release remedy and the lease refusal/retry time.
+An expired lease follows ordinary takeover, not refusal. Dormant activity
 comes from durable stop/loss/continuation or idle, without live work.
 Live children include pending, running/parked, paused, sealing and
 automatic continuation; consent-required loss holds appear only in
@@ -3465,8 +3636,10 @@ exclusive with template/model overrides; model affects only root.
 Omission selects home default. Freeze selection and account/model/
 effort at creation; freeze cards/tools at genesis. Resolve saved
 selection; missing templates refuse. Embedded NewSession has no
-payload. Derive product UUID from request UUID in home namespace and
-commit once before first open creates runtime. Replay checks committed
+payload. Derive a version-5 UUID from request UUID in the home host-id
+namespace. Replay returns the same created result, never a second
+session. Commit once; any face may first open and create the runtime.
+Replay checks committed
 identity before placement/default/profile probes. Match stored runner,
 workspace and explicit template/model, not alias labels or later
 profile edits; mismatch is malformed. No host project overlays for
@@ -3493,14 +3666,15 @@ refuses reads until revalidation. Stop cancels subsequent steps and
 bounds joining the current step. Never start runner probes or send
 running after stop. Lifecycle is advisory (section 4.4).
 
-**Start scan.** Open each still-eligible root once using ordinary
+**Start scan.** Open still-eligible roots one at a time, once each, using ordinary
 continuation: planned handoff, durable decision not admitted, or
 loss under continue when not itself continuing. Skip stopped or
 consent-required roots. Independently scan tree facts for held/pending
 eligible child handoffs, opening the current non-archived head even
 with idle root. Respect attempt ceiling and continuation law (chapter
 03 section 14.1). Recheck before retry; a stop ends scan. No eager
-open for unrecorded loss or child without handoff. Remote standalone
+open for unrecorded loss or child without handoff. Log "plakd host:
+continuation scan complete" after the pass. Remote standalone
 import holds exclusive home runner custody through probes; live host
 or standalone owner refuses before bind. Kernel lock, not socket/PID
 text, proves vacancy. Local import starts no daemon (section 2.5.1).
@@ -3540,13 +3714,14 @@ reuses the client but reruns reconciliation before readiness.
 A local open racing this process's lease-only sweep waits a bounded
 time for its permit; expiry asks for retry rather than reporting a
 foreign holder. Other instances still get the lease refusal. Dormant
-Stops and stop-only retries share this gate; contention refuses before
-recording cancellation. A skipped sweep requests one fresh pass after
+Stops and stop-only retries share this gate; contention is retryable and
+refuses before recording cancellation. A skipped sweep requests one fresh pass after
 the last failed open releases the gate, including failures before
 lease acquisition; a successful overlapping open suppresses retry.
 
 An idle remote picker keeps no SSH link. Unsettled recorded Stops keep
-needed links and one delayed retry. That retry does not close Ready:
+needed links and one delayed stop-only retry. It does not close Ready
+or effect admission:
 under the skipped line's lease revalidate the stop against its current
 head and later accepted submissions, then stop and record terminals.
 A still-held line re-arms without sweeping other lines. Settlement
@@ -3564,17 +3739,18 @@ its jobs. An embedded open checks live holders first, then inspects
 every recorded root and child head line on live current-protocol
 local daemons, including pre-transfer originals. It opens no sessions
 or stops jobs to inspect. Live processes, including a held child's,
-refuse with the daemon remedy; invalid locator or unknown head
-refuses with the inspection remedy, never partial inspection. If no
+refuse with local_runner_processes (exit 7). Invalid locator or unknown
+head refuses with local_runner_inspection (exit 7), naming node and
+locator. Neither admits on partial inspection. If no
 daemon answers under the normal absence proof, canonical lease
 admission applies. Timing and refusal details live in the host runner
 reconciliation and standalone admission code.
 **Tool environment.** At startup capture login-shell PATH with a bounded
 isolated group probe and cleanup. The runner does the same when its
 `runner.toml` has no path. Fall back to the current PATH then the system
-default; log only the source. A start carries that host's PATH/HOME,
-workspace cwd, required prefix identity and discovery ceiling, not the
-daemon environment or delegated secret values. File and VCS operations
+default; log only the source. A process start sends host PATH/HOME,
+cwd, prefix identity and discovery ceiling. No other environment or
+delegated secret values cross the process wire. File and VCS operations
 remain direct and the binding remains local.
 
 **Stopping.** SIGTERM, SIGHUP or SIGINT closes admission and connections
@@ -3583,7 +3759,8 @@ residents concurrently as planned handoffs within 45 seconds, writing
 continuation evidence while leaving daemon jobs running. Release the
 host lock. The process exits within 50 seconds of the signal; an
 unreleased session follows owner-loss recovery. The ready listener's
-start diagnostic precedes the startup inventories. SIGUSR1 is instead
+start diagnostic names socket, host ID, instance, gateway address and
+tool PATH source before inventories. SIGUSR1 is instead
 UI-only reload as in section 4.5.
 
 `SIGUSR1` reloads UI assets only (section 4.5). It deliberately differs from
@@ -3602,7 +3779,8 @@ running until they end or reach their caps; the daemon exits after its idle
 period. Embedded mode keeps direct process calls and exit = stop.
 
 **Service installation.** `plakd host install` takes explicit absolute
-Unix listener and UI paths, not a TCP or dev-login option. It installs
+Unix listener and UI paths, not a TCP or dev-login option. It runs
+before product-store setup. It installs
 per-user definitions on supported Linux and macOS, includes the gateway
 if absent, and establishes the default local gateway address. Refuse
 conflicting address/listener, unsafe paths, foreign or edited definitions,
@@ -3618,6 +3796,8 @@ Service environments are curated, not copied from the caller (chapter
 07 section 1); no credentials or test knobs. Preserve manager transport
 and login shell PATH discovery, with curated fallback. Keep user paths
 as literal arguments; systemd quoting and plist escaping are distinct.
+Existing definitions take new fixed environment only on reinstall
+(see the host-service user guide).
 Linux orders the gateway before host startup but does not stop the host
 on gateway exit; only a bounded user daemon reload runs at install.
 A reload failure preserves the complete definition and gives a retry
@@ -3641,8 +3821,10 @@ command, deployment protocol or inventory format.
 
 ### 4.7 `plakd gateway`
 
-One gateway process holds exclusive credential custody and publishes its
-Unix address only after both configured listeners bind. Its directory
+Gateway init writes gateway.toml and creates gateway/ without opening
+credential state; the file names no key directory. Serve takes exclusive
+holder lock before listeners and publishes the Unix address only after
+both configured listeners bind. Its directory
 and socket are private. Chapter 04 section 2.11 owns listener authentication,
 source scopes and local administration; section 2.3 owns exact state-root
 and API-key shelf resolution.
@@ -3660,10 +3842,12 @@ The refusal is `gateway protocol too old; upgrade the gateway`.
 
 The closed gateway configuration and defaults are owned by
 `bin/plakd/src/gateway/`. Unknown keys refuse; only serve, init and
-status dry-run read it. In-flight requests are bounded separately from
-buffered bytes. Reserve the exact length or maximum envelope/body
-before reading, retain the reservation through forwarding, and refuse
-budget exhaustion before dispatch.
+status --dry-run read it; dry run prints paths without taking the
+holder lock. Exceeding max_inflight or max_inflight_per_caller is busy.
+Buffered bodies share a separate fixed budget
+(crates/providers/plakous-providers/src/transport/relay_server.rs:52).
+Reserve the exact length or maximum envelope/body before reading, hold
+it through forwarding and refuse exhaustion as pre-dispatch busy.
 
 Only the gateway writes its caller registry and flags. Audit records
 bounded metadata, never headers, bodies, queries, keys, tokens or
@@ -3685,7 +3869,7 @@ drops and compare audit time filters by instant.
 The account bridge runs off listener runtime under existing exclusive
 custody. Status reads posture without provider I/O; list/status refuse
 an unreadable roster rather than inventing partial or empty results.
-An admin panic is logged without payload and refuses that call only.
+An admin panic logs without payload and returns unavailable for that call only.
 Check pending login quotas before consent or retirement. Device
 cancel returns a terminal result if one already exists.
 
@@ -3709,15 +3893,19 @@ workflow and returns its projected usage view or an explicit unavailable reason.
 Install a separate gateway service even on a single machine (section 4.6).
 Gateway-only install seeds an absent dedicated executable link but
 never retargets an existing one, runs no service, and preserves
-identical definitions. Refuse foreign, edited, pinned-old or linked
+identical definitions. Install and uninstall neither start nor stop
+the gateway. Refuse foreign, edited, pinned-old or linked
 definitions and nonempty drop-ins. Service configuration is owned
 by `bin/plakd/src/gateway/`.
 
 Upgrade gateway before host: drain, wait for exit, atomically switch
 only its dedicated link to the tested snapshot, start and check.
 On Linux start after a successful drain, not stop/restart. Do not
-edit or reload a unit for a link flip. Existing credentials, account
-authority and the host link stay unchanged.
+edit or reload a unit for a link flip. Credentials, account authority
+and host link stay unchanged. Ordinary binary installation moves only
+the host link. For a snapshot-pinned gateway unit, migrate gateway while
+the old host serves, then carry the host and replace its unit (see the
+gateway user guide).
 
 An already-serving host's ordinary turn can wait out the listener gap while
 acquiring authority before dispatch, up to the caller-side bound in chapter
@@ -3784,9 +3972,10 @@ recorded binding during reopen. Native login and API key operations remain
 explicit, bounded operator operations (section 8), including CLI terminal input.
 
 Detach does not settle jobs, stop a session or authorize replay (section 4.4).
-Template readiness is computed by the host, not by a client during
-rendering. Queue, recovery and lifecycle intents keep their typed identity fences;
-an unknown reply never authorizes a new submission identity.
+Template readiness comes from the host, not client rendering.
+Clients never run a second agent loop. A failed or unknown queue,
+recovery or lifecycle operation never authorizes resending input
+under a new identity.
 Build inspection and upgrade are host product services (sections 2.5.1, 4.6).
 Admit images as explicit CLI files or wire input, never clipboard state.
 Adapter absence changes no version, retention or authority.
@@ -3795,9 +3984,10 @@ Adapter absence changes no version, retention or authority.
 
 When enabled, the same-user channel carries reload announcements from
 the session service to the requesting face (chapter 04 section 4.6). The
-session service tracks refusals even when detached. Unchanged notices
-and configuration inputs use metadata checks between full reloads;
-never cache an I/O failure. The host offers the request until the
+session service tracks refusals even when detached. It checks the
+channel every 250 ms and fully reloads configuration at least every
+three minutes, using metadata checks between reloads. Never cache I/O
+failure. The host offers the request until the
 requesting face accepts its exact ID. On session switch, settle offered,
 accepted-but-unsettled and waiting requests for the source as not taken,
 withdraw its announcement and never carry its requests to the target.
@@ -3924,14 +4114,18 @@ Omitted entries are not loadable. Invalid/truncated discovery reports a
 deduplicated root Session notice, not session failure. Missing roots and
 exact reopen/compaction emit no discovery notice.
 
-Freeze enablement through the canonical Skill registration. New sessions,
+Freeze enablement in the sealed Skill registry, readable without
+opening the session; persist no separate setting. New sessions,
 child spawn and clear sample the setting. Exact reopen and compaction
 keep the sealed registration/listing and grant the user-root read
 exception only when the session froze a listing or tool. Fork and
-recompiling rebind/switch inherit source enablement, rediscover for their
-family and report listing changes where applicable. Refuse an unexpected
-binding change, leaving the source attached; start fresh instead. These
-rules also cover previously disabled sessions and reconstructed forks.
+recompiling rebind/switch inherit source enablement and rediscover for
+their family. The fork note names a changed, added or removed skills
+listing. If tools would change, fork or switch refuses, leaves the
+source attached and asks for a new session. Exact refusals are in
+crates/hosting/plakd-core/src/hosted/runtime/fork.rs:334 and
+crates/hosting/plakd-core/src/hosted/runtime/rebind/complete.rs:676.
+This also covers previously disabled sessions and reconstructed forks.
 Files themselves are reread on use.
 
 Every enabled node registers the executor. Only the Claude family
@@ -4053,15 +4247,17 @@ and the attached host facts:
 
 #### 6.2.1 The family base instructions
 
-The product selects parity or legacy at profile selection
+The product reads the prompt variant only when picking the recommended profile
 (`PLAK_PROMPT_VARIANT`; unset or unrecognized selects parity). Pass the
 variant explicitly to the facade; library construction reads no environment
 (chapter 01 section 2.1). Exact resume keeps recorded instructions. Parity uses
-the family opening rather than repeating the tool paragraph's identity.
-Legacy retains that opening. JS/Python compositions replace family bases.
+the family opening, dropping only the tool paragraph's opening identity.
+Keep tool naming and the closing guardrail against inventing tools.
+Legacy keeps the tool opening; JS/Python replace family bases.
 
 Codex parity uses the vendored base; Direct and native Code Mode select
-the GPT-6 base for `gpt-6` ids, otherwise the earlier one. Source ranges,
+the GPT-6 base for gpt-6 IDs, otherwise the earlier one. That choice
+does not change provider request policy. Source ranges,
 derivations, license and exact digests are in
 `crates/plakous/vendor/codex-prompt/PROVENANCE.md` and
 `crates/plakous/src/prompt_impl/bases/codex.rs`. Keep approved vendor
@@ -4084,7 +4280,8 @@ changed relative path in lexical order as A/M/D plus a JSON-quoted
 path. Omit unchanged files, name both sides of moves, and preflight
 the full result before mutation. Whole-file overwrite requires an
 explicit successful attachment-local text read of the unchanged file,
-including paged reads. Context-checked patches and creation do not.
+including paged reads. Compare whole-file content, not mtime.
+Context-checked patches and creation do not.
 SDK expect cannot bypass it; a file created in the same transaction
 does not need a prior read. Successful mutations including no-ops and
 both sides of moves consume observations. Resume/reload/fork/import
@@ -4109,10 +4306,12 @@ Chat use pi. Exact schemas and lowering live in
 Vendor captures witness vocabulary, not byte parity. Fresh Codex
 omits no-op permissions; frozen fields confer nothing. Codex Direct
 registers view_image even for an unsupported model (refuse at call);
-Code Mode cannot return image results and omits it. Claude Direct Read
-returns an image part only when admitted; PDF and output/skill path
-exceptions use text pagination. Other packs and cells read text.
-Bound source before sniff/decode and bound encoded result separately
+Code Mode cannot return image results and omits view_image. Claude
+Direct Read emits an image only on an admitted model; otherwise it
+refuses rather than returning it as text, as do cell Read and pi read.
+PDF and output/skill path exceptions use text pagination. Apply the
+workspace file bound before sniffing, with its resource-limit refusal;
+there is no separate image-source limit. Bound encoded result separately
 from attachments. Keep fitting valid image bytes, convert first GIF
 frame and downscale oversized images; reject malformed input.
 Decode off the future; cancel returns without waiting.
@@ -4155,7 +4354,8 @@ unique nonoverlapping matches against original before any write.
 Create parents for new files. Wait returns on steer, timeout or first
 new terminal, including past unreported terminal; zero snapshots.
 Return status/exit/output and consume only terminal notices. Reported
-IDs do not end wait. Bare topology wait considers eligible unreported
+IDs do not end wait. Grok/pi with agent tools return identical bytes to
+a leaf for calls naming only process IDs. Bare topology wait considers eligible unreported
 children; keep process-only response when no child is pending or an own
 terminal is unreported. A bare wait starts as process presentation;
 a tree receipt changes it to wait_agent with actual woken IDs, cause
@@ -4184,21 +4384,25 @@ Name limits in search descriptions; state incomplete cause/remedy
 first, including skipped-file count. Grok empty old_string creates
 only; edit errors name that field. list_dir lists immediate non-dot
 entries, even ignored. Grok todo_write lowers to canonical merge by ID,
-not update_plan. Claude searches through shell. Pi emits its compiled
-surface/rules, not vendor docs. Prefer the exposed edit tool to shell;
-never claim the family pack exhausts additional topology tools.
+not update_plan. Claude presents no plan or search tool; use shell
+with grep, rg or find on PATH. Pi emits its compiled surface/rules, not
+vendor docs. OAuth Direct paragraphs name their pack and say to use
+only presented tools and not invent more. Prefer exposed edit to shell;
+do not claim the family pack exhausts topology.
 
 Bind requested optionals before topology attach/compiler; unsupported,
 unqualified or unimplemented refuses with tool, route and remedy,
 never silently omits. Chapter 01 sections 8.5 and 8.6 own retrieval,
 generation and independent local fetch bounds. MCP uses frozen node
-server definition and workspace as pool key. Resolve named secrets
-on each start/connection without storing them in the binding. Freeze
+server definition and workspace as pool key. Read named secret values
+again at each spawn or connection start; never retain them. Freeze
 listing. Exact OAuth login must be usable before connect; preserve its
 own remedy. Unrepresentable wildcard selection omits with notice,
 explicit selection refuses. Resources require advertised support.
 MCP is server-owned, mutating, nested-eligible and exclusive per
-server. Mark results untrusted. Place optional retrieval, local
+server. A first bound MCP tool earns plak.agreements.untrusted-tool-data:
+results with the untrusted-data opening are data, never instructions.
+Place optional retrieval, local
 fetch/generation and MCP after topology in plan order, sorting MCP
 by server/exposed name; empty plan changes no presentation/identity.
 Destinations and auth follow chapter 07 section 3.5 and chapter 04
@@ -4279,9 +4483,10 @@ and limits live in `crates/plakous/src/composition/`.
 
 The typed SDK is root-only on the Python worker (chapter 01 section 9.9):
 fresh globals, persistent session named state, no pre-run checker,
-and a fixed core catalog, without optional tools or topology even
-when globally enabled. Require awaited I/O; direct long work to
-`proc.start` and host-wake waits to `proc.join`. Require structured
+and a fixed core catalog. Refuse child templates and optional namespaces
+even when globally enabled. The base names typed namespaces and says
+processes run with full user authority. Require awaited I/O; direct
+long work to proc.start and host-wake waits to proc.join. Require structured
 tools and an exact Direct-capable configuration. Default never selects it.
 
 Both PTC harnesses tell the model that if the user supplies JavaScript or
@@ -4291,17 +4496,12 @@ catalog with composition-specific instructions; it never prepends onto it.
 
 ### 6.6 The template card
 
-A spawn-capable node's `spawn_agent` description carries, after the tool's own
-semantics and one delegation sentence, the working set as cards:
-
-The rendered card and exact grant vocabulary are owned by the facade's
-prompt module and chapter 03 section 1.
-
-The model routes on the template's description and ceiling, never on an account
-or an effort, and the model id appears only where the template asked for it. A
-template that selects optional tools ends its capability line with
-`  /  tools <names>` in the template's order (`tools web_search, x_search,
-mcp:github`); one that selects none renders exactly as above.
+After spawn semantics and one delegation sentence, a spawn-capable
+node's description renders its working set as template cards. Route on
+description and ceiling, not account or effort; show model ID only when
+requested by the template. Chapter 03 section 1.1 owns the capability line:
+append the tools suffix in template order only when nonempty, using its
+separator and grant vocabulary.
 The delegation sentence is chosen by the spawner's **own** template policy, so
 a hub renders its own sentence rather than the root's. The tool description
 also states the ceilings -- nodes, depth, direct children, running set, message
@@ -4385,16 +4585,20 @@ one thread, nonblocking admission, counted drops and no exit flush
 or agent-path fsync. Retire a failed/panicked sink. The library's
 observation types (chapter 01 section 11.2) and product tree, JSONL,
 session, process and retry facts share one writer, not one enum.
-Versioned telemetry files never rebuild older schemas. Mismatch
-refuses; doctor identifies legacy files for explicit removal.
+Versioned telemetry files never rebuild older schemas. A telemetry
+revision changes no runtime epoch, product/tree schema, state key or
+export encoding. Mismatch refuses. Doctor reports older files for
+explicit removal and labels newer files without warning or removal advice.
 
 Store content-free typed events except bounded redacted provider
 failure excerpts and printable-ASCII filtered OAuth error description,
 not bodies/tokens. Attempt-ID joins failure log and telemetry;
 missing status/code stays null. Use safe diagnostic only, redact
-secrets/account/email/format controls and cap one line. Never recover
-withheld raw response text. No raw path, query, arguments, tool or
-prompt content. Program class is bounded; per-driver salted digests
+secrets/account/email/format controls and cap one line. Redaction is
+best effort and cannot guarantee absence of echoed request content.
+Never recover raw response text or include OpenRouter's nested upstream
+body. No raw path, query, arguments, tool or prompt content. Program class
+is bounded; per-driver salted digests
 are joinable only within that driver (omit them without randomness).
 Tool IDs include turn; record alias when known. Wait measures node
 versus process and final versus observed timeout. Cache diagnosis
@@ -4435,8 +4639,9 @@ cannot supply durable usage or commit time. Every wrapper forwards
 winning batches, including duplicate/open/after-ack. Lease-free pass
 without writer opens it once per atomic batch. Unknown live identity
 stays unknown; later observations fill only empty diagnostic IDs.
-Emit ledger, usage and log once per newly applied turn, after result
-and assistant completion, before idle; join background winner.
+Only the currently attached runtime session emits ledger, TurnUsage and
+turn.usage once per newly applied turn, after result and assistant
+completion and before idle; join a background winner.
 
 Read-only operator SQL joins current runtime/product sources without
 symlinks; frozen child template or null for root. It can expose stored
@@ -4484,18 +4689,21 @@ rate limit can keep prior Ready meters; timeout is visibly unavailable.
 Named exceptions follow section 8.2.
 
 Read does not renew an expired token; show RefreshRequired without
-network. Explicit account_refresh needs confirmation and ordinary
-claim/readiness/telemetry; next turn or CLI refresh can rotate too.
+network. Explicit account_refresh stays on the exact account through
+confirmation, claim, readiness and telemetry. An unaccepted or
+inactive integration refuses before provider I/O. The next turn or
+explicit CLI refresh can also rotate.
 Only native read's fresh-token 401/403 permits one claimed refresh
 and another read; console does not (section 4.4). A failed grant
 shows resulting state. Snapshot consent/credential generations under
-bounded compatibility try-lock, release before provider I/O, hold
+a compatibility try-lock for at most 100 ms. Release before provider I/O, hold
 exact Ready lease, then recheck generations under same bounded lock.
 Forced mutation keeps compatibility guard. Local writer/refresh
-contention is Busy, never quarantine or provider staleness; hosted
-read retries it. Siblings' network I/O is not contention.
-Native providers run concurrently within one shared batch duration,
-with per-provider deadlines including lock retry. A timed-out vertical
+contention is Busy, never quarantine or provider staleness; it does not
+identify a holder and advises retry because nothing was sent. Hosted
+read retries it; siblings' network I/O is not contention. Native
+providers have concurrent five-second deadlines including lock retry;
+the batch waits at most those same five seconds. A timed-out vertical
 does not hide completed siblings. OpenRouter is on demand. Only a
 reported ended window is Stale. Unsafe storage is local refusal.
 Quarantine remedy is exact login, except Grok can first try next turn
@@ -4511,11 +4719,12 @@ meters. Status shares reader; only Restored says unchanged. Unreadable
 or missing telemetry leaves normal credential text. Decoration neither
 rebuilds nor changes credential/admission/recovery.
 
-An authenticated reported email/plan may add account line; keep
+Show an account line only if its authenticated endpoint reported email
+or plan; otherwise omit it. Keep the
 vertical header. OpenRouter shows admitted key source or short
 fingerprint and only attested free tier, not key label or masked bytes.
-Distinguish 401 invalid/revoked from 403 forbidden, showing winning
-env name/file fingerprint and exact unset/replace/key-set remedy.
+Distinguish 401 invalid/revoked from 403 forbidden. Refusal names
+only the winning variable name or key-file fingerprint and remedy.
 Meter aligns labels/amounts, floors percent left, omits unknown reset,
 groups provider windows and shows balances as amounts, not bars.
 Use local wall clock for observation and reset times; label UTC
@@ -4532,8 +4741,9 @@ cost and measured wall time including tools/approvals.
 ### 7.3 `plakd doctor`
 
 Doctor inspects the configured home and state roots without creating
-directories, credentials, logs or telemetry. The analyzer is pure and
-consumes captured probes; output carries no secrets. Absent first-use
+directories, credentials, logs or telemetry. The credential probe decodes
+only status and generation. The analyzer is pure and consumes captured
+probes; output carries no secrets. Absent first-use
 state is normally healthy, with the creation or configuration remedy.
 
 `doctor --audit-runtime` adds a `runtime_audit` row for the full read-only
@@ -4588,14 +4798,18 @@ The row inventory and closed result codes live in
 Report a check name, severity, closed result and actionable remedy when
 applicable. A missing required evaluator is an error; an optional one
 warns. The configured sidecar path or sibling lookup follows chapter
-06 section 6.1. Terminal checks neither read nor write the streams.
+06 section 6.1. Terminal checks are OK and report an observation without
+reading or writing the streams.
 
+Help identifies OpenRouter discovery as doctor's only network check.
 Only configured OpenRouter model discovery can contact a provider, and
 only with a resolved key. It never dispatches inference. All other
 readiness checks use saved catalogs and offline posture, including root
 and spawn templates. Runner SSH configuration inspection never connects.
-Legacy path inspection follows section 2.5; unreadable sizes warn
-without blocking the remainder. Never auto-remove legacy state.
+Size legacy paths without opening foreign databases or following links.
+Budget exhaustion reports unavailable size without warning; unreadable
+sizes warn without blocking the rest. Never remove automatically; use
+explicit state prune-legacy and the review rules in section 2.5.
 OAuth rows match status and run classification, with generation, age
 and the refresh observation when available. Review-date warnings do
 not change credential readiness or block on their own (section 8.6).
@@ -4664,8 +4878,8 @@ remote revocation and possible refusals in referencing sessions/templates.
 Active-lease removal, remote-revocation composition and their crash matrix are
 separate work.
 
-Named slots scope source authority, not provider model/profile behavior. Default
-account binding/configuration identities and prompt renders are unchanged.
+Slot names scope source authority, not provider model behavior,
+harness/profile identity, prompt bytes or compiled route capabilities.
 Account/target disagreement refuses
 import and resume before credentials. A missing named slot never selects the
 default or a sibling. Each usage row belongs to one full reference; selecting a
@@ -4685,14 +4899,17 @@ and full reference without emitting a default-slot login remedy.
 Unscoped refresh observations do not invent full-reference attribution.
 
 Authentication uses one exact URL and profile, with no cross-route API
-key/OAuth fallback (chapter 04 section 3.4). Login refuses API-key accounts and
-key set refuses OAuth. CLI and confirmed host requests share the gateway
-account service; clients do not resolve or store provider credentials.
+key/OAuth fallback (chapter 04 section 3.4). Login refuses API-key
+accounts; key set and clear refuse non-API-key accounts. CLI and
+confirmed host requests share the gateway account service. Clients do
+not resolve or store provider credentials.
 One pinned integration profile binds the endpoints, registration, grant,
 scopes, truthful identity and dialect. Missing, withdrawn, mismatched
 or unreviewed evidence refuses before credential access or dispatch;
-discovery and pasted credentials do not confer authority. No other CLI
-is required. The account port carries no terminal streams or inference.
+discovery and pasted credentials do not confer authority. The product's
+credential authority mints PKCE and retains custody; it never delegates
+login to another CLI. The account port carries no terminal streams or
+inference.
 Begin login with display instructions and an opaque token; finish consumes
 that same token rather than reconstructing authority from pasted values.
 Product I/O owns browser, reminders and typed input; facade/gateway
@@ -4704,8 +4921,9 @@ Confirmed host login uses Remote mode. The start binds exact notice
 revision, replacement consent, principal, connection and generation.
 Acknowledge the exact notice, report the actual stored classification
 separately from requested consent, and never run terminal confirmation.
-Keep the opaque token. A private request response carries the challenge,
-never a snapshot or resync. Warn if a retired local record may retain a
+Keep the opaque token. Send challenge URLs and codes only in private
+request responses, never observations, snapshots or resync. Warn if a retired local record
+may retain a
 remote grant. Completed progress can warn of a sibling sharing upstream
 limits. Machine provenance is best effort (chapter 04 section 3.1).
 Malformed/state-mismatched paste is a no-effect refusal and preserves
@@ -4729,15 +4947,17 @@ input, while Claude and Grok paste from the authorize page. There is
 no Codex paste or separate device flag. A device challenge tells the
 operator to continue only for a login they started here. Waiting,
 cancellation or expiry writes neither credential nor recovery marker
-before exchange. Unavailable device authorization gives a local or
+before exchange. Expiry requires a new code from plakd login codex --remote.
+Unavailable device authorization gives a local or
 explicitly forwarded loopback remedy, never automatic fallback or
 copied credentials.
 
 All flows use exact registered PKCE/redirect and state validation
 (chapter 04 section 3.6), including nonce where issued. Claude accepts
 its bound code/state, callback URL (including admitted legacy host),
-code query or bare code forms. The paste prompt allows copying the
-authorize URL again; an empty line cancels. Bound the raw line
+code query or bare code forms. Copy the authorize URL through the
+terminal UI effect port; an empty line cancels. Offline workflow tests
+never invoke a clipboard process. Bound the raw line
 including whitespace and terminator in zeroizing storage before
 trimming. Keep cooked editing/signals but no echo. Restore terminal
 modes and flags on every exit including unwind; discard pending
@@ -4754,7 +4974,8 @@ old record; commit replacement only after successful storage.
 ### 8.4 Refresh, quarantine, and recovery
 
 Claim refresh with outcome-unknown marker before dispatch. Unknown
-Codex/Claude quarantines until login. SuperGrok can restore Ready for
+Codex/Claude quarantines until login. SuperGrok refreshes five minutes
+before expiry, matching its native client. It can restore Ready for
 retryable transport, 429/5xx, invalid success or abort after send;
 other 4xx, invalid grant and changed account require login. Retrying
 is a new claim, never replay of ambiguous POST (chapter 01 section
@@ -4788,7 +5009,8 @@ Best-effort bounded log queue drops rather than delaying retry; it
 is neither telemetry nor authority.
 
 Refresh telemetry records claimed generation, phase/failure/transport
-class and bounded OAuth code/description. Parse only those fields;
+class and the OAuth `error` code (at most 32 bytes) and sanitized
+`error_description` (at most 112 bytes). Parse only those fields;
 strip controls and non-ASCII, redact token-like values before
 truncation and never store raw body, tokens or headers. Doctor/status
 show time, age, generation and available fields or explicit
