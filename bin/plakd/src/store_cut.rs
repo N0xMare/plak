@@ -15,8 +15,10 @@ use sha2::{Digest as _, Sha256};
 use crate::shipping_artifact as artifact;
 use crate::{CliFailure, CliResult, ProcessOutcome};
 
+mod artifacts;
+
 pub(crate) const SOURCE_KEY: &str = "r28.e39.p39.t11";
-const SOURCE_REVISION: &str = "8bd12e06e718aa247b4f6dbe13a036fee4984723";
+const SOURCE_REVISION: &str = "38466be7a114b9caf2f8acf4d5e73c91367bdd62";
 const FILES: [&str; 3] = ["runtime.sqlite3", "product.sqlite3", "subagents.sqlite3"];
 const COHORTS: [Legacy; 2] = [
     Legacy {
@@ -71,7 +73,15 @@ struct Receipt<'a> {
     destination_fingerprint: &'static str,
     runtime: &'a Image,
     product: Image,
+    source_cut: BTreeMap<&'static str, CutImage>,
+    artifact_inventory: artifacts::Inventory,
     authorities: BTreeMap<String, Authority>,
+}
+
+#[derive(Debug, Eq, PartialEq, Serialize)]
+struct CutImage {
+    schema_sha256: String,
+    tables: BTreeMap<String, Authority>,
 }
 
 #[derive(Debug, Eq, PartialEq, Serialize)]
@@ -92,8 +102,15 @@ pub(crate) fn stage(
     let _host =
         crate::host_lock::HostLock::take_home_only(paths, crate::build_identity::binary_id())?;
     let _writers = crate::writers::admission(paths, true)?;
-    crate::home::state::with_cut_source(paths, SOURCE_KEY, || {
-        let report = prepare(paths, backup, source_artifact, expected_manifest, into)?;
+    crate::home::state::with_cut_source(paths, SOURCE_KEY, |sources| {
+        let report = prepare(
+            paths,
+            backup,
+            source_artifact,
+            expected_manifest,
+            into,
+            sources,
+        )?;
         out.write_all(&report).map_err(io_error)?;
         Ok(ProcessOutcome::Success)
     })
@@ -105,6 +122,7 @@ fn prepare(
     source_artifact: &Path,
     expected_manifest: &str,
     into: &Path,
+    sources: &[(std::path::PathBuf, Connection)],
 ) -> CliResult<Vec<u8>> {
     let build = artifact::Manifest::parse(&artifact::read(
         &source_artifact.join("manifest.json"),
@@ -180,19 +198,37 @@ fn prepare(
     }
     let scratch = private_temp(&parent)?;
     let candidate = private_temp(&parent)?;
+    let original = paths.state_root().join(SOURCE_KEY);
+    let mut source_cut = BTreeMap::new();
     let mut runtime_image = None;
     for file in &manifest.files {
-        let destination = if file.name == FILES[0] {
+        if file.name == FILES[0] {
             runtime_image = Some(file);
-            candidate.path().join(&file.name)
-        } else {
-            scratch.path().join(&file.name)
-        };
+        }
+        let destination = scratch.path().join(&file.name);
         copy_image(&backup.join(&file.name), &destination, file)?;
+        let name = *FILES
+            .iter()
+            .find(|name| **name == file.name)
+            .ok_or_else(|| refuse("unrecognized backup image"))?;
+        let original_path = original.join(name);
+        let source = sources
+            .iter()
+            .find_map(|(path, connection)| (path == &original_path).then_some(connection))
+            .ok_or_else(|| refuse(format!("missing locked source for {name}")))?;
+        source_cut.insert(name, qualify_final_cut(source, &destination, name)?);
     }
     let runtime = candidate.path().join(FILES[0]);
     let runtime_image = runtime_image.ok_or_else(|| refuse("runtime image missing"))?;
-    qualify_runtime(&runtime, &scratch.path().join(FILES[0]), runtime_image)?;
+    let sealed_runtime = scratch.path().join(FILES[0]);
+    qualify_runtime(
+        &sealed_runtime,
+        &scratch.path().join("validation.sqlite3"),
+        runtime_image,
+    )?;
+    require_settled_source(&sealed_runtime, &scratch.path().join(FILES[2]))?;
+    let artifact_inventory = artifacts::inventory(&original)?;
+    copy_image(&sealed_runtime, &runtime, runtime_image)?;
     let product = candidate.path().join(FILES[1]);
     let authorities = transform(scratch.path(), &product)?;
     let mut sealed_product = File::open(&product).map_err(io_error)?;
@@ -213,6 +249,8 @@ fn prepare(
             bytes: product_bytes,
             sha256: product_sha256,
         },
+        source_cut,
+        artifact_inventory,
         authorities,
     };
     let bytes = artifact::canonical(&receipt)?;
@@ -226,6 +264,106 @@ fn prepare(
         .map_err(io_error)?;
     publish(&directory, &candidate, name)?;
     Ok(bytes)
+}
+
+fn qualify_final_cut(source: &Connection, sealed: &Path, name: &str) -> CliResult<CutImage> {
+    let sealed = Connection::open_with_flags(
+        sealed,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(sql)?;
+    let at_cut = source_cut(source)?;
+    if source_cut(&sealed)? != at_cut {
+        return Err(refuse(format!(
+            "sealed {name} is not the final stopped source cut"
+        )));
+    }
+    Ok(at_cut)
+}
+
+fn require_settled_source(runtime: &Path, tree: &Path) -> CliResult<()> {
+    let read = |path| {
+        Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .map_err(sql)
+    };
+    let runtime = read(runtime)?;
+    let tree = read(tree)?;
+    inspect(&tree, COHORTS[1])?;
+    let checks = [
+        (
+            &runtime,
+            "SELECT EXISTS(SELECT 1 FROM branches WHERE active_owner IS NOT NULL)",
+            "source has an unreleased runtime branch lease",
+        ),
+        (
+            &runtime,
+            "SELECT EXISTS(SELECT 1 FROM runtime_move_lines)",
+            "source has a retained runtime move fence",
+        ),
+        (
+            &tree,
+            "SELECT EXISTS(SELECT 1 FROM agent_nodes WHERE active_turn<>0 OR status='sealing')",
+            "source has an unsettled agent turn or seal",
+        ),
+        (
+            &tree,
+            "SELECT EXISTS(SELECT 1 FROM agent_workspaces WHERE status IN('adopting','discarding'))",
+            "source has an unsettled workspace effect",
+        ),
+        (
+            &tree,
+            "SELECT EXISTS(SELECT 1 FROM agent_operations WHERE tool_name='epoch_pending')",
+            "source has an unsettled profile switch",
+        ),
+    ];
+    for (database, query, refusal) in checks {
+        if database
+            .query_row(query, [], |row| row.get::<_, bool>(0))
+            .map_err(sql)?
+        {
+            return Err(refuse(refusal));
+        }
+    }
+    Ok(())
+}
+
+fn source_cut(source: &Connection) -> CliResult<CutImage> {
+    let mut digest = Sha256::new();
+    for sql_text in ["PRAGMA user_version", "PRAGMA application_id"] {
+        let value: i64 = source
+            .query_row(sql_text, [], |row| row.get(0))
+            .map_err(sql)?;
+        frame(&mut digest, &value.to_be_bytes());
+    }
+    let mut query = source
+        .prepare("SELECT type,name,tbl_name,COALESCE(sql,'') FROM sqlite_schema ORDER BY type,name")
+        .map_err(sql)?;
+    let mut rows = query.query([]).map_err(sql)?;
+    let mut tables = BTreeMap::new();
+    while let Some(row) = rows.next().map_err(sql)? {
+        for index in 0..4 {
+            frame(
+                &mut digest,
+                row.get_ref(index)
+                    .map_err(sql)?
+                    .as_bytes()
+                    .map_err(|_| refuse("invalid SQLite schema inventory"))?,
+            );
+        }
+        if row.get::<_, String>(0).map_err(sql)? == "table" {
+            let table: String = row.get(1).map_err(sql)?;
+            let columns = table_columns(source, &table)?;
+            let authority = transfer_table(source, None, &table, &columns, false)?;
+            tables.insert(table, authority);
+        }
+    }
+    Ok(CutImage {
+        schema_sha256: artifact::hex_digest(&digest.finalize()),
+        tables,
+    })
 }
 
 fn qualify_runtime(runtime: &Path, validation: &Path, image: &Image) -> CliResult<()> {

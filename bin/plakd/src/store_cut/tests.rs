@@ -147,10 +147,44 @@ fn source_custody_holder_prevents_staging() {
     fs::create_dir_all(&holders).unwrap();
     let file = create(&holders.join("fixture.lock")).unwrap();
     rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive).unwrap();
-    let stage = || panic!("must not stage while source custody is held");
+    let stage = |_: &[(std::path::PathBuf, Connection)]| {
+        panic!("must not stage while source custody is held")
+    };
     assert!(crate::home::state::with_cut_source::<()>(&paths, SOURCE_KEY, stage).is_err());
     drop(file);
-    assert!(crate::home::state::with_cut_source(&paths, SOURCE_KEY, || Ok(())).is_ok());
+    assert!(crate::home::state::with_cut_source(&paths, SOURCE_KEY, |_| Ok(())).is_ok());
+}
+
+#[test]
+fn a_valid_backup_with_a_stale_value_is_not_the_final_source_cut() {
+    let root = tempfile::tempdir().unwrap();
+    let source = Connection::open(root.path().join("source.sqlite3")).unwrap();
+    source
+        .execute_batch(
+            "PRAGMA journal_mode=WAL;
+         CREATE TABLE facts(id TEXT PRIMARY KEY, value BLOB NOT NULL);
+         INSERT INTO facts VALUES ('same-id', x'0102');",
+        )
+        .unwrap();
+    let backup = root.path().join("backup.sqlite3");
+    create(&backup).unwrap();
+    let mut sealed = Connection::open(&backup).unwrap();
+    rusqlite::backup::Backup::new(&source, &mut sealed)
+        .unwrap()
+        .run_to_completion(16, std::time::Duration::ZERO, None)
+        .unwrap();
+    drop(sealed);
+    let initial = qualify_final_cut(&source, &backup, "fixture").unwrap();
+    assert_eq!(initial.tables["facts"].rows, 1);
+    source
+        .execute("UPDATE facts SET value=x'0304' WHERE id='same-id'", [])
+        .unwrap();
+    let refusal = qualify_final_cut(&source, &backup, "fixture").unwrap_err();
+    assert!(
+        refusal
+            .message()
+            .contains("not the final stopped source cut")
+    );
 }
 
 #[test]

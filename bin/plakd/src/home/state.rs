@@ -803,7 +803,7 @@ fn probe_legacy_locks(
 pub(crate) fn with_cut_source<T>(
     paths: &PlakPaths,
     key: &str,
-    stage: impl FnOnce() -> crate::CliResult<T>,
+    stage: impl FnOnce(&[(PathBuf, rusqlite::Connection)]) -> crate::CliResult<T>,
 ) -> crate::CliResult<T> {
     let mut holders = Vec::new();
     let mut databases = Vec::new();
@@ -815,7 +815,7 @@ pub(crate) fn with_cut_source<T>(
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(crate::CliFailure::new(error.to_string())),
     }
-    stage()
+    stage(&databases)
 }
 
 /// Probes legacy state (`current_job_outputs: None`) or the current state
