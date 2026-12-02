@@ -424,11 +424,15 @@ build and matching runner links. Any imported successors are independent
 sessions; they do not merge back into the source. Do not alternate between
 keys after accepting new work.
 
-For the 0.0.5 cut (`r28.e38.p38.t11` → `r28.e39.p39.t11`), rewrite named
+For the runtime format cut (`r28.e38.p38.t11` → `r28.e39.p39.t11`), rewrite named
 account references in templates to provider kinds (for example,
 `account = "codex/work"` becomes `account = "codex"`). Upgrade the gateway
 before importing Codex or SuperGrok sessions, and use clients that match the
 destination build's exact wire version.
+The generation-40 product cut from `r28.e39.p39.t11` is separate. Portable
+session import does not preserve the exact tree or runtime identities needed
+for that cut. Keep the source key and stopped backup intact and do not start a
+fresh candidate in place of a qualified transfer.
 If startup reports `host_upgrade_legacy_receipt_pending`, inspect the old
 coordinated upgrade using its original builds. This host refuses pending
 upgrades and acknowledged upgrades with abandoned mappings. Do not delete

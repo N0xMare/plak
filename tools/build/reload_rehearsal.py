@@ -34,7 +34,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[2]
 COPY_NAMES = ("config.toml", "trusted-projects.toml", "agents", "profiles", "references")
 OVERLAY_NAMES = ("config.toml", "agents", "profiles")
-DATABASES = ("runtime.sqlite3", "product.sqlite3", "subagents.sqlite3")
+DATABASES = ("runtime.sqlite3", "product.sqlite3")
 USAGE = (
     "usage: just dev reload-rehearsal <full-session-uuid>"
     " [--installed <path>] [--config-overlay <dir>]"
@@ -184,7 +184,8 @@ def capture_home(source, target, key):
         raise ValueError("state_key_unavailable")
     destination = target / "state" / key
     destination.mkdir(mode=0o700, parents=True)
-    for name in DATABASES:
+    databases = DATABASES + (("subagents.sqlite3",) if re.search(r"\.t[0-9]+$", key) else ())
+    for name in databases:
         database = state / name
         if database.exists() or database.is_symlink():
             backup_database(database, destination / name)
@@ -247,7 +248,7 @@ def session_state_key(home, session_id, staged_key):
         raise SessionBusy("source_changed") from None
     for entry in names:
         if entry.name != staged_key and not re.fullmatch(
-            r"r[0-9]+\.e[0-9]+\.p[0-9]+\.t[0-9]+", entry.name
+            r"r[0-9]+\.e[0-9]+\.p[0-9]+(?:\.t[0-9]+)?", entry.name
         ):
             continue
         database = entry / "product.sqlite3"

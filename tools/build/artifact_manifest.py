@@ -17,7 +17,7 @@ REVISION = rf"(?:{HEX}{{40}}|{HEX}{{64}})"
 SHA256 = rf"{HEX}{{64}}"
 VERSION = r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?"
 TRIPLE = r"[a-z0-9_]+(?:-[a-z0-9_]+){2,3}"
-STATE_KEY = r"r[0-9]+\.e[0-9]+\.p[0-9]+\.t[0-9]+"
+STATE_KEY = r"r[0-9]+\.e[0-9]+\.p[0-9]+(?:\.t[0-9]+)?"
 
 
 def canonical(data):

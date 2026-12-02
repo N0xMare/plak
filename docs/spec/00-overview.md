@@ -176,7 +176,7 @@ Remove obsolete paths rather than add compatibility layers, fallbacks or
 migrations. Unshipped APIs and databases have no compatibility claim.
 
 The latest workspace release is **0.0.4**. This build opens only its current
-state key, `r28.e39.p39.t11`, as native authority (chapter 02 §2.5).
+state key, `r28.e39.p40`, as native authority (chapter 02 §2.5).
 Explicit legacy pruning may take schema-blind SQLite and holder locks
 to prove another state directory is unused.
 The 0.0.4 release uses `r28.e38.p38.t11`; migrate its settled sessions
@@ -186,22 +186,24 @@ offline using export and import (chapter 02 §2.5.1).
 | --- | --- | --- |
 | Runtime session store (`runtime.sqlite3`), including the change feed | Plakous | SQLite schema **28**, additive admission revision |
 | Runtime checkpoint graph and feed records (inside `runtime.sqlite3`) | Plakous | format epoch **39**, context codec **4** |
-| Product store (`product.sqlite3`): intents and feed-derived views | plakd | generation **39**, revision **41** |
-| Agent tree store (`subagents.sqlite3`): intents, feed-derived views and external-effect records | plakd | generation **11**, revision **13** |
+| Product store (`product.sqlite3`): session and tree intents, views and effect records | plakd | generation **40**, revision **40** |
 | Telemetry store (`telemetry/telemetry-v<schema>.sqlite3`) | plakd | schema **22**, disposable, never recovery authority |
 | Session export document | plakd | writes **14**, imports **14** and **13**, refuses **12** and older |
 
 Bump the runtime format epoch only when persisted runtime encoding changes,
 not on a release or protocol cadence. Checkpoint component revisions are
-frozen. Epoch 39 is the last declared format cut. The runtime reads the
+frozen. Epoch 39 is the last declared runtime format cut. The runtime reads the
 current and immediately previous record epochs in place. No store under
 the epoch-39 key was written with epoch-38 records; stores under the
 epoch-38 key still require offline migration. Non-cut bumps leave the key's
 epoch component at the last declared cut, separate from the writer epoch
 (chapter 02 §2.5). Batch incompatible stored-format changes into declared
 cuts. Running host upgrades stay within their current key. Migrate across
-keys offline with settled export and import, never by opening a foreign key
-as native session authority.
+keys offline, never by opening a foreign key as native session authority.
+Settled export and import is the portable carrier. For the product-generation
+40 cut only, a private offline transfer carries the sealed unchanged L0 image
+from the exact generation-39 source cohort together with schema-bound
+product and tree rows (chapter 02 §2.5.1).
 
 The first exception is the session export document. A build MUST import
 export documents of its own version and of the immediately previous version;
@@ -238,11 +240,11 @@ selection digests.
 Upgrade the gateway first so the old host can keep speaking v1 and the new
 host can use v2 authority when carrying its sessions.
 
-The fourth exception is in-place product and tree store revisions. A build
+The fourth exception is in-place product store revisions. A build
 can advance an older revision of its own generation by additive changes only,
 after exclusive owner admission, a consistent copy, and exact schema validation.
-Neither store reads the other; each moves in a single transaction, and older builds refuse
-newer revisions without writing. The first real revision can ship only when
+The revision moves in one transaction, and older builds refuse newer
+revisions without writing. The first real revision can ship only when
 no build that predates revision admission can run against that key; those
 builds may write before their version checks. Generation changes discard the
 revision steps and require offline migration (chapter 02 §2.5.1).

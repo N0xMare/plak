@@ -4387,9 +4387,8 @@ table marks `CodeModeOnly` is an enrolled API row, and every enrolled API row
 is either in the reference fixture, in sanitized authenticated evidence from
 that client version, or on an explicit reviewed API-only Direct list.
 Moving the reference-client pin rotates the Codex OAuth binding identity and
-requires a runtime format epoch cut. The current state key is
-`r28.e39.p39.t11` (chapter 00). Cross-build session transfer uses export and
-import (§5.4).
+requires a runtime format epoch cut. Chapter 00 owns the current product
+state key and the cross-key carrier rules.
 
 On a sampling request, a Responses `response.incomplete` with reason
 `content_filter` is a typed `ContentFilteredIncomplete` retry condition. Before

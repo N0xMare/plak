@@ -317,11 +317,10 @@ another session's jobs.
   cache/api-models/<account>-<fingerprint>.json  API model lists, 6 h TTL (§2.3), disposable
   cache/subscription-catalogs/<slot>-<binding>.json  gateway-custodied native model snapshots (§4.7), disposable
   state/
-    r28.e39.p39.t11/            this build's state (§2.5)
+    r28.e39.p40/                this build's state (§2.5)
       sessions/<id>.events.jsonl  append-only agent-readable event log
       runtime.sqlite3             Plakous semantic runtime and change feed, schema 28, epoch 39
-      product.sqlite3             plakd intents and feed-derived views, generation 39, revision 41
-      subagents.sqlite3           the agent tree, schema 11
+      product.sqlite3             plakd session and tree authority
       custody-hosts/<instance>.lock  each live host process's custody liveness lock (chapter 03 §14)
       host.lock                   held by this build's `plakd host` for its life, naming its pid and binary (section 4.6); not state
       deleted-artifacts/<uuid>.json  retained physical ownership, never authority
@@ -354,7 +353,7 @@ another session's jobs.
                               holds for its life), builds/<triple-key>/serve.log (0600)
 ```
 
-`state/<key>/` is the durable root of one build: its three authorities and
+`state/<key>/` is the durable root of one build: its two authorities and
 their session logs all live inside it, so one directory answers "what would
 losing this build's state actually lose". Other entries under `state/` belong
 to other builds and are never opened as session authority (§2.5).
@@ -386,7 +385,7 @@ review output under `target/prompt-renders/` (chapter 05 §2.5). And the agent t
 worktrees and jj workspaces live under the launch checkout, not the home
 (chapter 03).
 
-### 2.2 The four databases
+### 2.2 The databases
 
 Telemetry schema 22 records canonical terminal usage separately from diagnostic
 attempt rows. Each terminal key retains its original commit time, exact decimal
@@ -516,20 +515,15 @@ compression, not classification by prose or a change to recovery authority.
 | File | Owner | Authority |
 | --- | --- | --- |
 | `runtime.sqlite3` | Plakous | checkpoints, canonical history and the change feed (chapter 01 §5.11) — the only recovery authority, and the source every view below is derived from |
-| `product.sqlite3` | plakd | product intents (sessions, queue and submissions, prompt history, workflow requests, operator notices) and the views the projector derives from the feed (section 2.6); never recovery authority |
-| `subagents.sqlite3` | plakd | the agent tree: intents keyed to runtime command and call ids, views derived from the tree's sessions' feeds, and external-effect records (seals, adoptions, copies), reopened under the reopen law (chapter 03 section 14) |
+| `product.sqlite3` | plakd | session and tree intents, feed-derived views, and external-effect records such as seals, adoptions and copies (chapter 03 §14); never runtime recovery authority |
 | `telemetry/telemetry-v<schema>.sqlite3` | plakd | analytics and bounded failure diagnostics (section 7.1), disposable, never recovery authority |
 
-`runtime.sqlite3`, `product.sqlite3`, and `subagents.sqlite3` are a
-**triple**. They are admitted together, and none is opened without the other
-two. Their split is deliberate: the semantic store answers "what did the agent
-actually commit", the product store answers "what did the operator ask for, and
-what is the operator looking at", and the tree store answers "who is working,
-under whom, on which copy". Product and tree rows are never promoted into the
-first question; what they know of it they read from its feed. Each store keeps
-its own file, single writer and connection discipline, and no transaction ever
-spans two of the three — which is why each carries its own schema version, and
-why those numbers never follow one another. A crash between stores is never a
+`runtime.sqlite3` and `product.sqlite3` form the authoritative cohort.
+Runtime recovery authority stays in Plakous. Product intent and
+external-effect authority share a product file and writer discipline; tree
+custody and runtime branch ownership still prove different things. Product
+views of runtime facts come from its feed, not the other way around. No
+transaction spans both databases. A crash between stores is never a
 contradiction to repair: a view behind the feed is applied forward, a
 command the runtime never recorded is submitted again under its own identity,
 and a workflow request it never admitted is withdrawn.
@@ -1084,10 +1078,10 @@ per threshold per hour per host process. These percentages are of the cap,
 not of the ordinary admission threshold.
 
 `plakd store backup <dir>` makes a coordinated online backup of the current
-runtime, product and agent-tree SQLite stores. It opens each source read-only,
+runtime and product SQLite stores. It opens each source read-only,
 has independent observers bracket snapshot acquisition, and retries or
 refuses if any source changed during acquisition. A successful acquisition
-pins the three WAL snapshots at a common instant; the SQLite backup API
+pins both WAL snapshots at a common instant; the SQLite backup API
 copies them without blocking ordinary writers or holding a write lock on
 the source. Readers can temporarily delay WAL reclamation. The copy has one
 shared time budget, and releases the source snapshots before validation,
@@ -1105,12 +1099,11 @@ directory with a no-replace rename. An existing directory or a destination
 inside the home or source store directories, including symlink aliases, is
 refused. The printed JSON manifest is also saved as `manifest.json` and names
 the state key, file sizes and SHA-256 checksums. Restore only offline using a
-matching build and all three files as a set, without their old WAL/SHM files.
+matching build and both files as a set, without their old WAL/SHM files.
 
 Each build keeps its state in `~/.plak/state/<key>/`, where the key is
-`r<runtime schema>.e<runtime format cut>.p<product generation>.t<tree
-generation>`, for example `r28.e39.p39.t11`. The key is derived from those
-four constants, never hand-bumped. The runtime schema is exact. The `e`
+`r<runtime schema>.e<runtime format cut>.p<product generation>`. The key is
+derived from those constants, never hand-bumped. The runtime schema is exact. The `e`
 component records the last declared runtime format cut, not the writer's
 encoding epoch. The runtime reads the current and preceding epoch in place.
 Runtime epoch 39 is the last declared cut and removes the
@@ -1120,13 +1113,13 @@ epoch-39 key has no epoch-38 records. The product store records
 `sessions.account_choices`, a JSON object mapping non-root provider kinds to full
 account references. The root kind's account is the root line head and is not a
 map entry. State-directory
-file formats outside the four stores ride the same key: a change to the runtime
+file formats outside the stores ride the same key: a change to the runtime
 store's holder-claim files (chapter 01 §5.1) must ship with a bump of one of
-the four key components, because only the key keeps builds with different holder
+the key components, because only the key keeps builds with different holder
 formats from reading each other's holder files.
 
-Product and tree store revisions are separate monotonic SQLite
-`PRAGMA user_version` values. A step advances one revision in one store and
+The product store revision is a monotonic SQLite
+`PRAGMA user_version` value. A step advances one revision and
 may only add tables, indexes, views, or nullable or defaulted columns whose
 default means exactly the old behavior. It uses only SQL and deterministic
 backfill from that store's own rows. It must stay correct while the previous
@@ -1137,22 +1130,20 @@ migration at a declared format cut (§2.5.1). Steps accumulate within a
 generation and are deleted at its next
 generation bump. A fresh store creates the frozen generation base and runs
 the same steps in order. Each step starts at the pinned source fingerprint and
-validates the exact destination shape and fingerprint. Local finished-child
-summaries and archive receipts are additive tree revisions, not a new state
-key or export format (chapter 03 §6.7).
+validates the exact destination shape and fingerprint.
 
 Ordinary read-only opens and inspections never upgrade: they refuse an older
 revision in range with `upgrade pending`. A revision below the generation or
 above the build's current revision is incompatible and refused without
 writing. Host startup, standalone commands, and embedded agent admission
-check both revisions before opening a writable product, tree or runtime store
+check the product revision before opening a writable product or runtime store
 or writing a runtime holder claim. Standalone admission checks only the range:
 pending revisions and corruption keep the ordinary per-open refusals, and an
 embedded refusal retains the face's error and terminal record. A
-framework-capable older build therefore refuses a mixed-revision directory
+framework-capable older build therefore refuses an incompatible revision
 without writing to any store there. The first real revision may ship only
 once no pre-framework build can run against that state key: those builds can
-open writers and the runtime store before checking both revisions.
+open writers and the runtime store before checking the product revision.
 
 Only the destination host, after the source drains and releases ownership,
 may revise live stores. It holds the state lock and exclusive standalone
@@ -1161,13 +1152,10 @@ uses a dedicated exclusive SQLite connection for the copy and revision
 transaction. A short bounded retry tolerates transient readers; if a pending
 store stays busy, admission refuses before any step commits. Before changing a
 store it makes a consistent, synced `VACUUM INTO` copy beside it:
-`product.pre-revision-<source>.sqlite3` or
-`subagents.pre-revision-<source>.sqlite3`. A failed copy refuses without
+`product.pre-revision-<source>.sqlite3`. A failed copy refuses without
 revising the store. All pending steps in that store and its user-version update
 commit together. A crash before commit leaves that store at its source
-revision; a crash after commit does not rerun its steps. The stores commit
-independently: after an interruption between commits, the destination build
-completes the remaining revision on startup.
+revision; a crash after commit does not rerun its steps.
 
 Stopped runtime revisions (chapter 01 §5.2) likewise keep synced copies
 beside the live store: `runtime.pre-codec-bootstrap.sqlite3` for the legacy
@@ -1265,7 +1253,7 @@ sizes and names non-current state (older or newer builds). Non-terminal
 stdin requires `--yes`. It refuses linked or unsafe entries, unreadable databases,
 non-local legacy holder evidence and any busy legacy holder or SQLite inventory
 lock. Current-key holder locks are skipped: a running current session is not
-legacy state. Only current `product.sqlite3` and `subagents.sqlite3` are fenced:
+legacy state. Only current `product.sqlite3` is fenced:
 normal-mode `BEGIN IMMEDIATE` transactions with a 250 ms busy timeout coexist
 with idle WAL connections, including connections with committed writes. They
 exclude concurrent inventory writers throughout removal so a newly committed
@@ -1281,14 +1269,12 @@ removal re-proves ownership under fresh locks and holds them through removal. It
 `plak/*` branches and candidate refs of non-current state keys and deleted
 sessions. Whenever the current key's `product.sqlite3` exists (including a
 symlink), it must be identified among the locked connections or pruning fails
-closed, even without a current tree database. Only ENOENT permits empty product
-membership; a current `subagents.sqlite3` still requires its locked product
-database. Current
+closed. Only ENOENT permits empty product membership. Current
 key trees are never selected, even when their product row is absent; deleted
 current trees are selected only through their tombstones. Physical ownership names are read from locked tree tables only; they
 are maintenance inventory, never session opens or resume authority. Maintenance
-inventory accepts tree schemas from 1 through the tree store's current
-`SCHEMA_VERSION`, including the current-key store; unknown versions fail closed.
+inventory admits the known legacy tree shapes and the current product shape;
+unknown versions fail closed.
 For schemas through 8 it derives legacy `refs/heads/plak/<directory>` names;
 schemas 9 and 10 read recorded Git branches from `agent_nodes.branch`, including
 `plak/<tree8>/<agent>`, and inventory base, candidate-base and adoption pins.
@@ -1429,6 +1415,17 @@ command, followed by `plakd session import <file>`. The library refusal stays
 product-neutral; the hosted product renderer supplies the recovery commands.
 
 #### 2.5.1 Carry-forward
+
+The generation-40 cut from the pinned generation-39 product and tree cohort
+uses an offline transfer, not portable session import. The source stays
+intact and vacant. The transfer verifies a stopped, synced backup against
+its manifest and admitted source build. It carries the sealed runtime image
+byte for byte, verifies exact runtime admission on a disposable copy, and
+transforms schema-bound product and tree rows into a new, private product
+instance. A candidate is not authority merely because staging completed.
+Cross-key activation requires exclusive source and destination ownership,
+equivalence evidence, and atomic publication. Once the destination admits
+native work, restoring or relinking the old key is not a rollback.
 
 Import and exact resume admit the recorded account through the same closed
 vocabulary as fresh selection (§8.2). An unknown account returns typed `unknown_account` before
@@ -6047,7 +6044,7 @@ home-wide and per-key host locks are free, the standalone writer lock
 `run/upgrade-admission.lock` is held exclusively, and no process holds a
 store file open for writing. `plakd store backup <dir> --stopped` holds both
 host locks and the writer lock while taking one synced, bounded SQLite
-snapshot of each of the three stores, including committed WAL contents
+snapshot of each authoritative database, including committed WAL contents
 (§2.5). The stopped backup is the recovery authority for a cut whose
 candidate will apply a stopped-store revision or the runtime bootstrap.
 A non-migrating restart (the same state key, no pending revision and no
@@ -8051,7 +8048,7 @@ store statistics, not canonical history.
 Model, account, effort, and composition provenance is **joined, never copied**.
 The join is on the Plakous session id, recovered from the locator prefix in the
 product store — root sessions from the sessions table, spawned children from
-`subagents.agent_nodes` in the separately attached `subagents.sqlite3`. A tree
+`product.agent_nodes`. A tree
 node id is not a Plakous agent id and is never a join key. The tree is never duplicated into telemetry.
 
 Cost is recorded as tokens by class plus `cost_micros` and a `cost_status` of
@@ -8178,11 +8175,10 @@ retention, the writer's write-error, drop, and WAL-checkpoint-busy counts, and a
 row count per table; `--views` appends the recommended read-only SQL, which is
 the whole content of the retired `telemetry views` verb. `plakd telemetry sql`
 opens the store **read-only and symlink-refusing**, attaches `product.sqlite3`
-as `product`, `runtime.sqlite3` as `runtime`, and `subagents.sqlite3` as
-`subagents`, all read-only, and builds the
+as `product` and `runtime.sqlite3` as `runtime`, both read-only, and builds the
 provenance view as a TEMP view after the attach — a persistent view cannot
 reference an attached schema. A file that is not there is skipped rather than
-failing the query. The product and subagents stores may contain prompt text;
+failing the query. The product store may contain prompt text;
 SQL is an operator inspection surface, not a content-free export. The provenance
 view selects locator, model/account/effort/composition, and, for a spawned
 child, its frozen `template` name (null on a root row). Blob columns

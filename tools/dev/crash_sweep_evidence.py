@@ -137,17 +137,27 @@ def formats(root, commit):
 
     runtime = constant("crates/plakous/src/sessions/store/sqlite.rs", "SQLITE_SCHEMA_VERSION")
     epoch = constant("crates/core/agent/src/checkpoint_bundle.rs", "RUNTIME_FORMAT_EPOCH")
-    product = constant("bin/plakd/src/store/mod.rs", "GENERATION")
     state_source = source("bin/plakd/src/home/state.rs")
-    old_tree_path = "plakous_recursive_subagents_store::GENERATION" in state_source
-    tree_store = (
-        "crates/orchestration/recursive-subagents-store/src/database.rs"
-        if old_tree_path
-        else "crates/hosting/plakd-core/src/orchestration/store/database.rs"
+    merged = "crate::orchestration::store::GENERATION," not in state_source and (
+        "plakous_recursive_subagents_store::GENERATION," not in state_source
     )
-    tree = constant(tree_store, "GENERATION")
-    product_revision, product_ddl = sqlite_identity("bin/plakd/src/store/schema.rs", product)
-    tree_revision, tree_ddl = sqlite_identity(tree_store, tree)
+    if merged:
+        product_store = "crates/hosting/plakd-core/src/orchestration/store/schema.rs"
+        product = constant(product_store, "GENERATION")
+        product_revision, product_ddl = sqlite_identity(product_store, product)
+        tree_revision, tree_ddl = None, None
+        products = (product,)
+    else:
+        product = constant("bin/plakd/src/store/mod.rs", "GENERATION")
+        tree_store = (
+            "crates/orchestration/recursive-subagents-store/src/database.rs"
+            if "plakous_recursive_subagents_store::GENERATION," in state_source
+            else "crates/hosting/plakd-core/src/orchestration/store/database.rs"
+        )
+        tree = constant(tree_store, "GENERATION")
+        product_revision, product_ddl = sqlite_identity("bin/plakd/src/store/schema.rs", product)
+        tree_revision, tree_ddl = sqlite_identity(tree_store, tree)
+        products = (product, tree)
     runtime_ddl = one(
         source("crates/plakous/src/sessions/store/sqlite/schema.rs"),
         r'(?s)const SCHEMA: &str = r"(.*?)\n";',
@@ -159,7 +169,7 @@ def formats(root, commit):
         r"        plakous::sessions::RUNTIME_STORE_SCHEMA_VERSION,\n"
         r"        plakous::sessions::RUNTIME_FORMAT_(?:CUT|EPOCH),\n"
         r"        crate::store::GENERATION,\n"
-        r"        (?:plakous_recursive_subagents_store|crate::orchestration::store)::GENERATION,",
+        r"(?:        (?:plakous_recursive_subagents_store|crate::orchestration::store)::GENERATION,)?",
         "state key format",
     )
     cut = (
@@ -168,7 +178,7 @@ def formats(root, commit):
         else epoch
     )
     return {
-        "state_key": state_format.format(runtime, cut, product, tree),
+        "state_key": state_format.format(runtime, cut, *products),
         "runtime_revision": runtime,
         "runtime_encoding_epoch": epoch,
         "product_revision": product_revision,

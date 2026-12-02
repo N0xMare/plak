@@ -3633,13 +3633,11 @@ knowledge. Sharing a build cache or priming a copy is the user's hook to write.
 
 ## 14. Persistence, reopen, and recovery
 
-Product state lives in `product.sqlite3` at generation **39**, revision **41**: intents and
+Product session and tree state share `product.sqlite3`: intents and
 feed-derived views (chapter 02 §2.6), including `sessions.account_choices` for non-root kinds, a rebind request's optional filled choices, and the `last_root_turn` view a continue reads (chapter 02 §4.4.1). Its `submissions` bind queued commands to
 their exact bytes; the result-mail batch a root command carries is a tree
-intent. The tree lives separately in `subagents.sqlite3` at generation **11**,
-revision **13**, owned by plakd's tree store. The additive
-revisions create `agent_retired_children` and `agent_child_archive_receipts`
-without backfill. The bounded summary and immutable local attestations
+intent. The shared product schema includes `agent_retired_children` and
+`agent_child_archive_receipts`. The bounded summary and immutable local attestations
 survive runtime deletion and are deleted with their tree. They are not
 checkpoint, binding or move authority. The domain tables and custody
 record are below; §14.3 classifies every column family as an intent, a view of
@@ -3822,7 +3820,7 @@ fence. A late release under the old fence cannot release the successor.
 a custody holder can hold a dormant tree with no lease. Before its first take
 in a store, a host process takes an exclusive, close-on-exec advisory lock on
 `<instance>.lock` in the store's `custody-hosts` directory (beside
-`subagents.sqlite3`, created 0700) and holds it for the rest of its life; the
+`product.sqlite3`, created 0700) and holds it for the rest of its life; the
 kernel releases it when the process ends, however it ends. The instance is the
 typed `<pid>-<16 hex nonce>` drawn at process start, never free text, and the
 process's host is fixed at its first take (Plak names the local host, this
