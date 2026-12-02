@@ -28,6 +28,8 @@ pub enum CliFailureKind {
     Agent,
     /// Explicit operator recovery is required; no silent bootstrap.
     RecoveryRequired,
+    /// The state-key cut needs a filesystem with atomic exchange.
+    OfflineCutAtomicExchangeUnavailable,
     /// The agent tree is in another live host process's custody
     /// (`tree_hosted_elsewhere`).
     HostedElsewhere,
@@ -49,7 +51,7 @@ impl CliFailureKind {
             Self::Internal | Self::GatewayUnavailable => 1,
             Self::Usage | Self::ImportThroughRunningHost => 2,
             Self::Auth => 3,
-            Self::Agent | Self::RecoveryRequired => 5,
+            Self::Agent | Self::RecoveryRequired | Self::OfflineCutAtomicExchangeUnavailable => 5,
             Self::HostedElsewhere | Self::LocalRunnerProcesses | Self::LocalRunnerInspection => 7,
             Self::Retryable => 8,
         }
@@ -645,6 +647,9 @@ impl CliFailure {
             CliFailureKind::LocalRunnerInspection => Some("local_runner_inspection"),
             CliFailureKind::ImportThroughRunningHost => Some("import_through_running_host"),
             CliFailureKind::GatewayUnavailable => Some("gateway_unavailable"),
+            CliFailureKind::OfflineCutAtomicExchangeUnavailable => {
+                Some("offline_cut_atomic_exchange_unavailable")
+            }
             _ => None,
         }
     }

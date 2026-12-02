@@ -459,6 +459,22 @@ fn run(arguments: impl IntoIterator<Item = OsString>) -> CliResult<ProcessOutcom
             &mut io::stdout().lock(),
         );
     }
+    if let Command::StoreCut(cut) = &command {
+        use crate::command::CutCommand;
+        use crate::store_cut::activation;
+        let paths = services.paths()?;
+        let mut out = io::stdout().lock();
+        return match cut {
+            CutCommand::Promote {
+                from,
+                transfer_sha256,
+            } => activation::promote(paths, from, transfer_sha256, &mut out),
+            CutCommand::Rollback { discard_candidate } => {
+                activation::rollback(paths, *discard_candidate, &mut out)
+            }
+            CutCommand::Status => activation::status(paths, &mut out),
+        };
+    }
     if let Command::HostInstall(install) = &command {
         return commands::host_install::run(install, services.paths(), &mut io::stdout().lock());
     }
@@ -684,7 +700,8 @@ fn run(arguments: impl IntoIterator<Item = OsString>) -> CliResult<ProcessOutcom
         | Command::WriteBinaryManifest { .. }
         | Command::SessionCheckReopen { .. }
         | Command::StoreRehearse { .. }
-        | Command::StoreStageCut { .. } => Err(CliFailure::new("internal command dispatch error")),
+        | Command::StoreStageCut { .. }
+        | Command::StoreCut(_) => Err(CliFailure::new("internal command dispatch error")),
         Command::StateKey => {
             writeln!(stdout, "{}", home::state::state_key())
                 .map_err(|_| CliFailure::new("stdout failed"))?;
@@ -1263,6 +1280,7 @@ fn execute_command<Backend: AccountOps>(
         | Command::SessionCheckReopen { .. }
         | Command::StoreRehearse { .. }
         | Command::StoreStageCut { .. }
+        | Command::StoreCut(_)
         | Command::SessionTraceReceipt(_)
         | Command::Snapshot(_)
         | Command::Help

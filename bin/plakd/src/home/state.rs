@@ -71,6 +71,9 @@ fn ensure_usable_state_with_notice(
 /// Staging is not activation, whether the candidate directory or just its
 /// database files were copied into place.
 pub(crate) fn refuse_unqualified_cut(paths: &PlakPaths) -> Result<(), String> {
+    if crate::store_cut::activation::admits_native(paths)? {
+        return Ok(());
+    }
     if paths
         .state_dir()
         .join("transfer.json")
@@ -446,7 +449,9 @@ fn build_prune_inventory(
         Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(error) => return Err(error.to_string()),
     };
-    entries.retain(|path| *path != paths.state_dir());
+    entries.retain(|path| {
+        *path != paths.state_dir() && !crate::store_cut::activation::protects_entry(paths, path)
+    });
     entries.extend(old_telemetry_files(paths)?);
     entries.sort();
     let mut removals = Vec::new();

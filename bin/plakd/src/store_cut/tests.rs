@@ -6,7 +6,7 @@ const LEGACY_NODE: &str = "CREATE TABLE agent_nodes(tree_id TEXT NOT NULL,agent_
 const LEGACY_LINE_INDEX: &str =
     "CREATE UNIQUE INDEX agent_nodes_line ON agent_nodes(line_id) WHERE line_id IS NOT NULL";
 
-fn legacy(source: &Path, cohort: Legacy) -> Connection {
+pub(super) fn legacy(source: &Path, cohort: Legacy) -> Connection {
     let connection = Connection::open(source.join(cohort.file)).unwrap();
     connection.execute_batch(&format!(
         "CREATE TABLE {}(singleton INTEGER PRIMARY KEY CHECK(singleton=1),instance_id TEXT NOT NULL UNIQUE,fingerprint TEXT NOT NULL)",

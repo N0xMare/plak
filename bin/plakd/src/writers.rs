@@ -41,9 +41,13 @@ pub(crate) fn admission(
     } else {
         file.try_lock_shared()
     };
-    result.map(|()| file).map_err(|_| {
+    result.map_err(|_| {
         CliFailure::new(
             "home_writers_busy: an embedded writer or an exclusive store operation owns this home; settle it first",
         )
-    })
+    })?;
+    if !exclusive {
+        crate::store_cut::activation::mark_writer(paths)?;
+    }
+    Ok(file)
 }

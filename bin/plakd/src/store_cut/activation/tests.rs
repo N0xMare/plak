@@ -1,0 +1,268 @@
+use std::os::unix::process::ExitStatusExt as _;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use super::*;
+
+fn sandbox() -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut builder = tempfile::Builder::new();
+    builder.permissions(fs::Permissions::from_mode(0o700));
+    std::env::var_os("PLAK_TEST_TMPDIR")
+        .filter(|path| !path.is_empty())
+        .map_or_else(|| builder.tempdir(), |path| builder.tempdir_in(path))
+        .unwrap()
+}
+
+fn fixture(root: &Path) -> (PlakPaths, PathBuf, String) {
+    let paths = PlakPaths::explicit(root.join("home"));
+    paths.ensure_layout().unwrap();
+    let cut = Cut::at(&paths);
+    fs::remove_dir(cut.native.join("sessions")).unwrap();
+    fs::remove_dir(&cut.native).unwrap();
+    fs::create_dir(&cut.source).unwrap();
+    for cohort in super::super::COHORTS {
+        drop(super::super::tests::legacy(&cut.source, cohort));
+    }
+    drop(plakous::sessions::SessionBackend::sqlite(cut.source.join(FILES[0])).unwrap());
+    let staged = root.join("candidate");
+    let mut builder = fs::DirBuilder::new();
+    use std::os::unix::fs::DirBuilderExt as _;
+    builder.mode(0o700).create(&staged).unwrap();
+    let mut source_cut = std::collections::BTreeMap::new();
+    for name in FILES {
+        source_cut.insert(
+            name,
+            super::super::source_cut(&rusqlite::Connection::open(cut.source.join(name)).unwrap())
+                .unwrap(),
+        );
+    }
+    fs::copy(cut.source.join(FILES[0]), staged.join(FILES[0])).unwrap();
+    super::super::transform(&cut.source, &staged.join(FILES[1])).unwrap();
+    let image = |name| {
+        let bytes = fs::read(staged.join(name)).unwrap();
+        serde_json::json!({"name": name, "bytes": bytes.len(), "sha256": artifact::hex_digest(&Sha256::digest(bytes))})
+    };
+    let envelope = artifact::canonical(&serde_json::json!({
+        "version": 1, "source_key": SOURCE_KEY, "source_revision": SOURCE_REVISION,
+        "destination_key": crate::home::state::state_key(),
+        "destination_fingerprint": crate::orchestration::store::schema::SCHEMA.base_fingerprint,
+        "runtime": image(FILES[0]), "product": image(FILES[1]), "source_cut": source_cut,
+        "artifact_inventory": super::super::artifacts::inventory(&cut.source).unwrap(),
+    }))
+    .unwrap();
+    record(&staged.join("transfer.json"), &envelope).unwrap();
+    (
+        paths,
+        staged,
+        artifact::hex_digest(&Sha256::digest(envelope)),
+    )
+}
+
+#[test]
+fn rollback_rejects_write_admission_unless_discard_is_explicit() {
+    let root = sandbox();
+    let (paths, staged, approved) = fixture(root.path());
+    let cut = Cut::at(&paths);
+    promote(&paths, &staged, &approved, &mut io::sink()).unwrap();
+    let intent: Intent = read_json(&cut.record(INTENT)).unwrap();
+    assert!(admits_native(&paths).unwrap());
+    mark_writer(&paths).unwrap();
+    assert!(rollback(&paths, false, &mut io::sink()).is_err());
+    rollback(&paths, true, &mut io::sink()).unwrap();
+    check_image(&cut.source, &intent.source_sha256).unwrap();
+    assert!(cut.status().unwrap() == Phase::RolledBack);
+    assert!(!admits_native(&paths).unwrap());
+}
+
+#[test]
+fn cut_interruptions_are_resumable_at_every_publication_boundary() {
+    const FILTER: &str = "store_cut::activation::tests::cut_interruptions_are_resumable_at_every_publication_boundary";
+    const ROOT: &str = "PLAK_CUT_EXCHANGE_TEST_HOME";
+    const AT: &str = "PLAK_CUT_EXCHANGE_TEST_BOUNDARY";
+    const APPROVAL: &str = "PLAK_CUT_EXCHANGE_TEST_APPROVAL";
+    if let Some(root) = std::env::var_os(ROOT) {
+        let root = PathBuf::from(root);
+        let paths = PlakPaths::explicit(root.join("home"));
+        let at = std::env::var(AT).unwrap();
+        let approval = std::env::var(APPROVAL).unwrap();
+        let boundary = |name: &str| {
+            if name == at {
+                rustix::process::kill_process(
+                    rustix::process::getpid(),
+                    rustix::process::Signal::KILL,
+                )
+                .unwrap();
+            }
+        };
+        if at.starts_with("rollback") {
+            rollback_with(&paths, false, &mut io::sink(), boundary).unwrap();
+        } else {
+            promote_with(
+                &paths,
+                &root.join("candidate"),
+                &approval,
+                &mut io::sink(),
+                boundary,
+            )
+            .unwrap();
+        }
+        panic!("crash boundary was not reached");
+    }
+    for at in [
+        "promotion-intent",
+        "promotion-prepared",
+        "candidate-published",
+        "promotion-exchanged",
+        "promotion-receipt",
+        "promotion-complete",
+        "rollback-intent",
+        "rollback-prepared",
+        "rollback-exchanged",
+        "rollback-receipt",
+        "rollback-complete",
+    ] {
+        let root = sandbox();
+        let (paths, staged, approved) = fixture(root.path());
+        let cut = Cut::at(&paths);
+        let inverse = at.starts_with("rollback");
+        if inverse {
+            promote(&paths, &staged, &approved, &mut io::sink()).unwrap();
+        }
+        let exit = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", FILTER])
+            .env(ROOT, root.path())
+            .env(AT, at)
+            .env(APPROVAL, &approved)
+            .status()
+            .unwrap();
+        assert_eq!(exit.signal(), Some(9), "{at}");
+        assert_ne!(cut.source.is_dir(), cut.retained.is_dir(), "{at}");
+        if inverse {
+            rollback(&paths, false, &mut io::sink()).unwrap();
+        } else {
+            promote(&paths, &staged, &approved, &mut io::sink()).unwrap();
+            assert!(admits_native(&paths).unwrap());
+            rollback(&paths, false, &mut io::sink()).unwrap();
+        }
+        let intent: Intent = read_json(&cut.record(INTENT)).unwrap();
+        check_image(&cut.source, &intent.source_sha256).unwrap();
+        assert!(cut.status().unwrap() == Phase::RolledBack);
+    }
+}
+
+#[test]
+#[ignore = "requires the pinned install-predecessor executable"]
+fn pinned_predecessor_cannot_start_or_create_state_after_promotion() {
+    let old = PathBuf::from(std::env::var_os("PLAK_CUT_PREDECESSOR").unwrap());
+    let root = sandbox();
+    let (paths, staged, approved) = fixture(root.path());
+    let command = || {
+        let mut command = Command::new(&old);
+        command
+            .env_clear()
+            .env("PLAK_HOME", paths.home())
+            .env("XDG_STATE_HOME", root.path().join("xdg"))
+            .current_dir(root.path())
+            .stdin(Stdio::null());
+        command
+    };
+    let run = |args: &[&str]| {
+        let mut child = command()
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            if start.elapsed() > Duration::from_secs(10) {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("predecessor did not refuse promptly");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        child.wait_with_output().unwrap()
+    };
+    let info = run(&["version", "--build-info"]);
+    let info: serde_json::Value = serde_json::from_slice(&info.stdout).unwrap();
+    assert_eq!(info["revision"], SOURCE_REVISION);
+    assert_eq!(info["state_key"], SOURCE_KEY);
+    // The stopped predecessor home has already opened its diagnostic log.
+    record(&paths.home().join("logs/plak.log"), b"").unwrap();
+    let socket = root.path().join("gateway.sock");
+    record(
+        &paths.home().join("gateway.toml"),
+        format!("socket = {:?}\n", socket.to_str().unwrap()).as_bytes(),
+    )
+    .unwrap();
+    record(
+        &paths.home().join("config.toml"),
+        format!("[gateway]\naddress = \"unix:{}\"\n", socket.display()).as_bytes(),
+    )
+    .unwrap();
+    let mut gateway = Gateway(
+        command()
+            .args(["gateway", "serve"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let start = Instant::now();
+    while std::os::unix::net::UnixStream::connect(&socket).is_err() {
+        assert!(
+            gateway.0.try_wait().unwrap().is_none() && start.elapsed() < Duration::from_secs(10)
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    promote(&paths, &staged, &approved, &mut io::sink()).unwrap();
+    let before = image_digest(&paths.state_root(), false).unwrap();
+    let names = inventory_names(root.path());
+    for args in [
+        &["host"][..],
+        &[
+            "session",
+            "rename",
+            "00000000-0000-4000-8000-000000000001",
+            "blocked",
+        ][..],
+    ] {
+        let output = run(args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{args:?}");
+        assert!(
+            stderr.to_ascii_lowercase().contains("not a directory"),
+            "{args:?}: {stderr}"
+        );
+        assert_eq!(image_digest(&paths.state_root(), false).unwrap(), before);
+        assert_eq!(inventory_names(root.path()), names);
+        eprintln!("predecessor {args:?} refused without changing state: {stderr}");
+    }
+    rollback(&paths, false, &mut io::sink()).unwrap();
+}
+
+fn inventory_names(path: &Path) -> Vec<PathBuf> {
+    let mut entries: Vec<_> = fs::read_dir(path)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    entries.sort_unstable();
+    let mut names = Vec::new();
+    for entry in entries {
+        if entry.is_dir() {
+            names.extend(inventory_names(&entry));
+        }
+        names.push(entry);
+    }
+    names
+}
+
+struct Gateway(Child);
+
+impl Drop for Gateway {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}

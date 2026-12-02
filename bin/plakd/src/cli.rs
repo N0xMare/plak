@@ -973,6 +973,20 @@ enum StoreAction {
         #[arg(long)]
         into: std::path::PathBuf,
     },
+    /// Activate an approved stopped-store transfer.
+    PromoteCut {
+        #[arg(long)]
+        from: std::path::PathBuf,
+        #[arg(long)]
+        transfer_sha256: String,
+    },
+    /// Restore the retained predecessor state after a cut.
+    RollbackCut {
+        #[arg(long)]
+        discard_candidate: bool,
+    },
+    /// Show the durable activation or rollback state.
+    CutStatus,
 }
 
 #[derive(Debug, Subcommand)]

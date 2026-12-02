@@ -2,6 +2,18 @@
 
 use std::path::PathBuf;
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum CutCommand {
+    Promote {
+        from: PathBuf,
+        transfer_sha256: String,
+    },
+    Rollback {
+        discard_candidate: bool,
+    },
+    Status,
+}
+
 use plakous::agent::ReasoningEffort;
 use plakous::subscriptions::{NativeLoginMode, NativeProvider};
 
@@ -89,6 +101,13 @@ impl Command {
             },
             Self::CarryProbe { path } => Self::CarryProbe { path: at(path) },
             Self::StoreRehearse { into } => Self::StoreRehearse { into: at(into) },
+            Self::StoreCut(CutCommand::Promote {
+                from,
+                transfer_sha256,
+            }) => Self::StoreCut(CutCommand::Promote {
+                from: at(from),
+                transfer_sha256,
+            }),
             Self::StoreStageCut {
                 backup,
                 source_artifact,
@@ -234,6 +253,7 @@ pub(crate) enum Command {
         manifest_sha256: String,
         into: PathBuf,
     },
+    StoreCut(CutCommand),
     Gateway(GatewayCommand),
     StatusAll,
     StatusJson,
@@ -596,9 +616,10 @@ impl Command {
             Self::Fork { .. } => "fork",
             Self::Compact { .. } => "compact",
             Self::Doctor { .. } => "doctor",
-            Self::StoreBackup { .. } | Self::StoreRehearse { .. } | Self::StoreStageCut { .. } => {
-                "store"
-            }
+            Self::StoreBackup { .. }
+            | Self::StoreRehearse { .. }
+            | Self::StoreStageCut { .. }
+            | Self::StoreCut(_) => "store",
             Self::Gateway(_) => "gateway",
             Self::StatusAll | Self::StatusJson | Self::AuthStatus(_) => "status",
             Self::AccountsList | Self::AccountsRemove { .. } => "accounts",
@@ -728,6 +749,7 @@ pub(crate) fn command_is_read_only(command: &Command) -> bool {
             | Command::SessionCheckReopen { .. }
             | Command::StoreRehearse { .. }
             | Command::StoreStageCut { .. }
+            | Command::StoreCut(_)
             | Command::SessionLog { .. }
     )
 }

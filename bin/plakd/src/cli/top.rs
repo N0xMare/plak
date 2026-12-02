@@ -371,6 +371,24 @@ impl TopCommand {
                 manifest_sha256,
                 into,
             }),
+            Self::Store {
+                action:
+                    Some(super::StoreAction::PromoteCut {
+                        from,
+                        transfer_sha256,
+                    }),
+            } => Ok(Command::StoreCut(crate::command::CutCommand::Promote {
+                from,
+                transfer_sha256,
+            })),
+            Self::Store {
+                action: Some(super::StoreAction::RollbackCut { discard_candidate }),
+            } => Ok(Command::StoreCut(crate::command::CutCommand::Rollback {
+                discard_candidate,
+            })),
+            Self::Store {
+                action: Some(super::StoreAction::CutStatus),
+            } => Ok(Command::StoreCut(crate::command::CutCommand::Status)),
             Self::State { action: None } => Ok(Command::CommandHelp {
                 command: "state".to_owned(),
             }),

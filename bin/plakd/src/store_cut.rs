@@ -15,6 +15,7 @@ use sha2::{Digest as _, Sha256};
 use crate::shipping_artifact as artifact;
 use crate::{CliFailure, CliResult, ProcessOutcome};
 
+pub(crate) mod activation;
 mod artifacts;
 mod identities;
 
@@ -81,13 +82,13 @@ struct Receipt<'a> {
     authorities: BTreeMap<String, Authority>,
 }
 
-#[derive(Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
 struct CutImage {
     schema_sha256: String,
     tables: BTreeMap<String, Authority>,
 }
 
-#[derive(Debug, Eq, PartialEq, Serialize)]
+#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
 struct Authority {
     rows: u64,
     sha256: String,

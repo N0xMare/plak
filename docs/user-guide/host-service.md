@@ -433,6 +433,28 @@ The generation-40 product cut from `r28.e39.p39.t11` is separate. Portable
 session import does not preserve the exact tree or runtime identities needed
 for that cut. Keep the source key and stopped backup intact and do not start a
 fresh candidate in place of a qualified transfer.
+
+Stop the predecessor host and standalone writers and settle held branches.
+Use the approved predecessor's stopped backup and keep it separate from
+the native state directory. Stage and verify the transfer with the candidate
+build's private `plakd store stage-cut` procedure. Record the approved
+SHA-256 of the staged `transfer.json`.
+
+On a supported atomic-exchange filesystem, run
+`plakd store promote-cut --from <staged-directory> --transfer-sha256 <digest>`.
+This does not change the installed executable or start a host. The old key
+becomes a refusal file, and its entire directory is retained under
+`store-cut/` in the product home. Start only the candidate build after
+`plakd store cut-status` reports `promoted`. Keep the journal and refusal
+file; do not prune or manually relink either state directory.
+
+If interrupted, inspect `plakd store cut-status`; repeat the same promotion
+or rollback command to finish its receipt. To go back, stop the candidate
+and run `plakd store rollback-cut`. Only restart the predecessor after the
+status is `rolled_back`. If the candidate has been admitted for writing or
+its bytes changed, the command refuses without `--discard-candidate`. Use
+that flag only if you intend to abandon all candidate authority; this does
+not transfer candidate work back to the predecessor.
 If startup reports `host_upgrade_legacy_receipt_pending`, inspect the old
 coordinated upgrade using its original builds. This host refuses pending
 upgrades and acknowledged upgrades with abandoned mappings. Do not delete

@@ -185,11 +185,14 @@ fn serve_host(services: &Services, command: &HostCommand) -> CliResult<ProcessOu
     let _ = services.child_retirement_policy()?;
     runtime.block_on(refuse_external_gateway(services, &custody))?;
     paths.ensure_private_state_home().map_err(CliFailure::new)?;
+    crate::home::state::refuse_unqualified_cut(paths).map_err(CliFailure::new)?;
     crate::store::revisions::refuse_incompatible(paths).map_err(CliFailure::new)?;
     paths.ensure_layout().map_err(CliFailure::new)?;
     let binary = crate::build_identity::known_binary_id().unwrap_or_else(|| "unknown".into());
     let (home, state) = lock::HostLock::take_home(paths, &binary)?;
     let ownership = HostOwnership { state, home };
+    crate::home::state::refuse_unqualified_cut(paths).map_err(CliFailure::new)?;
+    crate::store_cut::activation::mark_writer(paths)?;
     legacy_upgrade::refuse_unresolved(paths)?;
     let stores_pending = store_revisions::pending(paths)?;
     let web_policy = command

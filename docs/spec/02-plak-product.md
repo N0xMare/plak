@@ -1427,9 +1427,24 @@ transforms schema-bound product and tree rows into a new, private product
 instance. It inventories stopped job outputs and event logs without giving
 them execution authority. A candidate is not authority merely because
 staging completed, or because someone copied it into the native state path.
-Cross-key activation requires exclusive source and destination ownership,
-equivalence evidence, and atomic publication. Once the destination admits
-native work, restoring or relinking the old key is not a rollback.
+Cross-key activation requires exclusive source and destination ownership
+and equivalence evidence. With both writer fences held, explicit promotion
+verifies the approved transfer digest and rechecks the stopped source.
+It puts the candidate under its native key without enabling startup, then
+atomically exchanges the predecessor key directory with a regular-file
+refusal stub. The original directory stays intact in private rollback
+custody. There is no two-rename fallback. Native startup requires both the
+stub and a synced promotion receipt. A durable intent and the two namespace
+entries give status and safe retry after interruption; status does not
+advance publication.
+
+Explicit rollback uses the inverse exchange and verifies the restored source
+image's digest. The candidate remains fenced and is not silently deleted.
+Once the candidate has been admitted to a writable open, or its image has
+changed, rollback refuses unless the operator explicitly discards candidate
+authority. A discard is not reverse migration: candidate work cannot be
+merged back. Rollback records that decision and the verified source digest
+in a synced receipt. Use the source build only after rollback completes.
 
 Import and exact resume admit the recorded account through the same closed
 vocabulary as fresh selection (§8.2). An unknown account returns typed `unknown_account` before
