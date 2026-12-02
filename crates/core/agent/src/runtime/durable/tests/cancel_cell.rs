@@ -1363,6 +1363,184 @@ async fn failed_batch_commits_completed_effect_before_failing() -> TestResult {
     Ok(())
 }
 
+/// Disjoint resource keys put both mutations of the batch in one group.
+#[derive(Default)]
+struct DisjointMutationTool {
+    calls: AtomicUsize,
+}
+
+impl plakous_tools::ToolExecutor for DisjointMutationTool {
+    fn dispatch_concurrency(
+        &self,
+        invocation: &ToolInvocation,
+        _environment: &ExecutionEnvironment,
+    ) -> Option<ToolConcurrency> {
+        let id = invocation.call_id().as_uuid().as_u128();
+        let resource = plakous_model::ToolResourceKey::new(format!("test:{id:x}")).ok()?;
+        Some(ToolConcurrency::ResourceExclusive(vec![resource]))
+    }
+
+    fn execute(
+        self: Arc<Self>,
+        _invocation: ToolInvocation,
+        _context: plakous_tools::ToolContext,
+    ) -> plakous_tools::ToolFuture {
+        Box::pin(async move {
+            self.calls.fetch_add(1, Ordering::AcqRel);
+            ToolOutcome::success_text("completed effect evidence")
+        })
+    }
+}
+
+/// A refused batched claim leaves the whole parallel group `Prepared`: no
+/// effect runs, none is left `Claimed`, and every call settles live as
+/// `ProvenNotDispatched` with a typed not-dispatched result.
+#[tokio::test]
+async fn a_refused_group_claim_settles_every_mutation_proven_not_dispatched() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
+    let store = Arc::new(TestCreateStore::default());
+    store.refuse_effect_claims.store(true, Ordering::Release);
+    let sessions = DurableSessionRuntime::current(
+        store.clone(),
+        RuntimeDurability::Required,
+        NonZeroU64::new(30).ok_or("nonzero lease")?,
+    )?;
+    let descriptor = durable_test_descriptor("test.route")?;
+    let model = Arc::new(
+        ArtifactModel::new(
+            descriptor.clone(),
+            artifact_authority(&descriptor, 1)?,
+            0,
+            95_050,
+            false,
+        )
+        .with_tool_first()
+        .with_second_direct_tool()?,
+    );
+    let tool = Arc::new(DisjointMutationTool::default());
+    let definition = ToolDefinition::new(
+        ToolName::new("probe")?,
+        "1.0.0",
+        "Apply one bounded mutation.",
+        ToolInputContract::structured(json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {},
+            "required": [],
+            "additionalProperties": false
+        }))?,
+        ToolOutputContract::model_content(128, 1_048_576)?,
+        ToolConcurrency::Serial,
+        ToolEffect::Mutating,
+    )?;
+    let mut registry = ToolRegistryBuilder::default();
+    registry.register(ToolRegistration::new(
+        RegisteredToolId::new("disjoint-mutation.registration")?,
+        ToolExecutorId::new("disjoint-mutation.executor")?,
+        plakous_tools::ToolExecutorBindingIdentity::new(1, &[b"disjoint-mutation.executor"])?,
+        definition,
+        Arc::clone(&tool) as Arc<dyn plakous_tools::ToolExecutor>,
+    ))?;
+    let registry = registry.freeze();
+    let configured = configured_test_model(
+        model.clone(),
+        descriptor,
+        model.authority.clone(),
+        &registry,
+        LocalDurabilityDisposition::DurableRequired,
+        ContextAdmissionRequirement::AnyBounded,
+    )?;
+    let builder = AgentBuilder::new(configured, registry, workspace)
+        .request_policy(AgentRequestPolicy::new(
+            GenerationLimits::new(NonZeroU32::new(128), Vec::new())?,
+            ReasoningPolicy::Disabled,
+        ))
+        .tool_policy(Arc::new(AlwaysAllowPolicy))
+        .identity_sources(
+            Arc::new(FixedClock::new(Timestamp::new(10, 0)?)),
+            Arc::new(SystemIdGenerator),
+        );
+    let agent = sessions
+        .create("create:refused-group-claim", builder)
+        .await?;
+    let command_id = CommandId::new("root:refused-group-claim")?;
+    let failed = agent
+        .start(command_id.clone(), "apply both mutations")
+        .await?
+        .into_turn()
+        .ok_or("root was not admitted")?
+        .result()
+        .await?;
+
+    // One candidate carried both claims; nothing was minted or run.
+    assert_eq!(store.refused_claims.load(Ordering::Acquire), 2);
+    assert_eq!(store.ordinary_refusals.load(Ordering::Acquire), 1);
+    assert_eq!(tool.calls.load(Ordering::Acquire), 0);
+    let TurnResultOutcome::Failed(error) = failed.outcome() else {
+        return Err(format!("{:?}\n{}", failed.outcome(), describe_ledger(&failed)).into());
+    };
+    assert_eq!(error.kind(), AgentErrorKind::Session);
+    assert_exact_terminal_result(&failed, &command_id)?;
+    assert!(matches!(
+        failed.checkpoint().manifest().lifecycle(),
+        RuntimeLifecycle::Quiescent
+    ));
+
+    let effects = failed
+        .checkpoint()
+        .manifest()
+        .ledger()
+        .operations()
+        .into_iter()
+        .filter(|record| matches!(record.kind(), DurableOperationKind::Effect { .. }))
+        .map(|record| record.state().clone())
+        .collect::<Vec<_>>();
+    assert_eq!(effects.len(), 2, "{}", describe_ledger(&failed));
+    assert!(
+        effects
+            .iter()
+            .all(|state| matches!(state, DurableOperationState::Finalized(_))),
+        "{}",
+        describe_ledger(&failed)
+    );
+    // After the refusal no candidate carries a claim: the group moves from
+    // Prepared to ProvenNotDispatched together, then finalizes.
+    let trail = lock_mutex(&store.effect_trail).clone();
+    assert!(
+        trail.iter().flatten().all(|state| *state != "Claimed"),
+        "{trail:?}"
+    );
+    assert!(
+        trail
+            .iter()
+            .any(|states| states == &["ProvenNotDispatched", "ProvenNotDispatched"]),
+        "{trail:?}"
+    );
+
+    let results = failed
+        .conversation()
+        .items()
+        .iter()
+        .flat_map(ConversationItem::blocks)
+        .filter_map(|block| match block {
+            ContentBlock::ToolResult(result) => Some(result.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(results.len(), 2);
+    for result in &results {
+        assert_eq!(result.kind(), ToolResultKind::Failure);
+        assert!(
+            matches!(result.parts(), [ToolResultPart::Text(text)]
+                if text.text().contains("not dispatched because the turn failed")),
+            "{result:?}"
+        );
+    }
+    agent.shutdown().await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn cancelled_programmatic_batch_with_completed_effect_requires_recovery() -> TestResult {
     let directory = tempfile::tempdir()?;

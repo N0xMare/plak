@@ -104,6 +104,12 @@ pub(super) struct TestCreateStore {
     pub(super) fail_provider_preparation: AtomicBool,
     /// Rejects the commit that prepares the second call of a tool batch.
     pub(super) fail_second_effect_preparation: AtomicBool,
+    /// Refuses, at its ordinary threshold, the first commit that claims a
+    /// mutating effect, and counts the claims that candidate carried.
+    pub(super) refuse_effect_claims: AtomicBool,
+    pub(super) refused_claims: AtomicUsize,
+    /// Effect states of every candidate offered after that refusal.
+    pub(super) effect_trail: Mutex<Vec<Vec<&'static str>>>,
     /// Refuses the n-th (1-based) ordinary commit at its admission threshold.
     pub(super) refuse_ordinary_commit_on: AtomicUsize,
     /// While set, the store reports its checkpoint bound exhausted for
@@ -868,6 +874,40 @@ impl SessionStore for TestCreateStore {
                 .checkpoint()
                 .validated_checkpoint()
                 .map_err(|_| SessionStoreError::corrupt())?;
+            let claims = checkpoint
+                .manifest()
+                .ledger()
+                .operations()
+                .iter()
+                .filter(|record| {
+                    matches!(record.kind(), DurableOperationKind::Effect { .. })
+                        && matches!(record.state(), DurableOperationState::Claimed(_))
+                })
+                .count();
+            if self.refused_claims.load(Ordering::Acquire) > 0 {
+                lock_mutex(&self.effect_trail).push(
+                    checkpoint
+                        .manifest()
+                        .ledger()
+                        .operations()
+                        .into_iter()
+                        .filter(|record| {
+                            matches!(record.kind(), DurableOperationKind::Effect { .. })
+                        })
+                        .map(|record| durable_state_name(record.state()))
+                        .collect(),
+                );
+            }
+            if claims > 0 && self.refuse_effect_claims.swap(false, Ordering::AcqRel) {
+                self.refused_claims.store(claims, Ordering::Release);
+                self.ordinary_refusals.fetch_add(1, Ordering::AcqRel);
+                return Err(SessionStoreError::admission_capacity(
+                    StoreCapacityBound::Checkpoints,
+                    57,
+                    64,
+                    request.admission(),
+                ));
+            }
             if checkpoint.manifest().ledger().retired_counter().is_some()
                 && let Some(error) = lock_mutex(&self.reject_retirement_commit).take()
             {

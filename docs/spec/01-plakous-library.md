@@ -2930,8 +2930,10 @@ authority. File edits may overlap for disjoint path trees; unclassified and
 overlapping edits remain ordered. Process polls may overlap for disjoint
 explicit session sets, not for cursors or job terminals on the same session.
 The driver batches adjacent preparations before dispatch and settles grouped
-results in source order. Mutations still require individual durable claims,
-and steering refuses grouped mutations that have not crossed the dispatch fence.
+results in source order. Each mutation keeps its own durable claim record; a
+parallel group publishes all of its claims in one atomic commit before minting
+any claimed invocation. Steering refuses grouped mutations that have not crossed
+the dispatch fence.
 
 Every local tool vertical has one canonical capability and one executor. A model
 or provider **presentation** is an authority-nonincreasing compiled view over
@@ -3798,8 +3800,7 @@ Every potentially effectful invocation follows one small protocol: validate ->
 authorize or approve -> record identity -> dispatch -> observe outcome -> commit
 or reconcile. A mutating tool has exactly one durable operation with states
 `Prepared -> Claimed -> Dispatched -> Completed | OutcomeUnknown -> Finalized`;
-`Claimed` is persisted before the non-cloneable claimed invocation is minted;
-a parallel mutation group persists every claim in one atomic commit.
+`Claimed` is persisted before the non-cloneable claimed invocation is minted.
 There is no consumer-facing effect journal. Cancellation and future drop use the
 same bounded cleanup path.
 
