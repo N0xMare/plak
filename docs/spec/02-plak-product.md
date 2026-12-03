@@ -3613,11 +3613,12 @@ sessions before stopping runtime.
 **Verify-only mode.** For a stopped-store cut, the host holds the home guard
 and exclusive standalone admission lock without admitting a writer or
 publishing a state-key holder. It binds only a new operator-selected private
-control socket outside the state and client socket namespaces. It serves
+control socket outside the product home. It serves
 Welcome and one-shot reads of the checkpointed session directory, including
 archived rows when requested. The directory reports saved
 inventory, not live runner, activity or attention projections. Other
-requests, including session opens, attaches and prompts, are refused.
+requests, including session opens, attaches and prompts, are refused. Idle
+connections expire even after Welcome.
 Verification MUST NOT advance runtime history or alter product or tree
 state. It runs no recovery or continuation work and applies no store
 revisions. Stop it before rollback or the normal start; it cannot switch
@@ -4805,6 +4806,12 @@ attempts in tree. Report input, cache, output, reasoning, model calls,
 cost and measured wall time including tools/approvals.
 
 ### 7.3 `plakd doctor`
+
+The promoted cut candidate is inspected by the separate cut-health mode
+while the host is stopped and before writable admission. It checks both
+sealed databases without admitting a writer or changing the image, and
+refuses if SQLite sidecars are present. Ordinary doctor refuses the
+promoted candidate before writable admission.
 
 Doctor inspects the configured home and state roots without creating
 directories, credentials, logs or telemetry. The credential probe decodes

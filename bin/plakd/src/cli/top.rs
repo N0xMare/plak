@@ -335,9 +335,11 @@ impl TopCommand {
             Self::Doctor {
                 json,
                 audit_runtime,
+                verify_cut,
             } => Ok(Command::Doctor {
                 json,
                 audit_runtime,
+                verify_cut,
             }),
             Self::Store { action: None } => Ok(Command::CommandHelp {
                 command: "store".to_owned(),

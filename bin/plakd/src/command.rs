@@ -241,6 +241,7 @@ pub(crate) enum Command {
     Doctor {
         json: bool,
         audit_runtime: bool,
+        verify_cut: bool,
     },
     StoreBackup {
         directory: PathBuf,

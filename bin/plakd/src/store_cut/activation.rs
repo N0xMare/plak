@@ -231,6 +231,81 @@ pub(crate) fn status(paths: &PlakPaths, out: &mut dyn io::Write) -> CliResult<Pr
     Ok(ProcessOutcome::Success)
 }
 
+/// Plain doctor may create WAL sidecars even though it never writes records.
+/// Exclude cut transitions while it runs on a home with a predecessor.
+pub(crate) fn doctor_guard(paths: &PlakPaths) -> CliResult<Option<File>> {
+    let cut = Cut::at(paths);
+    if !present(&cut.root)? && !present(&cut.source)? {
+        return Ok(None);
+    }
+    paths.ensure_private_state_home().map_err(CliFailure::new)?;
+    let guard = crate::writers::inspect(paths)?;
+    match cut.status()? {
+        Phase::Promoted if !present(&cut.record(USED))? => Err(refuse(
+            "plain doctor can change the sealed image; use doctor --verify-cut --json",
+        )),
+        Phase::PromotionPrepared
+        | Phase::PromotionExchanged
+        | Phase::RollbackPrepared
+        | Phase::RollbackExchanged => Err(refuse("cut transition in progress; inspect cut-status")),
+        _ => Ok(Some(guard)),
+    }
+}
+
+pub(crate) fn verify_health(
+    paths: &PlakPaths,
+    out: &mut dyn io::Write,
+) -> CliResult<ProcessOutcome> {
+    paths.ensure_private_state_home().map_err(CliFailure::new)?;
+    let _host =
+        crate::host_lock::HostLock::take_home_only(paths, crate::build_identity::binary_id())?;
+    let _writers = crate::writers::admission(paths, true)?;
+    let cut = Cut::at(paths);
+    if cut.status()? != Phase::Promoted || present(&cut.record(USED))? {
+        return Err(refuse(
+            "cut verification requires a promoted candidate not admitted for writing",
+        ));
+    }
+    state_directory(&paths.state_root())?;
+    state_directory(&cut.native)?;
+    crate::home::state::refuse_unqualified_cut(paths).map_err(CliFailure::new)?;
+    for (name, path) in [
+        ("runtime", paths.runtime_database()),
+        ("product", paths.product_database()),
+    ] {
+        let database = crate::store::stopped::open(&path)?;
+        if name == "runtime" {
+            let revision: i64 = database
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .map_err(super::sql)?;
+            if revision != plakous::sessions::RUNTIME_STORE_SCHEMA_VERSION {
+                return Err(refuse(
+                    "candidate runtime revision does not match this build",
+                ));
+            }
+        } else {
+            crate::store::ProductStore::admit_read_only(&database).map_err(CliFailure::new)?;
+        }
+        let result: String = database
+            .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
+            .map_err(super::sql)?;
+        if result != "ok" {
+            return Err(refuse(format!(
+                "candidate {name} failed SQLite quick_check"
+            )));
+        }
+    }
+    out.write_all(&artifact::canonical(&serde_json::json!({
+        "checks": [
+            {"check": "runtime_database", "status": "ok"},
+            {"check": "product_database", "status": "ok"},
+        ],
+        "summary": {"failures": 0},
+    }))?)
+    .map_err(io_error)?;
+    Ok(ProcessOutcome::Success)
+}
+
 /// Check a migrated home without doing any I/O on fresh native homes.
 pub(crate) fn admits_native(paths: &PlakPaths) -> Result<bool, String> {
     let cut = Cut::at(paths);

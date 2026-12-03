@@ -569,31 +569,37 @@ after promotion. They do not understand the new authority and may touch SQLite
 sidecars even if they cannot start the old host.
 
 Before committing the cut, keep the ordinary host service stopped. In an
-existing private scratch directory owned by the host user, choose an unused
-absolute socket path and run the candidate with the selected `PLAK_HOME`:
+existing private scratch directory owned by the host user, outside
+`PLAK_HOME`, choose an unused absolute socket path and run the candidate
+with the selected `PLAK_HOME`:
 
 ```sh
 "$new" host --verify-only /absolute/private/verify.sock
 ```
 
 Read Welcome and the protocol-14 `list_sessions` response on that socket
-(set `include_archived: true` to include archived sessions), and run the
-candidate's `doctor --json` separately. This is saved inventory for checking
+(set `include_archived: true` to include archived sessions). This is saved inventory for checking
 identities and counts, not a live activity or attention report. The verifier
 does not need a gateway, publish the normal socket or web endpoint, or open
-sessions. Stop it with SIGTERM and wait for it to exit. If verification passed
+sessions. Stop it with SIGTERM and wait for it to exit. With the service
+still stopped, run the candidate's `doctor --verify-cut --json` for the
+database health check. Do not run ordinary doctor during this window:
+SQLite inspection can otherwise create sidecars. If verification passed
 and the cut is committed, start the ordinary service without
 `--verify-only`; otherwise leave that service stopped for rollback. A
 normal start is writable and may continue work even without a client.
 
-To announce a planned cross-key stop on a build that supports it, send
-SIGUSR2 to the running host's main process instead of SIGTERM. For example,
-on systemd use `systemctl --user kill --kill-whom=main --signal=SIGUSR2
-plakd-host.service`, then wait for the process to exit before touching the
-stores. Keep automatic starts disabled for the cut window. On a predecessor
-without this support, use its ordinary graceful stop: SIGUSR2 is not safe
-to send to that build. The upgrade notice is best effort; it is not proof
-that the host has stopped or the cut has committed.
+SIGUSR2 marks only cross-key upgrades; same-key restarts still use the
+ordinary stop and report `stopping / shutdown`. On a build that supports
+the signal, send it to the host's main process. On systemd use
+`systemctl --user kill --kill-whom=main --signal=SIGUSR2 plakd-host.service`.
+Sending the signal does not stop the unit: wait for the handoff and verify
+that the unit is inactive, or follow with
+`systemctl --user stop plakd-host.service` and confirm it is inactive
+before touching the stores. The unit can restart on failure. Keep automatic
+starts disabled during the cut. On a predecessor without SIGUSR2 support,
+use its ordinary graceful stop. The advisory does not prove that the host
+has stopped or the cut has committed.
 
 Use a fresh settled stopped backup for a rehearsal in a disposable copy, too.
 Before staging, remove all runner configuration from the disposable copy.

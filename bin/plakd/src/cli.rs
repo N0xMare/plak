@@ -457,6 +457,9 @@ enum TopCommand {
         /// Also scan and verify every retained runtime record.
         #[arg(long)]
         audit_runtime: bool,
+        /// Check the sealed cut candidate without creating SQLite sidecars.
+        #[arg(long, requires = "json", conflicts_with = "audit_runtime")]
+        verify_cut: bool,
     },
     /// Back up the current runtime and product stores.
     Store {

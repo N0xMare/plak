@@ -738,8 +738,12 @@ fn run(arguments: impl IntoIterator<Item = OsString>) -> CliResult<ProcessOutcom
             &mut stdout,
         ),
         Command::Doctor {
+            verify_cut: true, ..
+        } => store_cut::activation::verify_health(services.paths()?, &mut stdout),
+        Command::Doctor {
             json,
             audit_runtime,
+            verify_cut: false,
         } => run_doctor(&services, json, audit_runtime, &mut stdout),
         Command::StatusJson => runtime_headroom::write_status(services.paths()?, &mut stdout, true),
         Command::StoreBackup {

@@ -26,7 +26,8 @@ starting a host or session.
 
 --web adds the web endpoint; loopback development also requires --dev-login.
 --verify-only serves Welcome and saved directory rows on a new private
-socket only. It needs a checkpointed product store and opens no sessions.
+socket outside PLAK_HOME. It needs a checkpointed product store and opens
+no sessions.
 Stop it before starting the ordinary service or rolling back the cut.
 
 An upgrade is a restart: stop the host through its service and start the new
@@ -44,8 +45,10 @@ ordinary client. It never starts a host; a lost answer is not resent.
 
 --ui serves a validated static build with csp.json. SIGUSR1 reloads that build
 atomically; invalid replacements keep the old build. SIGHUP and SIGTERM mean
-a planned stop with handoff, not UI reload. SIGUSR2 marks the planned stop as
-a cross-key upgrade. A control-only host needs no --web.
+a planned stop with handoff, not UI reload. Use SIGUSR2 only for cross-key
+upgrades; same-key restarts still report stopping / shutdown. On systemd,
+sending SIGUSR2 does not stop the unit: confirm inactivity or stop the unit.
+A control-only host needs no --web.
 
 Ordinary serving requires a reachable credential gateway. Service installation supports
 Linux systemd user units and macOS per-user LaunchAgents. Both web paths are

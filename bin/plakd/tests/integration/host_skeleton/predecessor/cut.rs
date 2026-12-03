@@ -177,6 +177,34 @@ fn stopped_cut(fixture: &Fixture, old: &Path, candidate: &Path, snapshot: &Path,
     let mut operator = Client::connect(&verifier);
     assert!(operator.rows(1).iter().any(|row| row.session == session));
     stop(&mut verifier);
+    let plain = fixture
+        .base_command_from(candidate)
+        .args(["doctor", "--json"])
+        .output()
+        .unwrap();
+    assert!(!plain.status.success());
+    assert!(String::from_utf8_lossy(&plain.stderr).contains("sealed image"));
+    let sidecar = paths.runtime_database().with_extension("sqlite3-shm");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&sidecar)
+        .unwrap();
+    let refused = fixture
+        .base_command_from(candidate)
+        .args(["doctor", "--verify-cut", "--json"])
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("without SQLite sidecars"));
+    std::fs::remove_file(sidecar).unwrap();
+    let health: Value = serde_json::from_str(&run(fixture.base_command_from(candidate).args([
+        "doctor",
+        "--verify-cut",
+        "--json",
+    ])))
+    .unwrap();
+    assert_eq!(health["summary"]["failures"], 0);
     let status: Value = serde_json::from_str(&run(fixture
         .base_command_from(candidate)
         .args(["store", "cut-status"])))

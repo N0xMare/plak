@@ -1587,6 +1587,7 @@ pub mod holders;
 mod lifecycle;
 pub(crate) mod revisions;
 pub(crate) mod schema;
+pub(crate) mod stopped;
 pub(crate) mod transcript_history;
 #[cfg(test)]
 pub(crate) use lifecycle::crash_cut as lifecycle_crash_cut;

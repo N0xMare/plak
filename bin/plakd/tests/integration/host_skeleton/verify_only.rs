@@ -79,7 +79,6 @@ fn verification_socket_reads_archives_and_never_changes_feed_or_receipts() {
         .unwrap();
     assert_eq!(busy, 0);
     drop(database);
-    let product = std::fs::read(paths.product_database()).unwrap();
     let socket = fixture.root.join("verify.sock");
     let web = fixture.root.join("web.sock");
     let conflicting = fixture
@@ -91,6 +90,16 @@ fn verification_socket_reads_archives_and_never_changes_feed_or_receipts() {
         .unwrap();
     assert!(!conflicting.status.success());
     assert!(!web.exists() && !socket.exists());
+    let inside = fixture.home().join("verify.sock");
+    let refused = fixture
+        .base_command()
+        .args(["host", "--verify-only"])
+        .arg(&inside)
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("outside PLAK_HOME"));
+    assert!(!inside.exists());
     std::fs::write(&socket, b"keep").unwrap();
     let occupied = fixture
         .base_command()
@@ -111,10 +120,13 @@ fn verification_socket_reads_archives_and_never_changes_feed_or_receipts() {
         .output()
         .unwrap();
     assert!(!refused.status.success());
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("checkpointed product store"));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("without SQLite sidecars"));
     assert!(!socket.exists());
     std::fs::remove_file(pending).unwrap();
 
+    let image = state_image(&paths.state_dir());
+    #[cfg(target_os = "linux")]
+    let runtime_watch = watch_runtime(&paths.runtime_database());
     let mut verifying = start_verification(&mut fixture.base_command(), &socket);
     assert!(!paths.host_socket().exists() && !web.exists());
     let mut operator = Client::connect(&verifying);
@@ -164,13 +176,59 @@ fn verification_socket_reads_archives_and_never_changes_feed_or_receipts() {
     }
     stop(&mut verifying);
     assert!(!socket.exists());
+    #[cfg(target_os = "linux")]
+    assert_runtime_unopened(runtime_watch);
+    assert!(
+        state_image(&paths.state_dir()) == image,
+        "verifier changed the state image"
+    );
     assert_eq!(history(&paths.runtime_database()), before);
-    assert_eq!(std::fs::read(paths.product_database()).unwrap(), product);
 
     let mut normal = start(&fixture);
     let mut client = Client::connect(&normal);
     client.attach(1, &node);
     stop(&mut normal);
+}
+
+fn state_image(root: &Path) -> std::collections::BTreeMap<PathBuf, Option<Vec<u8>>> {
+    fn collect(
+        root: &Path,
+        directory: &Path,
+        image: &mut std::collections::BTreeMap<PathBuf, Option<Vec<u8>>>,
+    ) {
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let relative = path.strip_prefix(root).unwrap().to_path_buf();
+            if entry.file_type().unwrap().is_dir() {
+                image.insert(relative, None);
+                collect(root, &path, image);
+            } else {
+                image.insert(relative, Some(std::fs::read(path).unwrap()));
+            }
+        }
+    }
+    let mut image = std::collections::BTreeMap::new();
+    collect(root, root, &mut image);
+    image
+}
+
+#[cfg(target_os = "linux")]
+fn watch_runtime(path: &Path) -> rustix::fd::OwnedFd {
+    use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
+    let watch = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).unwrap();
+    inotify::add_watch(&watch, path, WatchFlags::OPEN).unwrap();
+    watch
+}
+
+#[cfg(target_os = "linux")]
+fn assert_runtime_unopened(watch: rustix::fd::OwnedFd) {
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 512];
+    let mut events = rustix::fs::inotify::Reader::new(watch, &mut buffer);
+    assert!(
+        matches!(events.next(), Err(rustix::io::Errno::AGAIN)),
+        "verification opened the runtime database"
+    );
 }
 
 #[derive(Debug, PartialEq, Eq)]

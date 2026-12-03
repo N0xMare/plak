@@ -23,6 +23,20 @@ pub(crate) fn admission(
     paths: &crate::home::paths::PlakPaths,
     exclusive: bool,
 ) -> CliResult<std::fs::File> {
+    let lock = take(paths, exclusive)?;
+    if !exclusive {
+        crate::store_cut::activation::mark_writer(paths)?;
+    }
+    Ok(lock)
+}
+
+/// A diagnostic that may create SQLite sidecars must exclude a cut without
+/// marking the candidate as writable.
+pub(crate) fn inspect(paths: &crate::home::paths::PlakPaths) -> CliResult<std::fs::File> {
+    take(paths, false)
+}
+
+fn take(paths: &crate::home::paths::PlakPaths, exclusive: bool) -> CliResult<std::fs::File> {
     use rustix::fs::{Mode, OFlags};
     use std::os::unix::fs::MetadataExt as _;
     crate::commands::runner::private_directory(&paths.home().join("run"))?;
@@ -54,8 +68,5 @@ pub(crate) fn admission(
             "home_writers_busy: an embedded writer or an exclusive store operation owns this home; settle it first",
         )
     })?;
-    if !exclusive {
-        crate::store_cut::activation::mark_writer(paths)?;
-    }
     Ok(file)
 }

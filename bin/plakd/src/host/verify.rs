@@ -23,6 +23,7 @@ use crate::{CliFailure, CliResult, ProcessOutcome};
 use super::socket::{Bound, Reader};
 
 const CLIENTS: usize = 16;
+const REQUEST_IDLE: Duration = Duration::from_secs(10);
 
 pub(super) fn serve(paths: &PlakPaths, socket: &Path) -> CliResult<ProcessOutcome> {
     let (runtime, _reload, stop) = super::startup_runtime()?;
@@ -77,7 +78,7 @@ pub(super) fn serve(paths: &PlakPaths, socket: &Path) -> CliResult<ProcessOutcom
 
 fn invalid_socket() -> CliFailure {
     CliFailure::new(
-        "verification socket must be an unused absolute path in a private owned scratch directory",
+        "verification socket must be an unused absolute path in a private owned directory outside PLAK_HOME",
     )
 }
 
@@ -95,7 +96,7 @@ fn private_socket(paths: &PlakPaths, path: &Path) -> CliResult<PathBuf> {
     }
     let parent = parent.canonicalize().map_err(|_| invalid_socket())?;
     let home = paths.home().canonicalize().map_err(|_| invalid_socket())?;
-    if parent.starts_with(home.join("host")) || parent.starts_with(home.join("state")) {
+    if parent.starts_with(home) {
         return Err(invalid_socket());
     }
     Ok(parent.join(path.file_name().ok_or_else(invalid_socket)?))
@@ -130,7 +131,7 @@ async fn connection(stream: UnixStream, paths: PlakPaths, welcome: Welcome<PlakE
             return;
         }
     }
-    while let Some(Ok(line)) = reader.next().await {
+    while let Ok(Some(Ok(line))) = tokio::time::timeout(REQUEST_IDLE, reader.next()).await {
         let line = zeroize::Zeroizing::new(line);
         let (id, outcome) = match super::protocol_14::decode(&line) {
             Ok(ClientInput::Frame(
@@ -225,5 +226,45 @@ fn row(entry: DirectoryEntry) -> v14::SessionRow {
         live_work: v14::LiveWork::default(),
         environment: SessionEnvironment::Host,
         hosted_elsewhere: None,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "private socket test")]
+mod tests {
+    use super::*;
+    use plakous_host_protocol::wire::Hello;
+    use tokio::io::{AsyncBufReadExt as _, BufReader};
+
+    #[tokio::test(start_paused = true)]
+    async fn welcomed_idle_operator_releases_its_connection() {
+        let (served, peer) = UnixStream::pair().unwrap();
+        let mut welcome = host_welcome::<PlakExtension>("test".into(), 1, None);
+        welcome.proto = v14::WIRE_VERSION;
+        let task = tokio::spawn(connection(
+            served,
+            PlakPaths::explicit(PathBuf::new()),
+            welcome,
+        ));
+        let mut peer = BufReader::new(peer);
+        let hello = encode_line(&ClientFrame::<PlakExtension>::Hello(Hello {
+            proto: v14::WIRE_VERSION,
+            binary_id: "test".into(),
+            caps: Vec::new(),
+        }))
+        .unwrap();
+        peer.get_mut().write_all(hello.as_bytes()).await.unwrap();
+        let mut line = String::new();
+        peer.read_line(&mut line).await.unwrap();
+        assert!(matches!(
+            decode_line::<HostFrame<PlakExtension>>(&line),
+            Ok(HostFrame::Welcome(_))
+        ));
+        tokio::time::timeout(REQUEST_IDLE + Duration::from_secs(1), task)
+            .await
+            .unwrap()
+            .unwrap();
+        line.clear();
+        assert_eq!(peer.read_line(&mut line).await.unwrap(), 0);
     }
 }
