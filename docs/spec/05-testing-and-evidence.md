@@ -751,10 +751,6 @@ serial lanes cover real-clock timing and CLI interference; weighted lanes
 isolate actual crash work. Signature-sensitive closed-cell twins have
 whole-pool containment, not a proven product fix. On reproduction compare
 both traces; report ordering defects instead of changing the oracle.
-Under load, `ledger_retirement_live_child_process` can refuse divergent
-twins: an extra tree commit changes `agent_attempts`, `agent_feed_cursors`,
-`agent_nodes`, `agent_trees` and `child_conversations`, and a runtime
-release changes position. This is a planned handoff, not a recorded Stop.
 
 Use explicit script/notify barriers; keep setup outside timed transport
 measurements, pace buffered bodies with the real I/O accounting, and

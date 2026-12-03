@@ -8,6 +8,111 @@ use crate::hosted::sessions::projector::{
 use plakous::runner::{ConfiguredRunner, RunnerRegistry, WorkspaceCatalog};
 use plakous::sessions::{LeaseOnlyHead, SessionOperationId};
 
+#[test]
+fn idle_wire_stop_waits_for_the_retiring_child_lease() {
+    use crate::hosted::runner_adoption::child_stop_tests::{
+        active_child_tree, create_line, stop_runner, watch_contention,
+    };
+    use crate::hosted::topology_runtime;
+
+    let _seams = crate::hosted::runtime::test_seams::Guard;
+    let root = tempfile::tempdir().unwrap();
+    let peer = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (runner, traffic) = peer.block_on(stop_runner());
+    let (mut config, _) = scripted_host_with(
+        root.path(),
+        script(&serde_json::json!([{"output": {"text": "idle"}}])),
+    );
+    config.state_roots = config.state_roots.with_runner_client(runner.clone());
+    let roots = config.state_roots.clone();
+    let id = config.session.id.clone();
+    let (actions, events, worker) = spawn_host_worker(config).unwrap();
+    send_attached_action(&actions, UserAction::Prompt("reach idle".into()));
+    wait_for(
+        &events,
+        &mut Vec::new(),
+        "the idle root",
+        crate::hosted::runtime::recover_tests::turn_completed,
+    );
+
+    let sessions = roots.runtime_sessions().unwrap();
+    let (line, locator) = peer.block_on(create_line(&sessions, root.path(), None));
+    let trees = roots.tree_store().unwrap();
+    let (mut tree, _) = active_child_tree(&id, root.path(), locator);
+    tree.acknowledge_revision(trees.save_in_custody(&tree).unwrap());
+    let hub = peer
+        .block_on(topology_runtime::insert_root_with(
+            id.clone(),
+            tree,
+            trees,
+            None,
+        ))
+        .unwrap();
+    let child = peer
+        .block_on(sessions.open_lease_only(
+            &SessionOperationId::new("stop:retiring-child").unwrap(),
+            line,
+        ))
+        .unwrap();
+    let old_fence = child.fence();
+    crate::hosted::runtime::test_seams::force_retirement_timeout(&id);
+    let waiting = watch_contention(line);
+    let before_release = traffic.clone();
+    let release = peer.spawn(async move {
+        let seen = matches!(
+            tokio::time::timeout(Duration::from_secs(10), waiting).await,
+            Ok(Ok(()))
+        );
+        let no_dispatch = before_release.lock().unwrap().stops.is_empty();
+        child.release().await.unwrap();
+        (seen, no_dispatch)
+    });
+
+    let wire = WireSession::start(
+        NodeAddress {
+            tree_id: id.clone(),
+            agent_id: id.clone(),
+        },
+        id.clone(),
+        actions.clone(),
+        events,
+        |_| None,
+    );
+    let outcome = stop_over_the_wire(&wire);
+    let (saw_contention, no_dispatch_before_release) = peer.block_on(release).unwrap();
+    assert_eq!(
+        outcome,
+        serde_json::json!({"ok":{"answer":"stopped","runner_pending":false}})
+    );
+    assert!(
+        saw_contention,
+        "the stop never waited for the retiring child"
+    );
+    assert!(no_dispatch_before_release);
+    {
+        let traffic = traffic.lock().unwrap();
+        assert_eq!(traffic.stops, traffic.transfers);
+        let [stopped] = traffic.stops.as_slice() else {
+            panic!("expected one recorded JobsStop: {:?}", traffic.stops);
+        };
+        assert_eq!(stopped.line, line.to_string());
+        assert!(stopped.fence > old_fence);
+    }
+    assert_eq!(
+        hub.read(|tree| tree.recorded_process_stops().len())
+            .unwrap(),
+        1
+    );
+    send_attached_action(&actions, UserAction::Quit);
+    worker.join().unwrap().unwrap();
+    peer.block_on(topology_runtime::force_release(&id));
+    runner.disconnect();
+}
+
 struct Recorded {
     root: tempfile::TempDir,
     lost: Lost,

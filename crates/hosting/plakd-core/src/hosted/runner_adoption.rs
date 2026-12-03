@@ -59,14 +59,21 @@ pub struct ReadoptFailure {
 
 struct AdoptionFailure {
     reason: String,
-    held_elsewhere: bool,
+    refusal: AdoptionRefusal,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AdoptionRefusal {
+    HeldElsewhere,
+    MovedHead,
+    Other,
 }
 
 impl From<String> for AdoptionFailure {
     fn from(reason: String) -> Self {
         Self {
             reason,
-            held_elsewhere: false,
+            refusal: AdoptionRefusal::Other,
         }
     }
 }
@@ -121,7 +128,7 @@ pub async fn readopt_lines(
             Err(failure) => failed.push(ReadoptFailure {
                 line: status.line,
                 reason: failure.reason,
-                held_elsewhere: failure.held_elsewhere,
+                held_elsewhere: failure.refusal == AdoptionRefusal::HeldElsewhere,
             }),
         }
     }
@@ -203,12 +210,12 @@ pub(crate) async fn finish_child_recorded_stop(
     let sessions = roots
         .runtime_sessions()
         .map_err(|error| error.to_string())?;
-    let (_permit, head) = hold_child_stop_head(&sessions, roots, expected.line(), deadline).await?;
-    let locator = head.locator();
-    let owed = if locator.session_id() == expected.session_id()
-        && locator.branch_id() == expected.branch_id()
-        && head.generation() == expected.generation()
-    {
+    let Some((_permit, head)) =
+        hold_child_stop_head(&sessions, roots, expected.line(), deadline).await?
+    else {
+        return Ok(None);
+    };
+    let owed = if matches_stop_head(expected, head.locator(), head.generation()) {
         still_owed().map_err(|error| error.to_string())
     } else {
         Ok(false)
@@ -222,22 +229,35 @@ pub(crate) async fn finish_child_recorded_stop(
     owed.and(released).map(|()| None)
 }
 
+fn matches_stop_head(
+    expected: LineHead,
+    locator: plakous::sessions::SessionLocator,
+    generation: u64,
+) -> bool {
+    locator.session_id() == expected.session_id()
+        && locator.branch_id() == expected.branch_id()
+        && generation == expected.generation()
+}
+
 async fn hold_child_stop_head(
     sessions: &AgentSessions,
     roots: &crate::hosted::agent::ProductStateRoots,
     line: LineId,
     deadline: Instant,
-) -> Result<(ReconciliationPermit, LeaseOnlyHead), String> {
+) -> Result<Option<(ReconciliationPermit, LeaseOnlyHead)>, String> {
     loop {
         match try_hold_line(sessions, roots, "plak:host:stop", line).await {
-            Ok(held) => return Ok(held),
+            Ok(held) => return Ok(Some(held)),
             Err(failure) => {
+                if failure.refusal == AdoptionRefusal::MovedHead {
+                    return Ok(None);
+                }
                 let now = Instant::now();
-                if !failure.held_elsewhere || now >= deadline {
+                if failure.refusal != AdoptionRefusal::HeldElsewhere || now >= deadline {
                     return Err(failure.reason);
                 }
                 #[cfg(test)]
-                tests::child_stop_contended();
+                child_stop_tests::child_stop_contended(line);
                 // Neither the process-local permit nor the store lease is held
                 // across the wait. Only ordinary acquisition can mint a fence.
                 tokio::time::sleep_until(deadline.min(now + CHILD_STOP_LEASE_POLL)).await;
@@ -287,7 +307,7 @@ async fn try_hold_line(
     else {
         return Err(AdoptionFailure {
             reason: "this host is opening the line's runtime".into(),
-            held_elsewhere: true,
+            refusal: AdoptionRefusal::HeldElsewhere,
         });
     };
     let operation = SessionOperationId::new(format!("{operation_prefix}:{line}"))
@@ -296,10 +316,13 @@ async fn try_hold_line(
         .open_lease_only(&operation, line)
         .await
         .map_err(|error| AdoptionFailure {
-            held_elsewhere: matches!(
-                error.kind(),
-                AgentSessionsErrorKind::Ownership | AgentSessionsErrorKind::Busy
-            ),
+            refusal: match error.kind() {
+                AgentSessionsErrorKind::Ownership | AgentSessionsErrorKind::Busy => {
+                    AdoptionRefusal::HeldElsewhere
+                }
+                AgentSessionsErrorKind::NotLineHead => AdoptionRefusal::MovedHead,
+                _ => AdoptionRefusal::Other,
+            },
             reason: format!("the line's head could not be held: {error}"),
         })?;
     Ok((admission, head))
@@ -395,5 +418,7 @@ pub(crate) async fn readopt_held(
     })
 }
 
+#[cfg(test)]
+pub(crate) mod child_stop_tests;
 #[cfg(test)]
 mod tests;

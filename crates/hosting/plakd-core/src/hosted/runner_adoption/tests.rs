@@ -391,17 +391,6 @@ async fn a_held_line_does_not_prevent_the_next_lines_sweep() {
     client.disconnect();
 }
 
-thread_local! {
-    static CHILD_STOP_CONTENDED: std::cell::Cell<Option<tokio::sync::oneshot::Sender<()>>> =
-        const { std::cell::Cell::new(None) };
-}
-
-pub(super) fn child_stop_contended() {
-    if let Some(seen) = CHILD_STOP_CONTENDED.take() {
-        let _ = seen.send(());
-    }
-}
-
 #[tokio::test]
 async fn recorded_stop_waits_for_the_childs_runtime_lease() {
     let directory = tempfile::tempdir().unwrap();
@@ -434,7 +423,7 @@ async fn recorded_stop_waits_for_the_childs_runtime_lease() {
         panic!("the single acquisition bypassed the child lease");
     };
     assert!(
-        refused.held_elsewhere
+        refused.refusal == super::AdoptionRefusal::HeldElsewhere
             && refused
                 .reason
                 .contains("its lease is held by another owner"),
@@ -442,8 +431,7 @@ async fn recorded_stop_waits_for_the_childs_runtime_lease() {
         refused.reason
     );
 
-    let (seen, waiting) = tokio::sync::oneshot::channel();
-    CHILD_STOP_CONTENDED.set(Some(seen));
+    let waiting = super::child_stop_tests::watch_contention(line);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     let mut holding = std::pin::pin!(super::hold_child_stop_head(
         &sessions, &roots, line, deadline
@@ -458,7 +446,7 @@ async fn recorded_stop_waits_for_the_childs_runtime_lease() {
             .is_some()
     );
     child.release().await.unwrap();
-    let (_permit, held) = holding.await.unwrap();
+    let (_permit, held) = holding.await.unwrap().unwrap();
     assert!(held.fence() > child_fence);
     held.release().await.unwrap();
 }
