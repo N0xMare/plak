@@ -570,8 +570,9 @@ sidecars even if they cannot start the old host.
 
 Use a fresh settled stopped backup for a rehearsal in a disposable copy, too.
 Before staging, remove all runner configuration from the disposable copy.
-The transfer records the deferred runner checks; the copy retains the saved
-placements but cannot open work on those runners.
+This leaves runner pairings and their allowed roots unverified. The transfer
+records the deferred checks; the copy retains the saved placements but cannot
+open work on those runners.
 The candidate host needs a reachable gateway but not provider credentials
 to start. Use the copy's private
 `PLAK_HOME` and a short absolute Unix socket path in a private scratch

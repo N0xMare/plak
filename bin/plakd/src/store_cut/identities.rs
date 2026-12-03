@@ -76,7 +76,11 @@ pub(super) fn qualify(
     }
     enumerate_runtime(
         &runtime,
-        runtime_path,
+        |locator| {
+            AgentSessions::inspect_settled_revision_sqlite(runtime_path, locator)
+                .map(|_| ())
+                .map_err(|error| error.kind())
+        },
         &scope,
         &executable,
         &closed,
@@ -495,6 +499,8 @@ fn verify_receipt_revision(
 ) -> CliResult<()> {
     // Zero is the initial L0 session revision, not a missing value.
     // Checkpoint commits advance the branch revision independently.
+    // A receipt can predate later session changes, but cannot name a revision
+    // newer than the retained live session or deletion tombstone.
     let ceiling: Vec<u8> = runtime
         .query_row(
             "SELECT revision FROM sessions WHERE session_id=?1
@@ -556,7 +562,7 @@ fn create_provenance(product: &Connection) -> CliResult<BTreeSet<SessionId>> {
 
 fn enumerate_runtime(
     runtime: &Connection,
-    runtime_path: &Path,
+    mut inspect_head: impl FnMut(SessionLocator) -> Result<(), AgentSessionsErrorKind>,
     scopes: &BTreeSet<Scope>,
     executable: &BTreeSet<Scope>,
     closed: &BTreeMap<Scope, SessionLocator>,
@@ -610,18 +616,15 @@ fn enumerate_runtime(
             && (bound || genesis && create.contains(&locator.session_id()))
         {
             let scope = (locator.session_id(), locator.branch_id());
-            if let Err(error) =
-                AgentSessions::inspect_settled_revision_sqlite(runtime_path, locator)
-            {
+            if let Err(kind) = inspect_head(locator) {
                 // The stopped predecessor already closed this non-reopenable
                 // child. Its last checkpoint can predate delivery of job outcomes.
-                if error.kind() != AgentSessionsErrorKind::UnsettledProcesses
+                if kind != AgentSessionsErrorKind::UnsettledProcesses
                     || closed.get(&scope) != Some(&locator)
                     || executable.contains(&scope)
                 {
                     return Err(refuse(format!(
-                        "retained live head is not settled ({:?})",
-                        error.kind()
+                        "retained live head is not settled ({kind:?})"
                     )));
                 }
                 inventory.closed_child_heads_with_historical_jobs += 1;
@@ -708,12 +711,121 @@ mod tests {
         ).unwrap();
         assert_eq!(closed(BTreeSet::new()).get(&scope), Some(&locator));
         assert!(closed(BTreeSet::from([scope])).is_empty());
+        for (case, change) in [
+            (
+                "failed close",
+                "UPDATE agent_operations SET terminal_code='operation_recovery_required'",
+            ),
+            (
+                "attempt mismatch",
+                "UPDATE agent_operations SET canonical_request=json_set(canonical_request,'$.expected_attempt_id','c1-a2')",
+            ),
+            (
+                "failed attempt",
+                "UPDATE agent_attempts SET failure_kind='spawn_refused'",
+            ),
+            (
+                "non-closed response",
+                "UPDATE agent_operations SET terminal_response=json_array(json_array('c1','failed'))",
+            ),
+            (
+                "active turn",
+                "UPDATE agent_nodes SET active_turn=1 WHERE agent_id='c1'",
+            ),
+        ] {
+            tree.execute_batch("SAVEPOINT changed").unwrap();
+            tree.execute(change, []).unwrap();
+            assert!(
+                closed(BTreeSet::new()).is_empty(),
+                "{case} granted a closed head"
+            );
+            tree.execute_batch("ROLLBACK TO changed; RELEASE changed")
+                .unwrap();
+        }
         tree.execute(
             "UPDATE agent_nodes SET status='interrupted' WHERE agent_id='c1'",
             [],
         )
         .unwrap();
         assert!(closed(BTreeSet::new()).is_empty());
+    }
+
+    #[test]
+    fn runtime_census_refuses_historical_jobs_without_an_exact_non_executable_head() {
+        let runtime = Connection::open_in_memory().unwrap();
+        let session = "10000000-0000-4000-8000-000000000000";
+        let branch = "20000000-0000-4000-8000-000000000000";
+        let checkpoint = "40000000-0000-4000-8000-000000000000";
+        let locator: SessionLocator = format!("{session}/{branch}/{checkpoint}").parse().unwrap();
+        let stale: SessionLocator =
+            format!("{session}/{branch}/50000000-0000-4000-8000-000000000000")
+                .parse()
+                .unwrap();
+        let scope = (locator.session_id(), locator.branch_id());
+        runtime
+            .execute_batch(
+                "CREATE TABLE branches(session_id,branch_id,checkpoint_id,line_id);
+             CREATE TABLE sessions(session_id,archived);
+             CREATE TABLE lines(line_id,head_session,head_branch);
+             CREATE TABLE archive_receipts(session_id);
+             CREATE TABLE create_receipts(session_id);
+             CREATE TABLE delete_tombstones(session_id);",
+            )
+            .unwrap();
+        runtime
+            .execute(
+                "INSERT INTO branches VALUES (?1,?2,?3,'line')",
+                (session, branch, checkpoint),
+            )
+            .unwrap();
+        runtime
+            .execute("INSERT INTO sessions VALUES (?1,0)", [session])
+            .unwrap();
+        runtime
+            .execute("INSERT INTO lines VALUES ('line',?1,?2)", (session, branch))
+            .unwrap();
+        let inspect = |closed, executable, kind, inventory: &mut Inventory| {
+            enumerate_runtime(
+                &runtime,
+                |head| {
+                    assert_eq!(head, locator);
+                    Err(kind)
+                },
+                &BTreeSet::from([scope]),
+                &executable,
+                &BTreeMap::from([(scope, closed)]),
+                &BTreeSet::new(),
+                inventory,
+            )
+        };
+        let unsettled = AgentSessionsErrorKind::UnsettledProcesses;
+        let mut inventory = Inventory::default();
+        inspect(locator, BTreeSet::new(), unsettled, &mut inventory).unwrap();
+        assert_eq!(inventory.closed_child_heads_with_historical_jobs, 1);
+        assert!(inventory.eligible_heads().is_empty());
+        for (case, closed, executable, kind) in [
+            (
+                "executable head",
+                locator,
+                BTreeSet::from([scope]),
+                unsettled,
+            ),
+            ("other checkpoint", stale, BTreeSet::new(), unsettled),
+            (
+                "non-job refusal",
+                locator,
+                BTreeSet::new(),
+                AgentSessionsErrorKind::InvalidInput,
+            ),
+        ] {
+            let mut inventory = Inventory::default();
+            let failure = inspect(closed, executable, kind, &mut inventory).expect_err(case);
+            assert_eq!(
+                failure.message(),
+                format!("offline_cut_refused: retained live head is not settled ({kind:?})")
+            );
+            assert_eq!(inventory.closed_child_heads_with_historical_jobs, 0);
+        }
     }
 
     #[test]

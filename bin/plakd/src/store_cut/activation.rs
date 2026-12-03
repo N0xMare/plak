@@ -208,7 +208,6 @@ struct Envelope {
     runtime: super::Image,
     product: super::Image,
     source_cut: std::collections::BTreeMap<String, super::CutImage>,
-    #[serde(default)]
     retained_source_rollback_copies: Vec<String>,
     artifact_inventory: serde_json::Value,
 }

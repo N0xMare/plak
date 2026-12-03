@@ -17,12 +17,22 @@ fn sandbox() -> tempfile::TempDir {
 }
 
 fn fixture(root: &Path) -> (PlakPaths, PathBuf, String) {
+    fixture_with_rollback_copy(root, None)
+}
+
+fn fixture_with_rollback_copy(
+    root: &Path,
+    rollback_copy: Option<&str>,
+) -> (PlakPaths, PathBuf, String) {
     let paths = PlakPaths::explicit(root.join("home"));
     paths.ensure_layout().unwrap();
     let cut = Cut::at(&paths);
     fs::remove_dir(cut.native.join("sessions")).unwrap();
     fs::remove_dir(&cut.native).unwrap();
     fs::create_dir(&cut.source).unwrap();
+    if let Some(name) = rollback_copy {
+        record(&cut.source.join(name), b"historical bytes").unwrap();
+    }
     for cohort in super::super::COHORTS {
         drop(super::super::tests::legacy(&cut.source, cohort));
     }
@@ -98,11 +108,47 @@ fn predecessor_rollback_files_are_inventoried_but_stay_with_the_source() {
     assert!(artifacts(&cut.source).is_err());
     fs::remove_file(unknown).unwrap();
     let path = cut.source.join(names[0]);
+    let alias = root.path().join("hard-link");
+    fs::hard_link(&path, &alias).unwrap();
+    assert!(artifacts(&cut.source).is_err());
+    fs::remove_file(alias).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
     assert!(artifacts(&cut.source).is_err());
     fs::remove_file(&path).unwrap();
     symlink(cut.source.join(names[1]), path).unwrap();
     assert!(artifacts(&cut.source).is_err());
+}
+
+fn refuse_changed_rollback_inventory(staged_with_copy: bool) {
+    let root = sandbox();
+    let name = "product.pre-revision-39.sqlite3";
+    let (paths, staged, approved) =
+        fixture_with_rollback_copy(root.path(), staged_with_copy.then_some(name));
+    let cut = Cut::at(&paths);
+    let copy = cut.source.join(name);
+    if staged_with_copy {
+        fs::remove_file(&copy).unwrap();
+    } else {
+        record(&copy, b"historical bytes").unwrap();
+    }
+    let failure = promote(&paths, &staged, &approved, &mut io::sink()).unwrap_err();
+    assert!(
+        failure
+            .message()
+            .contains("source rollback copies changed after staging")
+    );
+    assert!(cut.status().unwrap() == Phase::NotPromoted);
+    assert!(cut.source.is_dir() && staged.is_dir() && !cut.native.exists());
+}
+
+#[test]
+fn promotion_refuses_a_rollback_copy_added_after_staging() {
+    refuse_changed_rollback_inventory(false);
+}
+
+#[test]
+fn promotion_refuses_a_rollback_copy_removed_after_staging() {
+    refuse_changed_rollback_inventory(true);
 }
 
 #[test]

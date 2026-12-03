@@ -193,6 +193,8 @@ fn paired_scope<'a>(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
 
     #[test]
@@ -210,11 +212,14 @@ mod tests {
                 .paired(&paths, "fixture-id", root, Path::new("/outside"))
                 .is_err()
         );
-        assert!(
-            inventory
-                .paired(&paths, "unpaired-fixture", root, &cwd)
-                .is_err()
-        );
+        for id in ["", "local", "unpaired-fixture"] {
+            let failure = inventory.paired(&paths, id, root, &cwd).expect_err(id);
+            assert!(
+                failure
+                    .message()
+                    .contains("retained runner has no matching pairing")
+            );
+        }
         std::fs::write(
             paths.home().join("config.toml"),
             "[runners.fixture]\nssh='fixture'\ncommand='/bin/false'\n",
@@ -223,11 +228,101 @@ mod tests {
         assert!(inventory.paired(&paths, "fixture-id", root, &cwd).is_err());
         assert_eq!(inventory.deferred_runner_pairings, 1);
     }
-}
-#[test]
-fn missing_paired_scope_requires_the_exact_shared_inherited_path() {
-    let path = Path::new("/fixture");
-    assert_eq!(paired_scope(None, path, Some(path)).unwrap(), (path, path));
-    assert!(paired_scope(None, path, Some(Path::new("/other"))).is_err());
-    assert!(paired_scope(None, path, None).is_err());
+
+    #[test]
+    fn missing_paired_scope_requires_the_exact_shared_inherited_path() {
+        let path = Path::new("/fixture");
+        assert_eq!(paired_scope(None, path, Some(path)).unwrap(), (path, path));
+        assert!(paired_scope(None, path, Some(Path::new("/other"))).is_err());
+        assert!(paired_scope(None, path, None).is_err());
+    }
+
+    #[test]
+    fn a_paired_child_with_implicit_scope_requires_the_same_inherited_workspace() {
+        use crate::orchestration::tree::NodePlacement;
+        use plakd_core::orchestration::hub::test_support::bootstrap;
+
+        let home = tempfile::tempdir().unwrap();
+        let paths = PlakPaths::explicit(home.path().to_path_buf());
+        let path = home.path().join("workspace");
+        let seed = bootstrap("fixture-tree", path.clone());
+        for (case, same_workspace, same_runner, mode) in [
+            ("exact inherited scope", true, true, WorkspaceMode::Inherit),
+            ("different workspace", false, true, WorkspaceMode::Inherit),
+            (
+                "different parent runner",
+                true,
+                false,
+                WorkspaceMode::Inherit,
+            ),
+            ("copy workspace", true, true, WorkspaceMode::Fork),
+        ] {
+            let mut root = seed.nodes()["root"].clone();
+            root.placement = NodePlacement {
+                runner_id: Some(
+                    if same_runner {
+                        "fixture-runner"
+                    } else {
+                        "other-runner"
+                    }
+                    .into(),
+                ),
+                workspace: Some(NodeWorkspace {
+                    root: path.clone(),
+                    cwd: path.clone(),
+                }),
+            };
+            let mut child = root.clone();
+            child.agent_id = "c1".into();
+            child.parent_agent_id = Some("root".into());
+            child.depth = 1;
+            child.placement = NodePlacement {
+                runner_id: Some("fixture-runner".into()),
+                workspace: None,
+            };
+            if !same_workspace {
+                child.workspace_id = "other-workspace".into();
+            }
+            let mut workspaces = seed.workspaces().clone();
+            let mut workspace = workspaces[&root.workspace_id].clone();
+            workspace.workspace_id.clone_from(&child.workspace_id);
+            workspace.mode = mode;
+            workspaces.insert(workspace.workspace_id.clone(), workspace);
+            let tree = ProductAgentTree::from_persisted(
+                seed.tree_id.clone(),
+                seed.root_agent_id.clone(),
+                seed.revision,
+                seed.host_generation,
+                seed.state,
+                seed.writer_mode,
+                seed.selected_tuple.clone(),
+                path.clone(),
+                seed.current_epoch().clone(),
+                [
+                    (root.agent_id.clone(), root),
+                    (child.agent_id.clone(), child),
+                ]
+                .into(),
+                BTreeMap::new(),
+                BTreeMap::new(),
+                BTreeMap::new(),
+                workspaces,
+                BTreeMap::new(),
+                BTreeMap::new(),
+            );
+            let mut inventory = Inventory::default();
+            let result = inventory.tree(&paths, &tree);
+            if same_workspace && same_runner && mode == WorkspaceMode::Inherit {
+                result.unwrap();
+                assert_eq!(inventory.deferred_runner_pairings, 2);
+            } else {
+                let failure = result.expect_err(case);
+                assert!(
+                    failure
+                        .message()
+                        .contains("paired node has no recorded workspace scope")
+                );
+            }
+        }
+    }
 }
