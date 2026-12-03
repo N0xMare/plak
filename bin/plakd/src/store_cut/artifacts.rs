@@ -19,9 +19,22 @@ pub(super) struct Inventory {
     deleted_artifacts: Summary,
 }
 
-pub(super) fn validate_source_entries(original: &Path) -> CliResult<()> {
+pub(super) fn validate_source_entries(original: &Path) -> CliResult<Vec<String>> {
+    let mut retained = Vec::new();
     for path in directory(original, 0o022)? {
         let entry = name(&path)?;
+        // 9p's store admission and runtime bootstrap leave these rollback
+        // copies in the old key. They are not inputs to the transfer.
+        let rollback_copy = matches!(
+            entry,
+            "product.pre-revision-39.sqlite3"
+                | "product.pre-revision-40.sqlite3"
+                | "subagents.pre-revision-11.sqlite3"
+                | "subagents.pre-revision-12.sqlite3"
+                | "runtime.pre-codec-bootstrap.sqlite3"
+                | "runtime.pre-codec-bootstrap.sqlite3-wal"
+                | "runtime.pre-codec-bootstrap.sqlite3-shm"
+        );
         let directory = [
             "jobs",
             "sessions",
@@ -38,20 +51,23 @@ pub(super) fn validate_source_entries(original: &Path) -> CliResult<()> {
                         .is_some_and(|suffix| ["-wal", "-shm", "-journal"].contains(&suffix))
             });
         let metadata = fs::symlink_metadata(&path).map_err(io_error)?;
-        if !(directory && metadata.is_dir() || file && metadata.is_file())
+        if !(directory && metadata.is_dir() || (file || rollback_copy) && metadata.is_file())
             || metadata.uid() != rustix::process::geteuid().as_raw()
-            || metadata.mode() & 0o022 != 0
+            || metadata.mode() & if rollback_copy { 0o077 } else { 0o022 } != 0
+            || rollback_copy && metadata.nlink() != 1
         {
             return Err(refuse(
                 "unrecognized or unsafe entry in the source state key",
             ));
         }
+        if rollback_copy {
+            retained.push(entry.to_owned());
+        }
     }
-    Ok(())
+    Ok(retained)
 }
 
 pub(super) fn inventory(original: &Path) -> CliResult<Inventory> {
-    validate_source_entries(original)?;
     collect(original, None, 0o022)
 }
 

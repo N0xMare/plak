@@ -208,6 +208,8 @@ struct Envelope {
     runtime: super::Image,
     product: super::Image,
     source_cut: std::collections::BTreeMap<String, super::CutImage>,
+    #[serde(default)]
+    retained_source_rollback_copies: Vec<String>,
     artifact_inventory: serde_json::Value,
 }
 
@@ -328,7 +330,11 @@ fn promote_with(
             return Err(refuse("candidate and state keys must be on one filesystem"));
         }
         probe_exchange(&paths.state_root())?;
-        super::artifacts::validate_source_entries(&cut.source)?;
+        if super::artifacts::validate_source_entries(&cut.source)?
+            != envelope.retained_source_rollback_copies
+        {
+            return Err(refuse("source rollback copies changed after staging"));
+        }
         let runtime_history_sha256 =
             crate::home::state::with_cut_source(paths, SOURCE_KEY, |sources| {
                 for name in FILES {

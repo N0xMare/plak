@@ -49,6 +49,7 @@ fn fixture(root: &Path) -> (PlakPaths, PathBuf, String) {
         "destination_key": crate::home::state::state_key(),
         "destination_fingerprint": crate::orchestration::store::schema::SCHEMA.base_fingerprint,
         "runtime": image(FILES[0]), "product": image(FILES[1]), "source_cut": source_cut,
+        "retained_source_rollback_copies": super::super::artifacts::validate_source_entries(&cut.source).unwrap(),
         "artifact_inventory": super::super::artifacts::inventory(&cut.source).unwrap(),
     }))
     .unwrap();
@@ -58,6 +59,50 @@ fn fixture(root: &Path) -> (PlakPaths, PathBuf, String) {
         staged,
         artifact::hex_digest(&Sha256::digest(envelope)),
     )
+}
+
+#[test]
+fn predecessor_rollback_files_are_inventoried_but_stay_with_the_source() {
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+    let root = sandbox();
+    let (paths, staged, _) = fixture(root.path());
+    let cut = Cut::at(&paths);
+    let names = [
+        "product.pre-revision-39.sqlite3",
+        "product.pre-revision-40.sqlite3",
+        "runtime.pre-codec-bootstrap.sqlite3",
+        "runtime.pre-codec-bootstrap.sqlite3-shm",
+        "runtime.pre-codec-bootstrap.sqlite3-wal",
+        "subagents.pre-revision-11.sqlite3",
+        "subagents.pre-revision-12.sqlite3",
+    ];
+    let artifacts = super::super::artifacts::validate_source_entries;
+    for name in names {
+        record(&cut.source.join(name), b"historical bytes").unwrap();
+    }
+    assert_eq!(artifacts(&cut.source).unwrap(), names);
+    assert_eq!(
+        super::super::artifacts::copy(&cut.source, &staged).unwrap(),
+        super::super::artifacts::verify_candidate(&staged).unwrap()
+    );
+    for name in names {
+        assert!(!staged.join(name).exists());
+        assert_eq!(
+            fs::read(cut.source.join(name)).unwrap(),
+            b"historical bytes"
+        );
+    }
+    let unknown = cut.source.join("product.pre-revision-41.sqlite3");
+    record(&unknown, b"unknown").unwrap();
+    assert!(artifacts(&cut.source).is_err());
+    fs::remove_file(unknown).unwrap();
+    let path = cut.source.join(names[0]);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(artifacts(&cut.source).is_err());
+    fs::remove_file(&path).unwrap();
+    symlink(cut.source.join(names[1]), path).unwrap();
+    assert!(artifacts(&cut.source).is_err());
 }
 
 #[test]

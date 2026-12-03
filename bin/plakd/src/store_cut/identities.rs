@@ -465,8 +465,8 @@ fn verify_receipt_revision(
     session: SessionId,
     revision: i64,
 ) -> CliResult<()> {
-    // A retained external archive can predate further settled work. Its
-    // revision must not be newer than the audited L0 session or archive.
+    // Zero is the initial L0 session revision, not a missing value.
+    // Checkpoint commits advance the branch revision independently.
     let ceiling: Vec<u8> = runtime
         .query_row(
             "SELECT revision FROM sessions WHERE session_id=?1
@@ -478,7 +478,7 @@ fn verify_receipt_revision(
     let ceiling = <[u8; 8]>::try_from(ceiling)
         .map(u64::from_be_bytes)
         .map_err(|_| refuse("retained runtime revision cannot be decoded"))?;
-    if !u64::try_from(revision).is_ok_and(|revision| revision != 0 && revision <= ceiling) {
+    if !u64::try_from(revision).is_ok_and(|revision| revision <= ceiling) {
         return Err(refuse(
             "child archive receipt names an impossible runtime revision",
         ));
@@ -617,6 +617,33 @@ fn enumerate_runtime(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archive_receipt_revision_may_be_zero_but_cannot_exceed_the_runtime_revision() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE sessions(session_id,revision);
+             CREATE TABLE delete_tombstones(session_id,archived_revision);",
+        )
+        .unwrap();
+        let session: SessionId = "10000000-0000-4000-8000-000000000000".parse().unwrap();
+        db.execute(
+            "INSERT INTO sessions VALUES (?1,X'0000000000000000')",
+            [session.to_string()],
+        )
+        .unwrap();
+        assert!(verify_receipt_revision(&db, session, 0).is_ok());
+        assert!(verify_receipt_revision(&db, session, -1).is_err());
+        assert!(verify_receipt_revision(&db, session, 1).is_err());
+        db.execute_batch(
+            "INSERT INTO delete_tombstones SELECT session_id,X'0000000000000002' FROM sessions;
+             DELETE FROM sessions;",
+        )
+        .unwrap();
+        assert!(verify_receipt_revision(&db, session, 0).is_ok());
+        assert!(verify_receipt_revision(&db, session, 2).is_ok());
+        assert!(verify_receipt_revision(&db, session, 3).is_err());
+    }
 
     #[test]
     fn a_historical_binding_requires_matching_pruning_or_deletion_evidence() {

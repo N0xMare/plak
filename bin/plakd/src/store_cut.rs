@@ -79,6 +79,7 @@ struct Receipt<'a> {
     runtime: &'a Image,
     product: Image,
     source_cut: BTreeMap<&'static str, CutImage>,
+    retained_source_rollback_copies: Vec<String>,
     artifact_inventory: artifacts::Inventory,
     identity_inventory: identities::Inventory,
     candidate_inventory: identities::Candidate,
@@ -251,6 +252,7 @@ fn prepare_qualified(
     }
     let directory = File::open(&parent).map_err(io_error)?;
     let original = paths.state_root().join(SOURCE_KEY);
+    let retained_source_rollback_copies = artifacts::validate_source_entries(&original)?;
     let artifact_inventory = artifacts::inventory(&original)?;
     let space = rustix::fs::fstatvfs(&directory)
         .map_err(io::Error::from)
@@ -339,6 +341,7 @@ fn prepare_qualified(
             sha256: product_sha256,
         },
         source_cut,
+        retained_source_rollback_copies,
         artifact_inventory,
         identity_inventory,
         candidate_inventory,
