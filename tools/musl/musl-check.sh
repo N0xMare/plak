@@ -17,7 +17,7 @@ python3 tools/gate/mac_sensitive.py --check
 target="${PLAK_MUSL_TARGET_DIR:-$root/target/musl-gate}"
 mkdir -p "$target" "$root/target"
 target="$(cd "$target" && pwd -P)"
-image=plak-qual-base:86ab9e67
+image=plak-qual-base:39522bb7
 # One Cargo cache per pinned image: a bumped image never inherits old crates.
 cargo_home="$target/cargo-home-${image##*:}"
 mkdir -p "$cargo_home"
