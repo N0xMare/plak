@@ -1040,7 +1040,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "plakd-core"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "base64",
  "futures-util",
@@ -1069,7 +1069,7 @@ dependencies = [
 
 [[package]]
 name = "plakous"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "base64",
  "diffy",
@@ -1105,7 +1105,7 @@ dependencies = [
 
 [[package]]
 name = "plakous-agent"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "futures-util",
  "getrandom 0.4.3",
@@ -1133,7 +1133,7 @@ dependencies = [
 
 [[package]]
 name = "plakous-cell"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "nix",
  "serde",
@@ -1151,7 +1151,7 @@ dependencies = [
 
 [[package]]
 name = "plakous-host-protocol"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "base64",
  "schemars",
@@ -1163,14 +1163,14 @@ dependencies = [
 
 [[package]]
 name = "plakous-image"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "image",
 ]
 
 [[package]]
 name = "plakous-model"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "base64",
  "futures-core",
@@ -1187,7 +1187,7 @@ dependencies = [
 
 [[package]]
 name = "plakous-providers"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "base64",
  "bytes",
@@ -1228,7 +1228,7 @@ dependencies = [
 
 [[package]]
 name = "plakous-runner"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "base64",
  "filedescriptor",
@@ -1247,7 +1247,7 @@ dependencies = [
 
 [[package]]
 name = "plakous-tools"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "base64",
  "filedescriptor",

@@ -2846,7 +2846,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "plakd"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -2891,7 +2891,7 @@ dependencies = [
 
 [[package]]
 name = "plakd-core"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "base64 0.22.1",
  "futures",
@@ -2935,7 +2935,7 @@ dependencies = [
 
 [[package]]
 name = "plakd-wire-types"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "plakous-host-protocol",
  "regex",
@@ -2947,7 +2947,7 @@ dependencies = [
 
 [[package]]
 name = "plakous"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "base64 0.22.1",
  "diffy",
@@ -2991,7 +2991,7 @@ dependencies = [
 
 [[package]]
 name = "plakous-agent"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "futures",
  "futures-util",
@@ -3013,7 +3013,7 @@ dependencies = [
 
 [[package]]
 name = "plakous-cell"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "nix",
  "serde",
@@ -3032,7 +3032,7 @@ dependencies = [
 
 [[package]]
 name = "plakous-host-protocol"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "base64 0.22.1",
  "schemars",
@@ -3045,7 +3045,7 @@ dependencies = [
 
 [[package]]
 name = "plakous-image"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "image",
  "serde_json",
@@ -3055,7 +3055,7 @@ dependencies = [
 
 [[package]]
 name = "plakous-js-runtime"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "nix",
  "plakous-cell",
@@ -3068,7 +3068,7 @@ dependencies = [
 
 [[package]]
 name = "plakous-mcp-fake-server"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -3090,7 +3090,7 @@ dependencies = [
 
 [[package]]
 name = "plakous-model"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "base64 0.22.1",
  "futures",
@@ -3110,7 +3110,7 @@ dependencies = [
 
 [[package]]
 name = "plakous-offline-crash-harness"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "futures-util",
  "plakous",
@@ -3128,7 +3128,7 @@ dependencies = [
 
 [[package]]
 name = "plakous-providers"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -3176,7 +3176,7 @@ dependencies = [
 
 [[package]]
 name = "plakous-py-worker"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "cap",
  "micro-monty",
@@ -3188,7 +3188,7 @@ dependencies = [
 
 [[package]]
 name = "plakous-runner"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "base64 0.22.1",
  "filedescriptor",
@@ -3208,7 +3208,7 @@ dependencies = [
 
 [[package]]
 name = "plakous-test-support"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "futures",
  "futures-core",
@@ -3225,7 +3225,7 @@ dependencies = [
 
 [[package]]
 name = "plakous-tools"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "base64 0.22.1",
  "filedescriptor",

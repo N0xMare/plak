@@ -1,296 +1,119 @@
 # Changelog
 
-All notable changes to Plak and Plakous are recorded here. Every workspace
-package shares one version. `0.0.x` releases carry no API, wire or
+All notable changes to Plak and Plakous are recorded here. Workspace packages
+share a release version; the vendored Code Mode protocol keeps its upstream
+snapshot version. `0.0.x` releases carry no API, wire or
 persisted-format compatibility promise; the session export document is the
 cross-build session carrier (a build imports its own and the previous version).
 The separate runner job-retention endpoint and credential gateway protocol
 also keep compatibility with their immediately preceding version.
 
-## Unreleased
-
-- Report runtime-store headroom in status and doctor, warn at host startup
-  about hard pressure, and reject configured caps that would block settlement.
-  Back up the three current SQLite stores online with verified copies and a
-  SHA-256 manifest. Busy backups are retryable; pinned backup readers no longer
-  block runtime-store shutdown while WAL truncation is deferred.
-- Add opt-in retirement for finished children after their results settle.
-  The local tree keeps the result and a closed summary; the runtime store
-  reclaims only objects no surviving session needs.
-
-### Persisted formats
-
-- Permit forward-only additive revisions of product and tree stores during a
-  same-key host handoff, with a synced pre-upgrade copy. Tree store revision
-  12 adds the retired-child summary table without changing its generation,
-  the state key or the export format.
-
-- State key `r28.e39.p39.t11` (runtime format epoch 39, product schema 39).
-  Sessions under `r28.e38.p38.t11` cannot reopen exactly; carry them with
-  `plakd host upgrade` or export/import. Export v13 is unchanged and still
-  imports v13 and v12. Native runner protocol 9 and retention v1 are unchanged.
-- Credential gateway protocol v2 serves v1 as well. Before carrying the
-  host, rewrite named account references in templates to provider kinds
-  and upgrade the gateway. Re-pin clients to host wire protocol 12.
-
-### Plakous
-
-- Retire the published-internal crates `plakous-attempt`, `plakous-runner-dial`,
-  `plakous-tool-search`, and `plakous-tool-plan`. They stop at their last
-  published versions and are not yanked. The workspace now has 39 packages.
-
-- Use micro-monty in the isolated Python worker for py-ptc and py-sdk. Call
-  tools with keyword arguments or a dictionary, inspect signatures with
-  `help(tool)`, and consume structured results directly. Tool failures raise
-  `ToolError`; the SDK no longer type-checks before running. Earlier tool
-  effects are not rolled back by a later error. Old Monty sessions cannot
-  reopen exactly; carry them with a compatible export and import.
-  Python failures show bounded tracebacks with deterministic `<cell N>` frames.
-  Sleep and unseeded entropy are refused; explicitly seeded randomness works.
-  The worker's 656 MiB allocator backstop leaves room for a 256 MiB charged heap.
-
-- Bind Codex and SuperGrok credential authority to the profile id, slot id
-  and, for SuperGrok, the account scope. The store path is not an input, so
-  the same login served from two paths binds the same session. Claude stays
-  the validated account UUID plus source scope. `grok_authority_id` remains
-  the raw location-independent digest the SuperGrok route binds.
-- Transfer daemon jobs only when the runtime has a job host.
-- A keeper-less quit records each stopped job once, including while the turn
-  is still working. The stop is attributed to quit. A later commit cannot
-  clear that evidence.
-- Process-tool descriptions state that a daemon or paired runner keeps
-  background jobs across quit, including an escalated quit, and across a
-  same-build restart or upgrade.
-
-- State the existing prefix rule for replay reasoning, including OpenRouter Chat
-  `reasoning_details`: an unchanged prefix stays byte-exact, and only reasoning
-  after the first changed content is omitted. A semantic summary is that change,
-  so the retained tail drops invalidated replay instead of resending it.
-- Accept a semantic compaction receipt's recorded retained-tail digest on
-  replay, including one whose digest is the planner's pre-omission identity,
-  while still checking the successor history and retained count. The
-  context-state encoding is unchanged.
-- A mid-turn semantic fold on manual Messages thinking ends the turn: the
-  continuation note merged into the tool-result message does not close the
-  loop, and preparation stops with protected history.
-- Measure a semantic cut's retained-tail fit on the sanitized tail the next
-  request sends, including a pending prompt at the idle fence.
-- Record a semantic compaction's retained-tail count and digest from that same
-  post-omission tail. The context-state encoding is unchanged.
-- Refuse a manual Messages tool-loop continuation that lost its initial
-  thinking when steering text was merged into the tool-result message.
-
-- Add the credential custody seam: every provider credential header is a
-  custodian-supplied `CredentialField`, `CredentialCustodian` reports
-  account facts, runs the single-writer refresh and hands out the fields of
-  one fenced request, and local key custody holds API keys. Local custody
-  sends the same bytes as before.
-- Add the credential gateway relay client (`Client::with_relay`), the
-  remote `GatewayCustodian`, and the provider-blind relay server core with
-  local custody, exact per-provider upstream pin tables and an in-process
-  gateway. Gateway refusals are unsent, a moved fence is prepared again at
-  most twice, and a direct exchange refuses any custodied placeholder.
-- Add local custody of the Codex, Claude and SuperGrok logins for a
-  credential gateway (`SubscriptionCustodian`): facts carry the exact session
-  binding digests, fields are read and held under the store's Ready lease
-  until the upstream head, and a refresh after a rejection claims one grant
-  only while the store still holds the rejected generation.
-- Add route custody (`Custody`, `GatewayCustody`, `RouteTransport`): API-key
-  routes, their listings and OpenRouter relay through a gateway when one
-  holds the keys, with custodied key sources that admit the same generation
-  as a local key and fetch the gateway's facts once per attempt
-  (`ApiKeySource::prepare`). The xAI Platform route takes its authorization
-  from `credential_field`. Local custody sends the same bytes as before.
-- Remove the unused `facts_revision` from gateway account facts.
-- Add gateway custody for the Codex, Claude and SuperGrok subscriptions
-  (`NativeSubscriptions::with_custody`): status, consent, catalogs,
-  resolution, inference, side requests and usage answer from the gateway's
-  facts and relay through it with the same session binding and request
-  bytes, refresh is the gateway's (`IfDue` before dispatch,
-  `AfterRejection` after a 401), and the host never opens the store; store
-  operations refuse `GatewayCustody`. A SuperGrok gateway reports the
-  route's raw selection epoch, subject and credential-authority id
-  (`grok_authority_id`) as wire identity, so a SuperGrok session reopens
-  through it with an unchanged binding.
-- Fix revalidation of a named Claude account: it now binds the account's
-  source scope as resolution does instead of refusing every dispatch as
-  Stale.
-- Fix a Claude or SuperGrok custody facts read failing `Store` when a
-  concurrent refresh moved the record; it reads again.
-- Fix the gateway's upstream hop cutting a model stream after 30 seconds of
-  silence: `http1_upstream` now carries streaming-inference bounds, which each
-  relay narrows to the caller's.
-
-- Host `PLAK_TEST_FAULTS` plans take `hop=gateway|upstream`. A relaying
-  client does not apply its own plan, and a dialed hop is excluded from
-  fault selection. Upstream rules apply to the gateway's upstream client and
-  are refused when an external gateway is configured. `relay-lost` and
-  `gateway-refusal` fault the gateway hop only. A gateway service reads the
-  existing provider grammar for its own upstream hop. The test fixture is a
-  scripted service on the shared relay server core.
-- Add `PendingNativeLogin::keep_signed_in_account`: the private store refuses
-  a login that would replace the slot's provider account before it writes
-  (`AccountReplacementRefused`, `LoginReplacement::SameAccount`).
-- The relay server core ends a relay whose `Injection::cut_by` token is
-  cancelled with an `End` `cancelled` frame and drops the upstream exchange.
+## 0.0.5
 
 ### plakd
 
-- The generated Linux host unit sets `MALLOC_ARENA_MAX=2` for glibc; musl
-  ignores it. To adopt it after a cutover, rehearse the change separately:
-  back up and remove the old host unit, rerun the new build's
-  `plakd host install` with the same arguments and `PLAK_HOME`, then verify
-  the generated `FragmentPath`, empty `DropInPaths`, and `NeedDaemonReload=no`
-  before the planned `systemctl --user restart plakd-host.service`.
-  After restart, check that `/proc/<MainPID>/environ` contains
-  `MALLOC_ARENA_MAX=2`. Until reinstall, `plakd deploy plan` refuses the old
-  unit as “not the generated stable-link unit” (NORMALIZE).
-- Add the private native `plakd deploy` workflow for enrolled same-key host
-  upgrades from verified artifacts. Source and release installs share the
-  Rust snapshot installer; staging can leave command links untouched.
-- `just install release` now refuses a dirty tree, including untracked,
-  nonignored files, or any setting of `RUSTFLAGS`. Plain shipping artifacts
-  remap build paths and include a verified manifest; `install.sh` can stage
-  a local bundle without moving command links.
-- Refuse session delete and `plakd runner unpair` while a durable job has no
-  terminal evidence, including a finished child of a session on that runner.
-  The `running_jobs` lifecycle reason names the process ids and both remedies:
-  open the session to reconcile and stop the jobs, or pass `--abandon-jobs`.
-  `--abandon-jobs` archives anyway and names the processes left running.
-  Unpair removes only the local pairing pin. Delete stays available when the
-  store is full.
-- An escalated quit keeps background jobs when the runtime itself is
-  transferring them to a daemon or paired runner. It records that keep only
-  when a job is still non-terminal, and does not race a stop against the keep.
-- JSONL `stop_processes` stops one background job (`pN`) as a user stop.
-  Two visible jobs with the same number are refused and neither is stopped.
-- Host wire protocol 12 schema pin covers `DeleteSession.abandon_jobs` and
-  the `running_jobs` lifecycle reason, and supersedes protocol 11. Clients
-  must use the new pin; protocol 11 receives `VersionMismatch`.
+- Run hosted roots and children on a shared asynchronous runtime instead of
+  separate runtime threads. Each admitted root turn still has one driver and
+  one terminal result. Batch and hosted commands share the product core.
+- Unify session and tree persistence in one product database. Root bindings,
+  child heads, workflow intents and their visible projections share a writer;
+  coordinated changes such as profile switches publish together. The runtime
+  checkpoint store remains separate. Show runtime-store headroom in status
+  and doctor, and warn or refuse before capacity would prevent settlement.
+- Add opt-in retirement of settled children. Keep their result and closed
+  summary while reclaiming runtime objects no surviving session needs.
+- Choose accounts per provider kind at session admission. Templates name a
+  provider kind, not a named account. Roots can switch accounts through a
+  rebind and continue a quota-failed turn without resending an already
+  committed tool round. Children use the root's recorded account choice.
+- Add a separate `plakd gateway` service for provider credentials, refresh,
+  request relay and account administration. Host and CLI report
+  `gateway_unavailable` rather than falling back to local credentials.
+  Validate the gateway's store identity at startup and in doctor. The gateway
+  supports caller keys, audit, drain and relay cancellation; remote login
+  cannot replace an existing slot with a different provider account.
+- Breaking: host wire 14 requires an exact-version client. Attachment events
+  distinguish superseded state, dropped events, evicted deltas and skipped
+  patches; ordered repair baselines are outside the event sequence. Use the
+  matching schema from `plakd wire schema`.
+- Add `plakd host --verify-only <socket>` for a promoted but stopped cut.
+  It serves Welcome and saved session inventory on a private socket without
+  a gateway, normal discovery, or session admission. With ordinary service
+  still stopped, use `plakd doctor --verify-cut --json` for database health.
+- Use SIGUSR2 on supporting builds to advise connected clients of a planned
+  cross-key upgrade and begin handoff. It does not prove that the service is
+  inactive or the cut committed. Verify the stop before touching state.
+  Same-key restarts and predecessors without SIGUSR2 use ordinary graceful stop.
 
-- Restore subscription model picking and Codex root prompts under gateway
-  custody. Host startup and `plakd models` populate a host-owned catalog
-  without opening the gateway's subscription store. Standalone agent admission
-  also skips the local API-key preflight under gateway custody. If the host
-  cannot update its snapshot, `plakd models` warns and still lists live models.
+### Plakous
 
-- Fork, profile rebind, Switch now and `/new` no longer refuse an idle root
-  with "source does not match the exact durable product binding" after a
-  turn whose terminal projector pass ran past its 400 ms bound. The host's
-  live record kept the previous turn's head until the next turn settled
-  inside the bound. These workflows now check the attached head against
-  views projected to the feed's tail, as compact already did. No persisted
-  format changes.
+- Consolidate the workspace to 18 packages, 15 of them publishable by their
+  manifests. Removed package names stop at their last published version.
+  Use the `plakous` facade for supported embeddings: it now owns composition,
+  session backends, file and process tools, MCP and web. Provider
+  implementations share one internal crate.
+- Document the facade's public API and pin its definition inventory. Runnable
+  external examples cover scripted and provider-backed sessions, custom tool
+  packs, durable reopen and sidecar evaluation without dependency patches.
+  Breaking: `NativeHttpTransport::new` takes a response-head deadline and
+  constructs its own bounded, pooled HTTP client.
+- Run a Responses API-key memory session in a wasm Worker with the facade's
+  `openai,store` features. The fixture-backed example supplies scheduling and
+  time without a native Tokio runtime. This is an embedding proof, not a
+  supported plakd platform or a live provider qualification.
+- Deduplicate shared coding prompt text while preserving saved presentations.
+  Run eligible tool calls in parallel within their declared conflict and
+  ordering boundaries, and batch durable claims for mutating calls before
+  dispatch. Keep results in call order.
+- Replace the production MCP protocol engine with a facade-owned client:
+  stdio uses the service-process seam and Streamable HTTP uses the shared
+  HTTP stack. The independent scripted test server is not part of the
+  production dependency graph.
+- Add an opt-in OpenAI-compatible Chat Completions provider for explicitly
+  configured endpoints, including local servers.
+- Use micro-monty in the isolated Python worker. Tools accept keyword
+  arguments or a dictionary, and return structured results directly.
+  Failures raise `ToolError`; a later error does not undo earlier effects.
+  Old Monty bindings cannot reopen exactly.
+- Rework the optional native jj backend. R1 uses bounded native jobs,
+  read-only status and verified checkout and ancestry evidence. R2 adds
+  native conflict adoption and revert, with resolver ancestry kept separate
+  from the target. These changes do not add jj to the Git-only release build.
 
-- A parent follow-up to a settled child whose account, model and template
-  binding are unchanged recompiles provider configuration at the quiescent
-  checkpoint, records `configuration_notice` on the send receipt, and
-  continues. A changed account, model, template or authority, or a refused
-  recompile, refuses the follow-up as `followup_binding_changed` and leaves
-  the child settled. That code is an additive JSONL v1 topology vocabulary
-  entry. The follow-up is admitted before any rebind, and a rebind that
-  already committed still moves the child's session locator when the tree
-  transaction refuses. The child's recorded create follows the rebound
-  branch of the same session. A crash after the rebind commit and before
-  the tree save stays listable; the next follow-up converges the locator
-  and does not rebind again. `list_agents` says the host is recovering a child only
-  while that recovery holds the child. A scheduled recovery that has not
-  claimed the child yet says recovery is pending, and `close_agent` is the
-  remedy only when no recovery will run.
+### Persisted formats and upgrades
 
-- Add `plakd gateway`: a same-user service that holds the credential store,
-  caller keys, a kill switch, an audit log and the admin verbs. All hosts and
-  CLI account commands use a separate gateway; an absent or unreachable
-  gateway reports `gateway_unavailable` instead of opening credentials in
-  process. `host install` installs both user services and sets the default
-  Unix gateway address. The gateway runs through `~/.local/bin/plakd-gateway`,
-  which normal installation does not advance. Drain, flip that link, start
-  the gateway and run `gateway check` without stopping the host. For pinned
-  installs, move paired runners first, then drain and disable the old
-  gateway. Back up and remove its unit and drop-ins and move provider-key
-  environment settings to `~/.config/plak/gateway.env`. Run `gateway install`
-  from the destination snapshot, reload and start the gateway, run
-  `gateway check`, and confirm the pin with `readlink ~/.local/bin/plakd-gateway`.
-  Check the old host's stop dependencies before disabling the old gateway.
-  Repoint the existing host drop-in to the destination before carry without
-  restarting, then carry the host with `host upgrade`. After it commits,
-  disable and stop the legacy host before removing its old unit and drop-ins.
-  Then advance the host link, rerun `host install` with the original flags,
-  reload where needed, and enable and start it. Local macOS commands also
-  need a gateway installed and bootstrapped. See the
-  [one-time migration](docs/user-guide/gateway.md#migrate-an-existing-service-once).
-  No persisted format changes.
-- Use a 50-second host stop deadline, with 45 seconds for session handoff.
-  GUI LaunchAgents are capped at 60 seconds on macOS 27.2.1; systemd's
-  90-second stop timeout is unchanged.
-- Resolve credential custody once per process from the home `config.toml`:
-  a host resolves it at startup and every route, console read and write,
-  carry probe and catalog refresh uses it. `[gateway]` changes need a host
-  restart; a config that does not parse refuses instead of falling back to
-  in-process custody. A unix-gateway host refuses to start, and `gateway
-  check` and `doctor` fail, unless the gateway holds this host's own store at
-  the configured socket. Doctor reads credential rows from the gateway and
-  counts a gateway failure.
-- Publish the gateway holder's socket only once it is listening. Host startup
-  retries a not-yet-ready local gateway for up to three seconds without
-  accepting a mismatched holder.
-- Fix gateway subscription status, account listing, logout, removal and
-  login on an adopted store. Status refuses a failed read rather than
-  omitting the account, and gateway usage reads the held subscription's
-  allowance instead of always reporting it unobserved.
-- A remote admin login is held to the slot's signed-in provider account;
-  replacing it with another account needs the local administrator.
-- Refuse excess gateway login attempts before changing the store, and
-  return an already available device login result on cancellation. A
-  panicking account call is refused and logged without its payload; the
-  worker continues serving.
-- With remote custody, unqualified `status`, `key status` and `usage`
-  show errors per account without hiding successful rows. The console
-  shows an empty roster with a diagnostic when account listing fails.
-- A global disable no longer locks out the local administrator's `enable`,
-  `disable`, `drain`, `caller list` and `status`, and a flag verb is not
-  blocked by its own target's flag. `disable --cut` now ends matching relays in flight.
-- `plakd run`, `continue` and `models` run under a configured gateway instead
-  of refusing.
-- Drain waits for in-flight admin calls as well as refresh claims. If the
-  account worker misses the shutdown deadline, the holder lock stays held
-  until process exit. The caller key file must be
-  owner-only, and a unix gateway gets a key only from an explicit
-  `gateway.key_file`. Failed audit appends are counted in `gateway status`;
-  `audit --since` takes an RFC 3339 timestamp. The service replaces only its
-  own stale socket. `gateway install` writes `UMask=0077`, the installing process's resolved
-  home and state home as `PLAK_HOME`/`XDG_STATE_HOME`, `EnvironmentFile=-%h/.config/plak/gateway.env`,
-  `RestartSec` and `TimeoutStopSec=45`. Remote `key status` prints
-  fingerprints.
-
-- Add session account choice (host wire protocol 12, product schema 39,
-  state key `r28.e39.p39.t11`). Templates name a provider kind; a named
-  account in a template is a load error. A session holds the account it uses
-  per kind: the root kind's is the root line head's, every other used kind's
-  is stored on the session. Host `new_session`, `ApplyProfile`, `plakd run`
-  and `plakd agent` fill each used kind before the root resolves: an
-  explicit choice (`accounts`, or repeatable `--account <kind>=<ref>`), else
-  the kind's Ready default slot, else its single Ready account, else
-  `account_choice_required` listing the accounts; an unusable explicit choice
-  is `account_choice_invalid`. Import and carry keep the imported root
-  account and fill the other kinds without refusing. A spawn binds its card's
-  kind through the root line head's choice and is refused when the choice
-  cannot be read or filled.
-- `ChooseAccount` stores a non-root kind's account, or continues the root on
-  another account through the ordinary rebind workflow (same model, effort,
-  composition, target, epoch and profile). With `continue_failed` it then
-  submits the failed root turn's exact prompt, or `Continue the previous
-  request from where it stopped. The tool results above are what actually
-  ran.` when a round committed after it, once, under ids derived from the
-  turn and the account. A busy root is refused `root_busy`. A continue whose
-  rebind published without its prompt is reported on reopen, never resent.
-  Failed turns carry `usage_limit` with that kind's Ready alternatives,
-  `AccountChoices` is published on attach and after each change, and
-  account status reports gateway custody.
-- Resolve alias cards by provider kind and commit each child's resolved account
-  with its spawn receipt. Admit named profile targets against their own
-  catalogs. Read account readiness from the credential holder without blocking
-  the attached host loop, and refuse admission on an incomplete gateway read.
+- State key `r28.e39.p40` uses runtime schema 28, runtime epoch 39 and
+  product schema 40. Product state now uses `product.sqlite3` and
+  `runtime.sqlite3`; the old standalone tree database is not opened as
+  native authority. Session export writes v14 and imports v14 and v13;
+  v12 and older are refused. Native runner protocol 9 and retention v1
+  are unchanged. Credential gateway v2 also serves v1.
+- This is an offline format cut, not a running host upgrade. From the
+  0.0.4 key `r28.e38.p38.t11`, export settled sessions with a compatible
+  retained producer before importing into a separate destination home.
+  Check the producer's export version before stopping it. Portable import
+  gives conversations new identities and does not carry exact trees or jobs.
+- For the approved epoch-39 predecessor at `r28.e39.p39.t11`, the exact
+  cut is Linux-only and requires an atomic-exchange filesystem. Settle turns,
+  handoffs, tree effects and jobs in the old build, disable automatic starts,
+  stop all writers, and use the predecessor's `plakd store backup --stopped`.
+  Keep the source stopped; use the new build's `store stage-cut` with the
+  approved source artifact and backup digest, then `store promote-cut` with
+  the staged transfer digest. Check `store cut-status` and run the
+  verify-only checks above before starting the writable host. Keep the
+  old snapshot, workers, backup and cut journal. Rollback is not a way to
+  discard dispatched work; if the candidate has advanced runtime history,
+  repair forward. On macOS, retain the predecessor or use portable export
+  and import into a separate home.
+- Before starting the destination, replace named template account references
+  with provider kinds and install or migrate the gateway. Verify its
+  dedicated command link and run `plakd gateway check`. See the
+  [gateway migration](docs/user-guide/gateway.md#migrate-an-existing-service-once)
+  and [host service guide](docs/user-guide/host-service.md) for the full
+  procedure, refusal diagnostics and rollback limits.
+- OAuth provider compatibility review dates are advisory, not calendar
+  lockouts. Provider evidence still has to pass the route's compatibility
+  checks. The next review date in the shipped pins is 2027-02-13.
 
 ## 0.0.4
 
