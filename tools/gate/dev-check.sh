@@ -939,7 +939,11 @@ if selected tests-install; then
     check_predecessor store-cut "${store_cut_source[@]}" || missing_predecessor=true
   fi
   if [[ "$missing_predecessor" == true ]]; then
-    compile_only+=(predecessor-build)
+    if ((${#install_filter[@]} > 0)); then
+      run_timed predecessor-build
+    else
+      compile_only+=(predecessor-build)
+    fi
   fi
 fi
 

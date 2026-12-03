@@ -839,6 +839,15 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
             '== install shard: restart predecessor=fixture-pin:fixture-digest ==', result.stdout
         )
 
+    def test_a_cold_shard_prepares_its_predecessor_before_candidate_build(self):
+        self.env['PLAK_INSTALL_SHARD'] = 'restart'
+        result, _, _ = self.run_gate('--steps', 'tests-install')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertLess(
+            result.stdout.index('== time: predecessor-build '),
+            result.stdout.index('== group: test-build =='),
+        )
+
     def test_missing_predecessor_result_fails_install_without_running_it(self):
         for mode, status in (('fail', 23), ('empty', 1)):
             with self.subTest(mode=mode):
