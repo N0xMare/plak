@@ -5,7 +5,6 @@ use super::*;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
-use std::io::Write as _;
 use std::os::unix::fs::MetadataExt as _;
 
 const GROUPS: usize = 8;
