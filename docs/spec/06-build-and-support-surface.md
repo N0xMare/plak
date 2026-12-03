@@ -468,7 +468,8 @@ branch-commit gate.
 
 Linux musl runs batch; macOS-sensitive changes also require Apple Silicon
 batch-mac, concurrently when both are required, without repeating shared
-checks. Otherwise record Mac evidence deferred. No batch runs install.
+checks. Otherwise record Mac evidence deferred. Landing recovery checks
+are separate from batch (05 §1).
 Linux batch includes standalone; every non-repository-only package lints
 alone, warnings denied, and supported packages lint all targets.
 Compare both snapshots for
@@ -476,10 +477,10 @@ Mac sensitivity. Audit lock/policy changes and every RC.
 
 Production install requires exact-tree Linux batch and complete Linux
 install tier on shipped musl, including artifact linkage and the whole
-install profile. The Linux install tier may use a merged receipt from
-the complete profile and unscoped install preparation on that same tree.
-All shards use the same verified pinned predecessor images. Subset
-receipts never satisfy the install tier. Mac deployment or RC also requires exact-tree
+install profile. A merged receipt is equivalent only when it verifies
+complete disjoint profile coverage and unscoped install preparation on
+the same tree, with the same verified pinned predecessor images across
+shards. Mac deployment or RC also requires exact-tree
 `install-checks`. An offline Mac runner stays disconnected until
 qualified and deployed. No prior-tree install evidence. Detached Mac
 gate checkout is dedicated, clean and exclusive; separate checkout,
@@ -501,8 +502,10 @@ identical stored-format identities. Otherwise run strict on the candidate.
 This is the sole prior-tree evidence exception. RC additionally requires
 the full offline/live/review bar (05 §3.4). Changelog is cut-only from
 landed commits; deploy main's passing tip. Qualification may run on main
-before the cut; reuse only evidence eligible under the same exact-tree
-and strict-sweep rules. Background qualification yields to landings.
+before the cut; select only a passing main revision qualified against the
+deployed predecessor. Background qualification yields to landings and
+resumes only on the pinned tree. The strict-sweep exception does not
+extend to any other part of its evidence.
 
 Desired remote settings are not evidence: full-SHA reviewed actions,
 read-only workflow tokens, security alerts/updates and private reports,

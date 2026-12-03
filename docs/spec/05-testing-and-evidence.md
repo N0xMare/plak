@@ -134,16 +134,17 @@ platform-sensitive test lanes on a shared build. Linux install is builds,
 workspace rustdoc, full tooling/parallel and complete install; Mac
 install-checks runs all four unscoped lanes. Full selects every group
 and ignored retirement soaks; soak alone is selected long evidence.
-No batch implicitly adds install; install-family changes require
+Batch does not include install. Install-family changes require
 explicit tests-install before handoff. Steps refuses unknown/empty groups
 and can share batch scope without adding groups implicitly.
 
-Recovery-sensitive landings also run the affected strict crash sweep and
-an install subset. The landing classifier owns the affected paths and
-coverage selection. Partial landing coverage does not qualify an install.
+Landings that affect recovery run the relevant strict crash sweep and
+pinned-predecessor restart checks in addition to batch. Compare both
+snapshots so a change cannot weaken its own test selection. The classifier
+owns the path and coverage rules. Landing subsets are not install evidence.
 
 Independent install shards retain the install profile's reservations.
-Their selections are disjoint and together cover the entire profile.
+Their results cover exactly the runnable install profile, without overlap.
 Use separate checkout, target and scratch for each shard; share verified
 predecessor images, not candidate build directories.
 
