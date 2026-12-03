@@ -132,7 +132,7 @@ retryable; incompatible state, verification failure and start refusal need opera
 `start_refused` means local startup policy requires an explicit operator action
 (for example, a remote shell or an installed user unit), and carries no retry hint.
 An optional hint is at most 30000 ms. A connected bridge forwards that Hello
-unchanged; a protocol 12 Hello receives only `version_mismatch`, even with no host.
+unchanged; a non-14 Hello receives only `version_mismatch`, even with no host.
 
 To build a usable client, implement snapshot assembly, sequence/gap handling,
 scope resync, bounded blob assembly and the typed session intents described by

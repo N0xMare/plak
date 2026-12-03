@@ -47,8 +47,8 @@ secrets; those are plakd product adapters.
 ## Your manifest
 
 This complete manifest supports copying a scripted example and
-`examples/common/scripted.rs` into a consumer crate. For a source checkout,
-replace the version with `path = "../plak/crates/plakous"`:
+`examples/common/scripted.rs` into a consumer crate. Point the path at the
+matching source checkout; the 0.0.5 cohort is not yet on crates.io:
 
 ```toml
 [package]
@@ -58,7 +58,7 @@ edition = "2024"
 rust-version = "1.100.0"
 
 [dependencies]
-plakous = { version = "0.0.4", features = ["composition", "sessions-sqlite"] }
+plakous = { path = "../plak/crates/plakous", features = ["composition", "sessions-sqlite"] }
 tokio = { version = "1.48", features = ["rt-multi-thread", "macros", "sync", "time"] }
 serde_json = "1.0"
 uuid = { version = "1.18", features = ["v4"] }

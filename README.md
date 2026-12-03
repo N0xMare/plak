@@ -73,7 +73,7 @@ its pipes, or connect to the host's control socket or authenticated WebSocket.
 The stdio bridge handles discovery; only explicit local `--auto-start`
 permits it to start a missing host. It has no embedded-session fallback.
 
-The current wire protocol is exactly 10, with no version negotiation.
+The current wire protocol is exactly 14, with no version negotiation.
 Clients own rendering, navigation, input and local preferences; settings
 metadata, credential operations, admission and durable authority remain on
 the host. Start with [Integrating](docs/user-guide/integrating.md) for a
