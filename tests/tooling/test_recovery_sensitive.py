@@ -53,6 +53,7 @@ class RecoverySensitivityTests(unittest.TestCase):
             ("crates/hosting/host-protocol/src/wire/directory.rs", "wire", [2, 4]),
             ("bin/plakd/src/wire_transport.rs", "wire", [2, 4]),
             ("bin/plakd/src/wire_schema/tests.rs", "wire", [2, 4]),
+            ("bin/plakd/src/host/console/terminals/tests/rate_wire.rs", "wire", [2, 4]),
             ("bin/plakd/src/commands/runner/status.rs", "stop", [1, 5]),
             ("crates/core/agent/src/session/lease.rs", "stop", [1, 5]),
             ("crates/core/agent/src/lease.rs", "stop", [1, 5]),
@@ -65,9 +66,12 @@ class RecoverySensitivityTests(unittest.TestCase):
             ("bin/plakd/src/snapshot_install/archive.rs", "restart", [2, 5]),
             ("bin/plakd/src/carry/reload.rs", "restart", [2, 5]),
             ("bin/plakd/src/store_backup.rs", "store", [3, 4]),
+            ("bin/plakd/tests/integration/host_skeleton/retirement.rs", "store", [3, 4]),
+            ("bin/plakd/src/commands/session_delete_tests.rs", "store", [3, 4]),
             ("bin/plakd/src/store_cut/activation.rs", "store", [3, 4]),
             ("crates/core/agent/src/runtime/durable/store.rs", "store", [3, 4]),
             ("crates/common/image/src/file.rs", "image", [2, 4]),
+            ("crates/plakous/src/packs/process/placement_hold_tests.rs", "image", [2, 4]),
             ("crates/hosting/plakd-core/src/orchestration/tree/recovery.rs", "tree", [1, 5]),
         ):
             with self.subTest(path=path):

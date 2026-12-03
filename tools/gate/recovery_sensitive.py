@@ -26,9 +26,10 @@ PATHS = {
     r"\.config/(?:nextest(?:-install)?\.toml|install-predecessor)$|"
     r"bin/plakd/(?:src/test_hooks[./]|tests/integration/crash_sweep[./])|tests/harnesses/offline-crash/)",
     "wire": r"(?:crates/hosting/(?:host-protocol/src/wire[./]|plakd-wire-types/)|"
-    r"bin/plakd/(?:src/(?:agent_wire|draft_wire|wire_schema|wire_transport|host/protocol_\d+)[./]|"
+    r"bin/plakd/(?:src/(?:agent_wire|draft_wire|wire_schema|wire_transport|host/protocol_\d+|"
+    r"host/console/terminals/tests/rate_wire)[./]|"
     r"tests/integration/host_skeleton/crash/wire[./]))",
-    "stop": r"(?:bin/plakd/(?:src/(?:commands/runner[./]|host/(?:child_shutdown|lifecycle|idle)[./])|"
+    "stop": r"(?:bin/plakd/(?:src/(?:commands/runner[./]|terminal_registry/tests[./]|host/(?:child_shutdown|lifecycle|idle)[./])|"
     r"tests/integration/host_skeleton/runner[./])|crates/hosting/plakd-core/src/hosted/runner_adoption[./]|"
     r"crates/runtimes/runner/src/(?:lease|recovery|host|adoption|lifecycle|custody)[./]|"
     r"crates/core/agent/src/(?:(?:session/)?lease|runtime/durable/lease)[^/]*[./])",
@@ -38,10 +39,12 @@ PATHS = {
     r"tests/integration/(?:host_skeleton/(?:predecessor|restart|reload|bridge)[./]|reload_rehearsal[./]))|"
     r"crates/(?:core/agent/src/(?:recovery_scope|restore|runtime/(?:driver/turn/restore|durable/[^/]*recovery))[./]|"
     r"plakous/src/sessions/(?:types/)?recovery[./]))",
-    "store": r"(?:bin/plakd/src/(?:store|store_backup|store_cut|host/store_revisions)[./]|"
+    "store": r"(?:bin/plakd/(?:src/(?:store|store_backup|store_cut|host/store_revisions|commands/session_delete_tests)[./]|"
+    r"tests/integration/host_skeleton/retirement[./])|"
     r"crates/(?:plakous/src/sessions/store[./]|core/agent/src/(?:store|session/store|runtime/durable/store)[./]))",
     "tree": r"crates/hosting/plakd-core/src/(?:orchestration(?:\.rs$|/(?:mod\.rs$|(?:tree|hub|tools)[./]))|tree_store[./])",
     "image": r"(?:crates/common/image/(?:src/|Cargo\.toml$)|"
+    r"crates/(?:core/agent/src/runtime/durable/tests/placement_hold|plakous/src/packs/process/placement_hold_tests)[./]|"
     r"crates/hosting/plakd-core/src/hosted/agent/(?:residency|park)[./])",
 }
 
