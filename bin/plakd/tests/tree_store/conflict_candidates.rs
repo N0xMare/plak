@@ -822,16 +822,16 @@ fn check_jj_resolver_ancestry(clean: bool) {
     let current = jj_log(f.repo.path(), "@", "commit_id");
     assert_ne!(current, published);
     f.resolver(&conflict, true);
-    assert!(jj_log(f.repo.path(), "divergent()", "commit_id").is_empty());
+    assert_eq!(jj_log(f.repo.path(), "divergent()", "commit_id"), "");
     assert_eq!(jj_log(f.repo.path(), "@", "commit_id"), current);
     assert_ne!(jj_log(f.repo.path(), &base, "change_id"), change);
-    assert!(
+    assert_eq!(
         jj_log(
             f.repo.path(),
             &format!("@ & ancestors({base})"),
             "commit_id"
-        )
-        .is_empty()
+        ),
+        ""
     );
 }
 
