@@ -15,7 +15,7 @@ exclude = [
     "/tests/",
     "/benches/",
     "/fixtures/",
-    "/src/hosted/agent/fixtures/codex-reference-catalog.json",
+    "/src/**/fixtures/**",
 ]
 
 [package.metadata.plakous]

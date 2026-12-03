@@ -474,7 +474,7 @@ class ReleaseClosureTests(unittest.TestCase):
         self.assertLessEqual(set(workspace_exclude), set(core_exclude))
 
         core = files("plakd-core")
-        self.assertNotIn("src/hosted/agent/fixtures/codex-reference-catalog.json", core)
+        self.assertFalse({path for path in core if "fixtures" in pathlib.PurePosixPath(path).parts})
         facade = files("plakous")
         self.assertTrue(
             {"NOTICE", "vendor/codex-prompt/LICENSE", "vendor/codex-prompt/NOTICE"} <= facade
