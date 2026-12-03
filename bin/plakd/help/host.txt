@@ -2,6 +2,7 @@ plakd host — serve sessions and install a user service
 
 USAGE:
   plakd host [--web <unix:path|127.0.0.1:port>] [--ui <dir>]
+  plakd host --verify-only <absolute socket>
   plakd host install --web unix:<absolute socket> --ui <absolute dir> [--dry-run]
   plakd host connect --stdio [--auto-start]
   plakd host wake --session <id> --text <text>
@@ -24,6 +25,9 @@ starting a host or session.
   other-key host must be stopped before offline migration, not replaced online.
 
 --web adds the web endpoint; loopback development also requires --dev-login.
+--verify-only serves Welcome and saved directory rows on a new private
+socket only. It needs a checkpointed product store and opens no sessions.
+Stop it before starting the ordinary service or rolling back the cut.
 
 An upgrade is a restart: stop the host through its service and start the new
 build on the same stores. The stop hands every resident session off within
@@ -40,9 +44,10 @@ ordinary client. It never starts a host; a lost answer is not resent.
 
 --ui serves a validated static build with csp.json. SIGUSR1 reloads that build
 atomically; invalid replacements keep the old build. SIGHUP and SIGTERM mean
-a planned stop with handoff, not UI reload. A control-only host needs no --web.
+a planned stop with handoff, not UI reload. SIGUSR2 marks the planned stop as
+a cross-key upgrade. A control-only host needs no --web.
 
-The host requires a reachable credential gateway. Service installation supports
+Ordinary serving requires a reachable credential gateway. Service installation supports
 Linux systemd user units and macOS per-user LaunchAgents. Both web paths are
 explicit and absolute; --dev-login is never accepted by install.
 

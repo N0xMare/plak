@@ -63,6 +63,14 @@ fn verification_socket_reads_archives_and_never_changes_feed_or_receipts() {
     let paths = PlakPaths::explicit(fixture.home());
     let before = history(&paths.runtime_database());
     assert!(!before.feed.is_empty() && !before.receipts.is_empty());
+    // Staging checkpoints the candidate. This fixture uses a regular host
+    // to seed native history, so checkpoint its product WAL before sealing it.
+    let database = Connection::open(&paths.product_database()).unwrap();
+    let busy: i64 = database
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(busy, 0);
+    drop(database);
     let product = std::fs::read(paths.product_database()).unwrap();
     let socket = fixture.root.join("verify.sock");
     let web = fixture.root.join("web.sock");
