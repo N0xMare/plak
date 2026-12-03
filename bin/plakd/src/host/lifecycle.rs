@@ -50,6 +50,10 @@ pub(crate) fn stopping(host: &SessionHost<PlakExtension>) {
     host.publish_lifecycle(notice(
         host,
         HostLifecyclePhase::Stopping,
-        HostLifecycleReason::Shutdown,
+        if crate::signals::cross_key_upgrade() {
+            HostLifecycleReason::CrossKeyUpgrade
+        } else {
+            HostLifecycleReason::Shutdown
+        },
     ));
 }

@@ -171,6 +171,12 @@ fn stopped_cut(fixture: &Fixture, old: &Path, candidate: &Path, snapshot: &Path,
         .args(["store", "promote-cut", "--from"])
         .arg(&staged)
         .args(["--transfer-sha256", &hash(&transfer).1]));
+    let socket = fixture.root.join("verify.sock");
+    let mut verifier =
+        verify_only::start_verification(&mut fixture.base_command_from(candidate), &socket);
+    let mut operator = Client::connect(&verifier);
+    assert!(operator.rows(1).iter().any(|row| row.session == session));
+    stop(&mut verifier);
     let status: Value = serde_json::from_str(&run(fixture
         .base_command_from(candidate)
         .args(["store", "cut-status"])))

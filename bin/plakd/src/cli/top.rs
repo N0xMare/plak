@@ -508,6 +508,7 @@ impl TopCommand {
                 web,
                 ui,
                 dev_login,
+                verify_only,
                 idle_release,
             } => Ok(Command::Host(crate::command::HostCommand {
                 start: crate::command::HostStart::Foreground,
@@ -516,6 +517,7 @@ impl TopCommand {
                     ui,
                     dev_login,
                 }),
+                verify_only,
                 idle_release: idle_release.map(std::time::Duration::from_secs),
             })),
             Self::Wire {

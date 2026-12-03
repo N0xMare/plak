@@ -925,9 +925,13 @@ fn new_session_request(
 }
 
 fn stop(host: &mut Host) {
+    stop_with(host, "-TERM");
+}
+
+fn stop_with(host: &mut Host, signal: &str) {
     let pid = host.child.as_ref().unwrap().id().to_string();
     let killed = std::process::Command::new("kill")
-        .args(["-TERM", &pid])
+        .args([signal, &pid])
         .status()
         .unwrap();
     assert!(killed.success());
@@ -2509,3 +2513,4 @@ mod root_wake;
 mod runner;
 mod singleton;
 pub(crate) mod sweep;
+mod verify_only;

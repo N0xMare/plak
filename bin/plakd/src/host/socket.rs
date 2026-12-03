@@ -83,7 +83,6 @@ impl Bound {
 
     // The caller already owns this path under the home's live lock.
     fn bind_owned(path: &Path) -> CliResult<Self> {
-        use std::os::unix::fs::MetadataExt as _;
         check_length(path)?;
         let run = path
             .parent()
@@ -92,12 +91,25 @@ impl Bound {
             crate::commands::runner::private_directory(host)?;
         }
         crate::commands::runner::private_directory(run)?;
+        if std::fs::symlink_metadata(path).is_ok() {
+            std::fs::remove_file(path).map_err(|error| {
+                CliFailure::new(format!("{} could not be bound: {error}", path.display()))
+            })?;
+        }
+        Self::bind_new(path, run)
+    }
+
+    /// An operator path is not owned by the home lock. Never replace an entry.
+    pub(super) fn bind_verification(path: &Path, parent: &Path) -> CliResult<Self> {
+        check_length(path)?;
+        Self::bind_new(path, parent)
+    }
+
+    fn bind_new(path: &Path, run: &Path) -> CliResult<Self> {
+        use std::os::unix::fs::MetadataExt as _;
         let failed = |error: std::io::Error| {
             CliFailure::new(format!("{} could not be bound: {error}", path.display()))
         };
-        if std::fs::symlink_metadata(path).is_ok() {
-            std::fs::remove_file(path).map_err(failed)?;
-        }
         let listener = std::os::unix::net::UnixListener::bind(path).map_err(failed)?;
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -118,6 +130,11 @@ impl Bound {
 
     pub(super) fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub(super) async fn accept_verified(&self) -> std::io::Result<Option<UnixStream>> {
+        let (stream, _) = self.listener.accept().await?;
+        Ok(admits(stream.peer_cred().ok().map(|peer| peer.uid()), self.owner).then_some(stream))
     }
 
     /// Accepts connections to `host` until `stopped` turns true. Each
@@ -323,7 +340,7 @@ async fn send(
 }
 
 /// The client's lines as they arrive.
-struct Reader<R> {
+pub(super) struct Reader<R> {
     read: R,
     lines: LineReader,
     queued: VecDeque<Result<String, WireError>>,
@@ -340,7 +357,16 @@ impl<R> Drop for Reader<R> {
 }
 
 impl<R: tokio::io::AsyncRead + Unpin> Reader<R> {
-    async fn next(&mut self) -> Option<Result<String, WireError>> {
+    pub(super) fn new(read: R) -> Self {
+        Self {
+            read,
+            lines: LineReader::default(),
+            queued: VecDeque::new(),
+            buffer: zeroize::Zeroizing::new(vec![0; 64 * 1024]),
+        }
+    }
+
+    pub(super) async fn next(&mut self) -> Option<Result<String, WireError>> {
         loop {
             if let Some(line) = self.queued.pop_front() {
                 return Some(line);
@@ -380,12 +406,7 @@ async fn connection(
     let uid = credentials.uid();
     let (read, write) = stream.into_split();
     let mut write = ProgressIo::new(write);
-    let mut reader = Reader {
-        read,
-        lines: LineReader::default(),
-        queued: VecDeque::new(),
-        buffer: zeroize::Zeroizing::new(vec![0; 64 * 1024]),
-    };
+    let mut reader = Reader::new(read);
     let outbox = Outbox::default();
     let hello = tokio::time::timeout(HELLO_DEADLINE, reader.next()).await;
     let hello = match hello {

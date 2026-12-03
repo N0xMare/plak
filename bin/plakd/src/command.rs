@@ -47,6 +47,7 @@ pub(crate) struct HostCommand {
     pub(crate) start: HostStart,
     /// The web endpoint, when the host serves one.
     pub(crate) web: Option<HostWeb>,
+    pub(crate) verify_only: Option<PathBuf>,
     /// How long an idle session stays resident; the product's idle release
     /// when unset.
     pub(crate) idle_release: Option<std::time::Duration>,
@@ -735,6 +736,10 @@ pub(crate) fn command_is_read_only(command: &Command) -> bool {
             | Command::StatusJson
             | Command::StoreBackup { .. }
             | Command::WireSchema
+            | Command::Host(HostCommand {
+                verify_only: Some(_),
+                ..
+            })
             | Command::HostConnect { .. }
             | Command::AccountsList
             | Command::AuthStatus(_)

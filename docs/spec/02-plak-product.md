@@ -2287,8 +2287,9 @@ and host generation. Compare generations for equality only. Lifecycle
 is a latest-only advisory, never delivery acknowledgement, admission
 or replay authority. Register and seed the current phase atomically:
 only connections seeded starting receive running. Emit starting/startup
-and running/startup around inventory, and stopping/shutdown on planned
-stop including upgrade. Other phase/reason variants are reserved.
+and running/startup around serving inventory. A planned stop emits
+stopping/shutdown, or stopping/cross_key_upgrade when the operator
+requests a cross-key upgrade stop. Other phase/reason variants are reserved.
 Bounded final delivery and
 joins share the stop deadline and margin; peers may miss or repeat
 notices. This build emits no deadline or countdown. A ready carried
@@ -3609,6 +3610,18 @@ roots have separate blocking drivers and bounded residency. Synchronous
 work stays off async workers. Panic fails that driver only. Join
 sessions before stopping runtime.
 
+**Verify-only mode.** For a stopped-store cut, the host holds the home,
+state-key and exclusive standalone admission locks without admitting a
+writer. It binds only a new operator-selected private control socket outside
+the client socket namespace. It serves Welcome and one-shot session directory
+reads, including archived rows when requested. The directory reports saved
+inventory, not live runner, activity or attention projections. Other
+requests, including session opens, attaches and prompts, are refused.
+Verification MUST NOT advance runtime history or alter product or tree
+state. It runs no recovery or continuation work and applies no store
+revisions. Stop it before rollback or the normal start; it cannot switch
+to serving in place.
+
 **Discovery and auto-start.** Section 4.4 owns Hello/refusals. Inspect
 all live keys: conflicting or different key refuses. Bridge stdout is
 wire only; flush both ways, EOF half-closes input, and never fall back,
@@ -3800,7 +3813,9 @@ delegated secret values cross the process wire. File and VCS operations
 remain direct and the binding remains local.
 
 **Stopping.** SIGTERM, SIGHUP or SIGINT closes admission and connections
-and removes the socket. Finish an already-started open. Release all
+and removes the socket. An operator-marked cross-key upgrade uses the same
+bounded shutdown and handoff, with the upgrade advisory in section 4.4.
+Finish an already-started open. Release all
 residents concurrently as planned handoffs within 45 seconds, writing
 continuation evidence while leaving daemon jobs running. Release the
 host lock. The process exits within 50 seconds of the signal; an

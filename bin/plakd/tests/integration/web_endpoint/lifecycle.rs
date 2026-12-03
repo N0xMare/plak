@@ -51,14 +51,31 @@ fn notices_until_close(socket: &mut WebSocket<UnixStream>, generation: &Value) -
 
 #[test]
 fn web_lifecycle_sigterm_delivers_stopping_shutdown_before_close() {
+    assert_planned_stop("-TERM", "shutdown");
+}
+
+#[test]
+fn web_lifecycle_sigusr2_delivers_cross_key_upgrade_before_close() {
+    assert_planned_stop("-USR2", "cross_key_upgrade");
+}
+
+fn assert_planned_stop(signal: &str, reason: &str) {
     let fixture = Fixture::new(&json!({"version":1,"steps":[]}));
     let mut web = start(&fixture);
     let mut socket = upgrade(&web, &cookie(&web));
     let welcome = directory(&mut socket);
+    send(
+        &mut socket,
+        &ClientFrame::Request {
+            id: 1,
+            op: Op::Ping,
+        },
+    );
+    assert_eq!(response(&mut socket, 1)["ok"]["answer"], "pong");
     let pid = web.child.as_ref().unwrap().id().to_string();
     assert!(
         std::process::Command::new("kill")
-            .args(["-TERM", &pid])
+            .args([signal, &pid])
             .status()
             .unwrap()
             .success()
@@ -71,7 +88,7 @@ fn web_lifecycle_sigterm_delivers_stopping_shutdown_before_close() {
     assert!(
         notices
             .iter()
-            .all(|notice| notice["phase"] == "stopping" && notice["reason"] == "shutdown")
+            .all(|notice| notice["phase"] == "stopping" && notice["reason"] == reason)
     );
     assert!(web.child.take().unwrap().wait().unwrap().success());
 }

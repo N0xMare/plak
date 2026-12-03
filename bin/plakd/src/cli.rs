@@ -414,6 +414,9 @@ enum TopCommand {
         /// Dev mode, loopback only: every web request is this login.
         #[arg(long, requires = "web")]
         dev_login: Option<String>,
+        /// Serve only read-only verification on this unused private Unix socket.
+        #[arg(long, value_name = "SOCKET", conflicts_with_all = ["web", "idle_release"])]
+        verify_only: Option<std::path::PathBuf>,
         /// Seconds an idle session stays resident (300).
         #[arg(long, hide = true)]
         idle_release: Option<u64>,

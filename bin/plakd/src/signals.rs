@@ -107,6 +107,12 @@ pub fn signalled_stops() -> usize {
 
 const STOPPED_BY_TERMINATE: usize = 1;
 const STOPPED_BY_HANGUP: usize = 2;
+const STOPPED_BY_CROSS_KEY_UPGRADE: usize = 3;
+
+#[cfg(feature = "web")]
+pub(crate) fn cross_key_upgrade() -> bool {
+    STOPPED_BY.load(Ordering::Acquire) == STOPPED_BY_CROSS_KEY_UPGRADE
+}
 
 /// What the face should tell its reader, if a signal stopped this process.
 ///
@@ -214,6 +220,21 @@ pub fn install_bounded<F>(
 ) where
     F: Fn() + Send + 'static,
 {
+    install_watch(announcement, deadline, request_stop, false);
+}
+
+#[cfg(all(unix, feature = "web"))]
+pub(crate) fn install_host_stop(deadline: std::time::Duration) {
+    install_watch(cli_announcement(), deadline, || {}, true);
+}
+
+#[cfg(unix)]
+fn install_watch(
+    announcement: SignalAnnouncement,
+    deadline: std::time::Duration,
+    request_stop: impl Fn() + Send + 'static,
+    upgrade: bool,
+) {
     // Registration must be live before this returns. Handing the caller back
     // an unarmed process leaves a window in which the default disposition
     // still applies, and a supervisor that stops a slow start inside that
@@ -223,7 +244,7 @@ pub fn install_bounded<F>(
     let (registered, confirmed) = std::sync::mpsc::sync_channel(1);
     if std::thread::Builder::new()
         .name("plakd-stop-signals".to_owned())
-        .spawn(move || watch(announcement, deadline, &request_stop, &registered))
+        .spawn(move || watch(announcement, deadline, &request_stop, &registered, upgrade))
         .is_ok()
     {
         // `Err` means the thread gave up before registering, which leaves the
@@ -238,6 +259,7 @@ fn watch(
     deadline: std::time::Duration,
     request_stop: &dyn Fn(),
     registered: &std::sync::mpsc::SyncSender<()>,
+    upgrade: bool,
 ) {
     use tokio::signal::unix::{SignalKind, signal};
 
@@ -254,7 +276,12 @@ fn watch(
         ) else {
             return None;
         };
-        // Both dispositions are ours from here, so the caller may proceed.
+        let mut upgrade = if upgrade {
+            Some(signal(SignalKind::user_defined2()).ok()?)
+        } else {
+            None
+        };
+        // The dispositions are ours from here, so the caller may proceed.
         let _ = registered.try_send(());
         let text = tokio::select! {
             _ = terminate.recv() => {
@@ -264,6 +291,16 @@ fn watch(
             _ = hangup.recv() => {
                 STOPPED_BY.store(STOPPED_BY_HANGUP, Ordering::Release);
                 announcement.hangup
+            }
+            _ = async {
+                if let Some(upgrade) = &mut upgrade {
+                    upgrade.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {
+                STOPPED_BY.store(STOPPED_BY_CROSS_KEY_UPGRADE, Ordering::Release);
+                b"plakd: stopping for a cross-key upgrade\n"
             }
         };
         SIGNALLED_STOPS.fetch_add(1, Ordering::Release);

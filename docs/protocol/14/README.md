@@ -15,6 +15,11 @@ The host requires a protocol 14 Hello. A protocol 13 Hello receives only
 `version_mismatch` naming host version 14; clients that support both
 versions reconnect using the matching build.
 
+A host can emit the existing `host_lifecycle` advisory with
+`phase: "stopping"` and `reason: "cross_key_upgrade"` for an
+operator-marked upgrade stop. It is neither a final delivery verdict
+nor proof that a successor will be available.
+
 - `states_replaced`: queued states superseded by a newer state of their kind.
 - `events_dropped`: numbered events other than text deltas refused or
   evicted for room.

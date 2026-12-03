@@ -45,7 +45,7 @@ fn directory_sql(workspace: bool, nonlocal: bool) -> String {
         (false, _) => "?1 IS NULL",
     };
     format!(
-        "SELECT sessions.id,sessions.workspace_root,sessions.updated_at,COALESCE(sessions.title_override,sessions.title),sessions.account,sessions.model,sessions.node_tree_id,sessions.node_agent_id,sessions.root_profile,CASE WHEN v.session_id IS NULL THEN sessions.locator ELSE v.head_locator END,sessions.archived,sessions.created_at FROM sessions LEFT JOIN session_views v ON v.session_id=sessions.id WHERE {predicate} AND (?3 OR sessions.archived=0) AND (?4 IS NULL OR COALESCE(json_extract(sessions.runner_display,'$.runner_id'),'local')=?4) ORDER BY sessions.updated_at DESC, sessions.id ASC LIMIT ?2"
+        "SELECT sessions.id,sessions.workspace_root,sessions.updated_at,COALESCE(sessions.title_override,sessions.title),sessions.account,sessions.model,sessions.node_tree_id,sessions.node_agent_id,sessions.root_profile,CASE WHEN v.session_id IS NULL THEN sessions.locator ELSE v.head_locator END,sessions.archived,sessions.created_at,COALESCE(json_extract(sessions.runner_display,'$.runner_id'),'local') FROM sessions LEFT JOIN session_views v ON v.session_id=sessions.id WHERE {predicate} AND (?3 OR sessions.archived=0) AND (?4 IS NULL OR COALESCE(json_extract(sessions.runner_display,'$.runner_id'),'local')=?4) ORDER BY sessions.updated_at DESC, sessions.id ASC LIMIT ?2"
     )
 }
 
@@ -58,6 +58,7 @@ pub struct DirectoryEntry {
     pub updated_at_unix: u64,
     pub title: Option<String>,
     pub archived: bool,
+    pub runner_id: String,
     pub account: Option<String>,
     pub model: Option<String>,
     pub node: crate::hosted::sessions::SessionNode,
@@ -325,6 +326,27 @@ impl ProductStore {
     ) -> Result<Vec<DirectoryEntry>, String> {
         let writer = self.connection.clone();
         let connection = writer.lock()?;
+        Self::directory_on(&connection, workspace, runner_id, include_archived)
+    }
+
+    #[cfg(feature = "web")]
+    pub(crate) fn directory_read_only(
+        paths: &crate::home::paths::PlakPaths,
+        workspace: Option<&Path>,
+        runner_id: Option<&str>,
+        include_archived: bool,
+    ) -> Result<Vec<DirectoryEntry>, ProductStoreOpenError> {
+        Self::read_only_snapshot(paths, |snapshot| {
+            Self::directory_on(snapshot, workspace, runner_id, include_archived)
+        })
+    }
+
+    fn directory_on(
+        connection: &rusqlite::Connection,
+        workspace: Option<&Path>,
+        runner_id: Option<&str>,
+        include_archived: bool,
+    ) -> Result<Vec<DirectoryEntry>, String> {
         let (identity, nonlocal) = workspace_filter(workspace, runner_id)?;
         let sql = directory_sql(identity.is_some(), nonlocal);
         let mut statement = connection
@@ -341,6 +363,7 @@ impl ProductStore {
                         created_at_unix: from_i64(row.get(11)?)?,
                         title: row.get(3)?,
                         archived: row.get(10)?,
+                        runner_id: row.get(12)?,
                         account: row.get(4)?,
                         model: row.get(5)?,
                         node: decode_node(row, 6)?,

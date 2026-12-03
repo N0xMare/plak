@@ -28,6 +28,7 @@ mod socket;
 mod starter;
 mod startup;
 mod store_revisions;
+mod verify;
 mod wake;
 
 pub(crate) use wake::wake;
@@ -102,9 +103,10 @@ fn startup_runtime() -> CliResult<(
         .map_err(|error| CliFailure::new(format!("cannot listen for UI reload: {error}")))?;
     drop(entered);
     // A stop that arrives during the start still ends the process within the deadline.
-    crate::signals::install_bounded(crate::signals::cli_announcement(), HANDOFF_DEADLINE, || {});
+    let stop = crate::web::StopProbe::armed();
+    crate::signals::install_host_stop(HANDOFF_DEADLINE);
     crate::signals::count_interrupts();
-    Ok((runtime, reload, crate::web::StopProbe::armed()))
+    Ok((runtime, reload, stop))
 }
 
 /// Runs the host until it is asked to stop.
@@ -122,6 +124,9 @@ pub(crate) fn run_host_command(
         crate::command::HostStart::Helper => return starter::helper(services.paths()?),
         crate::command::HostStart::Supervisor => return starter::supervise(services.paths()?),
         crate::command::HostStart::Foreground | crate::command::HostStart::Detached => {}
+    }
+    if let Some(socket) = &command.verify_only {
+        return verify::serve(services.paths()?, socket);
     }
     serve_host(services, command)
 }
