@@ -1399,11 +1399,12 @@ fn traced(trace: &std::path::Path) -> u64 {
 
 /// The cut lifecycle: a new session, its first attach (materializing it), a
 /// turn, and a `release_session` once the turn's answer and its canonical
-/// `Completed` terminal were both observed. `false` once the host was killed.
+/// `Completed` terminal were both observed. `false` once the host was killed;
+/// a refused or unexpected turn or release fails the test.
 fn host_lifecycle(fixture: &Fixture, host: &Host) -> bool {
     use plakous_host_protocol::{SessionObservation, TurnPhase};
 
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut client = Client::connect(host);
         let Outcome::Ok(Answer::Created { session, node, .. }) =
             client.request(1, new_session(&fixture.workspace()))
@@ -1443,27 +1444,33 @@ fn host_lifecycle(fixture: &Fixture, host: &Host) -> bool {
                 SessionObservation::DraftRejected(SessionIntent::Prompt(draft))
                     if draft.text == text =>
                 {
-                    panic!("the turn was refused");
+                    return Err("the turn was refused".to_owned());
                 }
                 SessionObservation::TurnLifecycle(lifecycle) => match lifecycle.phase {
                     TurnPhase::Admitted => {
                         let admitted = turn.get_or_insert_with(|| lifecycle.turn_id.clone());
-                        assert_eq!(*admitted, lifecycle.turn_id, "a second turn was admitted");
+                        if *admitted != lifecycle.turn_id {
+                            return Err(format!("a second turn was admitted: {lifecycle:?}"));
+                        }
                     }
                     TurnPhase::Completed if turn.as_ref() == Some(&lifecycle.turn_id) => {
                         completed = true;
                     }
-                    phase => panic!("the turn ended {phase:?}: {lifecycle:?}"),
+                    phase => return Err(format!("the turn ended {phase:?}: {lifecycle:?}")),
                 },
                 _ => answered |= turn.is_some() && format!("{observation:?}").contains(ANSWER),
             }
         }
-        assert_eq!(
-            client.request(4, Op::ReleaseSession { session }),
-            Outcome::Ok(Answer::Released)
-        );
-    }))
-    .is_ok()
+        match client.request(4, Op::ReleaseSession { session }) {
+            Outcome::Ok(Answer::Released) => Ok(()),
+            other => Err(format!("the release answered {other:?}")),
+        }
+    }));
+    match ran {
+        Ok(Ok(())) => true,
+        Ok(Err(failure)) => panic!("{failure}"),
+        Err(_) => false,
+    }
 }
 
 /// A replay's indexed trace rows in commit order.
@@ -1477,38 +1484,42 @@ fn indexed_rows(trace: &str) -> Vec<serde_json::Value> {
 
 /// The lifecycle window of the cut at `store:store_ordinal`, from the
 /// replay's own trace through its kill row inclusive (cross-store
-/// interleaving differs between runs). The product prompt write enters the
-/// turn and the runtime command finalization is its canonical terminal; a
-/// runtime `release` after the terminal is the release window.
+/// interleaving differs between runs); `uncut` when the replay never reached
+/// it. The product prompt write enters the turn. The turn's terminal is the
+/// first runtime provider completion or command finalization after it: this
+/// one-step script's completion records its Terminal decision, which
+/// recovery finishes (spec 01 §5.5). A runtime `release` after the terminal is
+/// the release window.
 fn cut_window(rows: &[serde_json::Value], store: &str, store_ordinal: u64) -> &'static str {
-    let kill = rows
+    let Some(kill) = rows
         .iter()
         .position(|row| row["store"] == store && row["store_ordinal"] == store_ordinal)
-        .map_or(rows.len(), |index| index + 1);
+    else {
+        return "uncut";
+    };
     let has = |row: &serde_json::Value, field: &str, value: &str| {
         row[field]
             .as_array()
             .is_some_and(|values| values.iter().any(|item| item == value))
     };
-    let cut = &rows[..kill];
-    let terminal = cut
+    let cut = &rows[..=kill];
+    let Some(entry) = cut
         .iter()
-        .any(|row| row["store"] == "runtime" && has(row, "classes", "change:command:finalized"));
-    if terminal {
-        let last = cut.last().unwrap();
-        return if last["store"] == "runtime" && last["label"] == "release" {
-            "release"
-        } else {
-            "ended"
-        };
-    }
-    if cut
-        .iter()
-        .any(|row| row["store"] == "product" && has(row, "tables", "prompt_history"))
-    {
+        .position(|row| row["store"] == "product" && has(row, "tables", "prompt_history"))
+    else {
+        return "create-or-materialize";
+    };
+    let terminal = cut[entry + 1..].iter().any(|row| {
+        row["store"] == "runtime"
+            && (has(row, "classes", "change:provider:completed")
+                || has(row, "classes", "change:command:finalized"))
+    });
+    if !terminal {
         "turn"
+    } else if cut[kill]["store"] == "runtime" && cut[kill]["label"] == "release" {
+        "release"
     } else {
-        "create-or-materialize"
+        "ended"
     }
 }
 
@@ -1562,21 +1573,30 @@ fn host_crash_cuts_of_create_materialize_and_release_recover() {
                 format!("{store}:{store_ordinal}"),
             ),
         ];
-        if let Some(mut host) = try_start(&fixture, &[], &env) {
-            if host_lifecycle(&fixture, &host) {
-                // The cut fell after the lifecycle (a renewal, a late write).
-                *outcomes.entry("after").or_default() += 1;
+        let mut killed = None;
+        let ran = try_start(&fixture, &[], &env).is_some_and(|mut host| {
+            let ran = host_lifecycle(&fixture, &host);
+            if ran {
                 stop(&mut host);
             } else {
-                let status = host.child.take().unwrap().wait().unwrap();
-                assert!(
-                    !status.success(),
-                    "cut {store}:{store_ordinal}: the host ended cleanly"
-                );
+                killed = Some(host);
             }
-        }
+            ran
+        });
         let rows = indexed_rows(&std::fs::read_to_string(&cut_trace).unwrap_or_default());
+        // `uncut`: the selector fell after the lifecycle (a renewal, a late write).
         let window = cut_window(&rows, store, *store_ordinal);
+        assert!(
+            ran || window != "uncut",
+            "cut {store}:{store_ordinal}: the host died without reaching its kill row"
+        );
+        if let Some(mut host) = killed {
+            let status = host.child.take().unwrap().wait().unwrap();
+            assert!(
+                !status.success(),
+                "cut {store}:{store_ordinal}: the host ended cleanly"
+            );
+        }
         eprintln!("checking cut {store}:{store_ordinal} ({window})");
         let host = start(&fixture);
         let mut client = Client::connect(&host);
@@ -1685,7 +1705,25 @@ fn a_release_cut_is_classified_from_its_own_replay_trace() {
     assert_eq!(cut_window(&baseline, "runtime", 2), "create-or-materialize");
     assert_eq!(cut_window(&baseline, "product", 3), "create-or-materialize");
     assert_eq!(cut_window(&baseline, "product", 4), "turn");
-    assert_eq!(cut_window(&baseline, "runtime", 9), "turn");
+    assert_eq!(cut_window(&baseline, "runtime", 8), "turn");
+    // The provider completion records the Terminal decision recovery finishes.
+    assert_eq!(cut_window(&baseline, "runtime", 9), "ended");
+    // A replay that never reached its selector is no window, and no witness.
+    assert_eq!(cut_window(&replay, "runtime", 11), "uncut");
+    assert_eq!(cut_window(&baseline, "runtime", 12), "uncut");
+    // A terminal counts only after the prompt write.
+    let promptless: Vec<_> = baseline
+        .iter()
+        .filter(|row| row["store"] != "product" || row["store_ordinal"] != 4)
+        .cloned()
+        .collect();
+    assert_eq!(
+        cut_window(&promptless, "runtime", 11),
+        "create-or-materialize"
+    );
+    let mut late_prompt = promptless.clone();
+    late_prompt.insert(18, baseline[7].clone());
+    assert_eq!(cut_window(&late_prompt, "runtime", 11), "turn");
 }
 
 /// Custody precedes inspection; process-free release permits embedded open.
