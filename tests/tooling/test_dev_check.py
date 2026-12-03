@@ -192,6 +192,8 @@ from pathlib import Path
 args = sys.argv[1:]
 if args == ['nextest', '--version']:
     print('cargo-nextest 0.9.100')
+if args[:2] == ['nextest', 'list']:
+    print('{"rust-suites":{}}')
 with open(os.environ['GATE_CALLS'], 'a') as log:
     log.write(json.dumps(dict(args=args, worker=os.environ.get('PLAK_PY_HOST'),
                              jobs=os.environ.get('CARGO_BUILD_JOBS'),
@@ -304,6 +306,7 @@ with open(os.environ['GATE_CALLS'], 'a') as log:
                               mcp_server=os.environ.get('PLAK_MCP_SERVER'),
                               test_binary=os.environ.get('PLAK_TEST_BINARY'),
                               tooling_binary=os.environ.get('PLAK_TOOLING_BINARY'),
+                              inventory_env=os.environ.get('PLAK_INSTALL_INVENTORY'),
                               target_dir=os.environ.get('CARGO_TARGET_DIR'),
                               rustflags=os.environ.get('RUSTFLAGS'),
                               encoded_rustflags=os.environ.get('CARGO_ENCODED_RUSTFLAGS'),
@@ -838,6 +841,19 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         self.assertIn(
             '== install shard: restart predecessor=fixture-pin:fixture-digest ==', result.stdout
         )
+
+    def test_install_preparation_lists_install_without_exporting_gate_selection(self):
+        self.env['PLAK_INSTALL_INVENTORY'] = '1'
+        result, calls, _ = self.run_gate('--steps', 'builds,rustdoc,tooling,tests-parallel')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        (listing,) = (call['args'] for call in calls if call['args'][:2] == ['nextest', 'list'])
+        self.assertEqual(listing[listing.index('--profile') + 1], 'install')
+        self.assertEqual(listing[listing.index('--message-format') + 1], 'json')
+        self.assertIn('== install inventory: {"rust-suites":{}}', result.stdout)
+        (tooling,) = (
+            call for call in self.python_calls if call['python'][0].endswith('run_tooling_tests.py')
+        )
+        self.assertIsNone(tooling['inventory_env'])
 
     def test_a_cold_shard_prepares_its_predecessor_before_candidate_build(self):
         self.env['PLAK_INSTALL_SHARD'] = 'restart'

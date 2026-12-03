@@ -59,8 +59,10 @@ if [[ -n "${PLAK_INSTALL_SHARD:-}" ]]; then
   expression="$(python3 tools/gate/install_shards.py filter "$PLAK_INSTALL_SHARD")"
   install_filter=(-E "$expression" --no-tests=fail)
 fi
-if [[ ${PLAK_INSTALL_INVENTORY:-0} != 0 ]]; then
-  if [[ "${PLAK_INSTALL_INVENTORY}:$tier:$selection" != 1:steps:builds,rustdoc,tooling,tests-parallel ||
+install_inventory=${PLAK_INSTALL_INVENTORY:-0}
+unset PLAK_INSTALL_INVENTORY
+if [[ $install_inventory != 0 ]]; then
+  if [[ "$install_inventory:$tier:$selection" != 1:steps:builds,rustdoc,tooling,tests-parallel ||
         -n "${PLAK_BATCH_BASE:-}${PLAK_NEXTEST_PARTITION:-}" ]]; then
     echo 'PLAK_INSTALL_INVENTORY requires unscoped install preparation' >&2; exit 2
   fi
@@ -742,7 +744,7 @@ run_group() {
         RUSTDOCFLAGS="-D warnings" cargo doc -p "$package" --no-deps --locked ${target_args[@]+"${target_args[@]}"}
       done ;;
     tests-parallel)
-      if [[ ${PLAK_INSTALL_INVENTORY:-0} == 1 ]]; then
+      if [[ $install_inventory == 1 ]]; then
         local inventory
         inventory=$(cargo nextest list --locked --workspace --all-features --profile install \
           --message-format json ${target_args[@]+"${target_args[@]}"}) || return
