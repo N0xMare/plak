@@ -292,7 +292,7 @@ fn watch(
                 STOPPED_BY.store(STOPPED_BY_HANGUP, Ordering::Release);
                 announcement.hangup
             }
-            _ = async {
+            () = async {
                 if let Some(upgrade) = &mut upgrade {
                     upgrade.recv().await;
                 } else {
