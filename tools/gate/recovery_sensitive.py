@@ -22,6 +22,7 @@ STOP_CASES = {
 
 SWEEP_INPUT = re.compile(
     r"^(?:tools/dev/crash[_-]sweep[^/]*\.py$|"
+    r"bin/plakd/install-predecessor$|"
     r"bin/plakd/tests/integration/(?:crash_sweep/|host_skeleton/(?:crash|predecessor|restart|runner)/)|"
     r"\.config/(?:install-predecessor|nextest(?:-install)?\.toml)$)"
 )

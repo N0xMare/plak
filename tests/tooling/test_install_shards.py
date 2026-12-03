@@ -49,6 +49,12 @@ class InstallReceiptTests(unittest.TestCase):
         self.assertEqual(receipt["predecessor"], f"{PIN}:{DIGEST}")
         self.assertEqual(receipt["tests"], 3)
 
+    def test_reads_predecessor_at_revision_not_symlink_bytes(self):
+        self.assertEqual(
+            install.pinned_predecessor("HEAD"),
+            (ROOT / ".config/install-predecessor").read_text().strip(),
+        )
+
     def test_refuses_partial_or_wrong_tree(self):
         self.logs.pop("indexed")
         with self.assertRaisesRegex(ValueError, "each shard"):

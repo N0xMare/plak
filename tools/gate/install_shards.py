@@ -15,6 +15,7 @@ FAMILIES = {
     "retirement": ("ledger-retirement", "image-residency"),
 }
 TARGET = "x86_64-unknown-linux-musl"
+PIN_PATH = "bin/plakd/install-predecessor"
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 PASS = re.compile(r"^\s*PASS\s+\[\s*[\d.]+s\]\s+(.+)$", re.M)
 SUMMARY = re.compile(r"^\s*Summary\s+\[\s*[\d.]+s\]\s+(\d+) tests? run: (\d+) passed(.*)$", re.M)
@@ -100,6 +101,18 @@ def verify(commit, tree, predecessor, preflight, logs):
     )
 
 
+def git(*argv):
+    return subprocess.check_output(["git", *argv], text=True).strip()
+
+
+def pinned_predecessor(commit):
+    # Read the tracked target, not the bytes of the .config symlink.
+    pin = git("show", f"{commit}:{PIN_PATH}")
+    if not re.fullmatch(r"[0-9a-f]{40}", pin):
+        raise ValueError("invalid pinned install predecessor")
+    return pin
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -122,13 +135,9 @@ def main():
             data = args.manifest.read_bytes()
             print(f"{json.loads(data)['revision']}:{hashlib.sha256(data).hexdigest()}")
         else:
-
-            def git(*argv):
-                return subprocess.check_output(["git", *argv], text=True).strip()
-
             commit = git("rev-parse", "--verify", "--end-of-options", f"{args.commit}^{{commit}}")
             tree = git("rev-parse", f"{commit}^{{tree}}")
-            pin = git("show", f"{commit}:.config/install-predecessor")
+            pin = pinned_predecessor(commit)
             if args.command == "smoke":
                 row, _ = read_log(args.log, commit, tree, "install", "restart")
                 if not row["predecessor"].startswith(pin + ":"):
