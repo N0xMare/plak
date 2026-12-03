@@ -320,8 +320,10 @@ descriptor, prompt and projection pins.
 Resolve a generated conflict by taking either generated side, merging
 its inputs and running `just regenerate <part>`. Review and commit the
 result, never hand-merge digests. Regeneration does not approve prompt
-or binding changes. Do not regenerate the predecessor SQLite seed to
-resolve a merge; use its [fixture instructions](../../crates/hosting/plakd-core/tests/hosted/fixtures/current-bindings/README.md)
+or binding changes. For `shard_inventory.json` wire-count conflicts, use
+`tools/dev/crash-sweep.py --update-wire-inventory` instead. Do not
+regenerate the predecessor SQLite seed to resolve a merge; use its
+[fixture instructions](../../crates/hosting/plakd-core/tests/hosted/fixtures/current-bindings/README.md)
 only for format/presentation changes. Historical witnesses are not
 regenerations of current behavior.
 
@@ -401,9 +403,8 @@ source and target; keep all pilots/cuts per shape together. Rebuilds
 after initial compile refuse. Accept a merge only with exact inventory,
 each shard/cut/runner case/restart group once and all passing invariants.
 Update inventory from real unsharded affected cuts, not estimated cost.
-`tools/dev/crash-sweep.py --update-wire-inventory` refreshes only the
-tracked wire counts from both complete restart families, without issuing
-qualification evidence.
+A wire-count refresh uses both complete restart families and issues no
+qualification evidence; use `tools/dev/crash-sweep.py --update-wire-inventory`.
 Receipts bind stored format identities; any format change changes at
 least one. Merged time is oldest shard; verify tracked driver/inventory,
 fingerprint and counts. Shards alone do not qualify. Apply chapter 06 §8
@@ -750,6 +751,10 @@ serial lanes cover real-clock timing and CLI interference; weighted lanes
 isolate actual crash work. Signature-sensitive closed-cell twins have
 whole-pool containment, not a proven product fix. On reproduction compare
 both traces; report ordering defects instead of changing the oracle.
+Under load, `ledger_retirement_live_child_process` can refuse divergent
+twins: an extra tree commit changes `agent_attempts`, `agent_feed_cursors`,
+`agent_nodes`, `agent_trees` and `child_conversations`, and a runtime
+release changes position. This is a planned handoff, not a recorded Stop.
 
 Use explicit script/notify barriers; keep setup outside timed transport
 measurements, pace buffered bodies with the real I/O accounting, and

@@ -93,11 +93,16 @@ def update_wire_inventory(env, jobs):
         for group in run_wire_family(name, TERMINAL_SHAPES[name], env, jobs)
     ]
     wire = shards.derive_wire_inventory(groups)
-    coverage = dict(shards.COVERAGE, wire=wire)
+    coverage = dict(shards.COVERAGE, wire=wire, wire_signatures=shards.wire_signatures(groups))
+    for difference in shards.wire_inventory_diff(shards.COVERAGE, coverage):
+        print(difference, flush=True)
     # Keep one entry per shape so intentional inventory changes are reviewable.
     sections = []
     for section, shapes in coverage.items():
-        rows = [f"    {json.dumps(name)}: {json.dumps(row)}" for name, row in shapes.items()]
+        rows = [
+            f"    {json.dumps(name)}: {json.dumps(row, sort_keys=section == 'wire_signatures')}"
+            for name, row in sorted(shapes.items())
+        ]
         sections.append(f"  {json.dumps(section)}: {{\n" + ",\n".join(rows) + "\n  }")
     updated = "{\n" + ",\n".join(sections) + "\n}\n"
     path = shards.INVENTORY.relative_to(ROOT)

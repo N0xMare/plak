@@ -74,6 +74,52 @@ def merge(rows, directory):
 
 
 class StrictSweepShardTests(unittest.TestCase):
+    def test_wire_inventory_review_names_removed_cuts_labels_and_tables(self):
+        family = "wire_host_restart"
+        groups = [
+            dict(
+                family=family,
+                child=0,
+                group=0,
+                rows=[
+                    dict(
+                        store="product",
+                        cut=1,
+                        signature=[["product", 1, "unlabelled", None]],
+                        tables=["sessions"],
+                    )
+                ],
+            )
+        ]
+        old = {
+            "wire": {family: {"stores": [{"product": 2}, {}]}},
+            "wire_signatures": {
+                family: [
+                    {
+                        "product": {
+                            "labels": {"unlabelled": 1, "stop": 1},
+                            "tables": {"sessions": 2, "intents": 1},
+                        }
+                    },
+                    {},
+                ]
+            },
+        }
+        new = {
+            "wire": {family: {"stores": [{"product": 1}, {}]}},
+            "wire_signatures": sweep.wire_signatures(groups),
+        }
+        new["wire_signatures"][family][1] = {}
+        self.assertEqual(
+            list(sweep.wire_inventory_diff(old, new))[:4],
+            [
+                "wire_host_restart child=false: 2 -> 1 cuts",
+                "  product: 2 -> 1",
+                "    labels: stop 1 -> 0",
+                "    tables: intents 1 -> 0, sessions 2 -> 1",
+            ],
+        )
+
     def test_each_shape_and_terminal_campaign_is_owned_once(self):
         for n in (1, 2, 5, 7, len(sweep.INDEXED)):
             with self.subTest(shards=n):

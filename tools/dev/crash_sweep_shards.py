@@ -153,6 +153,52 @@ def derive_wire_inventory(observed):
     return wire
 
 
+def wire_signatures(observed):
+    """Review metadata, separate from the strict coverage pin."""
+    signatures = {}
+    for item in observed:
+        family, child, _ = group_key(item)
+        stores = signatures.setdefault(family, [{}, {}])[child]
+        for row in item["rows"]:
+            store, ordinal = row["store"], row["cut"]
+            (label,) = [
+                label
+                for scope, index, label, _ in row["signature"]
+                if (scope, index) == (store, ordinal)
+            ]
+            counters = stores.setdefault(store, {"labels": Counter(), "tables": Counter()})
+            counters["labels"][label] += 1
+            counters["tables"].update(row["tables"])
+    return signatures
+
+
+def wire_inventory_diff(old, new):
+    before = old.get("wire_signatures", {})
+    for family, config in sorted(new["wire"].items()):
+        for child, current in enumerate(config["stores"]):
+            previous = old["wire"][family]["stores"][child]
+            prior = before.get(family, [{}, {}])[child]
+            present = new["wire_signatures"][family][child]
+            yield (
+                f"{family} child={str(bool(child)).lower()}: "
+                f"{sum(previous.values())} -> {sum(current.values())} cuts"
+            )
+            for store in sorted(previous.keys() | current.keys()):
+                yield f"  {store}: {previous.get(store, 0)} -> {current.get(store, 0)}"
+                for kind in ("labels", "tables"):
+                    new_counts = present.get(store, {}).get(kind, {})
+                    if store not in prior and store in previous:
+                        yield f"    {kind}: no prior signature; observed {dict(sorted(new_counts.items()))}"
+                        continue
+                    old_counts = prior.get(store, {}).get(kind, {})
+                    changes = [
+                        f"{name} {old_counts.get(name, 0)} -> {new_counts.get(name, 0)}"
+                        for name in sorted(old_counts.keys() | new_counts.keys())
+                        if old_counts.get(name, 0) != new_counts.get(name, 0)
+                    ]
+                    yield f"    {kind}: " + (", ".join(changes) if changes else "unchanged")
+
+
 def indexed_key(row):
     return row["shape"], row["store"], row["store_ordinal"]
 

@@ -412,8 +412,8 @@ impl ProductStateRoots {
         if self.daemon_client.is_none() && self.runner_registry().is_none() {
             return Ok(());
         }
-        let stops = self
-            .tree_store()?
+        let tree_store = self.tree_store()?;
+        let stops = tree_store
             .load(tree_id)
             .map_err(|error| CliFailure::new(error.detail))?
             .map_or_else(Vec::new, |tree| {
@@ -434,6 +434,11 @@ impl ProductStateRoots {
                     .collect()
             });
         let sessions = self.runtime_sessions()?;
+        // Share one wait budget across the tree. A lost owner's grant can
+        // outlive it by a lease period; a live child can be settling cancel.
+        let deadline = tokio::time::Instant::now()
+            + std::time::Duration::from_secs(sessions.lease_period_seconds())
+            + plakous_host_protocol::limits::HOST_CANCEL_SETTLE_TIMEOUT;
         let mut failures: Vec<String> = Vec::new();
         for (agent, runner, locator, intent) in stops {
             let current = self.runner_readiness.as_deref().map(|(_, id)| id.as_str());
@@ -464,15 +469,34 @@ impl ProductStateRoots {
                     .line_head_of(locator)
                     .await
                     .map_err(|error| CliFailure::new(error.to_string()))?;
-                let stopped = crate::hosted::runner_adoption::finish_recorded_stop(
+                if head.session_id() != locator.session_id()
+                    || head.branch_id() != locator.branch_id()
+                {
+                    return Ok(());
+                }
+                let stopped = crate::hosted::runner_adoption::finish_child_recorded_stop(
                     client,
                     roots,
-                    head.line(),
+                    head,
                     &intent,
+                    deadline,
+                    || {
+                        let current = tree_store
+                            .load(tree_id)
+                            .map_err(|error| CliFailure::new(error.detail))?;
+                        Ok(current.is_some_and(|tree| {
+                            tree.rows()
+                                .recorded_process_stops()
+                                .into_iter()
+                                .any(|(_, recorded)| recorded == intent)
+                        }))
+                    },
                 )
                 .await
                 .map_err(CliFailure::new)?;
-                self.job_registry.retire_stopped_line(stopped.owner);
+                if let Some(stopped) = stopped {
+                    self.job_registry.retire_stopped_line(stopped.owner);
+                }
                 Ok::<_, CliFailure>(())
             }
             .await;

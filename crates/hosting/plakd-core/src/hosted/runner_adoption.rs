@@ -21,11 +21,16 @@ pub use admission::{ReconciliationPermit, try_lease_only};
 
 use plakous::model::LineId;
 use plakous::runner::RunnerClient;
-use plakous::sessions::{AgentSessions, AgentSessionsErrorKind, SessionOperationId};
+use plakous::sessions::{
+    AgentSessions, AgentSessionsErrorKind, LeaseOnlyHead, LineHead, SessionOperationId,
+};
 use plakous::tools::runner::{
     RunnerCall, RunnerFailure, RunnerLink, RunnerVerb, decode_jobs_snapshot,
 };
 use plakous::tools::{JobStatus, LineOwner};
+use tokio::time::Instant;
+
+const CHILD_STOP_LEASE_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// One line a returning host re-adopted.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -185,6 +190,62 @@ pub async fn finish_recorded_stop(
     .map_err(|failure| failure.reason)
 }
 
+/// Settles a child stop after the root has signalled retirement. The child
+/// can still be releasing, or its previous owner may not yet be fenced.
+pub(crate) async fn finish_child_recorded_stop(
+    client: &RunnerClient,
+    roots: &crate::hosted::agent::ProductStateRoots,
+    expected: LineHead,
+    intent: &str,
+    deadline: Instant,
+    still_owed: impl FnOnce() -> crate::hosted::CliResult<bool>,
+) -> Result<Option<Readopted>, String> {
+    let sessions = roots
+        .runtime_sessions()
+        .map_err(|error| error.to_string())?;
+    let (_permit, head) = hold_child_stop_head(&sessions, roots, expected.line(), deadline).await?;
+    let locator = head.locator();
+    let owed = if locator.session_id() == expected.session_id()
+        && locator.branch_id() == expected.branch_id()
+        && head.generation() == expected.generation()
+    {
+        still_owed().map_err(|error| error.to_string())
+    } else {
+        Ok(false)
+    };
+    if matches!(owed, Ok(true)) {
+        return readopt_and_release(client, head, Some(intent))
+            .await
+            .map(Some);
+    }
+    let released = head.release().await.map_err(|error| error.to_string());
+    owed.and(released).map(|()| None)
+}
+
+async fn hold_child_stop_head(
+    sessions: &AgentSessions,
+    roots: &crate::hosted::agent::ProductStateRoots,
+    line: LineId,
+    deadline: Instant,
+) -> Result<(ReconciliationPermit, LeaseOnlyHead), String> {
+    loop {
+        match try_hold_line(sessions, roots, "plak:host:stop", line).await {
+            Ok(held) => return Ok(held),
+            Err(failure) => {
+                let now = Instant::now();
+                if !failure.held_elsewhere || now >= deadline {
+                    return Err(failure.reason);
+                }
+                #[cfg(test)]
+                tests::child_stop_contended();
+                // Neither the process-local permit nor the store lease is held
+                // across the wait. Only ordinary acquisition can mint a fence.
+                tokio::time::sleep_until(deadline.min(now + CHILD_STOP_LEASE_POLL)).await;
+            }
+        }
+    }
+}
+
 /// Finishes an idempotent recorded stop under the caller's line lease.
 /// The caller must hold that lease and revalidate the stop against the current
 /// head and any later accepted submission before this dispatch. The caller
@@ -194,7 +255,7 @@ pub async fn finish_recorded_stop(
 /// Owner transfer, stop dispatch or terminal persistence failed.
 pub async fn finish_recorded_stop_held(
     client: &RunnerClient,
-    head: &plakous::sessions::LeaseOnlyHead,
+    head: &LeaseOnlyHead,
     intent: &str,
 ) -> Result<Readopted, String> {
     readopt_held(client, head, Some(intent)).await
@@ -209,7 +270,19 @@ async fn readopt_line(
     stop: Option<&str>,
 ) -> Result<Readopted, AdoptionFailure> {
     let line = LineId::from_str(line).map_err(|error| format!("line id: {error}"))?;
-    let Some(_admission) =
+    let (_admission, head) = try_hold_line(sessions, roots, operation_prefix, line).await?;
+    readopt_and_release(client, head, stop)
+        .await
+        .map_err(Into::into)
+}
+
+async fn try_hold_line(
+    sessions: &AgentSessions,
+    roots: &crate::hosted::agent::ProductStateRoots,
+    operation_prefix: &str,
+    line: LineId,
+) -> Result<(ReconciliationPermit, LeaseOnlyHead), AdoptionFailure> {
+    let Some(admission) =
         admission::try_readoption(roots, line).map_err(|error| error.to_string())?
     else {
         return Err(AdoptionFailure {
@@ -229,6 +302,14 @@ async fn readopt_line(
             ),
             reason: format!("the line's head could not be held: {error}"),
         })?;
+    Ok((admission, head))
+}
+
+async fn readopt_and_release(
+    client: &RunnerClient,
+    head: LeaseOnlyHead,
+    stop: Option<&str>,
+) -> Result<Readopted, String> {
     cut(HostCut::Lease);
     crate::hosted::test_support_runner::hold_readoption().await;
     let adopted = readopt_held(client, &head, stop).await;
@@ -243,7 +324,7 @@ async fn readopt_line(
 
 pub(crate) async fn readopt_held(
     client: &RunnerClient,
-    head: &plakous::sessions::LeaseOnlyHead,
+    head: &LeaseOnlyHead,
     stop: Option<&str>,
 ) -> Result<Readopted, String> {
     let line = head.line();

@@ -391,6 +391,78 @@ async fn a_held_line_does_not_prevent_the_next_lines_sweep() {
     client.disconnect();
 }
 
+thread_local! {
+    static CHILD_STOP_CONTENDED: std::cell::Cell<Option<tokio::sync::oneshot::Sender<()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
+pub(super) fn child_stop_contended() {
+    if let Some(seen) = CHILD_STOP_CONTENDED.take() {
+        let _ = seen.send(());
+    }
+}
+
+#[tokio::test]
+async fn recorded_stop_waits_for_the_childs_runtime_lease() {
+    let directory = tempfile::tempdir().unwrap();
+    let workspace = directory.path();
+    let roots = state_roots(workspace);
+    let sessions = roots.runtime_sessions().unwrap();
+    let controller = BoundaryController::quiet_from_evidence_path(
+        CrashBoundary::None,
+        workspace.join("evidence.jsonl"),
+    )
+    .unwrap();
+    let CreateSessionOutcome::Created { session, .. } = sessions
+        .create(CreateSessionRequest::new(
+            SessionOperationId::new("stop:create:child").unwrap(),
+            runtime_binding(workspace, controller).unwrap(),
+        ))
+        .await
+        .unwrap()
+    else {
+        panic!("new session")
+    };
+    let line = session.line();
+    session.release().await.unwrap();
+    let child = sessions
+        .open_lease_only(&SessionOperationId::new("stop:live-child").unwrap(), line)
+        .await
+        .unwrap();
+    let child_fence = child.fence();
+    let Err(refused) = super::try_hold_line(&sessions, &roots, "plak:host:stop", line).await else {
+        panic!("the single acquisition bypassed the child lease");
+    };
+    assert!(
+        refused.held_elsewhere
+            && refused
+                .reason
+                .contains("its lease is held by another owner"),
+        "{}",
+        refused.reason
+    );
+
+    let (seen, waiting) = tokio::sync::oneshot::channel();
+    CHILD_STOP_CONTENDED.set(Some(seen));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let mut holding = std::pin::pin!(super::hold_child_stop_head(
+        &sessions, &roots, line, deadline
+    ));
+    tokio::select! {
+        _ = &mut holding => panic!("stop acquisition ended before release"),
+        result = waiting => result.unwrap(),
+    }
+    assert!(
+        crate::hosted::runner_adoption::try_lease_only(&roots, line)
+            .unwrap()
+            .is_some()
+    );
+    child.release().await.unwrap();
+    let (_permit, held) = holding.await.unwrap();
+    assert!(held.fence() > child_fence);
+    held.release().await.unwrap();
+}
+
 async fn memory_runner(workspace: &Path) -> (RunnerClient, Arc<RunnerBackend>) {
     let service = RunnerService::new(
         ExecutionEnvironment::host(

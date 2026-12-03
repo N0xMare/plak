@@ -5,6 +5,7 @@ use super::*;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
+use std::io::Write as _;
 use std::os::unix::fs::MetadataExt as _;
 
 const GROUPS: usize = 8;
@@ -267,11 +268,14 @@ pub(super) fn run_group(
             "the eight groups must run every pilot cut exactly once"
         );
     }
-    eprintln!(
-        "{shape}: child={child} group={group}: {} cuts; {}",
+    // The driver reads this from the merged libtest stdout and stderr stream.
+    // Write the complete record at once so progress cannot split its path.
+    let completion = format!(
+        "{shape}: child={child} group={group}: {} cuts; {}\n",
         selected.len(),
         evidence.display()
     );
+    std::io::stderr().write_all(completion.as_bytes()).unwrap();
 }
 
 macro_rules! matrix_tests {

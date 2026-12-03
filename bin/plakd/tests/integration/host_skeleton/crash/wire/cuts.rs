@@ -221,6 +221,10 @@ fn cut_case(
         assert!(!host.child.take().unwrap().wait().unwrap().success());
     }
     let actual = signature(&trace);
+    let tables = indexed_trace_rows(&std::fs::read_to_string(&trace).unwrap())
+        .find(|row| row["store"] == store && row["store_ordinal"] == ordinal)
+        .expect("the crash cut reached its indexed commit")["tables"]
+        .clone();
     assert!(
         actual
             .iter()
@@ -260,7 +264,7 @@ fn cut_case(
     );
     stop(&mut restarted);
     json!({"shape": if switching { "wire_host_restart_switch" } else { "wire_host_restart" }, "fixture": stimulus["fixture"], "child": child, "store": store,
-        "cut": ordinal, "signature": actual, "dispatches_before_restart": before.0,
+        "cut": ordinal, "signature": actual, "tables": tables, "dispatches_before_restart": before.0,
         "child_dispatches_before_restart": before.1, "invariants": true})
 }
 

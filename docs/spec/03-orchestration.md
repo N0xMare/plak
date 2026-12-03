@@ -1747,8 +1747,10 @@ completed handle once. A child release timeout alone after durable stop does
 not undo it.
 
 Only the serving host resumes stopped daemon cleanup after re-adoption and
-journal recovery, before serving. Transfer exact fresh head lease and key
-each stop to its durable intent (child's current attempt and locator).
+journal recovery, before serving. A recorded child stop gives a retiring
+or lost owner a bounded chance to release or lose its lease. Wait without
+runner authority; transfer only under the fresh head lease and key the
+stop to its durable intent (child's current attempt and locator).
 Attempt each line despite other refusals; never follow an old record to a
 successor head. Retire older-fenced process ports after success, not newer
 ports. Held child jobs can transfer through ordinary release, not stop

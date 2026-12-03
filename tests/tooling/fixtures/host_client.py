@@ -10,6 +10,9 @@ import time
 # Exact match, not a negotiated range. Update alongside each wire bump.
 WIRE_VERSION = 14
 MAX_LINE_BYTES = 16 * 1024 * 1024
+# One deadline covers hello, list, attach and the snapshot; leave room around
+# the host's VIEWPORT_CAPTURE_WAIT rather than spending the whole budget there.
+REQUEST_BUDGET_SECONDS = 30
 
 
 class ProtocolError(Exception):
@@ -27,7 +30,7 @@ def row_key(row: dict) -> tuple[int, str, int]:
 
 
 class Client:
-    def __init__(self, path: str, timeout: float = 10):
+    def __init__(self, path: str, timeout: float = REQUEST_BUDGET_SECONDS):
         self.deadline = time.monotonic() + timeout
         self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.socket.settimeout(timeout)
