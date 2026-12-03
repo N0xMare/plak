@@ -1,4 +1,5 @@
 import tempfile
+import json
 import unittest
 from pathlib import Path
 import sys
@@ -28,6 +29,14 @@ class InstallReceiptTests(unittest.TestCase):
                 f"== group: {name} ==\n"
                 for name in ("builds", "rustdoc", "test-build", "tooling", "tests-parallel")
             )
+            cases = {
+                name: {"ignored": False, "filter-match": {"status": "matches"}}
+                for name in install.SHARDS
+            }
+            cases["ignored"] = {"ignored": True, "filter-match": {"status": "matches"}}
+            cases["outside"] = {"ignored": False, "filter-match": {"status": "mismatch"}}
+            inventory = {"rust-suites": {"fixture": {"binary-id": "fixture", "testcases": cases}}}
+            headers += f"== install inventory: {json.dumps(inventory)}\n"
         path.write_text(
             f"FANOUT START {commit} {TREE} {group} {shard}\n"
             f"FANOUT TARGET {install.TARGET}\n"
@@ -73,8 +82,10 @@ class InstallReceiptTests(unittest.TestCase):
 
     def test_refuses_scoped_preparation_and_incomplete_summary(self):
         original = self.preflight.read_text()
-        self.preflight.write_text(original + "batch test scope: none()\n")
-        with self.assertRaisesRegex(ValueError, "passing gate"):
+        self.preflight.write_text(
+            original.replace("== group: tooling", "batch test scope: none()\n== group: tooling")
+        )
+        with self.assertRaisesRegex(ValueError, "full-scope"):
             self.merge()
         self.preflight.write_text(original.replace("== group: rustdoc ==\n", ""))
         with self.assertRaisesRegex(ValueError, "install preparation"):
@@ -84,3 +95,70 @@ class InstallReceiptTests(unittest.TestCase):
         shard.write_text(shard.read_text().replace("1 test run: 1 passed", "2 tests run: 2 passed"))
         with self.assertRaisesRegex(ValueError, "nextest summary"):
             self.merge()
+
+    def test_refuses_even_consistent_shard_logs_with_wrong_inventory_or_pin(self):
+        self.write_log("install", "indexed", case="extra")
+        with self.assertRaisesRegex(ValueError, "missing=.*indexed.*unexpected=.*extra"):
+            self.merge()
+        for shard in self.logs:
+            self.write_log("install", shard, pin="f" * 40)
+        with self.assertRaisesRegex(ValueError, "pinned predecessor"):
+            self.merge()
+
+    def test_log_checks_fail_independently(self):
+        shard = self.logs["restart"]
+        original = shard.read_text()
+        summary = "     Summary [   1.001s] 1 test run: 1 passed, 5 skipped\n"
+        passing = "    PASS [   1.001s] fixture restart\n"
+        for old, new, error in (
+            (TREE, "e" * 40, "passing gate"),
+            (install.TARGET, "wrong-target", "passing gate"),
+            ("FANOUT SUPPLEMENT install 2 0", "FANOUT SUPPLEMENT install 2 1", "passing gate"),
+            ("== ok: steps gate passed ==", "", "passing gate"),
+            ("== ok:", "== skipped: tests-install ==\n== ok:", "passing gate"),
+            ("== ok:", "== failed groups: tests-install ==\n== ok:", "passing gate"),
+            (summary, summary * 2, "nextest summary"),
+            (
+                passing + summary,
+                summary.replace("1 test run: 1 passed", "0 tests run: 0 passed"),
+                "nextest summary",
+            ),
+            (
+                passing + summary,
+                passing * 2 + summary.replace("1 test run: 1 passed", "2 tests run: 2 passed"),
+                "duplicate",
+            ),
+            ("5 skipped", "1 flaky, 5 skipped", "unclean"),
+            ("== group: tests-install ==", "== group: tests-parallel ==", "install profile"),
+        ):
+            with self.subTest(old=old, new=new):
+                shard.write_text(original.replace(old, new))
+                with self.assertRaisesRegex(ValueError, error):
+                    self.merge()
+
+    def test_shard_selectors_own_the_expected_families(self):
+        catalog = {
+            name: {"filter": f"test(={name})"}
+            for name in (
+                "restart",
+                "predecessor",
+                "runner-startup",
+                "wire-restart-switch",
+                "ledger-retirement",
+                "image-residency",
+            )
+        }
+        restart, retirement, indexed = [install.selector(s, catalog) for s in install.SHARDS]
+        for name in ("restart", "predecessor", "runner-startup", "wire-restart-switch"):
+            term = catalog[name]["filter"]
+            self.assertIn(term, restart)
+            self.assertIn(term, retirement.split(" & (not")[1])
+        for name in ("ledger-retirement", "image-residency"):
+            term = catalog[name]["filter"]
+            self.assertNotIn(term, restart)
+            self.assertIn(term, retirement.split(" & (not")[0])
+        self.assertTrue(indexed.startswith("not ("))
+        for entry in catalog.values():
+            self.assertIn(entry["filter"], indexed)
+        with self.assertRaises(ValueError):
+            install.selector("unlisted", catalog)

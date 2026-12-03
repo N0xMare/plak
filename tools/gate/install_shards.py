@@ -22,6 +22,8 @@ SUMMARY = re.compile(r"^\s*Summary\s+\[\s*[\d.]+s\]\s+(\d+) tests? run: (\d+) pa
 
 
 def selector(shard, catalog):
+    if shard not in SHARDS:
+        raise ValueError(f"unknown install shard: {shard}")
     selected = []
     for name in SHARDS:
         excluded = f"not ({union(selected)})" if selected else "all()"
@@ -31,7 +33,19 @@ def selector(shard, catalog):
         if name == shard:
             return f"({union(filters)}) & ({excluded})"
         selected.extend(filters)
-    raise ValueError(f"unknown install shard: {shard}")
+
+
+def inventory(text):
+    (encoded,) = re.findall(r"^== install inventory: (.+)$", text, re.M)
+    suites = json.loads(encoded)["rust-suites"]
+    tests = set()
+    for suite in suites.values():
+        for name, case in suite.get("testcases", {}).items():
+            if case["filter-match"]["status"] == "matches" and case["ignored"] is False:
+                tests.add(f"{suite['binary-id']} {name}")
+    if not tests:
+        raise ValueError("install inventory has no runnable tests")
+    return tests
 
 
 def read_log(path, commit, tree, group, shard=""):
@@ -72,13 +86,14 @@ def read_log(path, commit, tree, group, shard=""):
             or "batch test scope:" in text
         ):
             raise ValueError(f"{path}: missing full-scope install preparation")
+        return row, inventory(text)
     return row, set(tests)
 
 
 def verify(commit, tree, predecessor, preflight, logs):
     if set(logs) != set(SHARDS):
         raise ValueError("install evidence needs each shard exactly once")
-    preparation, _ = read_log(preflight, commit, tree, "install-preflight")
+    preparation, expected = read_log(preflight, commit, tree, "install-preflight")
     seen, images, rows = set(), set(), {}
     for shard in SHARDS:
         row, tests = read_log(logs[shard], commit, tree, "install", shard)
@@ -89,6 +104,11 @@ def verify(commit, tree, predecessor, preflight, logs):
         rows[shard] = row
     if len(images) != 1 or not next(iter(images)).startswith(predecessor + ":"):
         raise ValueError("install shards did not share the pinned predecessor images")
+    if seen != expected:
+        raise ValueError(
+            f"install inventory mismatch: missing={sorted(expected - seen)[:8]}, "
+            f"unexpected={sorted(seen - expected)[:8]}"
+        )
     return dict(
         kind="merged-install",
         commit=commit,

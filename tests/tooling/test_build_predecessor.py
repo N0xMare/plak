@@ -47,6 +47,22 @@ class PredecessorCacheTests(unittest.TestCase):
             self.assertEqual(hit.returncode, 0, hit.stderr)
             self.assertEqual(hit.stdout.strip(), str(cache))
 
+    def test_shared_cache_is_independent_of_lane_target(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            shared = root / "shared images"
+            revision = predecessor.revision()
+            with patch.dict(
+                os.environ,
+                {"CARGO_BUILD_TARGET": "example-target", "PLAK_PREDECESSOR_CACHE": str(shared)},
+                clear=True,
+            ):
+                a = predecessor.build_inputs(root / "lane-a" / "target", revision)
+                b = predecessor.build_inputs(root / "lane-b" / "target", revision)
+            self.assertEqual(a, b)
+            self.assertEqual(a[0], shared)
+            self.assertTrue(a[1].is_relative_to(shared / revision))
+
     def test_check_only_reports_complete_images_for_the_requested_recipe(self):
         with tempfile.TemporaryDirectory() as work:
             target = Path(work) / "target with spaces"

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 GROUPS = (
@@ -309,6 +310,9 @@ with open(os.environ['GATE_CALLS'], 'a') as log:
                               rustc_wrapper=os.environ.get('RUSTC_WRAPPER'),
                               target_rustflags=os.environ.get('CARGO_TARGET_HOST_TRIPLE_RUSTFLAGS'),
                               git_nosystem=os.environ.get('GIT_CONFIG_NOSYSTEM'))) + '\n')
+if sys.argv[1].endswith('install_shards.py'):
+    print('test(=fixture)' if sys.argv[2] == 'filter' else 'fixture-pin:fixture-digest')
+    raise SystemExit(0)
 if sys.argv[1].endswith('build_predecessor.py'):
     mode = os.environ.get('GATE_PREDECESSOR_MODE', 'miss')
     if '--store-cut' in sys.argv:
@@ -810,6 +814,30 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         self.assertNotIn('== group: predecessor-build ==', result.stdout)
         self.assertEqual(next(c['jobs'] for c in calls if c['args'][0] == 'test'), '8')
         self.assertEqual([c['predecessor'] for c in self.lanes(calls)], [str(self.predecessor)])
+
+    def test_install_shard_requires_an_unscoped_standalone_install_step(self):
+        self.env['PLAK_INSTALL_SHARD'] = 'restart'
+        for args, env_override in (
+            (('--install',), {}),
+            (('--steps', 'tests-install,tooling'), {}),
+            (('--steps', 'tests-install'), {'PLAK_BATCH_BASE': 'base'}),
+            (('--steps', 'tests-install'), {'PLAK_NEXTEST_PARTITION': 'count:1/2'}),
+        ):
+            with self.subTest(args=args, env=env_override), patch.dict(self.env, env_override):
+                result, calls, _ = self.run_gate(*args)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(
+                    'PLAK_INSTALL_SHARD requires unscoped --steps tests-install', result.stderr
+                )
+                self.assertEqual(calls, [])
+        self.env['GATE_PREDECESSOR_MODE'] = 'hit'
+        result, calls, _ = self.run_gate('--steps', 'tests-install')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        (lane,) = self.lanes(calls)
+        self.assertEqual(lane['args'][-3:], ['-E', 'test(=fixture)', '--no-tests=fail'])
+        self.assertIn(
+            '== install shard: restart predecessor=fixture-pin:fixture-digest ==', result.stdout
+        )
 
     def test_missing_predecessor_result_fails_install_without_running_it(self):
         for mode, status in (('fail', 23), ('empty', 1)):
