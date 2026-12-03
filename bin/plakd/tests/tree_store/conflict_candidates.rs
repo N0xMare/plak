@@ -99,6 +99,20 @@ impl Fixture {
     }
 
     fn resolver(&mut self, conflict: &CandidateId, resolved: bool) -> CandidateId {
+        self.resolve_with(conflict, |path| {
+            if resolved {
+                std::fs::write(path.join("SEED.txt"), "resolved\n").unwrap();
+                // Marker examples outside the recorded conflict paths are ordinary work.
+                std::fs::write(
+                    path.join("EXAMPLE.txt"),
+                    "<<<<<<< example\n>>>>>>> example\n",
+                )
+                .unwrap();
+            }
+        })
+    }
+
+    fn resolve_with(&mut self, conflict: &CandidateId, edit: impl FnOnce(&Path)) -> CandidateId {
         let mut spawn =
             SpawnAgentRequest::test_named("implement", Tier::Mutate, "resolver", "resolve")
                 .with_fork();
@@ -116,15 +130,7 @@ impl Fixture {
                 .unwrap()
                 .contains("<<<<<<<")
         );
-        if resolved {
-            std::fs::write(path.join("SEED.txt"), "resolved\n").unwrap();
-            // Marker examples outside the recorded conflict paths are ordinary work.
-            std::fs::write(
-                path.join("EXAMPLE.txt"),
-                "<<<<<<< example\n>>>>>>> example\n",
-            )
-            .unwrap();
-        }
+        edit(&path);
         self.tree.record_turn_completed(&child.agent_id).unwrap();
         self.tree.settle_for_test();
         let id = self
@@ -169,19 +175,33 @@ fn git(path: &Path, args: &[&str]) -> String {
 
 #[cfg(feature = "jj")]
 fn jj_log(path: &Path, revision: &str, template: &str) -> String {
-    let out = Command::new(std::env::var_os("PLAK_TEST_JJ").unwrap_or_else(|| "jj".into()))
-        .current_dir(path)
-        .env("JJ_CONFIG", "/dev/null")
-        .args([
+    jj(
+        path,
+        &[
             "--ignore-working-copy",
-            "--no-pager",
             "log",
             "--no-graph",
             "-r",
             revision,
             "-T",
             template,
+        ],
+    )
+}
+
+#[cfg(feature = "jj")]
+fn jj(path: &Path, args: &[&str]) -> String {
+    let out = Command::new(std::env::var_os("PLAK_TEST_JJ").unwrap_or_else(|| "jj".into()))
+        .current_dir(path)
+        .env("JJ_CONFIG", "/dev/null")
+        .args([
+            "--no-pager",
+            "--config",
+            "user.name=plak",
+            "--config",
+            "user.email=plak@local",
         ])
+        .args(args)
         .output()
         .unwrap();
     assert!(
@@ -190,6 +210,22 @@ fn jj_log(path: &Path, revision: &str, template: &str) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8(out.stdout).unwrap()
+}
+
+#[cfg(feature = "jj")]
+fn jj_make_conflict(path: &Path, name: &str) {
+    jj(path, &["status"]);
+    let base = jj_log(path, "@", "commit_id");
+    jj(path, &["new", &base]);
+    std::fs::write(path.join(name), "left\n").unwrap();
+    jj(path, &["status"]);
+    let left = jj_log(path, "@", "commit_id");
+    jj(path, &["new", &base]);
+    std::fs::write(path.join(name), "right\n").unwrap();
+    jj(path, &["status"]);
+    let right = jj_log(path, "@", "commit_id");
+    jj(path, &["new", &left, &right]);
+    assert_eq!(jj_log(path, "@", "conflict"), "true");
 }
 
 #[test]
@@ -752,6 +788,192 @@ fn jj_mixed_binary_conflict_is_not_pinned() {
     assert_eq!(
         std::fs::read(f.repo.path().join("BINARY.dat")).unwrap(),
         b"parent\0binary"
+    );
+}
+
+#[test]
+#[cfg(feature = "jj")]
+fn jj_resolver_mint_keeps_dirty_target_ancestry_independent() {
+    check_jj_resolver_ancestry(false);
+}
+
+#[test]
+#[cfg(feature = "jj")]
+fn jj_resolver_mint_keeps_clean_target_ancestry_independent() {
+    check_jj_resolver_ancestry(true);
+}
+
+#[cfg(feature = "jj")]
+fn check_jj_resolver_ancestry(clean: bool) {
+    let mut f = Fixture::new(true);
+    if clean {
+        jj(f.repo.path(), &["status"]);
+    }
+    let published = jj_log(f.repo.path(), "@", "commit_id");
+    let change = jj_log(f.repo.path(), "@", "change_id");
+    let conflict = f.conflict();
+    let base = f.tree.candidates()[&conflict].base_commit.clone();
+    assert_eq!(jj_log(f.repo.path(), "@", "commit_id"), published);
+    // Force a distinct target rewrite without depending on timestamp resolution.
+    jj(
+        f.repo.path(),
+        &["describe", "-m", "target described after pin"],
+    );
+    let current = jj_log(f.repo.path(), "@", "commit_id");
+    assert_ne!(current, published);
+    f.resolver(&conflict, true);
+    assert!(jj_log(f.repo.path(), "divergent()", "commit_id").is_empty());
+    assert_eq!(jj_log(f.repo.path(), "@", "commit_id"), current);
+    assert_ne!(jj_log(f.repo.path(), &base, "change_id"), change);
+    assert!(
+        jj_log(
+            f.repo.path(),
+            &format!("@ & ancestors({base})"),
+            "commit_id"
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+#[cfg(feature = "jj")]
+fn jj_explicit_acceptance_refuses_new_native_conflicts_outside_resolver_paths() {
+    let mut f = Fixture::new(true);
+    let conflict = f.conflict();
+    let resolver = f.resolve_with(&conflict, |path| {
+        jj_make_conflict(path, "OTHER.txt");
+        std::fs::write(path.join("SEED.txt"), "resolved\n").unwrap();
+    });
+    let error = f
+        .tree
+        .adopt_candidate("root", &request(&resolver, true), None)
+        .unwrap_err();
+    assert_eq!(error.code, TopologyErrorCode::MergeConflict);
+    assert!(error.message.contains("OTHER.txt"));
+    assert!(!f.repo.path().join("OTHER.txt").exists());
+    assert_eq!(jj_log(f.repo.path(), "@", "conflict"), "false");
+}
+
+#[test]
+#[cfg(feature = "jj")]
+fn jj_resolver_with_raw_markers_in_a_resolved_file_requires_acceptance() {
+    let mut f = Fixture::new(true);
+    let conflict = f.conflict();
+    let marker = "<<<<<<< unmatched marker\n";
+    let resolver = f.resolve_with(&conflict, |path| {
+        std::fs::write(path.join("SEED.txt"), marker).unwrap();
+    });
+    let row = &f.tree.candidates()[&resolver];
+    assert_eq!(jj_log(f.repo.path(), &row.commit, "conflict"), "false");
+    let error = f
+        .tree
+        .adopt_candidate("root", &request(&resolver, false), None)
+        .unwrap_err();
+    assert_eq!(error.code, TopologyErrorCode::MergeConflict);
+    assert!(error.message.contains("unresolved markers"));
+    f.tree
+        .adopt_candidate("root", &request(&resolver, true), None)
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(f.repo.path().join("SEED.txt")).unwrap(),
+        marker
+    );
+}
+
+#[test]
+#[cfg(feature = "jj")]
+fn jj_revert_refuses_missing_or_changed_provenance() {
+    for missing in [true, false] {
+        let mut f = Fixture::new(true);
+        let conflict = f.conflict();
+        f.tree
+            .adopt_candidate("root", &request(&conflict, true), None)
+            .unwrap();
+        let row = &f.tree.candidates()[&conflict];
+        let before = row.target_before.as_deref().unwrap();
+        let head = jj_log(f.repo.path(), "@", "commit_id");
+        let markers = std::fs::read(f.repo.path().join("SEED.txt")).unwrap();
+        let namespace =
+            plakd::test_hooks::contracts::workspace::occupancy_vcs::digest_text("conflict-tests");
+        let prefix = format!("refs/plak/{}/adopted/{conflict}", &namespace[..16]);
+        if missing {
+            git(
+                f.repo.path(),
+                &["update-ref", "-d", &format!("{prefix}-before")],
+            );
+        } else {
+            git(
+                f.repo.path(),
+                &["update-ref", &format!("{prefix}-after"), before],
+            );
+        }
+        let mut revert = request(&conflict, false);
+        revert.revert = true;
+        let error = f.tree.adopt_candidate("root", &revert, None).unwrap_err();
+        assert_eq!(error.code, TopologyErrorCode::AdoptNotApplicable);
+        assert!(
+            error
+                .message
+                .contains("provenance pins are missing or changed")
+        );
+        assert_eq!(jj_log(f.repo.path(), "@", "commit_id"), head);
+        assert_eq!(
+            std::fs::read(f.repo.path().join("SEED.txt")).unwrap(),
+            markers
+        );
+        assert_eq!(
+            f.tree.candidates()[&conflict].adopted_by.as_deref(),
+            Some("root")
+        );
+    }
+}
+
+#[test]
+#[cfg(feature = "jj")]
+fn jj_revert_restores_the_native_conflict_resolved_by_adoption() {
+    let mut f = Fixture::new(true);
+    jj_make_conflict(f.repo.path(), "OTHER.txt");
+    let before = jj_log(f.repo.path(), "@", "commit_id");
+    let markers = std::fs::read(f.repo.path().join("OTHER.txt")).unwrap();
+    let child = f
+        .tree
+        .spawn_agent(
+            "root",
+            &SpawnAgentRequest::test_named("implement", Tier::Mutate, "resolve-existing", "work")
+                .with_fork(),
+            None,
+        )
+        .unwrap();
+    let path = f.tree.node(&child.agent_id).unwrap().path.clone();
+    std::fs::write(path.join("OTHER.txt"), "resolved\n").unwrap();
+    f.tree.record_turn_completed(&child.agent_id).unwrap();
+    f.tree.settle_for_test();
+    let candidate = f
+        .tree
+        .attempt(&child.agent_id)
+        .unwrap()
+        .candidate_id
+        .clone()
+        .unwrap();
+    f.tree
+        .adopt_candidate("root", &request(&candidate, false), None)
+        .unwrap();
+    assert_eq!(jj_log(f.repo.path(), "@", "conflict"), "false");
+    let mut revert = request(&candidate, false);
+    revert.revert = true;
+    f.tree.adopt_candidate("root", &revert, None).unwrap();
+    assert_eq!(jj_log(f.repo.path(), "@", "conflict"), "true");
+    let restored = jj_log(f.repo.path(), "@", "commit_id");
+    assert_eq!(
+        git(
+            f.repo.path(),
+            &["rev-parse", &format!("{restored}^{{tree}}")]
+        ),
+        git(f.repo.path(), &["rev-parse", &format!("{before}^{{tree}}")]),
+    );
+    assert_eq!(
+        std::fs::read(f.repo.path().join("OTHER.txt")).unwrap(),
+        markers
     );
 }
 

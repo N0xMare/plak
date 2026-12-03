@@ -714,7 +714,12 @@ pub(super) fn adopt_with_pins(
             if !paths.is_empty() {
                 let candidate = if let (Some(request), Some(pin), true) = (request, pin, pinnable) {
                     handle.validate_tree(&merged).await?;
-                    let commit = tx.repo_mut().new_commit(vec![head.id().clone()], merged)
+                    // A resolver publishes this ancestry. Never attach it to an
+                    // unpublished rewrite of @, or make it a descendant of @.
+                    let frozen = tx.repo_mut().new_commit(head.parent_ids().to_vec(), target_tree.clone())
+                        .set_description("plak conflict base")
+                        .write().await?;
+                    let commit = tx.repo_mut().new_commit(vec![frozen.id().clone()], merged)
                         .set_description(&pin.label)
                         .write().await?;
                     if validated_snapshot(&handle, locked.locked_wc()).await?.tree_ids_and_labels() != head.tree().tree_ids_and_labels() {
@@ -728,10 +733,11 @@ pub(super) fn adopt_with_pins(
                     verify_git_head(&handle, &root, git_head.as_ref())?;
                     child_handle.verify()?;
                     let snapshot = description(&commit);
-                    conflicts::pin_candidate(handle.backend()?, request, pin, &snapshot, &before)?;
+                    let base = description(&frozen);
+                    conflicts::pin_candidate(handle.backend()?, request, pin, &snapshot, &base)?;
                     Some(Box::new(super::occupancy_vcs::ConflictCandidate {
                         snapshot,
-                        base: before,
+                        base,
                     }))
                 } else {
                     None

@@ -1040,32 +1040,8 @@ no merged-at commit on refusal. `list_agents` and `plakd session show` expose
 the adopted merged-at commit and its before identity. A process warning is
 part of the stored receipt.
 
-### 7.1 Base identity and expectations
-
-A snapshot token is commit plus content. An expected target may match either
-or both; mismatch against the fresh snapshot reports its current identity
-with nothing applied.
-
-### 7.2 The git recipe
-
-A target snapshot failure is `mint_unavailable`. After the snapshot and
-target check, merge the immutable snapshots over the exact recorded base. Use
-a private, binary-safe atomic patch, no textconv or external diff; publish
-exact before/after wrappers even for zero changed files. Only Git's
-merge-conflict exit status reports `merge_conflict`; other failed merge exits
-are `mint_unavailable`. Report exact deduplicated path/kind evidence,
-including binary precedence, with whole-entry bounded display; preserve raw
-path whitespace. Only an apply refusal indicating context, index or
-existing-file mismatch yields `target_changed`; permission, format and
-repository errors remain typed VCS failures. A second snapshot cannot
-establish that the target moved.
-
-Only textual contents/add-add conflicts pin a separate conflict candidate,
-leaving files/index/HEAD untouched. Mixed or nontextual conflict is only a
-refusal.
-
-On both backends, pin a conflict over the original target snapshot. Reserve
-its ordinal/ownership before unlocked publication. The refusal
+On either backend, pin a conflict over the original target tree. Reserve
+its ordinal and ownership before unlocked publication. The refusal
 names the new candidate and both remedies: spawn a fork resolver with it as
 input, or adopt it with `accept_conflicts`. Record source, target, paths and
 producer lineage; a second conflict while accepting a resolution does not
@@ -1090,12 +1066,38 @@ lookups; inconsistent lineage refuses. Once resolver base advances past its
 conflict base, seal ordinary deltas even after reclamation or source
 collection. A nonresolver remains ordinary even if its input was collected.
 
+### 7.1 Base identity and expectations
+
+A snapshot token is commit plus content. An expected target may match either
+or both; mismatch against the fresh snapshot reports its current identity
+with nothing applied.
+
+### 7.2 The git recipe
+
+A target snapshot failure is `mint_unavailable`. After the snapshot and
+target check, merge the immutable snapshots over the exact recorded base. Use
+a private, binary-safe atomic patch, no textconv or external diff; publish
+exact before/after wrappers even for zero changed files. Only Git's
+merge-conflict exit status reports `merge_conflict`; other failed merge exits
+are `mint_unavailable`. Report exact deduplicated path/kind evidence,
+including binary precedence, with whole-entry bounded display; preserve raw
+path whitespace. Only an apply refusal indicating context, index or
+existing-file mismatch yields `target_changed`; permission, format and
+repository errors remain typed VCS failures. A second snapshot cannot
+establish that the target moved.
+
+Only textual contents/add-add conflicts pin a separate conflict candidate,
+leaving files/index/HEAD untouched. Mixed or nontextual conflict is only a
+refusal.
+
 ### 7.3 The native JJ recipe
 
 Merge exact immutable base, candidate and current target trees; do not
 rebase/squash child history or include post-seal edits. A new conflict
 leaves the target unpublished and reports contents paths. A wholly textual
-conflict pins its native conflicted tree. Resolver checkout materializes its
+conflict pins its native conflicted tree over a frozen copy of the exact
+target tree. A resolver does not descend from the target's working-copy
+commit, even when the target is clean. Resolver checkout materializes its
 markers; a resolver must remove both native conflicts and remaining markers
 on the recorded paths, unless explicitly accepted. Explicit acceptance of a
 pinned conflict preserves it as a native JJ conflict; it does not accept
@@ -1140,7 +1142,9 @@ exclusive. Merge before into current against
 adopted-after, preserving unrelated edits. Conflict changes nothing and
 creates no conflict candidate. Apply through the same Git worktree patch or
 native JJ working-copy transaction as adoption, without overwriting original
-pins. JJ refuses to reverse a native conflict if later edits changed that
+pins. JJ restores the exact prior tree, including native conflicts, when no
+later edits intervene. It does not rewind the operation log or repository view.
+JJ refuses to reverse a native conflict if later edits changed that
 conflict on a path the reversal would touch. Hold all copies; interruption
 needs inspection, not auto-retry.
 
