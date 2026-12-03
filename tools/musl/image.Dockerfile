@@ -19,9 +19,9 @@ RUN apk add --no-cache bash bubblewrap clang22-dev coreutils curl findutils gcc 
  && rustup component add clippy rustfmt \
  && rustup target add wasm32-unknown-unknown
 
-# Registry sources for the workspace, the compile-contract fixtures and
-# cargo-deny, so the container builds with CARGO_NET_OFFLINE=true. Some crate
-# archives carry owner-only modes; the gate runs as the caller's UID.
+# Registry sources for the workspace, the compile-contract fixtures, the wasm
+# Worker, and cargo-deny, so the container builds with CARGO_NET_OFFLINE=true.
+# Some crate archives carry owner-only modes; the gate runs as the caller's UID.
 FROM base AS sources
 COPY . /src
 RUN set -eu; \
@@ -29,6 +29,7 @@ RUN set -eu; \
     for lock in tests/fixtures/*/Cargo.lock; do \
       nice -n 19 cargo fetch --locked --manifest-path "${lock%.lock}.toml"; \
     done; \
+    nice -n 19 cargo fetch --locked --manifest-path examples/wasm-worker/Cargo.toml; \
     deny_version=$(awk '$1 == "cargo-deny" { print $2; exit }' tools/gate/dev-tools.pins); \
     nice -n 19 cargo install --locked --root /tmp/deny --version "$deny_version" cargo-deny; \
     chmod -R a+rX /usr/local/cargo/registry
