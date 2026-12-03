@@ -3610,11 +3610,12 @@ roots have separate blocking drivers and bounded residency. Synchronous
 work stays off async workers. Panic fails that driver only. Join
 sessions before stopping runtime.
 
-**Verify-only mode.** For a stopped-store cut, the host holds the home,
-state-key and exclusive standalone admission locks without admitting a
-writer. It binds only a new operator-selected private control socket outside
-the client socket namespace. It serves Welcome and one-shot session directory
-reads, including archived rows when requested. The directory reports saved
+**Verify-only mode.** For a stopped-store cut, the host holds the home guard
+and exclusive standalone admission lock without admitting a writer or
+publishing a state-key holder. It binds only a new operator-selected private
+control socket outside the state and client socket namespaces. It serves
+Welcome and one-shot reads of the checkpointed session directory, including
+archived rows when requested. The directory reports saved
 inventory, not live runner, activity or attention projections. Other
 requests, including session opens, attaches and prompts, are refused.
 Verification MUST NOT advance runtime history or alter product or tree
@@ -3628,8 +3629,9 @@ wire only; flush both ways, EOF half-closes input, and never fall back,
 reconnect or replay. Only proved absence and explicit local auto-start
 permit unmanaged start. SSH and any current/legacy unit entry refuse
 even during a restart gap. The presence check fails closed, without
-reading the unit's home or allowing compatibility startup. All start modes hold exclusive home guard
-through shutdown and the state-key lock for holder proof. Neither
+reading the unit's home or allowing compatibility startup. All start modes
+hold the exclusive home guard through shutdown. Serving modes also hold
+the state-key lock for holder proof. Neither
 stale socket/PID nor free lock proves a live owner; an unverifiable
 layout fails closed. Share the guard across migration keys. Bind all
 listeners before runner probes; failed bind starts/stops no daemon/jobs.

@@ -40,8 +40,7 @@ pub(super) fn serve(paths: &PlakPaths, socket: &Path) -> CliResult<ProcessOutcom
             ));
         }
     }
-    let _state = super::lock::HostLock::take(&paths.host_lock(), &binary)?;
-    ProductStore::directory_read_only(paths, None, None, true).map_err(CliFailure::new)?;
+    ProductStore::directory_stopped(paths, None, None, true).map_err(CliFailure::new)?;
 
     let mut welcome = host_welcome::<PlakExtension>(binary, super::host_generation(), None);
     welcome.proto = v14::WIRE_VERSION;
@@ -78,7 +77,7 @@ pub(super) fn serve(paths: &PlakPaths, socket: &Path) -> CliResult<ProcessOutcom
 
 fn invalid_socket() -> CliFailure {
     CliFailure::new(
-        "verification socket must be an unused absolute path in a private owned directory outside the host socket namespace",
+        "verification socket must be an unused absolute path in a private owned scratch directory",
     )
 }
 
@@ -96,7 +95,7 @@ fn private_socket(paths: &PlakPaths, path: &Path) -> CliResult<PathBuf> {
     }
     let parent = parent.canonicalize().map_err(|_| invalid_socket())?;
     let home = paths.home().canonicalize().map_err(|_| invalid_socket())?;
-    if parent.starts_with(home.join("host")) {
+    if parent.starts_with(home.join("host")) || parent.starts_with(home.join("state")) {
         return Err(invalid_socket());
     }
     Ok(parent.join(path.file_name().ok_or_else(invalid_socket)?))
@@ -148,7 +147,7 @@ async fn connection(stream: UnixStream, paths: PlakPaths, welcome: Welcome<PlakE
             )) => {
                 let paths = paths.clone();
                 let read = tokio::task::spawn_blocking(move || {
-                    ProductStore::directory_read_only(
+                    ProductStore::directory_stopped(
                         &paths,
                         workspace.as_deref().map(Path::new),
                         runner.as_deref(),

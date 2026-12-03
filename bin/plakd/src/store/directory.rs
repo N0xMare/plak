@@ -330,15 +330,47 @@ impl ProductStore {
     }
 
     #[cfg(feature = "web")]
-    pub(crate) fn directory_read_only(
+    pub(crate) fn directory_stopped(
         paths: &crate::home::paths::PlakPaths,
         workspace: Option<&Path>,
         runner_id: Option<&str>,
         include_archived: bool,
     ) -> Result<Vec<DirectoryEntry>, ProductStoreOpenError> {
-        Self::read_only_snapshot(paths, |snapshot| {
-            Self::directory_on(snapshot, workspace, runner_id, include_archived)
-        })
+        use rusqlite::OpenFlags;
+        use std::fs;
+        use std::io::ErrorKind;
+
+        // The caller holds both home and writer exclusion. A WAL or rollback
+        // journal with data would make an immutable read incomplete. A normal
+        // read-only WAL connection can create SHM in the sealed cut image.
+        let database = super::product_sqlite_path(paths)?;
+        for journal in ["sqlite3-wal", "sqlite3-journal"] {
+            match fs::symlink_metadata(database.with_extension(journal)) {
+                Ok(meta) if meta.is_file() && meta.len() == 0 => {}
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                _ => {
+                    return Err(ProductStoreOpenError::unavailable(
+                        "verification requires a checkpointed product store",
+                    ));
+                }
+            }
+        }
+        let mut uri = url::Url::from_file_path(&database).map_err(|()| {
+            ProductStoreOpenError::unavailable("could not form a product store inspection URI")
+        })?;
+        uri.query_pairs_mut().append_pair("immutable", "1");
+        let connection = rusqlite::Connection::open_with_flags(
+            uri.as_str(),
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW
+                | OpenFlags::SQLITE_OPEN_URI,
+        )
+        .map_err(|_| {
+            ProductStoreOpenError::unavailable("could not inspect the stopped product store")
+        })?;
+        Self::admit_read_only(&connection)?;
+        Self::directory_on(&connection, workspace, runner_id, include_archived)
+            .map_err(ProductStoreOpenError::unavailable)
     }
 
     fn directory_on(
