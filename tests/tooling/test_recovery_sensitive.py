@@ -1,6 +1,9 @@
 from pathlib import Path
 import sys
 import unittest
+from contextlib import redirect_stderr
+from io import StringIO
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/gate"))
@@ -80,3 +83,49 @@ class RecoverySensitivityTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(recovery.classify([path]), {path: [area]})
                 self.assertEqual(recovery.affected([area]), indices)
+
+    def test_reviewed_recovery_paths_are_enrolled(self):
+        for area, paths in {
+            "restart": [
+                "crates/hosting/plakd-core/src/hosted/agent/recovery/tests/live_lease.rs",
+                "crates/hosting/plakd-core/src/hosted/driver/reopen/tests.rs",
+                "crates/hosting/plakd-core/src/hosted/agent/children/reopen.rs",
+                "crates/core/agent/src/runtime/durable/code_cell_recovery_tests.rs",
+                "crates/core/agent/src/runtime/durable/bootstrap.rs",
+            ],
+            "wire": [
+                "crates/hosting/plakd-core/src/hosted/host_service/wire/host/admission.rs",
+                "crates/hosting/host-protocol/src/wire_identity_goldens.rs",
+            ],
+            "stop": [
+                "crates/runtimes/runner/src/journal.rs",
+                "crates/runtimes/runner/src/service/workspace_restart_tests.rs",
+                "bin/plakd/src/host/sessions/lifecycle.rs",
+                "bin/plakd/src/host/sessions/pending_stop_tests/scan_timing.rs",
+            ],
+            "store": ["crates/core/agent/src/runtime/checkpoint/io.rs"],
+        }.items():
+            for path in paths:
+                with self.subTest(path=path):
+                    self.assertEqual(recovery.classify([path]), {path: [area]})
+                    self.assertTrue(recovery.affected([area]))
+
+    def test_main_verification_cannot_override_candidate_shards_with_a_subset(self):
+        stderr = StringIO()
+        argv = ["classifier", "base", "candidate", "--require-shards", "2", "--verify", "shard"]
+        with (
+            patch.object(sys, "argv", argv),
+            patch.object(
+                recovery.subprocess,
+                "check_output",
+                side_effect=["base", "candidate", "bin/plakd/src/wire_transport.rs\0"],
+            ),
+            patch.object(recovery.evidence, "tree_id", return_value="tree"),
+            patch.object(recovery.evidence, "formats", return_value={}),
+            patch.object(recovery.shards, "read_shard", return_value=(2, {})),
+            redirect_stderr(stderr),
+            self.assertRaises(SystemExit) as refusal,
+        ):
+            recovery.main()
+        self.assertEqual(refusal.exception.code, 2)
+        self.assertIn("cannot weaken candidate coverage", stderr.getvalue())

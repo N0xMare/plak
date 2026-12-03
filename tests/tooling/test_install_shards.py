@@ -105,6 +105,39 @@ class InstallReceiptTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "pinned predecessor"):
             self.merge()
 
+    def test_rejects_each_direction_of_inventory_mismatch(self):
+        preflight = self.preflight.read_text()
+        template = self.logs["indexed"].read_text()
+        self.preflight.write_text(
+            preflight.replace(
+                '"outside": {"ignored": false, "filter-match": {"status": "mismatch"}}',
+                '"outside": {"ignored": false, "filter-match": {"status": "matches"}}',
+            )
+        )
+        with self.assertRaisesRegex(ValueError, r"missing=\['fixture outside'\], unexpected=\[\]"):
+            self.merge()
+        self.preflight.write_text(preflight)
+        self.logs["indexed"].write_text(
+            template.replace(
+                "     Summary [   1.001s] 1 test run: 1 passed",
+                "    PASS [   1.001s] fixture extra\n     Summary [   1.001s] 2 tests run: 2 passed",
+            )
+        )
+        with self.assertRaisesRegex(ValueError, r"missing=\[\], unexpected=\['fixture extra'\]"):
+            self.merge()
+
+    def test_smoke_uses_unpartitioned_fanout_stamp_but_runs_restart(self):
+        path = self.write_log("install-restart-smoke", "restart")
+        partitioned = path.read_text()
+        path.write_text(
+            partitioned.replace("install-restart-smoke restart\n", "install-restart-smoke \n", 1)
+        )
+        _, names = install.read_log(path, COMMIT, TREE, "install-restart-smoke", "restart")
+        self.assertEqual(names, {"fixture restart"})
+        path.write_text(partitioned)
+        with self.assertRaisesRegex(ValueError, "passing gate"):
+            install.read_log(path, COMMIT, TREE, "install-restart-smoke", "restart")
+
     def test_log_checks_fail_independently(self):
         shard = self.logs["restart"]
         original = shard.read_text()

@@ -503,9 +503,7 @@ This is the sole prior-tree evidence exception. RC additionally requires
 the full offline/live/review bar (05 §3.4). Changelog is cut-only from
 landed commits; deploy main's passing tip. Qualification may run on main
 before the cut; select only a passing main revision qualified against the
-deployed predecessor. Background qualification yields to landings and
-resumes only on the pinned tree. The strict-sweep exception does not
-extend to any other part of its evidence.
+deployed predecessor. A pass after a failed row requires triage (05 §5).
 
 Desired remote settings are not evidence: full-SHA reviewed actions,
 read-only workflow tokens, security alerts/updates and private reports,

@@ -140,8 +140,9 @@ and can share batch scope without adding groups implicitly.
 
 Landings that affect recovery run pinned-predecessor restart checks and
 any relevant strict crash-sweep cases in addition to batch. Compare both
-snapshots so a change cannot weaken its own test selection. The classifier
-owns the path and coverage rules. Landing subsets are not install evidence.
+snapshots so a change cannot weaken its own test selection.
+`tools/gate/recovery_sensitive.py` owns the path and coverage rules.
+Landing subsets are not install evidence.
 
 Independent install shards retain the install profile's reservations.
 Their results cover exactly the runnable install profile, without overlap.
@@ -775,6 +776,10 @@ For process/serial/durability failures check load, isolate the family,
 compare reproducibility, and compare unchanged source under the same
 load if needed. Repeated or isolated failure is a defect. Never use
 nextest retries or a wider assertion window as a fix.
+
+Only infrastructure failures without an assessed failed row may retry
+automatically. A later pass on the same tree does not qualify an earlier
+failed row until the failure is triaged.
 
 ## 6. Review focus
 
