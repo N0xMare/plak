@@ -1,0 +1,149 @@
+"""Select disjoint install shards and verify complete exact-tree evidence."""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+
+from nextest_layout import install_catalog, union
+
+SHARDS = ("restart", "retirement", "indexed")
+FAMILIES = {
+    "restart": ("restart", "predecessor", "runner-startup", "wire-restart-switch"),
+    "retirement": ("ledger-retirement", "image-residency"),
+}
+TARGET = "x86_64-unknown-linux-musl"
+ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+PASS = re.compile(r"^\s*PASS\s+\[\s*[\d.]+s\]\s+(.+)$", re.M)
+SUMMARY = re.compile(r"^\s*Summary\s+\[\s*[\d.]+s\]\s+(\d+) tests? run: (\d+) passed(.*)$", re.M)
+
+
+def selector(shard, catalog):
+    selected = []
+    for name in SHARDS:
+        excluded = f"not ({union(selected)})" if selected else "all()"
+        if name not in FAMILIES:
+            return excluded
+        filters = [catalog[family]["filter"] for family in FAMILIES[name]]
+        if name == shard:
+            return f"({union(filters)}) & ({excluded})"
+        selected.extend(filters)
+    raise ValueError(f"unknown install shard: {shard}")
+
+
+def read_log(path, commit, tree, group, shard=""):
+    raw = path.read_bytes()
+    text = ANSI.sub("", raw.decode("utf-8"))
+    stamp = f"FANOUT START {commit} {tree} {group} {shard}"
+    if (
+        not text.startswith(stamp + "\n")
+        or text.splitlines()[-1] != "FANOUT EXIT 0"
+        or not re.search(rf"^FANOUT SUPPLEMENT {group} \d+ 0$", text, re.M)
+        or f"FANOUT TARGET {TARGET}\n" not in text
+        or "== ok: steps gate passed ==\n" not in text
+        or re.search(r"^== (?:skipped:|failed groups:)", text, re.M)
+    ):
+        raise ValueError(f"{path}: missing exact passing gate")
+    tests = PASS.findall(text)
+    summaries = SUMMARY.findall(text)
+    if len(summaries) != 1 or summaries[0][:2] != (str(len(tests)),) * 2 or not tests:
+        raise ValueError(f"{path}: missing complete passing nextest summary")
+    if len(set(tests)) != len(tests):
+        raise ValueError(f"{path}: duplicate passing test")
+    if re.search(r"\b(?:failed|timed out|flaky)\b", summaries[0][2]):
+        raise ValueError(f"{path}: unclean nextest result")
+    row = {"sha256": hashlib.sha256(raw).hexdigest(), "tests": len(tests)}
+    if shard:
+        (predecessor,) = re.findall(
+            rf"^== install shard: {shard} predecessor=([0-9a-f]{{40}}:[0-9a-f]{{64}}) ==$",
+            text,
+            re.M,
+        )
+        if re.findall(r"^== group: (tests-\w+) ==$", text, re.M) != ["tests-install"]:
+            raise ValueError(f"{path}: did not run the install profile")
+        row["predecessor"] = predecessor
+    else:
+        if (
+            re.findall(r"^== group: ([\w-]+) ==$", text, re.M)
+            != ["builds", "rustdoc", "test-build", "tooling", "tests-parallel"]
+            or "batch test scope:" in text
+        ):
+            raise ValueError(f"{path}: missing full-scope install preparation")
+    return row, set(tests)
+
+
+def verify(commit, tree, predecessor, preflight, logs):
+    if set(logs) != set(SHARDS):
+        raise ValueError("install evidence needs each shard exactly once")
+    preparation, _ = read_log(preflight, commit, tree, "install-preflight")
+    seen, images, rows = set(), set(), {}
+    for shard in SHARDS:
+        row, tests = read_log(logs[shard], commit, tree, "install", shard)
+        if seen & tests:
+            raise ValueError(f"{shard}: overlaps a prior install shard")
+        seen.update(tests)
+        images.add(row.pop("predecessor"))
+        rows[shard] = row
+    if len(images) != 1 or not next(iter(images)).startswith(predecessor + ":"):
+        raise ValueError("install shards did not share the pinned predecessor images")
+    return dict(
+        kind="merged-install",
+        commit=commit,
+        tree=tree,
+        target=TARGET,
+        predecessor=images.pop(),
+        preparation=preparation,
+        shards=rows,
+        tests=len(seen),
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    choose = commands.add_parser("filter")
+    choose.add_argument("shard", choices=SHARDS)
+    image = commands.add_parser("predecessor")
+    image.add_argument("manifest", type=Path)
+    merge = commands.add_parser("verify")
+    merge.add_argument("commit")
+    merge.add_argument("preflight", type=Path)
+    merge.add_argument("logs", nargs="+", metavar="SHARD=LOG")
+    smoke = commands.add_parser("smoke")
+    smoke.add_argument("commit")
+    smoke.add_argument("log", type=Path)
+    args = parser.parse_args()
+    try:
+        if args.command == "filter":
+            print(selector(args.shard, install_catalog()))
+        elif args.command == "predecessor":
+            data = args.manifest.read_bytes()
+            print(f"{json.loads(data)['revision']}:{hashlib.sha256(data).hexdigest()}")
+        else:
+
+            def git(*argv):
+                return subprocess.check_output(["git", *argv], text=True).strip()
+
+            commit = git("rev-parse", "--verify", "--end-of-options", f"{args.commit}^{{commit}}")
+            tree = git("rev-parse", f"{commit}^{{tree}}")
+            pin = git("show", f"{commit}:.config/install-predecessor")
+            if args.command == "smoke":
+                row, _ = read_log(args.log, commit, tree, "install", "restart")
+                if not row["predecessor"].startswith(pin + ":"):
+                    raise ValueError("install smoke did not use the pinned predecessor")
+                return
+            logs = {}
+            for entry in args.logs:
+                name, path = entry.split("=", 1)
+                if name in logs:
+                    raise ValueError(f"duplicate shard: {name}")
+                logs[name] = Path(path)
+            print(json.dumps(verify(commit, tree, pin, args.preflight, logs), indent=2))
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        parser.error(str(error))
+
+
+if __name__ == "__main__":
+    main()

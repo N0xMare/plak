@@ -255,31 +255,36 @@ def passed_report(receipt, kind, shards):
     )
 
 
+def read_shard(path, identity, formats, total):
+    with gzip.open(path, "rt", encoding="utf-8") as stream:
+        receipt = json.load(stream)
+    i, n = shard_id(receipt["shard"])
+    if total != n:
+        raise ValueError(
+            f"{path}: need all {n} receipts for a full merge, expected shard total {total}"
+        )
+    current = receipt["commit"], receipt["tree"], receipt["target"]
+    if current != identity:
+        raise ValueError(f"{path}: sweep identity does not match expected commit/tree/target")
+    if receipt["inventory"] != fingerprint():
+        raise ValueError(f"{path}: sweep inventory fingerprint mismatch")
+    if receipt["formats"] != formats:
+        raise ValueError(f"{path}: stored format identities do not match expected commit")
+    completed = receipt["passed_at"]
+    if type(completed) is not int or not 0 < completed <= int(time.time()):
+        raise ValueError(f"{path}: invalid shard completion time")
+    validate(receipt, plan(n)[i - 1])
+    return i, receipt
+
+
 def merge(paths, output, *, commit, tree, target, formats, before_publish):
     indexed, runners, wire = [], [], []
     indices, completions = [], []
-    now = int(time.time())
     n = len(paths)
-    assignments = plan(n)
     for path in paths:
-        with gzip.open(path, "rt", encoding="utf-8") as stream:
-            receipt = json.load(stream)
-        i, total = shard_id(receipt["shard"])
-        if total != n:
-            raise ValueError(f"{path}: need all {total} receipts, got {n}")
-        current = receipt["commit"], receipt["tree"], receipt["target"]
-        if current != (commit, tree, target):
-            raise ValueError(f"{path}: sweep identity does not match expected commit/tree/target")
-        if receipt["inventory"] != fingerprint():
-            raise ValueError(f"{path}: sweep inventory fingerprint mismatch")
-        if receipt["formats"] != formats:
-            raise ValueError(f"{path}: stored format identities do not match expected commit")
-        completed = receipt["passed_at"]
-        if type(completed) is not int or not 0 < completed <= now:
-            raise ValueError(f"{path}: invalid shard completion time")
-        validate(receipt, assignments[i - 1])
+        i, receipt = read_shard(path, (commit, tree, target), formats, n)
         indices.append(i)
-        completions.append(completed)
+        completions.append(receipt["passed_at"])
         indexed.extend(receipt["indexed"])
         runners.extend(receipt["runners"])
         wire.extend(receipt["wire"])

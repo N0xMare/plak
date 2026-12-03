@@ -85,7 +85,10 @@ def build_inputs(target, rev):
         rustc = subprocess.check_output(["rustc", f"+{channel}", "-vV"], text=True)
         triple = next(line.split()[1] for line in rustc.splitlines() if line.startswith("host: "))
     args, recipe = build_recipe(triple, build_target)
-    root = target.resolve().parent / f"{target.name}-predecessor"
+    shared = os.environ.get("PLAK_PREDECESSOR_CACHE")
+    root = (
+        Path(shared).resolve() if shared else target.resolve().parent / f"{target.name}-predecessor"
+    )
     return root, root / rev / channel / triple / recipe, channel, build_target, args
 
 
@@ -229,6 +232,8 @@ def main():
         if args.source_archive is not None:
             verify_archive(args.source_archive, rev)
         root, cache, channel, target_args, recipe = build_inputs(args.target_dir, rev)
+        if os.environ.get("PLAK_PREDECESSOR_CACHE") and args.source_archive is None:
+            subprocess.run(["git", "cat-file", "-e", f"{rev}^{{commit}}"], cwd=ROOT, check=True)
         if args.check:
             if not cache_ready(cache, rev):
                 raise SystemExit(1)

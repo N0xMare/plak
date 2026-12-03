@@ -476,7 +476,10 @@ Mac sensitivity. Audit lock/policy changes and every RC.
 
 Production install requires exact-tree Linux batch and complete Linux
 install tier on shipped musl, including artifact linkage and the whole
-install profile. Mac deployment or RC also requires exact-tree
+install profile. The Linux install tier may use a merged receipt from
+the complete profile and unscoped install preparation on that same tree.
+All shards use the same verified pinned predecessor images. Subset
+receipts never satisfy the install tier. Mac deployment or RC also requires exact-tree
 `install-checks`. An offline Mac runner stays disconnected until
 qualified and deployed. No prior-tree install evidence. Detached Mac
 gate checkout is dedicated, clean and exclusive; separate checkout,
@@ -497,7 +500,9 @@ for the candidate, or main first-parent ancestor within 24 hours with
 identical stored-format identities. Otherwise run strict on the candidate.
 This is the sole prior-tree evidence exception. RC additionally requires
 the full offline/live/review bar (05 §3.4). Changelog is cut-only from
-landed commits; deploy main's passing tip.
+landed commits; deploy main's passing tip. Qualification may run on main
+before the cut; reuse only evidence eligible under the same exact-tree
+and strict-sweep rules. Background qualification yields to landings.
 
 Desired remote settings are not evidence: full-SHA reviewed actions,
 read-only workflow tokens, security alerts/updates and private reports,

@@ -138,6 +138,15 @@ No batch implicitly adds install; install-family changes require
 explicit tests-install before handoff. Steps refuses unknown/empty groups
 and can share batch scope without adding groups implicitly.
 
+Recovery-sensitive landings also run the affected strict crash sweep and
+an install subset. The landing classifier owns the affected paths and
+coverage selection. Partial landing coverage does not qualify an install.
+
+Independent install shards retain the install profile's reservations.
+Their selections are disjoint and together cover the entire profile.
+Use separate checkout, target and scratch for each shard; share verified
+predecessor images, not candidate build directories.
+
 Fast scopes own tests to affected packages (or explicit package list),
 including reverse deps only with `--rdeps`; clippy includes reverse deps
 and workspace manifest inputs select all. Global formatting/structure
