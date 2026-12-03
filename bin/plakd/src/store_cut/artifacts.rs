@@ -68,6 +68,7 @@ pub(super) fn validate_source_entries(original: &Path) -> CliResult<Vec<String>>
 }
 
 pub(super) fn inventory(original: &Path) -> CliResult<Inventory> {
+    validate_source_entries(original)?;
     collect(original, None, 0o022)
 }
 
