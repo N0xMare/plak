@@ -31,16 +31,16 @@ PATHS = {
     "stop": r"(?:bin/plakd/(?:src/(?:commands/runner[./]|host/(?:child_shutdown|lifecycle|idle)[./])|"
     r"tests/integration/host_skeleton/runner[./])|crates/hosting/plakd-core/src/hosted/runner_adoption[./]|"
     r"crates/runtimes/runner/src/(?:lease|recovery|host|adoption|lifecycle|custody)[./]|"
-    r"crates/core/agent/src/(?:session/lease|runtime/durable/lease)[^/]*[./])",
+    r"crates/core/agent/src/(?:(?:session/)?lease|runtime/durable/lease)[^/]*[./])",
     "restart": r"(?:bin/plakd/(?:install-predecessor$|src/(?:host/(?:startup|requested_reload|starter|legacy_upgrade|"
     r"lock|wake|restart|recovery)[./]|commands/(?:session/(?:lifecycle|recovery)|reload_rehearsal)[./]|"
     r"(?:carry/|shell/)?reload[^/]*[./]|snapshot_install[./])|"
     r"tests/integration/(?:host_skeleton/(?:predecessor|restart|reload|bridge)[./]|reload_rehearsal[./]))|"
-    r"crates/(?:core/agent/src/(?:recovery_scope|restore|runtime/durable/[^/]*recovery)[./]|"
+    r"crates/(?:core/agent/src/(?:recovery_scope|restore|runtime/(?:driver/turn/restore|durable/[^/]*recovery))[./]|"
     r"plakous/src/sessions/(?:types/)?recovery[./]))",
     "store": r"(?:bin/plakd/src/(?:store|store_backup|store_cut|host/store_revisions)[./]|"
     r"crates/(?:plakous/src/sessions/store[./]|core/agent/src/(?:store|session/store|runtime/durable/store)[./]))",
-    "tree": r"crates/hosting/plakd-core/src/(?:orchestration/(?:tree|hub|tools)[./]|tree_store[./])",
+    "tree": r"crates/hosting/plakd-core/src/(?:orchestration(?:\.rs$|/(?:mod\.rs$|(?:tree|hub|tools)[./]))|tree_store[./])",
     "image": r"(?:crates/common/image/(?:src/|Cargo\.toml$)|"
     r"crates/hosting/plakd-core/src/hosted/agent/(?:residency|park)[./])",
 }
