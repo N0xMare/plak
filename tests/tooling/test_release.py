@@ -23,7 +23,6 @@ import sys
 import tarfile
 import tempfile
 import threading
-import tomllib
 import unittest
 
 from tests.tooling.shipping_fixture import REVISION, copy_emitter, executable
@@ -448,7 +447,7 @@ def _jj_or_gix(name: str) -> bool:
 class ReleaseClosureTests(unittest.TestCase):
     """The git-only release closure matches `cargo tree` and omits jj and gix."""
 
-    def test_package_lists_keep_apache_excerpts_out_of_mit_only_core(self) -> None:
+    def test_package_lists_exclude_fixture_data_and_keep_facade_notices(self) -> None:
         def files(package):
             return set(
                 subprocess.check_output(
@@ -467,14 +466,18 @@ class ReleaseClosureTests(unittest.TestCase):
                 ).splitlines()
             )
 
-        with (ROOT / "Cargo.toml").open("rb") as manifest:
-            workspace_exclude = tomllib.load(manifest)["workspace"]["package"]["exclude"]
-        with (ROOT / "crates/hosting/plakd-core/Cargo.toml").open("rb") as manifest:
-            core_exclude = tomllib.load(manifest)["package"]["exclude"]
-        self.assertLessEqual(set(workspace_exclude), set(core_exclude))
-
-        core = files("plakd-core")
-        self.assertFalse({path for path in core if "fixtures" in pathlib.PurePosixPath(path).parts})
+        for package, fixture in (
+            ("plakd-core", "src/hosted/agent/fixtures/codex-reference-catalog.json"),
+            ("plakous-providers", "src/gateway/protocol/pinned/v1.jsonl"),
+            ("plakous-runner", "src/protocol/pinned/v9.jsonl"),
+            ("plakous-tools", "src/environment/backend/changes/pinned/v9.jsonl"),
+            (
+                "plakous-agent",
+                "src/runtime/durable/tests/pending_decisions/base_files_descriptions.json",
+            ),
+            ("plakd", "src/carry/history/trace-v1-blocks.json"),
+        ):
+            self.assertNotIn(fixture, files(package), package)
         facade = files("plakous")
         self.assertTrue(
             {"NOTICE", "vendor/codex-prompt/LICENSE", "vendor/codex-prompt/NOTICE"} <= facade

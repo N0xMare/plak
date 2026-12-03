@@ -36,7 +36,16 @@ repository = "https://github.com/N0xMare/plak"
 readme = "README.md"
 # Published packages carry their sources and embedded assets; tests, benches
 # and test data stay in the repository.
-exclude = ["/tests/", "/benches/", "/fixtures/"]
+exclude = [
+    "/tests/",
+    "/benches/",
+    "/fixtures/",
+    "/src/**/fixtures/**",
+    "/src/**/pinned/**",
+    "/src/**/tests/**/*.json",
+    "/src/carry/history/trace-v1-blocks.json",
+    "/src/commands/session/trace/v1.json",
+]
 
 [workspace.dependencies]
 base64 = "0.22"
