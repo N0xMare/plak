@@ -9,28 +9,65 @@ import recovery_sensitive as recovery  # noqa: E402
 
 class RecoverySensitivityTests(unittest.TestCase):
     def test_normal_changes_do_not_add_supplements(self):
-        paths = ["docs/spec/03-orchestration.md", "crates/plakous-model/src/messages.rs"]
-        self.assertEqual(recovery.affected(recovery.classify(paths).values()), [])
+        paths = [
+            "docs/spec/03-orchestration.md",
+            "crates/core/model/src/messages.rs",
+            "bin/plakd/src/host/console/pages.rs",
+            "bin/plakd/src/host/connection.rs",
+            "crates/hosting/plakd-core/src/hosted/agent/template_tools.rs",
+            "crates/runtimes/runner/src/metrics.rs",
+            "crates/common/image/README.md",
+        ]
+        self.assertEqual(recovery.classify(paths), {})
 
     def test_restart_and_wire_cover_stop_lease_and_both_wire_families(self):
         paths = [
             "bin/plakd/src/host/child_shutdown.rs",
             "crates/hosting/plakd-wire-types/src/lib.rs",
         ]
-        selected = recovery.affected(recovery.classify(paths).values())
+        selected = recovery.affected(
+            {area for areas in recovery.classify(paths).values() for area in areas}
+        )
         assignments = recovery.shards.plan(recovery.SHARD_COUNT)
         names = set.union(*(assignments[index - 1] for index in selected))
         self.assertLess(len(selected), len(assignments))
-        self.assertTrue(recovery.STOP_CASES | recovery.shards.WIRE.keys() <= names)
+        self.assertTrue(recovery.CASES["stop"] | recovery.shards.WIRE.keys() <= names)
 
-    def test_store_or_inventory_change_exercises_all_shards(self):
+    def test_inventory_and_build_inputs_exercise_all_shards(self):
         for path in (
             recovery.shards.INVENTORY_PATH,
-            "bin/plakd/src/store_cut/activation.rs",
-            "crates/hosting/plakd-core/src/orchestration/mod.rs",
+            "Cargo.toml",
+            "Cargo.lock",
+            "bin/plakd/src/test_hooks/runner.rs",
+            "tests/harnesses/offline-crash/src/lib.rs",
+            ".config/nextest.toml",
         ):
             with self.subTest(path=path):
                 self.assertEqual(
-                    recovery.affected(recovery.classify([path]).values()),
+                    recovery.affected(recovery.classify([path])[path]),
                     list(range(1, recovery.SHARD_COUNT + 1)),
                 )
+
+    def test_each_high_risk_path_selects_its_own_cases(self):
+        for path, area, indices in (
+            ("crates/hosting/host-protocol/src/wire/directory.rs", "wire", [2, 4]),
+            ("bin/plakd/src/wire_transport.rs", "wire", [2, 4]),
+            ("bin/plakd/src/wire_schema/tests.rs", "wire", [2, 4]),
+            ("bin/plakd/src/commands/runner/status.rs", "stop", [1, 5]),
+            ("crates/core/agent/src/session/lease.rs", "stop", [1, 5]),
+            ("bin/plakd/src/commands/session/lifecycle/stop.rs", "restart", [2, 5]),
+            ("crates/core/agent/src/recovery_scope.rs", "restart", [2, 5]),
+            ("crates/core/agent/src/restore.rs", "restart", [2, 5]),
+            ("crates/plakous/src/sessions/types/recovery.rs", "restart", [2, 5]),
+            ("bin/plakd/tests/integration/host_skeleton/predecessor.rs", "restart", [2, 5]),
+            ("bin/plakd/src/snapshot_install/archive.rs", "restart", [2, 5]),
+            ("bin/plakd/src/carry/reload.rs", "restart", [2, 5]),
+            ("bin/plakd/src/store_backup.rs", "store", [3, 4]),
+            ("bin/plakd/src/store_cut/activation.rs", "store", [3, 4]),
+            ("crates/core/agent/src/runtime/durable/store.rs", "store", [3, 4]),
+            ("crates/common/image/src/file.rs", "image", [2, 4]),
+            ("crates/hosting/plakd-core/src/orchestration/tree/recovery.rs", "tree", [1, 5]),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(recovery.classify([path]), {path: [area]})
+                self.assertEqual(recovery.affected([area]), indices)

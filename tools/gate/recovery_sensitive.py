@@ -13,39 +13,44 @@ import crash_sweep_evidence as evidence  # noqa: E402
 import crash_sweep_shards as shards  # noqa: E402
 
 SHARD_COUNT = 5
-STOP_CASES = {
-    "host_crash_mid_stop",
-    "runner_deferred_pending_stop",
-    "runner_hold_stop",
-    "runner_lease_lapse_reports_foreground",
+CASES = {
+    "wire": set(shards.WIRE),
+    "stop": {"host_crash_mid_stop", "runner_hold_stop", "runner_lease_lapse_reports_foreground"},
+    "restart": {"host_crash_mid_readopt", "handoff_resume"},
+    "store": {"ledger_retirement_closed_cells", "wire_host_restart"},
+    "tree": {"tree_child_submit_adopt", "tree_conflict_resolver"},
+    "image": {"image_residency_admission", "image_residency_continue"},
 }
-
-SWEEP_INPUT = re.compile(
-    r"^(?:tools/dev/crash[_-]sweep[^/]*\.py$|"
-    r"bin/plakd/install-predecessor$|"
-    r"bin/plakd/tests/integration/(?:crash_sweep/|host_skeleton/(?:crash|predecessor|restart|runner)/)|"
-    r"\.config/(?:install-predecessor|nextest(?:-install)?\.toml)$)"
-)
-RISK = re.compile(
-    r"^(?:bin/plakd/src/(?:host[./]|store[./]|store_cut[./]|"
-    r"(?:[^/]+_)?wire[./]|(?:[^/]+/)*[^/]*(?:restart|recovery|lifecycle)[^/]*\.rs$)|"
-    r"crates/hosting/plakd-(?:wire-types/|core/src/(?:hosted|orchestration|tree_store|workspace)[./])|"
-    r"crates/plakous/src/sessions/(?:store|recovery)[./]|"
-    r"crates/core/agent/src/runtime/(?:durable|store)[./]|"
-    r"crates/runtimes/runner/(?:src/|Cargo\.toml$))"
-)
+PATHS = {
+    "all": r"(?:Cargo\.(?:lock|toml)$|tools/dev/crash[_-]sweep[^/]*\.py$|"
+    r"\.config/(?:nextest(?:-install)?\.toml|install-predecessor)$|"
+    r"bin/plakd/(?:src/test_hooks[./]|tests/integration/crash_sweep[./])|tests/harnesses/offline-crash/)",
+    "wire": r"(?:crates/hosting/(?:host-protocol/src/wire[./]|plakd-wire-types/)|"
+    r"bin/plakd/(?:src/(?:agent_wire|draft_wire|wire_schema|wire_transport|host/protocol_\d+)[./]|"
+    r"tests/integration/host_skeleton/crash/wire[./]))",
+    "stop": r"(?:bin/plakd/(?:src/(?:commands/runner[./]|host/(?:child_shutdown|lifecycle|idle)[./])|"
+    r"tests/integration/host_skeleton/runner[./])|crates/hosting/plakd-core/src/hosted/runner_adoption[./]|"
+    r"crates/runtimes/runner/src/(?:lease|recovery|host|adoption|lifecycle|custody)[./]|"
+    r"crates/core/agent/src/(?:session/lease|runtime/durable/lease)[^/]*[./])",
+    "restart": r"(?:bin/plakd/(?:install-predecessor$|src/(?:host/(?:startup|requested_reload|starter|legacy_upgrade|"
+    r"lock|wake|restart|recovery)[./]|commands/(?:session/(?:lifecycle|recovery)|reload_rehearsal)[./]|"
+    r"(?:carry/|shell/)?reload[^/]*[./]|snapshot_install[./])|"
+    r"tests/integration/(?:host_skeleton/(?:predecessor|restart|reload|bridge)[./]|reload_rehearsal[./]))|"
+    r"crates/(?:core/agent/src/(?:recovery_scope|restore|runtime/durable/[^/]*recovery)[./]|"
+    r"plakous/src/sessions/(?:types/)?recovery[./]))",
+    "store": r"(?:bin/plakd/src/(?:store|store_backup|store_cut|host/store_revisions)[./]|"
+    r"crates/(?:plakous/src/sessions/store[./]|core/agent/src/(?:store|session/store|runtime/durable/store)[./]))",
+    "tree": r"crates/hosting/plakd-core/src/(?:orchestration/(?:tree|hub|tools)[./]|tree_store[./])",
+    "image": r"(?:crates/common/image/(?:src/|Cargo\.toml$)|"
+    r"crates/hosting/plakd-core/src/hosted/agent/(?:residency|park)[./])",
+}
 
 
 def classify(paths):
     result = {}
     for path in paths:
-        if SWEEP_INPUT.search(path):
-            result[path] = "all"
-        elif RISK.search(path):
-            if re.search(r"/(?:store(?:_cut)?|tree_store|orchestration)[./]", path):
-                result[path] = "all"
-            else:
-                result[path] = "wire" if "wire" in path else "recovery"
+        if areas := [area for area, pattern in PATHS.items() if re.match(pattern, path)]:
+            result[path] = areas
     return result
 
 
@@ -55,9 +60,9 @@ def affected(risks):
     assignments = shards.plan(SHARD_COUNT)
     if "all" in risks:
         return list(range(1, len(assignments) + 1))
-    names = set(shards.WIRE) | STOP_CASES
-    if "recovery" in risks:
-        names |= {"host_crash_mid_readopt", "host_handoff_keeps_jobs"}
+    names = set().union(*(CASES[area] for area in risks))
+    if missing := names - set().union(*assignments):
+        raise ValueError(f"unmapped recovery cases: {sorted(missing)}")
     return [i for i, group in enumerate(assignments, 1) if names & group]
 
 
@@ -66,6 +71,7 @@ def main():
     parser.add_argument("base")
     parser.add_argument("candidate")
     parser.add_argument("--verify", nargs="+", type=Path, metavar="SHARD_LOG")
+    parser.add_argument("--require-shards", type=int, nargs="+")
     args = parser.parse_args()
     base, candidate = (
         subprocess.check_output(
@@ -79,7 +85,7 @@ def main():
         text=True,
     ).split("\0")
     classified = classify(paths)
-    selected = affected(classified.values())
+    selected = affected({area for areas in classified.values() for area in areas})
     if args.verify:
         try:
             tree = evidence.tree_id(ROOT, candidate)
@@ -90,7 +96,11 @@ def main():
                 )[0]
                 for path in args.verify
             ]
-            shards.verify_keys(set(selected), indices, "landing recovery shards")
+            required = set(args.require_shards or selected)
+            if not set(selected) <= required <= set(range(1, SHARD_COUNT + 1)):
+                raise ValueError("required shards cannot weaken candidate coverage")
+            shards.verify_keys(required, indices, "landing recovery shards")
+            selected = sorted(required)
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
             parser.error(str(error))
     print(json.dumps(dict(paths=classified, strict=selected, total=SHARD_COUNT), sort_keys=True))

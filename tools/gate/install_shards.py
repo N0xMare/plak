@@ -51,7 +51,8 @@ def inventory(text):
 def read_log(path, commit, tree, group, shard=""):
     raw = path.read_bytes()
     text = ANSI.sub("", raw.decode("utf-8"))
-    stamp = f"FANOUT START {commit} {tree} {group} {shard}"
+    partition = "" if group == "install-restart-smoke" else shard
+    stamp = f"FANOUT START {commit} {tree} {group} {partition}"
     if (
         not text.startswith(stamp + "\n")
         or text.splitlines()[-1] != "FANOUT EXIT 0"
@@ -159,7 +160,7 @@ def main():
             tree = git("rev-parse", f"{commit}^{{tree}}")
             pin = pinned_predecessor(commit)
             if args.command == "smoke":
-                row, _ = read_log(args.log, commit, tree, "install", "restart")
+                row, _ = read_log(args.log, commit, tree, "install-restart-smoke", "restart")
                 if not row["predecessor"].startswith(pin + ":"):
                     raise ValueError("install smoke did not use the pinned predecessor")
                 return
