@@ -1398,9 +1398,11 @@ fn traced(trace: &std::path::Path) -> u64 {
 }
 
 /// The cut lifecycle: a new session, its first attach (materializing it), a
-/// turn, and a `release_session`. `Some` with the trace ordinals at which
-/// the turn and the release began, `None` once the host was killed.
-fn host_lifecycle(fixture: &Fixture, host: &Host, trace: &std::path::Path) -> Option<(u64, u64)> {
+/// turn, and a `release_session` once the turn's answer and its canonical
+/// `Completed` terminal were both observed. `false` once the host was killed.
+fn host_lifecycle(fixture: &Fixture, host: &Host) -> bool {
+    use plakous_host_protocol::{SessionObservation, TurnPhase};
+
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut client = Client::connect(host);
         let Outcome::Ok(Answer::Created { session, node, .. }) =
@@ -1409,16 +1411,105 @@ fn host_lifecycle(fixture: &Fixture, host: &Host, trace: &std::path::Path) -> Op
             panic!("not created");
         };
         let attachment = client.attach(2, &node);
-        let turn = traced(trace);
-        client.prompt(3, attachment, "a turn before the release", ANSWER);
-        let release = traced(trace);
+        let text = "a turn before the release";
+        client.retain_observations();
+        assert_eq!(
+            client.request(
+                3,
+                Op::Intent {
+                    client_id: Some(uuid::Uuid::new_v4().to_string().parse().unwrap()),
+                    attachment,
+                    intent: SessionIntent::Prompt(Draft::from(text)),
+                    blobs: Vec::new(),
+                },
+            ),
+            Outcome::Ok(Answer::Accepted { duplicate: false })
+        );
+        // Text can arrive before the canonical result; release waits for both.
+        let (mut turn, mut answered, mut completed) = (None, false, false);
+        while !(answered && completed) {
+            let HostFrame::Event {
+                attachment: observed,
+                observation,
+                ..
+            } = client.next()
+            else {
+                continue;
+            };
+            if observed != attachment {
+                continue;
+            }
+            match &observation {
+                SessionObservation::DraftRejected(SessionIntent::Prompt(draft))
+                    if draft.text == text =>
+                {
+                    panic!("the turn was refused");
+                }
+                SessionObservation::TurnLifecycle(lifecycle) => match lifecycle.phase {
+                    TurnPhase::Admitted => {
+                        let admitted = turn.get_or_insert_with(|| lifecycle.turn_id.clone());
+                        assert_eq!(*admitted, lifecycle.turn_id, "a second turn was admitted");
+                    }
+                    TurnPhase::Completed if turn.as_ref() == Some(&lifecycle.turn_id) => {
+                        completed = true;
+                    }
+                    phase => panic!("the turn ended {phase:?}: {lifecycle:?}"),
+                },
+                _ => answered |= turn.is_some() && format!("{observation:?}").contains(ANSWER),
+            }
+        }
         assert_eq!(
             client.request(4, Op::ReleaseSession { session }),
             Outcome::Ok(Answer::Released)
         );
-        (turn, release)
     }))
-    .ok()
+    .is_ok()
+}
+
+/// A replay's indexed trace rows in commit order.
+fn indexed_rows(trace: &str) -> Vec<serde_json::Value> {
+    trace
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|row| row["indexed"] == true)
+        .collect()
+}
+
+/// The lifecycle window of the cut at `store:store_ordinal`, from the
+/// replay's own trace through its kill row inclusive (cross-store
+/// interleaving differs between runs). The product prompt write enters the
+/// turn and the runtime command finalization is its canonical terminal; a
+/// runtime `release` after the terminal is the release window.
+fn cut_window(rows: &[serde_json::Value], store: &str, store_ordinal: u64) -> &'static str {
+    let kill = rows
+        .iter()
+        .position(|row| row["store"] == store && row["store_ordinal"] == store_ordinal)
+        .map_or(rows.len(), |index| index + 1);
+    let has = |row: &serde_json::Value, field: &str, value: &str| {
+        row[field]
+            .as_array()
+            .is_some_and(|values| values.iter().any(|item| item == value))
+    };
+    let cut = &rows[..kill];
+    let terminal = cut
+        .iter()
+        .any(|row| row["store"] == "runtime" && has(row, "classes", "change:command:finalized"));
+    if terminal {
+        let last = cut.last().unwrap();
+        return if last["store"] == "runtime" && last["label"] == "release" {
+            "release"
+        } else {
+            "ended"
+        };
+    }
+    if cut
+        .iter()
+        .any(|row| row["store"] == "product" && has(row, "tables", "prompt_history"))
+    {
+        "turn"
+    } else {
+        "create-or-materialize"
+    }
 }
 
 /// Creation, first open and release (spec 05 §2.6): kill the real host at every
@@ -1426,10 +1517,10 @@ fn host_lifecycle(fixture: &Fixture, host: &Host, trace: &std::path::Path) -> Op
 /// its release, and a restarted host recovers each cut: the replayed
 /// request answers one session (never two), the crashed host reads gone,
 /// an attach opens the session; no cut leaves a
-/// handoff, a cut after the turn ended leaves no loss, and a cut before or
-/// after the turn answers the next one. Losses are held explicitly: under
-/// the host default a cut inside the turn continues once by itself, after
-/// the attach answers.
+/// handoff, a cut at or after the turn's terminal leaves no loss, and a cut
+/// before or after the turn answers the next one. Losses are held
+/// explicitly: under the host default a cut inside the turn continues once
+/// by itself, after the attach answers.
 #[test]
 fn host_crash_cuts_of_create_materialize_and_release_recover() {
     let Some(probe) = fixture() else { return };
@@ -1451,12 +1542,12 @@ fn host_crash_cuts_of_create_materialize_and_release_recover() {
             trace.display().to_string(),
         )],
     );
-    let (turn, release) = host_lifecycle(&baseline, &host, &trace).expect("the baseline ran");
+    assert!(host_lifecycle(&baseline, &host), "the baseline ran");
     stop(&mut host);
     let commits = indexed_commits(&trace);
     assert!(commits.len() > 2, "{commits:?}");
     let mut outcomes = std::collections::BTreeMap::<&str, usize>::new();
-    for (ordinal, store, store_ordinal) in &commits {
+    for (_, store, store_ordinal) in &commits {
         let fixture = fixture().unwrap();
         hold_losses(&fixture);
         fixture.write_script(&script);
@@ -1472,7 +1563,7 @@ fn host_crash_cuts_of_create_materialize_and_release_recover() {
             ),
         ];
         if let Some(mut host) = try_start(&fixture, &[], &env) {
-            if host_lifecycle(&fixture, &host, &cut_trace).is_some() {
+            if host_lifecycle(&fixture, &host) {
                 // The cut fell after the lifecycle (a renewal, a late write).
                 *outcomes.entry("after").or_default() += 1;
                 stop(&mut host);
@@ -1484,9 +1575,9 @@ fn host_crash_cuts_of_create_materialize_and_release_recover() {
                 );
             }
         }
-        eprintln!(
-            "checking cut {store}:{store_ordinal} (ordinal {ordinal}; turn {turn}, release {release})"
-        );
+        let rows = indexed_rows(&std::fs::read_to_string(&cut_trace).unwrap_or_default());
+        let window = cut_window(&rows, store, *store_ordinal);
+        eprintln!("checking cut {store}:{store_ordinal} ({window})");
         let host = start(&fixture);
         let mut client = Client::connect(&host);
         let Outcome::Ok(Answer::Created { session, node, .. }) =
@@ -1504,8 +1595,7 @@ fn host_crash_cuts_of_create_materialize_and_release_recover() {
         // A cut inside the turn is the open law's (a loss held, or the
         // prompt restored to a paused queue, which takes no new turn); every
         // cut before or after it answers the next turn.
-        let in_turn = *ordinal >= turn && *ordinal < release;
-        if !in_turn {
+        if window != "turn" {
             client.prompt(4, attachment, "after the cut", ANSWER);
         }
         let (interrupts, decisions) = root_record(&fixture, &session);
@@ -1517,17 +1607,19 @@ fn host_crash_cuts_of_create_materialize_and_release_recover() {
             decisions, 0,
             "cut {store}:{store_ordinal}: nothing continues by itself"
         );
-        let window = if *ordinal >= release {
+        if window == "turn" {
+            assert!(
+                interrupts
+                    .iter()
+                    .all(|cause| *cause == RootInterruptCause::OwnerLost),
+                "cut {store}:{store_ordinal} in the turn: {interrupts:?}"
+            );
+        } else {
             assert!(
                 !interrupts.contains(&RootInterruptCause::OwnerLost),
-                "cut {store}:{store_ordinal} in the release lost the ended turn: {interrupts:?}"
+                "cut {store}:{store_ordinal} ({window}) lost a turn that was not running: {interrupts:?}"
             );
-            "release"
-        } else if *ordinal >= turn {
-            "turn"
-        } else {
-            "create-or-materialize"
-        };
+        }
         *outcomes.entry(window).or_default() += 1;
     }
     eprintln!("host crash cuts by window: {outcomes:?}");
@@ -1535,6 +1627,65 @@ fn host_crash_cuts_of_create_materialize_and_release_recover() {
         outcomes.contains_key("release"),
         "no cut fell in the release: {outcomes:?}"
     );
+}
+
+/// A captured baseline and replay of the cut lifecycle: the replay committed
+/// `product:6` right after the provider dispatch, before the command was
+/// finalized, where the baseline committed it after the finalization.
+#[test]
+fn a_release_cut_is_classified_from_its_own_replay_trace() {
+    // store, store ordinal, label, change classes, tables.
+    const LIFECYCLE: &str = "\
+        tree 1 unlabelled - product_schema
+        product 1 unlabelled - conversation_ids,identity_bindings,sessions
+        runtime 1 create - sessions,store_meta
+        runtime 2 release - sessions,store_meta
+        runtime 3 acquire - store_meta
+        product 2 unlabelled - sessions
+        product 3 unlabelled - sessions
+        product 4 unlabelled - identity_bindings,prompt_history,queue_items,sessions
+        product 5 unlabelled - identity_bindings,sessions,submissions
+        runtime 4 commit change:command:prepared sessions
+        runtime 5 commit change:command:dispatched sessions
+        runtime 6 commit - sessions
+        runtime 7 commit change:provider:prepared sessions
+        runtime 8 commit change:provider:dispatched sessions
+        runtime 9 commit change:provider:completed sessions
+        runtime 10 commit change:command:finalized,change:provider:finalized sessions
+        product 6 unlabelled - sessions
+        product 7 unlabelled - identity_bindings,queue_items,sessions
+        product 8 unlabelled - sessions
+        runtime 11 release - sessions,store_meta";
+    let list = |field: &'static str| -> Vec<&'static str> {
+        field.split(',').filter(|item| *item != "-").collect()
+    };
+    let baseline: Vec<_> = LIFECYCLE
+        .lines()
+        .map(|line| {
+            let [store, store_ordinal, label, classes, tables] = line
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap();
+            json!({"indexed": true, "store": store,
+                "store_ordinal": store_ordinal.parse::<u64>().unwrap(),
+                "label": label, "classes": list(classes), "tables": list(tables)})
+        })
+        .collect();
+    // The replay's trace ends at its kill row, `product:6`.
+    let replay: Vec<_> = baseline[..14]
+        .iter()
+        .chain(&baseline[16..17])
+        .cloned()
+        .collect();
+    assert_eq!(cut_window(&baseline, "product", 6), "ended");
+    assert_eq!(cut_window(&replay, "product", 6), "turn");
+    assert_eq!(cut_window(&baseline, "runtime", 10), "ended");
+    assert_eq!(cut_window(&baseline, "runtime", 11), "release");
+    assert_eq!(cut_window(&baseline, "runtime", 2), "create-or-materialize");
+    assert_eq!(cut_window(&baseline, "product", 3), "create-or-materialize");
+    assert_eq!(cut_window(&baseline, "product", 4), "turn");
+    assert_eq!(cut_window(&baseline, "runtime", 9), "turn");
 }
 
 /// Custody precedes inspection; process-free release permits embedded open.
