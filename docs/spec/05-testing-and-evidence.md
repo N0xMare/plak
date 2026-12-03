@@ -138,8 +138,8 @@ Batch does not include install. Install-family changes require
 explicit tests-install before handoff. Steps refuses unknown/empty groups
 and can share batch scope without adding groups implicitly.
 
-Landings that affect recovery run the relevant strict crash sweep and
-pinned-predecessor restart checks in addition to batch. Compare both
+Landings that affect recovery run pinned-predecessor restart checks and
+any relevant strict crash-sweep cases in addition to batch. Compare both
 snapshots so a change cannot weaken its own test selection. The classifier
 owns the path and coverage rules. Landing subsets are not install evidence.
 

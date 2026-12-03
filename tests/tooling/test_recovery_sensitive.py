@@ -39,8 +39,6 @@ class RecoverySensitivityTests(unittest.TestCase):
             "Cargo.toml",
             "Cargo.lock",
             "bin/plakd/src/test_hooks/runner.rs",
-            "tests/harnesses/offline-crash/src/lib.rs",
-            ".config/nextest.toml",
         ):
             with self.subTest(path=path):
                 self.assertEqual(
@@ -62,7 +60,7 @@ class RecoverySensitivityTests(unittest.TestCase):
             ("crates/core/agent/src/restore.rs", "restart", [2, 5]),
             ("crates/core/agent/src/runtime/driver/turn/restore.rs", "restart", [2, 5]),
             ("crates/plakous/src/sessions/types/recovery.rs", "restart", [2, 5]),
-            ("bin/plakd/tests/integration/host_skeleton/predecessor.rs", "restart", [2, 5]),
+            ("bin/plakd/tests/integration/host_skeleton/predecessor.rs", "smoke", []),
             ("bin/plakd/src/snapshot_install/archive.rs", "restart", [2, 5]),
             ("bin/plakd/src/carry/reload.rs", "restart", [2, 5]),
             ("bin/plakd/src/store_backup.rs", "store", [3, 4]),
@@ -73,6 +71,11 @@ class RecoverySensitivityTests(unittest.TestCase):
             ("crates/common/image/src/file.rs", "image", [2, 4]),
             ("crates/plakous/src/packs/process/placement_hold_tests.rs", "image", [2, 4]),
             ("crates/hosting/plakd-core/src/orchestration/tree/recovery.rs", "tree", [1, 5]),
+            ("bin/plakd/src/store_cut/evidence.rs", "smoke", []),
+            ("bin/plakd/src/store_cut/activation/tests.rs", "smoke", []),
+            (".config/nextest.toml", "smoke", []),
+            ("tests/harnesses/offline-crash/src/fixture/bindings.rs", "smoke", []),
+            ("tests/harnesses/offline-crash/src/lib.rs", "image", [2, 4]),
         ):
             with self.subTest(path=path):
                 self.assertEqual(recovery.classify([path]), {path: [area]})
