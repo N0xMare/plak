@@ -15,6 +15,7 @@ use plakd_core::workspace::occupancy_vcs::maintenance;
 pub(super) struct Inventory {
     local_checkouts: u64,
     paired_placements: u64,
+    deferred_runner_pairings: u64,
     exact_pins: u64,
     historical_missing_pins: u64,
     deferred_remote_pins: u64,
@@ -107,17 +108,30 @@ impl Inventory {
     }
 
     fn paired(&mut self, paths: &PlakPaths, id: &str, root: &Path, cwd: &Path) -> CliResult<()> {
-        let runner = crate::commands::runner::registry::paired_remote(paths, id)
-            .map_err(|_| refuse("retained runner has no matching pairing"))?;
-        if !absolute_scope(root)
-            || !absolute_scope(cwd)
-            || !cwd.starts_with(root)
-            || !runner
-                .pin
-                .roots
-                .iter()
-                .map(Path::new)
-                .any(|allowed| absolute_scope(allowed) && root.starts_with(allowed))
+        if !absolute_scope(root) || !absolute_scope(cwd) || !cwd.starts_with(root) {
+            return Err(refuse("retained runner has an invalid workspace scope"));
+        }
+        let Ok(runner) = crate::commands::runner::registry::paired_remote(paths, id) else {
+            let config = crate::product_config::ProductConfig::load(paths)
+                .map_err(|_| refuse("retained runner has no matching pairing"))?;
+            if !config.runners.is_empty()
+                || id.is_empty()
+                || id == "local"
+                || id.starts_with("unpaired-")
+            {
+                return Err(refuse("retained runner has no matching pairing"));
+            }
+            // A runner-free copy can preserve the saved scope, but cannot
+            // attest the actual placement or admit work on it.
+            self.deferred_runner_pairings += 1;
+            return Ok(());
+        };
+        if !runner
+            .pin
+            .roots
+            .iter()
+            .map(Path::new)
+            .any(|allowed| absolute_scope(allowed) && root.starts_with(allowed))
         {
             return Err(refuse(
                 "retained runner workspace is outside its paired roots",
@@ -152,4 +166,38 @@ impl Inventory {
 
 fn absolute_scope(path: &Path) -> bool {
     path.is_absolute() && !path.components().any(|part| part == Component::ParentDir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_runner_free_copy_defers_missing_pairings() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = PlakPaths::explicit(home.path().to_path_buf());
+        let root = Path::new("/fixture");
+        let cwd = root.join("child");
+        let mut inventory = Inventory::default();
+        inventory.paired(&paths, "fixture-id", root, &cwd).unwrap();
+        assert_eq!(inventory.deferred_runner_pairings, 1);
+        assert_eq!(inventory.paired_placements, 0);
+        assert!(
+            inventory
+                .paired(&paths, "fixture-id", root, Path::new("/outside"))
+                .is_err()
+        );
+        assert!(
+            inventory
+                .paired(&paths, "unpaired-fixture", root, &cwd)
+                .is_err()
+        );
+        std::fs::write(
+            paths.home().join("config.toml"),
+            "[runners.fixture]\nssh='fixture'\ncommand='/bin/false'\n",
+        )
+        .unwrap();
+        assert!(inventory.paired(&paths, "fixture-id", root, &cwd).is_err());
+        assert_eq!(inventory.deferred_runner_pairings, 1);
+    }
 }

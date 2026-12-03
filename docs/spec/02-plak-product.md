@@ -657,6 +657,9 @@ byte for byte, verifies exact runtime admission on disposable copies, and
 transforms schema-bound product and tree rows into a new, private product
 instance. It copies verified retained job outputs, event logs and deleted
 artifact inventories, but not live job registrations or derived log indexes.
+For a runner-free home, staging records remote placement as deferred after
+validating the saved workspace scope. It grants no runner authority. A home
+with configured runners must have a matching pairing for retained placement.
 Staging refuses unrecognized entries in the source key. Copied logs, job
 outputs and ownership inventories confer no execution authority. A staged
 or manually copied candidate is not native authority. Activation requires
