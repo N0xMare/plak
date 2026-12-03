@@ -316,7 +316,7 @@ async fn child_stop_does_not_dispatch_a_withdrawn_intent() {
         None,
     )
     .unwrap();
-    assert!(tree.recorded_process_stops().is_empty());
+    assert_eq!(tree.recorded_process_stops(), [] as [(String, String); 0]);
     case.publish(&mut tree);
     child.release().await.unwrap();
     stop.await.unwrap();
