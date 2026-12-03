@@ -196,7 +196,7 @@ fn upgrade_signal_delivers_cross_key_stop_on_the_control_socket() {
     let mut host = start(&fixture);
     let mut client = Client::connect(&host);
     // A response proves registration for lifecycle delivery, not just Welcome.
-    assert!(client.rows(1).is_empty());
+    assert_eq!(client.request(1, Op::Ping), Outcome::Ok(Answer::Pong));
     stop_with(&mut host, "-USR2");
     let mut noticed = false;
     loop {

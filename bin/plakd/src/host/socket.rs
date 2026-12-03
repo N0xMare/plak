@@ -134,7 +134,8 @@ impl Bound {
 
     pub(super) async fn accept_verified(&self) -> std::io::Result<Option<UnixStream>> {
         let (stream, _) = self.listener.accept().await?;
-        Ok(admits(stream.peer_cred().ok().map(|peer| peer.uid()), self.owner).then_some(stream))
+        let uid = rustix::process::geteuid().as_raw();
+        Ok(admits(stream.peer_cred().ok().map(|peer| peer.uid()), uid).then_some(stream))
     }
 
     /// Accepts connections to `host` until `stopped` turns true. Each
