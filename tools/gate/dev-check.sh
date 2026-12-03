@@ -163,6 +163,30 @@ predecessor_source=()
 if [[ -n "${PLAK_PREDECESSOR_SOURCE_ARCHIVE:-}" ]]; then
   predecessor_source=(--source-archive "$PLAK_PREDECESSOR_SOURCE_ARCHIVE")
 fi
+store_cut_source=(--store-cut)
+if [[ -n "${PLAK_STORE_CUT_SOURCE_ARCHIVE:-}" ]]; then
+  store_cut_source+=(--source-archive "$PLAK_STORE_CUT_SOURCE_ARCHIVE")
+fi
+needs_store_cut=false
+if [[ "$(uname -s)" == Linux ]]; then needs_store_cut=true; fi
+
+prepare_predecessor() {
+  local name=$1
+  shift
+  nice -n 5 python3 tools/gate/build_predecessor.py --target-dir "$target_dir" "$@" \
+    >"$group_spool/$name.build" && mv "$group_spool/$name.build" "$group_spool/$name.path"
+}
+
+check_predecessor() {
+  local name=$1
+  shift
+  if python3 tools/gate/build_predecessor.py --target-dir "$target_dir" --check "$@" \
+    >"$group_spool/$name.path" && [[ -s "$group_spool/$name.path" ]]; then
+    return 0
+  fi
+  rm -f "$group_spool/$name.path"
+  return 1
+}
 jobs="${CARGO_BUILD_JOBS:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)}"
 if [[ ! "$jobs" =~ ^[1-9][0-9]*$ ]]; then jobs=1; fi
 py_host=''
@@ -740,17 +764,27 @@ run_group() {
       fi
       return "$durability_status" ;;
     tests-install)
-      local predecessor
+      local predecessor cut_source=''
       if [[ ! -s "$group_spool/predecessor.path" ]] \
         || ! read -r predecessor <"$group_spool/predecessor.path" || [[ ! -d "$predecessor" ]]; then
         echo 'tests-install requires the pinned predecessor build' >&2
         return 1
       fi
-      PLAK_INSTALL_PREDECESSOR="$predecessor" run_weighted_lane install ;;
+      if [[ "$needs_store_cut" == true ]] && {
+        ! read -r cut_source <"$group_spool/store-cut.path" || [[ ! -d "$cut_source" ]]
+      }; then
+        echo 'tests-install requires the pinned store-cut source build' >&2
+        return 1
+      fi
+      PLAK_INSTALL_PREDECESSOR="$predecessor" PLAK_STORE_CUT_SOURCE="$cut_source" \
+        run_weighted_lane install ;;
     predecessor-build)
-      nice -n 5 python3 tools/gate/build_predecessor.py --target-dir "$target_dir" ${predecessor_source[@]+"${predecessor_source[@]}"} \
-        >"$group_spool/predecessor.build"
-      mv "$group_spool/predecessor.build" "$group_spool/predecessor.path" ;;
+      if [[ ! -s "$group_spool/predecessor.path" ]]; then
+        prepare_predecessor predecessor ${predecessor_source[@]+"${predecessor_source[@]}"} || return
+      fi
+      if [[ "$needs_store_cut" == true && ! -s "$group_spool/store-cut.path" ]]; then
+        prepare_predecessor store-cut "${store_cut_source[@]}"
+      fi ;;
     contracts)
       echo "== positive/negative public compile contracts =="
       if [[ "$qual_container" != true ]]; then
@@ -873,9 +907,12 @@ if selected standalone && [[ "$standalone_started" != true ]]; then
 fi
 if selected contracts; then compile_only+=(contracts); fi
 if selected tests-install; then
-  if ! python3 tools/gate/build_predecessor.py --target-dir "$target_dir" --check ${predecessor_source[@]+"${predecessor_source[@]}"} \
-    >"$group_spool/predecessor.path" || [[ ! -s "$group_spool/predecessor.path" ]]; then
-    rm -f "$group_spool/predecessor.path"
+  missing_predecessor=false
+  check_predecessor predecessor ${predecessor_source[@]+"${predecessor_source[@]}"} || missing_predecessor=true
+  if [[ "$needs_store_cut" == true ]]; then
+    check_predecessor store-cut "${store_cut_source[@]}" || missing_predecessor=true
+  fi
+  if [[ "$missing_predecessor" == true ]]; then
     compile_only+=(predecessor-build)
   fi
 fi

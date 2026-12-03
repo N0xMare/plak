@@ -15,8 +15,8 @@ enum StopCase {
 
 #[test]
 fn pinned_predecessor_planned_stop_distinguishes_handoff_from_settled_cut() {
-    let directory = std::env::var_os("PLAK_INSTALL_PREDECESSOR")
-        .expect("prepare the pinned predecessor with tools/gate/build_predecessor.py");
+    let directory = std::env::var_os("PLAK_STORE_CUT_SOURCE")
+        .expect("prepare the pinned cut source with tools/gate/build_predecessor.py --store-cut");
     let old = PathBuf::from(directory).join("plakd");
     let candidate = PathBuf::from(
         std::env::var_os("PLAK_TEST_BINARY").expect("install profile requires the candidate build"),
@@ -217,7 +217,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn maintainer_layout(parent: &Path, pinned: &Path, mut info: Value) -> PathBuf {
-    // The gate's 9p image is test-enabled. Give its measured bytes the
+    // The cut fixture's 9p image is test-enabled. Give its measured bytes the
     // deployment manifest layout; the real no-hook 9p artifact is separate
     // from the install test inputs.
     assert_eq!(info["test_hooks"], true);

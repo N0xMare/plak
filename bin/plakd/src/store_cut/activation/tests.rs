@@ -528,8 +528,8 @@ fn pinned_predecessor_cannot_start_or_create_state_after_promotion() {
 }
 
 fn pinned_predecessor() -> PathBuf {
-    let directory = std::env::var_os("PLAK_INSTALL_PREDECESSOR")
-        .expect("prepare the pinned predecessor with tools/gate/build_predecessor.py");
+    let directory = std::env::var_os("PLAK_STORE_CUT_SOURCE")
+        .expect("prepare the pinned cut source with tools/gate/build_predecessor.py --store-cut");
     PathBuf::from(directory).join("plakd")
 }
 

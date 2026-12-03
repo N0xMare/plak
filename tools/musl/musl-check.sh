@@ -34,10 +34,14 @@ predecessor_mount=()
 case "${1:-}:${2:-}" in
   --full:*|--install:*|--install-checks:*|--steps:*tests-install*)
     predecessor_archive="$(mktemp "$target/predecessor.XXXXXX.tar")"
-    trap 'rm -f -- "$predecessor_archive"' EXIT
+    trap 'rm -f -- "$predecessor_archive" "${store_cut_archive:-}"' EXIT
+    store_cut_archive="$(mktemp "$target/store-cut-source.XXXXXX.tar")"
     python3 tools/gate/build_predecessor.py --write-archive "$predecessor_archive"
+    python3 tools/gate/build_predecessor.py --store-cut --write-archive "$store_cut_archive"
     predecessor_mount=(-v "$predecessor_archive:/qual/predecessor.tar:ro"
-      -e PLAK_PREDECESSOR_SOURCE_ARCHIVE=/qual/predecessor.tar) ;;
+      -e PLAK_PREDECESSOR_SOURCE_ARCHIVE=/qual/predecessor.tar
+      -v "$store_cut_archive:/qual/store-cut-source.tar:ro"
+      -e PLAK_STORE_CUT_SOURCE_ARCHIVE=/qual/store-cut-source.tar) ;;
 esac
 status=0
 docker run --rm --platform linux/amd64 --pull never --network none \

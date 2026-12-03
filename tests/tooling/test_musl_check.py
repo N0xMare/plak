@@ -28,8 +28,9 @@ class MuslCheckTests(unittest.TestCase):
         )
         (self.root / 'tools/gate/build_predecessor.py').write_text(
             "import sys\nfrom pathlib import Path\n"
-            "assert sys.argv[1] == '--write-archive'\n"
-            "Path(sys.argv[2]).write_text('archived predecessor')\n"
+            "kind = 'cut source' if '--store-cut' in sys.argv[1:-2] else 'predecessor'\n"
+            "assert sys.argv[-2] == '--write-archive'\n"
+            "Path(sys.argv[-1]).write_text('archived ' + kind)\n"
         )
         self.bin = self.root / 'bin'
         self.bin.mkdir()
@@ -61,12 +62,15 @@ from pathlib import Path
 args = sys.argv[1:]
 source = next(arg[:-len(':/qual/src')] for arg in args if arg.endswith(':/qual/src'))
 root = Path(source)
-suffix = ':/qual/predecessor.tar:ro'
-archives = [Path(arg[:-len(suffix)]) for arg in args if arg.endswith(suffix)]
+archives = {}
+for name in ('predecessor', 'store-cut-source'):
+    suffix = f':/qual/{name}.tar:ro'
+    archives[name] = [Path(arg[:-len(suffix)]).read_text()
+                      for arg in args if arg.endswith(suffix)]
 Path(os.environ['MUSL_CALLS']).write_text(json.dumps(dict(
     args=args, files=sorted(str(path.relative_to(root)) for path in root.rglob('*')
                            if path.is_file()), payload=(root / 'payload').read_text(),
-    predecessor=[path.read_text() for path in archives])))
+    archives=archives)))
 raise SystemExit(int(os.environ.get('MUSL_EXIT', '0')))
 ''',
         )
@@ -151,7 +155,7 @@ raise SystemExit(int(os.environ.get('MUSL_EXIT', '0')))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(call['args'][-3:], ['sh', '--fast', 'plakd'])
 
-    def test_pinned_archive_is_mounted_read_only_only_for_install_families(self):
+    def test_pinned_archives_are_mounted_read_only_only_for_install_families(self):
         for tier, install in (
             ((), True),
             (('--full',), True),
@@ -165,14 +169,17 @@ raise SystemExit(int(os.environ.get('MUSL_EXIT', '0')))
             with self.subTest(tier=tier):
                 result, call = self.run_gate(*tier)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                mounts = [arg for arg in call['args'] if ':/qual/predecessor.tar' in arg]
-                env = 'PLAK_PREDECESSOR_SOURCE_ARCHIVE=/qual/predecessor.tar'
-                self.assertEqual(env in call['args'], install)
-                self.assertEqual(call['predecessor'], ['archived predecessor'] if install else [])
-                self.assertEqual(len(mounts), int(install))
-                for mount in mounts:
-                    self.assertTrue(mount.endswith(':/qual/predecessor.tar:ro'))
-                    self.assertFalse(Path(mount.split(':/qual/', 1)[0]).exists())
+                for name, env, contents in (
+                    ('predecessor', 'PLAK_PREDECESSOR_SOURCE_ARCHIVE', 'archived predecessor'),
+                    ('store-cut-source', 'PLAK_STORE_CUT_SOURCE_ARCHIVE', 'archived cut source'),
+                ):
+                    mounts = [arg for arg in call['args'] if f':/qual/{name}.tar' in arg]
+                    self.assertEqual(f'{env}=/qual/{name}.tar' in call['args'], install)
+                    self.assertEqual(call['archives'][name], [contents] if install else [])
+                    self.assertEqual(len(mounts), int(install))
+                    for mount in mounts:
+                        self.assertTrue(mount.endswith(f':/qual/{name}.tar:ro'))
+                        self.assertFalse(Path(mount.split(':/qual/', 1)[0]).exists())
 
     def test_container_uses_host_identity_and_writable_offline_home(self):
         result, call = self.run_gate()

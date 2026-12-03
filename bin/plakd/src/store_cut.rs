@@ -23,7 +23,7 @@ mod identities;
 mod settled;
 
 pub(crate) const SOURCE_KEY: &str = "r28.e39.p39.t11";
-const SOURCE_REVISION: &str = include_str!("../install-predecessor").trim_ascii();
+const SOURCE_REVISION: &str = include_str!("../store-cut-source").trim_ascii();
 const FILES: [&str; 3] = ["runtime.sqlite3", "product.sqlite3", "subagents.sqlite3"];
 const COHORTS: [Legacy; 2] = [
     Legacy {

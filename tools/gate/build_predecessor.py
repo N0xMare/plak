@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and cache the production predecessor's offline test images."""
+"""Build and cache the install predecessor or historical store-cut test images."""
 
 import argparse
 import fcntl
@@ -22,10 +22,11 @@ CACHE_VERSION = 2
 MANIFEST = "manifest.json"
 
 
-def revision():
-    pin = (ROOT / ".config/install-predecessor").read_text()
+def revision(store_cut=False):
+    path = "bin/plakd/store-cut-source" if store_cut else ".config/install-predecessor"
+    pin = (ROOT / path).read_text()
     if not re.fullmatch(r"[0-9a-f]{40}\n", pin):
-        raise ValueError("expected one full Git revision in .config/install-predecessor")
+        raise ValueError(f"expected one full Git revision in {path}")
     return pin.strip()
 
 
@@ -39,7 +40,7 @@ def verify_archive(path, rev):
     with path.open("rb") as stream:
         archived = subprocess.check_output(["git", "get-tar-commit-id"], stdin=stream, text=True)
     if archived.strip() != rev:
-        raise ValueError("predecessor archive does not match .config/install-predecessor")
+        raise ValueError("predecessor archive does not match its pinned revision")
 
 
 def build_recipe(triple, build_target):
@@ -214,11 +215,14 @@ def main():
     archive_mode.add_argument("--write-archive", type=Path)
     archive_mode.add_argument("--source-archive", type=Path)
     parser.add_argument("--check", action="store_true", help="report a cache hit without building")
+    parser.add_argument(
+        "--store-cut", action="store_true", help="use the historical cut source pin"
+    )
     args = parser.parse_args()
     if args.check and args.write_archive is not None:
         parser.error("--check cannot be used with --write-archive")
     try:
-        rev = revision()
+        rev = revision(args.store_cut)
         if args.write_archive is not None:
             archive(args.write_archive, rev)
             return

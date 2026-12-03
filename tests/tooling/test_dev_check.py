@@ -64,6 +64,8 @@ BUILDS = [
 
 
 class DevCheckWorkerTests(unittest.TestCase):
+    predecessor_count = 2 if sys.platform == 'linux' else 1
+
     def test_batch_and_install_reuse_distinct_subsets_of_full(self):
         for tier, groups in (
             (('--install',), INSTALL_GROUPS),
@@ -87,7 +89,9 @@ class DevCheckWorkerTests(unittest.TestCase):
                     list(groups),
                 )
                 calls = [s for s in scripts if s[0].endswith('build_predecessor.py')]
-                self.assertEqual(len(calls), 2 if 'tests-install' in groups else 0)
+                self.assertEqual(
+                    len(calls), 2 * self.predecessor_count if 'tests-install' in groups else 0
+                )
                 for checker in (
                     'check_workspace.py',
                     'check_features.py',
@@ -137,6 +141,8 @@ class DevCheckWorkerTests(unittest.TestCase):
         self.worker = self.root / "custom target" / "host-triple" / "debug" / "plakous-py-host"
         self.predecessor = self.root / 'predecessor images'
         self.predecessor.mkdir()
+        self.cut_source = self.root / 'cut source images'
+        self.cut_source.mkdir()
         # The gate probes the wasm target in the sysroot; other rustc calls are real.
         self.sysroot = self.root / 'sysroot'
         (self.sysroot / 'lib/rustlib/wasm32-unknown-unknown/lib').mkdir(parents=True)
@@ -147,6 +153,7 @@ class DevCheckWorkerTests(unittest.TestCase):
             GATE_CALLS=str(self.log),
             GATE_WORKER=str(self.worker),
             GATE_PREDECESSOR=str(self.predecessor),
+            GATE_STORE_CUT_SOURCE=str(self.cut_source),
             CARGO_TARGET_DIR=str(self.root / 'custom target'),
             CARGO_BUILD_TARGET='host-triple',
             GATE_SYSROOT=str(self.sysroot),
@@ -157,6 +164,7 @@ class DevCheckWorkerTests(unittest.TestCase):
         self.env.pop('PLAK_MCP_SERVER', None)
         self.env.pop('PLAK_TEST_BINARY', None)
         self.env.pop('PLAK_INSTALL_PREDECESSOR', None)
+        self.env.pop('PLAK_STORE_CUT_SOURCE', None)
         self.env.pop('PLAK_NEXTEST_PARTITION', None)
         self.env.pop('PLAK_BATCH_BASE', None)
         self.env.pop('GATE_REAL_PROCESS_GUARD', None)
@@ -187,6 +195,7 @@ with open(os.environ['GATE_CALLS'], 'a') as log:
     log.write(json.dumps(dict(args=args, worker=os.environ.get('PLAK_PY_HOST'),
                              jobs=os.environ.get('CARGO_BUILD_JOBS'),
                              predecessor=os.environ.get('PLAK_INSTALL_PREDECESSOR'),
+                             cut_source=os.environ.get('PLAK_STORE_CUT_SOURCE'),
                              js_worker=os.environ.get('PLAK_JS_HOST'),
                              mcp_server=os.environ.get('PLAK_MCP_SERVER'),
                              test_binary=os.environ.get('PLAK_TEST_BINARY'),
@@ -314,7 +323,7 @@ if sys.argv[1].endswith('build_predecessor.py'):
             time.sleep(0.02)
         (phases / 'predecessor-finished').touch()
     if mode != 'empty':
-        print(os.environ['GATE_PREDECESSOR'])
+        print(os.environ['GATE_STORE_CUT_SOURCE' if '--store-cut' in sys.argv else 'GATE_PREDECESSOR'])
     raise SystemExit(23 if mode == 'fail' else 0)
 if sys.argv[1].endswith('check_public_compile.py') and os.environ.get('GATE_TEST_BUILD_WAITS_FOR'):
     open(os.environ['GATE_TEST_BUILD_WAITS_FOR'], 'w').close()
@@ -768,18 +777,25 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         self.env['GATE_TEST_BUILD_WAITS_FOR'] = str(self.root / 'predecessor-started')
         archive = str(self.root / 'predecessor source.tar')
         self.env['PLAK_PREDECESSOR_SOURCE_ARCHIVE'] = archive
+        cut_archive = str(self.root / 'historical cut source.tar')
+        self.env['PLAK_STORE_CUT_SOURCE_ARCHIVE'] = cut_archive
         result, calls, _ = self.run_gate('--steps', 'tests-parallel,tests-durability,tests-install')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.profiles(calls), ['offline', 'durability', 'install'])
         checks, builds = self.predecessor_calls()
-        self.assertEqual(len(checks), 1)
-        self.assertEqual(len(builds), 1)
-        for call in (checks[0], builds[0]):
-            self.assertEqual(call['python'][-2:], ['--source-archive', archive])
-        self.assertEqual(builds[0]['jobs'], '4')
+        self.assertEqual(len(checks), self.predecessor_count)
+        self.assertEqual(len(builds), self.predecessor_count)
+        for call in checks + builds:
+            expected_archive = cut_archive if '--store-cut' in call['python'] else archive
+            self.assertEqual(call['python'][-2:], ['--source-archive', expected_archive])
+        self.assertEqual([call['jobs'] for call in builds], ['4'] * self.predecessor_count)
         self.assertEqual(next(c['jobs'] for c in calls if c['args'][0] == 'test'), '4')
         self.assertEqual(
             [c['predecessor'] for c in self.lanes(calls)], [None, None, str(self.predecessor)]
+        )
+        self.assertEqual(
+            [c['cut_source'] for c in self.lanes(calls)],
+            [None, None, str(self.cut_source) if sys.platform == 'linux' else ''],
         )
 
     def test_predecessor_hit_needs_no_build_or_candidate_jobs(self):
@@ -787,7 +803,7 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         result, calls, _ = self.run_gate('--steps', 'tests-install')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         checks, builds = self.predecessor_calls()
-        self.assertEqual(len(checks), 1)
+        self.assertEqual(len(checks), self.predecessor_count)
         self.assertEqual(builds, [])
         self.assertNotIn('== group: predecessor-build ==', result.stdout)
         self.assertEqual(next(c['jobs'] for c in calls if c['args'][0] == 'test'), '8')
@@ -879,7 +895,10 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
                 self.assertEqual(self.filtersets(calls), [None] * len(profiles))
                 checks, builds = self.predecessor_calls()
                 self.assertEqual(
-                    (len(checks), len(builds)), (1, 1) if 'install' in profiles else (0, 0)
+                    (len(checks), len(builds)),
+                    (self.predecessor_count, self.predecessor_count)
+                    if 'install' in profiles
+                    else (0, 0),
                 )
 
     def test_feature_builds_deny_warnings_on_the_flags_cargo_will_use(self):

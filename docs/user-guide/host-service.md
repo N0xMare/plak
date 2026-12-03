@@ -444,7 +444,7 @@ that the imported sessions reopen and keep the exports. Only then, when you
 no longer need the old state, run the new build's `plakd state prune-legacy`
 against the original home and review what it proposes to remove.
 
-For the exact cut on Linux:
+For the exact 9p → 9q cut on Linux:
 
 1. Stop sending new work and disable anything that can auto-start the host.
    While 9p is still serving in the original workspace and runner placement,
@@ -536,7 +536,7 @@ refusals can arrive later as runtime reopen-probe errors. Inspect and settle
 retained jobs through the predecessor and their original runner. Once all
 blockers are resolved, repeat the clean stop and take a fresh stopped backup.
 
-Use the pinned predecessor's approved, unchanged, private artifact directory
+Use the approved, unchanged, private 9p artifact directory
 owned by the operator (not a symlink) for
 `--source-artifact`: a release directory with `manifest.json` or an installed
 maintainer snapshot with `deploy-manifest.json`. Compare the deploy manifest's

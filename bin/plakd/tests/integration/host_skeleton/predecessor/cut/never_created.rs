@@ -15,8 +15,8 @@ enum Case {
 
 #[test]
 fn pinned_predecessor_cut_recovers_a_sessionless_runner_refusal() {
-    let directory = std::env::var_os("PLAK_INSTALL_PREDECESSOR")
-        .expect("prepare the pinned predecessor with tools/gate/build_predecessor.py");
+    let directory = std::env::var_os("PLAK_STORE_CUT_SOURCE")
+        .expect("prepare the pinned cut source with tools/gate/build_predecessor.py --store-cut");
     let old = PathBuf::from(directory).join("plakd");
     let candidate = PathBuf::from(
         std::env::var_os("PLAK_TEST_BINARY").expect("install profile requires the candidate build"),
