@@ -13,7 +13,7 @@ pub struct BranchLease {
 impl BranchLease {
     /// Creates a backend-minted lease. Possession alone grants no authority;
     /// mutations authenticate exact backend state, while dispatch admission
-    /// checks the store's granted interval using [`SessionStore::lease_now`].
+    /// checks the store's granted interval using `SessionStore::lease_now`.
     #[doc(hidden)]
     #[must_use]
     pub const fn from_store(
