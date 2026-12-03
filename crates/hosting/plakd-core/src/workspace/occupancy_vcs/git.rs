@@ -1097,21 +1097,7 @@ pub(super) fn commit_tree(
 }
 
 fn pin_adoption(request: &AdoptRequest<'_>, before: &str, after: &str) -> Result<(), VcsError> {
-    let refs = request.revert.map_or_else(
-        || super::pins::adoption(request, before, after),
-        |range| {
-            range
-                .restore_bases
-                .iter()
-                .map(|(agent, base)| {
-                    (
-                        super::pins::reference(request.namespace, "bases", agent),
-                        base.clone(),
-                    )
-                })
-                .collect()
-        },
-    );
+    let refs = super::pins::landing(request, before, after);
     super::pins::update(
         request.target_path,
         request.namespace,

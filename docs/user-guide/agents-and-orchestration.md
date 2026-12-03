@@ -367,12 +367,13 @@ Two things can go wrong, and both are ordinary failed results rather than
 corruption:
 
 - **`merge_conflict`** — the merge did not apply. The child's copy is kept, so
-  nothing is lost. For an entirely textual Git conflict, the refusal names a
+  nothing is lost. For an entirely textual conflict, the refusal names a
   pinned conflict candidate. Spawn a resolver with `workspace=fork` and
   `inputs=[conflict_candidate_id]`, then adopt its resolved candidate. Or
   explicitly adopt the conflict candidate with `accept_conflicts=true` to take
   its markers into your own checkout. A resolver with markers still present
-  also requires that explicit flag.
+  also requires that explicit flag. On jj, the checkout shows markers, and
+  jj still records the conflict until it is resolved.
 - **`target_changed`** — your tree moved since the adopting agent last looked.
   Re-read and adopt again.
 
@@ -381,14 +382,14 @@ files. On git the child's copy is left untouched and only your working tree is
 patched.
 Conflict candidates and their resolvers belong to the original adopter's
 checkout only. Successful resolution accepts the source once; `adopted_via`
-names the conflict or resolver used. Non-textual Git conflicts and all JJ
-conflicts keep the plain refusal listing paths and kinds.
+names the conflict or resolver used. Non-textual conflicts keep the plain
+refusal listing paths and kinds.
 
 To undo an adoption, call `adopt_candidate` with the same `candidate_id` and
-`revert:true`. Git removes that landing's delta while preserving later unrelated
+`revert:true`. Both backends remove that landing's delta while preserving later unrelated
 edits. A conflicting reversal changes nothing. Revert later adopted candidates
 from the same copy first; the refusal names them. The candidate stays available
-for re-adoption even after its copy is reclaimed. JJ does not yet support revert.
+for re-adoption even after its copy is reclaimed.
 
 Workspace rows carry a status you will see in the Agents inspector: `active`, `adopting`,
 `adopted`, `discarding`, `clean_removed`, `discarded`. (`blocked` is an *attempt* status, not

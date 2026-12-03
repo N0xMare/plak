@@ -2062,8 +2062,7 @@ fn jj_execute_copy_that_writes_still_seals() {
     tree.settle_for_test();
 }
 
-/// A jj adopt that conflicts is undone before the squash, so the conflict
-/// never lands in the human's `@`.
+/// A refused jj merge preserves the human's working copy and the child.
 #[test]
 fn jj_adopt_conflict_leaves_the_parent_untouched() {
     if !jj_available() {
@@ -2769,10 +2768,9 @@ fn jj_committed_work_in_the_child_is_adopted() {
     );
 }
 
-/// B6: a jj conflict is rolled back with `op restore`, so neither the
-/// rebase nor the squash survives in the human's repo.
+/// A conflicting merge does not publish the prepared target snapshot.
 #[test]
-fn jj_conflict_restores_the_operation_log() {
+fn jj_conflict_leaves_target_edits_unpublished() {
     if !jj_available() {
         return;
     }
@@ -3313,8 +3311,7 @@ fn the_adopt_probe_fails_on_an_unanswered_lineage_question() {
 }
 
 /// A conflict candidate asks whether the adopter's checkout is a JJ checkout:
-/// an unanswered question refuses the adopt instead of reading as git, and a
-/// JJ answer refuses it as not yet available for jj.
+/// an unanswered question refuses the adopt instead of reading as git.
 #[test]
 fn a_conflict_adopt_fails_closed_when_the_checkout_cannot_be_inspected() {
     let (_root, _vcs, mut tree) = fake_tree();
@@ -3324,7 +3321,6 @@ fn a_conflict_adopt_fails_closed_when_the_checkout_cannot_be_inspected() {
     let candidate = candidate_of(&tree, &child.agent_id);
     tree.candidates.get_mut(&candidate).unwrap().kind = CandidateKind::Conflict;
     let request = adopt_req(&candidate);
-    let target = tree.node("root").unwrap().path.clone();
 
     let unanswered: Result<AdoptFacts, VcsError> = Err(VcsError::mint_unavailable(
         "the port cannot reach the workspace",
@@ -3336,14 +3332,5 @@ fn a_conflict_adopt_fails_closed_when_the_checkout_cannot_be_inspected() {
         error.message
     );
 
-    let jj = Ok(AdoptFacts {
-        target,
-        target_jj: Some(true),
-        candidate: Some(candidate.clone()),
-        over_candidate: BTreeMap::new(),
-    });
-    let error = tree.begin_adopt("root", &request, &jj).unwrap_err();
-    assert_eq!(error.code, TopologyErrorCode::AdoptNotApplicable);
-    assert!(error.message.contains("not yet available for jj"));
     assert!(tree.take_effects().adopts.is_empty());
 }

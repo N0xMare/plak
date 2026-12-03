@@ -72,15 +72,14 @@ impl AdoptProbe {
 }
 
 impl AdoptFacts {
-    /// Whether the adopter's checkout `target` is a JJ checkout, as the port
-    /// answered for exactly that path.
-    pub(super) fn target_jj(
+    /// Verify the port answered for exactly the adopter's checkout.
+    pub(super) fn require_target_inspection(
         facts: &Result<Self, VcsError>,
         target: &Path,
-    ) -> Result<bool, TopologyError> {
+    ) -> Result<(), TopologyError> {
         let facts = Self::answered(facts)?;
         match facts.target_jj {
-            Some(jj) if facts.target == target => Ok(jj),
+            Some(_) if facts.target == target => Ok(()),
             _ => Err(Self::moved()),
         }
     }
@@ -849,12 +848,9 @@ impl ProductAgentTree {
         }
         let target = &self.node(caller_id)?.path;
         if (candidate.kind == super::CandidateKind::Conflict || candidate.resolves.is_some())
-            && (jj_layout_copy(target) || AdoptFacts::target_jj(facts, target)?)
+            && !jj_layout_copy(target)
         {
-            return Err(TopologyError::new(
-                TopologyErrorCode::AdoptNotApplicable,
-                "conflict candidates are not yet available for jj",
-            ));
+            AdoptFacts::require_target_inspection(facts, target)?;
         }
         self.check_base_pin_recovery(&candidate.workspace_id)?;
         self.check_adopt_available(&candidate.workspace_id)?;

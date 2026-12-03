@@ -24,13 +24,14 @@ use jj_lib::workspace::Workspace;
 use sha2::{Digest, Sha256};
 
 use super::occupancy_vcs::{
-    AdoptFailure, AdoptLanding, AdoptRequest, ConflictPath, MintedCopy, VcsError, VcsSnapshot,
+    AdoptFailure, AdoptLanding, AdoptRequest, MintedCopy, VcsError, VcsSnapshot,
 };
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 type Result<T> = std::result::Result<T, Error>;
 
 pub(crate) mod bridge;
+mod conflicts;
 mod git;
 mod handles;
 mod landing;
@@ -624,6 +625,17 @@ pub(super) fn adopt_with_pins(
                 super::occupancy_vcs::reserve_candidate_namespace(handle.git_common(), request.namespace)
                     .map_err(|error| error.detail)
             }).transpose()?;
+            let revert = request.and_then(|request| request.revert);
+            let (base, incoming) = if let (Some(request), Some(range)) = (request, revert) {
+                if !conflicts::has_revert_pins(handle.backend()?, request, range)? {
+                    return Ok(Err(AdoptFailure::NotApplicable(
+                        "adoption provenance pins are missing or changed; nothing was reverted".into(),
+                    )));
+                }
+                (range.after.as_str(), range.before.as_str())
+            } else {
+                (base, candidate.commit.as_str())
+            };
             let mut ws = handle.workspace()?;
             let repo = handle.head().await?;
             let old = current(&repo, &ws).await?;
@@ -652,35 +664,83 @@ pub(super) fn adopt_with_pins(
                 .store()
                 .get_commit_async(&CommitId::try_from_hex(base).ok_or("invalid commit identity")?)
                 .await?;
-            let candidate = repo
+            let incoming = repo
                 .store()
                 .get_commit_async(
-                    &CommitId::try_from_hex(&candidate.commit).ok_or("invalid commit identity")?,
+                    &CommitId::try_from_hex(incoming).ok_or("invalid commit identity")?,
                 )
                 .await?;
-            let merged = MergedTree::merge(Merge::from_removes_adds(
-                vec![(base.tree(), "base".into())],
-                vec![
-                    (head.tree(), "target".into()),
-                    (candidate.tree(), "candidate".into()),
-                ],
-            ))
-            .await?;
-            if merged.has_conflict() {
-                let mut paths = Vec::new();
-                let mut conflicts = merged.conflicts();
-                while let Some((path, value)) = conflicts.next().await {
-                    value?;
-                    paths.push(ConflictPath {
-                        path: path.as_internal_file_string().to_owned(),
-                        kind: "contents".to_owned(),
-                    });
+            if let Some(request) = request {
+                let unresolved = conflicts::unresolved_paths(request, &incoming.tree()).await?;
+                if !unresolved.is_empty() {
+                    return Ok(Err(AdoptFailure::Conflict { paths: unresolved, candidate: None }));
                 }
-                verify_git_head(&handle, &root, git_head.as_ref())?;
-                handle.verify_head(repo.op_id(), true).await?;
-                return Ok(Err(AdoptFailure::Conflict { paths, candidate: None }));
+                if let Some(reason) = request.resolution_refusal {
+                    return Ok(Err(AdoptFailure::NotApplicable(reason.to_owned())));
+                }
             }
-            let receipt = landing::plan(&root, &head.tree(), &merged).await?;
+            let base_tree = base.tree();
+            let target_tree = head.tree();
+            let incoming_tree = incoming.tree();
+            if revert.is_some() {
+                let paths = conflicts::changed_revert_conflicts(&base_tree, &target_tree, &incoming_tree).await?;
+                if !paths.is_empty() {
+                    verify_git_head(&handle, &root, git_head.as_ref())?;
+                    handle.verify_head(repo.op_id(), true).await?;
+                    return Ok(Err(AdoptFailure::Conflict { paths, candidate: None }));
+                }
+            }
+            let merged = if target_tree.tree_ids_and_labels() == base_tree.tree_ids_and_labels() {
+                // Do not reconstruct the recorded conflict terms or labels for an exact apply.
+                incoming_tree.clone()
+            } else {
+                MergedTree::merge(Merge::from_removes_adds(
+                    vec![(base_tree, "base".into())],
+                    vec![
+                        (target_tree.clone(), "target".into()),
+                        (incoming_tree.clone(), "candidate".into()),
+                    ],
+                )).await?
+            };
+            let pin = request.and_then(|request| request.conflict_pin);
+            let allow_incoming_conflicts = |path: &RepoPath| {
+                revert.is_some() || request.is_some_and(|request| {
+                    request.accept_conflicts && request.resolver_paths.iter().any(|name| name == path.as_internal_file_string())
+                })
+            };
+            let (paths, pinnable) = conflicts::new_conflicts(
+                &merged, &target_tree, &incoming_tree, allow_incoming_conflicts, pin.is_some(),
+            ).await?;
+            if !paths.is_empty() {
+                let candidate = if let (Some(request), Some(pin), true) = (request, pin, pinnable) {
+                    handle.validate_tree(&merged).await?;
+                    let commit = tx.repo_mut().new_commit(vec![head.id().clone()], merged)
+                        .set_description(&pin.label)
+                        .write().await?;
+                    if validated_snapshot(&handle, locked.locked_wc()).await?.tree_ids_and_labels() != head.tree().tree_ids_and_labels() {
+                        return Err(recovery("working files changed after target snapshot; files preserved; recovery required"));
+                    }
+                    let heads = repo.op_heads_store();
+                    let _lock = heads.lock().await?;
+                    if heads.get_op_heads().await? != [repo.op_id().clone()] {
+                        return Err(recovery("repository advanced before conflict pinning; recovery required"));
+                    }
+                    verify_git_head(&handle, &root, git_head.as_ref())?;
+                    child_handle.verify()?;
+                    let snapshot = description(&commit);
+                    conflicts::pin_candidate(handle.backend()?, request, pin, &snapshot, &before)?;
+                    Some(Box::new(super::occupancy_vcs::ConflictCandidate {
+                        snapshot,
+                        base: before,
+                    }))
+                } else {
+                    None
+                };
+                verify_git_head(&handle, &root, git_head.as_ref())?;
+                handle.verify_head(repo.op_id(), candidate.is_some()).await?;
+                return Ok(Err(AdoptFailure::Conflict { paths, candidate }));
+            }
+            let receipt = landing::plan(&root, &target_tree, &merged).await?;
             let checked_tree = validated_snapshot(&handle, locked.locked_wc()).await?;
             if checked_tree.tree_ids_and_labels() != head.tree().tree_ids_and_labels() {
                 return Err(recovery("working files changed after target snapshot; files preserved; recovery required"));
@@ -700,7 +760,8 @@ pub(super) fn adopt_with_pins(
                 tx.repo_mut().reparent_descendants().await?;
                 verify_git_head(&handle, &root, git_head.as_ref())?;
                 receipt.verify(&root)?;
-                let repo = publish_checked(tx, "plak adopt candidate", || {
+                let action = if revert.is_some() { "plak revert adoption" } else { "plak adopt candidate" };
+                let repo = publish_checked(tx, action, || {
                     verify_git_head(&handle, &root, git_head.as_ref())?;
                     child_handle.verify()
                 }).await?;

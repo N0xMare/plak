@@ -113,7 +113,7 @@ pub use plakous_host_protocol::topology::ConflictPath;
 /// A pinned textual merge which has not changed the target checkout.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ConflictCandidate {
-    /// Conflicted merge result, including text markers.
+    /// Conflicted merge result, materialized as markers in a resolver.
     pub snapshot: VcsSnapshot,
     /// Exact target snapshot used as the merge's base.
     pub base: VcsSnapshot,
@@ -150,7 +150,7 @@ pub enum AdoptFailure {
     Conflict {
         /// All conflicted paths and their kinds.
         paths: Vec<ConflictPath>,
-        /// Present only for an ordinary, entirely textual Git conflict.
+        /// Present only for an ordinary, entirely textual conflict.
         candidate: Option<Box<ConflictCandidate>>,
     },
     /// The target moved under the adopt; nothing was applied. Carries the
@@ -498,7 +498,7 @@ pub(crate) fn native_adoption_pins(
     before: &str,
     after: &str,
 ) -> Vec<(String, String)> {
-    pins::adoption(request, before, after)
+    pins::landing(request, before, after)
 }
 
 /// Ref retaining the base of one live copy independently of its input record.
@@ -572,31 +572,15 @@ pub(crate) fn adopt_candidate(request: &AdoptRequest<'_>) -> Result<AdoptLanding
     } = *request;
     match detect_target_vcs(target_path) {
         Ok(SessionVcs::Git) => git_adopt(request),
-        Ok(SessionVcs::Jj) if request.resolution_refusal.is_some() => Err(
-            AdoptFailure::NotApplicable(request.resolution_refusal.unwrap_or_default().to_owned()),
-        ),
-        Ok(SessionVcs::Jj) if request.revert.is_some() => Err(AdoptFailure::NotApplicable(
-            "revert is not yet available for jj".to_owned(),
-        )),
-        Ok(SessionVcs::Jj) if request.resolved_source.is_some() => {
-            Err(AdoptFailure::NotApplicable(
-                "conflict candidates are not yet available for jj".to_owned(),
-            ))
-        }
-        Ok(SessionVcs::Jj) if matches!(SessionVcs::of_copy(child_path), Ok(SessionVcs::Git)) => {
+        Ok(SessionVcs::Jj)
+            if request.revert.is_none()
+                && matches!(SessionVcs::of_copy(child_path), Ok(SessionVcs::Git)) =>
+        {
             Err(AdoptFailure::Unavailable(
                 "git candidate into a jj target: not yet supported".to_owned(),
             ))
         }
-        Ok(SessionVcs::Jj) => jj_adopt(request).map_err(|failure| {
-            if request.accept_conflicts && matches!(failure, AdoptFailure::Conflict { .. }) {
-                AdoptFailure::NotApplicable(
-                    "conflict candidates are not yet available for jj".to_owned(),
-                )
-            } else {
-                failure
-            }
-        }),
+        Ok(SessionVcs::Jj) => jj_adopt(request),
         Err(error) => Err(AdoptFailure::Unavailable(error.detail)),
     }
 }

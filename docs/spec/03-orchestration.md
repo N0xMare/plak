@@ -324,7 +324,7 @@ names the admitted attempt, effective tier, saved runner and workspace mode
 
 Exactly one sealed input is allowed, and requires fork. Mint over its pinned
 commit/snapshot rather than live state; spawn never merges. An attempt id
-without a seal is `input_not_sealed`. A Git conflict input supplies the
+without a seal is `input_not_sealed`. A conflict input supplies the
 marker-bearing files but pins the original target snapshot as the resolver's
 base; seal records the source it resolves, and only that target may adopt it.
 
@@ -1060,10 +1060,12 @@ existing-file mismatch yields `target_changed`; permission, format and
 repository errors remain typed VCS failures. A second snapshot cannot
 establish that the target moved.
 
-Only textual contents/add-add conflicts pin a separate conflict candidate
-over the original target snapshot, leaving files/index/HEAD untouched.
-Reserve its ordinal/ownership before unlocked publication. Mixed or
-nontextual conflict is only a refusal. For a pinned conflict, the refusal
+Only textual contents/add-add conflicts pin a separate conflict candidate,
+leaving files/index/HEAD untouched. Mixed or nontextual conflict is only a
+refusal.
+
+On both backends, pin a conflict over the original target snapshot. Reserve
+its ordinal/ownership before unlocked publication. The refusal
 names the new candidate and both remedies: spawn a fork resolver with it as
 input, or adopt it with `accept_conflicts`. Record source, target, paths and
 producer lineage; a second conflict while accepting a resolution does not
@@ -1091,9 +1093,13 @@ collection. A nonresolver remains ordinary even if its input was collected.
 ### 7.3 The native JJ recipe
 
 Merge exact immutable base, candidate and current target trees; do not
-rebase/squash child history or include post-seal edits. Conflict leaves the
-target unpublished and reports contents paths; no JJ conflict candidate or
-marker acceptance (the flag does not refuse a clean merge). Snapshot under
+rebase/squash child history or include post-seal edits. A new conflict
+leaves the target unpublished and reports contents paths. A wholly textual
+conflict pins its native conflicted tree. Resolver checkout materializes its
+markers; a resolver must remove both native conflicts and remaining markers
+on the recorded paths, unless explicitly accepted. Explicit acceptance of a
+pinned conflict preserves it as a native JJ conflict; it does not accept
+new conflicts with later target edits. Snapshot under
 working-copy lock without publication, check expected identity and recheck
 files before commit. Compare sole operation head under the external-shared
 store lock. A stale plan does not publish. Rewrite only the target's
@@ -1127,14 +1133,16 @@ evidence on the candidate whether validation was required or not.
 
 ### 7.6 Reverting an adoption
 
-Only the original adopter may reverse one Git delta, with the exact retained
+Only the original adopter may reverse one adoption delta, with the exact retained
 matching before/after pins and no later-sealed still-adopted work in
 participating copies (reverse that first). Revert and marker acceptance are
-exclusive; JJ refuses revert. Merge before into current against
+exclusive. Merge before into current against
 adopted-after, preserving unrelated edits. Conflict changes nothing and
-creates no conflict candidate. Apply the same worktree-only patch without
-overwriting original pins. Hold all copies; interruption needs inspection,
-not auto-retry.
+creates no conflict candidate. Apply through the same Git worktree patch or
+native JJ working-copy transaction as adoption, without overwriting original
+pins. JJ refuses to reverse a native conflict if later edits changed that
+conflict on a path the reversal would touch. Hold all copies; interruption
+needs inspection, not auto-retry.
 
 Clear acceptance of the accepting candidate and adopted aliases and stamp
 resulting target/adopter. Restore copy bases/pins only if still at their
@@ -2313,8 +2321,7 @@ recovery, not replay.
 
 ## 17. Known limits
 
-Only Git supports conflict candidates and marker resolution (sections 7.2 and
-7.3). Cards omit depth remaining and timing (section 1.1). A detached
+Cards omit depth remaining and timing (section 1.1). A detached
 snapshot minted over a candidate can fail a Git status probe without changing
 seal/adopt behavior. A schema fingerprint is an admission check, not recovery
 authority (section 14). Fork checkouts use independent build state;

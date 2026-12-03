@@ -10,11 +10,19 @@ use plakd::test_hooks::contracts::orchestration::{
     },
     tree::{CandidateKind, ProductAgentTree, TreeStore},
 };
+#[cfg(feature = "jj")]
+use plakd::test_hooks::contracts::workspace::vcs_fixtures::jj_available;
 use plakd::test_hooks::contracts::workspace::{
     occupancy_vcs::{AdoptFailure, SystemVcs},
-    vcs_fixtures::{git_repo, jj_available, jj_repo},
+    vcs_fixtures::{git_repo, jj_repo},
 };
 use std::{path::Path, process::Command};
+
+const BACKENDS: &[bool] = if cfg!(feature = "jj") {
+    &[false, true]
+} else {
+    &[false]
+};
 
 struct Fixture {
     repo: tempfile::TempDir,
@@ -159,6 +167,31 @@ fn git(path: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }
 
+#[cfg(feature = "jj")]
+fn jj_log(path: &Path, revision: &str, template: &str) -> String {
+    let out = Command::new(std::env::var_os("PLAK_TEST_JJ").unwrap_or_else(|| "jj".into()))
+        .current_dir(path)
+        .env("JJ_CONFIG", "/dev/null")
+        .args([
+            "--ignore-working-copy",
+            "--no-pager",
+            "log",
+            "--no-graph",
+            "-r",
+            revision,
+            "-T",
+            template,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
 #[test]
 fn conflicting_adopt_pins_conflict_candidate_and_leaves_target_untouched() {
     let mut f = Fixture::new(false);
@@ -222,7 +255,13 @@ fn conflicting_adopt_pins_conflict_candidate_and_leaves_target_untouched() {
 
 #[test]
 fn resolver_lands_resolution_when_target_moved_and_source_is_accepted_once() {
-    let mut f = Fixture::new(false);
+    for &jj in BACKENDS {
+        resolver_lands_after_unrelated_edits(jj);
+    }
+}
+
+fn resolver_lands_after_unrelated_edits(jj: bool) {
+    let mut f = Fixture::new(jj);
     let conflict = f.conflict();
     let resolver = f.resolver(&conflict, true);
     let other_resolver = f.resolver(&conflict, true);
@@ -282,7 +321,13 @@ fn assert_lineage_reopens(f: &mut Fixture) {
 
 #[test]
 fn resolver_with_markers_requires_accept_conflicts() {
-    let mut f = Fixture::new(false);
+    for &jj in BACKENDS {
+        unresolved_resolver_needs_acceptance(jj);
+    }
+}
+
+fn unresolved_resolver_needs_acceptance(jj: bool) {
+    let mut f = Fixture::new(jj);
     let conflict = f.conflict();
     let resolver = f.resolver(&conflict, false);
     let error = f
@@ -578,7 +623,13 @@ fn non_textual_conflict_pins_nothing_and_lists_kinds() {
 
 #[test]
 fn conflict_accept_after_target_moved_conflicts_without_pinning_another_candidate() {
-    let mut f = Fixture::new(false);
+    for &jj in BACKENDS {
+        conflict_accept_after_same_path_edit_is_refused(jj);
+    }
+}
+
+fn conflict_accept_after_same_path_edit_is_refused(jj: bool) {
+    let mut f = Fixture::new(jj);
     let conflict = f.conflict();
     std::fs::write(f.repo.path().join("SEED.txt"), "third state\n").unwrap();
     let error = f
@@ -617,44 +668,122 @@ fn a_live_resolver_keeps_its_sources_workspace_referenced() {
 }
 
 #[test]
-fn jj_conflicts_remain_plain_and_accept_conflicts_is_explicitly_unavailable() {
+#[cfg(feature = "jj")]
+fn jj_conflict_pin_does_not_publish_and_acceptance_keeps_first_class_conflicts() {
     assert!(
         jj_available(),
         "real jj is required for this integration law"
     );
     let mut f = Fixture::new(true);
+    let before = jj_log(f.repo.path(), "@", "commit_id");
+    let op_head = std::fs::read_dir(f.repo.path().join(".jj/repo/op_heads/heads"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect::<Vec<_>>();
+    let conflict = f.conflict();
+    assert_eq!(jj_log(f.repo.path(), "@", "commit_id"), before);
+    assert_eq!(
+        std::fs::read_dir(f.repo.path().join(".jj/repo/op_heads/heads"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>(),
+        op_head,
+    );
+    let row = &f.tree.candidates()[&conflict];
+    assert_eq!(row.conflict_paths[0].path, "SEED.txt");
+    let namespace =
+        plakd::test_hooks::contracts::workspace::occupancy_vcs::digest_text("conflict-tests");
+    for (family, expected) in [
+        ("candidates", &row.commit),
+        ("candidate-bases", &row.base_commit),
+    ] {
+        assert_eq!(
+            git(
+                f.repo.path(),
+                &[
+                    "rev-parse",
+                    &format!("refs/plak/{}/{family}/{conflict}", &namespace[..16])
+                ]
+            ),
+            *expected,
+        );
+    }
+    assert_eq!(
+        git(f.repo.path(), &["rev-parse", &format!("{}^", row.commit)]),
+        row.base_commit,
+    );
+    assert_eq!(
+        std::fs::read(f.repo.path().join("SEED.txt")).unwrap(),
+        b"parent\n"
+    );
+    assert_eq!(
+        std::fs::read(f.child_path.join("SEED.txt")).unwrap(),
+        b"child\n"
+    );
+    std::fs::write(f.repo.path().join("LATER.txt"), "keep\n").unwrap();
+    f.tree
+        .adopt_candidate("root", &request(&conflict, true), None)
+        .unwrap();
+    assert_eq!(jj_log(f.repo.path(), "@", "conflict"), "true");
+    assert!(
+        std::fs::read_to_string(f.repo.path().join("SEED.txt"))
+            .unwrap()
+            .contains("<<<<<<<")
+    );
+    assert_eq!(
+        std::fs::read(f.repo.path().join("LATER.txt")).unwrap(),
+        b"keep\n"
+    );
+    assert_lineage_reopens(&mut f);
+}
+
+#[test]
+#[cfg(feature = "jj")]
+fn jj_mixed_binary_conflict_is_not_pinned() {
+    let mut f = Fixture::with_binary(true, true);
     let error = f
         .tree
         .adopt_candidate("root", &request(&f.source, false), None)
         .unwrap_err();
     assert_eq!(error.code, TopologyErrorCode::MergeConflict);
-    assert!(
-        f.tree
-            .candidates()
-            .values()
-            .all(|row| row.kind == CandidateKind::Work)
+    assert!(error.message.contains("BINARY.dat"));
+    assert!(error.message.contains("SEED.txt"));
+    assert_eq!(f.tree.candidates().len(), 1);
+    assert_eq!(
+        std::fs::read(f.repo.path().join("BINARY.dat")).unwrap(),
+        b"parent\0binary"
     );
-    let error = f
-        .tree
-        .adopt_candidate("root", &request(&f.source, true), None)
-        .unwrap_err();
-    assert!(
-        error
-            .message
-            .contains("conflict candidates are not yet available for jj")
-    );
-    assert_eq!(error.code, TopologyErrorCode::AdoptNotApplicable);
-    // A harmless flag is not a blanket refusal of ordinary clean JJ adoption.
-    std::fs::write(f.repo.path().join("SEED.txt"), "seed\n").unwrap();
+}
+
+#[test]
+#[cfg(feature = "jj")]
+fn jj_revert_refuses_to_undo_a_later_resolution_of_the_adopted_conflict() {
+    let mut f = Fixture::new(true);
+    let conflict = f.conflict();
     f.tree
-        .adopt_candidate("root", &request(&f.source, true), None)
+        .adopt_candidate("root", &request(&conflict, true), None)
         .unwrap();
+    std::fs::write(f.repo.path().join("SEED.txt"), "child\n").unwrap();
+    let mut revert = request(&conflict, false);
+    revert.revert = true;
+    let error = f.tree.adopt_candidate("root", &revert, None).unwrap_err();
+    assert_eq!(error.code, TopologyErrorCode::MergeConflict);
+    assert!(error.message.contains("SEED.txt"));
+    assert_eq!(
+        std::fs::read(f.repo.path().join("SEED.txt")).unwrap(),
+        b"child\n"
+    );
+    assert_eq!(f.tree.candidates().len(), 2);
 }
 
 #[test]
 fn reverting_a_conflict_or_resolver_restores_source_readoptability_and_both_bases() {
-    for resolver in [false, true] {
-        let mut f = Fixture::new(false);
+    for (jj, resolver) in BACKENDS
+        .iter()
+        .copied()
+        .flat_map(|jj| [(jj, false), (jj, true)])
+    {
+        let mut f = Fixture::new(jj);
         let conflict = f.conflict();
         let accepted = if resolver {
             f.resolver(&conflict, true)
@@ -712,20 +841,42 @@ fn reverting_a_conflict_or_resolver_restores_source_readoptability_and_both_base
 }
 
 #[test]
-fn jj_revert_is_not_applicable_before_an_adopting_hold_and_on_retry() {
+#[cfg(feature = "jj")]
+fn jj_revert_restores_exact_prior_tree_and_preserves_provenance() {
     assert!(jj_available(), "real jj is required for this law");
     let mut f = Fixture::new(true);
-    std::fs::write(f.repo.path().join("SEED.txt"), "seed\n").unwrap();
+    let conflict = f.conflict();
     f.tree
-        .adopt_candidate("root", &request(&f.source, false), None)
+        .adopt_candidate("root", &request(&conflict, true), None)
         .unwrap();
-    let mut revert = request(&f.source, false);
+    let row = &f.tree.candidates()[&conflict];
+    let before = row.target_before.clone().unwrap();
+    let after = row.merged_at.clone().unwrap();
+    let mut revert = request(&conflict, false);
     revert.revert = true;
-    for _ in 0..2 {
-        let error = f.tree.adopt_candidate("root", &revert, None).unwrap_err();
-        assert_eq!(error.code, TopologyErrorCode::AdoptNotApplicable);
-        assert!(error.message.contains("revert is not yet available for jj"));
-        assert!(f.tree.take_effects().is_empty());
+    f.tree.adopt_candidate("root", &revert, None).unwrap();
+    assert_eq!(jj_log(f.repo.path(), "@", "conflict"), "false");
+    let current = jj_log(f.repo.path(), "@", "commit_id");
+    assert_eq!(
+        git(
+            f.repo.path(),
+            &["rev-parse", &format!("{current}^{{tree}}")]
+        ),
+        git(f.repo.path(), &["rev-parse", &format!("{before}^{{tree}}")]),
+    );
+    let namespace =
+        plakd::test_hooks::contracts::workspace::occupancy_vcs::digest_text("conflict-tests");
+    for (suffix, expected) in [("before", before), ("after", after)] {
+        assert_eq!(
+            git(
+                f.repo.path(),
+                &[
+                    "rev-parse",
+                    &format!("refs/plak/{}/adopted/{conflict}-{suffix}", &namespace[..16])
+                ]
+            ),
+            expected,
+        );
     }
 }
 

@@ -32,8 +32,8 @@ impl ProductAgentTree {
             ));
         }
         let target = self.node(caller)?.path.clone();
-        if is_jj_copy_root(&target) || super::candidates::AdoptFacts::target_jj(facts, &target)? {
-            return Err(refuse("revert is not yet available for jj"));
+        if !is_jj_copy_root(&target) {
+            super::candidates::AdoptFacts::require_target_inspection(facts, &target)?;
         }
         if requested.adopted_by.is_none()
             && requested.reverted_by.as_deref() == Some(caller)

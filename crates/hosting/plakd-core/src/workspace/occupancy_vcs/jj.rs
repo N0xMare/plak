@@ -58,10 +58,17 @@ pub(crate) fn jj_diverged_from_base(
 }
 
 pub(super) fn jj_adopt(request: &super::AdoptRequest<'_>) -> Result<AdoptLanding, AdoptFailure> {
-    jj_require_workspace(request.child_path).map_err(|e| AdoptFailure::Unavailable(e.detail))?;
+    if request.revert.is_none() {
+        jj_require_workspace(request.child_path)
+            .map_err(|e| AdoptFailure::Unavailable(e.detail))?;
+    }
     crate::workspace::native_jj::adopt_with_pins(
         request.target_path,
-        request.child_path,
+        if request.revert.is_some() {
+            request.target_path
+        } else {
+            request.child_path
+        },
         request.base_commit,
         request.candidate,
         request.expected_target,
