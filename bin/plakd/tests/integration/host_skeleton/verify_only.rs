@@ -41,10 +41,18 @@ fn verification_socket_reads_archives_and_never_changes_feed_or_receipts() {
         session: archived,
         node: archived_node,
         ..
-    }) = client.request(4, new_session(&fixture.workspace()))
+    }) = client.request(
+        4,
+        new_session_request(
+            &fixture.workspace(),
+            None,
+            "00000000-0000-4000-8000-0000000000a2",
+        ),
+    )
     else {
         panic!("archive fixture was not created");
     };
+    assert_ne!(session, archived);
     assert_eq!(
         client.request(
             5,
