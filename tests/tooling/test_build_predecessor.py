@@ -136,10 +136,14 @@ class PredecessorCacheTests(unittest.TestCase):
             scratch = root / "build-interrupted"
             scratch.mkdir()
             cache = root / current / "toolchain" / "target" / "recipe"
+            targets = []
 
             def fake_build(command, **kwargs):
                 if command[2] == "build":
-                    artifacts = Path(kwargs["env"]["CARGO_TARGET_DIR"]) / "debug"
+                    target = Path(kwargs["env"]["CARGO_TARGET_DIR"])
+                    self.assertEqual(target.parent, kwargs["cwd"].parent)
+                    targets.append(target)
+                    artifacts = target / "debug"
                     artifacts.mkdir(parents=True)
                     for name in predecessor.BINARIES:
                         image = artifacts / name
@@ -159,7 +163,9 @@ class PredecessorCacheTests(unittest.TestCase):
             self.assertEqual(verify.call_args.args[1], current)
             self.assertTrue(predecessor.cache_ready(cache, current))
             self.assertFalse(predecessor.cache_ready(cache, previous))
+            self.assertEqual(len(targets), 1)
+            self.assertFalse(targets[0].exists())
             self.assertEqual(
                 {path.name for path in root.iterdir()},
-                {current, previous, other_pin, "build.lock", "cargo-target"},
+                {current, previous, other_pin, "build.lock"},
             )

@@ -18,7 +18,7 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[2]
 BINARIES = ("plakd", "plakous-js-host", "plakous-py-host")
 PROFILE = "dev"
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 MANIFEST = "manifest.json"
 
 
@@ -169,9 +169,10 @@ def build(root, cache, channel, target_args, args, rev, source_archive, *, other
             raise ValueError(f"invalid predecessor cache; remove this entry and retry: {cache}")
         with tempfile.TemporaryDirectory(prefix="build-", dir=root) as temp:
             temp = Path(temp)
-            src, publish = (temp / name for name in ("source", "bin"))
-            artifacts = root / "cargo-target"
-            artifacts.mkdir(exist_ok=True)
+            src, publish, artifacts = (temp / name for name in ("source", "bin", "cargo-target"))
+            # Archives retain historical mtimes. A reused Cargo target can
+            # mistake differently sourced workspace crates for fresh artifacts.
+            artifacts.mkdir()
             src.mkdir()
             publish.mkdir()
             if source_archive is None:
