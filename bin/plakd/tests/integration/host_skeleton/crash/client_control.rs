@@ -99,6 +99,8 @@ pub(super) fn review_rows(host: &Host) -> Vec<SessionRow> {
 }
 
 pub(super) fn create(host: &Host, fixture: &Fixture) -> Option<String> {
+    const SOURCE_TITLE: &str = "original source";
+
     let stream = UnixStream::connect(&host.socket).ok()?;
     crate::socket_timeout::allow_closed_peer(stream.set_read_timeout(Some(WAIT))).unwrap();
     let (send, receive, _) = client::connect_directory_with::<PlakExtension>(
@@ -124,18 +126,43 @@ pub(super) fn create(host: &Host, fixture: &Fixture) -> Option<String> {
     let Outcome::Ok(Answer::Created { session, .. }) = receive.recv_response(WAIT).ok()?.1 else {
         return None;
     };
-    // Explicit fixture metadata keeps directory answers exact while the first
-    // prompt's generated title is published. Never normalize missing fields.
+    // Pin the captured source title independently of the first prompt.
     send.request_operation(Op::RenameSession {
         session: session.clone(),
-        title: Some("original source".to_owned()),
+        title: Some(SOURCE_TITLE.to_owned()),
     })
     .ok()?;
-    matches!(
-        receive.recv_response(WAIT).ok()?.1,
-        Outcome::Ok(Answer::Renamed { .. })
-    )
-    .then_some(session)
+    let Outcome::Ok(Answer::Renamed { .. }) = receive.recv_response(WAIT).ok()?.1 else {
+        return None;
+    };
+
+    // Rename acknowledges the commit, not directory publication. Wait for the
+    // row before replay, which compares the captured directory answer exactly.
+    let until = Instant::now() + WAIT;
+    loop {
+        send.request_operation(Op::ListSessions {
+            workspace: None,
+            runner: None,
+            include_archived: false,
+        })
+        .ok()?;
+        let outcome = match receive.recv_response(until.saturating_duration_since(Instant::now())) {
+            Ok((_, outcome)) => outcome,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+            Err(mpsc::RecvTimeoutError::Timeout) => panic!("source title was not published"),
+        };
+        let Outcome::Ok(Answer::Sessions { rows }) = outcome else {
+            panic!("expected session directory, got {outcome:?}");
+        };
+        if rows
+            .iter()
+            .any(|row| row.session == session && row.title.as_deref() == Some(SOURCE_TITLE))
+        {
+            return Some(session);
+        }
+        assert!(Instant::now() < until, "source title was not published");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 pub(in super::super) fn script(fixture: &Fixture, child: bool) {
