@@ -7322,8 +7322,8 @@ the runtime store.
 queue at 64 items; neither bound is configurable by callers.
 
 Complete-workflow embedders depend on the `plakous` facade crate, by version
-from the registry cohort or by path from a source checkout (chapter 06 Section
-1). Narrow component embedders may use the explicit supported `plakous-agent`,
+from the registry cohort or by path from a source checkout (chapter 06 §6.5).
+Narrow component embedders may use the explicit supported `plakous-agent`,
 `plakous-model` (Custom model integration), or `plakous-tools` (Custom tool
 integration) roots.
 

@@ -47,8 +47,7 @@ secrets; those are plakd product adapters.
 ## Your manifest
 
 This complete manifest supports copying a scripted example and
-`examples/common/scripted.rs` into a consumer crate. Point the path at the
-matching source checkout; the 0.0.5 cohort is not yet on crates.io:
+`examples/common/scripted.rs` into a consumer crate:
 
 ```toml
 [package]
@@ -58,13 +57,16 @@ edition = "2024"
 rust-version = "1.100.0"
 
 [dependencies]
-plakous = { path = "../plak/crates/plakous", features = ["composition", "sessions-sqlite"] }
+plakous = { version = "0.0.5", features = ["composition", "sessions-sqlite"] }
 tokio = { version = "1.48", features = ["rt-multi-thread", "macros", "sync", "time"] }
 serde_json = "1.0"
 uuid = { version = "1.18", features = ["v4"] }
 futures-util = "0.3"
 tempfile = "3.23"
 ```
+
+To build from a matching source checkout, replace `version = "0.0.5"` with
+`path = "../plak/crates/plakous"` and keep the same features.
 
 Select `openrouter` as well for `provider_direct`. These utility dependencies
 belong to the examples, not the facade's API. Keep a downstream `Cargo.lock`,

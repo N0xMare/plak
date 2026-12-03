@@ -114,7 +114,7 @@ paperwork or source-size quota. Canonical groups:
 | static | warning-denied workspace all-features/all-targets clippy; Rust/Python formatting and lint, locked fetch offline-first, structure and feature checks (Mac batch shares those checks with Linux) |
 | builds | plakd default (release) and maintainer resolutions, both sidecars and linkage proof, warnings denied |
 | rustdoc | workspace all-features, warnings denied |
-| rustdoc-alone | each supported default package, isolated target, warnings denied |
+| rustdoc-alone | each supported surface (L0 and the product), default resolution, isolated target, warnings denied |
 | standalone | each production package lints alone in its default resolution, warnings denied; all targets for supported surfaces; portable wasm libraries and the Worker example compile with warnings denied |
 | contracts | positive and negative external compile contracts |
 | tooling | Python tests including real isolated socket/hello/directory/attach transcript and exact version refusal |

@@ -14,7 +14,7 @@ tool contracts remain in `plakous-tools`.
 and higher host-layer crates, owns product policy and wire UX, and has no
 second runtime. No application client or UI is shipped here. Wire DTOs belong
 in `plakd-wire-types`; product handlers, settings, credential resolution and
-the product and telemetry stores belong to the shell. Its published-internal
+the product and telemetry stores belong to the shell. Its repository-only
 `plakd-core` dependency (under `crates/hosting/`) owns hosted, workspace and
 orchestration modules, including the tree store, with no supported Rust API.
 

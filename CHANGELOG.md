@@ -36,6 +36,15 @@ also keep compatibility with their immediately preceding version.
   distinguish superseded state, dropped events, evicted deltas and skipped
   patches; ordered repair baselines are outside the event sequence. Use the
   matching schema from `plakd wire schema`.
+- Breaking: remove `plakd host upgrade`. Upgrade the host by restarting on the
+  same stores. A state-key change requires the offline cut below.
+- Add `plakd store backup` for a consistent online snapshot of the runtime
+  and product databases, with a SHA-256 manifest. Use `--stopped` to take a
+  stopped-store backup for an offline cut.
+- Add `plakd host wake` to submit one prompt through the running host without
+  starting a host. Use `plakd session trace` to export a settled child's
+  retained history and `trace-receipt record` to record a verified archive
+  before retirement on archive-managed homes.
 - Add `plakd host --verify-only <socket>` for a promoted but stopped cut.
   It serves Welcome and saved session inventory on a private socket without
   a gateway, normal discovery, or session admission. With ordinary service

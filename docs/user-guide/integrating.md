@@ -145,7 +145,7 @@ Rust integrators can inspect the exact v14 frame types in
 [`plakd-wire-types`](../../crates/hosting/plakd-wire-types/src/v14.rs) and the
 shared intents and views in
 [`plakous-host-protocol`](../../crates/hosting/host-protocol/src/lib.rs). These are
-published-internal packages, not a supported client SDK. Other languages can
+repository-only packages, not a supported client SDK. Other languages can
 generate or validate their own types from `plakd wire schema`. The offline
 [`wire_client` contracts](../../bin/plakd/tests/integration/wire_client.rs)
 exercise the transport without providing an application client.
