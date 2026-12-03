@@ -8,7 +8,7 @@ use serde::Serialize;
 use super::{CliResult, refuse};
 use crate::home::paths::PlakPaths;
 use crate::hosted::sessions::SessionRecord;
-use crate::orchestration::tree::ProductAgentTree;
+use crate::orchestration::tree::{NodeWorkspace, ProductAgentTree};
 use plakd_core::workspace::occupancy_vcs::maintenance;
 
 #[derive(Default, Serialize)]
@@ -48,12 +48,19 @@ impl Inventory {
                 continue;
             }
             if let Some(runner) = &node.placement.runner_id {
-                let workspace = node
-                    .placement
-                    .workspace
-                    .as_ref()
-                    .ok_or_else(|| refuse("paired node has no recorded workspace scope"))?;
-                self.paired(paths, runner, &workspace.root, &workspace.cwd)?;
+                let inherited = workspace.mode == WorkspaceMode::Inherit
+                    && node.parent_agent_id.as_ref().is_some_and(|id| {
+                        tree.nodes().get(id).is_some_and(|parent| {
+                            parent.workspace_id == node.workspace_id
+                                && parent.placement.runner_id.as_ref() == Some(runner)
+                        })
+                    });
+                let (root, cwd) = paired_scope(
+                    node.placement.workspace.as_ref(),
+                    &node.path,
+                    inherited.then_some(workspace.path.as_path()),
+                )?;
+                self.paired(paths, runner, root, cwd)?;
             } else {
                 self.local(&node.path)?;
                 if workspace.mode != WorkspaceMode::Inherit
@@ -168,6 +175,22 @@ fn absolute_scope(path: &Path) -> bool {
     path.is_absolute() && !path.components().any(|part| part == Component::ParentDir)
 }
 
+fn paired_scope<'a>(
+    explicit: Option<&'a NodeWorkspace>,
+    path: &'a Path,
+    inherited: Option<&Path>,
+) -> CliResult<(&'a Path, &'a Path)> {
+    if let Some(workspace) = explicit {
+        return Ok((&workspace.root, &workspace.cwd));
+    }
+    // 9p's spawn stores an inherited child's runner and path, but no
+    // separate NodeWorkspace. The shared checkout is the recorded scope.
+    if inherited == Some(path) {
+        return Ok((path, path));
+    }
+    Err(refuse("paired node has no recorded workspace scope"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,4 +223,11 @@ mod tests {
         assert!(inventory.paired(&paths, "fixture-id", root, &cwd).is_err());
         assert_eq!(inventory.deferred_runner_pairings, 1);
     }
+}
+#[test]
+fn missing_paired_scope_requires_the_exact_shared_inherited_path() {
+    let path = Path::new("/fixture");
+    assert_eq!(paired_scope(None, path, Some(path)).unwrap(), (path, path));
+    assert!(paired_scope(None, path, Some(Path::new("/other"))).is_err());
+    assert!(paired_scope(None, path, None).is_err());
 }
