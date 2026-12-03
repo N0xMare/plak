@@ -86,6 +86,19 @@ fn verification_socket_reads_archives_and_never_changes_feed_or_receipts() {
     assert_eq!(std::fs::read(&socket).unwrap(), b"keep");
     std::fs::remove_file(&socket).unwrap();
 
+    let pending = paths.product_database().with_extension("sqlite3-wal");
+    std::fs::write(&pending, b"uncheckpointed").unwrap();
+    let refused = fixture
+        .base_command()
+        .args(["host", "--verify-only"])
+        .arg(&socket)
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("checkpointed product store"));
+    assert!(!socket.exists());
+    std::fs::remove_file(pending).unwrap();
+
     let mut verifying = start_verification(&mut fixture.base_command(), &socket);
     assert!(!paths.host_socket().exists() && !web.exists());
     let mut operator = Client::connect(&verifying);
@@ -146,9 +159,11 @@ fn verification_socket_reads_archives_and_never_changes_feed_or_receipts() {
 
 #[derive(Debug, PartialEq, Eq)]
 struct History {
-    feed: Vec<(String, u64, Vec<u8>, Vec<u8>)>,
+    feed: Vec<FeedRow>,
     receipts: Vec<(String, Vec<u8>)>,
 }
+
+type FeedRow = (String, i64, Vec<u8>, Vec<u8>);
 
 fn history(path: &Path) -> History {
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
