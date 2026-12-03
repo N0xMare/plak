@@ -839,7 +839,8 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         (lane,) = self.lanes(calls)
         self.assertEqual(lane['args'][-3:], ['-E', 'test(=fixture)', '--no-tests=fail'])
         self.assertIn(
-            '== install shard: restart predecessor=fixture-pin:fixture-digest ==', result.stdout
+            '== install shard: restart predecessor=fixture-pin:fixture-digest store-cut=fixture-pin:fixture-digest ==',
+            result.stdout,
         )
 
     def test_install_preparation_lists_install_without_exporting_gate_selection(self):

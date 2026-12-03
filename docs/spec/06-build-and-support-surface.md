@@ -479,7 +479,7 @@ Production install requires exact-tree Linux batch and complete Linux
 install tier on shipped musl, including artifact linkage and the whole
 install profile. A merged receipt is equivalent only when it verifies
 complete disjoint profile coverage and unscoped install preparation on
-the same tree, with the same verified pinned predecessor images across
+the same tree, with the same verified predecessor and store-cut source images across
 shards. Mac deployment or RC also requires exact-tree
 `install-checks`. An offline Mac runner stays disconnected until
 qualified and deployed. No prior-tree install evidence. Detached Mac

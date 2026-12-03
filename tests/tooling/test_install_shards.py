@@ -9,6 +9,7 @@ sys.path.insert(0, str(ROOT / "tools/gate"))
 import install_shards as install  # noqa: E402
 
 COMMIT, TREE, PIN, DIGEST = "a" * 40, "b" * 40, "c" * 40, "d" * 64
+CUT_PIN, CUT_DIGEST = "e" * 40, "f" * 64
 
 
 class InstallReceiptTests(unittest.TestCase):
@@ -19,10 +20,21 @@ class InstallReceiptTests(unittest.TestCase):
         self.preflight = self.write_log("install-preflight", "")
         self.logs = {name: self.write_log("install", name) for name in install.SHARDS}
 
-    def write_log(self, group, shard, *, pin=PIN, digest=DIGEST, commit=COMMIT, case=None):
+    def write_log(
+        self,
+        group,
+        shard,
+        *,
+        pin=PIN,
+        digest=DIGEST,
+        commit=COMMIT,
+        case=None,
+        cut_pin=CUT_PIN,
+        cut_digest=CUT_DIGEST,
+    ):
         path = self.directory / (shard or group)
         if shard:
-            headers = f"== install shard: {shard} predecessor={pin}:{digest} ==\n"
+            headers = f"== install shard: {shard} predecessor={pin}:{digest} store-cut={cut_pin}:{cut_digest} ==\n"
             headers += "== group: tests-install ==\n"
         else:
             headers = "".join(
@@ -50,12 +62,13 @@ class InstallReceiptTests(unittest.TestCase):
         return path
 
     def merge(self):
-        return install.verify(COMMIT, TREE, PIN, self.preflight, self.logs)
+        return install.verify(COMMIT, TREE, PIN, CUT_PIN, self.preflight, self.logs)
 
     def test_complete_merge(self):
         receipt = self.merge()
         self.assertEqual(receipt["kind"], "merged-install")
         self.assertEqual(receipt["predecessor"], f"{PIN}:{DIGEST}")
+        self.assertEqual(receipt["store_cut_source"], f"{CUT_PIN}:{CUT_DIGEST}")
         self.assertEqual(receipt["tests"], 3)
 
     def test_reads_predecessor_at_revision_not_symlink_bytes(self):
@@ -77,7 +90,16 @@ class InstallReceiptTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "overlaps"):
             self.merge()
         self.write_log("install", "indexed", digest="f" * 64)
-        with self.assertRaisesRegex(ValueError, "same|share"):
+        with self.assertRaisesRegex(ValueError, "pinned predecessor"):
+            self.merge()
+
+    def test_refuses_different_store_cut_digest_or_unanimously_wrong_pin(self):
+        self.write_log("install", "indexed", cut_digest="a" * 64)
+        with self.assertRaisesRegex(ValueError, "pinned store-cut source"):
+            self.merge()
+        for name in self.logs:
+            self.write_log("install", name, cut_pin="a" * 40)
+        with self.assertRaisesRegex(ValueError, "pinned store-cut source"):
             self.merge()
 
     def test_refuses_scoped_preparation_and_incomplete_summary(self):

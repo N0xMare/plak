@@ -800,9 +800,12 @@ run_group() {
         return 1
       fi
       if [[ ${#install_filter[@]} -gt 0 ]]; then
-        local digest
+        local digest cut_digest=none
         digest="$(python3 tools/gate/install_shards.py predecessor "$predecessor/manifest.json")" || return
-        echo "== install shard: $PLAK_INSTALL_SHARD predecessor=$digest =="
+        if [[ -n "$cut_source" ]]; then
+          cut_digest="$(python3 tools/gate/install_shards.py predecessor "$cut_source/manifest.json")" || return
+        fi
+        echo "== install shard: $PLAK_INSTALL_SHARD predecessor=$digest store-cut=$cut_digest =="
       fi
       PLAK_INSTALL_PREDECESSOR="$predecessor" PLAK_STORE_CUT_SOURCE="$cut_source" \
         run_weighted_lane install ${install_filter[@]+"${install_filter[@]}"} ;;

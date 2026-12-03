@@ -25,7 +25,7 @@ PATHS = {
     "all": r"(?:Cargo\.(?:lock|toml)$|tools/dev/crash[_-]sweep[^/]*\.py$|"
     r"bin/plakd/(?:src/test_hooks[./]|tests/integration/crash_sweep/shard_inventory\.json$))",
     "smoke": r"(?:\.config/(?:nextest(?:-install)?\.toml|install-predecessor)$|"
-    r"bin/plakd/(?:install-predecessor$|src/(?:store_cut/(?:activation/|(?:artifacts|evidence|identities|tests)[./])|"
+    r"bin/plakd/(?:(?:install-predecessor|store-cut-source)$|src/(?:store_cut/(?:activation/|(?:artifacts|evidence|identities|tests)[./])|"
     r"store/(?:views|directory(?:_projection)?|acknowledgements|tests)[./])|"
     r"tests/integration/(?:crash_sweep/|host_skeleton/predecessor[./]))|"
     r"tests/harnesses/offline-crash/(?:tests/|src/fixture/))",
@@ -36,7 +36,8 @@ PATHS = {
     r"tests/integration/host_skeleton/crash/wire[./]))",
     "stop": r"(?:bin/plakd/(?:src/(?:commands/runner[./]|terminal_registry/tests[./]|"
     r"host/(?:child_shutdown|lifecycle|idle|sessions/(?:lifecycle|pending_stop_tests))[./])|"
-    r"tests/integration/host_skeleton/runner[./])|crates/hosting/plakd-core/src/hosted/runner_adoption[./]|"
+    r"tests/integration/host_skeleton/runner[./])|crates/hosting/plakd-core/src/hosted/(?:runner_adoption|"
+    r"runtime/(?:host_loop/(?:stop|release)|dormant_stop|idle_release_tests))[./]|"
     r"crates/runtimes/runner/src/(?:lease|recovery|host|adoption|lifecycle|custody|journal|service/workspace_restart_tests)[./]|"
     r"crates/core/agent/src/(?:(?:session/)?lease|runtime/durable/lease)[^/]*[./])",
     "restart": r"(?:bin/plakd/(?:src/(?:host/(?:startup|requested_reload|starter|legacy_upgrade|"
@@ -45,12 +46,13 @@ PATHS = {
     r"tests/integration/(?:host_skeleton/(?:restart|reload|bridge)[./]|reload_rehearsal[./]))|"
     r"crates/(?:core/agent/src/(?:recovery_scope[./]|restore[./]|runtime/(?:driver/turn/restore[./]|"
     r"durable/(?!store[./]|lease[^/]*[./])[^/]+\.rs$))|plakous/src/sessions/(?:types/)?recovery[./]|"
-    r"hosting/plakd-core/src/hosted/(?:agent/(?:recovery[./]|children/reopen(?:[._/]))|driver/reopen[./])))",
+    r"hosting/plakd-core/src/hosted/(?:agent/(?:recovery[./]|children/reopen(?:[._/]))|driver/reopen[./]|"
+    r"runtime/(?:host_loop/recover|reopen|recover_tests)[./])))",
     "store": r"(?:bin/plakd/(?:src/(?:store\.(?:rs)$|store/(?!views[./]|directory(?:_projection)?[./]|"
     r"acknowledgements[./]|tests[./])|store_cut(?:\.rs$|/(?:activation\.rs$|settled[./]))|"
     r"(?:store_backup|host/store_revisions|commands/session_delete_tests)[./])|"
     r"tests/integration/host_skeleton/retirement[./])|"
-    r"crates/(?:plakous/src/sessions/store[./]|core/agent/src/(?:store|session/store|runtime/(?:durable/store|checkpoint))[./]))",
+    r"crates/(?:plakous/src/sessions/store[./]|core/agent/src/(?:store|session/store|checkpoint_bundle|runtime/(?:durable/store|checkpoint))[./]))",
     "tree": r"crates/hosting/plakd-core/src/(?:orchestration(?:\.rs$|/(?:mod\.rs$|(?:tree|hub|tools)[./]))|tree_store[./])",
     "image": r"(?:crates/common/image/(?:src/|Cargo\.toml$)|tests/harnesses/offline-crash/src/(?!fixture/)|"
     r"crates/(?:core/agent/src/runtime/durable/tests/placement_hold|plakous/src/packs/process/placement_hold_tests)[./]|"

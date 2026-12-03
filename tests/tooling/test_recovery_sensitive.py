@@ -87,6 +87,12 @@ class RecoverySensitivityTests(unittest.TestCase):
     def test_reviewed_recovery_paths_are_enrolled(self):
         for area, paths in {
             "restart": [
+                "crates/hosting/plakd-core/src/hosted/runtime/host_loop/recover/tests.rs",
+                "crates/hosting/plakd-core/src/hosted/runtime/reopen.rs",
+                "crates/hosting/plakd-core/src/hosted/runtime/recover_tests.rs",
+                "bin/plakd/tests/integration/host_skeleton/restart.rs",
+                "bin/plakd/tests/integration/host_skeleton/reload.rs",
+                "bin/plakd/tests/integration/host_skeleton/bridge.rs",
                 "crates/hosting/plakd-core/src/hosted/agent/recovery/tests/live_lease.rs",
                 "crates/hosting/plakd-core/src/hosted/driver/reopen/tests.rs",
                 "crates/hosting/plakd-core/src/hosted/agent/children/reopen.rs",
@@ -98,17 +104,38 @@ class RecoverySensitivityTests(unittest.TestCase):
                 "crates/hosting/host-protocol/src/wire_identity_goldens.rs",
             ],
             "stop": [
+                "crates/hosting/plakd-core/src/hosted/runtime/host_loop/stop.rs",
+                "crates/hosting/plakd-core/src/hosted/runtime/host_loop/release/tests.rs",
+                "crates/hosting/plakd-core/src/hosted/runtime/dormant_stop.rs",
+                "crates/hosting/plakd-core/src/hosted/runtime/idle_release_tests.rs",
+                "crates/runtimes/runner/src/custody.rs",
                 "crates/runtimes/runner/src/journal.rs",
                 "crates/runtimes/runner/src/service/workspace_restart_tests.rs",
                 "bin/plakd/src/host/sessions/lifecycle.rs",
                 "bin/plakd/src/host/sessions/pending_stop_tests/scan_timing.rs",
             ],
-            "store": ["crates/core/agent/src/runtime/checkpoint/io.rs"],
+            "store": [
+                "crates/core/agent/src/runtime/checkpoint/io.rs",
+                "crates/core/agent/src/checkpoint_bundle/codec.rs",
+                "bin/plakd/src/host/store_revisions.rs",
+            ],
+            "tree": ["crates/hosting/plakd-core/src/tree_store.rs"],
+            "image": [
+                "crates/hosting/plakd-core/src/hosted/agent/residency.rs",
+                "crates/hosting/plakd-core/src/hosted/agent/park/tests.rs",
+            ],
         }.items():
             for path in paths:
                 with self.subTest(path=path):
                     self.assertEqual(recovery.classify([path]), {path: [area]})
                     self.assertTrue(recovery.affected([area]))
+
+    def test_unmapped_case_fails_closed(self):
+        with (
+            patch.dict(recovery.CASES, wire={"not_a_sweep_case"}),
+            self.assertRaisesRegex(ValueError, "unmapped recovery cases: .*not_a_sweep_case"),
+        ):
+            recovery.affected(["wire"])
 
     def test_main_verification_cannot_override_candidate_shards_with_a_subset(self):
         stderr = StringIO()
