@@ -485,11 +485,12 @@ only as allowed by chapter 05 §1.
 
 Pin the deployed predecessor in `.config/install-predecessor` before
 gating; advance it after the cut to the revision actually deployed, not
-an evidence commit. Build its matched host/workers with candidate
-toolchain and predecessor lockfile. Offline container archive and caches
+an evidence commit. The historical store-cut source stays pinned separately
+as the install predecessor advances. Build the predecessor's matched host/workers
+with the candidate toolchain and predecessor lockfile. Offline container archive and caches
 must verify source and dependencies even on a hit; require matching
 revision/target/toolchain/recipe/executable digests. Missing input fails.
-Keep the current and preceding images.
+Keep both pinned images and the most recent unpinned revision.
 
 Require strict full/merged crash-sweep evidence on the shipped target
 for the candidate, or main first-parent ancestor within 24 hours with

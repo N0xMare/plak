@@ -311,6 +311,8 @@ with open(os.environ['GATE_CALLS'], 'a') as log:
                               git_nosystem=os.environ.get('GIT_CONFIG_NOSYSTEM'))) + '\n')
 if sys.argv[1].endswith('build_predecessor.py'):
     mode = os.environ.get('GATE_PREDECESSOR_MODE', 'miss')
+    if '--store-cut' in sys.argv:
+        mode = os.environ.get('GATE_STORE_CUT_MODE', mode)
     if '--check' in sys.argv and mode != 'hit':
         raise SystemExit(1)
     if phases := os.environ.get('GATE_PREDECESSOR_PHASES'):
@@ -818,6 +820,38 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
                 self.assertEqual(result.returncode, status, result.stdout + result.stderr)
                 self.assertIn('tests-install requires the pinned predecessor build', result.stderr)
                 self.assertEqual(self.profiles(calls), ['serial'])
+
+    @unittest.skipUnless(sys.platform == 'linux', 'the historical store cut is Linux-only')
+    def test_partial_predecessor_cache_hit_builds_only_the_missing_pin(self):
+        for cut_misses in (False, True):
+            with self.subTest(cut_misses=cut_misses):
+                self.log.unlink(missing_ok=True)
+                self.env['GATE_PREDECESSOR_MODE'] = 'hit' if cut_misses else 'miss'
+                self.env['GATE_STORE_CUT_MODE'] = 'miss' if cut_misses else 'hit'
+                result, calls, _ = self.run_gate('--steps', 'tests-install')
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                checks, builds = self.predecessor_calls()
+                self.assertEqual(len(checks), 2)
+                self.assertEqual(len(builds), 1)
+                self.assertEqual('--store-cut' in builds[0]['python'], cut_misses)
+                [lane] = self.lanes(calls)
+                self.assertEqual(lane['predecessor'], str(self.predecessor))
+                self.assertEqual(lane['cut_source'], str(self.cut_source))
+
+    @unittest.skipUnless(sys.platform == 'linux', 'the historical store cut is Linux-only')
+    def test_missing_store_cut_source_fails_install_without_running_it(self):
+        self.env['GATE_PREDECESSOR_MODE'] = 'hit'
+        for mode, status in (('fail', 23), ('empty', 1)):
+            with self.subTest(mode=mode):
+                self.log.unlink(missing_ok=True)
+                self.env['GATE_STORE_CUT_MODE'] = mode
+                result, calls, _ = self.run_gate('--steps', 'tests-install')
+                self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+                self.assertIn(
+                    'tests-install requires the pinned store-cut source build', result.stderr
+                )
+                self.assertNotIn('store-cut.path:', result.stderr)
+                self.assertEqual(self.profiles(calls), [])
 
     def predecessor_calls(self):
         calls = [c for c in self.python_calls if c['python'][0].endswith('build_predecessor.py')]

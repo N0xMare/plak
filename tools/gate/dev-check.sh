@@ -771,7 +771,8 @@ run_group() {
         return 1
       fi
       if [[ "$needs_store_cut" == true ]] && {
-        ! read -r cut_source <"$group_spool/store-cut.path" || [[ ! -d "$cut_source" ]]
+        [[ ! -s "$group_spool/store-cut.path" ]] \
+          || ! read -r cut_source <"$group_spool/store-cut.path" || [[ ! -d "$cut_source" ]]
       }; then
         echo 'tests-install requires the pinned store-cut source build' >&2
         return 1

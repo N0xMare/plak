@@ -16,6 +16,37 @@ import build_predecessor as predecessor  # noqa: E402
 
 
 class PredecessorCacheTests(unittest.TestCase):
+    def test_store_cut_selects_its_own_pin_and_cache(self):
+        cut_pin = predecessor.ROOT / "bin/plakd/store-cut-source"
+        revision = predecessor.revision(store_cut=True)
+        self.assertEqual(revision, cut_pin.read_text().strip())
+        self.assertNotEqual(revision, predecessor.revision())
+        with tempfile.TemporaryDirectory() as work:
+            target = Path(work) / "target"
+            env = dict(os.environ, CARGO_BUILD_TARGET="example-target")
+            with patch.dict(os.environ, env, clear=True):
+                _, cache, *_ = predecessor.build_inputs(target, revision)
+            cache.mkdir(parents=True)
+            for name in predecessor.BINARIES:
+                image = cache / name
+                image.write_text("cut source fixture image")
+                image.chmod(0o700)
+            (cache / predecessor.MANIFEST).write_text(
+                json.dumps(predecessor.manifest(cache, revision, cache.name))
+            )
+            command = [
+                sys.executable,
+                str(GATE / "build_predecessor.py"),
+                "--check",
+                "--target-dir",
+                str(target),
+            ]
+            miss = subprocess.run(command, env=env, capture_output=True, text=True)
+            self.assertEqual(miss.returncode, 1)
+            hit = subprocess.run([*command, "--store-cut"], env=env, capture_output=True, text=True)
+            self.assertEqual(hit.returncode, 0, hit.stderr)
+            self.assertEqual(hit.stdout.strip(), str(cache))
+
     def test_check_only_reports_complete_images_for_the_requested_recipe(self):
         with tempfile.TemporaryDirectory() as work:
             target = Path(work) / "target with spaces"
@@ -79,11 +110,11 @@ class PredecessorCacheTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "pinned source"):
                         predecessor.verify_image(binary, revision)
 
-    def test_publish_discards_interrupted_scratch_and_keeps_two_revisions(self):
+    def test_publish_discards_interrupted_scratch_and_preserves_the_other_pin(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
-            current, previous, older = (letter * 40 for letter in "abc")
-            for rev, tick in ((previous, 2), (older, 1)):
+            current, previous, older, other_pin = (letter * 40 for letter in "abcd")
+            for rev, tick in ((previous, 3), (older, 2), (other_pin, 1)):
                 (root / rev).mkdir()
                 os.utime(root / rev, (tick, tick))
             scratch = root / "build-interrupted"
@@ -105,7 +136,7 @@ class PredecessorCacheTests(unittest.TestCase):
                 patch.object(predecessor.subprocess, "run", side_effect=fake_build),
             ):
                 published = predecessor.build(
-                    root, cache, "toolchain", [], ["build"], current, None
+                    root, cache, "toolchain", [], ["build"], current, None, other_rev=other_pin
                 )
             self.assertEqual(published, cache)
             verify.assert_called_once()
@@ -114,5 +145,5 @@ class PredecessorCacheTests(unittest.TestCase):
             self.assertFalse(predecessor.cache_ready(cache, previous))
             self.assertEqual(
                 {path.name for path in root.iterdir()},
-                {current, previous, "build.lock", "cargo-target"},
+                {current, previous, other_pin, "build.lock", "cargo-target"},
             )

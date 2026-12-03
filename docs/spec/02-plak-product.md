@@ -631,7 +631,7 @@ transfer, not portable session import. The source stays intact and vacant.
 `plakd store stage-cut` verifies a stopped, synced backup against
 its manifest, admitted source build, and the final source contents while
 holding the writer and custody fences. The source build must match the
-repository predecessor pin and the predecessor state key. Staging accepts
+store-cut source pin and the source state key. Staging accepts
 one canonical release or maintainer deployment manifest in a private owned
 directory. A maintainer directory is named by its snapshot ID. Staging
 verifies the plakd image digest and any manifest binary ID; the deployment

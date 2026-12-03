@@ -130,12 +130,12 @@ def verify_image(binary, rev):
         raise ValueError("predecessor image did not report the pinned source and test build")
 
 
-def prune_revisions(root, rev):
+def prune_revisions(root, rev, other_rev):
     previous = sorted(
         (
             path
             for path in root.iterdir()
-            if path.name != rev
+            if path.name not in (rev, other_rev)
             and not path.is_symlink()
             and path.is_dir()
             and re.fullmatch(r"[0-9a-f]{40}", path.name)
@@ -147,7 +147,7 @@ def prune_revisions(root, rev):
         shutil.rmtree(path)
 
 
-def build(root, cache, channel, target_args, args, rev, source_archive):
+def build(root, cache, channel, target_args, args, rev, source_archive, *, other_rev):
     root.mkdir(parents=True, exist_ok=True)
     with (root / "build.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -198,7 +198,7 @@ def build(root, cache, channel, target_args, args, rev, source_archive):
             cache.parent.mkdir(parents=True, exist_ok=True)
             publish.rename(cache)
         os.utime(root / rev, None)
-        prune_revisions(root, rev)
+        prune_revisions(root, rev, other_rev)
         print(
             f"== predecessor {rev}: cold build ({time.monotonic() - started:.2f} s) ==",
             file=sys.stderr,
@@ -235,7 +235,18 @@ def main():
             print(f"== predecessor {rev}: cache hit ==", file=sys.stderr)
             print(cache)
             return
-        print(build(root, cache, channel, target_args, recipe, rev, args.source_archive))
+        print(
+            build(
+                root,
+                cache,
+                channel,
+                target_args,
+                recipe,
+                rev,
+                args.source_archive,
+                other_rev=revision(not args.store_cut),
+            )
+        )
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         raise SystemExit(
             f"install suite requires a build of its pinned predecessor: {error}"
