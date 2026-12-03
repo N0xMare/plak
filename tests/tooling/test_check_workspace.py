@@ -17,6 +17,42 @@ class CheckWorkspacePolicyTests(unittest.TestCase):
     def test_live_workspace_passes(self) -> None:
         self.assertEqual(checker._check_workspace(ROOT), 0)
 
+    def test_registry_boundary_includes_optional_but_not_dev_dependencies(self) -> None:
+        def package(name, publish, dependencies=()):
+            return checker.Package(
+                name,
+                Path(name) / "Cargo.toml",
+                name,
+                "",
+                "published-internal" if publish is None else "repository-only",
+                False,
+                {},
+                {"publish": publish, "dependencies": list(dependencies)},
+            )
+
+        facade = package(
+            "plakous",
+            None,
+            (
+                {"name": "engine", "optional": True},
+                {"name": "host", "kind": "dev"},
+            ),
+        )
+        engine = package("engine", None, ({"name": "leaf"},))
+        packages = {
+            "plakous": facade,
+            "engine": engine,
+            "leaf": package("leaf", None),
+            "host": package("host", []),
+        }
+        self.assertEqual(checker.registry_cohort_errors(packages), [])
+        packages["leaf"] = package("leaf", [])
+        packages["host"] = package("host", None)
+        self.assertEqual(
+            [message.split(":", 1)[0] for message in checker.registry_cohort_errors(packages)],
+            ["host", "leaf"],
+        )
+
     def test_cycles_allow_only_the_exact_fixture_dev_edges(self) -> None:
         def dependency(name, kind=None, defaults=True, features=()):
             return {

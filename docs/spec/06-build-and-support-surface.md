@@ -5,9 +5,8 @@
 plakd and Plakous release as one exact cohort. Workspace packages inherit
 the workspace version and internal dependencies; each packaged manifest
 selects its exact cohort. The vendored Code Mode protocol keeps its upstream
-version and is pinned exactly. Only supported and published-internal
-packages are publishable (§3); test fixtures and fuzz targets do not publish.
-Registry publication is deferred (§6.5); a checkout is a complete build.
+version and is pinned exactly. The registry cohort is defined in §6.5;
+a checkout is a complete build.
 Compatibility is limited to the [persisted-version rules](00-overview.md#persisted-versions).
 
 Each release tag carries one tarball per supported target and
@@ -40,9 +39,11 @@ results from it establish GNU/Linux behavior only.
 
 ## 3. Package classes
 
-Publication and Rust nameability do not confer support. L0 and `plakd`
-are supported; published-internal packages only complete the cohort;
-repository-only packages neither publish nor enter production. Retired
+Publication and Rust nameability do not confer support. L0 has supported
+Rust inventories; published-internal packages only complete the registry
+cohort. Repository-only packages do not publish to crates.io. The product,
+host libraries and evaluator workers are repository-only and retain their
+release artifact roles; test packages do not enter production. Retired
 packages are not yanked. No retired `plak` alias or shim ships.
 
 Cargo metadata owns layout, layers, classes and edges; directory placement
@@ -52,11 +53,9 @@ metadata/lints and depends on no workspace crate. The facade's private
 composition compiler may use packs; its prompt module depends on neither
 packs nor composition. Product selection and sidecar location stay in the
 product. The facade re-exports no host
-authority. The host layer includes protocol contracts and the published-internal
-`plakd-core`, which owns hosted
-execution, workspaces, orchestration and the tree store. The tree store
-keeps its own file and schema. The cohort publishes the core before `plakd`;
-the core has no supported Rust API or dependency on the binary package.
+authority. The host layer includes protocol contracts and `plakd-core`,
+which owns hosted execution, workspaces, orchestration and the tree store.
+The core has no supported Rust API or dependency on the binary package.
 
 `plakd-wire-types` owns product DTOs over neutral host protocol without
 runtime, store or configuration dependencies. DTO placement alone does
@@ -333,7 +332,12 @@ of the tree. Musl uses the pinned static-PIE toolchain selection (§6.1).
 
 ### 6.5 Publishing the cohort
 
-Crates.io publication is deferred until a registry release is planned.
+The registry release is `plakous` and its workspace dependency closure,
+including optional dependencies but excluding dev-only edges. Publish
+the cohort in dependency order and reuse the already-indexed vendor pin.
+The host layer, product binary and evaluator workers are not published to
+the registry. Distribute `plakd` and its matching workers as release
+artifacts through the installer (§6.6).
 
 ### 6.6 Release artifacts and the installer
 
@@ -470,8 +474,8 @@ Linux musl runs batch; macOS-sensitive changes also require Apple Silicon
 batch-mac, concurrently when both are required, without repeating shared
 checks. Otherwise record Mac evidence deferred. Landing recovery checks
 are separate from batch (05 §1).
-Linux batch includes standalone; every non-repository-only package lints
-alone, warnings denied, and supported packages lint all targets.
+Linux batch includes standalone; every production package lints
+alone, warnings denied, and supported surfaces lint all targets.
 Compare both snapshots for
 Mac sensitivity. Audit lock/policy changes and every RC.
 

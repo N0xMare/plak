@@ -47,9 +47,12 @@ also keep compatibility with their immediately preceding version.
 
 ### Plakous
 
-- Consolidate the workspace to 18 packages, 15 of them publishable by their
-  manifests. Removed package names stop at their last published version.
-  Use the `plakous` facade for supported embeddings: it now owns composition,
+- Consolidate the workspace to 18 packages. The registry cohort is
+  `plakous` and its dependency closure, including the already-indexed Code
+  Mode protocol. The host and evaluator workers ship in release artifacts,
+  not as registry packages. Retired and newly unpublished names stop at
+  their last published version. Use the `plakous` facade for supported
+  embeddings: it now owns composition,
   session backends, file and process tools, MCP and web. Provider
   implementations share one internal crate.
 - Document the facade's public API and pin its definition inventory. Runnable

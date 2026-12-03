@@ -1,6 +1,6 @@
 # Getting started
 
-plakd installs from a GitHub Release, from crates.io, or from a source checkout.
+plakd ships through GitHub Releases and the installer, not crates.io.
 There is no `plakd update`: updating means installing again.
 
 ## Install
@@ -18,13 +18,6 @@ the build attestation when `gh` is installed and signed in. It installs `plakd`,
 `plakous-js-host` and `plakous-py-host` into the same snapshot layout as `just install release`
 below, with links in `~/.local/bin`, and never needs `sudo`. Any other platform
 is refused; a source build does not make it a supported target.
-
-With a Rust 1.100.0 toolchain, Cargo installs the same three executables from
-crates.io into `~/.cargo/bin`, where plakd finds its workers beside itself:
-
-```sh
-cargo install --locked plakd plakous-js-runtime plakous-py-worker
-```
 
 ## Build from source
 
@@ -169,7 +162,7 @@ relinked by `just install`) and the release, maintainer and shared sidecar roots
 in `~/.local/lib/plak`. Preview these removals with
 `sh install.sh uninstall --dry-run`. Unrelated links and files stay in place. It never deletes
 the product home (`~/.plak` or `PLAK_HOME`) or credentials; there is no
-home-deletion flag. For a crates.io installation, use
+home-deletion flag. For a legacy crates.io installation, use
 `cargo uninstall plakd plakous-js-runtime plakous-py-worker` instead.
 
 ## Connect an account

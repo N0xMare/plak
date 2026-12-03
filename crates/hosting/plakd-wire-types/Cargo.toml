@@ -1,12 +1,12 @@
 [package]
 name = "plakd-wire-types"
+publish = false
 description = "Product wire DTOs for Plak hosts and clients"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-documentation = "https://docs.rs/plakd-wire-types"
 readme = "README.md"
 keywords = ["agent", "protocol", "wire"]
 categories = ["development-tools"]
@@ -14,7 +14,7 @@ exclude.workspace = true
 
 [package.metadata.plakous]
 layer = "host"
-class = "published-internal"
+class = "repository-only"
 neutral = false
 
 [dependencies]

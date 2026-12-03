@@ -1,12 +1,12 @@
 [package]
 name = "plakd-core"
+publish = false
 description = "Internal workspace, orchestration, and hosted coordinator for plakd"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-documentation = "https://docs.rs/plakd-core"
 readme = "README.md"
 keywords = ["agent", "orchestration", "workspace", "sessions"]
 categories = ["development-tools"]
@@ -14,7 +14,7 @@ exclude.workspace = true
 
 [package.metadata.plakous]
 layer = "host"
-class = "published-internal"
+class = "repository-only"
 neutral = false
 
 [dependencies]

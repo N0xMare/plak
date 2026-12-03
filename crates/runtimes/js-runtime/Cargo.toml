@@ -1,12 +1,12 @@
 [package]
 name = "plakous-js-runtime"
+publish = false
 description = "QuickJS worker"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-documentation = "https://docs.rs/plakous-js-runtime"
 readme = "README.md"
 keywords = ["llm", "agent", "javascript", "sandbox"]
 categories = ["development-tools"]
@@ -14,7 +14,7 @@ exclude.workspace = true
 
 [package.metadata.plakous]
 layer = "engine"
-class = "published-internal"
+class = "repository-only"
 
 [features]
 test-hooks = []

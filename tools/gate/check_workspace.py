@@ -2419,6 +2419,35 @@ def dependency_cycle_errors(packages: dict[str, Package]) -> list[str]:
     return errors
 
 
+def registry_cohort_errors(packages: dict[str, Package]) -> list[str]:
+    closure: set[str] = set()
+    pending = ["plakous"] if "plakous" in packages else []
+    while pending:
+        name = pending.pop()
+        if name in closure:
+            continue
+        closure.add(name)
+        pending.extend(
+            dep["name"]
+            for dep in packages[name].metadata.get("dependencies", [])
+            if dep.get("kind") != "dev" and dep["name"] in packages
+        )
+
+    errors = []
+    for name, pkg in sorted(packages.items()):
+        if name not in closure:
+            if pkg.package_class != "repository-only" or pkg.metadata.get("publish") != []:
+                errors.append(
+                    f"{name}: outside the facade registry cohort; use repository-only and publish = false"
+                )
+        elif pkg.package_class == "repository-only" or pkg.metadata.get("publish") not in (
+            None,
+            ["crates-io"],
+        ):
+            errors.append(f"{name}: the facade registry cohort must be publishable to crates.io")
+    return errors
+
+
 def _check_workspace(root: Path = ROOT) -> int:
     graph = _cargo_resolve_graph(root)
     workspace = load_workspace(root, graph=graph)
@@ -2498,8 +2527,6 @@ def _check_workspace(root: Path = ROOT) -> int:
 
     for name, pkg in sorted(packages.items()):
         meta = pkg.metadata
-        if pkg.package_class == "repository-only" and meta.get("publish") != []:
-            errors.append(f"{name}: repository-only packages must have publish = false")
         if name != VENDOR_PACKAGE:
             if meta.get("edition") != "2024":
                 errors.append(f"{name}: edition must be 2024")
@@ -2553,6 +2580,7 @@ def _check_workspace(root: Path = ROOT) -> int:
     errors.extend(linkage_errors)
 
     errors.extend(dependency_cycle_errors(packages))
+    errors.extend(registry_cohort_errors(packages))
 
     if errors:
         for error in errors:
@@ -2571,7 +2599,7 @@ def _check_workspace(root: Path = ROOT) -> int:
 def main() -> int:
     if sys.argv[1:] == ["--standalone-packages"]:
         for name, package in sorted(load_workspace(ROOT).packages.items()):
-            if package.package_class != "repository-only":
+            if package.layer != "test":
                 print(name)
         return 0
     if sys.argv[1:] == ["--wasm-libraries"]:

@@ -93,7 +93,7 @@ export TMPDIR GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
 isolated_home=$PLAK_HOME
 unset PLAK_HOME
 
-# Supported packages (spec 06 §3) lint all targets standalone, and have
+# Supported libraries and the product (spec 06 §3) lint all targets standalone and have
 # a separate default-resolution doc build at release.
 supported_packages=(plakous plakous-agent plakous-model plakous-tools plakd)
 

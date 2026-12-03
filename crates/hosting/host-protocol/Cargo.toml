@@ -1,12 +1,12 @@
 [package]
 name = "plakous-host-protocol"
+publish = false
 description = "Wire types for the plakd agent JSONL host protocol"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-documentation = "https://docs.rs/plakous-host-protocol"
 readme = "README.md"
 keywords = ["llm", "agent", "protocol"]
 categories = ["development-tools"]
@@ -14,7 +14,7 @@ exclude.workspace = true
 
 [package.metadata.plakous]
 layer = "host"
-class = "published-internal"
+class = "repository-only"
 neutral = true
 
 [dependencies]

@@ -1176,7 +1176,7 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         checks = [c['args'] for c in calls if c['args'][0] == 'build']
         self.assertEqual(checks, BUILDS)
 
-    def test_supported_packages_build_alone_from_the_manifest_classes(self):
+    def test_supported_libraries_and_product_build_alone(self):
         import tomllib
 
         workspace = tomllib.loads((ROOT / 'Cargo.toml').read_text())['workspace']
@@ -1185,7 +1185,9 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
             package = tomllib.loads((ROOT / member / 'Cargo.toml').read_text())['package']
             if package.get('metadata', {}).get('plakous', {}).get('class') == 'supported':
                 supported.add(package['name'])
-        self.assertEqual(supported, set(SUPPORTED))
+        self.assertEqual(supported, set(SUPPORTED) - {'plakd'})
+        product = tomllib.loads((ROOT / 'bin/plakd/Cargo.toml').read_text())['package']
+        self.assertEqual(product['metadata']['plakous']['class'], 'repository-only')
         self.assertIn(
             f"supported_packages=({' '.join(SUPPORTED)})",
             (ROOT / 'tools/gate/dev-check.sh').read_text(),

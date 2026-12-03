@@ -74,9 +74,9 @@ pins the JavaScript-only API's external nameability; it is a compile fixture,
 not a second runnable agent implementation.
 
 No facade feature selection needs a `[patch]` table, including those that reach
-the Python evaluator. The evaluators run as worker executables:
-`cargo install --locked plakous-js-runtime plakous-py-worker` installs
-`plakous-js-host` and `plakous-py-host`.
+the Python evaluator. The evaluator executables `plakous-js-host` and
+`plakous-py-host` ship with the release artifacts, not as registry crates.
+For local examples, build the workers from the matching source checkout.
 
 ## Examples
 

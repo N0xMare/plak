@@ -32,7 +32,7 @@ curl -fsSL https://raw.githubusercontent.com/N0xMare/plak/v0.0.4/install.sh | PL
 ```
 
 For a source checkout with Rust 1.100.0 and the documented build prerequisites,
-use `just install release`. Detailed installation, Cargo alternatives and
+use `just install release`. Detailed installation, source builds and
 updates belong in [getting started](docs/user-guide/getting-started.md).
 
 ```sh

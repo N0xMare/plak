@@ -1,5 +1,6 @@
 [package]
 name = "plakous-py-worker"
+publish = false
 description = "Plak Python cell worker: the micro-monty interpreter on the cell protocol"
 version.workspace = true
 edition.workspace = true
@@ -14,7 +15,7 @@ exclude.workspace = true
 
 [package.metadata.plakous]
 layer = "engine"
-class = "published-internal"
+class = "repository-only"
 
 [[bin]]
 name = "plakous-py-host"

@@ -38,7 +38,7 @@ by the facade. The facade is the only L0 complete-workflow surface.
 no product handlers, configuration, persistence or runtime authority.
 
 The `plakd` binary package owns product policy and composition. Its
-published-internal `plakd-core` dependency owns hosted execution, workspaces,
+repository-only `plakd-core` dependency owns hosted execution, workspaces,
 the agent tree and its store. The core consumes the facade and host protocol,
 selects image normalization directly (chapter 06 §3), and never depends on
 the binary package. Neither product library supplies a supported Rust API.
@@ -66,19 +66,17 @@ Publication and Rust nameability confer accessibility, not support. A published
 package carries no direct-use compatibility, qualification, or support promise
 unless it is in the supported class.
 
-The workspace contains 18 packages: five supported, 10 published internal
-(the vendored `plakous-codex-code-mode-protocol` among them), and three
-repository-only. The supported and published-internal packages are publishable
-to crates.io as one exact cohort; the repository-only packages set
-`publish = false` (chapter 06 §1).
+The registry cohort is the facade and its non-dev workspace dependency
+closure (chapter 06 §6.5). Cargo metadata and the workspace checker own
+the package inventory. Repository-only packages set `publish = false`.
 
-- **Supported:** `plakous`, `plakous-agent`, `plakous-model`, `plakous-tools`,
-  `plakd`. Each has an exact inventory pinned by a compile fixture or process
-  test, not by whatever happens to be `pub`.
-- **Published internal:** the common, engine, protocol, provider,
-  host, and vendor crates listed in the crate map below.
-- **Repository-only:** `plakous-test-support`,
-  `plakous-offline-crash-harness`, `plakous-mcp-fake-server`.
+- **Supported:** the L0 Rust surfaces, each with an exact inventory pinned by
+  a compile fixture, not by whatever happens to be `pub`.
+- **Published internal:** the lower-layer packages that complete the
+  registry cohort, without supported direct-use Rust APIs.
+- **Repository-only:** the product, host libraries, evaluator workers and
+  test packages. The product's CLI and wire remain supported without
+  registry publication.
 
 Complete-workflow embedders depend on `plakous` alone. Narrow component
 embedders may use `plakous-agent`, `plakous-model` (Custom model integration),
