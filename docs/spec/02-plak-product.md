@@ -648,7 +648,10 @@ its complete feed may contain only creation and lease releases at that
 genesis. A tombstone is not admission evidence. Transfer the evidence
 unchanged and do not treat the genesis as executable. Candidate recovery
 retires it without constructing or replaying a session. All other settlement
-checks still apply.
+checks still apply. A quiescent head owned only by a closed child with a
+successful exact predecessor close receipt can retain undelivered job
+outcomes as history. That head cannot reopen; an executable head still
+requires recorded terminal job outcomes.
 It carries the sealed runtime image
 byte for byte, verifies exact runtime admission on disposable copies, and
 transforms schema-bound product and tree rows into a new, private product

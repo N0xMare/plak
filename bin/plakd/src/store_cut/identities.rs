@@ -1,12 +1,14 @@
 //! Offline-only identity census for the exact source cohort. It does not
 //! turn known runtime-only or historical data into product sessions.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use plakous::model::{BranchId, LineId, SessionId};
 use plakous::sessions::rehearsal::{self, OfflineReopenInspection, OfflineReopenOutcome};
-use plakous::sessions::{AgentSessions, SessionBackend, SessionLocator, SessionOperationId};
+use plakous::sessions::{
+    AgentSessions, AgentSessionsErrorKind, SessionBackend, SessionLocator, SessionOperationId,
+};
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _};
 use serde::Serialize;
 
@@ -23,6 +25,7 @@ pub(super) struct Inventory {
     retained_archive_receipts: u64,
     current_bound_heads: u64,
     current_provenance_only_heads: u64,
+    closed_child_heads_with_historical_jobs: u64,
     historical_branches: u64,
     archived_branches: u64,
     deleted_runtime_sessions: u64,
@@ -64,7 +67,7 @@ pub(super) fn qualify(
         &mut scope,
         &mut executable,
     )?;
-    read_nodes(&tree, &runtime, &mut inventory, &mut scope, &mut executable)?;
+    let closed = read_nodes(&tree, &runtime, &mut inventory, &mut scope, &mut executable)?;
     let mut create = create_provenance(&product)?;
     for id in unstarted {
         if scope.iter().any(|(session, _)| *session == id) || !create.insert(id) {
@@ -76,6 +79,7 @@ pub(super) fn qualify(
         runtime_path,
         &scope,
         &executable,
+        &closed,
         &create,
         &mut inventory,
     )?;
@@ -328,7 +332,7 @@ fn read_nodes(
     inventory: &mut Inventory,
     scopes: &mut BTreeSet<Scope>,
     executable: &mut BTreeSet<Scope>,
-) -> CliResult<()> {
+) -> CliResult<BTreeMap<Scope, SessionLocator>> {
     let malformed: bool = tree
         .query_row(
             "SELECT EXISTS(
@@ -358,18 +362,42 @@ fn read_nodes(
     }
     let mut read = tree
         .prepare(
-            "SELECT session_locator,line_id,parent_agent_id,status FROM agent_nodes WHERE session_locator IS NOT NULL
-         ORDER BY tree_id,agent_id",
+            "SELECT n.session_locator,n.line_id,n.parent_agent_id,n.status,
+                CASE WHEN n.parent_agent_id IS NOT NULL AND n.status='closed'
+                     AND n.active_turn=0 AND EXISTS(
+                    SELECT 1 FROM agent_attempts a
+                    WHERE a.tree_id=n.tree_id AND a.agent_id=n.agent_id AND a.attempt_id=n.attempt_id
+                      AND a.status='closed' AND a.turn_id IS NULL AND a.ended_at IS NOT NULL
+                      AND a.failure_kind IS NULL
+                ) THEN EXISTS(
+                    SELECT 1 FROM agent_operations o, json_each(o.terminal_response) v
+                    WHERE o.tree_id=n.tree_id AND o.tool_name='close_agent'
+                      AND o.terminal_code IS NULL
+                      AND json_extract(o.canonical_request,'$.agent_id')=n.agent_id
+                      AND COALESCE(json_extract(o.canonical_request,'$.expected_attempt_id'),n.attempt_id)=n.attempt_id
+                      AND v.type='array' AND json_extract(v.value,'$[0]')=n.agent_id
+                      AND json_extract(v.value,'$[1]')='closed'
+                ) ELSE 0 END
+             FROM agent_nodes n WHERE n.session_locator IS NOT NULL ORDER BY n.tree_id,n.agent_id",
         )
         .map_err(sql)?;
     let mut rows = read.query([]).map_err(sql)?;
+    let mut closed = BTreeMap::new();
     while let Some(row) = rows.next().map_err(sql)? {
         let raw: String = row.get(0).map_err(sql)?;
         let scope = verify_binding(runtime, &raw)?;
         if let Some(line) = row.get::<_, Option<String>>(1).map_err(sql)? {
             verify_node_line(runtime, scope, &line)?;
         }
-        scopes.insert(scope);
+        if !scopes.insert(scope) {
+            closed.remove(&scope);
+        } else if row.get::<_, bool>(4).map_err(sql)? {
+            closed.insert(
+                scope,
+                raw.parse()
+                    .map_err(|_| refuse("invalid retained locator"))?,
+            );
+        }
         if row.get::<_, Option<String>>(2).map_err(sql)?.is_some()
             && matches!(
                 row.get::<_, String>(3).map_err(sql)?.as_str(),
@@ -435,7 +463,7 @@ fn read_nodes(
         }
         inventory.retired_nodes += 1;
     }
-    Ok(())
+    Ok(closed)
 }
 
 fn verify_node_line(runtime: &Connection, scope: Scope, recorded: &str) -> CliResult<()> {
@@ -531,6 +559,7 @@ fn enumerate_runtime(
     runtime_path: &Path,
     scopes: &BTreeSet<Scope>,
     executable: &BTreeSet<Scope>,
+    closed: &BTreeMap<Scope, SessionLocator>,
     create: &BTreeSet<SessionId>,
     inventory: &mut Inventory,
 ) -> CliResult<()> {
@@ -580,17 +609,25 @@ fn enumerate_runtime(
         } else if selected == Some(true)
             && (bound || genesis && create.contains(&locator.session_id()))
         {
-            AgentSessions::inspect_settled_revision_sqlite(runtime_path, locator).map_err(
-                |error| {
-                    refuse(format!(
+            let scope = (locator.session_id(), locator.branch_id());
+            if let Err(error) =
+                AgentSessions::inspect_settled_revision_sqlite(runtime_path, locator)
+            {
+                // The stopped predecessor already closed this non-reopenable
+                // child. Its last checkpoint can predate delivery of job outcomes.
+                if error.kind() != AgentSessionsErrorKind::UnsettledProcesses
+                    || closed.get(&scope) != Some(&locator)
+                    || executable.contains(&scope)
+                {
+                    return Err(refuse(format!(
                         "retained live head is not settled ({:?})",
                         error.kind()
-                    ))
-                },
-            )?;
+                    )));
+                }
+                inventory.closed_child_heads_with_historical_jobs += 1;
+            }
             if bound {
                 inventory.current_bound_heads += 1;
-                let scope = (locator.session_id(), locator.branch_id());
                 if executable.contains(&scope) {
                     inventory.eligible_heads.insert(scope);
                 }
@@ -617,6 +654,67 @@ fn enumerate_runtime(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn historical_jobs_require_an_exact_exclusively_closed_child_and_successful_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = super::super::tests::legacy(dir.path(), COHORTS[1]);
+        let runtime = Connection::open_in_memory().unwrap();
+        let session = "10000000-0000-4000-8000-000000000000";
+        let branch = "20000000-0000-4000-8000-000000000000";
+        let checkpoint = "40000000-0000-4000-8000-000000000000";
+        let locator: SessionLocator = format!("{session}/{branch}/{checkpoint}").parse().unwrap();
+        let scope = (locator.session_id(), locator.branch_id());
+        runtime
+            .execute_batch(
+                "CREATE TABLE checkpoints(session_id,branch_id,checkpoint_id);
+             CREATE TABLE pruned_checkpoints(session_id,branch_id,checkpoint_id);
+             CREATE TABLE delete_tombstones(session_id);",
+            )
+            .unwrap();
+        runtime
+            .execute(
+                "INSERT INTO checkpoints VALUES (?1,?2,?3)",
+                (session, branch, checkpoint),
+            )
+            .unwrap();
+        tree.execute_batch(
+            "INSERT INTO agent_trees VALUES ('t','root',1,1,'live','single_lease','fixture','/fixture','{}',0,NULL);
+             INSERT INTO agent_nodes VALUES
+              ('t','root',NULL,0,'','','{}','schema',NULL,'tuple','codex',NULL,'running','fixture','read_only',NULL,NULL,'/fixture',NULL,0,NULL,NULL,0,NULL,NULL,NULL,NULL),
+              ('t','c1','root',1,'','','{}','schema',NULL,'tuple','codex',NULL,'closed','fixture','read_only','c1-a1',NULL,'/fixture',NULL,0,NULL,NULL,0,NULL,NULL,NULL,NULL);
+             INSERT INTO agent_attempts VALUES
+              ('t','c1-a1','c1','closed',1,NULL,0,NULL,NULL,NULL,1,2,NULL,NULL,NULL,NULL,NULL,0,0,0,0,0,NULL,'{}','schema','[]');",
+        ).unwrap();
+        tree.execute(
+            "UPDATE agent_nodes SET session_locator=?1 WHERE agent_id='c1'",
+            [locator.to_string()],
+        )
+        .unwrap();
+        let closed = |mut scopes| {
+            read_nodes(
+                &tree,
+                &runtime,
+                &mut Inventory::default(),
+                &mut scopes,
+                &mut BTreeSet::new(),
+            )
+            .unwrap()
+        };
+        assert!(closed(BTreeSet::new()).is_empty());
+        tree.execute(
+            "INSERT INTO agent_operations VALUES ('t','close','root','close_agent',?1,'digest',NULL,?2,NULL,NULL)",
+            (r#"{"agent_id":"c1","expected_attempt_id":"c1-a1"}"#, r#"[["c1","closed"]]"#),
+        ).unwrap();
+        assert_eq!(closed(BTreeSet::new()).get(&scope), Some(&locator));
+        assert!(closed(BTreeSet::from([scope])).is_empty());
+        tree.execute(
+            "UPDATE agent_nodes SET status='interrupted' WHERE agent_id='c1'",
+            [],
+        )
+        .unwrap();
+        assert!(closed(BTreeSet::new()).is_empty());
+    }
 
     #[test]
     fn archive_receipt_revision_may_be_zero_but_cannot_exceed_the_runtime_revision() {
