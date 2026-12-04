@@ -1,6 +1,10 @@
 //! Operator controls still suppress an idle root after its handoff continuation.
 
 use super::*;
+use plakous_host_protocol::{
+    SessionObservation,
+    status::{HostPhase, HostStatusDetail},
+};
 
 #[test]
 fn an_idle_interrupt_after_handoff_keeps_a_later_result_from_waking_the_root() {
@@ -9,6 +13,26 @@ fn an_idle_interrupt_after_handoff_keeps_a_later_result_from_waking_the_root() {
     };
     let (mut host, mut client, session, node, attachment) =
         handed_off_root(&fixture, script, json!([{"output":{"text":ANSWER}}]));
+    // The terminal can be durable while the turn driver still owns interrupts.
+    // Wait for the continuation's idle status, not the startup Ready status.
+    client.read_deadline = Some(Instant::now() + WAIT);
+    loop {
+        if matches!(
+            client.next(),
+            HostFrame::Event {
+                attachment: observed,
+                observation: SessionObservation::Status {
+                    phase: HostPhase::Idle,
+                    detail: Some(HostStatusDetail::TurnComplete),
+                    ..
+                },
+                ..
+            } if observed == attachment
+        ) {
+            break;
+        }
+    }
+    client.read_deadline = None;
     idle_turns(&fixture, &session, 2);
     assert_eq!(
         client.request(
