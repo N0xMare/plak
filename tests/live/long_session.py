@@ -2030,6 +2030,8 @@ def main(argv: list[str]) -> int:
     env.fixture_seed = args.fixture_seed
     binary_start = live.binary_sha256(env.binary)
     live.write_home(env.home, route)
+    if not live.prepare_codex_catalog(env, route, binary_start):
+        return 1
     results = []
     evidence = {}
     reported_pages = None

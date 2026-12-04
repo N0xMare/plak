@@ -154,7 +154,7 @@ class QualificationTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as directory,
             patch("smoke.selected_scenarios", return_value=(("compaction", "jsonl"),)),
-            patch("smoke.prepare_codex_catalog") as prepare,
+            patch("live.prepare_codex_catalog") as prepare,
             patch("smoke.run_named", side_effect=scenario),
             patch("smoke.capture_complete", return_value=True),
             patch("live.write_home"),

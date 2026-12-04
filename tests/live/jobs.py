@@ -2044,6 +2044,8 @@ def main(argv: list[str]) -> int:
         return 2
     binary_start = live.binary_sha256(env.binary)
     live.write_home(env.home, route)
+    if not live.prepare_codex_catalog(env, route, binary_start):
+        return 1
     jobs = Jobs(route, env)
     results = []
     evidence = {}

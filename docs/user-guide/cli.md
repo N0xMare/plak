@@ -592,6 +592,7 @@ Intel macOS, fail closed.
 
 The hosted session loop, speaking newline-delimited JSON (`v=1`) on
 stdin and stdout. Stdio is the pipe; there is no `plakd agent stdio` subcommand.
+For a cold Codex home, first [publish its catalog](getting-started.md#connect-your-client) with `plakd models codex`.
 Binding flags match `plakd run` (`--account`, `--model`, `--effort`,
 `--composition`, `--protocol`, `--session`); an omitted flag
 falls back to the `[root] agent` template's value, and `plakd agent` refuses to

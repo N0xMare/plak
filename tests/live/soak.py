@@ -464,6 +464,8 @@ def main(argv: list[str]) -> int:
     env.route = route
     binary_start = live.binary_sha256(env.binary)
     live.write_home(env.home, route)
+    if not live.prepare_codex_catalog(env, route, binary_start):
+        return 1
     repo = prepare_repo(live.ROOT / "target/live/cache/more-itertools", artifacts / "repo")
     capture_root = env.capture_root
     soak = Soak(route, env, repo)

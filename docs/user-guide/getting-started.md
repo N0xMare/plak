@@ -263,10 +263,11 @@ local startup requires the bridge's explicit `--auto-start` option. There is
 no public terminal application, `resume` picker or bare interactive launch.
 See [Integrating](integrating.md) for schema export and the wire contract.
 
-If a new Codex session reports that its catalog snapshot is missing, run
-`plakd models codex` with the same Plak home and gateway, then try again.
-The listing saves the authenticated catalog without running inference. The
-snapshot lives in the Plak home, so a gateway restart alone does not clear it.
+The host refreshes native catalogs at startup. If you log in to Codex after
+the host has started, run `plakd models codex` with the same Plak home and
+gateway, or restart the host. The listing saves the authenticated catalog
+without running inference. A gateway restart alone does not clear that
+snapshot from the Plak home.
 
 ## Where things live
 

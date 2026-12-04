@@ -2105,6 +2105,17 @@ def capture_integrity(segments: list[Path], pending: Collection[Path] = ()) -> b
     return not capture_problems(segments, pending)
 
 
+def codex_snapshots(home: Path, route: Route) -> list[Path]:
+    if route.account.partition("/")[0] != "codex":
+        return []
+    slot = route.account.replace("/", "~")
+    return [
+        path
+        for path in (home / "cache/subscription-catalogs").glob(f"{slot}-*.json")
+        if path.is_file() and not path.is_symlink()
+    ]
+
+
 def write_home(home: Path, route: Route, source_home: Path | None = None) -> None:
     """A private Plak home whose root template is `route`, with one worker it may spawn.
 
@@ -2114,6 +2125,19 @@ def write_home(home: Path, route: Route, source_home: Path | None = None) -> Non
     """
     (home / "agents").mkdir(parents=True, exist_ok=True)
     home.chmod(0o700)
+    # The published snapshot is nonsecret and the private scenario homes use
+    # the same account binding. Never seed from the operator's Plak home.
+    if source_home is not None and source_home != home:
+        snapshots = codex_snapshots(source_home, route)
+        if snapshots:
+            cache = home / "cache"
+            cache.mkdir(mode=0o700, exist_ok=True)
+            directory = cache / "subscription-catalogs"
+            directory.mkdir(mode=0o700, exist_ok=True)
+            for snapshot in snapshots:
+                target = directory / snapshot.name
+                target.write_bytes(snapshot.read_bytes())
+                target.chmod(0o600)
     source_home = source_home or Path.home() / ".plak"
     stored = source_home / "secrets" / api_key_filename(route.account)
     if route.account in API_KEY_ENV and stored.is_file():
@@ -2462,16 +2486,11 @@ class Env:
                 HARNESS, "capture directory must be owned, private and symlink-free"
             )
 
-    def environ(
-        self,
-        faults: str | None = None,
-        source: dict[str, str] | None = None,
-        capture_dir: Path | None = None,
-        home: Path | None = None,
+    def child_environment(
+        self, home: Path | None = None, source: dict[str, str] | None = None
     ) -> dict[str, str]:
         home = home or self.home
         check_socket_home(home)
-        self.lookup_faults = faults
         dropped = {"PLAK_TEST_FAULTS", "PLAK_HOME", "PLAK_TEST_EXCHANGE_CAPTURE_DIR"}
         # A stale environment key must never shadow a key copied from the
         # product-supported file store. Drop all supported API-key variables;
@@ -2480,6 +2499,18 @@ class Env:
         source = plak_child_source() if source is None else source
         env = {key: value for key, value in source.items() if key not in dropped}
         env["PLAK_HOME"] = str(home)
+        env["PLAK_LOG"] = AUTHORITY_DIAGNOSTICS_FILTER
+        return env
+
+    def environ(
+        self,
+        faults: str | None = None,
+        source: dict[str, str] | None = None,
+        capture_dir: Path | None = None,
+        home: Path | None = None,
+    ) -> dict[str, str]:
+        env = self.child_environment(home, source)
+        self.lookup_faults = faults
         capture_dir = (
             capture_dir or self.capture_root / f"segment-{len(self.capture_segments) + 1:03d}"
         )
@@ -2492,7 +2523,6 @@ class Env:
             raise ScenarioFailure(HARNESS, "capture segment must be fresh for each process")
         self.capture_segments.append(capture_dir)
         env["PLAK_TEST_EXCHANGE_CAPTURE_DIR"] = str(capture_dir)
-        env["PLAK_LOG"] = AUTHORITY_DIAGNOSTICS_FILTER
         if faults:
             env["PLAK_TEST_FAULTS"] = faults
         return env
@@ -2547,6 +2577,67 @@ class Env:
             atexit.register(self.close_gateway)
         self._gateway, self._gateway_selection = gateway, selection
         return env
+
+
+def prepare_codex_catalog(
+    env: Env, route: Route, binary_start: str, *, hosted: bool = True
+) -> bool:
+    """Run catalog-only preparation or retain a pre-inference HARNESS refusal."""
+    if not hosted or route.account.partition("/")[0] != "codex":
+        return True
+    try:
+        _publish_codex_catalog(env, route)
+    except ScenarioFailure as failure:
+        report = {
+            **route_report(route),
+            "pre_attempt_error": str(failure),
+            "binary_sha256_start": binary_start,
+        }
+        (env.artifacts / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+        print(f"harness: {failure}; no paid scenarios started", file=sys.stderr)
+        return False
+    return True
+
+
+def _publish_codex_catalog(env: Env, route: Route) -> None:
+    """Publish the catalog in the disposable caller home before any paid turn."""
+    command = f"`plakd models {route.account}`"
+    source = env.child_environment()
+    try:
+        child = env.gateway_env(source)
+    except ScenarioFailure:
+        raise ScenarioFailure(HARNESS, f"{command}: could not start the private gateway") from None
+    try:
+        result = subprocess.run(
+            [env.binary, "models", route.account],
+            cwd=env.home,
+            env=child,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=90,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        raise ScenarioFailure(HARNESS, f"{command}: catalog preflight could not complete") from None
+    if result.returncode:
+        if f"plakd login {route.account}" in result.stderr:
+            detail = "the existing login is unavailable; the owner may need to log in"
+        else:
+            detail = compatibility_notice_refusal(result.stderr) or (
+                f"catalog preflight exited {result.returncode}; check login and consent"
+            )
+        raise ScenarioFailure(HARNESS, f"{command}: {detail}")
+    # A listing can succeed even though publication was skipped.
+    if "live models remain available" in result.stderr or not codex_snapshots(env.home, route):
+        raise ScenarioFailure(
+            HARNESS, f"{command} did not publish a usable gateway catalog snapshot"
+        )
+    for line in result.stdout.splitlines():
+        model, *fields = line.split("\t")
+        if model == route.model and not any(field.startswith("unavailable=") for field in fields):
+            return
+    raise ScenarioFailure(HARNESS, f"{command} did not list {route.model} as available")
 
 
 def run_cli(

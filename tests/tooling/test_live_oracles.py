@@ -59,33 +59,138 @@ class LiveOracleTests(unittest.TestCase):
             self.addCleanup(shutil.rmtree, home)
         return home
 
-    def test_codex_smoke_stops_before_inference_when_catalog_publication_is_skipped(self):
-        artifacts = self.capture_workspace / "attempt"
-        home = self.home(artifacts)
+    def test_codex_smoke_catalog_refusals_stop_before_inference(self):
         binary = self.capture_workspace / "plakd"
         binary.write_bytes(b"offline fixture")
-        models = Mock(
-            returncode=0,
-            stdout="gpt-6.1-sol\tvisibility=list\ttool_mode=code_mode_only\n",
-            stderr="warning: could not write the snapshot; live models remain available\n",
+        row = "gpt-6.1-sol\tvisibility=list"
+        cases = (
+            (3, "", "run `plakd login codex`", "the owner may need to log in"),
+            (3, "", "the codex compatibility notice is not accepted", "accept it once"),
+            (0, row, "warning: live models remain available", "did not publish"),
+            (0, "other-model\tvisibility=list", "", "did not list gpt-6.1-sol as available"),
+            (0, row + "\tunavailable=example", "", "did not list gpt-6.1-sol as available"),
+        )
+        for i, (rc, stdout, stderr, remedy) in enumerate(cases):
+            with self.subTest(remedy=remedy):
+                artifacts = self.capture_workspace / f"attempt-{i}"
+                home = self.home(artifacts)
+                if i >= 3:
+                    directory = home / "cache/subscription-catalogs"
+                    directory.mkdir(parents=True)
+                    (directory / "codex-fixture.json").write_text("{}")
+                with (
+                    patch.object(live, "isolate_test_environment"),
+                    patch.object(live, "capture_root_mismatch", return_value=None),
+                    patch.object(
+                        live.subprocess,
+                        "run",
+                        return_value=Mock(returncode=rc, stdout=stdout, stderr=stderr),
+                    ) as run,
+                    patch.object(smoke, "run_named") as scenario,
+                    redirect_stderr(io.StringIO()),
+                ):
+                    code = smoke.main(
+                        ["codex-sol", "--binary", str(binary), "--artifacts", str(artifacts)]
+                    )
+                self.assertEqual(code, 1)
+                scenario.assert_not_called()
+                self.assertEqual(run.call_args.args[0], [binary, "models", "codex"])
+                self.assertEqual(run.call_args.kwargs["env"]["PLAK_HOME"], str(home))
+                report = json.loads((artifacts / "report.json").read_text())
+                self.assertIn(remedy, report["pre_attempt_error"])
+                self.assertEqual(qualification.score_report(code, report)[0], live.HARNESS)
+
+    def test_codex_catalog_prepares_the_caller_and_its_private_scenario_home(self):
+        artifacts = self.capture_workspace / "attempt"
+        home = self.home(artifacts)
+        clone = self.home(artifacts, "scenario")
+        binary = self.capture_workspace / "plakd"
+        binary.write_bytes(b"offline fixture")
+        launches = []
+
+        def gateway(env, child):
+            self.assertEqual(child["PLAK_HOME"], str(home))
+            if not launches:
+                env.fixture_gateway = object()
+            launches.append(env.fixture_gateway)
+            return child
+
+        def models(argv, **kwargs):
+            self.assertEqual(argv, [binary, "models", "codex"])
+            self.assertEqual(kwargs["cwd"], home)
+            child = kwargs["env"]
+            self.assertEqual(child["PLAK_LOG"], live.AUTHORITY_DIAGNOSTICS_FILTER)
+            self.assertFalse(source.keys() & child.keys())
+            directory = home / "cache/subscription-catalogs"
+            directory.mkdir(parents=True)
+            (directory / "codex-fixture.json").write_text("{}")
+            return Mock(returncode=0, stdout="gpt-6.1-sol\tvisibility=list", stderr="")
+
+        def scenario(runner, _name):
+            env = runner.env
+            self.assertEqual(env.home, home)
+            env.gateway_env(env.environ())
+            live.write_home(clone, runner.route, home)
+            snapshot = clone / "cache/subscription-catalogs/codex-fixture.json"
+            self.assertEqual(snapshot.read_text(), "{}")
+            self.assertEqual(snapshot.stat().st_mode & 0o777, 0o600)
+            return "complete"
+
+        source = dict.fromkeys(
+            [*live.API_KEY_ENV.values(), "PLAK_TEST_FAULTS", "PLAK_TEST_EXCHANGE_CAPTURE_DIR"],
+            "ignored",
         )
         with (
             patch.object(live, "isolate_test_environment"),
+            patch.object(live, "plak_child_source", return_value=source),
             patch.object(live, "capture_root_mismatch", return_value=None),
-            patch.object(smoke.subprocess, "run", return_value=models) as run,
-            patch.object(smoke, "run_named") as scenario,
-            redirect_stderr(io.StringIO()),
+            patch.object(live.Env, "gateway_env", gateway),
+            patch.object(live.subprocess, "run", side_effect=models) as run,
+            patch.object(smoke, "run_named", side_effect=scenario),
+            patch.object(smoke, "capture_complete", return_value=True),
         ):
-            code = smoke.main(["codex-sol", "--binary", str(binary), "--artifacts", str(artifacts)])
-        self.assertEqual(code, 1)
-        scenario.assert_not_called()
-        self.assertEqual(run.call_args.args[0], [binary, "models", "codex"])
-        self.assertEqual(run.call_args.kwargs["env"]["PLAK_HOME"], str(home))
-        report = json.loads((artifacts / "report.json").read_text())
-        self.assertIn(
-            "did not publish a usable gateway catalog snapshot", report["pre_attempt_error"]
-        )
-        self.assertEqual(qualification.score_report(code, report)[0], live.HARNESS)
+            code = smoke.main(
+                [
+                    "codex-sol",
+                    "--binary",
+                    str(binary),
+                    "--artifacts",
+                    str(artifacts),
+                    "--only",
+                    "jsonl_task",
+                ]
+            )
+        self.assertEqual(code, 0)
+        run.assert_called_once()
+        self.assertEqual(len(launches), 2)
+        self.assertIs(launches[0], launches[1])
+
+    def test_codex_catalog_is_not_fetched_for_other_routes_or_cli_only(self):
+        binary = self.capture_workspace / "plakd"
+        binary.write_bytes(b"offline fixture")
+        for route, scenario in (("grok", "jsonl_task"), ("codex-sol", "cli_task")):
+            artifacts = self.capture_workspace / route
+            self.home(artifacts)
+            with (
+                patch.object(live, "isolate_test_environment"),
+                patch.object(live, "capture_root_mismatch", return_value=None),
+                patch.object(live.subprocess, "run") as run,
+                patch.object(smoke, "run_named", return_value="complete"),
+                patch.object(smoke, "capture_complete", return_value=True),
+            ):
+                code = smoke.main(
+                    [
+                        route,
+                        "--binary",
+                        str(binary),
+                        "--artifacts",
+                        str(artifacts),
+                        "--only",
+                        scenario,
+                    ]
+                )
+            self.assertEqual(code, 0)
+            run.assert_not_called()
 
     def test_pre_admission_refusal_consumes_unidentified_idle_edge(self):
         agent = live.Agent.__new__(live.Agent)

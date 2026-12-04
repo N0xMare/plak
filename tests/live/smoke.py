@@ -23,7 +23,6 @@ from __future__ import annotations
 import argparse
 import json
 import signal
-import subprocess
 import sys
 import time
 import traceback
@@ -728,52 +727,6 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def prepare_codex_catalog(env: live.Env, route: live.Route) -> None:
-    """Publish the catalog in the disposable caller home before any paid turn."""
-    command = f"`plakd models {route.account}`"
-    source = live.plak_child_source()
-    for key in ("PLAK_TEST_EXCHANGE_CAPTURE_DIR", "PLAK_TEST_FAULTS"):
-        source.pop(key, None)
-    source["PLAK_HOME"] = str(env.home)
-    try:
-        child = env.gateway_env(source)
-    except ScenarioFailure:
-        raise ScenarioFailure(HARNESS, f"{command}: could not start the private gateway") from None
-    try:
-        result = subprocess.run(
-            [env.binary, "models", route.account],
-            cwd=env.home,
-            env=child,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=90,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        raise ScenarioFailure(HARNESS, f"{command}: catalog preflight could not complete") from None
-    if result.returncode:
-        if f"plakd login {route.account}" in result.stderr:
-            detail = "the existing login is unavailable; the owner may need to log in"
-        else:
-            detail = live.compatibility_notice_refusal(result.stderr) or (
-                f"catalog preflight exited {result.returncode}; check login and consent"
-            )
-        raise ScenarioFailure(HARNESS, f"{command}: {detail}")
-    # A listing can succeed even though publication was skipped.
-    snapshot = env.home / "cache/subscription-catalogs"
-    slot = route.account.replace("/", "~")
-    if "live models remain available" in result.stderr or not any(snapshot.glob(f"{slot}-*.json")):
-        raise ScenarioFailure(
-            HARNESS, f"{command} did not publish a usable gateway catalog snapshot"
-        )
-    for line in result.stdout.splitlines():
-        model, *fields = line.split("\t")
-        if model == route.model and not any(field.startswith("unavailable=") for field in fields):
-            return
-    raise ScenarioFailure(HARNESS, f"{command} did not list {route.model} as available")
-
-
 def main(argv: list[str]) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -792,16 +745,10 @@ def main(argv: list[str]) -> int:
     live.write_home(env.home, route)
     smoke = Smoke(route, env)
     scenarios = selected_scenarios({name for name in args.only.split(",") if name})
-    if route.account.split("/", 1)[0] == "codex" and any(
-        surface == "jsonl" for _, surface in scenarios
+    if not live.prepare_codex_catalog(
+        env, route, binary_start, hosted=any(surface == "jsonl" for _, surface in scenarios)
     ):
-        try:
-            prepare_codex_catalog(env, route)
-        except ScenarioFailure as failure:
-            report = {"pre_attempt_error": str(failure), "binary_sha256_start": binary_start}
-            (artifacts / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-            print(f"harness: {failure}; no paid scenarios started", file=sys.stderr)
-            return 1
+        return 1
     results = []
     evidence = {}
     for name, surface in scenarios:
