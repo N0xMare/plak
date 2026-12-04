@@ -1,7 +1,7 @@
-# Release workflow. A pushed v* tag gates on fmt, policy, cargo-deny, clippy,
-# and offline nextest before building the two release tarballs and wire schemas,
-# attesting them, and creating the GitHub Release. A manual workflow_dispatch
-# run exercises the same gate + build/packaging dry run without publishing.
+# A pushed v* tag gates on recorded upstream currency, fmt, policy, cargo-deny,
+# clippy and offline nextest before building, attesting and publishing the two
+# release tarballs and wire schemas. A manual workflow_dispatch rehearses the
+# build without publishing and reports upstream currency without blocking.
 name: release
 
 on:
@@ -20,6 +20,11 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify recorded upstream currency
+        if: github.ref_type == 'tag' && github.event_name == 'push'
+        run: python3 tools/dev/upstream_currency.py verify --tag-at "$(git log -1 --format=%cI)"
+      - name: Report recorded upstream currency (dry run)
+        if: github.event_name == 'workflow_dispatch'
+        continue-on-error: true
         run: python3 tools/dev/upstream_currency.py verify
       - name: Toolchain
         run: |
@@ -94,7 +99,7 @@ jobs:
           TAG: ${{ github.ref_name }}
           REF_TYPE: ${{ github.ref_type }}
         run: |
-          if [ "$REF_TYPE" = tag ]; then
+          if [ "$REF_TYPE" = tag ] && [ "$GITHUB_EVENT_NAME" = push ]; then
             tools/release/package-release.sh --tag "$TAG" --out dist
           else
             tools/release/package-release.sh --untagged --out dist
@@ -114,7 +119,7 @@ jobs:
 
   release:
     needs: [check, build]
-    if: github.ref_type == 'tag'
+    if: github.ref_type == 'tag' && github.event_name == 'push'
     runs-on: ubuntu-24.04
     permissions:
       contents: write

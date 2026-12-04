@@ -40,8 +40,9 @@ separately. Before tagging, update the manifest for adopted changes or record a
 decision for the exact upstream version with `version`, `retained_version`,
 `reviewed_at`, and `reason`. Run the check again, copy its snapshot from
 `target/upstream-currency/` to `tools/release/`, commit it, and run
-`just upstream verify`. If a channel has no public release history, review its
-current stable release even if it is newer than the cutoff.
+`just upstream verify`. Grok's channel has no public release history, so it
+costs a review or explicit decision for the current stable release even if
+it was just promoted: the grace window cannot defer it.
 
 ## Pull requests
 

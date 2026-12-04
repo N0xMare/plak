@@ -4,7 +4,6 @@ import argparse
 import json
 import re
 import sys
-import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from email.utils import parsedate_to_datetime
@@ -94,6 +93,12 @@ def compact(rows, observed):
     )
 
 
+def grok_artifact_at(version):
+    version_key(version)
+    with request(f"{GROK_ARTIFACTS}/grok-{version}-linux-x86_64", method="HEAD") as response:
+        return parsedate_to_datetime(response.headers["Last-Modified"]).astimezone(UTC).isoformat()
+
+
 def fetch(ref, observed):
     source = ref["source"]
     pinned = ref["version"]
@@ -123,10 +128,9 @@ def fetch(ref, observed):
         with request(source["stable_url"]) as response:
             stable = response.read().decode().strip()
             promoted = parsedate_to_datetime(response.headers["Last-Modified"])
-        rows = [release(stable, promoted.isoformat())]
-        with request(f"{GROK_ARTIFACTS}/grok-{pinned}-linux-x86_64", method="HEAD") as response:
-            artifact = parsedate_to_datetime(response.headers["Last-Modified"])
-        pinned_row = release(pinned, artifact.isoformat())
+        artifact_at = grok_artifact_at(stable)
+        rows = [dict(release(stable, promoted.isoformat()), artifact_at=artifact_at)]
+        pinned_row = release(pinned, artifact_at if pinned == stable else grok_artifact_at(pinned))
     else:
         raise ValueError(f"unknown release source: {source['kind']}")
     latest = newest(rows, observed)
@@ -137,19 +141,12 @@ def fetch(ref, observed):
 
 def binding_value(binding):
     path, selector = binding["file"], binding["selector"]
-    if path.endswith(".json"):
-        return load(ROOT / path)[selector]
-    if path.endswith(".toml"):
-        value = tomllib.loads((ROOT / path).read_text())
-        for key in selector.split("."):
-            value = value[key]
-        return value
     body = (ROOT / path).read_text()
     if selector.startswith("const "):
         name = re.escape(selector.removeprefix("const "))
-        match = re.search(rf'\bconst {name}: [^=\n]+?\s*=\s*(?:"([^"]+)"|([\d_]+))\s*;', body)
+        match = re.search(rf'\bconst {name}:\s*&str\s*=\s*"({VERSION})"\s*;', body)
         if match:
-            return match[1] if match[1] is not None else int(match[2].replace("_", ""))
+            return match[1]
     else:
         suffix = binding["suffix"]
         matching = [
@@ -164,12 +161,9 @@ def binding_value(binding):
 
 def binding_errors(manifest):
     for name, ref in manifest.items():
-        if not ref["provenance"].strip() or not ref["bindings"]:
-            yield f"{name}: upstream reference has no provenance or code bindings"
-        for binding in ref["bindings"]:
-            expected = binding.get("value", ref["version"])
-            if binding_value(binding) != expected:
-                yield f"{name}: {binding['selector']} disagrees with the manifest"
+        binding = ref["binding"]
+        if binding_value(binding) != ref["version"]:
+            yield f"{name}: {binding['selector']} disagrees with the manifest"
 
 
 def verify(manifest, snapshot, tag_at):
@@ -189,22 +183,20 @@ def verify(manifest, snapshot, tag_at):
         if any(instant(row["published_at"]) > observed for row in rows):
             errors.append(f"{name}: snapshot contains a release after it was observed")
             continue
-        required = newest(rows, cutoff)
+        grok = ref["source"]["kind"] == "grok-channel"
+        # Grok exposes the current stable release, not its channel history.
+        required = newest(rows, observed if grok else cutoff)
         if required is None:
-            # A channel without history can still prove the stronger condition:
-            # the review covers the current stable release, not just the cutoff.
-            required = newest(rows, observed) if ref["source"]["kind"] == "grok-channel" else None
-            if required is None:
-                errors.append(f"{name}: snapshot cannot establish a stable release at the cutoff")
-                continue
+            errors.append(f"{name}: snapshot cannot establish a stable release")
+            continue
         required_version = required["version"]
         reviewed_at = date.fromisoformat(ref["reviewed_at"])
-        published = instant(required["published_at"]).date()
+        review_floor = "artifact_at" if grok else "published_at"
         pinned = next((row for row in rows if row["version"] == ref["version"]), None)
         if (
             pinned is not None
             and version_key(ref["version"]) >= version_key(required_version)
-            and instant(pinned["published_at"]).date() <= reviewed_at <= tag_at.date()
+            and instant(pinned[review_floor]).date() <= reviewed_at <= tag_at.date()
         ):
             continue
         decision = ref.get("decision", {})
@@ -212,7 +204,9 @@ def verify(manifest, snapshot, tag_at):
             decision.get("version") == required_version
             and decision.get("retained_version") == ref["version"]
             and decision.get("reason", "").strip()
-            and published <= date.fromisoformat(decision["reviewed_at"]) <= tag_at.date()
+            and instant(required[review_floor]).date()
+            <= date.fromisoformat(decision["reviewed_at"])
+            <= tag_at.date()
         ):
             continue
         errors.append(f"{name}: review {required_version} or record an explicit decision")

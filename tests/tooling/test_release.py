@@ -925,7 +925,17 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn('    tags: ["v*"]', trigger)
         # A manual run is the pre-tag dry run: it packages untagged and never releases.
         release_job = text.split("\n  release:\n", 1)[1]
-        self.assertIn("    if: github.ref_type == 'tag'", release_job.split("\n    steps:", 1)[0])
+        push_tag = "if: github.ref_type == 'tag' && github.event_name == 'push'"
+        self.assertIn(push_tag, release_job.split("\n    steps:", 1)[0])
+        self.assertIn('if [ "$REF_TYPE" = tag ] && [ "$GITHUB_EVENT_NAME" = push ]; then', text)
+        verify, dry_run = text.split("      - name: Verify recorded upstream currency\n", 1)[
+            1
+        ].split("      - name: Report recorded upstream currency (dry run)\n", 1)
+        self.assertIn(push_tag, verify)
+        self.assertIn('--tag-at "$(git log -1 --format=%cI)"', verify)
+        dry_run = dry_run.split("      - name:", 1)[0]
+        self.assertIn("if: github.event_name == 'workflow_dispatch'", dry_run)
+        self.assertIn("continue-on-error: true", dry_run)
         self.assertIn('package-release.sh --untagged --out dist', text)
         uses = re.findall(r"uses: (\S+)", text)
         self.assertTrue(uses)

@@ -38,6 +38,7 @@ TREE_READERS = {
     "test_live_jobs",
     "test_nextest_lanes",
     "test_pinned_callback_ports",
+    "test_upstream_currency",
     "test_uuid_features",
 }
 FULL_TOOLING_PREFIXES = (

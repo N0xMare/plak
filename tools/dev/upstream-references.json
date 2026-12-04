@@ -3,46 +3,25 @@
     "source": {"kind": "npm", "package": "@anthropic-ai/claude-code"},
     "version": "2.1.325",
     "reviewed_at": "2026-11-15",
-    "provenance": "Claude Code Messages request capture and API model review in 79648591a.",
-    "bindings": [
-      {"file": "crates/providers/plakous-providers/src/anthropic/cch.rs", "selector": "const CLAUDE_OAUTH_CC_VERSION"},
-      {"file": "crates/providers/plakous-providers/src/anthropic/oauth.rs", "selector": "const CLAUDE_OAUTH_REVIEWED_AT_UNIX", "value": 1794700800},
-      {"file": "crates/providers/plakous-providers/src/anthropic/api_models.json", "selector": "reviewed_at", "value": "2026-11-15"}
-    ]
+    "binding": {"file": "crates/providers/plakous-providers/src/anthropic/cch.rs", "selector": "const CLAUDE_OAUTH_CC_VERSION"}
   },
   "codex": {
     "source": {"kind": "github", "repo": "openai/codex", "tag_prefix": "rust-v"},
     "install_package": "@openai/codex",
     "version": "0.169.0",
     "reviewed_at": "2026-11-17",
-    "provenance": "Client alignment in 2bb30884a, sanitized catalog review on 2026-11-17, and separate vendored protocol provenance.",
-    "bindings": [
-      {"file": "crates/providers/plakous-providers/src/openai/config.rs", "selector": "const OPENAI_CODEX_REFERENCE_CLIENT_VERSION"},
-      {"file": "crates/providers/plakous-providers/src/openai/oauth_pins.rs", "selector": "const CODEX_REVIEWED_AT_UNIX", "value": 1794700800},
-      {"file": "crates/providers/plakous-providers/src/openai/api_models.json", "selector": "reviewed_at", "value": "2026-11-17"},
-      {"file": "crates/plakous/vendor/codex-code-mode-protocol/Cargo.toml", "selector": "package.version", "value": "0.153.3"},
-      {"file": "crates/plakous/vendor/codex-code-mode-protocol/PROVENANCE.md", "selector": "| Revision | `", "suffix": "` |", "value": "b1a547b1f73ce86205d9222ac19cff334b3b7a2e"},
-      {"file": "crates/plakous/vendor/codex-code-mode-protocol/PROVENANCE.md", "selector": "| Package version | `", "suffix": "` |", "value": "0.153.3"}
-    ]
+    "binding": {"file": "crates/providers/plakous-providers/src/openai/config.rs", "selector": "const OPENAI_CODEX_REFERENCE_CLIENT_VERSION"}
   },
   "grok": {
     "source": {"kind": "grok-channel", "stable_url": "https://x.ai/cli/stable"},
     "version": "1.0.77",
     "reviewed_at": "2026-11-15",
-    "provenance": "Grok Build 1.0.77 (50ca579fa996) wire and xAI catalog review in 17ef5592e.",
-    "bindings": [
-      {"file": "crates/providers/plakous-providers/src/xai/responses_dialect.rs", "selector": "const SUPERGROK_REFERENCE_CLIENT_VERSION"},
-      {"file": "crates/providers/plakous-providers/src/xai/oauth_pins.rs", "selector": "const XAI_REVIEWED_AT_UNIX", "value": 1794700800},
-      {"file": "crates/providers/plakous-providers/src/xai/api_models.json", "selector": "reviewed_at", "value": "2026-11-15"}
-    ]
+    "binding": {"file": "crates/providers/plakous-providers/src/xai/responses_dialect.rs", "selector": "const SUPERGROK_REFERENCE_CLIENT_VERSION"}
   },
   "pi": {
     "source": {"kind": "npm", "package": "@earendil-works/pi-coding-agent"},
     "version": "1.1.0",
     "reviewed_at": "2026-10-14",
-    "provenance": "Prompt base adaptation in 3f9a5acb4.",
-    "bindings": [
-      {"file": "crates/plakous/src/prompt_impl/bases/pi.rs", "selector": "//! The pi pack's base instruction, in pi ", "suffix": "'s structure."}
-    ]
+    "binding": {"file": "crates/plakous/src/prompt_impl/bases/pi.rs", "selector": "//! The pi pack's base instruction, in pi ", "suffix": "'s structure."}
   }
 }

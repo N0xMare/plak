@@ -355,11 +355,12 @@ or inconsistent facts. Override builds do not prove reproducibility.
 
 `release.yml` is the only workflow: check, build both targets, attest
 archives/schemas and publish tagged artifacts. Manual dry run publishes
-no release; tag only a passing commit. Before tagging, review each vertical
-against its latest stable upstream harness release outside the grace window
-defined in `tools/dev/upstream_currency.py`. Adopt model-visible differences
-or record an explicit decision with a reason. Release verification requires
-a recorded upstream snapshot covering the cutoff and checks it offline.
+no release; tag only a passing commit. Before tagging, review each upstream
+reference enrolled in `tools/dev/upstream-references.json` against its latest
+stable upstream harness release outside the grace window defined in
+`tools/dev/upstream_currency.py`. Adopt model-visible differences or record
+an explicit decision with a reason. Release verification requires a recorded
+upstream snapshot covering the cutoff and checks it offline.
 RCs never become latest.
 Pin actions by full SHA and repin the stable installer before final
 release checks, not for a prerelease.
