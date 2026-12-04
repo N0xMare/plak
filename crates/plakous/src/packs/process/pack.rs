@@ -38,6 +38,7 @@ impl fmt::Debug for ProcessToolPack {
             .debug_struct("ProcessToolPack")
             .field("job_config", &self.job_config)
             .field("registers", &self.process.is_some())
+            .field("sealed_codex_permissions", &self.sealed_codex_permissions)
             .finish()
     }
 }
