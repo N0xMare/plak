@@ -774,7 +774,7 @@ fn preceding_claude_direct_projections_are_reconstructed_and_admitted()
         let preceding = plakous::tools::CodingPresentation::Claude.preceding_projection(
             job,
             registry.clone(),
-            current.target().clone(),
+            current,
             &plakous::tools::CodingPresentation::Claude.projection_extensions(
                 job,
                 registry.clone(),

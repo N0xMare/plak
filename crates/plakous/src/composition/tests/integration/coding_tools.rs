@@ -3025,7 +3025,8 @@ fn claude_projection_with(
     let claude = plakous_tools::CodingPresentation::Claude;
     let job = plakous_tools::JobConfig::default();
     Ok(if preceding {
-        claude.preceding_projection(job, registry, target, &[], &[])?
+        let sealed = claude.projection_map(job, registry.clone(), target)?;
+        claude.preceding_projection(job, registry, &sealed, &[], &[])?
     } else {
         claude.projection_map(job, registry, target)?
     })

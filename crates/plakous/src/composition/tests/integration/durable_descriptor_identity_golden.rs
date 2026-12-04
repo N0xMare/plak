@@ -465,10 +465,15 @@ fn preceding_pi_tool_descriptor_bytes_are_preserved() -> Result<(), TestError> {
         } else {
             Vec::new()
         };
+        let sealed = projection(
+            CodingPresentation::Pi,
+            registry(with_topology)?,
+            with_topology,
+        )?;
         let preceding = CodingPresentation::Pi.preceding_projection(
             plakous_tools::JobConfig::default(),
             registry(with_topology)?,
-            target()?,
+            &sealed,
             &extras,
             &[],
         )?;
@@ -501,16 +506,16 @@ fn preceding_claude_tool_descriptor_bytes_are_preserved() -> Result<(), TestErro
             Vec::new()
         };
         let frozen = registry(with_topology)?;
+        let current = projection(CodingPresentation::Claude, frozen.clone(), with_topology)?;
         let preceding = CodingPresentation::Claude.preceding_projection(
             plakous_tools::JobConfig::default(),
-            frozen.clone(),
-            target()?,
+            frozen,
+            &current,
             &extras,
             &[],
         )?;
         let descriptor = FrozenToolProjectionDescriptorV2::capture(&preceding)?;
         assert_eq!(digest_hex(&descriptor.encode_v2()?), expected);
-        let current = projection(CodingPresentation::Claude, frozen, with_topology)?;
         assert_ne!(current.digest(), preceding.digest());
     }
     Ok(())
