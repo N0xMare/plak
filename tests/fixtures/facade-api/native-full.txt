@@ -33268,9 +33268,11 @@ pub fn plakous_providers::anthropic::decode_claude_subscription_usage(&[u8], pla
 pub fn plakous_providers::anthropic::first_user_text(&plakous_model::descriptor::ValidatedRequestPlan) -> &str
 pub async fn plakous_providers::anthropic::list_anthropic_api_models(&plakous_providers::anthropic::AnthropicKeySource, core::option::Option<alloc::sync::Arc<dyn plakous_providers::transport::ExchangeObserver>>, &plakous_providers::transport::RouteTransport) -> core::result::Result<alloc::vec::Vec<plakous_providers::anthropic::AnthropicListedModel>, plakous_providers::anthropic::AnthropicError>
 pub async fn plakous_providers::anthropic::list_anthropic_api_models_over(&plakous_providers::anthropic::AnthropicKeySource, &plakous_providers::transport::Client) -> core::result::Result<alloc::vec::Vec<plakous_providers::anthropic::AnthropicListedModel>, plakous_providers::anthropic::AnthropicError>
+pub fn plakous_providers::anthropic::models_probe() -> plakous_providers::auth::custody::ProbeRead
 pub fn plakous_providers::anthropic::parse_claude_oauth_authorization_input(&str, &str) -> core::option::Option<alloc::string::String>
 pub fn plakous_providers::anthropic::parse_claude_oauth_token_grant(&[u8]) -> core::result::Result<plakous_providers::anthropic::ClaudeOAuthTokenGrant, plakous_providers::anthropic::AnthropicError>
 pub fn plakous_providers::anthropic::start_anthropic_messages_model_call(plakous_providers::anthropic::AnthropicLocalHttpServiceFactory, plakous_model::descriptor::ResolvedModelDescriptor, plakous_model::model::ModelCallContext) -> plakous_model::model::StartModelCall
+pub fn plakous_providers::anthropic::usage_probe() -> plakous_providers::auth::custody::ProbeRead
 pub type plakous_providers::anthropic::AnthropicKeySource = dyn plakous_providers::auth::api_key::ApiKeySource<plakous_providers::anthropic::AnthropicApiKeyRequest>
 pub type plakous_providers::anthropic::AnthropicRetryRevalidation = alloc::sync::Arc<(dyn core::ops::function::Fn(plakous_providers::anthropic::AnthropicPlatformRoute) -> core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<plakous_providers::anthropic::AnthropicRetryGrant, plakous_providers::anthropic::AnthropicError>> + core::marker::Send)>> + core::marker::Send + core::marker::Sync)>
 pub mod plakous_providers::auth
@@ -34051,6 +34053,17 @@ impl core::marker::Unpin for plakous_providers::auth::custody::LocalKeyCustodian
 impl core::marker::UnsafeUnpin for plakous_providers::auth::custody::LocalKeyCustodian
 impl !core::panic::unwind_safe::RefUnwindSafe for plakous_providers::auth::custody::LocalKeyCustodian
 impl !core::panic::unwind_safe::UnwindSafe for plakous_providers::auth::custody::LocalKeyCustodian
+pub struct plakous_providers::auth::custody::ProbeRead
+pub plakous_providers::auth::custody::ProbeRead::headers: http::header::map::HeaderMap
+pub plakous_providers::auth::custody::ProbeRead::origin: &'static str
+pub plakous_providers::auth::custody::ProbeRead::path: alloc::string::String
+impl core::marker::Freeze for plakous_providers::auth::custody::ProbeRead
+impl core::marker::Send for plakous_providers::auth::custody::ProbeRead
+impl core::marker::Sync for plakous_providers::auth::custody::ProbeRead
+impl core::marker::Unpin for plakous_providers::auth::custody::ProbeRead
+impl core::marker::UnsafeUnpin for plakous_providers::auth::custody::ProbeRead
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::auth::custody::ProbeRead
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::auth::custody::ProbeRead
 pub struct plakous_providers::auth::custody::ProfileFacts
 pub plakous_providers::auth::custody::ProfileFacts::consent: plakous_providers::auth::custody::Consent
 pub plakous_providers::auth::custody::ProfileFacts::contract_revision: alloc::string::String
@@ -43424,20 +43437,6 @@ pub type plakous_providers::families::responses::ResponsesPreflightFuture<'a, G>
 pub type plakous_providers::families::responses::ResponsesRetrievalAuthorization<'a> = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<plakous_providers::exchange::side_request::RetrievalDispatch, plakous_providers::exchange::side_request::RetrievalError>> + core::marker::Send + 'a)>>
 pub type plakous_providers::families::responses::ResponsesRevalidateFn<D, G> = for<'a> fn(&'a D, plakous_providers::families::responses::ResponsesRevalidationRequest<'a, G>) -> core::result::Result<(), plakous_providers::families::responses::ResponsesDispatchRejection>
 pub mod plakous_providers::gateway
-pub mod plakous_providers::gateway::probe
-pub struct plakous_providers::gateway::probe::ProbeRead
-pub plakous_providers::gateway::probe::ProbeRead::headers: http::header::map::HeaderMap
-pub plakous_providers::gateway::probe::ProbeRead::origin: &'static str
-pub plakous_providers::gateway::probe::ProbeRead::path: alloc::string::String
-impl plakous_providers::gateway::probe::ProbeRead
-pub fn plakous_providers::gateway::probe::ProbeRead::for_kind(&str) -> core::option::Option<Self>
-impl core::marker::Freeze for plakous_providers::gateway::probe::ProbeRead
-impl core::marker::Send for plakous_providers::gateway::probe::ProbeRead
-impl core::marker::Sync for plakous_providers::gateway::probe::ProbeRead
-impl core::marker::Unpin for plakous_providers::gateway::probe::ProbeRead
-impl core::marker::UnsafeUnpin for plakous_providers::gateway::probe::ProbeRead
-impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::gateway::probe::ProbeRead
-impl core::panic::unwind_safe::UnwindSafe for plakous_providers::gateway::probe::ProbeRead
 pub mod plakous_providers::gateway::protocol
 pub mod plakous_providers::gateway::protocol::admin
 pub enum plakous_providers::gateway::protocol::admin::AdminRefusal
@@ -46937,6 +46936,7 @@ pub const plakous_providers::openai::OPENAI_RESPONSES_ADAPTER_REVISION: &str
 pub const plakous_providers::openai::OPENAI_RESPONSES_PROTOCOL_ID: &str
 pub const plakous_providers::openai::RELEASE_ENROLLED_CODEX_MODELS: &[(&str, plakous_providers::openai::CodexCatalogToolMode)]
 pub fn plakous_providers::openai::accept_openai_listed_models(&[plakous_providers::openai::OpenAiListedModel]) -> core::result::Result<alloc::vec::Vec<plakous_providers::openai::OpenAiListedModel>, plakous_providers::openai::OpenAiError>
+pub fn plakous_providers::openai::catalog_probe() -> plakous_providers::auth::custody::ProbeRead
 pub fn plakous_providers::openai::classify_codex_search_body(&[u8]) -> plakous_providers::exchange::attempt::ReplaySafety
 pub fn plakous_providers::openai::compile_codex_subscription_configuration(&plakous_model::configuration::SelectedProviderConfiguration, &plakous_model::model::authority::RuntimeModelAuthority, &plakous_providers::openai::CodexModelResolutionEvidence) -> core::result::Result<plakous_model::configuration::compiled::CompiledProviderConfiguration, plakous_providers::openai::ResponsesProviderConfigurationError>
 pub fn plakous_providers::openai::compile_openai_platform_configuration(&plakous_model::configuration::SelectedProviderConfiguration, &plakous_providers::openai::OpenAiPlatformConfigurationAuthority, plakous_model::configuration::ResolvedProviderAuthorityBinding) -> core::result::Result<plakous_model::configuration::compiled::CompiledProviderConfiguration, plakous_providers::openai::ResponsesProviderConfigurationError>
@@ -46944,6 +46944,7 @@ pub fn plakous_providers::openai::decode_codex_search_response(&[u8]) -> core::r
 pub fn plakous_providers::openai::decode_codex_subscription_usage(&[u8], plakous_model::identity::Timestamp) -> core::result::Result<plakous_model::subscription_usage::SubscriptionUsageSnapshot, plakous_model::subscription_usage::SubscriptionUsageValueError>
 pub async fn plakous_providers::openai::list_openai_api_models(&plakous_providers::openai::CredentialReference, &plakous_providers::openai::OpenAiKeySource, core::option::Option<alloc::sync::Arc<dyn plakous_providers::transport::ExchangeObserver>>, &plakous_providers::transport::RouteTransport) -> core::result::Result<alloc::vec::Vec<plakous_providers::openai::OpenAiListedModel>, plakous_providers::openai::OpenAiError>
 pub fn plakous_providers::openai::lowest_responses_effort(&[plakous_model::request::policy::ReasoningEffort]) -> core::option::Option<&'static str>
+pub fn plakous_providers::openai::models_probe() -> plakous_providers::auth::custody::ProbeRead
 pub fn plakous_providers::openai::openai_api_bundled_listing() -> core::result::Result<alloc::vec::Vec<plakous_providers::openai::OpenAiListedModel>, plakous_providers::openai::OpenAiError>
 pub fn plakous_providers::openai::openai_api_key_fingerprint(&plakous_providers::openai::CredentialReference, &plakous_providers::openai::OpenAiKeySource) -> core::result::Result<alloc::string::String, plakous_providers::openai::OpenAiError>
 pub fn plakous_providers::openai::openai_api_models(&[plakous_providers::openai::OpenAiListedModel]) -> core::result::Result<alloc::vec::Vec<plakous_providers::openai::OpenAiApiModel>, plakous_providers::openai::OpenAiError>
@@ -48369,6 +48370,7 @@ pub const plakous_providers::openrouter::OPENROUTER_RESPONSES_PROTOCOL_ID: &str
 pub const plakous_providers::openrouter::OPENROUTER_UPSTREAM_PINS: &[plakous_providers::auth::custody::UpstreamPin]
 pub fn plakous_providers::openrouter::compile_openrouter_responses_configuration(&plakous_model::configuration::SelectedProviderConfiguration, &plakous_providers::openrouter::OpenRouterResponsesTarget, &plakous_model::model::authority::RuntimeModelAuthority) -> core::result::Result<plakous_model::configuration::compiled::CompiledProviderConfiguration, plakous_providers::openai::ResponsesProviderConfigurationError>
 pub fn plakous_providers::openrouter::decode_openrouter_key_usage(&[u8], plakous_model::identity::Timestamp) -> core::result::Result<plakous_providers::openrouter::OpenRouterKeyUsage, plakous_providers::openrouter::OpenRouterKeyUsageError>
+pub fn plakous_providers::openrouter::key_usage_probe() -> plakous_providers::auth::custody::ProbeRead
 pub fn plakous_providers::openrouter::static_openrouter_api_key_source(plakous_providers::auth::api_key::ApiKey, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>) -> core::result::Result<plakous_providers::openrouter::StaticOpenRouterKeySource, plakous_providers::openrouter::OpenRouterRouteError>
 pub fn plakous_providers::openrouter::static_openrouter_api_key_source_with_generation_binding(plakous_providers::auth::api_key::ApiKey, impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, &[u8]) -> core::result::Result<plakous_providers::openrouter::StaticOpenRouterKeySource, plakous_providers::openrouter::OpenRouterRouteError>
 pub type plakous_providers::openrouter::OpenRouterKeyGeneration = plakous_providers::auth::api_key::ApiKeyGenerationGrant<plakous_providers::openrouter::OpenRouterCredentialBinding>
@@ -50919,10 +50921,12 @@ pub fn plakous_providers::xai::is_subscription_coding_model_id(&str) -> bool
 pub async fn plakous_providers::xai::list_xai_api_models(&plakous_providers::xai::XaiPlatformKeySource, core::option::Option<alloc::sync::Arc<dyn plakous_providers::transport::ExchangeObserver>>, &plakous_providers::transport::RouteTransport) -> core::result::Result<alloc::vec::Vec<plakous_providers::xai::XaiListedModel>, plakous_providers::xai::XaiApiModelError>
 pub async fn plakous_providers::xai::list_xai_api_models_over(&plakous_providers::xai::XaiPlatformKeySource, &plakous_providers::transport::Client) -> core::result::Result<alloc::vec::Vec<plakous_providers::xai::XaiListedModel>, plakous_providers::xai::XaiApiModelError>
 pub fn plakous_providers::xai::lowest_responses_effort(&[plakous_model::request::policy::ReasoningEffort]) -> core::option::Option<&'static str>
+pub fn plakous_providers::xai::models_probe() -> plakous_providers::auth::custody::ProbeRead
 pub fn plakous_providers::xai::subscription_coding_model_ids() -> impl core::iter::traits::iterator::Iterator<Item = &'static str>
 pub fn plakous_providers::xai::subscription_model_reasoning_effort_options(&str) -> &'static [plakous_model::request::policy::ReasoningEffort]
 pub fn plakous_providers::xai::subscription_model_supports_reasoning(&str) -> bool
 pub const fn plakous_providers::xai::supergrok_tool_image_adapter_revision(bool) -> &'static str
+pub fn plakous_providers::xai::usage_probe() -> plakous_providers::auth::custody::ProbeRead
 pub fn plakous_providers::xai::xai_api_bundled_listing() -> core::result::Result<alloc::vec::Vec<plakous_providers::xai::XaiListedModel>, plakous_providers::xai::XaiApiModelError>
 pub fn plakous_providers::xai::xai_api_key_fingerprint(&plakous_providers::xai::XaiPlatformKeySource) -> core::result::Result<alloc::string::String, plakous_providers::xai::XaiApiModelError>
 pub fn plakous_providers::xai::xai_api_key_generation(&plakous_providers::xai::XaiPlatformKeySource) -> core::result::Result<plakous_providers::xai::XaiPlatformKeyGeneration, plakous_providers::xai::XaiPlatformBuildError>

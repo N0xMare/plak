@@ -979,8 +979,9 @@ fn usage_base_headers() -> HeaderMap {
 }
 
 #[cfg(feature = "gateway-client")]
-pub(crate) fn usage_probe() -> crate::gateway::probe::ProbeRead {
-    crate::gateway::probe::ProbeRead::new(
+/// Builds the reviewed SuperGrok billing probe.
+pub fn usage_probe() -> crate::auth::custody::ProbeRead {
+    crate::auth::custody::ProbeRead::new(
         crate::xai::SUPERGROK_RESPONSES_ORIGIN,
         crate::xai::subscription_usage::GROK_SUBSCRIPTION_USAGE_PATH,
         usage_base_headers(),

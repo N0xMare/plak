@@ -272,8 +272,9 @@ fn key_usage_headers() -> HeaderMap {
 }
 
 #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
-pub(crate) fn key_usage_probe() -> crate::gateway::probe::ProbeRead {
-    crate::gateway::probe::ProbeRead::new(
+/// Builds the reviewed OpenRouter key-info probe.
+pub fn key_usage_probe() -> crate::auth::custody::ProbeRead {
+    crate::auth::custody::ProbeRead::new(
         crate::openrouter::route::OPENROUTER_PLATFORM_ORIGIN,
         OPENROUTER_KEY_USAGE_PATH,
         key_usage_headers(),

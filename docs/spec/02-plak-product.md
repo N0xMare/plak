@@ -3960,9 +3960,9 @@ is not reused. A reused socket may be replaced once only before any
 request plaintext is accepted; this is still one exchange. Other rows
 are one-shot (chapter 01 section 13.1).
 
-Credential probes use existing pinned authenticated GET relays built by
-`crates/providers/plakous-providers/src/gateway/probe.rs`. OAuth may
-conditionally refresh through the gateway before the read. A probe re-reads
+Credential probes use existing pinned authenticated GET relays. The selection
+of provider-owned requests is in `crates/plakous/src/gateway/credential_probe.rs`.
+OAuth may conditionally refresh through the gateway before the read. A probe re-reads
 credential facts at most once after a concurrent refresh or fence change,
 without retargeting to a different provider account. It never opens a session,
 falls back to a public or cached catalog, or dispatches inference. A route

@@ -6,9 +6,8 @@ use std::time::{Duration, Instant};
 use plakous_model::{Clock as _, SystemClock};
 use plakous_providers::auth::custody::{
     CredentialCustodian, CustodyError, CustodySlot, CustodyStatus, IdentityDigest, KeySource,
-    RefreshRequest,
+    ProbeRead, RefreshRequest,
 };
-use plakous_providers::gateway::probe::ProbeRead;
 use plakous_providers::transport::{
     Bytes, Client, ExchangeControl, HeaderName, Limits, Method, Origin, Request,
     sensitive_header_value,
@@ -60,6 +59,26 @@ pub enum CredentialProbeFailure {
 }
 
 use CredentialProbeFailure as Failure;
+
+fn probe_read(kind: &str) -> Option<ProbeRead> {
+    match kind {
+        #[cfg(feature = "openai")]
+        "openai" => Some(plakous_providers::openai::models_probe()),
+        #[cfg(feature = "anthropic")]
+        "anthropic" => Some(plakous_providers::anthropic::models_probe()),
+        #[cfg(feature = "xai")]
+        "xai-api" => Some(plakous_providers::xai::models_probe()),
+        #[cfg(feature = "openrouter")]
+        "openrouter" => Some(plakous_providers::openrouter::key_usage_probe()),
+        #[cfg(feature = "claude")]
+        "claude" => Some(plakous_providers::anthropic::usage_probe()),
+        #[cfg(feature = "grok")]
+        "grok" => Some(plakous_providers::xai::usage_probe()),
+        #[cfg(feature = "codex")]
+        "codex" => Some(plakous_providers::openai::catalog_probe()),
+        _ => None,
+    }
+}
 
 fn check_reply(kind: &str, body: &[u8], environment: bool) -> Result<(), Failure> {
     #[cfg(not(feature = "openrouter"))]
@@ -212,7 +231,7 @@ impl GatewayCustody {
             origin,
             path,
             mut headers,
-        } = ProbeRead::for_kind(kind).ok_or(Failure::Unsupported)?;
+        } = probe_read(kind).ok_or(Failure::Unsupported)?;
         let custodian = self.custodian();
         let mut facts = custodian.facts(slot).await.map_err(custody_failure)?;
         bind_account(binding, facts.account_binding)?;

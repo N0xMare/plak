@@ -1,5 +1,3 @@
-//! Credential relay and administration framing, with provider-owned check reads.
+//! Provider-blind credential relay and administration framing.
 
-#[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
-pub mod probe;
 pub mod protocol;

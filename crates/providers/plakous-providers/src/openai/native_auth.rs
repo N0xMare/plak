@@ -20,8 +20,9 @@ mod resolver;
 mod verify;
 
 #[cfg(feature = "gateway-client")]
-pub(crate) fn catalog_probe() -> crate::gateway::probe::ProbeRead {
-    crate::gateway::probe::ProbeRead::new(
+/// Builds the reviewed Codex catalog probe.
+pub fn catalog_probe() -> crate::auth::custody::ProbeRead {
+    crate::auth::custody::ProbeRead::new(
         OPENAI_CHATGPT_ORIGIN,
         catalog_source::catalog_path(),
         base_headers(),

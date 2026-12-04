@@ -369,8 +369,9 @@ fn model_list_headers() -> HeaderMap {
 }
 
 #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
-pub(crate) fn models_probe() -> crate::gateway::probe::ProbeRead {
-    crate::gateway::probe::ProbeRead::new(
+/// Builds the reviewed Anthropic platform model-list probe.
+pub fn models_probe() -> crate::auth::custody::ProbeRead {
+    crate::auth::custody::ProbeRead::new(
         ANTHROPIC_PLATFORM_ORIGIN,
         format!("{ANTHROPIC_MODELS_PATH}?limit=1"),
         model_list_headers(),

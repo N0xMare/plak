@@ -31,6 +31,41 @@ mod pins;
 pub use local_key::{KeyHeaderForm, KeyInjection, LocalKey, LocalKeyCustodian, LocalKeyStore};
 pub use pins::{PathSegment, PinPath, PinQuery, UpstreamPin, pinned};
 
+/// A provider-owned authenticated GET and its non-credential headers.
+#[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+pub struct ProbeRead {
+    /// Exact provider origin.
+    pub origin: &'static str,
+    /// Path and query for the authenticated read.
+    pub path: String,
+    /// Reviewed non-credential request headers.
+    pub headers: crate::transport::HeaderMap,
+}
+
+#[cfg(all(
+    feature = "gateway-client",
+    not(target_arch = "wasm32"),
+    any(
+        feature = "openai",
+        feature = "anthropic",
+        feature = "xai",
+        feature = "openrouter"
+    )
+))]
+impl ProbeRead {
+    pub(crate) fn new(
+        origin: &'static str,
+        path: impl Into<String>,
+        headers: crate::transport::HeaderMap,
+    ) -> Self {
+        Self {
+            origin,
+            path: path.into(),
+            headers,
+        }
+    }
+}
+
 /// One credential header value as its custodian supplies it.
 ///
 /// Local custody supplies the exact value. The bytes are zeroized on drop and

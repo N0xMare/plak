@@ -76,7 +76,7 @@ fn headers(kind: &str) -> Option<&'static [&'static str]> {
 #[test]
 fn every_probe_has_an_exact_non_inference_pin() {
     for (kind, pins, headers, _) in CASES {
-        let target = ProbeRead::for_kind(kind).unwrap();
+        let target = probe_read(kind).unwrap();
         let pin = pinned(
             pins,
             "GET",
@@ -203,7 +203,7 @@ fn gateway(
     let (_, pins, _, _) = CASES.iter().find(|(account, ..)| *account == kind).unwrap();
     let custody =
         LocalCustody::new(new_instance().ok_or("gateway instance")?).with_kind(kind, store, pins);
-    let target = ProbeRead::for_kind(kind).unwrap();
+    let target = probe_read(kind).unwrap();
     let client = Client::new_http1(Limits::default())?.with_test_dial_override(
         Origin::parse(target.origin)?,
         upstream.origin.clone(),
@@ -238,7 +238,7 @@ async fn every_compiled_account_sends_its_reviewed_headers_and_only_one_get() ->
             panic!("expected one GET for {kind}")
         };
         let wire = std::str::from_utf8(request)?;
-        let target = ProbeRead::for_kind(kind).unwrap();
+        let target = probe_read(kind).unwrap();
         assert!(
             wire.starts_with(&format!("GET {} HTTP/1.1\r\n", target.path)),
             "{kind}"

@@ -141,8 +141,9 @@ fn oauth_control_base_headers() -> HeaderMap {
 }
 
 #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
-pub(crate) fn usage_probe() -> crate::gateway::probe::ProbeRead {
-    crate::gateway::probe::ProbeRead::new(
+/// Builds the reviewed Claude OAuth usage probe.
+pub fn usage_probe() -> crate::auth::custody::ProbeRead {
+    crate::auth::custody::ProbeRead::new(
         CLAUDE_OAUTH_MESSAGES_ORIGIN,
         CLAUDE_SUBSCRIPTION_USAGE_PATH,
         oauth_control_base_headers(),

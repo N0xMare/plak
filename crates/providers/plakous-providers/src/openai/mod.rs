@@ -28,13 +28,13 @@
 
 mod api_models;
 #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
-pub(crate) use api_models::models_probe;
+pub use api_models::models_probe;
 #[cfg(all(
     feature = "gateway-client",
     feature = "openai-native-auth",
     not(target_arch = "wasm32")
 ))]
-pub(crate) use native_auth::catalog_probe;
+pub use native_auth::catalog_probe;
 #[cfg(not(target_arch = "wasm32"))]
 mod codex_search;
 mod config;

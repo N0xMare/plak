@@ -233,8 +233,9 @@ fn model_list_headers() -> HeaderMap {
 }
 
 #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
-pub(crate) fn models_probe() -> crate::gateway::probe::ProbeRead {
-    crate::gateway::probe::ProbeRead::new(
+/// Builds the reviewed OpenAI platform model-list probe.
+pub fn models_probe() -> crate::auth::custody::ProbeRead {
+    crate::auth::custody::ProbeRead::new(
         OPENAI_PLATFORM_ORIGIN,
         OPENAI_MODELS_PATH,
         model_list_headers(),
