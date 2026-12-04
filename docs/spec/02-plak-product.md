@@ -4412,6 +4412,10 @@ reopen of a Codex Direct, native Code Mode, js-ptc or py-ptc session
 sealed with the earlier process schemas reconstructs those schemas,
 their `exec_command(session_id)` poll and their lowering, and admits
 them only when the reconstruction reproduces the recorded projection.
+A Codex subscription session also binds the reference client version and
+catalog source revision in its semantic evidence, so a reference-client
+refresh refuses its exact reopen as a provider configuration change; the
+remedy is rebind or a new session.
 Wait yields on steer, consumes only
 terminal notices. Grok/pi process wait and stop names accept agent IDs
 only with topology grants; agent stop means interrupt, not close.
