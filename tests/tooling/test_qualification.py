@@ -475,7 +475,7 @@ class QualificationReviewTests(unittest.TestCase):
         seen = []
 
         def play(route, env, name):
-            seen.append((env.fixture_seed, env.home))
+            seen.append((env.fixture_seed, env, route))
             segment = env.artifacts / "capture"
             segment.mkdir()
             (segment / "exchange.info").write_text("synthetic")
@@ -490,7 +490,7 @@ class QualificationReviewTests(unittest.TestCase):
             patch("long_session.selected_catalog", return_value=(("compaction", "jsonl"),)),
             patch("long_session.play", side_effect=play),
             patch("live.write_home"),
-            patch("live.prepare_codex_catalog", return_value=True),
+            patch("live.prepare_codex_catalog", return_value=True) as prepare,
             patch("live.binary_sha256", return_value="build"),
             patch("smoke.capture_complete", return_value=True),
         ):
@@ -501,8 +501,12 @@ class QualificationReviewTests(unittest.TestCase):
                 ),
             )
         self.assertEqual(result["status"], "PASS after MODEL rerun")
-        self.assertEqual([seed for seed, _ in seen], [17, 17])
-        self.assertNotEqual(seen[0][1], seen[1][1])
+        self.assertEqual([seed for seed, _, _ in seen], [17, 17])
+        self.assertNotEqual(seen[0][1].home, seen[1][1].home)
+        self.assertEqual(
+            [call.args for call in prepare.call_args_list],
+            [(env, route, "build") for _, env, route in seen],
+        )
         self.assertIn("captured_exchanges=1", result["attempts"][0]["reason"])
 
     def test_score_harness_triggers_and_precedence(self):
