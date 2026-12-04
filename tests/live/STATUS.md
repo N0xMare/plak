@@ -26,13 +26,27 @@ forward.
 `efe23aba` (0.0.3) and `25ea8365` (tag `v0.0.2`) passed the same bar for
 their releases.
 
+`25a27e3f` (0.0.5) passed its pre-release bar:
+
+- the integrated gate on both supported platforms: the full landing gate on
+  Linux x86_64 (static, standalone, contracts, tooling, parallel, serial
+  and durability tests, the install-restart smoke and every strict
+  crash-point sweep shard), the Apple Silicon batch, continuous
+  qualification with the complete install tier, the musl release
+  packaging dry run and the upstream reference check;
+- the blocking live smoke: every `full` row and the first-rung direct API
+  rows on Apple Silicon and on Linux x86_64 musl (History, below).
+
+Its maintainer review is recorded with the release.
+
 No later revision is qualified.
 
 ## Live matrix
 
 The rows are the owner's catalog, the `ROUTES` keys in `live.py`, in ladder
-order (spec 05 §3.4). A row shows its latest result, from the 0.0.4 candidate
-matrix where it ran there and from an earlier matrix otherwise; whether it
+order (spec 05 §3.4). A row shows its latest result, from the 0.0.5 blocking
+smoke or the 0.0.4 candidate matrix where it ran there and from an earlier
+matrix otherwise; whether it
 carries to a later revision follows the §3.4 smoke rule. A new or changed
 tuple needs its own smoke evidence.
 Rung 3 rows are sparing and run only for a targeted confirmation.
@@ -45,14 +59,14 @@ Rung 3 rows are sparing and run only for a targeted confirmation.
 | `codex` | light | 1 | smoke pass at `86ddea1c` (Apple Silicon) |
 | `claude-haiku55-low` | light | 1 | smoke pass at `86ddea1c` (Apple Silicon) |
 | `grok-46` | light | 1 | smoke pass at `86ddea1c` (Apple Silicon) |
-| `api-openai` | light | 1 | smoke pass at `86ddea1c` (Apple Silicon, Linux x86_64 musl) |
-| `api-anthropic` | light | 1 | smoke pass at `86ddea1c` (Apple Silicon, Linux x86_64 musl) |
-| `api-xai` | light | 1 | smoke pass at `86ddea1c` (Apple Silicon, Linux x86_64 musl) |
-| `codex-sol` | full | 2 | full cell pass at `86ddea1c` (Apple Silicon); Linux x86_64 musl smoke pass; re-confirmation smoke pass at `080c15df` on both platforms |
-| `claude-sonnet55-low` | full | 2 | full cell pass at `86ddea1c` (Apple Silicon); Linux x86_64 musl smoke pass; re-confirmation smoke pass at `080c15df` on both platforms |
-| `grok` | full | 2 | full cell and one-hour headless soak pass at `86ddea1c` (Apple Silicon); Linux x86_64 musl smoke pass; re-confirmation smoke pass at `080c15df` on both platforms |
-| `deepseek` | full; long-session informational | 2 | full cell pass at `86ddea1c` (Apple Silicon, the informational long-session lane included); Linux x86_64 musl smoke pass; re-confirmation smoke pass at `080c15df` on both platforms |
-| `deepseek-messages` | full; long-session informational | 2 | full cell pass at `86ddea1c` (Apple Silicon, the informational long-session lane included); Linux x86_64 musl smoke pass; re-confirmation smoke pass at `080c15df` on both platforms |
+| `api-openai` | light | 1 | smoke pass at `25a27e3f` (Apple Silicon, Linux x86_64 musl) |
+| `api-anthropic` | light | 1 | smoke pass at `25a27e3f` (Apple Silicon, Linux x86_64 musl) |
+| `api-xai` | light | 1 | smoke pass at `25a27e3f` (Apple Silicon, Linux x86_64 musl) |
+| `codex-sol` | full | 2 | full cell pass at `86ddea1c` (Apple Silicon); Linux x86_64 musl smoke pass; re-confirmation smoke pass at `080c15df` on both platforms; 0.0.5 smoke pass at `25a27e3f` on both platforms |
+| `claude-sonnet55-low` | full | 2 | full cell pass at `86ddea1c` (Apple Silicon); Linux x86_64 musl smoke pass; re-confirmation smoke pass at `080c15df` on both platforms; 0.0.5 smoke pass at `25a27e3f` on both platforms |
+| `grok` | full | 2 | full cell and one-hour headless soak pass at `86ddea1c` (Apple Silicon); Linux x86_64 musl smoke pass; re-confirmation smoke pass at `080c15df` on both platforms; 0.0.5 smoke pass at `25a27e3f` on both platforms |
+| `deepseek` | full; long-session informational | 2 | full cell pass at `86ddea1c` (Apple Silicon, the informational long-session lane included); Linux x86_64 musl smoke pass; re-confirmation smoke pass at `080c15df` on both platforms; 0.0.5 smoke pass at `25a27e3f` on both platforms |
+| `deepseek-messages` | full; long-session informational | 2 | full cell pass at `86ddea1c` (Apple Silicon, the informational long-session lane included); Linux x86_64 musl smoke pass; re-confirmation smoke pass at `080c15df` on both platforms; 0.0.5 smoke pass at `25a27e3f` on both platforms |
 | `or-glm` | light | 2 | smoke pass at `86ddea1c` (Apple Silicon) |
 | `codex-luna-medium` | light | 2 | smoke pass at `86ddea1c` (Apple Silicon) |
 | `claude-haiku55-medium` | light | 2 | smoke pass at `86ddea1c` (Apple Silicon) |
@@ -99,6 +113,30 @@ across the run): all 37 steps on the first attempt, with no rerun.
 | unix-socket | gateway start; turn on each of the seven routes; restart onto a new instance id; reopen of every session; forced refresh of codex, claude and grok, each answering `credential=ready` | pass; the keyless host held no key file, and every turn and reopen added gateway audit lines |
 
 ## History
+
+### 0.0.5 blocking smoke (`25a27e3f`)
+
+`plakd/test-support` builds of the maintainer profile (`just live smoke`'s
+build), composition `plakous-default`, from a clean checkout of `25a27e3f`:
+`aarch64-apple-darwin` (`plakd` SHA-256 `8d0fe2b7…`, workers `85456810…` and
+`f1fe3308…`) and `x86_64-unknown-linux-musl` (`plakd` SHA-256 `c41558fd…`,
+workers `3c89eca0…` and `180a3c97…`). Every cell ran the eleven-scenario smoke
+through the qualification cell driver; each binary was unchanged across every
+cell and every capture was complete. The Codex and OpenAI API rows bound
+`native-ptc`; the others bound `direct`.
+
+At `4a807d90`, whose tree differs from `25a27e3f` only by
+`allow(dead_code)` attributes, the five `full` rows passed on both platforms and `api-xai` on
+Apple Silicon. The remaining first-rung API cells failed on credentials:
+`api-openai` (an expired key) and `api-anthropic` (a refused key) were
+provider on both attempts on Apple Silicon, and on Linux x86_64 musl no API
+key was installed, so all three API cells were harness before any request.
+After the keys were replaced, every blocking cell ran again at `25a27e3f`.
+
+| Cells | Platform | Outcome |
+| --- | --- | --- |
+| Smoke on `api-openai`, `api-anthropic`, `api-xai`, `codex-sol`, `claude-sonnet55-low`, `grok`, `deepseek`, `deepseek-messages` | Apple Silicon | pass, all on the first attempt |
+| Smoke on `api-openai`, `api-anthropic`, `api-xai`, `codex-sol`, `claude-sonnet55-low`, `grok`, `deepseek`, `deepseek-messages` | Linux x86_64 musl | pass, all on the first attempt |
 
 ### 0.0.4 candidate matrix (`86ddea1c`, re-confirmed at `080c15df`)
 
