@@ -1,6 +1,7 @@
 """Offline checks of the live drivers' pure pieces: no binary, no provider."""
 
 import json
+import io
 import os
 import shutil
 import queue
@@ -9,7 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
-from contextlib import closing
+from contextlib import closing, redirect_stderr
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -57,6 +58,34 @@ class LiveOracleTests(unittest.TestCase):
             self.homes.add(home)
             self.addCleanup(shutil.rmtree, home)
         return home
+
+    def test_codex_smoke_stops_before_inference_when_catalog_publication_is_skipped(self):
+        artifacts = self.capture_workspace / "attempt"
+        home = self.home(artifacts)
+        binary = self.capture_workspace / "plakd"
+        binary.write_bytes(b"offline fixture")
+        models = Mock(
+            returncode=0,
+            stdout="gpt-6.1-sol\tvisibility=list\ttool_mode=code_mode_only\n",
+            stderr="warning: could not write the snapshot; live models remain available\n",
+        )
+        with (
+            patch.object(live, "isolate_test_environment"),
+            patch.object(live, "capture_root_mismatch", return_value=None),
+            patch.object(smoke.subprocess, "run", return_value=models) as run,
+            patch.object(smoke, "run_named") as scenario,
+            redirect_stderr(io.StringIO()),
+        ):
+            code = smoke.main(["codex-sol", "--binary", str(binary), "--artifacts", str(artifacts)])
+        self.assertEqual(code, 1)
+        scenario.assert_not_called()
+        self.assertEqual(run.call_args.args[0], [binary, "models", "codex"])
+        self.assertEqual(run.call_args.kwargs["env"]["PLAK_HOME"], str(home))
+        report = json.loads((artifacts / "report.json").read_text())
+        self.assertIn(
+            "did not publish a usable gateway catalog snapshot", report["pre_attempt_error"]
+        )
+        self.assertEqual(qualification.score_report(code, report)[0], live.HARNESS)
 
     def test_pre_admission_refusal_consumes_unidentified_idle_edge(self):
         agent = live.Agent.__new__(live.Agent)

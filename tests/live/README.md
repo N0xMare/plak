@@ -164,6 +164,13 @@ The drivers start `plakd run` with stdin
 closed, so an unaccepted notice fails at once with exit 3 instead of waiting
 on a hidden prompt, and the scenario scores `harness` with that remedy.
 
+Before any paid scenario in a Codex smoke that includes JSONL, the driver
+runs `plakd models <account>` against its private gateway and caller home.
+This fetches the authenticated catalog without inference and publishes the
+snapshot the JSONL host requires. If the snapshot cannot be published or
+does not list the exact model as available, smoke reports `harness` without
+starting a paid scenario.
+
 **Smoke** (`smoke.py`, about three minutes) runs eleven scenarios, each in its own
 small git repo:
 
