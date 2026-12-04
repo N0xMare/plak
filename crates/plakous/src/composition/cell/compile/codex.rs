@@ -16,12 +16,21 @@ pub(super) fn nested_projection(
     target: ProviderModelProjectionIdentityV2,
     include_extensions: bool,
     extra_nested: &[&str],
+    sealed: bool,
 ) -> Result<ToolProjectionMap, ToolRuntimeError> {
-    let process = ProcessToolProjectionKind::CodexUnifiedExec.cell_projection_map(
-        job_config,
-        registry.clone(),
-        target.clone(),
-    )?;
+    let process = if sealed {
+        ProcessToolProjectionKind::sealed_codex_cell_projection_map(
+            job_config,
+            registry.clone(),
+            target.clone(),
+        )?
+    } else {
+        ProcessToolProjectionKind::CodexUnifiedExec.cell_projection_map(
+            job_config,
+            registry.clone(),
+            target.clone(),
+        )?
+    };
     let mut entries = process.entries().to_vec();
     let core = [APPLY_PATCH_CAPABILITY_NAME, UPDATE_PLAN_CAPABILITY_NAME];
     let extended = [

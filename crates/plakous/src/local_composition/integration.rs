@@ -196,13 +196,17 @@ impl LocalCompositionIntegration for CellIntegration {
 /// The JavaScript presentations on the `QuickJS` worker.
 pub(super) enum JavaScriptPresentation {
     CodexExact,
-    CodexMinimal { nested_catalog: Vec<ToolName> },
+    CodexMinimal {
+        nested_catalog: Vec<ToolName>,
+        sealed: bool,
+    },
     Product(Box<ProductJavaScript>),
 }
 
 pub(super) struct ProductJavaScript {
     pub(super) nested_names: Arc<[ToolName]>,
     pub(super) presentation_kind: plakous_tools::CodingPresentation,
+    pub(super) sealed: bool,
     pub(super) evidence: ProductExtensionEvidence,
     pub(super) limits: ProductExtensionLimits,
     pub(super) max_output_tokens: usize,
@@ -312,23 +316,26 @@ impl Presentation for JavaScriptPresentation {
                     .map_err(LocalCompositionError::from_source)
                     .and_then(|value| neutral_descriptor(&value))
             }
-            JavaScriptPresentation::CodexMinimal { nested_catalog } => {
-                CodexMinimalLocalCodeModeV1::compile_for_catalog(
-                    job_config,
-                    registry,
-                    target,
-                    nested_catalog,
-                )
-                .map_err(LocalCompositionError::from_source)
-                .and_then(|value| neutral_minimal_descriptor(&value))
-            }
+            JavaScriptPresentation::CodexMinimal {
+                nested_catalog,
+                sealed,
+            } => CodexMinimalLocalCodeModeV1::compile_catalog(
+                job_config,
+                registry,
+                target,
+                nested_catalog,
+                *sealed,
+            )
+            .map_err(LocalCompositionError::from_source)
+            .and_then(|value| neutral_minimal_descriptor(&value)),
             JavaScriptPresentation::Product(product) => {
-                ProductJavaScriptCompositionV1::compile_for_kind(
+                ProductJavaScriptCompositionV1::compile_kind(
                     job_config,
                     registry,
                     target,
                     product.presentation_kind,
                     product.nested_names.iter().cloned(),
+                    product.sealed,
                 )
                 .map_err(LocalCompositionError::from_source)
                 .and_then(|descriptor| neutral_product_descriptor(&descriptor))
@@ -365,12 +372,16 @@ impl Presentation for JavaScriptPresentation {
                 )
                 .map_err(LocalCompositionError::from_source)
             }
-            JavaScriptPresentation::CodexMinimal { nested_catalog } => {
-                let exact = CodexMinimalLocalCodeModeV1::compile_for_catalog(
+            JavaScriptPresentation::CodexMinimal {
+                nested_catalog,
+                sealed,
+            } => {
+                let exact = CodexMinimalLocalCodeModeV1::compile_catalog(
                     job_config,
                     registry.clone(),
                     descriptor.outer_projection.target().clone(),
                     nested_catalog,
+                    *sealed,
                 )
                 .map_err(LocalCompositionError::from_source)?;
                 if neutral_minimal_descriptor(&exact)?.identity != descriptor.identity {
@@ -394,6 +405,7 @@ impl Presentation for JavaScriptPresentation {
                 configuration,
                 &product.nested_names,
                 product.presentation_kind,
+                product.sealed,
                 &product.evidence,
             ),
         }

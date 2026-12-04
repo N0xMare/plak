@@ -118,6 +118,7 @@ impl PythonPtcV1 {
         PythonPtcDescriptorV1::from_cell(
             plakous_tools::JobConfig::default(),
             presentation,
+            false,
             compile_cell(
                 &CellPresentation::python(presentation),
                 plakous_tools::JobConfig::default(),
@@ -142,17 +143,68 @@ impl PythonPtcV1 {
         kind: plakous_tools::CodingPresentation,
         nested_names: impl IntoIterator<Item = ToolName>,
     ) -> Result<PythonPtcDescriptorV1, ToolRuntimeError> {
+        Self::compile_kind(
+            job_config,
+            registry,
+            target,
+            presentation,
+            kind,
+            nested_names,
+            false,
+        )
+    }
+
+    /// Recompiles the catalog a Codex session sealed before the 0.173
+    /// alignment recorded, where `exec_command` still polls by `session_id`.
+    /// Exact reopen uses it only when it reproduces the recorded projection.
+    ///
+    /// # Errors
+    /// Same fail-closed cases as [`Self::compile_for_kind`].
+    #[doc(hidden)]
+    pub fn compile_sealed_for_kind(
+        job_config: plakous_tools::JobConfig,
+        registry: FrozenToolRegistry,
+        target: ProviderModelProjectionIdentityV2,
+        presentation: PythonPtcPresentationV1,
+        kind: plakous_tools::CodingPresentation,
+        nested_names: impl IntoIterator<Item = ToolName>,
+    ) -> Result<PythonPtcDescriptorV1, ToolRuntimeError> {
+        Self::compile_kind(
+            job_config,
+            registry,
+            target,
+            presentation,
+            kind,
+            nested_names,
+            true,
+        )
+    }
+
+    pub(crate) fn compile_kind(
+        job_config: plakous_tools::JobConfig,
+        registry: FrozenToolRegistry,
+        target: ProviderModelProjectionIdentityV2,
+        presentation: PythonPtcPresentationV1,
+        kind: plakous_tools::CodingPresentation,
+        nested_names: impl IntoIterator<Item = ToolName>,
+        sealed: bool,
+    ) -> Result<PythonPtcDescriptorV1, ToolRuntimeError> {
         let names = nested_names.into_iter().collect::<Vec<_>>();
         PythonPtcDescriptorV1::from_cell(
             job_config,
             presentation,
+            sealed,
             compile_cell(
                 &CellPresentation::python(presentation),
                 job_config,
                 registry,
                 target,
                 &names,
-                NestedProjection::Coding(kind),
+                if sealed {
+                    NestedProjection::SealedCoding(kind)
+                } else {
+                    NestedProjection::Coding(kind)
+                },
             )?,
         )
     }
@@ -175,6 +227,7 @@ pub struct PythonPtcDescriptorV1 {
     pub(in crate::composition::cell) authoring_contract: Arc<str>,
     pub(in crate::composition::cell) presentation: PythonPtcPresentationV1,
     pub(in crate::composition::cell) identity: Digest,
+    sealed: bool,
 }
 
 impl PythonPtcDescriptorV1 {
@@ -218,6 +271,9 @@ impl PythonPtcDescriptorV1 {
     #[must_use]
     pub const fn identity(&self) -> Digest {
         self.identity
+    }
+    pub(crate) const fn is_sealed(&self) -> bool {
+        self.sealed
     }
     /// Exact result grammar.
     #[must_use]
@@ -292,6 +348,7 @@ impl PythonPtcDescriptorV1 {
     fn from_cell(
         job_config: plakous_tools::JobConfig,
         presentation: PythonPtcPresentationV1,
+        sealed: bool,
         cell: CompiledCell,
     ) -> Result<Self, ToolRuntimeError> {
         let nested_tools = cell.api.python_tools()?;
@@ -305,6 +362,7 @@ impl PythonPtcDescriptorV1 {
             authoring_contract: authoring_contract.into(),
             presentation,
             identity: cell.identity,
+            sealed,
         })
     }
 }

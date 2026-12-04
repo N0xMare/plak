@@ -7,6 +7,8 @@ use super::*;
 mod binding_contracts;
 pub(super) mod frozen_presentation;
 mod native_fixture;
+#[cfg(target_os = "linux")]
+mod predecessor_bindings;
 mod previous_release;
 #[cfg(target_os = "linux")]
 mod production_predecessor;

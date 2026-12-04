@@ -1273,3 +1273,283 @@ fn markers_are_refused_nested_by_identity_on_every_path() -> Result<(), TestErro
     }
     Ok(())
 }
+
+/// Projections the predecessor build (2423a5141) compiled over this registry
+/// and target: `(job config, surface, digest)`.
+const PREDECESSOR_CODEX_PINS: &[(&str, &str, &str)] = &[
+    (
+        "default",
+        "direct",
+        "be77bfcaf3845780cd32ef4ea787b0632958710799777dd32fb2c61bca182cac",
+    ),
+    (
+        "default",
+        "direct-permissions",
+        "10af11e3e549b056fd8587c35ed78b32b53e4711c45116fc386404596683ca87",
+    ),
+    (
+        "default",
+        "code-mode identity",
+        "459b1b09687254ec095739822ef07c0a2d83785e6d57c69079dfa8323629b311",
+    ),
+    (
+        "default",
+        "code-mode nested",
+        "78afd5986a003c4fff8b2b051feb6b181c6ac822db21d28dfa3415f67edbed09",
+    ),
+    (
+        "default",
+        "javascript identity",
+        "dabf7caeec0dc8127966c90d5d22e071661b56e8e9d1c9a322c906ab378ed9a7",
+    ),
+    (
+        "default",
+        "javascript nested",
+        "53e1d0006f41ece453c11f79e7dd89b80b2cc1d6abaceb228606f5fec0ad7564",
+    ),
+    (
+        "default",
+        "python identity",
+        "86b6fe25af377a3087b921f638445a0416a123d9d5c05710320153f825242119",
+    ),
+    (
+        "default",
+        "python nested",
+        "53e1d0006f41ece453c11f79e7dd89b80b2cc1d6abaceb228606f5fec0ad7564",
+    ),
+    (
+        "bound",
+        "direct",
+        "4716922603086013549ea476fea61290e45155c2c4be05152cdb63b3924930c4",
+    ),
+    (
+        "bound",
+        "direct-permissions",
+        "360e15fd09b2db1f159a9db67e00e53b77a42ca2c6cb15a6183086669ab19cab",
+    ),
+    (
+        "bound",
+        "code-mode identity",
+        "76d25e364912035e3f044890d37ebbaac5a59808514a636402655c5381c29701",
+    ),
+    (
+        "bound",
+        "code-mode nested",
+        "bb547224090fcab8cdc5afceb649638f1cec35bbcb1acb45404ed47ca10a61a5",
+    ),
+    (
+        "bound",
+        "javascript identity",
+        "9a032252fac5284018ae26413892c5254a5694e64eb37df9f89ef92a9e2b9b5b",
+    ),
+    (
+        "bound",
+        "javascript nested",
+        "16d0ce38a91ebad9bd5d0aa9b1fae35e196dc65111463b12780f8e74b26f9f15",
+    ),
+    (
+        "bound",
+        "python identity",
+        "c76c6f8bd411f1041d99903ec54512cbf546a9e66b7f8d3f998087ec68d7a957",
+    ),
+    (
+        "bound",
+        "python nested",
+        "16d0ce38a91ebad9bd5d0aa9b1fae35e196dc65111463b12780f8e74b26f9f15",
+    ),
+];
+
+fn sealed_fixture_registry() -> Result<plakous_tools::FrozenToolRegistry, TestError> {
+    use crate::composition::{ProductJavaScriptCompositionV1, PythonPtcV1};
+    use crate::packs::files::InMemoryPlanState;
+    use plakous_tools::PlanStateIdentity;
+
+    let mut builder = ToolRegistryBuilder::default();
+    let packs = crate::composition::standard_coding_packs(
+        Arc::new(InMemoryPlanState::with_identity(PlanStateIdentity::new(
+            "golden.plan",
+            1,
+        )?)),
+        Arc::new(ProcessSessionTools::posix_sh()?),
+    );
+    register_packs(&packs, &mut builder)?;
+    CodexNativeLocalCodeModeV1::register_markers_into(&mut builder)?;
+    ProductJavaScriptCompositionV1::register_markers_into(&mut builder)?;
+    PythonPtcV1::register_markers_into(&mut builder)?;
+    super::durable_descriptor_identity_golden::stable_serialization_fixture(&builder.freeze())
+}
+
+#[test]
+fn sealed_codex_menus_reproduce_the_predecessor_projections() -> Result<(), TestError> {
+    use crate::composition::{
+        CodingPresentationExt as _, ProductJavaScriptCompositionV1, PythonPtcPresentationV1,
+        PythonPtcV1,
+    };
+    use plakous_tools::CodingPresentation;
+
+    let registry = sealed_fixture_registry()?;
+    let target = target(b"sealed-codex-0.0.4")?;
+    let hex = |digest: Digest| plakous_model::hex_lower(digest.bytes());
+    let codex = CodingPresentation::Codex;
+    for (label, job) in [
+        ("default", plakous_tools::JobConfig::default()),
+        ("bound", plakous_tools::JobConfig::new(47, 3)?),
+    ] {
+        let fresh = codex.projection_map(job, registry.clone(), target.clone())?;
+        let names = codex
+            .compile_surface(job, registry.clone(), target.clone(), &[])?
+            .exposed_names()
+            .to_vec();
+        let core = CodexMinimalLocalCodeModeV1::nested_names()
+            .iter()
+            .map(|name| ToolName::new(*name))
+            .collect::<Result<Vec<_>, _>>()?;
+        let minimal = CodexMinimalLocalCodeModeV1::compile_sealed_for_catalog(
+            job,
+            registry.clone(),
+            target.clone(),
+            &core,
+        )?;
+        let javascript = ProductJavaScriptCompositionV1::compile_sealed_for_kind(
+            job,
+            registry.clone(),
+            target.clone(),
+            codex,
+            names.clone(),
+        )?;
+        let python = PythonPtcV1::compile_sealed_for_kind(
+            job,
+            registry.clone(),
+            target.clone(),
+            PythonPtcPresentationV1::StructuredFunctions,
+            codex,
+            names.clone(),
+        )?;
+        // Fresh Direct presents exec_command without the no-op permission
+        // fields; a cell's nested catalog presents them.
+        let direct = codex.preceding_projection(job, registry.clone(), &fresh, &[], &[])?;
+        let direct_permissions = codex.preceding_projection(
+            job,
+            registry.clone(),
+            javascript.nested_projection(),
+            &[],
+            &[],
+        )?;
+        let actual = [
+            ("direct", direct.digest()),
+            ("direct-permissions", direct_permissions.digest()),
+            ("code-mode identity", minimal.identity()),
+            ("code-mode nested", minimal.nested_projection().digest()),
+            ("javascript identity", javascript.identity()),
+            ("javascript nested", javascript.nested_projection().digest()),
+            ("python identity", python.identity()),
+            ("python nested", python.nested_projection().digest()),
+        ];
+        for (surface, digest) in actual {
+            let pinned = PREDECESSOR_CODEX_PINS
+                .iter()
+                .find(|(job, name, _)| *job == label && *name == surface)
+                .ok_or("predecessor pin is absent")?
+                .2;
+            assert_eq!(hex(digest), pinned, "{label} {surface}");
+        }
+        // The current build presents different schemas; only the sealed
+        // compilation reproduces the predecessor's.
+        assert_ne!(fresh.digest(), direct.digest());
+        assert_ne!(
+            CodexMinimalLocalCodeModeV1::compile_for_catalog(
+                job,
+                registry.clone(),
+                target.clone(),
+                &core
+            )?
+            .identity(),
+            minimal.identity()
+        );
+        assert_ne!(
+            ProductJavaScriptCompositionV1::compile_for_kind(
+                job,
+                registry.clone(),
+                target.clone(),
+                codex,
+                names.clone()
+            )?
+            .identity(),
+            javascript.identity()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn sealed_codex_schemas_keep_the_predecessor_lowering() -> Result<(), TestError> {
+    use crate::composition::CodingPresentationExt as _;
+    use plakous_tools::CodingPresentation;
+
+    let registry = sealed_fixture_registry()?;
+    let target = target(b"sealed-codex-lowering")?;
+    let job = plakous_tools::JobConfig::new(47, 3)?;
+    let workspace = tempfile::tempdir()?;
+    let environment = ExecutionEnvironment::host(
+        ExecutionEnvironmentScope::Run(RunId::from_str("00000000-0000-0000-0000-000000000301")?),
+        workspace.path(),
+        ".",
+        ExecutionEnvironmentConfig::new(
+            job.limits(plakous_tools::ExecutionEnvironmentLimits::default())?,
+            [],
+            [],
+        )?,
+    )?;
+    let codex = CodingPresentation::Codex;
+    let fresh = codex.projection_map(job, registry.clone(), target.clone())?;
+    let core = CodexMinimalLocalCodeModeV1::nested_names()
+        .iter()
+        .map(|name| ToolName::new(*name))
+        .collect::<Result<Vec<_>, _>>()?;
+    let sealed_cell = CodexMinimalLocalCodeModeV1::compile_sealed_for_catalog(
+        job,
+        registry.clone(),
+        target.clone(),
+        &core,
+    )?;
+    let sealed_direct = codex.preceding_projection(job, registry.clone(), &fresh, &[], &[])?;
+    let sealed_permissions = codex.preceding_projection(
+        job,
+        registry.clone(),
+        sealed_cell.nested_projection(),
+        &[],
+        &[],
+    )?;
+    let lowered = |map: &plakous_tools::ToolProjectionMap,
+                   arguments: &str|
+     -> Result<(String, serde_json::Value), TestError> {
+        let prepared =
+            map.prepare_in_environment(request("exec_command", arguments)?, &environment)?;
+        Ok((
+            prepared.invocation().identity().name().as_str().to_owned(),
+            prepared.invocation().arguments().value().as_ref().clone(),
+        ))
+    };
+    for map in [
+        &sealed_direct,
+        &sealed_permissions,
+        sealed_cell.nested_projection(),
+    ] {
+        assert_eq!(
+            lowered(map, r#"{"session_id":7}"#)?.0,
+            "process_session_poll"
+        );
+        let (operation, arguments) = lowered(map, r#"{"cmd":"true","yield_time_ms":900000}"#)?;
+        assert_eq!(operation, "process_session_start");
+        assert_eq!(arguments["yield_time_ms"], 600_000);
+        let (_, arguments) = lowered(map, r#"{"cmd":"true"}"#)?;
+        assert_eq!(arguments["yield_time_ms"], 47_000);
+    }
+    // Fresh starts yield on their own clamp, independent of the job budget.
+    let (_, arguments) = lowered(&fresh, r#"{"cmd":"true","yield_time_ms":900000}"#)?;
+    assert_eq!(arguments["yield_time_ms"], 30_000);
+    let (_, arguments) = lowered(&fresh, r#"{"cmd":"true"}"#)?;
+    assert_eq!(arguments["yield_time_ms"], 10_000);
+    assert!(lowered(&fresh, r#"{"session_id":7}"#).is_err());
+    Ok(())
+}

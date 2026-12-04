@@ -17,14 +17,24 @@ pub(crate) async fn production_predecessor_runtime(
     composition: CompositionSelection,
     opening: bool,
 ) -> Result<plakous::sessions::SessionRuntimeBinding, Box<dyn std::error::Error>> {
-    let artifact = crate::hosted::platform::tests::fixture_artifact()?;
-    let workspace = artifact.parent().unwrap().join("workspace");
-    std::fs::create_dir_all(&workspace)?;
     let provider = if composition == CompositionSelection::NativePtc {
         NativeProvider::Codex
     } else {
         NativeProvider::Claude
     };
+    production_predecessor_runtime_for(roots, authority, composition, provider, opening).await
+}
+
+pub(crate) async fn production_predecessor_runtime_for(
+    roots: ProductStateRoots,
+    authority: &str,
+    composition: CompositionSelection,
+    provider: NativeProvider,
+    opening: bool,
+) -> Result<plakous::sessions::SessionRuntimeBinding, Box<dyn std::error::Error>> {
+    let artifact = crate::hosted::platform::tests::fixture_artifact()?;
+    let workspace = artifact.parent().unwrap().join("workspace");
+    std::fs::create_dir_all(&workspace)?;
     let (model, family, mode) = if provider == NativeProvider::Codex {
         (
             "gpt-5.6-sol",

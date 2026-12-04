@@ -360,7 +360,10 @@ pub fn attach_local_composition(
                     .collect();
                 (
                     neutral_minimal_descriptor(&descriptor).map_err(invalid)?,
-                    Box::new(JavaScriptPresentation::CodexMinimal { nested_catalog }),
+                    Box::new(JavaScriptPresentation::CodexMinimal {
+                        nested_catalog,
+                        sealed: descriptor.is_sealed(),
+                    }),
                 )
             }
             (

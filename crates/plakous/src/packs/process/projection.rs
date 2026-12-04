@@ -274,6 +274,20 @@ impl ProcessToolProjectionKind {
         self.project(job_config, registry, target, true)
     }
 
+    /// The Codex cell aliases a session sealed before the 0.173 alignment
+    /// recorded: `exec_command` still polls by `session_id`.
+    pub(crate) fn sealed_codex_cell_projection_map(
+        job_config: plakous_tools::JobConfig,
+        registry: FrozenToolRegistry,
+        target: ProviderModelProjectionIdentityV2,
+    ) -> Result<ToolProjectionMap, ToolRuntimeError> {
+        Self::CodexUnifiedExec.project_tools(
+            sealed_codex_process_tools(job_config, true)?,
+            registry,
+            target,
+        )
+    }
+
     fn project(
         self,
         job_config: plakous_tools::JobConfig,
@@ -281,9 +295,21 @@ impl ProcessToolProjectionKind {
         target: ProviderModelProjectionIdentityV2,
         cell: bool,
     ) -> Result<ToolProjectionMap, ToolRuntimeError> {
+        self.project_tools(
+            self.tools_with_cell_schema(job_config, cell)?,
+            registry,
+            target,
+        )
+    }
+
+    fn project_tools(
+        self,
+        tools: Vec<ProjectedProcessTool>,
+        registry: FrozenToolRegistry,
+        target: ProviderModelProjectionIdentityV2,
+    ) -> Result<ToolProjectionMap, ToolRuntimeError> {
         let canonical = canonical_process_identities(&registry)?;
-        let entries = self
-            .tools_with_cell_schema(job_config, cell)?
+        let entries = tools
             .into_iter()
             .map(|tool| projection_entry(self, canonical.clone(), &target, &tool))
             .collect::<Result<Vec<_>, _>>()?;

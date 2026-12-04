@@ -141,6 +141,48 @@ pub(crate) fn projection_target(
     .map_err(|_| CliFailure::new(format!("{subject} identity is invalid")))
 }
 
+/// The cell an exact reopen recorded. A Codex session sealed before the 0.173
+/// alignment recorded the previous process aliases; when the current cell does
+/// not reproduce the recorded outer projection, the sealed recompilation is used
+/// only if it does. Anything else keeps the current cell, which admission then
+/// refuses as before.
+pub(super) fn reopened_cell<D>(
+    extensions: &ProductToolExtensions,
+    registry: &FrozenToolRegistry,
+    current: D,
+    outer: impl Fn(&D) -> &ToolProjectionMap,
+    sealed: impl FnOnce() -> Result<D, plakous::tools::ToolRuntimeError>,
+) -> CliResult<D> {
+    let Some(frozen) = extensions.frozen_presentation() else {
+        return Ok(current);
+    };
+    let Some(recorded) = frozen
+        .restore_projection(registry.clone())
+        .map_err(|error| CliFailure::new(format!("frozen tool projection refused: {error}")))?
+    else {
+        return Ok(current);
+    };
+    if outer(&current).digest() == recorded.digest() {
+        return Ok(current);
+    }
+    Ok(match sealed() {
+        Ok(sealed) if outer(&sealed).digest() == recorded.digest() => sealed,
+        _ => current,
+    })
+}
+
+/// The Code Mode catalog a session sealed before the 0.173 alignment nested:
+/// `view_image` was not yet a cell member.
+pub(super) fn sealed_code_mode_catalog(
+    catalog: &[plakous::model::ToolName],
+) -> Vec<plakous::model::ToolName> {
+    catalog
+        .iter()
+        .filter(|name| name.as_str() != "view_image")
+        .cloned()
+        .collect()
+}
+
 pub(super) fn fork_projection(
     extensions: &ProductToolExtensions,
     registry: &FrozenToolRegistry,

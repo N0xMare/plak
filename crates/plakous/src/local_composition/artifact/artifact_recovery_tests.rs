@@ -12,6 +12,7 @@ async fn sidecar_spawn_refuses_bytes_changed_after_attachment()
         identity,
         presentation: Box::new(JavaScriptPresentation::CodexMinimal {
             nested_catalog: Vec::new(),
+            sealed: false,
         }),
     };
     std::fs::write(path, b"changed sidecar bytes")?;

@@ -65,6 +65,7 @@ impl ProductJavaScriptCompositionV1 {
         let names = nested_names.into_iter().collect::<Vec<_>>();
         ProductJavaScriptCompositionDescriptorV1::from_cell(
             plakous_tools::JobConfig::default(),
+            false,
             compile_cell(
                 &CellPresentation::javascript(),
                 plakous_tools::JobConfig::default(),
@@ -90,16 +91,49 @@ impl ProductJavaScriptCompositionV1 {
         kind: plakous_tools::CodingPresentation,
         nested_names: impl IntoIterator<Item = ToolName>,
     ) -> Result<ProductJavaScriptCompositionDescriptorV1, ToolRuntimeError> {
+        Self::compile_kind(job_config, registry, target, kind, nested_names, false)
+    }
+
+    /// Recompiles the catalog a Codex session sealed before the 0.173
+    /// alignment recorded, where `exec_command` still polls by `session_id`.
+    /// Exact reopen uses it only when it reproduces the recorded projection.
+    ///
+    /// # Errors
+    /// Same fail-closed cases as [`Self::compile_for_kind`].
+    #[doc(hidden)]
+    pub fn compile_sealed_for_kind(
+        job_config: plakous_tools::JobConfig,
+        registry: FrozenToolRegistry,
+        target: ProviderModelProjectionIdentityV2,
+        kind: plakous_tools::CodingPresentation,
+        nested_names: impl IntoIterator<Item = ToolName>,
+    ) -> Result<ProductJavaScriptCompositionDescriptorV1, ToolRuntimeError> {
+        Self::compile_kind(job_config, registry, target, kind, nested_names, true)
+    }
+
+    pub(crate) fn compile_kind(
+        job_config: plakous_tools::JobConfig,
+        registry: FrozenToolRegistry,
+        target: ProviderModelProjectionIdentityV2,
+        kind: plakous_tools::CodingPresentation,
+        nested_names: impl IntoIterator<Item = ToolName>,
+        sealed: bool,
+    ) -> Result<ProductJavaScriptCompositionDescriptorV1, ToolRuntimeError> {
         let names = nested_names.into_iter().collect::<Vec<_>>();
         ProductJavaScriptCompositionDescriptorV1::from_cell(
             job_config,
+            sealed,
             compile_cell(
                 &CellPresentation::javascript(),
                 job_config,
                 registry,
                 target,
                 &names,
-                NestedProjection::Coding(kind),
+                if sealed {
+                    NestedProjection::SealedCoding(kind)
+                } else {
+                    NestedProjection::Coding(kind)
+                },
             )?,
         )
     }
@@ -114,6 +148,7 @@ pub struct ProductJavaScriptCompositionDescriptorV1 {
     pub(in crate::composition::cell) nested_tools: Arc<[ProductJavaScriptNestedToolV1]>,
     pub(in crate::composition::cell) run_description: Arc<str>,
     pub(in crate::composition::cell) identity: Digest,
+    sealed: bool,
 }
 
 impl ProductJavaScriptCompositionDescriptorV1 {
@@ -163,6 +198,10 @@ impl ProductJavaScriptCompositionDescriptorV1 {
     #[must_use]
     pub const fn identity(&self) -> Digest {
         self.identity
+    }
+
+    pub(crate) const fn is_sealed(&self) -> bool {
+        self.sealed
     }
 
     /// Whether an enrolled executor is this profile's driver-only marker.
@@ -230,10 +269,12 @@ impl ProductJavaScriptNestedToolV1 {
 impl ProductJavaScriptCompositionDescriptorV1 {
     fn from_cell(
         job_config: plakous_tools::JobConfig,
+        sealed: bool,
         cell: CompiledCell,
     ) -> Result<Self, ToolRuntimeError> {
         Ok(Self {
             job_config,
+            sealed,
             nested_tools: cell.api.javascript_tools()?.into(),
             outer_projection: cell.outer_projection,
             nested_projection: cell.nested_projection,

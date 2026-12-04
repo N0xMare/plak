@@ -28,6 +28,7 @@ pub(super) fn product_javascript_presentation(
         ProductJavaScript {
             nested_names: nested_names.into(),
             presentation_kind,
+            sealed: descriptor.is_sealed(),
             evidence,
             limits,
             max_output_tokens,

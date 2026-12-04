@@ -44,6 +44,7 @@ pub(super) fn python_presentation(
         bootstrap,
         presentation: descriptor.presentation(),
         presentation_kind,
+        sealed: descriptor.is_sealed(),
         evidence,
     })
 }
@@ -80,6 +81,7 @@ pub(super) struct PythonPresentation {
     pub(super) bootstrap: Option<MontyBootstrap>,
     pub(super) presentation: crate::composition::PythonPtcPresentationV1,
     pub(super) presentation_kind: plakous_tools::CodingPresentation,
+    pub(super) sealed: bool,
     pub(super) evidence: ProductExtensionEvidence,
 }
 
@@ -173,6 +175,7 @@ impl Presentation for PythonPresentation {
             &self.nested_names,
             self.presentation,
             self.presentation_kind,
+            self.sealed,
             &self.evidence,
         )
     }
@@ -277,13 +280,14 @@ impl Presentation for PythonPresentation {
         registry: FrozenToolRegistry,
         target: ProviderModelProjectionIdentityV2,
     ) -> Result<LocalCompositionDescriptor, LocalCompositionError> {
-        PythonPtcV1::compile_for_kind(
+        PythonPtcV1::compile_kind(
             job_config,
             registry,
             target,
             self.presentation,
             self.presentation_kind,
             self.nested_names.iter().cloned(),
+            self.sealed,
         )
         .map_err(LocalCompositionError::from_source)
         .and_then(|value| neutral_python_descriptor(&value))

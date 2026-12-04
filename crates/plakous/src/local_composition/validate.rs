@@ -15,6 +15,7 @@ pub(super) fn validate_product_configuration(
     configuration: &CompiledProviderConfiguration,
     nested_names: &[ToolName],
     presentation_kind: plakous_tools::CodingPresentation,
+    sealed: bool,
     evidence: &ProductExtensionEvidence,
 ) -> Result<(), LocalCompositionError> {
     if !projection.is_for_registry(&registry)
@@ -83,12 +84,13 @@ pub(super) fn validate_product_configuration(
             "provider configuration does not own the exact product JavaScript markers".into(),
         );
     }
-    let exact = ProductJavaScriptCompositionV1::compile_for_kind(
+    let exact = ProductJavaScriptCompositionV1::compile_kind(
         job_config,
         registry,
         expected_target,
         presentation_kind,
         nested_names.iter().cloned(),
+        sealed,
     )
     .map_err(LocalCompositionError::from_source)?;
     let neutral = neutral_product_descriptor(&exact)?;
@@ -112,6 +114,7 @@ pub(super) fn validate_python_configuration(
     nested_names: &[ToolName],
     presentation: crate::composition::PythonPtcPresentationV1,
     presentation_kind: plakous_tools::CodingPresentation,
+    sealed: bool,
     evidence: &ProductExtensionEvidence,
 ) -> Result<(), LocalCompositionError> {
     if !projection.is_for_registry(&registry)
@@ -154,13 +157,14 @@ pub(super) fn validate_python_configuration(
             "Python descriptor or evidence is foreign to the exact provider configuration".into(),
         );
     }
-    let exact = PythonPtcV1::compile_for_kind(
+    let exact = PythonPtcV1::compile_kind(
         job_config,
         registry,
         target,
         presentation,
         presentation_kind,
         nested_names.iter().cloned(),
+        sealed,
     )
     .map_err(LocalCompositionError::from_source)?;
     let neutral = neutral_python_descriptor(&exact)?;

@@ -354,86 +354,127 @@ impl CodingPresentationExt for CodingPresentation {
         target: ProviderModelProjectionIdentityV2,
         ordered_exposed_names: &[ToolName],
     ) -> Result<ToolProjectionMap, ToolRuntimeError> {
-        let core = self
-            .compile_surface(job_config, registry.clone(), target.clone(), &[])?
-            .exposed_names()
-            .iter()
-            .cloned()
-            .collect::<BTreeSet<_>>();
-        // A claimable core name is an extension only when the registry identity
-        // was flagged to claim it. An unflagged capability of that name is a
-        // namespace clash, not a silent replacement of the core entry.
-        let mut claimable = BTreeSet::new();
-        for pack in standard_coding_menus(job_config) {
-            for entry in pack.menu(self)? {
-                if entry.is_claimable() {
-                    claimable.insert(entry.exposed().to_owned());
-                }
-            }
-        }
-        let mut extras = Vec::new();
-        for name in ordered_exposed_names {
-            let claims = claimable.contains(name.as_str());
-            let identity = registry.identity(name);
-            if claims
-                && identity
-                    .is_some_and(plakous_tools::RegisteredToolIdentity::claims_presented_name)
-            {
-                extras.push(name.clone());
-                continue;
-            }
-            if claims && identity.is_some() && core.contains(name) {
-                return Err(plakous_tools::NamespaceClash::same_slot(
-                    name.clone(),
-                    plakous_tools::PresentationProvider::Pack("plakous.process.v3"),
-                    plakous_tools::PresentationProvider::Pack("plakous.passthrough.v1"),
-                )
-                .into());
-            }
-            if !core.contains(name) {
-                extras.push(name.clone());
-            }
-        }
-        let direct = cell_alias_projection(
+        nested_projection_over(
             self,
             ProcessToolPack::menu_only(job_config),
-            registry.clone(),
-            target.clone(),
-            &extras,
-        )?;
-        let mut seen = BTreeSet::new();
-        let mut selected = Vec::with_capacity(ordered_exposed_names.len());
-        for name in ordered_exposed_names {
-            if !seen.insert(name.clone()) {
+            job_config,
+            registry,
+            target,
+            ordered_exposed_names,
+        )
+    }
+}
+
+/// [`CodingPresentationExt::compile_nested_projection`] with the Codex process
+/// aliases a cell sealed before the 0.173 alignment recorded.
+pub(crate) fn sealed_nested_projection(
+    presentation: CodingPresentation,
+    job_config: plakous_tools::JobConfig,
+    registry: FrozenToolRegistry,
+    target: ProviderModelProjectionIdentityV2,
+    ordered_exposed_names: &[ToolName],
+) -> Result<ToolProjectionMap, ToolRuntimeError> {
+    let process = if presentation == CodingPresentation::Codex {
+        ProcessToolPack::sealed_codex_menu(job_config, true)
+    } else {
+        ProcessToolPack::menu_only(job_config)
+    };
+    nested_projection_over(
+        presentation,
+        process,
+        job_config,
+        registry,
+        target,
+        ordered_exposed_names,
+    )
+}
+
+fn nested_projection_over(
+    presentation: CodingPresentation,
+    process: ProcessToolPack,
+    job_config: plakous_tools::JobConfig,
+    registry: FrozenToolRegistry,
+    target: ProviderModelProjectionIdentityV2,
+    ordered_exposed_names: &[ToolName],
+) -> Result<ToolProjectionMap, ToolRuntimeError> {
+    let core = presentation
+        .compile_surface(job_config, registry.clone(), target.clone(), &[])?
+        .exposed_names()
+        .iter()
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    // A claimable core name is an extension only when the registry identity
+    // was flagged to claim it. An unflagged capability of that name is a
+    // namespace clash, not a silent replacement of the core entry.
+    let mut claimable = BTreeSet::new();
+    for pack in standard_coding_menus(job_config) {
+        for entry in pack.menu(presentation)? {
+            if entry.is_claimable() {
+                claimable.insert(entry.exposed().to_owned());
+            }
+        }
+    }
+    let mut extras = Vec::new();
+    for name in ordered_exposed_names {
+        let claims = claimable.contains(name.as_str());
+        let identity = registry.identity(name);
+        if claims
+            && identity.is_some_and(plakous_tools::RegisteredToolIdentity::claims_presented_name)
+        {
+            extras.push(name.clone());
+            continue;
+        }
+        if claims && identity.is_some() && core.contains(name) {
+            return Err(plakous_tools::NamespaceClash::same_slot(
+                name.clone(),
+                plakous_tools::PresentationProvider::Pack("plakous.process.v3"),
+                plakous_tools::PresentationProvider::Pack("plakous.passthrough.v1"),
+            )
+            .into());
+        }
+        if !core.contains(name) {
+            extras.push(name.clone());
+        }
+    }
+    let direct = cell_alias_projection(
+        presentation,
+        process,
+        registry.clone(),
+        target.clone(),
+        &extras,
+    )?;
+    let mut seen = BTreeSet::new();
+    let mut selected = Vec::with_capacity(ordered_exposed_names.len());
+    for name in ordered_exposed_names {
+        if !seen.insert(name.clone()) {
+            return Err(ToolRuntimeError::new(
+                ToolRuntimeErrorKind::Registration,
+                "product nested catalog contains a duplicate exposed name",
+            ));
+        }
+        let entry = direct.by_exposed(name).cloned().ok_or_else(|| {
+            ToolRuntimeError::new(
+                ToolRuntimeErrorKind::Registration,
+                "product nested catalog member is absent from the Direct projection",
+            )
+        })?;
+        for identity in entry.canonical_operations().values() {
+            if identity.nested_eligibility() != NestedToolEligibility::NestedEligible {
                 return Err(ToolRuntimeError::new(
                     ToolRuntimeErrorKind::Registration,
-                    "product nested catalog contains a duplicate exposed name",
+                    "product nested catalog member is not explicitly nested-eligible",
                 ));
             }
-            let entry = direct.by_exposed(name).cloned().ok_or_else(|| {
-                ToolRuntimeError::new(
+            if is_composition_marker_executor(identity.executor_id()) {
+                return Err(ToolRuntimeError::new(
                     ToolRuntimeErrorKind::Registration,
-                    "product nested catalog member is absent from the Direct projection",
-                )
-            })?;
-            for identity in entry.canonical_operations().values() {
-                if identity.nested_eligibility() != NestedToolEligibility::NestedEligible {
-                    return Err(ToolRuntimeError::new(
-                        ToolRuntimeErrorKind::Registration,
-                        "product nested catalog member is not explicitly nested-eligible",
-                    ));
-                }
-                if is_composition_marker_executor(identity.executor_id()) {
-                    return Err(ToolRuntimeError::new(
-                        ToolRuntimeErrorKind::Registration,
-                        "composition outer markers cannot enter a nested catalog",
-                    ));
-                }
+                    "composition outer markers cannot enter a nested catalog",
+                ));
             }
-            selected.push(nested_cell_raising(entry)?);
         }
-        plakous_tools::internal::projection_map(registry, target, selected)
+        selected.push(nested_cell_raising(entry)?);
     }
+    plakous_tools::internal::projection_map(registry, target, selected)
 }
 
 fn omit_projection(

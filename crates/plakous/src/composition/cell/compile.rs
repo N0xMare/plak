@@ -24,10 +24,22 @@ mod codex;
 pub(super) enum NestedProjection<'a> {
     Registered,
     Coding(CodingPresentation),
+    /// The coding catalog with the Codex process aliases sealed before 0.173.
+    SealedCoding(CodingPresentation),
     Codex {
         include_extensions: bool,
         extra_nested: &'a [&'a str],
+        sealed: bool,
     },
+}
+
+impl NestedProjection<'_> {
+    const fn is_sealed(self) -> bool {
+        matches!(
+            self,
+            Self::SealedCoding(_) | Self::Codex { sealed: true, .. }
+        )
+    }
 }
 
 pub(super) struct CompiledCell {
@@ -70,9 +82,19 @@ pub(super) fn compile_cell(
         NestedProjection::Coding(kind) => {
             kind.compile_nested_projection(job_config, registry.clone(), target.clone(), names)?
         }
+        NestedProjection::SealedCoding(kind) => {
+            crate::composition::coding_menu::sealed_nested_projection(
+                kind,
+                job_config,
+                registry.clone(),
+                target.clone(),
+                names,
+            )?
+        }
         NestedProjection::Codex {
             include_extensions,
             extra_nested,
+            sealed,
         } => {
             let projection = codex::nested_projection(
                 job_config,
@@ -80,6 +102,7 @@ pub(super) fn compile_cell(
                 target.clone(),
                 include_extensions,
                 extra_nested,
+                sealed,
             )?;
             plakous_tools::internal::projection_map(
                 registry.clone(),
@@ -104,7 +127,7 @@ pub(super) fn compile_cell(
     } else if presentation.catalog == CatalogStyle::Python {
         render_pyi(&api)
     } else {
-        render_ts(&api, presentation.catalog)
+        render_ts(&api, presentation.catalog, strategy.is_sealed())
     };
     let outer_projection = outer_projection(presentation, registry, target, &execute_text)?;
     let identity = descriptor_identity(

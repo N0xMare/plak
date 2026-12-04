@@ -190,13 +190,28 @@ pub(crate) fn runtime_binding(
             let descriptor = ProductJavaScriptCompositionV1::compile_for_kind(
                 spec.job_config,
                 registry.clone(),
-                target,
+                target.clone(),
                 presentation,
                 surface.exposed_names().iter().cloned(),
             )
             .map_err(|error| {
                 CliFailure::new(format!("JavaScript composition is invalid: {error}"))
             })?;
+            let descriptor = super::tools::reopened_cell(
+                spec.topology_extensions,
+                &registry,
+                descriptor,
+                plakous::tools::ProductJavaScriptCompositionDescriptorV1::outer_projection,
+                || {
+                    ProductJavaScriptCompositionV1::compile_sealed_for_kind(
+                        spec.job_config,
+                        registry.clone(),
+                        target,
+                        presentation,
+                        surface.exposed_names().iter().cloned(),
+                    )
+                },
+            )?;
             let host_path = spec.sidecars.javascript_host().map_err(|error| {
                 CliFailure::new(format!("JavaScript host is unavailable: {error}"))
                     .with_attach_failure(AttachFailure::JavaScriptHostUnavailable)
@@ -219,12 +234,28 @@ pub(crate) fn runtime_binding(
             let descriptor = PythonPtcV1::compile_for_kind(
                 spec.job_config,
                 registry.clone(),
-                target,
+                target.clone(),
                 PythonPtcPresentationV1::StructuredFunctions,
                 presentation,
                 surface.exposed_names().iter().cloned(),
             )
             .map_err(|error| CliFailure::new(format!("Python composition is invalid: {error}")))?;
+            let descriptor = super::tools::reopened_cell(
+                spec.topology_extensions,
+                &registry,
+                descriptor,
+                plakous::tools::PythonPtcDescriptorV1::outer_projection,
+                || {
+                    PythonPtcV1::compile_sealed_for_kind(
+                        spec.job_config,
+                        registry.clone(),
+                        target,
+                        PythonPtcPresentationV1::StructuredFunctions,
+                        presentation,
+                        surface.exposed_names().iter().cloned(),
+                    )
+                },
+            )?;
             let host = spec.sidecars.python_host().map_err(|error| {
                 CliFailure::new(format!("Python host is unavailable: {error}"))
                     .with_attach_failure(AttachFailure::PythonHostUnavailable)
@@ -259,15 +290,30 @@ pub(crate) fn runtime_binding(
             )?;
         }
         CompositionSelection::NativePtc => {
+            let catalog = code_mode_nested_names(&surface);
             let descriptor = CodexMinimalLocalCodeModeV1::compile_for_catalog(
                 spec.job_config,
                 registry.clone(),
-                target,
-                &code_mode_nested_names(&surface),
+                target.clone(),
+                &catalog,
             )
             .map_err(|error| {
                 CliFailure::new(format!("Code Mode descriptor is invalid: {error}"))
             })?;
+            let descriptor = super::tools::reopened_cell(
+                spec.topology_extensions,
+                &registry,
+                descriptor,
+                plakous::tools::CodexMinimalLocalCodeModeDescriptorV1::outer_projection,
+                || {
+                    CodexMinimalLocalCodeModeV1::compile_sealed_for_catalog(
+                        spec.job_config,
+                        registry.clone(),
+                        target,
+                        &super::tools::sealed_code_mode_catalog(&catalog),
+                    )
+                },
+            )?;
             let host_path = spec.sidecars.javascript_host().map_err(|error| {
                 CliFailure::new(format!("Codex Code Mode sidecar is unavailable: {error}"))
                     .with_attach_failure(AttachFailure::JavaScriptHostUnavailable)

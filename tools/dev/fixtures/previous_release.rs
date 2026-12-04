@@ -247,17 +247,26 @@ async fn generate_previous_release_bindings() -> Result<(), Box<dyn std::error::
             "effective":target.effective_provider_configuration(),"plan":plan_id,"process_bindings":process_bindings}));
         }
     }
-    for composition in [
-        CompositionSelection::NativePtc,
-        CompositionSelection::JsPtc,
-        CompositionSelection::PyPtc,
+    for (composition, provider) in [
+        (CompositionSelection::NativePtc, NativeProvider::Codex),
+        (CompositionSelection::JsPtc, NativeProvider::Claude),
+        (CompositionSelection::PyPtc, NativeProvider::Claude),
+        (CompositionSelection::JsPtc, NativeProvider::Codex),
+        (CompositionSelection::PyPtc, NativeProvider::Codex),
     ] {
-        let authority = format!("previous-native-{}", composition.as_str());
+        let authority = if provider == NativeProvider::Codex
+            && composition != CompositionSelection::NativePtc
+        {
+            format!("previous-native-codex-{}", composition.as_str())
+        } else {
+            format!("previous-native-{}", composition.as_str())
+        };
         let roots = ProductStateRoots::with_doubles(output.join(&authority), output.join("state"));
-        let runtime = Box::pin(production_predecessor::production_predecessor_runtime(
+        let runtime = Box::pin(production_predecessor::production_predecessor_runtime_for(
             roots,
             &authority,
             composition,
+            provider,
             false,
         ))
         .await?;
@@ -273,7 +282,7 @@ async fn generate_previous_release_bindings() -> Result<(), Box<dyn std::error::
         };
         let plan = *session.agent().harness_plan().plan_digest();
         let locator = session.release().await?;
-        cases.push(serde_json::json!({"production_native":true,"composition":composition.as_str(),"authority":authority,
+        cases.push(serde_json::json!({"production_native":true,"composition":composition.as_str(),"native_provider":if provider == NativeProvider::Codex { "codex" } else { "claude" },"authority":authority,
             "locator":locator.to_string(),"selected":target.selected_provider_configuration(),"effective":target.effective_provider_configuration(),"plan":plan}));
     }
     std::fs::write(

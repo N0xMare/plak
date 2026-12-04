@@ -922,13 +922,28 @@ pub(in crate::hosted::agent) async fn coding_session_runtime_binding_for(
         let descriptor = ProductJavaScriptCompositionV1::compile_for_kind(
             state_roots.job_config(),
             frozen_tools.clone(),
-            target,
+            target.clone(),
             presentation_kind,
             surface.exposed_names().iter().cloned(),
         )
         .map_err(|error| CliFailure::new(format!(
             "product JavaScript descriptor could not be compiled: {error}; no inference was dispatched"
         )))?;
+        let descriptor = super::tools::reopened_cell(
+            &product_extensions,
+            &frozen_tools,
+            descriptor,
+            plakous::tools::ProductJavaScriptCompositionDescriptorV1::outer_projection,
+            || {
+                ProductJavaScriptCompositionV1::compile_sealed_for_kind(
+                    state_roots.job_config(),
+                    frozen_tools.clone(),
+                    target,
+                    presentation_kind,
+                    surface.exposed_names().iter().cloned(),
+                )
+            },
+        )?;
         let host_path = state_roots.sidecars().javascript_host().map_err(|error| {
             CliFailure::new(format!(
                 "product JavaScript host is unavailable: {error}; no inference was dispatched"
@@ -961,7 +976,7 @@ pub(in crate::hosted::agent) async fn coding_session_runtime_binding_for(
         let descriptor = PythonPtcV1::compile_for_kind(
             state_roots.job_config(),
             frozen_tools.clone(),
-            target,
+            target.clone(),
             PythonPtcPresentationV1::StructuredFunctions,
             presentation_kind,
             surface.exposed_names().iter().cloned(),
@@ -971,6 +986,22 @@ pub(in crate::hosted::agent) async fn coding_session_runtime_binding_for(
                 "product Python descriptor could not be compiled: {error}; no inference was dispatched"
             ))
         })?;
+        let descriptor = super::tools::reopened_cell(
+            &product_extensions,
+            &frozen_tools,
+            descriptor,
+            plakous::tools::PythonPtcDescriptorV1::outer_projection,
+            || {
+                PythonPtcV1::compile_sealed_for_kind(
+                    state_roots.job_config(),
+                    frozen_tools.clone(),
+                    target,
+                    PythonPtcPresentationV1::StructuredFunctions,
+                    presentation_kind,
+                    surface.exposed_names().iter().cloned(),
+                )
+            },
+        )?;
         let host_path = state_roots.sidecars().python_host().map_err(|error| {
             CliFailure::new(format!(
                 "product Python host is unavailable: {error}; no inference was dispatched"
@@ -993,22 +1024,37 @@ pub(in crate::hosted::agent) async fn coding_session_runtime_binding_for(
         )?;
     } else if code_mode_candidate {
         let target = projection_target(resolved.configuration(), "Code Mode resolved target")?;
+        let catalog = surface
+            .exposed_names()
+            .iter()
+            .filter(|name| name.as_str() != "inspect_image")
+            .cloned()
+            .collect::<Vec<_>>();
         let descriptor = CodexMinimalLocalCodeModeV1::compile_for_catalog(
             state_roots.job_config(),
             frozen_tools.clone(),
-            target,
-            &surface
-                .exposed_names()
-                .iter()
-                .filter(|name| name.as_str() != "inspect_image")
-                .cloned()
-                .collect::<Vec<_>>(),
+            target.clone(),
+            &catalog,
         )
         .map_err(|error| {
             CliFailure::new(format!(
                 "Code Mode descriptor could not be compiled: {error}"
             ))
         })?;
+        let descriptor = super::tools::reopened_cell(
+            &product_extensions,
+            &frozen_tools,
+            descriptor,
+            plakous::tools::CodexMinimalLocalCodeModeDescriptorV1::outer_projection,
+            || {
+                CodexMinimalLocalCodeModeV1::compile_sealed_for_catalog(
+                    state_roots.job_config(),
+                    frozen_tools.clone(),
+                    target,
+                    &super::tools::sealed_code_mode_catalog(&catalog),
+                )
+            },
+        )?;
         let host_path = state_roots.sidecars().javascript_host().map_err(|error| {
             CliFailure::new(format!("Codex Code Mode sidecar is unavailable: {error}"))
                 .with_attach_failure(AttachFailure::JavaScriptHostUnavailable)

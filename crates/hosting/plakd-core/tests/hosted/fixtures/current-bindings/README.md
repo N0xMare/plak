@@ -2,7 +2,9 @@
 
 This synthetic store contains seventeen real tool presentations: native roots
 and children, API roots and children across four compositions, and three
-production native compositions. Construction never dispatches a model or tool.
+production native compositions. The producer now also writes Codex native
+js-ptc and py-ptc roots, so a regenerated seed has nineteen. Construction never
+dispatches a model or tool.
 It uses the existing release-binding fixture producer, not rewritten native rows.
 The current seed includes the complete ownership-move schema, including the
 execution-open guard, explicit job cut and immutable captured terminal set. It is
@@ -22,7 +24,7 @@ just nextest run --locked -p plakd --all-features --profile durability --ignore-
 ```
 
 The generator temporarily enrolls `tools/dev/fixtures/previous_release.rs`, runs
-its seventeen-presentation producer and restores the original module bytes in
+its release-binding producer and restores the original module bytes in
 `finally`. It makes a SQLite backup with both connections explicitly closed
 before reading or hashing the database; a connection context alone commits but
 does not close/checkpoint WAL. Only then does it replace the database and

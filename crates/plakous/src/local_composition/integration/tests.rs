@@ -49,6 +49,7 @@ fn filtered_native_catalog_rebuild_keeps_file_writing_absent() {
         identity: Vec::new(),
         presentation: Box::new(JavaScriptPresentation::CodexMinimal {
             nested_catalog: catalog,
+            sealed: false,
         }),
     };
     let rebuilt = integration

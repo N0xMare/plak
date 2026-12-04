@@ -152,6 +152,7 @@ impl CodexNativeLocalCodeModeV1 {
             true,
             &[],
             "plakous-tools/codex-native-local-code-mode-v1",
+            false,
         )
     }
 }
@@ -252,6 +253,33 @@ impl CodexMinimalLocalCodeModeV1 {
         target: ProviderModelProjectionIdentityV2,
         catalog: &[ToolName],
     ) -> Result<CodexMinimalLocalCodeModeDescriptorV1, ToolRuntimeError> {
+        Self::compile_catalog(job_config, registry, target, catalog, false)
+    }
+
+    /// Recompiles the catalog a session sealed before the Codex 0.173
+    /// alignment recorded: its minimal `exec` template and the process
+    /// aliases where `exec_command` still polls by `session_id`. Exact reopen
+    /// uses it only when it reproduces the recorded projection.
+    ///
+    /// # Errors
+    /// Same fail-closed cases as [`Self::compile_for_catalog`].
+    #[doc(hidden)]
+    pub fn compile_sealed_for_catalog(
+        job_config: plakous_tools::JobConfig,
+        registry: FrozenToolRegistry,
+        target: ProviderModelProjectionIdentityV2,
+        catalog: &[ToolName],
+    ) -> Result<CodexMinimalLocalCodeModeDescriptorV1, ToolRuntimeError> {
+        Self::compile_catalog(job_config, registry, target, catalog, true)
+    }
+
+    pub(crate) fn compile_catalog(
+        job_config: plakous_tools::JobConfig,
+        registry: FrozenToolRegistry,
+        target: ProviderModelProjectionIdentityV2,
+        catalog: &[ToolName],
+        sealed: bool,
+    ) -> Result<CodexMinimalLocalCodeModeDescriptorV1, ToolRuntimeError> {
         let nested_names = catalog.iter().map(ToolName::as_str).collect::<Vec<_>>();
         let core = MINIMAL_CORE_NESTED_NAMES
             .iter()
@@ -292,6 +320,7 @@ impl CodexMinimalLocalCodeModeV1 {
             false,
             &extra_strs,
             identity_label,
+            sealed,
         )
         .map(CodexMinimalLocalCodeModeDescriptorV1)
     }
@@ -349,6 +378,10 @@ impl CodexMinimalLocalCodeModeDescriptorV1 {
     pub const fn identity(&self) -> Digest {
         self.0.identity()
     }
+
+    pub(crate) const fn is_sealed(&self) -> bool {
+        self.0.is_sealed()
+    }
 }
 
 /// Reconstruction-complete tools-owned Code Mode presentation descriptor.
@@ -361,6 +394,7 @@ pub struct CodexNativeLocalCodeModeDescriptorV1 {
     pub(in crate::composition::cell) exec_description: Arc<str>,
     pub(in crate::composition::cell) wait_description: Arc<str>,
     pub(in crate::composition::cell) identity: Digest,
+    pub(in crate::composition::cell) sealed: bool,
 }
 
 impl CodexNativeLocalCodeModeDescriptorV1 {
@@ -410,6 +444,11 @@ impl CodexNativeLocalCodeModeDescriptorV1 {
     #[must_use]
     pub fn is_driver_marker_executor(executor: &ToolExecutorId) -> bool {
         executor.as_str() == CODEX_NATIVE_CODE_MODE_DRIVER_MARKER_EXECUTOR_ID_V1
+    }
+
+    /// Whether this is the catalog recorded before the Codex 0.173 alignment.
+    pub(crate) const fn is_sealed(&self) -> bool {
+        self.sealed
     }
 }
 
@@ -557,11 +596,12 @@ fn validate_codex_code_mode_candidate_v1(
             .iter()
             .map(|tool| tool.exposed_name().clone())
             .collect::<Vec<_>>();
-        CodexMinimalLocalCodeModeV1::compile_for_catalog(
+        CodexMinimalLocalCodeModeV1::compile_catalog(
             descriptor.job_config(),
             registry,
             expected_target,
             &catalog,
+            descriptor.is_sealed(),
         )?
         .0
     } else {
@@ -659,6 +699,7 @@ fn compile_code_mode_descriptor(
     include_extensions: bool,
     extra_nested: &[&str],
     profile: &'static str,
+    sealed: bool,
 ) -> Result<CodexNativeLocalCodeModeDescriptorV1, ToolRuntimeError> {
     let names = nested_names
         .iter()
@@ -675,6 +716,7 @@ fn compile_code_mode_descriptor(
         NestedProjection::Codex {
             include_extensions,
             extra_nested,
+            sealed,
         },
     )?;
     Ok(CodexNativeLocalCodeModeDescriptorV1 {
@@ -685,6 +727,7 @@ fn compile_code_mode_descriptor(
         exec_description: cell.execute_text.into(),
         wait_description: presentation.messages.wait.into(),
         identity: cell.identity,
+        sealed,
     })
 }
 
@@ -716,7 +759,7 @@ mod tests {
             } else {
                 super::super::CatalogStyle::CodexMinimal
             };
-            let description = super::super::super::render_ts::render_ts(&api, style);
+            let description = super::super::super::render_ts::render_ts(&api, style, false);
             assert!(description.contains("mcp__srv__get_sum(input: string): Promise<unknown>;"));
             assert!(description.contains("(call `tools.mcp__srv__get_sum`)"));
 
@@ -727,7 +770,7 @@ mod tests {
             } else {
                 super::super::CatalogStyle::CodexMinimal
             };
-            let description = super::super::super::render_ts::render_ts(&api, style);
+            let description = super::super::super::render_ts::render_ts(&api, style, false);
             assert!(
                 description.contains("\"mcp__srv__get-sum\"(input: string): Promise<unknown>;")
             );

@@ -41,6 +41,22 @@ Global helpers:
 - `setTimeout(callback, delayMs)` / `clearTimeout(id)`: schedule or cancel a timer. Await a promise to keep the isolate alive.
 - `ALL_TOOLS`: enabled tools' `{name, description}`.
 - `yield_control()`: send current output while the script continues."#;
+// The minimal template a Code Mode session sealed before the 0.173 alignment
+// recorded; exact reopen renders it unchanged.
+const SEALED_MINIMAL_EXEC_DESCRIPTION_TEMPLATE: &str = r#"Run raw JavaScript as an async module in a fresh isolate (no Node, filesystem, network, or console). Supply source, not JSON, quoted strings, or markdown fences.
+- All nested tools use the global `tools` object, e.g. `await tools.exec_command(...)`; names are normalized JavaScript identifiers. Inputs and results are strings or objects as documented.
+- Optional first-line pragma: `// @exec: {"yield_time_ms": 10000, "max_output_tokens": 1000}`. `yield_time_ms` yields early while running (default 10000 ms); `max_output_tokens` bounds direct results (default 10000 tokens).
+- On completion the isolate ends; unawaited promises are discarded.
+
+Global helpers:
+- `exit()`: immediately end successfully.
+- `text(value: string | number | boolean | undefined | null)`: appends output. Non-string values are stringified with `JSON.stringify(...)` when possible.
+- `store(key: string, value: any)` / `load(key: string)`: save serializable session values across cells; missing keys return `undefined`.
+- `notify(value: string | number | boolean | undefined | null)`: immediately emits `custom_tool_call_output`, using `text` conversion.
+- `setTimeout(callback: () => void, delayMs?: number)`: schedule a callback and return its timer id. Pending timers do not keep the isolate alive; await an explicit promise.
+- `clearTimeout(timeoutId?: number)`: cancel a scheduled timer.
+- `ALL_TOOLS`: enabled nested tool metadata `{ name, description }`.
+- `yield_control()`: immediately yield accumulated output while the script continues."#;
 const EXEC_DECLARATION_HEADER: &str =
     "Nested tool declarations, all members of `declare const tools`:";
 
@@ -228,12 +244,18 @@ pub fn normalize_javascript_identifier(name: &str) -> String {
     normalized
 }
 
-fn render_codex(api: &HostApi, exact_reference: bool) -> String {
+fn render_codex(api: &HostApi, exact_reference: bool, sealed: bool) -> String {
     let tools = &api.namespaces[0].functions;
-    let template = if exact_reference {
-        EXACT_REFERENCE_EXEC_DESCRIPTION_TEMPLATE
-    } else {
-        MINIMAL_EXEC_DESCRIPTION_TEMPLATE
+    let template = match (exact_reference, sealed) {
+        (true, false) => EXACT_REFERENCE_EXEC_DESCRIPTION_TEMPLATE.to_owned(),
+        (true, true) => EXACT_REFERENCE_EXEC_DESCRIPTION_TEMPLATE
+            .replace("in a fresh isolate", "in a fresh V8 isolate")
+            .replace(
+                "for this observation. Defaults to 10000 tokens. Large text output keeps its beginning and end.",
+                "for direct `exec` results. Defaults to 10000 tokens.",
+            ),
+        (false, false) => MINIMAL_EXEC_DESCRIPTION_TEMPLATE.to_owned(),
+        (false, true) => SEALED_MINIMAL_EXEC_DESCRIPTION_TEMPLATE.to_owned(),
     };
     let image_helper = if tools
         .iter()
@@ -320,10 +342,10 @@ fn render_product(api: &HostApi) -> String {
     format!("{PLAKOUS_JS_PTC_RUN_DESCRIPTION_PREFIX}{PLAKOUS_JS_PTC_RUN_CATALOG_PREAMBLE}{catalog}")
 }
 
-pub(super) fn render_ts(api: &HostApi, style: CatalogStyle) -> String {
+pub(super) fn render_ts(api: &HostApi, style: CatalogStyle, sealed: bool) -> String {
     match style {
-        CatalogStyle::CodexExact => render_codex(api, true),
-        CatalogStyle::CodexMinimal => render_codex(api, false),
+        CatalogStyle::CodexExact => render_codex(api, true, sealed),
+        CatalogStyle::CodexMinimal => render_codex(api, false, sealed),
         CatalogStyle::ProductJavaScript => render_product(api),
         CatalogStyle::Python | CatalogStyle::PythonSdk => unreachable!("Python uses render_pyi"),
     }

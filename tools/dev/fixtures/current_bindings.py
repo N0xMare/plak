@@ -70,7 +70,7 @@ def main() -> None:
             if b'/home/' in data or b'/Users/' in data:
                 raise SystemExit('generated fixture contains a private home path')
             manifest = json.loads((output / 'manifest.json').read_text())
-            if len(manifest['cases']) != 17 or manifest['source_commit'] != pin:
+            if len(manifest['cases']) != 19 or manifest['source_commit'] != pin:
                 raise SystemExit('generated fixture identity or presentation count changed')
             manifest['sha256'] = hashlib.sha256(data).hexdigest()
             (target / 'manifest.json').write_text(
