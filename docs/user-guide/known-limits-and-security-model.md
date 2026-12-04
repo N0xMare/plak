@@ -93,3 +93,8 @@ what a model-launched shell does.
 Write refuses to overwrite a file the agent has not read in its current form
 in this attachment; reads are not persisted, so after resume or reload the
 agent reads again. Results name each changed path and its action.
+
+One exception: Claude 5 models using Direct tools may overwrite a fully
+readable text file that is not a notebook without reading it first, as
+Claude Code does. A read made before the file changed still refuses. Cells
+and sessions started before this exception keep the read requirement.

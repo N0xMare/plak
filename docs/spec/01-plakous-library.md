@@ -2474,7 +2474,8 @@ the billing placeholder and leaves an unattributed body unchanged. The
 context reference is independent: costume refresh cannot move it, and
 cutover needs reviewed cross-platform envelope evidence. Binary identity
 alone does not capture wire behavior. Adapter and lowering revisions bind
-capability, prepared output and projection scope. Cross-key transfer uses
+capability, prepared request semantics and projection scope; the costume
+client-version strings above are outside that binding. Cross-key transfer uses
 export/import, not exact reopen (chapter 00, Persisted versions).
 
 Claude wire beta order, allowed thinking/effort/choice and output default
@@ -3985,6 +3986,12 @@ prior read. Missing files use expected state `Missing`; existing files use
 `Content(last_read_identity)`, revalidated by the backend's mutation preflight
 before publication, never an unconditional write after a separate check.
 Content freshness is not mtime freshness: identical bytes remain fresh.
+One projection-bound exception: the unread-text Write lowering, on an
+enrolled Claude 5 target, may replace an existing file with no observation
+when the whole file preflights as text without NUL bytes and it is not a
+notebook. Its expected state is `Content` of that full preflight's
+identity. An observed file keeps the ordinary guard, a stale observation
+still refuses, and the read-guarded Write lowering never takes it.
 Create-only empty-old-string calls and context-checked exact edits and patches
 keep their existing preconditions and need no prior read. The guard prevents
 accidental clobbers, not deliberate shell writes or intentional patches, and

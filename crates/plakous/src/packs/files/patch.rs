@@ -440,23 +440,27 @@ pub(super) fn file_change_inputs(
     Ok(inputs)
 }
 
+/// Enrolled Claude 5 ids, subscription and API, whose unread-text Write
+/// lowering may replace unread text. A test pins this to both enrollment tables.
+const CLAUDE_UNREAD_WRITE_MODELS: &[&str] = &[
+    "claude-haiku-5-5",
+    "claude-sonnet-5",
+    "claude-sonnet-5-5",
+    "claude-fable-5",
+    "claude-fable-5-1",
+    "claude-fable-5-2",
+    "claude-opus-5",
+    "claude-opus-5-5",
+];
+
 fn claude_write_without_read(invocation: &ToolInvocation) -> bool {
-    matches!(
-        invocation
-            .exposure()
-            .and_then(plakous_tools::ToolExposureBinding::projection),
-        Some((
-            plakous_tools::ToolProjectionLoweringV2::ClaudeWriteUnreadText,
-            "claude-haiku-5-5"
-                | "claude-sonnet-5"
-                | "claude-sonnet-5-5"
-                | "claude-fable-5"
-                | "claude-fable-5-1"
-                | "claude-fable-5-2"
-                | "claude-opus-5"
-                | "claude-opus-5-5"
-        ))
-    )
+    invocation
+        .exposure()
+        .and_then(plakous_tools::ToolExposureBinding::projection)
+        .is_some_and(|(lowering, model)| {
+            lowering == plakous_tools::ToolProjectionLoweringV2::ClaudeWriteUnreadText
+                && CLAUDE_UNREAD_WRITE_MODELS.contains(&model)
+        })
 }
 
 async fn search_replace_mutation(
@@ -791,6 +795,38 @@ fn parse_unified_patch(patch_text: &str) -> Result<Vec<ParsedPatch>, ToolRuntime
 )]
 mod tests {
     use super::parse_unified_patch;
+
+    /// The unread-text Write set is exactly the enrolled Claude 5 rows of the
+    /// subscription and reviewed API tables.
+    #[test]
+    fn unread_write_models_are_the_enrolled_claude_five_rows() {
+        use plakous_providers::anthropic::{
+            CLAUDE_ENROLLMENTS, anthropic_api_bundled_listing, anthropic_api_models,
+        };
+        let listed = anthropic_api_bundled_listing().unwrap();
+        let mut expected = CLAUDE_ENROLLMENTS
+            .iter()
+            .map(|row| row.model.to_owned())
+            .chain(
+                anthropic_api_models(&listed, 1_796_342_400)
+                    .unwrap()
+                    .into_iter()
+                    .filter(|row| {
+                        row.family()
+                            .is_some_and(|family| family.starts_with("claude-5-"))
+                    })
+                    .map(|row| row.id().to_owned()),
+            )
+            .collect::<Vec<_>>();
+        expected.sort();
+        expected.dedup();
+        let mut actual = super::CLAUDE_UNREAD_WRITE_MODELS
+            .iter()
+            .map(|model| (*model).to_owned())
+            .collect::<Vec<_>>();
+        actual.sort();
+        assert_eq!(actual, expected);
+    }
 
     #[test]
     fn unified_patch_rejects_unterminated_physical_hunk_bodies() {

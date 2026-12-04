@@ -4345,11 +4345,11 @@ path. Omit unchanged files, name both sides of moves, and preflight
 the full result before mutation. Whole-file overwrite requires an
 explicit successful attachment-local text read of the unchanged file,
 including paged reads. Compare whole-file content, not mtime.
-Claude Direct Write on enrolled Claude 5 models, on either route, may omit
-the Read for a fully readable text file other than a notebook. A stale
-observation still refuses, and publication still checks the exact preflight
-content. Cells and projections sealed before this keep the read guard.
-Context-checked patches and creation do not.
+Context-checked patches and creation do not. Claude Direct Write on
+enrolled Claude 5 models, on either route, may omit the Read for a fully
+readable non-notebook text file (chapter 01 Section 8.5); a stale read
+still refuses. Claude Write projections sealed with the read-guarded
+lowering, and cells, keep the guard.
 SDK expect cannot bypass it; a file created in the same transaction
 does not need a prior read. Successful mutations including no-ops and
 both sides of moves consume observations. Resume/reload/fork/import
@@ -4379,9 +4379,9 @@ Claude Direct Read emits an image only on an admitted model; otherwise it
 refuses rather than returning it as text, as do cell Read and pi read.
 PDF and output/skill path exceptions use text pagination. Claude Direct Read
 accepts the PDF page-range field but refuses page extraction as unsupported.
-Its large-file hint does not bypass file or result bounds. Exact reopen
-re-qualifies the preceding Claude Read and Write only by reconstructing the
-identical cell-menu projection. Apply the
+Its large-file hint does not bypass file or result bounds. Claude Read
+projections sealed without these fields, and cells, keep their closed schema.
+Apply the
 workspace file bound before sniffing, with its resource-limit refusal;
 there is no separate image-source limit. Bound encoded result separately
 from attachments. Keep fitting valid image bytes, convert first GIF

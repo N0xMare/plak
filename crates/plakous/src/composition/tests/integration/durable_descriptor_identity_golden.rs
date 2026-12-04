@@ -158,7 +158,7 @@ const DURABLE_DESCRIPTOR_PINS: &[(&str, &str, &str, &str)] = &[
     (
         "ClaudeOAuth",
         "6b928cca7e7434b3792290744857df0b3c44c72d6ef0c117906eb4c34df462c6",
-        "fc8ad92f9b447ab9da6a78c772ea4fe1f576c13f9f79e85a3f888dc9812582ca",
+        "107c998df6c97bdc02fef9865602f8bca1c99577117ba24b4ee5ec2fcd0590f3",
         "44b8430fce9ce883c54102f9808f260a6c1687c139ce13db82fe85791a178f62",
     ),
     (
@@ -182,7 +182,7 @@ const DURABLE_DESCRIPTOR_PINS: &[(&str, &str, &str, &str)] = &[
     (
         "ClaudeOAuth+topology",
         "0c88f7c742b0952a5bc7979a9736f2d07539758db138eaef8d94190e5627f94f",
-        "0bd28f0c88947cef690ca8773fea1ec194b4ad354d7231cace592c600b222b16",
+        "f3cd9834fdd33a8ed00f88c053289129e94905996929c256dd2110f3dc528138",
         "237f71d3fab19c96694b061fe1f8a057a7fe2d20e3a383a7ce784fb8f3ed409f",
     ),
 ];

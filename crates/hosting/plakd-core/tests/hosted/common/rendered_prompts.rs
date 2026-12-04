@@ -1720,11 +1720,11 @@ pub(crate) mod suite {
         ),
         (
             "claude.direct.root.single-agent",
-            "548282fd940d8a37bb185a9fcbd3ccbbf18d08e5ec605f467b233c5e77352dc5",
+            "53f1e2b94bb2c0738cf75a2ec6722c395d232d77209a28ee028ae5af9860e4ae",
         ),
         (
             "claude.direct.root",
-            "24c00c674b403f9ad86297d8dcf8734fe0254a79963624bc6dba3b0123b82c5f",
+            "8c9ccb96d3f8ebeb7a894769f8b47b7e90c877b184736f6316bdd3fc7db0d0ea",
         ),
         (
             "claude.direct.nested-parent",
@@ -1940,7 +1940,7 @@ pub(crate) mod suite {
         ),
         (
             "anthropic-api.direct.root.single-agent",
-            "ef265e646dd2ea63ba24c95012388a086d0502cca68110020dde9ae34a353794",
+            "a3e6602d99d5a8be83f8056add47c01bd8482db6097fd217972cc1bc9df9d8b6",
         ),
         (
             "anthropic-api.js-ptc.root.single-agent",

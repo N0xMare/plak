@@ -3124,6 +3124,61 @@ async fn claude_read_accepts_large_hint_but_refuses_pdf_pages_as_unsupported() -
     Ok(())
 }
 
+/// A read observation keeps the ordinary guard on every Claude projection: a
+/// lossy Latin-1 file and one with a NUL past the first 8 KiB were read, so
+/// they may be replaced, without the unread full-file text preflight.
+#[tokio::test]
+async fn claude_write_after_read_keeps_the_ordinary_guard_on_every_projection() -> TestResult {
+    use serde_json::json;
+    let registry = standard_coding_registry()?;
+    let projections = [
+        claude_projection_for_model(registry.clone(), "claude-opus-5")?,
+        claude_projection_for_model(registry.clone(), "claude-opus-4-8")?,
+        claude_projection_with(registry.clone(), "claude-opus-5", true)?,
+    ];
+    let mut late_nul = vec![b'a'; 9_000];
+    late_nul.push(0);
+    late_nul.extend_from_slice(b"tail\n");
+    let mut call = 0_u8;
+    for projection in &projections {
+        let root = tempfile::tempdir()?;
+        fs::write(root.path().join("latin1"), b"caf\xe9 cr\xe8me\n")?;
+        fs::write(root.path().join("late-nul"), &late_nul)?;
+        let environment = Arc::new(ExecutionEnvironment::host(
+            ExecutionEnvironmentScope::Run(ids(1)?.run),
+            root.path(),
+            ".",
+            ExecutionEnvironmentConfig::default(),
+        )?);
+        for file in ["latin1", "late-nul"] {
+            call += 1;
+            let read = run_claude_tool(
+                &registry,
+                projection,
+                &environment,
+                call,
+                "Read",
+                &json!({"file_path": file}),
+            )
+            .await?;
+            assert_eq!(read.kind(), ToolOutcomeKind::Success, "{}", text(&read)?);
+            call += 1;
+            let write = run_claude_tool(
+                &registry,
+                projection,
+                &environment,
+                call,
+                "Write",
+                &json!({"file_path": file, "content": "replacement"}),
+            )
+            .await?;
+            assert_eq!(write.kind(), ToolOutcomeKind::Success, "{}", text(&write)?);
+            assert_eq!(fs::read(root.path().join(file))?, b"replacement");
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn claude_five_write_can_replace_unread_text_but_not_unread_notebooks_or_binary() -> TestResult
 {

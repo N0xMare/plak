@@ -33930,7 +33930,7 @@
       },
       "projection_digest": {
         "algorithm": "Sha256",
-        "bytes": "519e4eeb849b5f3734b5aeb82f07ff69ae4b6519f8d48aebb8a44169e4d3539a",
+        "bytes": "d0a0f7302ecd6b93b6138ac265b940005c163f893ab62e6e49e928482c0fde32",
         "domain": "ToolDefinition",
         "version": 4
       },
@@ -34656,7 +34656,7 @@
       },
       "projection_digest": {
         "algorithm": "Sha256",
-        "bytes": "9f1feaa4b2a96fc72e6b0a4e6166f2f661a084da175eb633fd2a899f8306cdb4",
+        "bytes": "94d30f50b40f13acd6171bb78adc61948e63d057a42f3909c7b76d5cd847b4e0",
         "domain": "ToolDefinition",
         "version": 4
       },

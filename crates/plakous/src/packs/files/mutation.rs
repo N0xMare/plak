@@ -34,10 +34,16 @@ pub(super) async fn overwrite_expected(
     path: &Path,
     write_without_read: bool,
 ) -> Result<WorkspaceExpectedFileState, ToolRuntimeError> {
+    // An observed file keeps the ordinary guard; only an unread one takes the
+    // full-file text preflight.
     let text_preflight = write_without_read
         && !path
             .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("ipynb"));
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("ipynb"))
+        && context
+            .environment()
+            .last_text_read(context.run_id(), path)
+            .is_none();
     let page_size = if text_preflight {
         plakous_tools::MAX_STANDARD_TEXT_BYTES
     } else {
@@ -86,13 +92,7 @@ pub(super) async fn overwrite_expected(
         if bytes.contains(&0) || std::str::from_utf8(&bytes).is_err() {
             return Err(binary_write_refusal(path));
         }
-        if context
-            .environment()
-            .last_text_read(context.run_id(), path)
-            .is_none()
-        {
-            return Ok(WorkspaceExpectedFileState::Content(read.content()));
-        }
+        return Ok(WorkspaceExpectedFileState::Content(read.content()));
     }
     require_read(context, path, read.content(), is_binary(read.bytes()))
 }
