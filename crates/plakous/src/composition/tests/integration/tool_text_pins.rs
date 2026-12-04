@@ -34,7 +34,7 @@ use plakous_tools::PromptDigest;
 
 /// The concatenated digest of every string this module owns.
 const CODING_PROMPTS_DIGEST: &str =
-    "b1d6da2ab67c7fc455dbeded72b92bb3bf5eec1803bfb78ed2cccbc2b41d648a";
+    "fd2ed63d8a94f6e2ccf9e52d6f91ba6043106578e418c578774433a879562c64";
 #[test]
 fn coding_prompts_digest_is_stable() {
     let combined = [

@@ -283,7 +283,7 @@ static PROCESS_PROMPT_PINS: &[PromptPin] = &[
     PromptPin::new(
         "process.write_stdin",
         PLAKOUS_TOOL_WRITE_STDIN_DESCRIPTION,
-        "799200e5ec23d6f5418bc6776115690f1f4a951a81a33839ebd5825a23a5f964",
+        "fb2086237bdaae07b864f42f3f0d6d74df998885d180a85bf69c86b20b7ee19c",
     ),
     PromptPin::new(
         "process.codex.exec_command",

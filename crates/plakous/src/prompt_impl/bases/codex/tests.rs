@@ -7,17 +7,17 @@ fn gpt6_source_and_approved_bases_are_pinned() {
         PromptPin::new(
             "codex.gpt6.source",
             include_str!("../../../../vendor/codex-prompt/gpt6/instructions-template.md"),
-            "aa47d2dee261594c4944241b646088730d74d87afa4da8d2da0554540a5e7623",
+            "59e6d976cf9ad414965bdc7d0cde3f21526605fec94a45a04d6277d269776ed4",
         ),
         PromptPin::new(
             "codex.gpt6.native",
             GPT6_NATIVE,
-            "40b341b4ec89ab6657b3ac648ac52e1354272b6806158cca442ca41f329df862",
+            "f532cc32eb3e7161b5efa676d93c5346b2aa9bb56ef838753265fc3364bebabc",
         ),
         PromptPin::new(
             "codex.gpt6.direct",
             GPT6_DIRECT,
-            "5634a550047cb02d3fae37594b773c08fd9de79a79006ac0e51ef2d171992dee",
+            "3944f955f350caa2b31c6e698e78752d9aad517e251508f3c7d55c00ababc7f2",
         ),
     ];
     assert_eq!(drifted_pins(&pins), []);
