@@ -247,6 +247,40 @@ impl SqliteTreeStore {
         Ok(())
     }
 
+    /// Host-start repair: deletes the saved views of every settled child
+    /// conversation that still holds an open turn, and returns how many it
+    /// cleared. Takes the writer only when there is something to clear.
+    ///
+    /// # Errors
+    ///
+    /// An unreachable store.
+    pub fn discard_settled_child_views(&self) -> Result<usize, TreeStoreError> {
+        use crate::orchestration::store::conversations;
+        let stale = self.with_database(|connection| {
+            conversations::settled_child_open_turns(connection, None).map_err(|error| {
+                sqlite_unavailable("could not inspect settled child views", &error)
+            })
+        })?;
+        if stale.is_empty() {
+            return Ok(0);
+        }
+        self.with_writer(|_, connection| {
+            let tx = connection
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|error| {
+                    sqlite_unavailable("could not begin settled child view repair", &error)
+                })?;
+            let cleared =
+                conversations::discard_settled_child_views(&tx, None).map_err(|error| {
+                    sqlite_unavailable("could not discard settled child views", &error)
+                })?;
+            tx.commit().map_err(|error| {
+                sqlite_unavailable("could not commit settled child view repair", &error)
+            })?;
+            Ok(cleared)
+        })
+    }
+
     /// The writer connection, for a step the tree save does not own (the
     /// custody record), under the same lock.
     pub(crate) fn with_connection<T, E: From<TreeStoreError>>(

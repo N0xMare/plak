@@ -219,7 +219,9 @@ impl Row for NodeRecord {
             ],
         );
         if matches!(result, Ok(1)) {
-            use crate::orchestration::store::conversations::{NodeHeadError, write_node_head};
+            use crate::orchestration::store::conversations::{
+                NodeHeadError, discard_settled_child_views, write_node_head,
+            };
             match write_node_head(
                 tx,
                 tree_id,
@@ -231,6 +233,14 @@ impl Row for NodeRecord {
                 Ok(()) => {}
                 Err(NodeHeadError::Sqlite(error)) => return Ok(Err(error)),
                 Err(NodeHeadError::Invalid(detail)) => return Err(detail.to_owned()),
+            }
+            // Spec 03 §14: a settled child's terminal never reaches its
+            // reader-folded views, so an open turn there is stale.
+            if node.parent_agent_id.is_some()
+                && !node.active_turn
+                && let Err(error) = discard_settled_child_views(tx, Some((tree_id, &node.agent_id)))
+            {
+                return Ok(Err(error));
             }
         }
         Ok(result)

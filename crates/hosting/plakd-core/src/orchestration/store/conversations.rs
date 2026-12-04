@@ -114,6 +114,56 @@ fn write_child(
     Ok(id)
 }
 
+/// The view tables of one projected conversation, cursor last.
+const VIEW_TABLES: [&str; 6] = [
+    "transcript_rows",
+    "session_call_views",
+    "session_open_turn_views",
+    "session_process_views",
+    "session_views",
+    "projector_cursors",
+];
+
+/// Child conversations whose node has no active turn and is not sealing but
+/// whose saved views still hold an open turn, optionally of one node.
+const SETTLED_CHILD_OPEN_TURNS: &str = "SELECT DISTINCT c.id FROM session_open_turn_views o
+     JOIN child_conversations c ON c.id=o.session_id
+     JOIN agent_nodes n ON n.tree_id=c.tree_id AND n.agent_id=c.agent_id
+     WHERE n.active_turn=0 AND n.status<>'sealing'
+       AND (?1 IS NULL OR (c.tree_id=?1 AND c.agent_id=?2))";
+
+/// The settled child conversations whose saved views still hold an open turn.
+#[doc(hidden)]
+pub fn settled_child_open_turns(
+    connection: &rusqlite::Connection,
+    node: Option<(&str, &str)>,
+) -> rusqlite::Result<Vec<String>> {
+    let (tree, agent) = node.unzip();
+    let mut statement = connection.prepare(SETTLED_CHILD_OPEN_TURNS)?;
+    statement
+        .query_map(params![tree, agent], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()
+}
+
+/// Deletes the saved views of settled child conversations that still hold an
+/// open turn. A child's views are a read cache folded only as far as an
+/// attached reader asked, so the node's later terminal never reaches them;
+/// the next read rebuilds them from the feed. Returns the conversations
+/// cleared.
+#[doc(hidden)]
+pub fn discard_settled_child_views(
+    tx: &Transaction<'_>,
+    node: Option<(&str, &str)>,
+) -> rusqlite::Result<usize> {
+    let stale = settled_child_open_turns(tx, node)?;
+    for id in &stale {
+        for table in VIEW_TABLES {
+            tx.execute(&format!("DELETE FROM {table} WHERE session_id=?1"), [id])?;
+        }
+    }
+    Ok(stale.len())
+}
+
 #[doc(hidden)]
 pub fn child_id(tree: &str, agent: &str, session: &str, branch: &str) -> String {
     let mut digest = Sha256::new();

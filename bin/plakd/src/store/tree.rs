@@ -83,6 +83,29 @@ pub(crate) fn bind_custody_host(paths: &PlakPaths) -> Result<(), String> {
 /// The custody host id a take uses when nothing bound one.
 const UNBOUND_HOST_ID: &str = "local";
 
+/// Host-start repair of settled child views that still hold an open turn
+/// (spec 03 §14). The views are a rebuildable cache, so a refusal is logged
+/// and the host starts anyway.
+pub(crate) fn discard_settled_child_views(paths: &PlakPaths) {
+    match open_tree_store(paths).and_then(|store| {
+        store
+            .discard_settled_child_views()
+            .map_err(|error| error.detail)
+    }) {
+        Ok(0) => {}
+        Ok(cleared) => tracing::info!(
+            target: "plak::host",
+            cleared,
+            "discarded settled child views that still held an open turn"
+        ),
+        Err(error) => tracing::warn!(
+            target: "plak::host",
+            %error,
+            "could not discard settled child views that still hold an open turn"
+        ),
+    }
+}
+
 /// The tree port into this home's product database.
 pub fn open_tree_store(paths: &PlakPaths) -> Result<SqliteTreeStore, String> {
     if paths.probing_stores() {

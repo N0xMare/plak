@@ -3,7 +3,8 @@
 //! Intent writes commit under `synchronous=FULL`; a projector transaction
 //! commits under `NORMAL` and advances the cursor by CAS from the value its
 //! run read, so a concurrent applier's transaction changes nothing. This is
-//! the only module that writes the projector view tables.
+//! the only module that writes the projector view tables; the tree store
+//! only deletes settled child views (spec 03 §14).
 
 use crate::hosted::session_store::RecordStoreError;
 
@@ -1471,6 +1472,9 @@ fn insert_notice(
     Ok(())
 }
 
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "unit tests")]
+mod child_open_turn_tests;
 mod cursor_intents;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "unit tests")]

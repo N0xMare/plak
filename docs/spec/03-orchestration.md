@@ -1568,7 +1568,13 @@ the actual effect, including transferred ports. Offline or unknown pins
 survive while known to host or runner; an empty replacement inventory does
 not clear them. Combined loss is not cleanup proof (chapter 04 section 2.9).
 A read-only child transcript can fall back to an unsaved fold on a busy or
-full projection write. The fallback does not advance the saved cursor. The
+full projection write. The fallback does not advance the saved cursor.
+Saved child views are a cache folded only as far as a reader asked, so a
+read inside a turn can leave an open turn there that the node's terminal
+never reaches. A tree save that leaves a child node with no active turn and
+not sealing deletes the views of that node's conversations that still hold
+an open turn; host start does the same for every such node. The next read
+rebuilds them from the feed. The
 read-only handoff prefilter names interrupted handoff candidates without
 opening trees or taking custody; verify exact head, command facts and turn
 limits before materialization.
