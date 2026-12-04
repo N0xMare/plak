@@ -53,7 +53,8 @@ fn the_deadline_releases_and_reports_expiry() {
     request(&paths, "a", later());
     host.poll();
     assert!(hold.held());
-    request(&paths, "a", now_ms() - 1);
+    // The deadline acknowledged at the hold governs, not later file edits.
+    host.current.as_mut().unwrap().deadline_unix_ms = now_ms() - 1;
     host.poll();
     assert!(!hold.held());
     assert_eq!(verdict(&paths).phase, Phase::Expired);
@@ -123,16 +124,104 @@ fn a_host_that_stopped_without_a_handoff_releases_at_the_next_start() {
 }
 
 #[test]
-fn a_carried_hold_past_its_deadline_releases_at_start() {
+fn a_carried_hold_past_its_deadline_releases_at_start_and_starts_its_items() {
     let (_dir, paths) = home();
     let source = AdmissionHold::default();
     let mut host = HostHold::start(paths.clone(), source.clone());
     request(&paths, "a", later());
     host.poll();
+    source.note("s1", vec!["i1".into()]);
     host.hand_off();
     request(&paths, "a", now_ms() - 1);
     let next_hold = AdmissionHold::default();
-    HostHold::start(paths.clone(), next_hold.clone());
+    let mut next = HostHold::start(paths.clone(), next_hold.clone());
     assert!(!next_hold.held());
     assert_eq!(verdict(&paths).phase, Phase::Expired);
+    assert_eq!(next_hold.recorded()["s1"], ["i1"]);
+    assert_eq!(
+        next.poll(),
+        ["s1"],
+        "the first poll reopens the carried session"
+    );
+    assert_eq!(next.poll(), [] as [String; 0]);
+}
+
+#[test]
+fn a_hold_released_while_no_host_served_starts_its_items_at_the_next_start() {
+    let (_dir, paths) = home();
+    let source = AdmissionHold::default();
+    let mut host = HostHold::start(paths.clone(), source.clone());
+    request(&paths, "a", later());
+    host.poll();
+    source.note("s1", vec!["i1".into(), "i2".into()]);
+    host.hand_off();
+    remove(&request_path(&paths)).unwrap();
+    let next_hold = AdmissionHold::default();
+    let mut next = HostHold::start(paths.clone(), next_hold.clone());
+    assert!(!next_hold.held());
+    assert_eq!(verdict(&paths).phase, Phase::Released);
+    assert_eq!(next_hold.recorded()["s1"], ["i1", "i2"]);
+    assert_eq!(next.poll(), ["s1"]);
+    // A later start finds nothing left to carry.
+    let later_hold = AdmissionHold::default();
+    HostHold::start(paths.clone(), later_hold.clone());
+    assert_eq!(later_hold.recorded(), BTreeMap::new());
+}
+
+#[test]
+fn an_unreadable_request_still_times_out() {
+    let (_dir, paths) = home();
+    let hold = AdmissionHold::default();
+    let mut host = HostHold::start(paths.clone(), hold.clone());
+    request(&paths, "a", later());
+    host.poll();
+    assert!(hold.held());
+    std::fs::write(request_path(&paths), b"not json").unwrap();
+    assert_eq!(host.poll(), [] as [String; 0]);
+    assert!(
+        hold.held(),
+        "an unreadable request neither holds nor releases by itself"
+    );
+    host.current.as_mut().unwrap().deadline_unix_ms = now_ms() - 1;
+    host.poll();
+    assert!(!hold.held());
+    assert_eq!(verdict(&paths).phase, Phase::Expired);
+}
+
+#[test]
+fn a_request_of_another_version_is_unreadable() {
+    let (_dir, paths) = home();
+    let hold = AdmissionHold::default();
+    let mut host = HostHold::start(paths.clone(), hold.clone());
+    let foreign = Request {
+        version: VERSION + 1,
+        id: "a".into(),
+        deadline_unix_ms: later(),
+    };
+    write(&request_path(&paths), &foreign).unwrap();
+    assert!(read_request(&paths).is_err());
+    host.poll();
+    assert!(!hold.held());
+    let verdict = Verdict {
+        version: VERSION + 1,
+        id: "a".into(),
+        phase: Phase::HandedOff,
+        deadline_unix_ms: later(),
+        sessions: BTreeMap::from([("s1".to_owned(), vec!["i1".to_owned()])]),
+    };
+    write(&verdict_path(&paths), &verdict).unwrap();
+    assert!(read_verdict(&paths).is_err());
+    let next = AdmissionHold::default();
+    HostHold::start(paths.clone(), next.clone());
+    assert!(!next.held());
+    assert_eq!(next.recorded(), BTreeMap::new());
+}
+
+#[test]
+fn release_removes_a_request_it_cannot_read() {
+    let (_dir, paths) = home();
+    std::fs::write(request_path(&paths), b"{\"version\": 9}").unwrap();
+    let services = crate::shell::services::Services::for_home(paths.clone());
+    release(&services).unwrap();
+    assert!(!request_path(&paths).exists());
 }

@@ -493,3 +493,59 @@ fn the_roots_continuation_names_the_child_a_lost_host_interrupted() {
     drop(host);
     crate::hosted::topology_runtime::force_release(&id).block();
 }
+
+/// An attached face's `/recover` of a lost root is its Resume; under an
+/// upgrade hold the continuation it posts is held like any other start, and
+/// the release runs it.
+#[test]
+fn a_recover_under_an_upgrade_hold_queues_the_roots_continuation() {
+    let root = tempfile::tempdir().unwrap();
+    let (config, _) = scripted_host_with(
+        root.path(),
+        script(&serde_json::json!([{"output": {"text": "continued"}}])),
+    );
+    let hold = config.state_roots.admission_hold().clone();
+    let (actions, rx) = crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (tx, _events) = crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
+    let mut host = super::RootActor::open_blocking(config, &rx, Sender::over(tx), None).unwrap();
+    host.role
+        .config
+        .store
+        .save(&mut host.role.config.session)
+        .unwrap();
+    lose_root(&host);
+    assert!(host.root_loss_held());
+    hold.hold();
+    actions
+        .send(crate::hosted::surface_protocol::UserAction::Recover)
+        .unwrap();
+    assert!(matches!(
+        host.block(async |host| host.next_prompt(None).await)
+            .unwrap(),
+        super::HostStep::Continue
+    ));
+    assert_eq!(host.role.upgrade_held.len(), 1, "the continuation is held");
+    assert_eq!(host.role.config.session.root_turn_count, 0);
+    hold.release();
+    let super::HostStep::Prompt {
+        text,
+        queued_delivery,
+        user_echoed,
+    } = host
+        .block(async |host| host.next_prompt(None).await)
+        .unwrap()
+    else {
+        panic!("the release starts the held continuation");
+    };
+    assert_eq!(
+        text,
+        crate::hosted::runtime::root_loss::ROOT_LOSS_RESUME_TEXT
+    );
+    host.block(async |host| {
+        host.run_prompt(text, queued_delivery, user_echoed, None)
+            .await
+    })
+    .unwrap();
+    assert_eq!(host.role.config.session.root_turn_count, 1);
+    host.block(async |host| host.release().await).unwrap();
+}

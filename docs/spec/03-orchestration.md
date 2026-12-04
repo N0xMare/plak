@@ -1326,7 +1326,9 @@ ceilings.
 
 A host upgrade admission hold (chapter 02 section 4.6) refuses spawn, Start
 and followup with `capacity` before admission; nothing is minted or
-delivered and running turns continue.
+delivered and running turns continue. Loss and handoff continuations are
+not held. The requester retries refused work after the rollout's outcome
+wake.
 
 Product-home low storage (chapter 02 section 2.2) is not running capacity.
 `storage_low` carries no running set; interrupting children, deleting

@@ -3589,32 +3589,35 @@ and not resent.
 Rollout waiting for idle includes the requester; send its result
 once after service.
 
-**Upgrade admission hold.** `plakd host hold --for-upgrade --timeout
-SECONDS` (at most a day) asks the running host of this state key to hold
-admission; `plakd host release` withdraws it. The operator request and the
-host's verdict are private files beside the stores, versioned 1; no wire
-or runner protocol carries them. The host answers within one poll and the
-verb fails, withdrawing its own request, without a holding verdict. While
-held, running root and child turns finish, but none starts: idle and busy
-prompts, host wakes and queued items are accepted durably into the session
-queue as queued follow-ups with a held-for-upgrade notice; continuations,
-resumes and child wakes wait. A child Start, follow-up or spawn refuses
-definitely with `capacity` before anything is minted (chapter 03 section
-10.1); a steer still joins its running turn. Connections see lifecycle
-`draining/paired_upgrade`, then `running/paired_upgrade` at the release.
-Each root records, in queue order, the items the hold kept back: an
-automatically draining queue's items and the prompts that would have
-started at once. The release, the deadline or a newer request's takeover
-is logged; release and deadline reopen every recorded session, whose root
-starts its recorded items in order, then resumes ordinary drain. Work
-paused before the hold stays paused. A planned stop while held, after
-every handoff, records the hold handed off with those items; the next host
-on the key keeps holding them until the release or the original deadline.
-A host that starts to find any other unfinished hold (a crash, or a
-request never acknowledged) releases it and logs why; its queues follow
-ordinary restored-pause law. Rollout requests the hold before its idle
-wait when the source supports it and releases it, on whichever build
-serves, before sending the requester its result. Settle incompatible-protocol jobs before upgrade;
+**Upgrade admission hold.** `plakd host hold --for-upgrade` asks the running
+host of this state key to hold admission until a bounded timeout;
+`plakd host release` withdraws it. Request and verdict are private files
+beside the stores, not wire or runner protocol; formats, bounds and polling
+are owned by `bin/plakd/src/host/upgrade_hold.rs`. The verb fails, withdrawing
+its own request, unless the host acknowledges the hold. While held, running
+turns finish and none starts: prompts, host wakes and queued items are
+accepted into the session queue as queued follow-ups with a held-for-upgrade
+notice; root continuations, resumes and child wakes wait. Child spawn, Start
+and followup refuse with `capacity` (chapter 03 section 10.1); loss and
+handoff continuations of children are not held. Lifecycle is
+`draining/paired_upgrade`, then `running/paired_upgrade`.
+
+Each root records the items the hold kept back: those an automatic drain
+would deliver and the prompts that would have started at once. The release,
+timeout or a newer request's takeover is logged. Release and timeout reopen
+recorded sessions; each root starts its items in live queue order, ahead of
+later prompts, then drains as usual. An operator quit during the hold forgets
+that root's items, which stay queued and paused; other pauses do not
+withdraw held items. A planned stop while held records the hold handed off
+with its items: the next host keeps holding them while the request stands
+and its deadline has not passed, and otherwise releases them at start. Any
+other unfinished hold (a crash, or a request never acknowledged) is released
+at start; its queues follow ordinary restored-pause law. Rollout requests
+the hold before its idle wait when the source supports it and releases it
+before sending the requester its result; that outcome wake is the retry
+point for agent work the hold refused.
+
+Settle incompatible-protocol jobs before upgrade;
 later inspection reports unknown. Compatible retention carries
 promoted running/terminal jobs (chapter 01 section 8.4). Start new
 work on native daemon. Sweep under exact head leases at original

@@ -93,6 +93,33 @@ fn read<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, String> 
         .map_err(|error| format!("{} is not an upgrade hold file: {error}", path.display()))
 }
 
+/// Files of another version are unreadable, never reinterpreted.
+fn read_request(paths: &PlakPaths) -> Result<Option<Request>, String> {
+    let path = request_path(paths);
+    let request = read::<Request>(&path)?;
+    match request {
+        Some(request) if request.version != VERSION => Err(format!(
+            "{} has version {}, not {VERSION}",
+            path.display(),
+            request.version
+        )),
+        request => Ok(request),
+    }
+}
+
+fn read_verdict(paths: &PlakPaths) -> Result<Option<Verdict>, String> {
+    let path = verdict_path(paths);
+    let verdict = read::<Verdict>(&path)?;
+    match verdict {
+        Some(verdict) if verdict.version != VERSION => Err(format!(
+            "{} has version {}, not {VERSION}",
+            path.display(),
+            verdict.version
+        )),
+        verdict => Ok(verdict),
+    }
+}
+
 fn write(path: &Path, value: &impl Serialize) -> Result<(), String> {
     let failed =
         |error: &dyn std::fmt::Display| format!("{} could not be written: {error}", path.display());
@@ -123,85 +150,128 @@ pub(super) struct HostHold {
     hold: AdmissionHold,
     /// The request this host holds for, and its deadline.
     current: Option<Request>,
+    /// Sessions whose carried items a release at start left to reopen.
+    reopen: Vec<String>,
+    /// Whether the unreadable request was already logged.
+    unreadable: bool,
 }
 
 impl HostHold {
-    /// Reads what the last host on this key left, before any session opens:
-    /// a handed-off hold whose request still stands keeps holding with the
-    /// items it carried; any other unfinished hold is released and recorded.
+    /// Reads what the last host on this key left, before any session opens.
+    /// A handed-off hold whose request still stands keeps holding the items
+    /// it carried. One withdrawn or timed out meanwhile releases them: they
+    /// are carried unheld and their sessions reopen on the first poll. Any
+    /// other unfinished hold is released and recorded.
     pub(super) fn start(paths: PlakPaths, hold: AdmissionHold) -> Self {
         let mut host = Self {
             paths,
             hold,
             current: None,
+            reopen: Vec::new(),
+            unreadable: false,
         };
-        let request = read::<Request>(&request_path(&host.paths));
-        let verdict = read::<Verdict>(&verdict_path(&host.paths));
-        let (request, verdict) = match (request, verdict) {
-            (Ok(request), Ok(verdict)) => (request, verdict),
-            (Err(error), _) | (_, Err(error)) => {
-                eprintln!("plakd host: upgrade hold ignored: {error}");
-                return host;
+        let verdict = read_verdict(&host.paths).unwrap_or_else(|error| {
+            eprintln!("plakd host: upgrade hold verdict ignored: {error}");
+            None
+        });
+        let request = read_request(&host.paths).unwrap_or_else(|error| {
+            eprintln!("plakd host: upgrade hold request ignored: {error}");
+            None
+        });
+        if let Some(verdict) = verdict
+            .clone()
+            .filter(|verdict| verdict.phase == Phase::HandedOff)
+        {
+            let count = verdict.sessions.values().map(Vec::len).sum::<usize>();
+            let standing = request
+                .as_ref()
+                .filter(|request| request.id == verdict.id)
+                .cloned();
+            let carried = Request {
+                version: VERSION,
+                id: verdict.id.clone(),
+                deadline_unix_ms: verdict.deadline_unix_ms,
+            };
+            host.hold.carry(verdict.sessions.clone());
+            match standing {
+                Some(request) if request.deadline_unix_ms > now_ms() => {
+                    host.hold.hold();
+                    host.record(&request, Phase::Holding);
+                    eprintln!(
+                        "plakd host: upgrade hold {} carried across a planned restart with {count} held prompt(s)",
+                        request.id
+                    );
+                    host.current = Some(request);
+                }
+                Some(request) => {
+                    host.finish(&request, Phase::Expired, BTreeMap::new());
+                    host.reopen = verdict.sessions.into_keys().collect();
+                    eprintln!(
+                        "plakd host: upgrade hold {} expired across the restart; admission released and {count} held prompt(s) start",
+                        request.id
+                    );
+                }
+                None => {
+                    host.finish(&carried, Phase::Released, BTreeMap::new());
+                    host.reopen = verdict.sessions.into_keys().collect();
+                    eprintln!(
+                        "plakd host: upgrade hold {} was released while no host served; {count} held prompt(s) start",
+                        carried.id
+                    );
+                }
             }
-        };
+            return host;
+        }
         let Some(request) = request else {
             return host;
         };
-        let carried = verdict.filter(|verdict| verdict.id == request.id);
-        match carried {
-            Some(verdict) if verdict.phase == Phase::HandedOff => {
-                if request.deadline_unix_ms <= now_ms() {
-                    host.finish(&request, Phase::Expired, BTreeMap::new());
-                    eprintln!(
-                        "plakd host: upgrade hold {} expired across the restart; admission released",
-                        request.id
-                    );
-                    return host;
-                }
-                let sessions = verdict.sessions.values().map(Vec::len).sum::<usize>();
-                host.hold.carry(verdict.sessions);
-                host.hold.hold();
-                host.record(&request, Phase::Holding);
-                eprintln!(
-                    "plakd host: upgrade hold {} carried across a planned restart with {sessions} held prompt(s)",
-                    request.id
-                );
-                host.current = Some(request);
-            }
-            Some(verdict) if verdict.phase != Phase::Holding => {}
-            _ => {
-                host.finish(&request, Phase::Abandoned, BTreeMap::new());
-                eprintln!(
-                    "plakd host: upgrade hold {} released: its host stopped without a planned handoff",
-                    request.id
-                );
-            }
+        let decided = verdict
+            .as_ref()
+            .is_some_and(|verdict| verdict.id == request.id && verdict.phase != Phase::Holding);
+        if !decided {
+            host.finish(&request, Phase::Abandoned, BTreeMap::new());
+            eprintln!(
+                "plakd host: upgrade hold {} released: its host stopped without a planned handoff",
+                request.id
+            );
         }
         host
     }
 
     /// Applies the current request: holds for a new one, releases when it
-    /// is withdrawn or its deadline passes. Returns the sessions a release
-    /// must reopen so their held prompts start.
+    /// is withdrawn or the held deadline passes, even while the request
+    /// cannot be read. Returns the sessions to reopen so their held prompts
+    /// start.
     pub(super) fn poll(&mut self) -> Vec<String> {
-        let request = match read::<Request>(&request_path(&self.paths)) {
-            Ok(request) => request,
+        let mut reopen = std::mem::take(&mut self.reopen);
+        let request = match read_request(&self.paths) {
+            Ok(request) => {
+                self.unreadable = false;
+                Some(request)
+            }
             Err(error) => {
-                eprintln!("plakd host: upgrade hold request unreadable: {error}");
-                return Vec::new();
+                if !std::mem::replace(&mut self.unreadable, true) {
+                    eprintln!("plakd host: upgrade hold request unreadable: {error}");
+                }
+                None
             }
         };
-        match (&self.current, request) {
-            (Some(current), Some(request)) if current.id == request.id => {
-                if request.deadline_unix_ms > now_ms() {
-                    return Vec::new();
-                }
-                eprintln!(
-                    "plakd host: upgrade hold {} timed out; admission released",
-                    request.id
-                );
-                self.release(&request, Phase::Expired)
-            }
+        if let Some(current) = self.current.clone()
+            && current.deadline_unix_ms <= now_ms()
+        {
+            eprintln!(
+                "plakd host: upgrade hold {} timed out; admission released",
+                current.id
+            );
+            reopen.extend(self.release(&current, Phase::Expired));
+            return reopen;
+        }
+        // An unreadable request changes nothing but the deadline above.
+        let Some(request) = request else {
+            return reopen;
+        };
+        match (self.current.clone(), request) {
+            (Some(current), Some(request)) if current.id == request.id => {}
             // A newer request takes over the hold without a release between.
             (Some(current), Some(request)) => {
                 eprintln!(
@@ -210,26 +280,22 @@ impl HostHold {
                 );
                 self.record(&request, Phase::Holding);
                 self.current = Some(request);
-                Vec::new()
             }
             (Some(current), None) => {
-                let current = current.clone();
                 eprintln!(
                     "plakd host: upgrade hold {} released by the operator",
                     current.id
                 );
-                self.release(&current, Phase::Released)
+                reopen.extend(self.release(&current, Phase::Released));
             }
-            (None, Some(request)) => {
-                self.begin(request);
-                Vec::new()
-            }
-            (None, None) => Vec::new(),
+            (None, Some(request)) => self.begin(request),
+            (None, None) => {}
         }
+        reopen
     }
 
     fn begin(&mut self, request: Request) {
-        let decided = read::<Verdict>(&verdict_path(&self.paths))
+        let decided = read_verdict(&self.paths)
             .ok()
             .flatten()
             .is_some_and(|verdict| verdict.id == request.id && verdict.phase != Phase::Holding);
@@ -385,16 +451,18 @@ pub(crate) fn request_hold(
 /// without a hold.
 pub(crate) fn release(services: &crate::shell::services::Services) -> CliResult<ProcessOutcome> {
     let paths = services.paths()?;
-    let request = read::<Request>(&request_path(paths)).map_err(CliFailure::new)?;
+    // Withdrawal never depends on reading what it withdraws.
+    let request = read_request(paths);
     remove(&request_path(paths)).map_err(CliFailure::new)?;
     let line = match request {
-        None => "no upgrade hold was requested".to_owned(),
-        Some(request) => {
+        Err(error) => format!("removed an unreadable upgrade hold request ({error})"),
+        Ok(None) => "no upgrade hold was requested".to_owned(),
+        Ok(Some(request)) => {
             let live = live_host(paths, "host release").is_ok();
             let phase = if live {
                 await_verdict(paths, &request.id, |phase| phase != Phase::Holding)
             } else {
-                read::<Verdict>(&verdict_path(paths))
+                read_verdict(paths)
                     .ok()
                     .flatten()
                     .filter(|verdict| verdict.id == request.id)
@@ -435,7 +503,7 @@ fn live_host(paths: &PlakPaths, verb: &str) -> CliResult<()> {
 fn await_verdict(paths: &PlakPaths, id: &str, done: impl Fn(Phase) -> bool) -> Option<Phase> {
     let deadline = std::time::Instant::now() + ANSWER;
     loop {
-        let phase = read::<Verdict>(&verdict_path(paths))
+        let phase = read_verdict(paths)
             .ok()
             .flatten()
             .filter(|verdict| verdict.id == id)

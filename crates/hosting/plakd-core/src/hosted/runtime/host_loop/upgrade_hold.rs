@@ -34,14 +34,18 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
         self.role.config.state_roots.admission_hold().held()
     }
 
-    /// Takes back the items the host recorded for this session (a carried
-    /// handoff's, or this root's own before an idle release) and, while the
-    /// hold lasts, records again what this root holds. Returns whether the
-    /// hold lasts.
+    /// Takes back, once per session, the items the host recorded for it (a
+    /// carried handoff's, or a previous root's before an idle release), and
+    /// clears this root's record; while the hold lasts it records again what
+    /// this root holds. Returns whether the hold lasts.
     pub(super) fn sync_upgrade_hold(&mut self) -> bool {
         let hold = self.role.config.state_roots.admission_hold().clone();
         let session = &self.role.config.session;
-        merge(&mut self.role.upgrade_held, hold.adopt(&session.id));
+        let recorded = hold.adopt(&session.id);
+        if self.role.upgrade_adopted.as_deref() != Some(session.id.as_str()) {
+            self.role.upgrade_adopted = Some(session.id.clone());
+            merge(&mut self.role.upgrade_held, recorded);
+        }
         self.role
             .upgrade_held
             .retain(|id| session.pending_queue.iter().any(|item| &item.id == id));
@@ -52,8 +56,20 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
         holding
     }
 
-    /// The items the hold keeps from starting: everything an automatic
-    /// drain would deliver, and the prompts that would have started at once.
+    /// Forgets what this root held: an operator's quit leaves its queue
+    /// paused, as any quit does, and the release does not start it.
+    pub(super) fn forget_upgrade_hold(&mut self) {
+        self.role.upgrade_held.clear();
+        self.role
+            .config
+            .state_roots
+            .admission_hold()
+            .note(&self.role.config.session.id, Vec::new());
+    }
+
+    /// The items the hold keeps from starting, in queue order: everything an
+    /// automatic drain would deliver, and the prompts that would have
+    /// started at once.
     fn held_items(&self) -> Vec<String> {
         let session = &self.role.config.session;
         let draining = session.queue_drain_state == SessionQueueDrainState::LiveAutoDrain;
@@ -66,19 +82,32 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
             .collect()
     }
 
-    /// The first held item still deliverable, once the hold is released.
+    /// Once the hold is released, the first held item in the live queue's
+    /// order, so a reorder during the hold is honoured.
     pub(super) fn next_released(&mut self) -> Option<SessionQueueItem> {
-        while !self.role.upgrade_held.is_empty() {
-            let id = self.role.upgrade_held.remove(0);
-            if let Some(item) = startable(&self.role.config.session, &id) {
-                return Some(item);
-            }
-        }
-        None
+        let session = &self.role.config.session;
+        let item = session
+            .pending_queue
+            .iter()
+            .find(|item| self.role.upgrade_held.contains(&item.id))
+            .and_then(|item| startable(session, &item.id))?;
+        self.role.upgrade_held.retain(|id| id != &item.id);
+        Some(item)
     }
 
-    /// Acknowledges an idle prompt the hold keeps queued, as a busy root
-    /// acknowledges a follow-up, and says why it waits.
+    /// Whether an idle prompt must queue: the hold lasts, or the release
+    /// has not yet started what it held.
+    pub(super) fn queues_behind_hold(&self) -> bool {
+        self.admission_held()
+            || self
+                .role
+                .upgrade_held
+                .iter()
+                .any(|id| startable(&self.role.config.session, id).is_some())
+    }
+
+    /// Acknowledges an idle prompt that queues behind the hold, as a busy
+    /// root acknowledges a follow-up.
     pub(super) fn hold_idle_prompt(&mut self, action: UserAction<P>, item: &SessionQueueItem) {
         let events = &self.role.events;
         emit_queue_snapshot(events, &self.role.config.session);
@@ -88,7 +117,8 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
         self.hold_queued(item);
     }
 
-    /// Keeps an already-queued item from starting until the release.
+    /// Keeps an already-queued item from starting until the release, and
+    /// says why while the hold lasts.
     pub(super) fn hold_queued(&mut self, item: &SessionQueueItem) {
         merge(&mut self.role.upgrade_held, vec![item.id.clone()]);
         let events = &self.role.events;
@@ -98,7 +128,9 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
             queue_len: self.role.config.session.pending_queue.len(),
             detail: Some(HostStatusDetail::QueuedFollowUp),
         });
-        let _ = events.notice(TranscriptRow::info(NoticeScope::Queue, HELD_FOR_UPGRADE));
+        if self.admission_held() {
+            let _ = events.notice(TranscriptRow::info(NoticeScope::Queue, HELD_FOR_UPGRADE));
+        }
         self.sync_upgrade_hold();
     }
 }

@@ -2,7 +2,9 @@
 //! record write. The root kind continues its line through the rebind
 //! workflow; a continue then submits one ordinary root-start on the line head.
 
-use super::{CliFailure, InterruptWatch, RootActor, commit_session_update, surface};
+use super::{
+    CliFailure, InterruptWatch, RootActor, commit_session_update, emit_queue_snapshot, surface,
+};
 use crate::hosted::runtime::rebind::{Rebound, handle_account_rebind};
 use crate::hosted::sessions::projector::{LastRootOutcome, LastRootTurn};
 use crate::hosted::sessions::{NoticeScope, SessionRecord, TranscriptRow};
@@ -349,6 +351,16 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
                 ));
             }
         };
+        // A held continue is acknowledged as queued; the idle step's hold
+        // gate keeps it from starting and says why.
+        if self.admission_held() {
+            emit_queue_snapshot(&self.role.events, &self.role.config.session);
+            let _ = self
+                .role
+                .events
+                .send(ContentEvent::PromptAdmitted(item.protocol(false)));
+            return Ok((item.text.clone(), Some(item), false));
+        }
         let capacity = self.role.config.store.storage_admission();
         let echo = !matches!(
             capacity,

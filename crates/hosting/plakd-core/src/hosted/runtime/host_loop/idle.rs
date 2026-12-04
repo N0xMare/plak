@@ -438,6 +438,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
                                 );
                             }
                         }
+                        None
                     } else if one_shot.is_none()
                         && !self.role.config.attached_one_shot
                         && self.root_loss_held()
@@ -445,23 +446,22 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
                         // With a root a lost host interrupted, an attached
                         // face's `/recover` is the root's Resume (spec 03
                         // §14.1); `plakd session recover` only recovers.
-                        return Ok(match self.resume_after_loss_all().await {
-                            Some((text, queued_delivery, user_echoed)) => HostStep::Prompt {
-                                text,
-                                queued_delivery,
-                                user_echoed,
-                            },
-                            None => HostStep::Continue,
-                        });
+                        // Its start passes the upgrade hold's gate below.
+                        self.resume_after_loss_all().await
                     } else {
                         let nothing = (!self.role.recovered_at_open).then(|| {
                             "nothing to recover: no turn in this session was interrupted".to_owned()
                         });
                         self.recover_tree_children(nothing);
+                        None
                     }
-                    None
                 }
                 Ok(UserAction::Quit) => {
+                    if !self.role.actions.planned_handoff()
+                        && !self.role.actions.abandon_and_release_requested()
+                    {
+                        self.forget_upgrade_hold();
+                    }
                     self.quit_started_at.get_or_insert_with(Instant::now);
                     if let Some(state) = one_shot.as_deref_mut() {
                         state.result =
@@ -517,7 +517,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
                                 }
                             },
                         ) {
-                            Ok(true) if self.admission_held() => {
+                            Ok(true) if self.queues_behind_hold() => {
                                 if let Some(item) = queued {
                                     self.hold_idle_prompt(action, &item);
                                 }

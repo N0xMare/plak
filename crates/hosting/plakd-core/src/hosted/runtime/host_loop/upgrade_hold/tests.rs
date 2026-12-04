@@ -165,3 +165,76 @@ fn a_carried_hold_admits_exactly_its_items_from_a_paused_queue() {
     assert_eq!(hold.recorded(), std::collections::BTreeMap::new());
     host.block(async |host| host.release().await).unwrap();
 }
+
+#[test]
+fn the_release_follows_the_live_queue_order_and_later_prompts_queue_behind() {
+    let root = tempfile::tempdir().unwrap();
+    let config = answers(root.path(), 3);
+    let hold = config.state_roots.admission_hold().clone();
+    let (actions, action_rx) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (event_tx, _events) =
+        crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
+    let mut host = Host::open_blocking(
+        config,
+        &action_rx,
+        crate::hosted::runtime::Sender::over(event_tx),
+        None,
+    )
+    .unwrap();
+    hold.hold();
+    actions.send(UserAction::Prompt("one".into())).unwrap();
+    assert!(matches!(step(&mut host), HostStep::Continue));
+    actions.send(UserAction::Prompt("two".into())).unwrap();
+    assert!(matches!(step(&mut host), HostStep::Continue));
+    let second = host.role.config.session.pending_queue[1].clone();
+    actions
+        .send(UserAction::MoveQueued {
+            id: second.id.clone(),
+            revision: second.revision,
+            new_index: 0,
+        })
+        .unwrap();
+    assert!(matches!(step(&mut host), HostStep::Continue));
+    assert_eq!(queued(&host), ["two", "one"]);
+
+    hold.release();
+    host.sync_upgrade_hold();
+    assert!(
+        host.queues_behind_hold(),
+        "until the release starts what it held, a new idle prompt queues behind it"
+    );
+    assert_eq!(run_next(&mut host), "two");
+    actions.send(UserAction::Prompt("three".into())).unwrap();
+    assert_eq!(run_next(&mut host), "one");
+    assert!(!host.queues_behind_hold());
+    assert_eq!(run_next(&mut host), "three");
+    host.block(async |host| host.release().await).unwrap();
+}
+
+#[test]
+fn an_operator_quit_during_the_hold_forgets_what_it_held() {
+    let root = tempfile::tempdir().unwrap();
+    let config = answers(root.path(), 1);
+    let hold = config.state_roots.admission_hold().clone();
+    let (actions, action_rx) =
+        crate::hosted::surface_protocol::user_action_channel::<TestExtension>();
+    let (event_tx, _events) =
+        crate::hosted::surface_protocol::host_event_channel::<TestExtension>();
+    let mut host = Host::open_blocking(
+        config,
+        &action_rx,
+        crate::hosted::runtime::Sender::over(event_tx),
+        None,
+    )
+    .unwrap();
+    hold.hold();
+    actions.send(UserAction::Prompt("one".into())).unwrap();
+    assert!(matches!(step(&mut host), HostStep::Continue));
+    assert_eq!(hold.recorded().len(), 1);
+    actions.send(UserAction::Quit).unwrap();
+    assert!(matches!(step(&mut host), HostStep::Quit));
+    assert_eq!(hold.recorded(), std::collections::BTreeMap::new());
+    assert_eq!(queued(&host), ["one"], "the prompt stays queued, paused");
+    host.block(async |host| host.release().await).unwrap();
+}

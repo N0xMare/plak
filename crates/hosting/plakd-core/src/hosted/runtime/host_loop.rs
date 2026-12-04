@@ -178,6 +178,8 @@ struct RootRole<'a, P: plakous_host_protocol::ProtocolExtension> {
     /// Queue item ids, in queue order, an upgrade hold kept from starting;
     /// they start in order once the hold is released.
     upgrade_held: Vec<String>,
+    /// The session whose recorded held items this root took back.
+    upgrade_adopted: Option<String>,
     pending_context_refresh: Option<plakous::sessions::SessionLocator>,
     /// The idle prompt's one capacity sample, shared by echo and admission.
     pending_storage_admission: Option<crate::hosted::session_store::StorageAdmission>,
