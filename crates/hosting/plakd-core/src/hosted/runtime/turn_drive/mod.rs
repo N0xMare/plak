@@ -455,7 +455,11 @@ impl<P: plakous_host_protocol::ProtocolExtension> crate::hosted::node::TurnPort
     ) -> crate::hosted::node::Flow {
         match wake {
             crate::hosted::node::TurnWake::Result(res) => {
+                #[cfg(test)]
+                prefix_tests::interrupt_at_result(self, false).await;
                 self.turn_result = Some(res);
+                #[cfg(test)]
+                prefix_tests::interrupt_at_result(self, true).await;
                 if let Some(observer) = &self.turn_observer {
                     observer.observe(HostBoundary::RuntimeReturned);
                 }

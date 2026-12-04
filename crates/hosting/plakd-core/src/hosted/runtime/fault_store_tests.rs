@@ -144,13 +144,14 @@ impl<F: StoreFaults + 'static> SessionRecordStore for FaultStore<F> {
         self.inner.write_host_controls(id, suppress_wake, pause)
     }
 
-    fn write_root_loss(
+    fn write_root_loss_at(
         &self,
         id: &str,
         intent: sessions::projector::RootLossIntent,
-    ) -> Result<(), crate::hosted::session_store::RecordStoreError> {
+        expected: Option<u64>,
+    ) -> Result<bool, crate::hosted::session_store::RecordStoreError> {
         self.faults.before_write(StoreCall::WriteRootLoss, None)?;
-        self.inner.write_root_loss(id, intent)
+        self.inner.write_root_loss_at(id, intent, expected)
     }
 
     fn load(&self, id: &str) -> Result<SessionRecord, String> {

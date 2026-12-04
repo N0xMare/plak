@@ -10,11 +10,112 @@ use std::time::Duration;
 use plakous::sessions::feed::FeedFact;
 use plakous_offline_crash_harness::gate::GateHandle;
 
-use super::{HostBoundary, HostWorkflow};
+use super::{HostBoundary, HostWorkflow, RootTurn};
 use crate::hosted::runtime::projection::live::LiveTarget;
 use crate::hosted::runtime::recover_tests::{script, scripted_host_with, turn_completed, wait_for};
 use crate::hosted::runtime::test_support::send_attached_action;
 use crate::hosted::surface_protocol::UserAction;
+
+struct InterruptCut {
+    session: String,
+    result_observed: bool,
+    reached: mpsc::Sender<()>,
+    resume: mpsc::Receiver<()>,
+}
+
+static INTERRUPT_CUTS: Mutex<Vec<InterruptCut>> = Mutex::new(Vec::new());
+
+pub(super) async fn interrupt_at_result<P: plakous_host_protocol::ProtocolExtension>(
+    turn: &mut RootTurn<'_, P>,
+    result_observed: bool,
+) {
+    let cut = {
+        let mut cuts = INTERRUPT_CUTS.lock().unwrap();
+        let Some(index) = cuts.iter().position(|cut| {
+            cut.session == turn.host.session.id && cut.result_observed == result_observed
+        }) else {
+            return;
+        };
+        cuts.swap_remove(index)
+    };
+    turn.host.live_target.pass().await.unwrap();
+    let views = turn.host.store.load_views(&cut.session).unwrap().unwrap();
+    assert!(views.state.open_turns.is_empty());
+    assert!(views.state.last_root_turn.unwrap().outcome.is_some());
+    cut.reached.send(()).unwrap();
+    cut.resume.recv_timeout(Duration::from_secs(30)).unwrap();
+    if !result_observed {
+        // Dispatch the queued intent before the driver takes the result.
+        turn.poll_actions().await;
+    }
+}
+
+#[test]
+fn interrupt_at_a_durable_terminal_suppresses_wakes_without_anchoring_a_stop() {
+    use crate::hosted::sessions::projector::LastRootOutcome;
+    use plakous_host_protocol::status::{HostPhase, HostStatusDetail};
+
+    for result_observed in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let (config, _) = scripted_host_with(
+            root.path(),
+            script(&serde_json::json!([{"output": {"text": "complete"}}])),
+        );
+        let session = config.session.id.clone();
+        let store = config.store.clone();
+        let (reached, at_cut) = mpsc::channel();
+        let (resume, allow) = mpsc::channel();
+        INTERRUPT_CUTS.lock().unwrap().push(InterruptCut {
+            session: session.clone(),
+            result_observed,
+            reached,
+            resume: allow,
+        });
+        let (actions, events, worker) =
+            crate::hosted::runtime::startup::spawn_host_worker(config).unwrap();
+        send_attached_action(&actions, UserAction::Prompt("finish".into()));
+        at_cut.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert!(!store.load_wake_controls(&session).unwrap().suppressed);
+        send_attached_action(&actions, UserAction::Interrupt);
+        resume.send(()).unwrap();
+        wait_for(
+            &events,
+            &mut Vec::new(),
+            "the host to complete the turn",
+            |event| {
+                matches!(
+                    event,
+                    crate::hosted::surface_protocol::HostEvent::Status {
+                        phase: HostPhase::Idle,
+                        detail: Some(HostStatusDetail::TurnComplete),
+                        ..
+                    }
+                )
+            },
+        );
+        assert!(store.load_wake_controls(&session).unwrap().suppressed);
+        assert!(
+            store
+                .load_intents(&session)
+                .unwrap()
+                .root_interrupts
+                .is_empty()
+        );
+        assert_eq!(
+            store
+                .load_views(&session)
+                .unwrap()
+                .unwrap()
+                .state
+                .last_root_turn
+                .unwrap()
+                .outcome,
+            Some(LastRootOutcome::Completed)
+        );
+        send_attached_action(&actions, UserAction::Quit);
+        worker.join().unwrap().unwrap();
+    }
+}
 
 struct RoundProbe {
     passes: Vec<(u64, u64)>,

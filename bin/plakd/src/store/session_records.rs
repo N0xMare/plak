@@ -246,13 +246,14 @@ impl SessionRecordStore for SqliteSessionStore {
     ) -> Result<(), RecordStoreError> {
         self.with_write(|store| store.write_host_controls(id, suppress_wake, pause.clone()))
     }
-    fn write_root_loss(
+    fn write_root_loss_at(
         &self,
         id: &str,
         intent: crate::hosted::sessions::projector::RootLossIntent,
-    ) -> Result<(), RecordStoreError> {
+        expected: Option<u64>,
+    ) -> Result<bool, RecordStoreError> {
         crate::store::sessions::canonical_product_session_id(id)?;
-        self.with_write(|store| store.write_root_loss_at_cursor(id, &intent))
+        self.with_write(|store| store.write_root_loss(id, &intent, expected))
     }
     fn load(&self, id: &str) -> Result<SessionRecord, String> {
         crate::store::sessions::canonical_product_session_id(id)?;

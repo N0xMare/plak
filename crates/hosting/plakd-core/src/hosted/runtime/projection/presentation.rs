@@ -152,12 +152,13 @@ impl SessionRecordStore for PresentingStore {
         self.inner.save_root_batch(session, submission, batch, live)
     }
 
-    fn write_root_loss(
+    fn write_root_loss_at(
         &self,
         id: &str,
         intent: crate::hosted::sessions::projector::RootLossIntent,
-    ) -> Result<(), RecordStoreError> {
-        self.inner.write_root_loss(id, intent)
+        expected: Option<u64>,
+    ) -> Result<bool, RecordStoreError> {
+        self.inner.write_root_loss_at(id, intent, expected)
     }
 
     fn discard_submission(

@@ -9,6 +9,15 @@ use super::super::{ProductStore, write_error};
 use super::{PAUSE_CAUSE, ROOT_CONTINUATION, ROOT_INTERRUPT, WAKE_SUPPRESSION};
 
 impl ProductStore {
+    #[cfg(test)]
+    pub fn write_root_loss_at_cursor(
+        &mut self,
+        session_id: &str,
+        intent: &RootLossIntent,
+    ) -> Result<(), RecordStoreError> {
+        self.write_root_loss(session_id, intent, None).map(|_| ())
+    }
+
     pub fn write_host_controls(
         &mut self,
         session_id: &str,
@@ -43,11 +52,12 @@ impl ProductStore {
 
     /// Writes a root loss intent at the current applied cursor, after every
     /// host intent already at that cursor.
-    pub fn write_root_loss_at_cursor(
+    pub fn write_root_loss(
         &mut self,
         session_id: &str,
         intent: &RootLossIntent,
-    ) -> Result<(), RecordStoreError> {
+        expected: Option<u64>,
+    ) -> Result<bool, RecordStoreError> {
         let value = intent.encode()?;
         let kind = match intent {
             RootLossIntent::Interrupt(_) => ROOT_INTERRUPT,
@@ -60,6 +70,11 @@ impl ProductStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|error| write_error(error, "could not start host intent write".to_owned()))?;
         let (anchor, ordinal) = cursor_slot(&tx, session_id)?;
+        if let Some(expected) = expected
+            && i64::try_from(expected) != Ok(anchor)
+        {
+            return Ok(false);
+        }
         tx.execute(
             "INSERT INTO host_intents(session_id,kind,anchor,ordinal,value) VALUES(?1,?2,?3,?4,?5)",
             (session_id, kind, anchor, ordinal, value),
@@ -69,7 +84,7 @@ impl ProductStore {
             .map_err(|error| write_error(error, "could not commit host intents".to_owned()))?;
         drop(connection);
         self.session_changed(session_id);
-        Ok(())
+        Ok(true)
     }
 }
 

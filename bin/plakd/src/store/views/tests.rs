@@ -1617,15 +1617,20 @@ fn root_loss_intents_are_written_at_the_applied_cursor_in_order() {
     let anchor = RootStopAnchor::Turn {
         turn_id: "turn-1".to_owned(),
     };
-    store
-        .write_root_loss_at_cursor(
-            &session,
-            &RootLossIntent::Interrupt(RootInterrupt {
-                anchor: anchor.clone(),
-                cause: RootInterruptCause::OwnerLost,
-            }),
-        )
-        .unwrap();
+    let interrupt = RootLossIntent::Interrupt(RootInterrupt {
+        anchor: anchor.clone(),
+        cause: RootInterruptCause::OwnerLost,
+    });
+    assert!(
+        !store
+            .write_root_loss(&session, &interrupt, Some(1))
+            .unwrap()
+    );
+    assert!(
+        store
+            .write_root_loss(&session, &interrupt, Some(0))
+            .unwrap()
+    );
     store
         .write_root_loss_at_cursor(
             &session,

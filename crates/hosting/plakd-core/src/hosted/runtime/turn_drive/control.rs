@@ -46,7 +46,6 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootTurn<'_, P> {
     /// write that fails is retried by the idle sweep. The suppression is
     /// what refuses a wake, until a later root turn's admission clears it.
     fn suppress_child_wakes(&mut self) {
-        self.cut_stop("wake");
         if self.host.session.store_revision == 0 {
             self.host.session.child_wake_suppressed = true;
             return;
@@ -134,6 +133,35 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootTurn<'_, P> {
         )
         .await
         .unwrap_or(false)
+    }
+
+    /// Returns true when the turn already ended, so the interrupt suppresses
+    /// wakes without trying to cancel it or changing its terminal.
+    async fn record_operator_stop(&self, turn_id: &str) -> Result<bool, String> {
+        if self.host.session.store_revision == 0 {
+            return Ok(false);
+        }
+        let views = self.host.store.load_views(&self.host.session.id)?;
+        let cursor = views.as_ref().map_or(0, |views| views.cursor.get());
+        if cursor != 0
+            && views.is_some_and(|views| !views.state.open_turns.contains_key(turn_id))
+            && crate::hosted::runtime::root_loss::root_turn_terminal_applied(
+                &self.host.live_target.sessions,
+                self.host.live_target.followed.session_id(),
+                turn_id,
+                cursor,
+            )
+            .await?
+        {
+            return Ok(true);
+        }
+        crate::hosted::runtime::root_loss::record_operator_interrupt_at(
+            self.host.store,
+            self.host.session,
+            turn_id,
+            cursor,
+        )?;
+        Ok(false)
     }
 
     fn surface_facts(&self, with_tools: bool) -> surface::SurfaceFacts<'_> {
@@ -242,6 +270,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootTurn<'_, P> {
                 // them. The operator's interrupt below then finds the turn
                 // already anchored and records nothing.
                 Ok(UserAction::StopSession { ticket }) => {
+                    self.cut_stop("wake");
                     self.suppress_child_wakes();
                     let tree_id = super::super::topology_state::durable_tree_id(
                         self.host.rows,
@@ -540,7 +569,9 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootTurn<'_, P> {
                         return true;
                     }
                 }
-                Ok(UserAction::Interrupt) if self.turn_result.is_some() => {}
+                Ok(UserAction::Interrupt) if self.turn_result.is_some() => {
+                    self.suppress_child_wakes();
+                }
                 // a second Interrupt while the first cancel has not
                 // settled is not a new cancel. It never re-issues the request,
                 // never restarts the settle window, and never repeats the
@@ -566,24 +597,28 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootTurn<'_, P> {
                     // which nothing continues (spec 03 §14.1). A refused
                     // write is tried once more before the cancel.
                     let turn_id = self.control.turn_id().to_string();
-                    let record = || {
-                        crate::hosted::runtime::root_loss::record_root_stop(
-                            self.host.store,
-                            self.host.session,
-                            &turn_id,
-                            crate::hosted::sessions::projector::RootInterruptCause::Operator,
-                        )
+                    let recorded = match self.record_operator_stop(&turn_id).await {
+                        Err(_) => self.record_operator_stop(&turn_id).await,
+                        recorded => recorded,
                     };
-                    if self.host.session.store_revision != 0
-                        && let Err(error) = record().or_else(|_| record())
-                    {
-                        let _ = self.host.events.notice(TranscriptRow::error(
-                            NoticeScope::Host,
-                            format!("the stop was not recorded: {error}"),
-                        ));
+                    match recorded {
+                        Ok(true) => {
+                            self.suppress_child_wakes();
+                            return false;
+                        }
+                        Ok(false) => {}
+                        Err(error) => {
+                            let _ = self.host.events.notice(TranscriptRow::error(
+                                NoticeScope::Host,
+                                format!("the stop was not recorded: {error}"),
+                            ));
+                        }
                     }
                     match self.request_cancel().await {
-                        Ok(CancellationStatus::AlreadyTerminal) => self.cancel_accepted = true,
+                        Ok(CancellationStatus::AlreadyTerminal) => {
+                            self.cancel_accepted = true;
+                            self.suppress_child_wakes();
+                        }
                         Ok(
                             status @ (CancellationStatus::AlreadyRequested
                             | CancellationStatus::Requested),
@@ -611,6 +646,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootTurn<'_, P> {
                         // terminal instead of latching an unsettled cancel.
                         Err(error) if error.turn_is_no_longer_admitted() => {
                             self.cancel_accepted = true;
+                            self.suppress_child_wakes();
                         }
                         Err(error) => {
                             let detail = CancelUnsettled::RuntimeRefused {

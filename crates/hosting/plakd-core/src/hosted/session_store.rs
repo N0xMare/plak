@@ -198,7 +198,21 @@ pub trait SessionRecordStore: Send + Sync {
         &self,
         id: &str,
         intent: crate::hosted::sessions::projector::RootLossIntent,
-    ) -> Result<(), RecordStoreError>;
+    ) -> Result<(), RecordStoreError> {
+        self.write_root_loss_at(id, intent, None).map(|_| ())
+    }
+
+    /// Writes a root loss intent only at the expected applied cursor, when
+    /// supplied. Returns false without writing if the projector advanced.
+    ///
+    /// # Errors
+    /// A missing session, incoherent intent, or store failure.
+    fn write_root_loss_at(
+        &self,
+        id: &str,
+        intent: crate::hosted::sessions::projector::RootLossIntent,
+        expected: Option<u64>,
+    ) -> Result<bool, RecordStoreError>;
 
     /// Commits an immutable command submission and its queue item together,
     /// under the record's revision CAS, before dispatch.
@@ -1042,11 +1056,12 @@ mod memory {
             Ok(())
         }
 
-        fn write_root_loss(
+        fn write_root_loss_at(
             &self,
             id: &str,
             intent: crate::hosted::sessions::projector::RootLossIntent,
-        ) -> Result<(), RecordStoreError> {
+            expected: Option<u64>,
+        ) -> Result<bool, RecordStoreError> {
             let mut state = self
                 .state
                 .lock()
@@ -1056,6 +1071,9 @@ mod memory {
             }
             intent.encode()?;
             let anchor = state.views.get(id).map_or(0, |views| views.cursor.get());
+            if expected.is_some_and(|expected| expected != anchor) {
+                return Ok(false);
+            }
             let intents = state.intents.entry(id.to_owned()).or_default();
             let ordinal = intents
                 .host_intent_positions()
@@ -1080,7 +1098,7 @@ mod memory {
                         value,
                     }),
             }
-            Ok(())
+            Ok(true)
         }
 
         fn load(&self, id: &str) -> Result<SessionRecord, String> {

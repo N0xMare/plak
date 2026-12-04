@@ -512,7 +512,7 @@ pub(crate) fn record_root_owner_lost(
     session: &SessionRecord,
     lost: &LostRootTurn,
 ) -> Result<bool, String> {
-    record_root_interrupt(store, session, lost, RootInterruptCause::OwnerLost)
+    record_root_interrupt(store, session, lost, RootInterruptCause::OwnerLost, None)
         .map(|write| write == RootInterruptWrite::Written)
 }
 
@@ -528,7 +528,7 @@ pub(crate) fn record_root_handoff(
     session: &SessionRecord,
     turn: &LostRootTurn,
 ) -> Result<RootInterruptWrite, String> {
-    record_root_interrupt(store, session, turn, RootInterruptCause::Handoff)
+    record_root_interrupt(store, session, turn, RootInterruptCause::Handoff, None)
 }
 
 /// Records the operator's stop of the running root turn `turn_id`, before
@@ -549,8 +549,29 @@ pub(crate) fn record_root_stop(
         turn_id: turn_id.to_owned(),
         applied_seq: 0,
     };
-    record_root_interrupt(store, session, &turn, cause)
+    record_root_interrupt(store, session, &turn, cause, None)
         .map(|write| write == RootInterruptWrite::Written)
+}
+
+/// Records the busy operator interrupt only at the cursor the driver checked.
+pub(super) fn record_operator_interrupt_at(
+    store: &dyn SessionRecordStore,
+    session: &SessionRecord,
+    turn_id: &str,
+    cursor: u64,
+) -> Result<(), String> {
+    let turn = LostRootTurn {
+        turn_id: turn_id.to_owned(),
+        applied_seq: 0,
+    };
+    record_root_interrupt(
+        store,
+        session,
+        &turn,
+        RootInterruptCause::Operator,
+        Some(cursor),
+    )
+    .map(|_| ())
 }
 
 /// Whether the views' cursor has already applied a terminal of `turn_id`.
@@ -622,6 +643,7 @@ fn record_root_interrupt(
     session: &SessionRecord,
     lost: &LostRootTurn,
     cause: RootInterruptCause,
+    expected_cursor: Option<u64>,
 ) -> Result<RootInterruptWrite, String> {
     let anchor = RootStopAnchor::Turn {
         turn_id: lost.turn_id.clone(),
@@ -641,12 +663,16 @@ fn record_root_interrupt(
     if applied < lost.applied_seq {
         return Ok(RootInterruptWrite::ViewsBehind);
     }
-    store
-        .write_root_loss(
+    let written = store
+        .write_root_loss_at(
             &session.id,
             RootLossIntent::Interrupt(RootInterrupt { anchor, cause }),
+            expected_cursor,
         )
         .map_err(|error| error.to_string())?;
+    if !written {
+        return Err("the root projector advanced before the interrupt was recorded".to_owned());
+    }
     Ok(RootInterruptWrite::Written)
 }
 
