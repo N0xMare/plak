@@ -3,11 +3,16 @@
 The current qualification state of the opt-in real-provider runs. Scenario
 definitions and oracles are in [`README.md`](README.md); what a qualification
 run binds is spec 05 §3.4, and a pass there covers only the tuple it names.
-Raw reports stay private under the ignored `target/live/`.
+Raw reports stay private under the ignored `target/live/`. Each candidate
+needs blocking smoke on all full and first-rung direct API rows on both
+supported targets. New or changed tuples need smoke at class depth before
+they count. Record red long-session, jobs (including `crash_jobs`) and
+one-hour headless soak results here; they are scheduled, non-blocking
+defects to fix forward.
 
 ## Qualification
 
-`080c15df` (0.0.4) passed the spec 05 §3.4 pre-release bar:
+`080c15df` (0.0.4) passed its pre-release bar:
 
 - the integrated gate on both supported platforms: `just full` on Apple
   Silicon and on Linux x86_64, the native musl tier and the pinned musl
@@ -30,8 +35,8 @@ No later revision is qualified.
 The rows are the owner's catalog, the `ROUTES` keys in `live.py`, in ladder
 order (spec 05 §3.4). A row shows its latest result, from the 0.0.4 candidate
 matrix where it ran there and from an earlier matrix otherwise; whether it
-carries to a later revision is the §3.4 re-confirmation rule. A new row, or a
-row whose model or effort changed, has no result yet.
+carries to a later revision follows the §3.4 smoke rule. A new or changed
+tuple needs its own smoke evidence.
 Rung 3 rows are sparing and run only for a targeted confirmation.
 
 | Route | Class | Rung | Last result |

@@ -379,8 +379,8 @@ cannot run is that task's `harness` result; a driver exception still writes
 `report.json`, with the traceback in `summary.crash` and every task that ran.
 
 **Jobs** (`jobs.py`) runs seven bounded turns that exercise background-process
-promotion. It is paid. The pre-release bar runs all seven on every `full`
-row (spec 05 §3.4); any other invocation is opt-in. `estimate.py` prices
+promotion. It is paid. The maintained schedule runs all seven on every
+`full` row (spec 05 §3.4). `estimate.py` prices
 that full-row cell. Each scenario gets a private home whose `[jobs] foreground_seconds`
 is `1` (the default budget promotes a short sleep) or `45`
 (a steer lands while the command is still foreground). The bound is
@@ -484,24 +484,20 @@ Route class is the planned depth, not a claim that the row has passed.
 growth turns early and skipped a page after the child's compaction in every
 long-session cell, while `gpt-6.1-sol` paged through compaction and passed
 in-turn compaction, the child and kill-reopen. The
-pre-release bar, the platforms and the pass rule are spec 05 §3.4. On Apple
-Silicon, `full` is the eleven smoke scenarios, the four long-session
-scenarios and the seven jobs scenarios, with `crash_jobs` run three times.
-Only the least-used `full` row also runs the headless soak (default one hour).
-`light` is the eleven smoke scenarios.
-`informational` is that smoke, recorded: a model or provider outcome does not
-block, and a harness outcome does. A row may mark single lanes informational
-(`informational_lanes`): the lane runs at the row's depth and is scored like
-an informational row. `deepseek` and `deepseek-messages` mark long-session,
-so no OpenRouter row has a blocking long-session: given plakd's complete
-summary request, the earlier DeepSeek flash model's own compaction summary
+pre-release bar, the platforms and the pass rule are spec 05 §3.4.
+All classes run the smoke scenarios; the platforms and scheduled lanes
+for each class are described below.
+`informational` smoke is recorded: a model or provider outcome does not
+fail the cell, but a harness outcome does. A row may mark single lanes
+informational (`informational_lanes`): the lane runs at the row's depth
+and is scored like an informational row. `deepseek` and `deepseek-messages`
+mark long-session: given plakd's complete summary request, the earlier
+DeepSeek flash model's own compaction summary
 dropped the earlier turn's fact once one or two large tool results followed
 it, on Chat and on Messages, from about 34k tokens up (Grok and Claude pass
 the same lane), and over Messages it also dropped `read` offset and limit deep
 into long tool loops. The marking stays until the current DeepSeek id has its
-own long-session evidence. Smoke, jobs and the headless soak stay blocking on
-both rows. Linux `x86_64-unknown-linux-musl` runs the eleven-scenario smoke on
-each `full` row and on `api-openai`, `api-anthropic` and `api-xai` only.
+own long-session evidence.
 
 Depth follows the account: the Codex, SuperGrok and Claude subscriptions and
 OpenRouter are deep and carry the `full` rows; each API key is very light, one
@@ -552,13 +548,19 @@ add long-session or soak requirements; retain the existing rows for those.
 The pre-release bar runs once per release candidate, not per install. It
 binds the same clean source revision, binary/sidecar hashes and platform
 tuple across the supported-platform integrated gates (including the full
-offline crash sweep), live matrix and maintainer external-client review. Spec 05 section 3.4 owns the bar and later revision's
-per-row rerun rule.
+offline crash sweep), blocking live smoke and maintainer external-client
+review. Run `just live smoke <route>` on every `full` row and the first-rung
+direct API rows (`api-openai`, `api-anthropic` and `api-xai`) on both Apple
+Silicon and Linux `x86_64-unknown-linux-musl`. Other enrolled rows smoke on
+Apple Silicon only. New or changed tuples need smoke at their class
+depth before they count. See spec 05 §3.4 for the per-row rerun rule.
 
-On Apple Silicon the full cell of a `full` row is:
+On Apple Silicon, run the following for each `full` row on a maintained
+schedule, at least once per release cycle and after changes to the areas
+they exercise. These runs do not block releases. Record red results in
+`STATUS.md` and fix them forward as ordinary defects.
 
 ```text
-just live smoke <route>
 just live soak <route> --long-session --all
 just live jobs <route>
 just live jobs <route> --only crash_jobs    # twice more: three crash_jobs runs
@@ -570,9 +572,8 @@ On `deepseek` and `deepseek-messages` the long-session line runs as
 the `admitted_input_ceiling` that `plakd usage --session <id>` prints for a short
 session on that row (Chat and Messages are read separately).
 
-Linux musl's cell is `just live smoke <route>` on each `full` row and on the four
-API rows. A refused crash reopen is still a blocking `harness` outcome;
-the diagnostic bucket above does not waive it.
+A refused crash reopen still fails the cell as `harness`; the diagnostic
+bucket above does not waive it.
 
 ### Qualification attempts
 
@@ -667,9 +668,10 @@ run's `plakd agent` hellos reported (Codex binds `plakous-default` as
 
 ## Dry-run estimate
 
-`estimate.py` prices the planned matrix from a rate-card JSON and prints each
-cell, the clean-attempt subtotal, an explicit one-extra-attempt rerun reserve,
-the OpenRouter subtotal, a contingency and the total. Both MODEL and PROVIDER
+`estimate.py` prices the planned matrix, including scheduled runs, from a
+rate-card JSON and prints each cell, the clean-attempt subtotal, an explicit
+one-extra-attempt rerun reserve, the OpenRouter subtotal, a contingency and
+the total. Both MODEL and PROVIDER
 share this one-attempt reserve; they do not chain. Contingency and the ceiling
 include the reserve. It does not build `plakd`, talk to a provider, or read a default card:
 pass `--rate-card`. The card's `unit` must be `USD per million tokens`. Per

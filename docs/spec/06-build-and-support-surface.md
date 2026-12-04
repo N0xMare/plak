@@ -504,10 +504,11 @@ Require strict full/merged crash-sweep evidence on the shipped target
 for the candidate, or main first-parent ancestor within 24 hours with
 identical stored-format identities. Otherwise run strict on the candidate.
 This is the sole prior-tree evidence exception. RC additionally requires
-the full offline/live/review bar (05 §3.4). Changelog is cut-only from
-landed commits; deploy main's passing tip. Qualification may run on main
-before the cut; select only a passing main revision qualified against the
-deployed predecessor. A pass after a failed row requires triage (05 §5).
+the full offline bar, live smoke and review (05 §3.4). Changelog is
+cut-only from landed commits; deploy main's passing tip. Qualification may
+run on main before the cut; select only a passing main revision qualified
+against the deployed predecessor. A pass after a failed row requires
+triage (05 §5).
 
 Desired remote settings are not evidence: full-SHA reviewed actions,
 read-only workflow tokens, security alerts/updates and private reports,

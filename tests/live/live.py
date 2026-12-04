@@ -156,10 +156,10 @@ def binary_sha256(binary: Path) -> str:
 
 
 # Planned depth for a live route. The pre-release bar is spec 05 §3.4.
-# `full` is the twelve smoke scenarios, long-session, jobs and both soaks on
-# Apple Silicon, plus a Linux smoke. `light` is an Apple Silicon smoke, plus
-# a Linux smoke on the direct API rows. `informational` is one Apple Silicon
-# smoke, recorded, and non-blocking except for a harness failure. A route's
+# `full` rows smoke on both targets and run the scheduled long lanes on
+# Apple Silicon. `light` rows smoke on Apple Silicon, plus Linux on the
+# first-rung direct API rows. `informational` is one Apple Silicon smoke,
+# recorded, with model and provider outcomes not failing the cell. A route's
 # `informational_lanes` run at its class depth but score like an
 # informational row.
 FULL, LIGHT, INFORMATIONAL = "full", "light", "informational"

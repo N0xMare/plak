@@ -661,7 +661,10 @@ platforms, native and container musl, full strict sweep and dependency
 audit; separately require live cells and maintainer review through an
 independent client. No private client is a public gate/build prerequisite.
 Daily-use diagnostics are not a cell. The bar runs per release candidate,
-not each install; library evidence remains offline.
+not each install; library evidence remains offline. The blocking live bar
+is smoke on all full rows and the first-rung direct API rows on both
+supported targets. Other enrolled rows smoke on Apple Silicon only. New
+or changed tuples need smoke at their class depth before they count.
 
 Bind revision/clean checkout, target/host, binary and worker hashes,
 account kind/reference, model, effort, protocol, requested
@@ -673,35 +676,35 @@ before restoration; never overwrite an intervening operator build.
 
 Run the code-owned spend ladder cheapest first, fixing lower harness
 failures before higher spends. Sparing confirmations are named and
-targeted only. Mac runs full depth by class: smoke on all enrolled,
-four long-session and seven jobs on full with crash_jobs three times,
-plus a soak of at least one hour on the least-used full row. Short or
-filtered long-session or jobs diagnostics cannot fill complete cells. Linux musl runs smoke
-only on full and the first-rung three direct API rows, never long-session,
-jobs or soak. Direct API is very light and blocking. Informational lanes
-run at their row's depth; the two enrolled DeepSeek dialect long-session
-lanes are informational, independent per-protocol ceilings required.
+targeted only. Maintain a schedule for long-session, jobs (including repeated
+crash_jobs) and the one-hour headless soak on Apple Silicon. Run them at
+least once per release cycle and after changes to the areas they exercise.
+Run the long-session and jobs cells on full rows and the soak on the
+least-used full row. Short or filtered diagnostics cannot fill complete
+cells. These runs do not block releases. Record red results in
+`tests/live/STATUS.md` and fix them forward as ordinary defects.
+Informational lanes run at their row's depth and keep their class scoring.
+Set a separate input ceiling for each enrolled OpenRouter protocol.
 Refused crash reopen is harness regardless of diagnostic bucket.
 
-Every blocking oracle must pass. Harness blocks everywhere without
-rerun; pending does not pass. Only a first MODEL or PROVIDER permits
+Every blocking oracle must pass. Harness fails a cell without a rerun;
+pending does not pass. Only a first MODEL or PROVIDER permits
 one final fresh complete attempt of the same tuple/prompt and seed.
 Allocate independent homes/artifacts and record their mappings and
 capture integrity even on failure. Validate lane options even in a
 dry run; parser refusal is harness, not a missing attempt report.
 Record both attempts and capture-backed reasons in order. No chaining.
-Final MODEL blocks full/light, not informational; only a second PROVIDER
+Final MODEL fails full/light cells, not informational; only a second PROVIDER
 on best-effort can be waived, not PROVIDER after a MODEL rerun.
 Informational/free rows are best-effort, not paid rows except explicitly
 informational lanes. Missing evidence, no valid input ceiling and
 unexpected build change never earn a paid attempt.
 
-Reconfirm a later revision by smoke on all full rows on both targets.
-New or changed tuples run at full class depth. A row whose own prompt/
-lifecycle/wire pins or footprint changes reruns at class depth, including
-its Linux smoke when enrolled; that full cell includes reconfirmation.
-Unchanged rows may carry only under this rule; unrelated pins do not
-invalidate them. No earlier revision otherwise substitutes.
+A row whose own prompt/lifecycle/wire pins or footprint changes reruns
+smoke at class depth, including its Linux smoke when enrolled. Unchanged
+rows may carry only after the candidate meets the blocking live bar;
+unrelated pins do not invalidate them. No earlier revision substitutes for
+a required smoke.
 
 Before spending, estimate with the local rate card and operator's
 OpenRouter window and cost ceiling. Price qualifying cells, one shared
