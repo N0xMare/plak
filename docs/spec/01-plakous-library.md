@@ -2341,10 +2341,9 @@ Grok checks pinned OIDC discovery endpoints and issuer exactly; if supported
 scopes are present they must include all pinned requested scopes. Drift
 refuses before token/device dispatch, and discovery values never become
 destinations. Grok does not gate on granted scope at login or refresh.
-Grok's subscription client-version pin follows captured requests on the
-enrolled proxy protocol; a new major version needs its own capture on that
-protocol. That evidence does not change the OAuth consent
-profile or the product's login and token-exchange identity.
+The Grok subscription client-version pin changes only with a captured
+request from that client version on the enrolled proxy protocol; that
+evidence does not change the OAuth consent profile or login identity.
 Claude login requires `user:inference` membership, accepting reordered
 grants and supersets, not equality; refresh does not recheck login scopes.
 Codex JWKS at login/refresh ignores other algorithms and refuses drift
@@ -4508,8 +4507,8 @@ first 250 ms observation, returning a foreground result if the command
 already exited. The Grok start returns `pN` on promotion. Its await
 takes one shared deadline, snapshots on omission or zero, and otherwise
 waits for all named jobs under the pack's bound. Steer returns early
-without stopping them. Only top-level committed terminal tool results consume these notices;
-running snapshots and nested reads do not. `N`
+without stopping them. Only top-level committed terminal tool results
+consume these notices; running snapshots and nested reads do not. `N`
 and `pN` name the same job and duplicate IDs are observed once. Await
 polls status without repeatedly copying output, then reads one bounded
 newest tail; status, not tail completeness, determines terminality.

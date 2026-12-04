@@ -4382,8 +4382,7 @@ Decode off the future; cancel returns without waiting.
 
 Grok keeps the Grok Build file and process vocabulary. Do not adopt
 another harness's tool names or add synonyms without evidence of model
-calls using them. The SuperGrok recommendation follows the built-in
-Grok preset and does not enroll a model.
+calls using them.
 
 Hosted retrieval appends in plan order after topology; route names
 follow code. Results begin with untrusted-data guidance and end with
