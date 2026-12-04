@@ -23,6 +23,7 @@ jobs:
         run: |
           rustup toolchain install
           rustup component add clippy rustfmt
+          rustup target add wasm32-unknown-unknown
       - name: Pinned verification tools
         run: |
           set -euo pipefail
@@ -42,6 +43,11 @@ jobs:
             rm -rf "$tmp"
           done
           echo "$PWD/.dev-tools/bin" >> "$GITHUB_PATH"
+      - name: Fetch locked dependencies
+        run: |
+          cargo fetch --locked
+          python3 tools/gate/check_public_compile.py --fetch
+          cargo fetch --locked --manifest-path examples/wasm-worker/Cargo.toml
       - name: Static checks, policy, deny and clippy
         run: |
           cargo fmt --all --check
@@ -51,9 +57,7 @@ jobs:
           cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
       - name: Public facade API
         run: |
-          rustup target add wasm32-unknown-unknown
           bash tools/gate/dev-tools.sh install-public-api
-          cargo fetch --locked
           python3 tools/gate/check_public_api.py
       - name: Offline test suite
         run: tools/gate/dev-check.sh --steps tests-parallel
