@@ -613,6 +613,34 @@ impl core::marker::Unpin for plakous::gateway::ApiCanaryFailure
 impl core::marker::UnsafeUnpin for plakous::gateway::ApiCanaryFailure
 impl core::panic::unwind_safe::RefUnwindSafe for plakous::gateway::ApiCanaryFailure
 impl core::panic::unwind_safe::UnwindSafe for plakous::gateway::ApiCanaryFailure
+#[non_exhaustive] pub enum plakous::gateway::CredentialProbeFailure
+pub plakous::gateway::CredentialProbeFailure::Expired
+pub plakous::gateway::CredentialProbeFailure::Gateway
+pub plakous::gateway::CredentialProbeFailure::InvalidReply
+pub plakous::gateway::CredentialProbeFailure::LoginRequired
+pub plakous::gateway::CredentialProbeFailure::NotConfigured
+pub plakous::gateway::CredentialProbeFailure::Transport
+pub plakous::gateway::CredentialProbeFailure::Unauthorized
+pub plakous::gateway::CredentialProbeFailure::Unsupported
+pub plakous::gateway::CredentialProbeFailure::Upstream(u16)
+impl core::clone::Clone for plakous::gateway::CredentialProbeFailure
+pub fn plakous::gateway::CredentialProbeFailure::clone(&self) -> Self
+impl core::clone::TrivialClone for plakous::gateway::CredentialProbeFailure
+impl core::cmp::Eq for plakous::gateway::CredentialProbeFailure
+pub fn plakous::gateway::CredentialProbeFailure::assert_fields_are_eq(&self)
+impl core::cmp::PartialEq for plakous::gateway::CredentialProbeFailure
+pub fn plakous::gateway::CredentialProbeFailure::eq(&self, &Self) -> bool
+impl core::fmt::Debug for plakous::gateway::CredentialProbeFailure
+pub fn plakous::gateway::CredentialProbeFailure::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for plakous::gateway::CredentialProbeFailure
+impl core::marker::StructuralPartialEq for plakous::gateway::CredentialProbeFailure
+impl core::marker::Freeze for plakous::gateway::CredentialProbeFailure
+impl core::marker::Send for plakous::gateway::CredentialProbeFailure
+impl core::marker::Sync for plakous::gateway::CredentialProbeFailure
+impl core::marker::Unpin for plakous::gateway::CredentialProbeFailure
+impl core::marker::UnsafeUnpin for plakous::gateway::CredentialProbeFailure
+impl core::panic::unwind_safe::RefUnwindSafe for plakous::gateway::CredentialProbeFailure
+impl core::panic::unwind_safe::UnwindSafe for plakous::gateway::CredentialProbeFailure
 pub struct plakous::gateway::CustodiedKeySource<A>
 impl<A> core::fmt::Debug for plakous::gateway::CustodiedKeySource<A>
 pub fn plakous::gateway::CustodiedKeySource<A>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
@@ -639,6 +667,8 @@ pub fn plakous::gateway::GatewayCustody::key_source<A>(&self, &str, plakous_prov
 pub fn plakous::gateway::GatewayCustody::transport(&self) -> plakous_providers::transport::route_transport::RouteTransport
 impl plakous::gateway::GatewayCustody
 pub async fn plakous::gateway::GatewayCustody::prepare_api_canary(&self, &str, &str, bool) -> core::result::Result<plakous::gateway::PreparedApiCanary, plakous::gateway::ApiCanaryFailure>
+impl plakous::gateway::GatewayCustody
+pub async fn plakous::gateway::GatewayCustody::probe_credential(&self, &str) -> core::result::Result<(), plakous::gateway::CredentialProbeFailure>
 impl core::clone::Clone for plakous::gateway::GatewayCustody
 pub fn plakous::gateway::GatewayCustody::clone(&self) -> Self
 impl core::fmt::Debug for plakous::gateway::GatewayCustody

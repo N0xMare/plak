@@ -6,8 +6,8 @@ use plakous_providers::auth::custody::{
     CredentialCustodian, CustodyError, CustodySlot, CustodyStatus, RefreshRequest,
 };
 use plakous_providers::transport::{
-    Client, ExchangeControl, HeaderMap, HeaderName, HeaderValue, Limits, Method, Origin, Request,
-    sensitive_header_value,
+    Bytes, Client, ExchangeControl, HeaderMap, HeaderName, HeaderValue, Limits, Method, Origin,
+    Request, sensitive_header_value,
 };
 use serde_json::Value;
 
@@ -227,7 +227,7 @@ impl GatewayCustody {
             Method::GET,
             &target.path,
             headers,
-            Default::default(),
+            Bytes::new(),
             &limits,
         )
         .map_err(|_| Failure::Unsupported)?;
