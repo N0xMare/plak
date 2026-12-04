@@ -8,20 +8,20 @@
   "codex": {
     "source": {"kind": "github", "repo": "openai/codex", "tag_prefix": "rust-v"},
     "install_package": "@openai/codex",
-    "version": "0.169.0",
-    "reviewed_at": "2026-11-17",
+    "version": "0.173.0",
+    "reviewed_at": "2026-12-04",
     "binding": {"file": "crates/providers/plakous-providers/src/openai/config.rs", "selector": "const OPENAI_CODEX_REFERENCE_CLIENT_VERSION"}
   },
   "grok": {
     "source": {"kind": "grok-channel", "stable_url": "https://x.ai/cli/stable"},
-    "version": "1.0.77",
-    "reviewed_at": "2026-11-15",
+    "version": "1.0.100",
+    "reviewed_at": "2026-12-04",
     "binding": {"file": "crates/providers/plakous-providers/src/xai/responses_dialect.rs", "selector": "const SUPERGROK_REFERENCE_CLIENT_VERSION"}
   },
   "pi": {
     "source": {"kind": "npm", "package": "@earendil-works/pi-coding-agent"},
-    "version": "1.1.0",
-    "reviewed_at": "2026-10-14",
+    "version": "1.8.0",
+    "reviewed_at": "2026-12-04",
     "binding": {"file": "crates/plakous/src/prompt_impl/bases/pi.rs", "selector": "//! The pi pack's base instruction, in pi ", "suffix": "'s structure."}
   }
 }
