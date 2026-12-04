@@ -614,13 +614,21 @@ impl core::marker::UnsafeUnpin for plakous::gateway::ApiCanaryFailure
 impl core::panic::unwind_safe::RefUnwindSafe for plakous::gateway::ApiCanaryFailure
 impl core::panic::unwind_safe::UnwindSafe for plakous::gateway::ApiCanaryFailure
 #[non_exhaustive] pub enum plakous::gateway::CredentialProbeFailure
-pub plakous::gateway::CredentialProbeFailure::Expired
+pub plakous::gateway::CredentialProbeFailure::AccountChanged
+pub plakous::gateway::CredentialProbeFailure::CredentialChanged
+pub plakous::gateway::CredentialProbeFailure::FenceMoved
 pub plakous::gateway::CredentialProbeFailure::Gateway
 pub plakous::gateway::CredentialProbeFailure::InvalidReply
-pub plakous::gateway::CredentialProbeFailure::LoginRequired
+pub plakous::gateway::CredentialProbeFailure::LimitExhausted
 pub plakous::gateway::CredentialProbeFailure::NotConfigured
+pub plakous::gateway::CredentialProbeFailure::NotReady(plakous_providers::auth::custody::CustodyStatus)
+pub plakous::gateway::CredentialProbeFailure::ProvisioningKey
+pub plakous::gateway::CredentialProbeFailure::ProvisioningKey::environment: bool
+pub plakous::gateway::CredentialProbeFailure::ScopeDenied
+pub plakous::gateway::CredentialProbeFailure::ScopeNotVerifiable
 pub plakous::gateway::CredentialProbeFailure::Transport
 pub plakous::gateway::CredentialProbeFailure::Unauthorized
+pub plakous::gateway::CredentialProbeFailure::Unauthorized::environment: bool
 pub plakous::gateway::CredentialProbeFailure::Unsupported
 pub plakous::gateway::CredentialProbeFailure::Upstream(u16)
 impl core::clone::Clone for plakous::gateway::CredentialProbeFailure
@@ -43416,6 +43424,20 @@ pub type plakous_providers::families::responses::ResponsesPreflightFuture<'a, G>
 pub type plakous_providers::families::responses::ResponsesRetrievalAuthorization<'a> = core::pin::Pin<alloc::boxed::Box<(dyn core::future::future::Future<Output = core::result::Result<plakous_providers::exchange::side_request::RetrievalDispatch, plakous_providers::exchange::side_request::RetrievalError>> + core::marker::Send + 'a)>>
 pub type plakous_providers::families::responses::ResponsesRevalidateFn<D, G> = for<'a> fn(&'a D, plakous_providers::families::responses::ResponsesRevalidationRequest<'a, G>) -> core::result::Result<(), plakous_providers::families::responses::ResponsesDispatchRejection>
 pub mod plakous_providers::gateway
+pub mod plakous_providers::gateway::probe
+pub struct plakous_providers::gateway::probe::ProbeRead
+pub plakous_providers::gateway::probe::ProbeRead::headers: http::header::map::HeaderMap
+pub plakous_providers::gateway::probe::ProbeRead::origin: &'static str
+pub plakous_providers::gateway::probe::ProbeRead::path: alloc::string::String
+impl plakous_providers::gateway::probe::ProbeRead
+pub fn plakous_providers::gateway::probe::ProbeRead::for_kind(&str) -> core::option::Option<Self>
+impl core::marker::Freeze for plakous_providers::gateway::probe::ProbeRead
+impl core::marker::Send for plakous_providers::gateway::probe::ProbeRead
+impl core::marker::Sync for plakous_providers::gateway::probe::ProbeRead
+impl core::marker::Unpin for plakous_providers::gateway::probe::ProbeRead
+impl core::marker::UnsafeUnpin for plakous_providers::gateway::probe::ProbeRead
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::gateway::probe::ProbeRead
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::gateway::probe::ProbeRead
 pub mod plakous_providers::gateway::protocol
 pub mod plakous_providers::gateway::protocol::admin
 pub enum plakous_providers::gateway::protocol::admin::AdminRefusal
@@ -48049,6 +48071,7 @@ pub struct plakous_providers::openrouter::OpenRouterKeyUsage
 impl plakous_providers::openrouter::OpenRouterKeyUsage
 pub const fn plakous_providers::openrouter::OpenRouterKeyUsage::include_byok_in_limit(&self) -> core::option::Option<bool>
 pub const fn plakous_providers::openrouter::OpenRouterKeyUsage::is_free_tier(&self) -> core::option::Option<bool>
+pub const fn plakous_providers::openrouter::OpenRouterKeyUsage::is_provisioning_key(&self) -> bool
 pub const fn plakous_providers::openrouter::OpenRouterKeyUsage::limit(&self) -> core::option::Option<f64>
 pub fn plakous_providers::openrouter::OpenRouterKeyUsage::limit_decimals(&self) -> [core::option::Option<&str>; 2]
 pub const fn plakous_providers::openrouter::OpenRouterKeyUsage::limit_remaining(&self) -> core::option::Option<f64>
@@ -49069,6 +49092,7 @@ pub fn plakous_providers::transport::ExchangeControl::new(std::time::Instant) ->
 pub const fn plakous_providers::transport::ExchangeControl::streaming(std::time::Instant, plakous_providers::transport::CancellationToken) -> Self
 pub const fn plakous_providers::transport::ExchangeControl::with_body_deadline(self, core::option::Option<std::time::Instant>) -> Self
 pub const fn plakous_providers::transport::ExchangeControl::with_cancellation(std::time::Instant, plakous_providers::transport::CancellationToken) -> Self
+pub const fn plakous_providers::transport::ExchangeControl::with_exact_fence(self) -> Self
 pub const fn plakous_providers::transport::ExchangeControl::with_fresh_connection(self, bool) -> Self
 impl core::clone::Clone for plakous_providers::transport::ExchangeControl
 pub fn plakous_providers::transport::ExchangeControl::clone(&self) -> Self
