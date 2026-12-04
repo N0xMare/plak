@@ -162,6 +162,13 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_pi_surface_shows_no_tools() {
+        let base = pi_base_instructions(&[]);
+        assert!(base.contains("<tools>\n(none)\n\nAdditional tools may be available.\n</tools>"));
+        assert!(base.contains("<rules>\n- Be concise in your responses\n"));
+    }
+
+    #[test]
     fn the_pi_text_is_pinned() {
         assert_eq!(
             plakous_tools::PromptDigest::of(&pinned_text()),

@@ -140,7 +140,7 @@ const DURABLE_DESCRIPTOR_PINS: &[(&str, &str, &str, &str)] = &[
     (
         "Pi",
         "6b928cca7e7434b3792290744857df0b3c44c72d6ef0c117906eb4c34df462c6",
-        "0ea126dc7321542005e213160619cb9b7ef4fc7560d03c10268f8021c6996039",
+        "bf332e3949c731e5c876b56ce71407029d0c12c331dbd07cc666f2e2d6181027",
         "44b8430fce9ce883c54102f9808f260a6c1687c139ce13db82fe85791a178f62",
     ),
     (
@@ -164,7 +164,7 @@ const DURABLE_DESCRIPTOR_PINS: &[(&str, &str, &str, &str)] = &[
     (
         "Pi+topology",
         "0c88f7c742b0952a5bc7979a9736f2d07539758db138eaef8d94190e5627f94f",
-        "536cdb18117c126fca57ff7bb097fd65b5d8ece8b440d86a90f1afab4989802b",
+        "3913518b686c92a304bc283258b5b5d95c9da36b36514ee8eae15130e60b042b",
         "237f71d3fab19c96694b061fe1f8a057a7fe2d20e3a383a7ce784fb8f3ed409f",
     ),
     (

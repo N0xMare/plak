@@ -1771,19 +1771,19 @@ pub(crate) mod suite {
         ),
         (
             "openrouter-chat.direct.root.single-agent",
-            "5c73e2dcd34ccc283bbcf09fda0a3d88cf95c384e6860ae7d42d59ab78540a7c",
+            "d2fd967f960b5bbaf72d25956cf444a2752db07042b6d7ee08ea2ba7b1ab6a73",
         ),
         (
             "openrouter-chat.direct.root",
-            "d1df2b58e337b7867c4a6afe868693f1eb94b45858571636dde226c3767fb2b8",
+            "afc0b5edd5beaf3317adde93ad382b7529ce84ccf7f050112734075b297214f9",
         ),
         (
             "openrouter-chat.direct.nested-parent",
-            "f7bd3da42343b418b5a93eed64385bd0978eb1695679e90f86f9d858b4c6ec73",
+            "ae81c64b432c36809eceed9ec3a80b9d9b0660762c95a2db4a3be259876a1c51",
         ),
         (
             "openrouter-chat.direct.child",
-            "995e8606ac5a35d8f5af7298a401c73db959bf3568aab2f650b8cbd2b193f5ac",
+            "1a6475baaf35509673c0bb87dcba01b3e003a8f0f2287b83c8cc319b379f41c1",
         ),
         (
             "openrouter-chat.js-ptc.root.single-agent",
@@ -1819,19 +1819,19 @@ pub(crate) mod suite {
         ),
         (
             "openrouter-responses.direct.root.single-agent",
-            "18050581ff430da491aecd13a92c61695c62a4726cb97f9f11d8cd4672d328d5",
+            "2a0533a4055a6c133e709c60a3d3b6ef573f9cff5e2fe80b96538f127ff695d1",
         ),
         (
             "openrouter-responses.direct.root",
-            "51474a4f911de3f2067830a62657ed0267266ce15e3647aaeb9a12ad585d54ff",
+            "3b7c61f0a22ff7f5856e8e5381025ad8b4374eb1346f9d81920a1093546f28c7",
         ),
         (
             "openrouter-responses.direct.nested-parent",
-            "d4b955c326a15fe6f39a6ba97af50cae5067c5e7f349929e1bbdf4da28d5a73c",
+            "78f0949e8f37c9f0abef2accdc12e5a21adb85d7b439d8dba1f0aabd4d3360c3",
         ),
         (
             "openrouter-responses.direct.child",
-            "927776999ff492c26d7dfce7ed3f141035b9c9b3d42233e7b1ba1478d22201f8",
+            "c1f60258185824c979c083bac4840295bf45ffb7ae9605ad7773d9115fece7ff",
         ),
         (
             "openrouter-responses.js-ptc.root.single-agent",
@@ -1867,19 +1867,19 @@ pub(crate) mod suite {
         ),
         (
             "openrouter-messages.direct.root.single-agent",
-            "39d0b6918691401a20b27103eec7f27d10127c1bd32084799f398e1a8b790b88",
+            "16248db4deb4b75c4e7136ed8475f3834d679f83049cf1ec42637327e2ff425a",
         ),
         (
             "openrouter-messages.direct.root",
-            "49962e974b4e1079a38960e0addcdf678fac51190da7ed84191e5df776487c99",
+            "2e6406ecb3e9396eda4303ceb21e889f2f4906f9af9cb1fb35847b5ffa835423",
         ),
         (
             "openrouter-messages.direct.nested-parent",
-            "7c9bd3bd37063c26dcc3bed10e4b9aab90b779222418cd683f5bb8f5c7656efe",
+            "3d2fc607a6a0ba2844285b379da4f27fccc4be0f064385881e85af6a3d7ca512",
         ),
         (
             "openrouter-messages.direct.child",
-            "a2295a98636457e41ce3a225db345c954625d6082e201af14839d8737a53a9b4",
+            "81c55553774e4b6130f82795e8d79e6fbb94c1a55e1988a441dc8a6aa94a6509",
         ),
         (
             "openrouter-messages.js-ptc.root.single-agent",

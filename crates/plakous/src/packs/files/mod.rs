@@ -208,12 +208,12 @@ fn file_permits_normalize_case_and_escape_names_and_bound_the_key_set()
 // The files pack.
 // ---------------------------------------------------------------------------
 
-// Adapted from pi 1.8.0's file tool descriptions (MIT); see the README License section.
-const PI_READ_DESCRIPTION: &str = "Read a text file; images and binary files are refused. Output is capped at 2000 lines or 50 KiB per page and 2000 characters per line. Use offset/limit to page through large files.";
-const PI_EDIT_DESCRIPTION: &str = "Edit a single file with exact text replacements. Old text must match uniquely and without overlap in the original file; all edits apply together or none do.";
-const PI_WRITE_DESCRIPTION: &str = "Write content to a file, creating missing parent directories. To overwrite an existing file, read it with read in this session attachment and ensure it has not changed since.";
+// Condensed from pi 1.8.0's file tool descriptions (MIT); see the README License section.
+const PI_READ_DESCRIPTION: &str = "Read a text file; images and binary files are refused. Path is workspace-relative, absolute under the workspace, or an issued `full output:` path. Output is capped at 2000 lines or 50 KiB per page and 2000 characters per line. Use offset/limit and continue with offset until complete.";
+const PI_EDIT_DESCRIPTION: &str = "Edit a single file with exact text replacements. Old text must match uniquely and without overlap in the original file; all edits apply together or none do. Returns changed_files=N, then A/M/D and each JSON-quoted changed path.";
+const PI_WRITE_DESCRIPTION: &str = "Write content to a file, creating missing parent directories. To overwrite an existing file, first read it with read; read again after any change to it or after resume/reload. Returns changed_files=N, then A/M/D and each JSON-quoted changed path.";
 
-// Version-one cells and exact reopen reconstruct these preceding descriptions.
+// Version-one cells and exact reopen retain these adaptations from pi 1.1.0 (MIT).
 const CELL_PI_READ_DESCRIPTION: &str = "Read the contents of a text file; images and binary files are refused. Output is truncated to 2000 lines or 50 KiB (50 * 1024 bytes), whichever is hit first, and lines longer than 2000 characters are clipped. Use offset/limit for large files. When you need the full file, continue with offset until complete. path is relative to the workspace or absolute under it, or exactly a path a bash result or completion notice named on its `full output:` line.";
 const CELL_PI_EDIT_DESCRIPTION: &str = "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes. The edits apply together or not at all. Success returns changed_files=N followed by A/M/D and each JSON-quoted workspace-relative changed path in lexical order; unchanged files are omitted.";
 const CELL_PI_WRITE_DESCRIPTION: &str = "Write content to a file. Creates missing files and parent directories. Overwriting an existing file requires an explicit text read in this session attachment and unchanged content, not just unchanged mtime. Read again after each change to that file or resume/reload. Success returns changed_files=N followed by A/M/D and each JSON-quoted workspace-relative changed path in lexical order; unchanged files are omitted.";
@@ -774,17 +774,17 @@ static FILES_PROMPT_PINS: &[PromptPin] = &[
     PromptPin::new(
         "files.pi.read",
         PI_READ_DESCRIPTION,
-        "41a820245a58f039abd03732ef414dbf083534f090490416286579acb73c12eb",
+        "a47ff6e9d404bcfeb2fcb484958b1bfcad03f9b02fc9e04d2a41cb5c551479a9",
     ),
     PromptPin::new(
         "files.pi.edit",
         PI_EDIT_DESCRIPTION,
-        "52a89b8922d7c7b4ac4a72c9735dfc0d6c47369dd66b03531fc76dd838711237",
+        "dfdd69f594e200e8f222dfc17b2ed7f69d9e0ce0244079174fb463a27194a2e6",
     ),
     PromptPin::new(
         "files.pi.write",
         PI_WRITE_DESCRIPTION,
-        "0a2fab3e283d3cbe10c02b2117154e09e5e21c21809b8c7ac5b7c45c6e69cf79",
+        "9ba467ea6570c1a941dd6cd2d1cbfd58f128f3bc96aa6036e1aaa45caaf4ce63",
     ),
     PromptPin::new(
         "files.claude.Read",

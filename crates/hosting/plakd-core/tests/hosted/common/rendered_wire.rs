@@ -1016,11 +1016,11 @@ pub(crate) mod suite {
         ),
         (
             "openrouter-responses.direct.root",
-            "9ec8074626c1b5b326f22556bab9672b50cff7dd354567123cca380c4fe4c094",
+            "2c5c79cde022955297073349c78002a2ae2aeb8760b848e5f2c32ea7e060fccf",
         ),
         (
             "openrouter-messages.direct.root",
-            "fbf814d7624ee27c0cc16968822fe3a00e78e4f987717a411e3d7167632b35e6",
+            "8cc305b1b82ab2596aaeaa2815948b13a6b74a0ddf32b13e5c1310c5528b9758",
         ),
         (
             "openai-api.direct.root.single-agent",

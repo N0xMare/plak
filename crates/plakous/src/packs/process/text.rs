@@ -21,10 +21,10 @@ pub(crate) const GROK_GET_COMMAND_OUTPUT_DESCRIPTION: &str = "Get the output so 
 
 /// Pi `bash`: a short description of our shell and observation model.
 ///
-/// Adapted from pi (MIT); see the README License section.
-pub(crate) const PI_BASH_DESCRIPTION: &str = "Execute a `/bin/sh` command in the current working directory. `timeout: 0` starts it in the background; a positive timeout waits without killing it. Use `read` on the `full output:` path if provided, and `wait` only when this turn needs the result.";
+/// Condensed from pi 1.8.0's bash description (MIT); see the README License section.
+pub(crate) const PI_BASH_DESCRIPTION: &str = "Execute a shell command in the current working directory. Each call is a fresh `/bin/sh -c` (cwd and environment do not persist); timeout is clamped to 600 s; output over 40000 bytes keeps its beginning and end with an omitted byte count. `timeout: 0` starts it in the background; a positive timeout waits without killing it. Use `read` on the `full output:` path if provided, and `wait` only when this turn needs the result.";
 
-// Version-one cells and exact reopen reconstruct this preceding description.
+// Version-one cells and exact reopen retain this adaptation from pi 1.1.0 (MIT).
 pub(crate) const CELL_PI_BASH_DESCRIPTION: &str = "Execute a command through a one-shot `/bin/sh -c` in the session cwd (`.`); cwd and environment do not persist. Returns stdout and stderr. `timeout` is how many seconds to wait for the result, not a kill timer: omit it for the construction-bound foreground budget (default 30000 ms), it is clamped to 600 seconds, and 0 starts the command in the background. When a command moves to the background with an output file, its result and its completion notice carry a `full output: <path>` line; read that file with read. Output over 40000 bytes keeps its beginning and end with the omitted byte count. `&` children survive shell exit as a job; redirect a service's output to a file. A still-running command continues in the background with its session id after the foreground budget; completion is reported automatically. Background jobs survive the turn. A local daemon or paired runner keeps them across quit, including an escalated quit, and across a same-build restart or upgrade; otherwise they stop on session release. They also stop on explicit stop, attempt end, or the bound hard runtime cap.";
 
 /// Pi `wait` where the node has no agent tools: own processes only. On a

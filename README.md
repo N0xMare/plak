@@ -146,9 +146,15 @@ Third-party material keeps its upstream license:
 - Tool schemas adapted from xAI's [Grok Build](https://github.com/xai-org/grok-build)
   1.0.46 (Apache-2.0; license text in `crates/plakous/vendor/codex-prompt/LICENSE`):
   `crates/plakous/src/packs/process/grok.rs`.
-- Prompt text and tool descriptions adapted from
-  [pi](https://github.com/earendil-works/pi) 1.1.0, Copyright (c) 2025 Mario
-  Zechner, used under the MIT License (the same terms as [LICENSE](LICENSE)):
-  `crates/plakous/src/prompt_impl/bases/pi.rs`, `crates/plakous/src/packs/process/pi.rs`,
-  `crates/plakous/src/packs/process/text.rs` and the `PI_*_DESCRIPTION` texts in
-  `crates/plakous/src/packs/files/mod.rs`.
+- [pi](https://github.com/earendil-works/pi) material uses the MIT License
+  (the same terms as [LICENSE](LICENSE)):
+  - 1.8.0, Copyright (c) 2026 Earendil Inc.: the prompt in
+    `crates/plakous/src/prompt_impl/bases/pi.rs` and the condensed descriptions
+    in `crates/plakous/src/packs/files/mod.rs` and
+    `crates/plakous/src/packs/process/text.rs`.
+  - 1.1.0, Copyright (c) 2025 Mario Zechner: the file and shell tool schemas
+    in `crates/plakous/src/packs/files/mod.rs` and
+    `crates/plakous/src/packs/process/pi.rs`, and the preceding
+    `CELL_PI_*_DESCRIPTION` texts retained in
+    `crates/plakous/src/packs/files/mod.rs` and
+    `crates/plakous/src/packs/process/text.rs`.

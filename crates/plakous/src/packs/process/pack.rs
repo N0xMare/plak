@@ -318,7 +318,7 @@ static PROCESS_PROMPT_PINS: &[PromptPin] = &[
     PromptPin::new(
         "process.pi.bash",
         text::PI_BASH_DESCRIPTION,
-        "6da407e6a47d5f35db2c6788e165e67f5e1bb62af56b7614e611386b0c710074",
+        "c8ca8096d249a2b3cee5c76576911082a66e9d45ea0f6a05299a3ccf938e1019",
     ),
     PromptPin::new(
         "process.pi.wait",

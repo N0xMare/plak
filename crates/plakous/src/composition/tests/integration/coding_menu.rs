@@ -1505,6 +1505,40 @@ fn every_vendor_menu_entry_lowers_its_documented_example_into_a_valid_canonical_
 }
 
 #[test]
+fn every_direct_file_mutation_description_names_its_result()
+-> Result<(), Box<dyn std::error::Error>> {
+    for presentation in [
+        CodingPresentation::Pi,
+        CodingPresentation::Codex,
+        CodingPresentation::Grok,
+        CodingPresentation::Claude,
+    ] {
+        let projection = presentation_projection(presentation)?;
+        let mutations = projection.entries().iter().filter(|entry| {
+            entry.canonical_operations().values().any(|identity| {
+                matches!(
+                    identity.name().as_str(),
+                    "apply_patch" | "patch_envelope" | "edit_files"
+                )
+            })
+        });
+        assert_ne!(
+            mutations.clone().count(),
+            0,
+            "{presentation:?} has no file mutations"
+        );
+        for entry in mutations {
+            assert!(
+                entry.description().contains("changed_files="),
+                "{presentation:?} {} omits the file-change result",
+                entry.exposed_name()
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn grok_read_file_advertised_limit_matches_canonical_admission()
 -> Result<(), Box<dyn std::error::Error>> {
     let projection = presentation_projection(CodingPresentation::Grok)?;

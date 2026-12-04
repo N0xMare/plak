@@ -37873,7 +37873,7 @@
       },
       "projection_digest": {
         "algorithm": "Sha256",
-        "bytes": "9461cfee74b5a8be8308033ef0118884f8320b5ce8f5b8f7da14cd48d002ee0a",
+        "bytes": "95d997eb478cb9c25473f56975235c03ebc233ea94114654b6c5b0c23c9a239d",
         "domain": "ToolDefinition",
         "version": 4
       },
@@ -37978,7 +37978,7 @@
       },
       "projection_digest": {
         "algorithm": "Sha256",
-        "bytes": "120381b07049503e5ee62e3cb3ab904d4f484aa1bc24e9ffbe42388dc57678ae",
+        "bytes": "627a8eb284c000cfb03659fd853aff5499f68e4d3f06c631a2bb04ecc03ec49a",
         "domain": "ToolDefinition",
         "version": 4
       },
@@ -38599,7 +38599,7 @@
       },
       "projection_digest": {
         "algorithm": "Sha256",
-        "bytes": "9b050eabc214a047831fcecfbe2f3a2247ac3664d3661f27b5fd38814c01d1b9",
+        "bytes": "d896fbac35cc8d827ddc06376875ec6eece7a3678a8726d3de8369c64abab532",
         "domain": "ToolDefinition",
         "version": 4
       },
@@ -38704,7 +38704,7 @@
       },
       "projection_digest": {
         "algorithm": "Sha256",
-        "bytes": "5f1fe390c0d5f8c578046a623b82e829a4deed9da49f69699f38b969ef725a2f",
+        "bytes": "7bafd1456f3c23c1c8f534c39b23a3780af9444820664cb8d4dd3ac61d9c8f54",
         "domain": "ToolDefinition",
         "version": 4
       },
@@ -39325,7 +39325,7 @@
       },
       "projection_digest": {
         "algorithm": "Sha256",
-        "bytes": "dc660219aa615200204854c7775fd55dee10d52bcae36564dc2eef55c434627f",
+        "bytes": "e29c6a62997b993cc2fceb83780e25d4aacd0bb8c544bbba436e1fe313d0ffec",
         "domain": "ToolDefinition",
         "version": 4
       },
@@ -39430,7 +39430,7 @@
       },
       "projection_digest": {
         "algorithm": "Sha256",
-        "bytes": "2f36295f101c574792102e17b76430a583d323dedac03bb606bce7c84e26e622",
+        "bytes": "8b1a617218255d3b0f57c6e750212d8361db144efd0f70694fb3dff2bf9210d1",
         "domain": "ToolDefinition",
         "version": 4
       },

@@ -4561,12 +4561,15 @@ child is pending or an own process has ended unreported. Schemas, hints and
 rendering are in `crates/plakous/src/packs/process/pi.rs` and
 `crates/plakous/src/packs/files/read.rs`.
 
-Pi edit lowers to the canonical edit list, including the unadvertised
-compatibility forms in chapter 02 Section 6.3. Every nonempty old string
-matches exactly once in the original and edits must not overlap. They
-apply in one replacement or none does; refusal identifies the offending
-indices. Codex patch admits a move immediately after an update header,
-with or without hunks. It patches the source and creates the absent
+Pi edit advertises an edit array and lowers to the canonical edit list.
+Before validating the advertised schema, normalize either a JSON-encoded
+edit array or a flat top-level `oldText`/`newText` pair without `edits`.
+Mixed forms, malformed values and other off-schema inputs refuse.
+Every nonempty old string matches exactly once in the original and
+edits must not overlap. They apply in one replacement or none does;
+refusal identifies the offending indices. Codex patch admits a move
+immediately after an update header, with or without hunks. It patches
+the source and creates the absent
 destination and deletes the source within the same transaction, using
 the same containment as any write. Git-style rename is refused.
 Canonical patch accepts exactly one of an envelope, a single text

@@ -1,4 +1,4 @@
-//! Generic process tool schemas: `bash` adapted from pi 1.8.0, plus
+//! Generic process tool schemas: `bash` adapted from pi 1.1.0, plus
 //! Plakous's `wait` and `stop`. The timeout is observation-only.
 //! pi is MIT; see the README License section.
 

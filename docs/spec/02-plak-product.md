@@ -4413,12 +4413,8 @@ promotion, completion, retention at quit/upgrade and reasons to
 close; wait and stop describe actual budgets, not the full lifecycle.
 
 Pi has no search, plan or image tool. Bash zero is background and a
-positive timeout observes, not kills. Its short description points to
-the issued output path and says to wait only when the turn needs the
-result. Pi multi-edit checks nonempty unique nonoverlapping matches
-against the original before any write. The advertised schema takes
-only an edit array; lower a JSON-encoded array or an unambiguous flat
-`oldText`/`newText` pair before validating against that schema.
+positive timeout observes, not kills. Chapter 01 section 8.5 owns Pi
+edit compatibility and validation.
 Version-one cells retain their frozen tool text; exact reopen retains
 the text of the bound presentation.
 Create parents for new files. Wait returns on steer, timeout or first
