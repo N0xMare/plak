@@ -1,8 +1,8 @@
 {
   "claude": {
     "source": {"kind": "npm", "package": "@anthropic-ai/claude-code"},
-    "version": "2.1.325",
-    "reviewed_at": "2026-11-15",
+    "version": "2.1.336",
+    "reviewed_at": "2026-12-04",
     "binding": {"file": "crates/providers/plakous-providers/src/anthropic/cch.rs", "selector": "const CLAUDE_OAUTH_CC_VERSION"}
   },
   "codex": {
