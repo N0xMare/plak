@@ -383,7 +383,7 @@ fn write_tree_in(
             .map_err(TreeStoreError::corrupt)?
             .map(|baseline| TreeImage::of(baseline.rows(), data_version, claim))
     };
-    if let Some(mut image) = image {
+    let image = if let Some(mut image) = image {
         if swap_agent_tree_header(tx, tree)? != 1 {
             let stored = stored_revision(tx, tree_id)?;
             fence_revision(stored, tree.stored_revision, tree.revision)?;
@@ -391,11 +391,16 @@ fn write_tree_in(
         }
         image.write_changes(tx, tree)?.fold_into(&mut image);
         image.acknowledge(tree.revision, data_version);
-        Ok(image)
+        image
     } else {
         insert_agent_tree_rows(tx, tree)?;
-        Ok(TreeImage::of(tree, data_version, claim))
-    }
+        TreeImage::of(tree, data_version, claim)
+    };
+    // A terminal, close or retirement in this save never reaches a child's
+    // reader-folded views, so drop the ones it leaves holding an open turn.
+    crate::orchestration::store::conversations::discard_settled_child_views(tx, Some(tree_id))
+        .map_err(|error| sqlite_unavailable("could not discard settled child views", &error))?;
+    Ok(image)
 }
 
 fn stored_revision(

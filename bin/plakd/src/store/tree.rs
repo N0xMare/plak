@@ -84,25 +84,33 @@ pub(crate) fn bind_custody_host(paths: &PlakPaths) -> Result<(), String> {
 const UNBOUND_HOST_ID: &str = "local";
 
 /// Host-start repair of settled child views that still hold an open turn
-/// (spec 03 §14). The views are a rebuildable cache, so a refusal is logged
-/// and the host starts anyway.
-pub(crate) fn discard_settled_child_views(paths: &PlakPaths) {
+/// (spec 03 section 14): the count cleared, or `None` when the store
+/// refused. The views are disposable, so a refusal is logged and the host
+/// starts anyway.
+pub(crate) fn discard_settled_child_views(paths: &PlakPaths) -> Option<usize> {
     match open_tree_store(paths).and_then(|store| {
         store
             .discard_settled_child_views()
             .map_err(|error| error.detail)
     }) {
-        Ok(0) => {}
-        Ok(cleared) => tracing::info!(
-            target: "plak::host",
-            cleared,
-            "discarded settled child views that still held an open turn"
-        ),
-        Err(error) => tracing::warn!(
-            target: "plak::host",
-            %error,
-            "could not discard settled child views that still hold an open turn"
-        ),
+        Ok(cleared) => {
+            if cleared != 0 {
+                tracing::info!(
+                    target: "plak::host",
+                    cleared,
+                    "discarded settled child views that still held an open turn"
+                );
+            }
+            Some(cleared)
+        }
+        Err(error) => {
+            tracing::warn!(
+                target: "plak::host",
+                %error,
+                "could not discard settled child views that still hold an open turn"
+            );
+            None
+        }
     }
 }
 

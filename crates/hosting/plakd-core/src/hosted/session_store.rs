@@ -454,8 +454,8 @@ pub trait SessionRecordStore: Send + Sync {
         _locator: plakous::sessions::SessionLocator,
         _writes: &ViewWrites,
         _state: &crate::hosted::sessions::projector::SessionViewState,
-    ) -> Result<ProjectionCommit, RecordStoreError> {
-        Ok(ProjectionCommit::CursorMoved)
+    ) -> Result<crate::hosted::sessions::projector::ChildProjectionCommit, RecordStoreError> {
+        Ok(crate::hosted::sessions::projector::ChildProjectionCommit::CursorMoved)
     }
 
     /// The root-turn count from the session's committed projector state.

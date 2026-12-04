@@ -63,6 +63,19 @@ pub enum ProjectionCommit {
     CursorMoved,
 }
 
+/// What a child projection transaction did.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ChildProjectionCommit {
+    /// The writes and the cursor committed.
+    Applied,
+    /// Another applier moved the cursor or the selection changed; nothing
+    /// was written.
+    CursorMoved,
+    /// The fold holds an open turn its settled or retired node has ended;
+    /// nothing was written and the fold is served unsaved.
+    Withheld,
+}
+
 /// Why a projector run failed.
 #[derive(Debug)]
 pub enum RunError {

@@ -513,7 +513,7 @@ fn open_host(
 ) -> CliResult<OpenedHost> {
     let paths = services.paths()?;
     crate::store::tree::bind_custody_host(paths).map_err(CliFailure::new)?;
-    crate::store::tree::discard_settled_child_views(paths);
+    let _ = crate::store::tree::discard_settled_child_views(paths);
     let (services, terminals) = terminals::TerminalRegistry::compose(services, host_generation())?;
     let services = runner::host::prepare(&services)?;
     let startup = Arc::new(startup::Startup::starting());

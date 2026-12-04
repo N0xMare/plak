@@ -45,6 +45,12 @@ pub(crate) trait StoreFaults: Send + Sync {
         None
     }
 
+    /// The outcome a child projection commit reports instead of the inner
+    /// store's.
+    fn child_commit(&self) -> Option<sessions::projector::ChildProjectionCommit> {
+        None
+    }
+
     /// A transient refusal for the calls whose port error carries one.
     fn refusal(&self, _call: StoreCall) -> Option<crate::hosted::error::StoreRefusal> {
         None
@@ -304,10 +310,15 @@ impl<F: StoreFaults + 'static> SessionRecordStore for FaultStore<F> {
         locator: plakous::sessions::SessionLocator,
         writes: &sessions::projector::ViewWrites,
         views: &sessions::projector::SessionViewState,
-    ) -> Result<sessions::projector::ProjectionCommit, crate::hosted::session_store::RecordStoreError>
-    {
+    ) -> Result<
+        sessions::projector::ChildProjectionCommit,
+        crate::hosted::session_store::RecordStoreError,
+    > {
         self.faults
             .before_write(StoreCall::CommitChildProjection, None)?;
+        if let Some(outcome) = self.faults.child_commit() {
+            return Ok(outcome);
+        }
         self.inner
             .commit_child_projection(id, locator, writes, views)
     }

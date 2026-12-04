@@ -11,7 +11,7 @@ use plakous_host_protocol::views::transcript::{Lane, RowKey, TranscriptItem};
 
 use crate::hosted::session_store::SessionRecordStore;
 use crate::hosted::sessions::projector::{
-    self, ProductIntents, ProjectionCommit, SessionViews, TranscriptPart, ViewWrites,
+    self, ChildProjectionCommit, ProductIntents, SessionViews, TranscriptPart, ViewWrites,
     transcript_cell_id, transcript_tail,
 };
 
@@ -89,7 +89,10 @@ pub(in crate::hosted::runtime) async fn project(
                 }
                 Err(error) => return Err(error.to_string()),
             };
-            if outcome == ProjectionCommit::Applied
+            if outcome == ChildProjectionCommit::Withheld {
+                return Ok(rows(views));
+            }
+            if outcome == ChildProjectionCommit::Applied
                 && let Some(items) = indexed(selected, id, locator, views.cursor).await?
             {
                 return Ok(items);

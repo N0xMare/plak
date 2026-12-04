@@ -174,3 +174,58 @@ fn a_cli_trace_receipt_unblocks_serving_host_retirement() {
     );
     stop(&mut host);
 }
+
+#[test]
+fn host_start_discards_a_settled_childs_stale_open_turn() {
+    let Some(fixture) = fixture() else { return };
+    let repo = vcs_fixtures::git_repo();
+    let paths = PlakPaths::explicit(fixture.home()).for_workspace(repo.path());
+    fixture.write_script(&json!({"version": 1, "tree": true, "durable_tree": true, "steps": []}));
+    fixture.write_config(CONFIG);
+    let mut host = start(&fixture);
+    let mut client = Client::connect(&host);
+    let Outcome::Ok(Answer::Created { node, .. }) = client.request(1, new_session(repo.path()))
+    else {
+        panic!("root not created");
+    };
+    stop(&mut host);
+    let (child, locator) = seed_child(&fixture, &paths, repo.path(), &node);
+    let product = rusqlite::Connection::open(paths.product_database()).unwrap();
+    let id: String = product
+        .query_row(
+            "SELECT id FROM child_conversations WHERE tree_id=?1 AND agent_id=?2",
+            (&node.tree_id, &child),
+            |row| row.get(0),
+        )
+        .unwrap();
+    // What a reader left mid-turn before this repair existed.
+    product
+        .execute(
+            "INSERT INTO projector_cursors VALUES(?1,?2,7)",
+            (&id, locator.session_id().to_string()),
+        )
+        .unwrap();
+    product
+        .execute(
+            "INSERT INTO session_open_turn_views VALUES(?1,'stale-turn',?2)",
+            (
+                &id,
+                json!({"command_id": format!("plak:spawn-start:{}:{child}", node.tree_id), "host_wake": false})
+                    .to_string(),
+            ),
+        )
+        .unwrap();
+    drop(product);
+    let mut host = start(&fixture);
+    let product = rusqlite::Connection::open(paths.product_database()).unwrap();
+    let left: i64 = product
+        .query_row(
+            "SELECT (SELECT count(*) FROM session_open_turn_views WHERE session_id=?1)
+                  + (SELECT count(*) FROM projector_cursors WHERE session_id=?1)",
+            [&id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+    stop(&mut host);
+}

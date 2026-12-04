@@ -508,7 +508,7 @@ impl SessionRecordStore for SqliteSessionStore {
         locator: plakous::sessions::SessionLocator,
         writes: &ViewWrites,
         state: &crate::hosted::sessions::projector::SessionViewState,
-    ) -> Result<ProjectionCommit, RecordStoreError> {
+    ) -> Result<crate::hosted::sessions::projector::ChildProjectionCommit, RecordStoreError> {
         self.with_write(|store| store.commit_child_projection(id, locator, writes, state))
     }
 

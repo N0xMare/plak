@@ -4,16 +4,16 @@
 //! commits under `NORMAL` and advances the cursor by CAS from the value its
 //! run read, so a concurrent applier's transaction changes nothing. This is
 //! the only module that writes the projector view tables; the tree store
-//! only deletes settled child views (spec 03 §14).
+//! only deletes settled child views (spec 03 section 14).
 
 use crate::hosted::session_store::RecordStoreError;
 
 use std::collections::BTreeMap;
 
 use crate::hosted::sessions::projector::{
-    AnchoredIntent, HostPauseCause, Lane, OperatorNotice, ProductIntents, ProjectionCommit,
-    RootContinuation, RootInterrupt, RowKey, SessionViewState, SessionViews, Submission,
-    ViewWrites, WorkflowRequest,
+    AnchoredIntent, ChildProjectionCommit, HostPauseCause, Lane, OperatorNotice, ProductIntents,
+    ProjectionCommit, RootContinuation, RootInterrupt, RowKey, SessionViewState, SessionViews,
+    Submission, ViewWrites, WorkflowRequest,
 };
 use crate::hosted::sessions::{TranscriptRow, encode_workflow_kind};
 use plakous::sessions::SessionLocator;
@@ -80,7 +80,7 @@ impl ProductStore {
         locator: SessionLocator,
         writes: &ViewWrites,
         state: &SessionViewState,
-    ) -> Result<ProjectionCommit, RecordStoreError> {
+    ) -> Result<ChildProjectionCommit, RecordStoreError> {
         let shared = self.connection.clone();
         let mut connection = shared.lock()?;
         connection.durability(false)?;
@@ -93,12 +93,22 @@ impl ProductStore {
             params![id, locator.session_id().to_string(), locator.branch_id().to_string()],
             |row| row.get(0),
         ).map_err(|error| super::write_error(error, "could not verify selected child conversation"))?;
-        if !selected || commit_views(&tx, id, writes, state)?.is_none() {
-            return Ok(ProjectionCommit::CursorMoved);
+        if !selected {
+            return Ok(ChildProjectionCommit::CursorMoved);
+        }
+        // Spec 03 section 14: never save a settled child's open turn.
+        if !state.open_turns.is_empty()
+            && crate::orchestration::store::conversations::child_node_settled(&tx, id)
+                .map_err(|error| super::write_error(error, "could not read the child's node"))?
+        {
+            return Ok(ChildProjectionCommit::Withheld);
+        }
+        if commit_views(&tx, id, writes, state)?.is_none() {
+            return Ok(ChildProjectionCommit::CursorMoved);
         }
         tx.commit()
             .map_err(|error| super::write_error(error, "could not publish child projection"))?;
-        Ok(ProjectionCommit::Applied)
+        Ok(ChildProjectionCommit::Applied)
     }
 
     pub fn load_inherited_submissions(&mut self, id: &str) -> Result<Vec<Submission>, String> {
