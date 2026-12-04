@@ -8,7 +8,7 @@ There is no `plakd update`: updating means installing again.
 The installer supports `aarch64-apple-darwin` and `x86_64-unknown-linux-musl`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/N0xMare/plak/v0.0.4/install.sh | PLAK_VERSION=0.0.4 sh
+curl -fsSL https://raw.githubusercontent.com/N0xMare/plak/v0.0.5/install.sh | PLAK_VERSION=0.0.5 sh
 ```
 
 Use the installer from the same tag as the release you want. The command
