@@ -94,13 +94,7 @@ fn interrupt_at_a_durable_terminal_suppresses_wakes_without_anchoring_a_stop() {
             },
         );
         assert!(store.load_wake_controls(&session).unwrap().suppressed);
-        assert!(
-            store
-                .load_intents(&session)
-                .unwrap()
-                .root_interrupts
-                .is_empty()
-        );
+        assert_eq!(store.load_intents(&session).unwrap().root_interrupts, []);
         assert_eq!(
             store
                 .load_views(&session)
