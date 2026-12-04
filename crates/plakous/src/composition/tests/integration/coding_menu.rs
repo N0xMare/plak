@@ -1427,9 +1427,15 @@ fn documented_vendor_example(
     })
 }
 
-pub(super) fn presentation_projection(
+fn presentation_projection(
     presentation: CodingPresentation,
 ) -> Result<ToolProjectionMap, Box<dyn std::error::Error>> {
+    Ok(presentation_projection_with_registry(presentation)?.1)
+}
+
+pub(super) fn presentation_projection_with_registry(
+    presentation: CodingPresentation,
+) -> Result<(plakous_tools::FrozenToolRegistry, ToolProjectionMap), Box<dyn std::error::Error>> {
     let mut builder = ToolRegistryBuilder::default();
     register_packs(&standard_coding_packs_in_memory()?, &mut builder)?;
     let effective: EffectiveProviderConfigurationId =
@@ -1449,11 +1455,13 @@ pub(super) fn presentation_projection(
         effective,
         PROCESS_TOOL_PROJECTION_REVISION,
     )?;
-    Ok(presentation.projection_map(
+    let registry = builder.freeze();
+    let projection = presentation.projection_map(
         plakous_tools::JobConfig::default(),
-        builder.freeze(),
+        registry.clone(),
         target,
-    )?)
+    )?;
+    Ok((registry, projection))
 }
 
 /// Every menu entry of every vocabulary lowers its own documented example into

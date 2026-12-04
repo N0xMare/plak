@@ -316,9 +316,9 @@ async fn pi_legacy_edits_mutate_only_when_all_matches_are_valid() -> TestResult 
     let workspace = tempfile::tempdir()?;
     let file = workspace.path().join("a.txt");
     fs::write(&file, "alpha beta gamma\n")?;
-    let registry = registry(Arc::new(InMemoryPlanState::new()))?;
-    let projection =
-        super::coding_menu::presentation_projection(plakous_tools::CodingPresentation::Pi)?;
+    let (registry, projection) = super::coding_menu::presentation_projection_with_registry(
+        plakous_tools::CodingPresentation::Pi,
+    )?;
     let environment = Arc::new(ExecutionEnvironment::host(
         ExecutionEnvironmentScope::Run(ids(0x71)?.run),
         workspace.path(),
