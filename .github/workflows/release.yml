@@ -146,8 +146,12 @@ jobs:
 
   crates-io:
     needs: release
-    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    if: >-
+      github.event_name == 'push' && github.ref_type == 'tag' &&
+      startsWith(github.ref_name, 'v') && !contains(github.ref_name, '-')
     runs-on: ubuntu-24.04
+    environment: crates-io
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -3,22 +3,19 @@
 import argparse
 import json
 import os
+import re
 import subprocess
+import sys
 from graphlib import TopologicalSorter
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[2]
+MAX_CRATE_BYTES = 10 * 1024 * 1024
 
 
-def cohort() -> list[dict]:
-    metadata = json.loads(
-        subprocess.check_output(
-            ["cargo", "metadata", "--offline", "--locked", "--no-deps", "--format-version", "1"],
-            cwd=ROOT,
-        )
-    )
+def cohort(metadata: dict) -> list[dict]:
     packages = {
         pkg["name"]: pkg for pkg in metadata["packages"] if pkg["publish"] in (None, ["crates-io"])
     }
@@ -56,9 +53,17 @@ def indexed(name: str, version: str) -> bool:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--publish", action="store_true", help="upload to crates.io (tag job only)")
+    parser.add_argument(
+        "--publish", action="store_true", help="upload to crates.io (final tag only)"
+    )
     args = parser.parse_args()
-    packages = cohort()
+    metadata = json.loads(
+        subprocess.check_output(
+            ["cargo", "metadata", "--offline", "--locked", "--no-deps", "--format-version", "1"],
+            cwd=ROOT,
+        )
+    )
+    packages = cohort(metadata)
     if not packages:
         parser.error("no publishable workspace packages")
     if not args.publish:
@@ -70,25 +75,61 @@ def main() -> None:
                 "package",
                 "--offline",
                 "--locked",
+                "--allow-dirty",
                 "--all-features",
                 *(arg for pkg in packages for arg in ("-p", pkg["name"])),
             ],
             cwd=ROOT,
             check=True,
         )
+        archive_dir = Path(metadata["target_directory"]) / "package"
+        for pkg in packages:
+            archive = archive_dir / f"{pkg['name']}-{pkg['version']}.crate"
+            size = archive.stat().st_size
+            if size > MAX_CRATE_BYTES:
+                parser.exit(1, f"{archive.name}: {size} bytes exceeds crates.io's 10 MiB limit\n")
         return
+    version = next(pkg["version"] for pkg in packages if pkg["name"] == "plakous")
+    tag = f"v{version}"
+    if os.environ.get("GITHUB_REF_NAME") != tag or not re.fullmatch(
+        r"v[0-9]+\.[0-9]+\.[0-9]+", tag
+    ):
+        parser.error(f"publication requires the final tag {tag} in GITHUB_REF_NAME")
     if not os.environ.get("CARGO_REGISTRY_TOKEN"):
         parser.error("CARGO_REGISTRY_TOKEN is required to publish")
+    if subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT):
+        parser.error("publication requires a clean working tree")
     for pkg in packages:
         name, version = pkg["name"], pkg["version"]
         if indexed(name, version):
             print(f"Skipping {name} {version}: already on crates.io", flush=True)
             continue
-        subprocess.run(
+        result = subprocess.run(
             ["cargo", "publish", "--registry", "crates-io", "--locked", "-p", name],
             cwd=ROOT,
-            check=True,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
         )
+        sys.stderr.write(result.stderr)
+        if result.returncode:
+            # The upload endpoint can know about a version before the sparse CDN index does.
+            diagnostics = [
+                line.strip().removeprefix("error: ") for line in result.stderr.splitlines()
+            ]
+            if any(
+                line == f"crate version `{version}` is already uploaded"
+                or line.startswith(
+                    (
+                        f"crate {name}@{version} already exists on ",
+                        f"crate {name} v{version} already exists on ",
+                    )
+                )
+                for line in diagnostics
+            ):
+                print(f"Skipping {name} {version}: already on crates.io", flush=True)
+                continue
+            result.check_returncode()
 
 
 if __name__ == "__main__":

@@ -24,11 +24,13 @@ import tarfile
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 from tests.tooling.shipping_fixture import REVISION, copy_emitter, executable
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/release"))
+import crates_registry  # noqa: E402
 import pin_installer  # noqa: E402
 import release_tarball  # noqa: E402
 
@@ -908,8 +910,108 @@ esac""",
         self.assertIn("exclude each other", result.stderr)
 
 
+class CratesRegistryTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.target = pathlib.Path(temp.name)
+        self.metadata = json.dumps(
+            {
+                "target_directory": str(self.target),
+                "packages": [
+                    {
+                        "name": "plakous",
+                        "version": VERSION,
+                        "publish": None,
+                        "dependencies": [{"name": "vendor", "kind": None}],
+                    },
+                    {"name": "vendor", "version": "1.2.3", "publish": None, "dependencies": []},
+                ],
+            }
+        ).encode()
+
+    def test_rehearsal_accepts_dirty_sources_and_checks_compressed_archive_sizes(self) -> None:
+        package_dir = self.target / "package"
+        package_dir.mkdir()
+        archive = package_dir / f"plakous-{VERSION}.crate"
+        (package_dir / "vendor-1.2.3.crate").touch()
+        with (
+            patch.object(sys, "argv", ["crates_registry.py"]),
+            patch.object(crates_registry.subprocess, "check_output", return_value=self.metadata),
+            patch.object(crates_registry.subprocess, "run") as cargo,
+            patch.object(sys, "stderr"),
+        ):
+            with archive.open("wb") as stream:
+                stream.truncate(crates_registry.MAX_CRATE_BYTES)
+            crates_registry.main()
+            command = cargo.call_args.args[0]
+            self.assertEqual(command[:2], ["cargo", "package"])
+            self.assertIn("--allow-dirty", command)
+            with archive.open("ab") as stream:
+                stream.write(b"x")
+            with self.assertRaises(SystemExit) as failure:
+                crates_registry.main()
+            self.assertEqual(failure.exception.code, 1)
+
+    def test_publish_requires_the_exact_final_facade_tag(self) -> None:
+        for tag in ("", f"v{VERSION}-rc.1", "v9.9.9"):
+            with (
+                self.subTest(tag=tag),
+                patch.object(sys, "argv", ["crates_registry.py", "--publish"]),
+                patch.dict(os.environ, {"GITHUB_REF_NAME": tag, "CARGO_REGISTRY_TOKEN": "unused"}),
+                patch.object(
+                    crates_registry.subprocess, "check_output", return_value=self.metadata
+                ),
+                patch.object(crates_registry, "indexed") as indexed,
+                patch.object(crates_registry.subprocess, "run") as cargo,
+                patch.object(sys, "stderr"),
+                self.assertRaises(SystemExit) as failure,
+            ):
+                crates_registry.main()
+            self.assertEqual(failure.exception.code, 2)
+            indexed.assert_not_called()
+            cargo.assert_not_called()
+
+    def test_publish_skips_confirmed_duplicates_but_fails_other_upload_errors(self) -> None:
+        for diagnostic in (
+            "crate version `1.2.3` is already uploaded",
+            "error: crate vendor@1.2.3 already exists on crates.io index",
+            "error: the file already exists",
+        ):
+            with (
+                self.subTest(diagnostic=diagnostic),
+                patch.object(sys, "argv", ["crates_registry.py", "--publish"]),
+                patch.dict(
+                    os.environ, {"GITHUB_REF_NAME": f"v{VERSION}", "CARGO_REGISTRY_TOKEN": "unused"}
+                ),
+                patch.object(
+                    crates_registry.subprocess, "check_output", side_effect=[self.metadata, b""]
+                ),
+                patch.object(crates_registry, "indexed", return_value=False),
+                patch.object(
+                    crates_registry.subprocess,
+                    "run",
+                    side_effect=[
+                        subprocess.CompletedProcess(["cargo"], 101, stderr=diagnostic + "\n"),
+                        subprocess.CompletedProcess(["cargo"], 0, stderr=""),
+                    ],
+                ) as cargo,
+                patch.object(sys, "stdout"),
+                patch.object(sys, "stderr"),
+            ):
+                if "the file" in diagnostic:
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        crates_registry.main()
+                    self.assertEqual(cargo.call_count, 1)
+                else:
+                    crates_registry.main()
+                    commands = [call.args[0] for call in cargo.call_args_list]
+                    self.assertEqual([command[-1] for command in commands], ["vendor", "plakous"])
+                    self.assertTrue(all("--allow-dirty" not in command for command in commands))
+
+
 class ReleaseWorkflowTests(unittest.TestCase):
-    def test_the_only_workflow_publishes_only_on_v_tag_pushes_with_pinned_actions(self) -> None:
+    def test_the_only_workflow_publishes_only_on_final_tag_pushes_with_pinned_actions(self) -> None:
         import re
 
         workflows = ROOT / ".github/workflows"
@@ -929,10 +1031,12 @@ class ReleaseWorkflowTests(unittest.TestCase):
         crates_header = crates_job.split("\n    steps:", 1)[0]
         self.assertIn("needs: release", crates_header)
         self.assertIn(
-            "if: github.event_name == 'push' && github.ref_type == 'tag'"
-            " && startsWith(github.ref_name, 'v')",
+            "github.event_name == 'push' && github.ref_type == 'tag' &&\n"
+            "      startsWith(github.ref_name, 'v') && !contains(github.ref_name, '-')",
             crates_header,
         )
+        self.assertIn("environment: crates-io", crates_header)
+        self.assertRegex(crates_header, r"timeout-minutes: [1-9][0-9]*")
         self.assertIn('if [ "$REF_TYPE" = tag ] && [ "$GITHUB_EVENT_NAME" = push ]; then', text)
         verify, dry_run = text.split("      - name: Verify recorded upstream currency\n", 1)[
             1

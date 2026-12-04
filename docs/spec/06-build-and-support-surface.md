@@ -357,16 +357,16 @@ test hooks or omitted features, paths or ambient values. Refuse unknown
 or inconsistent facts. Override builds do not prove reproducibility.
 
 `release.yml` is the only workflow: check, build both targets, attest
-archives/schemas and publish tagged artifacts. After the GitHub Release
-succeeds, publish cohort versions not already on crates.io. A manual run
-rehearses packaging without publishing artifacts or crates; tag only a
-passing commit. Before tagging, review each upstream
-reference enrolled in `tools/dev/upstream-references.json` against its latest
-stable upstream harness release outside the grace window defined in
+archives/schemas and publish tagged artifacts. For a final tag, publish
+cohort versions not already on crates.io after the GitHub Release succeeds.
+A manual run rehearses packaging without publishing artifacts or crates;
+tag only a passing commit. Before tagging, review each upstream reference
+enrolled in `tools/dev/upstream-references.json` against its latest stable
+upstream harness release outside the grace window defined in
 `tools/dev/upstream_currency.py`. Adopt model-visible differences or record
 an explicit decision with a reason. Release verification requires a recorded
 upstream snapshot covering the cutoff and checks it offline.
-RCs never become latest.
+RCs never become latest and never publish crates.
 Pin actions by full SHA and repin the stable installer before final
 release checks, not for a prerelease.
 
