@@ -607,6 +607,10 @@ fn run(arguments: impl IntoIterator<Item = OsString>) -> CliResult<ProcessOutcom
         Command::Host(command) => return host::run_host_command(&services, &command),
         Command::HostConnect { auto_start } => return host::connect_stdio(&services, auto_start),
         Command::HostWake { session, text } => return host::wake(&services, &session, &text),
+        Command::HostHold { timeout } => {
+            return host::request_upgrade_hold(&services, std::time::Duration::from_secs(timeout));
+        }
+        Command::HostRelease => return host::release_upgrade_hold(&services),
         // The runner bridge owns raw stdin and stdout, so it runs before the
         // process takes their locks.
         Command::Runner(command) => {
@@ -1281,6 +1285,8 @@ fn execute_command<Backend: AccountOps>(
         | Command::HostInstall(_)
         | Command::HostConnect { .. }
         | Command::HostWake { .. }
+        | Command::HostHold { .. }
+        | Command::HostRelease
         | Command::WireSchema
         | Command::BuildInfo
         | Command::SessionCheckBinding { .. }

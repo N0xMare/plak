@@ -215,6 +215,21 @@ impl ProductMailDeliverer {
         crate::hosted::agent_tree_tools::MailDeliveryAck,
         crate::hosted::agent_tree_tools::MailDeliveryFailure,
     > {
+        // A Start or follow-up begins a child turn; an upgrade hold refuses
+        // it definitely, so the tree rolls the attempt back. A steer joins a
+        // turn already running.
+        if self.parent.state_roots().admission_hold().held()
+            && !matches!(
+                request.disposition,
+                crate::hosted::agent_tree::MailDisposition::Steered
+            )
+        {
+            return Err(
+                crate::hosted::agent_tree_tools::MailDeliveryFailure::Refused(
+                    super::bind::UPGRADE_HOLD_REFUSAL.into(),
+                ),
+            );
+        }
         match request.disposition {
             crate::hosted::agent_tree::MailDisposition::Started => self.start_child(request).await,
             crate::hosted::agent_tree::MailDisposition::Queued => {

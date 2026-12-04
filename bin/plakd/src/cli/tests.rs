@@ -21,6 +21,15 @@ fn restart_upgrade_verbs_parse_and_the_handoff_verbs_are_gone() {
         Command::HostWake { session, text } if session == "s" && text == "go on"
     ));
     assert!(matches!(
+        parse(args(&["host", "hold", "--for-upgrade", "--timeout", "600"])).unwrap(),
+        Command::HostHold { timeout: 600 }
+    ));
+    assert!(parse(args(&["host", "hold", "--timeout", "600"])).is_err());
+    assert!(matches!(
+        parse(args(&["host", "release"])).unwrap(),
+        Command::HostRelease
+    ));
+    assert!(matches!(
         parse(args(&["doctor", "--json"])).unwrap(),
         Command::Doctor {
             json: true,

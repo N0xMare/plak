@@ -1742,6 +1742,63 @@ async fn a_started_mail_never_joins_a_turn_another_command_admitted() {
     fixture.until("the attempt to settle", settled).await;
 }
 
+/// While the host holds admission for an upgrade, a mail that would begin a
+/// child turn (a Start or a follow-up) is refused definitely, so the tree
+/// rolls the attempt back; the child's running turn is untouched.
+#[tokio::test]
+async fn an_upgrade_hold_refuses_mail_that_would_start_a_child_turn() {
+    let fixture = fixture(json!([held("working")]), leaf).await;
+    let (locator, path) = fixture
+        .runtime
+        .read(|tree| {
+            let node = tree.node(&fixture.child).unwrap();
+            (
+                node.session_locator.clone().unwrap(),
+                node.path.display().to_string(),
+            )
+        })
+        .unwrap();
+    let hold = crate::hosted::runtime::AdmissionHold::default();
+    hold.hold();
+    let mut parent = super::super::tests::openrouter_test_parent();
+    parent.state_roots = parent.state_roots.clone().with_admission_hold(hold);
+    let deliverer = super::super::children::ProductMailDeliverer {
+        parent: crate::hosted::agent::SpawnParent::Api(parent),
+        runtime: Arc::clone(&fixture.runtime),
+    };
+    for disposition in [
+        crate::hosted::agent_tree::MailDisposition::Started,
+        crate::hosted::agent_tree::MailDisposition::Queued,
+    ] {
+        let refused = crate::hosted::agent::children::ProductMailDeliverer::deliver(
+            &deliverer,
+            crate::hosted::agent_tree_tools::MailDeliveryRequest {
+                agent_id: fixture.child.clone(),
+                session_locator: locator.clone(),
+                disposition,
+                message_id: "m-held".into(),
+                body: "more work".into(),
+                description: String::new(),
+                prompt: String::new(),
+                output_schema_json: String::new(),
+                path: path.clone(),
+                turn_token: 1,
+            },
+        )
+        .await
+        .unwrap_err();
+        let crate::hosted::agent_tree_tools::MailDeliveryFailure::Refused(failure) = refused else {
+            panic!("an upgrade hold refuses definitely: {refused:?}");
+        };
+        assert!(
+            format!("{failure:?}").contains("planned upgrade"),
+            "{failure:?}"
+        );
+    }
+    fixture.submit().await;
+    fixture.until("the attempt to settle", settled).await;
+}
+
 /// A Started mail that reaches an interrupted child while another Start
 /// holds its live slot answers `SlotBusy`, so the send retries once the
 /// slot is vacant, instead of reopening the session and faulting the

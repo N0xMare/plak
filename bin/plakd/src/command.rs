@@ -509,6 +509,13 @@ pub(crate) enum Command {
         session: String,
         text: String,
     },
+    /// `plakd host hold --for-upgrade --timeout <seconds>`: hold the running
+    /// host's admission for a planned same-key upgrade.
+    HostHold {
+        timeout: u64,
+    },
+    /// `plakd host release`: withdraw the upgrade hold.
+    HostRelease,
     /// A byte-transparent bridge to the home's existing host.
     HostConnect {
         auto_start: bool,
@@ -687,7 +694,9 @@ impl Command {
             Self::Host(_)
             | Self::HostInstall(_)
             | Self::HostConnect { .. }
-            | Self::HostWake { .. } => "host",
+            | Self::HostWake { .. }
+            | Self::HostHold { .. }
+            | Self::HostRelease => "host",
             Self::WireSchema => "wire",
         }
     }

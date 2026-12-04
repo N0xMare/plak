@@ -82,7 +82,9 @@ commands; see [service setup](host-service.md#install).
 A host upgrade is a restart of the host service on the same stores; see
 [upgrade](host-service.md#upgrade-reload-and-logs). `plakd host wake --session
 <id> --text <text>` submits one prompt to a session through the running host
-and never starts one. Use `plakd doctor --audit-runtime` to scan and verify the
+and never starts one. `plakd host hold --for-upgrade --timeout <seconds>` holds
+the running host's admission for an upgrade, so running turns finish while new
+prompts stay queued; `plakd host release` lets them start in order. Use `plakd doctor --audit-runtime` to scan and verify the
 retained runtime store in a read-only snapshot. A long audit can delay WAL
 checkpoint completion on a serving host. `plakd store rehearse --into <dir>`, `plakd session
 check-binding --gating` and `plakd session check-reopen <id>` check a new build

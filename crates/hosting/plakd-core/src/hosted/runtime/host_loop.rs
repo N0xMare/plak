@@ -175,6 +175,9 @@ struct RootRole<'a, P: plakous_host_protocol::ProtocolExtension> {
     /// actor.
     interrupt_state: std::rc::Rc<RefCell<InterruptWatchState<P>>>,
     pending_start: Option<SessionQueueItem>,
+    /// Queue item ids, in queue order, an upgrade hold kept from starting;
+    /// they start in order once the hold is released.
+    upgrade_held: Vec<String>,
     pending_context_refresh: Option<plakous::sessions::SessionLocator>,
     /// The idle prompt's one capacity sample, shared by echo and admission.
     pending_storage_admission: Option<crate::hosted::session_store::StorageAdmission>,
@@ -248,6 +251,7 @@ mod run_until_idle;
 mod session_executor;
 mod stop;
 pub(in crate::hosted::runtime) mod transient;
+mod upgrade_hold;
 pub(in crate::hosted::runtime) mod wake;
 
 impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {

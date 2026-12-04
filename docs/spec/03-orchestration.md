@@ -1324,6 +1324,10 @@ writes refuse with the key, not a clamp; tree API cannot raise them. Clamp at
 epoch finalize as defense in depth and advertise effective node/child
 ceilings.
 
+A host upgrade admission hold (chapter 02 section 4.6) refuses spawn, Start
+and followup with `capacity` before admission; nothing is minted or
+delivered and running turns continue.
+
 Product-home low storage (chapter 02 section 2.2) is not running capacity.
 `storage_low` carries no running set; interrupting children, deleting
 files or model-side retries do not remedy it.

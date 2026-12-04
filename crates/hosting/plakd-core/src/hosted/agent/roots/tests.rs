@@ -426,6 +426,28 @@ fn low_storage_refuses_spawn_before_template_or_store_access() {
     assert!(!refusal.message.contains("0 MiB"));
 }
 
+#[test]
+fn an_upgrade_hold_refuses_spawn_before_anything_is_minted() {
+    let hold = crate::hosted::runtime::AdmissionHold::default();
+    let mut parent = crate::hosted::agent::tests::openrouter_test_parent();
+    parent.state_roots = parent.state_roots.clone().with_admission_hold(hold.clone());
+    let binder = crate::hosted::agent::children::ProductChildSessionBinder {
+        parent: crate::hosted::agent::SpawnParent::Api(parent),
+    };
+    let request = crate::orchestration::protocol::SpawnAgentRequest::test_review();
+    hold.hold();
+    let refusal = binder.admit_spawn("root", &request).unwrap_err();
+    assert_eq!(
+        refusal.code,
+        crate::orchestration::protocol::TopologyErrorCode::Capacity
+    );
+    assert!(refusal.message.contains("planned upgrade"));
+    hold.release();
+    if let Err(refusal) = binder.admit_spawn("root", &request) {
+        assert!(!refusal.message.contains("planned upgrade"), "{refusal:?}");
+    }
+}
+
 struct UnreadableRoster;
 
 impl super::RosterSource for UnreadableRoster {

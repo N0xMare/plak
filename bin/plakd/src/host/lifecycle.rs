@@ -57,3 +57,39 @@ pub(crate) fn stopping(host: &SessionHost<PlakExtension>) {
         },
     ));
 }
+
+/// Tells every connection, and each later one, that the host holds admission
+/// for a planned same-key upgrade: new prompts stay queued until the release.
+pub(crate) fn holding(host: &SessionHost<PlakExtension>) {
+    if host.lifecycle().is_some_and(|notice| {
+        matches!(
+            notice.phase,
+            HostLifecyclePhase::Starting
+                | HostLifecyclePhase::Draining
+                | HostLifecyclePhase::Stopping
+                | HostLifecyclePhase::Restarting
+        )
+    }) {
+        return;
+    }
+    host.publish_lifecycle(notice(
+        host,
+        HostLifecyclePhase::Draining,
+        HostLifecycleReason::PairedUpgrade,
+    ));
+}
+
+/// Ends the hold notice for the connections that received it.
+pub(crate) fn released(host: &SessionHost<PlakExtension>) {
+    if !host
+        .lifecycle()
+        .is_some_and(|notice| notice.phase == HostLifecyclePhase::Draining)
+    {
+        return;
+    }
+    host.settle_lifecycle(notice(
+        host,
+        HostLifecyclePhase::Running,
+        HostLifecycleReason::PairedUpgrade,
+    ));
+}

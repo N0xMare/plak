@@ -518,6 +518,23 @@ impl TopCommand {
                 ..
             } => Ok(Command::HostWake { session, text }),
             Self::Host {
+                action:
+                    Some(HostAction::Hold {
+                        for_upgrade,
+                        timeout,
+                    }),
+                ..
+            } => {
+                if !for_upgrade {
+                    return Err("plakd host hold requires --for-upgrade".to_owned());
+                }
+                Ok(Command::HostHold { timeout })
+            }
+            Self::Host {
+                action: Some(HostAction::Release),
+                ..
+            } => Ok(Command::HostRelease),
+            Self::Host {
                 action: None,
                 web,
                 ui,

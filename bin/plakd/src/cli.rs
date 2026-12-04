@@ -617,6 +617,17 @@ enum HostAction {
         #[arg(long)]
         text: String,
     },
+    /// Hold the running host's admission for a planned same-key upgrade:
+    /// running turns finish, new prompts stay queued until the release.
+    Hold {
+        #[arg(long, required = true)]
+        for_upgrade: bool,
+        /// Release by itself after this many seconds (at most 86400).
+        #[arg(long, value_name = "SECONDS")]
+        timeout: u64,
+    },
+    /// Withdraw the upgrade hold; held prompts start in order.
+    Release,
     /// Relay wire bytes to this home's host without consuming its handshake.
     Connect {
         #[arg(long, required = true)]

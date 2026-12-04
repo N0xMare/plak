@@ -34,6 +34,8 @@ pub(crate) struct Services {
     session_records: OnceLock<Arc<crate::store::session_records::SqliteSessionStore>>,
     /// The process's one job bound, shared by every state root it opens.
     jobs: crate::hosted::agent::ProcessJobs,
+    /// The process's one admission hold, shared by every state root it opens.
+    admission_hold: crate::hosted::runtime::AdmissionHold,
     /// Credential custody, latched by the first resolution and shared by
     /// every clone: a host resolves it at startup and never re-reads it.
     custody: Arc<OnceLock<crate::gateway::HostCustody>>,
@@ -130,6 +132,7 @@ impl Services {
             home: Home::explicit(paths, state),
             session_records: OnceLock::new(),
             jobs: crate::hosted::agent::ProcessJobs::default(),
+            admission_hold: crate::hosted::runtime::AdmissionHold::default(),
             custody: Arc::default(),
             runtime_store_bounds: Arc::default(),
             child_retirement_policy: Arc::default(),
@@ -184,6 +187,7 @@ impl Services {
             home,
             session_records: OnceLock::new(),
             jobs: crate::hosted::agent::ProcessJobs::default(),
+            admission_hold: crate::hosted::runtime::AdmissionHold::default(),
             custody: Arc::default(),
             runtime_store_bounds: Arc::default(),
             child_retirement_policy: Arc::default(),
@@ -215,6 +219,7 @@ impl Clone for Services {
             home: self.home.clone(),
             session_records,
             jobs: self.jobs.clone(),
+            admission_hold: self.admission_hold.clone(),
             custody: Arc::clone(&self.custody),
             runtime_store_bounds: Arc::clone(&self.runtime_store_bounds),
             child_retirement_policy: Arc::clone(&self.child_retirement_policy),
@@ -370,7 +375,8 @@ impl Services {
             &self.custody()?,
         )?
         .with_runtime_store_bounds(self.runtime_store_bounds()?)
-        .with_finished_child_retirement(retire_finished, require_receipt, max_age);
+        .with_finished_child_retirement(retire_finished, require_receipt, max_age)
+        .with_admission_hold(self.admission_hold.clone());
         let roots = match &*self
             .local_daemon
             .read()
@@ -436,6 +442,11 @@ impl Services {
                     .then(|| Duration::from_hours(u64::from(config.child_retention_hours))),
             )
         }))
+    }
+
+    /// The process's one admission hold (spec 02 §4.6).
+    pub(crate) const fn admission_hold(&self) -> &crate::hosted::runtime::AdmissionHold {
+        &self.admission_hold
     }
 
     /// The process's one job bound.

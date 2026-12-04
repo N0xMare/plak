@@ -173,6 +173,8 @@ pub struct ProductStateRoots {
     daemon_client: Option<plakous::runner::RunnerClient>,
     child_runtime: Arc<dyn super::children::runtime_factory::ChildRuntimeFactory>,
     job_registry: Arc<crate::hosted::jobs::JobRegistry>,
+    /// The serving host's admission hold; open unless the product holds it.
+    admission_hold: crate::hosted::runtime::AdmissionHold,
     job_config: plakous::tools::JobConfig,
     skills: crate::hosted::skills::SkillsSetting,
     /// What an exact reopen read back about the session's skills; `None`
@@ -312,6 +314,7 @@ impl ProductStateRoots {
                 super::children::runtime_factory::ProductionChildRuntimeFactory,
             ),
             job_registry: Arc::default(),
+            admission_hold: crate::hosted::runtime::AdmissionHold::default(),
             job_config: plakous::tools::JobConfig::default(),
             skills: crate::hosted::skills::SkillsSetting::default(),
             frozen_skills: None,
@@ -899,6 +902,20 @@ impl ProductStateRoots {
         &self.job_registry
     }
 
+    /// Binds the serving host's admission hold to every node these roots
+    /// start turns for.
+    #[must_use]
+    pub fn with_admission_hold(mut self, hold: crate::hosted::runtime::AdmissionHold) -> Self {
+        self.admission_hold = hold;
+        self
+    }
+
+    /// The serving host's admission hold.
+    #[must_use]
+    pub fn admission_hold(&self) -> &crate::hosted::runtime::AdmissionHold {
+        &self.admission_hold
+    }
+
     /// Supplies the real process registry to injected offline child bindings.
     #[cfg(feature = "test-support")]
     #[must_use]
@@ -1331,6 +1348,7 @@ impl ProductStateRoots {
                 super::children::runtime_factory::ProductionChildRuntimeFactory,
             ),
             job_registry: Arc::default(),
+            admission_hold: crate::hosted::runtime::AdmissionHold::default(),
             job_config: plakous::tools::JobConfig::default(),
             skills: crate::hosted::skills::SkillsSetting::default(),
             frozen_skills: None,

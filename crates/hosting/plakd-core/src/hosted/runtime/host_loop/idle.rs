@@ -99,6 +99,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
             .idle_release
             .as_ref()
             .map(|release| release.attachments.changed());
+        let mut hold = Some(self.role.config.state_roots.admission_hold().changes());
         loop {
             match self.role.actions.try_recv() {
                 Ok(delivery) => return Ok(Some(delivery)),
@@ -120,6 +121,7 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
                 () = jobs.notified(), if quiet => return Ok(None),
                 () = changed(&mut tree), if quiet => return Ok(None),
                 () = changed(&mut projected), if quiet => return Ok(None),
+                () = changed(&mut hold) => return Ok(None),
                 () = tokio::time::sleep_until(deadline) => return Err(RecvTimeoutError::Timeout),
             }
         }
@@ -222,10 +224,18 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
         // a queued turn first would open a turn the very next iteration has to
         // cancel, so a deferred delivery is drained before `pending_start`.
         let deferred_first = self.role.interrupt_state.borrow().has_deferred();
-        let next_prompt = if let Some(item) = (!deferred_first)
-            .then(|| self.role.pending_start.take())
-            .flatten()
-        {
+        // An upgrade hold keeps every start queued; its release starts the
+        // drain's head, then what the hold kept back, in order.
+        let held = self.sync_upgrade_hold();
+        let released = if deferred_first || held {
+            None
+        } else {
+            self.role
+                .pending_start
+                .take()
+                .or_else(|| self.next_released())
+        };
+        let next_prompt = if let Some(item) = released {
             Some((item.text.clone(), Some(item), false))
         } else {
             if !self.role.config.attached_one_shot {
@@ -507,6 +517,12 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
                                 }
                             },
                         ) {
+                            Ok(true) if self.admission_held() => {
+                                if let Some(item) = queued {
+                                    self.hold_idle_prompt(action, &item);
+                                }
+                                None
+                            }
                             Ok(true) => queued.map(|item| {
                                 let capacity = self.role.config.store.storage_admission();
                                 let echo = !matches!(
@@ -1280,6 +1296,11 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
         };
 
         Ok(match next_prompt {
+            // A start an action chose while the hold lasts waits queued.
+            Some((_, Some(item), _)) if self.admission_held() => {
+                self.hold_queued(&item);
+                HostStep::Continue
+            }
             Some((text, queued_delivery, user_echoed)) => HostStep::Prompt {
                 text,
                 queued_delivery,
@@ -1339,6 +1360,11 @@ impl<P: plakous_host_protocol::ProtocolExtension> RootActor<'_, P> {
         one_shot: bool,
         observed_tree: bool,
     ) -> CliResult<Option<HostStep>> {
+        // Continuations, resumes and wakes wait out an upgrade hold; their
+        // sources stay durable, and the release wakes this loop.
+        if self.admission_held() {
+            return Ok(None);
+        }
         if self.role.pending_resume.is_some() {
             self.wake_automatic_precedence();
             return self.transient_resume_prompt().await.map(Some);

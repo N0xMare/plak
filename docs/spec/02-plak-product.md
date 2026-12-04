@@ -2302,7 +2302,9 @@ or replay authority. Register and seed the current phase atomically:
 only connections seeded starting receive running. Emit starting/startup
 and running/startup around serving inventory. A planned stop emits
 stopping/shutdown, or stopping/cross_key_upgrade when the operator
-requests a cross-key upgrade stop. Other phase/reason variants are reserved.
+requests a cross-key upgrade stop. An upgrade admission hold emits
+draining/paired_upgrade and its release running/paired_upgrade (section
+4.6). Other phase/reason variants are reserved.
 Bounded final delivery and
 joins share the stop deadline and margin; peers may miss or repeat
 notices. This build emits no deadline or countdown. A ready carried
@@ -3585,7 +3587,34 @@ Host wake --session <id> --text <text> submits one fresh ID to an
 already-running host; it never starts one, and a lost reply is unknown
 and not resent.
 Rollout waiting for idle includes the requester; send its result
-once after service. Settle incompatible-protocol jobs before upgrade;
+once after service.
+
+**Upgrade admission hold.** `plakd host hold --for-upgrade --timeout
+SECONDS` (at most a day) asks the running host of this state key to hold
+admission; `plakd host release` withdraws it. The operator request and the
+host's verdict are private files beside the stores, versioned 1; no wire
+or runner protocol carries them. The host answers within one poll and the
+verb fails, withdrawing its own request, without a holding verdict. While
+held, running root and child turns finish, but none starts: idle and busy
+prompts, host wakes and queued items are accepted durably into the session
+queue as queued follow-ups with a held-for-upgrade notice; continuations,
+resumes and child wakes wait. A child Start, follow-up or spawn refuses
+definitely with `capacity` before anything is minted (chapter 03 section
+10.1); a steer still joins its running turn. Connections see lifecycle
+`draining/paired_upgrade`, then `running/paired_upgrade` at the release.
+Each root records, in queue order, the items the hold kept back: an
+automatically draining queue's items and the prompts that would have
+started at once. The release, the deadline or a newer request's takeover
+is logged; release and deadline reopen every recorded session, whose root
+starts its recorded items in order, then resumes ordinary drain. Work
+paused before the hold stays paused. A planned stop while held, after
+every handoff, records the hold handed off with those items; the next host
+on the key keeps holding them until the release or the original deadline.
+A host that starts to find any other unfinished hold (a crash, or a
+request never acknowledged) releases it and logs why; its queues follow
+ordinary restored-pause law. Rollout requests the hold before its idle
+wait when the source supports it and releases it, on whichever build
+serves, before sending the requester its result. Settle incompatible-protocol jobs before upgrade;
 later inspection reports unknown. Compatible retention carries
 promoted running/terminal jobs (chapter 01 section 8.4). Start new
 work on native daemon. Sweep under exact head leases at original

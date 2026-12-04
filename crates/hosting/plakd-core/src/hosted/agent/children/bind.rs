@@ -31,6 +31,10 @@ fn refuse_past_children_mark(
     ))
 }
 
+/// Why no child turn starts while the host holds admission for an upgrade
+/// (spec 03 §10.1). Nothing was spawned or delivered.
+pub(in crate::hosted::agent) const UPGRADE_HOLD_REFUSAL: &str = "no new agent turn starts while the host holds admission for a planned upgrade; nothing was spawned or delivered; finish this turn without new agent work and send it again after the upgrade";
+
 pub(in crate::hosted::agent) struct ProductChildSessionBinder {
     pub(in crate::hosted::agent) parent: SpawnParent,
 }
@@ -41,6 +45,12 @@ impl ProductChildSessionBinder {
         caller_id: &str,
         request: &crate::orchestration::protocol::SpawnAgentRequest,
     ) -> Result<(), crate::hosted::agent_tree::TopologyError> {
+        if self.parent.state_roots().admission_hold().held() {
+            return Err(crate::hosted::agent_tree::TopologyError::new(
+                crate::orchestration::protocol::TopologyErrorCode::Capacity,
+                UPGRADE_HOLD_REFUSAL,
+            ));
+        }
         if let crate::hosted::session_store::StorageAdmission::Refused(_) = self
             .parent
             .state_roots()

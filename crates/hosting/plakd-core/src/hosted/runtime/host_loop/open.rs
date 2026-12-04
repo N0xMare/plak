@@ -618,6 +618,7 @@ impl<'a, P: plakous_host_protocol::ProtocolExtension> RootActor<'a, P> {
                 stderr_buf,
                 interrupt_state,
                 pending_start,
+                upgrade_held: Vec::new(),
                 pending_resume: None,
                 transient_resumes_used: 0,
                 pending_storage_admission: None,

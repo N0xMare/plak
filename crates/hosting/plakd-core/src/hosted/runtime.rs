@@ -254,6 +254,8 @@ pub(crate) use resources::sample_children_rusage_cumulative;
 pub use resources::sample_process_resources;
 pub use source_release::SourceReleases;
 pub use startup::HostWorker;
+mod upgrade_hold;
+pub use upgrade_hold::AdmissionHold;
 mod sender;
 pub use sender::{LiveRowReadError, LiveRowSlice, RootHistoryCapture, RootTranscript};
 mod worker;

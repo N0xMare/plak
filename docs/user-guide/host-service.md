@@ -139,6 +139,14 @@ new build on the same stores. Use it only when the new build has the same
 state key. If a declared format cut changes the key, follow the
 [offline migration procedure](#offline-migration-at-a-format-cut) instead.
 
+To restart without racing new work, hold admission first:
+`plakd host hold --for-upgrade --timeout 3600`. Running turns finish; new
+prompts, wakes and queued items are kept, shown as held for the upgrade,
+and agents cannot start child work. Wait for no open turns, restart, check
+the new host, then run `plakd host release`: held prompts start in order on
+whichever host serves. A planned restart keeps the hold; a crash or the
+timeout releases it.
+
 Install a tested matching snapshot without linking it, and check it against
 the running home while the old host keeps serving. These commands only
 read the stores:

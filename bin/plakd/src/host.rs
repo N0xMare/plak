@@ -28,9 +28,13 @@ mod socket;
 mod starter;
 mod startup;
 mod store_revisions;
+mod upgrade_hold;
 mod verify;
 mod wake;
 
+pub(crate) use upgrade_hold::{
+    release as release_upgrade_hold, request_hold as request_upgrade_hold,
+};
 pub(crate) use wake::wake;
 
 use crate::hosted::runtime::SharedSessionWorkers;
@@ -311,6 +315,10 @@ impl RunningHost {
         // The start counts as a scan until its inventories are read, so an
         // auto-started host cannot go idle before it knows its debt.
         let scanning = Arc::new(std::sync::atomic::AtomicUsize::new(1));
+        let upgrade_hold = Arc::new(std::sync::Mutex::new(upgrade_hold::HostHold::start(
+            paths.clone(),
+            services.admission_hold().clone(),
+        )));
         lifecycle::starting(&host);
         let completing = complete_startup(StartupWork {
             services: services.clone(),
@@ -332,6 +340,10 @@ impl RunningHost {
             paths.clone(),
             binary,
         ));
+        let upgrade_requests = runtime.spawn(upgrade_hold::serve(
+            Arc::clone(&upgrade_hold),
+            Arc::clone(&host),
+        ));
         let idle = (start == crate::command::HostStart::Detached).then(idle::IdleExit::default);
         ownership.state.running()?;
         ownership.home.running()?;
@@ -349,6 +361,8 @@ impl RunningHost {
             },
         ));
         startup.stop();
+        upgrade_requests.abort();
+        let _ = runtime.block_on(upgrade_requests);
         lifecycle::stopping(&host);
         runtime.block_on(host.wait_lifecycle_delivery(Duration::from_secs(1)));
         stop_listeners(&runtime, reload_requests, web, idle_reload);
@@ -359,6 +373,11 @@ impl RunningHost {
         runtime.block_on(terminals.stop());
         // Joined release closes the host to new sessions.
         hand_off(&host, stopping);
+        // Every root has recorded what it held; a planned stop carries them.
+        upgrade_hold
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .hand_off();
         // The start checks for a stop between its steps; none of its steps
         // may run on a runtime that has shut down.
         join_startup(&completing);
