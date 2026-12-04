@@ -14,18 +14,24 @@ fn terminal_usage_labels_do_not_include_ordinary_rate_limits() {
     ));
 }
 
-/// Each family's typed in-band server-error labels qualify; rate limits,
-/// exhausted entitlement and unlabeled prose do not.
+/// Each family's typed in-band server-error labels qualify; overloads,
+/// rate limits, exhausted entitlement and unlabeled prose do not.
 #[test]
 fn in_band_server_error_labels_cover_every_family() {
     for value in [
         serde_json::json!({"error":{"type":"server_error","code":"server_error"}}),
         serde_json::json!({"error":{"code":"internal_error"}}),
-        serde_json::json!({"code":"server_is_overloaded"}),
         serde_json::json!({"type":"error","error":{"type":"api_error"}}),
-        serde_json::json!({"type":"error","error":{"type":"overloaded_error"}}),
     ] {
         assert!(value_reports_server_error(&value), "{value}");
+        assert!(!value_reports_overload(&value), "{value}");
+    }
+    for value in [
+        serde_json::json!({"error":{"type":"server_error","code":"server_is_overloaded"}}),
+        serde_json::json!({"type":"error","error":{"type":"overloaded_error"}}),
+    ] {
+        assert!(value_reports_overload(&value), "{value}");
+        assert!(!value_reports_server_error(&value), "{value}");
     }
     for value in [
         serde_json::json!({"error":{"code":"rate_limit_exceeded"}}),
@@ -34,6 +40,7 @@ fn in_band_server_error_labels_cover_every_family() {
         serde_json::json!("server_error"),
     ] {
         assert!(!value_reports_server_error(&value), "{value}");
+        assert!(!value_reports_overload(&value), "{value}");
     }
 }
 

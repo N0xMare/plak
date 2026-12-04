@@ -39,7 +39,7 @@ pub(in crate::families::responses) use dispatch::body_wraps_upstream_overload;
 #[cfg(test)]
 use dispatch::{
     CollectorFailure, ObservationDelivery, RawTerminal, StreamCollector, classify_status,
-    status_outcome,
+    in_band_refusal, status_outcome,
 };
 use dispatch::{admit_attempt, event_starts_visible_output};
 use family::ResponsesExchange;
@@ -490,8 +490,9 @@ struct StreamProgress {
     /// The stream broke and its generation was closed for a replay.
     interrupted: bool,
     delivered: bool,
-    /// The stream ended in the provider's own rate-limit or overload refusal
-    /// and its generation was closed for a replay.
+    /// The stream ended in the provider's own rate-limit or overload refusal,
+    /// or a server error before any answer output, and its generation was
+    /// closed for a replay.
     refused_in_band: Option<ModelTransportFault>,
     loss: plakous_model::ModelRetryLoss,
     physical_started: Option<Instant>,

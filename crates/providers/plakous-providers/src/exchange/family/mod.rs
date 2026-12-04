@@ -38,6 +38,15 @@ pub use transport::{
     AuthorizedHead, BodyPull, GenerationTransport, pull_body, read_complete_error_body,
 };
 
+/// A transient server error the provider named inside an accepted stream.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InBandServerError {
+    /// The provider's own overload refusal; it replays like any overload.
+    Overloaded,
+    /// A server error raised before any answer output in this request.
+    BeforeAnswer,
+}
+
 /// Grammar and projection facts, never credentials or provider policy.
 pub trait FamilyWire: Clone + Copy + Debug + Eq + Send + Sync + 'static {
     /// Human protocol-family label used in existing safe diagnostics.
@@ -87,9 +96,9 @@ pub trait FamilyWire: Clone + Copy + Debug + Eq + Send + Sync + 'static {
     fn completed_items(projector: &Self::Projector) -> Option<u64>;
     /// Whether the grammar failure reports exhausted quota.
     fn usage_limit(error: &Self::StreamError) -> bool;
-    /// Whether the grammar failure is the provider's in-band transient server
-    /// error.
-    fn server_error(error: &Self::StreamError) -> bool;
+    /// The provider's transient in-band server error this grammar failure
+    /// names, if any.
+    fn in_band_server_error(error: &Self::StreamError) -> Option<InBandServerError>;
     /// Removes the family wrapper without changing the response or stop facts.
     fn into_parts(projection: Self::Projection) -> (ModelResponse, Self::Stop);
 }

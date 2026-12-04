@@ -787,9 +787,11 @@ pub(super) fn project_terminal(
 }
 
 /// An accepted stream that ended in the provider's own rate-limit or overload
-/// refusal, or in a server error before any answer output (text, refusal or
-/// tool call) streamed or appeared in the failed response. Whether replaying
-/// it can only cost inference is the retry policy's decision.
+/// refusal, or in a `server_error` or `internal_error` before any answer
+/// output (text, refusal or tool call) streamed or appeared in the failed
+/// response. Other Server-class labels, such as a gateway timeout, keep their
+/// failure. Whether replaying it can only cost inference is the retry
+/// policy's decision.
 pub(super) fn in_band_refusal(
     terminal: &RawTerminal,
     answer_started: bool,
@@ -802,10 +804,20 @@ pub(super) fn in_band_refusal(
     if error.class() == ResponsesProviderErrorClass::RateLimited {
         return Some(ModelTransportFault::RateLimited);
     }
-    if error.code() == Some("server_is_overloaded") {
+    if error.code() == Some("server_is_overloaded")
+        || (error.class() == ResponsesProviderErrorClass::Server
+            && error.kind() == Some("provider_overloaded"))
+    {
         return Some(ModelTransportFault::Overloaded);
     }
-    (error.class() == ResponsesProviderErrorClass::Server
+    if error.class() != ResponsesProviderErrorClass::Server {
+        return None;
+    }
+    let labels = [error.code(), error.kind()];
+    (labels
+        .into_iter()
+        .flatten()
+        .any(|label| matches!(label, "server_error" | "internal_error"))
         && !answer_started
         && !output.iter().any(output_item_is_answer))
     .then_some(ModelTransportFault::ServerError)

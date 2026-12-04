@@ -87,7 +87,7 @@ pub struct ChatStreamError {
     message: String,
     http_status: Option<u16>,
     usage_limit: bool,
-    server_error: bool,
+    in_band_server_error: Option<crate::exchange::family::InBandServerError>,
     in_band_detail: Option<String>,
 }
 impl ChatStreamError {
@@ -105,11 +105,12 @@ impl ChatStreamError {
         self.usage_limit
     }
 
-    /// Whether the in-band error names a transient server-side failure by
-    /// its typed code or type label before any answer text or tool call.
+    /// The transient server error the in-band error names by its typed code
+    /// or type label: an overload, or a server error before any answer text
+    /// or tool call.
     #[must_use]
-    pub const fn server_error(&self) -> bool {
-        self.server_error
+    pub const fn in_band_server_error(&self) -> Option<crate::exchange::family::InBandServerError> {
+        self.in_band_server_error
     }
 
     /// Returns the HTTP-shaped status an in-band provider error named.
@@ -146,7 +147,7 @@ fn err(kind: ChatStreamErrorKind, message: impl Into<String>) -> ChatStreamError
         message: message.into(),
         http_status: None,
         usage_limit: false,
-        server_error: false,
+        in_band_server_error: None,
         in_band_detail: None,
     }
 }
@@ -561,9 +562,14 @@ impl ChatStreamProjector {
                 ),
                 http_status: status,
                 usage_limit,
-                server_error: crate::exchange::attempt::value_reports_server_error(error)
-                    && self.text_location.is_none()
-                    && self.tools.is_empty(),
+                in_band_server_error: if crate::exchange::attempt::value_reports_overload(error) {
+                    Some(crate::exchange::family::InBandServerError::Overloaded)
+                } else {
+                    (crate::exchange::attempt::value_reports_server_error(error)
+                        && self.text_location.is_none()
+                        && self.tools.is_empty())
+                    .then_some(crate::exchange::family::InBandServerError::BeforeAnswer)
+                },
                 in_band_detail: Some(detail),
             });
         }

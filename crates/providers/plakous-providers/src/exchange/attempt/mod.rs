@@ -51,13 +51,13 @@ pub use lifecycle::{
 pub use map::{
     FamilyAuthError, FamilyObservationError, map_auth_reservation, map_core, map_observation,
 };
-#[cfg(any(feature = "chat-completions", feature = "messages"))]
-pub(crate) use retry::value_reports_server_error;
 pub use retry::{
     FailurePoint, Jitter, LongStreamReplayBudget, ReplaySafety, RetryPolicy, RetryWait,
     UnreachableRideOut, body_reports_usage_limit, retry_after_seconds, terminal_usage_error,
     value_reports_usage_limit,
 };
+#[cfg(any(feature = "chat-completions", feature = "messages"))]
+pub(crate) use retry::{value_reports_overload, value_reports_server_error};
 pub use terminal::{
     Cancellation, ExchangeBreak, FailureRisk, LogicalOutcome, ProviderFailure, ProviderRefusal,
     RetryClass, TerminalFacts,

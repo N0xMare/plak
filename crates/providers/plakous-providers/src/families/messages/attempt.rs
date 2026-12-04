@@ -85,12 +85,16 @@ impl FamilyWire for MessagesWire {
             .provider_payload()
             .is_some_and(crate::exchange::attempt::body_reports_usage_limit)
     }
-    fn server_error(error: &Self::StreamError) -> bool {
-        !error.answer_output()
-            && error
-                .provider_payload()
-                .and_then(|payload| serde_json::from_slice::<serde_json::Value>(payload).ok())
-                .is_some_and(|value| crate::exchange::attempt::value_reports_server_error(&value))
+    fn in_band_server_error(
+        error: &Self::StreamError,
+    ) -> Option<crate::exchange::family::InBandServerError> {
+        let value = serde_json::from_slice::<serde_json::Value>(error.provider_payload()?).ok()?;
+        if crate::exchange::attempt::value_reports_overload(&value) {
+            Some(crate::exchange::family::InBandServerError::Overloaded)
+        } else {
+            (!error.answer_output() && crate::exchange::attempt::value_reports_server_error(&value))
+                .then_some(crate::exchange::family::InBandServerError::BeforeAnswer)
+        }
     }
     fn into_parts(projection: Self::Projection) -> (ModelResponse, Self::Stop) {
         let (response, _, stop) = projection.into_parts();

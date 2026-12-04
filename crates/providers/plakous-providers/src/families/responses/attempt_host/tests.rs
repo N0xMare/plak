@@ -5555,6 +5555,76 @@ async fn a_terminal_server_error_after_a_tool_call_is_not_replayed() -> TestResu
     Ok(())
 }
 
+/// Only `server_error` and `internal_error` replay as server errors. An
+/// OpenRouter `provider_overloaded` is an overload; its in-band `timeout` and
+/// `provider_unavailable` keep their failure, so a gateway deadline cannot
+/// spend the ordinary replays.
+#[test]
+fn only_named_server_errors_and_overloads_replay_under_openrouter() -> TestResult {
+    use crate::families::responses::response_host::{
+        ResponsesProviderErrorPolicy, ResponsesResponseLimits,
+        parse_provider_error_with_canonical_type,
+    };
+    let terminal = |policy, canonical: Option<&str>, value: serde_json::Value| {
+        parse_provider_error_with_canonical_type(
+            &value,
+            ResponsesResponseLimits::default(),
+            policy,
+            canonical,
+        )
+        .map(RawTerminal::ProviderError)
+    };
+    for (policy, canonical, value, expected) in [
+        (
+            ResponsesProviderErrorPolicy::OpenRouter,
+            Some("provider_overloaded"),
+            serde_json::json!({"message":"busy"}),
+            Some(ModelTransportFault::Overloaded),
+        ),
+        (
+            ResponsesProviderErrorPolicy::OpenRouter,
+            Some("timeout"),
+            serde_json::json!({"message":"timed out"}),
+            None,
+        ),
+        (
+            ResponsesProviderErrorPolicy::OpenRouter,
+            Some("provider_unavailable"),
+            serde_json::json!({"message":"unavailable"}),
+            None,
+        ),
+        (
+            ResponsesProviderErrorPolicy::OpenRouter,
+            None,
+            serde_json::json!({"code":"server_error","message":"retry"}),
+            Some(ModelTransportFault::ServerError),
+        ),
+        (
+            ResponsesProviderErrorPolicy::OpenAiCompatible,
+            None,
+            serde_json::json!({"code":"internal_error","message":"retry"}),
+            Some(ModelTransportFault::ServerError),
+        ),
+        (
+            ResponsesProviderErrorPolicy::OpenAiCompatible,
+            None,
+            serde_json::json!({"type":"server_error","code":"server_is_overloaded"}),
+            Some(ModelTransportFault::Overloaded),
+        ),
+    ] {
+        let raw = terminal(policy, canonical, value.clone())?;
+        assert_eq!(
+            in_band_refusal(&raw, false),
+            expected,
+            "{canonical:?} {value}"
+        );
+        if expected == Some(ModelTransportFault::ServerError) {
+            assert_eq!(in_band_refusal(&raw, true), None, "{value}");
+        }
+    }
+    Ok(())
+}
+
 /// Four server errors spend the whole physical budget and end in one failed
 /// terminal, never a fifth request.
 #[tokio::test]

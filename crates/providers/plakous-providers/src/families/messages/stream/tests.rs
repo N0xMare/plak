@@ -1531,3 +1531,61 @@ fn claude_opus_thinking_estimate_is_a_nonsemantic_unsigned_hint() {
         assert!(!error.message().contains("private-sentinel"));
     }
 }
+
+const SERVER_ERROR_START: &str = concat!(
+    "event: message_start\n",
+    "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_server\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[],\"stop_reason\":null,\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n",
+);
+
+fn in_band_api_error(
+    mut projector: MessagesStreamProjector,
+    blocks: &str,
+    kind: &str,
+) -> super::MessagesStreamError {
+    let error = format!(
+        "event: error\ndata: {{\"type\":\"error\",\"error\":{{\"type\":\"{kind}\",\"message\":\"fixture\"}}}}\n\n"
+    );
+    projector
+        .push(format!("{SERVER_ERROR_START}{blocks}{error}").as_bytes())
+        .expect_err("the in-band error ends the stream")
+}
+
+/// The Messages wire names an `api_error` as replayable only before any
+/// non-thinking block; a server tool block is an answer block and a possible
+/// hosted effect, so it never qualifies. An `overloaded_error` is an overload
+/// wherever it arrives.
+#[test]
+fn in_band_api_error_replays_only_before_a_non_thinking_block() {
+    use crate::exchange::family::{FamilyWire as _, InBandServerError};
+    use crate::families::messages::MessagesWire;
+
+    let thinking = concat!(
+        "event: content_block_start\n",
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"\"}}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"plan\"}}\n\n",
+    );
+    let server_tool = concat!(
+        "event: content_block_start\n",
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"server_tool_use\",\"id\":\"srv_1\",\"name\":\"code_execution\",\"input\":{}}}\n\n",
+    );
+    let alone = in_band_api_error(projector(), "", "api_error");
+    assert_eq!(
+        MessagesWire::in_band_server_error(&alone),
+        Some(InBandServerError::BeforeAnswer)
+    );
+    let after_thinking = in_band_api_error(projector(), thinking, "api_error");
+    assert_eq!(
+        MessagesWire::in_band_server_error(&after_thinking),
+        Some(InBandServerError::BeforeAnswer)
+    );
+    let after_server_tool =
+        in_band_api_error(projector_with_hosted(true), server_tool, "api_error");
+    assert!(after_server_tool.hosted_effects_possible());
+    assert_eq!(MessagesWire::in_band_server_error(&after_server_tool), None);
+    let overload = in_band_api_error(projector_with_hosted(true), server_tool, "overloaded_error");
+    assert_eq!(
+        MessagesWire::in_band_server_error(&overload),
+        Some(InBandServerError::Overloaded)
+    );
+}

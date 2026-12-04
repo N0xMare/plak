@@ -30081,6 +30081,26 @@ impl<T> core::marker::Unpin for plakous_providers::exchange::family::GenerationE
 impl<T> core::marker::UnsafeUnpin for plakous_providers::exchange::family::GenerationEnd<T> where T: core::marker::UnsafeUnpin
 impl<T> core::panic::unwind_safe::RefUnwindSafe for plakous_providers::exchange::family::GenerationEnd<T> where T: core::panic::unwind_safe::RefUnwindSafe
 impl<T> core::panic::unwind_safe::UnwindSafe for plakous_providers::exchange::family::GenerationEnd<T> where T: core::panic::unwind_safe::UnwindSafe
+pub enum plakous_providers::exchange::family::InBandServerError
+pub plakous_providers::exchange::family::InBandServerError::BeforeAnswer
+pub plakous_providers::exchange::family::InBandServerError::Overloaded
+impl core::clone::Clone for plakous_providers::exchange::family::InBandServerError
+pub fn plakous_providers::exchange::family::InBandServerError::clone(&self) -> Self
+impl core::clone::TrivialClone for plakous_providers::exchange::family::InBandServerError
+impl core::cmp::Eq for plakous_providers::exchange::family::InBandServerError
+impl core::cmp::PartialEq for plakous_providers::exchange::family::InBandServerError
+pub fn plakous_providers::exchange::family::InBandServerError::eq(&self, &Self) -> bool
+impl core::fmt::Debug for plakous_providers::exchange::family::InBandServerError
+pub fn plakous_providers::exchange::family::InBandServerError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for plakous_providers::exchange::family::InBandServerError
+impl core::marker::StructuralPartialEq for plakous_providers::exchange::family::InBandServerError
+impl core::marker::Freeze for plakous_providers::exchange::family::InBandServerError
+impl core::marker::Send for plakous_providers::exchange::family::InBandServerError
+impl core::marker::Sync for plakous_providers::exchange::family::InBandServerError
+impl core::marker::Unpin for plakous_providers::exchange::family::InBandServerError
+impl core::marker::UnsafeUnpin for plakous_providers::exchange::family::InBandServerError
+impl core::panic::unwind_safe::RefUnwindSafe for plakous_providers::exchange::family::InBandServerError
+impl core::panic::unwind_safe::UnwindSafe for plakous_providers::exchange::family::InBandServerError
 pub enum plakous_providers::exchange::family::Reauthorization
 pub plakous_providers::exchange::family::Reauthorization::Cancelled
 pub plakous_providers::exchange::family::Reauthorization::Deadline
@@ -30488,12 +30508,12 @@ pub const plakous_providers::exchange::family::FamilyWire::PROVIDER_DEADLINE_REP
 pub const plakous_providers::exchange::family::FamilyWire::STATUS_RETRY_DECLINE_NOTICE: bool
 pub fn plakous_providers::exchange::family::FamilyWire::completed_items(&Self::Projector) -> core::option::Option<u64>
 pub fn plakous_providers::exchange::family::FamilyWire::finish(&mut Self::Projector) -> core::result::Result<alloc::vec::Vec<plakous_model::event::ModelEvent>, Self::StreamError>
+pub fn plakous_providers::exchange::family::FamilyWire::in_band_server_error(&Self::StreamError) -> core::option::Option<plakous_providers::exchange::family::InBandServerError>
 pub fn plakous_providers::exchange::family::FamilyWire::into_parts(Self::Projection) -> (plakous_model::event::ModelResponse, Self::Stop)
 pub fn plakous_providers::exchange::family::FamilyWire::projection(Self::Projector) -> core::result::Result<Self::Projection, Self::StreamError>
 pub fn plakous_providers::exchange::family::FamilyWire::projector(Self::StreamBinding, core::option::Option<plakous_model::model::error::ModelProviderRequestId>, alloc::sync::Arc<dyn plakous_model::identity::Clock>, alloc::sync::Arc<dyn plakous_model::identity::IdGenerator>) -> core::result::Result<Self::Projector, Self::StreamError>
 pub fn plakous_providers::exchange::family::FamilyWire::push(&mut Self::Projector, &[u8]) -> core::result::Result<alloc::vec::Vec<plakous_model::event::ModelEvent>, Self::StreamError>
 pub fn plakous_providers::exchange::family::FamilyWire::request_id(&Self::Projector) -> core::option::Option<plakous_model::model::error::ModelProviderRequestId>
-pub fn plakous_providers::exchange::family::FamilyWire::server_error(&Self::StreamError) -> bool
 pub fn plakous_providers::exchange::family::FamilyWire::usage_limit(&Self::StreamError) -> bool
 pub async fn plakous_providers::exchange::family::call_family_operation<W: plakous_providers::exchange::family::FamilyWire, S>(&mut S, plakous_providers::exchange::family::FamilyAttempt<W>) -> core::result::Result<plakous_providers::exchange::family::FamilyAttemptResponse<W>, plakous_providers::exchange::family::FamilyAttemptError<W>> where S: tower_service::Service<plakous_providers::exchange::family::FamilyAttempt<W>, Response = plakous_providers::exchange::family::FamilyAttemptResponse<W>, Error = plakous_providers::exchange::family::FamilyAttemptError<W>> + core::marker::Send + 'static, <S as tower_service::Service>::Future: core::future::future::Future<Output = core::result::Result<plakous_providers::exchange::family::FamilyAttemptResponse<W>, plakous_providers::exchange::family::FamilyAttemptError<W>>> + core::marker::Send + 'static
 pub async fn plakous_providers::exchange::family::pull_body(&mut plakous_providers::transport::ResponseBody, &plakous_model::model::cancellation::CancellationToken, core::option::Option<tokio::time::instant::Instant>, &plakous_providers::transport::CancellationToken) -> plakous_providers::exchange::family::BodyPull

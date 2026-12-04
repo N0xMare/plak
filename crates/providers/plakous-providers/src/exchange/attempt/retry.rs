@@ -398,33 +398,36 @@ pub fn terminal_usage_error(label: &str) -> bool {
     )
 }
 
-/// Provider error labels that name a transient server-side failure: the
-/// Responses and Chat `server_error`, `internal_error` and
-/// `server_is_overloaded`, and the Messages `api_error` and `overloaded_error`.
+/// Typed in-band error labels from `code` or `type`, never provider prose.
 #[cfg(any(feature = "chat-completions", feature = "messages", test))]
-fn terminal_server_error(label: &str) -> bool {
-    matches!(
-        label,
-        "server_error"
-            | "internal_error"
-            | "server_is_overloaded"
-            | "api_error"
-            | "overloaded_error"
-    )
+fn in_band_labels(value: &serde_json::Value) -> impl Iterator<Item = &str> {
+    let error = value.get("error").unwrap_or(value);
+    [error.get("code"), error.get("type")]
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
 }
 
-/// Checks structured in-band error labels for a transient server-side failure,
-/// without interpreting provider prose. Exhausted entitlement never qualifies.
+/// Checks in-band error labels for the provider's own overload refusal: the
+/// Chat `server_is_overloaded` and the Messages `overloaded_error`.
+#[cfg(any(feature = "chat-completions", feature = "messages", test))]
+#[must_use]
+pub(crate) fn value_reports_overload(value: &serde_json::Value) -> bool {
+    !value_reports_usage_limit(value)
+        && in_band_labels(value)
+            .any(|label| matches!(label, "server_is_overloaded" | "overloaded_error"))
+}
+
+/// Checks in-band error labels for a transient server error that is not an
+/// overload: the Chat `server_error` and `internal_error`, and the Messages
+/// `api_error`. Exhausted entitlement never qualifies.
 #[cfg(any(feature = "chat-completions", feature = "messages", test))]
 #[must_use]
 pub(crate) fn value_reports_server_error(value: &serde_json::Value) -> bool {
-    let error = value.get("error").unwrap_or(value);
     !value_reports_usage_limit(value)
-        && [error.get("code"), error.get("type")]
-            .into_iter()
-            .flatten()
-            .filter_map(serde_json::Value::as_str)
-            .any(terminal_server_error)
+        && !value_reports_overload(value)
+        && in_band_labels(value)
+            .any(|label| matches!(label, "server_error" | "internal_error" | "api_error"))
 }
 
 /// Checks a bounded error body for exhausted entitlement labels.

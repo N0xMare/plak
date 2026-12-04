@@ -828,15 +828,22 @@ async fn stream_body<W: FamilyWire, H: FamilyHttpHooks<W>>(
                     Ok(events) => events,
                     Err(error) => {
                         let usage_limit = W::usage_limit(&error);
-                        let server_error = W::server_error(&error);
+                        let in_band = W::in_band_server_error(&error);
                         let error = hooks.classify_stream_error(error);
                         let error = if usage_limit {
                             error.with_usage_limit()
+                        } else if in_band == Some(super::InBandServerError::Overloaded)
+                            && error.refusal().is_none()
+                        {
+                            error
+                                .with_refusal(crate::exchange::attempt::ProviderRefusal::Overloaded)
                         } else {
                             error
                         };
                         let fault = stream_refusal_fault(&error).or_else(|| {
-                            (server_error && !usage_limit && !progress.answer_started)
+                            (in_band == Some(super::InBandServerError::BeforeAnswer)
+                                && !usage_limit
+                                && !progress.answer_started)
                                 .then_some(ModelTransportFault::ServerError)
                         });
                         if let Some(fault) = fault {

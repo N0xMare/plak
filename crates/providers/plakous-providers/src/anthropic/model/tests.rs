@@ -1246,13 +1246,21 @@ async fn api_error_turn(bodies: Vec<String>) -> TestResult<(Result<String, Strin
     ))
 }
 
-/// An in-band `api_error` before any answer output, alone or after
-/// `message_start`, is replayed and the turn completes with the replay.
+/// An in-band `api_error` before any answer output, alone, after
+/// `message_start` or after thinking only, is replayed and the turn completes
+/// with the replay.
 #[tokio::test]
 async fn an_in_band_api_error_before_answer_output_is_replayed() -> TestResult {
+    let thinking = concat!(
+        "event: content_block_start\n",
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"\"}}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"plan\"}}\n\n",
+    );
     for failed in [
         API_ERROR_EVENT.to_owned(),
         format!("{MESSAGE_START_EVENT}{API_ERROR_EVENT}"),
+        format!("{MESSAGE_START_EVENT}{thinking}{API_ERROR_EVENT}"),
     ] {
         let (outcome, sends) = api_error_turn(vec![failed, SUCCESS_SSE.to_owned()]).await?;
         assert_eq!(outcome, Ok("local".to_owned()));

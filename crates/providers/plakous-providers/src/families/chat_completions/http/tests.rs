@@ -169,6 +169,14 @@ fn fixture_operation(label: &[u8]) -> TestResult<PreparedChatHttpOperation> {
 }
 
 fn fixture_operation_with_body(label: &[u8], body: &[u8]) -> TestResult<PreparedChatHttpOperation> {
+    fixture_operation_with_reasoning(label, body, ReasoningPolicy::Disabled)
+}
+
+fn fixture_operation_with_reasoning(
+    label: &[u8],
+    body: &[u8],
+    reasoning: ReasoningPolicy,
+) -> TestResult<PreparedChatHttpOperation> {
     let plan = digest(DigestDomain::RequestPlan, label)?;
     let protocol = ProtocolId::new("chat-completions.test")?;
     let model = ModelId::new("model-literal")?;
@@ -188,7 +196,7 @@ fn fixture_operation_with_body(label: &[u8], body: &[u8]) -> TestResult<Prepared
         protocol,
         model,
         replay,
-        ReasoningPolicy::Disabled,
+        reasoning,
         ChatReasoningReplay::VisibleOnly,
         ReasoningAliasPolicy::Reasoning,
         ChatStreamLimits::default(),
@@ -1039,20 +1047,30 @@ fn chat_server_error(code: &str) -> String {
     )
 }
 
+type ChatServeResult = (
+    Result<crate::families::chat_completions::ChatAttemptResponse, ChatAttemptError>,
+    usize,
+);
+
 /// Runs one cost-only turn against `bodies` in order; returns the result and
 /// how many requests the peer answered.
 async fn serve_chat_server_errors(
     label: &[u8],
     bodies: Vec<Vec<u8>>,
-) -> TestResult<(
-    Result<crate::families::chat_completions::ChatAttemptResponse, ChatAttemptError>,
-    usize,
-)> {
-    let operation = fixture_operation(label)?;
+) -> TestResult<ChatServeResult> {
+    serve_chat_operation(fixture_operation(label)?, true, bodies).await
+}
+
+/// Runs `operation` as a turn or, without `turn`, as a session workflow.
+async fn serve_chat_operation(
+    operation: PreparedChatHttpOperation,
+    turn: bool,
+    bodies: Vec<Vec<u8>>,
+) -> TestResult<ChatServeResult> {
     let (attempt, _receiver) = fixture_attempt(operation.binding().clone())?;
     let (client, origin, dispatches) =
         loopback_responses(bodies.into_iter().map(|body| (200, body, false)).collect()).await?;
-    let mut service = ChatHttpAttemptService::new(
+    let service = ChatHttpAttemptService::new(
         client,
         origin,
         operation,
@@ -1064,8 +1082,12 @@ async fn serve_chat_server_errors(
         Duration::from_secs(60),
         1024,
         false,
-    )
-    .with_turn_retry();
+    );
+    let mut service = if turn {
+        service.with_turn_retry()
+    } else {
+        service
+    };
     // Room for the whole unadvised backoff (at most 1s + 2s + 4s).
     let result = tokio::time::timeout(
         Duration::from_secs(30),
@@ -1079,7 +1101,7 @@ async fn serve_chat_server_errors(
 /// is replayed under the turn budget.
 #[tokio::test]
 async fn an_in_band_server_error_before_answer_output_is_replayed() -> TestResult {
-    for code in ["server_error", "internal_error", "server_is_overloaded"] {
+    for code in ["server_error", "internal_error"] {
         let failed = [
             chat_chunk(r#"[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]"#),
             chat_server_error(code),
@@ -1144,5 +1166,66 @@ async fn in_band_server_errors_that_exhaust_the_budget_fail() -> TestResult {
     let error = result.expect_err("the budget is exhausted");
     assert_eq!(error.facts().ok_or("facts")?.physical_attempts(), 4);
     assert_eq!(dispatches, 4);
+    Ok(())
+}
+
+/// A server error after visible reasoning alone still replays; the reasoning
+/// is discarded with the failed request.
+#[tokio::test]
+async fn an_in_band_server_error_after_reasoning_only_is_replayed() -> TestResult {
+    let reasoning = ReasoningPolicy::Enabled {
+        effort: None,
+        requirement: plakous_model::CapabilityRequirement::Preferred,
+    };
+    let failed = [
+        chat_chunk(r#"[{"index":0,"delta":{"role":"assistant","reasoning":"thinking"},"finish_reason":null}]"#),
+        chat_server_error("server_error"),
+    ]
+    .concat()
+    .into_bytes();
+    let operation = fixture_operation_with_reasoning(b"server-error-reasoning", b"{}", reasoning)?;
+    let (result, dispatches) =
+        serve_chat_operation(operation, true, vec![failed, successful_sse()]).await?;
+    let response = result.map_err(|error| format!("{error:?}"))?;
+    assert_eq!(response.facts().physical_attempts(), 2);
+    assert_eq!(dispatches, 2);
+    Ok(())
+}
+
+/// `server_is_overloaded` is an overload, so it replays like any in-band
+/// overload even after answer text streamed.
+#[tokio::test]
+async fn an_in_band_server_overload_replays_after_answer_text() -> TestResult {
+    let failed = [
+        chat_chunk(
+            r#"[{"index":0,"delta":{"role":"assistant","content":"partial"},"finish_reason":null}]"#,
+        ),
+        chat_server_error("server_is_overloaded"),
+    ]
+    .concat()
+    .into_bytes();
+    let (result, dispatches) =
+        serve_chat_server_errors(b"server-overload-text", vec![failed, successful_sse()]).await?;
+    let response = result.map_err(|error| format!("{error:?}"))?;
+    assert_eq!(response.facts().physical_attempts(), 2);
+    assert_eq!(dispatches, 2);
+    Ok(())
+}
+
+/// A session workflow (compaction, measurement, titles) never replays an
+/// accepted request, so a server error before any output still ends it after
+/// one request.
+#[tokio::test]
+async fn a_workflow_never_replays_an_in_band_server_error() -> TestResult {
+    let failed = chat_server_error("server_error").into_bytes();
+    let (result, dispatches) = serve_chat_operation(
+        fixture_operation(b"server-error-workflow")?,
+        false,
+        vec![failed, successful_sse()],
+    )
+    .await?;
+    let error = result.expect_err("a workflow does not replay");
+    assert_eq!(error.facts().ok_or("facts")?.physical_attempts(), 1);
+    assert_eq!(dispatches, 1);
     Ok(())
 }

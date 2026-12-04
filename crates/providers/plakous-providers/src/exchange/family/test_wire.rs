@@ -46,8 +46,8 @@ impl FamilyWire for TestWire {
     fn usage_limit((): &()) -> bool {
         false
     }
-    fn server_error((): &()) -> bool {
-        false
+    fn in_band_server_error((): &()) -> Option<InBandServerError> {
+        None
     }
     fn into_parts(response: ModelResponse) -> (ModelResponse, ()) {
         (response, ())
