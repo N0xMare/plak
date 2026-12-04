@@ -148,6 +148,7 @@ pub struct ProductJavaScriptCompositionDescriptorV1 {
     pub(in crate::composition::cell) nested_tools: Arc<[ProductJavaScriptNestedToolV1]>,
     pub(in crate::composition::cell) run_description: Arc<str>,
     pub(in crate::composition::cell) identity: Digest,
+    #[cfg_attr(not(feature = "composition"), allow(dead_code))]
     sealed: bool,
 }
 
@@ -200,6 +201,7 @@ impl ProductJavaScriptCompositionDescriptorV1 {
         self.identity
     }
 
+    #[cfg_attr(not(feature = "composition"), allow(dead_code))]
     pub(crate) const fn is_sealed(&self) -> bool {
         self.sealed
     }

@@ -227,6 +227,7 @@ pub struct PythonPtcDescriptorV1 {
     pub(in crate::composition::cell) authoring_contract: Arc<str>,
     pub(in crate::composition::cell) presentation: PythonPtcPresentationV1,
     pub(in crate::composition::cell) identity: Digest,
+    #[cfg_attr(not(feature = "composition"), allow(dead_code))]
     sealed: bool,
 }
 
@@ -272,6 +273,7 @@ impl PythonPtcDescriptorV1 {
     pub const fn identity(&self) -> Digest {
         self.identity
     }
+    #[cfg_attr(not(feature = "composition"), allow(dead_code))]
     pub(crate) const fn is_sealed(&self) -> bool {
         self.sealed
     }

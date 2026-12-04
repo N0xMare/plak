@@ -379,6 +379,7 @@ impl CodexMinimalLocalCodeModeDescriptorV1 {
         self.0.identity()
     }
 
+    #[cfg_attr(not(feature = "composition"), allow(dead_code))]
     pub(crate) const fn is_sealed(&self) -> bool {
         self.0.is_sealed()
     }
@@ -394,6 +395,7 @@ pub struct CodexNativeLocalCodeModeDescriptorV1 {
     pub(in crate::composition::cell) exec_description: Arc<str>,
     pub(in crate::composition::cell) wait_description: Arc<str>,
     pub(in crate::composition::cell) identity: Digest,
+    #[cfg_attr(not(feature = "composition"), allow(dead_code))]
     pub(in crate::composition::cell) sealed: bool,
 }
 
@@ -447,6 +449,7 @@ impl CodexNativeLocalCodeModeDescriptorV1 {
     }
 
     /// Whether this is the catalog recorded before the Codex 0.173 alignment.
+    #[cfg_attr(not(feature = "composition"), allow(dead_code))]
     pub(crate) const fn is_sealed(&self) -> bool {
         self.sealed
     }
