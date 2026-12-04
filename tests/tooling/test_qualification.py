@@ -431,6 +431,7 @@ class QualificationReviewTests(unittest.TestCase):
             patch("long_session.selected_catalog", return_value=(("compaction", "jsonl"),)),
             patch("long_session.play", side_effect=play),
             patch("live.write_home"),
+            patch("live.prepare_codex_catalog", return_value=True),
             patch("live.binary_sha256", return_value="build"),
             patch("smoke.capture_complete", return_value=True),
         ):
@@ -629,6 +630,7 @@ class QualificationReviewTests(unittest.TestCase):
 
                 with (
                     patch("live.write_home"),
+                    patch("live.prepare_codex_catalog", return_value=True),
                     patch.object(driver, entry, side_effect=observe),
                     patch("live.capture_root_mismatch", return_value=None),
                 ):
@@ -862,6 +864,7 @@ class QualificationReviewTests(unittest.TestCase):
             with (
                 patch.object(live, "ROOT", root),
                 patch("live.write_home"),
+                patch("live.prepare_codex_catalog", return_value=True),
                 patch("live.binary_sha256", side_effect=digest),
                 patch("soak.prepare_repo", return_value=root),
                 patch("soak.Soak", side_effect=runner),
