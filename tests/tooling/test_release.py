@@ -909,9 +909,7 @@ esac""",
 
 
 class ReleaseWorkflowTests(unittest.TestCase):
-    def test_the_only_workflow_runs_on_v_tags_with_pinned_actions_and_never_publishes_crates(
-        self,
-    ) -> None:
+    def test_the_only_workflow_publishes_only_on_v_tag_pushes_with_pinned_actions(self) -> None:
         import re
 
         workflows = ROOT / ".github/workflows"
@@ -924,9 +922,17 @@ class ReleaseWorkflowTests(unittest.TestCase):
         )
         self.assertIn('    tags: ["v*"]', trigger)
         # A manual run is the pre-tag dry run: it packages untagged and never releases.
-        release_job = text.split("\n  release:\n", 1)[1]
+        check_and_build, release_job = text.split("\n  release:\n", 1)
+        release_job, crates_job = release_job.split("\n  crates-io:\n", 1)
         push_tag = "if: github.ref_type == 'tag' && github.event_name == 'push'"
         self.assertIn(push_tag, release_job.split("\n    steps:", 1)[0])
+        crates_header = crates_job.split("\n    steps:", 1)[0]
+        self.assertIn("needs: release", crates_header)
+        self.assertIn(
+            "if: github.event_name == 'push' && github.ref_type == 'tag'"
+            " && startsWith(github.ref_name, 'v')",
+            crates_header,
+        )
         self.assertIn('if [ "$REF_TYPE" = tag ] && [ "$GITHUB_EVENT_NAME" = push ]; then', text)
         verify, dry_run = text.split("      - name: Verify recorded upstream currency\n", 1)[
             1
@@ -942,8 +948,12 @@ class ReleaseWorkflowTests(unittest.TestCase):
         for action in uses:
             self.assertRegex(action, r"^actions/[a-z-]+@[0-9a-f]{40}$")
         self.assertIn("tools/release/package-release.sh", text)
-        for publish in ("publish.sh", "cargo publish", "CARGO_REGISTRY_TOKEN"):
-            self.assertNotIn(publish, text)
+        registry = "run: python3 tools/release/crates_registry.py"
+        self.assertIn(f"{registry}\n", check_and_build)
+        self.assertIn(f"{registry} --publish", crates_job)
+        self.assertIn("CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}", crates_job)
+        self.assertNotIn("--publish", check_and_build + release_job)
+        self.assertNotIn("CARGO_REGISTRY_TOKEN", check_and_build + release_job)
 
 
 if __name__ == "__main__":

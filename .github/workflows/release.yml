@@ -1,7 +1,8 @@
 # A pushed v* tag gates on recorded upstream currency, fmt, policy, cargo-deny,
 # clippy and offline nextest before building, attesting and publishing the two
-# release tarballs and wire schemas. A manual workflow_dispatch rehearses the
-# build without publishing and reports upstream currency without blocking.
+# release tarballs and wire schemas, then publishes the crates.io cohort.
+# A manual workflow_dispatch rehearses packaging and building without
+# publishing and reports upstream currency without blocking.
 name: release
 
 on:
@@ -62,6 +63,8 @@ jobs:
           python3 tools/gate/check_workspace.py
           tools/gate/dev-tools.sh deny
           cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
+      - name: Crates.io cohort packaging rehearsal
+        run: python3 tools/release/crates_registry.py
       - name: Public facade API
         run: |
           bash tools/gate/dev-tools.sh install-public-api
@@ -140,3 +143,18 @@ jobs:
           case "$TAG" in *-rc.*) prerelease=(--prerelease) ;; esac
           gh release create "$TAG" plakd-*.tar.gz plakd-*-wire-schema.json SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --title "$TAG" --verify-tag "${prerelease[@]}"
+
+  crates-io:
+    needs: release
+    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: rustup toolchain install
+      - name: Publish crates.io cohort
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: python3 tools/release/crates_registry.py --publish

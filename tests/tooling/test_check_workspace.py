@@ -53,6 +53,44 @@ class CheckWorkspacePolicyTests(unittest.TestCase):
             ["host", "leaf"],
         )
 
+    def test_publishable_dev_dependencies_are_path_only(self) -> None:
+        def package(name, publish, manifest):
+            return checker.Package(
+                name,
+                Path(name) / "Cargo.toml",
+                name,
+                "",
+                "",
+                False,
+                manifest,
+                {"publish": publish},
+            )
+
+        manifest = {"dev-dependencies": {"leaf": {"path": "../leaf", "default-features": False}}}
+        target = manifest.setdefault("target", {}).setdefault("cfg(unix)", {})
+        packages = {
+            "facade": package("facade", None, manifest),
+            "leaf": package("leaf", ["crates-io"], {}),
+            "host": package("host", [], {"dev-dependencies": {"leaf": "1"}}),
+        }
+        workspace = checker.Workspace(
+            ROOT,
+            None,
+            packages,
+            {"workspace": {"dependencies": {"alias": {"package": "leaf", "version": "1"}}}},
+        )
+        self.assertEqual(checker.registry_dev_dependency_errors(workspace), [])
+        for declaration in (
+            {"workspace": True},
+            {"package": "leaf", "path": "../leaf", "version": "*"},
+            {"package": "leaf", "version": "1"},
+        ):
+            with self.subTest(declaration=declaration):
+                target["dev-dependencies"] = {"alias": declaration}
+                self.assertEqual(len(checker.registry_dev_dependency_errors(workspace)), 1)
+        target["dev-dependencies"] = {"alias": {"package": "leaf", "path": "../leaf"}}
+        self.assertEqual(checker.registry_dev_dependency_errors(workspace), [])
+
     def test_cycles_allow_only_the_exact_fixture_dev_edges(self) -> None:
         def dependency(name, kind=None, defaults=True, features=()):
             return {

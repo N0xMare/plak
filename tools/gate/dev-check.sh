@@ -817,6 +817,8 @@ run_group() {
         prepare_predecessor store-cut "${store_cut_source[@]}"
       fi ;;
     contracts)
+      echo "== crates.io cohort packaging rehearsal =="
+      nice -n 5 python3 tools/release/crates_registry.py
       echo "== positive/negative public compile contracts =="
       if [[ "$qual_container" != true ]]; then
         nice -n 5 python3 tools/gate/check_public_api.py

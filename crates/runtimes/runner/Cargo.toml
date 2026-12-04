@@ -50,7 +50,7 @@ nix = { workspace = true, features = ["user"], optional = true }
 rustix = { workspace = true, features = ["event", "fs", "process", "termios"], optional = true }
 
 [dev-dependencies]
-plakous-tools = { workspace = true, features = ["test-support"] }
+plakous-tools = { path = "../../core/tools", default-features = false, features = ["test-support"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", "sync", "time", "test-util"] }
 

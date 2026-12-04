@@ -145,7 +145,7 @@ rustls = { workspace = true, features = ["ring", "std", "tls12"] }
 tokio-rustls = { workspace = true, features = ["ring", "tls12"] }
 futures-core.workspace = true
 futures-util.workspace = true
-plakous-providers = { workspace = true, features = ["anthropic", "fault-injection", "openai", "openai-native-auth", "openai-test-support", "transport", "xai"] }
+plakous-providers = { path = "../providers/plakous-providers", default-features = false, features = ["anthropic", "fault-injection", "openai", "openai-native-auth", "openai-test-support", "transport", "xai"] }
 plakous-test-support = { path = "../../tests/support/plakous-test-support" }
 rusqlite = { workspace = true, features = ["hooks", "trace"] }
 rustix = { workspace = true, features = ["pty", "termios"] }

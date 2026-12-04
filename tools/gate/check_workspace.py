@@ -2448,6 +2448,36 @@ def registry_cohort_errors(packages: dict[str, Package]) -> list[str]:
     return errors
 
 
+def registry_dev_dependency_errors(workspace: Workspace) -> list[str]:
+    publishable = {
+        name
+        for name, pkg in workspace.packages.items()
+        if pkg.metadata.get("publish") in (None, ["crates-io"])
+    }
+    inherited = workspace.root_manifest["workspace"].get("dependencies", {})
+    errors = []
+    for name in sorted(publishable):
+        manifest = workspace.packages[name].manifest
+        for table in (manifest, *manifest.get("target", {}).values()):
+            for kind in ("dev-dependencies", "dev_dependencies"):
+                for alias, dep in table.get(kind, {}).items():
+                    local = dep if isinstance(dep, dict) else {}
+                    definition = inherited.get(alias) if local.get("workspace") else local
+                    dependency = (
+                        definition.get("package", alias) if isinstance(definition, dict) else alias
+                    )
+                    if dependency in publishable and (
+                        "path" not in local
+                        or local.get("workspace")
+                        or {"version", "git", "registry", "registry-index"} & local.keys()
+                    ):
+                        errors.append(
+                            f"{name}: dev-dependency {alias!r} on {dependency} must be path-only "
+                            "(no version or workspace inheritance)"
+                        )
+    return errors
+
+
 def _check_workspace(root: Path = ROOT) -> int:
     graph = _cargo_resolve_graph(root)
     workspace = load_workspace(root, graph=graph)
@@ -2581,6 +2611,7 @@ def _check_workspace(root: Path = ROOT) -> int:
 
     errors.extend(dependency_cycle_errors(packages))
     errors.extend(registry_cohort_errors(packages))
+    errors.extend(registry_dev_dependency_errors(workspace))
 
     if errors:
         for error in errors:

@@ -109,11 +109,11 @@ futures = { workspace = true, features = ["executor", "std"] }
 futures-core.workspace = true
 futures-util = { workspace = true, features = ["std"] }
 hyper = { workspace = true, features = ["http2", "server"] }
-plakous-agent.workspace = true
-plakous-model.workspace = true
-plakous = { workspace = true, features = ["store", "test-support"] }
+plakous-agent = { path = "../../core/agent", default-features = false }
+plakous-model = { path = "../../core/model", default-features = false }
+plakous = { path = "../../plakous", default-features = false, features = ["store", "test-support"] }
 plakous-test-support = { path = "../../../tests/support/plakous-test-support" }
-plakous-tools.workspace = true
+plakous-tools = { path = "../../core/tools", default-features = false }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 ring.workspace = true
 rustls = { workspace = true, features = ["ring", "std", "tls12"] }

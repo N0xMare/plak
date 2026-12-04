@@ -104,9 +104,9 @@ uuid = "1"
 webpki-roots = "1"
 zeroize = "1"
 
-# Internal packages, declared once. Members inherit them with `.workspace = true`;
-# an internal edge takes the dependency's default features only when the member
-# sets `default-features = true`.
+# Members inherit internal dependencies with `.workspace = true`, except
+# path-only dev-dependencies between publishable crates. An inherited internal
+# edge takes default features only when enabled by the member.
 plakous = { version = "0.0.5", path = "crates/plakous", default-features = false }
 plakous-agent = { version = "0.0.5", path = "crates/core/agent", default-features = false }
 plakous-cell = { version = "0.0.5", path = "crates/runtimes/cell", default-features = false }

@@ -24,9 +24,16 @@ just steps static        # workspace static group
 ```
 
 There is no CI except the release workflow ([spec 06 §6.6](../docs/spec/06-build-and-support-surface.md)).
-A pushed release tag builds, attests and publishes the release. A manual run
-is the pre-tag dry run: the same build, packaging and attestation, with no
-release. Worker branches iterate and finish with `just fast <packages>`
+A pushed release tag builds, attests and publishes the GitHub Release,
+then publishes missing cohort versions to crates.io. Before tagging, set
+the repository secret with `gh secret set CARGO_REGISTRY_TOKEN` and provide
+a current crates.io token authorized to publish the cohort. If publication
+fails after the GitHub Release succeeds, rerun the failed job; versions
+already on the index are skipped. A manual run rehearses the build,
+attestation and crate packaging without publishing. Rehearse crate
+packaging locally with `just steps contracts`.
+
+Worker branches iterate and finish with `just fast <packages>`
 plus the groups their change needs; say in the pull request which gates passed
 and on which platform. The integration batch, install and release candidate gates
 are [spec 06 §8](../docs/spec/06-build-and-support-surface.md).

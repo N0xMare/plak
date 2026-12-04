@@ -335,6 +335,9 @@ of the tree. Musl uses the pinned static-PIE toolchain selection (§6.1).
 The registry release is `plakous` and its workspace dependency closure,
 including optional dependencies but excluding dev-only edges. Publish
 the cohort in dependency order and reuse the already-indexed vendor pin.
+Dev-dependencies between publishable packages are path-only so Cargo
+omits them from the registry manifests. Verify the packaged cohort
+against a local registry overlay before publication.
 The host layer, product binary and evaluator workers are not published to
 the registry. Distribute `plakd` and its matching workers as release
 artifacts through the installer (§6.6).
@@ -354,8 +357,10 @@ test hooks or omitted features, paths or ambient values. Refuse unknown
 or inconsistent facts. Override builds do not prove reproducibility.
 
 `release.yml` is the only workflow: check, build both targets, attest
-archives/schemas and publish tagged artifacts. Manual dry run publishes
-no release; tag only a passing commit. Before tagging, review each upstream
+archives/schemas and publish tagged artifacts. After the GitHub Release
+succeeds, publish cohort versions not already on crates.io. A manual run
+rehearses packaging without publishing artifacts or crates; tag only a
+passing commit. Before tagging, review each upstream
 reference enrolled in `tools/dev/upstream-references.json` against its latest
 stable upstream harness release outside the grace window defined in
 `tools/dev/upstream_currency.py`. Adopt model-visible differences or record

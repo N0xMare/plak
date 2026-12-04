@@ -45,7 +45,7 @@ nix = { workspace = true, features = ["process"] }
 
 [dev-dependencies]
 nix.workspace = true
-plakous-runner.workspace = true
+plakous-runner = { path = "../../runtimes/runner", default-features = false }
 proptest = { workspace = true, features = ["std"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util", "time"] }
