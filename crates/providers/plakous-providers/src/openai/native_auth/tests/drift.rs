@@ -71,6 +71,7 @@ async fn reviewed_0173_catalog_extensions_do_not_change_enrollment() -> TestResu
     let mut extended = catalog_model_value("gpt-5.6-luna");
     extended["minimal_client_version"] = serde_json::json!("0.173.0");
     extended["web_search_provider"] = serde_json::json!("search_mcp");
+    extended["multi_agent_tools_in_code_mode"] = serde_json::json!(true);
     extended["model_messages"] = serde_json::json!({
         "apps": {"usage_instructions": "Unenrolled Apps wording"},
         "plugins": {"usage_instructions": "Unenrolled plugin wording"}

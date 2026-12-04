@@ -2943,6 +2943,8 @@ fn codex_enrollment_matches_reference_or_authenticated_catalog()
         reference["client_version"],
         plakous_providers::openai::OPENAI_CODEX_REFERENCE_CLIENT_VERSION
     );
+    // The authenticated rows are an earlier observation, not the pinned client.
+    assert_eq!(authenticated["client_version"], "0.169.0");
     let rows = reference["models"].as_object().ok_or("reference models")?;
     assert_eq!(rows["gpt-6.1-sol"]["context_window"], 500_000);
     assert_eq!(rows["gpt-6.2-sol"]["context_window"], 500_000);
@@ -2978,6 +2980,8 @@ fn new_oauth_product_selections_pass_effective_capability_compile()
         serde_json::from_str(include_str!("fixtures/codex-reference-catalog.json"))?;
     let codex_observed: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/codex-authenticated-catalog.json"))?;
+    // An earlier authenticated observation, not the pinned reference client.
+    assert_eq!(codex_observed["client_version"], "0.169.0");
 
     for (provider, model, mode) in [
         (

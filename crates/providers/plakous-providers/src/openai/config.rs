@@ -94,7 +94,7 @@ pub const OPENAI_CODEX_REFERENCE_CLIENT_VERSION: &str = "0.173.0";
 /// Official Codex revision defining the pinned catalog contract.
 #[cfg(feature = "openai-native-auth")]
 pub(in crate::openai) const OPENAI_CODEX_CATALOG_SOURCE_REVISION: &str =
-    "d32063f96c2dff1dc96af839b3952abb6acfeda4";
+    "fcff6f6317b59220fa4a928b10c8f75cc706960d";
 /// Immutable native compatibility profile accepted by this revision.
 pub const OPENAI_CODEX_COMPATIBILITY_PROFILE_ID: &str = "openai.codex.compat.2026-07-31.r1";
 /// Official Codex source revision pinned by the native compatibility profile.

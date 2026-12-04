@@ -22,7 +22,9 @@ The 2026-11-17 sanitized observation
 uses client version 0.169.0 and includes server-delivered `gpt-6.2-sol` and
 `gpt-6.2-astra`; both retain Code Mode Only, Responses Lite and the named
 `low` through `max` effort ladder. This is catalog evidence, not inference
-qualification.
+qualification. It predates the pinned 0.173.0 reference client: the tests that
+read it assert client version 0.169.0, so a recapture must update that
+assertion deliberately.
 
 
 Three opt-in drivers that drive the real `plakd` against real provider accounts.
